@@ -60,10 +60,22 @@ class PathPolicyTests(unittest.TestCase):
 
     def test_auto_evolve_documents_and_dynamic_scripts_share_a_radius(self):
         paths = ["swarm/skills/auto-evolve/" + suffix for suffix in
-                 ("SKILL.md", "references/rpc.md", "scripts/rpc.py", "scripts/rpc_transport.py")]
+                 ("SKILL.md", "references/rpc.md", "scripts/rpc.py", "scripts/rpc_transport.py",
+                  "scripts/launch_delivery.py")]
         with patch.object(self.blast, "changed_paths", return_value=paths):
             selection, skipped, removed, unmapped = self.blast.select("HEAD")
-        self.assertEqual(selection, {path: {"core.test_auto_evolve": "path"} for path in paths})
+        self.assertEqual(selection, {path: {"core.test_auto_evolve": "path",
+                                            "core.test_launch_delivery": "path"}
+                                      for path in paths})
+        self.assertEqual((skipped, removed, unmapped), ([], [], []))
+
+    def test_a_launch_command_fixture_diff_selects_the_module_that_runs_it(self):
+        # Why the fixture needs a row: it is read by path, never imported, so without one a diff
+        # that only changes the wrapper shape would select nothing at all.
+        fixture = "swarm/tests/fixtures/launch-command/prompt-swallowing-wrapper.sh"
+        with patch.object(self.blast, "changed_paths", return_value=[fixture]):
+            selection, skipped, removed, unmapped = self.blast.select("HEAD")
+        self.assertEqual(selection, {fixture: {"core.test_launch_delivery": "path"}})
         self.assertEqual((skipped, removed, unmapped), ([], [], []))
 
     def test_a_stale_python_path_mapping_also_fails_closed(self):

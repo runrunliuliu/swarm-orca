@@ -479,5 +479,82 @@ class AutoEvolveTransportTests(unittest.TestCase):
                 read_metadata(path, 'r')
 
 
+class AutoEvolveDeliveryAssertionTests(unittest.TestCase):
+    """A started agent is not a delivered brief; the CLI has to say which one it saw."""
+
+    def run_cli(self, invoke_result=None, confirmation=None, method='worktree.create',
+                execute=True):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        params = Path(folder.name) / 'params.json'
+        params.write_text(json.dumps(request()))
+        argv = ['rpc.py', '--metadata', '/fixture', '--runtime-id', 'runtime-test',
+                '--method', method, '--params-file', str(params),
+                '--delivery-timeout', '1', '--delivery-poll', '0.1']
+        if execute:
+            argv += ['--execute', '--state-dir', str(Path(folder.name) / 'intents')]
+            # The real invoke records these before judging; pre-seed them so a verdict's evidence
+            # has the same neighbour it has in production (invoke itself is patched below).
+            root = Path(folder.name) / 'intents'
+            root.mkdir(parents=True, exist_ok=True)
+            path = rpc.intent_path(root, 'runtime-test', request())
+            rpc.record_exclusive(path, {'state': 'intent_outcome_unknown'})
+            rpc.record_exclusive(path.with_suffix('.response.json'), receipt())
+        stdout, stderr = io.StringIO(), io.StringIO()
+        patches = [patch.object(sys, 'argv', argv), patch.object(sys, 'stdout', stdout),
+                   patch.object(sys, 'stderr', stderr),
+                   patch.object(rpc, 'invoke', return_value=invoke_result or receipt())]
+        if confirmation is not None:
+            patches.append(patch.object(rpc, 'confirm_delivery', side_effect=confirmation)
+                           if isinstance(confirmation, BaseException)
+                           else patch.object(rpc, 'confirm_delivery', return_value=confirmation))
+        else:
+            patches.append(patch.object(rpc, 'confirm_delivery',
+                                        side_effect=AssertionError('not expected')))
+        for active in patches:
+            active.start()
+            self.addCleanup(active.stop)
+        code = rpc.main()
+        return code, stdout.getvalue(), stderr.getvalue(), Path(folder.name)
+
+    def test_observed_delivery_is_reported_beside_the_receipt(self):
+        started = {'verdict': 'development_started', 'reason': 'turn-observed',
+                   'evidence': {'agentHandle': 'term-agent-1', 'statusReads': 2}}
+        code, stdout, _, _ = self.run_cli(confirmation=started)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(stdout)['delivery'], started)
+
+    def test_unconfirmed_delivery_exits_non_zero_and_keeps_evidence(self):
+        verdict = {'verdict': 'launch_unconfirmed', 'reason': 'no-turn-observed',
+                   'evidence': {'agentHandle': 'term-agent-1', 'agentHandlePresent': True,
+                                'agentRunningObserved': True, 'lastAgentStatus': 'idle',
+                                'launchOutputClass': 'shell-compatibility'}}
+        failure = rpc.LaunchUnconfirmed('launch_unconfirmed: no turn started', details=verdict)
+        code, stdout, stderr, folder = self.run_cli(confirmation=failure)
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, '')
+        output = json.loads(stderr)
+        self.assertEqual(output['error']['code'], 'launch_unconfirmed')
+        self.assertEqual(output['error']['details'], verdict)
+        # The verdict is retained next to the intent it judged; nothing is resent or cleaned up.
+        path = rpc.intent_path(folder / 'intents', 'runtime-test', request())
+        self.assertTrue(path.exists())
+        self.assertTrue(path.with_suffix('.response.json').exists())
+        self.assertEqual(json.loads(path.with_suffix('.delivery.json').read_text()), verdict)
+
+    def test_read_methods_and_preview_skip_the_delivery_observation(self):
+        for method, execute in (('status.get', True), ('worktree.create', False)):
+            with self.subTest(method=method, execute=execute):
+                code, stdout, _, _ = self.run_cli(invoke_result={'ok': True, 'result': {}},
+                                                  method=method, execute=execute)
+                self.assertEqual(code, 0)
+                self.assertNotIn('delivery', json.loads(stdout))
+
+    def test_agent_status_is_a_read_method(self):
+        rpc.validate('terminal.agentStatus', {'terminal': 'term-agent-1'})
+        with self.assertRaises(RpcError):
+            rpc.validate('terminal.send', {'terminal': 'term-agent-1', 'text': 'x'})
+
+
 if __name__ == '__main__':
     unittest.main()
