@@ -1408,9 +1408,13 @@ true` 但 `status: null`（这个 host 上 Trae 不发布 turn 状态）。
   `DELIVER` 标记；观察窗口内没有「没有终端」「指令未送达」的 toast，也没有第二个 agent。
 - 证据（本地保留，不入库）：一段交互录屏 `paired-delivery.mp4`，红/绿截图
   `paired-delivery-timeout.png` / `paired-delivery-submitted.png`。
+  第一版 CDP screencast 只录到确认面板的 **3.13s**（headless 窗口在等 host PTY 时停止合成）；
+  改用页面内一个 10px 的动画点强制合成后，绿跑录到 **5.67s / 329 帧**（最大帧间隔 0.07s），覆盖
+  「DELIVER tab 已就绪、composer 为空」→「整段交付指令已提交」；红跑的证据是 40s 时的截图，因为旧 toast
+  在 ~30s 才出现，已超过 recorder 的 25s 采集上限。
 - 运行方式：`DISPLAY=:99 SKIP_BUILD=1 ORCA_E2E_EVIDENCE_DIR=<dir> node node_modules/@playwright/test/cli.js
   test --config tests/playwright.config.ts --project=electron-headless
-  tests/e2e/task-workbench-deliver-paired-host.spec.ts --workers=1`；绿跑 39.6s（1 worker）。
+  tests/e2e/task-workbench-deliver-paired-host.spec.ts --workers=1`；绿跑 37.7s（1 worker）。
 - 这次 e2e 用 `claude` + golden stub，不是 Trae：缺陷在 host tab 身份与镜像 id 的对齐，与 agent 品牌无关。
 
 **仍未证明**：

@@ -1,4 +1,13 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { Page, TestInfo } from '@stablyai/playwright-test'
@@ -64,6 +73,35 @@ function readStubReports(reportDir: string): { path: string; report: StubReport 
       const reportPath = path.join(reportDir, name)
       return { path: reportPath, report: JSON.parse(readFileSync(reportPath, 'utf8')) as StubReport }
     })
+}
+
+/**
+ * Why a paint pulse: the CDP screencast emits a frame only when the compositor paints, and this
+ * headless Electron window stops painting while it waits on the host PTY — the first recording was
+ * a 3 s clip of the confirm panel that ended before the delivery. A tiny animating dot keeps the
+ * compositor producing frames, so the screencast covers the whole interaction. It is removed before
+ * the final screenshot and does not take pointer events.
+ */
+async function installPaintPulse(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const dot = document.createElement('div')
+    dot.id = 'e2e-paint-pulse'
+    dot.style.cssText =
+      'position:fixed;right:8px;bottom:8px;width:10px;height:10px;border-radius:9999px;' +
+      'background:#e11d48;z-index:2147483647;pointer-events:none;'
+    document.body.append(dot)
+    const startedAt = performance.now()
+    const tick = (): void => {
+      const elapsed = performance.now() - startedAt
+      dot.style.opacity = String(0.25 + 0.75 * Math.abs(Math.sin(elapsed / 250)))
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  })
+}
+
+async function removePaintPulse(page: Page): Promise<void> {
+  await page.evaluate(() => document.getElementById('e2e-paint-pulse')?.remove()).catch(() => undefined)
 }
 
 async function waitForPairedWorktree(page: Page, worktreeId: string): Promise<void> {
@@ -177,7 +215,6 @@ test('paired-host delivery pastes the instruction into the agent the host create
   process.env.ORCA_E2E_STUB_PASTE_READY = '1'
   let host: HeadlessPairedRuntimeHost | null = null
   let client: PairedElectronClient | null = null
-  let recording: RecordingArtifact | null = null
   try {
     host = await launchHeadlessPairedRuntimeHost()
     const added = await host.client.call<{ repo: { id: string } }>('repo.add', {
@@ -202,11 +239,11 @@ test('paired-host delivery pastes the instruction into the agent the host create
     await ensureTerminalVisible(client.page)
     await watchToasts(client.page)
 
+    await installPaintPulse(client.page)
     const recordingHandle = await startRecording(client.page, {
-      outDir: path.join(evidenceDir, 'delivery'),
+      outDir: path.join(evidenceDir, 'recording'),
       scope: 'caller-scoped',
-      pace: 'interval',
-      intervalMs: 250
+      pace: 'paint'
     })
     try {
       await launchDeliveryFromSidebar(client.page, linked.id)
@@ -296,14 +333,20 @@ test('paired-host delivery pastes the instruction into the agent the host create
       })
       console.log(`[issue-88] evidence: ${evidenceDir}`)
     } finally {
-      recording = await recordingHandle.stop().catch(() => null)
-      if (recording?.videoPath) {
+      await removePaintPulse(client.page)
+      const artifact: RecordingArtifact | null = await recordingHandle.stop().catch(() => null)
+      if (artifact?.videoPath) {
         const videoPath = path.join(evidenceDir, 'paired-delivery.mp4')
-        writeFileSync(videoPath, readFileSync(recording.videoPath))
+        copyFileSync(artifact.videoPath, videoPath)
+        console.log(
+          `[issue-88] video ${artifact.videoDurationSec ?? '?'}s / ${artifact.videoFrameCount ?? '?'} frames / ${artifact.capturedFrameCount} captured / largest gap ${artifact.largestGapSec.toFixed(2)}s`
+        )
         await testInfo.attach('issue-88-paired-delivery.mp4', {
           path: videoPath,
           contentType: 'video/mp4'
         })
+      } else {
+        console.log(`[issue-88] recording produced no mp4; frames at ${recordingHandle.framesDir}`)
       }
     }
   } finally {
@@ -321,8 +364,5 @@ test('paired-host delivery pastes the instruction into the agent the host create
       process.env.ORCA_E2E_STUB_PASTE_READY = previousPasteReady
     }
     rmSync(fixtureRoot, { recursive: true, force: true })
-    if (recording) {
-      rmSync(recording.framesDir, { recursive: true, force: true })
-    }
   }
 })
