@@ -978,7 +978,8 @@ describe('createWebRuntimeSessionTerminal', () => {
         return {
           id: 'legacy-create',
           ok: true,
-          result: { tab: { id: 'host-tab-trae', leafId: FOCUS_LEAF_ID } }
+          // The real host answers a create with the surface id (`tab::leaf`), not the parent tab.
+          result: { tab: { id: `host-tab-trae::${FOCUS_LEAF_ID}`, leafId: FOCUS_LEAF_ID } }
         }
       }
       return { id: 'list', ok: true, result: makeSnapshot() }
@@ -987,7 +988,10 @@ describe('createWebRuntimeSessionTerminal', () => {
       api: { runtimeEnvironments: { call: runtimeCall } }
     })
     mocks.deliverLaunchPromptToAgentTab.mockImplementation(
-      async (deliveryArgs: { onTimeout?: (reason: { reason: 'no-pty' }) => void }) => {
+      async (deliveryArgs: {
+        tabId: string
+        onTimeout?: (reason: { reason: 'no-pty' }) => void
+      }) => {
         deliveryArgs.onTimeout?.({ reason: 'no-pty' })
         return false
       }
@@ -1009,6 +1013,10 @@ describe('createWebRuntimeSessionTerminal', () => {
       promptDelivered: false,
       failureReason: { reason: 'paste-unbound' }
     })
+    // The paste must address the mirrored parent tab, not the host's `tab::leaf` surface id.
+    expect(mocks.deliverLaunchPromptToAgentTab).toHaveBeenCalledWith(
+      expect.objectContaining({ tabId: 'web-terminal-host-tab-trae' })
+    )
   })
 
   it('falls back to one legacy create when the host rejects a live-PTY adapter before spawn', async () => {
