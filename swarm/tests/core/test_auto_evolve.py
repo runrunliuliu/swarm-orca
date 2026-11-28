@@ -479,6 +479,293 @@ class AutoEvolveTransportTests(unittest.TestCase):
                 read_metadata(path, 'r')
 
 
+def _load_script(name):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f'{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+launch_mode = _load_script('launch_mode')
+
+
+def swarm_facts(**overrides):
+    facts = {
+        'issue_url': 'https://github.com/example/project/issues/87',
+        'repo_path': '/workspace/swarm-orca',
+        'base_ref': 'a' * 40,
+        'requires_parallel_roles': False,
+        'requires_dag': False,
+        'cross_repo': False,
+        'single_check_suffices': False,
+        'needs_deploy_or_merge': False,
+        'swarm_benefit_argued': True,
+    }
+    facts.update(overrides)
+    return facts
+
+
+def swarm_authorization(**overrides):
+    authorization = {
+        'allows_swarm': True,
+        'max_workers': 4,
+        'budget': 'unlimited',
+        'write_scope': 'worktree',
+        'merge_deploy': False,
+    }
+    authorization.update(overrides)
+    return authorization
+
+
+class AutoEvolveLaunchModeTests(unittest.TestCase):
+    """The launch verdict and the unattended prompt must follow only the supplied inputs."""
+
+    def decide(self, facts=None, authorization=None):
+        return launch_mode.decide_launch_mode(
+            swarm_facts() if facts is None else facts,
+            swarm_authorization() if authorization is None else authorization,
+        )
+
+    def test_no_signal_is_single(self):
+        verdict = self.decide()
+        self.assertEqual(verdict['mode'], 'single')
+        self.assertIsNone(verdict['max_workers'])
+        self.assertIsNone(verdict['policy'])
+        self.assertEqual(verdict['reason'], 'no swarm signal')
+
+    def test_single_check_settles_even_with_signal(self):
+        verdict = self.decide(swarm_facts(requires_parallel_roles=True, single_check_suffices=True))
+        self.assertEqual(verdict['mode'], 'single')
+        self.assertEqual(verdict['reason'], 'one check or experiment settles the task')
+
+    def test_deploy_or_merge_blocks_even_with_authorization(self):
+        verdict = self.decide(swarm_facts(requires_parallel_roles=True, needs_deploy_or_merge=True))
+        self.assertEqual(verdict['mode'], 'blocked')
+        self.assertIn('does not authorize', verdict['reason'])
+
+    def test_cross_repo_blocks_because_one_worktree_cannot_be_authorized(self):
+        verdict = self.decide(
+            swarm_facts(cross_repo=True),
+            swarm_authorization(budget=100),
+        )
+        self.assertEqual(verdict['mode'], 'blocked')
+        self.assertEqual(verdict['signals'], ['cross_repo'])
+        self.assertIn('several repositories', verdict['reason'])
+        self.assertIn('one worktree', verdict['reason'])
+
+    def test_signal_without_benefit_argument_stays_single(self):
+        facts = swarm_facts(requires_parallel_roles=True)
+        facts.pop('swarm_benefit_argued')
+        verdict = self.decide(facts, swarm_authorization())
+        self.assertEqual(verdict['mode'], 'single')
+        self.assertEqual(
+            verdict['reason'],
+            'swarm signal present but the benefit argument is missing or unsupported',
+        )
+        self.assertIsNone(verdict['policy'])
+
+    def test_unsupported_benefit_argument_stays_single(self):
+        verdict = self.decide(
+            swarm_facts(requires_dag=True, swarm_benefit_argued=False),
+            swarm_authorization(),
+        )
+        self.assertEqual(verdict['mode'], 'single')
+        self.assertIn('benefit argument', verdict['reason'])
+
+    def test_benefit_argument_never_overrides_blocked_facts(self):
+        blocking_facts = (
+            {'cross_repo': True},
+            {'needs_deploy_or_merge': True},
+        )
+        for blocked_fact in blocking_facts:
+            for benefit in (True, False, None):
+                facts = swarm_facts(requires_parallel_roles=True, **blocked_fact)
+                if benefit is None:
+                    facts.pop('swarm_benefit_argued')
+                else:
+                    facts['swarm_benefit_argued'] = benefit
+                with self.subTest(blocked_fact=blocked_fact, benefit=benefit):
+                    plan = launch_mode.plan_launch(facts, swarm_authorization())
+                    self.assertEqual(plan['decision']['mode'], 'blocked')
+                    self.assertIsNone(plan['prompt'])
+
+    def test_cross_repo_blocks_before_single_check_and_shape_choice(self):
+        verdict = self.decide(
+            swarm_facts(cross_repo=True, requires_parallel_roles=True, single_check_suffices=True)
+        )
+        self.assertEqual(verdict['mode'], 'blocked')
+        self.assertIn('several repositories', verdict['reason'])
+
+    def test_signal_without_authorization_stays_single(self):
+        verdict = self.decide(
+            swarm_facts(requires_parallel_roles=True),
+            swarm_authorization(allows_swarm=False),
+        )
+        self.assertEqual(verdict['mode'], 'single')
+        self.assertEqual(verdict['reason'], 'swarm signal present but swarm is not authorized')
+        self.assertEqual(verdict['signals'], ['requires_parallel_roles'])
+
+    def test_complete_policy_selects_swarm(self):
+        authorization = swarm_authorization()
+        verdict = self.decide(swarm_facts(requires_parallel_roles=True), authorization)
+        self.assertEqual(verdict['mode'], 'swarm')
+        self.assertEqual(verdict['max_workers'], 4)
+        self.assertEqual(verdict['signals'], ['requires_parallel_roles'])
+        self.assertEqual(
+            verdict['policy'],
+            {'budget': 'unlimited', 'write_scope': 'worktree', 'merge_deploy': False},
+        )
+
+    def test_missing_max_workers_blocks_instead_of_defaulting(self):
+        authorization = swarm_authorization()
+        authorization.pop('max_workers')
+        verdict = self.decide(swarm_facts(requires_parallel_roles=True), authorization)
+        self.assertEqual(verdict['mode'], 'blocked')
+        self.assertEqual(
+            verdict['reason'],
+            'max_workers authorization is missing; the user must state it (1-1000)',
+        )
+        self.assertIsNone(verdict['max_workers'])
+
+    def test_numeric_budget_and_string_workers(self):
+        verdict = self.decide(
+            swarm_facts(requires_dag=True),
+            swarm_authorization(budget=250, max_workers='6'),
+        )
+        self.assertEqual(verdict['mode'], 'swarm')
+        self.assertEqual(verdict['max_workers'], 6)
+        self.assertEqual(verdict['policy']['budget'], 250)
+
+    def test_missing_budget_blocks(self):
+        authorization = swarm_authorization()
+        authorization.pop('budget')
+        verdict = self.decide(swarm_facts(requires_parallel_roles=True), authorization)
+        self.assertEqual(verdict['mode'], 'blocked')
+        self.assertEqual(verdict['reason'], 'budget authorization is missing')
+
+    def test_invalid_budget_blocks(self):
+        for budget in (0, -5, 'abc', True, ''):
+            with self.subTest(budget=budget):
+                verdict = self.decide(
+                    swarm_facts(requires_parallel_roles=True),
+                    swarm_authorization(budget=budget),
+                )
+                self.assertEqual(verdict['mode'], 'blocked')
+                self.assertIn('budget', verdict['reason'])
+
+    def test_write_scope_must_be_worktree(self):
+        for scope in (None, 'repo', 'primary'):
+            with self.subTest(scope=scope):
+                verdict = self.decide(
+                    swarm_facts(requires_parallel_roles=True),
+                    swarm_authorization(write_scope=scope),
+                )
+                self.assertEqual(verdict['mode'], 'blocked')
+                self.assertIn('write_scope', verdict['reason'])
+
+    def test_merge_deploy_must_be_explicitly_false(self):
+        for value in (True, None, 'false'):
+            with self.subTest(value=value):
+                verdict = self.decide(
+                    swarm_facts(requires_parallel_roles=True),
+                    swarm_authorization(merge_deploy=value),
+                )
+                self.assertEqual(verdict['mode'], 'blocked')
+                self.assertIn('merge_deploy', verdict['reason'])
+
+    def test_invalid_max_workers_blocks(self):
+        for value in (0, 1001, True, 'four', '3.5'):
+            with self.subTest(value=value):
+                verdict = self.decide(
+                    swarm_facts(requires_parallel_roles=True),
+                    swarm_authorization(max_workers=value),
+                )
+                self.assertEqual(verdict['mode'], 'blocked')
+                self.assertIn('not a whole number', verdict['reason'])
+
+    def test_overlapping_signals_are_all_reported(self):
+        verdict = self.decide(swarm_facts(requires_parallel_roles=True, requires_dag=True))
+        self.assertEqual(verdict['mode'], 'swarm')
+        self.assertEqual(verdict['signals'], ['requires_parallel_roles', 'requires_dag'])
+
+    def test_missing_issue_url_blocks_swarm(self):
+        for value in (None, '', '   '):
+            with self.subTest(value=value):
+                facts = swarm_facts(requires_parallel_roles=True)
+                if value is None:
+                    facts.pop('issue_url')
+                else:
+                    facts['issue_url'] = value
+                verdict = self.decide(facts)
+                self.assertEqual(verdict['mode'], 'blocked')
+                self.assertIn('issue URL', verdict['reason'])
+
+    def test_prompt_states_the_unattended_policy(self):
+        prompt = launch_mode.build_swarm_prompt(
+            issue_url='https://github.com/example/project/issues/87',
+            repo_path='/workspace/swarm-orca',
+            base_ref='a' * 40,
+            max_workers=4,
+        )
+        self.assertIn('https://github.com/example/project/issues/87', prompt)
+        self.assertIn('max_workers=4', prompt)
+        self.assertIn('不设上限', prompt)
+        self.assertIn('仅本 worktree', prompt)
+        self.assertIn('不允许合并、部署、重启服务或关闭 issue', prompt)
+        self.assertIn('SHA', prompt)
+        self.assertIn('无人值守', prompt)
+        self.assertIn('swarm/skills/swarm-orchestration/SKILL.md', prompt)
+
+    def test_prompt_never_widens_authority(self):
+        cases = [
+            ({'issue_url': ''}, 'issue_url is required'),
+            ({'max_workers': None}, 'max_workers is required'),
+            ({'max_workers': 0}, 'whole number'),
+            ({'max_workers': True}, 'whole number'),
+            ({'budget': 0}, 'budget must be'),
+            ({'write_scope': 'repo'}, 'write_scope must be'),
+            ({'merge_deploy': True}, 'merge_deploy must be false'),
+        ]
+        for overrides, reason in cases:
+            kwargs = {
+                'issue_url': 'https://github.com/e/p/issues/1',
+                'max_workers': 4,
+                **overrides,
+            }
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, reason):
+                launch_mode.build_swarm_prompt(**kwargs)
+
+    def test_plan_launch_carries_the_prompt_only_for_swarm(self):
+        plan = launch_mode.plan_launch(
+            swarm_facts(requires_parallel_roles=True), swarm_authorization()
+        )
+        self.assertEqual(plan['decision']['mode'], 'swarm')
+        self.assertIn('https://github.com/example/project/issues/87', plan['prompt'])
+        single = launch_mode.plan_launch(swarm_facts(), swarm_authorization())
+        self.assertEqual(single['decision']['mode'], 'single')
+        self.assertIsNone(single['prompt'])
+
+    def test_cli_prints_json_verdict(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            facts_file = root / 'facts.json'
+            auth_file = root / 'authorization.json'
+            facts_file.write_text(json.dumps(swarm_facts(requires_parallel_roles=True)))
+            auth_file.write_text(json.dumps(swarm_authorization()))
+            stream = io.StringIO()
+            with patch.object(sys, 'stdout', stream):
+                self.assertEqual(
+                    launch_mode.main(
+                        ['--facts-file', str(facts_file), '--authorization-file', str(auth_file)]
+                    ),
+                    0,
+                )
+            output = json.loads(stream.getvalue())
+            self.assertEqual(output['decision']['mode'], 'swarm')
+            self.assertEqual(output['decision']['max_workers'], 4)
+            self.assertIn('max_workers=4', output['prompt'])
+
+
 class AutoEvolveDeliveryAssertionTests(unittest.TestCase):
     """A started agent is not a delivered brief; the CLI has to say which one it saw."""
 

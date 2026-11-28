@@ -90,6 +90,45 @@ python3 "$SKILL_DIR/scripts/rpc.py" \
 {"sparseCheckout":{"mode":"task-workspace-v1","directories":["<existing-directory>"],"requiredPaths":["AGENTS.md","<required-policy-or-test-file>"]}}
 ```
 
+### 启动形态（single / swarm / blocked）与授权文件
+
+启动形态由 `scripts/launch_mode.py` 判定；它是只读脚本，不发 RPC、不写文件，只打印 JSON：
+
+```bash
+python3 "$SKILL_DIR/scripts/launch_mode.py" \
+  --facts-file "$PRIVATE_DIR/launch-facts.json" \
+  --authorization-file "$PRIVATE_DIR/launch-authorization.json"
+```
+
+事实文件示例（字段来自第 3 步核验，不是推断；`base_ref` 用完整 40 位 SHA；三个信号键各自的
+判定条件与反例见 `SKILL.md` 的“什么算适合 swarm”，读不到证据就填 `false`；`swarm_benefit_argued`
+是“并行收益能覆盖启动/交接/集成/额外 token 成本”的结论，拿不出论证就填 `false`）：
+
+```json
+{"issue_url":"https://github.com/<owner>/<repository>/issues/123",
+ "repo_path":"<verified-worktree-path>","base_ref":"<confirmed-40-character-commit-sha>",
+ "requires_parallel_roles":true,"requires_dag":false,"cross_repo":false,
+ "single_check_suffices":false,"needs_deploy_or_merge":false,
+ "swarm_benefit_argued":true}
+```
+
+授权文件示例（来自用户原始授权；`budget` 只能是 `"unlimited"` 或正数；`max_workers` 必须由
+用户显式给出，本文件不提供默认值）：
+
+```json
+{"allows_swarm":true,"max_workers":4,"budget":"unlimited",
+ "write_scope":"worktree","merge_deploy":false}
+```
+
+输出 `{decision, prompt}`：`decision.mode` 为 `single|swarm|blocked`；`swarm` 时 `prompt` 就是
+`worktree.create` 的 `startupPrompt`，`blocked` 时 `prompt` 为 `null` 且 `reason` 说明缺口。
+swarm **不新增** `worktree.create` 字段：`startupAgent` 仍用已批准的 Coordinator agent，swarm
+语义完全由该 prompt 承载，Coordinator 再按 swarm-orchestration 展开。`cross_repo=true` 判
+`blocked`：本入口只建一个 worktree，无法授权逐仓库 worktree 与写者，不靠放宽 prompt 消除冲突。
+`max_workers` 缺失或越界（允许 1–1000）、缺失/非法预算、`write_scope` 非 `worktree`、
+`merge_deploy` 非显式 `false`、缺少 issue URL，都判 `blocked`，不猜默认——包括不把缺失的
+`max_workers` 当成 4。`single` 用原开发 prompt。
+
 ### 先预览，后显式执行
 
 ```bash
@@ -204,7 +243,9 @@ env -u SWARM_WORKER_PROFILES -u RSI_CHECKER_TEST_ROOT \
 创建回执的 Agent 断言（有 handle / 缺 handle / 身份不符或缺失）、送达断言的判定与证据
 （turn 出现/只有 idle/没有 agent/状态不可读/handle 不一致）、三种启动 wrapper fixture
 （bash-only 环境、吞掉 brief、透传 brief）、
-Unix framing/keepalive/响应身份、目录及父级同步顺序/失败拒绝发送、连接与发送共享总超时。
+Unix framing/keepalive/响应身份、目录及父级同步顺序/失败拒绝发送、连接与发送共享总超时、
+启动形态判定（single/swarm/blocked 每条门、显式 4 与缺失/非法/越界拒绝、`cross_repo` 缺口、
+prompt 不放大授权）。
 这些测试验证 syscall 顺序和模拟失败，不是实际主机断电或存储后端耐久性验收；也不证明真实
 Agent 收到任务、UI 显示一致、跨设备互斥或业务完成。
 真实创建 + 关联 + Agent 首轮任务的端到端验证需要单独获准的 issue/工作区/费用预算。
