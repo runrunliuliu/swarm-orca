@@ -67,10 +67,11 @@ def decide_launch_mode(
 ) -> Dict[str, Any]:
     """Return {mode, reason, signals, max_workers, policy}.
 
-    Order matters: an out-of-scope task blocks first, a single check settles next, then
-    positive signals require both authorization and a complete unattended policy. Nothing is
-    defaulted except what the caller passes: a missing max_workers or budget is a named gap,
-    never 4 and never "unlimited".
+    Order matters: an out-of-scope task blocks first (deploy/merge, several write repositories), a
+    single check settles next, then a positive signal needs a supported benefit argument before
+    authorization and a complete unattended policy are inspected. Nothing is defaulted except what
+    the caller passes: a missing max_workers or budget is a named gap, never 4 and never
+    "unlimited".
     """
     facts = facts or {}
     authorization = authorization or {}
@@ -98,6 +99,11 @@ def decide_launch_mode(
         return {**base, 'reason': 'one check or experiment settles the task'}
     if not signals:
         return base
+    if not _flag(facts, 'swarm_benefit_argued'):
+        return {
+            **base,
+            'reason': 'swarm signal present but the benefit argument is missing or unsupported',
+        }
     if not _flag(authorization, 'allows_swarm'):
         return {**base, 'reason': 'swarm signal present but swarm is not authorized'}
     raw_max_workers = authorization.get('max_workers')

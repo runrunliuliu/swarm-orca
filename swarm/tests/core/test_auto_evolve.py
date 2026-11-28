@@ -499,6 +499,7 @@ def swarm_facts(**overrides):
         'cross_repo': False,
         'single_check_suffices': False,
         'needs_deploy_or_merge': False,
+        'swarm_benefit_argued': True,
     }
     facts.update(overrides)
     return facts
@@ -551,6 +552,40 @@ class AutoEvolveLaunchModeTests(unittest.TestCase):
         self.assertEqual(verdict['signals'], ['cross_repo'])
         self.assertIn('several repositories', verdict['reason'])
         self.assertIn('one worktree', verdict['reason'])
+
+    def test_signal_without_benefit_argument_stays_single(self):
+        facts = swarm_facts(requires_parallel_roles=True)
+        facts.pop('swarm_benefit_argued')
+        verdict = self.decide(facts, swarm_authorization())
+        self.assertEqual(verdict['mode'], 'single')
+        self.assertEqual(
+            verdict['reason'],
+            'swarm signal present but the benefit argument is missing or unsupported',
+        )
+        self.assertIsNone(verdict['policy'])
+
+    def test_unsupported_benefit_argument_stays_single(self):
+        verdict = self.decide(
+            swarm_facts(requires_dag=True, swarm_benefit_argued=False),
+            swarm_authorization(),
+        )
+        self.assertEqual(verdict['mode'], 'single')
+        self.assertIn('benefit argument', verdict['reason'])
+
+    def test_benefit_argument_never_overrides_blocked_facts(self):
+        verdict = self.decide(
+            swarm_facts(cross_repo=True, swarm_benefit_argued=True),
+            swarm_authorization(),
+        )
+        self.assertEqual(verdict['mode'], 'blocked')
+        deploy = self.decide(
+            swarm_facts(
+                requires_parallel_roles=True,
+                swarm_benefit_argued=True,
+                needs_deploy_or_merge=True,
+            )
+        )
+        self.assertEqual(deploy['mode'], 'blocked')
 
     def test_cross_repo_blocks_before_single_check_and_shape_choice(self):
         verdict = self.decide(

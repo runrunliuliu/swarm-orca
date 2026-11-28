@@ -100,13 +100,15 @@ python3 "$SKILL_DIR/scripts/launch_mode.py" \
 ```
 
 事实文件示例（字段来自第 3 步核验，不是推断；`base_ref` 用完整 40 位 SHA；三个信号键各自的
-判定条件与反例见 `SKILL.md` 的“什么算适合 swarm”，读不到证据就填 `false`）：
+判定条件与反例见 `SKILL.md` 的“什么算适合 swarm”，读不到证据就填 `false`；`swarm_benefit_argued`
+是“并行收益能覆盖启动/交接/集成/额外 token 成本”的结论，拿不出论证就填 `false`）：
 
 ```json
 {"issue_url":"https://github.com/<owner>/<repository>/issues/123",
  "repo_path":"<verified-worktree-path>","base_ref":"<confirmed-40-character-commit-sha>",
  "requires_parallel_roles":true,"requires_dag":false,"cross_repo":false,
- "single_check_suffices":false,"needs_deploy_or_merge":false}
+ "single_check_suffices":false,"needs_deploy_or_merge":false,
+ "swarm_benefit_argued":true}
 ```
 
 授权文件示例（来自用户原始授权；`budget` 只能是 `"unlimited"` 或正数；`max_workers` 必须由
