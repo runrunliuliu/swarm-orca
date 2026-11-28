@@ -364,19 +364,14 @@ class FirstDispatchTests(unittest.TestCase):
             self.s.gate(phase="first-dispatch", previous=self.s.prior)
         self.assertEqual(self.calls, [])
 
-    def test_model_only_gpt54_dispatch_pins_xhigh_standard_before_native_call(self):
+    def test_retired_gpt54_is_refused_before_native_call(self):
+        # GPT-5.4 left the Trae catalog on 2026-11-28 (issue #18); keeping it selectable
+        # would plan green and fail at launch, so the plan refuses the ID first.
         self.request["model"] = "gpt-5.4"
-        result = self.execute()
-        self.assertTrue(result["ok"])
-        self.assertEqual(len(self.calls), 1)
-        argv = self.calls[0][2]
-        for flag, value in (("agent", "trae"), ("model", "gpt-5.4"),
-                            ("effort", "xhigh"), ("backend-variant", "standard")):
-            self.assertEqual(argv[argv.index("--" + flag) + 1], value)
-        intent = json.loads((self.state / "dispatch-intent.json").read_text())
-        self.assertEqual(intent["resolved_profile"], result["resolved_profile"])
-        self.assertEqual(result["resolved_profile"]["backend_variant"], "standard")
-        self.assertEqual(result["resolved_profile"]["config"], file_ref(PROFILES))
+        with self.assertRaisesRegex(ValueError, "worker_model_not_in_fixed_profiles"):
+            self.execute()
+        self.assertFalse((self.state / "dispatch-intent.json").exists())
+        self.assertEqual(self.calls, [])
 
     def test_external_profile_is_preserved_in_dispatch_and_acceptance(self):
         profile = self.s.fixture.bootstrap / "private-profiles.json"

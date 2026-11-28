@@ -21,13 +21,32 @@ Coordinator 原样引用该 hash，不自行修改配置或重新批准 hash；�
 
 公开 JSON 仅为可解析的示例/测试基线，不代表部署白名单；生产使用自己的已审查配置。
 
-GPT-5.4 固定生成 `--backend-variant standard`，由原生 Trae catalog 映射为
-`-c 'model_backend_variant="standard"'`，复用既有启动链路覆盖旧 Max 参数。
-Trae 0.211.1 严格配置回读已确认 Standard 覆盖先前 Max；这不是推理或 Worker 生命周期验收。
-底层 Worker API 直接请求 GPT-5.4 而不传 backend 时，在创建前拒绝并要求显式 Standard；
-不会另建默认配置或省略 backend 让它继承 Max。旧 runtime 会拒绝不支持的 Standard，须先部署适配。
 代码不修改全局默认值，不自动切换到另一个模型。计划的 `resolved_profile` 输出配置 pin
 与解析值；首派发 intent/成功回执也保存它。它不是实际运行配置的证明。
+
+### Trae backend：只剩 Max，Standard 随 GPT-5.4 下线
+
+2026-11-28 在本机执行 `traex models --json`：14 个条目，含 `gpt-5.6-sol`、`gpt-5.6-terra`、
+`gpt-5.6-luna`、`gpt-6.1-sol`、`gpt-6.2-sol`、`gpt-6-astra`、`DeepSeek-V4.1-Flash` 等，
+**没有** `GPT-5.4` 与 `GPT-5.5`。两者已从原生 Trae catalog 下线，固定名单再保留它们
+只能让计划成功而启动必然失败，因此 issue #18 删除了 `worker-model-profiles.json` 里
+`gpt-5.4`（`xhigh`·`standard`）这一项；仍在目录中的 `gpt-5.6-sol`（`high`·`max`）与
+`DeepSeek-V4.1-Flash`（`max`）保持不变。`gpt-5.5` 不在本名单里，它只作为参与者模型出现在
+[task-workbench 讨论记录](docs/design/task-workbench/discussion-record.md)，该历史记录不改写。
+
+下线前的行为照旧保留为历史：GPT-5.4 固定生成 `--backend-variant standard`，由原生 Trae catalog
+映射为 `-c 'model_backend_variant="standard"'`，复用既有启动链路覆盖旧 Max 参数；Trae 0.211.1
+严格配置回读确认过 Standard 覆盖先前 Max（这不是推理或 Worker 生命周期验收）；底层 Worker API
+直接请求 GPT-5.4 而不传 backend 时在创建前拒绝并要求显式 Standard，不省略 backend 让它继承
+Max。GPT-5.4 也是 Standard 唯一完成过适配审查的模型。
+
+所以 `coordinator_worker_profiles.resolve` 现在只接受 `backend_variant` 为 `max` 的 Trae profile：
+任何 `standard` 声明都在生成命令前以 `worker_backend_adapter_unverified` 拒绝，不静默改写成
+Max、不省略 backend、不回退到别的模型。将来若有新模型要求 Standard，必须重新完成同类适配
+审查并在代码中显式放开；只改配置文件不能放开这个门。
+
+本次只改公开示例/名单，不迁移已有 Run：旧 Run 按其原请求、`profiles_sha256` 与回执对账；
+私有配置由 Operator 自行审查更新，本仓库不复制、不改写它。
 
 旧 schema v1 请求返回 `legacy_worker_request_requires_fixed_profile_migration`，不静默改写
 已有请求的含义，也不能作为自由参数后门。迁移时另存 v2 请求、引用审查过的配置 hash，

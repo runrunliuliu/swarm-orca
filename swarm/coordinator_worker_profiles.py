@@ -117,10 +117,10 @@ def resolve(model, sha256):
     require(profile["blocked_reason"] is None,
             "worker_profile_blocked:" + model + ":" + str(profile["blocked_reason"]))
     if profile["agent"] == "trae":
-        # Keep Standard scoped to the verified GPT-5.4 adapter.
-        require((model == "gpt-5.4" and profile["backend_variant"] == "standard")
-                or (model != "gpt-5.4" and profile["backend_variant"] == "max"),
-                "worker_backend_adapter_unverified")
+        # Standard was reviewed only for GPT-5.4, retired from the Trae catalog on 2026-11-28.
+        # Max is therefore the only accepted Trae backend: a profile declaring Standard now
+        # fails this gate instead of being silently converted, dropped or left as Max.
+        require(profile["backend_variant"] == "max", "worker_backend_adapter_unverified")
     agent_config_model = profile["agent"] in AGENT_CONFIG_MODELS
     settings = {"agent": profile["agent"]}
     if not agent_config_model:
