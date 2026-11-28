@@ -3,9 +3,10 @@
 
 Only worktree.create can mutate; preview is its default. A durable per-issue
 intent prevents repeat submissions from this tool's shared state directory.
-A successful create is still judged: a workspace without the requested agent's
-own terminal is agent_not_started, never a success.
-This does not implement approval, global locking or a background scheduler.
+A successful create is still judged twice: a workspace without the requested
+agent's own terminal is agent_not_started, and a session that never publishes a
+turn is launch_unconfirmed. Neither is a success. This does not implement
+approval, global locking or a background scheduler.
 """
 import argparse
 import hashlib
@@ -13,16 +14,25 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
+import launch_delivery
 from rpc_transport import RpcError, call
 
 READ_METHODS = frozenset({
     'status.get', 'repo.show', 'github.repoSlug', 'github.repoUpstream',
     'github.listWorkItems', 'github.workItem', 'github.workItemDetails',
     'worktree.list', 'worktree.show', 'worktree.createStatus',
-    'terminal.list', 'terminal.show', 'terminal.read',
+    'terminal.list', 'terminal.show', 'terminal.read', 'terminal.agentStatus',
 })
+
+# Bound on the read-only observation that follows a create carrying a startup prompt.
+# The window has to outlast an agent TUI starting, not just a write: the incident this
+# check exists for showed a healthy TUI and an empty composer after ~10s of wrapper noise.
+DEFAULT_DELIVERY_TIMEOUT = 120.0
+DEFAULT_DELIVERY_POLL = 2.0
+DEFAULT_STATUS_TIMEOUT = 30.0
 CREATE_FIELDS = frozenset({
     'repo', 'name', 'baseBranch', 'linkedIssue', 'linkedWorkItem',
     'linkedTaskSourceContext', 'startupAgent', 'startupPrompt',
@@ -33,6 +43,17 @@ CREATE_FIELDS = frozenset({
 class AgentNotStarted(RpcError):
     """A create succeeded without the requested agent: half success, never a result."""
     code = 'agent_not_started'
+
+
+class LaunchUnconfirmed(RpcError):
+    """The agent started but its session never showed the task arriving.
+
+    The error carries the observation receipt, so the caller reports what was seen
+    (status reads, whether the agent ran, whether the pane showed shell noise)
+    instead of guessing. Nothing is resent: a retry would duplicate a brief that
+    may still be delivered late, and the native receipt is already recorded.
+    """
+    code = 'launch_unconfirmed'
 
 
 def require(condition, message):
@@ -88,6 +109,22 @@ def validate(method, params):
         # Canonical path/tree/cone checks remain the server's job, not a second Git implementation.
 
 
+def agent_handle_from(response):
+    """The launched agent's terminal handle, read the way `require_agent_started` does."""
+    result = response.get('result') if isinstance(response, dict) else None
+    if not isinstance(result, dict):
+        return None
+    handle = result.get('agentTerminalHandle')
+    if isinstance(handle, str) and handle.strip():
+        return handle
+    terminal = result.get('startupTerminal')
+    if isinstance(terminal, dict):
+        handle = terminal.get('handle')
+        if isinstance(handle, str) and handle.strip():
+            return handle
+    return None
+
+
 def require_agent_started(params, response):
     """Return the agent handle only when the receipt proves the requested agent started.
 
@@ -108,10 +145,8 @@ def require_agent_started(params, response):
     terminal = result.get('startupTerminal')
     if isinstance(terminal, dict) and terminal.get('spawned') is False:
         refuse('startup_terminal_not_spawned')
-    handle = result.get('agentTerminalHandle')
-    if not (isinstance(handle, str) and handle.strip()):
-        handle = terminal.get('handle') if isinstance(terminal, dict) else None
-    if not (isinstance(handle, str) and handle.strip()):
+    handle = agent_handle_from(response)
+    if handle is None:
         refuse('no_agent_terminal_handle')
     # Fail closed on a missing identity: an unverifiable agent is not a started agent.
     created = worktree.get('createdWithAgent')
@@ -120,6 +155,74 @@ def require_agent_started(params, response):
     if created != params['startupAgent']:
         refuse('agent_identity_mismatch')
     return handle
+
+
+def read_agent_status(args, handle, transport=call):
+    """One read-only `terminal.agentStatus` row, or a refusal.
+
+    The read is bounded by its own timeout so a hung status query cannot consume the
+    whole observation window. A read that fails proves nothing and never counts as a
+    turn.
+    """
+    response = transport(args.metadata, args.runtime_id, 'terminal.agentStatus',
+                         {'terminal': handle}, args.status_timeout)
+    require(isinstance(response, dict) and response.get('ok') is not False,
+            'agent_status_read_refused')
+    result = response.get('result')
+    require(isinstance(result, dict) and isinstance(result.get('agentStatus'), dict),
+            'agent_status_missing')
+    status = result['agentStatus']
+    reported = status.get('handle')
+    require(reported is None or reported == handle, 'agent_status_handle_mismatch')
+    return {'isRunningAgent': status.get('isRunningAgent'), 'status': status.get('status')}
+
+
+def read_launch_output(args, handle, transport=call):
+    """The pane's tail, read only to classify shell-compatibility noise.
+
+    Failure is not an error: this text refines a negative verdict, it never creates one.
+    """
+    try:
+        response = transport(args.metadata, args.runtime_id, 'terminal.read',
+                             {'terminal': handle, 'limit': 400}, args.status_timeout)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(response, dict) or response.get('ok') is False:
+        return None
+    result = response.get('result')
+    terminal = result.get('terminal') if isinstance(result, dict) else None
+    tail = terminal.get('tail') if isinstance(terminal, dict) else None
+    if not isinstance(tail, list) or not all(isinstance(line, str) for line in tail):
+        return None
+    return '\n'.join(tail)
+
+
+def confirm_delivery(args, params, response, transport=call, clock=time.monotonic,
+                     sleep=time.sleep):
+    """Prove the brief entered the launched session, or refuse to call it a start.
+
+    The create receipt is not enough: `agentTerminalHandle` and `createdWithAgent`
+    prove a process, and issue #88's wrapper proved nothing about the prompt. So the
+    observation asks the only available read-only question — did this pane's agent
+    publish a turn after the launch — and reports `launch_unconfirmed` when the answer
+    is no. It never resends the prompt and never reopens the agent.
+    """
+    handle = agent_handle_from(response)
+    require(handle is not None, 'no_agent_terminal_handle')
+    receipt = launch_delivery.confirm(
+        read_status=lambda: read_agent_status(args, handle, transport),
+        timeout=args.delivery_timeout,
+        poll=args.delivery_poll,
+        agent_handle=handle,
+        clock=clock,
+        sleep=sleep,
+    )
+    if receipt['verdict'] == launch_delivery.STARTED:
+        return receipt
+    receipt['evidence']['launchOutputClass'] = launch_delivery.classify_launch_output(
+        read_launch_output(args, handle, transport))
+    raise LaunchUnconfirmed(
+        'launch_unconfirmed: ' + launch_delivery.describe(receipt), details=receipt)
 
 
 def intent_path(state_dir, runtime_id, params):
@@ -182,6 +285,21 @@ def invoke(args, params, transport=call):
     return response
 
 
+def record_evidence(path, value):
+    """Write one evidence file durably (0600, file and directory synced).
+
+    Unlike the intent it belongs to, this one may be rewritten: a resumed inspection
+    legitimately produces a second observation of the same launch.
+    """
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as stream:
+        json.dump(value, stream, ensure_ascii=False)
+        stream.write('\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    sync_directory(path.parent)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--metadata', required=True, help='Explicit owner profile orca-runtime.json; never print it')
@@ -191,19 +309,47 @@ def main():
     parser.add_argument('--timeout', type=float, default=60)
     parser.add_argument('--execute', action='store_true')
     parser.add_argument('--state-dir', help='Private, persistent, shared across invocations of this launcher')
+    parser.add_argument('--delivery-timeout', type=float, default=DEFAULT_DELIVERY_TIMEOUT,
+                        help='Read-only window for observing that the brief started a turn')
+    parser.add_argument('--delivery-poll', type=float, default=DEFAULT_DELIVERY_POLL,
+                        help='Seconds between agent-status reads inside that window')
+    parser.add_argument('--status-timeout', type=float, default=DEFAULT_STATUS_TIMEOUT,
+                        help='Per-read timeout for one agent-status/pane read')
     args = parser.parse_args()
+    params = None
     try:
         require(0 < args.timeout <= 600, 'invalid_timeout')
-        result = invoke(args, json.loads(Path(args.params_file).read_text()))
+        require(0 < args.delivery_timeout <= 3600, 'invalid_delivery_timeout')
+        require(0 < args.delivery_poll <= 300, 'invalid_delivery_poll')
+        require(0 < args.status_timeout <= 600, 'invalid_status_timeout')
+        params = json.loads(Path(args.params_file).read_text())
+        result = invoke(args, params)
+        if args.method == 'worktree.create' and args.execute and result.get('ok') is not False:
+            # Judged after the receipt is recorded, so a negative verdict keeps its evidence
+            # instead of becoming an unrecorded failure. Nothing is resent from here.
+            delivery = confirm_delivery(args, params, result)
+            result = {**result, 'delivery': delivery}
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result.get('ok', True) else 1
     except (OSError, ValueError, TypeError, KeyError) as error:
         # Never dump metadata/request/credentials in a traceback. Native failures are returned above.
         message = str(error) if isinstance(error, (RpcError, OSError)) else type(error).__name__
         code = getattr(error, 'code', None) or type(error).__name__
-        print(json.dumps({'ok': False, 'error': {'code': code, 'message': message},
-                          'recovery': 'Stop. If executing, inspect the retained intent and native state; do not resubmit.'}),
-              file=sys.stderr)
+        details = getattr(error, 'details', None)
+        if isinstance(error, LaunchUnconfirmed) and args.state_dir and params is not None:
+            # The verdict is evidence of a real launch; keep it beside the intent it judged.
+            try:
+                root = Path(args.state_dir).resolve()
+                record_evidence(intent_path(root, args.runtime_id, params).with_suffix('.delivery.json'),
+                                details)
+            except OSError:
+                # A failed evidence write must not replace the verdict it was recording.
+                pass
+        output = {'ok': False, 'error': {'code': code, 'message': message},
+                  'recovery': 'Stop. If executing, inspect the retained intent and native state; do not resubmit.'}
+        if details is not None:
+            output['error']['details'] = details
+        print(json.dumps(output, ensure_ascii=False), file=sys.stderr)
         return 1
 
 

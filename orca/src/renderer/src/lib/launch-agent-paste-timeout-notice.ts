@@ -8,8 +8,9 @@ import type { AgentPasteFailureReason } from '@/lib/agent-paste-draft'
 
 export type AgentPromptDeliveryFailureReason =
   | AgentPasteFailureReason
+  | { reason: 'paste-unbound' }
   | { reason: 'observed-no-turn' }
-  | { reason: 'route-unreported'; cause?: AgentPasteFailureReason }
+  | { reason: 'route-unreported'; cause?: AgentPromptDeliveryFailureReason }
 
 export function describeAgentPromptDeliveryFailure(
   failure: AgentPromptDeliveryFailureReason,
@@ -37,6 +38,14 @@ export function describeAgentPromptDeliveryFailure(
           expectedProcess: failure.expectedProcess,
           foregroundProcess: failure.foregroundProcess
         }
+      )
+    case 'paste-unbound':
+      // Why not the `no-pty` copy: the host already created the session. What is missing is the
+      // client-side endpoint for the instruction, so the agent is up and waiting, not absent.
+      return translate(
+        'components.agentSessionContinuation.deliveryPasteUnbound',
+        '{{agent}} started in a new session, but Orca could not deliver the instruction to its input. Open the session, choose Copy prompt, paste it into the input, and press Enter once.',
+        { agent: agentLabel }
       )
     case 'observed-no-turn':
       return translate(

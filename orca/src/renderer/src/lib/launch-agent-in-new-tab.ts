@@ -10,6 +10,7 @@ import { persistAgentLaunchTabOrder } from '@/lib/launch-agent-tab-order'
 import { tuiAgentToAgentKind } from '@/lib/telemetry'
 import { createPasteReadinessTimeoutNotice } from '@/lib/launch-agent-paste-timeout-notice'
 import type { AgentPasteFailureReason } from '@/lib/agent-paste-draft'
+import type { AgentPromptDeliveryFailureReason } from '@/lib/launch-agent-paste-timeout-notice'
 import {
   deliverLaunchPromptToAgentTab,
   seedNativeChatLaunchDraftForAgentTab
@@ -106,7 +107,7 @@ export type LaunchAgentInNewTabResult = {
   promptDeliveryResult?: Promise<{
     delivered: boolean
     failureNotified: boolean
-    failureReason?: AgentPasteFailureReason
+    failureReason?: AgentPromptDeliveryFailureReason
     routeUnreported?: boolean
   }>
   /** Structured route only: what the launch did once it settled. The call stays synchronous. */

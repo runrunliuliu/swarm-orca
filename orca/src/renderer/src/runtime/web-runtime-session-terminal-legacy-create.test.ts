@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createWebRuntimeSessionTerminal } from './web-runtime-session'
+import {
+  createWebRuntimeSessionTerminal,
+  refreshWebRuntimeSessionTabsSnapshot
+} from './web-runtime-session'
 import { resetWebSessionCloseIntentForTests } from './web-session-close-intent'
 import {
   ENVIRONMENT_ID,
@@ -358,6 +361,84 @@ describe('createWebRuntimeSessionTerminal', () => {
       'session.tabs.createTerminal',
       'session.tabs.list'
     ])
+  })
+
+  it('takes a post-create inventory instead of a list that began before the agent create', async () => {
+    // Issue #88, incident shape: activating the workspace starts a `session.tabs.list` that is
+    // still in flight when the delivery create commits. Joining that answer would mirror a
+    // snapshot that cannot contain the new tab, so the launch paste has no PTY to bind to.
+    const hostTabId = 'host-tab-new'
+    const leafId = 'leaf-new'
+    const stale = makeSnapshot()
+    const fresh = makeSnapshot()
+    fresh.tabs = [
+      {
+        type: 'terminal',
+        id: `${hostTabId}::${leafId}`,
+        parentTabId: hostTabId,
+        leafId,
+        title: 'trae',
+        terminal: 'pty-new',
+        status: 'ready',
+        isActive: true
+      }
+    ]
+
+    let listCalls = 0
+    let releaseStale: () => void = () => {}
+    const staleGate = new Promise<void>((resolve) => {
+      releaseStale = resolve
+    })
+    const runtimeCall = vi.fn(async (request: { method: string }) => {
+      if (request.method === 'session.tabs.createTerminal') {
+        return {
+          id: 'create',
+          ok: true,
+          result: {
+            tab: { id: hostTabId, leafId },
+            publicationEpoch: 'epoch-1',
+            snapshotVersion: 2
+          }
+        }
+      }
+      listCalls += 1
+      if (listCalls === 1) {
+        await staleGate
+        return { id: 'list-stale', ok: true, result: stale }
+      }
+      return { id: 'list-fresh', ok: true, result: fresh }
+    })
+    vi.stubGlobal('window', { api: { runtimeEnvironments: { call: runtimeCall } } })
+
+    const activation = refreshWebRuntimeSessionTabsSnapshot(ENVIRONMENT_ID, WORKTREE_ID, {
+      acceptCurrentSnapshot: true
+    })
+    await vi.waitFor(() => expect(listCalls).toBe(1))
+
+    const creation = createWebRuntimeSessionTerminal({
+      worktreeId: WORKTREE_ID,
+      launchAgent: 'trae',
+      command: 'traecli --yolo',
+      preparedAgentCommand: true,
+      activate: true
+    })
+    // The create refresh has entered (its own replay accept ran) while the pre-create list is
+    // still held open: that is the moment the deduped path would join it.
+    await vi.waitFor(() =>
+      expect(mocks.acceptReplayedWebSessionTabsSnapshot).toHaveBeenCalledTimes(2)
+    )
+    releaseStale()
+    await activation
+    await expect(creation).resolves.toEqual({ status: 'created' })
+
+    // Two lists, because a post-create inventory cannot be answered by a request that began
+    // before the create committed; and the snapshot that reaches the mirror is the fresh one.
+    expect(listCalls).toBe(2)
+    expect(mocks.applyWebSessionTabsSnapshot).toHaveBeenLastCalledWith(
+      expect.anything(),
+      fresh,
+      ENVIRONMENT_ID
+    )
   })
 
   it('preserves the opaque legacy resume payload on an old host', async () => {

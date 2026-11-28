@@ -22,11 +22,12 @@ unfalsifiable, so only these count:
 nothing at all, and the command's only escape was a hand-widened run — the unrepeatable
 judgement this tool replaces. It is one hop, like (b), not the closure.
 
-(e) exists because the radius is otherwise a Python import graph, so a *document* looks inert.
-`skills/incident-triage/**` is not inert: `core.test_incident_triage_skill` reads those files by
-path and fails when they drift, so a skill-only diff used to select nothing and exit 2. A path
-the tool cannot see is skipped and reported as skipped, never treated as safe — and an all-skipped
-diff exits 2, so "nothing selected" still cannot read as a pass.
+(e) exists because the radius is otherwise a Python import graph, so a *document* or a test
+*fixture* looks inert. `skills/incident-triage/**` is not inert: `core.test_incident_triage_skill`
+reads those files by path and fails when they drift, so a skill-only diff used to select nothing
+and exit 2; the launch-command wrapper fixtures are read by `core.test_launch_delivery` the same
+way. A path the tool cannot see is skipped and reported as skipped, never treated as safe — and an
+all-skipped diff exits 2, so "nothing selected" still cannot read as a pass.
 
 The transitive closure is excluded on purpose: it is nearly the whole suite, which would turn
 every change into a full run — the behaviour this replaces.
@@ -77,6 +78,8 @@ DOC_ONLY_TESTS: dict[str, str] = {
         "pins skills/incident-triage/** by path; the subject is a document, not a module",
     "core.test_auto_evolve":
         "pins skills/auto-evolve/** by path, including dynamically loaded RPC scripts",
+    "core.test_launch_delivery":
+        "pins skills/auto-evolve/scripts/launch_delivery.py and its wrapper fixtures by path",
 }
 
 # Modules under `tests/` that are code rather than fixtures. They are sources for the same reason
@@ -99,9 +102,13 @@ RUNNER_PATHS: dict[str, tuple[str, ...]] = {
 # path, not by import. Policy rather than measurement, for the same reason as SHARED_MAP: no AST
 # scan can see a document. A prefix that names a module which no longer exists fails closed (the
 # change becomes `unmapped`, exit 2) instead of quietly selecting nothing.
+#
+# Test fixtures are in here too: a fixture is a file a test reads by path, so without a row a diff
+# that changes only the fixture would select nothing (the launch-command wrappers are fixtures).
 PATH_MAP: dict[str, tuple[str, ...]] = {
     "swarm/skills/incident-triage/": ("core.test_incident_triage_skill",),
-    "swarm/skills/auto-evolve/": ("core.test_auto_evolve",),
+    "swarm/skills/auto-evolve/": ("core.test_auto_evolve", "core.test_launch_delivery"),
+    "swarm/tests/fixtures/launch-command/": ("core.test_launch_delivery",),
 }
 
 
@@ -265,12 +272,12 @@ def select(range_spec: str) -> tuple[dict[str, dict[str, str]], list[str], list[
             patterns = RUNNER_PATHS[path.name]
             reasons = {module: "runner" for module in radius.available
                        if policy_matches(module, patterns)}
-        elif str(path).startswith("swarm/tests/"):
-            reasons = radius.tests_for_helper(path)
         elif mapped := path_policy_modules(change):
             # Skill scripts can be loaded by path rather than import. Apply the explicit path
-            # policy before generic Python fallback; a stale mapping still fails closed.
+            # policy before the generic Python/helper fallback; a stale mapping still fails closed.
             reasons = {module: "path" for module in mapped if module in radius.available}
+        elif str(path).startswith("swarm/tests/"):
+            reasons = radius.tests_for_helper(path)
         elif str(path).startswith("swarm/") and path.suffix == ".py" and name in radius.sources:
             reasons = radius.tests_for_source(name)
         elif str(path).startswith("swarm/") and path.suffix == ".py":

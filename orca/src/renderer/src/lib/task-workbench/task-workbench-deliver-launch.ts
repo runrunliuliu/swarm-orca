@@ -13,7 +13,6 @@ import {
   describeAgentPromptDeliveryFailure,
   type AgentPromptDeliveryFailureReason
 } from '@/lib/launch-agent-paste-timeout-notice'
-import type { AgentPasteFailureReason } from '@/lib/agent-paste-draft'
 import {
   TASK_WORKBENCH_DELIVER_SESSION_LABEL,
   isTaskWorkbenchDeliverSessionName
@@ -381,7 +380,7 @@ export async function settleTaskWorkbenchDeliverSettlement(args: {
   promptDeliveryResult?: Promise<{
     delivered: boolean
     failureNotified: boolean
-    failureReason?: AgentPasteFailureReason
+    failureReason?: AgentPromptDeliveryFailureReason
     routeUnreported?: boolean
   }>
   readVerdict: () => AgentPromptSubmissionVerdict | null
@@ -393,7 +392,7 @@ export async function settleTaskWorkbenchDeliverSettlement(args: {
   }
   let delivered: boolean
   let failureNotified: boolean
-  let failureReason: AgentPasteFailureReason | undefined
+  let failureReason: AgentPromptDeliveryFailureReason | undefined
   let routeUnreported: boolean
   try {
     const result = await args.promptDeliveryResult

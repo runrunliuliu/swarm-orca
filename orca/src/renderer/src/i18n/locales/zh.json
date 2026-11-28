@@ -18395,6 +18395,7 @@
       "agentUnavailable": "未在此工作区主机上检测到 {{agent}}。",
       "sent": "已将会话上下文发送到新的 {{agent}} 会话。",
       "deliveryNoPty": "新的 {{agent}} 会话没有可用终端。打开该会话，选择“复制提示”，将内容粘贴到输入框，然后按一次 Enter。",
+      "deliveryPasteUnbound": "{{agent}} 已在新会话中启动，但 Orca 无法把指令写入其输入框。打开该会话，选择“复制提示”，将内容粘贴到输入框，然后按一次 Enter。",
       "deliveryReadyTimeout": "{{agent}} 未进入就绪状态，Orca 也无法核实其进程。打开该会话，选择“复制提示”，将内容粘贴到输入框，然后按一次 Enter。",
       "deliveryProcessMismatch": "{{agent}} 未进入就绪状态：预期进程为 {{expectedProcess}}，实际前台进程为 {{foregroundProcess}}。检查会话或包装脚本，然后选择“复制提示”，手动粘贴并按一次 Enter。",
       "deliveryObservedNoTurn": "Orca 已将上下文写入 {{agent}}，但未观察到新回合。检查该会话；若输入框为空，选择“复制提示”，粘贴内容并按一次 Enter。",

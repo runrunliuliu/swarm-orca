@@ -288,15 +288,21 @@ export async function createWebRuntimeSessionTerminalResult(
       acceptCurrentSnapshot:
         Boolean(createdTabId) && (args.activate !== false || Boolean(placementTabId)),
       // Why: a placement record needs a post-create list; a deduped in-flight one can predate it.
-      ...(placementTabId ? { afterCurrentInFlight: true } : {})
+      // Why an agent create needs it too: the launch paste binds to the PTY this create produced,
+      // and joining an inventory requested before the create committed mirrors no tab/PTY for it
+      // (issue #88) — the paste would then wait on a push that may never arrive.
+      ...(createdTabId && (agent || placementTabId) ? { afterCurrentInFlight: true } : {})
     })
     // §7.12 S5: the host wire carries no tab marker, so it lands on the mirrored
     // local row (the index the workbench reads); later snapshots keep it.
     if (args.quickCommandLabel && createdTabId) {
+      // Why the parent id: the host answers a terminal create with a `tab::leaf` surface id, while
+      // the mirrored row is keyed by the parent tab. Writing the marker under the surface id left
+      // the delivery marker invisible and made a second click start another agent (issue #88).
       useAppStore
         .getState()
         .setTabQuickCommandLabel(
-          toWebTerminalSurfaceTabId(createdTabId),
+          toWebTerminalSurfaceTabId(webTerminalPlacementParentTabId(createdTabId)),
           args.quickCommandLabel
         )
     }
@@ -314,7 +320,13 @@ export async function createWebRuntimeSessionTerminalResult(
     }
     return {
       outcome: { status: 'created' },
-      ...(createdTabId ? { hostTabId: createdTabId } : {}),
+      // Why the parent id: the legacy create answers with a `tab::leaf` surface id, but every
+      // consumer of `hostTabId` (paste target, mirrored marker, native-chat seed) addresses the
+      // host tab the mirror is keyed by. Returning the surface id made the paste look for a PTY
+      // under `web-terminal-<tab>::<leaf>` and never bind the live one (issue #88).
+      ...(createdTabId
+        ? { hostTabId: webTerminalPlacementParentTabId(createdTabId) }
+        : {}),
       ...(createdPromptDelivery ? { promptDelivery: createdPromptDelivery } : {})
     }
   } catch (error) {
@@ -340,7 +352,9 @@ export async function createWebRuntimeSessionTerminalResult(
     // to retry with a new operation ID and can duplicate a fresh agent.
     return {
       outcome: hostCreated ? { status: 'created' } : { status: 'failed', message },
-      ...(createdTabId ? { hostTabId: createdTabId } : {}),
+      ...(createdTabId
+        ? { hostTabId: webTerminalPlacementParentTabId(createdTabId) }
+        : {}),
       ...(createdPromptDelivery ? { promptDelivery: createdPromptDelivery } : {})
     }
   }

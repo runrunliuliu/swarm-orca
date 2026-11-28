@@ -14,7 +14,17 @@ MAX_FRAME = 16 * 1024 * 1024
 
 
 class RpcError(ValueError):
-    pass
+    """A refusal or a failed call.
+
+    `code` and `details` are optional so a caller can name a verdict and carry the
+    evidence that produced it without inventing a second error type per case. Plain
+    refusals keep the historical shape (`RpcError(message)`) unchanged.
+    """
+    code = None
+
+    def __init__(self, message='', details=None):
+        super().__init__(message)
+        self.details = details
 
 
 def read_metadata(path, runtime_id):
