@@ -5,6 +5,7 @@ Pinning one while the process reads the other is a source mismatch, not evidence
 that the active file changed, so the two refusals stay distinguishable offline.
 """
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -61,6 +62,22 @@ class WorkerProfilesPinTests(unittest.TestCase):
         with patch.dict(os.environ, {"SWARM_WORKER_PROFILES": str(self.root / "gone.json")}):
             with self.assertRaisesRegex(ValueError, "worker_profiles_unreadable"):
                 resolve("gpt-5.6-sol", file_ref(PROFILES)["sha256"])
+
+    def test_retired_model_is_gone_and_standard_stays_unreviewed(self):
+        # 2026-11-28 catalog check (issue #18): the Trae catalog no longer serves GPT-5.4,
+        # so the bundled fixture dropped it instead of planning a launch that cannot start.
+        bundled = file_ref(PROFILES)["sha256"]
+        with self.assertRaisesRegex(ValueError, "worker_model_not_in_fixed_profiles"):
+            resolve("gpt-5.4", bundled)
+        _, profile = resolve("gpt-5.6-sol", bundled)
+        self.assertEqual(profile["backend_variant"], "max")
+        # Standard's only reviewed adapter left with that model: it is refused by name for a
+        # live model rather than converted to Max or silently dropped from the launch argv.
+        standard = copy.deepcopy(self.config)
+        standard["profiles"]["gpt-5.6-sol"]["backend_variant"] = "standard"
+        with patch.dict(os.environ, {"SWARM_WORKER_PROFILES": str(self.policy)}):
+            with self.assertRaisesRegex(ValueError, "worker_backend_adapter_unverified"):
+                resolve("gpt-5.6-sol", self.write(standard))
 
     def test_bundled_file_pin_still_rejects_a_real_change(self):
         with tempfile.TemporaryDirectory() as directory:

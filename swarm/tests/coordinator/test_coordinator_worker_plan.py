@@ -254,9 +254,10 @@ class WorkerPlanTests(unittest.TestCase):
                 self.assertEqual(json.loads(output.getvalue())["error"], "file_pin_changed")
 
     def test_model_only_resolves_fixed_profiles_without_mutating_request(self):
+        # Both remaining Trae entries are Max: the retired GPT-5.4 Standard row is gone
+        # (issue #18), and Standard is refused rather than carried by another model.
         for model, effort, backend in (("DeepSeek-V4.1-Flash", None, "max"),
-                                       ("gpt-5.6-sol", "high", "max"),
-                                       ("gpt-5.4", "xhigh", "standard")):
+                                       ("gpt-5.6-sol", "high", "max")):
             request = dict(self.request(), model=model)
             before = copy.deepcopy(request)
             plan = build_plan(request)
@@ -357,6 +358,7 @@ class WorkerPlanTests(unittest.TestCase):
     def test_incomplete_and_unknown_profiles_fail_before_launch(self):
         with patch("subprocess.Popen") as spawn:
             for model, error in (("example-blocked-model", "effort_and_standard"),
+                                 ("gpt-5.4", "not_in_fixed_profiles"),
                                  ("GPT-5.6-Sol", "not_in_fixed_profiles"),
                                  ("other", "not_in_fixed_profiles")):
                 with self.subTest(model=model), self.assertRaisesRegex(ValueError, error):
@@ -390,14 +392,19 @@ class WorkerPlanTests(unittest.TestCase):
                 changed = copy.deepcopy(original)
                 changed["profiles"]["gpt-5.6-sol"].update(changes)
                 variants.append(changed)
-            changed = copy.deepcopy(original)
-            changed["profiles"]["gpt-5.6-sol"]["backend_variant"] = "standard"
-            variants.append(changed)
             for catalog in variants:
                 profile_path.write_text(json.dumps(catalog))
                 with patch("coordinator_worker_profiles.PROFILES", profile_path):
                     with self.subTest(catalog=catalog), self.assertRaises(ValueError):
                         build_plan(dict(self.request(), profiles_sha256=file_ref(profile_path)["sha256"]))
+            # Standard has no reviewed adapter after GPT-5.4 left the catalog, so a profile
+            # declaring it is refused by name instead of being rewritten to Max.
+            changed = copy.deepcopy(original)
+            changed["profiles"]["gpt-5.6-sol"]["backend_variant"] = "standard"
+            profile_path.write_text(json.dumps(changed))
+            with patch("coordinator_worker_profiles.PROFILES", profile_path):
+                with self.assertRaisesRegex(ValueError, "worker_backend_adapter_unverified"):
+                    build_plan(dict(self.request(), profiles_sha256=file_ref(profile_path)["sha256"]))
             profile_path.write_text('{"schema_version":1,"schema_version":1}')
             with patch("coordinator_worker_profiles.PROFILES", profile_path):
                 with self.assertRaisesRegex(ValueError, "duplicate_json_key"):

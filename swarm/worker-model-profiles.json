@@ -14,12 +14,6 @@
       "backend_variant": "max",
       "blocked_reason": null
     },
-    "gpt-5.4": {
-      "agent": "trae",
-      "effort": "xhigh",
-      "backend_variant": "standard",
-      "blocked_reason": null
-    },
     "example-pi-model": {
       "agent": "pi",
       "effort": null,
