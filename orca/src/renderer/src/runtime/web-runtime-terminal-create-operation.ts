@@ -288,7 +288,10 @@ export async function createWebRuntimeSessionTerminalResult(
       acceptCurrentSnapshot:
         Boolean(createdTabId) && (args.activate !== false || Boolean(placementTabId)),
       // Why: a placement record needs a post-create list; a deduped in-flight one can predate it.
-      ...(placementTabId ? { afterCurrentInFlight: true } : {})
+      // Why an agent create needs it too: the launch paste binds to the PTY this create produced,
+      // and joining an inventory requested before the create committed mirrors no tab/PTY for it
+      // (issue #88) — the paste would then wait on a push that may never arrive.
+      ...(createdTabId && (agent || placementTabId) ? { afterCurrentInFlight: true } : {})
     })
     // §7.12 S5: the host wire carries no tab marker, so it lands on the mirrored
     // local row (the index the workbench reads); later snapshots keep it.

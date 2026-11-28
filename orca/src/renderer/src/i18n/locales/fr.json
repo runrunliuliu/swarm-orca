@@ -18223,6 +18223,7 @@
       "agentUnavailable": "{{agent}} n'a pas été détecté sur cet hôte d'espace de travail.",
       "sent": "Contexte de session envoyé à {{agent}} dans une nouvelle session.",
       "deliveryNoPty": "Aucun terminal n'est devenu disponible pour la nouvelle session {{agent}}. Ouvrez la session, choisissez Copier le prompt, collez-le dans la zone de saisie, puis appuyez une fois sur Entrée.",
+      "deliveryPasteUnbound": "{{agent}} a démarré dans une nouvelle session, mais Orca n'a pas pu déposer l'instruction dans sa zone de saisie. Ouvrez la session, choisissez Copier le prompt, collez-le dans la zone de saisie, puis appuyez une fois sur Entrée.",
       "deliveryReadyTimeout": "{{agent}} n'est pas devenu prêt et Orca n'a pas pu vérifier son processus. Ouvrez la session, choisissez Copier le prompt, collez-le dans la zone de saisie, puis appuyez une fois sur Entrée.",
       "deliveryProcessMismatch": "{{agent}} n'est pas devenu prêt : le processus attendu était {{expectedProcess}}, mais {{foregroundProcess}} a été trouvé. Vérifiez la session ou le wrapper, choisissez Copier le prompt, collez le contexte, puis appuyez une fois sur Entrée.",
       "deliveryObservedNoTurn": "Orca a écrit le contexte dans {{agent}}, mais n'a observé aucun nouveau tour. Vérifiez la session ; si la zone de saisie est vide, choisissez Copier le prompt, collez-le, puis appuyez une fois sur Entrée.",

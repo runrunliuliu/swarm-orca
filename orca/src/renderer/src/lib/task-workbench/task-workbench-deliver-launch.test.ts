@@ -446,6 +446,7 @@ describe('delivery settlement (issue #60)', () => {
       failureNotified: boolean
       failureReason?:
         | { reason: 'no-pty' }
+        | { reason: 'paste-unbound' }
         | { reason: 'ready-timeout'; expectedProcess?: string }
         | {
             reason: 'process-mismatch'
@@ -563,6 +564,38 @@ describe('delivery settlement (issue #60)', () => {
     })
     // F6: one sentence, one surface — the readiness toast already said it.
     expect(mocks.toastError).not.toHaveBeenCalled()
+  })
+
+  // Issue #88: the host created the agent session, but this client had no bound PTY to paste
+  // into. "No terminal became available" is false there, and it sent the reader looking for a
+  // launch failure instead of repairing an instruction that never left Orca.
+  it('says the session started when only the paste endpoint was missing', async () => {
+    const result = launchWithDelivery({
+      delivery: {
+        delivered: false,
+        failureNotified: false,
+        failureReason: { reason: 'paste-unbound' },
+        routeUnreported: true
+      }
+    })
+
+    await expect(settled(result)).resolves.toEqual({
+      state: 'not-delivered',
+      reason: { reason: 'route-unreported', cause: { reason: 'paste-unbound' } },
+      alreadyNotified: false
+    })
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+    const [message, options] = mocks.toastError.mock.calls[0] as [
+      string,
+      { action: { label: string } }
+    ]
+    expect(message).not.toContain('No terminal became available')
+    expect(message).toContain('started in a new session')
+    expect(message).toContain('could not deliver the instruction')
+    expect(message).toContain('press Enter once')
+    expect(options.action.label).toBe('Copy prompt')
+    // Recovery stays manual: one launch, one paste attempt, no second agent.
+    expect(mocks.launchAgentInNewTab).toHaveBeenCalledTimes(1)
   })
 
   it('treats a route that reports nothing as unreported rather than as a failure', async () => {

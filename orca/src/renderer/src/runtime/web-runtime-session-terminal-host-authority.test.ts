@@ -970,6 +970,47 @@ describe('createWebRuntimeSessionTerminal', () => {
     })
   })
 
+  it('does not claim no terminal existed when the host created the session but paste had no PTY', async () => {
+    // Issue #88: the host accepted the create, so a client-side "no PTY to paste into" is not
+    // "no terminal became available" — the session exists on the host, unbound to this client.
+    const runtimeCall = vi.fn(async (request: { method: string }) => {
+      if (request.method === 'session.tabs.createTerminal') {
+        return {
+          id: 'legacy-create',
+          ok: true,
+          result: { tab: { id: 'host-tab-trae', leafId: FOCUS_LEAF_ID } }
+        }
+      }
+      return { id: 'list', ok: true, result: makeSnapshot() }
+    })
+    vi.stubGlobal('window', {
+      api: { runtimeEnvironments: { call: runtimeCall } }
+    })
+    mocks.deliverLaunchPromptToAgentTab.mockImplementation(
+      async (deliveryArgs: { onTimeout?: (reason: { reason: 'no-pty' }) => void }) => {
+        deliveryArgs.onTimeout?.({ reason: 'no-pty' })
+        return false
+      }
+    )
+
+    await expect(
+      createWebRuntimeAgentSessionTerminal({
+        worktreeId: WORKTREE_ID,
+        agentSessionKind: 'fresh',
+        agent: 'trae',
+        command: 'traecli --yolo',
+        preparedAgentCommand: true,
+        promptAfterReady: 'deliver the task',
+        submitPrompt: true,
+        forcePromptPaste: true
+      })
+    ).resolves.toEqual({
+      outcome: { status: 'created' },
+      promptDelivered: false,
+      failureReason: { reason: 'paste-unbound' }
+    })
+  })
+
   it('falls back to one legacy create when the host rejects a live-PTY adapter before spawn', async () => {
     const runtimeCall = vi.fn(async (request: { method: string }) => {
       if (request.method === 'status.get') {

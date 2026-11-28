@@ -1333,6 +1333,67 @@ launch-time paste 用的是通用的 8s spawn 判定（"8s 没有 PTY 就当启�
   事件证据，本次证明的是「不会把未确认说成已送达，也不会重发 Enter」。
 - 环境侧的 Trae 启动包装内容仍属私有配置（plan §10.3），本仓库只保证它不会被拆开送。
 
+#### 7.12.5 paired-host 交付的首次真机失败：会话建好了，指令没绑定（issue #88，2026-11-28）
+
+§7.12.4 的结论是在**同一个 app**（本机 client + 本机 host）里验证的。第一次真实的 paired-host
+交付（桌面客户端 → 远程 runtime）暴露了第三种失败：**host 的 agent 已经起来，客户端却从头到尾没有写入
+一个字节的 launch paste**。它与命令归属（#60）和就绪判据（#82）都不是同一处。
+
+**只读证据（主机侧，不含私有身份）**：
+
+- 会话由 `startup-command-delivery` 建立，启动命令是**客户端自己的 Trae override wrapper**（`sh -c '…exec
+traecli "$@"' … --yolo`，客户端带 command override 所以按 #60 走 `client-prepared` / legacy create）。
+  命令长度约 1 KB，但**不含交付指令**。
+- host PTY 的输出里 bracketed-paste 起始标记出现 **0 次**；会话历史与 screen 都没有指令，输入框为空。
+- host 侧 PTY 仍然健康：`terminal.inspectProcess` 报 `traecli`；`terminal.agentStatus` 报 `isRunningAgent:
+true` 但 `status: null`（这个 host 上 Trae 不发布 turn 状态）。
+- 屏幕上两行 `shopt` / `bad substitution` 来自用户 `~/.zshrc` 在 zsh 里 source bash-only 脚本，是噪声，
+  与送达无因果关系。
+
+**机制（模型化后由测试复现）**：交付入口先 `activateAndRevealWorktree`，它 fire-and-forget 地调用
+`activateWebRuntimeSessionWorktree`，后者在 `worktree.activate` 之后发起一次 `session.tabs.list`。交付的
+create 紧接着开始；create 完成后 `createWebRuntimeSessionTerminalResult` 只在**请求了 placement** 时才用
+`listRemoteRuntimeSessionTabsAfterCurrentInFlight`，否则用 `listRemoteRuntimeSessionTabsDeduped`，于是可能
+**join 一条 create 之前就发出的 list**。那条回答不可能包含新 tab/PTY，镜像里没有可粘贴的 PTY；paste 只能
+等推送，而推送在这次会话里没有及时到达，`LAUNCH_PTY_SPAWN_TIMEOUT_MS`（30s）耗尽后按 `no-pty` 失败。
+按当时的文案，客户端弹的是「No terminal became available for the new <agent> session…」——host 上终端明明
+存在，这句话是假的。
+
+| 片 | 改动 | 位置 |
+| --- | --- | --- |
+| 快照顺序 | agent create（不只是 placement create）一律取 **post-create** 列表：`afterCurrentInFlight` 现在覆盖 `createdTabId && (agent \|\| placementTabId)` | `runtime/web-runtime-terminal-create-operation.ts` |
+| 失败面 | 只有 host 已建出 tab 之后才会走到这条 paste；因此这里的 `no-pty` 重命名为 `paste-unbound`，不再声称「没有终端」 | `runtime/web-runtime-terminal-creation.ts` |
+| 文案 | 新增 `components.agentSessionContinuation.deliveryPasteUnbound`（六个 locale）：**agent 已启动、指令未送达**，保留 Copy prompt 动作；本地路由的 `no-pty` 文案不变 | `lib/launch-agent-paste-timeout-notice.ts`、`i18n/locales/*.json` |
+
+**已执行**（借同一基线工作树的依赖树，未在本工作树安装；`--maxWorkers=2`）：
+
+- `runtime/web-runtime-session-terminal-legacy-create.test.ts`（11 用例）：新增用例先红后绿，钉住
+  「pre-create list 在 create 期间仍未结算 → create 后必须再发一次 list，且应用的是含新 tab 的 fresh 快照」；
+- `runtime/web-runtime-session-terminal-host-authority.test.ts`（26 用例）：host create 成功、paste 没有 PTY
+  时返回 `{reason:'paste-unbound'}`（改前为 `no-pty`）；
+- `lib/task-workbench/task-workbench-deliver-launch.test.ts`（37 用例）：settlement 为
+  `not-delivered` + `route-unreported{ cause: paste-unbound }`，toast 文案含「started in a new session /
+could not deliver the instruction」、**不含**「No terminal became available」，且带 Copy prompt；
+- 相邻 12 个测试文件 198 用例：除一个**基线既有**失败（`agent-paste-draft-readiness-budget.test.ts`
+  › *flags a blind paste when only the opencode process…*，在未改动的基线提交上同样失败）外全绿；
+  扩大到 57 个 launch/task-workbench/web-session 测试文件后为 1046 用例 / 1045 通过，失败的仍是这一条；
+  `src/renderer/src/i18n` 21/22 文件通过，失败的是**基线既有**的 `incident-locale-parity.test.ts`
+  （缺的 3 个键属 incident 命名空间，与本改动无关，在未改动的基线提交上同样失败）；
+- `tsc --noEmit -p config/tsconfig.tc.web.json`、`-p config/tsconfig.node.json` 均退出 0；
+- `node config/scripts/verify-localization-catalog.mjs` 退出 0；swarm 侧 `tests/run_blast.sh --range HEAD`
+  选中 0/91 模块（本次只改设计与 `orca/`，改后的 blast 不扫描这些路径），补跑
+  `tests/run_offline.sh --modules core.test_launch_delivery core.test_auto_evolve --jobs 1` → 55 用例，TARGETED OK。
+
+**仍未证明**：
+
+- 没有在真实 paired-host 上重跑这次交付（需要另一次授权的真机交付），因此「改后指令会到达」只在模型层
+  由 create→list→mirror→paste 的链路证明。
+- 事发时客户端实际走的就是这条 `no-pty` 分支：证据是「host 会话存在 + PTY 全程没有 paste 字节 + 镜像未绑定」，
+  但没能读回那次客户端的 toast 记录；上面的文案是由复现该分支的测试推出来的，不是从真机截图抄来的。
+- 新的 post-create list 仍可能返回「tab 已建、terminal 尚未 ready」；那时镜像有行但没有 PTY，交付依然依赖
+  后续推送，只是失败面现在说的是真话。**host-owned 投递**（让 host 自己把指令写进 PTY）没有在本轮重做。
+- 本次没有改 wire 形状、没有重发 Enter、没有重开 agent、没有动用户的 Settings 或部署。
+
 ### 7.13 版面收口（2026-11-26，设计稿，未实现）
 
 §7.12 之后 `Orca` tab 的功能已齐（工作区、Agent 行、用量、交付证据），但版面仍是 P1 定下的固定双列。
