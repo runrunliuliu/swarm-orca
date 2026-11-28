@@ -14,7 +14,6 @@ MODE_SINGLE = 'single'
 MODE_SWARM = 'swarm'
 MODE_BLOCKED = 'blocked'
 
-DEFAULT_MAX_WORKERS = 4
 MAX_MAX_WORKERS = 1000
 UNLIMITED_BUDGET = 'unlimited'
 SWARM_COORDINATOR_SKILL_PATH = 'swarm/skills/swarm-orchestration/SKILL.md'
@@ -66,7 +65,9 @@ def decide_launch_mode(
     """Return {mode, reason, signals, max_workers, policy}.
 
     Order matters: an out-of-scope task blocks first, a single check settles next, then
-    positive signals require both authorization and a complete unattended policy.
+    positive signals require both authorization and a complete unattended policy. Nothing is
+    defaulted except what the caller passes: a missing max_workers or budget is a named gap,
+    never 4 and never "unlimited".
     """
     facts = facts or {}
     authorization = authorization or {}
@@ -89,8 +90,14 @@ def decide_launch_mode(
         return base
     if not _flag(authorization, 'allows_swarm'):
         return {**base, 'reason': 'swarm signal present but swarm is not authorized'}
-    max_workers = parse_max_workers(authorization.get('max_workers', DEFAULT_MAX_WORKERS))
+    raw_max_workers = authorization.get('max_workers')
+    max_workers = parse_max_workers(raw_max_workers)
     if max_workers is None:
+        if raw_max_workers is None:
+            return _blocked(
+                base,
+                'max_workers authorization is missing; the user must state it (1-1000)',
+            )
         return _blocked(base, 'max_workers is not a whole number from 1 to 1000')
     budget = authorization.get('budget')
     if budget is None or budget == '':
@@ -122,7 +129,7 @@ def build_swarm_prompt(
     issue_url: str,
     repo_path: Optional[str] = None,
     base_ref: Optional[str] = None,
-    max_workers: Any = DEFAULT_MAX_WORKERS,
+    max_workers: Any = None,
     budget: Any = UNLIMITED_BUDGET,
     write_scope: str = 'worktree',
     merge_deploy: bool = False,
@@ -136,6 +143,8 @@ def build_swarm_prompt(
     if not isinstance(issue_url, str) or not issue_url.strip():
         raise ValueError('issue_url is required for a swarm prompt')
     workers = parse_max_workers(max_workers)
+    if max_workers is None:
+        raise ValueError('max_workers is required for a swarm prompt (1-1000)')
     if workers is None:
         raise ValueError('max_workers must be a whole number from 1 to 1000')
     if not _valid_budget(budget):

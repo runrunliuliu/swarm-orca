@@ -18,6 +18,12 @@ This skill has two purposes. Read the entry in full either way; only purpose 2 p
    require a worktree or `max_workers`. The exemption covers execution-preparation requirements
    only: user limits, applicable workspace rules, read-only boundaries and existing permission
    constraints still apply. Protocol: [discussion](references/discussion.md).
+
+   Purpose 1 answers "should several agents **argue** about this decision". It does not answer
+   "should this execution work be split into a supervised swarm": that shape decision belongs to the
+   entry that launches the work and is made by its own fixed verdict table (for the issue-driven
+   entry, [auto-evolve](../auto-evolve/SKILL.md)). This skill owns the authorized preparation and the
+   run once a shape exists. The two verdicts are independent and neither authorizes the other.
 2. **Supervised execution preparation** — everything else in this file and every existing startup,
    identity, concurrency and lifecycle requirement applies.
 
@@ -91,7 +97,8 @@ Read [configuration](../../configuration.md) and obtain task-approved, explicit 
 - objective, acceptance criteria, target runtime/repository/worktree/host and source baseline;
 - write ownership, permitted operations, budgets, deadline and bounded failure recovery policy;
 - a positive `max_workers`: maximum concurrent Workers excluding the Coordinator, including
-  reviewers, integrators and nested/remote Workers; it is not a cumulative-start limit;
+  reviewers, integrators and nested/remote Workers; it is not a cumulative-start limit. Never
+  default it: an entry that picks the launch shape reports the gap until the user states the number;
 - Coordinator model/runtime configuration and applicable Worker profiles, with reviewed paths/hashes;
 - evidence/archive and ledger directories, and a supported usage/session-binding method;
 - target repository instructions and domain role skills, including hidden skill directories.

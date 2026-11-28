@@ -551,9 +551,8 @@ class AutoEvolveLaunchModeTests(unittest.TestCase):
         self.assertEqual(verdict['reason'], 'swarm signal present but swarm is not authorized')
         self.assertEqual(verdict['signals'], ['requires_parallel_roles'])
 
-    def test_complete_policy_selects_swarm_with_default_workers(self):
+    def test_complete_policy_selects_swarm(self):
         authorization = swarm_authorization()
-        authorization.pop('max_workers')
         verdict = self.decide(swarm_facts(requires_parallel_roles=True), authorization)
         self.assertEqual(verdict['mode'], 'swarm')
         self.assertEqual(verdict['max_workers'], 4)
@@ -562,6 +561,17 @@ class AutoEvolveLaunchModeTests(unittest.TestCase):
             verdict['policy'],
             {'budget': 'unlimited', 'write_scope': 'worktree', 'merge_deploy': False},
         )
+
+    def test_missing_max_workers_blocks_instead_of_defaulting(self):
+        authorization = swarm_authorization()
+        authorization.pop('max_workers')
+        verdict = self.decide(swarm_facts(requires_parallel_roles=True), authorization)
+        self.assertEqual(verdict['mode'], 'blocked')
+        self.assertEqual(
+            verdict['reason'],
+            'max_workers authorization is missing; the user must state it (1-1000)',
+        )
+        self.assertIsNone(verdict['max_workers'])
 
     def test_numeric_budget_and_string_workers(self):
         verdict = self.decide(
@@ -636,6 +646,7 @@ class AutoEvolveLaunchModeTests(unittest.TestCase):
             issue_url='https://github.com/example/project/issues/87',
             repo_path='/workspace/swarm-orca',
             base_ref='a' * 40,
+            max_workers=4,
         )
         self.assertIn('https://github.com/example/project/issues/87', prompt)
         self.assertIn('max_workers=4', prompt)
@@ -648,7 +659,8 @@ class AutoEvolveLaunchModeTests(unittest.TestCase):
 
     def test_prompt_never_widens_authority(self):
         cases = [
-            {'issue_url': ''},
+            {'issue_url': '', 'max_workers': 4},
+            {'issue_url': 'https://github.com/e/p/issues/1', 'max_workers': None},
             {'issue_url': 'https://github.com/e/p/issues/1', 'max_workers': 0},
             {'issue_url': 'https://github.com/e/p/issues/1', 'max_workers': True},
             {'issue_url': 'https://github.com/e/p/issues/1', 'budget': 0},

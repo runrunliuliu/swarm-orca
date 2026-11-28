@@ -14,6 +14,12 @@ not a new scheduling identity.
 Settle the question with one agent, one check, or one small experiment whenever that is enough. The
 eligibility judgement starts no execution flow; it only returns a verdict and the missing inputs.
 
+This section governs **deliberation** only. Whether execution work should be split into a supervised
+swarm is a different question, decided by the entry that launches the work with its own verdict
+table ([auto-evolve](../../auto-evolve/SKILL.md)); a debate disqualifier such as "a mechanical
+migration" says nobody needs to argue, not that the migration must be split across several Workers.
+Neither verdict authorizes the other.
+
 Disqualifiers — any one ends it:
 
 - one verification settles it (test, command, authoritative document, log);

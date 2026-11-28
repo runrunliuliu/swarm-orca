@@ -99,7 +99,8 @@ python3 "$SKILL_DIR/scripts/launch_mode.py" \
   --authorization-file "$PRIVATE_DIR/launch-authorization.json"
 ```
 
-事实文件示例（字段来自第 3 步核验，不是推断；`base_ref` 用完整 40 位 SHA）：
+事实文件示例（字段来自第 3 步核验，不是推断；`base_ref` 用完整 40 位 SHA；三个信号键各自的
+判定条件与反例见 `SKILL.md` 的“什么算适合 swarm”，读不到证据就填 `false`）：
 
 ```json
 {"issue_url":"https://github.com/<owner>/<repository>/issues/123",
@@ -108,7 +109,8 @@ python3 "$SKILL_DIR/scripts/launch_mode.py" \
  "single_check_suffices":false,"needs_deploy_or_merge":false}
 ```
 
-授权文件示例（来自用户原始授权；`budget` 只能是 `"unlimited"` 或正数）：
+授权文件示例（来自用户原始授权；`budget` 只能是 `"unlimited"` 或正数；`max_workers` 必须由
+用户显式给出，本文件不提供默认值）：
 
 ```json
 {"allows_swarm":true,"max_workers":4,"budget":"unlimited",
@@ -118,9 +120,10 @@ python3 "$SKILL_DIR/scripts/launch_mode.py" \
 输出 `{decision, prompt}`：`decision.mode` 为 `single|swarm|blocked`；`swarm` 时 `prompt` 就是
 `worktree.create` 的 `startupPrompt`，`blocked` 时 `prompt` 为 `null` 且 `reason` 说明缺口。
 swarm **不新增** `worktree.create` 字段：`startupAgent` 仍用已批准的 Coordinator agent，swarm
-语义完全由该 prompt 承载，Coordinator 再按 swarm-orchestration 展开。`max_workers` 缺省 4，
-允许 1–1000；缺失/非法预算、`write_scope` 非 `worktree`、`merge_deploy` 非显式 `false`、缺少
-issue URL 或 `max_workers` 越界都判 `blocked`，不猜默认。`single` 用原开发 prompt。
+语义完全由该 prompt 承载，Coordinator 再按 swarm-orchestration 展开。`max_workers` 缺失或越界
+（允许 1–1000）、缺失/非法预算、`write_scope` 非 `worktree`、`merge_deploy` 非显式 `false`、
+缺少 issue URL，都判 `blocked`，不猜默认——包括不把缺失的 `max_workers` 当成 4。
+`single` 用原开发 prompt。
 
 ### 先预览，后显式执行
 
