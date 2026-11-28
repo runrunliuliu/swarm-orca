@@ -573,19 +573,21 @@ class AutoEvolveLaunchModeTests(unittest.TestCase):
         self.assertIn('benefit argument', verdict['reason'])
 
     def test_benefit_argument_never_overrides_blocked_facts(self):
-        verdict = self.decide(
-            swarm_facts(cross_repo=True, swarm_benefit_argued=True),
-            swarm_authorization(),
+        blocking_facts = (
+            {'cross_repo': True},
+            {'needs_deploy_or_merge': True},
         )
-        self.assertEqual(verdict['mode'], 'blocked')
-        deploy = self.decide(
-            swarm_facts(
-                requires_parallel_roles=True,
-                swarm_benefit_argued=True,
-                needs_deploy_or_merge=True,
-            )
-        )
-        self.assertEqual(deploy['mode'], 'blocked')
+        for blocked_fact in blocking_facts:
+            for benefit in (True, False, None):
+                facts = swarm_facts(requires_parallel_roles=True, **blocked_fact)
+                if benefit is None:
+                    facts.pop('swarm_benefit_argued')
+                else:
+                    facts['swarm_benefit_argued'] = benefit
+                with self.subTest(blocked_fact=blocked_fact, benefit=benefit):
+                    plan = launch_mode.plan_launch(facts, swarm_authorization())
+                    self.assertEqual(plan['decision']['mode'], 'blocked')
+                    self.assertIsNone(plan['prompt'])
 
     def test_cross_repo_blocks_before_single_check_and_shape_choice(self):
         verdict = self.decide(
