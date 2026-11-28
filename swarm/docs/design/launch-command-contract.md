@@ -81,7 +81,11 @@ AGENT_CLI=<stub> sh swarm/tests/fixtures/launch-command/prompt-passthrough-wrapp
 | --- | --- | --- |
 | `no-turn-observed` | agent 在跑，但窗口内没有任何 turn | 可能是 brief 没送到（wrapper 分支），也可能是 agent 还在启动；见 `launchOutputClass` |
 | `agent-not-running` | 终端前台不是 agent | 启动命令本身有问题（wrapper 失败/exec 了别的东西），不是“稍后会送达” |
-| `status-unavailable` | 读不到/读不懂状态，或 handle 不一致 | 该 agent 没有状态 hook，或该 host 没有 `terminal.agentStatus`；送达无法证明 |
+| `status-unavailable` | 读不到/读不懂状态，agent 在跑但从不发布 `status`，或 handle 不一致 | 该 agent 没有状态 hook，或该 host 没有 `terminal.agentStatus`；送达无法证明 |
+
+读次数另有一个硬上限（`MAX_STATUS_READS`，10,000）。默认 120s / 2s 远达不到它；若把
+`--delivery-poll` 设得极小同时窗口很大，receipt 的 `statusReads` 会等于该上限，表示观察被读次数
+截断，而不是窗口到期——此时同样不能声称“任务没送到”。
 
 证据字段：`agentHandle` / `agentHandlePresent` / `statusReads` / `agentRunningObserved` /
 `lastAgentStatus` / `lastReadError` / `launchOutputClass`。判定失败时 receipt 写在 intent 旁边
@@ -101,6 +105,9 @@ reason，不会共用一句“启动失败”。
 
 - 断言依赖 agent 的状态 hook 与 host 的 `terminal.agentStatus` 读；两者任一缺失就是
   `status-unavailable`，而不是“假装送达”。这类 agent 通过本入口启动时无法证明送达。
+- 事故主机上的 Trae 报 `isRunningAgent: true` 且 `status: null`（不发布 turn 状态）。这同样是
+  `status-unavailable`，不是 `no-turn-observed`：后者会被读成“任务没送到”，而这里的事实是
+  “这个 agent 没有状态面”。
 - `working`/`permission` 只证明“一个 turn 开始了”，不证明 turn 的内容就是这份 brief。
   内容级别的证明属于会话本身（agent 的日志/回执），不在本断言的证据范围内。
 - 观察窗口是有界的：窗口外才开始的 turn 会被记成 `launch_unconfirmed`，这属于“未知”，

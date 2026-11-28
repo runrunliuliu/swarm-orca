@@ -146,8 +146,8 @@ handle 与 `createdWithAgent` 只能证明进程起来了。
 - 窗口：`--delivery-timeout`（默认 120s，上限 3600）、`--delivery-poll`（默认 2s）、
   单次读超时 `--status-timeout`（默认 30s）。每次读都独立超时，读不到/读不懂不算 turn。
 - 判负：非 0 退出，错误码 `launch_unconfirmed`，`error.details.reason` 为
-  `no-turn-observed`（agent 在跑但没有 turn）、`agent-not-running`（前台不是 agent）、
-  `status-unavailable`（读不到状态，或 handle 不一致）。
+  `no-turn-observed`（agent 在跑、也发布过状态，但没有 turn）、`agent-not-running`（前台不是 agent）、
+  `status-unavailable`（读不到状态、agent 在跑但从不发布 `status`，或 handle 不一致）。
 - 证据：`error.details.evidence` 带 `agentHandle`/`statusReads`/`agentRunningObserved`/
   `lastAgentStatus`/`lastReadError`/`launchOutputClass`，并写入 intent 旁边的
   `<intent>.delivery.json`。intent 与 `.response.json` 同样保留。

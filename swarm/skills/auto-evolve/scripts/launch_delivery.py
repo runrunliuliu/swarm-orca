@@ -31,8 +31,9 @@ REASON_NO_TURN = 'no-turn-observed'
 REASON_AGENT_NOT_RUNNING = 'agent-not-running'
 REASON_STATUS_UNAVAILABLE = 'status-unavailable'
 
-# The agent states that mean a turn is in progress. `permission` is a turn blocked on a
-# human, not a missing turn: the agent asked something about the brief it received.
+# A turn is in progress: `working`, or `permission` (blocked on a human). `permission`
+# proves a turn started, not that the turn is about this brief — a startup approval
+# prompt can report it too (launch-command-contract §5).
 TURN_STATES = frozenset({'working', 'permission'})
 KNOWN_STATES = TURN_STATES | {'idle'}
 
@@ -49,6 +50,9 @@ SHELL_COMPATIBILITY_NOISE = (
 OUTPUT_SHELL_NOISE = 'shell-compatibility'
 OUTPUT_UNCLASSIFIED = 'none'
 
+# Hard guard against a pathological timeout/poll pair; the window is the real bound. With
+# the default 120 s / 2 s the cap is never reached, and a receipt whose `statusReads` equals
+# it ended on this cap rather than on the deadline.
 MAX_STATUS_READS = 10_000
 
 
@@ -127,6 +131,7 @@ def confirm(
     reads = 0
     running_seen = False
     running_flag_known = False
+    status_seen = False
     success_read_seen = False
     last_status = None
     last_error = None
@@ -143,6 +148,7 @@ def confirm(
             last_status = status['status']
             running_flag_known = running_flag_known or status['isRunningAgent'] is not None
             running_seen = running_seen or status['isRunningAgent'] is True
+            status_seen = status_seen or status['status'] is not None
             if status['status'] in TURN_STATES:
                 return {
                     'verdict': STARTED,
@@ -150,7 +156,7 @@ def confirm(
                     'evidence': _evidence(
                         handle=agent_handle,
                         reads=reads,
-                        running_seen=True,
+                        running_seen=running_seen,
                         last_status=last_status,
                         last_error=None,
                         output=None,
@@ -163,8 +169,13 @@ def confirm(
 
     if not success_read_seen:
         reason = REASON_STATUS_UNAVAILABLE
-    elif running_seen:
+    elif running_seen and status_seen:
         reason = REASON_NO_TURN
+    elif running_seen:
+        # The agent runs but never published a state at all: an agent without turn hooks,
+        # or a host whose read cannot say more. "No turn" is not distinguishable from "no
+        # status surface", so claiming the brief did not arrive would over-read the read.
+        reason = REASON_STATUS_UNAVAILABLE
     elif running_flag_known:
         # A host that answers the question and says "not an agent" is a command failure.
         reason = REASON_AGENT_NOT_RUNNING
@@ -197,7 +208,10 @@ def describe(receipt):
     reason = receipt.get('reason')
     evidence = receipt.get('evidence') or {}
     if verdict == STARTED:
-        return 'A turn started after the launch, so the brief reached the agent session.'
+        return (
+            'A turn started after the launch. That is the strongest delivery evidence this host '
+            'exposes; the turn content itself is not observed.'
+        )
     if reason == REASON_NO_TURN:
         sentence = (
             'The agent is running but no turn started inside the observation window: either the '

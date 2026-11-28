@@ -118,6 +118,24 @@ class LaunchDeliveryVerdictTests(unittest.TestCase):
         self.assertEqual(receipt['reason'], delivery.REASON_STATUS_UNAVAILABLE)
         self.assertIs(receipt['evidence']['agentRunningObserved'], False)
 
+    def test_a_running_agent_without_a_status_surface_is_unavailable_not_no_turn(self):
+        # Issue #88's own host reported exactly this for Trae: isRunningAgent true, status
+        # null. `no-turn-observed` would claim the brief did not arrive; the truth is that
+        # this agent publishes no turn state, which is the documented status-unavailable case.
+        receipt, _ = run_observation([{'isRunningAgent': True, 'status': None}], timeout=2)
+        self.assertEqual(receipt['verdict'], delivery.UNCONFIRMED)
+        self.assertEqual(receipt['reason'], delivery.REASON_STATUS_UNAVAILABLE)
+        self.assertIs(receipt['evidence']['agentRunningObserved'], True)
+        self.assertIsNone(receipt['evidence']['lastAgentStatus'])
+
+    def test_a_status_published_once_then_missing_stays_no_turn(self):
+        # Once the agent has shown a real state, a later null is "no turn in this window",
+        # not a host without a status surface.
+        rows = [{'isRunningAgent': True, 'status': 'idle'},
+                {'isRunningAgent': True, 'status': None}]
+        receipt, _ = run_observation(rows, timeout=2)
+        self.assertEqual(receipt['reason'], delivery.REASON_NO_TURN)
+
     def test_window_must_be_positive_and_bounded(self):
         for timeout, poll in ((0, 1), (-1, 1), (1, 0), (0.5, 301), (3601, 1)):
             with self.subTest(timeout=timeout, poll=poll), self.assertRaises(ValueError):
@@ -156,7 +174,7 @@ class LaunchOutputClassificationTests(unittest.TestCase):
         self.assertIn('no turn started', delivery.describe(no_turn))
         self.assertIn('no agent running', delivery.describe(not_running))
         self.assertIn('no turn status', delivery.describe(unavailable))
-        self.assertIn('reached the agent session', delivery.describe(started))
+        self.assertIn('turn started after the launch', delivery.describe(started))
         self.assertNotIn('error', delivery.describe(not_running).casefold())
 
     def test_shell_noise_is_named_as_the_wrapper_defect_not_the_verdict(self):
