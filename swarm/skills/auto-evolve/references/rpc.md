@@ -89,6 +89,39 @@ python3 "$SKILL_DIR/scripts/rpc.py" \
 {"sparseCheckout":{"mode":"task-workspace-v1","directories":["<existing-directory>"],"requiredPaths":["AGENTS.md","<required-policy-or-test-file>"]}}
 ```
 
+### 启动形态（single / swarm / blocked）与授权文件
+
+启动形态由 `scripts/launch_mode.py` 判定；它是只读脚本，不发 RPC、不写文件，只打印 JSON：
+
+```bash
+python3 "$SKILL_DIR/scripts/launch_mode.py" \
+  --facts-file "$PRIVATE_DIR/launch-facts.json" \
+  --authorization-file "$PRIVATE_DIR/launch-authorization.json"
+```
+
+事实文件示例（字段来自第 3 步核验，不是推断；`base_ref` 用完整 40 位 SHA）：
+
+```json
+{"issue_url":"https://github.com/<owner>/<repository>/issues/123",
+ "repo_path":"<verified-worktree-path>","base_ref":"<confirmed-40-character-commit-sha>",
+ "requires_parallel_roles":true,"requires_dag":false,"cross_repo":false,
+ "single_check_suffices":false,"needs_deploy_or_merge":false}
+```
+
+授权文件示例（来自用户原始授权；`budget` 只能是 `"unlimited"` 或正数）：
+
+```json
+{"allows_swarm":true,"max_workers":4,"budget":"unlimited",
+ "write_scope":"worktree","merge_deploy":false}
+```
+
+输出 `{decision, prompt}`：`decision.mode` 为 `single|swarm|blocked`；`swarm` 时 `prompt` 就是
+`worktree.create` 的 `startupPrompt`，`blocked` 时 `prompt` 为 `null` 且 `reason` 说明缺口。
+swarm **不新增** `worktree.create` 字段：`startupAgent` 仍用已批准的 Coordinator agent，swarm
+语义完全由该 prompt 承载，Coordinator 再按 swarm-orchestration 展开。`max_workers` 缺省 4，
+允许 1–1000；缺失/非法预算、`write_scope` 非 `worktree`、`merge_deploy` 非显式 `false`、缺少
+issue URL 或 `max_workers` 越界都判 `blocked`，不猜默认。`single` 用原开发 prompt。
+
 ### 先预览，后显式执行
 
 ```bash
@@ -178,7 +211,8 @@ env -u SWARM_WORKER_PROFILES -u RSI_CHECKER_TEST_ROOT \
 
 测试覆盖 preview 无副作用、写方法白名单、请求身份/sparse 校验、排他意图与未知结果、
 创建回执的 Agent 断言（有 handle / 缺 handle / 身份不符或缺失）、
-Unix framing/keepalive/响应身份、目录及父级同步顺序/失败拒绝发送、连接与发送共享总超时。
+Unix framing/keepalive/响应身份、目录及父级同步顺序/失败拒绝发送、连接与发送共享总超时、
+启动形态判定（single/swarm/blocked 每条门、缺省 4 与越界拒绝、prompt 不放大授权）。
 这些测试验证 syscall 顺序和模拟失败，不是实际主机断电或存储后端耐久性验收；也不证明真实
 Agent 收到任务、UI 显示一致、跨设备互斥或业务完成。
 真实创建 + 关联 + Agent 首轮任务的端到端验证需要单独获准的 issue/工作区/费用预算。
