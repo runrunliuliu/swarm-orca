@@ -36,7 +36,7 @@ from pathlib import Path
 
 ARTIFACT = "swarm-control-plane"
 SCHEMA_VERSION = 1
-COPY_RULE_VERSION = 4
+COPY_RULE_VERSION = 5
 PROVENANCE_RULE_VERSION = 3
 IDENTITY = ".swarm-build.json"
 MANIFEST = "MANIFEST.sha256"
@@ -63,6 +63,10 @@ DIR_RULES = (
 # not listed at all: it comes from `swarm/AGENTS.md` with the `code/` directory, so it cannot drift
 # from the layout it documents. Fixing this at the source beats rewriting links after the copy.
 FILE_RULES = (
+    # License notices travel with the bytes they cover: `LICENSE` for the Swarm layer copied to
+    # `code/`, and `LICENSE-orca` for the two upstream discovery stubs under `code/skills/`.
+    ("LICENSE", "swarm-orca/LICENSE"),
+    ("LICENSE-orca", "swarm-orca/orca/LICENSE"),
     ("NOTICE.md", "swarm-orca/NOTICE.md"),
     ("MIGRATION_STATUS.md", "swarm-orca/MIGRATION_STATUS.md"),
     ("README.md", "swarm-orca/ARTIFACT.md"),

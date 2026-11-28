@@ -40,6 +40,8 @@ class Fixture(unittest.TestCase):
         write(root / "workspaces.json", "{}\n")
         write(root / "workspace-directory-policy.md")
         write(root / "swarm-orca" / "NOTICE.md")
+        write(root / "swarm-orca" / "LICENSE", "MIT License\n")
+        write(root / "swarm-orca" / "orca" / "LICENSE", "MIT License\n")
         write(root / "swarm-orca" / "MIGRATION_STATUS.md")
         write(root / "swarm-orca" / "ARTIFACT.md", "# artifact\n")
         write(root / "swarm-orca" / "swarm" / "AGENTS.md", "# code layer\n")
@@ -62,7 +64,7 @@ class Fixture(unittest.TestCase):
 class PlanTests(Fixture):
     def test_plan_excludes_tests_caches_and_validation_and_counts_the_rest(self):
         report = self.plan_report(self.source())
-        self.assertEqual(report["fileCount"], 14)
+        self.assertEqual(report["fileCount"], 16)
         self.assertIn("code/tests", report["excluded"])
         self.assertIn("private/docs/validation", report["excluded"])
         self.assertIn("private/trials", report["excluded"])
@@ -74,6 +76,11 @@ class PlanTests(Fixture):
         report = self.plan_report(self.source())
         self.assertIn("code/skills/orca-cli/SKILL.md", report["included"])
         self.assertIn("code/skills/orchestration/SKILL.md", report["included"])
+
+    def test_the_mit_notices_travel_with_the_bytes_they_cover(self):
+        report = self.plan_report(self.source())
+        self.assertIn("LICENSE", report["included"])
+        self.assertIn("LICENSE-orca", report["included"])
 
     def test_a_missing_stub_directory_is_refused(self):
         with self.assertRaises(publisher.Failure):
@@ -221,8 +228,8 @@ class PublishTests(Fixture):
         self.assertEqual(identity["artifact"], publisher.ARTIFACT)
         self.assertEqual(identity["installDir"], str(artifact.resolve()))
         self.assertTrue(identity["source"]["unpinned"])
-        self.assertEqual(identity["copyRuleVersion"], 4)
-        self.assertEqual(len((artifact / publisher.MANIFEST).read_text().splitlines()), 14)
+        self.assertEqual(identity["copyRuleVersion"], 5)
+        self.assertEqual(len((artifact / publisher.MANIFEST).read_text().splitlines()), 16)
         self.assertFalse((artifact / "code" / "tests").exists())
         self.assertEqual(pointer.resolve(), artifact.resolve())
         self.assertEqual(publisher.main(["verify", "--artifact", str(artifact)]), 0)

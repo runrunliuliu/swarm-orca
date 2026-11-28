@@ -15,6 +15,7 @@
 | `overlay/` | 私有技能入口正文与 `references/`（必需 `orca-cli`、`orchestration`；如 runtime selection） | 从 `<pointer>/overlay/<name>/SKILL.md` 读取；安装校验会验证正文属于当前产物、`references/` 按产物布局可解析（链接写成 `../../../code/...` 等产物内路径），不链入全局技能目录 |
 | `workspace/` | 工作区级指引、索引与目录策略 | 复制到目标工作区后按**该工作区**的相对路径读取（其链接指向工作区的 `swarm/`、`swarm-orca/`） |
 | `NOTICE.md`、`MIGRATION_STATUS.md` | 许可证边界与迁移状态 | 边界说明，不是运行状态 |
+| `LICENSE`、`LICENSE-orca` | 仓库自身（`code/`）的 MIT 许可，以及 `code/skills/` 下两个 Orca 发现桩的上游 MIT 许可与版权声明 | 许可边界与来源见 `NOTICE.md`；两个文件都随产物分发，不得删除 |
 
 找不到的目录就是没有：产物里没有上游 `orca/` 快照、没有 `tests/`、没有源码私有目录 `swarm/`。
 需要它们时回到源码检出，不要在本机其它路径或全盘 `find` 里找。

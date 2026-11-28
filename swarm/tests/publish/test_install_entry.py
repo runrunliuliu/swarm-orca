@@ -46,6 +46,8 @@ class InstallEntryTests(unittest.TestCase):
             write(root / "workspace-directory-policy.md")
             for name in ("NOTICE.md", "MIGRATION_STATUS.md", "ARTIFACT.md"):
                 write(root / "swarm-orca" / name)
+            write(root / "swarm-orca" / "LICENSE")
+            write(root / "swarm-orca" / "orca" / "LICENSE")
             write(root / "swarm-orca" / "swarm" / "AGENTS.md")
             for stub in ("orca-cli", "orchestration"):
                 write(root / "swarm-orca" / "orca" / "skills" / stub / "SKILL.md",

@@ -21,6 +21,13 @@ Validation for this sync (from `swarm/`, with `RSI_CHECKER_TEST_ROOT` unset):
 - Gitleaks 8.24.2 current-tree scan passed with the unchanged repository configuration. This does not replace review of excluded or allowlisted content.
 - These are targeted offline regressions, not the full Swarm/Orca matrix or live acceptance. No production identity checks were relaxed.
 
+## License decision — 2026-11-29
+
+- Repository-level license: MIT (`LICENSE`) for the repository's own code and documentation, notably `swarm/`.
+- The `orca/` snapshot keeps its upstream MIT license (`orca/LICENSE`, copyright Lovecast Inc.). Snapshot files that declare Apache-2.0 are listed in `NOTICE.md`, with the license text in `LICENSE-Apache-2.0`.
+- The published control-plane artifact ships `LICENSE` and `LICENSE-orca`, so the MIT notice accompanies both the Swarm layer copied to `code/` and the two Orca discovery stubs under `code/skills/` (`copyRuleVersion` 5).
+- This records the repository-level choice only; the broader per-asset license review below is still open.
+
 ## Initial import record (historical)
 
 The following records the original migration and its validation, not a fresh validation of every later change:
@@ -54,7 +61,6 @@ Validation run in this workspace:
 Not yet complete:
 
 - Complete final human review of `.gitleaks.toml` allowlist entries before public release; the automated scan is clean, but allowlisted fixtures/resources remain intentional repository content.
-- Confirm the final repository-level open-source license for Swarm code that does not carry an explicit upstream license header.
 - Review all licenses, third-party notices, icons, fonts, and bundled resources for the exact public release artifact set.
 - Decide which CI workflows should be added at repository root. The copied `orca/.github` tree was excluded from this migration snapshot to avoid publishing unreviewed production release/deploy workflows.
 - Run full Orca build/tests and full Swarm offline tests from a clean checkout without private parent-directory dependencies, including a CI environment with coherent `/proc` process identity for Swarm bootstrap tests. The targeted clean-checkout regression above is complete, but is not a substitute for the full matrix.

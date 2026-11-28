@@ -58,8 +58,15 @@ before modification, reused across conversation entry points, and delivered per 
 task-level acceptance. This is a design direction, not a claim that automatic routing or enforced
 write isolation is implemented.
 
+## License
+
+The repository's own code and documentation are MIT-licensed; see [LICENSE](LICENSE). The `orca/`
+snapshot keeps its upstream MIT license ([orca/LICENSE](orca/LICENSE)), and the snapshot files that
+declare Apache-2.0 are listed in [NOTICE.md](NOTICE.md) with the license text in
+`LICENSE-Apache-2.0`.
+
 ## Release status
 
 This tree has been copied for migration work only. Do not publish it until the
-remaining privacy, license, upstream-baseline, and build/test checks in
+remaining privacy, license-review, upstream-baseline, and build/test checks in
 `MIGRATION_STATUS.md` are complete.

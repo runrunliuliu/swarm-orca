@@ -36,6 +36,8 @@
 ├── private/               # = 私有 swarm/ 的政策、acceptance、配置 JSON
 ├── overlay/               # = 私有根 skills/ 的入口材料
 ├── workspace/             # = 源码根 AGENTS.md、索引与目录策略
+├── LICENSE                # = swarm-orca/LICENSE（仓库自身/Swarm 层的 MIT 许可）
+├── LICENSE-orca           # = swarm-orca/orca/LICENSE（两个 Orca 发现桩的上游 MIT 许可）
 ├── NOTICE.md              # = swarm-orca/NOTICE.md（许可证边界，必带）
 ├── MIGRATION_STATUS.md    # = swarm-orca/MIGRATION_STATUS.md
 └── README.md              # = swarm-orca/ARTIFACT.md（按产物布局书写，不是仓库 README）
@@ -53,6 +55,8 @@
 | 根 `skills/` | 140K | ✅ `overlay/` | 私有路由入口（如 runtime selection） |
 | 根 `AGENTS.md`、`swarm-private-integration.md`、`workspaces.json`、`workspace-directory-policy.md` | 小 | ✅ 产物根 | 策略与索引，供角色读取 |
 | `swarm-orca/{NOTICE.md,MIGRATION_STATUS.md}` | 小 | ✅ 产物根 | 许可证与公开边界（NOTICE 必带）、迁移状态 |
+| `swarm-orca/LICENSE` | 小 | ✅ `LICENSE` | 仓库自身（`code/`）的 MIT 许可与版权声明 |
+| `swarm-orca/orca/LICENSE` | 小 | ✅ `LICENSE-orca` | `code/skills/` 下两个 Orca 发现桩的上游 MIT 许可与版权声明 |
 | `swarm-orca/ARTIFACT.md` | 小 | ✅ `README.md` | 产物形态的 README（§2.3） |
 | `swarm-orca/swarm/AGENTS.md` | 小 | ✅ `code/AGENTS.md` | 代码层入口文档，按产物布局书写（§2.3） |
 | `swarm-orca/{AGENTS.md,README.md}` | 小 | ❌ | 仓库文档：描述 `orca/`、`swarm/` 两个产物里不存在的目录（§2.3） |
@@ -124,7 +128,7 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
     "dirty": false,
     "dirtyPaths": []
   },
-  "copyRuleVersion": 4,
+  "copyRuleVersion": 5,
   "included": ["..."],
   "excluded": ["..."],
   "host": "<host>",
@@ -148,7 +152,8 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
   以 `control-plane-dirty` 拒绝把它当作带 pin 的启动来源；`unpinned` 同理。
 - `copyRuleVersion` 记录白名单与身份规则的版本：`2` 起把 `orca-cli`/`orchestration` 两个发现桩放进
   `code/skills/`；`3` 起来源摘要参与 `buildId`；`4` 起入口文档按目标布局书写（`code/AGENTS.md` 来自
-  `swarm/AGENTS.md`，产物根 `README.md` 来自 `swarm-orca/ARTIFACT.md`）并新增 `source-layout-link` 拒绝（§2.3）。
+  `swarm/AGENTS.md`，产物根 `README.md` 来自 `swarm-orca/ARTIFACT.md`）并新增 `source-layout-link` 拒绝（§2.3）；
+  `5` 起把 `LICENSE`/`LICENSE-orca` 随产物发布，使 MIT 许可与版权声明跟随 `code/` 和两个 Orca 发现桩。
   `1`/`2` 的旧产物按**内容寻址**核对，`verify` 通过但
   报告 `identityKind: legacy-content-only`，readiness 在 `--require-pin` 下以
   `control-plane-legacy-identity` 拒绝把它们当作 pin 来源。
