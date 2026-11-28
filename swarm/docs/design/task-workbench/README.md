@@ -1368,6 +1368,16 @@ true` 但 `status: null`（这个 host 上 Trae 不发布 turn 状态）。
 3. **失败面：** host 已经建出 tab 之后才走到这条 paste，因此这里的 `no-pty` 不是「没有终端」，而是
    「客户端没有绑上那个终端」。旧文案「No terminal became available…」会让读者去找一次并未发生的启动失败。
 
+事故时用户（中文界面）看到的 toast 原文是：
+
+> 新的 Trae 会话没有可用终端。打开该会话，选择“复制提示”，将内容粘贴到输入框，然后按一次 Enter。
+
+对应键 `components.agentSessionContinuation.deliveryNoPty`，reason `{reason:'no-pty'}`。这同时证明事故卡在
+**绑定门**：paste 连第一字节都没有写出去，`ready-timeout` / `process-mismatch` / DECSET-2004 分支都没有走到。
+后两者（以及 no-DECSET-2004 回退）是额外加固，**不是 #88 的原因，本次事故中未发生**；本轮没有把它们写成事故分支，
+也没有为它们补 e2e。pre-fix 的 host 路由返回 `no-pty`；当前代码在 host tab 已存在时把它改名为 `paste-unbound`，
+新文案不再声称「没有终端」。
+
 | 片 | 改动 | 位置 |
 | --- | --- | --- |
 | 身份归一化 | 返回给所有调用方的 `hostTabId` 改为 `webTerminalPlacementParentTabId(createdTabId)`（对不含 `::` 的 id 是 no-op）；`quickCommandLabel` 也写到 parent 派生的镜像 id | `runtime/web-runtime-terminal-create-operation.ts` |
@@ -1380,9 +1390,14 @@ true` 但 `status: null`（这个 host 上 Trae 不发布 turn 状态）。
 - 单元回归：
   - `runtime/web-runtime-session-terminal-legacy-create.test.ts`（11 用例）：pre-create list 在 create 期间
     仍未结算 → create 后必须再发一次 list，且应用的是含新 tab 的 fresh 快照；
-  - `runtime/web-runtime-session-terminal-host-authority.test.ts`（26 用例）：host 返回
-    `tab::leaf` surface id 时，paste 目标必须是 `web-terminal-<parent>`；host create 成功而 paste 找不到
-    PTY 时返回 `{reason:'paste-unbound'}`（改前是 `no-pty` 和错误的 paste 目标）；
+  - `runtime/web-runtime-session-terminal-host-authority.test.ts`（27 用例）：host 返回
+    `tab::leaf` surface id 时，paste 目标必须是 `web-terminal-<parent>`；新增 binding 用例只在 parent 镜像行
+    有 PTY 时成功，临时把 `hostTabId` 归一化回退后该用例失败（surface id 找不到 PTY），恢复后通过；host
+    create 成功而 paste 找不到 PTY 时返回 `{reason:'paste-unbound'}`（改前是 `no-pty` 和错误的 paste 目标）；
+  - `lib/agent-paste-draft.test.ts`：新增用例用 pre-fix 的 surface-id 目标复现事故分支，断言
+    `{reason:'no-pty'}` 且没有写入 PTY；这是事故文案对应的 reason，不依赖叙述；
+  - `lib/launch-agent-paste-timeout-notice.test.ts`：断言 zh catalog 的 `deliveryNoPty` 原文，并在 zh 语言下
+    渲染 `{reason:'no-pty'}` 得到用户看到的那句「新的 Trae 会话没有可用终端…」；
   - `lib/task-workbench/task-workbench-deliver-launch.test.ts`（37 用例）：settlement 为
     `not-delivered` + `route-unreported{ cause: paste-unbound }`，toast 文案含「started in a new session /
     could not deliver the instruction」、**不含**「No terminal became available」，且带 Copy prompt。
@@ -1403,7 +1418,8 @@ true` 但 `status: null`（这个 host 上 Trae 不发布 turn 状态）。
 走 #60 的 `client-prepared` / legacy create。stub 开启 bracketed paste、记录每个写入字节与每次提交。
 
 - 红（改动前的 build，同一 orca 源码基线）：wrapper 在目标 worktree 启动，提交数 **0**，客户端弹出
-  「No terminal became available for the new Claude session…」，且交付 tab 没有 `DELIVER` 标记。
+  `deliveryNoPty` 的旧文案（e2e 的 UI 语言是英文，所以截图是英文 fallback；用户中文界面的同一 key 原文见上），
+  且交付 tab 没有 `DELIVER` 标记。
 - 绿（本分支 build）：wrapper 启动后，stub 收到**恰好一条**提交，内容就是交付指令；交付 tab 带
   `DELIVER` 标记；观察窗口内没有「没有终端」「指令未送达」的 toast，也没有第二个 agent。
 - 证据（本地保留，不入库）：一段交互录屏 `paired-delivery.mp4`，红/绿截图
@@ -1420,7 +1436,13 @@ true` 但 `status: null`（这个 host 上 Trae 不发布 turn 状态）。
 **仍未证明**：
 
 - 没有在**用户那台** paired client/host 上重跑；本次 e2e 复现的是同一拓扑、同一源码基线的 pre-fix build，
-  红跑给出了与事故一致的旧文案，但没有读回用户客户端的 toast 记录。
+  红跑给出的是 `deliveryNoPty` 旧文案（英文 fallback），但没有读回用户客户端的 toast 记录。
+- `ready-timeout` / `process-mismatch` / no-DECSET-2004 回退**不是本次事故的分支**；本轮没有为它们补 e2e。
+  它们仍可作为额外加固（`ORCA_E2E_STUB_PASTE_READY=0` + `ORCA_E2E_STUB_PROCESS_TITLE=traecli` 的变体会证明
+  blind-paste / 进程兜底，而不是 #88 的绑定门）。
+- e2e 用 `claude` + golden stub，不是 Trae：它证明的是与 agent 无关的 host tab 身份 / 镜像 id / paste 绑定 /
+  失败面；Trae 的 TUI bracketed-paste、单次 Enter、`expectedProcess`/aliases、host-owned 路由与 macOS 真机
+  仍未证明。
 - 新的 post-create list 仍可能返回「tab 已建、terminal 尚未 ready」；那时镜像有行但没有 PTY，交付依然依赖
   后续推送，只是失败面现在说的是真话。**host-owned 投递**（让 host 自己把指令写进 PTY）没有在本轮重做。
 - 本次没有改 wire 形状、没有重发 Enter、没有重开 agent、没有动用户的 Settings 或部署；录屏只覆盖交互窗口，

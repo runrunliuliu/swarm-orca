@@ -1019,6 +1019,58 @@ describe('createWebRuntimeSessionTerminal', () => {
     )
   })
 
+  it('binds the paste to the mirrored parent tab, not the host surface id (incident red)', async () => {
+    // Issue #88 pre-fix red: the host answers `tab::leaf`; treating it as the host tab made the
+    // paste look for a PTY under `web-terminal-<tab>::<leaf>` while the mirror only has
+    // `web-terminal-<parent>`. The recording target below models exactly that lookup: only the
+    // parent mirror row has a PTY, so the pre-fix surface id settles as `no-pty`.
+    const boundTabIds = new Set(['web-terminal-host-tab-trae'])
+    const runtimeCall = vi.fn(async (request: { method: string }) => {
+      if (request.method === 'session.tabs.createTerminal') {
+        return {
+          id: 'legacy-create',
+          ok: true,
+          result: { tab: { id: `host-tab-trae::${FOCUS_LEAF_ID}`, leafId: FOCUS_LEAF_ID } }
+        }
+      }
+      return { id: 'list', ok: true, result: makeSnapshot() }
+    })
+    vi.stubGlobal('window', {
+      api: { runtimeEnvironments: { call: runtimeCall } }
+    })
+    mocks.deliverLaunchPromptToAgentTab.mockImplementation(
+      async (deliveryArgs: {
+        tabId: string
+        onTimeout?: (reason: { reason: 'no-pty' }) => void
+      }) => {
+        if (boundTabIds.has(deliveryArgs.tabId)) {
+          return true
+        }
+        deliveryArgs.onTimeout?.({ reason: 'no-pty' })
+        return false
+      }
+    )
+
+    await expect(
+      createWebRuntimeAgentSessionTerminal({
+        worktreeId: WORKTREE_ID,
+        agentSessionKind: 'fresh',
+        agent: 'trae',
+        command: 'traecli --yolo',
+        preparedAgentCommand: true,
+        promptAfterReady: 'deliver the task',
+        submitPrompt: true,
+        forcePromptPaste: true
+      })
+    ).resolves.toEqual({
+      outcome: { status: 'created' },
+      promptDelivered: true
+    })
+    expect(mocks.deliverLaunchPromptToAgentTab).toHaveBeenCalledWith(
+      expect.objectContaining({ tabId: 'web-terminal-host-tab-trae' })
+    )
+  })
+
   it('falls back to one legacy create when the host rejects a live-PTY adapter before spawn', async () => {
     const runtimeCall = vi.fn(async (request: { method: string }) => {
       if (request.method === 'status.get') {
