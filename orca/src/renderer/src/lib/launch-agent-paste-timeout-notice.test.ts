@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { i18n } from '@/i18n/i18n'
+import zh from '@/i18n/locales/zh.json'
 
 const mocks = vi.hoisted(() => ({
   toastMessage: vi.fn(),
@@ -131,6 +133,22 @@ describe('createPasteReadinessTimeoutNotice', () => {
 })
 
 describe('describeAgentPromptDeliveryFailure', () => {
+  // Issue #88: the reporter's UI was Chinese and showed this exact sentence. The key and the reason
+  // are the incident's observable evidence; the English fallback is the same branch.
+  it('renders the incident no-pty copy from the zh catalog', async () => {
+    expect(zh.components.agentSessionContinuation.deliveryNoPty).toBe(
+      '新的 {{agent}} 会话没有可用终端。打开该会话，选择“复制提示”，将内容粘贴到输入框，然后按一次 Enter。'
+    )
+    await i18n.changeLanguage('zh')
+    try {
+      expect(describeAgentPromptDeliveryFailure({ reason: 'no-pty' }, 'Trae')).toBe(
+        '新的 Trae 会话没有可用终端。打开该会话，选择“复制提示”，将内容粘贴到输入框，然后按一次 Enter。'
+      )
+    } finally {
+      await i18n.changeLanguage('en')
+    }
+  })
+
   it('uses a route-unreported no-PTY cause instead of hiding it behind the route', () => {
     expect(
       describeAgentPromptDeliveryFailure(

@@ -18643,6 +18643,7 @@
       "agentUnavailable": "{{agent}} was not detected on this workspace host.",
       "sent": "Session context sent to {{agent}} in a new session.",
       "deliveryNoPty": "No terminal became available for the new {{agent}} session. Open the session, choose Copy prompt, paste it into the input, and press Enter once.",
+      "deliveryPasteUnbound": "{{agent}} started in a new session, but Orca could not deliver the instruction to its input. Open the session, choose Copy prompt, paste it into the input, and press Enter once.",
       "deliveryReadyTimeout": "{{agent}} did not become ready, and Orca could not verify its process. Open the session, choose Copy prompt, paste it into the input, and press Enter once.",
       "deliveryProcessMismatch": "{{agent}} did not become ready: expected {{expectedProcess}}, but found {{foregroundProcess}}. Check the session or wrapper, then choose Copy prompt, paste the context, and press Enter once.",
       "deliveryObservedNoTurn": "Orca wrote the context to {{agent}}, but did not observe a new turn. Check the session; if the input is empty, choose Copy prompt, paste it, and press Enter once.",

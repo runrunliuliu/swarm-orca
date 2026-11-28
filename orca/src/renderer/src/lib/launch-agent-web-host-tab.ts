@@ -14,7 +14,7 @@ import { translate } from '@/i18n/i18n'
 import { replaceWorktreeSelectorNotFoundCode } from '@/lib/worktree-selector-not-found-notice'
 import { toAgentLaunchPreferences } from '../../../shared/agent-launch-preferences'
 import type { AgentPromptSubmissionVerdict } from '@/lib/agent-prompt-submission'
-import type { AgentPasteFailureReason } from '@/lib/agent-paste-draft'
+import type { AgentPromptDeliveryFailureReason } from '@/lib/launch-agent-paste-timeout-notice'
 import { AGENT_SESSION_LAUNCH_PROMPT_DELIVERY_RUNTIME_CAPABILITY } from '../../../shared/protocol-version'
 
 function removeStaleLocalAgentTabsForWebHostLaunch(worktreeId: string): void {
@@ -71,7 +71,7 @@ export function launchAgentInWebHostTab(args: {
 }): Promise<{
   delivered: boolean
   failureNotified: boolean
-  failureReason?: AgentPasteFailureReason
+  failureReason?: AgentPromptDeliveryFailureReason
   routeUnreported?: boolean
 }> {
   const {
@@ -154,11 +154,11 @@ export function launchAgentInWebHostTab(args: {
   }: {
     outcome: Awaited<ReturnType<typeof createWebRuntimeSessionTerminal>>
     promptDelivered: boolean
-    failureReason?: AgentPasteFailureReason
+    failureReason?: AgentPromptDeliveryFailureReason
   }): {
     delivered: boolean
     failureNotified: boolean
-    failureReason?: AgentPasteFailureReason
+    failureReason?: AgentPromptDeliveryFailureReason
     routeUnreported?: boolean
   } => {
     // Why: created means the host accepted the launch, not that a local tab

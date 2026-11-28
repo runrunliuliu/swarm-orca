@@ -14,6 +14,7 @@ import {
   submitPromptToAgentPty
 } from './agent-paste-draft'
 import { TUI_AGENT_CONFIG } from '../../../shared/tui-agent-config'
+import { toWebTerminalSurfaceTabId } from '../../../shared/terminal-surface-id'
 import { runTerminalPtyInputTransaction } from '@/components/terminal-pane/terminal-pty-input-transaction'
 
 const testState = vi.hoisted(() => ({
@@ -591,6 +592,36 @@ describe('pasteDraftWhenAgentReady', () => {
     expect(onTimeout).toHaveBeenCalledWith({ reason: 'no-pty' })
     expect(testState.sendRuntimePtyInputVerified).not.toHaveBeenCalled()
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  // Issue #88, pre-fix red: a host create answers with the surface id `tab::leaf`, while the
+  // mirrored row (and its PTY) is keyed by the parent tab. Pasting to the surface-derived id is the
+  // incident's binding gate: the wait sees no PTY and settles on `no-pty` (which the zh catalog
+  // renders as "新的 {{agent}} 会话没有可用终端…"). This test keeps that branch reproducible even
+  // though the create operation now normalizes the id before it gets here.
+  it('reports the pre-fix surface-id target as no-pty, while the parent mirror row is bound', async () => {
+    const parentMirrorTabId = toWebTerminalSurfaceTabId('host-tab')
+    const preFixTargetTabId = toWebTerminalSurfaceTabId('host-tab::leaf-1')
+    expect(preFixTargetTabId).not.toBe(parentMirrorTabId)
+
+    testState.appState.ptyIdsByTabId = { [parentMirrorTabId]: ['pty-parent'] }
+    const onTimeout = vi.fn()
+    const promise = pasteDraftWhenAgentReady({
+      tabId: preFixTargetTabId,
+      content: ISSUE_URL,
+      agent: 'trae',
+      submit: true,
+      forcePaste: true,
+      spawnTimeoutMs: 1000,
+      onTimeout
+    })
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushMicrotasks(5)
+
+    await expect(promise).resolves.toBe(false)
+    expect(onTimeout).toHaveBeenCalledWith({ reason: 'no-pty' })
+    expect(testState.sendRuntimePtyInputVerified).not.toHaveBeenCalled()
   })
 
   // Issue #60: a launch pastes into a tab whose startup command it just queued, so the spawned

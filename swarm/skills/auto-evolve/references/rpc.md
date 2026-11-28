@@ -39,6 +39,7 @@ python3 "$SKILL_DIR/scripts/rpc.py" \
 | `worktree.createStatus` | `{"repo":"id:<repo-id>","limit":20}` | 任务 sparse 创建日志，只读对账，不是通用幂等查询 |
 | `terminal.list` | `{"worktree":"id:<完整worktree.id>"}` | 新工作区的终端 |
 | `terminal.show` | `{"terminal":"<handle>"}` | 终端身份与事实 |
+| `terminal.agentStatus` | `{"terminal":"<handle>"}` | 只读送达断言：`isRunningAgent` 与 agent 自己上报的 `status` |
 | `terminal.read` | `{"terminal":"<handle>","limit":1000}` | 启动证据；后续按原生 cursor 分页 |
 
 返回原生 envelope `{id,ok,result|error,_meta}`，不能只看进程退出码。
@@ -134,6 +135,29 @@ helper 仅校验有限字段、防意外写方法和同目录重复提交。**�
 
 原生失败（`ok: false`）照旧直接返回并退出非 0，不触发本断言，也不重试。
 
+### 送达断言：Agent 启动不等于任务送达
+
+`agent_not_started` 通过后，只要本次请求带 `startupPrompt`，`--execute` 还会断言任务真的进入了
+会话。启动命令可能是 wrapper，而 wrapper 可以在退出 0 的同时把 brief 丢掉（issue #88）：
+handle 与 `createdWithAgent` 只能证明进程起来了。
+
+- 证据：只读 `terminal.agentStatus` 的 `isRunningAgent` 与 agent 自己上报的 `status`；唯一的
+  正证据是 `working`/`permission`（一个 turn 在跑）。PTY 存在、TUI 空闲、界面有文本都不算。
+- 窗口：`--delivery-timeout`（默认 120s，上限 3600）、`--delivery-poll`（默认 2s）、
+  单次读超时 `--status-timeout`（默认 30s）。每次读都独立超时，读不到/读不懂不算 turn。
+- 判负：非 0 退出，错误码 `launch_unconfirmed`，`error.details.reason` 为
+  `no-turn-observed`（agent 在跑、也发布过状态，但没有 turn）、`agent-not-running`（前台不是 agent）、
+  `status-unavailable`（读不到状态、agent 在跑但从不发布 `status`，或 handle 不一致）。
+- 证据：`error.details.evidence` 带 `agentHandle`/`statusReads`/`agentRunningObserved`/
+  `lastAgentStatus`/`lastReadError`/`launchOutputClass`，并写入 intent 旁边的
+  `<intent>.delivery.json`。intent 与 `.response.json` 同样保留。
+- 禁止：不补发 prompt/Enter、不重开 agent、不删意图、不换 ID、不把窗口外的情况说成“未送达”。
+
+`launchOutputClass: shell-compatibility` 表示 pane 里有 bash-only 构造在 `sh`/`zsh` 下的报错
+（`shopt: … not found`、`bad substitution`）；它只是与 verdict 并列的旁证，不是送达失败的判据。
+启动命令自己的契约（wrapper 透传/非零退出、`exec` agent、shell 兼容）见
+[启动命令契约](../../../docs/design/launch-command-contract.md)。
+
 ### 只读自查：不是 skill 发出的创建
 
 CLI 等价命令（`orca worktree create --issue ...`）会丢掉 `linkedWorkItem`、`linkedTaskSourceContext`、
@@ -173,11 +197,13 @@ python3 "$SKILL_DIR/scripts/rpc.py" \
 
 ```bash
 env -u SWARM_WORKER_PROFILES -u RSI_CHECKER_TEST_ROOT \
-  PYTHONPATH=.:tests python3 -B -m unittest core.test_auto_evolve -v
+  PYTHONPATH=.:tests python3 -B -m unittest core.test_auto_evolve core.test_launch_delivery -v
 ```
 
 测试覆盖 preview 无副作用、写方法白名单、请求身份/sparse 校验、排他意图与未知结果、
-创建回执的 Agent 断言（有 handle / 缺 handle / 身份不符或缺失）、
+创建回执的 Agent 断言（有 handle / 缺 handle / 身份不符或缺失）、送达断言的判定与证据
+（turn 出现/只有 idle/没有 agent/状态不可读/handle 不一致）、三种启动 wrapper fixture
+（bash-only 环境、吞掉 brief、透传 brief）、
 Unix framing/keepalive/响应身份、目录及父级同步顺序/失败拒绝发送、连接与发送共享总超时。
 这些测试验证 syscall 顺序和模拟失败，不是实际主机断电或存储后端耐久性验收；也不证明真实
 Agent 收到任务、UI 显示一致、跨设备互斥或业务完成。

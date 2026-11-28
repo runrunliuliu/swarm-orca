@@ -1333,6 +1333,121 @@ launch-time paste 用的是通用的 8s spawn 判定（"8s 没有 PTY 就当启�
   事件证据，本次证明的是「不会把未确认说成已送达，也不会重发 Enter」。
 - 环境侧的 Trae 启动包装内容仍属私有配置（plan §10.3），本仓库只保证它不会被拆开送。
 
+#### 7.12.5 paired-host 交付的首次真机失败：会话建好了，指令没绑定（issue #88，2026-11-28）
+
+§7.12.4 的结论是在**同一个 app**（本机 client + 本机 host）里验证的。第一次真实的 paired-host
+交付（桌面客户端 → 远程 runtime）暴露了第三种失败：**host 的 agent 已经起来，客户端却从头到尾没有写入
+一个字节的 launch paste**。它与命令归属（#60）和就绪判据（#82）都不是同一处。
+
+**只读证据（主机侧，不含私有身份）**：
+
+- 会话由 `startup-command-delivery` 建立，启动命令是**客户端自己的 Trae override wrapper**（`sh -c '…exec
+traecli "$@"' … --yolo`，客户端带 command override 所以按 #60 走 `client-prepared` / legacy create）。
+  命令长度约 1 KB，但**不含交付指令**。
+- host PTY 的输出里 bracketed-paste 起始标记出现 **0 次**；会话历史与 screen 都没有指令，输入框为空。
+- host 侧 PTY 仍然健康：`terminal.inspectProcess` 报 `traecli`；`terminal.agentStatus` 报 `isRunningAgent:
+true` 但 `status: null`（这个 host 上 Trae 不发布 turn 状态）。
+- 屏幕上两行 `shopt` / `bad substitution` 来自用户 `~/.zshrc` 在 zsh 里 source bash-only 脚本，是噪声，
+  与送达无因果关系。
+
+**机制（由 paired-host e2e 复现并定位，不再是推测）**：
+
+1. **主因：host 的 surface id 被当成了镜像 tab id。** `session.tabs.createTerminal` 在回答里把
+   `tab.id` 写成 host 的 **surface id**（`tab::leaf`），而客户端镜像行是按 `tab.parentTabId` 建
+   `web-terminal-<tab>`。`createWebRuntimeSessionTerminalResult` 把 raw `tab.id` 原样当 `hostTabId`
+   返回，paste 于是去找 `web-terminal-<tab>::<leaf>` 的 PTY——这个 key 在 `ptyIdsByTabId` 里永远不存在，
+   30s 后按 `no-pty` 失败。同一根因也让 `quickCommandLabel`（DELIVER 标记）写到不存在的 id，所以交付
+   会话连标记都不会出现在镜像行上；本次 e2e 的红/绿截图正是「没有 DELIVER 标题 + 旧 toast」与
+   「DELIVER 标题 + 指令已提交」。
+2. **次因：post-create list 可能 join create 之前的 in-flight 请求。** 交付入口先
+   `activateAndRevealWorktree`，它 fire-and-forget 地调用 `activateWebRuntimeSessionWorktree`，后者在
+   `worktree.activate` 之后发起一次 `session.tabs.list`。create 完成后只在请求了 placement 时才用
+   `listRemoteRuntimeSessionTabsAfterCurrentInFlight`，否则用 `listRemoteRuntimeSessionTabsDeduped`，于是
+   可能 join 一条 create 之前就发出的 list。那条回答不可能包含新 tab/PTY；即使 id 归一化正确，镜像也
+   要等一次推送才能绑上 PTY。
+3. **失败面：** host 已经建出 tab 之后才走到这条 paste，因此这里的 `no-pty` 不是「没有终端」，而是
+   「客户端没有绑上那个终端」。旧文案「No terminal became available…」会让读者去找一次并未发生的启动失败。
+
+事故时用户（中文界面）看到的 toast 原文是：
+
+> 新的 Trae 会话没有可用终端。打开该会话，选择“复制提示”，将内容粘贴到输入框，然后按一次 Enter。
+
+对应键 `components.agentSessionContinuation.deliveryNoPty`，reason `{reason:'no-pty'}`。这同时证明事故卡在
+**绑定门**：paste 连第一字节都没有写出去，`ready-timeout` / `process-mismatch` / DECSET-2004 分支都没有走到。
+后两者（以及 no-DECSET-2004 回退）是额外加固，**不是 #88 的原因，本次事故中未发生**；本轮没有把它们写成事故分支，
+也没有为它们补 e2e。pre-fix 的 host 路由返回 `no-pty`；当前代码在 host tab 已存在时把它改名为 `paste-unbound`，
+新文案不再声称「没有终端」。
+
+| 片 | 改动 | 位置 |
+| --- | --- | --- |
+| 身份归一化 | 返回给所有调用方的 `hostTabId` 改为 `webTerminalPlacementParentTabId(createdTabId)`（对不含 `::` 的 id 是 no-op）；`quickCommandLabel` 也写到 parent 派生的镜像 id | `runtime/web-runtime-terminal-create-operation.ts` |
+| 快照顺序 | agent create（不只是 placement create）一律取 **post-create** 列表：`afterCurrentInFlight` 现在覆盖 `createdTabId && (agent \|\| placementTabId)` | `runtime/web-runtime-terminal-create-operation.ts` |
+| 失败面 | 只有 host 已建出 tab 之后才会走到这条 paste；因此这里的 `no-pty` 重命名为 `paste-unbound`，不再声称「没有终端」 | `runtime/web-runtime-terminal-creation.ts` |
+| 文案 | 新增 `components.agentSessionContinuation.deliveryPasteUnbound`（六个 locale）：**agent 已启动、指令未送达**，保留 Copy prompt 动作；本地路由的 `no-pty` 文案不变 | `lib/launch-agent-paste-timeout-notice.ts`、`i18n/locales/*.json` |
+
+**已执行**（依赖树借自同一基线工作树，未在本工作树安装；vitest `--maxWorkers=2`）：
+
+- 单元回归：
+  - `runtime/web-runtime-session-terminal-legacy-create.test.ts`（11 用例）：pre-create list 在 create 期间
+    仍未结算 → create 后必须再发一次 list，且应用的是含新 tab 的 fresh 快照；
+  - `runtime/web-runtime-session-terminal-host-authority.test.ts`（27 用例）：host 返回
+    `tab::leaf` surface id 时，paste 目标必须是 `web-terminal-<parent>`；新增 binding 用例只在 parent 镜像行
+    有 PTY 时成功，临时把 `hostTabId` 归一化回退后该用例失败（surface id 找不到 PTY），恢复后通过；host
+    create 成功而 paste 找不到 PTY 时返回 `{reason:'paste-unbound'}`（改前是 `no-pty` 和错误的 paste 目标）；
+  - `lib/agent-paste-draft.test.ts`：新增用例用 pre-fix 的 surface-id 目标复现事故分支，断言
+    `{reason:'no-pty'}` 且没有写入 PTY；这是事故文案对应的 reason，不依赖叙述；
+  - `lib/launch-agent-paste-timeout-notice.test.ts`：断言 zh catalog 的 `deliveryNoPty` 原文，并在 zh 语言下
+    渲染 `{reason:'no-pty'}` 得到用户看到的那句「新的 Trae 会话没有可用终端…」；
+  - `lib/task-workbench/task-workbench-deliver-launch.test.ts`（37 用例）：settlement 为
+    `not-delivered` + `route-unreported{ cause: paste-unbound }`，toast 文案含「started in a new session /
+    could not deliver the instruction」、**不含**「No terminal became available」，且带 Copy prompt。
+- 相邻 58 个 launch/task-workbench/web-session 测试文件：1049 用例 / 1048 通过。唯一失败是**基线既有**的
+  `agent-paste-draft-readiness-budget.test.ts` › *flags a blind paste when only the opencode process…*，在未改动的
+  基线提交 `6ae5dab1` 上同样失败；`src/renderer/src/i18n` 21/22 文件通过，失败的是同样基线既有的
+  `incident-locale-parity.test.ts`。
+- `tsc --noEmit -p config/tsconfig.tc.web.json`、`-p config/tsconfig.node.json` 均退出 0；
+  `node config/scripts/verify-localization-catalog.mjs` 退出 0。
+- swarm 侧 `tests/run_blast.sh --range HEAD` 选中 0/91 模块（本 diff 是设计文档 + `orca/`，blast 不扫描这些
+  路径），补跑 `tests/run_offline.sh --modules core.test_launch_delivery core.test_auto_evolve --jobs 1`
+  → 55 用例，TARGETED OK；`generate_orientation.py --check` 通过。
+
+**paired-host e2e（本次新增，`tests/e2e/task-workbench-deliver-paired-host.spec.ts`）**：
+
+真 Electron paired client + 真 headless `--serve` host + 真 PTY；host 上是一个可执行的 shell wrapper
+（`exec node golden-stub-agent.js "$@"`），client 的 Settings 把它设为 `claude` 的 command override，所以
+走 #60 的 `client-prepared` / legacy create。stub 开启 bracketed paste、记录每个写入字节与每次提交。
+
+- 红（改动前的 build，同一 orca 源码基线）：wrapper 在目标 worktree 启动，提交数 **0**，客户端弹出
+  `deliveryNoPty` 的旧文案（e2e 的 UI 语言是英文，所以截图是英文 fallback；用户中文界面的同一 key 原文见上），
+  且交付 tab 没有 `DELIVER` 标记。
+- 绿（本分支 build）：wrapper 启动后，stub 收到**恰好一条**提交，内容就是交付指令；交付 tab 带
+  `DELIVER` 标记；观察窗口内没有「没有终端」「指令未送达」的 toast，也没有第二个 agent。
+- 证据（本地保留，不入库）：一段交互录屏 `paired-delivery.mp4`，红/绿截图
+  `paired-delivery-timeout.png` / `paired-delivery-submitted.png`。
+  第一版 CDP screencast 只录到确认面板的 **3.13s**（headless 窗口在等 host PTY 时停止合成）；
+  改用页面内一个 10px 的动画点强制合成后，绿跑录到 **5.67s / 329 帧**（最大帧间隔 0.07s），覆盖
+  「DELIVER tab 已就绪、composer 为空」→「整段交付指令已提交」；红跑的证据是 40s 时的截图，因为旧 toast
+  在 ~30s 才出现，已超过 recorder 的 25s 采集上限。
+- 运行方式：`DISPLAY=:99 SKIP_BUILD=1 ORCA_E2E_EVIDENCE_DIR=<dir> node node_modules/@playwright/test/cli.js
+  test --config tests/playwright.config.ts --project=electron-headless
+  tests/e2e/task-workbench-deliver-paired-host.spec.ts --workers=1`；绿跑 37.7s（1 worker）。
+- 这次 e2e 用 `claude` + golden stub，不是 Trae：缺陷在 host tab 身份与镜像 id 的对齐，与 agent 品牌无关。
+
+**仍未证明**：
+
+- 没有在**用户那台** paired client/host 上重跑；本次 e2e 复现的是同一拓扑、同一源码基线的 pre-fix build，
+  红跑给出的是 `deliveryNoPty` 旧文案（英文 fallback），但没有读回用户客户端的 toast 记录。
+- `ready-timeout` / `process-mismatch` / no-DECSET-2004 回退**不是本次事故的分支**；本轮没有为它们补 e2e。
+  它们仍可作为额外加固（`ORCA_E2E_STUB_PASTE_READY=0` + `ORCA_E2E_STUB_PROCESS_TITLE=traecli` 的变体会证明
+  blind-paste / 进程兜底，而不是 #88 的绑定门）。
+- e2e 用 `claude` + golden stub，不是 Trae：它证明的是与 agent 无关的 host tab 身份 / 镜像 id / paste 绑定 /
+  失败面；Trae 的 TUI bracketed-paste、单次 Enter、`expectedProcess`/aliases、host-owned 路由与 macOS 真机
+  仍未证明。
+- 新的 post-create list 仍可能返回「tab 已建、terminal 尚未 ready」；那时镜像有行但没有 PTY，交付依然依赖
+  后续推送，只是失败面现在说的是真话。**host-owned 投递**（让 host 自己把指令写进 PTY）没有在本轮重做。
+- 本次没有改 wire 形状、没有重发 Enter、没有重开 agent、没有动用户的 Settings 或部署；录屏只覆盖交互窗口，
+  不是整机长录。
+
 ### 7.13 版面收口（2026-11-26，设计稿，未实现）
 
 §7.12 之后 `Orca` tab 的功能已齐（工作区、Agent 行、用量、交付证据），但版面仍是 P1 定下的固定双列。

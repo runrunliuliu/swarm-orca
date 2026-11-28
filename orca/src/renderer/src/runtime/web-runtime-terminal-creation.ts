@@ -5,7 +5,7 @@ import {
   seedNativeChatSubmittedLaunchPromptForAgentTab
 } from '../lib/agent-launch-prompt-delivery'
 import type { AgentPromptSubmissionVerdict } from '../lib/agent-prompt-submission'
-import type { AgentPasteFailureReason } from '../lib/agent-paste-draft'
+import type { AgentPromptDeliveryFailureReason } from '../lib/launch-agent-paste-timeout-notice'
 import { createWebRuntimeSessionTerminalResult } from './web-runtime-terminal-create-operation'
 import { toWebTerminalSurfaceTabId } from './web-terminal-surface-id'
 import type {
@@ -33,7 +33,7 @@ export async function createWebRuntimeAgentSessionTerminal(
 ): Promise<{
   outcome: WebRuntimeTerminalCreateOutcome
   promptDelivered: boolean
-  failureReason?: AgentPasteFailureReason
+  failureReason?: AgentPromptDeliveryFailureReason
 }> {
   const created = await createWebRuntimeSessionTerminalResult(args)
   if (created.outcome.status === 'failed' || !created.hostTabId) {
@@ -57,7 +57,7 @@ export async function createWebRuntimeAgentSessionTerminal(
     return { outcome: created.outcome, promptDelivered: delivered }
   }
 
-  let failureReason: AgentPasteFailureReason | undefined
+  let failureReason: AgentPromptDeliveryFailureReason | undefined
   const promptDelivered = await deliverLaunchPromptToAgentTab({
     tabId: toWebTerminalSurfaceTabId(created.hostTabId),
     content: args.promptAfterReady,
@@ -67,7 +67,10 @@ export async function createWebRuntimeAgentSessionTerminal(
     // Why forwarded on this route too: a paired host's mirrored pane is where the readiness wait
     // actually ran, so silence here (as it used to be) made an unobserved composer look delivered.
     onTimeout: (failure) => {
-      failureReason = failure
+      // Why the rename: this route only reaches the paste after the host created the tab
+      // (`created.hostTabId` above), so "no PTY" is a missing client binding, never a missing
+      // terminal. Reporting `no-pty` here told the reader the agent had failed to launch (issue #88).
+      failureReason = failure.reason === 'no-pty' ? { reason: 'paste-unbound' } : failure
     },
     ...(args.onUnconfirmedDelivery ? { onUnconfirmedDelivery: args.onUnconfirmedDelivery } : {}),
     ...(args.onSubmitVerdict ? { onSubmitVerdict: args.onSubmitVerdict } : {})

@@ -15306,6 +15306,7 @@
       "agentUnavailable": "No se detectó {{agent}} en el host de este espacio de trabajo.",
       "sent": "El contexto de la sesión se envió a {{agent}} en una sesión nueva.",
       "deliveryNoPty": "No hubo ningún terminal disponible para la nueva sesión de {{agent}}. Abre la sesión, elige Copiar prompt, pégalo en la entrada y pulsa Intro una vez.",
+      "deliveryPasteUnbound": "{{agent}} se inició en una sesión nueva, pero Orca no pudo entregar la instrucción en su entrada. Abre la sesión, elige Copiar prompt, pégalo en la entrada y pulsa Intro una vez.",
       "deliveryReadyTimeout": "{{agent}} no quedó listo y Orca no pudo verificar su proceso. Abre la sesión, elige Copiar prompt, pégalo en la entrada y pulsa Intro una vez.",
       "deliveryProcessMismatch": "{{agent}} no quedó listo: se esperaba {{expectedProcess}}, pero se encontró {{foregroundProcess}}. Revisa la sesión o el contenedor, elige Copiar prompt, pega el contexto y pulsa Intro una vez.",
       "deliveryObservedNoTurn": "Orca escribió el contexto en {{agent}}, pero no observó un turno nuevo. Revisa la sesión; si la entrada está vacía, elige Copiar prompt, pégalo y pulsa Intro una vez.",
