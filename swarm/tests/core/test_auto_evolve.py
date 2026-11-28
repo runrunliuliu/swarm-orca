@@ -542,6 +542,23 @@ class AutoEvolveLaunchModeTests(unittest.TestCase):
         self.assertEqual(verdict['mode'], 'blocked')
         self.assertIn('does not authorize', verdict['reason'])
 
+    def test_cross_repo_blocks_because_one_worktree_cannot_be_authorized(self):
+        verdict = self.decide(
+            swarm_facts(cross_repo=True),
+            swarm_authorization(budget=100),
+        )
+        self.assertEqual(verdict['mode'], 'blocked')
+        self.assertEqual(verdict['signals'], ['cross_repo'])
+        self.assertIn('several repositories', verdict['reason'])
+        self.assertIn('one worktree', verdict['reason'])
+
+    def test_cross_repo_blocks_before_single_check_and_shape_choice(self):
+        verdict = self.decide(
+            swarm_facts(cross_repo=True, requires_parallel_roles=True, single_check_suffices=True)
+        )
+        self.assertEqual(verdict['mode'], 'blocked')
+        self.assertIn('several repositories', verdict['reason'])
+
     def test_signal_without_authorization_stays_single(self):
         verdict = self.decide(
             swarm_facts(requires_parallel_roles=True),
@@ -620,14 +637,19 @@ class AutoEvolveLaunchModeTests(unittest.TestCase):
                 self.assertIn('merge_deploy', verdict['reason'])
 
     def test_invalid_max_workers_blocks(self):
-        for value in (0, 1001, True, 'four', '3.5', None):
+        for value in (0, 1001, True, 'four', '3.5'):
             with self.subTest(value=value):
                 verdict = self.decide(
                     swarm_facts(requires_parallel_roles=True),
                     swarm_authorization(max_workers=value),
                 )
                 self.assertEqual(verdict['mode'], 'blocked')
-                self.assertIn('max_workers', verdict['reason'])
+                self.assertIn('not a whole number', verdict['reason'])
+
+    def test_overlapping_signals_are_all_reported(self):
+        verdict = self.decide(swarm_facts(requires_parallel_roles=True, requires_dag=True))
+        self.assertEqual(verdict['mode'], 'swarm')
+        self.assertEqual(verdict['signals'], ['requires_parallel_roles', 'requires_dag'])
 
     def test_missing_issue_url_blocks_swarm(self):
         for value in (None, '', '   '):
@@ -659,16 +681,21 @@ class AutoEvolveLaunchModeTests(unittest.TestCase):
 
     def test_prompt_never_widens_authority(self):
         cases = [
-            {'issue_url': '', 'max_workers': 4},
-            {'issue_url': 'https://github.com/e/p/issues/1', 'max_workers': None},
-            {'issue_url': 'https://github.com/e/p/issues/1', 'max_workers': 0},
-            {'issue_url': 'https://github.com/e/p/issues/1', 'max_workers': True},
-            {'issue_url': 'https://github.com/e/p/issues/1', 'budget': 0},
-            {'issue_url': 'https://github.com/e/p/issues/1', 'write_scope': 'repo'},
-            {'issue_url': 'https://github.com/e/p/issues/1', 'merge_deploy': True},
+            ({'issue_url': ''}, 'issue_url is required'),
+            ({'max_workers': None}, 'max_workers is required'),
+            ({'max_workers': 0}, 'whole number'),
+            ({'max_workers': True}, 'whole number'),
+            ({'budget': 0}, 'budget must be'),
+            ({'write_scope': 'repo'}, 'write_scope must be'),
+            ({'merge_deploy': True}, 'merge_deploy must be false'),
         ]
-        for kwargs in cases:
-            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+        for overrides, reason in cases:
+            kwargs = {
+                'issue_url': 'https://github.com/e/p/issues/1',
+                'max_workers': 4,
+                **overrides,
+            }
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, reason):
                 launch_mode.build_swarm_prompt(**kwargs)
 
     def test_plan_launch_carries_the_prompt_only_for_swarm(self):

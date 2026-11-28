@@ -63,22 +63,33 @@ Agent。swarm 的授权、并发与启动契约由 [swarm-orchestration](../swar
 | 键 | 判 `true` 的条件 | 应判 `false` 的情形 |
 | --- | --- | --- |
 | `requires_parallel_roles` | 至少两个**权限或产出不同**的角色必须同时推进（实现 + 独立审查、多个写者 + 集成者），且一个角色兼任会失去独立性 | 同一角色串行能做完的多步改动；只是文件多；一个人做只是更慢 |
-| `requires_dag` | 子任务之间存在必须由调度表达的前后依赖（B 必须等 A 的产物），不排 DAG 就会反复重规划 | 线性顺序（先改代码再跑测试）；心里有先后但不需要调度 |
+| `requires_dag` | 存在分叉—汇合拓扑：多个可并行分支之后有必须等齐的产物（如两个实施分支都完成后才能集成/验收），且不排 DAG 就会反复重规划 | 线性顺序（先改代码再跑测试）；只有前后顺序而无分叉 |
 | `cross_repo` | 一次交付**必须同时修改**多个仓库的源码，且每个仓库需要各自的 worktree 与写者 | 只读查阅别的仓库；多仓库中只有一个被修改；跨仓库同构改名（属机械迁移，串行更快） |
+
+信号不是互斥分类：多仓库各有写者再汇合，可以三条同时成立；判定器收集全部命中键，任一条即足以进入判定。
 
 先排除，再看信号：机械同构迁移、纯执行、单点本地修改、缺的是信息而不是判断——这四类一律不算
 信号，即使跨仓库、即使文件很多。信号只影响“要不要拆”，不放大任何授权。
+
+升级要有收益论证（定性即可，不要求伪精确数字）：写清楚并行能缩短的关键路径，能否覆盖启动、交接、
+集成和额外 token 成本，以及独立审查带来的实际收益；写不出来就留在 `single`。
 
 判定顺序固定：
 
 | 顺序 | 条件 | 结论 |
 | --- | --- | --- |
 | 1 | 任务必须合并、部署或重启服务 | `blocked`（auto-evolve 不授权这些动作） |
-| 2 | 一次核验/实验就能定论 | `single` |
-| 3 | 无并行/DAG/跨仓库信号 | `single` |
-| 4 | 有信号但授权未允许 swarm | `single`（不擅自升级为 swarm） |
-| 5 | 有信号且允许 swarm，但 `max_workers`/预算/可写范围/`merge_deploy`/issue URL 缺失或不合法 | `blocked`（列缺口，不猜默认） |
-| 6 | 有信号且授权完整 | `swarm`（`max_workers` 必须由授权显式给出，范围 1–1000） |
+| 2 | `cross_repo`：交付必须同时写多个仓库 | `blocked`（本入口只建一个 worktree，无法授权逐仓库 worktree 与写者；见下） |
+| 3 | 一次核验/实验就能定论 | `single` |
+| 4 | 无并行/DAG 信号 | `single` |
+| 5 | 有信号但授权未允许 swarm | `single`（不擅自升级为 swarm） |
+| 6 | 有信号且允许 swarm，但 `max_workers`/预算/可写范围/`merge_deploy`/issue URL 缺失或不合法 | `blocked`（列缺口，不猜默认） |
+| 7 | 有信号且授权完整 | `swarm`（`max_workers` 必须由授权显式给出，范围 1–1000） |
+
+`cross_repo` 是真实信号，但当前授权模型只支持“一个 worktree + `write_scope=worktree`”，生成的
+prompt 也禁止写入其他工作区；把这种需求判成 `swarm` 等于同时要求“改多个仓库”和“只改本 worktree”。
+所以本版判 `blocked` 并说明缺口，不靠放宽 prompt 或把事实填成 `false` 消除冲突；真要支持多仓库，
+须先定义逐仓库 worktree 与写者授权。
 
 `max_workers` 与预算一样不取默认值：授权里没写就是缺口，不是 4。这与
 [swarm-orchestration](../swarm-orchestration/SKILL.md) §1–§2 的“`max_workers` 由任务给出、用户
@@ -99,9 +110,11 @@ Agent。swarm 的授权、并发与启动契约由 [swarm-orchestration](../swar
 `single` 与 `blocked` 的语义：`single` 走原来的单 Agent handoff；`blocked` 表示在当前授权下
 没有合法启动形态，报告缺口后结束，不降级冒充成功。
 
-**改判（swarm → single）**：Coordinator 开工后发现任务其实不需要拆分（例如信号来自误读的 issue
-评论），就按 `single` 在同一 worktree、同一 Agent 内做完，并在报告里写明改判的新证据与判定输入；
-不重启、不换 `clientMutationId`、不把已经发生的启动说成从未发生。
+**改判（swarm → single）**：只适用于**首次 Worker 派发之前**。Coordinator 开工后发现任务其实不需要
+拆分（例如信号来自误读的 issue 评论），就按 `single` 在同一 worktree、同一 Agent 内做完，并在报告里
+写明改判的新证据与判定输入；不重启、不换 `clientMutationId`、不把已经发生的启动说成从未发生。
+若已经存在 Run、Worker 或未决派发，改判不能替代收尾：先按
+[swarm-orchestration](../swarm-orchestration/SKILL.md) 的生命周期核对、结算并保留记账，再决定后续形态。
 
 ## 2. 连接与能力核验
 

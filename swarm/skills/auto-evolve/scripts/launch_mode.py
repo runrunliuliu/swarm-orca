@@ -19,8 +19,11 @@ UNLIMITED_BUDGET = 'unlimited'
 SWARM_COORDINATOR_SKILL_PATH = 'swarm/skills/swarm-orchestration/SKILL.md'
 
 # Positive signals: each one says a single handoff may be the wrong shape. They are not
-# sufficient on their own; authorization still has to allow swarm.
+# sufficient on their own; authorization still has to allow swarm. cross_repo is reported as a
+# signal but blocks: this entry launches exactly one worktree, so it cannot authorize the
+# per-repository worktrees such a task needs.
 SIGNAL_KEYS = ('requires_parallel_roles', 'requires_dag', 'cross_repo')
+BLOCKING_SIGNALS = ('cross_repo',)
 
 
 def parse_max_workers(value: Any) -> Optional[int]:
@@ -83,6 +86,13 @@ def decide_launch_mode(
         return _blocked(
             base,
             'task needs deploy, merge or restart; auto-evolve does not authorize those actions',
+        )
+    blocking = [key for key in BLOCKING_SIGNALS if _flag(facts, key)]
+    if blocking:
+        return _blocked(
+            base,
+            'task needs writes in several repositories; this entry launches one worktree and '
+            'cannot authorize per-repository worktrees or write owners',
         )
     if _flag(facts, 'single_check_suffices'):
         return {**base, 'reason': 'one check or experiment settles the task'}

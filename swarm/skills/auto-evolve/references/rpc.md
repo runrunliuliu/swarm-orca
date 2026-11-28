@@ -120,10 +120,11 @@ python3 "$SKILL_DIR/scripts/launch_mode.py" \
 输出 `{decision, prompt}`：`decision.mode` 为 `single|swarm|blocked`；`swarm` 时 `prompt` 就是
 `worktree.create` 的 `startupPrompt`，`blocked` 时 `prompt` 为 `null` 且 `reason` 说明缺口。
 swarm **不新增** `worktree.create` 字段：`startupAgent` 仍用已批准的 Coordinator agent，swarm
-语义完全由该 prompt 承载，Coordinator 再按 swarm-orchestration 展开。`max_workers` 缺失或越界
-（允许 1–1000）、缺失/非法预算、`write_scope` 非 `worktree`、`merge_deploy` 非显式 `false`、
-缺少 issue URL，都判 `blocked`，不猜默认——包括不把缺失的 `max_workers` 当成 4。
-`single` 用原开发 prompt。
+语义完全由该 prompt 承载，Coordinator 再按 swarm-orchestration 展开。`cross_repo=true` 判
+`blocked`：本入口只建一个 worktree，无法授权逐仓库 worktree 与写者，不靠放宽 prompt 消除冲突。
+`max_workers` 缺失或越界（允许 1–1000）、缺失/非法预算、`write_scope` 非 `worktree`、
+`merge_deploy` 非显式 `false`、缺少 issue URL，都判 `blocked`，不猜默认——包括不把缺失的
+`max_workers` 当成 4。`single` 用原开发 prompt。
 
 ### 先预览，后显式执行
 
@@ -215,7 +216,8 @@ env -u SWARM_WORKER_PROFILES -u RSI_CHECKER_TEST_ROOT \
 测试覆盖 preview 无副作用、写方法白名单、请求身份/sparse 校验、排他意图与未知结果、
 创建回执的 Agent 断言（有 handle / 缺 handle / 身份不符或缺失）、
 Unix framing/keepalive/响应身份、目录及父级同步顺序/失败拒绝发送、连接与发送共享总超时、
-启动形态判定（single/swarm/blocked 每条门、缺省 4 与越界拒绝、prompt 不放大授权）。
+启动形态判定（single/swarm/blocked 每条门、显式 4 与缺失/非法/越界拒绝、`cross_repo` 缺口、
+prompt 不放大授权）。
 这些测试验证 syscall 顺序和模拟失败，不是实际主机断电或存储后端耐久性验收；也不证明真实
 Agent 收到任务、UI 显示一致、跨设备互斥或业务完成。
 真实创建 + 关联 + Agent 首轮任务的端到端验证需要单独获准的 issue/工作区/费用预算。
