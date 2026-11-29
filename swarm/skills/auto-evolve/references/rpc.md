@@ -84,11 +84,35 @@ python3 "$SKILL_DIR/scripts/rpc.py" \
 带 SSH/WSL/paired 委托的 repo 不在此 helper 创建范围；不可改个 hostId 冒充本地。
 若 repo 存在 `projectHostSetupId`，在 context 中保留已核验值。不要填 CLI provenance 冒充 CLI。
 
-需要 sparse 时增加：
+需要 task sparse 时，在上面的固定请求里增加这一段（字段名与 `scripts/rpc.py` 的校验一致；
+下面按本仓库布局举例，换目标仓库时要换成核验过的路径）：
 
 ```json
-{"sparseCheckout":{"mode":"task-workspace-v1","directories":["<existing-directory>"],"requiredPaths":["AGENTS.md","<required-policy-or-test-file>"]}}
+{
+  "sparseCheckout": {
+    "mode": "task-workspace-v1",
+    "directories": ["swarm/skills", "swarm/tests"],
+    "requiredPaths": ["AGENTS.md", "swarm/AGENTS.md", "swarm/tests/run_offline.sh"]
+  }
+}
 ```
+
+- `mode` 只能是 `"task-workspace-v1"`；`directories` 与 `requiredPaths` 都必须是非空数组，
+  元素是非空字符串（helper 要求两者非空；服务端本身允许 `requiredPaths` 为空数组）。
+  压缩写法（省略空格）同样合法，字段顺序不影响校验。
+- `directories` 是 cone：相对仓库根、无前导 `/`、无 `..`、无空段、不带尾随 `/`，且**在基线 commit 上
+  已存在并且是目录**，否则服务端以 `sparse_task_directory_missing` / `sparse_task_directory_not_tree` 拒绝。
+  cone 必须包含**实际要改的路径**，以及读取任务所需入口所在的目录；新 skill 或新文件用其已存在的
+  父目录（如 `swarm/skills`），只写一个还不存在的目录会失败。
+- `requiredPaths` 声明“创建后必须能读到”的文件，服务端创建后逐个 `stat` 校验，缺失或不可验证一律
+  以 `sparse_task_required_path_missing` 失败（fail closed）。它**不会**把路径加进 cone，也不会回退全量：
+  cone 模式只自动带上仓库根文件与 cone 目录祖先层的文件，其余路径必须在某个 `directories` 之下。
+  所以要放 `AGENTS.md`、`swarm/AGENTS.md` 这类分层政策文件、角色技能、测试入口与配置文件，
+  并确认它们确实被 cone 覆盖。
+  例子里 `swarm/tests/run_offline.sh` 靠 `swarm/tests` 这个 cone 目录取出，`swarm/AGENTS.md` 靠祖先层取出。
+- 稀疏检出是**检出范围，不是写权限**；某个目录检不出来时不能回退成全量检出重试。
+- task sparse 只在固定请求已带 `"setupDecision": "skip"` 时成立：helper 对任何 create 都要求
+  `setup_skip_required`，sparse 没有“边 checkout 边跑 setup”的例外。不能 skip setup 就按 `blocked` 处理。
 
 ### 启动形态（single / swarm / blocked）与授权文件
 
@@ -138,11 +162,23 @@ python3 "$SKILL_DIR/scripts/rpc.py" \
   --method worktree.create --params-file "$PRIVATE_DIR/create-params.json"
 
 # 仅在 skill 的授权、能力、去重与政策门检查完毕后
+# create 必须显式写 --timeout 600：不写就退回默认 60s，比大仓库 checkout 短得多
 python3 "$SKILL_DIR/scripts/rpc.py" \
   --metadata "$METADATA_PATH" --runtime-id "$RUNTIME_ID" \
   --method worktree.create --params-file "$PRIVATE_DIR/create-params.json" \
-  --execute --state-dir "$PRIVATE_DIR/launch-intents" --timeout 180
+  --execute --state-dir "$PRIVATE_DIR/launch-intents" --timeout 600
 ```
+
+`--timeout` 是**这一次 RPC 的总时限**，不是两次 keepalive 之间的空闲时限：`rpc_transport.call` 在
+发出请求前算一次 `deadline`，服务端的 `_keepalive` 帧只被跳过、不续期。helper 允许
+`0 < timeout <= 600`，600 就是这个客户端的上限。
+
+`worktree.create` 的等待包含 checkout：约 3 万 tracked 文件的大仓库（如本仓库，`orca/` 占绝大多数）
+在慢速（如 NFS）工作区上约 3–4 分钟。Orca 侧 `git worktree add` 的默认等待是 180s
+（`ORCA_WORKTREE_ADD_TIMEOUT_MS` 可在 180s–30min 内调整），且到点只结束等待、**不杀 git 进程**。
+用 180s 做客户端时限会比 checkout 先到点，随后服务端仍可能建成——回执收不到，这就是“假超时”，
+不是创建失败。用 helper 上限 600s 覆盖这段 checkout；服务端 env 调到 600s 以上时客户端仍会先到点，
+这种组合只能按下面的只读顺序对账，加大重试不解决问题。
 
 首条输出 `mode: preview, sent: false`。第二条将 state-dir 解析为规范路径，创建目录后自底向上
 fsync 目录及全部祖先（包含已存在的目录，覆盖上次准备失败留下的目录项）；任何 fsync 失败都在
@@ -158,6 +194,27 @@ fsync 目录及全部祖先（包含已存在的目录，覆盖上次准备失�
 helper 仅校验有限字段、防意外写方法和同目录重复提交。**它不是安全沙箱、授权签发器或完整
 工作流引擎**：用户授权来源、候选资格、预算、单一启动者、host/source 一致性与实时已有绑定
 仍由 skill 执行者按 SKILL.md 核验。换脚本/直连 API 不会获得额外权限。
+
+### 客户端超时后的只读对账
+
+`--timeout` 到点（`runtime_timeout`）、`runtime_eof`、断线或回执身份不匹配，都只证明**这次等待**
+结束，不证明创建失败：服务端的 `git worktree add` 在自身等待到点后仍继续跑，工作区可能随后建成，
+Agent 也可能已经启动。这时按固定顺序只读对账，不重提请求：
+
+1. `worktree.list`（`{"repo":"id:<repo-id>","limit":100}`）：先看 `truncated` 与 `hostScope`，
+   再按 provider 身份 + issue 号 + owner runtime/repo 匹配绑定，不按显示名或数字猜。
+2. `worktree.show`（`{"worktree":"id:<完整worktree.id>"}`）：核对 `linkedWorkItem`、
+   `linkedTaskSourceContext`、`createdWithAgent` 与 `taskWorkspace` readiness；Agent 可能已提交，
+   所以核验 pinned base 是否为 HEAD 祖先，不能只因为 HEAD 不再等于 base 就判错。
+3. `terminal.list`（`{"worktree":"id:<完整worktree.id>"}`）→ `terminal.show`（`{"terminal":"<handle>"}`）：
+   找到该工作区的终端并核对身份；没有终端不证明没有创建工作区。
+4. `terminal.agentStatus`（`{"terminal":"<handle>"}`）：`isRunningAgent` 与 Agent 自己上报的
+   `status`；`working`/`permission` 才是一个 turn 在跑。
+
+任务 sparse 还可读 `worktree.createStatus`（`{"repo":"id:<repo-id>","limit":20}`），但它只覆盖
+任务 sparse 创建日志，不是通用 `clientMutationId` 幂等查询。任何一步查不到都记为未知，
+不当作“没创建”。不要重提请求、不要换 `clientMutationId`、不要删除 intent（包括未发送的意图）、
+不要换 state-dir 或 repo ID；后续恢复动作另行授权，报告里写“结果未知 + 已观察到的事实”。
 
 ### 回执断言：工作区建好不等于 Agent 启动
 
