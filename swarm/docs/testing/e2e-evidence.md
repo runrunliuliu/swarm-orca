@@ -34,7 +34,7 @@ Agent / 多 Agent 的自动操作、截图取证与独立验收 Agent 的实施�
 | lane | 触发 | 产物 | 图的角色 |
 | --- | --- | --- | --- |
 | **A `gate`** | 由选测与实际执行入口决定；不由本文升级门禁 | 断言红绿 + 失败时 trace/screenshot（`orca/tests/playwright.config.ts` 现为 `only-on-failure`） | 单有图不算通过；可有固定视觉断言 |
-| **B `evidence`** | `ORCA_CAPTURE_EVIDENCE=1`，交付/评审时由人触发 | `pr-evidence/<slug>/`：manifest + 命名图 | 图就是交付物 |
+| **B `evidence`** | `ORCA_CAPTURE_EVIDENCE=1`，交付/评审时由人触发 | `pr-evidence/<slug>/`：manifest + 命名图（片段见 §2.1） | 图就是交付物 |
 | **C `real`** | 用例实际支持的 opt-in 开关，例如 `ORCA_PI_REAL_AGENT=1`；可能花钱 | transcript / 边界事实落盘 + 边界声明 | 验收 UI 时与 B 组合，保留关键截图 |
 
 A/B/C 不是互斥执行模式；真实多 Agent 的可视化验收可采用 B+C。
@@ -70,6 +70,7 @@ pr-evidence/<slug>/
 | `specs[]`、逐用例 `result`、`skipped[]` 与原因 | “跑过通过 / 跑过失败 / 未跑”不许并成一句 |
 | 执行器 `retries`、attempt 序号/触发原因、spec 内部重跑清单（无则为空） | 不把隐式重试后的绿当首次通过；每次尝试均保留 |
 | 每张图 `sha256` | 交付后能读回比对 |
+| `recordings[]`（每条：视频 + `sha256` + 真实跨度，或降级时的 `encoder` 与保留下来的 frames 树） | 片段主张的是“一段过程”，见 §2.1；只交帧不交片段时，要在这条里说明为什么 |
 | `notCaptured[]` | 图不能表达“没做”，用文字补上；写 `[]` 前先确认真的没有漏洞 |
 
 规则：
@@ -84,6 +85,86 @@ pr-evidence/<slug>/
 - **工作目录不是归档**：私有原件与脱敏报告都按私有政策归档，写清解析后的归档路径、实际承载文件系统
   （`findmnt -T`，不要用跟随软链的 `df`）、逐文件索引与读回哈希。规则见仓根 `AGENTS.md` 的
   Directory and artifact landing 与 `reliability.md` 的报告头要求。
+
+## 2.1 录制（recording）：片段是过程证据，帧不是
+
+`recordings[]` 与 `notCaptured[]` 回答两个不同问题：前者是“我观察到了什么并保留下来”，后者是
+“什么我根本没观察”。把“本机没有 ffmpeg / 没有视频能力”写进 `notCaptured` 之前，先自证一次：
+
+```bash
+python3 e2e_recording.py preflight      # 三行：ORCA_FFMPEG_PATH → PATH → imageio_ffmpeg
+```
+
+这是 `swarm/` 层的工具（在 `swarm/` 目录下执行，产物里是 `code/`；标准库 + 外部 ffmpeg，`--json`
+打一份可归档的回执）。三级发现顺序与
+Electron lane 的 [screencast-encoder.ts](../../../orca/tests/e2e/helpers/sim-remote/screencast-encoder.ts)
+一致，参数以那份源码为准，本文不复述。2026-11-29 的一次实测里后两级给出相反结论：`PATH` 上没有
+`ffmpeg`/`ffprobe`/`asciinema`/`agg`，而 `imageio_ffmpeg` 里有带 libx264 的完整构建。
+**“某个命令没输出”不是环境事实**，一次 preflight 才是；同类假阴性还有 `ldconfig`（它不在 `PATH`
+时 `ldconfig -p | grep libgbm` 返回空，直接查文件则 libnss3 / libgbm1 / libgtk-3-0 全在）。
+
+| 这次的主张 | 该交什么 | 只交图会怎样 |
+| --- | --- | --- |
+| “这是一段交互过程”（操作前后、长任务、投递时序） | **必须有片段**：`recordings[]` 一条，视频 + `sha256` + 真实跨度 | 过程被交给读者想象，图只能证明两个端点 |
+| “这个状态长这样”（布局、空列表、超长名） | 可以只有帧（命名见 §2）；`recordings` 说明为什么不需要片段 | 无（这一主张本来就不含时序） |
+| “这段过程我根本没观察” | **必须进 `notCaptured`**，并写清是“没采集”还是“采集失败” | 缺项会被读成“做好了但没说”或“做坏了” |
+
+**拒绝条件**：`notCaptured` 里不允许出现“本机没有 ffmpeg / 没有编码能力”，除非附上 `preflight`
+的三行输出（哪一级失败、失败原因）。评审可以直接检查这一条：没有输出的环境结论是未验证的断言。
+
+### 帧 → 片段（PTY / tmux lane）
+
+先选 lane，再选工具：有依赖树（`node_modules`）且能构建的机器走 Electron lane 的编码器；否则走 PTY。
+**两条 lane 的结论不互相借用**——“Electron lane 录不了”不影响 PTY lane 能不能录，反之亦然。
+PTY lane 用同层工具：
+
+```bash
+python3 e2e_recording.py encode --frames-dir pr-evidence/<slug>/frames-<scenario>
+```
+
+输入是 `frames.ndjson`（每行 `{"t": <秒>, "file": "<图像>"}`，真时间戳）加已渲染的 PNG/JPEG。
+渲染（把终端文本画成图）仍是驱动的事：`swarm/` 层只允许标准库，PIL 渲染器不进仓库，所以
+`{"t", "screen"}` 而没有 `file` 的帧会被点名拒绝。输出一段可直接抄进 `manifest.json` 的 JSON
+（`width` / `height` / `frameCount` / `durationSec` / `sha256` / `encoder` / `framesDir`）与一行 stderr 摘要，
+并给出 `check.driftSec`：**真实跨度与产出时长之差**，以及两个方向的比值（`driftRatio` = 产出时长 ÷
+真实跨度，`spanRatio` = 真实跨度 ÷ 产出时长，后者与下节 GIF 表的“约 1/8”同一口径）。
+它自己负责四件事：按帧时间戳生成 concat（不是给所有帧一个固定时长）、偶数化补边（奇数宽高的帧不再
+以 `width not divisible by 2` 结束）、把索引放在文件头（边下边播），以及解码回读（用 `-f null`
+加 `-progress pipe:1`）而不是相信编码器的自述。
+
+**编码参数不在本文复述**：Electron lane 以 [screencast-encoder.ts](../../../orca/tests/e2e/helpers/sim-remote/screencast-encoder.ts)
+为准，PTY lane 以 [`e2e_recording.py`](../../e2e_recording.py) 本身及其离线测试为准。抄一份参数到这里，
+上游改 `OUTPUT_FPS` 那天它就静默过期。
+
+退出码：`0` 产物通过；`78` 根本没跑起来（无编码器、输入不可读、拒绝覆盖既有产物）；`1` 跑起来了
+但产物不合格。`verdict: "rejected"`（时长与真实跨度偏离超过阈值）的文件**只能进 `notCaptured`**，
+不能进 `recordings[]`；文件本身保留，它是“尝试过”的证据，不是“通过”的证据。
+
+降级口径与 Electron lane 相同（[evidence-package-recordings.ts](../../../orca/tests/e2e/helpers/sim-remote/evidence-package-recordings.ts)）：
+**没有视频可以接受**，条件是 `encoder.kind`、失败原因（`encoder.reason`）和保留下来的 frames 树
+**一起进包**；`videoPath: null` 配 `framesDir` 是降级，不是空白。只写一句“没有视频”、不带这三样，
+本段不满足。
+
+采集端要带的三件事（都在采集时打，事后补不上）：
+
+1. **帧时间戳**：帧与时间戳同一次写入。`tmux pipe-pane` 的裸字节流没有时间戳，事后无法还原成
+   asciicast，也就无法成为片段——今天没有时间戳的 `raw.bin`，明天不会变成录像。
+2. **跨度而不是“总共多少字节”**：驱动 `break` 出读循环后 `result.json` 的 `rawBytes` 停在决策时刻，
+   而 `raw.bin` 还会追加到 `kill-session`；把 `rawBytes` 当总字节会低报，片段时长要用帧时间戳算。
+3. **产物命名**：`recording-<scenario>.mp4`（工具默认按 frames 目录命名），与 §2 的图同名场景，
+   读者能对上“这段过程”和“这些状态”。
+
+### GIF 只能叫截图轮播
+
+GIF 不是“弱化版视频”。交 GIF 时按三条判据自查，**任一不满足就要在交付里写“这是截图轮播”并给出
+真实跨度**，不能当成录像：
+
+1. **尺寸**：不被首帧基准压扁。渲染器按“末行非空 +2”裁剪、再把所有帧 resize 到**首帧**尺寸时，
+   全空白首帧给出的基准是 2 行 = 50 px，其余帧被压成不可读的条带（实测 1111×696 → 1111×50）。
+2. **帧数**：接近采集帧数。`frames[::3]` 这类二次采样再被 Pillow 合并后只剩个位数帧，就不是这段过程。
+3. **时长**：播放时长与真实跨度同量级。固定 `duration=140` 让 23.32 s 的过程播 2.94 s，约 1/8。
+
+三条都满足也只能叫“截图轮播”：它没有时间戳语义，不能填进 `recordings[]` 当录像。
 
 ## 3. fixture / stub 协议（“不需要服务端配合”的机制）
 
@@ -145,7 +226,8 @@ pr-evidence/<slug>/
 
 A（gate）：命令 + 断言清单（含负向断言名）+ 选中与未选中的范围及补验理由 + 实际耗时与 worker 数。
 
-B（evidence）：命令 + manifest（§2 全部字段）+ 图 + `notCaptured` 的解释 + 归档读回哈希。
+B（evidence）：命令 + manifest（§2 全部字段）+ 图 + 片段（或 `recordings` 里的降级原因与保留的 frames 树，见 §2.1）
++ `notCaptured` 的解释 + 归档读回哈希。
 
 C（real）：命令与门禁变量 + transcript 路径 + 实际请求/尝试与用量的边界（花了什么、没做什么、未知项）；
 不预设只会产生一次模型请求。
@@ -193,6 +275,8 @@ printf '%s\n' src/main/pi/prefill-extension-source.ts src/renderer/src/lib/swarm
 
 ## 10. 边界
 
-- 本文是约定，**不是**已实现：helpers 未抽取，manifest 未生成，`notCaptured` 尚无消费方。
+- 本文是约定，**不是**已实现：Electron lane 的 helpers 未抽取，manifest 未生成，`notCaptured` 尚无消费方。
+  §2.1 的 PTY lane 部分已实现到“帧目录 → 片段 + 回读事实”，并带离线测试；它不渲染文本、不挑 lane、
+  不代填 `manifest.json`。
 - 不授权启动 Agent、写截图、改 CI workflow 或改 `orca/` 快照；也不把 E2E 从 advisory 升成阻塞。
 - B lane 的运行预算（时长、机器）随场景表增长，是单独决策，不从本文推定。
