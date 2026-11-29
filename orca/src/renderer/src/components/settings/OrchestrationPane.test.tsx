@@ -111,6 +111,11 @@ function setNativeValue(input: HTMLInputElement, text: string): void {
   setValue?.call(input, text)
 }
 
+function setNativeTextareaValue(textarea: HTMLTextAreaElement, text: string): void {
+  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+  setValue?.call(textarea, text)
+}
+
 function getPaneProps(settings: GlobalSettings = getDefaultSettings('/tmp')) {
   return { settings, updateSettings: mocks.updateSettings }
 }
@@ -253,6 +258,38 @@ describe('OrchestrationPane', () => {
         getOrchestrationPaneSearchEntries({ includeNestedWorkerDepth: false })
       )
     ).toBe(false)
+  })
+
+  it('renders the saved launch terms and commits edits on blur', async () => {
+    const rendered = await renderPane({
+      ...getDefaultSettings('/tmp'),
+      swarmLaunchTerms: 'budget: 40'
+    })
+    const textarea = rendered.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Swarm Coordinator launch terms"]'
+    )
+    if (!textarea) {
+      throw new Error('Swarm launch terms textarea was not rendered')
+    }
+    expect(textarea.value).toBe('budget: 40')
+
+    await act(async () => {
+      setNativeTextareaValue(textarea, 'budget: 60')
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+      textarea.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    })
+
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ swarmLaunchTerms: 'budget: 60' })
+  })
+
+  it('finds the launch terms through settings search', () => {
+    expect(matchesSettingsSearch('launch terms', getOrchestrationPaneSearchEntries())).toBe(true)
+
+    useAppStore.setState({ settingsSearchQuery: 'launch terms' })
+    const markup = renderToStaticMarkup(<OrchestrationPane {...getPaneProps()} />)
+
+    expect(markup).toContain('Swarm Coordinator launch terms')
+    expect(markup).toContain('textarea')
   })
 
   it('passes update commands to the main panel without an installed manual-copy path', async () => {

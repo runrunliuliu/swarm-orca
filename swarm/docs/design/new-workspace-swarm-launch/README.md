@@ -45,6 +45,8 @@ agent 时才会被 `renderer/src/lib/linked-issue-context-draft.ts:44-101` 渲�
   （`swarm/coordinator_launch.py:88-115`、`swarm/pi_coordinator.py:93-114`），
   用 trae 形状的表单字段（model/effort/max_mode）去套会引入错误的兼容映射。
 - 不把 `max_workers` 之外的策略值写进 UI：预算、可写根、是否允许合并/部署由 Coordinator 反问。
+  （issue #81 起改为设置里的一段用户自由文本「Swarm Coordinator launch terms」随模板携带；仍不做
+  预算/可写根/合并授权的表单化控件，见 §3.2 末注。）
 - 不改「Start work」直投路径（`launch-work-item-direct`）；该入口保持 draft，留作后续。
 - 不改 `worker-model-profiles.json`，不做"从候选池随机选"的 UI（属 Coordinator 侧行为）。
 
@@ -82,6 +84,10 @@ max_workers=<N>；含审查、集成、嵌套与讨论用 agent，不另开 Run 
 - 用户若在 note 里写了内容，模板追加在其后，不覆盖。
 - 仍然满足"URL 不是任务源"：模板要求 Coordinator 先落盘再开工，`start_grant.py:87-95`
   需要的绝对路径文件由它产出。
+
+> issue #81 起：设置里的「Swarm Coordinator launch terms」非空时，模板用「本次已给定」段替换最后
+> 一行「先问我」，未覆盖项（缺预算、缺可写根、合并、部署、写根外写、超预算）按不授权处理、记
+> `blocked` 后继续；设置为空时模板逐字不变。§3.1 的提示行同步改为"未覆盖项会在开工时按不授权处理"。
 
 ### 3.3 交付语义
 

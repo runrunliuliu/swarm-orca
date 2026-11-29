@@ -106,6 +106,14 @@ Read [configuration](../../configuration.md) and obtain task-approved, explicit 
   with the `git grep` / bounded `rg` forms and `ORIENTATION.md` as the symbol lookup. Do not assume
   the runtime hook is present, or that a pane reads this skill.
 
+Inputs already written in the launch brief, or in the task-source file the Coordinator wrote down
+for the Run, are explicit user input: use them and do not confirm them again. An
+authorization item that input does not cover — merging, deployment, a write outside the writable
+roots, spending past the budget — is not a question that blocks the launch. Skip that item, record
+it as `blocked` with evidence of the boundary and a named next owner (§4), and continue with the
+work the rest of the input permits. Skipping is not an authorization: the item stays undone, and a
+brief that states nothing about an item leaves it uncovered.
+
 Record unknown authorization separately from denial. Examples are not deployment defaults or
 permission. Inherit applicable restrictions when retrying; changing Run or directory cannot reset
 budgets or unresolved operations. Do not assume an outer shell's configuration reaches new Agents.

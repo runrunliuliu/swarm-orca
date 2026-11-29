@@ -7878,7 +7878,17 @@
           "2aacdb0517": "Coordinate coding agents across handoffs, worktree handovers, and child-agent work.",
           "191ac34567": "Agent Orchestration",
           "nestedWorkerDepthTitle": "Nested worker depth",
-          "nestedWorkerDepthDescription": "How many generations of dispatched workers may spawn their own workers. 1 keeps the agent tree flat: a coordinator dispatches workers, and those workers do not dispatch."
+          "nestedWorkerDepthDescription": "How many generations of dispatched workers may spawn their own workers. 1 keeps the agent tree flat: a coordinator dispatches workers, and those workers do not dispatch.",
+          "swarmLaunchTermsTitle": "Swarm Coordinator launch terms",
+          "swarmLaunchTermsDescription": "Free text added to the generated Coordinator brief and treated as your explicit authorization, such as a budget, writable roots, or whether merging is allowed. Left empty, the brief keeps asking for those before it starts.",
+          "swarmLaunchTermsPlaceholder": "Budget, writable roots, merge and deploy permission, …",
+          "swarmLaunchTermsSearchSwarm": "swarm",
+          "swarmLaunchTermsSearchLaunch": "launch",
+          "swarmLaunchTermsSearchTerms": "terms",
+          "swarmLaunchTermsSearchBudget": "budget",
+          "swarmLaunchTermsSearchMerge": "merge",
+          "swarmLaunchTermsSearchDeploy": "deploy",
+          "swarmLaunchTermsSearchAuthorization": "authorization"
         },
         "OrchestrationSetupCard": {
           "e7d2a5146c": "Enables agents to hand off context and coordinate work through Orca.",
@@ -14284,7 +14294,7 @@
               "noAgent": "no agent",
               "noTaskSource": "not linked",
               "maxWorkersInvalid": "Enter a whole number from 1 to 1000.",
-              "hint": "The Coordinator confirms budget, writable scope and whether merging is allowed before it starts; with no link it asks for the goal first."
+              "hint": "Launch terms saved in Settings are treated as given. Anything they do not cover is not authorized: the Coordinator skips it, records it as blocked and continues instead of asking you item by item. With no terms yet it asks before starting; with no link it asks for the goal first."
             }
           },
           "NewWorkspaceComposerLaunchModeSection": {

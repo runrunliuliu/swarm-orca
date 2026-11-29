@@ -26,6 +26,7 @@ import type { GlobalSettings } from '../../../../shared/global-settings-types'
 import { resolveNestedWorkerMaxDepth } from '../../../../shared/nested-worker-depth'
 import { isPairedWebClientWindow } from '@/lib/desktop-window-chrome'
 import { NumberField } from './SettingsFormControls'
+import { SwarmLaunchTermsSetting } from './SwarmLaunchTermsSetting'
 import {
   getNestedWorkerDepthDescription,
   getNestedWorkerDepthTitle
@@ -176,6 +177,13 @@ export function OrchestrationPane({
           }}
         />
       ) : null}
+
+      <SwarmLaunchTermsSetting
+        value={settings.swarmLaunchTerms ?? ''}
+        onChange={(swarmLaunchTerms) => {
+          void updateSettings({ swarmLaunchTerms })
+        }}
+      />
 
       <OrchestrationSkillPromptDialog
         command={orchestrationInstallCommand}

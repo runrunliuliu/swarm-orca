@@ -92,6 +92,41 @@ describe('buildQuickComposerStartup launch mode', () => {
     expect(startup.backendStartup?.env).toEqual(startup.startupPlan?.env)
   })
 
+  it('carries the saved launch terms from settings into the Coordinator brief', () => {
+    const startup = buildQuickComposerStartup({
+      ...base,
+      agent: 'codex',
+      settings: { ...getDefaultSettings('/tmp'), swarmLaunchTerms: 'budget: 40' },
+      prompt: 'https://github.com/acme/web-app/issues/123',
+      draftPrompt: 'https://github.com/acme/web-app/issues/123',
+      launch: { mode: 'swarm', maxWorkers: 4 },
+      linkedWorkItemUrl: 'https://github.com/acme/web-app/issues/123',
+      repoPath: '/work/acme/web-app',
+      baseRef: 'main',
+      note: ''
+    })
+
+    expect(startup.creationPrompt).toContain('本次已给定：budget: 40')
+  })
+
+  it('keeps the default brief when settings hold no launch terms', () => {
+    const startup = buildQuickComposerStartup({
+      ...base,
+      agent: 'codex',
+      settings: getDefaultSettings('/tmp'),
+      prompt: 'https://github.com/acme/web-app/issues/123',
+      draftPrompt: 'https://github.com/acme/web-app/issues/123',
+      launch: { mode: 'swarm', maxWorkers: 4 },
+      linkedWorkItemUrl: 'https://github.com/acme/web-app/issues/123',
+      repoPath: '/work/acme/web-app',
+      baseRef: 'main',
+      note: ''
+    })
+
+    expect(startup.creationPrompt).not.toContain('本次已给定')
+    expect(startup.creationPrompt).toContain('缺预算、可写根、是否允许合并或部署时先问我')
+  })
+
   it('keeps the paste path for pi when status hooks are off, since nothing consumes the flag', () => {
     const startup = buildQuickComposerStartup({
       ...base,

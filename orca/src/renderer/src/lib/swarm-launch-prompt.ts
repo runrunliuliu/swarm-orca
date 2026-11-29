@@ -6,6 +6,9 @@
  * whether it is submitted — plus the `max_workers` field's parse rule. It
  * deliberately carries no model list, profile file, host or runtime id: the
  * Coordinator's own policy is asked for in conversation, never encoded here.
+ * The one exception is the user's own launch terms, which are free text the user
+ * writes in Settings; the repository supplies no budget, writable root or merge
+ * permission as a default.
  */
 export type NewWorkspaceLaunchMode = 'single' | 'swarm'
 
@@ -71,8 +74,24 @@ export type SwarmLaunchPromptArgs = {
   /** Branch the worktree starts from; absent means the project default. */
   baseRef?: string | null
   maxWorkers: number
+  /**
+   * User-level authorization terms (Settings -> Orchestration). Empty or absent keeps the
+   * template's own ask-first wording, so the default brief is unchanged.
+   */
+  authorizationTerms?: string | null
   /** Free-form note; appended after the template, never instead of it. */
   note?: string
+}
+
+/**
+ * Trim the authorization-terms setting into the text the brief may carry.
+ *
+ * Only a string is usable: an older profile or a hand-edited value must fall back to the
+ * template's ask-first wording instead of inventing an authorization. An empty result means
+ * "not given", which is why the default output stays byte-identical to the pre-terms template.
+ */
+export function resolveSwarmLaunchAuthorizationTerms(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
 }
 
 /**
@@ -97,9 +116,21 @@ export function buildSwarmLaunchPrompt(args: SwarmLaunchPromptArgs): string {
     `以 Swarm Coordinator 模式开始工作；先完整读取 ${SWARM_COORDINATOR_SKILL_PATH} 再动手。`,
     `${target}${location}`,
     `max_workers=${args.maxWorkers}；含审查、集成、嵌套与讨论用 agent，不另开 Run 绕过该上限。`,
-    '开工前先把任务源落盘为一个文件（issue 正文 + 本次授权），把路径与 SHA 报给我，并以它作为任务源。',
-    '缺预算、可写根、是否允许合并或部署时先问我，不要用默认值。'
+    '开工前先把任务源落盘为一个文件（issue 正文 + 本次授权），把路径与 SHA 报给我，并以它作为任务源。'
   ]
+  // Why the ask-first line is replaced, not kept: with terms the brief would otherwise say both
+  // "ask me about budget/roots/merge" and "do not ask again". Without terms the line is unchanged,
+  // so the pre-terms output stays byte-identical.
+  const authorizationTerms = resolveSwarmLaunchAuthorizationTerms(args.authorizationTerms)
+  if (authorizationTerms) {
+    lines.push(
+      `本次已给定：${authorizationTerms}`,
+      '以上各项视为我已确认，不要再为它们反问。',
+      '未覆盖的授权项（缺预算、缺可写根、合并、部署、写根外写、超预算）按不授权处理：跳过并记为 blocked，继续做能做的部分。'
+    )
+  } else {
+    lines.push('缺预算、可写根、是否允许合并或部署时先问我，不要用默认值。')
+  }
   const note = args.note?.trim()
   if (note) {
     lines.push('', note)
@@ -136,6 +167,7 @@ export function planQuickCreateLaunchPrompt(args: {
   linkedWorkItemUrl: string | null
   repoPath: string
   baseRef: string | null
+  authorizationTerms?: string | null
   note: string
 }): QuickCreateLaunchPromptPlan {
   const { selection } = args
@@ -146,6 +178,7 @@ export function planQuickCreateLaunchPrompt(args: {
           repoPath: args.repoPath,
           baseRef: args.baseRef,
           maxWorkers: selection.maxWorkers,
+          authorizationTerms: args.authorizationTerms,
           note: args.note
         })
       : null
