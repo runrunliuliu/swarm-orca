@@ -10,7 +10,7 @@
 使用现有授权读取 metadata，但不要打印/复制它：其中有 authToken。脚本不自动搜索 profile。
 元数据 ID 不符、响应不带相符 `_meta.runtimeId` 或 socket 被拒绝都停止。
 
-以下变量均为**用户已确认的输入**，不能照抄占位符执行；`SKILL_DIR` 是本 skill 的绝对目录。
+以下变量均须来自**本次授权或已核验的授权配置**，不要求用户逐次重填，不能照抄占位符执行；`SKILL_DIR` 是本 skill 的绝对目录。
 `PRIVATE_DIR` 是已批准的持久私有目录，不是公共 checkout。`params.json` 是 JSON object。
 
 ```bash
@@ -136,7 +136,7 @@ python3 "$SKILL_DIR/scripts/launch_mode.py" \
  "swarm_benefit_argued":true}
 ```
 
-授权文件示例（来自用户原始授权；`budget` 只能是 `"unlimited"` 或正数；`max_workers` 必须由
+swarm 授权文件示例（来自用户原始授权；`budget` 只能是 `"unlimited"` 或正数；`max_workers` 必须由
 用户显式给出，本文件不提供默认值）：
 
 ```json
@@ -149,11 +149,15 @@ python3 "$SKILL_DIR/scripts/launch_mode.py" \
 swarm **不新增** `worktree.create` 字段：`startupAgent` 仍用已批准的 Coordinator agent，swarm
 语义完全由该 prompt 承载，Coordinator 再按 swarm-orchestration 展开。`cross_repo=true` 判
 `blocked`：本入口只建一个 worktree，无法授权逐仓库 worktree 与写者，不靠放宽 prompt 消除冲突。
-`max_workers` 缺失或越界（允许 1–1000）、缺失/非法预算、`write_scope` 非 `worktree`、
+仅在进入 swarm 授权检查时，`max_workers` 缺失或越界（允许 1–1000）、缺失/非法预算、`write_scope` 非 `worktree`、
 `merge_deploy` 非显式 `false`、缺少 issue URL，都判 `blocked`，不猜默认——包括不把缺失的
-`max_workers` 当成 4。`single` 用原开发 prompt。
+`max_workers` 当成 4。`single` 用原开发 prompt，不要求 swarm 的预算/并发字段；未给值就省略，
+不要为了通过判定而编造 `budget: "unlimited"`。形态判定不是启动授权，其他输入仍按 SKILL.md 核验。
 
 ### 先预览，后显式执行
+
+这是 helper 的防误操作默认值，不是让用户再次确认的关卡。用户已明确要求开工且必要检查通过时，
+执行者自行使用 `--execute`；不能只运行 preview 就把整个任务退回等用户批准。
 
 ```bash
 # 不连接 runtime、不建目录、不生成 intent、不启动 Agent；只验证和显示请求

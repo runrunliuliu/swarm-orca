@@ -538,6 +538,21 @@ class AutoEvolveLaunchModeTests(unittest.TestCase):
         self.assertEqual(verdict['mode'], 'single')
         self.assertEqual(verdict['reason'], 'one check or experiment settles the task')
 
+    def test_single_does_not_require_or_invent_swarm_limits(self):
+        for facts in (
+            swarm_facts(),
+            swarm_facts(requires_parallel_roles=True, single_check_suffices=True),
+            swarm_facts(requires_parallel_roles=True),
+        ):
+            with self.subTest(facts=facts):
+                authorization = {}
+                plan = launch_mode.plan_launch(facts, authorization)
+                self.assertEqual(plan['decision']['mode'], 'single')
+                self.assertIsNone(plan['decision']['max_workers'])
+                self.assertIsNone(plan['decision']['policy'])
+                self.assertIsNone(plan['prompt'])
+                self.assertEqual(authorization, {})
+
     def test_deploy_or_merge_blocks_even_with_authorization(self):
         verdict = self.decide(swarm_facts(requires_parallel_roles=True, needs_deploy_or_merge=True))
         self.assertEqual(verdict['mode'], 'blocked')
