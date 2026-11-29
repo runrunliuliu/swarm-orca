@@ -87,3 +87,8 @@ tests/run_offline.sh                 # 全量（可选的整体信号，不是�
 
 写明验证了什么、用什么命令、得到什么答案。helper 成功、文件存在、离线测试通过都不是实机验收结论；
 被跳过、被阻断或未知的步骤要说出来，不要省略。
+
+归档的逐文件 SHA256 索引要**读回副本并重算**，而不是只写一份清单。读回校验只做读与重算，
+不要在前面加全局 `sync`（NFS4 工作区上会停在 `D` 状态 `wchan iterate_supers` 不返回）；
+需要落盘确认时对具体文件 fsync 后再 fsync 父目录，写法见
+[auto-evolve](skills/auto-evolve/SKILL.md) 的 `scripts/rpc.py`。此约束不取消读回校验本身。
