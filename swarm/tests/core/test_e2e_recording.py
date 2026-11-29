@@ -183,8 +183,20 @@ class RecordingTestCase(unittest.TestCase):
         self.write_frames(stamps=(0.0, 2.0, 1.0))
         report = e2e_recording.read_frames(self.frames)
         self.assertEqual(report["clampedGaps"], 1)
-        self.assertEqual(report["spanSec"], 1.0)
+        # The span is the timeline the manifest encodes (2.0 + 0.0), not last - first (1.0):
+        # otherwise a longer clip is judged against a shorter span and called a fragment.
+        self.assertEqual(report["spanSec"], 2.0)
         self.assertIn("duration 0.000000", e2e_recording.concat_manifest(report["frames"]))
+
+    def test_a_clamped_timeline_still_passes_the_drift_check(self):
+        self.fake_encoder()
+        self.write_frames(stamps=(0.0, 2.0, 1.0))
+        code, payload = e2e_recording.encode(self.frames, self.root / "recording-clamped.mp4",
+                                             env=self.env())
+        self.assertEqual(code, e2e_recording.EXIT_OK)
+        self.assertEqual(payload["verdict"], "recording")
+        self.assertEqual(payload["input"]["clampedGaps"], 1)
+        self.assertEqual(payload["check"]["spanSec"], 2.0)
 
     def test_screen_only_entries_are_refused_by_name(self):
         (self.frames / "frames.ndjson").write_text(
@@ -207,14 +219,34 @@ class RecordingTestCase(unittest.TestCase):
         self.assertTrue(argv[argv.index("-vf") + 1].endswith(PAD))
         self.assertEqual(payload["width"], 1112)
 
-    def test_timeline_is_not_resampled_away_when_fps_is_zero(self):
+    def test_the_default_filter_resamples_to_a_constant_rate_then_pads(self):
         self.fake_encoder()
         self.write_frames(stamps=(0.0, 0.5, 1.0))
-        code, _ = e2e_recording.encode(self.frames, self.root / "recording-vfr.mp4", fps=0,
+        code, _ = e2e_recording.encode(self.frames, self.root / "recording-cfr.mp4",
                                        env=self.env())
         self.assertEqual(code, e2e_recording.EXIT_OK)
-        argv = self.sidecar(self.root / "recording-vfr.mp4")["argv"]
-        self.assertEqual(argv[argv.index("-vf") + 1], PAD)
+        argv = self.sidecar(self.root / "recording-cfr.mp4")["argv"]
+        self.assertEqual(argv[argv.index("-vf") + 1], "fps=15," + PAD)
+
+    def test_a_variable_rate_clip_is_refused_instead_of_self_rejecting(self):
+        # The concat shape and the out_time_us readback only reproduce a constant-rate span;
+        # `fps=0` used to encode a clip the tool then rejected as a fragment.
+        self.fake_encoder()
+        self.write_frames(stamps=(0.0, 1.0, 2.0))
+        code, payload = e2e_recording.encode(self.frames, self.root / "recording-vfr.mp4", fps=0,
+                                             env=self.env())
+        self.assertEqual(code, e2e_recording.EXIT_PRECONDITION)
+        self.assertEqual(payload["code"], "fps_not_supported")
+        self.assertFalse((self.root / "recording-vfr.mp4").exists())
+
+    def test_a_tiny_span_gets_two_frames_of_slack_not_a_zero_budget(self):
+        self.fake_encoder()
+        self.write_frames(stamps=(0.0, 0.2))
+        code, payload = e2e_recording.encode(self.frames, self.root / "recording-short.mp4",
+                                             env=self.env())
+        self.assertEqual(code, e2e_recording.EXIT_OK)
+        # 2 / fps = 0.1333 s dominates 10% of a 0.2 s span.
+        self.assertAlmostEqual(payload["check"]["allowedDriftSec"], round(2.0 / 15, 6), places=6)
 
     def test_sha256_is_computed_from_the_written_file(self):
         self.fake_encoder()
@@ -235,6 +267,7 @@ class RecordingTestCase(unittest.TestCase):
         self.assertEqual(code, e2e_recording.EXIT_FAILED_CHECK)
         self.assertEqual(payload["verdict"], "rejected")
         self.assertAlmostEqual(payload["check"]["driftRatio"], 0.125, places=3)
+        self.assertAlmostEqual(payload["check"]["spanRatio"], 8.0, places=2)
         self.assertIn("fragment, not a recording", payload["reason"])
         self.assertTrue(output.exists(), "a rejected clip is still evidence of the attempt")
 
@@ -249,6 +282,9 @@ class RecordingTestCase(unittest.TestCase):
         payload = json.loads(out)
         self.assertEqual(payload["code"], "no_encoder")
         self.assertEqual(len(payload["preflight"]["attempts"]), 3)
+        # A degraded receipt must name the frames tree the caller is asked to keep.
+        self.assertEqual(payload["framesDir"], str(self.frames.resolve()))
+        self.assertEqual(payload["input"]["count"], 3)
         self.assertIn("imageio_ffmpeg", err)
         self.assertFalse((self.root / "x.mp4").exists())
 
@@ -266,6 +302,16 @@ class RecordingTestCase(unittest.TestCase):
         self.assertEqual(code, e2e_recording.EXIT_PRECONDITION)
         self.assertEqual(payload["code"], "output_exists")
         self.assertEqual(output.read_bytes(), b"earlier attempt")
+
+    def test_force_replaces_an_existing_artefact(self):
+        self.fake_encoder()
+        self.write_frames()
+        output = self.root / "recording-a.mp4"
+        output.write_bytes(b"earlier attempt")
+        code, payload = e2e_recording.encode(self.frames, output, force=True, env=self.env())
+        self.assertEqual(code, e2e_recording.EXIT_OK)
+        self.assertEqual(payload["verdict"], "recording")
+        self.assertNotEqual(output.read_bytes(), b"earlier attempt")
 
     def test_a_file_that_cannot_be_decoded_back_is_not_a_clip(self):
         self.fake_encoder(probe_exit=1)

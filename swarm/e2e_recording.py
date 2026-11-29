@@ -50,13 +50,15 @@ from pathlib import Path
 
 EXIT_OK = 0
 EXIT_FAILED_CHECK = 1
-EXIT_USAGE = 2
 EXIT_PRECONDITION = 78
 
 FRAMES_MANIFEST = "frames.ndjson"
 
-# Same rate the recorder asks for. A `--fps 0` run keeps the captured timeline instead of
-# resampling it; both paths get the pad filter, so an odd frame width never reaches libx264.
+# Same rate the recorder asks for. The clip is always resampled to a constant rate: the concat
+# shape below only reproduces the span under `fps=`, and `out_time_us` (the readback the reference
+# encoder also uses) over-reports a variable-rate clip's duration, so `fps < 1` is refused rather
+# than producing a clip the verdict then rejects. Both paths get the pad filter, so an odd frame
+# width never reaches libx264.
 DEFAULT_FPS = 15
 DEFAULT_MAX_DRIFT_RATIO = 0.10
 DEFAULT_TIMEOUT_SEC = 180
@@ -183,9 +185,10 @@ def preflight(env=None):
 def read_frames(frames_dir):
     """Read `frames.ndjson` into `[{t, file}]` plus the facts a manifest needs.
 
-    Timestamps must be seconds and must not go backwards; a backwards gap is clamped to zero and
-    counted, which is what the Electron lane's concat writer does, so one odd frame ordering does
-    not silently shorten the clip.
+    Timestamps must be seconds; a backwards gap is clamped to zero and counted, which is what the
+    Electron lane's concat writer does. `spanSec` is the sum of the clamped gaps, i.e. exactly the
+    timeline `concat_manifest` encodes, so the drift check compares the clip against the duration
+    the input asked for even when one frame ordering is odd.
     """
     root = Path(frames_dir)
     if not root.is_dir():
@@ -232,7 +235,7 @@ def read_frames(frames_dir):
         "frames": frames,
         "dir": str(root.resolve()),
         "count": len(frames),
-        "spanSec": round(frames[-1]["t"] - frames[0]["t"], 6),
+        "spanSec": round(sum(gaps), 6),
         "largestGapSec": round(max(gaps), 6) if gaps else 0.0,
         "clampedGaps": clamped,
     }
@@ -261,11 +264,8 @@ def concat_manifest(frames):
 
 
 def video_filter(fps):
-    parts = []
-    if fps and fps > 0:
-        parts.append("fps=%d" % fps)
-    parts.append(PAD_FILTER)
-    return ",".join(parts)
+    # A constant output rate is not optional: see DEFAULT_FPS. `encode` refuses `fps < 1`.
+    return "fps=%d,%s" % (fps, PAD_FILTER)
 
 
 def probe_video(path, executable, timeout=INFO_TIMEOUT_SEC):
@@ -324,62 +324,83 @@ def encode(frames_dir, output, fps=DEFAULT_FPS, max_drift_ratio=DEFAULT_MAX_DRIF
     """Encode one clip and return `(exit_code, payload)`; never raises for a failed check.
 
     `payload` is the JSON a manifest can carry: on success the measured facts, on refusal the
-    reason plus the three-level preflight when there was no encoder at all.
+    reason plus the three-level preflight. A refusal that got as far as reading the frames also
+    carries `framesDir` and `input`, so the degraded contract ("no video, keep the frames tree")
+    can be filled in from this receipt alone.
     """
-    found = preflight(env)
-    encoder = found["encoder"]
+    if isinstance(fps, bool) or not isinstance(fps, int) or fps < 1:
+        return EXIT_PRECONDITION, {
+            "kind": "e2e_recording_error", "code": "fps_not_supported",
+            "reason": "fps must be >= 1: the concat shape and the out_time_us readback only "
+                      "reproduce a constant-rate clip's span, so a variable-rate clip would be "
+                      "rejected by this tool's own check"}
     # Inputs are read before discovery: "your frames were never rendered" is a more specific
     # answer than "no encoder", and it does not depend on this machine's packages.
     try:
         report = read_frames(frames_dir)
     except InputError as error:
         return EXIT_PRECONDITION, {"kind": "e2e_recording_error", "code": error.code,
-                                   "reason": error.detail or error.code, "preflight": found}
+                                   "reason": error.detail or error.code}
+    found = preflight(env)
+    encoder = found["encoder"]
+
+    def refused(code, reason, exit_code=EXIT_PRECONDITION, **extra):
+        payload = {"kind": "e2e_recording_error", "code": code, "reason": reason,
+                   "framesDir": report["dir"],
+                   "input": {key: report[key] for key in
+                             ("count", "spanSec", "largestGapSec", "clampedGaps")},
+                   "preflight": found}
+        payload.update(extra)
+        return exit_code, payload
+
     if encoder["kind"] != "ffmpeg":
-        return EXIT_PRECONDITION, {"kind": "e2e_recording_error", "code": "no_encoder",
-                                   "reason": encoder["reason"], "preflight": found}
+        return refused("no_encoder", encoder["reason"])
 
     destination = Path(output)
     if destination.exists() and not force:
-        return EXIT_PRECONDITION, {"kind": "e2e_recording_error", "code": "output_exists",
-                                   "reason": "%s exists; pass --force to replace an artefact" % destination,
-                                   "preflight": found}
+        return refused("output_exists",
+                       "%s exists; pass --force to replace an artefact" % destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
 
-    work = Path(tempfile.mkdtemp(prefix="e2e-recording-"))
-    manifest = work / "timings.ffconcat"
-    manifest.write_text(concat_manifest(report["frames"]), encoding="utf-8")
-    argv = [encoder["path"], "-y", "-f", "concat", "-safe", "0", "-i", str(manifest),
-            "-vf", video_filter(fps), "-c:v", "libx264", "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart", str(destination)]
     try:
-        result = _run(argv, timeout)
-    except (OSError, subprocess.SubprocessError) as error:
-        return EXIT_FAILED_CHECK, {"kind": "e2e_recording_error", "code": "encoder_failed",
-                                   "reason": summarize_reason(error), "command": argv[:-1],
-                                   "preflight": found}
+        work = Path(tempfile.mkdtemp(prefix="e2e-recording-"))
+    except OSError as error:
+        return refused("temp_directory_failed", summarize_reason(error))
+    try:
+        try:
+            manifest = work / "timings.ffconcat"
+            manifest.write_text(concat_manifest(report["frames"]), encoding="utf-8")
+        except OSError as error:
+            return refused("temp_manifest_failed", summarize_reason(error))
+        argv = [encoder["path"], "-y", "-f", "concat", "-safe", "0", "-i", str(manifest),
+                "-vf", video_filter(fps), "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart", str(destination)]
+        try:
+            result = _run(argv, timeout)
+        except (OSError, subprocess.SubprocessError) as error:
+            # The encoder could not be started: "never got to run", not a failed check.
+            return refused("encoder_unavailable", summarize_reason(error),
+                           exit_code=EXIT_PRECONDITION, command=argv[:-1])
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if result.returncode != 0:
-        return EXIT_FAILED_CHECK, {"kind": "e2e_recording_error", "code": "encoder_failed",
-                                   "reason": summarize_reason(result.stderr) or
-                                             "ffmpeg exited %d" % result.returncode,
-                                   "command": argv[:-1], "preflight": found}
+        return refused("encoder_failed",
+                       summarize_reason(result.stderr) or "ffmpeg exited %d" % result.returncode,
+                       exit_code=EXIT_FAILED_CHECK, command=argv[:-1])
 
     probe = probe_video(destination, encoder["path"])
     data = destination.read_bytes()
     if probe is None:
-        return EXIT_FAILED_CHECK, {"kind": "e2e_recording_error", "code": "probe_failed",
-                                   "reason": "the encoded file could not be decoded back; "
-                                             "treat it as no clip",
-                                   "file": destination.name, "path": str(destination),
-                                   "preflight": found}
+        return refused("probe_failed",
+                       "the encoded file could not be decoded back; treat it as no clip",
+                       exit_code=EXIT_FAILED_CHECK,
+                       file=destination.name, path=str(destination))
 
     span = report["spanSec"]
     drift = abs(probe["durationSec"] - span)
     # Two output frames of slack: `fps=N` quantises the timeline, so a 0.4 s span cannot land
     # closer than one frame to its own length and must not be judged as a broken recording.
-    floor = 2.0 / fps if fps and fps > 0 else 0.0
+    floor = 2.0 / fps
     allowed = max(max_drift_ratio * span, floor)
     check = {"spanSec": span, "durationSec": probe["durationSec"], "driftSec": round(drift, 6),
              "allowedDriftSec": round(allowed, 6),
@@ -430,8 +451,7 @@ def _build_parser():
                      help="names the clip recording-<scenario>.mp4 (default: the frames directory)")
     run.add_argument("--out", default=None, help="output path (default: beside the frames directory)")
     run.add_argument("--fps", type=int, default=DEFAULT_FPS,
-                     help="output frame rate (default %d; 0 keeps the captured timeline)"
-                          % DEFAULT_FPS)
+                     help="output frame rate, must be >= 1 (default %d)" % DEFAULT_FPS)
     run.add_argument("--max-drift-ratio", type=float, default=DEFAULT_MAX_DRIFT_RATIO,
                      help="allowed |duration - span| / span (default %.2f)"
                           % DEFAULT_MAX_DRIFT_RATIO)

@@ -127,7 +127,8 @@ python3 e2e_recording.py encode --frames-dir pr-evidence/<slug>/frames-<scenario
 `{"t", "screen"}` 而没有 `file` 的帧会被点名拒绝。输出一段可直接抄进 `manifest.json` 的 JSON
 （`width` / `height` / `frameCount` / `durationSec` / `sha256` / `encoder` / `framesDir`）与一行 stderr 摘要，
 并给出 `check.driftSec`：**真实跨度与产出时长之差**，以及两个方向的比值（`driftRatio` = 产出时长 ÷
-真实跨度，`spanRatio` = 真实跨度 ÷ 产出时长，后者与下节 GIF 表的“约 1/8”同一口径）。
+真实跨度，也就是下节 GIF 表里“约 1/8”那个口径；`spanRatio` = 真实跨度 ÷ 产出时长，是它的倒数，
+约 8 时说明片段被压短）。
 它自己负责四件事：按帧时间戳生成 concat（不是给所有帧一个固定时长）、偶数化补边（奇数宽高的帧不再
 以 `width not divisible by 2` 结束）、把索引放在文件头（边下边播），以及解码回读（用 `-f null`
 加 `-progress pipe:1`）而不是相信编码器的自述。
@@ -136,7 +137,7 @@ python3 e2e_recording.py encode --frames-dir pr-evidence/<slug>/frames-<scenario
 为准，PTY lane 以 [`e2e_recording.py`](../../e2e_recording.py) 本身及其离线测试为准。抄一份参数到这里，
 上游改 `OUTPUT_FPS` 那天它就静默过期。
 
-退出码：`0` 产物通过；`78` 根本没跑起来（无编码器、输入不可读、拒绝覆盖既有产物）；`1` 跑起来了
+退出码：`0` 产物通过；`78` 根本没跑起来（无编码器、输入不可读、`fps < 1`、拒绝覆盖既有产物）；`1` 跑起来了
 但产物不合格。`verdict: "rejected"`（时长与真实跨度偏离超过阈值）的文件**只能进 `notCaptured`**，
 不能进 `recordings[]`；文件本身保留，它是“尝试过”的证据，不是“通过”的证据。
 
