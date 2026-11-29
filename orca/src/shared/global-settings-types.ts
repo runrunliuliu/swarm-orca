@@ -270,6 +270,14 @@ export type GlobalSettings = {
    *  Renderer-writable only: omitted from the SettingsUpdate RPC schema so a worker
    *  cannot raise its own cap via `orca settings update`. */
   nestedWorkerMaxDepth?: number
+  /**
+   * Free-text authorization terms carried into a Swarm Coordinator launch brief. Empty (the
+   * default) keeps the brief's own ask-first wording. The repository never seeds it: budget,
+   * writable roots and merge/deploy permission are the user's own words, not an Orca default.
+   * Renderer-writable only: omitted from the SettingsUpdate RPC schema so a worker cannot grant
+   * itself merge/deploy permission via `orca settings update`.
+   */
+  swarmLaunchTerms?: string
   /** Only toggles the sidebar shortcut; Artifacts stay reachable from Settings. */
   showArtifactsButton?: boolean
   /** Only toggles the sidebar shortcut; Skills stay reachable from Settings. */

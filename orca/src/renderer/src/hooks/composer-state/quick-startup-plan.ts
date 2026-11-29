@@ -83,6 +83,9 @@ export function buildQuickComposerStartup(input: QuickComposerStartupInput): Qui
     linkedWorkItemUrl: input.linkedWorkItemUrl ?? null,
     repoPath: input.repoPath ?? '',
     baseRef: input.baseRef ?? null,
+    // Why from settings: the authorization terms are the user's own words, set once in
+    // Settings → Orchestration; an absent or malformed value keeps the brief's default wording.
+    authorizationTerms: settings?.swarmLaunchTerms,
     note: input.note ?? ''
   })
   const draftPrompt = launchPrompt.draftPrompt

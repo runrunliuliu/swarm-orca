@@ -78,14 +78,14 @@ describe('NewWorkspaceComposerLaunchModeSection', () => {
     expect(container.textContent).not.toContain('max_workers')
   })
 
-  it('shows the worker cap, the read-only summary and the confirm-before-starting hint', () => {
+  it('shows the worker cap, the read-only summary and the authorization hint', () => {
     container = renderSection({ launchMode: 'swarm' })
 
     expect(maxWorkersInput(container)?.value).toBe('4')
     expect(container.textContent).toContain('Coordinator = pi')
     expect(container.textContent).toContain('Workers ≤ 4')
     expect(container.textContent).toContain('Task source = #123')
-    expect(container.textContent).toContain('confirms budget')
+    expect(container.textContent).toContain('records it as blocked')
   })
 
   it('reports the raw field text so the composer can gate submit', () => {

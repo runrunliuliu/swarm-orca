@@ -153,6 +153,9 @@ export function buildDefaultSettings(args: {
     artifactSharingEnabled: false,
     agentSkillSharingEnabled: false,
     nestedWorkerMaxDepth: 1,
+    // Why empty: the launch brief asks for budget, writable roots and merge/deploy permission
+    // until the user states them; a built-in default would read as an authorization.
+    swarmLaunchTerms: '',
     showArtifactsButton: false,
     showSkillsButton: false,
     showMobileButton: true,

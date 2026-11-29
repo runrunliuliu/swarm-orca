@@ -146,7 +146,7 @@ export function NewWorkspaceComposerLaunchModeSection({
           <p className="text-xs leading-relaxed text-muted-foreground/80">
             {translate(
               'auto.components.new.workspace.launch.mode.hint',
-              'The Coordinator confirms budget, writable scope and whether merging is allowed before it starts; with no link it asks for the goal first.'
+              'Launch terms saved in Settings are treated as given. Anything they do not cover is not authorized: the Coordinator skips it, records it as blocked and continues instead of asking you item by item. With no terms yet it asks before starting; with no link it asks for the goal first.'
             )}
           </p>
         </div>
