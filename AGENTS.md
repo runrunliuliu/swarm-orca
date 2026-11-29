@@ -41,6 +41,12 @@ working inside `swarm/`, and keep it true in both places: the publisher copies i
   that host or container. Before claiming delivery, copy the report and its evidence into the
   archive, write an index (host, account, source working directory, resolved archive path,
   hosting filesystem, per-file SHA256) and read the copies back to compare hashes.
+- That read-back check is read-only: re-read the copies and recompute their digests. Do not put a
+  global `sync` in front of it — on an NFS4 workspace that call can sit in `D` state
+  (`wchan iterate_supers`) and never return, so the verification never runs and the evidence chain
+  breaks at its last step. When a write does need a durability confirmation, `fsync` that file and
+  then its parent directory (the pattern in
+  `swarm/skills/auto-evolve/scripts/rpc.py`, `sync_directory`/`record_exclusive`).
 - Resolve paths instead of assuming them: `readlink -f` for the symlink chain, and
   `findmnt -T <path>` or `stat -L -c %d` for the filesystem that actually holds the bytes. `df`
   and `stat -f %T` follow symlinks, so they misreport a linked path in both directions.
