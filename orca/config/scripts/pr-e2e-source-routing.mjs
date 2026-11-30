@@ -90,11 +90,20 @@ export const PR_E2E_SOURCE_ROUTES = [
   {
     // Why its own route: the authority is the helper, and its consumers are not kit scenarios.
     // `evidence-capture.ts` is the one call a spec makes for lane-B screenshots and optional
-    // recording, and exactly two specs on disk import it. The guard derives that set from the
-    // files and fails when this list and the importers disagree, so a new consumer cannot be
-    // added without re-pricing the lane.
+    // recording. The guard derives its consumers from the files and fails in both directions, so
+    // this list is the answer to "who must re-run when the helper changes" and a new consumer
+    // cannot land without re-pricing the lane.
+    //
+    // Why all four are named: the two lineage fixtures were the only importers when the route was
+    // written, and keeping that two-entry list made the guard red as soon as the next consumer
+    // landed — `worktree-create-issue-agent-receipt.spec.ts` (an unguarded default-lane spec) and
+    // `swarm-launch-terms-form.spec.ts` (issue #99's lane-B recorder). A helper edit that skipped
+    // them would have been exactly the case the route exists to prevent: one shared capture path
+    // changing under a spec nobody re-ran.
     id: 'worktree.lineage-evidence-capture',
     specs: [
+      'tests/e2e/swarm-launch-terms-form.spec.ts',
+      'tests/e2e/worktree-create-issue-agent-receipt.spec.ts',
       'tests/e2e/worktree-lineage.spec.ts',
       'tests/e2e/worktree-lineage-agent-expansion.spec.ts'
     ],
