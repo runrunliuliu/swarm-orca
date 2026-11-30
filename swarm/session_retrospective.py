@@ -1,0 +1,660 @@
+"""Turn finished agent sessions into deterministic facts, not opinions.
+
+What it does NOT do: judge. No finding, no root cause, no proposal - those belong to the review
+Skill (`skills/issue-retrospective/`), which reads this module's output plus the pointers it emits.
+
+Three rules that decide most of the code below:
+
+* **Unknown is never zero.** A missing store, an absent field, an unverified counter is reported as
+  ``null`` / ``partial`` / ``unverifiable`` - never as ``0``.
+* **Tokens are cumulative or incremental depending on the field**, so every adapter names its counter
+  semantics explicitly instead of summing whatever looks like a number.
+* **A working directory is a candidate, not a match.** One worktree hosts several sessions, and a
+  subagent's ``cwd`` may be a subdirectory, so membership uses stored roots plus an issue reference.
+
+Layout: this module owns discovery, intent, pointers, assembly and the CLI. Parsers live in
+`session_adapters`, shared primitives in `session_records`, tool classification in `session_taxonomy`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+# Re-exported so callers (tests, docs, `python3 session_retrospective.py`) have one entry point.
+from session_adapters import AGENTS, CONTRACTS, parse_agy, parse_codex_rollout, parse_pi
+from session_records import (_as_dict, _bytes, _exit_code, _iso, _read_lines, _seconds,
+                             _sorted_counts, file_sha256, prefix_sha256)
+from session_taxonomy import classify_tool
+
+# Kept importable from this module: older callers and the tests reach for these names here.
+__all__ = ["AGENTS", "CONTRACTS", "anomaly_pointers", "build_facts", "classify_tool", "discover",
+           "file_sha256", "intent_matches", "main", "parse_codex_rollout", "parse_pi", "pi_slug",
+           "prefix_sha256"]
+
+
+SCHEMA_VERSION = 1
+
+def default_roots():
+    home = os.path.expanduser("~")
+    return {
+        "pi": os.environ.get("PI_CODING_AGENT_DIR", "").strip() or os.path.join(home, ".pi", "agent", "sessions"),
+        "codex-ark": os.path.join(os.environ.get("CODEX_ARK_HOME", "").strip() or os.path.join(home, ".codex-ark"), "sessions"),
+        "trae": os.path.join(home, ".trae", "cli", "sessions"),
+        # Antigravity's root is the CLI home, not a sessions directory: brain/<conv>/ holds the rest.
+        "agy": os.path.join(home, ".gemini", "antigravity-cli"),
+    }
+
+
+def pi_slug(worktree):
+    return "--" + str(worktree).strip("/").replace(os.sep, "-").replace("/", "-") + "--"
+
+
+def discover(roots, worktree, agents=AGENTS):
+    """Return candidate transcripts whose stored workspace contains `worktree`.
+
+    Membership is: the session's own `cwd`/`runtime_workspace_roots` equals the worktree or lies
+    inside it. A subagent working in `<worktree>/swarm` therefore matches; a session in a sibling
+    worktree does not.
+    """
+    worktree = os.path.abspath(worktree)
+    found = []
+    discovered = []
+    for agent in agents:
+        root = roots.get(agent)
+        if not root or not os.path.isdir(root):
+            discovered.append({"agent": agent, "root": root, "status": "root_missing", "files": 0})
+            continue
+        if agent == "agy":
+            entries, unbound = _agy_candidates(root, worktree)
+            paths = [path for path, _workspace in entries]
+        elif agent == "pi":
+            paths, entries = _pi_candidates(root, worktree), None
+        else:
+            paths, entries = _rollout_candidates(root, worktree), None
+        entry = {"agent": agent, "root": root, "status": "ok", "files": len(paths)}
+        if agent == "agy" and unbound:
+            # A conversation with no workspace binding is skipped, which must not read as "no such
+            # session": say how many were skipped and why.
+            entry["unbound"] = unbound
+        discovered.append(entry)
+        if entries is None:
+            found.extend((agent, path, {}) for path in paths)
+        else:
+            found.extend((agent, path, {"workspace": workspace})
+                         for path, workspace in entries)
+    return found, discovered
+
+
+def _agy_candidates(root, worktree):
+    """`brain/<conv-id>/.system_generated/logs/transcript.jsonl`, bound to a worktree through
+    `history.jsonl` (newer records carry `conversationId`; older ones only `workspace`).
+
+    No binding means the session cannot be attributed, so it is skipped rather than guessed - the
+    caller reports the store as present and the sessions as unbound.
+    """
+    workspaces = _agy_workspaces(os.path.join(root, "history.jsonl"))
+    brain = os.path.join(root, "brain")
+    found = []
+    unbound = 0
+    try:
+        conversations = sorted(os.scandir(brain), key=lambda entry: entry.name)
+    except OSError:
+        return found, unbound
+    for conversation in conversations:
+        if not conversation.is_dir(follow_symlinks=False):
+            continue
+        transcript = os.path.join(conversation.path, ".system_generated", "logs", "transcript.jsonl")
+        if not os.path.isfile(transcript):
+            continue
+        workspace = workspaces.get(conversation.name)
+        if not workspace:
+            unbound += 1
+        elif _inside(workspace, worktree):
+            found.append((transcript, workspace))
+    return found, unbound
+
+
+def _agy_workspaces(history):
+    mapping = {}
+    try:
+        lines = _read_lines(history)
+    except OSError:
+        return mapping
+    for line in lines:
+        try:
+            record = _as_dict(json.loads(line))
+        except ValueError:
+            continue
+        conversation, workspace = record.get("conversationId"), record.get("workspace")
+        if conversation and workspace and conversation not in mapping:
+            mapping[conversation] = workspace
+    return mapping
+
+
+def _inside(candidate, worktree):
+    resolved = os.path.abspath(candidate)
+    return resolved == worktree or resolved.startswith(worktree + os.sep)
+
+
+def _pi_header_cwd(path):
+    """The `cwd` of a pi session's header record, or None when it cannot be read."""
+    try:
+        with open(path, "rb") as source:
+            record = _as_dict(json.loads(source.readline()))
+    except (OSError, ValueError):
+        return None
+    return record.get("cwd")
+
+
+def _pi_candidates(root, worktree):
+    wanted = {pi_slug(worktree)}
+    inside_prefix = pi_slug(worktree)[:-2]  # sessions started in a subdirectory of the worktree
+    paths = []
+    try:
+        entries = sorted(os.scandir(root), key=lambda entry: entry.name)
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.is_dir(follow_symlinks=False):
+            continue
+        if entry.name not in wanted and not entry.name.startswith(inside_prefix + "-"):
+            continue
+        try:
+            inner = sorted(os.scandir(entry.path), key=lambda item: item.name)
+        except OSError:
+            continue
+        for item in inner:
+            if not item.is_file(follow_symlinks=False) or not item.name.endswith(".jsonl"):
+                continue
+            # The directory name is a slug of the starting directory, and a sibling worktree whose
+            # name extends this one ("issue-89-other") shares the prefix. The header records the
+            # actual cwd, so a prefix-only match must be confirmed there; an exact slug needs no
+            # confirmation because it can only name this worktree.
+            if entry.name != pi_slug(worktree):
+                cwd = _pi_header_cwd(item.path)
+                if cwd is None or not _inside(cwd, worktree):
+                    continue
+            paths.append(item.path)
+    return paths
+
+
+def _rollout_candidates(root, worktree):
+    paths = []
+    for day in _walk_dirs(root, depth=3):
+        try:
+            entries = sorted(os.scandir(day), key=lambda entry: entry.name)
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_file(follow_symlinks=False) or not entry.name.endswith(".jsonl"):
+                continue
+            if not entry.name.startswith("rollout-"):
+                continue
+            meta = _first_payload(entry.path)
+            if _workspace_matches(meta, worktree):
+                paths.append(entry.path)
+    return paths
+
+
+def _walk_dirs(root, depth):
+    """Yield directories up to `depth` levels below `root` (day partitions, nothing deeper)."""
+    level = [root]
+    for _ in range(depth):
+        next_level = []
+        for base in level:
+            try:
+                with os.scandir(base) as entries:
+                    for entry in entries:
+                        if entry.is_dir(follow_symlinks=False):
+                            next_level.append(entry.path)
+            except OSError:
+                continue
+        yield from sorted(level)
+        level = next_level
+    yield from sorted(level)
+
+
+def _first_payload(path):
+    try:
+        with open(path, "rb") as source:
+            return _as_dict(_as_dict(json.loads(source.readline())).get("payload"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _workspace_matches(meta, worktree):
+    candidates = [meta.get("cwd")] + list(meta.get("runtime_workspace_roots") or [])
+    for candidate in candidates:
+        if not candidate:
+            continue
+        resolved = os.path.abspath(candidate)
+        if resolved == worktree or resolved.startswith(worktree + os.sep):
+            return True
+    return False
+
+
+# --- intent ------------------------------------------------------------------------------
+def intent_matches(session, issue):
+    """Does the user-side text of this session name the issue it is supposed to belong to?"""
+    if not issue:
+        return None
+    text = session.get("user_text") or ""
+    if not text:
+        return None
+    number = str(issue).lstrip("#")
+    patterns = (f"#{number}", f"issues/{number}", f"issue {number}", f"issue-{number}")
+    return any(pattern in text for pattern in patterns)
+
+def anomaly_pointers(sessions, thresholds=None):
+    """Emit evidence pointers for the slices a reviewer should read, never a conclusion."""
+    limits = {"turn_seconds": 180, "idle_seconds": 120, "consecutive_errors": 2}
+    limits.update(thresholds or {})
+    pointers = []
+
+    def pointer(session, rule, summary, line, extra=None):
+        entry = {
+            "trigger_rule": rule,
+            "agent": session["agent"],
+            "session_id": session.get("session_id"),
+            "path": session["path"],
+            "sha256": session.get("sha256"),
+            "line_start": line,
+            "line_end": line,
+            "prefix_sha256": prefix_sha256(session["path"], line),
+            "summary": summary,
+        }
+        if extra:
+            entry.update(extra)
+        pointers.append(entry)
+
+    for session in sessions:
+        for turn in session.get("turns") or []:
+            duration = turn.get("duration_s")
+            if duration is not None and duration > limits["turn_seconds"]:
+                pointer(session, "turn_duration_outlier",
+                        f"turn {turn['index']} took {duration}s", turn.get("line") or 1,
+                        {"measured_waste": {"turns": 1, "wall_seconds": duration}})
+        calls = session.get("tool_calls") or []
+        streak = 0
+        for call in calls:
+            if call.get("ok") is False:
+                streak += 1
+                if streak == limits["consecutive_errors"]:
+                    pointer(session, "consecutive_tool_error",
+                            f"{streak} consecutive failing tool calls ending {call.get('name')}",
+                            call.get("line") or 1)
+            else:
+                streak = 0
+        for index, call in enumerate(calls):
+            if call.get("kind") == "edit":
+                if _edit_test_edit(calls, index):
+                    pointer(session, "edit_thrashing",
+                            "edit -> failing test -> edit on the same session", call.get("line") or 1)
+                    break
+        for repeat in _repeated_commands(calls):
+            rule = ("test_repeat_without_edit" if repeat["kind"] == "test"
+                    else "duplicate_command_without_edit")
+            pointer(session, rule,
+                    f"`{repeat['command']}` ran twice with no edit in between "
+                    f"(outcome: {repeat['outcome']})", repeat["line"],
+                    {"measured_waste": {"turns": 1, "wall_seconds": repeat["wall_seconds"]}})
+        test_calls = [call for call in calls if call.get("kind") == "test"]
+        for previous, current in zip(test_calls, test_calls[1:]):
+            if previous.get("ok") is False and current.get("ok") is False:
+                between = [call for call in calls
+                           if previous["index"] < call["index"] < current["index"]
+                           and call.get("kind") == "edit"]
+                if not between:
+                    pointer(session, "repeated_failing_test",
+                            "same failing test repeated with no edit in between", current.get("line") or 1)
+                    break
+        if session.get("thread_source") == "subagent" and session.get("parent_thread_id"):
+            gap, line = _handoff_gap(session, sessions)
+            if gap is not None and gap > limits["idle_seconds"]:
+                pointer(session, "idle_gap_gt_120s",
+                        f"subagent finished {gap}s before the parent recorded anything", line or 1,
+                        {"measured_waste": {"turns": 0, "wall_seconds": gap}})
+    _inter_session_gaps(sessions, limits["idle_seconds"], pointer)
+    return sorted(pointers, key=lambda item: (item["agent"], item["path"], item["line_start"],
+                                              item["trigger_rule"]))
+
+
+def _inter_session_gaps(sessions, threshold, pointer):
+    """The wait between two sessions in the same worktree. It is a fact, not a verdict: a brief can
+    require a human to hand off, and no transcript records who started the next session - which is
+    exactly why the gap needs a pointer instead of being inferred."""
+    ordered = sorted((session for session in sessions if session.get("first_at")),
+                     key=lambda session: session["first_at"])
+    for previous, current in zip(ordered, ordered[1:]):
+        ends = [turn.get("ended_at") for turn in previous.get("turns") or [] if turn.get("ended_at")]
+        end = ends[-1] if ends else previous.get("last_at")
+        gap = _seconds(current.get("first_at"), end)
+        if gap is not None and gap > threshold:
+            before, after = previous.get("session_id"), current.get("session_id")
+            pointer(current, "inter_session_gap_gt_60s",
+                    f"{gap}s between {before} ending and {after} starting; the transcript does not "
+                    f"record who or what started the second session", 1,
+                    {"measured_waste": {"turns": 0, "wall_seconds": gap}})
+
+
+def _repeated_commands(calls):
+    """The second run of an identical command with no edit in between.
+
+    Not every hit is waste - a brief can require a re-run to capture archive evidence - so this emits
+    a pointer and the analyst strips the mandated ones (method.md step 4). A failing test is left to
+    `repeated_failing_test`, which says something different: the failure was not understood.
+    """
+    seen = {}
+    repeats = []
+    for call in calls:
+        if call.get("kind") == "edit" and call.get("ok") is not False:
+            seen.clear()
+            continue
+        key = call.get("command")
+        if not key:
+            continue
+        first = seen.get(key)
+        seen[key] = call
+        # A known failure is `ok is False`; `ok` is None when the transcript states no exit code, and
+        # that is left to repeated_failing_test rather than read as a success here.
+        if first is None or first.get("ok") is False or call.get("ok") is False:
+            continue
+        if call.get("kind") == "test" and first.get("kind") != "test":
+            continue
+        wall = _seconds(call.get("timestamp"), first.get("timestamp"))
+        outcome = "ok" if first.get("ok") is True and call.get("ok") is True else "unknown"
+        repeats.append({"kind": call.get("kind"), "line": call.get("line") or 1,
+                        "command": key[:120], "wall_seconds": wall, "outcome": outcome})
+    return repeats
+
+
+def _edit_test_edit(calls, start):
+    seen_test = False
+    seen_second_edit = False
+    for call in calls[start + 1:]:
+        if call.get("kind") == "edit":
+            if seen_test:
+                seen_second_edit = True
+                break
+        elif call.get("kind") == "test":
+            if call.get("ok") is False:
+                seen_test = True
+            else:
+                seen_test = False
+    return seen_test and seen_second_edit
+
+
+def _handoff_gap(child, sessions):
+    parent = next((item for item in sessions
+                   if item.get("session_id") == child.get("parent_thread_id")), None)
+    if parent is None:
+        return None, None
+    # The child's own reported turn end is the moment the parent could have consumed a result;
+    # its last file record may be a later bookkeeping line.
+    ends = [turn.get("ended_at") for turn in child.get("turns") or [] if turn.get("ended_at")]
+    end = ends[-1] if ends else child.get("last_at")
+    if not end:
+        return None, None
+    after = _first_line_after(parent["path"], end)
+    if after is None:
+        return None, None
+    gap = _seconds(after[1], end)
+    return gap, after[0]
+
+
+def _first_line_after(path, moment):
+    for index, line in enumerate(_read_lines(path), 1):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        stamp = _iso(record.get("timestamp"))
+        if stamp and _seconds(stamp, moment) is not None and _seconds(stamp, moment) >= 0:
+            return index, stamp
+    return None
+
+def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None, strict_intent=True):
+    roots = roots or default_roots()
+    candidates, discovered = discover(roots, worktree, agents)
+    sessions, gaps = [], []
+    seen = set()
+    for agent, path, meta in candidates:
+        key = (agent, os.path.realpath(path))
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if agent == "pi":
+                session = parse_pi(path, issue=issue)
+            elif agent == "agy":
+                session = parse_agy(path, workspace=meta.get("workspace"), issue=issue)
+            else:
+                session = parse_codex_rollout(path, agent, issue=issue)
+        except (OSError, ValueError) as error:
+            gaps.append({"kind": "unreadable_transcript", "agent": agent, "path": path, "error": str(error)})
+            continue
+        sessions.append(session)
+    included, excluded = [], []
+    for session in sessions:
+        matched = intent_matches(session, issue)
+        session["intent_match"] = matched
+        if strict_intent and issue and matched is False:
+            excluded.append({"agent": session["agent"], "path": session["path"],
+                             "session_id": session.get("session_id"),
+                             "reason": "intent_mismatch"})
+            continue
+        included.append(session)
+    for session in included:
+        for gap in session.get("gaps") or []:
+            gaps.append({"agent": session["agent"], "path": session["path"], **gap})
+    for entry in discovered:
+        if entry.get("unbound"):
+            gaps.append({"kind": "sessions_unbound", "agent": entry["agent"],
+                         "count": entry["unbound"],
+                         "detail": "no history.jsonl binding, so the worktree is unknown"})
+    tokens = _token_groups(included)
+    blind = _blind_rules(included)
+    verdict = _verdict(included, gaps, excluded)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "issue": issue,
+        "worktree": os.path.abspath(worktree),
+        "completeness": {
+            "verdict": verdict,
+            "gaps": sorted(gaps, key=lambda item: (item.get("agent") or "", item.get("kind") or "",
+                                                   item.get("line") or 0)),
+            "excluded_sessions": sorted(excluded, key=lambda item: (item["agent"], item["path"])),
+            "discovered": discovered,
+            "blind_rules": blind,
+            "sessions": [{"agent": s["agent"], "session_id": s.get("session_id"),
+                          "thread_source": s.get("thread_source"), "path": s["path"],
+                          "sha256": s.get("sha256"), "bytes": s.get("bytes"),
+                          "intent_match": s.get("intent_match")} for s in included],
+        },
+        "summary_metrics": _summary(included),
+        "token_usage_groups": tokens,
+        "sessions": [_public_session(session) for session in included],
+        "anomaly_pointers": anomaly_pointers(included, thresholds),
+    }
+
+FIELDS = ("total_tokens", "input", "cached_input", "output", "reasoning")
+
+
+FAILURE_RULES = ("consecutive_tool_error", "repeated_failing_test")
+
+
+def _blind_rules(sessions):
+    """Rules that cannot fire because the session states no tool verdict at all.
+
+    A blank error section is ambiguous between "nothing failed" and "nothing was readable"; this is
+    what tells them apart, without pretending the session is defective."""
+    blind = []
+    for session in sessions:
+        coverage = session.get("exit_code_coverage") or {}
+        if coverage.get("results") and not coverage.get("with_verdict"):
+            blind.append({"agent": session["agent"], "session_id": session.get("session_id"),
+                          "rules": list(FAILURE_RULES), "results": coverage["results"],
+                          "reason": "tool results state no exit code"})
+    return sorted(blind, key=lambda item: (item["agent"], item["session_id"] or ""))
+
+
+def _token_groups(sessions):
+    """One group per (agent, contract, counter semantics); a field is a sum only if every session
+    reported it. A session that never reported usage still gets a group - with known False and null
+    fields - because dropping it would read as "this agent used nothing"."""
+    groups = {}
+    for session in sessions:
+        usage = session.get("usage") or {}
+        key = (session["agent"], session["contract"], usage.get("counter_semantics"))
+        group = groups.setdefault(key, {"agent": session["agent"], "contract": session["contract"],
+                                        "counter_semantics": usage.get("counter_semantics"),
+                                        "known": True, "sessions": 0, "cost_known": usage.get("cost_known"),
+                                        "sums": {field: 0 for field in FIELDS},
+                                        "unknown": {field: False for field in FIELDS},
+                                        "cost_unknown": True})
+        group["sessions"] += 1
+        if not usage.get("known"):
+            # One silent session makes the group's sum unknown: a total that omits it would read as
+            # the group's own total.
+            group["known"] = False
+            for field in FIELDS:
+                group["unknown"][field] = True
+        else:
+            for field in FIELDS:
+                value = usage.get(field)
+                if value is None:
+                    group["unknown"][field] = True
+                else:
+                    group["sums"][field] += value
+        if usage.get("cost_known") is not None:
+            group["cost_unknown"] = False
+            group["cost_known"] = usage["cost_known"]
+    result = []
+    for key in sorted(groups):
+        group = groups[key]
+        entry = {"agent": group["agent"], "contract": group["contract"],
+                 "counter_semantics": group["counter_semantics"],
+                 "known": group["known"], "sessions": group["sessions"],
+                 "cost_known": None if group["cost_unknown"] else group["cost_known"]}
+        for field in FIELDS:
+            entry[field] = None if group["unknown"][field] else group["sums"][field]
+        result.append(entry)
+    return result
+
+
+def _verdict(sessions, gaps, excluded):
+    # Nothing found is "unavailable"; something found but not attributable to this issue is
+    # "partial" - the transcripts exist, and calling that unavailable would hide them.
+    if not sessions:
+        # Nothing found is "unavailable"; something found but not attributable (excluded, or a store
+        # holding unbound sessions) is "partial" - the difference matters to the analyst.
+        return "partial" if (excluded or gaps) else "unavailable"
+    if gaps or excluded:
+        return "partial"
+    if any(session.get("gaps") for session in sessions):
+        return "partial"
+    return "complete"
+
+
+def _summary(sessions):
+    tool_calls = {}
+    for session in sessions:
+        for kind, count in (session.get("tool_calls_by_kind") or {}).items():
+            tool_calls[kind] = tool_calls.get(kind, 0) + count
+    turns = [turn for session in sessions for turn in session.get("turns") or []]
+    durations = [turn.get("duration_s") for turn in turns if turn.get("duration_s") is not None]
+    first_edit = [session.get("calls_before_first_edit") for session in sessions
+                  if session.get("calls_before_first_edit") is not None]
+    return {
+        "sessions_count": len(sessions),
+        "total_turns": len(turns),
+        "total_wall_seconds": round(sum(durations), 3) if durations else None,
+        "max_turn_seconds": max(durations) if durations else None,
+        "canonical_tool_calls": _sorted_counts(tool_calls),
+        "calls_before_first_edit_max": max(first_edit) if first_edit else None,
+        "agents_involved": sorted({session["agent"] for session in sessions}),
+        "subagent_sessions": sum(1 for session in sessions if session.get("thread_source") == "subagent"),
+    }
+
+
+def _public_session(session):
+    return {
+        "agent": session["agent"],
+        "contract": session["contract"],
+        "session_id": session.get("session_id"),
+        "record_id": session.get("record_id"),
+        "declared_session_id": session.get("declared_session_id"),
+        "parent_thread_id": session.get("parent_thread_id"),
+        "thread_source": session.get("thread_source"),
+        "cwd": session.get("cwd"),
+        "workspace_roots": session.get("workspace_roots") or [],
+        "path": session["path"],
+        "sha256": session.get("sha256"),
+        "bytes": session.get("bytes"),
+        "first_at": session.get("first_at"),
+        "last_at": session.get("last_at"),
+        "intent_match": session.get("intent_match"),
+        "turns": session.get("turns") or [],
+        "tool_calls_by_kind": session.get("tool_calls_by_kind") or {},
+        "first_edit_call": session.get("first_edit_call"),
+        "calls_before_first_edit": session.get("calls_before_first_edit"),
+        "usage": session.get("usage") or {},
+        "exit_code_coverage": session.get("exit_code_coverage") or {},
+        "gaps": session.get("gaps") or [],
+    }
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Extract deterministic facts from finished sessions.")
+    parser.add_argument("--worktree", required=True, help="worktree the issue was implemented in")
+    parser.add_argument("--issue", default=None, help="issue reference, e.g. 89 or acme/repo#89")
+    parser.add_argument("--root", action="append", default=[], metavar="AGENT=PATH",
+                        help="override a store root (repeatable)")
+    parser.add_argument("--agents", default=",".join(AGENTS))
+    parser.add_argument("--out", default=None)
+    parser.add_argument("--explain", action="store_true")
+    args = parser.parse_args(argv)
+
+    roots = default_roots()
+    for item in args.root:
+        if "=" not in item:
+            parser.error("--root expects AGENT=PATH")
+        agent, path = item.split("=", 1)
+        if agent not in CONTRACTS:
+            parser.error(f"unsupported agent {agent!r}; children of M1 S1: {', '.join(AGENTS)}")
+        roots[agent] = path
+    agents = tuple(item.strip() for item in args.agents.split(",") if item.strip())
+    unknown = [agent for agent in agents if agent not in CONTRACTS]
+    if unknown:
+        return _usage_error(f"unsupported agent(s): {', '.join(unknown)}")
+
+    facts = build_facts(args.worktree, issue=args.issue, roots=roots, agents=agents)
+    text = json.dumps(facts, ensure_ascii=False, indent=2, sort_keys=True)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as sink:
+            sink.write(text + "\n")
+    if args.explain:
+        summary = facts["summary_metrics"]
+        print(f"worktree: {facts['worktree']}")
+        print(f"verdict: {facts['completeness']['verdict']}  sessions: {summary['sessions_count']}  "
+              f"turns: {summary['total_turns']}")
+        print("kinds: " + ", ".join(f"{k}={v}" for k, v in summary["canonical_tool_calls"].items()))
+        for gap in facts["completeness"]["gaps"]:
+            print(f"gap: {gap.get('agent')} {gap.get('kind')} line={gap.get('line')}")
+        for pointer in facts["anomaly_pointers"]:
+            print(f"pointer: {pointer['trigger_rule']} {pointer['agent']} line {pointer['line_start']} "
+                  f"({pointer['summary']})")
+    if not args.out and not args.explain:
+        print(text)
+    return 0
+
+
+def _usage_error(message):
+    print(f"error: {message}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

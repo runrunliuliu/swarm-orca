@@ -40,6 +40,7 @@ M5 最小绑定；逻辑任务 ID、跨入口路由、多仓库绑定与写入�
 | 非 strict 的同会话回合续跑 | 独立 goal-loop driver | [回合续跑器](../coordinator-driver.md) | 代码拒绝 strict 计划与 `strict-v1` Run，不能当 strict 的恢复或兜底 |
 | 任务 DAG 可预固定、不需要重规划 | **无入口**（固定 DAG Supervisor 已于 2026-11-19 退役） | [退役记录](supervisor.md) | 不能把 `supervisor/config.py` 仍可用当成控制器仍在；该路径的命令、服务和模板均已删除，需重新实现并验收后再加入本表 |
 | 需要独立审查、合入、可选部署或清理 | 交付流程 | [worktree-delivery](../skills/worktree-delivery/SKILL.md) | 部署与重启是单独授权动作，不因“合并完成”推导 |
+| 已结束的任务需要事后复盘（时间花在哪、值不值、有没有系统缺陷） | 只读复盘：先 facts 再判断 | [issue-retrospective](../skills/issue-retrospective/SKILL.md) + [方法](../skills/issue-retrospective/method.md) | 只读：唯一写入是归档里的 `report.md`/`report.json`；不自动改代码、提示词或门禁，finding 只是给人工立项的建议；会话在执行主机本地，跨主机复盘依赖归档是否存在 |
 
 两条执行路径共用 `max_workers`、独立审查与单写者集成（`max_workers` 在未受 start grant 约束的路径上仍只是
 brief / 提示词里的约束：Orca 的 `createRun` 不收这个参数；[start grant](design/start-grant.md) 的 M2 把它变成

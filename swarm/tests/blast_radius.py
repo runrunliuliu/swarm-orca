@@ -80,6 +80,8 @@ DOC_ONLY_TESTS: dict[str, str] = {
         "pins skills/auto-evolve/** by path, including dynamically loaded RPC scripts",
     "core.test_launch_delivery":
         "pins skills/auto-evolve/scripts/launch_delivery.py and its wrapper fixtures by path",
+    "core.test_issue_retrospective_report":
+        "pins skills/issue-retrospective/** by path (skill contract + report template headings)",
 }
 
 # Modules under `tests/` that are code rather than fixtures. They are sources for the same reason
@@ -109,6 +111,7 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     "swarm/skills/incident-triage/": ("core.test_incident_triage_skill",),
     "swarm/skills/auto-evolve/": ("core.test_auto_evolve", "core.test_launch_delivery"),
     "swarm/tests/fixtures/launch-command/": ("core.test_launch_delivery",),
+    "swarm/skills/issue-retrospective/": ("core.test_issue_retrospective_report",),
 }
 
 

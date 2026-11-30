@@ -36,7 +36,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-mint --record-file <path> -
 python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --json
 ```
 
-## 符号索引（49 个：协议文档点名的顶层定义与方法）
+## 符号索引（50 个：协议文档点名的顶层定义与方法）
 
 | 符号 | 位置 | 锚点 |
 | --- | --- | --- |
@@ -67,6 +67,8 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | `digest` | `progress_watch.py:88-89` | `def digest` / `class digest` |
 | `exact` | `coordinator_worker_plan.py:27-31` | `def exact` / `class exact` |
 | `execute` | `coordinator_driver.py:777-791` | `def execute` / `class execute` |
+| `file_sha256` | `issue_retrospective_report.py:378-383` | `def file_sha256` / `class file_sha256` |
+| `file_sha256` | `session_records.py:29-34` | `def file_sha256` / `class file_sha256` |
 | `fingerprint` | `wait_for_file.py:55-66` | `def fingerprint` / `class fingerprint` |
 | `git` | `generate_release_notes.py:69-77` | `def git` / `class git` |
 | `identity` | `coordinator_startup.py:55-70` | `def identity` / `class identity` |

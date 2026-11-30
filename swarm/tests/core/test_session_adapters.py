@@ -1,0 +1,271 @@
+"""Parsers turn bytes into the normalised session shape; nothing here judges the result."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import session_retrospective as retrospective
+from session_fixtures import WORKTREE, iso, pi_session, rollout, rollout_calls, write_jsonl
+import session_adapters as adapters
+
+
+class TokenSemanticsTests(unittest.TestCase):
+    """trae/codex-ark write a running total next to the delta; summing the total inflates it."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def test_trae_uses_the_last_cumulative_snapshot(self):
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "29" / "rollout-1.jsonl",
+                           rollout(token_totals=(100, 300)))
+        session = adapters.parse_codex_rollout(str(path), "trae")
+        usage = session["usage"]
+        self.assertTrue(usage["known"])
+        self.assertEqual(usage["counter_semantics"], "cumulative_thread_snapshot")
+        self.assertEqual(usage["total_tokens"], 300)
+        self.assertNotEqual(usage["total_tokens"], 100 + 300)  # the entries sum, i.e. the trap
+        self.assertEqual(usage["per_response_total"], 30)      # 15 per record, two records
+
+    def test_codex_ark_takes_the_total_from_token_count(self):
+        path = write_jsonl(self.root / "codex" / "2026" / "11" / "29" / "rollout-1.jsonl",
+                           rollout(agent="codex-ark", token_totals=(100, 300),
+                                   usage_style="token_count"))
+        session = adapters.parse_codex_rollout(str(path), "codex-ark")
+        self.assertEqual(session["usage"]["total_tokens"], 300)
+
+    def test_absent_usage_is_unknown_not_zero(self):
+        path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "session.jsonl",
+                           pi_session(with_usage=False))
+        session = adapters.parse_pi(str(path))
+        self.assertFalse(session["usage"]["known"])
+        self.assertIsNone(session["usage"]["total_tokens"])
+        self.assertIsNone(session["usage"]["cost_known"])
+
+    def test_pi_sums_per_message_deltas_and_reports_cost(self):
+        path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "session.jsonl",
+                           pi_session())
+        session = adapters.parse_pi(str(path))
+        usage = session["usage"]
+        self.assertEqual(usage["total_tokens"], 125)  # input + output + cacheRead
+        self.assertEqual(usage["cached_input"], 5)
+        self.assertIs(usage["cost_known"], False)
+
+
+class AgyAdapterTests(unittest.TestCase):
+    """Antigravity: step stream, no per-tool verdict, truncation repaired line by line."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.logs = Path(scratch.name) / "brain" / "conv-1" / ".system_generated" / "logs"
+        self.logs.mkdir(parents=True)
+        self.transcript = self.logs / "transcript.jsonl"
+
+    def compact(self, planner=None, *, truncated=(), extra=()):
+        records = [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+             "created_at": iso(1000), "content": "<USER_REQUEST>\nfix issue #89\n</USER_REQUEST>"},
+            planner or {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                        "status": "DONE", "created_at": iso(1010), "model": "m",
+                        "input_tokens": 100, "cache_read_tokens": 10, "output_tokens": 20,
+                        "tool_calls": [{"name": "read_file", "args": {"Path": "/x"}}]},
+            {"step_index": 2, "source": "SYSTEM", "type": "GENERIC", "status": "DONE",
+             "created_at": iso(1011), "content": "tool output"},
+        ]
+        if truncated:
+            records[1]["truncated_fields"] = list(truncated)
+        records.extend(extra)
+        return records
+
+    def test_turns_tools_and_unverified_tokens(self):
+        write_jsonl(self.transcript, self.compact())
+        session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
+        self.assertEqual(session["session_id"], "conv-1")
+        self.assertEqual(len(session["turns"]), 1)
+        self.assertEqual(session["turns"][0]["duration_s"], 10.0)
+        self.assertEqual(session["tool_calls_by_kind"], {"read": 1})
+        self.assertEqual(session["usage"]["counter_semantics"], "unverified")
+        self.assertEqual(session["usage"]["total_tokens"], 130)
+        # GENERIC records are the tool output channel and none of them states a verdict
+        self.assertEqual(session["exit_code_coverage"], {"results": 1, "with_verdict": 0})
+        self.assertEqual(session["gaps"], [])
+
+    def test_truncated_fields_are_restored_from_the_full_transcript(self):
+        write_jsonl(self.transcript, self.compact(truncated=("tool_calls",)))
+        full = self.compact()
+        full[1] = dict(full[1], tool_calls=[{"name": "edit_file", "args": {"Path": "/x"}}])
+        write_jsonl(self.logs / "transcript_full.jsonl", full)
+        session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
+        self.assertEqual(session["tool_calls_by_kind"], {"edit": 1})
+
+    def test_truncation_without_a_full_file_is_a_gap(self):
+        write_jsonl(self.transcript, self.compact(truncated=("tool_calls",)))
+        session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
+        self.assertEqual([gap["kind"] for gap in session["gaps"]], ["truncated_without_full_file"])
+
+    def test_unbound_workspace_is_a_gap_not_a_guess(self):
+        write_jsonl(self.transcript, self.compact())
+        session = adapters.parse_agy(str(self.transcript))
+        self.assertIsNone(session["cwd"])
+        self.assertEqual([gap["kind"] for gap in session["gaps"]], ["workspace_unbound"])
+
+    def test_unknown_record_type_is_reported(self):
+        write_jsonl(self.transcript, self.compact(extra=[{"step_index": 3, "type": "MYSTERY"}]))
+        session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
+        self.assertEqual([gap["kind"] for gap in session["gaps"]], ["unknown_record_type"])
+
+    def test_request_wrapper_is_stripped_before_intent_is_decided(self):
+        # intent is the orchestrator's job (it needs the issue), so the parser only keeps clean text
+        write_jsonl(self.transcript, self.compact())
+        session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
+        self.assertIn("#89", session["user_text"])
+        self.assertNotIn("<USER_REQUEST>", session["user_text"])
+
+
+class AdapterTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def test_pi_turns_and_tool_pairing(self):
+        path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "s.jsonl",
+                           pi_session())
+        session = adapters.parse_pi(str(path))
+        self.assertEqual(session["session_id"], "pi-1")
+        self.assertEqual(len(session["turns"]), 1)
+        self.assertEqual(session["turns"][0]["duration_s"], 59.0)
+        self.assertEqual(session["tool_calls_by_kind"], {"search": 1})
+        self.assertIs(session["tool_calls"][0]["ok"], None)  # this fixture's output states no exit code
+        self.assertEqual(session["gaps"], [])
+
+    def test_pi_parses_the_exit_code_from_a_tool_result(self):
+        path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "fail.jsonl",
+                           pi_session(tool_output="Process exited with code 1"))
+        session = adapters.parse_pi(str(path))
+        self.assertEqual(session["exit_code_coverage"], {"results": 1, "with_verdict": 1})
+        self.assertEqual(session["tool_calls"][0]["exit_code"], 1)
+        self.assertIs(session["tool_calls"][0]["ok"], False)
+
+    def test_a_session_without_verdicts_reports_blind_rules(self):
+        path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "blind.jsonl",
+                           pi_session())
+        session = adapters.parse_pi(str(path))
+        self.assertEqual(session["exit_code_coverage"], {"results": 1, "with_verdict": 0})
+        facts = retrospective.build_facts(WORKTREE, issue=None,
+                                          roots={"pi": str(self.root / "pi"),
+                                                 "trae": str(self.root / "nope"),
+                                                 "codex-ark": str(self.root / "nope")})
+        self.assertEqual([item["rules"] for item in facts["completeness"]["blind_rules"]],
+                         [["consecutive_tool_error", "repeated_failing_test"]])
+        # a capability limit, not a defect: the verdict is not downgraded for it
+        self.assertEqual(facts["completeness"]["verdict"], "complete")
+
+    def test_pi_unknown_record_type_is_reported(self):
+        path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "u.jsonl",
+                           pi_session() + [{"type": "mystery", "timestamp": iso(1070)}])
+        session = adapters.parse_pi(str(path))
+        self.assertEqual([gap["kind"] for gap in session["gaps"]], ["unknown_record_type"])
+
+    def test_pi_broken_parent_link_is_a_gap(self):
+        path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "s.jsonl",
+                           pi_session(broken_link=True))
+        session = adapters.parse_pi(str(path))
+        self.assertEqual([gap["kind"] for gap in session["gaps"]], ["broken_parent_link"])
+
+    def test_trae_subagent_parentage_and_duration(self):
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "29" / "rollout-1.jsonl",
+                           rollout(thread_source="subagent", parent="P"))
+        session = adapters.parse_codex_rollout(str(path), "trae")
+        self.assertEqual(session["thread_source"], "subagent")
+        self.assertEqual(session["parent_thread_id"], "P")
+        self.assertEqual(session["turns"][0]["duration_s"], 200.0)
+        self.assertEqual(session["turns"][0]["ttft_s"], 1.0)
+        self.assertEqual(session["tool_calls_by_kind"], {"search": 1})
+
+    def test_subagent_identity_is_its_own_thread_not_the_parent(self):
+        # Real rollouts: `session_id` repeats the parent thread, `id` is this rollout. Keying by
+        # session_id made a child and its parent share one identity.
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "29" / "rollout-1.jsonl",
+                           rollout(session_id="OWN", declared_session_id="PARENT",
+                                   thread_source="subagent", parent="PARENT"))
+        session = adapters.parse_codex_rollout(str(path), "trae")
+        self.assertEqual(session["session_id"], "OWN")
+        self.assertEqual(session["declared_session_id"], "PARENT")
+        self.assertEqual(session["parent_thread_id"], "PARENT")
+
+    def test_custom_tool_calls_and_agent_messages_are_counted(self):
+        # `custom_tool_call` is a real channel (4k+ records in one corpus); reading only
+        # `function_call` drops that traffic without saying so.
+        records = rollout()
+        records.insert(2, {"timestamp": iso(1002), "ordinal": 50, "type": "response_item",
+                           "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "x1",
+                                       "input": 'await tools.exec_command({"cmd":"tests/run_blast.sh"});'}})
+        records.insert(3, {"timestamp": iso(1003), "ordinal": 51, "type": "response_item",
+                           "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "x2",
+                                       "input": "await tools.SendMessage({ to: '/root/x', message: 'hi' })"}})
+        records.insert(4, {"timestamp": iso(1004), "ordinal": 52, "type": "response_item",
+                           "payload": {"type": "custom_tool_call_output", "call_id": "x1",
+                                       "output": [{"type": "input_text", "text": '{"exit_code": 0}'}]}})
+        records.insert(5, {"timestamp": iso(1005), "ordinal": 53, "type": "response_item",
+                           "payload": {"type": "agent_message", "id": "m1", "author": "/root",
+                                       "recipient": "/root/x",
+                                       "content": [{"type": "input_text", "text": "hi"}]}})
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "29" / "rollout-2.jsonl", records)
+        session = adapters.parse_codex_rollout(str(path), "trae")
+        self.assertEqual(session["tool_calls_by_kind"]["test"], 1)
+        self.assertEqual(session["tool_calls_by_kind"]["orchestration"], 2)  # SendMessage + agent_message
+        first = next(call for call in session["tool_calls"] if call["call_id"] == "x1")
+        self.assertEqual(first["exit_code"], 0)
+        self.assertIs(first["ok"], True)
+
+    def test_task_complete_without_start_is_a_gap_not_zero(self):
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "29" / "rollout-3.jsonl",
+                           rollout()[:1] + [{"timestamp": iso(1200), "ordinal": 9,
+                                             "type": "event_msg",
+                                             "payload": {"type": "task_complete", "turn_id": "T",
+                                                         "duration_ms": 200000, "completed_at": 1200}}])
+        session = adapters.parse_codex_rollout(str(path), "trae")
+        self.assertEqual([gap["kind"] for gap in session["gaps"]], ["turn_without_start"])
+        self.assertEqual(session["turns"][0]["duration_s"], 200.0)
+        self.assertIsNotNone(session["turns"][0]["started_at"])
+
+    def test_aborted_turn_closes_the_turn_and_is_reported(self):
+        records = rollout()
+        records.insert(3, {"timestamp": iso(1300), "ordinal": 70, "type": "event_msg",
+                           "payload": {"type": "turn_aborted", "turn_id": "T0"}})
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "29" / "rollout-4.jsonl", records)
+        session = adapters.parse_codex_rollout(str(path), "trae")
+        self.assertIn("turn_aborted", [gap["kind"] for gap in session["gaps"]])
+        self.assertIsNotNone(session["turns"][0]["ended_at"])
+
+    def test_unfinished_turn_is_a_gap_not_a_silent_zero_duration(self):
+        records = rollout()[:2]  # task_started, then the transcript ends
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "29" / "rollout-5.jsonl", records)
+        session = adapters.parse_codex_rollout(str(path), "trae")
+        self.assertEqual([gap["kind"] for gap in session["gaps"]], ["open_turn"])
+        self.assertIsNone(session["turns"][0]["duration_s"])
+
+    def test_unknown_record_type_is_reported_not_dropped(self):
+        # Forward-compat: a type this adapter has never seen (`local_shell_call`, a new release)
+        # must show up as a gap so "no calls" is never implied.
+        records = rollout()
+        records.insert(2, {"timestamp": iso(1002), "ordinal": 60, "type": "response_item",
+                           "payload": {"type": "local_shell_call", "name": "shell"}})
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "29" / "rollout-6.jsonl", records)
+        session = adapters.parse_codex_rollout(str(path), "trae")
+        gap = next(gap for gap in session["gaps"] if gap["kind"] == "unknown_record_type")
+        self.assertEqual(gap["record_type"], "response_item/local_shell_call")
+        self.assertEqual(gap["count"], 1)
+
+    def test_malformed_line_is_reported_not_dropped(self):
+        path = self.root / "trae" / "2026" / "11" / "29" / "rollout-1.jsonl"
+        write_jsonl(path, rollout())
+        path.write_text(path.read_text(encoding="utf-8") + "{not json\n", encoding="utf-8")
+        session = adapters.parse_codex_rollout(str(path), "trae")
+        self.assertEqual([gap["kind"] for gap in session["gaps"]], ["malformed_line"])
+
+
