@@ -299,6 +299,7 @@ repository reading entry points, not a claim that every harness automatically li
 | Incident triage: read exported facts, cluster, propose decisions (never confirms) | [incident-triage](swarm/skills/incident-triage/SKILL.md) |
 | Strict software-development-v1 scope, progress and evidence | [software-development](swarm/skills/software-development/SKILL.md) |
 | Review, merge, optional deployment and safe worktree cleanup | [worktree-delivery](swarm/skills/worktree-delivery/SKILL.md) |
+| Post-hoc trace review of a finished task (read-only, validated report) | [issue-retrospective](swarm/skills/issue-retrospective/SKILL.md): method in `method.md`, report validated by `issue_retrospective_report.py` |
 
 The two Orca guides are printed by the selected executable itself (`orca skills get <name>`),
 version-matched to it; this checkout does not vendor an `orca/skills/` directory, so a missing
