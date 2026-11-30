@@ -1,0 +1,376 @@
+"""One parser per transcript store: `pi` v3, the codex-ark envelope (`codex-ark` + `trae`).
+
+A parser's only job is to turn bytes into the normalised session shape; it never judges. Anything a
+parser cannot see is reported as a gap or a capability limit, never as a zero.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+
+from session_records import (_as_dict, _bytes, _content_parts, _content_texts, _exit_code, _iso,
+                            _json_arg, _read_lines, _seconds, _sorted_counts, file_sha256)
+from session_taxonomy import (classify_tool, _command_key, _custom_call_commands,
+                              _custom_call_kinds)
+
+
+KNOWN_PI_RECORDS = frozenset({"session", "model_change", "thinking_level_change", "custom",
+                              "message", "session_info"})
+KNOWN_ROLLOUT_RECORDS = frozenset({"session_meta", "event_msg", "response_item", "world_state",
+                                   "turn_context", "token_usage_record", "compacted",
+                                   "inter_agent_communication_metadata",
+                                   "trae_retained_context_checkpoint"})
+KNOWN_RESPONSE_ITEMS = frozenset({"message", "function_call", "function_call_output",
+                                  "custom_tool_call", "custom_tool_call_output", "agent_message",
+                                  "reasoning", "trae_extra_info"})
+KNOWN_EVENT_MESSAGES = frozenset({"item_completed", "token_count", "thread_settings_applied",
+                                  "task_started", "task_complete", "turn_aborted"})
+
+AGENTS = ("trae", "pi", "codex-ark")
+CONTRACTS = {
+    "trae": "trae-jsonl-rollout-v1",
+    "pi": "pi-transcript-v3",
+    "codex-ark": "codex-jsonl-v1",
+}
+
+def parse_pi(path, issue=None):
+    """pi v3: one JSON object per line, id/parentId chain, per-message usage."""
+    raw = _read_lines(path)
+    session = {"agent": "pi", "contract": CONTRACTS["pi"], "path": path, "bytes": _bytes(path),
+               "sha256": file_sha256(path), "gaps": []}
+    records = []
+    for index, line in enumerate(raw, 1):
+        try:
+            records.append((index, json.loads(line)))
+        except ValueError:
+            session["gaps"].append({"kind": "malformed_line", "line": index})
+    if not records:
+        session["gaps"].append({"kind": "empty_transcript"})
+        return _finish(session)
+    header = _as_dict(records[0][1])
+    if header.get("type") != "session":
+        session["gaps"].append({"kind": "missing_session_header"})
+    session.update({
+        "session_id": header.get("id"),
+        "parent_thread_id": None,
+        "thread_source": "user",
+        "cwd": header.get("cwd"),
+        "workspace_roots": [header["cwd"]] if header.get("cwd") else [],
+        "first_at": _iso(header.get("timestamp")),
+    })
+    if header.get("version") not in (3, None) and isinstance(header.get("version"), int) and header["version"] < 3:
+        session["gaps"].append({"kind": "unsupported_version", "version": header["version"]})
+    known_ids = {str(rec.get("id")) for _, rec in records if rec.get("id")}
+    turns, calls, tools = [], [], {}
+    usage = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0, "total": 0}
+    usage_seen = False
+    cost_known = None
+    user_text = []
+    first_edit = None
+    current_turn = None
+    last_at = None
+    unknown_records = {}
+    results = verdicts = 0
+    for index, record in records:
+        kind = record.get("type")
+        if record.get("parentId") and record["parentId"] not in known_ids:
+            session["gaps"].append({"kind": "broken_parent_link", "line": index,
+                                    "id": record.get("id")})
+        if record.get("timestamp"):
+            last_at = _iso(record["timestamp"])
+        if kind not in KNOWN_PI_RECORDS:
+            unknown_records[kind or "<missing>"] = unknown_records.get(kind or "<missing>", 0) + 1
+            continue
+        if kind != "message":
+            continue
+        message = _as_dict(record.get("message"))
+        role = message.get("role")
+        if role == "user":
+            current_turn = {"index": len(turns) + 1, "started_at": _iso(record.get("timestamp")),
+                            "ended_at": None, "duration_s": None, "ttft_s": None,
+                            "line": index}
+            turns.append(current_turn)
+            user_text.extend(_content_texts(message.get("content")))
+        elif role == "assistant" and current_turn is not None:
+            current_turn["ended_at"] = _iso(record.get("timestamp"))
+        if role == "toolResult":
+            results += 1
+            call = _as_dict(message.get("toolResult"))
+            code = _exit_code(_content_texts(message.get("content")))
+            verdicts += code is not None
+            if call.get("toolCallId") or message.get("toolCallId"):
+                for entry in reversed(calls):
+                    if entry["call_id"] == (call.get("toolCallId") or message.get("toolCallId")):
+                        entry["exit_code"] = code
+                        entry["ok"] = None if code is None else code == 0
+                        break
+        if role == "assistant":
+            usage_block = _as_dict(message.get("usage"))
+            if usage_block:
+                usage_seen = True
+                for key in ("input", "output", "cacheRead", "cacheWrite", "reasoning"):
+                    usage[key] += usage_block.get(key) or 0
+                # pi's own total already excludes `reasoning`; recomputing it here would count the
+                # same tokens twice and make this group incomparable with the streaming counters.
+                usage["total"] += usage_block.get("totalTokens") or (
+                    (usage_block.get("input") or 0) + (usage_block.get("output") or 0) +
+                    (usage_block.get("cacheRead") or 0) + (usage_block.get("cacheWrite") or 0))
+                cost = _as_dict(usage_block.get("cost"))
+                if "totalFromProvider" in cost:
+                    cost_known = bool(cost["totalFromProvider"])
+        for part in _content_parts(message.get("content")):
+            if part.get("type") != "toolCall":
+                continue
+            canonical = classify_tool(part.get("name"), _json_arg(part.get("arguments")))
+            tools[canonical] = tools.get(canonical, 0) + 1
+            argument = _json_arg(part.get("arguments"))
+            calls.append({"line": index, "index": len(calls) + 1, "kind": canonical,
+                          "name": part.get("name"), "call_id": part.get("id"),
+                          "command": _command_key(argument.get("command") or argument.get("cmd")),
+                          "timestamp": _iso(record.get("timestamp")),
+                          "exit_code": None, "ok": None})
+            if canonical == "edit" and first_edit is None:
+                first_edit = len(calls)
+    for turn in turns:
+        turn["duration_s"] = _seconds(turn["ended_at"], turn["started_at"])
+    for record_type, count in sorted(unknown_records.items()):
+        session["gaps"].append({"kind": "unknown_record_type", "record_type": record_type,
+                                "count": count})
+    session.update({
+        "turns": turns, "tool_calls": calls, "tool_calls_by_kind": _sorted_counts(tools),
+        "first_edit_call": first_edit,
+        "calls_before_first_edit": (first_edit - 1) if first_edit else None,
+        "exit_code_coverage": {"results": results, "with_verdict": verdicts},
+        "usage": {
+            "known": usage_seen,
+            "counter_semantics": "per_response_delta",
+            "total_tokens": (usage["total"] if usage_seen else None),
+            "input": usage["input"] if usage_seen else None,
+            "cached_input": usage["cacheRead"] if usage_seen else None,
+            "output": usage["output"] if usage_seen else None,
+            "reasoning": usage["reasoning"] if usage_seen else None,
+            "cost_known": cost_known,
+        },
+        "user_text": " ".join(user_text),
+        "last_at": last_at,
+    })
+    return _finish(session, issue=issue)
+
+
+def parse_codex_rollout(path, agent, issue=None):
+    """codex-ark and trae share one envelope: {timestamp, ordinal, type, payload}.
+
+    They are not the same store though - trae adds `_trae_batch` and groups tokens per model - so the
+    caller names the agent and the differences are handled here instead of guessed from the payload.
+    """
+    raw = _read_lines(path)
+    session = {"agent": agent, "contract": CONTRACTS[agent], "path": path, "bytes": _bytes(path),
+               "sha256": file_sha256(path), "gaps": []}
+    records = []
+    for index, line in enumerate(raw, 1):
+        try:
+            records.append((index, json.loads(line)))
+        except ValueError:
+            session["gaps"].append({"kind": "malformed_line", "line": index})
+    if not records:
+        session["gaps"].append({"kind": "empty_transcript"})
+        return _finish(session)
+    meta = _as_dict(_as_dict(records[0][1]).get("payload"))
+    if records[0][1].get("type") != "session_meta":
+        session["gaps"].append({"kind": "missing_session_meta", "line": records[0][0]})
+    source = meta.get("source")
+    spawn = _as_dict(_as_dict(_as_dict(source).get("subagent")).get("thread_spawn"))
+    session.update({
+        # A trae/codex-ark subagent rollout carries its parent's id in `session_id` and its own in
+        # `id`; keying the session by `session_id` would make two sessions share one identity and
+        # would make the parent lookup in `_handoff_gap` match the wrong file.
+        "session_id": meta.get("id") or meta.get("session_id"),
+        "declared_session_id": meta.get("session_id"),
+        "record_id": meta.get("id"),
+        "parent_thread_id": spawn.get("parent_thread_id"),
+        "thread_source": meta.get("thread_source") or ("subagent" if spawn else "user"),
+        "cwd": meta.get("cwd"),
+        "workspace_roots": [root for root in (meta.get("runtime_workspace_roots") or []) if root],
+        "originator": meta.get("originator"),
+        "first_at": _iso(_as_dict(records[0][1]).get("timestamp")),
+    })
+    if not session["cwd"] and not session["workspace_roots"]:
+        session["gaps"].append({"kind": "missing_workspace_binding"})
+    turns, calls, tools = [], [], {}
+    user_text = []
+    first_edit = None
+    current_turn = None
+    last_at = None
+    usage_snapshot = None
+    usage_per_response = 0
+    usage_seen = False
+    unknown_records = {}
+    results = verdicts = 0
+    for index, record in records:
+        payload = _as_dict(record.get("payload"))
+        stream = (record.get("type"), payload.get("type"))
+        known = (stream[0] in KNOWN_ROLLOUT_RECORDS and
+                 (stream[0] != "response_item" or stream[1] in KNOWN_RESPONSE_ITEMS) and
+                 (stream[0] != "event_msg" or stream[1] in KNOWN_EVENT_MESSAGES))
+        if not known:
+            key = f"{stream[0]}/{stream[1]}"
+            unknown_records[key] = unknown_records.get(key, 0) + 1
+            continue
+        if record.get("timestamp"):
+            last_at = _iso(record["timestamp"])
+        if stream == ("event_msg", "task_started"):
+            current_turn = {"index": len(turns) + 1, "turn_id": payload.get("turn_id"),
+                            "started_at": _iso(payload.get("started_at") or record.get("timestamp")),
+                            "ended_at": None, "duration_s": None, "ttft_s": None,
+                            "line": index}
+            turns.append(current_turn)
+        elif stream == ("event_msg", "task_complete"):
+            if current_turn is None:
+                session["gaps"].append({"kind": "turn_without_start", "line": index})
+                duration = payload.get("duration_ms")
+                ended = _iso(payload.get("completed_at") or record.get("timestamp"))
+                started = None
+                if duration is not None and ended:
+                    start_epoch = (datetime.fromisoformat(ended.replace("Z", "+00:00")).timestamp()
+                                   - duration / 1000.0)
+                    started = _iso(start_epoch)
+                current_turn = {"index": len(turns) + 1, "turn_id": payload.get("turn_id"),
+                                "started_at": started, "ended_at": ended, "duration_s": None,
+                                "ttft_s": None, "line": index}
+                turns.append(current_turn)
+            if current_turn is not None:
+                current_turn["turn_id"] = payload.get("turn_id") or current_turn.get("turn_id")
+                current_turn["ended_at"] = _iso(payload.get("completed_at") or record.get("timestamp"))
+                if payload.get("duration_ms") is not None:
+                    current_turn["duration_s"] = round(payload["duration_ms"] / 1000.0, 3)
+                if payload.get("time_to_first_token_ms") is not None:
+                    current_turn["ttft_s"] = round(payload["time_to_first_token_ms"] / 1000.0, 3)
+        elif stream == ("event_msg", "token_count"):
+            info = _as_dict(payload.get("info"))
+            total = _as_dict(info.get("total_token_usage"))
+            if total:
+                usage_seen = True
+                usage_snapshot = total
+            last = _as_dict(info.get("last_token_usage"))
+            if last:
+                usage_per_response += last.get("total_tokens") or 0
+        elif record.get("type") == "token_usage_record":
+            # trae repeats the running total per model; a running total is not an increment.
+            if agent == "trae":
+                thread = _as_dict(payload.get("thread_token_usage"))
+                if thread:
+                    usage_seen = True
+                    usage_snapshot = thread
+            per_response = _as_dict(payload.get("usage"))
+            if per_response:
+                usage_seen = True
+                usage_per_response += per_response.get("total_tokens") or 0
+        elif stream == ("event_msg", "turn_aborted"):
+            ended = _iso(record.get("timestamp"))
+            session["gaps"].append({"kind": "turn_aborted", "line": index})
+            if current_turn is not None and current_turn.get("ended_at") is None:
+                current_turn["ended_at"] = ended
+            current_turn = None
+        elif stream == ("response_item", "custom_tool_call"):
+            # Codex Ark's scripted tool channel (`exec`, `SendMessage`, ...): 4k+ records in one
+            # corpus. Reading only `function_call` silently drops that traffic.
+            inner_calls = _custom_call_kinds(payload.get("name"), payload.get("input"))
+            inner_commands = _custom_call_commands(payload.get("input"))
+            for position, (inner_name, canonical) in enumerate(inner_calls):
+                tools[canonical] = tools.get(canonical, 0) + 1
+                calls.append({"line": index, "index": len(calls) + 1, "kind": canonical,
+                              "name": inner_name,
+                              "call_id": (payload.get("call_id") or payload.get("id")) if position == 0 else None,
+                              "command": inner_commands[position] if position < len(inner_commands) else None,
+                              "timestamp": _iso(record.get("timestamp")),
+                              "exit_code": None, "ok": None})
+                if canonical == "edit" and first_edit is None:
+                    first_edit = len(calls)
+        elif stream == ("response_item", "agent_message"):
+            # Agent-to-agent traffic is orchestration; without it the dispatch cost disappears.
+            tools["orchestration"] = tools.get("orchestration", 0) + 1
+            calls.append({"line": index, "index": len(calls) + 1, "kind": "orchestration",
+                          "name": "agent_message", "call_id": payload.get("id"),
+                          "exit_code": None, "ok": None})
+        elif stream == ("response_item", "function_call"):
+            canonical = classify_tool(payload.get("name"), _json_arg(payload.get("arguments")))
+            tools[canonical] = tools.get(canonical, 0) + 1
+            argument = _json_arg(payload.get("arguments"))
+            call = {"line": index, "index": len(calls) + 1, "kind": canonical,
+                    "name": payload.get("name"), "call_id": payload.get("call_id") or payload.get("id"),
+                    "command": _command_key(argument.get("command") or argument.get("cmd")),
+                    "timestamp": _iso(record.get("timestamp")),
+                    "exit_code": None, "ok": None}
+            calls.append(call)
+            if canonical == "edit" and first_edit is None:
+                first_edit = len(calls)
+        elif stream in (("response_item", "function_call_output"),
+                        ("response_item", "custom_tool_call_output")):
+            output = payload.get("output")
+            if isinstance(output, list):
+                output = " ".join(_content_texts(output))
+            results += 1
+            code = _exit_code(output)
+            verdicts += code is not None
+            if calls and code is not None:
+                for call in reversed(calls):
+                    if call["call_id"] == (payload.get("call_id") or payload.get("id")):
+                        call["exit_code"] = code
+                        call["ok"] = code == 0
+                        break
+        elif stream == ("response_item", "message") and payload.get("role") == "user":
+            user_text.extend(_content_texts(payload.get("content")))
+    for turn in turns:
+        if turn["duration_s"] is None:
+            turn["duration_s"] = _seconds(turn["ended_at"], turn["started_at"])
+    if current_turn is not None and current_turn.get("ended_at") is None:
+        session["gaps"].append({"kind": "open_turn", "line": current_turn.get("line")})
+    for record_type, count in sorted(unknown_records.items()):
+        session["gaps"].append({"kind": "unknown_record_type", "record_type": record_type,
+                                "count": count})
+    session.update({
+        "turns": turns, "tool_calls": calls, "tool_calls_by_kind": _sorted_counts(tools),
+        "first_edit_call": first_edit,
+        "calls_before_first_edit": (first_edit - 1) if first_edit else None,
+        "exit_code_coverage": {"results": results, "with_verdict": verdicts},
+        "usage": {
+            "known": usage_seen,
+            "counter_semantics": "cumulative_thread_snapshot",
+            "total_tokens": _snapshot_total(usage_snapshot) if usage_seen else None,
+            "input": usage_snapshot.get("input_tokens") if usage_snapshot else None,
+            "cached_input": usage_snapshot.get("cached_input_tokens") if usage_snapshot else None,
+            "output": usage_snapshot.get("output_tokens") if usage_snapshot else None,
+            "reasoning": usage_snapshot.get("reasoning_output_tokens") if usage_snapshot else None,
+            "per_response_total": usage_per_response if usage_seen else None,
+            "cost_known": False if agent == "trae" else None,
+        },
+        "user_text": " ".join(user_text),
+        "last_at": last_at,
+    })
+    return _finish(session, issue=issue)
+
+def _snapshot_total(snapshot):
+    if not snapshot:
+        return None
+    return snapshot.get("total_tokens")
+
+def _finish(session, issue=None):
+    session["exit_code_coverage"] = session.get("exit_code_coverage") or {"results": 0,
+                                                                          "with_verdict": 0}
+    turns = session.get("turns")
+    if turns is None:
+        turns = []
+    session["turns"] = turns
+    session.setdefault("tool_calls", [])
+    session.setdefault("tool_calls_by_kind", {})
+    session.setdefault("usage", {"known": False, "counter_semantics": "absent",
+                                 "total_tokens": None, "input": None, "cached_input": None,
+                                 "output": None, "reasoning": None, "cost_known": None})
+    session.setdefault("first_edit_call", None)
+    session.setdefault("calls_before_first_edit", None)
+    session.setdefault("user_text", "")
+    session.setdefault("last_at", None)
+    session.setdefault("first_at", None)
+    session.setdefault("intent_match", None)  # the orchestrator decides intent, after parsing
+    return session
