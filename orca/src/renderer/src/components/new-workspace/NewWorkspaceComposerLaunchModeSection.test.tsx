@@ -88,6 +88,29 @@ describe('NewWorkspaceComposerLaunchModeSection', () => {
     expect(container.textContent).toContain('records it as blocked')
   })
 
+  it('shows the resolved authorization summary before create', () => {
+    // Why: the confirm surface has to show what the brief will carry, so a stale settings value
+    // cannot be discovered only after the Coordinator is running.
+    container = renderSection({
+      launchMode: 'swarm',
+      launchTermsSummary: '本次启动授权：\n预算：USD 40.00 上限'
+    })
+
+    const summary = container.querySelector('[data-new-workspace-launch-terms-summary]')
+    expect(summary?.textContent).toContain('Authorization this launch carries')
+    expect(summary?.textContent).toContain('预算：USD 40.00 上限')
+    expect(summary?.textContent).toContain('a change never reaches a session that already started')
+  })
+
+  it('shows no authorization summary for a single agent or an empty term set', () => {
+    container = renderSection({ launchMode: 'single', launchTermsSummary: '预算：USD 40.00 上限' })
+    expect(container.querySelector('[data-new-workspace-launch-terms-summary]')).toBeNull()
+
+    container.remove()
+    container = renderSection({ launchMode: 'swarm', launchTermsSummary: '' })
+    expect(container.querySelector('[data-new-workspace-launch-terms-summary]')).toBeNull()
+  })
+
   it('reports the raw field text so the composer can gate submit', () => {
     const values: string[] = []
     container = renderSection({ launchMode: 'swarm', onMaxWorkersChange: (n) => values.push(n) })

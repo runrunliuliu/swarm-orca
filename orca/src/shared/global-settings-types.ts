@@ -7,6 +7,7 @@ import type { TaskProvider } from './task-providers'
 import type { KeybindingOverrides, TerminalShortcutPolicy } from './keybindings'
 import type { AppIconId } from './app-icon'
 import type { SourceControlAiSettings } from './source-control-ai-types'
+import type { SwarmLaunchTerms } from './swarm-launch-terms'
 import type { ClaudeAgentTeamsMode } from './claude-agent-teams-tmux-compat'
 import type { TerminalCustomTheme } from './terminal-custom-themes'
 import type { UiLanguage } from './ui-language'
@@ -278,6 +279,16 @@ export type GlobalSettings = {
    * itself merge/deploy permission via `orca settings update`.
    */
   swarmLaunchTerms?: string
+  /**
+   * Structured form of the same authorization (budget, deadline, attempts per Task, writable
+   * roots, action grants). When it exists it is authoritative and `swarmLaunchTerms` is no
+   * longer read — the settings form clears the legacy text once it has carried it into the
+   * supplement verbatim. Validated at save time and re-validated on read; a malformed value is
+   * treated as absent so it cannot outrank the legacy text.
+   * Renderer-writable only, for the same reason as `swarmLaunchTerms` above: a worker must not be
+   * able to grant itself merge/deploy permission through the settings RPC.
+   */
+  swarmLaunchTermsStructured?: SwarmLaunchTerms
   /** Only toggles the sidebar shortcut; Artifacts stay reachable from Settings. */
   showArtifactsButton?: boolean
   /** Only toggles the sidebar shortcut; Skills stay reachable from Settings. */

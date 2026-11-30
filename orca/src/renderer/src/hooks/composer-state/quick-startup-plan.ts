@@ -21,6 +21,7 @@ import {
   agentSupportsSubmittedPrefill
 } from '../../../../shared/tui-agent-config'
 import { isAgentStatusHooksEnabledForAgent } from '../../../../shared/agent-status-hooks-setting'
+import { resolveSwarmLaunchAuthorizationTerms } from '../../../../shared/swarm-launch-terms'
 
 export type QuickComposerStartupInput = {
   agent: TuiAgent | null
@@ -83,9 +84,10 @@ export function buildQuickComposerStartup(input: QuickComposerStartupInput): Qui
     linkedWorkItemUrl: input.linkedWorkItemUrl ?? null,
     repoPath: input.repoPath ?? '',
     baseRef: input.baseRef ?? null,
-    // Why from settings: the authorization terms are the user's own words, set once in
-    // Settings → Orchestration; an absent or malformed value keeps the brief's default wording.
-    authorizationTerms: settings?.swarmLaunchTerms,
+    // Why from settings: the authorization terms are the user's own answers, set once in
+    // Settings → Orchestration. The structured form wins when it exists; an older profile's free
+    // text is carried through verbatim, and neither answers nor prose is ever inferred.
+    authorizationTerms: resolveSwarmLaunchAuthorizationTerms(settings),
     note: input.note ?? ''
   })
   const draftPrompt = launchPrompt.draftPrompt

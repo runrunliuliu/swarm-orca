@@ -185,6 +185,7 @@ export default function NewWorkspaceComposerCard(
       onLaunchModeChange={props.onLaunchModeChange}
       maxWorkers={props.maxWorkers ?? ''}
       onMaxWorkersChange={props.onMaxWorkersChange ?? (() => {})}
+      launchTermsSummary={props.launchTermsSummary ?? null}
       coordinatorAgentLabel={
         agentCatalog.find((candidate) => candidate.id === props.quickAgent)?.label ?? null
       }

@@ -180,8 +180,12 @@ export function OrchestrationPane({
 
       <SwarmLaunchTermsSetting
         value={settings.swarmLaunchTerms ?? ''}
-        onChange={(swarmLaunchTerms) => {
-          void updateSettings({ swarmLaunchTerms })
+        structured={settings.swarmLaunchTermsStructured}
+        onSave={(patch) => {
+          void updateSettings(patch)
+        }}
+        onClearLegacy={() => {
+          void updateSettings({ swarmLaunchTerms: '' })
         }}
       />
 

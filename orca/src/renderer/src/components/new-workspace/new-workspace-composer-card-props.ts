@@ -102,6 +102,12 @@ export type NewWorkspaceComposerCardProps = {
   /** Raw `max_workers` text; parsed by the section so an invalid entry can disable submit. */
   maxWorkers?: string
   onMaxWorkersChange?: (next: string) => void
+  /**
+   * The authorization text this launch will carry, resolved from settings by the same function
+   * the brief itself uses. Shown before create so the user confirms what was saved rather than
+   * trusting that the settings page and the brief agree.
+   */
+  launchTermsSummary?: string | null
   projectError: string | null
   creating: boolean
   onCreate: () => void
