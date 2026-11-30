@@ -22,8 +22,24 @@
  */
 
 import { parseSwarmTermDeadline } from './swarm-launch-term-format'
-import { MAX_SWARM_TERM_ATTEMPTS, SWARM_LAUNCH_TERMS_VERSION } from './swarm-launch-term-limits'
 import { serializeSwarmLaunchTerms } from './swarm-launch-terms-serialize'
+
+/**
+ * The two upper bounds and the persisted-shape version.
+ *
+ * Why here and not in their own module: they were split out only to break an import cycle that the
+ * `parseUsdAmountInput` helper created, and that helper had no caller. With it gone, the model owns
+ * its own constants and `format` no longer imports a value from here.
+ */
+
+/** A typo, not a Run budget. The number matches the `max_workers` field so both are easy to recall. */
+export const MAX_SWARM_TERM_USD = 1_000_000
+
+/** Attempts per Task: 1 is a legitimate value ("no retry"), 0 is not. */
+export const MAX_SWARM_TERM_ATTEMPTS = 1000
+
+/** Bumped only when the persisted shape changes; a mismatch reads as "no structured terms". */
+export const SWARM_LAUNCH_TERMS_VERSION = 1 as const
 
 /** Three answers, not two: "not confirmed" is its own state and is never read as "no". */
 export type SwarmTermGrant = 'unset' | 'forbid' | 'allow'
@@ -231,25 +247,12 @@ export function planSwarmLaunchTermsSettingsPatch(
   return patch
 }
 
-/** Whether a profile carries any authorization at all (structured form or legacy text). */
-export function hasSwarmLaunchTerms(
-  settings: { swarmLaunchTermsStructured?: unknown; swarmLaunchTerms?: unknown } | null | undefined
-): boolean {
-  return resolveSwarmLaunchAuthorizationTerms(settings).length > 0
-}
-
 // Re-exported so callers have one import for the model, its validation, and its rendering; the
 // implementations sit in smaller modules that the max-lines budget keeps readable.
-export {
-  MAX_SWARM_TERM_ATTEMPTS,
-  MAX_SWARM_TERM_USD,
-  SWARM_LAUNCH_TERMS_VERSION
-} from './swarm-launch-term-limits'
 export {
   formatSwarmTermDeadline,
   isAbsoluteExecutionPath,
   parseSwarmTermDeadline,
-  parseUsdAmountInput,
   toPickerValue,
   withDeviceOffset
 } from './swarm-launch-term-format'

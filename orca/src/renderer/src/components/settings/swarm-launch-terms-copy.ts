@@ -1,6 +1,6 @@
 import { translate } from '@/i18n/i18n'
 import { translateSearchKeyword } from './settings-search-keywords'
-import { MAX_SWARM_TERM_ATTEMPTS } from '../../../../shared/swarm-launch-term-limits'
+import { MAX_SWARM_TERM_ATTEMPTS } from '../../../../shared/swarm-launch-terms'
 
 export function getSwarmLaunchTermsTitle(): string {
   return translate(

@@ -6,7 +6,7 @@ import {
   auditSpecs,
   findSelfBuiltCapture,
   specFilesOnDisk,
-  stripComments
+  stripDocBlocks
 } from './pr-e2e-evidence-capture.mjs'
 
 const projectDir = resolve(import.meta.dirname, '../..')
@@ -63,7 +63,7 @@ describe('self-built capture pipeline', () => {
     ])
   })
 
-  it('reads code, not prose', () => {
+  it('ignores a doc block that names the rules', () => {
     // Why: the committed #99 spec names the helper's package shape and a measured X11 switch in
     // comments; a guard that flagged those would push the explanation out of the file.
     const prose = `
@@ -74,7 +74,7 @@ describe('self-built capture pipeline', () => {
       export const nothing = true
     `
     expect(findSelfBuiltCapture(prose)).toEqual([])
-    expect(stripComments(prose)).not.toContain('pr-evidence')
+    expect(stripDocBlocks(prose)).not.toContain('pr-evidence')
   })
 })
 

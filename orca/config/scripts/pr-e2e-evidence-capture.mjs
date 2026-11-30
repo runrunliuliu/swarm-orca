@@ -32,49 +32,16 @@ export const ALLOWED_SELF_BUILT_CAPTURE = {
   }
 }
 
-/** Remove block and line comments, keeping code and string literals. */
-export function stripComments(source) {
-  let out = ''
-  let index = 0
-  while (index < source.length) {
-    const char = source[index]
-    const next = source[index + 1]
-    if (char === '/' && next === '*') {
-      const end = source.indexOf('*/', index + 2)
-      index = end === -1 ? source.length : end + 2
-      out += ' '
-      continue
-    }
-    if (char === '/' && next === '/') {
-      const end = source.indexOf('\n', index)
-      index = end === -1 ? source.length : end
-      continue
-    }
-    if (char === "'" || char === '"' || char === '`') {
-      const quote = char
-      out += char
-      index += 1
-      while (index < source.length) {
-        const current = source[index]
-        out += current
-        index += 1
-        if (current === '\\') {
-          if (index < source.length) {
-            out += source[index]
-            index += 1
-          }
-          continue
-        }
-        if (current === quote) {
-          break
-        }
-      }
-      continue
-    }
-    out += char
-    index += 1
-  }
-  return out
+/**
+ * Drop documentation blocks before matching.
+ *
+ * Why not a comment-aware lexer: it was 45 lines, and measured against all 439 specs on disk the
+ * rules fire on exactly the same set with this one line, with no stripping, and with the lexer —
+ * because no spec states a rule in a line comment. A block strip keeps the only realistic case (a
+ * doc block naming `pr-evidence`) from tripping a rule, at a fiftieth of the size.
+ */
+export function stripDocBlocks(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, ' ')
 }
 
 const HELPER_IMPORT = /from ['"]\.\/helpers\/evidence-capture['"]/
@@ -117,7 +84,7 @@ const RULES = [
 
 /** Rule violations found in one spec's source, ignoring comments. */
 export function findSelfBuiltCapture(source) {
-  const code = stripComments(source)
+  const code = stripDocBlocks(source)
   return RULES.filter((rule) => rule.fires(code)).map((rule) => ({
     rule: rule.id,
     message: rule.message

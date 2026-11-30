@@ -1,4 +1,3 @@
-import { MAX_SWARM_TERM_USD } from './swarm-launch-term-limits'
 import type { SwarmTermGrant } from './swarm-launch-terms'
 
 /**
@@ -48,16 +47,6 @@ export function isAbsoluteExecutionPath(value: string): boolean {
     return true
   }
   return /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\')
-}
-
-/** `USD` amount typed into the form: plain digits with at most two decimals. */
-export function parseUsdAmountInput(value: string): number | null {
-  const trimmed = value.trim().replace(/,/g, '')
-  if (!/^[0-9]+(?:\.[0-9]{1,2})?$/.test(trimmed)) {
-    return null
-  }
-  const parsed = Number(trimmed)
-  return Number.isFinite(parsed) && parsed > 0 && parsed <= MAX_SWARM_TERM_USD ? parsed : null
 }
 
 export function formatUsdAmount(usd: number): string {

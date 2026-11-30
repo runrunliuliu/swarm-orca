@@ -1,4 +1,5 @@
 import { translate } from '@/i18n/i18n'
+import type { SwarmTermGrantField } from './swarm-launch-terms-form-parts'
 
 /**
  * The nine action labels, one literal call each.
@@ -8,16 +9,13 @@ import { translate } from '@/i18n/i18n'
  * catalog that no extractor can attribute and no reviewer can grep for.
  */
 
-export type SwarmLaunchTermPermissionKey =
-  | 'deliver'
-  | 'openPullRequest'
-  | 'merge'
-  | 'mergeTargetBranch'
-  | 'publishControlPlane'
-  | 'switchControlPlanePointer'
-  | 'restartService'
-  | 'startIsolatedDevRuntime'
-  | 'productionRuntimeContrast'
+/**
+ * The eight grant rows plus the target-branch field that a merge names.
+ *
+ * Why derived: the grant names already exist as `GRANT_FIELDS` (and its `SwarmTermGrantField`), so
+ * writing them out again here made a third list that could drift from the form's.
+ */
+export type SwarmLaunchTermPermissionKey = SwarmTermGrantField | 'mergeTargetBranch'
 
 export function getSwarmLaunchTermPermissionLabel(key: SwarmLaunchTermPermissionKey): string {
   switch (key) {

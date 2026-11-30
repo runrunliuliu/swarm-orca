@@ -1,5 +1,8 @@
-import { MAX_SWARM_TERM_ATTEMPTS, MAX_SWARM_TERM_USD } from './swarm-launch-term-limits'
-import type { SwarmLaunchTerms } from './swarm-launch-terms'
+import {
+  MAX_SWARM_TERM_ATTEMPTS,
+  MAX_SWARM_TERM_USD,
+  type SwarmLaunchTerms
+} from './swarm-launch-terms'
 import { isAbsoluteExecutionPath, parseSwarmTermDeadline } from './swarm-launch-term-format'
 
 /** Fields a validation issue can point at, so the form can place the message next to the input. */
