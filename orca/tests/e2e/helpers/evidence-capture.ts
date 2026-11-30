@@ -100,10 +100,32 @@ export async function captureEvidence(args: {
   }
 }
 
+/**
+ * What the clip actually covers, from the artifact's own numbers.
+ *
+ * Why not a fixed sentence: the previous wording ("the scenario page lifetime") claimed a coverage
+ * the capture does not always deliver. A forced-paint interval is only a sampling request; a
+ * capture that lands while the renderer is busy can take most of a second, so a 3 s scenario came
+ * back as five frames spanning 0.7 s. The manifest has to say that, not round it up.
+ */
+function describeCoverage(artifact: RecordingArtifact, intervalMs: number): string {
+  const sampled = `BrowserWindow.capturePage() every ${intervalMs} ms from the scenario's start to its finish`
+  if (artifact.videoPath === null) {
+    return `${sampled}; no clip was produced (see recordings[0].encoder.reason), the frames it did keep cover ${artifact.durationSec.toFixed(2)} s`
+  }
+  return `${sampled}: ${artifact.capturedFrameCount} frames spanning ${artifact.durationSec.toFixed(2)} s of it, largest gap ${artifact.largestGapSec.toFixed(2)} s — order and states, not continuous motion`
+}
+
 export type ScenarioEvidence = {
   /** False when `ORCA_CAPTURE_EVIDENCE=1` is absent; every method is then an inert no-op. */
   enabled: boolean
-  capture(name: string, what: string): Promise<void>
+  /**
+   * Whether a clip is running, so the caller can say so in `notCaptured` instead of leaving an
+   * absent recording to be read as "there was nothing to record".
+   */
+  recordingEnabled: boolean
+  /** `locator` captures that element instead of the viewport, like `captureEvidence`. */
+  capture(name: string, what: string, options?: { locator?: Locator }): Promise<void>
   /** Writes `pr-evidence/<slug>/manifest.json`; returns null when capture is disabled. */
   finish(args: {
     slug: string
@@ -133,6 +155,7 @@ export async function startScenarioEvidence(args: {
   if (!evidenceCaptureEnabled()) {
     return {
       enabled: false,
+      recordingEnabled: false,
       capture: async () => undefined,
       finish: async () => null,
       abort: async () => undefined
@@ -158,8 +181,13 @@ export async function startScenarioEvidence(args: {
   let finished = false
   return {
     enabled: true,
-    async capture(name, what) {
-      const capture = await captureEvidence({ page: args.page, name })
+    recordingEnabled: recording !== null,
+    async capture(name, what, options) {
+      const capture = await captureEvidence({
+        page: args.page,
+        name,
+        ...(options?.locator ? { locator: options.locator } : {})
+      })
       if (!capture.screenshotPath) {
         throw new Error(`evidence capture skipped: ${capture.skipped ?? 'no screenshot'}`)
       }
@@ -182,9 +210,9 @@ export async function startScenarioEvidence(args: {
           },
           artefacts,
           recordings: artifact ? [artifact] : [],
-          ...(artifact
-            ? { recordingScope: 'the scenario page lifetime (forced-paint frames every 250 ms)' }
-            : {}),
+          ...(artifact === null
+            ? {}
+            : { recordingScope: describeCoverage(artifact, args.intervalMs ?? 250) }),
           cases: [
             {
               name: finishArgs.slug,
