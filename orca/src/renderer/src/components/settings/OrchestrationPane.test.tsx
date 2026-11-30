@@ -282,7 +282,9 @@ describe('OrchestrationPane', () => {
       ...getDefaultSettings('/tmp'),
       swarmLaunchTerms: 'budget: 40'
     })
-    const attempts = rendered.querySelector<HTMLInputElement>('input[aria-label="Attempts per Task"]')
+    const attempts = rendered.querySelector<HTMLInputElement>(
+      'input[aria-label="Attempts per Task"]'
+    )
     if (!attempts) {
       throw new Error('Attempts per Task input was not rendered')
     }

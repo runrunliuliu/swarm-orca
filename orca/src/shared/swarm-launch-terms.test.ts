@@ -19,9 +19,7 @@ function terms(overrides: Partial<SwarmLaunchTerms> = {}): SwarmLaunchTerms {
   return { ...createEmptySwarmLaunchTerms(), ...overrides }
 }
 
-function permissionTerms(
-  overrides: Partial<SwarmLaunchTerms['permissions']>
-): SwarmLaunchTerms {
+function permissionTerms(overrides: Partial<SwarmLaunchTerms['permissions']>): SwarmLaunchTerms {
   const base = createEmptySwarmLaunchTerms()
   return { ...base, permissions: { ...base.permissions, ...overrides } }
 }
@@ -151,9 +149,7 @@ describe('swarm launch terms: deadlines', () => {
     expect(parseSwarmTermDeadline('2026-12-01T18:00')).toBeNull()
     expect(parseSwarmTermDeadline('2026-12-01T18:00+08:00')?.offsetMinutes).toBe(480)
     expect(parseSwarmTermDeadline('2026-12-01T10:00Z')?.offsetMinutes).toBe(0)
-    expect(formatSwarmTermDeadline('2026-12-01T10:00-05:30')).toBe(
-      '2026-12-01 10:00 (UTC-05:30)'
-    )
+    expect(formatSwarmTermDeadline('2026-12-01T10:00-05:30')).toBe('2026-12-01 10:00 (UTC-05:30)')
   })
 
   it('reports a malformed deadline and an expired one separately', () => {

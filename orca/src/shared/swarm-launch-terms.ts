@@ -13,17 +13,16 @@
  *   here does not add server-side enforcement, so nothing in the copy may claim it does.
  * - `max_workers` is deliberately absent: the composer's field is the single effective value
  *   for one Run, and a second editable copy would be two answers to one question.
+ * - the persisted settings field is renderer-writable only (omitted from the SettingsUpdate RPC
+ *   schema for the same reason as `swarmLaunchTerms`): a worker must not be able to grant itself
+ *   merge/deploy permission through `orca settings update`.
  *
  * The module is pure (no React, no i18n, no DOM) so the settings form, the composer summary and
  * the launch brief all derive from one function instead of keeping three copies in sync.
  */
 
 import { parseSwarmTermDeadline } from './swarm-launch-term-format'
-import {
-  MAX_SWARM_TERM_ATTEMPTS,
-  MAX_SWARM_TERM_USD,
-  SWARM_LAUNCH_TERMS_VERSION
-} from './swarm-launch-term-limits'
+import { MAX_SWARM_TERM_ATTEMPTS, SWARM_LAUNCH_TERMS_VERSION } from './swarm-launch-term-limits'
 import { serializeSwarmLaunchTerms } from './swarm-launch-terms-serialize'
 
 /** Three answers, not two: "not confirmed" is its own state and is never read as "no". */
@@ -200,10 +199,9 @@ export function normalizeSwarmLaunchTerms(value: unknown): SwarmLaunchTerms | nu
  * the brief it produced before this form existed. Nothing is inferred from the legacy text — a
  * sentence like "budget 40" is carried through as prose, never parsed into fields.
  */
-export function resolveSwarmLaunchAuthorizationTerms(settings:
-  | { swarmLaunchTermsStructured?: unknown; swarmLaunchTerms?: unknown }
-  | null
-  | undefined): string {
+export function resolveSwarmLaunchAuthorizationTerms(
+  settings: { swarmLaunchTermsStructured?: unknown; swarmLaunchTerms?: unknown } | null | undefined
+): string {
   const structured = normalizeSwarmLaunchTerms(settings?.swarmLaunchTermsStructured)
   if (structured) {
     return serializeSwarmLaunchTerms(structured).trim()
@@ -234,10 +232,9 @@ export function planSwarmLaunchTermsSettingsPatch(
 }
 
 /** Whether a profile carries any authorization at all (structured form or legacy text). */
-export function hasSwarmLaunchTerms(settings:
-  | { swarmLaunchTermsStructured?: unknown; swarmLaunchTerms?: unknown }
-  | null
-  | undefined): boolean {
+export function hasSwarmLaunchTerms(
+  settings: { swarmLaunchTermsStructured?: unknown; swarmLaunchTerms?: unknown } | null | undefined
+): boolean {
   return resolveSwarmLaunchAuthorizationTerms(settings).length > 0
 }
 

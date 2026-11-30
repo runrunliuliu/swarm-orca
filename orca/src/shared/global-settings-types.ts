@@ -279,15 +279,8 @@ export type GlobalSettings = {
    * itself merge/deploy permission via `orca settings update`.
    */
   swarmLaunchTerms?: string
-  /**
-   * Structured form of the same authorization (budget, deadline, attempts per Task, writable
-   * roots, action grants). When it exists it is authoritative and `swarmLaunchTerms` is no
-   * longer read — the settings form clears the legacy text once it has carried it into the
-   * supplement verbatim. Validated at save time and re-validated on read; a malformed value is
-   * treated as absent so it cannot outrank the legacy text.
-   * Renderer-writable only, for the same reason as `swarmLaunchTerms` above: a worker must not be
-   * able to grant itself merge/deploy permission through the settings RPC.
-   */
+  /** Structured form of the same authorization; authoritative once it exists. Renderer-writable
+   *  only, for the same reason as `swarmLaunchTerms` above (see the model module). */
   swarmLaunchTermsStructured?: SwarmLaunchTerms
   /** Only toggles the sidebar shortcut; Artifacts stay reachable from Settings. */
   showArtifactsButton?: boolean
@@ -556,10 +549,9 @@ export type GlobalSettings = {
   aiVaultSearch?: AiVaultSearchSettings
 }
 
-export type OrcaWorkspaceLayout = {
-  path: string
-  nestWorkspaces: boolean
-}
+// Why one line: this file sits exactly on the 300-line oxlint budget, so a new setting has to be
+// paid for by joining a shape that fits, not by raising the cap.
+export type OrcaWorkspaceLayout = { path: string; nestWorkspaces: boolean }
 
 // Re-exported so existing importers keep one entry point; the shape lives in its
 // own file because this one is at the max-lines ceiling.

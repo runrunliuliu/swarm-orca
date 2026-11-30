@@ -33,7 +33,8 @@ const CONFLICT_UNLIMITED = /不限额|不限预算|unlimited|no limit/i
 // Why the lookbehind: "不允许合并" contains "允许合并", so an allow phrase only counts when it is
 // not itself negated by the character in front of it. This is the whole reason the check is a
 // narrow phrase list instead of a wider keyword search.
-const CONFLICT_MERGE_ALLOW = /(?<![不未])允许合并|(?<![不未])可以合并|合并已授权|allow(?:ed)? to merge/i
+const CONFLICT_MERGE_ALLOW =
+  /(?<![不未])允许合并|(?<![不未])可以合并|合并已授权|allow(?:ed)? to merge/i
 const CONFLICT_MERGE_FORBID = /禁止合并|不允许合并|不得合并|do not merge|no merging/i
 const CONFLICT_DEPLOY_ALLOW =
   /(?<![不未])允许(?:发布|部署)|(?<![不未])可以(?:发布|部署)|已授权(?:发布|部署)/i

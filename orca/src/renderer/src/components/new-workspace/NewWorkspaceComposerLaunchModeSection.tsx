@@ -163,7 +163,7 @@ export function NewWorkspaceComposerLaunchModeSection({
                   'Authorization this launch carries'
                 )}
               </p>
-              <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-md border border-border/60 bg-muted/30 p-2 text-[11.5px] leading-relaxed">
+              <pre className="max-h-32 overflow-auto scrollbar-sleek whitespace-pre-wrap rounded-md border border-border/60 bg-muted/30 p-2 text-[11.5px] leading-relaxed">
                 {launchTermsSummary}
               </pre>
               <p className="text-xs text-muted-foreground/80">

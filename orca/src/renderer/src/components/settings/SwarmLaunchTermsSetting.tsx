@@ -46,6 +46,7 @@ import {
   getSwarmLaunchTermsRootExtra,
   getSwarmLaunchTermsRootLedger,
   getSwarmLaunchTermsRootsHelp,
+  getSwarmLaunchTermsSupplementLabel,
   getSwarmLaunchTermsTitle,
   getSwarmLaunchTermsUnsavedNote
 } from './swarm-launch-terms-copy'
@@ -138,10 +139,7 @@ export function SwarmLaunchTermsSetting({
 
   // Why explicit setters instead of a keyed loop: a computed key over a union of field names
   // widens the object type, and a cast would let a typo rename a permission field silently.
-  const setRoot = (
-    key: 'devWorktree' | 'evidenceArchive' | 'ledger',
-    next: string
-  ): void => {
+  const setRoot = (key: 'devWorktree' | 'evidenceArchive' | 'ledger', next: string): void => {
     patch({
       writableRoots:
         key === 'devWorktree'
@@ -248,6 +246,7 @@ export function SwarmLaunchTermsSetting({
         <Field label={getSwarmLaunchTermsAttemptsLabel()} htmlFor={attemptsId}>
           <Input
             id={attemptsId}
+            aria-label={getSwarmLaunchTermsAttemptsLabel()}
             type="number"
             min={1}
             step={1}
@@ -395,7 +394,7 @@ export function SwarmLaunchTermsSetting({
           </p>
           <pre
             data-swarm-launch-terms-preview=""
-            className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md border border-border/60 bg-muted/30 p-2 text-[11.5px] leading-relaxed"
+            className="max-h-48 overflow-auto scrollbar-sleek whitespace-pre-wrap rounded-md border border-border/60 bg-muted/30 p-2 text-[11.5px] leading-relaxed"
           >
             {preview}
           </pre>
