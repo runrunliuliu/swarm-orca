@@ -41,6 +41,14 @@ Inspect actual dependencies and documented test environments before assuming pac
 Do not download, install or replace dependency links silently. Reuse only verified compatible inputs.
 Obtain independent review of the actual change and fix findings before integration.
 
+UI-level evidence is a separate contract, not a screenshot script: `tests/e2e` publishes it through
+the shared capture helper (`captureEvidence` / `startScenarioEvidence`, enabled by
+`ORCA_CAPTURE_EVIDENCE=1`, recording also needs `ORCA_E2E_EVIDENCE_RECORDING=1`), which writes
+`pr-evidence/<slug>/` with a hashed manifest. A spec that builds its own evidence path, encoder
+invocation or CDP screencast is rejected by `orca/config/scripts/pr-e2e-evidence-capture.test.mjs`;
+read [the e2e evidence contract](../../docs/testing/e2e-evidence.md) before reporting what a run
+proved.
+
 ### Reusing a prepared dependency tree
 
 A fresh Orca worktree never contains `node_modules` (pnpm's virtual store and native builds are

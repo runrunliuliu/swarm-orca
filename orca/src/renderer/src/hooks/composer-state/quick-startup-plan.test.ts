@@ -109,6 +109,48 @@ describe('buildQuickComposerStartup launch mode', () => {
     expect(startup.creationPrompt).toContain('本次已给定：budget: 40')
   })
 
+  it('carries the structured terms instead of the legacy text once they exist', () => {
+    const settings = getDefaultSettings('/tmp')
+    const startup = buildQuickComposerStartup({
+      ...base,
+      agent: 'codex',
+      settings: {
+        ...settings,
+        swarmLaunchTerms: 'budget: 40',
+        swarmLaunchTermsStructured: {
+          version: 1,
+          budget: { mode: 'usd', usd: 40 },
+          deadline: '',
+          attemptsPerTask: 2,
+          writableRoots: { devWorktree: '', evidenceArchive: '', ledger: '', extra: [] },
+          permissions: {
+            deliver: 'allow',
+            openPullRequest: 'unset',
+            merge: 'unset',
+            mergeTargetBranch: '',
+            publishControlPlane: 'unset',
+            switchControlPlanePointer: 'unset',
+            restartService: 'unset',
+            startIsolatedDevRuntime: 'unset',
+            productionRuntimeContrast: 'unset'
+          },
+          supplement: ''
+        }
+      },
+      prompt: 'https://github.com/acme/web-app/issues/123',
+      draftPrompt: 'https://github.com/acme/web-app/issues/123',
+      launch: { mode: 'swarm', maxWorkers: 4 },
+      linkedWorkItemUrl: 'https://github.com/acme/web-app/issues/123',
+      repoPath: '/work/acme/web-app',
+      baseRef: 'main',
+      note: ''
+    })
+
+    expect(startup.creationPrompt).toContain('预算：USD 40.00 上限')
+    expect(startup.creationPrompt).toContain('每 Task 尝试上限：2 次（含首次尝试）')
+    expect(startup.creationPrompt).not.toContain('budget: 40')
+  })
+
   it('keeps the default brief when settings hold no launch terms', () => {
     const startup = buildQuickComposerStartup({
       ...base,

@@ -13,6 +13,11 @@ type NewWorkspaceComposerLaunchModeSectionProps = {
   coordinatorAgentLabel: string | null
   /** Short, non-sensitive label of what the run starts from (e.g. `#123`); null when unlinked. */
   taskSourceLabel: string | null
+  /**
+   * The exact authorization text the brief will carry. Resolved from settings by the same
+   * function the launch uses, so the confirm surface cannot drift from what is sent.
+   */
+  launchTermsSummary?: string | null
 }
 
 const SEGMENT_CLASS =
@@ -34,7 +39,8 @@ export function NewWorkspaceComposerLaunchModeSection({
   maxWorkers,
   onMaxWorkersChange,
   coordinatorAgentLabel,
-  taskSourceLabel
+  taskSourceLabel,
+  launchTermsSummary = null
 }: NewWorkspaceComposerLaunchModeSectionProps): React.JSX.Element {
   const labelId = React.useId()
   const maxWorkersInputId = React.useId()
@@ -149,6 +155,25 @@ export function NewWorkspaceComposerLaunchModeSection({
               'Launch terms saved in Settings are treated as given. Anything they do not cover is not authorized: the Coordinator skips it, records it as blocked and continues instead of asking you item by item. With no terms yet it asks before starting; with no link it asks for the goal first.'
             )}
           </p>
+          {launchTermsSummary ? (
+            <div className="space-y-1" data-new-workspace-launch-terms-summary="">
+              <p className="text-xs font-medium text-muted-foreground">
+                {translate(
+                  'auto.components.new.workspace.launch.mode.termsSummaryTitle',
+                  'Authorization this launch carries'
+                )}
+              </p>
+              <pre className="max-h-32 overflow-auto scrollbar-sleek whitespace-pre-wrap rounded-md border border-border/60 bg-muted/30 p-2 text-[11.5px] leading-relaxed">
+                {launchTermsSummary}
+              </pre>
+              <p className="text-xs text-muted-foreground/80">
+                {translate(
+                  'auto.components.new.workspace.launch.mode.termsSummaryHint',
+                  'Sent in the first prompt only. Edit it in Settings → Orchestration; a change never reaches a session that already started.'
+                )}
+              </p>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>

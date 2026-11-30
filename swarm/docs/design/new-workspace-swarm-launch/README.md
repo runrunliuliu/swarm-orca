@@ -44,9 +44,12 @@ agent 时才会被 `renderer/src/lib/linked-issue-context-draft.ts:44-101` 渲�
 - 不做配置页/表单化 swarm 参数。Coordinator 当前的形状是"prompt file + 私有 policy"
   （`swarm/coordinator_launch.py:88-115`、`swarm/pi_coordinator.py:93-114`），
   用 trae 形状的表单字段（model/effort/max_mode）去套会引入错误的兼容映射。
-- 不把 `max_workers` 之外的策略值写进 UI：预算、可写根、是否允许合并/部署由 Coordinator 反问。
-  （issue #81 起改为设置里的一段用户自由文本「Swarm Coordinator launch terms」随模板携带；仍不做
-  预算/可写根/合并授权的表单化控件，见 §3.2 末注。）
+- 不把 Coordinator 的运行时参数写进 UI（model/effort/max_mode 等）：它们属于私有 policy，
+  UI 里造字段只会造出一份需要映射的假契约。
+  （issue #81 起，设置里的「Swarm Coordinator launch terms」把**用户自己的授权声明**随模板携带；
+  issue #99 起这段文本由结构化表单生成，字段限于预算/截止时间/尝试上限/可写根/操作授权——
+  它们本来就是用户写在那段自由文本里的内容，不是 Coordinator 的运行时参数。结构化只改输入端，
+  Run/grant 协议不变，见 §10.5。）
 - 不改「Start work」直投路径（`launch-work-item-direct`）；该入口保持 draft，留作后续。
 - 不改 `worker-model-profiles.json`，不做"从候选池随机选"的 UI（属 Coordinator 侧行为）。
 
@@ -88,6 +91,12 @@ max_workers=<N>；含审查、集成、嵌套与讨论用 agent，不另开 Run 
 > issue #81 起：设置里的「Swarm Coordinator launch terms」非空时，模板用「本次已给定」段替换最后
 > 一行「先问我」，未覆盖项（缺预算、缺可写根、合并、部署、写根外写、超预算）按不授权处理、记
 > `blocked` 后继续；设置为空时模板逐字不变。§3.1 的提示行同步改为"未覆盖项会在开工时按不授权处理"。
+>
+> issue #99 起：同一设置由结构化表单生成（`src/shared/swarm-launch-terms.ts` 的
+> `serializeSwarmLaunchTerms`）。生成规则有两条可观察的性质：只写用户填过的项（没填的项不出行，
+> 是否授权仍由模板那一句"未覆盖项按不授权处理"回答，避免出现"未确认"与补充条款自相矛盾）；
+> 只有补充条款时输出就是那段文本本身，全空时输出空串，因此未使用表单的既有 profile 简报逐字不变。
+> 表单不解析旧自由文本，只把它原样搬进补充条款。
 
 ### 3.3 交付语义
 
@@ -323,3 +332,63 @@ agent 目录；「Orca 自己把文件写到 pi 会加载的位置」仍只有�
 `components/right-sidebar/incidents/IncidentDetailDrawer.tsx:131`（`sha256:`）与
 `IncidentGrayTables.tsx:186`（`exit`）上失败，两文件本次未修改；本改动自己的 `max_workers`
 字样已按技术字面量登记进 `config/localization-coverage-allowlist.json`。
+
+### 10.5 issue #99 记录（启动条款改为结构化表单生成）
+
+改动：§10.5 之前的自由文本仍是唯一存储入口，本轮在它上面加一层结构化输入，**不改** Run/grant
+协议、不改首轮 prompt 模板的句式、不改 `max_workers` 的唯一入口。
+
+- `orca/src/shared/swarm-launch-terms.ts`（新增，纯逻辑）：`SwarmLaunchTerms` 模型、
+  `normalizeSwarmLaunchTerms`（版本号不匹配或字段非法一律读成"没有结构化条款"，不等同于授权）、
+  `validateSwarmLaunchTerms`（金额/截止时间/尝试次数/绝对路径/合并目标分支，以及补充条款与字段
+  的措辞级冲突）、`serializeSwarmLaunchTerms`、`resolveSwarmLaunchAuthorizationTerms`、
+  `planSwarmLaunchTermsSettingsPatch`。
+- `orca/src/shared/global-settings-types.ts`：新增 `swarmLaunchTermsStructured`。与
+  `swarmLaunchTerms` 同为 renderer-writable only（不进 `SettingsUpdate` RPC schema），理由相同：
+  worker 不能通过 `orca settings update` 给自己签发合并/部署权限。
+- `orca/src/renderer/src/components/settings/SwarmLaunchTermsSetting.tsx`：表单（预算三态 / 带时区的
+  截止时间 / 每 Task 尝试上限 / 四个可写根 / 8 个操作授权的三态 / 补充条款），下方显示"brief 将要
+  携带的文本"原文，非法时只提示不保存（旧值继续生效）。
+- 启动确认面：`NewWorkspaceComposerModal` → `NewWorkspaceComposerCard` →
+  `NewWorkspaceComposerLaunchModeSection`，用**与简报同一个** resolver 渲染本次授权摘要。
+- 旧文本兼容：不解析、不推断；原样载入补充条款，首次保存时若补充条款与旧文本逐字相同则清空旧字段，
+  否则保留并给一个显式的"清除旧记录"按钮。结构化值存在时优先，旧字段不再被读取。
+
+两项明确的边界（写在这里以免被下一次改动当成遗漏）：
+
+- 表单校验**不是**运行时强制。`start_grant` 的 `spend`/`writableRoots` 是声明/审计字段，不是预算
+  拦截器或文件系统沙箱；`max_workers` 之外的限流没有服务端实现。UI 文案按此写。
+- 控制面（`SWARM_CONTROL_PLANE`）在客户端**没有**对应设置项，本轮也不新造一个；界面只说明
+  "这里写的内容只随简报传递，不注入 agent 环境变量，路径存在不等于 readiness 或启动授权"。
+
+已执行（`orca/`，复用同一 workspace 里已准备好的依赖树，按目录分批、`--maxWorkers=2`）：
+
+- 单元/组件：`src/shared/swarm-launch-terms.test.ts`、`.../settings/OrchestrationPane.test.tsx`、
+  `.../new-workspace/NewWorkspaceComposerLaunchModeSection.test.tsx`、
+  `.../composer-state/quick-startup-plan.test.ts` → **4 files / 63 tests passed**；
+  相邻回归 `hooks/composer-state` + `components/new-workspace` + `lib/swarm-launch-prompt*`
+  → **34 files / 294 tests passed**；
+- 类型：`tsc -p config/tsconfig.tc.web.json`、`config/tsconfig.node.json`、`config/tsconfig.cli.json`
+  均 0 error（`config/tsconfig.web.json` 那 41 条 TS6307 在改动前的同一棵树里同样是 41 条，
+  与本次改动无关，全部落在 main/preload/无关测试文件上）；
+- 风格：`oxlint`、`oxfmt --check` 对全部改动文件通过；`check-max-lines-ratchet.mjs` OK
+  （为此把 `global-settings-types.ts` 里的 `OrcaWorkspaceLayout` 并成一行：该文件正好在 300 行上限，
+  加一个设置项没有别的余量）；
+- 本地化：`verify-localization-extraction.mjs`、`verify-localization-catalogs.mjs` 通过；
+  `audit-localization-coverage.mjs --check` 仍报 `right-sidebar/incidents` 的两条旧问题，
+  改动前的同一棵树报同样两条；
+- e2e（真实 Electron，`--project electron-headless --workers=1`，Xvfb）：新增
+  `tests/e2e/swarm-launch-terms-form.spec.ts` 两例通过——表单保存/预览/非法值不保存，
+  组合器只对 swarm 显示摘要——并与既有的 `tests/e2e/new-workspace-swarm-pi-brief.spec.ts`
+  同批跑通（3 passed），说明新增的摘要没有打断真实派发链路；
+- 视觉证据（未入库，位于 `orca/pr-evidence/issue-99/`，该目录已被 `orca/.gitignore` 忽略）：
+  3 张表单态截图（旧文本原样载入 / 结构化填写 + 简报预览 / 相对路径被拒）、组合器摘要截图、
+  窗口上下文截图，以及一段 16.4 s 的流程录像 `flow.mp4`。录像由 CDP screencast 帧合成
+  （5 fps）：`x11grab` 在无头窗口上只能拿到黑屏，因为无头 Electron 不往 Xvfb 绘制；单帧像素
+  仍是真实渲染，帧率不代表交互流畅度。
+
+**没做**：没有任何真实 Run/Coordinator 演练，所以"授权文本被 Coordinator 正确读取、未覆盖项按
+blocked 处理"仍未验证；headful（可见窗口 + 真实指针）一遍也没有跑，e2e 只在 headless 下通过；
+`audit-localization-coverage` 的两条旧红点未修（不属于本议题）；采集录像用的
+`tests/e2e/swarm-launch-terms-demo.spec.ts`（`ORCA_TERMS_DEMO=1` 才跑）作为一次性工具留在工作区，
+未入库。

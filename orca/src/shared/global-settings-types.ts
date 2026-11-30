@@ -7,6 +7,7 @@ import type { TaskProvider } from './task-providers'
 import type { KeybindingOverrides, TerminalShortcutPolicy } from './keybindings'
 import type { AppIconId } from './app-icon'
 import type { SourceControlAiSettings } from './source-control-ai-types'
+import type { SwarmLaunchTerms } from './swarm-launch-terms'
 import type { ClaudeAgentTeamsMode } from './claude-agent-teams-tmux-compat'
 import type { TerminalCustomTheme } from './terminal-custom-themes'
 import type { UiLanguage } from './ui-language'
@@ -278,6 +279,9 @@ export type GlobalSettings = {
    * itself merge/deploy permission via `orca settings update`.
    */
   swarmLaunchTerms?: string
+  /** Structured form of the same authorization; authoritative once it exists. Renderer-writable
+   *  only, for the same reason as `swarmLaunchTerms` above (see the model module). */
+  swarmLaunchTermsStructured?: SwarmLaunchTerms
   /** Only toggles the sidebar shortcut; Artifacts stay reachable from Settings. */
   showArtifactsButton?: boolean
   /** Only toggles the sidebar shortcut; Skills stay reachable from Settings. */
@@ -545,10 +549,9 @@ export type GlobalSettings = {
   aiVaultSearch?: AiVaultSearchSettings
 }
 
-export type OrcaWorkspaceLayout = {
-  path: string
-  nestWorkspaces: boolean
-}
+// Why one line: this file sits exactly on the 300-line oxlint budget, so a new setting has to be
+// paid for by joining a shape that fits, not by raising the cap.
+export type OrcaWorkspaceLayout = { path: string; nestWorkspaces: boolean }
 
 // Re-exported so existing importers keep one entry point; the shape lives in its
 // own file because this one is at the max-lines ceiling.

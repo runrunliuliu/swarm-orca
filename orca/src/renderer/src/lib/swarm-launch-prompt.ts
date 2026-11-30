@@ -75,8 +75,10 @@ export type SwarmLaunchPromptArgs = {
   baseRef?: string | null
   maxWorkers: number
   /**
-   * User-level authorization terms (Settings -> Orchestration). Empty or absent keeps the
-   * template's own ask-first wording, so the default brief is unchanged.
+   * User-level authorization terms (Settings -> Orchestration), already serialized to text.
+   * Since the structured form exists this is produced by `resolveSwarmLaunchAuthorizationTerms`,
+   * so a caller must not strip or re-wrap it. Empty or absent keeps the template's own ask-first
+   * wording, so the default brief is unchanged.
    */
   authorizationTerms?: string | null
   /** Free-form note; appended after the template, never instead of it. */

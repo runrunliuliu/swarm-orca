@@ -34,6 +34,7 @@ import {
   parseSwarmMaxWorkers,
   type NewWorkspaceLaunchMode
 } from '@/lib/swarm-launch-prompt'
+import { resolveSwarmLaunchAuthorizationTerms } from '../../../shared/swarm-launch-terms'
 
 // Why: match App-level AddRepoDialog loading — the add flow is off the hot
 // path for the composer, so keep its clone/SSH machinery out of the entry render.
@@ -230,6 +231,9 @@ function QuickTabBody({
   const createDisabled =
     composerCreateDisabled ||
     launchModeBlocksCreate(launchModeForCreate, maxWorkers, quickAgent !== null)
+  // Why the same resolver the launch uses: the confirm surface must show what will be sent, not
+  // a re-rendering of the settings, so it cannot drift from the brief.
+  const launchTermsSummary = resolveSwarmLaunchAuthorizationTerms(settings)
 
   const handleCreate = useCallback(async (): Promise<void> => {
     await submitQuick(quickAgent, { mode: launchModeForCreate, maxWorkers: parsedMaxWorkers })
@@ -354,6 +358,7 @@ function QuickTabBody({
         onLaunchModeChange={isFolderWorkspaceTarget ? undefined : setLaunchMode}
         maxWorkers={maxWorkers}
         onMaxWorkersChange={setMaxWorkers}
+        launchTermsSummary={launchTermsSummary}
         createDisabled={createDisabled}
         onOpenAgentSettings={() => setAgentSettingsOpen(true)}
         onCreate={() => void handleCreate()}

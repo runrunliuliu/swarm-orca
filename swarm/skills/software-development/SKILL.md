@@ -39,3 +39,10 @@ and independent outer audit evidence; never invent them to satisfy schema checks
 Unknown policy values remain unknown, not zero or unlimited. Obtain a decision before an
 action requiring an unknown budget or retry allowance. `complete` means ready for acceptance
 review, not that lifecycle settlement, Worker release or resource retirement has occurred.
+
+The schema above is the strict control-chain receipt. E2E and UI evidence is a different axis with
+its own contract: [e2e evidence](../../docs/testing/e2e-evidence.md). Its B lane publishes through
+`captureEvidence` / `startScenarioEvidence` in `orca/tests/e2e/helpers/`, not through hand-written
+screenshots or a private recording pipeline — a self-built capture fails
+`orca/config/scripts/pr-e2e-evidence-capture.test.mjs`, and its output has no manifest, so it cannot
+be reported as evidence.
