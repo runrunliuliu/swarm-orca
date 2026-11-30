@@ -89,7 +89,12 @@ export function runFile(executable: string, args: string[], options: ExecOptions
 }
 
 function firstOutputLine(output: string): string | null {
-  return output.split(/\r?\n/u).map((line) => line.trim()).find(Boolean) ?? null
+  return (
+    output
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .find(Boolean) ?? null
+  )
 }
 
 /** Milliseconds a step may still use: the per-step cap, never more than the capture deadline leaves. */
@@ -192,12 +197,24 @@ export async function probeVideoFacts(
     const progress = await runFile(
       executable,
       [
-        '-v', 'error', '-i', videoPath, '-map', '0:v:0', '-f', 'null', '-',
-        '-progress', 'pipe:1', '-nostats'
+        '-v',
+        'error',
+        '-i',
+        videoPath,
+        '-map',
+        '0:v:0',
+        '-f',
+        'null',
+        '-',
+        '-progress',
+        'pipe:1',
+        '-nostats'
       ],
       { env, timeout: remainingBudgetMs(deadlineAt, PROBE_TIMEOUT_MS), signal }
     )
-    const durations = [...progress.matchAll(/^out_time_us=(\d+)$/gmu)].map((match) => Number(match[1]))
+    const durations = [...progress.matchAll(/^out_time_us=(\d+)$/gmu)].map((match) =>
+      Number(match[1])
+    )
     const frames = [...progress.matchAll(/^frame=(\d+)$/gmu)].map((match) => Number(match[1]))
     const durationMicros = durations.at(-1)
     const frameCount = frames.at(-1)
@@ -217,6 +234,33 @@ const noVideo = (encoder: RecordingEncoder): EncoderOutcome => ({
   videoDurationSec: null,
   videoFrameCount: null
 })
+
+/**
+ * The output half of the encode command.
+ *
+ * Why `-r` and not a `fps=` filter: the input is a concat manifest of stills, and with those frames
+ * the `fps` filter collapsed a real capture to the frame count alone — a measured 1.71 s span
+ * (frames 0.23/0.22/1.06/0.20 s apart) came out as a 0.40 s file, i.e. 5 frames at 15 fps, which
+ * silently turns any clip with a gap into a slideshow shorter than the span the manifest reports.
+ * As an output option `-r` resamples after the concat timeline, so the same input encoded to 1.93 s.
+ * The manifest reports the captured span and this file's measured duration separately, so the
+ * remaining rounding stays visible instead of being mistaken for the clip's real length.
+ */
+export function videoEncodeArgs(videoPath: string): string[] {
+  return [
+    '-r',
+    String(OUTPUT_FPS),
+    '-fps_mode',
+    'cfr',
+    '-c:v',
+    'libx264',
+    '-pix_fmt',
+    'yuv420p',
+    '-movflags',
+    '+faststart',
+    videoPath
+  ]
+}
 
 export async function encodeVideo(
   outputRoot: string,
@@ -238,21 +282,33 @@ export async function encodeVideo(
   // directory so an evidence folder holds only the artefact and the frames that produced it.
   const workDir = await mkdtemp(path.join(os.tmpdir(), 'orca-screencast-')).catch(() => null)
   if (!workDir) {
-    return noVideo({ kind: 'none', reason: 'ffmpeg encoding skipped: no temporary directory available' })
+    return noVideo({
+      kind: 'none',
+      reason: 'ffmpeg encoding skipped: no temporary directory available'
+    })
   }
   try {
     const inputPath = path.join(workDir, 'timings.ffconcat')
     await writeFile(inputPath, concatManifest(framesDir, timings))
-    const outputArgs = [
-      '-vf', `fps=${OUTPUT_FPS}`, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', videoPath
-    ]
-    await runFile(encoder.path, ['-y', '-f', 'concat', '-safe', '0', '-i', inputPath, ...outputArgs], {
-      env: options.env,
-      timeout: remainingBudgetMs(options.deadlineAt, ENCODE_TIMEOUT_MS),
-      signal: options.signal
-    })
-    const hash = createHash('sha256').update(await readFile(videoPath)).digest('hex')
-    const facts = await probeVideoFacts(videoPath, encoder.path, options.env, options.deadlineAt, options.signal)
+    await runFile(
+      encoder.path,
+      ['-y', '-f', 'concat', '-safe', '0', '-i', inputPath, ...videoEncodeArgs(videoPath)],
+      {
+        env: options.env,
+        timeout: remainingBudgetMs(options.deadlineAt, ENCODE_TIMEOUT_MS),
+        signal: options.signal
+      }
+    )
+    const hash = createHash('sha256')
+      .update(await readFile(videoPath))
+      .digest('hex')
+    const facts = await probeVideoFacts(
+      videoPath,
+      encoder.path,
+      options.env,
+      options.deadlineAt,
+      options.signal
+    )
     return {
       encoder,
       videoPath,

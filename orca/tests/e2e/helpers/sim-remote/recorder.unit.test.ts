@@ -109,6 +109,9 @@ function noEncoder(): void {
   })
 }
 
+/** Every ffmpeg argv the encoder was invoked with, so a case can pin the command itself. */
+const encoderArgv: string[][] = []
+
 /** Answers `which`, the encoder call, and the duration/frame probe that reads the produced file. */
 function successfulEncoder(ffmpegPath: string, manifests: string[] = []): void {
   mockedExecFile.mockImplementation((...args: unknown[]) => {
@@ -129,6 +132,7 @@ function successfulEncoder(ffmpegPath: string, manifests: string[] = []): void {
         throw new Error('ffmpeg output path missing')
       }
       manifests.push(readFileSync(inputPath, 'utf8'))
+      encoderArgv.push(argv)
       writeFileSync(videoPath, 'video')
       callback(null, '', '')
     } else {
@@ -140,6 +144,7 @@ function successfulEncoder(ffmpegPath: string, manifests: string[] = []): void {
 }
 
 afterEach(() => {
+  encoderArgv.length = 0
   mockedExecFile.mockReset()
   vi.unstubAllEnvs()
   for (const root of roots.splice(0)) {
@@ -173,12 +178,39 @@ describe('CDP recorder', () => {
       timedOut: false,
       encoder: { kind: 'none' }
     })
-    expect(JSON.parse(readFileSync(path.join(recording.framesDir, 'timings.json'), 'utf8'))).toEqual([
+    expect(
+      JSON.parse(readFileSync(path.join(recording.framesDir, 'timings.json'), 'utf8'))
+    ).toEqual([
       { file: 'frame-0000.jpg', ts: 10 },
       { file: 'frame-0001.jpg', ts: 10.25 },
       { file: 'frame-0002.jpg', ts: 11.75 }
     ])
     expect(existsSync(path.join(recording.framesDir, 'frame-0002.jpg'))).toBe(true)
+  })
+
+  it('asks ffmpeg for a constant frame rate without collapsing the captured span', async () => {
+    // Why: with the same concat input, `-vf fps=15` produced a 0.40 s file for a 1.71 s capture
+    // (five frames 0.23/0.22/1.06/0.20 s apart), so any clip containing a gap looked four times
+    // shorter than the span the manifest reports. `-r` resamples after the concat timeline.
+    successfulEncoder('/usr/bin/ffmpeg')
+    const session = new FakeCdpSession()
+    const recording = await startRecording(fakePage(session), {
+      outDir: scratch(),
+      scope: 'page-lifetime'
+    })
+
+    session.frame(10, 'first')
+    session.frame(10.23, 'second')
+    session.frame(11.29, 'third')
+    await recording.stop()
+
+    expect(encoderArgv).toHaveLength(1)
+    const argv = encoderArgv[0]!
+    expect(argv).toContain('-r')
+    expect(argv[argv.indexOf('-r') + 1]).toBe('15')
+    // The frame-rate filter is what collapsed the timeline; nothing in the call may reintroduce it.
+    expect(argv.join(' ')).not.toContain('fps=')
+    expect(argv.slice(argv.indexOf('-i') + 2, argv.indexOf('-r'))).not.toContain('-vf')
   })
 
   it('keeps a frame that arrives without metadata instead of throwing out of the CDP listener', async () => {
@@ -484,7 +516,9 @@ describe('CDP recorder', () => {
     mockedExecFile.mockImplementation((...args: unknown[]) => {
       const callback = processCallback(args)
       callback(
-        new Error(`ffmpeg exited with code 1\n${'[h264] noisy diagnostic '.repeat(400)}\nmore noise`),
+        new Error(
+          `ffmpeg exited with code 1\n${'[h264] noisy diagnostic '.repeat(400)}\nmore noise`
+        ),
         '',
         ''
       )
