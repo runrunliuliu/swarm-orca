@@ -10,7 +10,6 @@ import {
 import { resultOf } from '../../../orchestration-session-caller-test-fixture'
 import { retiredResidualOwnerAction } from './strict-run-retire'
 import { isOrchestrationMutation } from '../../../../../../shared/orchestration-rpc-contract'
-import type { RuntimeTerminalShow } from '../../../../../../shared/runtime-terminal-contracts'
 
 // Why a schema rather than a hand-written type plus `as unknown as`: the retirement receipt is built
 // inline by the handler and is not exported, so a re-declared test type can drift from it silently.
@@ -106,26 +105,6 @@ function errorOf(response: unknown): {
     throw new Error(`expected a coded refusal, got ${JSON.stringify(response.error)}`)
   }
   return { code, message, data: refusalData(data) }
-}
-
-/** The terminal a release host reports: every field the contract requires, none of them invented. */
-function terminalShow(): RuntimeTerminalShow {
-  return {
-    handle: WORKER,
-    ptyId: 'pty_worker',
-    worktreeId: 'folder',
-    worktreePath: '/work/folder',
-    branch: 'main',
-    tabId: 'tab',
-    leafId: 'leaf',
-    title: null,
-    connected: true,
-    writable: true,
-    lastOutputAt: null,
-    preview: '',
-    paneRuntimeId: 1,
-    rendererGraphEpoch: 0
-  }
 }
 
 /** CLI verb → RPC method, for the only verbs a retirement receipt may legitimately name. */
@@ -258,7 +237,22 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
 
   /** The host calls `worker-release` makes, stubbed: the close path runs, no pane is closed. */
   function stubReleaseHost() {
-    vi.spyOn(h.runtime, 'showTerminal').mockResolvedValue(terminalShow())
+    vi.spyOn(h.runtime, 'showTerminal').mockResolvedValue({
+      handle: WORKER,
+      ptyId: 'pty_worker',
+      worktreeId: 'folder',
+      worktreePath: '/work/folder',
+      branch: 'main',
+      tabId: 'tab',
+      leafId: 'leaf',
+      title: null,
+      connected: true,
+      writable: true,
+      lastOutputAt: null,
+      preview: '',
+      paneRuntimeId: 1,
+      rendererGraphEpoch: 0
+    })
     vi.spyOn(h.runtime, 'closeTerminal').mockResolvedValue({
       handle: WORKER,
       tabId: 'tab',
@@ -273,16 +267,35 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
     })
   }
 
-  it('retires a settled Run whose background surface is still live and names what is left behind', async () => {
+  /** What the execution host answers about the recorded process, which retirement only records. */
+  function processLiveness(verdict: 'live' | 'exited') {
+    return vi
+      .spyOn(h.runtime, 'inspectTerminalProcessIncarnationLiveness')
+      .mockResolvedValue(verdict)
+  }
+
+  it('retires a settled Run whose background surface is still live, and offers only steps the retired Run still accepts', async () => {
     const { run, dispatch } = await settled()
     insertResource(dispatch, {
       release_state: 'retained',
       ownership_state: 'user_owned',
       retained_reason: 'user_takeover'
     })
-    vi.spyOn(h.runtime, 'inspectTerminalProcessIncarnationLiveness').mockResolvedValue('live')
+    // A settled Worker row is what `worker-release` needs to reach the ownership decision at all;
+    // without it the release answers `no_owned_resource` and proves nothing about the fence.
+    insertWorker(dispatch, 'succeeded')
+    processLiveness('live')
 
-    const receipt = receiptOf(await retire(run, COORD, 1, 'user-owned pane kept for the human'))
+    // Positive control for "the advice must be executable where it is given": this is the same
+    // surface and the same command, and before retirement the pinned Coordinator can run it — the
+    // fence accepts it and answers a release receipt (`retained`, because the row is user-owned).
+    expect(
+      resultOf(await h.call('orchestration.workerRelease', { dispatch }, COORD))
+    ).toMatchObject({ dispatchId: dispatch, state: 'retained', reason: 'user_takeover' })
+
+    const receipt = receiptOf(
+      await retire(run, COORD, 1, 'user-owned pane is the human owner’s to close')
+    )
 
     expect(receipt).toMatchObject({
       runId: run,
@@ -290,16 +303,16 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
       generation: 2,
       exitedProcesses: []
     })
+    // Liveness is recorded, never the decision — the deadlock this file exists for.
     expect(receipt.processLiveness).toEqual([
       expect.objectContaining({ dispatchId: dispatch, verdict: 'live' })
     ])
     // The deadlock's other half: the surface is named — as a record of what retirement leaves
-    // behind, with the fence that now rejects its reclaim command, and with the reads that still
-    // run. Recommending `worker-release` here is the "gave a road that does not run" failure: the
-    // receipt is stored with the fence that refuses it.
-    const residual = receipt.residualTerminals[0]!
+    // behind, with the fence that now rejects its reclaim command, and with the reads that still run.
+    const [residual] = receipt.residualTerminals
     expect(residual).toMatchObject({
       dispatchId: dispatch,
+      terminalHandle: WORKER,
       releaseState: 'retained',
       retainedReason: 'user_takeover',
       settlement: 'retained',
@@ -310,21 +323,48 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
         source: expect.stringContaining('assertStrictCoordinator')
       }
     })
-    expect(residual.releaseRefusedAfterRetirement.reason).toContain(run)
-    expect(residual.releaseRefusedAfterRetirement.source).toContain(
+    expect(residual!.releaseRefusedAfterRetirement.reason).toContain(run)
+    expect(residual!.releaseRefusedAfterRetirement.source).toContain(
       'ORCHESTRATION_MUTATION_METHODS'
     )
-    expect(residual.nextSteps).toEqual([
+    expect(residual!.nextSteps).toEqual([
       `orca orchestration worker-show --dispatch ${dispatch} --json`,
       `orca orchestration worker-list --run ${run} --json`
     ])
-    expect(fencedSteps(residual.nextSteps)).toEqual([])
+    // Nothing the receipt offers is a mutation, so no caller can follow it into the fence...
+    expect(fencedSteps(residual!.nextSteps)).toEqual([])
+    // ...nothing it offers smuggles in the close that release forbids as a substitute...
+    expect(residual!.nextSteps.some((step) => /terminal[ -]close/.test(step))).toBe(false)
+    // ...and recommending `worker-release` here is the "gave a road that does not run" failure.
     expect(receipt.nextSteps.some((step) => step.includes('worker-release'))).toBe(false)
     expect(receipt.residualTerminalsSummary).toEqual({
       total: 1,
       retained: 1,
       neverReleased: 0
     })
+    // Each step it does name is accepted on the retired Run, by the pinned Coordinator.
+    expect(resultOf(await h.call('orchestration.workerShow', { dispatch }, COORD))).toMatchObject({
+      dispatch: expect.objectContaining({ id: dispatch })
+    })
+    expect(resultOf(await h.call('orchestration.workerList', { run }, COORD))).toBeDefined()
+
+    // The command the receipt used to recommend, run by the same pinned Coordinator on its own
+    // (retired) Run: refused, with the code the receipt cites as its source of truth.
+    const refusedAfterRetirement = errorOf(
+      await h.call('orchestration.workerRelease', { dispatch }, COORD)
+    )
+    expect(refusedAfterRetirement.code).toBe('strict_coordinator_required')
+    expect(refusedAfterRetirement.message).toContain(
+      'only the pinned, current Coordinator may perform this operation'
+    )
+    expect(residual!.ownerAction).toContain('orchestration owner')
+    expect(residual!.ownerAction).toContain('strict_coordinator_required')
+    // The action, not just a decision: the literal argv a reader can run, plus why closing is not
+    // the release this receipt refuses.
+    expect(residual!.ownerAction).toContain(`orca terminal close --terminal ${WORKER}`)
+    expect(residual!.ownerAction).toContain('never a release substitute')
+    expect(residual!.ownerAction).toContain('settles nothing')
+
     expect(h.db.getRun(run)?.consumer_generation).toBe(2)
     // Retirement must not leave the Coordinator pinned: a fresh strict Run is possible right away.
     const nextRun = await h.create()
@@ -356,79 +396,6 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
       ])
     }
   )
-
-  it('offers a residual terminal only steps the fence still accepts, and proves the dropped release is refused', async () => {
-    const { run, dispatch } = await settled()
-    insertResource(dispatch, {
-      release_state: 'retained',
-      ownership_state: 'user_owned',
-      retained_reason: 'user_takeover'
-    })
-    // A settled Worker row is what `worker-release` needs to reach the ownership decision at all;
-    // without it the release answers `no_owned_resource` and proves nothing about the fence.
-    insertWorker(dispatch, 'succeeded')
-    vi.spyOn(h.runtime, 'inspectTerminalProcessIncarnationLiveness').mockResolvedValue('live')
-
-    // Positive control for "the advice must be executable where it is given": this is the same
-    // surface and the same command, and before retirement the pinned Coordinator can run it — the
-    // fence accepts it and answers a release receipt (`retained`, because the row is user-owned).
-    expect(
-      resultOf(await h.call('orchestration.workerRelease', { dispatch }, COORD))
-    ).toMatchObject({ dispatchId: dispatch, state: 'retained', reason: 'user_takeover' })
-
-    const receipt = receiptOf(
-      await retire(run, COORD, 1, 'user-owned pane is the human owner’s to close')
-    )
-    const [residual] = receipt.residualTerminals
-    expect(residual).toMatchObject({ dispatchId: dispatch, terminalHandle: WORKER })
-
-    // Nothing the receipt offers is a mutation, so no caller can follow it into the fence...
-    expect(fencedSteps(residual!.nextSteps)).toEqual([])
-    // ...and nothing it offers smuggles in the close that release forbids as a substitute.
-    expect(residual!.nextSteps.some((step) => /terminal[ -]close/.test(step))).toBe(false)
-    // ...and each step it does name is accepted on the retired Run, by the pinned Coordinator.
-    expect(resultOf(await h.call('orchestration.workerShow', { dispatch }, COORD))).toMatchObject({
-      dispatch: expect.objectContaining({ id: dispatch })
-    })
-    expect(resultOf(await h.call('orchestration.workerList', { run }, COORD))).toBeDefined()
-
-    // The command the receipt used to recommend, run by the same pinned Coordinator on its own
-    // (retired) Run: refused, with the code the receipt cites as its source of truth.
-    const refusedAfterRetirement = errorOf(
-      await h.call('orchestration.workerRelease', { dispatch }, COORD)
-    )
-    expect(refusedAfterRetirement.code).toBe('strict_coordinator_required')
-    expect(refusedAfterRetirement.message).toContain(
-      'only the pinned, current Coordinator may perform this operation'
-    )
-    expect(residual!.ownerAction).toContain('orchestration owner')
-    expect(residual!.ownerAction).toContain('strict_coordinator_required')
-    // The action, not just a decision: the literal argv a reader can run, plus why closing is not
-    // the release this receipt refuses.
-    expect(residual!.ownerAction).toContain(`orca terminal close --terminal ${WORKER}`)
-    expect(residual!.ownerAction).toContain('never a release substitute')
-    expect(residual!.ownerAction).toContain('settles nothing')
-  })
-
-  it('keeps worker-release in a pre-retirement refusal, where the Run still accepts it', async () => {
-    const { run, dispatch } = await settled()
-    insertResource(dispatch, { release_state: 'releasing', ownership_state: 'owned' })
-
-    const refusal = errorOf(await retire(run))
-
-    // The blocker is reported on an unretired Run, so `worker-release` is the right advice there:
-    // it is the same call my other test proves is accepted before retirement and refused after.
-    const blockingRelease = refusal.data.nextSteps!.filter((step) =>
-      step.includes('worker-release')
-    )
-    expect(blockingRelease).toEqual([
-      `orca orchestration worker-release --dispatch ${dispatch} --json`
-    ])
-    expect(fencedSteps(blockingRelease)).toEqual(['orchestration.workerRelease'])
-    expect(h.db.getRun(run)?.consumer_generation).toBe(1)
-    const shown = resultOf(await h.call('orchestration.runShow', { id: run }))
-    expect(shown.strictRetirement).toBeUndefined()
-  })
 
   it('still blocks a Worker that has not settled, even with a proven-exited process', async () => {
     const run = await h.create()
@@ -491,14 +458,22 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
         state: 'releasing'
       })
     ])
-    expect(refusal.data.nextSteps).toContain(
-      `orca orchestration worker-release --dispatch ${dispatch} --json`
+    // The blocker is reported on an unretired Run, so `worker-release` is the right advice there:
+    // it is the same call the case above proves is accepted before retirement and refused after.
+    const blockingRelease = refusal.data.nextSteps!.filter((step) =>
+      step.includes('worker-release')
     )
+    expect(blockingRelease).toEqual([
+      `orca orchestration worker-release --dispatch ${dispatch} --json`
+    ])
+    expect(fencedSteps(blockingRelease)).toEqual(['orchestration.workerRelease'])
+    const shown = resultOf(await h.call('orchestration.runShow', { id: run }))
+    expect(shown.strictRetirement).toBeUndefined()
 
     // Retention is a decision, not an unfinished operation, so it is no longer an unfinished
     // release: the same Run retires on the same settlement once the leftover is acknowledged.
     h.db.db.prepare(`UPDATE worker_terminal_resources SET release_state = 'retained'`).run()
-    vi.spyOn(h.runtime, 'inspectTerminalProcessIncarnationLiveness').mockResolvedValue('live')
+    processLiveness('live')
     const unacknowledged = errorOf(await retire(run))
     expect(unacknowledged.code).toBe('strict_coordinator_required')
     expect(unacknowledged.data.blockers).toEqual([
@@ -569,12 +544,12 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
     expect(h.db.getMutationReceipt('unknown', 'req_unknown')?.state).toBe('pending')
   })
 
-  it('retires a live process with a settled Dispatch and no surface left, without any acknowledgement', async () => {
+  it('retires a Run with no surface left, without any acknowledgement, and records none when the flag is passed anyway', async () => {
     // The deadlock this file exists for, stated as a positive case: liveness is never the decision,
     // so a live process neither blocks retirement nor makes the new residual gate fire on its own.
     const { run, dispatch } = await settled()
     insertResource(dispatch, { release_state: 'released', ownership_state: 'released' })
-    vi.spyOn(h.runtime, 'inspectTerminalProcessIncarnationLiveness').mockResolvedValue('live')
+    processLiveness('live')
 
     const receipt = receiptOf(await retire(run))
 
@@ -587,6 +562,15 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
     expect(receipt.processLiveness).toEqual([
       expect.objectContaining({ dispatchId: dispatch, verdict: 'live' })
     ])
+
+    // `acceptedResidualTerminals: 0` read as "accepted something" on a Run that had no gap, so the
+    // flag is recorded as an explicit `null` rather than an empty acceptance — on a fresh Run, since
+    // the first one is already retired.
+    const second = await settled()
+    insertResource(second.dispatch, { release_state: 'released', ownership_state: 'released' })
+    const withFlag = receiptOf(await retire(second.run, COORD, 1, 'passed out of habit'))
+    expect(withFlag.residualTerminalsSummary.total).toBe(0)
+    expect(withFlag.residualAcceptance).toBeNull()
   })
 
   it('retires a Run whose Worker was released normally, without asking to accept a residual', async () => {
@@ -625,16 +609,19 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
     expect(JSON.stringify(receipt)).not.toMatch(/never_released|"unrecorded"/)
   })
 
-  it('still refuses a Worker whose release never ran, and dedupes its own resource row', async () => {
+  it('refuses a surface whose release never ran, counts it once, and records the accepted gap as neverReleased', async () => {
     // The reverse of the case above: an unreleased resource row is a real gap, and the Worker row
     // that also names its handle must not turn it into two entries (or into `unrecorded`).
+    // `not_requested` is the schema default and the most common leftover: nobody ever asked the
+    // release, so this is a gap rather than a decision. It has to read differently from `retained`.
     const { run, dispatch } = await settled()
     insertStartedWorker(dispatch)
-    vi.spyOn(h.runtime, 'inspectTerminalProcessIncarnationLiveness').mockResolvedValue('live')
+    processLiveness('live')
 
     const refusal = errorOf(await retire(run))
 
     expect(refusal.code).toBe('strict_coordinator_required')
+    // One terminal, named once — not a resource row plus a Worker row naming the same handle.
     expect(refusal.message).toContain('1 terminal(s) behind')
     expect(refusal.data.blockers).toEqual([
       expect.objectContaining({
@@ -644,20 +631,29 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
         resourceId: `res_${dispatch}`
       })
     ])
+    expect(refusal.message).toContain('--accept-residuals')
     expect(h.db.getRun(run)?.consumer_generation).toBe(1)
 
     const receipt = receiptOf(await retire(run, COORD, 1, 'pane predates the release tooling'))
     expect(receipt.residualTerminals).toHaveLength(1)
-    expect(receipt.residualTerminals[0]).toMatchObject({
+    const [residual] = receipt.residualTerminals
+    expect(residual).toMatchObject({
       dispatchId: dispatch,
       releaseState: 'not_requested',
       settlement: 'never_released'
     })
+    expect(residual!.settlement).toBe('never_released')
     expect(receipt.residualTerminalsSummary).toEqual({ total: 1, retained: 0, neverReleased: 1 })
     expect(receipt.residualAcceptance).toEqual({
       reason: 'pane predates the release tooling',
       acceptedResidualTerminals: 1
     })
+    // The accepted gap still carries the action a human can run, and never a bare close as a
+    // substitute for the release that never happened.
+    expect(residual!.ownerAction).toContain('No release ever reached this surface')
+    expect(residual!.ownerAction).toContain(`orca terminal close --terminal ${WORKER}`)
+    expect(residual!.ownerAction).toContain('never a release substitute')
+    expect(fencedSteps(residual!.nextSteps)).toEqual([])
   })
 
   it('does not let a released Worker hide an unrecorded one whose terminal is still mounted', async () => {
@@ -673,7 +669,7 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
     ).toBe('released')
     // No resource row at all, and a terminal the host still reports live.
     insertStartedWorker(unrecorded, OTHER)
-    vi.spyOn(h.runtime, 'inspectTerminalProcessIncarnationLiveness').mockResolvedValue('live')
+    processLiveness('live')
 
     const refusal = errorOf(await retire(run))
 
@@ -709,7 +705,7 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
         'UPDATE worker_terminal_resources SET owner_dispatch_id = ?, prior_owner_dispatch_ids = ? WHERE id = ?'
       )
       .run(owner, JSON.stringify([origin]), `res_${origin}`)
-    vi.spyOn(h.runtime, 'inspectTerminalProcessIncarnationLiveness').mockResolvedValue('live')
+    processLiveness('live')
 
     const refusal = errorOf(await retire(run))
 
@@ -727,7 +723,7 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
     const { run, dispatch } = await settled()
     insertResource(dispatch, { release_state: 'not_requested', ownership_state: 'owned' })
     insertWorker(dispatch, 'succeeded')
-    vi.spyOn(h.runtime, 'inspectTerminalProcessIncarnationLiveness').mockResolvedValue('live')
+    processLiveness('live')
 
     const refusal = errorOf(await retire(run))
 
@@ -763,54 +759,13 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
     expect(h.db.getRun(run)?.consumer_generation).toBe(1)
   })
 
-  it('records no residual acceptance when the flag is passed with nothing left behind', async () => {
-    const { run, dispatch } = await settled()
-    insertResource(dispatch, { release_state: 'released', ownership_state: 'released' })
-
-    const receipt = receiptOf(await retire(run, COORD, 1, 'passed out of habit'))
-
-    expect(receipt.residualTerminalsSummary.total).toBe(0)
-    // `acceptedResidualTerminals: 0` read as "accepted something" on a Run that had no gap.
-    expect(receipt.residualAcceptance).toBeNull()
-  })
-
-  it('refuses a surface whose release was never requested and records the accepted gap as neverReleased', async () => {
-    const { run, dispatch } = await settled()
-    // `not_requested` is the schema default and the most common leftover: nobody ever asked the
-    // release, so this is a gap rather than a decision. It has to read differently from `retained`.
-    insertResource(dispatch, { release_state: 'not_requested', ownership_state: 'owned' })
-    vi.spyOn(h.runtime, 'inspectTerminalProcessIncarnationLiveness').mockResolvedValue('live')
-
-    const refusal = errorOf(await retire(run))
-    expect(refusal.code).toBe('strict_coordinator_required')
-    expect(refusal.data.blockers).toEqual([
-      expect.objectContaining({ kind: 'resource', id: dispatch, state: 'not_requested' })
-    ])
-    expect(refusal.message).toContain('--accept-residuals')
-    expect(h.db.getRun(run)?.consumer_generation).toBe(1)
-
-    const receipt = receiptOf(await retire(run, COORD, 1, 'surface predates the release tooling'))
-    const [residual] = receipt.residualTerminals
-    expect(residual).toMatchObject({ dispatchId: dispatch, releaseState: 'not_requested' })
-    expect(residual!.settlement).toBe('never_released')
-    expect(receipt.residualTerminalsSummary).toEqual({
-      total: 1,
-      retained: 0,
-      neverReleased: 1
-    })
-    expect(residual!.ownerAction).toContain('No release ever reached this surface')
-    expect(residual!.ownerAction).toContain(`orca terminal close --terminal ${WORKER}`)
-    expect(residual!.ownerAction).toContain('never a release substitute')
-    expect(fencedSteps(residual!.nextSteps)).toEqual([])
-  })
-
   it('records a Worker row that carries a terminal but no resource row as an unrecorded residual', async () => {
     const { run, dispatch } = await settled()
     insertWorker(dispatch, 'succeeded')
     h.db.db
       .prepare('UPDATE worker_dispatches SET agent_terminal_handle = ? WHERE dispatch_id = ?')
       .run(WORKER, dispatch)
-    vi.spyOn(h.runtime, 'inspectTerminalProcessIncarnationLiveness').mockResolvedValue('exited')
+    processLiveness('exited')
 
     const receipt = receiptOf(await retire(run, COORD, 1, 'legacy dispatch kept no resource row'))
 
@@ -852,7 +807,7 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
 
   it('still requires the original Coordinator and the exact generation', async () => {
     const { run } = await settled()
-    vi.spyOn(h.runtime, 'inspectTerminalProcessIncarnationLiveness').mockResolvedValue('exited')
+    processLiveness('exited')
     expect(errorOf(await retire(run, OPERATOR)).code).toBe('strict_coordinator_required')
     expect(errorOf(await retire(run, COORD, 2)).code).toBe('strict_coordinator_required')
     expect(h.db.getRun(run)?.consumer_generation).toBe(1)

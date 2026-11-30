@@ -49,118 +49,58 @@ function resource(
 
 // Issue #69: the release receipt called a background surface `user_takeover`, which is the one
 // reason that fences a terminal forever. The surface is recorded at worker-start, so it is read
-// from there instead of inferred.
+// from there instead of inferred — and every rule below is one row, because the decision is a table.
+const WARNING = `Terminal ${HANDLE} is running, but Orca could not make it discoverable.`
+const reported = (extra: Record<string, unknown> = {}) =>
+  effects(createdTerminal({ surface: 'visible', ...extra }))
+const offscreen = (extra: Record<string, unknown> = {}) =>
+  effects(createdTerminal({ surface: 'background', ...extra }))
+const ADOPTED = { discovery: { discoverable: true } }
+
+const SURFACE_CASES: readonly (readonly [string, string | null | undefined, string])[] = [
+  ['a reported surface', reported(), 'visible'],
+  ['an off-screen surface', offscreen(), 'background'],
+  ['an undiscoverable surface', effects(undiscoverable()), 'undiscoverable'],
+  // R2's contract: the machine-readable field decides, not the sentence next to it.
+  [
+    'a no-renderer record on a reported surface',
+    reported({ discovery: { discoverable: false, reason: 'renderer_rejected' } }),
+    'undiscoverable'
+  ],
+  // `worker-topology` writes `discovery` only when no renderer could adopt the terminal, so an
+  // adopted record is what wins when the writer's prose sits next to it.
+  ['an adopted record with no prose', offscreen(ADOPTED), 'background'],
+  [
+    'an adopted record next to reveal prose',
+    offscreen({ ...ADOPTED, warning: WARNING }),
+    'background'
+  ],
+  // The only record the 89 rows behind issue #69 carry: frozen JSON written before `discovery`
+  // existed, so its sentence can never be reworded and the prose bridge has to stay for them.
+  ['the pre-`discovery` sentence alone', offscreen({ warning: WARNING }), 'undiscoverable'],
+  // Guard for the shape no writer produces today but the contract allows (R6 §4 / W15 NIT-2):
+  // adoption is first-hand evidence, prose is not, so the bridge may only downgrade non-adoptions.
+  ['reveal prose next to a reported surface', reported({ warning: WARNING }), 'visible'],
+  ['no effects at all', undefined, 'unknown'],
+  ['an empty list', '[]', 'unknown'],
+  ['null', null, 'unknown'],
+  ['unparsable json', '{not json', 'unknown'],
+  [
+    'an object that is not a list',
+    '{"kind":"terminal","id":"term_worker","surface":"visible"}',
+    'unknown'
+  ],
+  ['a list naming another terminal', reported({ id: 'term_other' }), 'unknown'],
+  [
+    'a non-terminal effect sharing the handle',
+    effects({ kind: 'worktree', action: 'created', id: HANDLE, surface: 'visible' }),
+    'unknown'
+  ]
+]
+
 describe('workerTerminalSurfaceFromEffects', () => {
-  it.each([
-    ['visible', createdTerminal({ surface: 'visible' })],
-    ['background', createdTerminal({ surface: 'background' })],
-    ['undiscoverable', undiscoverable()]
-  ] as const)('reads %s from the creation effect', (expected, effect) => {
-    expect(workerTerminalSurfaceFromEffects(effects(effect), HANDLE)).toBe(expected)
-  })
-
-  // This is the contract R2 asked for: the machine-readable field decides, not the sentence next to
-  // it. `worker-topology` writes `discovery` only when no renderer could adopt the terminal, so its
-  // absence means "adopted", and a writer is free to reword the prose without changing a verdict.
-  it('reads the structured discovery field rather than the reveal warning', () => {
-    expect(
-      workerTerminalSurfaceFromEffects(
-        effects(
-          createdTerminal({
-            surface: 'visible',
-            discovery: { discoverable: false, reason: 'renderer_rejected' }
-          })
-        ),
-        HANDLE
-      )
-    ).toBe('undiscoverable')
-  })
-
-  it('treats an adopted terminal as no discovery record at all', () => {
-    expect(
-      workerTerminalSurfaceFromEffects(
-        effects(createdTerminal({ surface: 'background', discovery: { discoverable: true } })),
-        HANDLE
-      )
-    ).toBe('background')
-  })
-
-  it('ignores the reveal warning when the structured field is present', () => {
-    // The writer owns the sentence and may reword it; the durable field decides. A verdict that
-    // depended on the wording would decay silently the day it changed — which is what R2 asked to
-    // remove, and what `worker-topology`'s `discovery` block exists for.
-    expect(
-      workerTerminalSurfaceFromEffects(
-        effects(
-          createdTerminal({
-            surface: 'background',
-            warning: `Terminal ${HANDLE} is running, but Orca could not make it discoverable.`,
-            discovery: { discoverable: true }
-          })
-        ),
-        HANDLE
-      )
-    ).toBe('background')
-  })
-
-  it('keeps the legacy bridge for rows written before the structured field', () => {
-    // Why this one still reads prose: those rows are frozen JSON written by the build that predates
-    // `discovery` (89 of them in the Run that filed issue #69), so the sentence in them can never be
-    // reworded — and the request-stage correction that re-opens their close reads this verdict.
-    // Dropping the bridge would leave every historical row permanently fenced. It retires itself as
-    // those rows are released: a current writer always records the field.
-    expect(
-      workerTerminalSurfaceFromEffects(
-        effects(
-          createdTerminal({
-            surface: 'background',
-            warning: `Terminal ${HANDLE} is running, but Orca could not make it discoverable.`
-          })
-        ),
-        HANDLE
-      )
-    ).toBe('undiscoverable')
-  })
-
-  it('does not let the legacy sentence downgrade a surface a renderer adopted', () => {
-    // Guard for the combination no writer produces today (R6 §4 / W15 NIT-2): `warning` is an open
-    // string on the create contract, so a row can carry both a `visible` surface and a reveal
-    // sentence. Adoption is first-hand evidence and prose is not, so the bridge above may only
-    // downgrade rows that recorded no adoption — the same precedence `user_takeover_adopted` applies
-    // one layer up. Without that order a stray sentence would turn a presented pane into
-    // `undiscoverable` and hand it back to the request-stage correction.
-    expect(
-      workerTerminalSurfaceFromEffects(
-        effects(
-          createdTerminal({
-            surface: 'visible',
-            warning: `Terminal ${HANDLE} is running, but Orca could not make it discoverable.`
-          })
-        ),
-        HANDLE
-      )
-    ).toBe('visible')
-  })
-
-  it.each([
-    ['no effects at all', undefined],
-    ['empty list', '[]'],
-    ['null', null],
-    ['unparsable json', '{not json'],
-    ['not a list', '{"kind":"terminal","id":"term_worker","surface":"visible"}'],
-    ['another terminal', effects(createdTerminal({ surface: 'visible' }))]
-  ])('degrades to unknown for %s', (_label, raw) => {
-    const json = raw === undefined || raw === null ? raw : raw.replace(HANDLE, 'term_other')
-    expect(workerTerminalSurfaceFromEffects(json, HANDLE)).toBe('unknown')
-  })
-
-  it('ignores a non-terminal effect that happens to share the handle', () => {
-    expect(
-      workerTerminalSurfaceFromEffects(
-        effects({ kind: 'worktree', action: 'created', id: HANDLE, surface: 'visible' }),
-        HANDLE
-      )
-    ).toBe('unknown')
+  it.each(SURFACE_CASES)('reads %s as %s', (_label, raw, expected) => {
+    expect(workerTerminalSurfaceFromEffects(raw, HANDLE)).toBe(expected)
   })
 })
 
@@ -177,11 +117,14 @@ describe('takeoverClaimIsUserReachable', () => {
 // is first-hand evidence that a pane is mounted, so it outranks a creation snapshot taken minutes
 // earlier; a pane key main reverse-resolved from the public terminal handle is not that evidence.
 describe('adjudicateWorkerTerminalClaim', () => {
-  it('honours a claim that names a mounted pane, even over an undiscoverable snapshot', () => {
-    expect(
-      adjudicateWorkerTerminalClaim({ surface: 'undiscoverable', claimSource: 'renderer_pane' })
-    ).toBe('takeover')
-  })
+  it.each(['renderer_pane', 'mobile_pane'] as const)(
+    'honours a %s claim even over an undiscoverable snapshot',
+    (claimSource) => {
+      expect(adjudicateWorkerTerminalClaim({ surface: 'undiscoverable', claimSource })).toBe(
+        'takeover'
+      )
+    }
+  )
 
   it('discounts a claim addressed only by the public terminal handle', () => {
     expect(
@@ -194,15 +137,8 @@ describe('adjudicateWorkerTerminalClaim', () => {
     ).toBe('background_surface')
   })
 
-  it('honours a phone report that main tied to a live pane', () => {
-    expect(
-      adjudicateWorkerTerminalClaim({ surface: 'undiscoverable', claimSource: 'mobile_pane' })
-    ).toBe('takeover')
-  })
-
-  it.each(['visible', 'background', 'unknown'] as const)(
-    'honours every claim on a %s surface',
-    (surface) => {
+  it('honours every claim on a surface a user could reach', () => {
+    for (const surface of ['visible', 'background', 'unknown'] as const) {
       for (const claimSource of [
         'renderer_pane',
         'mobile_pane',
@@ -213,7 +149,7 @@ describe('adjudicateWorkerTerminalClaim', () => {
         expect(adjudicateWorkerTerminalClaim({ surface, claimSource })).toBe('takeover')
       }
     }
-  )
+  })
 })
 
 describe('takeoverRetainedReason', () => {
@@ -305,21 +241,16 @@ describe('resolveWorkerTerminalUserInputClaim', () => {
 })
 
 describe('decideWorkerTerminalRelease reasons', () => {
-  it('still fences a real user takeover', () => {
-    expect(
-      decideWorkerTerminalRelease(
-        resource({ ownership_state: 'user_owned', retained_reason: 'user_takeover' })
-      )
-    ).toEqual({ action: 'retained', reason: 'user_takeover' })
-  })
-
-  it('reports a takeover that overtook an undiscoverable snapshot as such', () => {
-    expect(
-      decideWorkerTerminalRelease(
-        resource({ ownership_state: 'user_owned', retained_reason: 'user_takeover_adopted' })
-      )
-    ).toEqual({ action: 'retained', reason: 'user_takeover_adopted' })
-  })
+  it.each(['user_takeover', 'user_takeover_adopted'] as const)(
+    'still fences a %s record',
+    (retainedReason) => {
+      expect(
+        decideWorkerTerminalRelease(
+          resource({ ownership_state: 'user_owned', retained_reason: retainedReason })
+        )
+      ).toEqual({ action: 'retained', reason: retainedReason })
+    }
+  )
 
   it('never lets a hand-repaired user_owned + background_surface row promise a close', () => {
     // No writer produces this pair (see the arm's comment). Reading it as `background_surface`

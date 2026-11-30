@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  UNDISCOVERABLE_WARNING,
+  WORKER_HANDLE,
   createOrchestrationWorkerReleaseHarness,
+  terminalEffect,
+  undiscoverableSurface,
   workerReleaseReceipt
 } from './worker-release.test-support'
 import { retainedRecovery } from '../../../../orchestration/worker-terminal-ownership'
@@ -11,63 +15,24 @@ import type { WorkerTerminalRetainedReason } from '../../../../orchestration/wor
 // closed and the strict Run could not retire. These cases pin both halves of the fix: a terminal no
 // pane ever hosted is really closed, and a pane a human is demonstrably typing in is never closed —
 // including the one `worker-start` could not make discoverable and the user adopted afterwards.
+//
+// What lives here and what does not: the release decision table (which recorded shape fences, which
+// is corrected) is pinned once, in `db/worker-terminal/worker-terminal-release.test.ts`. This file
+// keeps only what has to cross the RPC method to be true — the real handler and its `context`
+// (a paired phone's `clientKind`), parameter parsing, and the mutation receipt a caller reads.
 const h = createOrchestrationWorkerReleaseHarness()
 beforeEach(() => h.setup())
 afterEach(() => h.cleanup())
 
-/**
- * What `worker-topology` records when no renderer could adopt the terminal into a tab.
- *
- * Only the structured field is written: the reveal `warning` next to it is prose the writer owns and
- * may reword, and no reader in the release path is allowed to parse it.
- */
-function recordUndiscoverableSurface(dispatchId: string): void {
-  h.db.db.prepare('UPDATE worker_dispatches SET effects = ? WHERE dispatch_id = ?').run(
-    JSON.stringify([
-      {
-        kind: 'terminal',
-        role: 'agent',
-        action: 'created',
-        id: 'term_worker',
-        surface: 'background',
-        warning:
-          'Terminal term_worker is running, but Orca could not make it discoverable. ' +
-          'Run `orca terminal focus --terminal term_worker` to reveal and focus it.',
-        discovery: {
-          discoverable: false,
-          reason: 'no_renderer',
-          closeCommand: 'orca terminal close --terminal term_worker'
-        }
-      }
-    ]),
-    dispatchId
-  )
-}
-
-function recordPresentedSurface(dispatchId: string): void {
-  h.db.db.prepare('UPDATE worker_dispatches SET effects = ? WHERE dispatch_id = ?').run(
-    JSON.stringify([
-      {
-        kind: 'terminal',
-        role: 'agent',
-        action: 'created',
-        id: 'term_worker',
-        surface: 'visible'
-      }
-    ]),
-    dispatchId
-  )
-}
-
 describe('workerRelease on a terminal no pane ever hosted', () => {
   it('closes it instead of retaining it forever', async () => {
     const worker = await h.startSettledWorker()
-    recordUndiscoverableSurface(worker.dispatchId)
+    h.recordEffects(worker.dispatchId, [undiscoverableSurface()])
 
     // Addressed by the public terminal handle: that names a terminal, not a mounted pane, so it
     // cannot overrule the creation snapshot.
     await expect(
-      h.call('orchestration.workerTerminalUserInput', { terminal: 'term_worker' })
+      h.call('orchestration.workerTerminalUserInput', { terminal: WORKER_HANDLE })
     ).resolves.toEqual({ changed: 0 })
     expect(h.db.getWorkerTerminalResourceByOwner(worker.dispatchId)).toMatchObject({
       ownership_state: 'owned',
@@ -78,15 +43,15 @@ describe('workerRelease on a terminal no pane ever hosted', () => {
 
     expect(receipt).toMatchObject({ state: 'released', processAction: 'closed_agent_terminal' })
     expect(receipt.reason).toBeUndefined()
-    expect(h.runtime.closeTerminal).toHaveBeenCalledWith('term_worker')
+    expect(h.runtime.closeTerminal).toHaveBeenCalledWith(WORKER_HANDLE)
     expect(h.db.getWorkerTerminalResourceByOwner(worker.dispatchId)?.release_state).toBe('released')
   })
 
   it('closes it even when the claim arrives after the release request', async () => {
     const worker = await h.startSettledWorker()
-    recordUndiscoverableSurface(worker.dispatchId)
+    h.recordEffects(worker.dispatchId, [undiscoverableSurface()])
     await expect(
-      h.call('orchestration.workerTerminalUserInput', { terminal: 'term_worker' })
+      h.call('orchestration.workerTerminalUserInput', { terminal: WORKER_HANDLE })
     ).resolves.toEqual({ changed: 0 })
 
     const receipt = await workerReleaseReceipt(h, { dispatch: worker.dispatchId })
@@ -94,19 +59,52 @@ describe('workerRelease on a terminal no pane ever hosted', () => {
 
     // A late claim on the released row must not resurrect a takeover fence.
     await expect(
-      h.call('orchestration.workerTerminalUserInput', { terminal: 'term_worker' })
+      h.call('orchestration.workerTerminalUserInput', { terminal: WORKER_HANDLE })
     ).resolves.toEqual({ changed: 0 })
     expect(h.db.getWorkerTerminalResourceByOwner(worker.dispatchId)?.release_state).toBe('released')
   })
 
   it('never reports a background surface as a user takeover', async () => {
     const worker = await h.startSettledWorker()
-    recordUndiscoverableSurface(worker.dispatchId)
-    await h.call('orchestration.workerTerminalUserInput', { terminal: 'term_worker' })
+    h.recordEffects(worker.dispatchId, [undiscoverableSurface()])
+    await h.call('orchestration.workerTerminalUserInput', { terminal: WORKER_HANDLE })
 
     const receipt = await workerReleaseReceipt(h, { dispatch: worker.dispatchId })
 
     expect(receipt.reason).not.toBe('user_takeover')
+  })
+})
+
+// The 89 rows issue #69 left behind were written by the old takeover path: it honoured any
+// `workerTerminalUserInput` claim without looking at the surface, so a background terminal Orca
+// never made discoverable was fenced as `user_owned / retained / user_takeover` and `worker-release`
+// could never reach the close (`i1-takeover-cause` §1.2/§1.3, §2.5). This case does not reproduce
+// the claim — it writes the row the claim left behind, which is what a retry on an existing row
+// actually meets, and proves the whole path from that row to the closed process.
+describe('workerRelease on a row a surface-blind takeover claim left fenced', () => {
+  it('closes the terminal instead of replaying the user_takeover receipt, and stays closed', async () => {
+    const worker = await h.startSettledWorker()
+    h.recordEffects(worker.dispatchId, [
+      terminalEffect({ surface: 'background', warning: UNDISCOVERABLE_WARNING })
+    ])
+    h.recordLegacyTakeover(worker.dispatchId)
+
+    const receipt = await workerReleaseReceipt(h, { dispatch: worker.dispatchId })
+
+    expect(receipt).toMatchObject({ state: 'released', processAction: 'closed_agent_terminal' })
+    expect(receipt.reason).toBeUndefined()
+    expect(h.runtime.closeTerminal).toHaveBeenCalledWith(WORKER_HANDLE)
+    // Ownership and release intent move together, and the label the fence was built on is gone.
+    expect(h.db.getWorkerTerminalResourceByOwner(worker.dispatchId)).toMatchObject({
+      ownership_state: 'released',
+      release_state: 'released',
+      retained_reason: null
+    })
+
+    // A retry after the close answers the settled state and does not close the pane a second time.
+    const retry = await workerReleaseReceipt(h, { dispatch: worker.dispatchId })
+    expect(retry).toMatchObject({ state: 'already_released', processAction: 'none' })
+    expect(h.runtime.closeTerminal).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -119,9 +117,18 @@ describe('a pane adopted after the start could not make it discoverable', () => 
   const MOBILE = { clientKind: 'mobile' as const }
   const DESKTOP = { clientKind: 'runtime' as const }
 
+  /** Registers the PTY a launched worker's pane is backed by, so a phone report can resolve it. */
+  function registerWorkerPane(): void {
+    h.runtime.registerPreAllocatedHandleForPty('pty-worker', WORKER_HANDLE)
+    h.runtime.registerPty('pty-worker', 'repo::worktree', undefined, {
+      tabId: 'tab_worker',
+      leafId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    })
+  }
+
   it('records the takeover when the renderer names the pane it is typing in', async () => {
     const worker = await h.startSettledWorker()
-    recordUndiscoverableSurface(worker.dispatchId)
+    h.recordEffects(worker.dispatchId, [undiscoverableSurface()])
 
     // The user ran `orca terminal focus` (the recovery the creation receipt recommended) and typed,
     // so the renderer sent the pane key it is attached to — first-hand evidence of a mounted pane.
@@ -145,40 +152,15 @@ describe('a pane adopted after the start could not make it discoverable', () => 
     expect(h.db.getWorkerTerminalResourceByOwner(worker.dispatchId)?.release_state).toBe('retained')
   })
 
-  it('does not record a takeover when only the public handle names the terminal', async () => {
-    const worker = await h.startSettledWorker()
-    recordUndiscoverableSurface(worker.dispatchId)
-
-    // R2 必改 2b: no pane identity, a settled Dispatch, and a terminal no pane ever hosted. The
-    // claim must not fence the row, so release keeps the authority to close it. The caller is the
-    // desktop renderer, which has the pane key and did not send it — not first-hand evidence.
-    await expect(
-      h.call('orchestration.workerTerminalUserInput', { terminal: 'term_worker' }, DESKTOP)
-    ).resolves.toEqual({ changed: 0 })
-    expect(h.db.getWorkerTerminalResourceByOwner(worker.dispatchId)).toMatchObject({
-      ownership_state: 'owned',
-      retained_reason: 'background_surface'
-    })
-
-    const receipt = await workerReleaseReceipt(h, { dispatch: worker.dispatchId })
-
-    expect(receipt).toMatchObject({ state: 'released', processAction: 'closed_agent_terminal' })
-    expect(h.runtime.closeTerminal).toHaveBeenCalledWith('term_worker')
-  })
-
   it('records the takeover when a paired phone reports a key against a live pane', async () => {
     const worker = await h.startSettledWorker()
-    recordUndiscoverableSurface(worker.dispatchId)
+    h.recordEffects(worker.dispatchId, [undiscoverableSurface()])
     // The phone holds a handle, never a pane key, and the pane really exists: a key was typed into
     // it. R5 probe B' is this case and it used to end in a closed pane.
-    h.runtime.registerPreAllocatedHandleForPty('pty-worker', 'term_worker')
-    h.runtime.registerPty('pty-worker', 'repo::worktree', undefined, {
-      tabId: 'tab_worker',
-      leafId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
-    })
+    registerWorkerPane()
 
     await expect(
-      h.call('orchestration.workerTerminalUserInput', { terminal: 'term_worker' }, MOBILE)
+      h.call('orchestration.workerTerminalUserInput', { terminal: WORKER_HANDLE }, MOBILE)
     ).resolves.toEqual({ changed: 1 })
     expect(h.db.getWorkerTerminalResourceByOwner(worker.dispatchId)).toMatchObject({
       ownership_state: 'user_owned',
@@ -195,18 +177,14 @@ describe('a pane adopted after the start could not make it discoverable', () => 
 
   it('discounts a phone report whose pane is already gone', async () => {
     const worker = await h.startSettledWorker()
-    recordUndiscoverableSurface(worker.dispatchId)
+    h.recordEffects(worker.dispatchId, [undiscoverableSurface()])
     // Nothing live backs the handle any more, so there is no keystroke to attribute: the phone's
     // provenance is only first-hand while the pane it names still exists.
-    h.runtime.registerPreAllocatedHandleForPty('pty-worker', 'term_worker')
-    h.runtime.registerPty('pty-worker', 'repo::worktree', undefined, {
-      tabId: 'tab_worker',
-      leafId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
-    })
+    registerWorkerPane()
     vi.spyOn(h.runtime, 'getLiveTerminalPaneKey').mockReturnValue(null)
 
     await expect(
-      h.call('orchestration.workerTerminalUserInput', { terminal: 'term_worker' }, MOBILE)
+      h.call('orchestration.workerTerminalUserInput', { terminal: WORKER_HANDLE }, MOBILE)
     ).resolves.toEqual({ changed: 0 })
     expect(h.db.getWorkerTerminalResourceByOwner(worker.dispatchId)).toMatchObject({
       ownership_state: 'owned',
@@ -216,7 +194,7 @@ describe('a pane adopted after the start could not make it discoverable', () => 
 
   it('still fences a takeover on a terminal the renderer did present', async () => {
     const worker = await h.startSettledWorker()
-    recordPresentedSurface(worker.dispatchId)
+    h.recordEffects(worker.dispatchId, [terminalEffect({ surface: 'visible' })])
 
     await expect(
       h.call('orchestration.workerTerminalUserInput', { paneKey: h.workerPaneKey })
@@ -254,7 +232,7 @@ describe('retained receipts name an executable way out', () => {
 
   it('gives the request-stage receipt the surface evidence too', async () => {
     const worker = await h.startSettledWorker()
-    recordUndiscoverableSurface(worker.dispatchId)
+    h.recordEffects(worker.dispatchId, [undiscoverableSurface()])
     // A row that carries both facts — a takeover claim and a surface label (the shape a hand-repaired
     // or partially corrected row has). The release decision reads it as the takeover it claims to be
     // and retains it at the request stage, which is the only retained arm that has a `user_takeover`
@@ -342,7 +320,7 @@ describe('retained receipts name an executable way out', () => {
 
   it('reports the row label, not the surface, when a pane is taken mid-release', async () => {
     const worker = await h.startSettledWorker()
-    recordUndiscoverableSurface(worker.dispatchId)
+    h.recordEffects(worker.dispatchId, [undiscoverableSurface()])
     const resource = h.db.getWorkerTerminalResourceByOwner(worker.dispatchId)!
     // A pane captured between the request and the archive commit: the row comes back as a takeover
     // recorded by a build that never consulted the surface.

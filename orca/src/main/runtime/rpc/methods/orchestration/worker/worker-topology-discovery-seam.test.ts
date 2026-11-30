@@ -10,18 +10,16 @@ import type { WorkerTerminalCreate, WorkerTerminalCreator } from './worker-topol
 // Each side was unit-tested against its own fixture, so renaming the field on one side (or widening
 // the reader back to "any warning means undiscoverable") would have broken release silently, in
 // production, with both suites green. These assertions go through the serialized form on purpose.
-
-const workerEffectsRuntime = (created: { handle: string; warning?: string }) => {
+//
+// The reader's own verdict table — structured field over prose, the legacy sentence bridge, the
+// unrelated-warning case — is pinned once in `worker-terminal-ownership.test.ts`; this file only
+// pins that the two sides still agree on the shape they exchange.
+const createWorkerTerminal = async (created: { handle: string; warning?: string }) => {
   const createTerminal = vi.fn(async (): Promise<WorkerTerminalCreate> => ({
     surface: 'background',
     ...created
   }))
   const runtime: WorkerTerminalCreator = { createTerminal }
-  return { createTerminal, runtime }
-}
-
-const createWorkerTerminal = async (created: { handle: string; warning?: string }) => {
-  const { runtime } = workerEffectsRuntime(created)
   const effects: Parameters<typeof createExistingWorktreeWorkerTerminal>[0]['effects'] = []
   await createExistingWorktreeWorkerTerminal({
     runtime,
@@ -31,8 +29,7 @@ const createWorkerTerminal = async (created: { handle: string; warning?: string 
     effects
   })
   // The durable form, exactly as `worker-dispatch-authority` persists it and `worker-show` reads it.
-  const effectsJson = JSON.stringify(effects)
-  return { effects, effectsJson, handle: created.handle }
+  return { effects, effectsJson: JSON.stringify(effects), handle: created.handle }
 }
 
 describe('worker terminal discovery writer/reader seam', () => {
@@ -61,45 +58,20 @@ describe('worker terminal discovery writer/reader seam', () => {
     expect(workerTerminalSurfaceFromEffects(effectsJson, handle)).toBe('undiscoverable')
   })
 
-  it('an adopted create reads back as the recorded background surface', async () => {
-    const handle = 'term_seam_reader_adopted'
-    const { effectsJson } = await createWorkerTerminal({ handle })
-    expect(workerTerminalSurfaceFromEffects(effectsJson, handle)).toBe('background')
-  })
-
-  it('an unrelated create warning is not read as an undiscoverable terminal', async () => {
+  it.each([
+    ['no warning at all', undefined],
     // The state-3 half of the classifier contract, seen from the reader: this is the case that used
     // to be misread, and misreading it fences a healthy terminal's release forever (issue #69).
-    const handle = 'term_seam_reader_unrelated_warning'
-    const { effectsJson } = await createWorkerTerminal({
-      handle,
-      warning: 'Terminal is running with a reduced launch mode.'
-    })
-    expect(workerTerminalSurfaceFromEffects(effectsJson, handle)).toBe('background')
-  })
-
-  it('the reader trusts the structured field without the warning sentence', async () => {
-    // The writer no longer has to produce the sentence for the verdict to survive; a row whose
-    // prose was reworded (or never matched) still releases correctly.
-    const handle = 'term_seam_reader_field_only'
-    const effectsJson = JSON.stringify([
-      { kind: 'terminal', id: handle, surface: 'background', discovery: { discoverable: false } }
-    ])
-    expect(workerTerminalSurfaceFromEffects(effectsJson, handle)).toBe('undiscoverable')
-  })
-
-  it('the reader keeps the pre-code bridge for rows written before the field existed', async () => {
-    // Legacy rows are frozen JSON: their sentence can never be reworded, so the substring bridge
-    // stays correct for them and must not be the general rule (see the case above).
-    const handle = 'term_seam_reader_legacy_row'
-    const effectsJson = JSON.stringify([
-      {
-        kind: 'terminal',
-        id: handle,
-        surface: 'background',
-        warning: `Terminal ${handle} is running, but Orca could not make it discoverable.`
-      }
-    ])
-    expect(workerTerminalSurfaceFromEffects(effectsJson, handle)).toBe('undiscoverable')
-  })
+    ['an unrelated create warning', 'Terminal is running with a reduced launch mode.']
+  ])(
+    'an adopted create with %s reads back as the recorded background surface',
+    async (_label, warning) => {
+      const handle = 'term_seam_reader_adopted'
+      const { effectsJson } = await createWorkerTerminal({
+        handle,
+        ...(warning === undefined ? {} : { warning })
+      })
+      expect(workerTerminalSurfaceFromEffects(effectsJson, handle)).toBe('background')
+    }
+  )
 })
