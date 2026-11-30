@@ -361,15 +361,34 @@ agent 目录；「Orca 自己把文件写到 pi 会加载的位置」仍只有�
 - 控制面（`SWARM_CONTROL_PLANE`）在客户端**没有**对应设置项，本轮也不新造一个；界面只说明
   "这里写的内容只随简报传递，不注入 agent 环境变量，路径存在不等于 readiness 或启动授权"。
 
-已执行的证据（只到纯逻辑层，见下方"没做"）：
+已执行（`orca/`，复用同一 workspace 里已准备好的依赖树，按目录分批、`--maxWorkers=2`）：
 
-- 把 `src/shared/swarm-launch-terms.ts` 复制为 `.mts`，用 `node --experimental-strip-types` 跑一组
-  与 `src/shared/swarm-launch-terms.test.ts` 同义的断言：空条款序列化为空串、旧文本逐字透传、
-  结构化值优先、金额/不限额/截止时间/可写根/合并目标分支的序列化、8 类校验码、冲突检测
-  （含"不允许合并"不被误判为允许）、读写归一化、保存补丁只在旧文本被逐字搬运后清空——全部通过。
+- 单元/组件：`src/shared/swarm-launch-terms.test.ts`、`.../settings/OrchestrationPane.test.tsx`、
+  `.../new-workspace/NewWorkspaceComposerLaunchModeSection.test.tsx`、
+  `.../composer-state/quick-startup-plan.test.ts` → **4 files / 63 tests passed**；
+  相邻回归 `hooks/composer-state` + `components/new-workspace` + `lib/swarm-launch-prompt*`
+  → **34 files / 294 tests passed**；
+- 类型：`tsc -p config/tsconfig.tc.web.json`、`config/tsconfig.node.json`、`config/tsconfig.cli.json`
+  均 0 error（`config/tsconfig.web.json` 那 41 条 TS6307 在改动前的同一棵树里同样是 41 条，
+  与本次改动无关，全部落在 main/preload/无关测试文件上）；
+- 风格：`oxlint`、`oxfmt --check` 对全部改动文件通过；`check-max-lines-ratchet.mjs` OK
+  （为此把 `global-settings-types.ts` 里的 `OrcaWorkspaceLayout` 并成一行：该文件正好在 300 行上限，
+  加一个设置项没有别的余量）；
+- 本地化：`verify-localization-extraction.mjs`、`verify-localization-catalogs.mjs` 通过；
+  `audit-localization-coverage.mjs --check` 仍报 `right-sidebar/incidents` 的两条旧问题，
+  改动前的同一棵树报同样两条；
+- e2e（真实 Electron，`--project electron-headless --workers=1`，Xvfb）：新增
+  `tests/e2e/swarm-launch-terms-form.spec.ts` 两例通过——表单保存/预览/非法值不保存，
+  组合器只对 swarm 显示摘要——并与既有的 `tests/e2e/new-workspace-swarm-pi-brief.spec.ts`
+  同批跑通（3 passed），说明新增的摘要没有打断真实派发链路；
+- 视觉证据（未入库，位于 `orca/pr-evidence/issue-99/`，该目录已被 `orca/.gitignore` 忽略）：
+  3 张表单态截图（旧文本原样载入 / 结构化填写 + 简报预览 / 相对路径被拒）、组合器摘要截图、
+  窗口上下文截图，以及一段 16.4 s 的流程录像 `flow.mp4`。录像由 CDP screencast 帧合成
+  （5 fps）：`x11grab` 在无头窗口上只能拿到黑屏，因为无头 Electron 不往 Xvfb 绘制；单帧像素
+  仍是真实渲染，帧率不代表交互流畅度。
 
-**没做**：`orca/` 没有 `node_modules`（本 checkout 未准备依赖树），因此
-`shared/swarm-launch-terms.test.ts`、`OrchestrationPane.test.tsx`、
-`NewWorkspaceComposerLaunchModeSection.test.tsx`、`composer-state/quick-startup-plan.test.ts` 的新增
-与改写用例**未运行**；`tsc`、`oxlint`、`oxfmt`、`verify-localization-*` 也未跑。UI 行为证据同样是
-缺口：既没有真实渲染截图，也没有 e2e。这些必须在有依赖树的 checkout 上补跑后才能算验收通过。
+**没做**：没有任何真实 Run/Coordinator 演练，所以"授权文本被 Coordinator 正确读取、未覆盖项按
+blocked 处理"仍未验证；headful（可见窗口 + 真实指针）一遍也没有跑，e2e 只在 headless 下通过；
+`audit-localization-coverage` 的两条旧红点未修（不属于本议题）；采集录像用的
+`tests/e2e/swarm-launch-terms-demo.spec.ts`（`ORCA_TERMS_DEMO=1` 才跑）作为一次性工具留在工作区，
+未入库。
