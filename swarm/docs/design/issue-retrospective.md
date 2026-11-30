@@ -220,7 +220,8 @@ python3 session_retrospective.py --worktree <worktree> --root trae=<store> --age
 5. **分类不许乱配**：`dimension` / `category` 都取自闭集，且 `category` 必须属于该 `dimension`（`CATEGORY_BY_DIMENSION`），`over_swarmed` 不能挂在 `system_defect` 下。
 6. **数字必须有限**：`measured_waste` 拒绝 `NaN` / `Infinity`；`generated_at` 接受 `Z` 与 `+HH:MM`（曾把合法的 `+00:00` 判成失败）。
 7. **不许自动应用**：`not_applied` 必须为 `true`；`applied` / `commits` / `pull_requests` 等字段直接拒。
-8. **markdown 与 json 一致**：`--markdown` 必填；必须含只读声明与全部固定章节、必须写出 facts 里的 worktree（空模板因此过不了）；Findings 一节说 “No findings” 时 `findings` 必须为空，反之必须非空。
+8. **markdown 与 json 一致**：`--markdown` 必填；必须含只读声明与全部固定章节、必须写出 facts 里的 worktree（空模板因此过不了）；Findings 一节**只有**一句话说 “No findings” 而 `findings` 非空才判冲突（finding 正文引用这句话不算），`findings` 为空则必须显式写出。
+9. **`unavailable` 不出报告**：facts 判为 `unavailable` 时校验器直接拒任何 report（`unavailable_verdict`），与 SKILL.md §1 一致；行号按 `\n` 计数，文件尾部换行不额外增加一行。`report.json` 的完整字段表（含 `schema_version` / `issue` / `generated_at` / `finding.id` / `severity` 闭集）写在 SKILL.md §4，外部 Agent 不需要读代码。
 
 ### 7.1 强制质量门禁：无证据不立项、无指标不提优
 每条诊断发现（`Finding`）必须同时包含以下四项，缺一不可：

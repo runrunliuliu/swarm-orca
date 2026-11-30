@@ -137,6 +137,16 @@ class EnvelopeTests(ReportCase):
         self.assertEqual(self.errors(dict(self.report, issue="#89"), facts), [])
         self.assertEqual(self.errors(dict(self.report, issue="acme/repo#89"), facts), [])
 
+    def test_same_number_in_another_repository_is_not_the_same_issue(self):
+        facts = dict(self.facts, issue="acme/repo#89")
+        self.assertIn("issue_mismatch", self.errors(dict(self.report, issue="other/repo#89"), facts))
+
+    def test_unavailable_facts_cannot_produce_a_report(self):
+        facts = dict(self.facts, completeness={"verdict": "unavailable", "gaps": [],
+                                               "excluded_sessions": []})
+        report = dict(self.report, completeness={"verdict": "unavailable", "gaps": []})
+        self.assertIn("unavailable_verdict", self.errors(report, facts))
+
     def test_schema_version_is_checked(self):
         self.assertIn("schema_version", self.errors(dict(self.report, schema_version=2)))
 
@@ -215,6 +225,13 @@ class FindingTests(ReportCase):
         bad["evidence_pointers"][0]["line_end"] = 99
         self.assertIn("pointer_range", self.errors(dict(self.report, findings=[bad])))
 
+    def test_trailing_newline_does_not_add_a_phantom_line(self):
+        # The fixture file ends with a newline: 3 lines, so line 4 must be out of range.
+        self.assertEqual(len(reports.read_transcript(str(self.transcript))), 3)
+        bad = self.finding()
+        bad["evidence_pointers"][0]["line_end"] = 4
+        self.assertIn("pointer_range", self.errors(dict(self.report, findings=[bad])))
+
     def test_unreadable_transcript_is_an_error_not_a_crash(self):
         bad = self.finding()
         bad["evidence_pointers"][0]["path"] = str(self.base / "gone.jsonl")
@@ -283,6 +300,17 @@ class MarkdownTests(unittest.TestCase):
         codes = [item["code"] for item in reports.validate_markdown(MARKDOWN, has_findings=True)]
         self.assertIn("markdown_findings_conflict", codes)
 
+    def test_a_finding_may_quote_the_no_findings_phrase(self):
+        text = MARKDOWN.replace(
+            "No findings — the facts supported none.",
+            "### F-01 — rule\n- The skill says \"No findings\" when there are none.")
+        codes = [item["code"] for item in reports.validate_markdown(text, has_findings=True)]
+        self.assertNotIn("markdown_findings_conflict", codes)
+
+    def test_worktree_with_a_trailing_slash_still_matches(self):
+        codes = [item["code"] for item in reports.validate_markdown(MARKDOWN, worktree="/scratch/wt/")]
+        self.assertNotIn("markdown_worktree", codes)
+
     def test_read_only_statement_is_required(self):
         broken = MARKDOWN.replace("This report is read-only.", "Nothing here.")
         self.assertIn("markdown_readonly", [item["code"] for item in reports.validate_markdown(broken)])
@@ -307,6 +335,14 @@ class SkillContractTests(unittest.TestCase):
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("issue_retrospective_report.py", text)
         self.assertIn("--facts", text)
+
+    def test_skill_documents_the_whole_json_shape(self):
+        # A reader who never saw this repository has to be able to write the file from the skill.
+        text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        for field in ("\"schema_version\"", "\"issue\"", "\"generated_at\"", "\"facts\"",
+                      "\"id\"", "\"severity\"", "\"root_cause\"", "\"prefix_sha256\"",
+                      "\"verification_metric\"", "\"not_applied\""):
+            self.assertIn(field, text, field)
 
 
 class CliTests(ReportCase):

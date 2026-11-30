@@ -62,7 +62,18 @@ ISO_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[
 
 def _issue_key(value):
     text = str(value or "").strip()
-    return text.rsplit("#", 1)[-1] if "#" in text else text
+    if "#" in text:
+        repository, number = text.rsplit("#", 1)
+        return (repository.strip().lower() or None, number.strip())
+    return (None, text)
+
+
+def _same_issue(left, right):
+    (left_repo, left_number), (right_repo, right_number) = _issue_key(left), _issue_key(right)
+    if left_number != right_number:
+        return False
+    # Two different repositories may both have an #89; only compare repos when both name one.
+    return not (left_repo and right_repo) or left_repo == right_repo
 
 
 def _is_iso_timestamp(text):
@@ -115,7 +126,7 @@ def _check_envelope(report, facts):
         # `+00:00` is as valid as `Z`; rejecting it turned correct reports into failures.
         errors.append(_error("generated_at_format", report.get("generated_at")))
     facts_issue = facts.get("issue") if isinstance(facts, dict) else None
-    if facts_issue and _issue_key(report.get("issue")) != _issue_key(facts_issue):
+    if facts_issue and not _same_issue(report.get("issue"), facts_issue):
         # `89`, `#89` and `acme/repo#89` name the same issue; the check is identity, not spelling.
         errors.append(_error("issue_mismatch", f"facts say {facts_issue!r}, report says {report.get('issue')!r}"))
     provenance = report.get("facts")
@@ -143,6 +154,9 @@ def _check_completeness(report, facts):
     verdict = fact_block.get("verdict")
     if not verdict:
         return [_error("facts_incomplete", "facts have no completeness.verdict")]
+    if verdict == "unavailable":
+        return [_error("unavailable_verdict",
+                       "facts are unavailable, so no report is written (SKILL.md §1)")]
     if stated.get("verdict") != verdict:
         return [_error("verdict_mismatch", f"facts say {verdict!r}, report says {stated.get('verdict')!r}")]
     fact_gaps = fact_block.get("gaps") or []
@@ -322,14 +336,18 @@ def validate_markdown(text, *, worktree=None, has_findings=None):
             errors.append(_error("markdown_section", section))
     if not re.search(r"read-only|只读", text, re.IGNORECASE):
         errors.append(_error("markdown_readonly", "report must state that it is read-only"))
-    if worktree and worktree not in text:
+    if worktree and worktree.rstrip("/") not in text:
         # The unfilled template carries every heading and the read-only line; naming the worktree it
         # actually looked at is what a placeholder cannot fake.
         errors.append(_error("markdown_worktree", "report must name the worktree from the facts"))
     body = _section_body(text, "## 4. Findings", "## 5.")
     if body is not None and has_findings is not None:
-        marked = any(marker in body.lower() for marker in NO_FINDINGS_MARKERS)
-        if has_findings and marked:
+        lines = [line.strip().lower() for line in body.splitlines() if line.strip()]
+        marked = any(marker in line for line in lines for marker in NO_FINDINGS_MARKERS)
+        has_subsections = any(line.startswith("###") for line in lines)
+        if has_findings and marked and not has_subsections:
+            # A finding may legitimately quote "no findings"; only a section that contains nothing
+            # but that sentence contradicts the report.
             errors.append(_error("markdown_findings_conflict",
                                  "findings exist but the Findings section says there are none"))
         if not has_findings and not marked:
@@ -361,7 +379,13 @@ def read_transcript(path):
     with os.fdopen(fd, "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
             raise OSError(f"not a regular file: {path}")
-        return source.read().split(b"\n")
+        data = source.read()
+    lines = data.split(b"\n")
+    if lines and lines[-1] == b"":
+        # A JSONL file that ends with a newline has N lines, not N+1: keeping the trailing empty
+        # element made the bound check one line too lenient.
+        lines.pop()
+    return lines
 
 
 # --- CLI ---------------------------------------------------------------------------------

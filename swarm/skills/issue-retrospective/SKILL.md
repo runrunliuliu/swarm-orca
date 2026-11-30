@@ -103,11 +103,42 @@ python3 <swarm>/issue_retrospective_report.py \
 # exit 0 = valid, 1 = problems printed one per line, 2 = usage/read error
 ```
 
-`report.json` must include `facts: {path, sha256}` pointing at the facts file it copied (required;
-the validator checks the digest), `completeness`, `summary_metrics` and `token_usage_groups` copied from
-the facts, `findings`, and `not_applied: true`. Omitted fields are refused, not skipped: `--markdown` is
-required too, and every evidence pointer needs `prefix_sha256`. The markdown must name the worktree
-from the facts — that is what separates a filled report from the unfilled template.
+The JSON has a fixed shape. Every key below is required; omitting one is an error, not a default:
+
+```json
+{
+  "schema_version": 1,
+  "issue": "<copy facts.issue>",
+  "generated_at": "2026-11-30T06:00:00Z",
+  "facts": {"path": "issue-facts.json", "sha256": "<sha256 of that file>"},
+  "completeness": {"verdict": "complete|partial", "gaps": []},
+  "summary_metrics": {"sessions_count": 1, "total_turns": 1, "canonical_tool_calls": {}},
+  "token_usage_groups": [],
+  "findings": [
+    {
+      "id": "F-01",
+      "title": "<one line: the cause>",
+      "dimension": "system_defect|swarm_roi|orientation_tax|thrashing|verification",
+      "category": "<one of that dimension's categories>",
+      "severity": "low|medium|high|critical",
+      "root_cause": "<one sentence a fix can address>",
+      "evidence_pointers": [
+        {"agent": "trae", "session_id": "S", "path": "<from the facts>", "sha256": "<from the facts>",
+         "line_start": 1, "line_end": 2, "prefix_sha256": "<sha256 over the first line_end lines>"}
+      ],
+      "measured_waste": {"turns": 1, "wall_seconds": 30},
+      "proposal": {"target_path": "swarm/AGENTS.md", "change_summary": "<what to change>",
+                   "verification_metric": "<a number to count, e.g. bare sync calls: 0>"}
+    }
+  ],
+  "not_applied": true
+}
+```
+
+`completeness`, `summary_metrics` and `token_usage_groups` are copies; `facts.sha256` must equal the
+digest of the facts file (the validator checks it); `--markdown` is required and must name the facts
+worktree. `unavailable` facts mean no report at all (see §1), so `findings` is a list that may be
+empty only when the markdown says so.
 
 ## 5. Done means
 
