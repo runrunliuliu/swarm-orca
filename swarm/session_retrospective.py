@@ -54,8 +54,8 @@ EDIT_TOOLS = frozenset({"edit", "write", "edit_file", "write_file", "apply_patch
 READ_TOOLS = frozenset({"read", "read_file", "view_file", "cat", "readmultiple"})
 SEARCH_TOOLS = frozenset({"grep", "rg", "glob", "find_by_name", "fast_search", "search_web",
                           "grepsearch", "globsearch"})
-ORCHESTRATION_TOOLS = frozenset({"agent", "task", "invoke_subagent", "send_message", "swarm",
-                                 "manage_task", "manage_subagents", "run_workflow"})
+ORCHESTRATION_TOOLS = frozenset({"agent", "task", "invoke_subagent", "send_message", "sendmessage",
+                                 "swarm", "manage_task", "manage_subagents", "run_workflow"})
 # A redirect that writes a file. `2>&1` and `>&2` are plumbing, not edits; ignoring that difference
 # turned a delivery session with zero file writes into "8 edits" in the first pass.
 FILE_REDIRECT = re.compile(r"(?<![0-9&])>{1,2}\s*(?![&\s])")
@@ -106,8 +106,11 @@ def _segments(command):
 
 
 def _classify_segment(segment):
-    head = segment.split()[0]
-    rest = segment[len(head):]
+    raw_head = segment.split()[0]
+    head = raw_head.strip("'\"")
+    if "/" in head:
+        head = os.path.basename(head.rstrip("/"))
+    rest = segment[len(raw_head):]
     if head in SEARCH_COMMANDS or head.endswith("fast_search.py"):
         return "search"
     if head == "git":
@@ -167,17 +170,24 @@ def prefix_sha256(path, line_count):
 
 
 def _iso(value):
-    if value is None:
+    """Normalise a timestamp, or None. Epoch values may be seconds or milliseconds; a bad value is
+    None (the caller reports a gap) rather than an exception that would drop the whole session."""
+    if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(value, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+        if value != value or value <= 0:  # NaN or non-positive
+            return None
+        seconds = value / 1000.0 if value >= 1e11 else float(value)
+        try:
+            return datetime.fromtimestamp(seconds, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+        except (OverflowError, OSError, ValueError):
+            return None
     text = str(value).strip()
     if not text:
         return None
-    if text.endswith("Z"):
-        return text
+    candidate = text[:-1] + "+00:00" if text.endswith("Z") else text
     try:
-        return datetime.fromisoformat(text).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        return datetime.fromisoformat(candidate).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     except ValueError:
         return None
 
@@ -211,7 +221,7 @@ def _exit_code(text):
     """Process exit code out of a tool output, or None when the output does not state one."""
     if not isinstance(text, str):
         return None
-    match = re.search(r"(?:Process exited with code|exit code:?|EXIT=)\s*(-?\d+)", text)
+    match = re.search(r'(?:Process exited with code|exit code:?|EXIT=|"exit_code"\s*:)\s*(-?\d+)', text)
     if match:
         return int(match.group(1))
     return None
@@ -356,7 +366,11 @@ def parse_codex_rollout(path, agent, issue=None):
     source = meta.get("source")
     spawn = _as_dict(_as_dict(_as_dict(source).get("subagent")).get("thread_spawn"))
     session.update({
-        "session_id": meta.get("session_id") or meta.get("id"),
+        # A trae/codex-ark subagent rollout carries its parent's id in `session_id` and its own in
+        # `id`; keying the session by `session_id` would make two sessions share one identity and
+        # would make the parent lookup in `_handoff_gap` match the wrong file.
+        "session_id": meta.get("id") or meta.get("session_id"),
+        "declared_session_id": meta.get("session_id"),
         "record_id": meta.get("id"),
         "parent_thread_id": spawn.get("parent_thread_id"),
         "thread_source": meta.get("thread_source") or ("subagent" if spawn else "user"),
@@ -387,6 +401,19 @@ def parse_codex_rollout(path, agent, issue=None):
                             "line": index}
             turns.append(current_turn)
         elif stream == ("event_msg", "task_complete"):
+            if current_turn is None:
+                session["gaps"].append({"kind": "turn_without_start", "line": index})
+                duration = payload.get("duration_ms")
+                ended = _iso(payload.get("completed_at") or record.get("timestamp"))
+                started = None
+                if duration is not None and ended:
+                    start_epoch = (datetime.fromisoformat(ended.replace("Z", "+00:00")).timestamp()
+                                   - duration / 1000.0)
+                    started = _iso(start_epoch)
+                current_turn = {"index": len(turns) + 1, "turn_id": payload.get("turn_id"),
+                                "started_at": started, "ended_at": ended, "duration_s": None,
+                                "ttft_s": None, "line": index}
+                turns.append(current_turn)
             if current_turn is not None:
                 current_turn["turn_id"] = payload.get("turn_id") or current_turn.get("turn_id")
                 current_turn["ended_at"] = _iso(payload.get("completed_at") or record.get("timestamp"))
@@ -414,6 +441,24 @@ def parse_codex_rollout(path, agent, issue=None):
             if per_response:
                 usage_seen = True
                 usage_per_response += per_response.get("total_tokens") or 0
+        elif stream == ("response_item", "custom_tool_call"):
+            # Codex Ark's scripted tool channel (`exec`, `SendMessage`, ...): 4k+ records in one
+            # corpus. Reading only `function_call` silently drops that traffic.
+            inner_calls = _custom_call_kinds(payload.get("name"), payload.get("input"))
+            for position, (inner_name, canonical) in enumerate(inner_calls):
+                tools[canonical] = tools.get(canonical, 0) + 1
+                calls.append({"line": index, "index": len(calls) + 1, "kind": canonical,
+                              "name": inner_name,
+                              "call_id": (payload.get("call_id") or payload.get("id")) if position == 0 else None,
+                              "exit_code": None, "ok": None})
+                if canonical == "edit" and first_edit is None:
+                    first_edit = len(calls)
+        elif stream == ("response_item", "agent_message"):
+            # Agent-to-agent traffic is orchestration; without it the dispatch cost disappears.
+            tools["orchestration"] = tools.get("orchestration", 0) + 1
+            calls.append({"line": index, "index": len(calls) + 1, "kind": "orchestration",
+                          "name": "agent_message", "call_id": payload.get("id"),
+                          "exit_code": None, "ok": None})
         elif stream == ("response_item", "function_call"):
             canonical = classify_tool(payload.get("name"), _json_arg(payload.get("arguments")))
             tools[canonical] = tools.get(canonical, 0) + 1
@@ -423,8 +468,11 @@ def parse_codex_rollout(path, agent, issue=None):
             calls.append(call)
             if canonical == "edit" and first_edit is None:
                 first_edit = len(calls)
-        elif stream == ("response_item", "function_call_output"):
+        elif stream in (("response_item", "function_call_output"),
+                        ("response_item", "custom_tool_call_output")):
             output = payload.get("output")
+            if isinstance(output, list):
+                output = " ".join(_content_texts(output))
             code = _exit_code(output)
             if calls and code is not None:
                 for call in reversed(calls):
@@ -456,6 +504,28 @@ def parse_codex_rollout(path, agent, issue=None):
         "last_at": last_at,
     })
     return _finish(session, issue=issue)
+
+
+TOOLS_CALL = re.compile(r"tools\.([A-Za-z_][A-Za-z0-9_]*)\(")
+CMD_IN_TEXT = re.compile(r'"cmd"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def _custom_call_kinds(name, text):
+    """`custom_tool_call.input` is a script that calls `tools.<Name>(...)`; the useful tools are the
+    inner ones (`exec_command`, `apply_patch`, `SendMessage`), not the wrapper `exec`. A script that
+    runs three commands is three calls - counting the wrapper once would understate the work."""
+    text = text if isinstance(text, str) else ""
+    found = []
+    for match in TOOLS_CALL.finditer(text):
+        inner = match.group(1)
+        arguments = {}
+        command = CMD_IN_TEXT.search(text[match.end():match.end() + 600])
+        if command:
+            arguments["command"] = command.group(1).encode().decode("unicode_escape", "ignore")
+        found.append((inner.lower(), classify_tool(inner, arguments)))
+    if not found:
+        return [((name or "").lower(), classify_tool(name, {}))]
+    return found
 
 
 def _snapshot_total(snapshot):
@@ -886,6 +956,7 @@ def _public_session(session):
         "contract": session["contract"],
         "session_id": session.get("session_id"),
         "record_id": session.get("record_id"),
+        "declared_session_id": session.get("declared_session_id"),
         "parent_thread_id": session.get("parent_thread_id"),
         "thread_source": session.get("thread_source"),
         "cwd": session.get("cwd"),

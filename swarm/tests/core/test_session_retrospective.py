@@ -53,10 +53,10 @@ def pi_session(*, session_id="pi-1", cwd=WORKTREE, with_usage=True, broken_link=
 def rollout(*, agent="trae", session_id="S", cwd=WORKTREE, roots=None, thread_source="user",
             parent=None, turns=1, token_totals=(100, 300), tool_name="Bash",
             command="grep -rn foo .", duration_ms=200000, user_text=None,
-            usage_style=None):
+            usage_style=None, declared_session_id=None):
     usage_style = usage_style or ("token_count" if agent == "codex-ark" else "token_usage_record")
     records = []
-    payload = {"session_id": session_id, "id": session_id, "cwd": cwd,
+    payload = {"session_id": declared_session_id or session_id, "id": session_id, "cwd": cwd,
                "runtime_workspace_roots": roots if roots is not None else [WORKTREE],
                "originator": "traex-tui", "thread_source": thread_source}
     if parent:
@@ -233,6 +233,59 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(session["turns"][0]["ttft_s"], 1.0)
         self.assertEqual(session["tool_calls_by_kind"], {"search": 1})
 
+    def test_subagent_identity_is_its_own_thread_not_the_parent(self):
+        # Real rollouts: `session_id` repeats the parent thread, `id` is this rollout. Keying by
+        # session_id made a child and its parent share one identity.
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "29" / "rollout-1.jsonl",
+                           rollout(session_id="OWN", declared_session_id="PARENT",
+                                   thread_source="subagent", parent="PARENT"))
+        session = retrospective.parse_codex_rollout(str(path), "trae")
+        self.assertEqual(session["session_id"], "OWN")
+        self.assertEqual(session["declared_session_id"], "PARENT")
+        self.assertEqual(session["parent_thread_id"], "PARENT")
+
+    def test_custom_tool_calls_and_agent_messages_are_counted(self):
+        # `custom_tool_call` is a real channel (4k+ records in one corpus); reading only
+        # `function_call` drops that traffic without saying so.
+        records = rollout()
+        records.insert(2, {"timestamp": iso(1002), "ordinal": 50, "type": "response_item",
+                           "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "x1",
+                                       "input": 'await tools.exec_command({"cmd":"tests/run_blast.sh"});'}})
+        records.insert(3, {"timestamp": iso(1003), "ordinal": 51, "type": "response_item",
+                           "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "x2",
+                                       "input": "await tools.SendMessage({ to: '/root/x', message: 'hi' })"}})
+        records.insert(4, {"timestamp": iso(1004), "ordinal": 52, "type": "response_item",
+                           "payload": {"type": "custom_tool_call_output", "call_id": "x1",
+                                       "output": [{"type": "input_text", "text": '{"exit_code": 0}'}]}})
+        records.insert(5, {"timestamp": iso(1005), "ordinal": 53, "type": "response_item",
+                           "payload": {"type": "agent_message", "id": "m1", "author": "/root",
+                                       "recipient": "/root/x",
+                                       "content": [{"type": "input_text", "text": "hi"}]}})
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "29" / "rollout-2.jsonl", records)
+        session = retrospective.parse_codex_rollout(str(path), "trae")
+        self.assertEqual(session["tool_calls_by_kind"]["test"], 1)
+        self.assertEqual(session["tool_calls_by_kind"]["orchestration"], 2)  # SendMessage + agent_message
+        first = next(call for call in session["tool_calls"] if call["call_id"] == "x1")
+        self.assertEqual(first["exit_code"], 0)
+        self.assertIs(first["ok"], True)
+
+    def test_task_complete_without_start_is_a_gap_not_zero(self):
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "29" / "rollout-3.jsonl",
+                           rollout()[:1] + [{"timestamp": iso(1200), "ordinal": 9,
+                                             "type": "event_msg",
+                                             "payload": {"type": "task_complete", "turn_id": "T",
+                                                         "duration_ms": 200000, "completed_at": 1200}}])
+        session = retrospective.parse_codex_rollout(str(path), "trae")
+        self.assertEqual([gap["kind"] for gap in session["gaps"]], ["turn_without_start"])
+        self.assertEqual(session["turns"][0]["duration_s"], 200.0)
+        self.assertIsNotNone(session["turns"][0]["started_at"])
+
+    def test_millisecond_epochs_and_junk_timestamps(self):
+        self.assertTrue(retrospective._iso(1_700_000_000_000).startswith("2023-11-14"))
+        self.assertIsNone(retrospective._iso(True))
+        self.assertIsNone(retrospective._iso("2026-13-99T00:00:00Z"))
+        self.assertIsNone(retrospective._iso(-5))
+
     def test_malformed_line_is_reported_not_dropped(self):
         path = self.root / "trae" / "2026" / "11" / "29" / "rollout-1.jsonl"
         write_jsonl(path, rollout())
@@ -392,7 +445,8 @@ class CliTests(unittest.TestCase):
         self.assertIn("verdict: complete", buffer.getvalue())
 
     def test_unsupported_agent_is_a_usage_error(self):
-        self.assertEqual(retrospective.main(["--worktree", WORKTREE, "--agents", "agy"]), 2)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(retrospective.main(["--worktree", WORKTREE, "--agents", "agy"]), 2)
 
     def test_out_file_round_trips(self):
         write_jsonl(self.base / "pi" / retrospective.pi_slug(WORKTREE) / "a.jsonl", pi_session())
