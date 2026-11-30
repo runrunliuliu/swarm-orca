@@ -153,6 +153,8 @@ python3 session_retrospective.py --worktree <worktree> --root trae=<store> --age
    - `agy` 出现 `truncated_fields` 但缺失 `transcript_full.jsonl` → 记入 `gaps`。
    - `codex-ark` / `trae` 的 `task_complete` 没有对应 `task_started` → 合成 turn 并记 `turn_without_start`，不能静默算成 0 回合。
    - 时间戳接受秒或毫秒 epoch；非法值（NaN、负数、越界、`true`）记 `null`，不抛错丢整个会话。
+   - `event_msg/turn_aborted` 关闭当前 turn 并记 `turn_aborted`（实测语料 65 条）；`task_started` 之后到文件末尾都没有 `task_complete` 记 `open_turn`，不把它算成 0 秒。
+   - 适配器不认识的记录类型（如将来新增的 `local_shell_call`）记 `unknown_record_type` 并计数，**不许静默跳过**。
 4. **编排拓扑对齐**：若存在 Swarm Run 账本，核对账本中的 Dispatch 列表与已绑定的 Worker Session 是否一一对应；任一 Dispatch 缺少对应 Session Transcript 则整次复盘降级为 `partial`。`single` 形态没有账本，此时以 worktree 元数据 + 会话 `cwd` 为准，并在报告里说明这条门禁**未验证**，不能写成通过。
 5. **异构 Token 分组汇总**：严格复用 [raw_usage.py](../../swarm_ledger/raw_usage.py) 的分组原则，按 `(agent, contract, counter_semantics)` 分桶统计，不把未归一化的跨代理计费数字直接相加。
 

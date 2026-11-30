@@ -217,6 +217,12 @@ class AdapterTests(unittest.TestCase):
         self.assertIs(session["tool_calls"][0]["ok"], None)  # pi output states no exit code
         self.assertEqual(session["gaps"], [])
 
+    def test_pi_unknown_record_type_is_reported(self):
+        path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "u.jsonl",
+                           pi_session() + [{"type": "mystery", "timestamp": iso(1070)}])
+        session = retrospective.parse_pi(str(path))
+        self.assertEqual([gap["kind"] for gap in session["gaps"]], ["unknown_record_type"])
+
     def test_pi_broken_parent_link_is_a_gap(self):
         path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "s.jsonl",
                            pi_session(broken_link=True))
@@ -279,6 +285,34 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual([gap["kind"] for gap in session["gaps"]], ["turn_without_start"])
         self.assertEqual(session["turns"][0]["duration_s"], 200.0)
         self.assertIsNotNone(session["turns"][0]["started_at"])
+
+    def test_aborted_turn_closes_the_turn_and_is_reported(self):
+        records = rollout()
+        records.insert(3, {"timestamp": iso(1300), "ordinal": 70, "type": "event_msg",
+                           "payload": {"type": "turn_aborted", "turn_id": "T0"}})
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "29" / "rollout-4.jsonl", records)
+        session = retrospective.parse_codex_rollout(str(path), "trae")
+        self.assertIn("turn_aborted", [gap["kind"] for gap in session["gaps"]])
+        self.assertIsNotNone(session["turns"][0]["ended_at"])
+
+    def test_unfinished_turn_is_a_gap_not_a_silent_zero_duration(self):
+        records = rollout()[:2]  # task_started, then the transcript ends
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "29" / "rollout-5.jsonl", records)
+        session = retrospective.parse_codex_rollout(str(path), "trae")
+        self.assertEqual([gap["kind"] for gap in session["gaps"]], ["open_turn"])
+        self.assertIsNone(session["turns"][0]["duration_s"])
+
+    def test_unknown_record_type_is_reported_not_dropped(self):
+        # Forward-compat: a type this adapter has never seen (`local_shell_call`, a new release)
+        # must show up as a gap so "no calls" is never implied.
+        records = rollout()
+        records.insert(2, {"timestamp": iso(1002), "ordinal": 60, "type": "response_item",
+                           "payload": {"type": "local_shell_call", "name": "shell"}})
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "29" / "rollout-6.jsonl", records)
+        session = retrospective.parse_codex_rollout(str(path), "trae")
+        gap = next(gap for gap in session["gaps"] if gap["kind"] == "unknown_record_type")
+        self.assertEqual(gap["record_type"], "response_item/local_shell_call")
+        self.assertEqual(gap["count"], 1)
 
     def test_millisecond_epochs_and_junk_timestamps(self):
         self.assertTrue(retrospective._iso(1_700_000_000_000).startswith("2023-11-14"))

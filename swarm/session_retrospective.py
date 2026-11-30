@@ -40,6 +40,20 @@ from datetime import datetime, timezone
 
 SCHEMA_VERSION = 1
 
+# Types the adapters read plus types that are known but carry no fact we need. A type outside both
+# sets is a gap, not silence: `custom_tool_call` was once such a surprise (4k records dropped).
+KNOWN_PI_RECORDS = frozenset({"session", "model_change", "thinking_level_change", "custom",
+                              "message", "session_info"})
+KNOWN_ROLLOUT_RECORDS = frozenset({"session_meta", "event_msg", "response_item", "world_state",
+                                   "turn_context", "token_usage_record", "compacted",
+                                   "inter_agent_communication_metadata",
+                                   "trae_retained_context_checkpoint"})
+KNOWN_RESPONSE_ITEMS = frozenset({"message", "function_call", "function_call_output",
+                                  "custom_tool_call", "custom_tool_call_output", "agent_message",
+                                  "reasoning", "trae_extra_info"})
+KNOWN_EVENT_MESSAGES = frozenset({"item_completed", "token_count", "thread_settings_applied",
+                                  "task_started", "task_complete", "turn_aborted"})
+
 AGENTS = ("trae", "pi", "codex-ark")
 CONTRACTS = {
     "trae": "trae-jsonl-rollout-v1",
@@ -268,6 +282,7 @@ def parse_pi(path, issue=None):
     first_edit = None
     current_turn = None
     last_at = None
+    unknown_records = {}
     for index, record in records:
         kind = record.get("type")
         if record.get("parentId") and record["parentId"] not in known_ids:
@@ -275,6 +290,9 @@ def parse_pi(path, issue=None):
                                     "id": record.get("id")})
         if record.get("timestamp"):
             last_at = _iso(record["timestamp"])
+        if kind not in KNOWN_PI_RECORDS:
+            unknown_records[kind or "<missing>"] = unknown_records.get(kind or "<missing>", 0) + 1
+            continue
         if kind != "message":
             continue
         message = _as_dict(record.get("message"))
@@ -322,6 +340,9 @@ def parse_pi(path, issue=None):
                 first_edit = len(calls)
     for turn in turns:
         turn["duration_s"] = _seconds(turn["ended_at"], turn["started_at"])
+    for record_type, count in sorted(unknown_records.items()):
+        session["gaps"].append({"kind": "unknown_record_type", "record_type": record_type,
+                                "count": count})
     session.update({
         "turns": turns, "tool_calls": calls, "tool_calls_by_kind": _sorted_counts(tools),
         "first_edit_call": first_edit,
@@ -389,9 +410,17 @@ def parse_codex_rollout(path, agent, issue=None):
     usage_snapshot = None
     usage_per_response = 0
     usage_seen = False
+    unknown_records = {}
     for index, record in records:
         payload = _as_dict(record.get("payload"))
         stream = (record.get("type"), payload.get("type"))
+        known = (stream[0] in KNOWN_ROLLOUT_RECORDS and
+                 (stream[0] != "response_item" or stream[1] in KNOWN_RESPONSE_ITEMS) and
+                 (stream[0] != "event_msg" or stream[1] in KNOWN_EVENT_MESSAGES))
+        if not known:
+            key = f"{stream[0]}/{stream[1]}"
+            unknown_records[key] = unknown_records.get(key, 0) + 1
+            continue
         if record.get("timestamp"):
             last_at = _iso(record["timestamp"])
         if stream == ("event_msg", "task_started"):
@@ -441,6 +470,12 @@ def parse_codex_rollout(path, agent, issue=None):
             if per_response:
                 usage_seen = True
                 usage_per_response += per_response.get("total_tokens") or 0
+        elif stream == ("event_msg", "turn_aborted"):
+            ended = _iso(record.get("timestamp"))
+            session["gaps"].append({"kind": "turn_aborted", "line": index})
+            if current_turn is not None and current_turn.get("ended_at") is None:
+                current_turn["ended_at"] = ended
+            current_turn = None
         elif stream == ("response_item", "custom_tool_call"):
             # Codex Ark's scripted tool channel (`exec`, `SendMessage`, ...): 4k+ records in one
             # corpus. Reading only `function_call` silently drops that traffic.
@@ -485,6 +520,11 @@ def parse_codex_rollout(path, agent, issue=None):
     for turn in turns:
         if turn["duration_s"] is None:
             turn["duration_s"] = _seconds(turn["ended_at"], turn["started_at"])
+    if current_turn is not None and current_turn.get("ended_at") is None:
+        session["gaps"].append({"kind": "open_turn", "line": current_turn.get("line")})
+    for record_type, count in sorted(unknown_records.items()):
+        session["gaps"].append({"kind": "unknown_record_type", "record_type": record_type,
+                                "count": count})
     session.update({
         "turns": turns, "tool_calls": calls, "tool_calls_by_kind": _sorted_counts(tools),
         "first_edit_call": first_edit,
