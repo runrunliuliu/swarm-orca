@@ -139,6 +139,16 @@ def _inside(candidate, worktree):
     return resolved == worktree or resolved.startswith(worktree + os.sep)
 
 
+def _pi_header_cwd(path):
+    """The `cwd` of a pi session's header record, or None when it cannot be read."""
+    try:
+        with open(path, "rb") as source:
+            record = _as_dict(json.loads(source.readline()))
+    except (OSError, ValueError):
+        return None
+    return record.get("cwd")
+
+
 def _pi_candidates(root, worktree):
     wanted = {pi_slug(worktree)}
     inside_prefix = pi_slug(worktree)[:-2]  # sessions started in a subdirectory of the worktree
@@ -156,8 +166,18 @@ def _pi_candidates(root, worktree):
             inner = sorted(os.scandir(entry.path), key=lambda item: item.name)
         except OSError:
             continue
-        paths.extend(item.path for item in inner
-                     if item.is_file(follow_symlinks=False) and item.name.endswith(".jsonl"))
+        for item in inner:
+            if not item.is_file(follow_symlinks=False) or not item.name.endswith(".jsonl"):
+                continue
+            # The directory name is a slug of the starting directory, and a sibling worktree whose
+            # name extends this one ("issue-89-other") shares the prefix. The header records the
+            # actual cwd, so a prefix-only match must be confirmed there; an exact slug needs no
+            # confirmation because it can only name this worktree.
+            if entry.name != pi_slug(worktree):
+                cwd = _pi_header_cwd(item.path)
+                if cwd is None or not _inside(cwd, worktree):
+                    continue
+            paths.append(item.path)
     return paths
 
 
@@ -338,7 +358,8 @@ def _repeated_commands(calls):
             continue
         first = seen.get(key)
         seen[key] = call
-        # pi states no exit code, so `ok` is None there; a failure is left to repeated_failing_test.
+        # A known failure is `ok is False`; `ok` is None when the transcript states no exit code, and
+        # that is left to repeated_failing_test rather than read as a success here.
         if first is None or first.get("ok") is False or call.get("ok") is False:
             continue
         if call.get("kind") == "test" and first.get("kind") != "test":
@@ -346,8 +367,7 @@ def _repeated_commands(calls):
         wall = _seconds(call.get("timestamp"), first.get("timestamp"))
         outcome = "ok" if first.get("ok") is True and call.get("ok") is True else "unknown"
         repeats.append({"kind": call.get("kind"), "line": call.get("line") or 1,
-                        "command": key[:120], "wall_seconds": wall if wall is not None else 0.0,
-                        "outcome": outcome})
+                        "command": key[:120], "wall_seconds": wall, "outcome": outcome})
     return repeats
 
 
@@ -491,19 +511,23 @@ def _token_groups(sessions):
         key = (session["agent"], session["contract"], usage.get("counter_semantics"))
         group = groups.setdefault(key, {"agent": session["agent"], "contract": session["contract"],
                                         "counter_semantics": usage.get("counter_semantics"),
-                                        "known": False, "sessions": 0, "cost_known": usage.get("cost_known"),
+                                        "known": True, "sessions": 0, "cost_known": usage.get("cost_known"),
                                         "sums": {field: 0 for field in FIELDS},
-                                        "unknown": {field: True for field in FIELDS},
+                                        "unknown": {field: False for field in FIELDS},
                                         "cost_unknown": True})
         group["sessions"] += 1
-        if usage.get("known"):
-            group["known"] = True
+        if not usage.get("known"):
+            # One silent session makes the group's sum unknown: a total that omits it would read as
+            # the group's own total.
+            group["known"] = False
+            for field in FIELDS:
+                group["unknown"][field] = True
+        else:
             for field in FIELDS:
                 value = usage.get(field)
                 if value is None:
                     group["unknown"][field] = True
                 else:
-                    group["unknown"][field] = False
                     group["sums"][field] += value
         if usage.get("cost_known") is not None:
             group["cost_unknown"] = False

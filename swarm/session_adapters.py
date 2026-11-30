@@ -101,7 +101,7 @@ def parse_pi(path, issue=None):
         if role == "toolResult":
             results += 1
             call = _as_dict(message.get("toolResult"))
-            code = _exit_code(_content_texts(message.get("content")))
+            code = _exit_code(" ".join(_content_texts(message.get("content"))))
             verdicts += code is not None
             if call.get("toolCallId") or message.get("toolCallId"):
                 for entry in reversed(calls):

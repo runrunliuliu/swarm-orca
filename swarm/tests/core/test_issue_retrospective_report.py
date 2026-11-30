@@ -373,10 +373,10 @@ class SkillContractTests(unittest.TestCase):
 
     def test_method_file_covers_the_analysis_not_just_the_format(self):
         method = (SKILL / "method.md").read_text(encoding="utf-8")
-        for heading in ("## 1. 五步流程", "## 2. 九维判据", "## 3. 切片阅读规则",
+        for heading in ("## 1. 五步流程", "## 2. 十维判据", "## 3. 切片阅读规则",
                         "## 4. 影响门槛与停止规则", "## 5. 实例推演", "## 6. 方法盲区"):
             self.assertIn(heading, method, heading)
-        for index in range(1, 10):
+        for index in range(1, 11):
             self.assertIn(f"### 2.{index} ", method)
         # the two instructions that make it usable on a real trace
         self.assertIn("call_id", method)

@@ -34,6 +34,26 @@ class DiscoveryAndIntentTests(unittest.TestCase):
         ids = sorted(session["session_id"] for session in facts["sessions"])
         self.assertEqual(ids, ["pi-1", "pi-2"])
 
+    def test_pi_sibling_worktree_sharing_the_slug_prefix_is_not_admitted(self):
+        # `issue-89-other` slugs to `--...-issue-89-other--`, which starts with this worktree's
+        # `--...-issue-89-` prefix. The header cwd, not the directory name, decides membership.
+        sibling = "/scratch/workspaces/swarm-orca/issue-89-other"
+        write_jsonl(self.base / "pi" / retrospective.pi_slug(sibling) / "s.jsonl",
+                    pi_session(session_id="pi-sibling", cwd=sibling))
+        self.assertEqual(self.facts()["sessions"], [])
+
+    def test_token_group_is_unknown_when_one_session_reports_no_usage(self):
+        write_jsonl(self.base / "pi" / retrospective.pi_slug(WORKTREE) / "a.jsonl",
+                    pi_session(session_id="pi-1"))
+        write_jsonl(self.base / "pi" / retrospective.pi_slug(WORKTREE) / "b.jsonl",
+                    pi_session(session_id="pi-2", with_usage=False))
+        groups = self.facts()["token_usage_groups"]
+        self.assertEqual(len(groups), 1)
+        group = groups[0]
+        self.assertEqual((group["agent"], group["sessions"], group["known"]), ("pi", 2, False))
+        self.assertIsNone(group["total_tokens"])
+        self.assertIsNone(group["input"])
+
     def test_subagent_in_subdirectory_is_found_through_roots(self):
         write_jsonl(self.base / "trae" / "2026" / "11" / "29" / "rollout-1.jsonl",
                     rollout(cwd=WORKTREE + "/swarm", thread_source="subagent", parent="P"))

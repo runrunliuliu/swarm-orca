@@ -55,7 +55,7 @@ here and keep the heading.
 - <pointer or metric that could not be produced, and what would be needed>
 - Unimplemented rules that matter for this task: <e.g. `unnecessary_full_suite` is not computed; the
   test-cost part of this report is therefore unverified>
-- Blind rules: <copy `completeness.blind_rules`, e.g. a `pi` session whose tool results state no exit
+- Blind rules: <copy `completeness.blind_rules`, e.g. a session whose tool results state no exit
   code, so `consecutive_tool_error` and `repeated_failing_test` cannot fire — write `none` only when
   the list is empty>
 

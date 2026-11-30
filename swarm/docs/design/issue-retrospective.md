@@ -164,7 +164,7 @@ python3 session_retrospective.py --worktree <worktree> --root trae=<store> --age
 
 **M1 S1 已实现的规则**（其余按表后续补齐，未实现的不得在报告里写成“无异常”）：`turn_duration_outlier`、`idle_gap_gt_120s`、`consecutive_tool_error`、`repeated_failing_test`、`edit_thrashing`，以及 `method.md` 依赖的两条——`test_repeat_without_edit`（同一测试命令无 `edit` 重跑；把 `| tail`/`| grep` 这类输出管道归一化后比较，实测正是这个形状）与 `duplicate_command_without_edit`（非测试命令的同样重跑）。重跑命中不等于浪费：brief 要求抓归档证据的重跑由分析者按 `method.md` 第 4 步剔除。以及 `inter_session_gap_gt_60s`（同一 worktree 两次会话之间的空档；它不是浪费，但「谁启动了后一个会话」在 transcript 里查不到，所以必须有指针）。未实现：`blind_symbol_search`、`redundant_read`、`search_guard_refused`、`observation_timeout`、`protocol_gate_bounce`、`workspace_trust_stall`、`abandoned_file_edits`、`unnecessary_full_suite`。
 
-**能力边界要显式记录**：`completeness.blind_rules` 列出因数据缺失而**无法触发**的规则（例如 `pi` 的 34 条工具结果不带退出码 → `consecutive_tool_error` / `repeated_failing_test` 结构性失明）。它是能力限制，不是会话缺陷，所以不降低 verdict；但没有它，「错误一节为空」就无法区分「没出错」与「读不到」。
+**能力边界要显式记录**：`completeness.blind_rules` 列出因数据缺失而**无法触发**的规则（例如某次 `pi` 会话的 34 条工具结果正文都没有退出码 → `consecutive_tool_error` / `repeated_failing_test` 结构性失明）。它是能力限制，不是会话缺陷，所以不降低 verdict；但没有它，「错误一节为空」就无法区分「没出错」与「读不到」。
 
 | 维度 | 确定性统计指标 | 自动生成切片指针的触发规则（`trigger_rule`） |
 | :--- | :--- | :--- |
@@ -334,7 +334,7 @@ python3 session_retrospective.py --worktree <worktree> --root trae=<store> --age
 
 | 阶段 | 交付物 | 验收标准 |
 | :--- | :--- | :--- |
-| **M1：三类 Worker Agent 归一化与事实提取器**（+ `agy` 薄适配） | `session_records.py` / `session_taxonomy.py` / `session_adapters.py` / `session_retrospective.py` + 4 个测试模块 | **S1 已完成**：`trae` / `pi` / `codex-ark` 三适配器、Completeness Gate（含意图匹配）、工具二次分类、Token 分组（含 `cost_known` / `counter_semantics`）、5 条切片规则；离线用例 26 个。已用真实已结束 Issue 试跑并复现 §4.2 的口径（同一会话 770,773 / 680,567 tokens，与手工核算一致）。S2 再做 `agy`（含 `truncated_fields` 双文件回补）。 |
+| **M1：三类 Worker Agent 归一化与事实提取器**（+ `agy` 薄适配） | `session_records.py` / `session_taxonomy.py` / `session_adapters.py` / `session_retrospective.py` + 4 个测试模块 | **S1 已完成**：`trae` / `pi` / `codex-ark` 三适配器、Completeness Gate（含意图匹配）、工具二次分类、Token 分组（含 `cost_known` / `counter_semantics`）、5 条切片规则；离线用例 26 个。已用真实已结束 Issue 试跑并复现 §4.2 的口径（同一会话 770,773 / 680,567 tokens，与手工核算一致）。S2 已完成 `agy` 薄适配（`truncated_fields` 双文件回补，workspace 只经 `history.jsonl` 的 `conversationId` 绑定）。 |
 | **M2：只读复盘 Skill（契约 + 方法）与模板** | `skills/issue-retrospective/SKILL.md` + `method.md` + `report-template.md` + `issue_retrospective_report.py` + `tests/core/test_issue_retrospective_report.py`（已登记 `DOC_ONLY_TESTS` / `PATH_MAP`） | **已完成**：契约测试固定必需章节、只读权限声明与禁自动应用；校验器覆盖 §7 的 8 条（省略即拒、facts 摘要绑定、token 分组必填、`prefix_sha256` 必填且行号不越界、dimension↔category 配对、拒绝 `NaN`、时间戳接受 `+HH:MM`、空模板过不了），44 个离线用例。首轮 `agy` 独立评审提出 14 条，逐条处理后剩 1 条按设计拒绝（见提交说明）。 |
 | **M3：入口注册与真实历史 Issue 试跑** | 更新根 `AGENTS.md`、`AGENTS.md`（控制平面）、`README.md` 与 `docs/entry-paths.md`；用已归档真实 Issue 做端到端只读复盘试跑 | `publish_control_plane.py` 死链检查（`source-layout-link`）与离线回归通过；在私有归档产出首份经读回 SHA256 校验的真实复盘报告 |
 

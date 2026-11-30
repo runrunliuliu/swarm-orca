@@ -119,7 +119,7 @@ The JSON has a fixed shape. Every key below is required; omitting one is an erro
     {
       "id": "F-01",
       "title": "<one line: the cause>",
-      "dimension": "system_defect|swarm_roi|orientation_tax|thrashing|verification",
+      "dimension": "system_defect|swarm_roi|orientation_tax|thrashing|verification|authority_provenance",
       "category": "<one of that dimension's categories>",
       "severity": "low|medium|high|critical",
       "root_cause": "<one sentence a fix can address>",

@@ -139,8 +139,16 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(len(session["turns"]), 1)
         self.assertEqual(session["turns"][0]["duration_s"], 59.0)
         self.assertEqual(session["tool_calls_by_kind"], {"search": 1})
-        self.assertIs(session["tool_calls"][0]["ok"], None)  # pi output states no exit code
+        self.assertIs(session["tool_calls"][0]["ok"], None)  # this fixture's output states no exit code
         self.assertEqual(session["gaps"], [])
+
+    def test_pi_parses_the_exit_code_from_a_tool_result(self):
+        path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "fail.jsonl",
+                           pi_session(tool_output="Process exited with code 1"))
+        session = adapters.parse_pi(str(path))
+        self.assertEqual(session["exit_code_coverage"], {"results": 1, "with_verdict": 1})
+        self.assertEqual(session["tool_calls"][0]["exit_code"], 1)
+        self.assertIs(session["tool_calls"][0]["ok"], False)
 
     def test_a_session_without_verdicts_reports_blind_rules(self):
         path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "blind.jsonl",

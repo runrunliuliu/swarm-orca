@@ -12,7 +12,7 @@
 4. **判是否 brief 要求**：输入三元组事实、Issue 正文与调用方 brief，剥离契约、门禁与人工指令强制要求的动作，输出净冗余 `turns` 与 `wall_seconds`。
 5. **归因定级**：输入净冗余与同根因症状，合并同因项、按 §4 门槛定 `severity` 并映射闭合 `dimension`/`category`（无匹配项则记入 `Gaps`），输出 `findings`。
 
-## 2. 九维判据
+## 2. 十维判据
 
 ### 2.1 意图与交付对齐
 - **看什么**：读调用方 brief、Issue 正文、`sessions[0]` 首条输入记录，对比 `git -C <wt> diff --stat <pinnedSha>..HEAD` 的变更文件集。
@@ -62,17 +62,17 @@
 - **别误判**：按流程强制拉起独立只读评审会话核验交付物，即便评审会话 `0` 行代码产出也是合规隔离要求。
 - **对应 category**：小改动拆多会话记 `swarm_roi` / `over_swarmed`；大跨度串行硬扛记 `swarm_roi` / `under_swarmed`；派发 brief 丢上下文记 `swarm_roi` / `brief_distortion`。
 
-### 2.10 授权与交接来源
-- **看什么**：读 `anomaly_pointers` 的 `inter_session_gap_gt_60s`（同一 worktree 两次会话之间的空档），两侧会话的首条 user 文本里的 brief 约束，以及会话内出现的越界动作（合并、关单、部署、归档、跨仓写）。
-- **怎么判**：后一个会话执行了前一个会话 brief 明确禁止的动作（如实施 brief 写「不合并、不关闭 issue」，交付会话却 `gh pr merge` + `gh issue close`），且 facts 或切片里没有任何授权记录；或两次会话之间 > 60 s 且无人/无账本说明谁启动的后者。
-- **别误判**：brief 之间可以不同授权——交付会话的 brief 若写明允许合并，就不算越界；`inter_session_gap` 本身不是浪费（可能是人不在或等待审批），**只有「动作超出可查授权」或「授权记录缺失」才立案**。
-- **对应 category**：超出授权记 `authority_provenance` / `unauthorized_action`；动作合理但查不到谁批准记 `missing_authorization_record`；空档本身查不到发起者记 `handoff_provenance_gap`。
-
 ### 2.9 轨迹可信度
 - **看什么**：读 `completeness.verdict`、`completeness.gaps`、`completeness.excluded_sessions` 及单模式是否存在 Run 账本。
 - **怎么判**：`verdict` 为 `partial` 或 `gaps` 非空（如 `open_turn`、`malformed_line`、缺会话存储），即判定总量指标仅为下界（漏 1 个会话即可掩盖主要耗时，`0` 容忍软化为 `complete`）。
 - **别误判**：`excluded_sessions` 按路径或时间窗剔除同机无关议题会话，属于正常过滤，不等于本任务漏采。
 - **对应 category**：缺口原样抄入 `## 2. Completeness` 与 `## 5. Gaps`；仅当采集链路本身有可定位漏记缺陷时，额外立 `system_defect` / `observability_gap`。
+
+### 2.10 授权与交接来源
+- **看什么**：读 `anomaly_pointers` 的 `inter_session_gap_gt_60s`（同一 worktree 两次会话之间的空档），两侧会话的首条 user 文本里的 brief 约束，以及会话内出现的越界动作（合并、关单、部署、归档、跨仓写）。
+- **怎么判**：后一个会话执行了前一个会话 brief 明确禁止的动作（如实施 brief 写「不合并、不关闭 issue」，交付会话却 `gh pr merge` + `gh issue close`），且 facts 或切片里没有任何授权记录；或两次会话之间 > 60 s 且无人/无账本说明谁启动的后者。
+- **别误判**：brief 之间可以不同授权——交付会话的 brief 若写明允许合并，就不算越界；`inter_session_gap` 本身不是浪费（可能是人不在或等待审批），**只有「动作超出可查授权」或「授权记录缺失」才立案**。
+- **对应 category**：超出授权记 `authority_provenance` / `unauthorized_action`；动作合理但查不到谁批准记 `missing_authorization_record`；空档本身查不到发起者记 `handoff_provenance_gap`。
 
 ## 3. 切片阅读规则
 

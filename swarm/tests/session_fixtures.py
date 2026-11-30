@@ -19,7 +19,8 @@ def write_jsonl(path, records):
     return path
 
 
-def pi_session(*, session_id="pi-1", cwd=WORKTREE, with_usage=True, broken_link=False):
+def pi_session(*, session_id="pi-1", cwd=WORKTREE, with_usage=True, broken_link=False,
+               tool_output="ok"):
     records = [{"type": "session", "version": 3, "id": session_id, "timestamp": iso(1000),
                 "cwd": cwd}]
     records.append({"type": "message", "id": "u1", "parentId": None, "timestamp": iso(1001),
@@ -36,7 +37,7 @@ def pi_session(*, session_id="pi-1", cwd=WORKTREE, with_usage=True, broken_link=
     records.append({"type": "message", "id": "t1", "parentId": "zz-broken" if broken_link else "a1",
                     "timestamp": iso(1061),
                     "message": {"role": "toolResult", "toolCallId": "call-1", "toolName": "bash",
-                                "content": [{"type": "text", "text": "ok"}]}})
+                                "content": [{"type": "text", "text": tool_output}]}})
     return records
 
 
