@@ -333,8 +333,11 @@ def parse_pi(path, issue=None):
                 continue
             canonical = classify_tool(part.get("name"), _json_arg(part.get("arguments")))
             tools[canonical] = tools.get(canonical, 0) + 1
+            argument = _json_arg(part.get("arguments"))
             calls.append({"line": index, "index": len(calls) + 1, "kind": canonical,
                           "name": part.get("name"), "call_id": part.get("id"),
+                          "command": _command_key(argument.get("command") or argument.get("cmd")),
+                          "timestamp": _iso(record.get("timestamp")),
                           "exit_code": None, "ok": None})
             if canonical == "edit" and first_edit is None:
                 first_edit = len(calls)
@@ -480,11 +483,14 @@ def parse_codex_rollout(path, agent, issue=None):
             # Codex Ark's scripted tool channel (`exec`, `SendMessage`, ...): 4k+ records in one
             # corpus. Reading only `function_call` silently drops that traffic.
             inner_calls = _custom_call_kinds(payload.get("name"), payload.get("input"))
+            inner_commands = _custom_call_commands(payload.get("input"))
             for position, (inner_name, canonical) in enumerate(inner_calls):
                 tools[canonical] = tools.get(canonical, 0) + 1
                 calls.append({"line": index, "index": len(calls) + 1, "kind": canonical,
                               "name": inner_name,
                               "call_id": (payload.get("call_id") or payload.get("id")) if position == 0 else None,
+                              "command": inner_commands[position] if position < len(inner_commands) else None,
+                              "timestamp": _iso(record.get("timestamp")),
                               "exit_code": None, "ok": None})
                 if canonical == "edit" and first_edit is None:
                     first_edit = len(calls)
@@ -497,8 +503,11 @@ def parse_codex_rollout(path, agent, issue=None):
         elif stream == ("response_item", "function_call"):
             canonical = classify_tool(payload.get("name"), _json_arg(payload.get("arguments")))
             tools[canonical] = tools.get(canonical, 0) + 1
+            argument = _json_arg(payload.get("arguments"))
             call = {"line": index, "index": len(calls) + 1, "kind": canonical,
                     "name": payload.get("name"), "call_id": payload.get("call_id") or payload.get("id"),
+                    "command": _command_key(argument.get("command") or argument.get("cmd")),
+                    "timestamp": _iso(record.get("timestamp")),
                     "exit_code": None, "ok": None}
             calls.append(call)
             if canonical == "edit" and first_edit is None:
@@ -548,6 +557,33 @@ def parse_codex_rollout(path, agent, issue=None):
 
 TOOLS_CALL = re.compile(r"tools\.([A-Za-z_][A-Za-z0-9_]*)\(")
 CMD_IN_TEXT = re.compile(r'"cmd"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def _command_key(command):
+    """Normalise a shell command so the same work maps to the same key: drop `cd` prefixes, collapse
+    whitespace. The preview is kept on the call (truncated) as evidence, the key only for grouping."""
+    if not isinstance(command, str) or not command.strip():
+        return None
+    text = re.sub(r"\s+", " ", command).strip()
+    text = re.sub(r"^(?:cd \S+ && )+", "", text)
+    # The same test run is the same work even when the output filter changed: in the measured case the
+    # second run differed only by `| tail -8` vs `| grep -E "^(OK"`, because the first output was
+    # truncated. Keep the invocation, drop its plumbing - but only for runners, so two greps with
+    # different patterns stay two different commands.
+    runner = (text.split("|")[0].split(";")[0].strip())
+    if any(hint in runner for hint in TEST_HINTS) or runner.split()[:1] and runner.split()[0] in ("pytest", "vitest"):
+        return runner[:400]
+    return text[:400]
+
+
+def _custom_call_commands(text):
+    text = text if isinstance(text, str) else ""
+    found = []
+    for match in TOOLS_CALL.finditer(text):
+        command = CMD_IN_TEXT.search(text[match.end():match.end() + 600])
+        found.append(_command_key(command.group(1).encode().decode("unicode_escape", "ignore"))
+                     if command else None)
+    return found
 
 
 def _custom_call_kinds(name, text):
@@ -773,6 +809,13 @@ def anomaly_pointers(sessions, thresholds=None):
                     pointer(session, "edit_thrashing",
                             "edit -> failing test -> edit on the same session", call.get("line") or 1)
                     break
+        for repeat in _repeated_commands(calls):
+            rule = ("test_repeat_without_edit" if repeat["kind"] == "test"
+                    else "duplicate_command_without_edit")
+            pointer(session, rule,
+                    f"`{repeat['command']}` ran twice with no edit in between "
+                    f"(outcome: {repeat['outcome']})", repeat["line"],
+                    {"measured_waste": {"turns": 1, "wall_seconds": repeat["wall_seconds"]}})
         test_calls = [call for call in calls if call.get("kind") == "test"]
         for previous, current in zip(test_calls, test_calls[1:]):
             if previous.get("ok") is False and current.get("ok") is False:
@@ -790,6 +833,37 @@ def anomaly_pointers(sessions, thresholds=None):
                         f"subagent finished {gap}s before the parent recorded anything", line or 1,
                         {"measured_waste": {"turns": 0, "wall_seconds": gap}})
     return sorted(pointers, key=lambda item: (item["agent"], item["path"], item["line_start"], item["trigger_rule"]))
+
+
+def _repeated_commands(calls):
+    """The second run of an identical command with no edit in between.
+
+    Not every hit is waste - a brief can require a re-run to capture archive evidence - so this emits
+    a pointer and the analyst strips the mandated ones (method.md step 4). A failing test is left to
+    `repeated_failing_test`, which says something different: the failure was not understood.
+    """
+    seen = {}
+    repeats = []
+    for call in calls:
+        if call.get("kind") == "edit" and call.get("ok") is not False:
+            seen.clear()
+            continue
+        key = call.get("command")
+        if not key:
+            continue
+        first = seen.get(key)
+        seen[key] = call
+        # pi states no exit code, so `ok` is None there; a failure is left to repeated_failing_test.
+        if first is None or first.get("ok") is False or call.get("ok") is False:
+            continue
+        if call.get("kind") == "test" and first.get("kind") != "test":
+            continue
+        wall = _seconds(call.get("timestamp"), first.get("timestamp"))
+        outcome = "ok" if first.get("ok") is True and call.get("ok") is True else "unknown"
+        repeats.append({"kind": call.get("kind"), "line": call.get("line") or 1,
+                        "command": key[:120], "wall_seconds": wall if wall is not None else 0.0,
+                        "outcome": outcome})
+    return repeats
 
 
 def _edit_test_edit(calls, start):

@@ -121,6 +121,34 @@ def rollout(*, agent="trae", session_id="S", cwd=WORKTREE, roots=None, thread_so
     return records
 
 
+def rollout_calls(calls, *, session_id="S", duration_ms=200000):
+    """One turn whose tool calls are given as (name, command, exit_code)."""
+    records = [{"timestamp": iso(1000), "ordinal": 0, "type": "session_meta",
+                "payload": {"session_id": session_id, "id": session_id, "cwd": WORKTREE,
+                            "runtime_workspace_roots": [WORKTREE], "originator": "traex-tui",
+                            "thread_source": "user", "source": "cli"}},
+               {"timestamp": iso(1001), "ordinal": 1, "type": "event_msg",
+                "payload": {"type": "task_started", "turn_id": "T", "started_at": 1001}}]
+    ordinal = 2
+    for position, (name, command, code) in enumerate(calls):
+        call_id = f"c{position}"
+        records.append({"timestamp": iso(1002 + position), "ordinal": ordinal,
+                        "type": "response_item",
+                        "payload": {"type": "function_call", "name": name, "call_id": call_id,
+                                    "arguments": json.dumps({"command": command})}})
+        ordinal += 1
+        records.append({"timestamp": iso(1002 + position), "ordinal": ordinal,
+                        "type": "response_item",
+                        "payload": {"type": "function_call_output", "call_id": call_id,
+                                    "output": f"Process exited with code {code}"}})
+        ordinal += 1
+    records.append({"timestamp": iso(1001 + duration_ms // 1000), "ordinal": ordinal,
+                    "type": "event_msg",
+                    "payload": {"type": "task_complete", "turn_id": "T", "duration_ms": duration_ms,
+                                "completed_at": 1001 + duration_ms // 1000}})
+    return records
+
+
 class ToolTaxonomyTests(unittest.TestCase):
     """The taxonomy has to survive two real surprises: capitalised names and shell plumbing."""
 
@@ -415,6 +443,37 @@ class PointerTests(unittest.TestCase):
         pointer = next(item for item in facts["anomaly_pointers"]
                        if item["trigger_rule"] == "idle_gap_gt_120s")
         self.assertGreaterEqual(pointer["measured_waste"]["wall_seconds"], 120)
+
+    def test_repeated_test_run_is_a_pointer_even_when_the_output_filter_changed(self):
+        # The measured #89 shape: the same module twice, differing only by `| tail -8` vs `| grep`.
+        records = rollout_calls([
+            ("Bash", "cd /x && PYTHONPATH=.:tests python3 -m unittest publish.test_x 2>&1 | tail -8", 0),
+            ("Bash", "cd /x && PYTHONPATH=.:tests python3 -m unittest publish.test_x 2>&1 | grep OK", 0),
+        ])
+        path = write_jsonl(self.base / "trae" / "2026" / "11" / "29" / "rollout-7.jsonl", records)
+        session = retrospective.parse_codex_rollout(str(path), "trae")
+        repeats = [item for item in retrospective.anomaly_pointers([session])
+                   if item["trigger_rule"] == "test_repeat_without_edit"]
+        self.assertEqual(len(repeats), 1)
+        self.assertEqual(repeats[0]["line_start"], 5)  # the second call, after the first result
+        self.assertGreaterEqual(repeats[0]["measured_waste"]["turns"], 1)
+
+    def test_repeated_non_test_command_gets_its_own_rule(self):
+        records = rollout_calls([("Bash", "grep -rn foo .", 0), ("Bash", "grep -rn foo .", 0)])
+        path = write_jsonl(self.base / "trae" / "2026" / "11" / "29" / "rollout-8.jsonl", records)
+        session = retrospective.parse_codex_rollout(str(path), "trae")
+        rules = {item["trigger_rule"] for item in retrospective.anomaly_pointers([session])}
+        self.assertIn("duplicate_command_without_edit", rules)
+        self.assertNotIn("test_repeat_without_edit", rules)
+
+    def test_an_edit_between_runs_clears_the_repeat(self):
+        records = rollout_calls([("Bash", "tests/run_blast.sh --range main", 0),
+                                 ("Edit", "/x", 0),
+                                 ("Bash", "tests/run_blast.sh --range main", 0)])
+        path = write_jsonl(self.base / "trae" / "2026" / "11" / "29" / "rollout-9.jsonl", records)
+        session = retrospective.parse_codex_rollout(str(path), "trae")
+        rules = {item["trigger_rule"] for item in retrospective.anomaly_pointers([session])}
+        self.assertNotIn("test_repeat_without_edit", rules)
 
     def test_consecutive_failures_and_repeated_failing_test(self):
         records = rollout()
