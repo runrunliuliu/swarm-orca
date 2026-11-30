@@ -1,0 +1,276 @@
+"""Report contract: copied numbers, resolving evidence, and a skill that cannot apply itself.
+
+The validator exists because the report is written by a model. Everything checkable mechanically is
+checked here; what cannot be checked (is the root cause right?) is out of scope on purpose.
+"""
+
+import contextlib
+import hashlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import issue_retrospective_report as reports
+
+SKILL = Path(__file__).resolve().parents[2] / "skills" / "issue-retrospective"
+
+MARKDOWN = """# Retrospective
+
+## 1. Outcome
+- Delivered.
+
+## 2. Completeness
+- Verdict: complete. This report is read-only.
+
+## 3. Metrics
+- 1 session, 1 turn.
+
+## 4. Findings
+No findings — the facts supported none.
+
+## 5. Gaps
+- none
+
+## 6. Not applied
+- Nothing was applied.
+"""
+
+
+def line_sha(lines, count):
+    digest = hashlib.sha256()
+    for index, line in enumerate(lines, 1):
+        if index > count:
+            break
+        digest.update(line)
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+class ReportCase(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.base = Path(scratch.name)
+        self.transcript = self.base / "session.jsonl"
+        self.transcript.write_text('{"a": 1}\n{"b": 2}\n{"c": 3}\n', encoding="utf-8")
+        self.lines = self.transcript.read_bytes().splitlines()
+        self.facts = {
+            "schema_version": 1,
+            "issue": "#123",
+            "worktree": "/scratch/wt",
+            "completeness": {"verdict": "complete", "gaps": [], "excluded_sessions": []},
+            "summary_metrics": {"sessions_count": 1, "total_turns": 1,
+                                "canonical_tool_calls": {"read": 2, "edit": 1},
+                                "agents_involved": ["pi"]},
+            "token_usage_groups": [{"agent": "pi", "contract": "pi-transcript-v3", "known": True,
+                                    "counter_semantics": "per_response_delta", "total_tokens": 125,
+                                    "sessions": 1, "cost_known": False}],
+            "sessions": [{"agent": "pi", "session_id": "S1", "path": str(self.transcript),
+                          "sha256": line_sha(self.lines, 3), "thread_source": "user"}],
+        }
+        self.report = {
+            "schema_version": 1,
+            "issue": "#123",
+            "generated_at": "2026-11-30T06:00:00Z",
+            "facts": {"path": "issue-facts.json", "sha256": "0" * 64},
+            "completeness": {"verdict": "complete", "gaps": []},
+            "summary_metrics": {"sessions_count": 1, "total_turns": 1,
+                                "canonical_tool_calls": {"read": 2, "edit": 1}},
+            "token_usage_groups": self.facts["token_usage_groups"],
+            "findings": [],
+            "not_applied": True,
+        }
+
+    def finding(self, **overrides):
+        finding = {
+            "id": "F-01",
+            "dimension": "system_defect",
+            "category": "protocol_friction",
+            "severity": "high",
+            "title": "bare sync stalls the archive check",
+            "evidence_pointers": [{"agent": "pi", "session_id": "S1",
+                                   "path": str(self.transcript), "sha256": line_sha(self.lines, 3),
+                                   "line_start": 2, "line_end": 2,
+                                   "prefix_sha256": line_sha(self.lines, 2)}],
+            "measured_waste": {"turns": 1, "wall_seconds": 30},
+            "proposal": {"target_path": "swarm/AGENTS.md",
+                         "change_summary": "say read-back is read-only",
+                         "verification_metric": "bare sync calls: 0"},
+        }
+        finding.update(overrides)
+        return finding
+
+    def errors(self, report=None, facts=None):
+        return [item["code"] for item in reports.validate(
+            facts or self.facts, report or self.report, transcript_reader=lambda path: self.lines)]
+
+
+class EnvelopeTests(ReportCase):
+    def test_valid_report_has_no_errors(self):
+        self.assertEqual(self.errors(), [])
+
+    def test_report_must_not_claim_it_applied_anything(self):
+        report = dict(self.report, not_applied=False)
+        self.assertIn("not_applied", self.errors(report))
+
+    def test_forbidden_fields_are_refused(self):
+        report = dict(self.report, commits=["abc"])
+        self.assertIn("forbidden_field", self.errors(report))
+
+    def test_schema_version_is_checked(self):
+        self.assertIn("schema_version", self.errors(dict(self.report, schema_version=2)))
+
+
+class CopiedNumberTests(ReportCase):
+    def test_a_softened_verdict_is_refused(self):
+        facts = dict(self.facts, completeness={"verdict": "partial", "gaps": [{"kind": "malformed_line"}],
+                                               "excluded_sessions": []})
+        self.assertIn("verdict_mismatch", self.errors(facts=facts))
+
+    def test_partial_verdict_must_copy_the_gaps(self):
+        facts = dict(self.facts, completeness={"verdict": "partial", "gaps": [{"kind": "open_turn"}],
+                                               "excluded_sessions": []})
+        report = dict(self.report, completeness={"verdict": "partial", "gaps": []})
+        self.assertIn("gaps_mismatch", self.errors(report, facts))
+
+    def test_a_remembered_metric_is_refused(self):
+        report = dict(self.report, summary_metrics={"sessions_count": 3, "total_turns": 1,
+                                                    "canonical_tool_calls": {"read": 2, "edit": 1}})
+        self.assertIn("metric_mismatch", self.errors(report))
+
+    def test_token_groups_must_be_copied(self):
+        report = dict(self.report, token_usage_groups=[{"agent": "pi", "known": True, "total_tokens": 800000}])
+        self.assertIn("tokens_mismatch", self.errors(report))
+
+
+class FindingTests(ReportCase):
+    def test_a_supported_finding_passes(self):
+        self.assertEqual(self.errors(dict(self.report, findings=[self.finding()])), [])
+
+    def test_finding_without_evidence_is_refused(self):
+        report = dict(self.report, findings=[self.finding(evidence_pointers=[])])
+        self.assertIn("evidence_missing", self.errors(report))
+
+    def test_pointer_must_resolve_to_a_facts_session(self):
+        bad = self.finding()
+        bad["evidence_pointers"][0]["session_id"] = "other"
+        self.assertIn("pointer_unresolved", self.errors(dict(self.report, findings=[bad])))
+
+    def test_pointer_sha_must_match_the_facts(self):
+        bad = self.finding()
+        bad["evidence_pointers"][0]["sha256"] = "f" * 64
+        self.assertIn("pointer_sha", self.errors(dict(self.report, findings=[bad])))
+
+    def test_pointer_prefix_is_recomputed_from_the_file(self):
+        bad = self.finding()
+        bad["evidence_pointers"][0]["prefix_sha256"] = "f" * 64
+        self.assertIn("pointer_prefix", self.errors(dict(self.report, findings=[bad])))
+
+    def test_waste_and_proposal_are_mandatory(self):
+        codes = self.errors(dict(self.report, findings=[self.finding(measured_waste=None)]))
+        self.assertIn("waste_missing", codes)
+        bad = self.finding()
+        bad["proposal"]["verification_metric"] = "make it faster"
+        self.assertIn("proposal_metric_not_countable",
+                      self.errors(dict(self.report, findings=[bad])))
+
+    def test_absolute_target_path_is_refused(self):
+        bad = self.finding()
+        bad["proposal"]["target_path"] = "/etc/passwd"
+        self.assertIn("proposal_target", self.errors(dict(self.report, findings=[bad])))
+
+    def test_closed_vocabularies(self):
+        codes = self.errors(dict(self.report, findings=[self.finding(category="vibes")]))
+        self.assertIn("finding_category", codes)
+
+    def test_duplicate_ids_are_refused(self):
+        codes = self.errors(dict(self.report, findings=[self.finding(), self.finding()]))
+        self.assertIn("finding_id_duplicate", codes)
+
+
+class MarkdownTests(unittest.TestCase):
+    def test_template_has_every_required_section(self):
+        template = (SKILL / "report-template.md").read_text(encoding="utf-8")
+        for section in reports.REQUIRED_SECTIONS:
+            self.assertIn(section, template, section)
+
+    def test_missing_section_is_reported(self):
+        broken = MARKDOWN.replace("## 5. Gaps\n- none\n", "")
+        self.assertIn("markdown_section", [item["code"] for item in reports.validate_markdown(broken)])
+
+    def test_read_only_statement_is_required(self):
+        broken = MARKDOWN.replace("This report is read-only.", "Nothing here.")
+        self.assertIn("markdown_readonly", [item["code"] for item in reports.validate_markdown(broken)])
+
+
+class SkillContractTests(unittest.TestCase):
+    def test_front_matter_names_the_skill(self):
+        text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("---\nname: issue-retrospective\n"))
+        self.assertIn("Never edits code, never files issues", text)
+
+    def test_skill_states_the_read_only_and_no_auto_apply_rules(self):
+        text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        for phrase in ("Read-only.", "No auto-apply.", "Facts are copied", "Unknowns stay unknown"):
+            self.assertIn(phrase, text)
+        for phrase in ("do not stage, commit, push", "do not create or close issues",
+                       "do not run `orca worktree archive`"):
+            self.assertIn(phrase, text)  # named as forbidden, not as a step
+
+    def test_skill_points_at_the_validator(self):
+        text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("issue_retrospective_report.py", text)
+        self.assertIn("--facts", text)
+
+
+class CliTests(ReportCase):
+    def write(self, name, payload):
+        path = self.base / name
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = reports.main(list(args))
+        return code, out.getvalue()
+
+    def test_cli_accepts_a_valid_pair(self):
+        facts = self.write("facts.json", self.facts)
+        self.report["facts"]["sha256"] = reports.file_sha256(str(facts))
+        report = self.write("report.json", self.report)
+        markdown = self.base / "report.md"
+        markdown.write_text(MARKDOWN, encoding="utf-8")
+        code, out = self.run_cli("--facts", str(facts), "--report", str(report),
+                                 "--markdown", str(markdown))
+        self.assertEqual(code, 0, out)
+
+    def test_cli_rejects_a_report_bound_to_other_facts(self):
+        facts = self.write("facts.json", self.facts)
+        report = self.write("report.json", self.report)  # sha stays "0"*64
+        code, out = self.run_cli("--facts", str(facts), "--report", str(report))
+        self.assertEqual(code, 1)
+        self.assertIn("facts_sha", out)
+
+    def test_cli_requires_an_explicit_no_findings_statement(self):
+        facts = self.write("facts.json", self.facts)
+        self.report["facts"]["sha256"] = reports.file_sha256(str(facts))
+        report = self.write("report.json", self.report)
+        markdown = self.base / "report.md"
+        markdown.write_text(MARKDOWN.replace("No findings — the facts supported none.", ""),
+                            encoding="utf-8")
+        code, out = self.run_cli("--facts", str(facts), "--report", str(report),
+                                 "--markdown", str(markdown))
+        self.assertEqual(code, 1)
+        self.assertIn("markdown_no_findings", out)
+
+    def test_cli_usage_error_for_missing_files(self):
+        code, _ = self.run_cli("--facts", str(self.base / "nope.json"),
+                               "--report", str(self.base / "nope2.json"))
+        self.assertEqual(code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

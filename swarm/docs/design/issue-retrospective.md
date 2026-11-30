@@ -1,6 +1,6 @@
 # Issue 级事后 Session 深度复盘 Agent（`issue-retrospective`）设计方案
 
-状态：**M1 S1 已实现**：`session_retrospective.py`（`trae` / `pi` / `codex-ark` 三适配器、完整性门禁、工具归一化、Token 分组、异常切片指针）+ `tests/core/test_session_retrospective.py`（离线合成用例）。`agy` 适配（M1 S2）、只读 Skill（M2）、入口注册与真实试跑（M3）**未做**。
+状态：**M1 S1 与 M2 已实现**。M1 S1：`session_retrospective.py`（`trae` / `pi` / `codex-ark` 三适配器、完整性门禁、工具归一化、Token 分组、异常切片指针）+ `tests/core/test_session_retrospective.py`。M2：`skills/issue-retrospective/{SKILL.md,report-template.md}` + `issue_retrospective_report.py`（`report.json` 校验器：数字必须照抄 facts、证据指针必须解析到会话与 sha、finding 四要素齐全、`not_applied` 必须为真）+ `tests/core/test_issue_retrospective_report.py`，并已登记 `tests/blast_radius.py` 的 `DOC_ONLY_TESTS` / `PATH_MAP`。**未做**：`agy` 适配（M1 S2）、入口注册与真实试跑（M3）。
 
 本文定义针对单个已结束 Issue 的跨 Agent 会话事后复盘架构、四类 Agent（`pi` / `codex-ark` / `trae` / `agy`）Transcript 归一化契约、确定性指标与异常切片规则，以及只读复盘报告 Schema。本文不授权启动 Agent、不改变现有启动或验收门禁、不授权自动修改代码或提示词；文中示例数据均为脱敏占位（`acme/repo#123`），不含真实主机、会话 ID、路径或用量。
 
@@ -211,6 +211,13 @@ python3 session_retrospective.py --worktree <worktree> --root trae=<store> --age
 
 ## 7. 报告输出与归档契约（`report.md` + `report.json`）
 
+实现：`issue_retrospective_report.py --facts <issue-facts.json> --report <report.json> --markdown <report.md>`，退出码 `0` 通过 / `1` 逐行列出问题 / `2` 用法或读取错误。它做四类机械校验，其余（根因对不对）不判断：
+
+1. **照抄而非回忆**：`summary_metrics`（至少 `sessions_count` / `total_turns` / `canonical_tool_calls`）与 `token_usage_groups` 必须与 facts 完全相等；写成“约 80 万”会被拒。
+2. **完整性不许软化**：`completeness.verdict` 必须等于 facts 的判定；`partial`/`unavailable` 还必须逐条抄 `gaps`，条数不符即拒。
+3. **证据必须可解析**：每个 `evidence_pointers` 要能在 facts 里找到同 `(agent, session_id, path)` 且 `sha256` 相同的会话，行区间合法，`prefix_sha256` 存在时按文件重算比对。
+4. **不许自动应用**：`not_applied` 必须为 `true`；`applied` / `commits` / `pull_requests` 等字段直接拒；`report.md` 必须含只读声明与全部固定章节，findings 为空时必须显式写 “No findings”。
+
 ### 7.1 强制质量门禁：无证据不立项、无指标不提优
 每条诊断发现（`Finding`）必须同时包含以下四项，缺一不可：
 1. **分类标签（`category`）**：限定于上述受控枚举词表。
@@ -319,7 +326,7 @@ python3 session_retrospective.py --worktree <worktree> --root trae=<store> --age
 | 阶段 | 交付物 | 验收标准 |
 | :--- | :--- | :--- |
 | **M1：三类 Worker Agent 归一化与事实提取器**（`agy` 在 S2） | `session_retrospective.py` + `tests/core/test_session_retrospective.py` | **S1 已完成**：`trae` / `pi` / `codex-ark` 三适配器、Completeness Gate（含意图匹配）、工具二次分类、Token 分组（含 `cost_known` / `counter_semantics`）、5 条切片规则；离线用例 26 个。已用真实已结束 Issue 试跑并复现 §4.2 的口径（同一会话 770,773 / 680,567 tokens，与手工核算一致）。S2 再做 `agy`（含 `truncated_fields` 双文件回补）。 |
-| **M2：只读复盘 Skill 与模板契约** | `skills/issue-retrospective/SKILL.md` + `report-template.md` + 路径映射测试（登记入 `tests/blast_radius.py` 的 `DOC_ONLY_TESTS` / `PATH_MAP`） | 契约测试固定必需章节、只读权限声明（禁止改代码/自动建单/自动确认）与 `report.json` 校验器。 |
+| **M2：只读复盘 Skill 与模板契约** | `skills/issue-retrospective/SKILL.md` + `report-template.md` + `issue_retrospective_report.py` + `tests/core/test_issue_retrospective_report.py`（已登记 `DOC_ONLY_TESTS` / `PATH_MAP`） | **已完成**：契约测试固定必需章节、只读权限声明与禁自动应用；校验器覆盖「照抄数字、完整性不软化、指针可解析、`not_applied` 为真、空 findings 必须显式声明」，27 个离线用例。 |
 | **M3：入口注册与真实历史 Issue 试跑** | 更新根 `AGENTS.md`、`AGENTS.md`（控制平面）、`README.md` 与 `docs/entry-paths.md`；用已归档真实 Issue 做端到端只读复盘试跑 | `publish_control_plane.py` 死链检查（`source-layout-link`）与离线回归通过；在私有归档产出首份经读回 SHA256 校验的真实复盘报告 |
 
 实现注记（M1 的实际约束）：

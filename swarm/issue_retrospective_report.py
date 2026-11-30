@@ -1,0 +1,325 @@
+"""Check a retrospective report against the facts it claims to describe.
+
+Why this exists: the report is written by a model reading ``issue-facts.json``, and the failure mode is
+not a broken link - it is a confident sentence with a number that never appeared in the facts, or a
+finding whose "evidence" points at a line range that does not contain the event. A reviewer cannot
+recount every claim, so the claims that can be checked mechanically are checked here, and the rest
+are refused outright (a finding without measured waste or a countable metric is not a finding).
+
+Two kinds of check, deliberately separated:
+
+* **Facts are copied, not remembered.** ``summary_metrics`` and ``token_usage_groups`` must equal the
+  facts file field for field. A model that "summarises" 770,773 tokens as "about 800k" fails here.
+* **Evidence must resolve.** Every pointer must name a session that exists in the facts with the same
+  ``sha256``, and a line range inside that file. The pointer's own ``prefix_sha256`` is recomputed
+  from the transcript when the file is readable.
+
+What this does not do: judge. It cannot tell whether a root cause is right, only whether the sentence
+is supported by the bytes it cites.
+
+Contract: ``validate()`` returns a list of ``{"code", "detail"}`` and never raises; the CLI exits 0
+(valid), 1 (invalid, one line per problem) or 2 (usage). Read-only: it writes nothing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+
+SCHEMA_VERSION = 1
+
+DIMENSIONS = ("system_defect", "swarm_roi", "orientation_tax", "thrashing", "verification")
+CATEGORIES = ("code_defect", "protocol_friction", "agent_adapter_gap", "observability_gap",
+              "over_swarmed", "under_swarmed", "brief_distortion", "blind_search",
+              "redundant_read", "edit_thrashing", "abandoned_edits", "unnecessary_full_suite",
+              "repeated_failure")
+SEVERITIES = ("low", "medium", "high", "critical")
+
+# The report's sections are a contract: a missing section is how "we did not look" becomes
+# indistinguishable from "nothing was there".
+REQUIRED_SECTIONS = ("## 1. Outcome", "## 2. Completeness", "## 3. Metrics", "## 4. Findings",
+                     "## 5. Gaps", "## 6. Not applied")
+NO_FINDINGS_MARKERS = ("no findings", "无 finding", "无发现")
+
+# Fields a report may not carry: this module's whole point is that nothing is applied automatically.
+FORBIDDEN_FIELDS = ("applied", "auto_applied", "auto_apply", "changes_made", "commits", "pull_requests")
+
+
+def _error(code, detail):
+    return {"code": code, "detail": detail}
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _non_empty_text(value):
+    return isinstance(value, str) and value.strip() != ""
+
+
+def validate(facts, report, *, transcript_reader=None):
+    """Return every problem in `report`, most structural first. `transcript_reader(path)` may return
+    the file's lines; when None the prefix hash is not recomputed (the CLI passes one)."""
+    errors = []
+    errors += _check_envelope(report)
+    sessions = _sessions_by_pointer_key(facts)
+    errors += _check_completeness(report, facts)
+    errors += _check_metrics(report, facts)
+    errors += _check_findings(report, sessions, transcript_reader)
+    return errors
+
+
+def _check_envelope(report):
+    errors = []
+    if not isinstance(report, dict):
+        return [_error("report_not_object", "report.json must be an object")]
+    if report.get("schema_version") != SCHEMA_VERSION:
+        errors.append(_error("schema_version", f"expected {SCHEMA_VERSION}, got {report.get('schema_version')!r}"))
+    for field in ("issue", "generated_at"):
+        if not _non_empty_text(report.get(field)):
+            errors.append(_error("missing_field", field))
+    if report.get("generated_at") and not re.fullmatch(r"\d{4}-\d{2}-\d{2}T[0-9:.]+Z", str(report["generated_at"])):
+        errors.append(_error("generated_at_format", report.get("generated_at")))
+    if report.get("not_applied") is not True:
+        errors.append(_error("not_applied", "report must state not_applied: true"))
+    for field in FORBIDDEN_FIELDS:
+        if field in report:
+            errors.append(_error("forbidden_field", field))
+    if not isinstance(report.get("findings"), list):
+        errors.append(_error("findings_not_list", "findings must be a list (possibly empty)"))
+    return errors
+
+
+def _check_completeness(report, facts):
+    stated = report.get("completeness") if isinstance(report.get("completeness"), dict) else {}
+    fact_block = facts.get("completeness") if isinstance(facts.get("completeness"), dict) else {}
+    verdict = fact_block.get("verdict")
+    if not verdict:
+        return [_error("facts_incomplete", "facts have no completeness.verdict")]
+    if stated.get("verdict") != verdict:
+        return [_error("verdict_mismatch", f"facts say {verdict!r}, report says {stated.get('verdict')!r}")]
+    fact_gaps = fact_block.get("gaps") or []
+    stated_gaps = stated.get("gaps")
+    if stated.get("verdict") != "complete":
+        if not isinstance(stated_gaps, list):
+            return [_error("gaps_missing", "a partial/unavailable verdict must list the gaps")]
+        if len(stated_gaps) != len(fact_gaps):
+            return [_error("gaps_mismatch", f"facts list {len(fact_gaps)} gap(s), report lists {len(stated_gaps)}")]
+    return []
+
+
+METRIC_KEYS = ("sessions_count", "total_turns", "canonical_tool_calls")
+
+
+def _check_metrics(report, facts):
+    errors = []
+    facts_metrics = facts.get("summary_metrics") if isinstance(facts.get("summary_metrics"), dict) else {}
+    stated = report.get("summary_metrics") if isinstance(report.get("summary_metrics"), dict) else {}
+    if not stated:
+        return [_error("metrics_missing", "summary_metrics must copy the facts")]
+    for key in METRIC_KEYS:
+        if key not in stated:
+            errors.append(_error("metric_missing", key))
+        elif stated[key] != facts_metrics.get(key):
+            errors.append(_error("metric_mismatch", f"{key}: facts {facts_metrics.get(key)!r}, report {stated[key]!r}"))
+    if "token_usage_groups" in report:
+        if report["token_usage_groups"] != facts.get("token_usage_groups"):
+            errors.append(_error("tokens_mismatch", "token_usage_groups must equal the facts"))
+    return errors
+
+
+def _sessions_by_pointer_key(facts):
+    index = {}
+    for session in facts.get("sessions") or []:
+        if not isinstance(session, dict):
+            continue
+        index[(session.get("agent"), session.get("session_id"), session.get("path"))] = session
+    return index
+
+
+def _check_findings(report, sessions, transcript_reader):
+    errors = []
+    findings = report.get("findings")
+    if not isinstance(findings, list):
+        return errors
+    seen = set()
+    for position, finding in enumerate(findings, 1):
+        label = finding.get("id") if isinstance(finding, dict) else None
+        where = f"finding {position}" + (f" ({label})" if label else "")
+        if not isinstance(finding, dict):
+            errors.append(_error("finding_not_object", where))
+            continue
+        if not _non_empty_text(finding.get("id")):
+            errors.append(_error("finding_id", where))
+        elif finding["id"] in seen:
+            errors.append(_error("finding_id_duplicate", f"{where}: id reused"))
+        else:
+            seen.add(finding["id"])
+        if finding.get("dimension") not in DIMENSIONS:
+            errors.append(_error("finding_dimension", f"{where}: {finding.get('dimension')!r}"))
+        if finding.get("category") not in CATEGORIES:
+            errors.append(_error("finding_category", f"{where}: {finding.get('category')!r}"))
+        if finding.get("severity") not in SEVERITIES:
+            errors.append(_error("finding_severity", f"{where}: {finding.get('severity')!r}"))
+        errors += _check_waste(finding, where)
+        errors += _check_proposal(finding, where)
+        errors += _check_pointers(finding, where, sessions, transcript_reader)
+    return errors
+
+
+def _check_waste(finding, where):
+    waste = finding.get("measured_waste")
+    if not isinstance(waste, dict):
+        return [_error("waste_missing", f"{where}: measured_waste is required")]
+    errors = []
+    for field in ("turns", "wall_seconds"):
+        value = waste.get(field)
+        if not _is_number(value) or value < 0:
+            errors.append(_error("waste_value", f"{where}: measured_waste.{field} must be a non-negative number"))
+    return errors
+
+
+def _check_proposal(finding, where):
+    proposal = finding.get("proposal")
+    if not isinstance(proposal, dict):
+        return [_error("proposal_missing", where)]
+    errors = []
+    for field in ("target_path", "change_summary", "verification_metric"):
+        if not _non_empty_text(proposal.get(field)):
+            errors.append(_error("proposal_field", f"{where}: proposal.{field} is required"))
+    target = proposal.get("target_path")
+    if _non_empty_text(target):
+        if target.startswith("/") or ".." in target.split("/"):
+            errors.append(_error("proposal_target", f"{where}: target_path must be repo-relative"))
+    metric = proposal.get("verification_metric")
+    if _non_empty_text(metric) and not re.search(r"\d", metric):
+        errors.append(_error("proposal_metric_not_countable",
+                             f"{where}: verification_metric needs a number to count"))
+    return errors
+
+
+def _check_pointers(finding, where, sessions, transcript_reader):
+    pointers = finding.get("evidence_pointers")
+    if not isinstance(pointers, list) or not pointers:
+        return [_error("evidence_missing", f"{where}: at least one evidence pointer is required")]
+    errors = []
+    for position, pointer in enumerate(pointers, 1):
+        tag = f"{where} pointer {position}"
+        if not isinstance(pointer, dict):
+            errors.append(_error("pointer_not_object", tag))
+            continue
+        for field in ("agent", "session_id", "path", "sha256", "line_start", "line_end"):
+            if pointer.get(field) in (None, ""):
+                errors.append(_error("pointer_field", f"{tag}: {field} is required"))
+        start, end = pointer.get("line_start"), pointer.get("line_end")
+        if not all(isinstance(value, int) and not isinstance(value, bool) for value in (start, end)):
+            errors.append(_error("pointer_lines", f"{tag}: line_start/line_end must be integers"))
+            continue
+        if start < 1 or end < start:
+            errors.append(_error("pointer_lines", f"{tag}: invalid range {start}..{end}"))
+        session = sessions.get((pointer.get("agent"), pointer.get("session_id"), pointer.get("path")))
+        if session is None:
+            errors.append(_error("pointer_unresolved", f"{tag}: not a session in the facts"))
+            continue
+        if pointer.get("sha256") != session.get("sha256"):
+            errors.append(_error("pointer_sha", f"{tag}: sha256 does not match the facts"))
+            continue
+        prefix = pointer.get("prefix_sha256")
+        if prefix and transcript_reader is not None:
+            actual = _prefix_sha256(transcript_reader(pointer["path"]), end)
+            if actual != prefix:
+                errors.append(_error("pointer_prefix", f"{tag}: prefix_sha256 does not match the file"))
+    return errors
+
+
+def _prefix_sha256(lines, line_count):
+    digest = hashlib.sha256()
+    for index, line in enumerate(lines, 1):
+        if index > line_count:
+            break
+        digest.update(line)
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def validate_markdown(text):
+    errors = []
+    if not _non_empty_text(text):
+        return [_error("markdown_empty", "report.md is empty")]
+    for section in REQUIRED_SECTIONS:
+        if section not in text:
+            errors.append(_error("markdown_section", section))
+    if not re.search(r"read-only|只读", text, re.IGNORECASE):
+        errors.append(_error("markdown_readonly", "report must state that it is read-only"))
+    return errors
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        for block in iter(lambda: source.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def read_transcript(path):
+    """Only regular files are read; a symlink or a device is refused rather than followed."""
+    if not os.path.isfile(path):
+        raise OSError(f"not a regular file: {path}")
+    with open(path, "rb") as source:
+        return source.read().splitlines()
+
+
+# --- CLI ---------------------------------------------------------------------------------
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Validate a retrospective report against its facts.")
+    parser.add_argument("--facts", required=True, help="issue-facts.json")
+    parser.add_argument("--report", required=True, help="report.json")
+    parser.add_argument("--markdown", default=None, help="report.md")
+    args = parser.parse_args(argv)
+
+    try:
+        with open(args.facts, "r", encoding="utf-8") as source:
+            facts = json.load(source)
+        with open(args.report, "r", encoding="utf-8") as source:
+            report = json.load(source)
+    except (OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    if not isinstance(facts, dict) or not isinstance(report, dict):
+        print("error: facts and report must both be JSON objects", file=sys.stderr)
+        return 2
+
+    errors = validate(facts, report, transcript_reader=read_transcript)
+    provenance = report.get("facts") if isinstance(report.get("facts"), dict) else {}
+    if provenance.get("sha256") and provenance["sha256"] != file_sha256(args.facts):
+        errors.append(_error("facts_sha", "report.facts.sha256 does not match the facts file"))
+    if args.markdown:
+        try:
+            with open(args.markdown, "r", encoding="utf-8") as source:
+                text = source.read()
+        except OSError as error:
+            errors.append(_error("markdown_unreadable", str(error)))
+        else:
+            errors += validate_markdown(text)
+            # An empty findings list must be stated, not left as an empty section: silence reads as
+            # "we did not look", which is the one thing this report cannot afford.
+            if not report.get("findings") and not any(marker in text.lower() for marker in NO_FINDINGS_MARKERS):
+                errors.append(_error("markdown_no_findings",
+                                     "no findings given, so the report must say so explicitly"))
+
+    if errors:
+        for item in errors:
+            print(f"{item['code']}: {item['detail']}")
+        print(f"{len(errors)} problem(s)")
+        return 1
+    print("report ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
