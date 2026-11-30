@@ -76,7 +76,8 @@ an empty dimension is a fact about the task, not a failure of the review.
 Every finding carries all four, or it is not a finding:
 
 1. `dimension` + `category` from the closed sets in `issue_retrospective_report.py`
-   (`DIMENSIONS` / `CATEGORIES`), plus `severity`.
+   (`DIMENSIONS` / `CATEGORIES`; a category belongs to exactly one dimension), plus `severity`, a
+   one-line `title` naming the cause, and a `root_cause` sentence.
 2. `evidence_pointers`: `{agent, session_id, path, sha256, line_start, line_end, prefix_sha256}` copied
    from the facts (for a pointer the facts did not emit, compute it the same way: sha256 over the
    first `line_end` lines). The validator rejects a pointer that does not resolve to a facts session.

@@ -198,6 +198,11 @@ def _check_findings(report, sessions, transcript_reader):
         if not isinstance(finding, dict):
             errors.append(_error("finding_not_object", where))
             continue
+        # A finding without a title and a root cause is a symptom with a pointer; the readable form
+        # states both, so the machine form has to carry them too.
+        for field in ("title", "root_cause"):
+            if not _non_empty_text(finding.get(field)):
+                errors.append(_error("finding_text", f"{where}: {field} is required"))
         if not _non_empty_text(finding.get("id")):
             errors.append(_error("finding_id", where))
         elif finding["id"] in seen:

@@ -91,6 +91,7 @@ class ReportCase(unittest.TestCase):
             "category": "protocol_friction",
             "severity": "high",
             "title": "bare sync stalls the archive check",
+            "root_cause": "the brief asked for a read-back check without forbidding a global sync",
             "evidence_pointers": [{"agent": "pi", "session_id": "S1",
                                    "path": str(self.transcript), "sha256": line_sha(self.lines, 3),
                                    "line_start": 2, "line_end": 2,
@@ -185,6 +186,10 @@ class CopiedNumberTests(ReportCase):
 class FindingTests(ReportCase):
     def test_a_supported_finding_passes(self):
         self.assertEqual(self.errors(dict(self.report, findings=[self.finding()])), [])
+
+    def test_finding_needs_a_title_and_a_root_cause(self):
+        codes = self.errors(dict(self.report, findings=[self.finding(root_cause="")]))
+        self.assertIn("finding_text", codes)
 
     def test_finding_without_evidence_is_refused(self):
         report = dict(self.report, findings=[self.finding(evidence_pointers=[])])
