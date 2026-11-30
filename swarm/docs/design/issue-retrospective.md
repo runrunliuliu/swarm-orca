@@ -1,0 +1,279 @@
+# Issue 级事后 Session 深度复盘 Agent（`issue-retrospective`）设计方案
+
+状态：**设计稿，未实现**。本文定义针对单个已结束 Issue 的跨 Agent 会话事后复盘架构、四类 Agent（`pi` / `codex-ark` / `trae` / `agy`）Transcript 归一化契约、确定性指标与异常切片规则，以及只读复盘报告 Schema。本文不授权启动 Agent、不改变现有启动或验收门禁、不授权自动修改代码或提示词；文中示例数据均为脱敏占位（`acme/repo#123`），不含真实主机、会话 ID、路径或用量。
+
+---
+
+## 1. 背景与设计边界
+
+当前仓库已有两块相关拼图，但尚未覆盖**单次任务全链路的事后深度复盘**：
+
+1. [incident-triage](../../skills/incident-triage/SKILL.md)：面向宿主级异常表（`incident`、`pane_clock`、`tool_failure`）做跨窗口聚类与定级提议，不深入单个任务的完整推理轨迹与代码变更性价比。
+2. [orientation-pointer 度量记录](../measurement/orientation-pointer.md)：证明了通过分析 Transcript 中的工具调用结构（如符号搜索占比 52%–70%），可以精准定位提示词与索引机制的效率杠杆，但当时依赖人工计数与仓外脚本。
+
+`issue-retrospective` 的目标是把这种分析能力制度化，面向每一个已结束的独立任务挖掘两类核心价值：
+- **发现当前 Swarm 系统的缺陷**：控制平面/工具 Bug、协议门禁摩擦（Protocol Friction）、异构 Agent 适配缺口、状态同步延迟与可观测性盲区。
+- **挖掘系统运行效率提升点**：定位与搜索税（Orientation Tax）、Swarm 拆分性价比（ROI）、反复试错返工循环（Thrashing）以及冗余测试开销。
+
+### 核心契约（对齐 M8 原则）
+
+- **只读不写**：输入全部来自已结束任务的只读快照（Worktree 元数据、Git 提交历史、Session Transcripts、Orca 编排账本与 Incident 导出）。唯一允许写入的是归档复盘报告（`report.md` + `report.json`）。
+- **事实与判断分离**：Python 标准库提取器负责跨 Agent 格式归一化、完整性校验、确定性计数与异常切片定位（Facts）；分析 Agent Skill 负责结合 Issue 目标做根因归因与改进提议（Judgement）。
+- **未知绝不记为 0**：缺失的 Transcript、截断的窗口或无原生计费字段的会话（如部分 `agy` / `pi` 记录）必须原样记为 `partial` 或 `null`（`unknown`），严禁折算为 `0` 次错误或 `0` Token。
+- **绝不自动应用（No Auto-Apply）**：所有产出的代码修复候选、Skill 提示词调整、`ORIENTATION.md` 增补建议均只写入报告，附带证据指针与可验证指标，由人工（R1）审阅确认后再立项执行。
+
+---
+
+## 2. 为什么以“单个 Issue（独立修改任务）”为复盘单元？
+
+按照 [以任务为中心的工作区设计](task-workspaces.md)，隔离单位和选路起点都是**独立修改任务**，而非单个 Terminal 或单个进程。按单个已结束 Issue 组织复盘，具备天然闭环的三要素：
+
+1. **明确的初始意图与决策基线（Intent）**：包含 Issue 原始需求、由 [auto-evolve](../../skills/auto-evolve/SKILL.md) `launch_mode.py` 给出的事前启动形态判定（`single` vs `swarm`）、固定基线 `pinnedSha` 以及验收约束。
+2. **完整的异构会话拓扑树（Session Tree）**：
+   - `single` 形态：1 个主任务 worktree + 1～N 段续接的 Agent Session。
+   - `swarm` 形态：1 个 Coordinator Session + N 个异构 Worker Dispatches（例如 Coordinator 使用 `trae` 或 `pi`，Worker 混用 `trae`、`codex-ark`、`pi`、`agy`，见 [worker-model-profiles.json](../../worker-model-profiles.json)）。
+3. **客观的最终交付结果（Outcome）**：最终合入或提交的 `git diff <pinnedSha>..HEAD` 与测试回执。只有把**最终净产出的有效代码变更**与**全过程消耗的回合数、墙钟时间、工具调用及返工量**对照，才能客观评估系统效率。
+
+---
+
+## 3. 总体架构：三层流水线（Adapters → Extractor → Analyst）
+
+直接让分析模型通读完整的原始 JSONL Transcript（常达数十 MB 的工具输出）会导致严重的上下文稀释与计数幻觉。系统拆分为确定性预处理与按指针精读两步：
+
+```mermaid
+flowchart LR
+    subgraph Adapters["1. 多 Agent Transcript 适配层"]
+        A1["pi\n(~/.pi/agent/sessions/*.jsonl)"]
+        A2["codex-ark\n(~/.codex-ark/sessions/*.jsonl)"]
+        A3["trae\n(TUI JSONL / Exec Capture)"]
+        A4["agy (Antigravity)\n(brain/<id>/.system_generated/logs/transcript.jsonl)"]
+    end
+
+    subgraph Extractor["2. 确定性提取器 (session_retrospective.py)"]
+        B0["Canonical Turn Timeline\n(统一 Turn / ToolCall / Usage 事件流)"]
+        B1["Completeness Gate\n(校验链完整性与缺失项)"]
+        B2["Metrics & Waterfall\n(回合/搜索/测试/空闲耗时计算)"]
+        B3["Anomaly Slicer\n(高嫌异常回合提取 + SHA256 行指针)"]
+    end
+
+    subgraph Analyst["3. 复盘分析 Agent (SKILL.md)"]
+        C1["按指针精读高嫌切片\n(不读全量日志)"]
+        C2["五大维度归因\n(系统缺陷 + 效率瓶颈)"]
+        C3["生成带证据链报告\n(report.md + report.json)"]
+    end
+
+    Adapters --> B0
+    B0 --> B1 --> B2 --> B3
+    Extractor -- "issue-facts.json" --> Analyst
+    C1 --> C2 --> C3
+```
+
+---
+
+## 4. 多 Agent（`pi` / `codex-ark` / `trae` / `agy`）归一化适配设计
+
+四类目标 Agent 的会话落盘路径、事件 Schema、工具调用表达与 Token 记账语义互不相同。提取器通过四个只读 Adapter 将原始记录统一转换为 `NormalizedSession` 与 `NormalizedTurn` 序列。
+
+### 4.1 四类 Agent 的 Transcript 解析契约对比
+
+| 维度 | `pi` | `codex-ark` | `trae` | `agy`（Antigravity） |
+| :--- | :--- | :--- | :--- | :--- |
+| **默认存储根路径** | `$PI_CODING_AGENT_DIR` 或 `~/.pi/agent/sessions/` | `$CODEX_ARK_HOME/sessions` 或 `~/.codex-ark/sessions/`（与 Codex JSONL 同构，wrapper 独立持有 `CODEX_HOME`，见 `orca/src/main/codex-ark/workspace-trust.ts`） | TUI `log_root/*.jsonl` 或 [trae_exec_capture.py](../../trae_exec_capture.py) 产出的私有流文件 | `~/.gemini/antigravity-cli/brain/<conv-id>/.system_generated/logs/transcript.jsonl`（按需回退同目录 `transcript_full.jsonl`） |
+| **可复用的仓库现有逻辑** | [pi_transcript.py](../../pi_transcript.py) | [swarm_ledger/codex.py](../../swarm_ledger/codex.py) 及 `orca/src/main/ai-vault/session-scanner-codex-parser.ts` 口径 | [swarm_ledger/trae_jsonl.py](../../swarm_ledger/trae_jsonl.py)、[trae_tui.py](../../trae_tui.py) | 对齐 `orca/src/main/ai-vault/session-scanner-antigravity-parser.ts` 与 `session-scanner-antigravity-history.ts` 口径 |
+| **身份与工作区绑定** | 首行 `type=="session"` 的 `id`（UUID）、`cwd`、`version>=3`；强校验 `id/parentId` 单链与字节前缀 SHA256 | `type=="session_meta"` 的 `payload.id`、`payload.cwd`、`payload.git`（**注意**：复盘必须保留 `nonUserOrigin` 的子会话/Worker 会话，不能像 AI Vault 列表那样早停丢弃） | `type=="session_meta"` 的 `payload.id`（`thread_id`）、`session_id`、`originator=="traex-tui"` | 从规范路径提取 `<conv-id>`；工作区优先由显式归档清单或关联 worktree 指定，无显式绑定时仅接受首条 `<USER_REQUEST>` 与 `history.jsonl` 在 2s 窗口内的唯一匹配，歧义保持 `cwd: null` |
+| **Turn 边界与模型设置** | `role=="user"` 锚定 Turn 起点；`role=="assistant"` 提取 `model`、`provider`、`thinkingLevel` 与工具调用 | `turn_context`（提取 `cwd`、`model`）配合 `response_item` 或 `event_msg`（兼容 `paginated` 模式的 `item_completed`） | `event_msg`（`task_started`, `turn_id`）→ `turn_context` → `event_msg`（`task_complete`, `duration_ms`） | `source in ("USER_EXPLICIT","USER")` 且 `type in ("USER_INPUT","REQUEST")` 锚定用户请求（剥离 `<USER_REQUEST>` 外壳）；每个 `type=="PLANNER_RESPONSE"` 记为一个推理步（含 `thinking`、`tool_calls`、`status`、`created_at`） |
+| **Token 用量提取** | 若记录不含计费字段，记 `known: false, tokens: null` | 解析 `event_msg`（`type=="token_count"`）的 `total_token_usage` / `last_token_usage`，复用 `codex.resolve()` 处理累加基线与回退警告 | 仅按 `(thread_id, turn_id, response_id)` 去重累加 `token_usage_record.payload.usage`，忽略未键控镜像；保留 `counter_semantics: "unverified"` | 无原生 token 计数器时严格记 `known: false, tokens: null`，辅以 `step_count`、`tool_calls` 数与响应字节数作体量参考 |
+| **截断与大字段回补** | 单行完整 JSON | 单行完整 JSON | TUI 为完整 JSONL；Exec Capture 结合 `CaptureStatus` 与原始流文件 | **特有双文件机制**：先扫紧凑版 `transcript.jsonl`；当某步存在非空 `truncated_fields`（如 `["thinking", "tool_calls"]`）且命中异常切片规则时，按对应行号从 `transcript_full.jsonl` 精确回读完整内容 |
+
+### 4.2 跨 Agent 工具调用语义分类（Canonical Tool Taxonomy）
+
+不同 Agent 的工具命名差异很大（例如 `agy` 有专用 `read_file` / `edit_file` / `run_command`，而 `codex-ark` / `pi` / `trae` 大量通过 `bash` / `exec_command` 执行搜索、读文件与跑测试）。为使效率指标跨 Agent 可比，适配层对每次工具调用做**两级归一化**，映射到 6 个标准类别（`canonical_kind`）：
+
+| `canonical_kind` | 一级映射：原生专用工具名（跨四类 Agent） | 二级映射：当工具为 Shell 执行器（`run_command` / `bash` / `exec_command`）时的命令首词/参数解析 |
+| :--- | :--- | :--- |
+| **`search`** | `grep`, `rg`, `find_by_name`, `glob`, `fast_search`, `search_web` | 拆解管道与 `cd` 前缀后，主命令为 `grep`, `rg`, `git grep`, `find`, `fd`, `ag`, `fast_search.py` |
+| **`read`** | `read_file`, `view_file`, `read`, `cat` | 主命令为 `cat`, `sed -n`, `head`, `tail`, `nl`, `git show`, `git diff`, `git status`, `git log` |
+| **`edit`** | `edit_file`, `write_file`, `apply_patch`, `multi_edit`, `replace`, `write` | 含文件写入重定向、`git apply`、`git checkout --`、`git restore`、`git revert` 或内联修改脚本 |
+| **`test`** | 专用测试运行工具（若有） | 命令命中 `tests/run_blast.sh`, `tests/run_offline.sh`, `unittest`, `pytest`, `vitest`, `pnpm test` |
+| **`orchestration`** | `invoke_subagent`, `send_message`, `swarm`, `manage_task`, `manage_subagents`, `run_workflow` | 命令命中 `orca orchestration`, `coordinator_launch.py`, `start-grant-mint`, `rpc.py`, `orca worktree`, `orca terminal`, `orca incident` |
+| **`exec_other`** | `ask_question`, `schedule` 及其他未归类工具 | 环境检查（`readlink -f`, `findmnt`, `stat`, `sha256sum`）、构建编译及其他命令 |
+
+---
+
+## 5. 第一阶段：确定性事实提取器（`session_retrospective.py`）
+
+提取器为纯 Python 标准库 CLI，输入指定 Issue 的关联工作区/归档目录与会话路径清单，输出结构化的 `issue-facts.json`。
+
+### 5.1 完整性门禁（Completeness Gate）
+
+在输出任何统计值之前，先执行完整性判定（`complete` | `partial` | `unavailable`）：
+
+1. **文件与哈希固定**：对每个输入文件使用 `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` 读取稳定字节前缀并计算 `sha256`（复用 `runtime_binding.ordinary_file` 安全约束，拒绝特殊文件系统与中途篡改）。
+2. **协议链完整性**：
+   - `pi` 断链、非单调时间戳或缺少设置记录 → 记入 `gaps`。
+   - `codex-ark` / `trae` 缺少 `session_meta`、存在 `partial_final_line` 或 `malformed_record` → 记入 `gaps`。
+   - `agy` 出现 `truncated_fields` 但缺失 `transcript_full.jsonl` → 记入 `gaps`。
+3. **编排拓扑对齐**：若存在 Swarm Run 账本，核对账本中的 Dispatch 列表与已绑定的 Worker Session 是否一一对应；任一 Dispatch 缺少对应 Session Transcript 则整次复盘降级为 `partial`。
+4. **异构 Token 分组汇总**：严格复用 [raw_usage.py](../../swarm_ledger/raw_usage.py) 的分组原则，按 `(agent, contract)` 分桶统计，不把未归一化的跨代理计费数字直接相加。
+
+### 5.2 核心指标与异常切片触发规则（Anomaly Slicer）
+
+提取器不输出长篇文本，只输出全局统计指标与**异常切片指针（`EvidencePointer`：`{agent, session_id, role, path, sha256, line_start, line_end, step_or_turn_range, trigger_rule, summary}`）**：
+
+| 维度 | 确定性统计指标 | 自动生成切片指针的触发规则（`trigger_rule`） |
+| :--- | :--- | :--- |
+| **1. 时间瀑布与调度空转** | • 总墙钟耗时、各阶段耗时占比<br>• 模型推理耗时 vs 工具执行耗时<br>• **Handoff Idle Gap**（Worker 完成时刻到 Coordinator 首次读取结果的间隔） | • `idle_gap_gt_120s`：Worker 结束后静置超过 120s 未被消费<br>• `turn_duration_outlier`：单个 Turn/Step 耗时超过 180s<br>• `observation_timeout`：命中 [observation_budget.py](../../observation_budget.py) 的 `tui_turn_end_observation_timeout` 或 `ObservationBusy` |
+| **2. 定位与搜索税** | • 首轮实质 `edit` 前的探索 Turn 数与耗时占比<br>• `(search + read) / total_tool_calls` 比例<br>• 命中 [search_guard.py](../../search_guard.py) 拒绝的次数 | • `blind_symbol_search`：`search` 参数精确包含 `ORIENTATION.md` 已收录的符号名<br>• `redundant_read`：同一会话内对同一文件重叠行区间读取 ≥ 3 次<br>• `search_guard_refused`：越出当前 worktree 递归搜索被拒或超时 |
+| **3. 返工与打转循环（Thrashing）** | • 净变更比（**Churn Ratio** = 过程累计编辑行数 / 最终 `git diff` 净变更行数）<br>• 单文件编辑频次分布 | • `edit_thrashing`：同一文件出现 `edit → test(非0退出) → edit` 连续循环 ≥ 3 轮<br>• `abandoned_file_edits`：过程中修改过但最终 `pinnedSha..HEAD` 无差异的文件 |
+| **4. 测试执行效率** | • `test` 调用次数、累计耗时及占总墙钟比例<br>• 定向测试（`run_blast.sh` / 单模块）vs 全量 `run_offline.sh` 次数 | • `unnecessary_full_suite`：变更文件存在明确 `blast_radius.py` 映射，却在迭代中多次跑全量套件<br>• `repeated_failing_test`：两次相同失败测试之间没有任何 `edit` 操作 |
+| **5. 工具失败与门禁摩擦** | • 工具非 0 退出码、`status=="ERROR"`、流错误计数<br>• 控制平面门禁错误码频次（如 `file_pin_changed`、`agent_not_started`、`launch_unconfirmed`） | • `consecutive_tool_error`：同一工具或命令连续报错 ≥ 2 次<br>• `protocol_gate_bounce`：启动、交接或归档读回校验被门禁打回后发生重试<br>• `workspace_trust_stall`：`codex-ark` / `trae` / `agy` 因精确目录信任缺失导致的启动阻塞 |
+
+---
+
+## 6. 第二阶段：复盘分析 Agent 的五大诊断剧本（`SKILL.md`）
+
+分析 Agent 启动后，先读取 `issue-facts.json`、Issue 描述与最终 `git diff --stat` / 关键变更摘要，再**仅针对 `anomaly_pointers` 指向的行区间**调用文件读取工具查看上下文推理与报错原文，执行五项归因诊断：
+
+### 6.1 诊断一：Swarm 控制平面与工具链缺陷（System & Tooling Defects）
+- **输入切片**：`consecutive_tool_error`、`protocol_gate_bounce`、`observation_timeout`、`workspace_trust_stall`。
+- **归因判定**：
+  - **`code_defect`（代码/基础设施缺陷）**：如 RPC 超时阈值短于大仓检出耗时、NFS4 上误用全局 `sync` 导致卡死、状态对账竞态，或 helper 脚本对合法边界输入抛异常 → 指向具体源码文件与函数。
+  - **`protocol_friction`（协议与提示词摩擦）**：安全门禁本身合理，但错误码含糊或前置条件未写进角色入口文档，导致 Agent 每次都需试错 2～3 轮才能通过 → 指向需补充说明的 `SKILL.md` 或报错文案。
+  - **`agent_adapter_gap`（异构 Agent 适配差异）**：特定 Agent（如 `codex-ark`、`pi`、`trae` 或 `agy`）在工具参数格式、沙箱环境继承或目录信任预设上表现异常 → 提出适配层补丁或 `worker-model-profiles.json` 准入调整建议。
+  - **`observability_gap`（可观测性缺口）**：发生停滞或失败，但现有账本与 Transcript 均缺乏定位根因所需的状态字段 → 提议新增只读诊断字段。
+
+### 6.2 诊断二：Swarm 拆分性价比与调度瓶颈（Swarm ROI & Orchestration）
+- **输入指标**：事前 `launch_mode` 判定、会话拓扑时间轴、`handoff_idle_seconds`、最终净 Diff 规模。
+- **归因判定**：
+  - **过度拆分（Over-Swarmed）**：事前判为 `swarm`，但实际修改高度集中于单模块少量代码，Coordinator 准备材料、派发与收割耗时超过 Worker 并行节省的时间，或各 Worker 实际退化为串行等待 → 反哺 [auto-evolve](../../skills/auto-evolve/SKILL.md) `launch_mode.py` 的信号排除表。
+  - **拆分不足（Under-Swarmed）**：事前判为 `single`，但单会话回合数极高、兼任实现与独立审查导致漏检或长上下文退化 → 评估是否满足 `requires_parallel_roles` / `requires_dag`。
+  - **Brief 交接失真**：Worker 启动后耗费大量回合重新搜索 Coordinator 已知的文件位置或漏掉归档目录约束 → 给出了不完整的 Brief，需改进 Brief 生成模板。
+
+### 6.3 诊断三：定位与搜索税优化（Orientation & Search Tax）
+- **输入切片**：`blind_symbol_search`、`redundant_read`、`search_guard_refused`。
+- **归因判定**：
+  - 识别 Agent 反复搜索但尚未纳入 `ORIENTATION.md` 的高频协议符号，提议加入 `generate_orientation.py`。
+  - 若符号已在 `ORIENTATION.md` 中仍发生盲搜，核查对应 Agent 角色的首轮 Prompt 是否缺失“先查索引表、未命中再搜索”的可执行动作指令（对照 [orientation-pointer](../measurement/orientation-pointer.md)）。
+
+### 6.4 诊断四：无效打转与返工根因（Thrashing & Rework）
+- **输入切片**：`edit_thrashing`、`abandoned_file_edits`。
+- **归因判定**：精读打转回合的模型推理（`thinking` / assistant message）与失败输出，区分是**缺少隐式仓库契约提示**（例如环境变量污染文件 pin 哈希），还是**未先写最小复现测试就盲目大改**，给出文档前移或工作流约束建议。
+
+### 6.5 诊断五：测试与验证成本优化（Verification Efficiency）
+- **输入切片**：`unnecessary_full_suite`、`repeated_failing_test`。
+- **归因判定**：对比实际修改文件与 `tests/blast_radius.py` 的计算结果。若因 `blast_radius.py` 返回空选择（exit 2）迫使 Agent 退回全量测试，则提议补充 `PATH_MAP` / `SHARED_MAP`；若已有精确模块映射而 Agent 仍习惯性跑全量，则优化角色测试指令。
+
+---
+
+## 7. 报告输出与归档契约（`report.md` + `report.json`）
+
+### 7.1 强制质量门禁：无证据不立项、无指标不提优
+每条诊断发现（`Finding`）必须同时包含以下四项，缺一不可：
+1. **分类标签（`category`）**：限定于上述受控枚举词表。
+2. **精确证据指针（`evidence_pointers`）**：包含 `agent`、`session_id`、文件路径、`sha256` 及行区间，确保审阅者可一键复核原文。
+3. **实测损耗（`measured_waste`）**：该问题在本 Issue 中实际消耗的回合数与墙钟秒数（来自 `issue-facts.json`，不靠主观估算）。
+4. **可验证改进建议（`proposal`）**：指明目标文件、改动摘要，以及一条**机器可计数的验收指标（`verification_metric`）**。
+
+### 7.2 `report.json` Schema 定义（v1）
+
+```json
+{
+  "schema_version": 1,
+  "generated_at": "2026-11-30T06:00:00Z",
+  "issue": {
+    "identifier": "acme/repo#123",
+    "worktree_id": "id:<repoId>::<worktreePath>",
+    "pinned_sha": "0123456789abcdef0123456789abcdef01234567",
+    "head_sha": "89abcdef0123456789abcdef0123456789abcdef",
+    "launch_mode_decided": "swarm",
+    "agents_involved": ["trae", "codex-ark", "pi", "agy"],
+    "net_diff": {"files": 3, "added_lines": 68, "deleted_lines": 14}
+  },
+  "completeness": {
+    "verdict": "complete",
+    "gaps": [],
+    "issue_facts_sha256": "...",
+    "transcripts": [
+      {
+        "agent": "trae",
+        "role": "coordinator",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "path": "<archive-or-session-path>",
+        "sha256": "...",
+        "bytes": 184320
+      }
+    ]
+  },
+  "summary_metrics": {
+    "sessions_count": 3,
+    "total_turns": 64,
+    "total_wall_seconds": 1420,
+    "orientation_turns_ratio": 0.42,
+    "canonical_tool_calls": {
+      "search": 38,
+      "read": 44,
+      "edit": 19,
+      "test": 12,
+      "orchestration": 15,
+      "exec_other": 8
+    },
+    "edit_churn_ratio": 2.4,
+    "test_wall_seconds_ratio": 0.35,
+    "max_handoff_idle_seconds": 195,
+    "token_usage_groups": [
+      {"agent": "trae", "contract": "trae-jsonl-0.214.1-token_usage_record", "known": true, "total_tokens": 310000},
+      {"agent": "codex-ark", "contract": "codex-jsonl-v1", "known": true, "total_tokens": 172000},
+      {"agent": "pi", "contract": "pi-transcript-v3", "known": false, "total_tokens": null},
+      {"agent": "agy", "contract": "antigravity-transcript-v1", "known": false, "total_tokens": null}
+    ]
+  },
+  "swarm_roi_verdict": {
+    "decided_mode": "swarm",
+    "retrospective_optimal_mode": "single",
+    "rationale": "净改动仅限同一模块 3 个文件（+68/-14），Coordinator 组织派发与交接等待耗时 410s，大于并行收益。"
+  },
+  "findings": [
+    {
+      "id": "F-01",
+      "dimension": "system_defect",
+      "category": "protocol_friction",
+      "severity": "high",
+      "title": "Worker 归档校验阶段误调全局 sync 引发阻塞重试",
+      "evidence_pointers": [
+        {
+          "agent": "codex-ark",
+          "session_id": "00000000-0000-4000-8000-000000000002",
+          "path": "<transcript-path>",
+          "sha256": "...",
+          "line_start": 142,
+          "line_end": 158
+        }
+      ],
+      "measured_waste": {"turns": 5, "wall_seconds": 310},
+      "root_cause": "派发 Brief 要求归档后做读回哈希核对，但未包含 NFS4 环境禁止执行全局 sync 的提示。",
+      "proposal": {
+        "target_path": "coordinator_worker_plan.py",
+        "change_summary": "在 Worker 归档指令模板中显式写明只做文件重读与 SHA256 比对，禁止调用全局 sync。",
+        "verification_metric": "后续同类任务 Worker 会话中执行裸 sync 命令的次数为 0。"
+      }
+    }
+  ]
+}
+```
+
+### 7.3 归档与读回校验规则
+与仓库通用归档契约一致：
+1. 复盘任务需显式指定独立的**工作目录**与**持久化归档目录**。
+2. 写入归档目录的 `report.md`、`report.json` 与 `issue-facts.json` 须对目标文件执行 `os.fsync` 及父目录 `fsync`，随后**只读重读副本并重算 SHA256** 进行比对（严禁在校验前调用全局 `sync`）。
+
+---
+
+## 8. 分阶段实施计划（待立项）
+
+按 [入口选择](../entry-paths.md) §4 的接入规范，后续实施拆分为三个可独立验证的里程碑：
+
+| 阶段 | 交付物 | 验收标准 |
+| :--- | :--- | :--- |
+| **M1：四类 Agent 归一化与事实提取器** | `session_retrospective.py` + `tests/core/test_session_retrospective.py` | 合成 `pi`、`codex-ark`、`trae`、`agy`（含 `truncated_fields` 双文件回补）四套离线 fixture；验证 Completeness Gate、工具二次分类、Token 分组与异常切片指针计算的确定性。 |
+| **M2：只读复盘 Skill 与模板契约** | `skills/issue-retrospective/SKILL.md` + `report-template.md` + 路径映射测试（登记入 `tests/blast_radius.py` 的 `DOC_ONLY_TESTS` / `PATH_MAP`） | 契约测试固定必需章节、只读权限声明（禁止改代码/自动建单/自动确认）与 `report.json` 校验器。 |
+| **M3：入口注册与真实历史 Issue 试跑** | 更新根 `AGENTS.md`、`AGENTS.md`（控制平面）、`README.md` 与 `docs/entry-paths.md`；用已归档真实 Issue 做端到端只读复盘试跑 | `publish_control_plane.py` 死链检查（`source-layout-link`）与离线回归通过；在私有归档产出首份经读回 SHA256 校验的真实复盘报告。 |
