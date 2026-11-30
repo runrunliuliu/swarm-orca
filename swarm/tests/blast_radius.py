@@ -74,6 +74,8 @@ UNTESTED: dict[str, str] = {
 # disappearing from both maps. The DOC_ONLY_TESTS name is historical; it includes path-loaded
 # skill scripts outside source_files(). `test_offline_baseline` asserts both directions.
 DOC_ONLY_TESTS: dict[str, str] = {
+    "core.test_search_discipline_docs":
+        "pins root/swarm AGENTS.md, docs/entry-paths.md, docs/design/search-discipline.md and skills/*/SKILL.md by path",
     "core.test_incident_triage_skill":
         "pins skills/incident-triage/** by path; the subject is a document, not a module",
     "core.test_auto_evolve":
@@ -108,10 +110,19 @@ RUNNER_PATHS: dict[str, tuple[str, ...]] = {
 # Test fixtures are in here too: a fixture is a file a test reads by path, so without a row a diff
 # that changes only the fixture would select nothing (the launch-command wrappers are fixtures).
 PATH_MAP: dict[str, tuple[str, ...]] = {
-    "swarm/skills/incident-triage/": ("core.test_incident_triage_skill",),
-    "swarm/skills/auto-evolve/": ("core.test_auto_evolve", "core.test_launch_delivery"),
+    "AGENTS.md": ("core.test_search_discipline_docs",),
+    "swarm/AGENTS.md": ("core.test_search_discipline_docs",),
+    "swarm/docs/entry-paths.md": ("core.test_search_discipline_docs",),
+    "swarm/docs/design/search-discipline.md": ("core.test_search_discipline_docs",),
+    "swarm/skills/swarm-orchestration/": ("core.test_search_discipline_docs",),
+    "swarm/skills/software-development/": ("core.test_search_discipline_docs",),
+    "swarm/skills/worktree-delivery/": ("core.test_search_discipline_docs",),
+    "swarm/skills/incident-triage/": ("core.test_incident_triage_skill", "core.test_search_discipline_docs"),
+    "swarm/skills/auto-evolve/": ("core.test_auto_evolve", "core.test_launch_delivery",
+                                "core.test_search_discipline_docs"),
     "swarm/tests/fixtures/launch-command/": ("core.test_launch_delivery",),
-    "swarm/skills/issue-retrospective/": ("core.test_issue_retrospective_report",),
+    "swarm/skills/issue-retrospective/": ("core.test_issue_retrospective_report",
+                                       "core.test_search_discipline_docs"),
 }
 
 
@@ -171,7 +182,7 @@ def policy_matches(name: str, patterns: tuple[str, ...]) -> bool:
 def path_policy_modules(change: str) -> tuple[str, ...]:
     """The modules a bundle path is pinned by (rule e). Longest matching prefix wins."""
     for prefix in sorted(PATH_MAP, key=len, reverse=True):
-        if change.startswith(prefix):
+        if change == prefix or (prefix.endswith("/") and change.startswith(prefix)):
             return PATH_MAP[prefix]
     return ()
 

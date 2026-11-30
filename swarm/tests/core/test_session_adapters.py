@@ -131,6 +131,113 @@ class AdapterTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
 
+    def test_pi_glob_rejection_is_paired_by_call_id_without_changing_verdicts(self):
+        for code in (0, 1, None):
+            with self.subTest(exit_code=code):
+                output = "(eval):1: no matches found: --include=*.py"
+                if code is not None:
+                    output += f"\nProcess exited with code {code}"
+                records = pi_session(tool_output=output)
+                records[2]["message"]["content"].append(
+                    {"type": "toolCall", "id": "other", "name": "bash",
+                     "arguments": {"command": "pwd"}})
+                path = write_jsonl(self.root / "pi.jsonl", records)
+                session = adapters.parse_pi(str(path))
+                rejected, other = session["tool_calls"]
+                self.assertEqual(rejected["zsh_glob_rejection"],
+                                 {"marker": "no matches found", "line": 4,
+                                  "timestamp": iso(1061), "next_line": None, "next_timestamp": None})
+                self.assertIsNone(other["zsh_glob_rejection"])
+                self.assertEqual(rejected["exit_code"], code)
+                self.assertIs(rejected["ok"], None if code is None else code == 0)
+                self.assertEqual(session["exit_code_coverage"],
+                                 {"results": 1, "with_verdict": int(code is not None)})
+
+    def test_rollout_glob_rejection_covers_both_output_channels_and_markers(self):
+        for agent in ("codex-ark", "trae"):
+            for channel in ("function_call", "custom_tool_call"):
+                for marker in ("no matches found", "nomatch: no match"):
+                    for code in (0, 1, None):
+                        with self.subTest(agent=agent, channel=channel, marker=marker, code=code):
+                            records = rollout(agent=agent)
+                            if channel == "custom_tool_call":
+                                records[2]["payload"] = {
+                                    "type": channel, "name": "exec", "call_id": "c1",
+                                    "input": 'await tools.exec_command({"cmd":"rg foo ."});'}
+                            output = f"(eval):1: {marker}: --include=*.py"
+                            if code is not None:
+                                output += f"\nProcess exited with code {code}"
+                            records[3]["payload"].update(
+                                type=channel + "_output",
+                                output=[{"type": "input_text", "text": output}])
+                            # A newer unrelated call must not steal the earlier call's output.
+                            records.insert(3, {"type": "response_item", "payload": {
+                                "type": "function_call", "name": "Bash", "call_id": "other",
+                                "arguments": '{"command":"pwd"}'}})
+                            path = write_jsonl(self.root / "rollout.jsonl", records)
+                            session = adapters.parse_codex_rollout(str(path), agent)
+                            rejected, other = session["tool_calls"]
+                            self.assertEqual(rejected["zsh_glob_rejection"],
+                                             {"marker": marker, "line": 5,
+                                              "timestamp": iso(1011), "next_line": 6,
+                                              "next_timestamp": iso(1012)})
+                            self.assertIsNone(other["zsh_glob_rejection"])
+                            self.assertEqual(rejected["exit_code"], code)
+                            self.assertIs(rejected["ok"], None if code is None else code == 0)
+                            self.assertEqual(session["exit_code_coverage"],
+                                             {"results": 1, "with_verdict": int(code is not None)})
+
+    def test_unpaired_output_does_not_assign_glob_rejection_to_another_call(self):
+        records = rollout()
+        records[2]["payload"].pop("call_id")
+        records[3]["payload"].pop("call_id")
+        records[3]["payload"]["output"] = "zsh:1: no matches found: *.py\nProcess exited with code 1"
+        path = write_jsonl(self.root / "unpaired.jsonl", records)
+        session = adapters.parse_codex_rollout(str(path), "trae")
+        self.assertIsNone(session["tool_calls"][0]["zsh_glob_rejection"])
+        self.assertEqual(session["tool_calls"][0]["exit_code"], 1)
+        self.assertIs(session["tool_calls"][0]["ok"], False)
+
+    def test_mismatched_output_id_does_not_attach_rejection(self):
+        records = rollout()
+        records[3]["payload"].update(call_id="unknown", output="zsh:1: no matches found: *.py")
+        path = write_jsonl(self.root / "mismatch.jsonl", records)
+        session = adapters.parse_codex_rollout(str(path), "codex-ark")
+        self.assertIsNone(session["tool_calls"][0]["zsh_glob_rejection"])
+
+    def test_glob_marker_requires_shell_tool_and_line_start_diagnostic(self):
+        cases = [
+            ("zsh:1: no matches found: --include=*.py", True),
+            ("(eval):1: no matches found: --include=*.py", True),
+            ("zsh:1: nomatch: no match: *.py", True),
+            ("docs/guide.md:42:zsh:1: no matches found: --include=*.py", False),
+            ("> `(eval):1: no matches found: --include=*.py`", False),
+            ("`zsh:1: no matches found: *.py`", False),
+            ("The output says zsh:1: no matches found: *.py", False),
+            ("no matches found: *.py", False),
+            ("nomatch: no match: *.py", False),
+            ("Some docs mention no matches found", False),
+        ]
+        for name in ("bash", "read", "grep"):
+            for output, diagnostic in cases:
+                with self.subTest(tool=name, output=output):
+                    records = pi_session(tool_output=output)
+                    records[2]["message"]["content"][0]["name"] = name
+                    path = write_jsonl(self.root / "pi-marker.jsonl", records)
+                    pi_call = adapters.parse_pi(str(path))["tool_calls"][0]
+                    records = rollout(tool_name=name, command="git grep -n 'no matches found' -- '*.md'")
+                    records[3]["payload"]["output"] = output
+                    path = write_jsonl(self.root / "rollout-marker.jsonl", records)
+                    rollout_call = adapters.parse_codex_rollout(str(path), "trae")["tool_calls"][0]
+                    for call in (pi_call, rollout_call):
+                        self.assertEqual(bool(call["zsh_glob_rejection"]), diagnostic and name == "bash")
+
+    def test_glob_rejection_defaults_to_unknown_without_output_evidence(self):
+        for output in ("ok", "Process exited with code 0"):
+            path = write_jsonl(self.root / "clean.jsonl", pi_session(tool_output=output))
+            session = adapters.parse_pi(str(path))
+            self.assertIsNone(session["tool_calls"][0]["zsh_glob_rejection"])
+
     def test_pi_turns_and_tool_pairing(self):
         path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "s.jsonl",
                            pi_session())

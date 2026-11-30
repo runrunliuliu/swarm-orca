@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime
 
 from session_records import (_as_dict, _bytes, _content_parts, _content_texts, _exit_code, _iso,
                             _json_arg, _read_lines, _seconds, _sorted_counts, file_sha256)
-from session_taxonomy import (classify_tool, _command_key, _custom_call_commands,
+from session_taxonomy import (SHELL_TOOLS, classify_tool, _command_key, _custom_call_commands,
                               _custom_call_kinds)
 
 
@@ -37,6 +38,28 @@ CONTRACTS = {
     "codex-ark": "codex-jsonl-v1",
     "agy": "antigravity-transcript-v1",
 }
+
+# Locally reproduced: zsh:1: no matches found and (eval):1: no matches found.
+# nomatch: no match is issue-requested compatibility, not locally reproduced; it
+# must have the same shell diagnostic prefix, never match arbitrary quoted prose.
+GLOB_DIAGNOSTIC = re.compile(
+    r"^(?:zsh|\(eval\)):(?:\d+:)?[ \t]+"
+    r"(?P<marker>no matches found|nomatch: no match):[ \t]+\S[^\n]*$", re.MULTILINE)
+
+
+def _glob_rejection(text, line, call, timestamp, next_record):
+    """Positive output evidence only; no marker is unknown, not proof a check ran."""
+    if (call.get("name") or "").strip().lower() not in SHELL_TOOLS:
+        return None
+    if isinstance(text, str) and (match := GLOB_DIAGNOSTIC.search(text)):
+        next_line, following = next_record if next_record else (None, {})
+        # Do not skip a malformed/missing-timestamp record to manufacture a duration.
+        return {"marker": match.group("marker"), "line": line,
+                "timestamp": _iso(timestamp), "next_line": next_line,
+                "next_timestamp": (_iso(following.get("timestamp"))
+                                   if next_line == line + 1 else None)}
+    return None
+
 
 def parse_pi(path, issue=None):
     """pi v3: one JSON object per line, id/parentId chain, per-message usage."""
@@ -76,7 +99,7 @@ def parse_pi(path, issue=None):
     last_at = None
     unknown_records = {}
     results = verdicts = 0
-    for index, record in records:
+    for record_position, (index, record) in enumerate(records):
         kind = record.get("type")
         if record.get("parentId") and record["parentId"] not in known_ids:
             session["gaps"].append({"kind": "broken_parent_link", "line": index,
@@ -101,13 +124,18 @@ def parse_pi(path, issue=None):
         if role == "toolResult":
             results += 1
             call = _as_dict(message.get("toolResult"))
-            code = _exit_code(" ".join(_content_texts(message.get("content"))))
+            output = " ".join(_content_texts(message.get("content")))
+            code = _exit_code(output)
             verdicts += code is not None
             if call.get("toolCallId") or message.get("toolCallId"):
                 for entry in reversed(calls):
                     if entry["call_id"] == (call.get("toolCallId") or message.get("toolCallId")):
                         entry["exit_code"] = code
                         entry["ok"] = None if code is None else code == 0
+                        if rejection := _glob_rejection(
+                                output, index, entry, record.get("timestamp"),
+                                records[record_position + 1] if record_position + 1 < len(records) else None):
+                            entry.setdefault("zsh_glob_rejection", rejection)
                         break
         if role == "assistant":
             usage_block = _as_dict(message.get("usage"))
@@ -211,7 +239,7 @@ def parse_codex_rollout(path, agent, issue=None):
     usage_seen = False
     unknown_records = {}
     results = verdicts = 0
-    for index, record in records:
+    for record_position, (index, record) in enumerate(records):
         payload = _as_dict(record.get("payload"))
         stream = (record.get("type"), payload.get("type"))
         known = (stream[0] in KNOWN_ROLLOUT_RECORDS and
@@ -323,6 +351,15 @@ def parse_codex_rollout(path, agent, issue=None):
                         call["exit_code"] = code
                         call["ok"] = code == 0
                         break
+            # Add output evidence separately; leave historical verdict pairing above intact.
+            if calls and (payload.get("call_id") or payload.get("id")):
+                for call in reversed(calls):
+                    if call["call_id"] == (payload.get("call_id") or payload.get("id")):
+                        if rejection := _glob_rejection(
+                                output, index, call, record.get("timestamp"),
+                                records[record_position + 1] if record_position + 1 < len(records) else None):
+                            call.setdefault("zsh_glob_rejection", rejection)
+                        break
         elif stream == ("response_item", "message") and payload.get("role") == "user":
             user_text.extend(_content_texts(payload.get("content")))
     for turn in turns:
@@ -367,6 +404,8 @@ def _finish(session, issue=None):
         turns = []
     session["turns"] = turns
     session.setdefault("tool_calls", [])
+    for call in session["tool_calls"]:
+        call.setdefault("zsh_glob_rejection", None)
     session.setdefault("tool_calls_by_kind", {})
     session.setdefault("usage", {"known": False, "counter_semantics": "absent",
                                  "total_tokens": None, "input": None, "cached_input": None,

@@ -280,6 +280,28 @@ def anomaly_pointers(sessions, thresholds=None):
         calls = session.get("tool_calls") or []
         streak = 0
         for call in calls:
+            rejection = call.get("zsh_glob_rejection")
+            if rejection:
+                code = call.get("exit_code")
+                extra = {"masked_by_exit_zero": None if code is None else code == 0,
+                         "name": call.get("name"), "kind": call.get("kind"),
+                         "command": call.get("command")}
+                duration = _seconds(rejection.get("next_timestamp"), rejection.get("timestamp"))
+                timing = "wall_seconds unknown: missing adjacent record or valid timestamps"
+                if duration is not None and duration >= 0:
+                    timing = "wall_seconds is a slice estimate, not command execution time"
+                    extra["measured_waste"] = {
+                        "turns": 1, "wall_seconds": duration, "source": "slice",
+                        "basis": (f"Same-session next recorded line {rejection['next_line']} timestamp "
+                                  f"minus paired tool result line {rejection['line']} timestamp; "
+                                  "turns counts one affected call.")}
+                    extra["line_end"] = rejection["next_line"]
+                    extra["prefix_sha256"] = prefix_sha256(session["path"], rejection["next_line"])
+                elif duration is not None:
+                    timing = "wall_seconds unknown: adjacent timestamps run backwards"
+                pointer(session, "silent_check_skipped",
+                        f"tool call {call.get('index')} output contains zsh glob rejection marker "
+                        f"`{rejection['marker']}`; {timing}", rejection["line"], extra)
             if call.get("ok") is False:
                 streak += 1
                 if streak == limits["consecutive_errors"]:
@@ -487,13 +509,17 @@ FAILURE_RULES = ("consecutive_tool_error", "repeated_failing_test")
 
 
 def _blind_rules(sessions):
-    """Rules that cannot fire because the session states no tool verdict at all.
+    """Rules that cannot fire because tool verdicts or attributable output text are absent.
 
     A blank error section is ambiguous between "nothing failed" and "nothing was readable"; this is
     what tells them apart, without pretending the session is defective."""
     blind = []
     for session in sessions:
         coverage = session.get("exit_code_coverage") or {}
+        if session["agent"] == "agy" and coverage.get("results"):
+            blind.append({"agent": session["agent"], "session_id": session.get("session_id"),
+                          "rules": ["silent_check_skipped"], "results": coverage.get("results"),
+                          "reason": "no per-call tool output text"})
         if coverage.get("results") and not coverage.get("with_verdict"):
             blind.append({"agent": session["agent"], "session_id": session.get("session_id"),
                           "rules": list(FAILURE_RULES), "results": coverage["results"],

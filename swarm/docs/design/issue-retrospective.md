@@ -166,8 +166,14 @@ python3 session_retrospective.py --worktree <worktree> --root trae=<store> --age
 
 **能力边界要显式记录**：`completeness.blind_rules` 列出因数据缺失而**无法触发**的规则（例如某次 `pi` 会话的 34 条工具结果正文都没有退出码 → `consecutive_tool_error` / `repeated_failing_test` 结构性失明）。它是能力限制，不是会话缺陷，所以不降低 verdict；但没有它，「错误一节为空」就无法区分「没出错」与「读不到」。
 
+已实现规则还包括 `silent_check_skipped`：shell/执行调用的配对输出含行首 zsh glob 拒绝诊断时发射指针，
+`masked_by_exit_zero` 区分退出码 0 / 非 0 / 未知；marker 也可能是搜索结果内容，指针不等于失败结论。
+相邻结果记录与下一条记录的时间戳有效且不倒退时，附上 `source: "slice"` 的 `measured_waste`；
+否则省略该字段并在 summary 说明不可测原因（不是把未知写成 0 或 null）。
+
 | 维度 | 确定性统计指标 | 自动生成切片指针的触发规则（`trigger_rule`） |
 | :--- | :--- | :--- |
+| **检查静默跳过** | • shell 诊断 marker 与退出码遮蔽三态<br>• 可测时的相邻记录切片时间差 | • `silent_check_skipped`：配对 shell 输出含行首 glob 拒绝形态；marker 也可能是搜索结果内容，需读切片核实 |
 | **1. 时间瀑布与调度空转** | • 总墙钟耗时、各阶段耗时占比<br>• 模型推理耗时 vs 工具执行耗时<br>• **Handoff Idle Gap**（Worker 完成时刻到 Coordinator 首次读取结果的间隔） | • `idle_gap_gt_120s`：Worker 结束后静置超过 120s 未被消费<br>• `turn_duration_outlier`：单个 Turn/Step 耗时超过 180s<br>• `observation_timeout`：命中 [observation_budget.py](../../observation_budget.py) 的 `tui_turn_end_observation_timeout` 或 `ObservationBusy` |
 | **2. 定位与搜索税** | • 首轮实质 `edit` 前的探索 Turn 数与耗时占比<br>• `(search + read) / total_tool_calls` 比例<br>• 命中 [search_guard.py](../../search_guard.py) 拒绝的次数 | • `blind_symbol_search`：`search` 参数精确包含 `ORIENTATION.md` 已收录的符号名<br>• `redundant_read`：同一会话内对同一文件重叠行区间读取 ≥ 3 次<br>• `search_guard_refused`：越出当前 worktree 递归搜索被拒或超时 |
 | **3. 返工与打转循环（Thrashing）** | • 净变更比（**Churn Ratio** = 过程累计编辑行数 / 最终 `git diff` 净变更行数）<br>• 单文件编辑频次分布 | • `edit_thrashing`：同一文件出现 `edit → test(非0退出) → edit` 连续循环 ≥ 3 轮<br>• `abandoned_file_edits`：过程中修改过但最终 `pinnedSha..HEAD` 无差异的文件 |
