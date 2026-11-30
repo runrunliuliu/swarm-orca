@@ -19,6 +19,7 @@ SKILL = Path(__file__).resolve().parents[2] / "skills" / "issue-retrospective"
 MARKDOWN = """# Retrospective
 
 ## 1. Outcome
+- Worktree: /scratch/wt
 - Delivered.
 
 ## 2. Completeness
@@ -119,8 +120,32 @@ class EnvelopeTests(ReportCase):
         report = dict(self.report, commits=["abc"])
         self.assertIn("forbidden_field", self.errors(report))
 
+    def test_facts_provenance_is_required(self):
+        report = {key: value for key, value in self.report.items() if key != "facts"}
+        self.assertIn("facts_missing", self.errors(report))
+
+    def test_facts_sha_must_look_like_a_digest(self):
+        report = dict(self.report, facts={"path": "issue-facts.json", "sha256": "abc"})
+        self.assertIn("facts_sha_format", self.errors(report))
+
+    def test_report_issue_must_match_the_facts(self):
+        self.assertIn("issue_mismatch", self.errors(dict(self.report, issue="#999")))
+
+    def test_issue_spelling_may_differ(self):
+        facts = dict(self.facts, issue="89")
+        self.assertEqual(self.errors(dict(self.report, issue="#89"), facts), [])
+        self.assertEqual(self.errors(dict(self.report, issue="acme/repo#89"), facts), [])
+
     def test_schema_version_is_checked(self):
         self.assertIn("schema_version", self.errors(dict(self.report, schema_version=2)))
+
+    def test_offset_timestamps_are_valid(self):
+        self.assertEqual(self.errors(dict(self.report, generated_at="2026-11-30T06:00:00+00:00")), [])
+
+    def test_impossible_timestamps_are_refused(self):
+        self.assertIn("generated_at_format",
+                      self.errors(dict(self.report, generated_at="2026-13-99T00:00:00Z")))
+
 
 
 class CopiedNumberTests(ReportCase):
@@ -144,6 +169,18 @@ class CopiedNumberTests(ReportCase):
         report = dict(self.report, token_usage_groups=[{"agent": "pi", "known": True, "total_tokens": 800000}])
         self.assertIn("tokens_mismatch", self.errors(report))
 
+    def test_token_groups_may_not_be_omitted(self):
+        report = {key: value for key, value in self.report.items() if key != "token_usage_groups"}
+        self.assertIn("tokens_missing", self.errors(report))
+
+    def test_gaps_must_be_copied_not_just_counted(self):
+        facts = dict(self.facts, completeness={"verdict": "partial",
+                                               "gaps": [{"kind": "malformed_line", "line": 3}],
+                                               "excluded_sessions": []})
+        report = dict(self.report, completeness={"verdict": "partial",
+                                                 "gaps": [{"kind": "open_turn", "line": 3}]})
+        self.assertIn("gaps_mismatch", self.errors(report, facts))
+
 
 class FindingTests(ReportCase):
     def test_a_supported_finding_passes(self):
@@ -163,10 +200,43 @@ class FindingTests(ReportCase):
         bad["evidence_pointers"][0]["sha256"] = "f" * 64
         self.assertIn("pointer_sha", self.errors(dict(self.report, findings=[bad])))
 
+    def test_prefix_hash_is_required(self):
+        bad = self.finding()
+        bad["evidence_pointers"][0].pop("prefix_sha256")
+        self.assertIn("pointer_prefix_format", self.errors(dict(self.report, findings=[bad])))
+
+    def test_line_end_beyond_the_file_is_refused(self):
+        bad = self.finding()
+        bad["evidence_pointers"][0]["line_end"] = 99
+        self.assertIn("pointer_range", self.errors(dict(self.report, findings=[bad])))
+
+    def test_unreadable_transcript_is_an_error_not_a_crash(self):
+        bad = self.finding()
+        bad["evidence_pointers"][0]["path"] = str(self.base / "gone.jsonl")
+        self.facts["sessions"][0]["path"] = str(self.base / "gone.jsonl")
+        errors = reports.validate(self.facts, dict(self.report, findings=[bad]),
+                                  transcript_reader=reports.read_transcript)
+        self.assertIn("pointer_unreadable", [item["code"] for item in errors])
+
+    def test_symlinked_transcript_is_refused(self):
+        link = self.base / "link.jsonl"
+        link.symlink_to(self.transcript)
+        with self.assertRaises(OSError):
+            reports.read_transcript(str(link))
+
     def test_pointer_prefix_is_recomputed_from_the_file(self):
         bad = self.finding()
         bad["evidence_pointers"][0]["prefix_sha256"] = "f" * 64
         self.assertIn("pointer_prefix", self.errors(dict(self.report, findings=[bad])))
+
+    def test_category_must_belong_to_its_dimension(self):
+        bad = self.finding(dimension="system_defect", category="over_swarmed")
+        self.assertIn("finding_pair", self.errors(dict(self.report, findings=[bad])))
+
+    def test_non_finite_waste_is_refused(self):
+        bad = self.finding(measured_waste={"turns": float("nan"), "wall_seconds": float("inf")})
+        codes = self.errors(dict(self.report, findings=[bad]))
+        self.assertEqual(codes.count("waste_value"), 2)
 
     def test_waste_and_proposal_are_mandatory(self):
         codes = self.errors(dict(self.report, findings=[self.finding(measured_waste=None)]))
@@ -200,9 +270,18 @@ class MarkdownTests(unittest.TestCase):
         broken = MARKDOWN.replace("## 5. Gaps\n- none\n", "")
         self.assertIn("markdown_section", [item["code"] for item in reports.validate_markdown(broken)])
 
+    def test_worktree_must_be_named(self):
+        codes = [item["code"] for item in reports.validate_markdown(MARKDOWN, worktree="/other/wt")]
+        self.assertIn("markdown_worktree", codes)
+
+    def test_no_findings_marker_cannot_contradict_the_report(self):
+        codes = [item["code"] for item in reports.validate_markdown(MARKDOWN, has_findings=True)]
+        self.assertIn("markdown_findings_conflict", codes)
+
     def test_read_only_statement_is_required(self):
         broken = MARKDOWN.replace("This report is read-only.", "Nothing here.")
         self.assertIn("markdown_readonly", [item["code"] for item in reports.validate_markdown(broken)])
+
 
 
 class SkillContractTests(unittest.TestCase):
@@ -231,6 +310,11 @@ class CliTests(ReportCase):
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         return path
 
+    def write_markdown(self, text=MARKDOWN):
+        path = self.base / "report.md"
+        path.write_text(text, encoding="utf-8")
+        return path
+
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -250,7 +334,8 @@ class CliTests(ReportCase):
     def test_cli_rejects_a_report_bound_to_other_facts(self):
         facts = self.write("facts.json", self.facts)
         report = self.write("report.json", self.report)  # sha stays "0"*64
-        code, out = self.run_cli("--facts", str(facts), "--report", str(report))
+        code, out = self.run_cli("--facts", str(facts), "--report", str(report),
+                                 "--markdown", str(self.write_markdown()))
         self.assertEqual(code, 1)
         self.assertIn("facts_sha", out)
 
@@ -268,8 +353,16 @@ class CliTests(ReportCase):
 
     def test_cli_usage_error_for_missing_files(self):
         code, _ = self.run_cli("--facts", str(self.base / "nope.json"),
-                               "--report", str(self.base / "nope2.json"))
+                               "--report", str(self.base / "nope2.json"),
+                               "--markdown", str(self.base / "nope3.md"))
         self.assertEqual(code, 2)
+
+    def test_cli_requires_the_markdown_half(self):
+        facts = self.write("facts.json", self.facts)
+        report = self.write("report.json", self.report)
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                reports.main(["--facts", str(facts), "--report", str(report)])
 
 
 if __name__ == "__main__":

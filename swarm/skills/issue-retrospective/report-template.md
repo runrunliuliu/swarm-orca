@@ -1,22 +1,24 @@
 # Retrospective — `acme/repo#123`
 
 > Copy this file to the archive directory as `report.md`, fill every section, and never delete a
-> heading: a missing section reads as "not looked at". The seven required headings are checked by
-> `issue_retrospective_report.py --markdown`.
+> heading: a missing section reads as "not looked at". The six required second-level headings are
+> checked by `issue_retrospective_report.py --markdown`, which also requires the facts worktree to be
+> named below and the Findings section to agree with `report.json`.
 
 ## 1. Outcome
 
 - Issue: `acme/repo#123` — <title>
-- Worktree: `<worktree path as the facts wrote it>`
+- Worktree: <copy `worktree` from issue-facts.json verbatim>
 - Decided mode: `single` | `swarm` (source: <launch_mode / brief; unknown stays unknown>)
 - Delivered: <commit range / PR, or "not delivered">
 - Net diff: <files, added, deleted — or `unknown`>
 
 ## 2. Completeness
 
-- Facts verdict: `complete` | `partial` | `unavailable` (copied — do not soften)
+- Facts verdict: `complete` | `partial` (copied from the facts — do not soften). `unavailable` means
+  no report is written; say so in the reply instead of filling this file.
 - Gaps: <copy every `completeness.gaps` entry; write `none` only when the list is empty>
-- Ledger alignment: `verified` | `not applicable (single mode)` | `not verified — <why>`
+- Ledger alignment: `verified` | `not verified (single mode: no Run ledger)` | `not verified — <why>`
 - Excluded sessions: <count and reason, or `none`>
 - This report is read-only: nothing was applied, edited, filed or merged.
 

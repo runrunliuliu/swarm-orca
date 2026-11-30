@@ -26,17 +26,25 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
+import stat
 import sys
 
 SCHEMA_VERSION = 1
 
-DIMENSIONS = ("system_defect", "swarm_roi", "orientation_tax", "thrashing", "verification")
-CATEGORIES = ("code_defect", "protocol_friction", "agent_adapter_gap", "observability_gap",
-              "over_swarmed", "under_swarmed", "brief_distortion", "blind_search",
-              "redundant_read", "edit_thrashing", "abandoned_edits", "unnecessary_full_suite",
-              "repeated_failure")
+# A category belongs to exactly one dimension: `over_swarmed` filed under `system_defect` would
+# read as a control-plane bug and be routed to the wrong owner.
+CATEGORY_BY_DIMENSION = {
+    "system_defect": ("code_defect", "protocol_friction", "agent_adapter_gap", "observability_gap"),
+    "swarm_roi": ("over_swarmed", "under_swarmed", "brief_distortion"),
+    "orientation_tax": ("blind_search", "redundant_read"),
+    "thrashing": ("edit_thrashing", "abandoned_edits"),
+    "verification": ("unnecessary_full_suite", "repeated_failure"),
+}
+DIMENSIONS = tuple(CATEGORY_BY_DIMENSION)
+CATEGORIES = tuple(category for group in CATEGORY_BY_DIMENSION.values() for category in group)
 SEVERITIES = ("low", "medium", "high", "critical")
 
 # The report's sections are a contract: a missing section is how "we did not look" becomes
@@ -49,12 +57,33 @@ NO_FINDINGS_MARKERS = ("no findings", "无 finding", "无发现")
 FORBIDDEN_FIELDS = ("applied", "auto_applied", "auto_apply", "changes_made", "commits", "pull_requests")
 
 
+ISO_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})")
+
+
+def _issue_key(value):
+    text = str(value or "").strip()
+    return text.rsplit("#", 1)[-1] if "#" in text else text
+
+
+def _is_iso_timestamp(text):
+    if not ISO_TIMESTAMP.fullmatch(text):
+        return False
+    try:
+        from datetime import datetime
+        datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
 def _error(code, detail):
     return {"code": code, "detail": detail}
 
 
 def _is_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """Finite only: NaN and Infinity both pass `isinstance(x, float)` and `not x < 0`."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
 
 
 def _non_empty_text(value):
@@ -65,7 +94,7 @@ def validate(facts, report, *, transcript_reader=None):
     """Return every problem in `report`, most structural first. `transcript_reader(path)` may return
     the file's lines; when None the prefix hash is not recomputed (the CLI passes one)."""
     errors = []
-    errors += _check_envelope(report)
+    errors += _check_envelope(report, facts)
     sessions = _sessions_by_pointer_key(facts)
     errors += _check_completeness(report, facts)
     errors += _check_metrics(report, facts)
@@ -73,7 +102,7 @@ def validate(facts, report, *, transcript_reader=None):
     return errors
 
 
-def _check_envelope(report):
+def _check_envelope(report, facts):
     errors = []
     if not isinstance(report, dict):
         return [_error("report_not_object", "report.json must be an object")]
@@ -82,8 +111,22 @@ def _check_envelope(report):
     for field in ("issue", "generated_at"):
         if not _non_empty_text(report.get(field)):
             errors.append(_error("missing_field", field))
-    if report.get("generated_at") and not re.fullmatch(r"\d{4}-\d{2}-\d{2}T[0-9:.]+Z", str(report["generated_at"])):
+    if report.get("generated_at") and not _is_iso_timestamp(str(report["generated_at"])):
+        # `+00:00` is as valid as `Z`; rejecting it turned correct reports into failures.
         errors.append(_error("generated_at_format", report.get("generated_at")))
+    facts_issue = facts.get("issue") if isinstance(facts, dict) else None
+    if facts_issue and _issue_key(report.get("issue")) != _issue_key(facts_issue):
+        # `89`, `#89` and `acme/repo#89` name the same issue; the check is identity, not spelling.
+        errors.append(_error("issue_mismatch", f"facts say {facts_issue!r}, report says {report.get('issue')!r}"))
+    provenance = report.get("facts")
+    if not isinstance(provenance, dict):
+        # Without this block the report can be validated against any facts file at all.
+        errors.append(_error("facts_missing", "report.facts {path, sha256} is required"))
+    else:
+        if not _non_empty_text(provenance.get("path")):
+            errors.append(_error("facts_path", "report.facts.path is required"))
+        if not re.fullmatch(r"[0-9a-f]{64}", str(provenance.get("sha256") or "")):
+            errors.append(_error("facts_sha_format", "report.facts.sha256 must be 64 hex characters"))
     if report.get("not_applied") is not True:
         errors.append(_error("not_applied", "report must state not_applied: true"))
     for field in FORBIDDEN_FIELDS:
@@ -107,8 +150,9 @@ def _check_completeness(report, facts):
     if stated.get("verdict") != "complete":
         if not isinstance(stated_gaps, list):
             return [_error("gaps_missing", "a partial/unavailable verdict must list the gaps")]
-        if len(stated_gaps) != len(fact_gaps):
-            return [_error("gaps_mismatch", f"facts list {len(fact_gaps)} gap(s), report lists {len(stated_gaps)}")]
+        if stated_gaps != fact_gaps:
+            # Equal length is not enough: two different gaps of the same size used to pass.
+            return [_error("gaps_mismatch", "gaps must be copied from the facts unchanged")]
     return []
 
 
@@ -126,9 +170,10 @@ def _check_metrics(report, facts):
             errors.append(_error("metric_missing", key))
         elif stated[key] != facts_metrics.get(key):
             errors.append(_error("metric_mismatch", f"{key}: facts {facts_metrics.get(key)!r}, report {stated[key]!r}"))
-    if "token_usage_groups" in report:
-        if report["token_usage_groups"] != facts.get("token_usage_groups"):
-            errors.append(_error("tokens_mismatch", "token_usage_groups must equal the facts"))
+    if "token_usage_groups" not in report:
+        errors.append(_error("tokens_missing", "token_usage_groups must be copied from the facts"))
+    elif report["token_usage_groups"] != facts.get("token_usage_groups"):
+        errors.append(_error("tokens_mismatch", "token_usage_groups must equal the facts"))
     return errors
 
 
@@ -163,6 +208,10 @@ def _check_findings(report, sessions, transcript_reader):
             errors.append(_error("finding_dimension", f"{where}: {finding.get('dimension')!r}"))
         if finding.get("category") not in CATEGORIES:
             errors.append(_error("finding_category", f"{where}: {finding.get('category')!r}"))
+        elif finding.get("dimension") in CATEGORY_BY_DIMENSION and \
+                finding["category"] not in CATEGORY_BY_DIMENSION[finding["dimension"]]:
+            errors.append(_error("finding_pair", f"{where}: {finding['category']!r} is not a "
+                                                f"{finding['dimension']!r} category"))
         if finding.get("severity") not in SEVERITIES:
             errors.append(_error("finding_severity", f"{where}: {finding.get('severity')!r}"))
         errors += _check_waste(finding, where)
@@ -229,10 +278,23 @@ def _check_pointers(finding, where, sessions, transcript_reader):
             errors.append(_error("pointer_sha", f"{tag}: sha256 does not match the facts"))
             continue
         prefix = pointer.get("prefix_sha256")
-        if prefix and transcript_reader is not None:
-            actual = _prefix_sha256(transcript_reader(pointer["path"]), end)
-            if actual != prefix:
-                errors.append(_error("pointer_prefix", f"{tag}: prefix_sha256 does not match the file"))
+        if not re.fullmatch(r"[0-9a-f]{64}", str(prefix or "")):
+            errors.append(_error("pointer_prefix_format", f"{tag}: prefix_sha256 must be 64 hex characters"))
+            continue
+        if transcript_reader is None:
+            continue
+        try:
+            lines = transcript_reader(pointer["path"])
+        except (OSError, ValueError) as error:
+            # Contract: validate() never raises. An unreadable transcript is a finding about the
+            # evidence, not a reason to lose the whole report.
+            errors.append(_error("pointer_unreadable", f"{tag}: {error}"))
+            continue
+        if end > len(lines):
+            errors.append(_error("pointer_range", f"{tag}: line_end {end} is beyond the file ({len(lines)} lines)"))
+            continue
+        if _prefix_sha256(lines, end) != prefix:
+            errors.append(_error("pointer_prefix", f"{tag}: prefix_sha256 does not match the file"))
     return errors
 
 
@@ -246,7 +308,7 @@ def _prefix_sha256(lines, line_count):
     return digest.hexdigest()
 
 
-def validate_markdown(text):
+def validate_markdown(text, *, worktree=None, has_findings=None):
     errors = []
     if not _non_empty_text(text):
         return [_error("markdown_empty", "report.md is empty")]
@@ -255,7 +317,28 @@ def validate_markdown(text):
             errors.append(_error("markdown_section", section))
     if not re.search(r"read-only|只读", text, re.IGNORECASE):
         errors.append(_error("markdown_readonly", "report must state that it is read-only"))
+    if worktree and worktree not in text:
+        # The unfilled template carries every heading and the read-only line; naming the worktree it
+        # actually looked at is what a placeholder cannot fake.
+        errors.append(_error("markdown_worktree", "report must name the worktree from the facts"))
+    body = _section_body(text, "## 4. Findings", "## 5.")
+    if body is not None and has_findings is not None:
+        marked = any(marker in body.lower() for marker in NO_FINDINGS_MARKERS)
+        if has_findings and marked:
+            errors.append(_error("markdown_findings_conflict",
+                                 "findings exist but the Findings section says there are none"))
+        if not has_findings and not marked:
+            errors.append(_error("markdown_no_findings",
+                                 "no findings given, so the report must say so explicitly"))
     return errors
+
+
+def _section_body(text, start_heading, next_heading):
+    start = text.find(start_heading)
+    if start < 0:
+        return None
+    end = text.find(next_heading, start)
+    return text[start:end if end >= 0 else len(text)]
 
 
 def file_sha256(path):
@@ -267,11 +350,13 @@ def file_sha256(path):
 
 
 def read_transcript(path):
-    """Only regular files are read; a symlink or a device is refused rather than followed."""
-    if not os.path.isfile(path):
-        raise OSError(f"not a regular file: {path}")
-    with open(path, "rb") as source:
-        return source.read().splitlines()
+    """Only regular files are read, and a symlink is refused rather than followed - the same
+    O_NOFOLLOW rule the extractor uses, so a pointer cannot be redirected after the facts were made."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise OSError(f"not a regular file: {path}")
+        return source.read().split(b"\n")
 
 
 # --- CLI ---------------------------------------------------------------------------------
@@ -279,7 +364,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Validate a retrospective report against its facts.")
     parser.add_argument("--facts", required=True, help="issue-facts.json")
     parser.add_argument("--report", required=True, help="report.json")
-    parser.add_argument("--markdown", default=None, help="report.md")
+    parser.add_argument("--markdown", required=True, help="report.md (the report is a pair)")
     args = parser.parse_args(argv)
 
     try:
@@ -298,19 +383,15 @@ def main(argv=None):
     provenance = report.get("facts") if isinstance(report.get("facts"), dict) else {}
     if provenance.get("sha256") and provenance["sha256"] != file_sha256(args.facts):
         errors.append(_error("facts_sha", "report.facts.sha256 does not match the facts file"))
-    if args.markdown:
-        try:
-            with open(args.markdown, "r", encoding="utf-8") as source:
-                text = source.read()
-        except OSError as error:
-            errors.append(_error("markdown_unreadable", str(error)))
-        else:
-            errors += validate_markdown(text)
-            # An empty findings list must be stated, not left as an empty section: silence reads as
-            # "we did not look", which is the one thing this report cannot afford.
-            if not report.get("findings") and not any(marker in text.lower() for marker in NO_FINDINGS_MARKERS):
-                errors.append(_error("markdown_no_findings",
-                                     "no findings given, so the report must say so explicitly"))
+    try:
+        with open(args.markdown, "r", encoding="utf-8") as source:
+            text = source.read()
+    except OSError as error:
+        errors.append(_error("markdown_unreadable", str(error)))
+    else:
+        findings = report.get("findings")
+        errors += validate_markdown(text, worktree=facts.get("worktree"),
+                                    has_findings=bool(findings) if isinstance(findings, list) else None)
 
     if errors:
         for item in errors:

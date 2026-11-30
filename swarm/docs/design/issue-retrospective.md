@@ -213,10 +213,14 @@ python3 session_retrospective.py --worktree <worktree> --root trae=<store> --age
 
 实现：`issue_retrospective_report.py --facts <issue-facts.json> --report <report.json> --markdown <report.md>`，退出码 `0` 通过 / `1` 逐行列出问题 / `2` 用法或读取错误。它做四类机械校验，其余（根因对不对）不判断：
 
-1. **照抄而非回忆**：`summary_metrics`（至少 `sessions_count` / `total_turns` / `canonical_tool_calls`）与 `token_usage_groups` 必须与 facts 完全相等；写成“约 80 万”会被拒。
-2. **完整性不许软化**：`completeness.verdict` 必须等于 facts 的判定；`partial`/`unavailable` 还必须逐条抄 `gaps`，条数不符即拒。
-3. **证据必须可解析**：每个 `evidence_pointers` 要能在 facts 里找到同 `(agent, session_id, path)` 且 `sha256` 相同的会话，行区间合法，`prefix_sha256` 存在时按文件重算比对。
-4. **不许自动应用**：`not_applied` 必须为 `true`；`applied` / `commits` / `pull_requests` 等字段直接拒；`report.md` 必须含只读声明与全部固定章节，findings 为空时必须显式写 “No findings”。
+1. **照抄而非回忆**：`summary_metrics`（至少 `sessions_count` / `total_turns` / `canonical_tool_calls`）与 `token_usage_groups` 必须与 facts 完全相等；写成“约 80 万”会被拒。两个字段**都不许省略**（省略曾是最便宜的绕过）。
+2. **来源必须绑定**：`facts: {path, sha256}` 必填且 `sha256` 必须等于被校验的 facts 文件摘要；`issue` 与 facts 的编号必须一致（`89` / `#89` / `acme/repo#89` 视为同一个）。
+3. **完整性不许软化**：`completeness.verdict` 必须等于 facts 的判定（只有 `complete` / `partial`；`unavailable` 不出报告）；`partial` 还必须逐条抄 `gaps`，与 facts 不完全相同即拒。
+4. **证据必须可解析**：每个 `evidence_pointers` 要能在 facts 里找到同 `(agent, session_id, path)` 且 `sha256` 相同的会话；`prefix_sha256` 必填并按 `O_NOFOLLOW` 读到的文件重算；`line_end` 不得超出文件行数；文件读不到记 `pointer_unreadable` 而不是抛异常。
+5. **分类不许乱配**：`dimension` / `category` 都取自闭集，且 `category` 必须属于该 `dimension`（`CATEGORY_BY_DIMENSION`），`over_swarmed` 不能挂在 `system_defect` 下。
+6. **数字必须有限**：`measured_waste` 拒绝 `NaN` / `Infinity`；`generated_at` 接受 `Z` 与 `+HH:MM`（曾把合法的 `+00:00` 判成失败）。
+7. **不许自动应用**：`not_applied` 必须为 `true`；`applied` / `commits` / `pull_requests` 等字段直接拒。
+8. **markdown 与 json 一致**：`--markdown` 必填；必须含只读声明与全部固定章节、必须写出 facts 里的 worktree（空模板因此过不了）；Findings 一节说 “No findings” 时 `findings` 必须为空，反之必须非空。
 
 ### 7.1 强制质量门禁：无证据不立项、无指标不提优
 每条诊断发现（`Finding`）必须同时包含以下四项，缺一不可：
@@ -326,7 +330,7 @@ python3 session_retrospective.py --worktree <worktree> --root trae=<store> --age
 | 阶段 | 交付物 | 验收标准 |
 | :--- | :--- | :--- |
 | **M1：三类 Worker Agent 归一化与事实提取器**（`agy` 在 S2） | `session_retrospective.py` + `tests/core/test_session_retrospective.py` | **S1 已完成**：`trae` / `pi` / `codex-ark` 三适配器、Completeness Gate（含意图匹配）、工具二次分类、Token 分组（含 `cost_known` / `counter_semantics`）、5 条切片规则；离线用例 26 个。已用真实已结束 Issue 试跑并复现 §4.2 的口径（同一会话 770,773 / 680,567 tokens，与手工核算一致）。S2 再做 `agy`（含 `truncated_fields` 双文件回补）。 |
-| **M2：只读复盘 Skill 与模板契约** | `skills/issue-retrospective/SKILL.md` + `report-template.md` + `issue_retrospective_report.py` + `tests/core/test_issue_retrospective_report.py`（已登记 `DOC_ONLY_TESTS` / `PATH_MAP`） | **已完成**：契约测试固定必需章节、只读权限声明与禁自动应用；校验器覆盖「照抄数字、完整性不软化、指针可解析、`not_applied` 为真、空 findings 必须显式声明」，27 个离线用例。 |
+| **M2：只读复盘 Skill 与模板契约** | `skills/issue-retrospective/SKILL.md` + `report-template.md` + `issue_retrospective_report.py` + `tests/core/test_issue_retrospective_report.py`（已登记 `DOC_ONLY_TESTS` / `PATH_MAP`） | **已完成**：契约测试固定必需章节、只读权限声明与禁自动应用；校验器覆盖 §7 的 8 条（省略即拒、facts 摘要绑定、token 分组必填、`prefix_sha256` 必填且行号不越界、dimension↔category 配对、拒绝 `NaN`、时间戳接受 `+HH:MM`、空模板过不了），44 个离线用例。首轮 `agy` 独立评审提出 14 条，逐条处理后剩 1 条按设计拒绝（见提交说明）。 |
 | **M3：入口注册与真实历史 Issue 试跑** | 更新根 `AGENTS.md`、`AGENTS.md`（控制平面）、`README.md` 与 `docs/entry-paths.md`；用已归档真实 Issue 做端到端只读复盘试跑 | `publish_control_plane.py` 死链检查（`source-layout-link`）与离线回归通过；在私有归档产出首份经读回 SHA256 校验的真实复盘报告 |
 
 实现注记（M1 的实际约束）：

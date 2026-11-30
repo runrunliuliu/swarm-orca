@@ -22,8 +22,8 @@ not in the facts, it does not go in the report.
 - **Read-only.** The only files you write are the report pair (`report.md`, `report.json`) in the
   archive directory the caller named. Do not edit the worktree, do not stage, commit, push, open or
   merge a PR, do not create or close issues, do not run `orca worktree archive`.
-- **No auto-apply.** A finding's `proposal` is a suggestion for a human (R1) to review and turn into
-  its own task. Nothing in this skill changes a file, a prompt, `ORIENTATION.md` or a threshold.
+- **No auto-apply.** A finding's `proposal` is a suggestion for a human reviewer to turn into its own
+  task. Nothing in this skill changes a file, a prompt, `ORIENTATION.md` or a threshold.
 - **Facts are copied, not paraphrased.** `summary_metrics` and `token_usage_groups` must be copied
   from `issue-facts.json` unchanged. "About 800k tokens" fails validation; 770,773 does not.
 - **Unknowns stay unknown.** A `partial` verdict, a missing store or an `unverifiable` counter is
@@ -41,8 +41,12 @@ Ask for (or find) exactly these, and stop if the first is missing:
 | Issue intent | the Issue body/title, and the `launch_mode` decision if the caller has it (`single` vs `swarm`) |
 | Outcome | `git -C <wt> diff --stat <pinnedSha>..HEAD` (the facts name the worktree, not the sha) |
 
-If the verdict is `unavailable`, say so and stop: there is nothing to analyse, and a report pretending
-otherwise is worse than no report.
+The Issue body and `<pinnedSha>` come from the caller's brief; this skill has no network access and no
+authority to infer them. If the brief does not carry one, write `unknown` in that field — never guess a
+commit or an issue number.
+
+If the facts verdict is `unavailable`, say so in your reply and **do not write a report**: there is
+nothing to analyse, and `report.json` only accepts `complete` or `partial`.
 
 ## 2. Procedure
 
@@ -56,7 +60,7 @@ otherwise is worse than no report.
 
 ### 2.1 The five diagnoses
 
-| Dimension | Look at | Typical categories |
+| Dimension | Look at | Allowed categories (closed set) |
 | --- | --- | --- |
 | `system_defect` | `consecutive_tool_error`, protocol gate bounces, adapter gaps | `code_defect`, `protocol_friction`, `agent_adapter_gap`, `observability_gap` |
 | `swarm_roi` | decided mode vs actual diff size, handoff idle gap, subagent count | `over_swarmed`, `under_swarmed`, `brief_distortion` |
@@ -88,7 +92,7 @@ symptoms in its `change_summary`.
 ## 4. Output
 
 Write both files into the archive directory the caller named (`report.md` + `report.json`). Sections
-are fixed; use `../report-template.md` as the skeleton.
+are fixed; use `report-template.md` (same directory) as the skeleton.
 
 ```bash
 python3 <swarm>/issue_retrospective_report.py \
@@ -98,9 +102,11 @@ python3 <swarm>/issue_retrospective_report.py \
 # exit 0 = valid, 1 = problems printed one per line, 2 = usage/read error
 ```
 
-`report.json` must include `facts: {path, sha256}` pointing at the facts file it copied (the validator
-checks the digest), `completeness` and `summary_metrics` copied from the facts, `findings`, and
-`not_applied: true`.
+`report.json` must include `facts: {path, sha256}` pointing at the facts file it copied (required;
+the validator checks the digest), `completeness`, `summary_metrics` and `token_usage_groups` copied from
+the facts, `findings`, and `not_applied: true`. Omitted fields are refused, not skipped: `--markdown` is
+required too, and every evidence pointer needs `prefix_sha256`. The markdown must name the worktree
+from the facts — that is what separates a filled report from the unfilled template.
 
 ## 5. Done means
 
