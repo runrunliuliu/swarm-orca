@@ -235,7 +235,7 @@ def _exit_code(text):
     """Process exit code out of a tool output, or None when the output does not state one."""
     if not isinstance(text, str):
         return None
-    match = re.search(r'(?:Process exited with code|exit code:?|EXIT=|"exit_code"\s*:)\s*(-?\d+)', text)
+    match = re.search(r'(?i)(?:process exited with code|exited with code|exit\s*code\s*:?|exit=|"exit_code"\s*:)\s*(-?\d+)', text)
     if match:
         return int(match.group(1))
     return None
@@ -283,6 +283,7 @@ def parse_pi(path, issue=None):
     current_turn = None
     last_at = None
     unknown_records = {}
+    results = verdicts = 0
     for index, record in records:
         kind = record.get("type")
         if record.get("parentId") and record["parentId"] not in known_ids:
@@ -306,8 +307,10 @@ def parse_pi(path, issue=None):
         elif role == "assistant" and current_turn is not None:
             current_turn["ended_at"] = _iso(record.get("timestamp"))
         if role == "toolResult":
+            results += 1
             call = _as_dict(message.get("toolResult"))
             code = _exit_code(_content_texts(message.get("content")))
+            verdicts += code is not None
             if call.get("toolCallId") or message.get("toolCallId"):
                 for entry in reversed(calls):
                     if entry["call_id"] == (call.get("toolCallId") or message.get("toolCallId")):
@@ -350,6 +353,7 @@ def parse_pi(path, issue=None):
         "turns": turns, "tool_calls": calls, "tool_calls_by_kind": _sorted_counts(tools),
         "first_edit_call": first_edit,
         "calls_before_first_edit": (first_edit - 1) if first_edit else None,
+        "exit_code_coverage": {"results": results, "with_verdict": verdicts},
         "usage": {
             "known": usage_seen,
             "counter_semantics": "per_response_delta",
@@ -414,6 +418,7 @@ def parse_codex_rollout(path, agent, issue=None):
     usage_per_response = 0
     usage_seen = False
     unknown_records = {}
+    results = verdicts = 0
     for index, record in records:
         payload = _as_dict(record.get("payload"))
         stream = (record.get("type"), payload.get("type"))
@@ -517,7 +522,9 @@ def parse_codex_rollout(path, agent, issue=None):
             output = payload.get("output")
             if isinstance(output, list):
                 output = " ".join(_content_texts(output))
+            results += 1
             code = _exit_code(output)
+            verdicts += code is not None
             if calls and code is not None:
                 for call in reversed(calls):
                     if call["call_id"] == (payload.get("call_id") or payload.get("id")):
@@ -538,6 +545,7 @@ def parse_codex_rollout(path, agent, issue=None):
         "turns": turns, "tool_calls": calls, "tool_calls_by_kind": _sorted_counts(tools),
         "first_edit_call": first_edit,
         "calls_before_first_edit": (first_edit - 1) if first_edit else None,
+        "exit_code_coverage": {"results": results, "with_verdict": verdicts},
         "usage": {
             "known": usage_seen,
             "counter_semantics": "cumulative_thread_snapshot",
@@ -832,7 +840,27 @@ def anomaly_pointers(sessions, thresholds=None):
                 pointer(session, "idle_gap_gt_120s",
                         f"subagent finished {gap}s before the parent recorded anything", line or 1,
                         {"measured_waste": {"turns": 0, "wall_seconds": gap}})
-    return sorted(pointers, key=lambda item: (item["agent"], item["path"], item["line_start"], item["trigger_rule"]))
+    _inter_session_gaps(sessions, limits["idle_seconds"], pointer)
+    return sorted(pointers, key=lambda item: (item["agent"], item["path"], item["line_start"],
+                                              item["trigger_rule"]))
+
+
+def _inter_session_gaps(sessions, threshold, pointer):
+    """The wait between two sessions in the same worktree. It is a fact, not a verdict: a brief can
+    require a human to hand off, and no transcript records who started the next session - which is
+    exactly why the gap needs a pointer instead of being inferred."""
+    ordered = sorted((session for session in sessions if session.get("first_at")),
+                     key=lambda session: session["first_at"])
+    for previous, current in zip(ordered, ordered[1:]):
+        ends = [turn.get("ended_at") for turn in previous.get("turns") or [] if turn.get("ended_at")]
+        end = ends[-1] if ends else previous.get("last_at")
+        gap = _seconds(current.get("first_at"), end)
+        if gap is not None and gap > threshold:
+            before, after = previous.get("session_id"), current.get("session_id")
+            pointer(current, "inter_session_gap_gt_60s",
+                    f"{gap}s between {before} ending and {after} starting; the transcript does not "
+                    f"record who or what started the second session", 1,
+                    {"measured_waste": {"turns": 0, "wall_seconds": gap}})
 
 
 def _repeated_commands(calls):
@@ -946,6 +974,7 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
         for gap in session.get("gaps") or []:
             gaps.append({"agent": session["agent"], "path": session["path"], **gap})
     tokens = _token_groups(included)
+    blind = _blind_rules(included)
     verdict = _verdict(included, gaps, excluded)
     return {
         "schema_version": SCHEMA_VERSION,
@@ -957,6 +986,7 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
                                                    item.get("line") or 0)),
             "excluded_sessions": sorted(excluded, key=lambda item: (item["agent"], item["path"])),
             "discovered": discovered,
+            "blind_rules": blind,
             "sessions": [{"agent": s["agent"], "session_id": s.get("session_id"),
                           "thread_source": s.get("thread_source"), "path": s["path"],
                           "sha256": s.get("sha256"), "bytes": s.get("bytes"),
@@ -970,6 +1000,8 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
 
 
 def _finish(session, issue=None):
+    session["exit_code_coverage"] = session.get("exit_code_coverage") or {"results": 0,
+                                                                          "with_verdict": 0}
     turns = session.get("turns")
     if turns is None:
         turns = []
@@ -989,6 +1021,24 @@ def _finish(session, issue=None):
 
 
 FIELDS = ("total_tokens", "input", "cached_input", "output", "reasoning")
+
+
+FAILURE_RULES = ("consecutive_tool_error", "repeated_failing_test")
+
+
+def _blind_rules(sessions):
+    """Rules that cannot fire because the session states no tool verdict at all.
+
+    A blank error section is ambiguous between "nothing failed" and "nothing was readable"; this is
+    what tells them apart, without pretending the session is defective."""
+    blind = []
+    for session in sessions:
+        coverage = session.get("exit_code_coverage") or {}
+        if coverage.get("results") and not coverage.get("with_verdict"):
+            blind.append({"agent": session["agent"], "session_id": session.get("session_id"),
+                          "rules": list(FAILURE_RULES), "results": coverage["results"],
+                          "reason": "tool results state no exit code"})
+    return sorted(blind, key=lambda item: (item["agent"], item["session_id"] or ""))
 
 
 def _token_groups(sessions):
@@ -1086,6 +1136,7 @@ def _public_session(session):
         "first_edit_call": session.get("first_edit_call"),
         "calls_before_first_edit": session.get("calls_before_first_edit"),
         "usage": session.get("usage") or {},
+        "exit_code_coverage": session.get("exit_code_coverage") or {},
         "gaps": session.get("gaps") or [],
     }
 

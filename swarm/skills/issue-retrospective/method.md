@@ -62,6 +62,12 @@
 - **别误判**：按流程强制拉起独立只读评审会话核验交付物，即便评审会话 `0` 行代码产出也是合规隔离要求。
 - **对应 category**：小改动拆多会话记 `swarm_roi` / `over_swarmed`；大跨度串行硬扛记 `swarm_roi` / `under_swarmed`；派发 brief 丢上下文记 `swarm_roi` / `brief_distortion`。
 
+### 2.10 授权与交接来源
+- **看什么**：读 `anomaly_pointers` 的 `inter_session_gap_gt_60s`（同一 worktree 两次会话之间的空档），两侧会话的首条 user 文本里的 brief 约束，以及会话内出现的越界动作（合并、关单、部署、归档、跨仓写）。
+- **怎么判**：后一个会话执行了前一个会话 brief 明确禁止的动作（如实施 brief 写「不合并、不关闭 issue」，交付会话却 `gh pr merge` + `gh issue close`），且 facts 或切片里没有任何授权记录；或两次会话之间 > 60 s 且无人/无账本说明谁启动的后者。
+- **别误判**：brief 之间可以不同授权——交付会话的 brief 若写明允许合并，就不算越界；`inter_session_gap` 本身不是浪费（可能是人不在或等待审批），**只有「动作超出可查授权」或「授权记录缺失」才立案**。
+- **对应 category**：超出授权记 `authority_provenance` / `unauthorized_action`；动作合理但查不到谁批准记 `missing_authorization_record`；空档本身查不到发起者记 `handoff_provenance_gap`。
+
 ### 2.9 轨迹可信度
 - **看什么**：读 `completeness.verdict`、`completeness.gaps`、`completeness.excluded_sessions` 及单模式是否存在 Run 账本。
 - **怎么判**：`verdict` 为 `partial` 或 `gaps` 非空（如 `open_turn`、`malformed_line`、缺会话存储），即判定总量指标仅为下界（漏 1 个会话即可掩盖主要耗时，`0` 容忍软化为 `complete`）。
@@ -80,8 +86,11 @@
   - `wall_seconds < 30` **且** `turns < 2` → 封顶 `low`（低于一次常规推理往返，加规则的长期提示词税可能高于收益）；
   - 其余 `30–120 s` 或 `turns` 2–4 → `medium`；
   - `wall_seconds > 120 s` 或 `turns >= 5` → `high`（已占单任务主体墙钟）；
+  - 覆盖型缺陷（`observability_gap`、`exit_code_coverage` 为 0）没有秒数：可按「让哪类规则失明」定级——使失败类规则完全失效 → `medium`，只让某一诊断维度变弱 → `low`；据此定级时必须在 `root_cause` 里写清失明范围。
+  - 越权动作（`unauthorized_action`）不受时间门槛约束：按影响定级，改远端状态（合并/关单/部署）→ `high` 起。
   - 破坏只读/门禁或致错误交付 → `critical`。
-- **停止规则**：每次复盘按潜在浪费降序**最多打开 `5` 条切片**（前 5 项已覆盖主要耗时异常，继续开窗会违背切片化初衷并拉高复盘自身定位税）。
+- **停止规则**：每次复盘按潜在浪费降序**最多打开 `5` 条内容切片**（前 5 项已覆盖主要耗时异常，继续开窗会违背切片化初衷并拉高复盘自身定位税）。
+- **什么算切片**：读记录正文（命令、输出、推理）才算。为定位切片而做的一次**元数据扫描**（只取 `type`/时间戳/参数前 200 字符）不占这 5 条预算——但不许把扫描到的内容当成已核实的事实，凡未读正文的结论一律进 `Gaps`。
 - **超限写法**：第 6 条及以后未打开的指针禁止凭指针摘要硬写 finding，必须写入 `report.md` 的 `## 5. Gaps` 说明未核查的指针数与原因。
 
 ## 5. 实例推演（脱敏）
@@ -91,6 +100,7 @@
 - **指针覆盖两类记录**：`evidence_pointers` 的 `line_start..line_end` 必须同时框住：① 两次命令调用行及中间那句无 `edit` 的 `reasoning` / assistant 文本行；② 按 `call_id` 关联的两条 `function_call_output` 行（核实首遍末尾是否已有 `41` 用例 `OK` 及次遍 `0.364 s` 输出）。
 - **根因分两层判定**：先查首遍 `function_call_output`——第一层看 **harness 截断**：若首遍输出被适配器截断丢了末尾 `OK` 汇总，迫使模型单跑确认，根因归 `system_defect` / `agent_adapter_gap`（改截断策略保留尾部结果行）；第二层看 **模型重复**：若首遍输出（及首遍 `run_blast.sh` 的 `80` 用例输出）已完整显示 `OK` 与退出码 `0`，模型仍在无 `edit` 时手动重跑，根因归验证指令缺口（闭集中记 `system_defect` / `protocol_friction` 或范围放大时记 `verification` / `unnecessary_full_suite`）。
 - **为何第三遍不算浪费**：第 1 遍 `run_blast.sh` 是改动后的必要回归，第 3 遍是履行调用方 brief「归档前抓取实测证据」的强制契约动作（在 §1 第 4 步剔除），全过程只有无 `edit` 的第 2 遍重跑属于净浪费。
+- **`measured_waste` 从哪来**：规则自己发射了 `measured_waste` 就照抄（`source: "facts"`，可省略）；规则只发射指针时，按切片首尾两条记录的时间差计算，并写 `source: "slice"` 与一句 `basis` 说明算法，正文里也要写明这是按切片估的。
 - **`measured_waste` 填法**：只抄 `issue-facts.json` 中净冗余轮次的数字，不把第 1、3 遍算入——若仅针对单模块第二次重跑独立成条，填该冗余轮的 `turns: 1` 及 facts 对应轮次 `wall_seconds`（子进程耗时仅 `0.364 s`，因 `< 2` turns 且 `< 30 s` 按 §4 标 `low`）；若与第 2 遍手动重跑 `80` 用例同根因合并，则只累加这两次冗余重跑在 facts 中的 `turns` 与 `wall_seconds`。
 
 ## 6. 方法盲区

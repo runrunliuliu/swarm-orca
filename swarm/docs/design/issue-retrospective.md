@@ -162,7 +162,9 @@ python3 session_retrospective.py --worktree <worktree> --root trae=<store> --age
 
 提取器不输出长篇文本，只输出全局统计指标与**异常切片指针（`EvidencePointer`：`{agent, session_id, role, path, sha256, line_start, line_end, step_or_turn_range, trigger_rule, summary}`）**。
 
-**M1 S1 已实现的规则**（其余按表后续补齐，未实现的不得在报告里写成“无异常”）：`turn_duration_outlier`、`idle_gap_gt_120s`、`consecutive_tool_error`、`repeated_failing_test`、`edit_thrashing`，以及 `method.md` 依赖的两条——`test_repeat_without_edit`（同一测试命令无 `edit` 重跑；把 `| tail`/`| grep` 这类输出管道归一化后比较，实测正是这个形状）与 `duplicate_command_without_edit`（非测试命令的同样重跑）。重跑命中不等于浪费：brief 要求抓归档证据的重跑由分析者按 `method.md` 第 4 步剔除。未实现：`blind_symbol_search`、`redundant_read`、`search_guard_refused`、`observation_timeout`、`protocol_gate_bounce`、`workspace_trust_stall`、`abandoned_file_edits`、`unnecessary_full_suite`。
+**M1 S1 已实现的规则**（其余按表后续补齐，未实现的不得在报告里写成“无异常”）：`turn_duration_outlier`、`idle_gap_gt_120s`、`consecutive_tool_error`、`repeated_failing_test`、`edit_thrashing`，以及 `method.md` 依赖的两条——`test_repeat_without_edit`（同一测试命令无 `edit` 重跑；把 `| tail`/`| grep` 这类输出管道归一化后比较，实测正是这个形状）与 `duplicate_command_without_edit`（非测试命令的同样重跑）。重跑命中不等于浪费：brief 要求抓归档证据的重跑由分析者按 `method.md` 第 4 步剔除。以及 `inter_session_gap_gt_60s`（同一 worktree 两次会话之间的空档；它不是浪费，但「谁启动了后一个会话」在 transcript 里查不到，所以必须有指针）。未实现：`blind_symbol_search`、`redundant_read`、`search_guard_refused`、`observation_timeout`、`protocol_gate_bounce`、`workspace_trust_stall`、`abandoned_file_edits`、`unnecessary_full_suite`。
+
+**能力边界要显式记录**：`completeness.blind_rules` 列出因数据缺失而**无法触发**的规则（例如 `pi` 的 34 条工具结果不带退出码 → `consecutive_tool_error` / `repeated_failing_test` 结构性失明）。它是能力限制，不是会话缺陷，所以不降低 verdict；但没有它，「错误一节为空」就无法区分「没出错」与「读不到」。
 
 | 维度 | 确定性统计指标 | 自动生成切片指针的触发规则（`trigger_rule`） |
 | :--- | :--- | :--- |
@@ -170,8 +172,9 @@ python3 session_retrospective.py --worktree <worktree> --root trae=<store> --age
 | **2. 定位与搜索税** | • 首轮实质 `edit` 前的探索 Turn 数与耗时占比<br>• `(search + read) / total_tool_calls` 比例<br>• 命中 [search_guard.py](../../search_guard.py) 拒绝的次数 | • `blind_symbol_search`：`search` 参数精确包含 `ORIENTATION.md` 已收录的符号名<br>• `redundant_read`：同一会话内对同一文件重叠行区间读取 ≥ 3 次<br>• `search_guard_refused`：越出当前 worktree 递归搜索被拒或超时 |
 | **3. 返工与打转循环（Thrashing）** | • 净变更比（**Churn Ratio** = 过程累计编辑行数 / 最终 `git diff` 净变更行数）<br>• 单文件编辑频次分布 | • `edit_thrashing`：同一文件出现 `edit → test(非0退出) → edit` 连续循环 ≥ 3 轮<br>• `abandoned_file_edits`：过程中修改过但最终 `pinnedSha..HEAD` 无差异的文件 |
 | **4. 测试执行效率** | • `test` 调用次数、累计耗时及占总墙钟比例<br>• 定向测试（`run_blast.sh` / 单模块）vs 全量 `run_offline.sh` 次数 | • `unnecessary_full_suite`：变更文件存在明确 `blast_radius.py` 映射，却在迭代中多次跑全量套件<br>• `repeated_failing_test`：两次相同失败测试之间没有任何 `edit` 操作 |
-| **5. 重复执行** | • 同一命令（归一化输出管道后）无 `edit` 重跑次数<br>• 重跑间隔与被重跑命令的耗时 | • `test_repeat_without_edit`：同一测试命令无 `edit` 重跑<br>• `duplicate_command_without_edit`：非测试命令的同样重跑 |
-| **6. 工具失败与门禁摩擦** | • 工具非 0 退出码、`status=="ERROR"`、流错误计数<br>• 控制平面门禁错误码频次（如 `file_pin_changed`、`agent_not_started`、`launch_unconfirmed`） | • `consecutive_tool_error`：同一工具或命令连续报错 ≥ 2 次<br>• `protocol_gate_bounce`：启动、交接或归档读回校验被门禁打回后发生重试<br>• `workspace_trust_stall`：`codex-ark` / `trae` / `agy` 因精确目录信任缺失导致的启动阻塞 |
+| **5. 会话间空档与授权来源** | • 同一 worktree 两次会话之间的空档时长<br>• 两侧 brief 的授权差异（能否合并/关单/部署）<br>• 越界动作（`gh pr merge`、`gh issue close`、`orca worktree archive`） | • `inter_session_gap_gt_60s`：空档 > 60 s 且 transcript 不记录谁启动了后一个会话 |
+| **6. 重复执行** | • 同一命令（归一化输出管道后）无 `edit` 重跑次数<br>• 重跑间隔与被重跑命令的耗时 | • `test_repeat_without_edit`：同一测试命令无 `edit` 重跑<br>• `duplicate_command_without_edit`：非测试命令的同样重跑 |
+| **7. 工具失败与门禁摩擦** | • 工具非 0 退出码、`status=="ERROR"`、流错误计数<br>• 控制平面门禁错误码频次（如 `file_pin_changed`、`agent_not_started`、`launch_unconfirmed`） | • `consecutive_tool_error`：同一工具或命令连续报错 ≥ 2 次<br>• `protocol_gate_bounce`：启动、交接或归档读回校验被门禁打回后发生重试<br>• `workspace_trust_stall`：`codex-ark` / `trae` / `agy` 因精确目录信任缺失导致的启动阻塞 |
 
 ---
 

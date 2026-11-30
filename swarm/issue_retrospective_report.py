@@ -42,6 +42,10 @@ CATEGORY_BY_DIMENSION = {
     "orientation_tax": ("blind_search", "redundant_read"),
     "thrashing": ("edit_thrashing", "abandoned_edits"),
     "verification": ("unnecessary_full_suite", "repeated_failure", "redundant_verification"),
+    # Who was allowed to do this? A retrospective that ignores it misses the largest class of
+    # "nothing was broken, the action was simply not authorised".
+    "authority_provenance": ("unauthorized_action", "missing_authorization_record",
+                             "handoff_provenance_gap"),
 }
 DIMENSIONS = tuple(CATEGORY_BY_DIMENSION)
 CATEGORIES = tuple(category for group in CATEGORY_BY_DIMENSION.values() for category in group)
@@ -248,6 +252,13 @@ def _check_waste(finding, where):
         value = waste.get(field)
         if not _is_number(value) or value < 0:
             errors.append(_error("waste_value", f"{where}: measured_waste.{field} must be a non-negative number"))
+    # Where the number came from: a rule that emits `measured_waste` is the facts; a rule that emits
+    # only a pointer forces the analyst to time the slice, and that must be stated, not blended in.
+    source = waste.get("source")
+    if source is not None and source not in ("facts", "slice"):
+        errors.append(_error("waste_source", f"{where}: measured_waste.source must be facts or slice"))
+    if source == "slice" and not _non_empty_text(waste.get("basis")):
+        errors.append(_error("waste_basis", f"{where}: a slice-derived waste needs a basis sentence"))
     return errors
 
 

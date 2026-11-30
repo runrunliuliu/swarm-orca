@@ -273,6 +273,21 @@ class FindingTests(ReportCase):
         bad["proposal"]["target_path"] = "/etc/passwd"
         self.assertIn("proposal_target", self.errors(dict(self.report, findings=[bad])))
 
+    def test_authority_is_its_own_dimension(self):
+        finding = self.finding(dimension="authority_provenance", category="unauthorized_action")
+        self.assertEqual(self.errors(dict(self.report, findings=[finding])), [])
+        wrong = self.finding(dimension="verification", category="unauthorized_action")
+        self.assertIn("finding_pair", self.errors(dict(self.report, findings=[wrong])))
+
+    def test_waste_source_must_be_declared_honestly(self):
+        bad = self.finding(measured_waste={"turns": 1, "wall_seconds": 3, "source": "guess"})
+        self.assertIn("waste_source", self.errors(dict(self.report, findings=[bad])))
+        no_basis = self.finding(measured_waste={"turns": 1, "wall_seconds": 3, "source": "slice"})
+        self.assertIn("waste_basis", self.errors(dict(self.report, findings=[no_basis])))
+        ok = self.finding(measured_waste={"turns": 1, "wall_seconds": 3, "source": "slice",
+                                          "basis": "difference between the two record timestamps"})
+        self.assertEqual(self.errors(dict(self.report, findings=[ok])), [])
+
     def test_redundant_verification_is_its_own_category(self):
         finding = self.finding(dimension="verification", category="redundant_verification")
         self.assertEqual(self.errors(dict(self.report, findings=[finding])), [])
@@ -343,6 +358,18 @@ class SkillContractTests(unittest.TestCase):
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("issue_retrospective_report.py", text)
         self.assertIn("--facts", text)
+
+    def test_method_covers_authority_metadata_scan_and_waste_source(self):
+        method = (SKILL / "method.md").read_text(encoding="utf-8")
+        self.assertIn("### 2.10 授权与交接来源", method)
+        self.assertIn("什么算切片", method)
+        self.assertIn("source: \"slice\"", method)
+        self.assertIn("覆盖型缺陷", method)
+
+    def test_template_leaves_room_for_rejected_candidates(self):
+        template = (SKILL / "report-template.md").read_text(encoding="utf-8")
+        self.assertIn("### 5.1 Considered and rejected", template)
+        self.assertIn("blind_rules", template)
 
     def test_method_file_covers_the_analysis_not_just_the_format(self):
         method = (SKILL / "method.md").read_text(encoding="utf-8")

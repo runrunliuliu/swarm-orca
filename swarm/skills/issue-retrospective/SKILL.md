@@ -60,13 +60,17 @@ This file only fixes the boundary around it:
 1. Facts first, then the issue body. Do not recount what `issue-facts.json` already counted.
 2. Open at most **five** slices, the largest contributors first; anything you did not open goes in
    `## 5. Gaps` instead of becoming a finding.
-3. One finding per root cause. A symptom with no stated cause is not a finding.
-4. `severity` follows `method.md` §4: `low` only when both `wall_seconds < 30` and `turns < 2`.
+3. One finding per root cause. A symptom with no stated cause is not a finding. A candidate you
+   opened and rejected goes into `## 5. Gaps` under "considered and rejected", not into the findings
+   and not silently dropped.
+4. `severity` follows `method.md` §4: `low` only when both `wall_seconds < 30` and `turns < 2`;
+   coverage defects and unauthorised actions are rated by what they disable, not by seconds.
 5. Fill the report and run the validator; fix what it rejects before handing the report over.
 
-The nine dimensions live in `method.md` §2 (intent vs outcome, time structure, action mix, rework,
-verification, failures and gates, context and cost, multi-agent collaboration, trace integrity). Nine
-is the ceiling: a dimension with no evidence stays empty and is not written up as a finding.
+The ten dimensions live in `method.md` §2 (intent vs outcome, time structure, action mix, rework,
+verification, failures and gates, context and cost, multi-agent collaboration, trace integrity,
+authority and handoff provenance). Ten is the ceiling: a dimension with no evidence stays empty and is
+not written up as a finding.
 
 ## 3. Finding rules
 

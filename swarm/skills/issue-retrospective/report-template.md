@@ -1,9 +1,10 @@
 # Retrospective — `acme/repo#123`
 
 > Copy this file to the archive directory as `report.md`, fill every section, and never delete a
-> heading: a missing section reads as "not looked at". The six required second-level headings are
-> checked by `issue_retrospective_report.py --markdown`, which also requires the facts worktree to be
-> named below and the Findings section to agree with `report.json`.
+> heading: a missing section reads as "not looked at". `issue_retrospective_report.py --markdown`
+> requires the six second-level headings (1–6), the facts worktree named below, and the Findings
+> section to agree with `report.json`; `### 5.1 Considered and rejected` is expected but not
+> machine-checked.
 
 ## 1. Outcome
 
@@ -41,7 +42,8 @@ Repeat this block per finding. Keep `report.json` as the machine form; this sect
 - dimension / category / severity: `<dimension>` / `<category>` / `<severity>`
 - What happened: <2–4 sentences, each traceable to a pointer below>
 - Evidence: `<agent> <session path>:<line_start>-<line_end>` (`sha256 <prefix>`)
-- Measured waste: <turns>, <wall_seconds> s
+- Measured waste: <turns>, <wall_seconds> s (<`source: facts` copied from the pointer, or `source:
+  slice` plus the basis sentence when you timed it yourself>)
 - Root cause: <why it happened, at the level a fix can address>
 - Proposal: `<target_path>` — <change_summary>; verification metric: <countable metric>
 
@@ -53,6 +55,14 @@ here and keep the heading.
 - <pointer or metric that could not be produced, and what would be needed>
 - Unimplemented rules that matter for this task: <e.g. `unnecessary_full_suite` is not computed; the
   test-cost part of this report is therefore unverified>
+- Blind rules: <copy `completeness.blind_rules`, e.g. a `pi` session whose tool results state no exit
+  code, so `consecutive_tool_error` and `repeated_failing_test` cannot fire — write `none` only when
+  the list is empty>
+
+### 5.1 Considered and rejected
+
+- <candidate signal you opened and decided not to file, with the reason; write `none` if there was
+  none. A rejected candidate is not a finding, but leaving it out entirely hides work you did.>
 
 ## 6. Not applied
 

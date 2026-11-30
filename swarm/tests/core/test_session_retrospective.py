@@ -245,6 +245,25 @@ class AdapterTests(unittest.TestCase):
         self.assertIs(session["tool_calls"][0]["ok"], None)  # pi output states no exit code
         self.assertEqual(session["gaps"], [])
 
+    def test_exit_code_is_read_case_insensitively(self):
+        for text in ("Exit code 1", "exit code: 2", "Process exited with code 0", "EXIT=3",
+                     '"exit_code": 4'):
+            self.assertIsNotNone(retrospective._exit_code(text), text)
+
+    def test_a_session_without_verdicts_reports_blind_rules(self):
+        path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "blind.jsonl",
+                           pi_session())
+        session = retrospective.parse_pi(str(path))
+        self.assertEqual(session["exit_code_coverage"], {"results": 1, "with_verdict": 0})
+        facts = retrospective.build_facts(WORKTREE, issue=None,
+                                          roots={"pi": str(self.root / "pi"),
+                                                 "trae": str(self.root / "nope"),
+                                                 "codex-ark": str(self.root / "nope")})
+        self.assertEqual([item["rules"] for item in facts["completeness"]["blind_rules"]],
+                         [["consecutive_tool_error", "repeated_failing_test"]])
+        # a capability limit, not a defect: the verdict is not downgraded for it
+        self.assertEqual(facts["completeness"]["verdict"], "complete")
+
     def test_pi_unknown_record_type_is_reported(self):
         path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "u.jsonl",
                            pi_session() + [{"type": "mystery", "timestamp": iso(1070)}])
@@ -474,6 +493,21 @@ class PointerTests(unittest.TestCase):
         session = retrospective.parse_codex_rollout(str(path), "trae")
         rules = {item["trigger_rule"] for item in retrospective.anomaly_pointers([session])}
         self.assertNotIn("test_repeat_without_edit", rules)
+
+    def test_gap_between_two_sessions_gets_a_pointer(self):
+        write_jsonl(self.base / "trae" / "2026" / "11" / "29" / "rollout-a.jsonl",
+                    rollout(session_id="A"))
+        later = rollout(session_id="B")
+        later[0]["timestamp"] = iso(1000 + 900)  # B starts 15 minutes after A finished
+        write_jsonl(self.base / "trae" / "2026" / "11" / "29" / "rollout-b.jsonl", later)
+        facts = retrospective.build_facts(WORKTREE, issue=None, roots={"pi": str(self.base / "pi"),
+                                                                      "trae": str(self.base / "trae"),
+                                                                      "codex-ark": str(self.base / "nope")},
+                                          thresholds={"idle_seconds": 60, "turn_seconds": 10000})
+        gaps = [item for item in facts["anomaly_pointers"]
+                if item["trigger_rule"] == "inter_session_gap_gt_60s"]
+        self.assertEqual(len(gaps), 1)
+        self.assertGreater(gaps[0]["measured_waste"]["wall_seconds"], 60)
 
     def test_consecutive_failures_and_repeated_failing_test(self):
         records = rollout()
