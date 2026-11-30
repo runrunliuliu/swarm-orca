@@ -2,6 +2,8 @@
 
 状态：**设计稿，未实现**。本文定义针对单个已结束 Issue 的跨 Agent 会话事后复盘架构、四类 Agent（`pi` / `codex-ark` / `trae` / `agy`）Transcript 归一化契约、确定性指标与异常切片规则，以及只读复盘报告 Schema。本文不授权启动 Agent、不改变现有启动或验收门禁、不授权自动修改代码或提示词；文中示例数据均为脱敏占位（`acme/repo#123`），不含真实主机、会话 ID、路径或用量。
 
+§4.1 与 §4.2 的落盘路径、字段与量级已在单台开发主机上**实测核对（2026-11-30）**：方法是对四类各取最新文件做定点 `stat`/`head` 与逐行 `type`/`payload.type` 直方图、再按目录项计数取量级，没有递归扫描用户目录。标注「实测」的结论才有这个凭据，其余仍是设计意图。
+
 ---
 
 ## 1. 背景与设计边界
@@ -19,7 +21,7 @@
 
 - **只读不写**：输入全部来自已结束任务的只读快照（Worktree 元数据、Git 提交历史、Session Transcripts、Orca 编排账本与 Incident 导出）。唯一允许写入的是归档复盘报告（`report.md` + `report.json`）。
 - **事实与判断分离**：Python 标准库提取器负责跨 Agent 格式归一化、完整性校验、确定性计数与异常切片定位（Facts）；分析 Agent Skill 负责结合 Issue 目标做根因归因与改进提议（Judgement）。
-- **未知绝不记为 0**：缺失的 Transcript、截断的窗口或无原生计费字段的会话（如部分 `agy` / `pi` 记录）必须原样记为 `partial` 或 `null`（`unknown`），严禁折算为 `0` 次错误或 `0` Token。
+- **未知绝不记为 0**：缺失的 Transcript、截断且无法回补的窗口、确实没有用量字段的记录必须原样记为 `partial` 或 `null`（`unknown`），严禁折算为 `0` 次错误或 `0` Token。**实测四类 Agent 都自带用量字段**（见 §4.1），所以 `null` 只该出现在缺失或语义未验证被显式标注的地方，不能当默认值。
 - **绝不自动应用（No Auto-Apply）**：所有产出的代码修复候选、Skill 提示词调整、`ORIENTATION.md` 增补建议均只写入报告，附带证据指针与可验证指标，由人工（R1）审阅确认后再立项执行。
 
 ---
@@ -43,9 +45,9 @@
 ```mermaid
 flowchart LR
     subgraph Adapters["1. 多 Agent Transcript 适配层"]
-        A1["pi\n(~/.pi/agent/sessions/*.jsonl)"]
-        A2["codex-ark\n(~/.codex-ark/sessions/*.jsonl)"]
-        A3["trae\n(TUI JSONL / Exec Capture)"]
+        A1["pi\n(~/.pi/agent/sessions/<cwd-slug>/*.jsonl)"]
+        A2["codex-ark\n(~/.codex-ark/sessions/YYYY/MM/DD/rollout-*.jsonl)"]
+        A3["trae\n(~/.trae/cli/sessions/YYYY/MM/DD/rollout-*.jsonl)"]
         A4["agy (Antigravity)\n(brain/<id>/.system_generated/logs/transcript.jsonl)"]
     end
 
@@ -74,18 +76,39 @@ flowchart LR
 
 四类目标 Agent 的会话落盘路径、事件 Schema、工具调用表达与 Token 记账语义互不相同。提取器通过四个只读 Adapter 将原始记录统一转换为 `NormalizedSession` 与 `NormalizedTurn` 序列。
 
+**范围**：当前 Swarm Worker 的 `agent` 取值只有 `trae` / `pi` / `codex-ark`（`swarm/coordinator_worker_profiles.py:18`），`agy` 不在其中——它是人驱动会话的来源，作用域等同于 Coordinator 自己的会话。故 M1 以三类 Worker Agent 为准，`agy` 适配排在后面（见 §8）。四类里只有 `codex-ark` 与 `trae` 共用同一套 envelope，但它们不是同一家：`trae` 是 `codex-ark` 的 fork（`originator=traex-tui`）。
+
 ### 4.1 四类 Agent 的 Transcript 解析契约对比
 
 | 维度 | `pi` | `codex-ark` | `trae` | `agy`（Antigravity） |
 | :--- | :--- | :--- | :--- | :--- |
-| **默认存储根路径** | `$PI_CODING_AGENT_DIR` 或 `~/.pi/agent/sessions/` | `$CODEX_ARK_HOME/sessions` 或 `~/.codex-ark/sessions/`（与 Codex JSONL 同构，wrapper 独立持有 `CODEX_HOME`，见 `orca/src/main/codex-ark/workspace-trust.ts`） | TUI `log_root/*.jsonl` 或 [trae_exec_capture.py](../../trae_exec_capture.py) 产出的私有流文件 | `~/.gemini/antigravity-cli/brain/<conv-id>/.system_generated/logs/transcript.jsonl`（按需回退同目录 `transcript_full.jsonl`） |
+| **默认存储根路径**（实测） | `$PI_CODING_AGENT_DIR` 或 `~/.pi/agent/sessions/`；变量可指向 `<home>`、`<home>/agent` 或 `.../sessions`，Orca 侧按叶子名归一（`session-scanner-values.ts` 的 `normalizeAgentSessionsDir`）。实际按 cwd 分目录：`<root>/--<cwd 的分隔符换成短横>--/<ISO 时间戳>_<session-id>.jsonl`，无日期分层 | `$CODEX_ARK_HOME`（Orca 侧的 install-root 指针；launcher 自己不读该变量）或 `~/.codex-ark`，会话在 `<ark home>/sessions/YYYY/MM/DD/rollout-<时间戳>-<id>.jsonl`，索引 `<ark home>/session_index.jsonl`；与 Codex JSONL 同构但 wrapper 独立持有 `CODEX_HOME`，见 `orca/src/main/codex-ark/workspace-trust.ts` | `~/.trae/cli/sessions/YYYY/MM/DD/rollout-<时间戳>-<id>.jsonl`，同名 `.artifacts/{tool-results,background-tasks}` 放大块输出；`~/.trae/cli/{session_index,history}.jsonl` 是索引。**实测不是** `log_root/*.jsonl`，也不是 `~/.trae/tasks/<id>/<n>.json`（后者是数百字节的步骤文件）；[trae_exec_capture.py](../../trae_exec_capture.py) 产出的是它自己的 stdout/stderr 私有流，不是 transcript | `~/.gemini/antigravity-cli/brain/<conv-id>/.system_generated/logs/transcript.jsonl`（按需回退同目录 `transcript_full.jsonl`）；`~/.gemini/antigravity-cli/{history.jsonl,conversations/<conv-id>.db}` 提供工作区与摘要 |
 | **可复用的仓库现有逻辑** | [pi_transcript.py](../../pi_transcript.py) | [swarm_ledger/codex.py](../../swarm_ledger/codex.py) 及 `orca/src/main/ai-vault/session-scanner-codex-parser.ts` 口径 | [swarm_ledger/trae_jsonl.py](../../swarm_ledger/trae_jsonl.py)、[trae_tui.py](../../trae_tui.py) | 对齐 `orca/src/main/ai-vault/session-scanner-antigravity-parser.ts` 与 `session-scanner-antigravity-history.ts` 口径 |
-| **身份与工作区绑定** | 首行 `type=="session"` 的 `id`（UUID）、`cwd`、`version>=3`；强校验 `id/parentId` 单链与字节前缀 SHA256 | `type=="session_meta"` 的 `payload.id`、`payload.cwd`、`payload.git`（**注意**：复盘必须保留 `nonUserOrigin` 的子会话/Worker 会话，不能像 AI Vault 列表那样早停丢弃） | `type=="session_meta"` 的 `payload.id`（`thread_id`）、`session_id`、`originator=="traex-tui"` | 从规范路径提取 `<conv-id>`；工作区优先由显式归档清单或关联 worktree 指定，无显式绑定时仅接受首条 `<USER_REQUEST>` 与 `history.jsonl` 在 2s 窗口内的唯一匹配，歧义保持 `cwd: null` |
+| **身份与工作区绑定** | 首行 `type=="session"` 的 `id`（UUID）、`cwd`、`version>=3`；强校验 `id/parentId` 单链与字节前缀 SHA256 | `type=="session_meta"` 的 `payload.id`、`payload.cwd`、`payload.runtime_workspace_roots`、`payload.git`；非用户线程由 `thread_source` 与 `source` 外层 tag（`subagent` / `internal`）判定，父子 join 键是 `source.subagent.thread_spawn.parent_thread_id`，不是一个布尔 `nonUserOrigin`（口径见 `orca/src/main/ai-vault/session-scanner-codex-non-user-origin.ts`）。**复盘必须保留子会话/Worker 会话**，不能像 AI Vault 列表那样早停丢弃 | `type=="session_meta"` 的 `payload.id`（本 rollout 自己的线程）、`payload.session_id`（父线程）、`payload.cwd`/`runtime_workspace_roots`、`originator=="traex-tui"`；子会话以 `thread_source=="subagent"` 与 `payload.source.subagent.thread_spawn.{parent_thread_id,depth,agent_nickname,agent_path}` 表达，与 Codex 系同构，parentage 解析可共用一套 | 从规范路径提取 `<conv-id>`；工作区优先由显式归档清单或关联 worktree 指定，其次 `history.jsonl` 的 `conversationId` 精确 join（实测新记录带该字段），老记录才用首条 `<USER_REQUEST>` 与 `history.jsonl` 的 2 s 窗口唯一匹配；歧义保持 `cwd: null` |
 | **Turn 边界与模型设置** | `role=="user"` 锚定 Turn 起点；`role=="assistant"` 提取 `model`、`provider`、`thinkingLevel` 与工具调用 | `turn_context`（提取 `cwd`、`model`）配合 `response_item` 或 `event_msg`（兼容 `paginated` 模式的 `item_completed`） | `event_msg`（`task_started`, `turn_id`）→ `turn_context` → `event_msg`（`task_complete`, `duration_ms`） | `source in ("USER_EXPLICIT","USER")` 且 `type in ("USER_INPUT","REQUEST")` 锚定用户请求（剥离 `<USER_REQUEST>` 外壳）；每个 `type=="PLANNER_RESPONSE"` 记为一个推理步（含 `thinking`、`tool_calls`、`status`、`created_at`） |
-| **Token 用量提取** | 若记录不含计费字段，记 `known: false, tokens: null` | 解析 `event_msg`（`type=="token_count"`）的 `total_token_usage` / `last_token_usage`，复用 `codex.resolve()` 处理累加基线与回退警告 | 仅按 `(thread_id, turn_id, response_id)` 去重累加 `token_usage_record.payload.usage`，忽略未键控镜像；保留 `counter_semantics: "unverified"` | 无原生 token 计数器时严格记 `known: false, tokens: null`，辅以 `step_count`、`tool_calls` 数与响应字节数作体量参考 |
-| **截断与大字段回补** | 单行完整 JSON | 单行完整 JSON | TUI 为完整 JSONL；Exec Capture 结合 `CaptureStatus` 与原始流文件 | **特有双文件机制**：先扫紧凑版 `transcript.jsonl`；当某步存在非空 `truncated_fields`（如 `["thinking", "tool_calls"]`）且命中异常切片规则时，按对应行号从 `transcript_full.jsonl` 精确回读完整内容 |
+| **Token 用量提取**（实测） | 每条 `role=="assistant"` 的 `message` 自带 `usage{input,output,cacheRead,cacheWrite,reasoning,totalTokens,cost}`：token 记 `known: true`；`cost.totalFromProvider==false` 表示成本是估算，另记 `cost_known: false`，不得当账单。只有缺 `usage` 的消息才记 `null` | 解析 `event_msg`（`type=="token_count"`）的 `total_token_usage` / `last_token_usage`，复用 `codex.resolve()` 处理累加基线与回退警告；同一用量还会以 `token_usage_record` 镜像出现，只取一组累加并在报告里写明来源，镜像不得二次计入 | 仅按 `(thread_id, turn_id, response_id)` 去重累加 `token_usage_record.payload.per_model_token_usage.entries[].usage`（驼峰 `inputTokens` / `cachedInputTokens` / `outputTokens`），忽略 `event_msg/token_count` 的未键控镜像；保留 `counter_semantics: "unverified"` | 实测 `PLANNER_RESPONSE` 自带 `input_tokens` / `output_tokens` / `cache_read_tokens`，按步累加即可，**不是“无计数器”**；但计费语义未验证，记 `known: true, counter_semantics: "unverified"`，且不与 Codex 系口径直接相加；缺字段的步记 `null` |
+| **截断与大字段回补** | 单行完整 JSON | 单行完整 JSON | JSONL 本身完整，但大块输出同时可能落在 `<同名>.artifacts/tool-results`；记录带 `_trae_batch{start,index,len}` 包装，解析器不得假设顶层只有 `type`/`payload`。Exec Capture 的 `CaptureStatus` 与私有流文件只作补充证据 | **特有双文件机制**：先扫紧凑版 `transcript.jsonl`；当某步存在非空 `truncated_fields`（如 `["thinking", "tool_calls"]`）且命中异常切片规则时，按对应行号从 `transcript_full.jsonl` 精确回读完整内容 |
 
-### 4.2 跨 Agent 工具调用语义分类（Canonical Tool Taxonomy）
+### 4.2 落盘位置实测与提取器分片约束（2026-11-30）
+
+实测方法：四类各取最新的 1–2 个文件做定点 `stat`/`head` 与逐行 `type`/`payload.type` 直方图，再按目录项计数取量级；不递归扫描用户目录，也不逐行解析全部历史会话。
+
+| Agent | 一台开发主机上的量级 | 目录分层 | 预筛键 |
+| :--- | :--- | :--- | :--- |
+| `pi` | ≈529 个 rollout / ≈440 MB | 83 个 cwd 目录，无日期层 | 目录 slug 反解 cwd，再用首行 `cwd` 复核 |
+| `codex-ark` | ≈385 个 rollout / ≈2.2 GB | 39 个日目录 | `session_meta.payload.cwd` / `runtime_workspace_roots` |
+| `trae` | ≈326 个 rollout / ≈1.2 GB | 30 个日目录 | 同上（`payload.cwd` / `runtime_workspace_roots`） |
+| `agy` | 本机 3 个 conv | `brain/<conv-id>` | `history.jsonl` 的 `conversationId` / `workspace` |
+
+合计约 1240 个 rollout、约 3.8 GB。由此得到三条硬约束：
+
+1. **先预筛再解析**：不得对全部 rollout 逐行解析。先按上表预筛键收敛到本 Issue 关联的工作区（`pinnedSha` 对应的 worktree 路径），再流式读取（`O_RDONLY | O_NOFOLLOW | O_NONBLOCK`）并对稳定字节前缀算 SHA256。
+2. **同构不等于同一家**：`codex-ark` 与 `trae` 共用 `{timestamp, ordinal, type, payload}` envelope，但 `trae` 多 `_trae_batch`、token 分组是驼峰 `per_model_token_usage`；解析器必须按 `agent` 分派，不做“看到 `payload` 就按 Codex 解”的猜测。
+3. **大输出可能不在 JSONL 里**：`trae` 的 `.artifacts/tool-results` 与内联 `function_call_output.output` 并存；证据指针仍以 JSONL 行区间为准，artifacts 只作补充，读不到时记 `partial`。
+
+跨主机边界沿用 [agent session 归档设计](agent-session-archive-b.md)：会话落在执行主机本地，归档（B 方案）未覆盖的主机只能做本机复盘，报告必须记 `partial`，不能假装完整。
+
+### 4.3 跨 Agent 工具调用语义分类（Canonical Tool Taxonomy）
 
 不同 Agent 的工具命名差异很大（例如 `agy` 有专用 `read_file` / `edit_file` / `run_command`，而 `codex-ark` / `pi` / `trae` 大量通过 `bash` / `exec_command` 执行搜索、读文件与跑测试）。为使效率指标跨 Agent 可比，适配层对每次工具调用做**两级归一化**，映射到 6 个标准类别（`canonical_kind`）：
 
@@ -223,8 +246,8 @@ flowchart LR
     "token_usage_groups": [
       {"agent": "trae", "contract": "trae-jsonl-0.214.1-token_usage_record", "known": true, "total_tokens": 310000},
       {"agent": "codex-ark", "contract": "codex-jsonl-v1", "known": true, "total_tokens": 172000},
-      {"agent": "pi", "contract": "pi-transcript-v3", "known": false, "total_tokens": null},
-      {"agent": "agy", "contract": "antigravity-transcript-v1", "known": false, "total_tokens": null}
+      {"agent": "pi", "contract": "pi-transcript-v3", "known": true, "total_tokens": 228000, "cost_known": false},
+      {"agent": "agy", "contract": "antigravity-transcript-v1", "known": true, "total_tokens": 96000, "counter_semantics": "unverified"}
     ]
   },
   "swarm_roi_verdict": {
@@ -274,6 +297,12 @@ flowchart LR
 
 | 阶段 | 交付物 | 验收标准 |
 | :--- | :--- | :--- |
-| **M1：四类 Agent 归一化与事实提取器** | `session_retrospective.py` + `tests/core/test_session_retrospective.py` | 合成 `pi`、`codex-ark`、`trae`、`agy`（含 `truncated_fields` 双文件回补）四套离线 fixture；验证 Completeness Gate、工具二次分类、Token 分组与异常切片指针计算的确定性。 |
+| **M1：三类 Worker Agent 归一化与事实提取器**（`agy` 在 S2） | `session_retrospective.py` + `tests/core/test_session_retrospective.py` | S1 先做 `trae` / `pi` / `codex-ark`（当前 Worker 全集）三套离线 fixture；S2 再加 `agy`（含 `truncated_fields` 双文件回补）。验证 Completeness Gate、工具二次分类、Token 分组（含 `cost_known` / `counter_semantics`）与异常切片指针计算的确定性。 |
 | **M2：只读复盘 Skill 与模板契约** | `skills/issue-retrospective/SKILL.md` + `report-template.md` + 路径映射测试（登记入 `tests/blast_radius.py` 的 `DOC_ONLY_TESTS` / `PATH_MAP`） | 契约测试固定必需章节、只读权限声明（禁止改代码/自动建单/自动确认）与 `report.json` 校验器。 |
-| **M3：入口注册与真实历史 Issue 试跑** | 更新根 `AGENTS.md`、`AGENTS.md`（控制平面）、`README.md` 与 `docs/entry-paths.md`；用已归档真实 Issue 做端到端只读复盘试跑 | `publish_control_plane.py` 死链检查（`source-layout-link`）与离线回归通过；在私有归档产出首份经读回 SHA256 校验的真实复盘报告。 |
+| **M3：入口注册与真实历史 Issue 试跑** | 更新根 `AGENTS.md`、`AGENTS.md`（控制平面）、`README.md` 与 `docs/entry-paths.md`；用已归档真实 Issue 做端到端只读复盘试跑 | `publish_control_plane.py` 死链检查（`source-layout-link`）与离线回归通过；在私有归档产出首份经读回 SHA256 校验的真实复盘报告 |
+
+实现注记（M1 的实际约束）：
+
+- `orca/` 在部分工作区是 sparse checkout 之外的内容（只检出 `swarm/`），TS 解析器只能用 `git show HEAD:orca/...` 读口径；即便全量检出，标准库提取器也不能 import TS，所以 §4.1 引用它的意义是**对齐语义**，不是复用代码。等价的 Python 解析与 fixture 必须按 §4.1 的契约重写。
+- fixture 不得取自真实主机会话：按 §4.1 的字段契约合成，覆盖 `_trae_batch` 包装、`token_usage_record` 与 `token_count` 双写、`agy` 的 `truncated_fields` 回补、以及 `pi` 的 `usage` / `cost_known` 两种情况。
+- `agy` 在 M1 的 S2 之前没有台账：§5.1 的编排拓扑对齐只对 `swarm` 形态的 Run 有效，`single` 形态以 worktree 元数据 + 会话 `cwd` 为准。
