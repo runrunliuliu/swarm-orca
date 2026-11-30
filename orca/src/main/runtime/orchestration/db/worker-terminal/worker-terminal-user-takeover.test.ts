@@ -37,8 +37,15 @@ describe('worker terminal takeover claims', () => {
     return db.getWorkerTerminalResourceByOwner(dispatchId)!
   }
 
-  it('discounts a claim addressed only by the public terminal handle', () => {
-    seed('ctx_background', [undiscoverableSurface()])
+  // The 89 rows the Run behind issue #69 left behind carry the reveal warning but no `discovery`
+  // object, so they still read as a surface no pane hosted — that is what lets the request-stage
+  // correction re-open their close instead of fencing them forever. Both shapes must agree: the
+  // structured field and the frozen sentence it replaced.
+  it.each([
+    ['the structured `discovery` field', [undiscoverableSurface()]],
+    ['the prose a pre-`discovery` build wrote', [proseOnlySurface()]]
+  ])('discounts a claim addressed only by the public terminal handle (%s)', (_label, effects) => {
+    seed('ctx_background', effects)
 
     expect(db.markWorkerTerminalUserOwned(PANE_KEY, { claimSource: 'terminal_handle' })).toBe(0)
 
@@ -51,20 +58,27 @@ describe('worker terminal takeover claims', () => {
     })
   })
 
-  it('honours a mounted-pane claim and keeps the surface fact in the row label', () => {
-    seed('ctx_adopted', [undiscoverableSurface()])
+  // R2 必改 2a: the user ran `orca terminal focus` on the terminal `worker-start` could not make
+  // discoverable, then typed. The renderer named the pane, so it is a takeover, not a surface — and
+  // the adopt-then-type path is not restricted to rows created by the build that records `discovery`.
+  it.each([
+    ['the structured `discovery` field', [undiscoverableSurface()]],
+    ['the prose a pre-`discovery` build wrote', [proseOnlySurface()]]
+  ])(
+    'honours a mounted-pane claim and keeps the surface fact in the row label (%s)',
+    (_label, effects) => {
+      seed('ctx_adopted', effects)
 
-    // R2 必改 2a: the user ran `orca terminal focus` on the terminal `worker-start` could not make
-    // discoverable, then typed. The renderer named the pane, so it is a takeover, not a surface.
-    expect(db.markWorkerTerminalUserOwned(PANE_KEY, { claimSource: 'renderer_pane' })).toBe(1)
+      expect(db.markWorkerTerminalUserOwned(PANE_KEY, { claimSource: 'renderer_pane' })).toBe(1)
 
-    expect(ownerResource('ctx_adopted')).toMatchObject({
-      ownership_state: 'user_owned',
-      release_state: 'retained',
-      // Both facts, so no receipt has to choose between "a human is typing" and "no tab ever had it".
-      retained_reason: 'user_takeover_adopted'
-    })
-  })
+      expect(ownerResource('ctx_adopted')).toMatchObject({
+        ownership_state: 'user_owned',
+        release_state: 'retained',
+        // Both facts, so no receipt has to choose between "a human is typing" and "no tab ever had it".
+        retained_reason: 'user_takeover_adopted'
+      })
+    }
+  )
 
   it('still honours a claim on a terminal the renderer actually presented', () => {
     seed('ctx_visible', [terminalEffect({ surface: 'visible' })])
@@ -94,31 +108,6 @@ describe('worker terminal takeover claims', () => {
 
     expect(db.markWorkerTerminalUserOwned(PANE_KEY, { claimSource: 'terminal_handle' })).toBe(1)
     expect(ownerResource('ctx_fenced').ownership_state).toBe('user_owned')
-  })
-
-  it('keeps a pre-discovery row discounted when the claim names only the terminal handle', () => {
-    // The 89 rows the Run behind issue #69 left behind carry the reveal warning but no `discovery`
-    // object, so they still read as a surface no pane hosted — that is what lets the request-stage
-    // correction re-open their close instead of fencing them forever.
-    seed('ctx_pre_discovery', [proseOnlySurface()])
-
-    expect(db.markWorkerTerminalUserOwned(PANE_KEY, { claimSource: 'terminal_handle' })).toBe(0)
-    expect(ownerResource('ctx_pre_discovery')).toMatchObject({
-      ownership_state: 'owned',
-      retained_reason: 'background_surface'
-    })
-  })
-
-  it('honours a mounted-pane claim on a pre-discovery row as well', () => {
-    // The adopt-then-type path is not restricted to rows created by the build that records
-    // `discovery`: the renderer's pane key is first-hand evidence either way (R2 必改 2a).
-    seed('ctx_legacy_adopted', [proseOnlySurface()])
-
-    expect(db.markWorkerTerminalUserOwned(PANE_KEY, { claimSource: 'renderer_pane' })).toBe(1)
-    expect(ownerResource('ctx_legacy_adopted')).toMatchObject({
-      ownership_state: 'user_owned',
-      retained_reason: 'user_takeover_adopted'
-    })
   })
 
   it('matches by leaf when the tab half was re-minted', () => {

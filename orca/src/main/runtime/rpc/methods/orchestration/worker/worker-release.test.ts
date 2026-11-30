@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { OrcaRuntimeService } from '../../../../orca-runtime'
 import {
+  UNDISCOVERABLE_WARNING,
   createOrchestrationWorkerReleaseHarness,
+  terminalEffect,
   workerReleaseReceipt
 } from './worker-release.test-support'
 
@@ -247,30 +249,12 @@ describe('orchestration worker release', () => {
     h.setup()
     const { dispatchId } = await h.startSettledWorker()
     // The state the old surface-blind writer committed (see worker-release-legacy-takeover): fenced
-    // as a takeover on a terminal worker-start never made discoverable.
-    h.db.db.prepare('UPDATE worker_dispatches SET effects = ? WHERE dispatch_id = ?').run(
-      JSON.stringify([
-        {
-          kind: 'terminal',
-          role: 'agent',
-          action: 'created',
-          id: 'term_worker',
-          warning:
-            'Terminal term_worker is running, but Orca could not make it discoverable. ' +
-            'Run `orca terminal focus --terminal term_worker` to reveal and focus it.'
-        }
-      ]),
-      dispatchId
-    )
-    const resource = h.db.getWorkerTerminalResourceByOwner(dispatchId)!
-    h.db.db
-      .prepare(
-        `UPDATE worker_terminal_resources
-         SET ownership_state = 'user_owned', release_state = 'retained',
-             retained_reason = 'user_takeover', updated_at = datetime('now')
-         WHERE id = ?`
-      )
-      .run(resource.id)
+    // as a takeover on a terminal worker-start never made discoverable. Built with the same helpers
+    // the other legacy-row cases use, so a field rename cannot leave this one green by accident.
+    h.recordEffects(dispatchId, [
+      terminalEffect({ surface: 'background', warning: UNDISCOVERABLE_WARNING })
+    ])
+    h.recordLegacyTakeover(dispatchId)
 
     // This is the only thing the request stage may consult: the runtime handed to it in `worker-release`.
     vi.spyOn(h.runtime, 'getLiveTerminalPaneKey').mockReturnValue(h.workerPaneKey)

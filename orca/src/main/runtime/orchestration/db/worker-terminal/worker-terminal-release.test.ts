@@ -51,6 +51,8 @@ describe('requestWorkerTerminalRelease on a recorded takeover claim', () => {
       release_state: 'requested',
       retained_reason: null
     })
+    // Requesting again stays `requested`: a retry after a suspended close is not a new transition.
+    expect(db.requestWorkerTerminalRelease('ctx_legacy').disposition).toBe('requested')
   })
 
   it('leaves a claim the renderer made from a mounted pane fenced', () => {
@@ -300,17 +302,6 @@ describe('requestWorkerTerminalRelease on a recorded takeover claim', () => {
     expect(db.getWorkerTerminalArchive('ctx_archive_first')).toMatchObject({
       resource_id: resourceIdOf('ctx_archive_first'),
       kind: 'terminal_tail'
-    })
-  })
-
-  it('is idempotent: a corrected row requests once and keeps requesting', () => {
-    seed('ctx_twice')
-
-    expect(db.requestWorkerTerminalRelease('ctx_twice').disposition).toBe('requested')
-    expect(db.requestWorkerTerminalRelease('ctx_twice').disposition).toBe('requested')
-    expect(resource('ctx_twice')).toMatchObject({
-      ownership_state: 'owned',
-      release_state: 'requested'
     })
   })
 })

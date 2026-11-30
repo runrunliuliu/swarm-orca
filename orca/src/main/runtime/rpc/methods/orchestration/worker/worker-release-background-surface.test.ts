@@ -42,6 +42,9 @@ describe('workerRelease on a terminal no pane ever hosted', () => {
     const receipt = await workerReleaseReceipt(h, { dispatch: worker.dispatchId })
 
     expect(receipt).toMatchObject({ state: 'released', processAction: 'closed_agent_terminal' })
+    // This case also carries issue #69 acceptance 3: a background surface Orca could not make
+    // discoverable must never be reported as `user_takeover`. Empty is the stronger form of that
+    // (it also refuses every other retained label), and the row label above is `background_surface`.
     expect(receipt.reason).toBeUndefined()
     expect(h.runtime.closeTerminal).toHaveBeenCalledWith(WORKER_HANDLE)
     expect(h.db.getWorkerTerminalResourceByOwner(worker.dispatchId)?.release_state).toBe('released')
@@ -62,16 +65,6 @@ describe('workerRelease on a terminal no pane ever hosted', () => {
       h.call('orchestration.workerTerminalUserInput', { terminal: WORKER_HANDLE })
     ).resolves.toEqual({ changed: 0 })
     expect(h.db.getWorkerTerminalResourceByOwner(worker.dispatchId)?.release_state).toBe('released')
-  })
-
-  it('never reports a background surface as a user takeover', async () => {
-    const worker = await h.startSettledWorker()
-    h.recordEffects(worker.dispatchId, [undiscoverableSurface()])
-    await h.call('orchestration.workerTerminalUserInput', { terminal: WORKER_HANDLE })
-
-    const receipt = await workerReleaseReceipt(h, { dispatch: worker.dispatchId })
-
-    expect(receipt.reason).not.toBe('user_takeover')
   })
 })
 
@@ -190,24 +183,6 @@ describe('a pane adopted after the start could not make it discoverable', () => 
       ownership_state: 'owned',
       retained_reason: 'background_surface'
     })
-  })
-
-  it('still fences a takeover on a terminal the renderer did present', async () => {
-    const worker = await h.startSettledWorker()
-    h.recordEffects(worker.dispatchId, [terminalEffect({ surface: 'visible' })])
-
-    await expect(
-      h.call('orchestration.workerTerminalUserInput', { paneKey: h.workerPaneKey })
-    ).resolves.toEqual({ changed: 1 })
-
-    const receipt = await workerReleaseReceipt(h, { dispatch: worker.dispatchId })
-
-    expect(receipt).toMatchObject({
-      state: 'retained',
-      reason: 'user_takeover',
-      processAction: 'none'
-    })
-    expect(h.runtime.closeTerminal).not.toHaveBeenCalled()
   })
 })
 

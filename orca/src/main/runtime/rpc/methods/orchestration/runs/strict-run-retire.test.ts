@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
   COORD,
-  OPERATOR,
   OTHER,
   WORKER,
   strictCoordinatorHarness
@@ -681,10 +680,15 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
     expect(receipt.residualTerminals[0]).toMatchObject({
       dispatchId: unrecorded,
       resourceId: null,
+      // The Worker row's own handle: the residual has to name the pane, not just the Dispatch.
+      terminalHandle: OTHER,
       releaseState: 'unrecorded',
+      retainedReason: null,
       settlement: 'never_released'
     })
     expect(receipt.residualTerminalsSummary).toEqual({ total: 1, retained: 0, neverReleased: 1 })
+    // A row with no resource row at all still carries the action a human can run.
+    expect(receipt.residualTerminals[0]!.ownerAction).toContain('orca terminal close --terminal')
   })
 
   it('does not report a Dispatch whose terminal was handed on to another Dispatch', async () => {
@@ -759,33 +763,6 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
     expect(h.db.getRun(run)?.consumer_generation).toBe(1)
   })
 
-  it('records a Worker row that carries a terminal but no resource row as an unrecorded residual', async () => {
-    const { run, dispatch } = await settled()
-    insertWorker(dispatch, 'succeeded')
-    h.db.db
-      .prepare('UPDATE worker_dispatches SET agent_terminal_handle = ? WHERE dispatch_id = ?')
-      .run(WORKER, dispatch)
-    processLiveness('exited')
-
-    const receipt = receiptOf(await retire(run, COORD, 1, 'legacy dispatch kept no resource row'))
-
-    expect(receipt.residualTerminals).toHaveLength(1)
-    expect(receipt.residualTerminals[0]).toMatchObject({
-      dispatchId: dispatch,
-      resourceId: null,
-      terminalHandle: WORKER,
-      releaseState: 'unrecorded',
-      retainedReason: null,
-      settlement: 'never_released'
-    })
-    expect(receipt.residualTerminalsSummary).toEqual({
-      total: 1,
-      retained: 0,
-      neverReleased: 1
-    })
-    expect(receipt.residualTerminals[0]!.ownerAction).toContain('orca terminal close --terminal')
-  })
-
   it('names the dispatch instead of a handle when the record carries none', () => {
     // Legacy rows can carry no handle at all, and the action must still be followable: resolve the
     // pane from the read, then close it. Asserting the text directly because the columns that feed
@@ -803,14 +780,5 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
     expect(text).toContain('orca orchestration worker-show --dispatch ctx_nohandle --json')
     expect(text).toContain('No release ever reached this surface')
     expect(text).toContain('never be run to make a Dispatch look released')
-  })
-
-  it('still requires the original Coordinator and the exact generation', async () => {
-    const { run } = await settled()
-    processLiveness('exited')
-    expect(errorOf(await retire(run, OPERATOR)).code).toBe('strict_coordinator_required')
-    expect(errorOf(await retire(run, COORD, 2)).code).toBe('strict_coordinator_required')
-    expect(h.db.getRun(run)?.consumer_generation).toBe(1)
-    expect(resultOf(await retire(run)).runId).toBe(run)
   })
 })

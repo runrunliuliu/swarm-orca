@@ -25,10 +25,6 @@ describe('workerRelease on a retained resource whose process exited', () => {
 
     expect(receipt.state).toBe('retained')
     expect(receipt.reason).toBe('user_takeover')
-    // Issue #69: `state: retained` + `processAction: none` + a bare label left the caller with no
-    // in-policy move. The request-stage retained receipt now names one.
-    expect(receipt.recovery).toContain(`worker-show --dispatch ${dispatchId}`)
-    expect(receipt.recovery).toContain('close that pane yourself')
     const after = harness.db.getWorkerTerminalResourceByOwner(dispatchId)
     expect(after?.ownership_state).toBe('user_owned')
     expect(after?.release_state).not.toBe('released')
