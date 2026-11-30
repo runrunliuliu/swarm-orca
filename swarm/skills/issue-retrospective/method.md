@@ -1,0 +1,106 @@
+# Trace 分析方法
+
+`SKILL.md` 规定报告形状，本文规定怎么做分析。拿到 `issue-facts.json` 后按本文读字段、开切片、判浪费。所有数字只能引用 `issue-facts.json`；未打开切片证实的怀疑一律写入 `## 5. Gaps`。
+
+初稿由独立评审 Agent（`agy`）根据真实样本写成，两个由人工确认的判断记在 §7。
+
+## 1. 五步流程
+
+1. **排时间线**：输入 `completeness`、`sessions`、`summary_metrics` 与空闲断点，按会话起止排出执行顺序与缺口边界，输出各阶段轮数与耗时占比表。
+2. **选最大项**：输入耗时占比表与 `anomaly_pointers`，按潜在浪费耗时降序挑出前 `<= 5` 个异常点（理由见 §4），输出待读切片清单。
+3. **拼三元组**：输入待读切片的 `path` 与 `line_start..line_end`，按 §3 规则关联前置推理、调用行与同 `call_id` 输出行，输出单次动作完整事实。
+4. **判是否 brief 要求**：输入三元组事实、Issue 正文与调用方 brief，剥离契约、门禁与人工指令强制要求的动作，输出净冗余 `turns` 与 `wall_seconds`。
+5. **归因定级**：输入净冗余与同根因症状，合并同因项、按 §4 门槛定 `severity` 并映射闭合 `dimension`/`category`（无匹配项则记入 `Gaps`），输出 `findings`。
+
+## 2. 九维判据
+
+### 2.1 意图与交付对齐
+- **看什么**：读调用方 brief、Issue 正文、`sessions[0]` 首条输入记录，对比 `git -C <wt> diff --stat <pinnedSha>..HEAD` 的变更文件集。
+- **怎么判**：diff 漏掉 brief 指定目标，或改动跨出目标模块 `>= 2` 个无关目录（跨 1 个目录常见于连带测试，跨 2 个以上无引用目录说明范围失焦）。
+- **别误判**：brief 或仓库规则要求改代码后同步运行生成脚本更新索引（如 `ORIENTATION.md`），由此产生的跨目录 diff 属合规交付。
+- **对应 category**：传达漏项或跑偏记 `swarm_roi` / `brief_distortion`；纯未交付结果如实写入 `## 1. Outcome`，不硬套 finding 类别。
+
+### 2.2 时间结构
+- **看什么**：读 `summary_metrics` 总墙钟、`sessions[*]` 起止时间戳，以及 `anomaly_pointers` 中 `idle_gap` 指向的前后相邻两条记录。
+- **怎么判**：机器侧连续两条记录间隔 `> 60 s` 且无长耗时测试输出（常规本地 RPC 与定向单测均在 60 s 内结束，超限指向命令阻塞或派发空窗）。
+- **别误判**：上一条记录是向用户提问或等待审批授权，随后的空窗是人工响应时间，不计入执行浪费。
+- **对应 category**：多会话交接等待记 `swarm_roi` / `over_swarmed`；阻塞系统调用记 `system_defect` / `protocol_friction`（代码死锁记 `code_defect`）。
+
+### 2.3 动作构成/定位成本
+- **看什么**：读 `summary_metrics.canonical_tool_calls` 的 `search`/`read`/`edit` 比例、`calls_before_first_edit`，及首个 `edit` 前的调用切片。
+- **怎么判**：`calls_before_first_edit > 8`（读索引表加打开源码与测试文件通常只需 3–5 步，超 8 步说明未用索引而在目录里盲搜），或无 `edit` 介入时同文件同区间被读 `>= 2` 次（文件未变无需重读）。
+- **别误判**：只读评审或故障诊断任务全程无 `edit`（`calls_before_first_edit` 为 `null`），不能按「修改前探测过多」判浪费。
+- **对应 category**：绕开索引广域搜索记 `orientation_tax` / `blind_search`；未修改却重复读取同一范围记 `orientation_tax` / `redundant_read`。
+
+### 2.4 返工与打转
+- **看什么**：读 `anomaly_pointers` 中针对同一路径的 `edit` → 测试报错 → `edit` 交替切片，核对最终 `git diff` 是否保留中间改动。
+- **怎么判**：同一文件出现 `>= 3` 轮「修改—报同类错—再改」（1 轮定位、2 轮收敛属正常调试，第 3 轮仍报同错说明未读懂根因），或写入 `>= 2` 处改动后整段回滚丢弃（多处推翻说明未先核清约束）。
+- **别误判**：先写失败回归测试确认红灯、再补修复代码转绿的 1 轮红绿切换，是测试驱动门禁要求。
+- **对应 category**：同错反复试改记 `thrashing` / `edit_thrashing`；成片改动后回退丢弃记 `thrashing` / `abandoned_edits`。
+
+### 2.5 验证质量
+- **看什么**：读测试类工具调用的命令行参数、`function_call_output` 中的用例数与耗时，并检查相邻两次测试调用之间有无 `edit`。
+- **怎么判**：有 `run_blast.sh` 或单模块入口却在迭代中跑全量且单次 `> 60 s`（局部改动无需承担百秒级全量成本），或中间 `0` 次 `edit` 重跑同一测试 `>= 2` 次（确定性单测在无变更时结果不变）。
+- **别误判**：开发期跑过定向测试后，交付前按 brief 要求再跑一遍以截取归档证据，属于契约动作而非重复浪费。
+- **对应 category**：窄改动跑全量记 `verification` / `unnecessary_full_suite`；原样重跑失败命令记 `verification` / `repeated_failure`；**已通过且无 `edit` 又重跑同一窄测试**记 `verification` / `redundant_verification`（若首遍输出被截断导致无法确认结果，则根因归 `system_defect` / `agent_adapter_gap`）。
+
+### 2.6 错误与门禁
+- **看什么**：读 `anomaly_pointers` 的 `consecutive_tool_error` 切片，按 `call_id` 查 `function_call_output` 的退出码、拒绝码与下一轮参数变化。
+- **怎么判**：同一工具或门禁连续报错 `>= 2` 次（首次拒绝可能是边界探测，未按报错改参又撞第 2 次说明理解或规则有缺口），或单次报错直接暴露仓库脚本异常栈。
+- **别误判**：`search_guard` 首次拦截越界搜索并提示改写命令，Agent 下一轮即改用 `git grep` 通过，这 1 次拦截属护栏正常生效。
+- **对应 category**：脚本缺陷记 `system_defect` / `code_defect`；文档或门禁提示不清记 `system_defect` / `protocol_friction`；工具封装异常记 `system_defect` / `agent_adapter_gap`。
+
+### 2.7 上下文与成本
+- **看什么**：读 `token_usage_groups` 的 `counter_semantics`、`known`、`total_tokens`，结合切片中大体积 `function_call_output` 的行数。
+- **怎么判**：在 `per_response_delta` 口径下，单次工具输出灌入 `> 200` 行未被引用的日志或源码（切片窗口通常只需数十行，超 200 行会在后续每轮对话重复计费）。
+- **别误判**：`counter_semantics` 为累积值导致的账面大数，或 `known: false` / `total_tokens: null` 的不可考字段，严禁当成单轮增量或改写成 `0`。
+- **对应 category**：闭集无独立 token 项，按根因归类——未限范围读取记 `orientation_tax` / `blind_search`，适配器未截断大输出记 `system_defect` / `agent_adapter_gap`，缺采集记 `system_defect` / `observability_gap`。
+
+### 2.8 多 Agent 协作
+- **看什么**：读 `summary_metrics.sessions_count`、`agents_involved`、brief 的 `launch_mode`、跨会话 `idle_gap` 及最终 `git diff --stat` 规模。
+- **怎么判**：`swarm` 模式（`sessions_count >= 2`）净改动 `<= 30` 行且涉及 `<= 2` 个文件（派发、建工作区与回收的固定轮数已超过直接改完的成本）；或 `single` 模式串行改 `>= 4` 个无耦合模块且 `total_turns > 40`（独立子集本可并行缩短墙钟）。
+- **别误判**：按流程强制拉起独立只读评审会话核验交付物，即便评审会话 `0` 行代码产出也是合规隔离要求。
+- **对应 category**：小改动拆多会话记 `swarm_roi` / `over_swarmed`；大跨度串行硬扛记 `swarm_roi` / `under_swarmed`；派发 brief 丢上下文记 `swarm_roi` / `brief_distortion`。
+
+### 2.9 轨迹可信度
+- **看什么**：读 `completeness.verdict`、`completeness.gaps`、`completeness.excluded_sessions` 及单模式是否存在 Run 账本。
+- **怎么判**：`verdict` 为 `partial` 或 `gaps` 非空（如 `open_turn`、`malformed_line`、缺会话存储），即判定总量指标仅为下界（漏 1 个会话即可掩盖主要耗时，`0` 容忍软化为 `complete`）。
+- **别误判**：`excluded_sessions` 按路径或时间窗剔除同机无关议题会话，属于正常过滤，不等于本任务漏采。
+- **对应 category**：缺口原样抄入 `## 2. Completeness` 与 `## 5. Gaps`；仅当采集链路本身有可定位漏记缺陷时，额外立 `system_defect` / `observability_gap`。
+
+## 3. 切片阅读规则
+
+- 打开 `anomaly_pointers` 的 `line_start..line_end` 时，禁止只读工具调用那一行；单行指针需前后各扩读 3–5 行以拿全上下文。
+- 在 `trae` 与 `codex-ark` 转录里，工具结果存放在独立的 `function_call_output` 记录中，必须按相同 `call_id` 向后 join 才能拿到退出码、返回正文与截断提示。
+- 模型为何发起该调用，写在调用行之前的 `reasoning` 或 `trae_extra_info` 字段里；只读调用行会漏掉「上一轮输出被截断」或「前置推理已说明重试原因」，导致把被动补跑误判成盲目重复。
+
+## 4. 影响门槛与停止规则
+
+- **影响门槛**（只有两项都小时才允许 `low`，避免「单轮挂起 300 s」被 `turns: 1` 封顶）：
+  - `wall_seconds < 30` **且** `turns < 2` → 封顶 `low`（低于一次常规推理往返，加规则的长期提示词税可能高于收益）；
+  - 其余 `30–120 s` 或 `turns` 2–4 → `medium`；
+  - `wall_seconds > 120 s` 或 `turns >= 5` → `high`（已占单任务主体墙钟）；
+  - 破坏只读/门禁或致错误交付 → `critical`。
+- **停止规则**：每次复盘按潜在浪费降序**最多打开 `5` 条切片**（前 5 项已覆盖主要耗时异常，继续开窗会违背切片化初衷并拉高复盘自身定位税）。
+- **超限写法**：第 6 条及以后未打开的指针禁止凭指针摘要硬写 finding，必须写入 `report.md` 的 `## 5. Gaps` 说明未核查的指针数与原因。
+
+## 5. 实例推演（脱敏）
+
+**观测事实**：① 同一测试模块 `publish.test_publish_control_plane` 连续执行两遍，中间仅隔一句文本、无 `edit`，第二遍耗时 `0.364 s`、`41` 个用例通过；② 含该模块在内的一组 `80` 个测试共跑三遍：首遍 `run_blast.sh` 自动选中执行、次遍手动 `unittest` 重跑、第三遍在交付前为归档抓证据执行（brief 明确要求）。
+
+- **指针覆盖两类记录**：`evidence_pointers` 的 `line_start..line_end` 必须同时框住：① 两次命令调用行及中间那句无 `edit` 的 `reasoning` / assistant 文本行；② 按 `call_id` 关联的两条 `function_call_output` 行（核实首遍末尾是否已有 `41` 用例 `OK` 及次遍 `0.364 s` 输出）。
+- **根因分两层判定**：先查首遍 `function_call_output`——第一层看 **harness 截断**：若首遍输出被适配器截断丢了末尾 `OK` 汇总，迫使模型单跑确认，根因归 `system_defect` / `agent_adapter_gap`（改截断策略保留尾部结果行）；第二层看 **模型重复**：若首遍输出（及首遍 `run_blast.sh` 的 `80` 用例输出）已完整显示 `OK` 与退出码 `0`，模型仍在无 `edit` 时手动重跑，根因归验证指令缺口（闭集中记 `system_defect` / `protocol_friction` 或范围放大时记 `verification` / `unnecessary_full_suite`）。
+- **为何第三遍不算浪费**：第 1 遍 `run_blast.sh` 是改动后的必要回归，第 3 遍是履行调用方 brief「归档前抓取实测证据」的强制契约动作（在 §1 第 4 步剔除），全过程只有无 `edit` 的第 2 遍重跑属于净浪费。
+- **`measured_waste` 填法**：只抄 `issue-facts.json` 中净冗余轮次的数字，不把第 1、3 遍算入——若仅针对单模块第二次重跑独立成条，填该冗余轮的 `turns: 1` 及 facts 对应轮次 `wall_seconds`（子进程耗时仅 `0.364 s`，因 `< 2` turns 且 `< 30 s` 按 §4 标 `low`）；若与第 2 遍手动重跑 `80` 用例同根因合并，则只累加这两次冗余重跑在 facts 中的 `turns` 与 `wall_seconds`。
+
+## 6. 方法盲区
+
+- **未发射指针的规则盲区**：`session_retrospective.py` 尚未产出指针的规则（如 `unnecessary_full_suite` 自动检测）不会进入 `anomaly_pointers`；未读切片不得推定「无此问题」，必须在 `## 5. Gaps` 注明未验证。
+- **累积或缺失 Token 口径**：当 `token_usage_groups` 仅提供会话级累积值（非 `per_response_delta`）或 `known: false` 时，无法把单次冗余动作折算成精确 Token 浪费，只能填 `turns` 与 `wall_seconds`。
+- **异机归档与会话清理**：跨主机复核或原会话文件清理后，转录路径不可读会触发 `pointer_unreadable`，此时无法补算新切片的 `prefix_sha256`，只能基于已有 facts 记录并在 `Gaps` 标明不可读会话。
+- **测试充分性与静默逻辑错**：切片只能识别「多跑、重改、报错」，识别不出「一次写完、测试全绿但漏测关键边界」的语义缺陷，后者必须靠人工结合 `git diff` 审阅。
+
+## 7. 由人工确认的两个判断（原稿在此处请示）
+
+1. **已通过的目标单测无修改重复跑**：原稿只能借用 `protocol_friction` / `unnecessary_full_suite`。决定：在 `verification` 闭集下新增 `redundant_verification`，因为「该跑的全跑了、还多跑一遍」与「范围过大」和「重复失败」是三种不同根因；首遍输出被截断时仍归 `agent_adapter_gap`。
+2. **影响门槛的连接词**：原稿按「`< 30 s` 或 `< 2 turns`」封顶 `low`，会让单轮阻塞 300 s 的 finding 被降级。决定：改为**两项都小**才封 `low`，并给 `> 120 s` 设 `high` 下限。

@@ -41,7 +41,7 @@ CATEGORY_BY_DIMENSION = {
     "swarm_roi": ("over_swarmed", "under_swarmed", "brief_distortion"),
     "orientation_tax": ("blind_search", "redundant_read"),
     "thrashing": ("edit_thrashing", "abandoned_edits"),
-    "verification": ("unnecessary_full_suite", "repeated_failure"),
+    "verification": ("unnecessary_full_suite", "repeated_failure", "redundant_verification"),
 }
 DIMENSIONS = tuple(CATEGORY_BY_DIMENSION)
 CATEGORIES = tuple(category for group in CATEGORY_BY_DIMENSION.values() for category in group)

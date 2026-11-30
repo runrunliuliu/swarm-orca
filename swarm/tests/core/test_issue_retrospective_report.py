@@ -273,6 +273,14 @@ class FindingTests(ReportCase):
         bad["proposal"]["target_path"] = "/etc/passwd"
         self.assertIn("proposal_target", self.errors(dict(self.report, findings=[bad])))
 
+    def test_redundant_verification_is_its_own_category(self):
+        finding = self.finding(dimension="verification", category="redundant_verification")
+        self.assertEqual(self.errors(dict(self.report, findings=[finding])), [])
+
+    def test_verification_dimension_does_not_take_a_search_category(self):
+        bad = self.finding(dimension="verification", category="blind_search")
+        self.assertIn("finding_pair", self.errors(dict(self.report, findings=[bad])))
+
     def test_closed_vocabularies(self):
         codes = self.errors(dict(self.report, findings=[self.finding(category="vibes")]))
         self.assertIn("finding_category", codes)
@@ -335,6 +343,22 @@ class SkillContractTests(unittest.TestCase):
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("issue_retrospective_report.py", text)
         self.assertIn("--facts", text)
+
+    def test_method_file_covers_the_analysis_not_just_the_format(self):
+        method = (SKILL / "method.md").read_text(encoding="utf-8")
+        for heading in ("## 1. 五步流程", "## 2. 九维判据", "## 3. 切片阅读规则",
+                        "## 4. 影响门槛与停止规则", "## 5. 实例推演", "## 6. 方法盲区"):
+            self.assertIn(heading, method, heading)
+        for index in range(1, 10):
+            self.assertIn(f"### 2.{index} ", method)
+        # the two instructions that make it usable on a real trace
+        self.assertIn("call_id", method)
+        self.assertIn("且", method.split("## 4.")[1].split("## 5.")[0])  # both thresholds, not either
+
+    def test_skill_points_at_the_method(self):
+        text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("method.md", text)
+        self.assertIn("five", text.lower())
 
     def test_skill_documents_the_whole_json_shape(self):
         # A reader who never saw this repository has to be able to write the file from the skill.

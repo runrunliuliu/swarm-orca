@@ -50,26 +50,23 @@ nothing to analyse, and `report.json` only accepts `complete` or `partial`.
 
 ## 2. Procedure
 
-1. Read the facts end to end, then the issue body. Note `completeness.verdict`, `gaps`,
-   `summary_metrics`, `token_usage_groups` and the pointer list.
-2. For each pointer, read **only** `line_start..line_end` of its `path` (plus a few lines of context
-   when the record is a single JSON line). Confirm the cited bytes say what the pointer summary says.
-3. Run the five diagnoses below, but only where a pointer or a metric gives you something to stand on.
-4. Write findings. One finding per root cause, not per symptom.
+**Read [`method.md`](method.md) before analysing.** It is the part that says how: the five-step flow
+(timeline → largest contributor → call/result/reasoning triple → was it mandated → severity), the nine
+dimensions with what to read and when a signal is a false positive, the slice-reading rules, the impact
+threshold, and a worked example.
+
+This file only fixes the boundary around it:
+
+1. Facts first, then the issue body. Do not recount what `issue-facts.json` already counted.
+2. Open at most **five** slices, the largest contributors first; anything you did not open goes in
+   `## 5. Gaps` instead of becoming a finding.
+3. One finding per root cause. A symptom with no stated cause is not a finding.
+4. `severity` follows `method.md` §4: `low` only when both `wall_seconds < 30` and `turns < 2`.
 5. Fill the report and run the validator; fix what it rejects before handing the report over.
 
-### 2.1 The five diagnoses
-
-| Dimension | Look at | Allowed categories (closed set) |
-| --- | --- | --- |
-| `system_defect` | `consecutive_tool_error`, protocol gate bounces, adapter gaps | `code_defect`, `protocol_friction`, `agent_adapter_gap`, `observability_gap` |
-| `swarm_roi` | decided mode vs actual diff size, handoff idle gap, subagent count | `over_swarmed`, `under_swarmed`, `brief_distortion` |
-| `orientation_tax` | `calls_before_first_edit`, search/read share, repeated reads | `blind_search`, `redundant_read` |
-| `thrashing` | edit → failing test → edit cycles, abandoned edits | `edit_thrashing`, `abandoned_edits` |
-| `verification` | test calls, targeted vs full suite, repeated failures | `unnecessary_full_suite`, `repeated_failure` |
-
-Do not invent a sixth dimension, and do not file a finding for a dimension you had no evidence for:
-an empty dimension is a fact about the task, not a failure of the review.
+The nine dimensions live in `method.md` §2 (intent vs outcome, time structure, action mix, rework,
+verification, failures and gates, context and cost, multi-agent collaboration, trace integrity). Nine
+is the ceiling: a dimension with no evidence stays empty and is not written up as a finding.
 
 ## 3. Finding rules
 
