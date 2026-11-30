@@ -7,6 +7,7 @@ parser cannot see is reported as a gap or a capability limit, never as a zero.
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime
 
 from session_records import (_as_dict, _bytes, _content_parts, _content_texts, _exit_code, _iso,
@@ -26,12 +27,15 @@ KNOWN_RESPONSE_ITEMS = frozenset({"message", "function_call", "function_call_out
                                   "reasoning", "trae_extra_info"})
 KNOWN_EVENT_MESSAGES = frozenset({"item_completed", "token_count", "thread_settings_applied",
                                   "task_started", "task_complete", "turn_aborted"})
+# Antigravity writes a step stream, not an event stream: a user request, then planner steps.
+KNOWN_AGY_RECORDS = frozenset({"USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "SYSTEM_MESSAGE"})
 
-AGENTS = ("trae", "pi", "codex-ark")
+AGENTS = ("trae", "pi", "codex-ark", "agy")
 CONTRACTS = {
     "trae": "trae-jsonl-rollout-v1",
     "pi": "pi-transcript-v3",
     "codex-ark": "codex-jsonl-v1",
+    "agy": "antigravity-transcript-v1",
 }
 
 def parse_pi(path, issue=None):
@@ -374,3 +378,153 @@ def _finish(session, issue=None):
     session.setdefault("first_at", None)
     session.setdefault("intent_match", None)  # the orchestrator decides intent, after parsing
     return session
+
+
+# --- agy (Antigravity) -------------------------------------------------------------------
+# Thin adapter on purpose: the step schema is readable, but the store gives no `cwd` inside the
+# transcript, no per-tool verdict, and only a handful of conversations exist to check it against. So
+# this maps what it can and reports the rest (unbound workspace, blind failure rules) instead of
+# inferring a worktree or inventing an exit code.
+def parse_agy(path, workspace=None, issue=None):
+    raw = _read_lines(path)
+    session = {"agent": "agy", "contract": CONTRACTS["agy"], "path": path, "bytes": _bytes(path),
+               "sha256": file_sha256(path), "gaps": []}
+    records = []
+    for index, line in enumerate(raw, 1):
+        try:
+            records.append((index, json.loads(line)))
+        except ValueError:
+            session["gaps"].append({"kind": "malformed_line", "line": index})
+    if not records:
+        session["gaps"].append({"kind": "empty_transcript"})
+        return _finish(session)
+    full = _agy_full_records(path, records, session)
+    conversation = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(path))))
+    session.update({
+        "session_id": conversation or None,
+        "parent_thread_id": None,
+        "thread_source": "user",
+        "cwd": workspace,
+        "workspace_roots": [workspace] if workspace else [],
+        "first_at": _iso(next((r.get("created_at") for _, r in records if r.get("created_at")), None)),
+    })
+    if not workspace:
+        session["gaps"].append({"kind": "workspace_unbound",
+                                "detail": "no cwd in the transcript; bind via history.jsonl"})
+    turns, calls, tools = [], [], {}
+    user_text = []
+    usage = {"input": 0, "cached_input": 0, "output": 0}
+    usage_seen = False
+    results = 0
+    first_edit = None
+    current = None
+    last_at = None
+    for index, record in records:
+        kind = record.get("type")
+        if kind not in KNOWN_AGY_RECORDS:
+            session["gaps"].append({"kind": "unknown_record_type", "record_type": kind,
+                                    "count": 1, "line": index})
+            continue
+        if record.get("created_at"):
+            last_at = _iso(record["created_at"])
+        full_record = full.get(index) or record
+        if kind == "USER_INPUT":
+            current = {"index": len(turns) + 1, "started_at": _iso(record.get("created_at")),
+                       "ended_at": None, "duration_s": None, "ttft_s": None, "line": index}
+            turns.append(current)
+            user_text.extend(_agy_request_text(full_record.get("content")))
+        elif kind == "PLANNER_RESPONSE":
+            if current is None:
+                session["gaps"].append({"kind": "turn_without_start", "line": index})
+                current = {"index": len(turns) + 1, "started_at": None, "ended_at": None,
+                           "duration_s": None, "ttft_s": None, "line": index}
+                turns.append(current)
+            current["ended_at"] = _iso(record.get("created_at"))
+            for key, source in (("input", "input_tokens"), ("output", "output_tokens"),
+                                ("cached_input", "cache_read_tokens")):
+                if record.get(source) is not None:
+                    usage_seen = True
+                    usage[key] += record[source]
+            for call in full_record.get("tool_calls") or []:
+                if not isinstance(call, dict):
+                    continue
+                canonical = classify_tool(call.get("name"), _agy_args(call.get("args")))
+                tools[canonical] = tools.get(canonical, 0) + 1
+                calls.append({"line": index, "index": len(calls) + 1, "kind": canonical,
+                              "name": call.get("name"), "call_id": None,
+                              "command": _command_key(_agy_args(call.get("args")).get("command")
+                                                      or _agy_args(call.get("args")).get("CommandLine")),
+                              "timestamp": _iso(record.get("created_at")),
+                              "exit_code": None, "ok": None})
+                if canonical == "edit" and first_edit is None:
+                    first_edit = len(calls)
+        elif kind == "GENERIC":
+            results += 1
+    for turn in turns:
+        turn["duration_s"] = _seconds(turn["ended_at"], turn["started_at"])
+    session.update({
+        "turns": turns, "tool_calls": calls, "tool_calls_by_kind": _sorted_counts(tools),
+        "first_edit_call": first_edit,
+        "calls_before_first_edit": (first_edit - 1) if first_edit else None,
+        # GENERIC records are where Antigravity puts tool output; none of them states a verdict, so
+        # failure rules are blind here and `_blind_rules` is what says so.
+        "exit_code_coverage": {"results": results, "with_verdict": 0},
+        "usage": {"known": usage_seen, "counter_semantics": "unverified",
+                  "total_tokens": (usage["input"] + usage["output"] + usage["cached_input"])
+                  if usage_seen else None,
+                  "input": usage["input"] if usage_seen else None,
+                  "cached_input": usage["cached_input"] if usage_seen else None,
+                  "output": usage["output"] if usage_seen else None,
+                  "reasoning": None, "cost_known": None},
+        "user_text": " ".join(user_text),
+        "last_at": last_at,
+    })
+    return _finish(session)
+
+
+def _agy_full_records(path, records, session):
+    """Antigravity writes a compact transcript and a full one; a truncated field is restored by line.
+
+    Reading the full file only when the compact one says a field was cut keeps the cost at one file
+    for the common case.
+    """
+    truncated = [(index, _as_dict(record).get("truncated_fields")) for index, record in records
+                 if _as_dict(record).get("truncated_fields")]
+    if not truncated:
+        return {}
+    full_path = os.path.join(os.path.dirname(path), "transcript_full.jsonl")
+    try:
+        full_lines = _read_lines(full_path)
+    except OSError:
+        session["gaps"].append({"kind": "truncated_without_full_file",
+                                "lines": [index for index, _ in truncated]})
+        return {}
+    restored = {}
+    for index, _fields in truncated:
+        if index - 1 < len(full_lines):
+            try:
+                restored[index] = json.loads(full_lines[index - 1])
+            except ValueError:
+                continue
+    return restored
+
+
+def _agy_args(value):
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return {"command": value}
+        return parsed if isinstance(parsed, dict) else {}
+    return value if isinstance(value, dict) else {}
+
+
+def _agy_request_text(content):
+    text = content if isinstance(content, str) else ""
+    if not text:
+        return []
+    if text.startswith("<USER_REQUEST>"):
+        text = text[len("<USER_REQUEST>"):]
+    if "</USER_REQUEST>" in text:
+        text = text.split("</USER_REQUEST>", 1)[0]
+    return [text.strip()]

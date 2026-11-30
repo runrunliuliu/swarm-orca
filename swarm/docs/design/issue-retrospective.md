@@ -1,6 +1,6 @@
 # Issue 级事后 Session 深度复盘 Agent（`issue-retrospective`）设计方案
 
-状态：**M1 S1 与 M2 已实现**。M1 S1：`session_retrospective.py`（`trae` / `pi` / `codex-ark` 三适配器、完整性门禁、工具归一化、Token 分组、异常切片指针）+ `tests/core/test_session_retrospective.py`。M2：`skills/issue-retrospective/{SKILL.md,method.md,report-template.md}`（`method.md` 由独立 `agy` 评审 Agent 依真实样本起草、人工拍板两个判断后并入）+ `issue_retrospective_report.py`（`report.json` 校验器：数字必须照抄 facts、证据指针必须解析到会话与 sha、finding 四要素齐全、`not_applied` 必须为真）+ `tests/core/test_issue_retrospective_report.py`，并已登记 `tests/blast_radius.py` 的 `DOC_ONLY_TESTS` / `PATH_MAP`。**未做**：`agy` 适配（M1 S2）、入口注册与真实试跑（M3）。
+状态：**M1 S1 与 M2 已实现**。M1 S1：`session_retrospective.py`（`trae` / `pi` / `codex-ark` 三适配器、完整性门禁、工具归一化、Token 分组、异常切片指针）+ `tests/core/test_session_retrospective.py`。M2：`skills/issue-retrospective/{SKILL.md,method.md,report-template.md}`（`method.md` 由独立 `agy` 评审 Agent 依真实样本起草、人工拍板两个判断后并入）+ `issue_retrospective_report.py`（`report.json` 校验器：数字必须照抄 facts、证据指针必须解析到会话与 sha、finding 四要素齐全、`not_applied` 必须为真）+ `tests/core/test_issue_retrospective_report.py`，并已登记 `tests/blast_radius.py` 的 `DOC_ONLY_TESTS` / `PATH_MAP`。M1 S2（`agy` 薄适配）已完成：`parse_agy` 读 `brain/<conv-id>/.system_generated/logs/transcript.jsonl`，按 `truncated_fields` 行号从 `transcript_full.jsonl` 回补，workspace 只经 `history.jsonl` 的 `conversationId` 绑定，绑不上就 `cwd: null` + `workspace_unbound`，无绑定的会话计为 `sessions_unbound` 而不是静默丢弃；token 记 `counter_semantics: "unverified"`，工具无退出码 → 走 `blind_rules`。**未做**：M3 的第二半（见 §8 注记）。
 
 本文定义针对单个已结束 Issue 的跨 Agent 会话事后复盘架构、四类 Agent（`pi` / `codex-ark` / `trae` / `agy`）Transcript 归一化契约、确定性指标与异常切片规则，以及只读复盘报告 Schema。本文不授权启动 Agent、不改变现有启动或验收门禁、不授权自动修改代码或提示词；文中示例数据均为脱敏占位（`acme/repo#123`），不含真实主机、会话 ID、路径或用量。
 
@@ -334,7 +334,7 @@ python3 session_retrospective.py --worktree <worktree> --root trae=<store> --age
 
 | 阶段 | 交付物 | 验收标准 |
 | :--- | :--- | :--- |
-| **M1：三类 Worker Agent 归一化与事实提取器**（`agy` 在 S2） | `session_retrospective.py` + `tests/core/test_session_retrospective.py` | **S1 已完成**：`trae` / `pi` / `codex-ark` 三适配器、Completeness Gate（含意图匹配）、工具二次分类、Token 分组（含 `cost_known` / `counter_semantics`）、5 条切片规则；离线用例 26 个。已用真实已结束 Issue 试跑并复现 §4.2 的口径（同一会话 770,773 / 680,567 tokens，与手工核算一致）。S2 再做 `agy`（含 `truncated_fields` 双文件回补）。 |
+| **M1：三类 Worker Agent 归一化与事实提取器**（+ `agy` 薄适配） | `session_records.py` / `session_taxonomy.py` / `session_adapters.py` / `session_retrospective.py` + 4 个测试模块 | **S1 已完成**：`trae` / `pi` / `codex-ark` 三适配器、Completeness Gate（含意图匹配）、工具二次分类、Token 分组（含 `cost_known` / `counter_semantics`）、5 条切片规则；离线用例 26 个。已用真实已结束 Issue 试跑并复现 §4.2 的口径（同一会话 770,773 / 680,567 tokens，与手工核算一致）。S2 再做 `agy`（含 `truncated_fields` 双文件回补）。 |
 | **M2：只读复盘 Skill（契约 + 方法）与模板** | `skills/issue-retrospective/SKILL.md` + `method.md` + `report-template.md` + `issue_retrospective_report.py` + `tests/core/test_issue_retrospective_report.py`（已登记 `DOC_ONLY_TESTS` / `PATH_MAP`） | **已完成**：契约测试固定必需章节、只读权限声明与禁自动应用；校验器覆盖 §7 的 8 条（省略即拒、facts 摘要绑定、token 分组必填、`prefix_sha256` 必填且行号不越界、dimension↔category 配对、拒绝 `NaN`、时间戳接受 `+HH:MM`、空模板过不了），44 个离线用例。首轮 `agy` 独立评审提出 14 条，逐条处理后剩 1 条按设计拒绝（见提交说明）。 |
 | **M3：入口注册与真实历史 Issue 试跑** | 更新根 `AGENTS.md`、`AGENTS.md`（控制平面）、`README.md` 与 `docs/entry-paths.md`；用已归档真实 Issue 做端到端只读复盘试跑 | `publish_control_plane.py` 死链检查（`source-layout-link`）与离线回归通过；在私有归档产出首份经读回 SHA256 校验的真实复盘报告 |
 

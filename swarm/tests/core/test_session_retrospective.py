@@ -65,6 +65,67 @@ class DiscoveryAndIntentTests(unittest.TestCase):
 
 
 
+class AgyDiscoveryTests(unittest.TestCase):
+    """Antigravity has no cwd in the transcript: the binding comes from history.jsonl or not at all."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.base = Path(scratch.name)
+        self.root = self.base / "antigravity-cli"
+        self.roots = {"agy": str(self.root)}
+
+    def conversation(self, conv, *, workspace_in_history=None, transcript=True):
+        logs = self.root / "brain" / conv / ".system_generated" / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        if transcript:
+            write_jsonl(logs / "transcript.jsonl", [
+                {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+                 "status": "DONE", "created_at": iso(1000),
+                 "content": "<USER_REQUEST>\nreview issue #89\n</USER_REQUEST>"},
+                {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                 "created_at": iso(1010), "model": "m", "input_tokens": 100,
+                 "cache_read_tokens": 10, "output_tokens": 20,
+                 "tool_calls": [{"name": "read_file", "args": {"Path": "/x"}}]},
+            ])
+        if workspace_in_history:
+            history = self.root / "history.jsonl"
+            with open(history, "a", encoding="utf-8") as sink:
+                sink.write(json.dumps({"conversationId": conv,
+                                       "workspace": workspace_in_history}) + "\n")
+        return logs / "transcript.jsonl"
+
+    def test_bound_conversation_is_admitted(self):
+        self.conversation("conv-1", workspace_in_history=WORKTREE)
+        facts = retrospective.build_facts(WORKTREE, issue=None, roots=self.roots, agents=("agy",))
+        self.assertEqual([s["agent"] for s in facts["sessions"]], ["agy"])
+        self.assertEqual(facts["sessions"][0]["cwd"], WORKTREE)
+        self.assertEqual(facts["sessions"][0]["usage"]["counter_semantics"], "unverified")
+
+    def test_unbound_conversation_is_skipped_rather_than_guessed(self):
+        self.conversation("conv-2")  # no history row
+        facts = retrospective.build_facts(WORKTREE, issue=None, roots=self.roots, agents=("agy",))
+        self.assertEqual(facts["sessions"], [])
+        # skipped, but not silent: the store had a session that could not be attributed
+        self.assertEqual([gap["kind"] for gap in facts["completeness"]["gaps"]],
+                         ["sessions_unbound"])
+        self.assertEqual(facts["completeness"]["verdict"], "partial")
+
+    def test_intent_comes_from_the_unwrapped_request(self):
+        self.conversation("conv-4", workspace_in_history=WORKTREE)
+        facts = retrospective.build_facts(WORKTREE, issue="#89", roots=self.roots, agents=("agy",))
+        self.assertEqual([s["intent_match"] for s in facts["sessions"]], [True])
+        other = retrospective.build_facts(WORKTREE, issue="#7", roots=self.roots, agents=("agy",))
+        self.assertEqual(other["sessions"], [])
+        self.assertEqual(other["completeness"]["excluded_sessions"][0]["reason"],
+                         "intent_mismatch")
+
+    def test_history_pointing_elsewhere_is_not_admitted(self):
+        self.conversation("conv-3", workspace_in_history="/scratch/elsewhere")
+        facts = retrospective.build_facts(WORKTREE, issue=None, roots=self.roots, agents=("agy",))
+        self.assertEqual(facts["sessions"], [])
+
+
 class PointerTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -209,19 +270,21 @@ class CliTests(unittest.TestCase):
                                        "--root", f"pi={self.base / 'pi'}",
                                        "--root", f"trae={self.base / 'trae'}",
                                        "--root", f"codex-ark={self.base / 'codex'}",
+                                       "--root", f"agy={self.base / 'agy'}",
                                        "--explain"])
         self.assertEqual(code, 0)
         self.assertIn("verdict: complete", buffer.getvalue())
 
     def test_unsupported_agent_is_a_usage_error(self):
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(retrospective.main(["--worktree", WORKTREE, "--agents", "agy"]), 2)
+            self.assertEqual(retrospective.main(["--worktree", WORKTREE, "--agents", "cursor"]), 2)
 
     def test_out_file_round_trips(self):
         write_jsonl(self.base / "pi" / retrospective.pi_slug(WORKTREE) / "a.jsonl", pi_session())
         out = self.base / "facts.json"
         code = retrospective.main(["--worktree", WORKTREE, "--issue", "89",
-                                   "--root", f"pi={self.base / 'pi'}", "--out", str(out)])
+                                   "--root", f"pi={self.base / 'pi'}",
+                                   "--root", f"agy={self.base / 'agy'}", "--out", str(out)])
         self.assertEqual(code, 0)
         facts = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(facts["summary_metrics"]["sessions_count"], 1)

@@ -54,6 +54,77 @@ class TokenSemanticsTests(unittest.TestCase):
         self.assertIs(usage["cost_known"], False)
 
 
+class AgyAdapterTests(unittest.TestCase):
+    """Antigravity: step stream, no per-tool verdict, truncation repaired line by line."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.logs = Path(scratch.name) / "brain" / "conv-1" / ".system_generated" / "logs"
+        self.logs.mkdir(parents=True)
+        self.transcript = self.logs / "transcript.jsonl"
+
+    def compact(self, planner=None, *, truncated=(), extra=()):
+        records = [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+             "created_at": iso(1000), "content": "<USER_REQUEST>\nfix issue #89\n</USER_REQUEST>"},
+            planner or {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                        "status": "DONE", "created_at": iso(1010), "model": "m",
+                        "input_tokens": 100, "cache_read_tokens": 10, "output_tokens": 20,
+                        "tool_calls": [{"name": "read_file", "args": {"Path": "/x"}}]},
+            {"step_index": 2, "source": "SYSTEM", "type": "GENERIC", "status": "DONE",
+             "created_at": iso(1011), "content": "tool output"},
+        ]
+        if truncated:
+            records[1]["truncated_fields"] = list(truncated)
+        records.extend(extra)
+        return records
+
+    def test_turns_tools_and_unverified_tokens(self):
+        write_jsonl(self.transcript, self.compact())
+        session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
+        self.assertEqual(session["session_id"], "conv-1")
+        self.assertEqual(len(session["turns"]), 1)
+        self.assertEqual(session["turns"][0]["duration_s"], 10.0)
+        self.assertEqual(session["tool_calls_by_kind"], {"read": 1})
+        self.assertEqual(session["usage"]["counter_semantics"], "unverified")
+        self.assertEqual(session["usage"]["total_tokens"], 130)
+        # GENERIC records are the tool output channel and none of them states a verdict
+        self.assertEqual(session["exit_code_coverage"], {"results": 1, "with_verdict": 0})
+        self.assertEqual(session["gaps"], [])
+
+    def test_truncated_fields_are_restored_from_the_full_transcript(self):
+        write_jsonl(self.transcript, self.compact(truncated=("tool_calls",)))
+        full = self.compact()
+        full[1] = dict(full[1], tool_calls=[{"name": "edit_file", "args": {"Path": "/x"}}])
+        write_jsonl(self.logs / "transcript_full.jsonl", full)
+        session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
+        self.assertEqual(session["tool_calls_by_kind"], {"edit": 1})
+
+    def test_truncation_without_a_full_file_is_a_gap(self):
+        write_jsonl(self.transcript, self.compact(truncated=("tool_calls",)))
+        session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
+        self.assertEqual([gap["kind"] for gap in session["gaps"]], ["truncated_without_full_file"])
+
+    def test_unbound_workspace_is_a_gap_not_a_guess(self):
+        write_jsonl(self.transcript, self.compact())
+        session = adapters.parse_agy(str(self.transcript))
+        self.assertIsNone(session["cwd"])
+        self.assertEqual([gap["kind"] for gap in session["gaps"]], ["workspace_unbound"])
+
+    def test_unknown_record_type_is_reported(self):
+        write_jsonl(self.transcript, self.compact(extra=[{"step_index": 3, "type": "MYSTERY"}]))
+        session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
+        self.assertEqual([gap["kind"] for gap in session["gaps"]], ["unknown_record_type"])
+
+    def test_request_wrapper_is_stripped_before_intent_is_decided(self):
+        # intent is the orchestrator's job (it needs the issue), so the parser only keeps clean text
+        write_jsonl(self.transcript, self.compact())
+        session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
+        self.assertIn("#89", session["user_text"])
+        self.assertNotIn("<USER_REQUEST>", session["user_text"])
+
+
 class AdapterTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()

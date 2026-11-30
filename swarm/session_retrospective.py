@@ -24,7 +24,7 @@ import os
 import sys
 
 # Re-exported so callers (tests, docs, `python3 session_retrospective.py`) have one entry point.
-from session_adapters import AGENTS, CONTRACTS, parse_codex_rollout, parse_pi
+from session_adapters import AGENTS, CONTRACTS, parse_agy, parse_codex_rollout, parse_pi
 from session_records import (_as_dict, _bytes, _exit_code, _iso, _read_lines, _seconds,
                              _sorted_counts, file_sha256, prefix_sha256)
 from session_taxonomy import classify_tool
@@ -43,6 +43,8 @@ def default_roots():
         "pi": os.environ.get("PI_CODING_AGENT_DIR", "").strip() or os.path.join(home, ".pi", "agent", "sessions"),
         "codex-ark": os.path.join(os.environ.get("CODEX_ARK_HOME", "").strip() or os.path.join(home, ".codex-ark"), "sessions"),
         "trae": os.path.join(home, ".trae", "cli", "sessions"),
+        # Antigravity's root is the CLI home, not a sessions directory: brain/<conv>/ holds the rest.
+        "agy": os.path.join(home, ".gemini", "antigravity-cli"),
     }
 
 
@@ -65,14 +67,76 @@ def discover(roots, worktree, agents=AGENTS):
         if not root or not os.path.isdir(root):
             discovered.append({"agent": agent, "root": root, "status": "root_missing", "files": 0})
             continue
-        files = []
-        if agent == "pi":
-            files = _pi_candidates(root, worktree)
+        if agent == "agy":
+            entries, unbound = _agy_candidates(root, worktree)
+            paths = [path for path, _workspace in entries]
+        elif agent == "pi":
+            paths, entries = _pi_candidates(root, worktree), None
         else:
-            files = _rollout_candidates(root, worktree)
-        discovered.append({"agent": agent, "root": root, "status": "ok", "files": len(files)})
-        found.extend((agent, path) for path in files)
+            paths, entries = _rollout_candidates(root, worktree), None
+        entry = {"agent": agent, "root": root, "status": "ok", "files": len(paths)}
+        if agent == "agy" and unbound:
+            # A conversation with no workspace binding is skipped, which must not read as "no such
+            # session": say how many were skipped and why.
+            entry["unbound"] = unbound
+        discovered.append(entry)
+        if entries is None:
+            found.extend((agent, path, {}) for path in paths)
+        else:
+            found.extend((agent, path, {"workspace": workspace})
+                         for path, workspace in entries)
     return found, discovered
+
+
+def _agy_candidates(root, worktree):
+    """`brain/<conv-id>/.system_generated/logs/transcript.jsonl`, bound to a worktree through
+    `history.jsonl` (newer records carry `conversationId`; older ones only `workspace`).
+
+    No binding means the session cannot be attributed, so it is skipped rather than guessed - the
+    caller reports the store as present and the sessions as unbound.
+    """
+    workspaces = _agy_workspaces(os.path.join(root, "history.jsonl"))
+    brain = os.path.join(root, "brain")
+    found = []
+    unbound = 0
+    try:
+        conversations = sorted(os.scandir(brain), key=lambda entry: entry.name)
+    except OSError:
+        return found, unbound
+    for conversation in conversations:
+        if not conversation.is_dir(follow_symlinks=False):
+            continue
+        transcript = os.path.join(conversation.path, ".system_generated", "logs", "transcript.jsonl")
+        if not os.path.isfile(transcript):
+            continue
+        workspace = workspaces.get(conversation.name)
+        if not workspace:
+            unbound += 1
+        elif _inside(workspace, worktree):
+            found.append((transcript, workspace))
+    return found, unbound
+
+
+def _agy_workspaces(history):
+    mapping = {}
+    try:
+        lines = _read_lines(history)
+    except OSError:
+        return mapping
+    for line in lines:
+        try:
+            record = _as_dict(json.loads(line))
+        except ValueError:
+            continue
+        conversation, workspace = record.get("conversationId"), record.get("workspace")
+        if conversation and workspace and conversation not in mapping:
+            mapping[conversation] = workspace
+    return mapping
+
+
+def _inside(candidate, worktree):
+    resolved = os.path.abspath(candidate)
+    return resolved == worktree or resolved.startswith(worktree + os.sep)
 
 
 def _pi_candidates(root, worktree):
@@ -337,7 +401,7 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
     candidates, discovered = discover(roots, worktree, agents)
     sessions, gaps = [], []
     seen = set()
-    for agent, path in candidates:
+    for agent, path, meta in candidates:
         key = (agent, os.path.realpath(path))
         if key in seen:
             continue
@@ -345,6 +409,8 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
         try:
             if agent == "pi":
                 session = parse_pi(path, issue=issue)
+            elif agent == "agy":
+                session = parse_agy(path, workspace=meta.get("workspace"), issue=issue)
             else:
                 session = parse_codex_rollout(path, agent, issue=issue)
         except (OSError, ValueError) as error:
@@ -364,6 +430,11 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
     for session in included:
         for gap in session.get("gaps") or []:
             gaps.append({"agent": session["agent"], "path": session["path"], **gap})
+    for entry in discovered:
+        if entry.get("unbound"):
+            gaps.append({"kind": "sessions_unbound", "agent": entry["agent"],
+                         "count": entry["unbound"],
+                         "detail": "no history.jsonl binding, so the worktree is unknown"})
     tokens = _token_groups(included)
     blind = _blind_rules(included)
     verdict = _verdict(included, gaps, excluded)
@@ -454,7 +525,9 @@ def _verdict(sessions, gaps, excluded):
     # Nothing found is "unavailable"; something found but not attributable to this issue is
     # "partial" - the transcripts exist, and calling that unavailable would hide them.
     if not sessions:
-        return "partial" if excluded else "unavailable"
+        # Nothing found is "unavailable"; something found but not attributable (excluded, or a store
+        # holding unbound sessions) is "partial" - the difference matters to the analyst.
+        return "partial" if (excluded or gaps) else "unavailable"
     if gaps or excluded:
         return "partial"
     if any(session.get("gaps") for session in sessions):
