@@ -1,4 +1,10 @@
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
+import {
+  resolveWorkerTerminalUserInputClaim,
+  retainedRecovery,
+  workerTerminalSurfaceFromEffects,
+  type WorkerTerminalSurface
+} from '../../../../orchestration/worker-terminal-ownership'
 import { defineMethod } from '../../../core'
 import { releaseFederatedWorker } from '../federation/federated-worker-release'
 import { ORCHESTRATION_WORKER_LIST_METHOD } from './worker-list-method'
@@ -33,7 +39,10 @@ export const ORCHESTRATION_WORKER_RELEASE_METHODS = [
           requestId: orchestrationMutation.requestId
         })
       }
-      const requested = db.requestWorkerTerminalRelease(params.dispatch)
+      // A pane mounted on that handle right now outranks the creation snapshot: without this the
+      // request stage corrected a legacy claim to disposable and closed a pane a human was typing
+      // in (W11 probe D). The DB layer holds no runtime, so it is handed the two lookups here.
+      const requested = db.requestWorkerTerminalRelease(params.dispatch, runtime)
       if (requested.disposition === 'already_released') {
         return {
           dispatchId: params.dispatch,
@@ -44,6 +53,15 @@ export const ORCHESTRATION_WORKER_RELEASE_METHODS = [
       }
       if (requested.disposition === 'retained') {
         const resource = requested.resource
+        // The surface is creation-time evidence the receipt needs as much as the completion path
+        // does: `user_takeover` on an undiscoverable row must not be told "close that pane yourself"
+        // when the record says no Orca window ever hosted it (R5 §7.2-1).
+        const surface: WorkerTerminalSurface = resource
+          ? workerTerminalSurfaceFromEffects(
+              db.getWorkerDispatch(resource.owner_dispatch_id)?.effects,
+              resource.terminal_handle
+            )
+          : 'unknown'
         const processIncarnation = resource?.process_incarnation
         if (
           processIncarnation &&
@@ -72,7 +90,10 @@ export const ORCHESTRATION_WORKER_RELEASE_METHODS = [
           state: 'retained',
           reason: requested.reason,
           processAction: 'none',
-          archive: archiveSummary(resource)
+          archive: archiveSummary(resource),
+          // A retained release that closes nothing must name the reason-specific way out; without
+          // this the receipt was `processAction: none` plus a label (issue #69).
+          recovery: retainedRecovery(params.dispatch, requested.reason, surface)
         }
       }
       return completeWorkerTerminalRelease({
@@ -138,15 +159,24 @@ export const ORCHESTRATION_WORKER_RELEASE_METHODS = [
     params: OrchestrationWorkerTerminalUserInputParams,
     // Real user keystrokes durably relinquish orchestration ownership on the owning runtime, so
     // restarts, SSH drops, remote viewing, and renderer remounts cannot erase the takeover.
-    handler: (params, { runtime }) => {
+    handler: (params, { runtime, clientKind }) => {
+      // Which evidence named the pane decides whether this claim may overrule the creation
+      // snapshot: a pane key the renderer named is a mounted pane (a pane key is a credential that
+      // never leaves main), while main reverse-resolving the public `terminal` handle is not — and
+      // a takeover that is discarded silently closes a pane a human is typing in (issue #69).
       // A structured worker reports by session id; it has no pane of its own to name.
-      const paneKey =
-        params.paneKey ??
-        (params.sessionId
-          ? runtime.getStructuredWorkerPaneKeyForSession(params.sessionId)
-          : runtime.getTerminalPaneKey(params.terminal!))
-      const changed = paneKey
-        ? runtime.getOrchestrationDb().markWorkerTerminalUserOwned(paneKey)
+      //
+      // The phone is the caller that has first-hand evidence but no pane key to show for it: it only
+      // ever learns a `terminal` handle, so a handle-addressed claim from a paired device's own
+      // authenticated connection is the phone's keystroke and must not be discounted (R5 probe B' —
+      // that discount is what closed panes phone users were typing in). `clientKind` is derived from
+      // the authenticated device scope at the transport boundary, so no caller can forge it by
+      // setting a param, and the claim is only first-hand while a *live* pane still backs the handle.
+      const claim = resolveWorkerTerminalUserInputClaim(params, runtime, {
+        mobileClient: clientKind === 'mobile'
+      })
+      const changed = claim
+        ? runtime.getOrchestrationDb().markWorkerTerminalUserOwned(claim.paneKey, claim)
         : 0
       return { changed }
     }

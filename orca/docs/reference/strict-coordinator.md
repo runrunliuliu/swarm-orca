@@ -118,7 +118,8 @@ never evidence of `exited`. Do not substitute a local identity for a remote one.
   changed process cannot keep consuming the old attempt's inbox.
 - Run policy and history are immutable in storage. Binding changes are limited to the
   receipted one-way retirement fence. Starting and settled Worker identities remain
-  protected until retirement because settlement does not prove process exit.
+  protected until retirement; retirement is gated on settlement and resource release,
+  not on a process-exit verdict.
 
 `strict_coordinator_required` means stop the refused path and drive the pinned
 Coordinator or inspect evidence. Do not retry as another role, reuse an old handle, or
@@ -136,17 +137,55 @@ automatic takeover. Receipt absence alone never authorizes a new executor.
 The original pinned native identity may call:
 
 ```text
-orca orchestration run-retire-strict --run <run-id> --generation <observed-generation> --decision <reconciliation-reference> --json
+orca orchestration run-retire-strict --run <run-id> --generation <observed-generation> --decision <reconciliation-reference> [--accept-residuals <reason>] --json
 orca orchestration run-show --id <run-id> --json
 ```
 
 Retirement is not cancellation. The Coordinator first reconciles business acceptance,
-external Jobs and artifacts, settles Tasks/Dispatches/gates, and resolves uncertain
-resource operations. The runtime requires exact process incarnation and execution-host
-scope for every historical Dispatch/resource and a host verdict of `exited` for each.
-Missing identity, even on a failed-before-start attempt, blocks this conservative path;
-do not fabricate identity or delete the attempt. `live` and `unverifiable` both refuse.
-No process is stopped by retirement; external Job state is not checked or fenced.
+external Jobs and artifacts, settles Tasks/Dispatches/gates/Worker rows, and resolves
+uncertain resource operations. Settlement and release state decide the check: unsettled
+Tasks or Dispatches, an unresolved Worker row, pending gates, and a terminal release still
+`requested`, `releasing` or `unknown` each refuse it, and the refusal names the blockers
+and the `nextSteps` that clear them.
+
+A terminal no release covers is a decision the caller has to state, so the first attempt
+refuses it as a `resource` blocker naming `worker-list --run <run-id>` and its
+`worker-release`. That list is deliberately unfiltered: `--terminal-state retained` is
+blind to a `not_requested` row, because `worker-list` derives that row as `reclaimable`,
+so filter on it only when you already know which state you hold. Releasing it clears the
+refusal; leaving it requires `--accept-residuals "<reason>"`, stored in the receipt as
+`residualAcceptance` (`reason`, `acceptedResidualTerminals`) only when something was
+actually left, and a blank reason is refused rather than recorded. This is a clearable
+acknowledgement, not a hard gate and not a liveness rule: a Run with no residual retires
+without the flag, and a live pane behind a settled Dispatch never waits for its process to
+exit.
+
+A Worker process that outlives its settled Dispatch does not refuse retirement. Liveness
+is recorded, not enforced: the receipt carries `processLiveness` (`live` / `exited` /
+`unverifiable` per recorded process incarnation and host scope), `residualTerminals`
+(each terminal retirement leaves behind: identity fields, `settlement` (`retained` — a
+release or a takeover kept it; `never_released` — no release ever reached it),
+`releaseRefusedAfterRetirement` — the `worker-release` invocation it no longer accepts,
+with its `code` (`strict_coordinator_required`) and `source` — read-only `nextSteps` and an
+`ownerAction`) and `unidentifiedProcesses` (Dispatch/resource rows with no recorded
+incarnation or host scope — reported as missing evidence instead of fabricating identity or
+blocking the step); do not fabricate identity or delete the attempt. A `live` or
+`unverifiable` verdict stays an observation to act on outside retirement. A surviving
+surface is released with `worker-release` **before** retirement: the stored retirement
+makes the same fence refuse `worker-release` too, so a `residualTerminals` entry is a
+record of what was knowingly left behind, never a post-retirement worklist. The top-level
+`residualTerminalsSummary` counts `total` / `retained` / `neverReleased`, so a missed
+release and a kept one no longer read as the same `false`.
+
+`ownerAction` is the one action left. It names `orca terminal close --terminal <handle>`
+run by the orchestration owner outside this Run (or letting the pane's process exit), then
+recording that close. Closing is lawful there only because the precondition it states
+holds — the Dispatch is settled and the retirement receipt is already stored — so the
+settlement a close could otherwise fake has already happened; the entry also says the close
+settles nothing, archives nothing, leaves the row's `releaseState` alone, and is never a
+release substitute. The prohibition in `recovery-and-cleanup.md` is about the other
+direction: a close used **instead of** a release, or one run to make an unreleased row look
+settled. Retirement stops no process and checks or fences no external Job state.
 
 No other orchestration mutation or mailbox check may be in flight, including a waiting
 check. During inspection, a short runtime-wide gate refuses new writes/checks, including
@@ -162,6 +201,14 @@ consumer generation, and fences mailbox deliveries. `run-show.strictRetirement` 
 the receipt, including `externalJobsVerified: false`. Only the original identity may
 replay retirement; a repeated retirement reads the same final receipt without further
 effects. This does not restore a dead Coordinator or permit a new one to adopt its Run.
+On a retired Run, reads (`run-show`, `worker-show`, `worker-list`) still answer and every
+orchestration mutation, `worker-release` included, is refused with
+`strict_coordinator_required`; a `residualTerminals` entry is the durable record of the
+surfaces retirement left behind, with `residualAcceptance` recording why the caller left
+them. Every `nextSteps` in this response family is executable only at the moment that
+response is produced: the receipt's are read-only because the same transaction stored the
+fence, while an unretired refusal may still name `worker-release`. Re-run the refusal
+rather than following a saved copy after a later retirement.
 
 The original Coordinator can then create a new Run. Retired Run control and historical
 Dispatch addresses remain fenced; released bare Worker panes can host new work. Old

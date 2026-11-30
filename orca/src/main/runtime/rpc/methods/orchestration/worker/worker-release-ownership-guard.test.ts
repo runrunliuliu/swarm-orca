@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createOrchestrationWorkerReleaseHarness } from './worker-release.test-support'
+import {
+  createOrchestrationWorkerReleaseHarness,
+  workerReleaseReceipt
+} from './worker-release.test-support'
 
 describe('workerRelease on a retained resource whose process exited', () => {
   const harness = createOrchestrationWorkerReleaseHarness()
@@ -18,9 +21,7 @@ describe('workerRelease on a retained resource whose process exited', () => {
 
     // The agent process later exits on its own; the user's pane and scrollback remain.
     harness.inspectProcessLiveness.mockResolvedValue('exited')
-    const receipt = (await harness.call('orchestration.workerRelease', {
-      dispatch: dispatchId
-    })) as { state: string; reason?: string; archive: unknown }
+    const receipt = await workerReleaseReceipt(harness, { dispatch: dispatchId })
 
     expect(receipt.state).toBe('retained')
     expect(receipt.reason).toBe('user_takeover')

@@ -76,11 +76,20 @@ export const ORCHESTRATION_RUN_COMMAND_SPECS: CommandSpec[] = [
     path: ['orchestration', 'run-retire-strict'],
     summary: 'Retire a reconciled strict Run from its original live Coordinator',
     usage:
-      'orca orchestration run-retire-strict --run <id> --generation <n> --decision <reference> [--from <handle>] [--retry-request <id>] [--json]',
-    allowedFlags: [...GLOBAL_FLAGS, 'run', 'generation', 'decision', 'from', 'retry-request'],
+      'orca orchestration run-retire-strict --run <id> --generation <n> --decision <reference> [--accept-residuals <reason>] [--from <handle>] [--retry-request <id>] [--json]',
+    allowedFlags: [
+      ...GLOBAL_FLAGS,
+      'run',
+      'generation',
+      'decision',
+      'accept-residuals',
+      'from',
+      'retry-request'
+    ],
     identityFlagRoles: { from: 'caller' },
     notes: [
-      'Requires settled work, no pending mutations and host-proven exit of every Worker. No takeover, deletion or external Job verification.'
+      'Requires settled Tasks/Dispatches/gates and no unsettled terminal release or pending mutation receipt; a Worker process that outlived its settled Dispatch does not block. Instead of refusing on liveness, the receipt records processLiveness, unidentifiedProcesses and residualTerminals with read-only nextSteps: a residual terminal keeps releaseRefusedAfterRetirement (the worker-release the fence now rejects, with strict_coordinator_required) plus an ownerAction, which names the one physical stop left (orca terminal close --terminal <handle>, run by the orchestration owner outside this Run, settling and archiving nothing) and says outright that a close is no release substitute.',
+      'A terminal still unreleased at retirement refuses it with a clearable blocker: enumerate with orca orchestration worker-list --run <id> --json — unfiltered, because --terminal-state retained misses the not_requested rows that list as reclaimable — then release it with worker-release, or pass --accept-residuals "<why the surface stays>" to record that decision in the receipt (residualAcceptance, stored only when something was left; a blank reason is refused). residualTerminalsSummary counts what was left by settlement (retained vs neverReleased) instead of reporting one opaque false. No process is waited for, stopped or verified; no takeover, deletion or external Job verification.'
     ]
   }
 ]

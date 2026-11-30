@@ -220,16 +220,22 @@ export function isClientDisconnectedError(error: unknown): boolean {
   return error instanceof Error && error.message === 'client_disconnected'
 }
 
-export function createTerminalRevealWarning(handle: string, error?: unknown): string {
-  const reason =
-    error instanceof Error && error.message.trim().length > 0
-      ? ` Reason: ${error.message.trim()}.`
-      : ''
-  return [
-    `Terminal ${handle} is running, but Orca could not make it discoverable.${reason}`,
-    `Run \`orca terminal focus --terminal ${handle}\` to reveal and focus it.`
-  ].join(' ')
-}
+// The reveal-recovery classifier and its warning moved to a single-purpose module (issue #69: this
+// file is under a 300 counted-line gate with 46 importers, and the receipts were its largest
+// unrelated addition). Re-exported so every existing import path keeps working unchanged.
+//
+// Why that re-export is not the end of the story: this file is `// @ts-nocheck`, so the block below
+// is invisible to the compiler — renaming a symbol in the child module without editing it here
+// emits zero diagnostics and quietly degrades all 46 importers to `any` (review NIT-3). Do not
+// rely on `tsc` to catch it; `orca-runtime-core-reexport-guard.test.ts` is the checked assertion
+// that does, and it fails as a compile error when this block and the child module disagree.
+export {
+  TERMINAL_REVEAL_REASON_CODE_PREFIX,
+  classifyTerminalRevealFailure,
+  createTerminalRevealWarning,
+  describeTerminalRevealRecovery
+} from './orca-runtime-terminal-reveal-recovery'
+export type { TerminalRevealFailureReason } from './orca-runtime-terminal-reveal-recovery'
 
 // Why: an absent `surfaceOwner` means "default", so surfacing callers must omit
 // the key rather than send `true`.

@@ -116,4 +116,5 @@ await import('./orca-runtime-tests/worktree-removal-and-reconciliation-part-04.s
 await import('./orca-runtime-tests/worktree-removal-archive-hook-gate.spec')
 await import('./orca-runtime-tests/worktree-removal-execution-host.spec')
 await import('./orca-runtime-tests/targeting-and-resilience.spec')
+await import('./orca-runtime-tests/terminal-reveal-recovery-part-01.spec')
 await import('./orca-runtime-tests/worktree-scan-cache-ttl.spec')
