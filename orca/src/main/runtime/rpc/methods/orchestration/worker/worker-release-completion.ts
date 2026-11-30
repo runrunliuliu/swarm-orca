@@ -3,7 +3,13 @@ import type {
   WorkerTerminalArchiveKind,
   WorkerTerminalArchiveStatus,
   WorkerTerminalResourceRow,
-  WorkerTerminalRetainedReason
+  WorkerTerminalRetainedReason,
+  WorkerTerminalSurface
+} from '../../../../orchestration/worker-terminal-ownership'
+import {
+  isWorkerTerminalRetainedReason,
+  retainedRecovery,
+  workerTerminalSurfaceFromEffects
 } from '../../../../orchestration/worker-terminal-ownership'
 import {
   captureWorkerOutputArchive,
@@ -109,29 +115,27 @@ async function completeWorkerTerminalReleaseOnce(
     })
   }
   const worker = db.getWorkerDispatch(dispatchId)
-  if (!worker || worker.agent_terminal_handle !== resource.terminal_handle) {
-    const retained = db.revertWorkerTerminalReleaseToRetained(resource.id, 'identity_unproven')
-    return {
+  // Read once, before any branch: what `worker-start` recorded about this terminal's surface is
+  // durable evidence that decides whether a retained reason may name a user takeover.
+  const surface = workerTerminalSurfaceFromEffects(worker?.effects, resource.terminal_handle)
+  // Identity loss is the one arm reachable from four places; keep its receipt in one place so the
+  // honest reason and the way out cannot drift between them.
+  const retainedIdentity = (): WorkerReleaseReceipt =>
+    retainedReceipt(
       dispatchId,
-      state: 'retained',
-      reason: 'identity_unproven',
-      processAction: 'none',
-      archive: archiveSummary(retained)
-    }
+      db.revertWorkerTerminalReleaseToRetained(resource.id, 'identity_unproven'),
+      'identity_unproven',
+      surface
+    )
+  if (!worker || worker.agent_terminal_handle !== resource.terminal_handle) {
+    return retainedIdentity()
   }
   const observation = await inspectWorkerTerminal(runtime, db, dispatchId)
   // The live handle to act on: the durable one, or a handle re-minted from the recorded process
   // incarnation when the durable handle went stale (inspectWorkerTerminal proved it live).
   const terminalHandle = observation.terminalHandle ?? resource.terminal_handle
   if (observation.status === 'identity_changed') {
-    const retained = db.revertWorkerTerminalReleaseToRetained(resource.id, 'identity_unproven')
-    return {
-      dispatchId,
-      state: 'retained',
-      reason: 'identity_unproven',
-      processAction: 'none',
-      archive: archiveSummary(retained)
-    }
+    return retainedIdentity()
   }
   if (observation.status === 'missing' || observation.status === 'unattached') {
     // Re-resolution by process incarnation (inspectWorkerTerminal) already failed, so no live PTY
@@ -193,14 +197,7 @@ async function completeWorkerTerminalReleaseOnce(
   }
 
   if (!workerTerminalLeaseIsCurrent(runtime, db, dispatchId, resource, terminalHandle)) {
-    const retained = db.revertWorkerTerminalReleaseToRetained(resource.id, 'identity_unproven')
-    return {
-      dispatchId,
-      state: 'retained',
-      reason: 'identity_unproven',
-      processAction: 'none',
-      archive: archiveSummary(retained)
-    }
+    return retainedIdentity()
   }
   const archive = db.getWorkerTerminalArchive(dispatchId)
   let archiveSource = resource.archive_source as 'transcript' | 'terminal' | null
@@ -231,23 +228,10 @@ async function completeWorkerTerminalReleaseOnce(
     archiveStatus: archiveStatus === 'empty' ? 'empty' : 'captured'
   })
   if (releasing.ownership_state !== 'owned' || releasing.release_state !== 'releasing') {
-    return {
-      dispatchId,
-      state: 'retained',
-      reason: retainedReason(releasing),
-      processAction: 'none',
-      archive: archiveSummary(releasing)
-    }
+    return retainedReceipt(dispatchId, releasing, retainedReason(releasing), surface)
   }
   if (!workerTerminalLeaseIsCurrent(runtime, db, dispatchId, releasing, terminalHandle)) {
-    const retained = db.revertWorkerTerminalReleaseToRetained(resource.id, 'identity_unproven')
-    return {
-      dispatchId,
-      state: 'retained',
-      reason: 'identity_unproven',
-      processAction: 'none',
-      archive: archiveSummary(retained)
-    }
+    return retainedIdentity()
   }
 
   try {
@@ -319,12 +303,40 @@ export function releaseUnknownRecovery(dispatchId: string): string {
   return `Inspect with: orca orchestration worker-show --dispatch ${dispatchId} --json — then retry worker-release with a fresh request ID (omit --retry-request to let the CLI generate one). Reusing the prior request ID only replays this release_unknown receipt. Never substitute a broad terminal close.`
 }
 
+/** The one retained-receipt shape: nothing was closed, and the caller is told how to get out. */
+function retainedReceipt(
+  dispatchId: string,
+  resource: WorkerTerminalResourceRow,
+  reason: WorkerTerminalRetainedReason,
+  surface: WorkerTerminalSurface
+): WorkerReleaseReceipt {
+  return {
+    dispatchId,
+    state: 'retained',
+    reason,
+    processAction: 'none',
+    archive: archiveSummary(resource),
+    recovery: retainedRecovery(dispatchId, reason, surface)
+  }
+}
+
+/**
+ * The reason a retained receipt reports: the row's own label, nothing inferred from the surface.
+ *
+ * Why the surface is not consulted here: relabelling a recorded takeover as `background_surface`
+ * because creation could not put the terminal in a tab produced a receipt whose recovery ("retry
+ * worker-release to close it") the row could never honour — `user_owned` is not releasable, so the
+ * retry returned the same receipt forever. The surface fact now lives where it can be acted on: on
+ * the row (`user_takeover_adopted`), and in the recovery text of the takeover itself.
+ */
 function retainedReason(resource: WorkerTerminalResourceRow): WorkerTerminalRetainedReason {
-  if (resource.retained_reason) {
-    return resource.retained_reason as WorkerTerminalRetainedReason
-  }
-  if (resource.ownership_state === 'user_owned') {
-    return 'user_takeover'
-  }
-  return 'identity_unproven'
+  // Why the guard: the column is a plain `string | null`, so reading it unasserted means proving
+  // it is a label this build knows. A row written by a newer build (or edited by hand) falls back
+  // to the ownership fact instead of being echoed into a receipt as a reason nothing can act on.
+  const recorded = isWorkerTerminalRetainedReason(resource.retained_reason)
+    ? resource.retained_reason
+    : null
+  return (
+    recorded ?? (resource.ownership_state === 'user_owned' ? 'user_takeover' : 'identity_unproven')
+  )
 }

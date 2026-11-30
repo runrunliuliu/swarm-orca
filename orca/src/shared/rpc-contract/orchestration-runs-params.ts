@@ -22,7 +22,10 @@ export const RunRetireStrictParams = z.object({
   run: requiredString('Missing --run'),
   from: requiredString('Missing coordinator terminal'),
   generation: z.number().int().positive(),
-  decision: requiredString('Missing --decision: Coordinator reconciliation reference')
+  decision: requiredString('Missing --decision: Coordinator reconciliation reference'),
+  // Why optional and why a reason: a retirement that leaves a terminal behind is a decision the
+  // caller has to state. Defaulting it to true would make the leftover implicit again.
+  acceptResiduals: OptionalString
 })
 
 export const RunUseParams = z.object({

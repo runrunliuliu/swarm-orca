@@ -8,6 +8,20 @@ import {
   tmpdir
 } from '../orca-runtime-test-mocks.spec'
 import {
+  classifyTerminalRevealFailure,
+  createTerminalRevealWarning,
+  describeTerminalRevealRecovery
+} from '../orca-runtime-core'
+import {
+  createExistingWorktreeWorkerTerminal,
+  describeWorkerTerminalDiscovery,
+  readTerminalRevealReasonCode
+} from '../rpc/methods/orchestration/worker/worker-topology'
+import type {
+  WorkerTerminalCreate,
+  WorkerTerminalCreator
+} from '../rpc/methods/orchestration/worker/worker-topology'
+import {
   HEADLESS_LEAF_ID,
   TEST_FOLDER_PROJECT_GROUP_ID,
   TEST_FOLDER_WORKSPACE_KEY,
@@ -571,7 +585,14 @@ describe('OrcaRuntimeService', () => {
       })
       expect(created.warning).toContain('Renderer timed out')
       expect(created.warning).toContain('could not make it discoverable')
+      expect(created.warning).toContain('Reason code: renderer_timeout.')
+      // A renderer channel exists, so the adopt-into-tab recovery is offered.
       expect(created.warning).toContain(`orca terminal focus --terminal ${created.handle}`)
+      // Why: no runnable terminal-only close in the prose — closing before a release has proven the
+      // surface unreachable destroys the only evidence the terminal existed (issue #69).
+      expect(created.warning).not.toContain(`orca terminal close --terminal ${created.handle}`)
+      expect(created.warning).toContain('worker-release')
+      expect(created.warning).toContain('orca terminal list')
       const spawnCall = spawn.mock.calls[0]?.[0] as { env?: Record<string, string> } | undefined
       const spawnedEnv = spawnCall?.env ?? {}
       expectStablePaneKeyEnv(spawnedEnv)
@@ -610,7 +631,37 @@ describe('OrcaRuntimeService', () => {
       handle: expect.stringMatching(/^term_/)
     })
     expect(created.warning).toContain('could not make it discoverable')
-    expect(created.warning).toContain(`orca terminal focus --terminal ${created.handle}`)
+    // Why: no renderer channel is a different class from a renderer rejecting the tab, and it is
+    // the class where `terminal focus` cannot possibly help — the receipt must say so.
+    expect(created.warning).toContain('Reason code: no_renderer.')
+    expect(created.warning).not.toContain('to reveal and focus it')
+    // Why: the structured receipt carries the terminal-only stop; the prose must not hand a reader
+    // a runnable close, because settled-but-unreleased is where it destroys the evidence.
+    expect(created.warning).not.toContain(`orca terminal close --terminal ${created.handle}`)
+    expect(created.warning).toContain('worker-release')
+    expect(created.warning).toContain('orca terminal list')
+  })
+
+  it('distinguishes a closed window from a rejecting renderer', async () => {
+    const spawn = vi.fn().mockResolvedValue({ id: 'pty-bg' })
+    const revealTerminalSession = vi.fn().mockRejectedValue(new Error('runtime_unavailable'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const runtime = new OrcaRuntimeService(store)
+    runtime.setPtyController({
+      spawn,
+      write: () => true,
+      kill: () => true,
+      getForegroundProcess: async () => null
+    })
+    runtime.setNotifier({ revealTerminalSession } as never)
+
+    try {
+      const created = await runtime.createTerminal(`path:${TEST_WORKTREE_PATH}`)
+      expect(created.warning).toContain('Reason code: renderer_unavailable.')
+      expect(created.warning).toContain(`orca terminal focus --terminal ${created.handle}`)
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('does not warn when background presentation has no renderer notifier', async () => {
@@ -633,5 +684,149 @@ describe('OrcaRuntimeService', () => {
       handle: expect.stringMatching(/^term_/)
     })
     expect(created.warning).toBeUndefined()
+  })
+})
+
+// Why a separate block: issue #69 was not a wrong sentence, it was a receipt that named an action
+// (`terminal focus`) sharing the same missing dependency as the failure, so nothing could close a
+// settled Worker terminal from the UI or from the record. These pin the classification and the
+// machine-readable receipt, not the prose.
+describe('terminal reveal recovery classification', () => {
+  const handle = 'term_discoverability_fixture'
+
+  it('separates "no renderer to ask" from every renderer-side refusal', () => {
+    expect(classifyTerminalRevealFailure()).toBe('no_renderer')
+    expect(classifyTerminalRevealFailure(new Error('Terminal reveal timed out'))).toBe(
+      'renderer_timeout'
+    )
+    expect(classifyTerminalRevealFailure(new Error('runtime_unavailable'))).toBe(
+      'renderer_unavailable'
+    )
+    expect(classifyTerminalRevealFailure(new Error('Terminal tab tab-1 not found'))).toBe(
+      'renderer_rejected'
+    )
+  })
+
+  it('only claims renderer recovery when a renderer can still adopt the tab', () => {
+    expect(describeTerminalRevealRecovery(handle).rendererRecoverable).toBe(false)
+    expect(
+      describeTerminalRevealRecovery(handle, new Error('renderer rejected')).rendererRecoverable
+    ).toBe(true)
+    expect(describeTerminalRevealRecovery(handle).commands).toEqual({
+      list: 'orca terminal list',
+      focus: `orca terminal focus --terminal ${handle}`,
+      close: `orca terminal close --terminal ${handle}`
+    })
+  })
+
+  it('withholds the renderer-dependent advice when no renderer exists', () => {
+    const warning = createTerminalRevealWarning(handle)
+
+    expect(warning).toContain('could not make it discoverable')
+    expect(warning).toContain('Reason code: no_renderer.')
+    expect(warning).not.toContain('to reveal and focus it')
+    // Why: the prose must not hand a reader a runnable terminal-only close. Settled-but-unreleased
+    // is exactly the state where closing destroys the only evidence the terminal existed, and under
+    // `no_renderer` the focus advice above no-ops, so availability alone would recommend it.
+    expect(warning).not.toContain(`orca terminal close --terminal ${handle}`)
+    expect(warning).toContain('worker-release')
+    expect(warning).toContain('discovery.closeCommand')
+  })
+
+  it('keeps the runnable close out of the renderer-side prose too', () => {
+    const warning = createTerminalRevealWarning(handle, new Error('Renderer timed out'))
+
+    expect(warning).toContain('Reason code: renderer_timeout.')
+    expect(warning).toContain(`orca terminal focus --terminal ${handle}`)
+    expect(warning).not.toContain(`orca terminal close --terminal ${handle}`)
+    expect(warning).toContain('worker-release')
+  })
+
+  it('round-trips its own reason code and rejects a receipt from an older runtime', () => {
+    expect(readTerminalRevealReasonCode(createTerminalRevealWarning(handle))).toBe('no_renderer')
+    expect(
+      readTerminalRevealReasonCode(createTerminalRevealWarning(handle, new Error('boom')))
+    ).toBe('renderer_rejected')
+    // Why: a pre-fix receipt carries no code; callers must not invent one from its prose.
+    expect(readTerminalRevealReasonCode(`Terminal ${handle} is running.`)).toBe(null)
+    // Why: a create that carried no warning at all hands this reader `undefined`, which is a third
+    // input class — the switch declares it instead of letting a default arm absorb it.
+    expect(readTerminalRevealReasonCode(undefined)).toBe(null)
+  })
+
+  const workerRuntime = (created: { handle: string; warning?: string }) => {
+    const createTerminal = vi.fn(
+      async (
+        _selector: string,
+        _options?: Parameters<WorkerTerminalCreator['createTerminal']>[1]
+      ): Promise<WorkerTerminalCreate> => ({ surface: 'background', ...created })
+    )
+    const runtime: WorkerTerminalCreator = { createTerminal }
+    return { createTerminal, runtime }
+  }
+
+  it('records an undiscoverable worker terminal with the lawful close command', async () => {
+    const handleName = 'term_worker_records'
+    const { runtime } = workerRuntime({
+      handle: handleName,
+      warning: createTerminalRevealWarning(handleName)
+    })
+    const effects: Parameters<typeof createExistingWorktreeWorkerTerminal>[0]['effects'] = []
+
+    await createExistingWorktreeWorkerTerminal({
+      runtime,
+      worktreeId: 'folder',
+      agent: 'codex',
+      taskId: 'task_fixture',
+      effects
+    })
+
+    expect(effects[0]).toMatchObject({
+      kind: 'terminal',
+      id: handleName,
+      surface: 'background',
+      discovery: {
+        discoverable: false,
+        reason: 'no_renderer',
+        closeCommand: `orca terminal close --terminal ${handleName}`
+      }
+    })
+    // Why: no focus action here — with no renderer it is the command that cannot work.
+    expect(effects[0]?.discovery).not.toHaveProperty('focusCommand')
+  })
+
+  it('keeps the renderer-dependent action only for a renderer-side failure', () => {
+    expect(
+      describeWorkerTerminalDiscovery(
+        handle,
+        createTerminalRevealWarning(handle, new Error('Renderer timed out'))
+      )
+    ).toMatchObject({
+      discoverable: false,
+      reason: 'renderer_timeout',
+      focusCommand: `orca terminal focus --terminal ${handle}`,
+      closeCommand: `orca terminal close --terminal ${handle}`
+    })
+  })
+
+  it('leaves an adopted worker terminal without a discovery record', async () => {
+    const { createTerminal, runtime } = workerRuntime({ handle })
+    const effects: Parameters<typeof createExistingWorktreeWorkerTerminal>[0]['effects'] = []
+
+    const created = await createExistingWorktreeWorkerTerminal({
+      runtime,
+      worktreeId: 'folder',
+      agent: 'codex',
+      taskId: 'task_fixture',
+      effects
+    })
+
+    expect(created.discovery).toBeUndefined()
+    expect(effects[0]).not.toHaveProperty('discovery')
+    // Why: a dispatching worker is background work; its create must never pull the owner's UI.
+    expect(createTerminal.mock.calls[0]?.[1]).toMatchObject({
+      surfaceOwner: false,
+      launchSource: 'orchestration'
+    })
   })
 })

@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { OrcaRuntimeService } from '../../../../orca-runtime'
-import { createOrchestrationWorkerReleaseHarness } from './worker-release.test-support'
+import {
+  createOrchestrationWorkerReleaseHarness,
+  workerReleaseReceipt
+} from './worker-release.test-support'
 
 describe('orchestration worker release', () => {
   const h = createOrchestrationWorkerReleaseHarness()
@@ -213,7 +216,9 @@ describe('orchestration worker release', () => {
   )
 
   it.each(['stopped', 'abandoned'] as const)(
-    'keeps a dead %s worker retained while its process is still unproven',
+    // The reason is about the *worker* state, not about the process probe: a stopped or abandoned
+    // worker is final, so no release path can retire the row and every retry answers this receipt.
+    'keeps a dead %s worker retained because the worker state is final',
     async (state) => {
       h.setup()
       const { dispatchId } = await h.startWorker()
@@ -229,12 +234,64 @@ describe('orchestration worker release', () => {
         h.call('orchestration.workerRelease', { dispatch: dispatchId })
       ).resolves.toMatchObject({
         state: 'retained',
-        reason: 'identity_unproven',
+        // `identity_unproven` promised "retry once the inventory catches up"; for a final worker
+        // state that retry is the same receipt every time, so the reason is its own fact now.
+        reason: 'worker_state_unproven',
         processAction: 'none'
       })
       expect(h.db.getWorkerTerminalResourceByOwner(dispatchId)?.release_state).not.toBe('released')
     }
   )
+
+  it('does not close a legacy takeover the request stage can prove has a pane right now', async () => {
+    h.setup()
+    const { dispatchId } = await h.startSettledWorker()
+    // The state the old surface-blind writer committed (see worker-release-legacy-takeover): fenced
+    // as a takeover on a terminal worker-start never made discoverable.
+    h.db.db.prepare('UPDATE worker_dispatches SET effects = ? WHERE dispatch_id = ?').run(
+      JSON.stringify([
+        {
+          kind: 'terminal',
+          role: 'agent',
+          action: 'created',
+          id: 'term_worker',
+          warning:
+            'Terminal term_worker is running, but Orca could not make it discoverable. ' +
+            'Run `orca terminal focus --terminal term_worker` to reveal and focus it.'
+        }
+      ]),
+      dispatchId
+    )
+    const resource = h.db.getWorkerTerminalResourceByOwner(dispatchId)!
+    h.db.db
+      .prepare(
+        `UPDATE worker_terminal_resources
+         SET ownership_state = 'user_owned', release_state = 'retained',
+             retained_reason = 'user_takeover', updated_at = datetime('now')
+         WHERE id = ?`
+      )
+      .run(resource.id)
+
+    // This is the only thing the request stage may consult: the runtime handed to it in `worker-release`.
+    vi.spyOn(h.runtime, 'getLiveTerminalPaneKey').mockReturnValue(h.workerPaneKey)
+
+    const receipt = await workerReleaseReceipt(h, { dispatch: dispatchId })
+
+    expect(receipt).toMatchObject({
+      state: 'retained',
+      reason: 'pane_mounted',
+      processAction: 'none'
+    })
+    expect(h.runtime.getLiveTerminalPaneKey).toHaveBeenCalledWith('term_worker')
+    expect(h.runtime.closeTerminal).not.toHaveBeenCalled()
+    expect(receipt.recovery).toContain('close that pane yourself')
+    // The receipt reason is not a row label: the fence and the recorded claim survive unchanged.
+    expect(h.db.getWorkerTerminalResourceByOwner(dispatchId)).toMatchObject({
+      ownership_state: 'user_owned',
+      release_state: 'retained',
+      retained_reason: 'user_takeover'
+    })
+  })
 
   it('lets user takeover cancel a release while output capture is pending', async () => {
     h.setup()

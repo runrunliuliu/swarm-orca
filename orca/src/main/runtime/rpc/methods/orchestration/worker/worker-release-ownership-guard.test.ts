@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createOrchestrationWorkerReleaseHarness } from './worker-release.test-support'
+import {
+  createOrchestrationWorkerReleaseHarness,
+  workerReleaseReceipt
+} from './worker-release.test-support'
 
 describe('workerRelease on a retained resource whose process exited', () => {
   const harness = createOrchestrationWorkerReleaseHarness()
@@ -18,12 +21,14 @@ describe('workerRelease on a retained resource whose process exited', () => {
 
     // The agent process later exits on its own; the user's pane and scrollback remain.
     harness.inspectProcessLiveness.mockResolvedValue('exited')
-    const receipt = (await harness.call('orchestration.workerRelease', {
-      dispatch: dispatchId
-    })) as { state: string; reason?: string; archive: unknown }
+    const receipt = await workerReleaseReceipt(harness, { dispatch: dispatchId })
 
     expect(receipt.state).toBe('retained')
     expect(receipt.reason).toBe('user_takeover')
+    // Issue #69: `state: retained` + `processAction: none` + a bare label left the caller with no
+    // in-policy move. The request-stage retained receipt now names one.
+    expect(receipt.recovery).toContain(`worker-show --dispatch ${dispatchId}`)
+    expect(receipt.recovery).toContain('close that pane yourself')
     const after = harness.db.getWorkerTerminalResourceByOwner(dispatchId)
     expect(after?.ownership_state).toBe('user_owned')
     expect(after?.release_state).not.toBe('released')

@@ -82,13 +82,20 @@ describe.each([false, true])('strict retirement (streaming=%s)', (streaming) => 
   })
 
   it.each(['live', 'unverifiable'] as const)(
-    'does not treat settled or absent as exited (%s)',
+    'retires a settled Worker whose surface is still %s and records the verdict',
     async (verdict) => {
-      const { run } = await settled()
+      const { run, dispatch } = await settled()
       vi.spyOn(h.runtime, 'inspectTerminalProcessIncarnationLiveness').mockResolvedValue(verdict)
-      expect(await retire(run)).toMatchObject(refused)
-      expect(h.db.getRun(run)?.consumer_generation).toBe(1)
-      expect(await h.call('terminal.send', { terminal: WORKER, text: 'bypass' })).toMatchObject(
+      // Settlement decides: a settled background surface outliving its Dispatch has no release
+      // path, so refusing on its liveness is what deadlocked issue #69's Runs.
+      expect(resultOf(await retire(run))).toMatchObject({
+        runId: run,
+        coordinatorState: 'retired',
+        processLiveness: [expect.objectContaining({ dispatchId: dispatch, verdict })]
+      })
+      expect(h.db.getRun(run)?.consumer_generation).toBe(2)
+      // The retired Run stays fenced even though no process proof was required.
+      expect(await h.call('orchestration.runUse', { id: run, from: COORD }, COORD)).toMatchObject(
         refused
       )
     }
@@ -129,13 +136,16 @@ describe.each([false, true])('strict retirement (streaming=%s)', (streaming) => 
     expect(h.db.getMutationReceipt('unknown', 'unknown')?.state).toBe('pending')
   })
 
-  it('refuses missing historical host proof without probing a guessed process', async () => {
+  it('records missing historical host proof without probing a guessed process', async () => {
     const { run, dispatch } = await settled()
     h.db.db.prepare('UPDATE dispatch_contexts SET host_scope = NULL WHERE id = ?').run(dispatch)
     const probe = vi.spyOn(h.runtime, 'inspectTerminalProcessIncarnationLiveness')
-    expect(await retire(run)).toMatchObject(refused)
+    expect(resultOf(await retire(run))).toMatchObject({
+      coordinatorState: 'retired',
+      unidentifiedProcesses: { dispatchIds: [dispatch], resourceIds: [] }
+    })
     expect(probe).not.toHaveBeenCalled()
-    expect(h.db.getRun(run)?.consumer_generation).toBe(1)
+    expect(h.db.getRun(run)?.consumer_generation).toBe(2)
   })
 
   it('rechecks the original Coordinator after asynchronous host inspection', async () => {

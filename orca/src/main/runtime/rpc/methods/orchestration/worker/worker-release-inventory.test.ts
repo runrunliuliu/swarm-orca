@@ -174,7 +174,9 @@ describe('orchestration worker release inventory', () => {
       h.call('orchestration.workerRelease', { dispatch: dispatchId })
     ).resolves.toMatchObject({
       state: 'retained',
-      reason: 'identity_unproven',
+      // The worker state (abandoned) is final: release cannot retire the row, so the receipt says so
+      // instead of promising an `identity_unproven` retry that would answer the same way forever.
+      reason: 'worker_state_unproven',
       processAction: 'none'
     })
     expect(h.runtime.closeTerminal).not.toHaveBeenCalled()

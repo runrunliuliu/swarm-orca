@@ -42,7 +42,9 @@ export const ORCHESTRATION_RUN_HANDLERS: Record<string, CommandHandler> = {
         run: getRequiredStringFlag(flags, 'run'),
         from,
         generation,
-        decision: getRequiredStringFlag(flags, 'decision')
+        decision: getRequiredStringFlag(flags, 'decision'),
+        // Omitted unless given: the server treats "no reason" as "the caller did not decide".
+        acceptResiduals: getOptionalStringFlag(flags, 'accept-residuals')
       }
     )
     printResult(result, json, (r) => `Strict Run ${r.runId} retired; history retained.`)

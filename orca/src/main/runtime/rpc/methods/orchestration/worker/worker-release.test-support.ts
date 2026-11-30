@@ -7,6 +7,10 @@ import type { TuiAgent } from '../../../../../../shared/tui-agent'
 
 type WorkerStartOptions = { terminal?: string; agent?: TuiAgent }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
 function isWorkerStartResult(value: unknown): value is { state: 'ready'; dispatchId: string } {
   return (
     typeof value === 'object' &&
@@ -26,10 +30,55 @@ export function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => voi
   return { promise, resolve }
 }
 
+/**
+ * What a release case reads off a `workerRelease` receipt.
+ *
+ * Spelled structurally, and checked in `isWorkerReleaseReceipt` rather than asserted: `call`
+ * answers `unknown` on purpose (it is the transport, not the handler), so a case that wants the
+ * verdict has to prove the two fields every case reads are there. A renamed field then fails the
+ * case that reads it instead of silently matching `undefined`.
+ */
+export type WorkerReleaseReceiptFacts = {
+  state: string
+  processAction: string
+  reason?: string
+  recovery?: string
+  archive: unknown
+}
+
+export function isWorkerReleaseReceipt(value: unknown): value is WorkerReleaseReceiptFacts {
+  if (!isRecord(value)) {
+    return false
+  }
+  const { state, processAction, reason, recovery } = value
+  return (
+    typeof state === 'string' &&
+    typeof processAction === 'string' &&
+    (reason === undefined || typeof reason === 'string') &&
+    (recovery === undefined || typeof recovery === 'string')
+  )
+}
+
+/** `orchestration.workerRelease` answered with a receipt, or this throws. */
+export async function workerReleaseReceipt(
+  harness: Pick<OrchestrationWorkerReleaseHarness, 'call'>,
+  params: Record<string, unknown>
+): Promise<WorkerReleaseReceiptFacts> {
+  const receipt = await harness.call('orchestration.workerRelease', params)
+  if (!isWorkerReleaseReceipt(receipt)) {
+    throw new Error(`workerRelease answered without a receipt: ${JSON.stringify(receipt)}`)
+  }
+  return receipt
+}
+
 export type OrchestrationWorkerReleaseHarness = {
   setup: () => void
   cleanup: () => void
-  call: (name: string, params: Record<string, unknown>) => Promise<unknown>
+  call: (
+    name: string,
+    params: Record<string, unknown>,
+    context?: Partial<RpcContext>
+  ) => Promise<unknown>
   startWorker: (options?: WorkerStartOptions) => Promise<{ taskId: string; dispatchId: string }>
   settle: (taskId: string, dispatchId: string, outcome: 'succeeded' | 'failed') => void
   startSettledWorker: (
@@ -151,10 +200,16 @@ export function createOrchestrationWorkerReleaseHarness(): OrchestrationWorkerRe
     return method
   }
 
-  async function call(name: string, params: Record<string, unknown>) {
+  async function call(
+    name: string,
+    params: Record<string, unknown>,
+    context: Partial<RpcContext> = {}
+  ) {
     const method = findMethod(name)
     const parsed = method.params ? method.params.parse(params) : undefined
-    return method.handler(parsed, ctx)
+    // `context` is how a case states what the *transport* established about its caller (a paired
+    // phone's `clientKind`), which no param can express.
+    return method.handler(parsed, { ...ctx, ...context })
   }
 
   async function startWorker(options: WorkerStartOptions = {}): Promise<{

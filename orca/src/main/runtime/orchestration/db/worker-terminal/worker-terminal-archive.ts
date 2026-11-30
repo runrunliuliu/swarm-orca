@@ -99,10 +99,16 @@ export function settleWorkerTerminalRelease(
   this: OrchestrationDb,
   resourceId: string
 ): WorkerTerminalResourceRow {
+  // `retained_reason` is cleared here for the same reason `settleDeadWorkerTerminalRelease` clears
+  // it: it is evidence about a release that did not happen. A discounted claim that arrived between
+  // the request and the close leaves `background_surface` on the row as a trace, and letting it
+  // outlive the release made `worker-list` show a retention reason for a terminal that is gone
+  // (issue #69, R5 nit 3). The trace still exists for the window it is about — the row while the
+  // release is in flight — and the release itself is the durable proof afterwards.
   this.db
     .prepare(
       `UPDATE worker_terminal_resources
-       SET release_state = 'released', ownership_state = 'released',
+       SET release_state = 'released', ownership_state = 'released', retained_reason = NULL,
            release_completed_at = datetime('now'), release_error = NULL,
            updated_at = datetime('now')
        WHERE id = ? AND release_state IN ('requested', 'releasing', 'unknown')`

@@ -161,7 +161,8 @@ describe('lightweight Run CLI handlers', () => {
           ['run', 'run_1'],
           ['from', 'term_coord'],
           ['generation', '1'],
-          ['decision', 'archive/reconciled.json']
+          ['decision', 'archive/reconciled.json'],
+          ['accept-residuals', 'background surface kept for review']
         ]),
         client,
         cwd: '/tmp/repo',
@@ -174,7 +175,8 @@ describe('lightweight Run CLI handlers', () => {
         run: 'run_1',
         from: 'term_coord',
         generation: 1,
-        decision: 'archive/reconciled.json'
+        decision: 'archive/reconciled.json',
+        acceptResiduals: 'background surface kept for review'
       })
     }
   )
