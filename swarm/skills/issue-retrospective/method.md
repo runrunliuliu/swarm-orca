@@ -105,6 +105,7 @@
 
 ## 6. 方法盲区
 
+- **glob 拒绝 marker 的内容歧义**：`silent_check_skipped` 只认 shell/执行工具输出中的行首诊断形态，但搜索结果内容若原样以该形态开头仍会命中，须读切片区分真实诊断与引用，不能仅凭 marker 判浪费。
 - **未发射指针的规则盲区**：`session_retrospective.py` 尚未产出指针的规则（如 `unnecessary_full_suite` 自动检测）不会进入 `anomaly_pointers`；未读切片不得推定「无此问题」，必须在 `## 5. Gaps` 注明未验证。
 - **累积或缺失 Token 口径**：当 `token_usage_groups` 仅提供会话级累积值（非 `per_response_delta`）或 `known: false` 时，无法把单次冗余动作折算成精确 Token 浪费，只能填 `turns` 与 `wall_seconds`。
 - **异机归档与会话清理**：跨主机复核或原会话文件清理后，转录路径不可读会触发 `pointer_unreadable`，此时无法补算新切片的 `prefix_sha256`，只能基于已有 facts 记录并在 `Gaps` 标明不可读会话。

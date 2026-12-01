@@ -122,6 +122,22 @@ class AgyDiscoveryTests(unittest.TestCase):
         self.assertEqual(facts["sessions"][0]["cwd"], WORKTREE)
         self.assertEqual(facts["sessions"][0]["usage"]["counter_semantics"], "unverified")
 
+    def test_agy_silent_check_skipped_is_explicitly_blind_without_per_call_output(self):
+        path = self.conversation("conv-glob", workspace_in_history=WORKTREE)
+        # Even a marker in a GENERIC step cannot be attributed to a particular tool call.
+        with path.open("a", encoding="utf-8") as sink:
+            sink.write(json.dumps({"type": "GENERIC", "content":
+                                   "(eval):1: no matches found: --include=*.py"}) + "\n")
+        facts = retrospective.build_facts(WORKTREE, roots=self.roots, agents=("agy",))
+        self.assertFalse(any(p["trigger_rule"] == "silent_check_skipped"
+                             for p in facts["anomaly_pointers"]))
+        blind = [item for item in facts["completeness"]["blind_rules"]
+                 if "silent_check_skipped" in item["rules"]]
+        self.assertEqual(len(blind), 1)
+        self.assertEqual(blind[0]["reason"], "no per-call tool output text")
+        session = retrospective.parse_agy(str(path), workspace=WORKTREE)
+        self.assertIsNone(session["tool_calls"][0]["zsh_glob_rejection"])
+
     def test_unbound_conversation_is_skipped_rather_than_guessed(self):
         self.conversation("conv-2")  # no history row
         facts = retrospective.build_facts(WORKTREE, issue=None, roots=self.roots, agents=("agy",))
@@ -153,6 +169,87 @@ class PointerTests(unittest.TestCase):
         self.base = Path(scratch.name)
         self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
                       "codex-ark": str(self.base / "codex")}
+
+    def silent_check_pointers(self, output, *, following=True):
+        records = pi_session(tool_output=output)
+        if following:
+            records.append({"type": "message", "timestamp": iso(1064),
+                            "message": {"role": "assistant", "content": []}})
+        path = write_jsonl(self.base / "pi" / retrospective.pi_slug(WORKTREE) / "glob.jsonl",
+                           records)
+        facts = retrospective.build_facts(WORKTREE, roots=self.roots, agents=("pi",))
+        pointers = [p for p in facts["anomaly_pointers"]
+                    if p["trigger_rule"] == "silent_check_skipped"]
+        return path, pointers
+
+    def test_silent_check_skipped_masked_by_exit_zero(self):
+        path, pointers = self.silent_check_pointers(
+            "(eval):1: no matches found: --include=*.py\nProcess exited with code 0")
+        self.assertEqual(len(pointers), 1)
+        pointer = pointers[0]
+        self.assertIs(pointer["masked_by_exit_zero"], True)
+        self.assertEqual(pointer["measured_waste"]["turns"], 1)
+        self.assertEqual(pointer["measured_waste"]["wall_seconds"], 3.0)
+        self.assertEqual(pointer["measured_waste"]["source"], "slice")
+        from issue_retrospective_report import _check_waste
+        self.assertEqual(_check_waste(pointer, "glob pointer"), [])
+        self.assertIn("slice estimate", pointer["summary"])
+        self.assertEqual((pointer["name"], pointer["kind"], pointer["command"]),
+                         ("bash", "search", "grep -rn foo ."))
+        self.assertEqual(set(pointer), {"trigger_rule", "agent", "session_id", "path", "sha256",
+                                        "line_start", "line_end", "prefix_sha256", "summary",
+                                        "masked_by_exit_zero", "measured_waste", "name", "kind", "command"})
+        self.assertEqual((pointer["line_start"], pointer["line_end"]), (4, 5))
+        self.assertEqual(pointer["prefix_sha256"], retrospective.prefix_sha256(str(path), 5))
+
+    def test_silent_check_skipped_without_next_record_omits_waste(self):
+        _, pointers = self.silent_check_pointers("zsh:1: no matches found: *.py", following=False)
+        self.assertNotIn("measured_waste", pointers[0])
+        self.assertIn("wall_seconds unknown", pointers[0]["summary"])
+
+    def test_silent_check_skipped_only_measures_adjacent_valid_timestamps(self):
+        for result_at, next_at, expected in ((None, iso(1064), None),
+                                             (iso(1061), None, None),
+                                             (iso(1061), "invalid", None),
+                                             (iso(1061), iso(1060), None),
+                                             (iso(1061), iso(1061), 0.0)):
+            with self.subTest(result_at=result_at, next_at=next_at):
+                records = pi_session(tool_output="zsh:1: no matches found: *.py")
+                records[3]["timestamp"] = result_at
+                records.extend([{"type": "custom", "timestamp": next_at},
+                                {"type": "custom", "timestamp": iso(1100)}])
+                path = write_jsonl(self.base / "adjacent.jsonl", records)
+                pointer = retrospective.anomaly_pointers([retrospective.parse_pi(str(path))])[0]
+                if expected is None:
+                    self.assertNotIn("measured_waste", pointer)
+                    self.assertIn("wall_seconds unknown", pointer["summary"])
+                else:
+                    self.assertEqual(pointer["measured_waste"]["wall_seconds"], expected)
+
+    def test_agy_without_results_has_no_blind_rule(self):
+        for coverage in ({}, {"results": 0, "with_verdict": 0}):
+            self.assertEqual(retrospective._blind_rules([
+                {"agent": "agy", "exit_code_coverage": coverage}]), [])
+
+    def test_silent_check_skipped_nonzero_exit_is_not_masked(self):
+        _, pointers = self.silent_check_pointers(
+            "(eval):1: no matches found: --include=*.py\nProcess exited with code 1")
+        self.assertEqual(len(pointers), 1)
+        self.assertIs(pointers[0]["masked_by_exit_zero"], False)
+
+    def test_silent_check_skipped_missing_exit_is_unknown_not_false_or_zero(self):
+        _, pointers = self.silent_check_pointers("(eval):1: no matches found: --include=*.py")
+        self.assertEqual(len(pointers), 1)
+        self.assertIsNone(pointers[0]["masked_by_exit_zero"])
+
+    def test_silent_check_skipped_no_marker_no_pointer(self):
+        _, pointers = self.silent_check_pointers("Process exited with code 0\nno results")
+        self.assertEqual(pointers, [])
+
+    def test_silent_check_skipped_multiple_markers_emit_once_per_call(self):
+        _, pointers = self.silent_check_pointers(
+            "zsh:1: nomatch: no match: *.py\n(eval):1: no matches found: *.md")
+        self.assertEqual(len(pointers), 1)
 
     def test_long_turn_emits_a_pointer_with_a_verifiable_prefix(self):
         path = write_jsonl(self.base / "trae" / "2026" / "11" / "29" / "rollout-1.jsonl",

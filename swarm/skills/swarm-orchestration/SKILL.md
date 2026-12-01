@@ -103,8 +103,10 @@ Read [configuration](../../configuration.md) and obtain task-approved, explicit 
 - evidence/archive and ledger directories, and a supported usage/session-binding method;
 - target repository instructions and domain role skills, including hidden skill directories.
 - for every Worker brief, the search rule of §4: search inside your own worktree, never above it,
-  with the `git grep` / bounded `rg` forms and `ORIENTATION.md` as the symbol lookup. Do not assume
-  the runtime hook is present, or that a pane reads this skill.
+  with the `git grep` / bounded `rg` forms and `ORIENTATION.md` as the symbol lookup; quote every
+  shell glob (`--include='*.py'`, `--exclude='*.map'`) or use `git grep`, and do not treat empty
+  output plus status 0 as “no matches” unless the search command proves it ran. Do not assume the
+  runtime hook is present, or that a pane reads this skill.
 
 Inputs already written in the launch brief, or in the task-source file the Coordinator wrote down
 for the Run, are explicit user input: use them and do not confirm them again. An
@@ -169,7 +171,12 @@ Measured on the same mount: over the workspace root `grep -rl` did not return in
 answered in 0.07 s and 0.26 s.
 
 The rule for every Worker brief is one line: **search inside your own worktree, never above it.**
-The forms it names:
+Shell globs must be quoted (`--include='*.py'`, `--exclude='*.map'`) or replaced by `git grep`.
+Empty output plus exit code 0 does not prove “no matches” unless the search command itself proves it
+executed: zsh may reject an unquoted glob before the search, a trailing per-command `2>/dev/null`
+does not suppress that expansion error (only an outer redirection covering the whole pipeline or
+`zsh -c` can hide it), and a last pipeline command such as `head` may still return 0. The forms the
+brief names:
 
 - `git grep -n <pattern> -- '<glob>'` is the default: tracked files only, indexed, repo-scoped;
 - otherwise `rg -n --max-depth 3 -g '!node_modules' -g '!.git' <pattern> <in-worktree path>`, or

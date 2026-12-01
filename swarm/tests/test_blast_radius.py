@@ -22,6 +22,9 @@ import blast_radius
 SKILL = "swarm/skills/incident-triage/SKILL.md"
 CONTRACT = "swarm/skills/incident-triage/contract.example.json"
 PINNING_MODULE = "core.test_incident_triage_skill"
+GUARD_MODULE = "core.test_search_discipline_docs"
+# Root AGENTS.md is every agent's entry document and is scanned by the document guard.
+ROOT_ENTRY_DOCUMENT = "AGENTS.md"
 
 
 class PathPolicyTests(unittest.TestCase):
@@ -30,15 +33,15 @@ class PathPolicyTests(unittest.TestCase):
         self.radius = blast_radius.Radius()
 
     def test_the_skill_directory_maps_to_the_module_that_pins_it(self):
-        self.assertEqual(self.blast.path_policy_modules(SKILL), (PINNING_MODULE,))
-        self.assertEqual(self.blast.path_policy_modules(CONTRACT), (PINNING_MODULE,))
+        self.assertEqual(self.blast.path_policy_modules(SKILL), (PINNING_MODULE, GUARD_MODULE))
+        self.assertEqual(self.blast.path_policy_modules(CONTRACT), (PINNING_MODULE, GUARD_MODULE))
         self.assertEqual(self.blast.path_policy_modules("swarm/skills/other/SKILL.md"), ())
 
     def test_every_mapped_module_is_a_listed_module(self):
         # Why: a renamed test module would leave the mapping selecting nothing, which is the
         # "green while under-testing" hole this policy exists to close.
         for prefix, modules in self.blast.PATH_MAP.items():
-            self.assertTrue(prefix.startswith("swarm/"), prefix)
+            self.assertTrue(prefix.startswith("swarm/") or prefix == ROOT_ENTRY_DOCUMENT, prefix)
             for module in modules:
                 self.assertIn(module, self.radius.available,
                               f"{prefix} -> {module} is not a module --list prints")
@@ -46,8 +49,8 @@ class PathPolicyTests(unittest.TestCase):
     def test_a_skill_only_diff_selects_the_pinning_module(self):
         with patch.object(self.blast, "changed_paths", return_value=[SKILL, CONTRACT]):
             selection, skipped, removed, unmapped = self.blast.select("HEAD")
-        self.assertEqual(selection, {SKILL: {PINNING_MODULE: "path"},
-                                      CONTRACT: {PINNING_MODULE: "path"}})
+        self.assertEqual(selection, {SKILL: {PINNING_MODULE: "path", GUARD_MODULE: "path"},
+                                      CONTRACT: {PINNING_MODULE: "path", GUARD_MODULE: "path"}})
         self.assertEqual((skipped, removed, unmapped), ([], [], []))
 
     def test_a_stale_mapping_fails_closed_instead_of_selecting_nothing(self):
@@ -65,7 +68,8 @@ class PathPolicyTests(unittest.TestCase):
         with patch.object(self.blast, "changed_paths", return_value=paths):
             selection, skipped, removed, unmapped = self.blast.select("HEAD")
         self.assertEqual(selection, {path: {"core.test_auto_evolve": "path",
-                                            "core.test_launch_delivery": "path"}
+                                            "core.test_launch_delivery": "path",
+                                            GUARD_MODULE: "path"}
                                       for path in paths})
         self.assertEqual((skipped, removed, unmapped), ([], [], []))
 
@@ -101,7 +105,7 @@ class PathPolicyTests(unittest.TestCase):
             code = self.blast.main(["--range", "HEAD~0"])
         self.assertEqual(code, 0, err.getvalue())
         self.assertIn(f"{PINNING_MODULE} (path)", out.getvalue())
-        self.assertIn("selection: 1/", out.getvalue())
+        self.assertIn("selection: 2/", out.getvalue())
 
     def test_json_stays_on_stdout_and_the_human_lines_on_stderr(self):
         with patch.object(self.blast, "changed_paths", return_value=[SKILL]), \
@@ -109,7 +113,7 @@ class PathPolicyTests(unittest.TestCase):
             code = self.blast.main(["--range", "HEAD~0", "--json"])
         self.assertEqual(code, 0, err.getvalue())
         self.assertEqual(json.loads(out.getvalue()),
-                         {"modules": [PINNING_MODULE], "unmapped": [], "skipped": [],
+                         {"modules": [PINNING_MODULE, GUARD_MODULE], "unmapped": [], "skipped": [],
                           "removed": []})
         self.assertIn("path", err.getvalue())
 

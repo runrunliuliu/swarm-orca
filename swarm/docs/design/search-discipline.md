@@ -17,7 +17,7 @@ token 几乎不动，最后只能 `worker-abandon`。它要的信息是 `worker-
 
 | 做法 | 结果 |
 | --- | --- |
-| `grep -rl --include=*.py worker-show <workspace-root>` | 25 s 未返回（`timeout 25` 杀掉，exit 124） |
+| `grep -rl --include='*.py' worker-show <workspace-root>` | 25 s 未返回（`timeout 25` 杀掉，exit 124） |
 | `rg -l --max-depth 8 -g '!node_modules' worker-show <workspace-root>` | 20 s 未返回（exit 124，被杀前已输出 123 条） |
 | `git grep -l worker-show -- '*.py'`（**单个** checkout） | 0.07 s |
 | `rg -l --max-depth 6 -g '!node_modules' worker-show .`（**单个** checkout） | 0.26 s |
@@ -38,6 +38,23 @@ token 几乎不动，最后只能 `worker-abandon`。它要的信息是 `worker-
 | 想用 rg 的过滤能力 | `rg -n --max-depth 3 -g '!node_modules' -g '!.git' <pattern> <worktree 内路径>`，或 `fast_search.py <pattern>`（两个边界都带上，并把耗时打到 stderr） |
 | dispatch / task / worker 状态 | `orca orchestration worker-show --dispatch <id>` / `task-list`：这是 RPC，不是文件 |
 | 某个符号在哪一行 | [ORIENTATION.md](../../ORIENTATION.md)（生成物，`--check` 与代码不一致即失败） |
+
+shell 里的 glob 参数必须加引号（`--include='*.py'`、`--exclude='*.map'`），或直接改用上表的
+`git grep`。直接用 `zsh -c` 执行时，拒绝诊断的前缀是 `zsh:1:`；经 `eval` 执行时，
+前缀才是 `(eval):1:`。后者的实测诊断为：
+
+> `(eval):1: no matches found: --include=*.py`
+
+这行只为保留实测诊断，不是可执行示例，也是文档自查中唯一具名的例外。glob 展开先于该命令的重定向建立，
+所以在命令尾部写 `2>/dev/null` 不会吞掉这条展开错误；只有外层重定向罩住整条管道或整个 `zsh -c`
+时才可能隐藏诊断。管道末段（如 `| head`）仍可以 0 退出，于是“搜索失败”看起来像“没有匹配”。因此，空输出 + 退出码 0
+不等于没有匹配；只有搜索命令本身能证明它执行过，才能按该命令自己的输出与退出语义判断。
+
+| 观察 | 决定 | 原因 |
+| --- | --- | --- |
+| glob 已加引号，或使用 `git grep` | 执行 repo 内搜索 | shell 不会先把工具参数当成本地文件名展开 |
+| 只有空输出和管道最终的 0 | 记为未知，不报“没有匹配” | 末段状态不证明前面的搜索命令执行过 |
+| 搜索命令本身有执行证据 | 按该命令的文档语义判读 | 将“命令执行”与“搜索结论”分开 |
 
 **这不是权限边界，是效率约定。** 判定失败一律放行（fail-open）：命令解析不了、模块找不到、超时，
 都不拒绝调用。任何权限、写入范围与证据规则仍按各自入口原样生效。

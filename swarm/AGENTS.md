@@ -70,6 +70,11 @@ checkout 推导。具体路径属于部署或私有政策，不写进本文件�
   一次空转回合（工作区根上有二十多个 checkout，25 s 都返不回来）；运行侧 hook 会拒绝并给出改写。
 - **优先 `git grep`**（只读 tracked、有索引）；用 `rg` 就带 `--max-depth 3 -g '!node_modules' -g '!.git'`，
   或者用 `fast_search.py`（两处边界都替你带上，并把耗时打到 stderr）。
+- **shell glob 必须加引号**（`--include='*.py'`、`--exclude='*.map'`），或者直接改用 `git grep`。
+  空输出且退出码为 0 不等于“没有匹配”，除非搜索命令本身能证明它执行过：zsh 可能先拒绝未加引号的
+  glob；展开先于该命令的重定向建立，命令尾部的 `2>/dev/null` 不会吞掉展开错误，但罩住整条管道或
+  整个 `zsh -c` 的外层重定向可能隐藏诊断。管道末段（如 `head`）仍可能以 0 退出，让“搜索失败”
+  看起来像“没有匹配”。
 - **查 dispatch / task / worker 状态用 `orca orchestration worker-show|task-list`**，不要 grep 文件系统。
 
 ## 测试（仅源码检出）
