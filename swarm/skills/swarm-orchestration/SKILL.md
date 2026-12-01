@@ -102,7 +102,9 @@ Read [configuration](../../configuration.md) and obtain task-approved, explicit 
 - Coordinator model/runtime configuration and applicable Worker profiles, with reviewed paths/hashes;
 - evidence/archive and ledger directories, and a supported usage/session-binding method;
 - target repository instructions and domain role skills, including hidden skill directories.
-- for every Worker brief, the search rule of §4: search inside your own worktree, never above it,
+- for every Worker brief, the handoff fields of §4 (working directory, archive directory,
+  private-policy entry, writable allowlist, fix items) and the search rule of §4: search inside
+  your own worktree, never above it,
   with the `git grep` / bounded `rg` forms and `ORIENTATION.md` as the symbol lookup; quote every
   shell glob (`--include='*.py'`, `--exclude='*.map'`) or use `git grep`, and do not treat empty
   output plus status 0 as “no matches” unless the search command proves it ran. Do not assume the
@@ -160,6 +162,78 @@ At checkpoints record each original acceptance criterion, evidence and all remai
 Use the domain's actual schema/checker; generic text does not substitute for it. Do not relabel
 unfinished work as complete because a model turn or Worker ended. Bootstrap, recovery, business
 execution and closeout are separate phases. Long external jobs have separate capacity/accounting.
+
+### Worker brief: the handoff fields, and where each value comes from
+
+A brief that names only the working directory is incomplete, and a Worker reads the gap as a
+question worth stopping for. Observed on one Run of five briefs: three named no archive directory
+and no version-pinned private-policy entry, and a Worker stopped before its first action to ask for
+them (33.5 s of `ask` round trip); a fourth brief's writable allowlist listed one file while its own
+fix item required two, which cost 58 s of expansion requests. "Let the Worker use the Coordinator's
+directory" fixes neither: the missing values are a second absolute path and an entry, not the cwd,
+and no shared directory makes an allowlist agree with a fix item.
+
+The template carries the fields and where each value comes from, never the value. Every task has its
+own worktree, so a template with paths baked in is stale on the next Run; instantiate it per brief.
+
+| Field | Source of the value | Varies |
+| --- | --- | --- |
+| `working directory` | the absolute path returned when the Run was bound to its worktree (normally the Worker's cwd) | per-task |
+| `archive directory` | the deployment archive root plus the Run/Issue subdirectory — the same path the Run's `task-source`/`MANIFEST` names, or `<worktree>/.swarm-run/issue-<n>/` when the archive lives inside the worktree. Create it before dispatch | per-Run |
+| `private-policy entry` | the entry the deployed artifact pins, together with the version it pins | per-deployment |
+| `writable allowlist` | the repo-relative paths this brief may write | per-brief |
+| `fix item -> files` | the files each fix item has to touch | per-brief |
+
+The brief states them in one section, because this is the shape the checker reads:
+
+```markdown
+## Handoff paths
+
+- working directory: <absolute path returned by the Run binding>
+- archive directory: <archive root>/<run-id>/ | none: <reason>
+- private-policy entry: <absolute path> @ <fixed version> | none: <reason>
+- writable allowlist: <repo-relative path>, ... | none: <reason>
+- fix item <id> -> <repo-relative path>, ...
+```
+
+Three of these values may be absent, and absence is a declaration, never a default: a read-only task
+writes `none: <reason>` for the archive, a deployment without a private policy writes `none: <reason>`
+for the entry, and a review brief that writes nothing writes `none: <reason>` for the allowlist. A
+bare `none`, an empty value and a missing field are not declarations — they are the gap that stops a
+Worker.
+
+Two constraints that "readable" does not cover, both observed when this contract was trialled on a
+live two-Worker Run:
+
+- **The policy entry must resolve to the policy body.** A readable index whose own relative links
+  break inside the deployed artifact is readable and useless: the trialled entry was an index whose
+  normative document did not exist at the artifact path it named, and the Worker could not reach the
+  rules. Check the entry, not only its permissions.
+- **Say who writes the archive index.** If the brief forbids every write outside the worktree except
+  one report file while the repository requires a per-file SHA256 index in the archive, the Worker
+  inherits two contradictory rules and has to choose. Name the owner (normally the Coordinator) in
+  the brief; do not leave it to be inferred from AGENTS.md.
+
+The same trial showed why briefs must not carry unreachable limits: a 200-character cap on a report
+that has to name three absolute paths is unsatisfiable, and the Worker spends a paragraph explaining
+that instead of reporting the result.
+
+Before dispatch, in this order:
+
+1. **Copy the values; do not remember them.** The working directory is the path the Run was bound to,
+   the archive directory is the one the Run's `task-source`/`MANIFEST` names, the policy entry is the
+   one the deployed artifact pins. A value that is written down nowhere is a missing input (§2), not
+   something to infer from the working directory or from a sibling checkout.
+2. **Compare the allowlist with the fix items.** List the files each fix item has to touch and check
+   every one against the allowlist; a non-empty difference set means the brief contradicts itself.
+   Repair it by widening the allowlist or by naming who does that file instead — do not dispatch the
+   contradiction and let the Worker discover it through an expansion request.
+3. **Validate, then dispatch.** `python3 -B <control-plane>/code/brief_check.py <brief>` checks the
+   declared values only: both absolute paths exist and differ, the policy entry is readable and
+   carries its version, the allowlist is non-empty and repo-relative, and every file a fix item
+   declares is covered by the allowlist. It exits 2 and names the field. It does not decide which
+   files a fix item "really" needs, and it grants nothing: a passing brief is still not permission
+   to dispatch, and running it blocks no Worker that is already working.
 
 ### Search: one checkout, never above it
 
