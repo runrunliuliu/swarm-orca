@@ -20,6 +20,9 @@ DELIVERY_SKILL = "swarm/skills/worktree-delivery/SKILL.md"
 RETRO_SKILL = "swarm/skills/issue-retrospective/SKILL.md"
 RETRO_DESIGN = "swarm/docs/design/issue-retrospective.md"
 ROOT_AGENTS = "AGENTS.md"
+# The publisher ships `swarm/AGENTS.md` as the artifact's `code/AGENTS.md`; the repository root
+# `AGENTS.md` is not published, so the rule has to be stated in both.
+SWARM_AGENTS = "swarm/AGENTS.md"
 
 # The minimum a reader needs to act correctly: which archive is meant, who names the directory,
 # where it is registered, how it is found again, and that "there is none" is also a recorded value.
@@ -40,6 +43,17 @@ RETRO_MARKERS = (
     "index.jsonl",
     "archived: none (",
     "unverified",
+    "unknown",
+)
+
+# Artifact-relative paths: this file is published as `code/AGENTS.md`, where `swarm/` is the root.
+SWARM_AGENTS_MARKERS = (
+    "delivery_archive.py",
+    "index.jsonl",
+    "archived: <目录> at <时间>",
+    "none (<理由>)",
+    "`unverified`",
+    "`unknown`",
 )
 
 # The wording this contract replaced: an unnamed caller is what left the directory nobody owned.
@@ -76,6 +90,7 @@ class DeliveryArchiveDocumentTests(unittest.TestCase):
             RETRO_DESIGN: RETRO_MARKERS,
             ROOT_AGENTS: ("<archive root>/index.jsonl", "archived: <dir> at", "none (<reason>)",
                           "swarm/delivery_archive.py"),
+            SWARM_AGENTS: SWARM_AGENTS_MARKERS,
         }), {})
 
     def test_a_document_that_only_says_archive_the_workspace_is_rejected(self):
@@ -97,7 +112,7 @@ class DeliveryArchiveDocumentTests(unittest.TestCase):
                 self.assertEqual(parse_comment(statement)["state"], state)
 
     def test_each_pinned_document_selects_this_guard(self):
-        for relative in (DELIVERY_SKILL, RETRO_SKILL, RETRO_DESIGN, ROOT_AGENTS):
+        for relative in (DELIVERY_SKILL, RETRO_SKILL, RETRO_DESIGN, ROOT_AGENTS, SWARM_AGENTS):
             with self.subTest(path=relative):
                 self.assertIn("core.test_delivery_archive_docs",
                               blast_radius.path_policy_modules(relative))

@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 from coordinator_io import digest
 from delivery_archive import (ARCHIVED, INDEX, MANIFEST, NONE, UNKNOWN, UNVERIFIED, comment_for,
-                              create, declare_none, lookup, name_for, parse_comment, slug)
+                              create, declare_none, lookup, main, name_for, parse_comment, slug)
 
 WORKTREE = "00000000-0000-4000-8000-000000000000::/workspace/example"
 
@@ -169,6 +169,47 @@ class DeliveryArchiveTests(unittest.TestCase):
                          UNVERIFIED)
         with self.assertRaisesRegex(ValueError, "archive_comment_ambiguous"):
             parse_comment("archived: none (a)\narchived: none (b)")
+
+    def test_semicolons_survive_the_comment_round_trip(self):
+        # A reason is free text and a path is a path; `;` used to make the whole declaration
+        # unparsable, so a recorded `none` read back as "no declaration" (`unknown`).
+        declared = declare_none(str(self.root), issue=109, worktree=WORKTREE,
+                                reason="no evidence; report only in chat")
+        self.assertEqual(parse_comment(declared["comment"]),
+                         {"state": NONE, "reason": "no evidence; report only in chat"})
+        self.assertEqual(lookup(str(self.root), issue=109)["state"], NONE)
+        self.assertEqual(parse_comment("archived: /a;b at 2026-01-01T00:00:00+00:00"),
+                         {"state": ARCHIVED, "path": "/a;b",
+                          "at": "2026-01-01T00:00:00+00:00"})
+
+    def test_a_stored_worktree_selector_must_be_the_full_form(self):
+        # A stored bare path would be invisible to the documented `<repoId>::<path>` lookup.
+        with self.assertRaisesRegex(ValueError, "archive_worktree_selector_required"):
+            self.run_create(worktree="/workspace/example")
+        with self.assertRaisesRegex(ValueError, "archive_worktree_selector_required"):
+            declare_none(str(self.root), issue=1, worktree="/workspace/example", reason="x")
+        self.assertFalse((self.root / INDEX).exists())
+        # Lookup still accepts a bare path for a selector that was stored in full.
+        self.run_create()
+        self.assertEqual(lookup(str(self.root), worktree="/workspace/example")["state"], ARCHIVED)
+
+    def test_an_empty_index_is_unknown_not_a_torn_tail(self):
+        (self.root / INDEX).write_bytes(b"")
+        state = lookup(str(self.root), issue=109)
+        self.assertEqual(state["state"], UNKNOWN)
+        self.assertFalse(state["tail_incomplete"])
+        self.assertFalse(state["ok"])
+
+    def test_cli_accepts_an_explicit_name_for_a_non_ascii_title(self):
+        report = self.base / "report.md"
+        report.write_text("# delivery report\n")
+        code = main(["create", "--root", str(self.root), "--issue", "109",
+                     "--title", "证据归档目录没有名字", "--name", "issue-109-explicit",
+                     "--worktree", WORKTREE, "--report", str(report)])
+        self.assertEqual(code, 0)
+        self.assertTrue((self.root / "issue-109-explicit" / MANIFEST).is_file())
+        self.assertEqual(lookup(str(self.root), issue=109)["archived"][0]["name"],
+                         "issue-109-explicit")
 
     def test_none_reason_cannot_break_the_comment_format(self):
         for reason in ("", "a" * 201, "contains (parens)", "two\nlines"):

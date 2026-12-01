@@ -114,7 +114,7 @@ RUNNER_PATHS: dict[str, tuple[str, ...]] = {
 # that changes only the fixture would select nothing (the launch-command wrappers are fixtures).
 PATH_MAP: dict[str, tuple[str, ...]] = {
     "AGENTS.md": ("core.test_search_discipline_docs", "core.test_delivery_archive_docs"),
-    "swarm/AGENTS.md": ("core.test_search_discipline_docs",),
+    "swarm/AGENTS.md": ("core.test_search_discipline_docs", "core.test_delivery_archive_docs"),
     "swarm/docs/entry-paths.md": ("core.test_search_discipline_docs",),
     "swarm/docs/design/search-discipline.md": ("core.test_search_discipline_docs",),
     "swarm/docs/design/issue-retrospective.md": ("core.test_delivery_archive_docs",),

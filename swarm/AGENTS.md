@@ -98,3 +98,10 @@ tests/run_offline.sh                 # 全量（可选的整体信号，不是�
 不要在前面加全局 `sync`（NFS4 工作区上会停在 `D` 状态 `wchan iterate_supers` 不返回）；
 需要落盘确认时对具体文件 fsync 后再 fsync 父目录，写法见
 [auto-evolve](skills/auto-evolve/SKILL.md) 的 `scripts/rpc.py`。此约束不取消读回校验本身。
+
+证据归档目录与 `worktree archive` 是两件事：前者是 `<archive root>/<name>/` 里的文件，后者只写
+`isArchived`，不记路径、时间或文件。名字由 `delivery_archive.py` 机械派生（`issue-<编号>-<slug>`，
+重名加 UTC 时间戳）；一次调用追加 `<archive root>/index.jsonl`（append-only）并返回工作区 comment
+值 `archived: <目录> at <时间>`，由调用方写入并读回。反查只读索引，按 issue 或 worktree selector
+返回 `archived` / `none` / `unverified` / `unknown` 四态；本次没有证据归档必须显式声明
+`none (<理由>)`，不能空字段或省略。操作细则见 [worktree-delivery](skills/worktree-delivery/SKILL.md) §5。

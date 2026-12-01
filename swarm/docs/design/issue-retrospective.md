@@ -342,9 +342,9 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 1. 复盘任务需显式指定独立的**工作目录**与**持久化归档目录**。归档根是部署输入；具体名字由
    `delivery_archive.py` 机械派生（`issue-<编号>-<标题 slug>`，重名追加 UTC 时间戳），不由调用方临时起名，
    也不从目录名反推归属。
-2. 登记只有两处、由同一次调用写出，避免双写漂移：`<archive root>/index.jsonl`（append-only，一条 JSONL 一行
-   决策）与工作区 comment 的 `archived: <绝对目录> at <时间>`。索引是登记点（工作区被删后仍在），comment 是
-   指针。
+2. 登记只有两处、来自同一个决策：`delivery_archive.py` 的一次调用追加 `<archive root>/index.jsonl`（append-only，
+   一条 JSONL 一行决策）并返回工作区 comment 值 `archived: <绝对目录> at <时间>`，由调用方写入并读回。索引是
+   登记点（工作区被删后仍在），comment 是指针；调用方漏写 comment 不会改变索引事实，但必须显式发现并报告。
 3. 反查只读索引：给定 issue 号或 worktree selector 返回 `archived` / `none` / `unverified` / `unknown` 四态；
    `unverified`（已登记但目录或 manifest 不再相符、或索引尾部是崩溃残片）不得读成 `none`，`unknown`
    （从未声明过）不得读成“没有归档”。

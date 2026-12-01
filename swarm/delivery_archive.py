@@ -18,10 +18,12 @@ So the contract is mechanical, not a prompt convention:
 
   * **who names** — this module, from `issue-<number>-<slug of the title>`. A collision appends a
     UTC stamp instead of reusing or overwriting the existing directory.
-  * **who registers** — one call writes both places, so they cannot drift:
-    `<archive root>/index.jsonl` (append-only, one JSON line per decision) and the worktree
-    comment value `archived: <dir> at <timestamp>` (carrier B in the issue). The index survives a
-    removed worktree, which is the case the comment alone loses.
+  * **who registers** — one call appends the index line and returns the comment value:
+    `<archive root>/index.jsonl` (append-only, one JSON line per decision) is the registration,
+    and the worktree comment `archived: <dir> at <timestamp>` (carrier B in the issue) is the
+    pointer the caller writes from that value. The index survives a removed worktree, which is
+    the case the comment alone loses; a comment the caller never writes is caught by the delivery
+    step, not by this module.
   * **how to look up** — `lookup(root, issue=...)` / `lookup(root, worktree=...)` reads the index.
     Names are never parsed to answer it.
   * **"no evidence archive" is a value, not a default** — `declare_none` appends an explicit
@@ -71,9 +73,9 @@ NAME_PATTERN = re.compile(r"^issue-[1-9][0-9]*-[a-z0-9]+(?:-[a-z0-9]+)*(?:-[0-9]
 # regex can check the contract and `unverified` cannot be read as `none`.
 COMMENT_PATTERN = re.compile(
     r"^archived: (?:"
-    r"(?P<directory>/[^;\n]*?) at (?P<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[^;\n]+)"
-    r"|none \((?P<none_reason>[^();\n]+)\)"
-    r"|unverified \((?P<unverified_reason>[^();\n]+)\)"
+    r"(?P<directory>/[^\n]*?) at (?P<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[^\n]+)"
+    r"|none \((?P<none_reason>[^()\n]+)\)"
+    r"|unverified \((?P<unverified_reason>[^()\n]+)\)"
     r")$",
     re.MULTILINE,
 )
@@ -120,6 +122,18 @@ def worktree_selector(value):
     return value
 
 
+def stored_worktree(value):
+    """The selector stored in the index must be the full `<repoId>::<path>` form.
+
+    `lookup` accepts a bare path because a reader may have only that; a *stored* bare path would
+    create an entry the documented full selector cannot find, which is the reverse-lookup gap this
+    module exists to close.
+    """
+    selector = worktree_selector(value)
+    require("::" in selector, "archive_worktree_selector_required")
+    return selector
+
+
 def _stamp():
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
@@ -146,15 +160,16 @@ def _write_file(target, raw):
 
 
 def _append(root, line):
-    """Append one complete line to the index; flock serialises concurrent deliveries.
+    """Append one complete line to the index and read it back under the same lock.
 
     The single `os.write` under the lock is what keeps an append to one line: a crash can still
     leave a fragment, which is why `lookup` reports an unparsable tail as `unverified`, never as
-    "no declaration".
+    "no declaration". The read-back stays inside the lock, so a concurrent delivery's append cannot
+    land between our write and the check and make a successful append look torn.
     """
     target = root / INDEX
     created = not target.exists()
-    fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    fd = os.open(target, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         info = os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
@@ -165,6 +180,9 @@ def _append(root, line):
         while view:
             view = view[os.write(fd, view):]
         os.fsync(fd)
+        size = os.fstat(fd).st_size
+        require(os.pread(fd, size, 0).splitlines(keepends=True)[-1:] == [raw],
+                "archive_index_readback_changed")
     finally:
         os.close(fd)
     if created:
@@ -178,6 +196,8 @@ def _read_index(root):
     if not target.exists():
         return [], False
     raw = target.read_bytes()
+    if not raw:
+        return [], False
     lines = raw.split(b"\n")
     terminated = raw.endswith(b"\n")
     body = lines[:-1] if terminated else lines
@@ -261,7 +281,7 @@ def create(root, *, issue, title, worktree, report, files=(), name=None):
     deletes or overwrites one.
     """
     root = root_directory(root)
-    worktree = worktree_selector(worktree)
+    worktree = stored_worktree(worktree)
     require(isinstance(report, (str, bytes)) and report, "archive_report_required")
     require(isinstance(files, (list, tuple)), "archive_files_invalid")
     base = name_for(issue, title) if name is None else name
@@ -320,19 +340,18 @@ def create(root, *, issue, title, worktree, report, files=(), name=None):
         "file_count": len(rows),
         "gap_count": len(gaps),
     }
-    raw_line = _append(root, entry)
+    _append(root, entry)
 
     # Read-back contract: re-read the copies and recompute the digests. Deliberately no global
     # `sync` in front of this — on an NFS4 workspace it can sit in `D` state and the check then
-    # never runs, which breaks the evidence chain at its last step.
+    # never runs, which breaks the evidence chain at its last step. The index line was already
+    # read back under the append lock.
     require(digest((destination / MANIFEST).read_bytes()) == manifest_sha256,
             "archive_readback_changed")
     for resolved, expected in observations:
         require(digest(resolved.read_bytes()) == expected, "archive_readback_changed")
     for gap in gaps:
         require(not (destination / gap["path"]).exists(), "archive_readback_changed")
-    index_lines = (root / INDEX).read_bytes().splitlines(keepends=True)
-    require(index_lines and index_lines[-1] == raw_line, "archive_index_readback_changed")
 
     return {"ok": True, "state": ARCHIVED, "name": base, "path": str(destination),
             "manifest_sha256": manifest_sha256, "file_count": len(rows),
@@ -342,7 +361,7 @@ def create(root, *, issue, title, worktree, report, files=(), name=None):
 def declare_none(root, *, issue, worktree, reason):
     """Record "this delivery has no evidence archive", with the reason, as a queryable value."""
     root = root_directory(root)
-    worktree = worktree_selector(worktree)
+    worktree = stored_worktree(worktree)
     # The reason lives inside parentheses in the comment value, so it cannot contain them; 200
     # characters keeps one decision on one readable line.
     require(isinstance(reason, str) and 0 < len(reason) <= 200
@@ -350,9 +369,7 @@ def declare_none(root, *, issue, worktree, reason):
     require(type(issue) is int and issue > 0, "archive_issue_invalid")
     entry = {"schema_version": SCHEMA_VERSION, "kind": "none", "issue": issue,
              "worktree": worktree, "created_at": now(), "reason": reason}
-    raw_line = _append(root, entry)
-    require((root / INDEX).read_bytes().splitlines(keepends=True)[-1] == raw_line,
-            "archive_index_readback_changed")
+    _append(root, entry)
     return {"ok": True, "state": NONE, "reason": reason, "comment": comment_for(entry)}
 
 
@@ -403,6 +420,7 @@ def main(argv=None):
     created.add_argument("--root", required=True, help="archive root (deployment input)")
     created.add_argument("--issue", required=True, type=int)
     created.add_argument("--title", required=True)
+    created.add_argument("--name", help="explicit name (validated); default: derived from --title")
     created.add_argument("--worktree", required=True, help="<repoId>::<path>")
     created.add_argument("--report", required=True, help="delivery report file")
     created.add_argument("--file", action="append", default=[], metavar="SOURCE::TARGET")
@@ -429,7 +447,8 @@ def main(argv=None):
                 files.append({"source": source, "target": target})
             result = create(args.root, issue=args.issue, title=args.title,
                             worktree=args.worktree,
-                            report=Path(args.report).read_text(encoding="utf-8"), files=files)
+                            report=Path(args.report).read_text(encoding="utf-8"),
+                            files=files, name=args.name)
         elif args.command == "none":
             result = declare_none(args.root, issue=args.issue, worktree=args.worktree,
                                   reason=args.reason)

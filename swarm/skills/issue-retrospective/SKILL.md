@@ -23,10 +23,12 @@ not in the facts, it does not go in the report.
   archive directory registered for this task — `<archive root>/<name>/`, resolved through
   `<archive root>/index.jsonl` by issue or worktree selector as
   [worktree-delivery](../worktree-delivery/SKILL.md) §5 defines, never guessed from a directory
-  name. If that index declares `archived: none (<reason>)`, there is no archive directory: say so
-  and stop rather than inventing one; a directory registered there that no longer verifies is
-  reported as `unverified`, never as `none`. Do not edit the worktree, do not stage, commit, push,
-  open or merge a PR, do not create or close issues, do not run `orca worktree archive`.
+  name. An `archived` result names the directory to write into. If that index declares
+  `archived: none (<reason>)`, there is no archive directory: say so and stop rather than
+  inventing one; a directory registered there that no longer verifies is reported as `unverified`,
+  never as `none`; `unknown` means no step declared an archive — report that and stop, never invent
+  a directory. Do not edit the worktree, do not stage, commit, push, open or merge a PR,
+  do not create or close issues, do not run `orca worktree archive`.
 - **No auto-apply.** A finding's `proposal` is a suggestion for a human reviewer to turn into its own
   task. Nothing in this skill changes a file, a prompt, `ORIENTATION.md` or a threshold.
 - **Facts are copied, not paraphrased.** `summary_metrics` and `token_usage_groups` must be copied

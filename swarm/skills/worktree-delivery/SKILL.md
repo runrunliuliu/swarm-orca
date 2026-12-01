@@ -141,10 +141,12 @@ create the directory at all (issue #109). Which case applies is a decision this 
 - **The name is mechanical**, produced by [`delivery_archive.py`](../../delivery_archive.py)
   (`issue-<number>-<title slug>`, a UTC stamp appended on collision) — do not invent a name per
   session. Seven naming styles in one root is what makes the directory unfindable.
-- **It is registered in exactly two places, written by that one call** so they cannot drift:
-  `<archive root>/index.jsonl` (append-only, one JSON line per decision) and the workspace comment
-  value `archived: <absolute dir> at <timestamp>`. The index outlives a removed workspace, the
-  comment does not; the index is the registration, the comment is the pointer.
+- **It is registered in two places from one decision**: `create` appends the index line and
+  returns the comment value, which the caller writes with `orca worktree set --comment`.
+  `<archive root>/index.jsonl` is append-only (one JSON line per decision); the workspace comment
+  `archived: <absolute dir> at <timestamp>` is the pointer. The index outlives a removed workspace,
+  the comment does not; the index is the registration, the comment is the pointer. Read the comment
+  back after writing it — a forgotten write is the silent gap this section exists to close.
 - **No evidence archive is a value, not a default.** When the task genuinely produces none, record
   it: `python3 <swarm>/delivery_archive.py none --root <archive root> --issue <n> --worktree
   <repoId>::<path> --reason "<why>"` appends `kind: "none"` and returns
