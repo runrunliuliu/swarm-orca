@@ -1554,7 +1554,15 @@ archive root 是私有部署配置，不是仓库内容：未配置时按 §7.5 
   随面组件一起做，避免现在写一个没有消费方的纯函数。
 - 已验证（issue #123）：`vitest` 定向 2 个文件 22 个用例（四态、`mismatch`、`unreadable`、坏行行号、
   torn tail、越界路径、只读性、未配置 = `disabled`）；`tsc` 的 node 与 web 两个 project 均 exit 0；
-  `check:code-quality:changed` 0 新增告警。没有真机 UI、没有远程主机读取。
+  `check:code-quality:changed` 0 新增告警。
+- 跨层验证（B lane，真 Electron app，1 用例 21 s）：`orca/tests/e2e/task-workbench-retrospective-ipc.spec.ts`
+  从 renderer 调 `window.api.taskWorkbench.retrospective()`，依次得到 archived / unreadable /
+  mismatch / none / unknown，再在主进程 env 里删掉 `ORCA_RETROSPECTIVE_ARCHIVE_ROOT` 得到
+  `disabled`（不是 `unknown`）。`ORCA_CAPTURE_EVIDENCE=1` 落
+  `orca/pr-evidence/task-workbench-retrospective-ipc/`（6 张场景图 + manifest，manifest 的
+  `repoSha` 是被测提交、`dirty` 为空）。图里是**原样通道答案**，不是产品 UI；manifest 的
+  `notCaptured` 写明了没有面组件、没有 paired-host 读取、没有录屏。这一条**不**替代面组件的
+  `run.mjs --all` fixture。
 
 #### 7.14.3 四态与禁用条件（与 §7.5 同构，禁止假 0）
 
