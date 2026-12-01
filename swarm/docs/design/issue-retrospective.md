@@ -372,8 +372,9 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 `worktree archive` 的 `isArchived` 布尔不是上述任一状态的替代：它不记路径、不记时间、不记文件。
 
 **第三种目的地：选择器的尝试目录（#122，#9.3 甲段）。** §7.3 第 1~2 条防的是「调用方临时起名一个目录就当成归档」。
-甲段的尝试目录不是这种：它是被写下来的工具为**这一次**运行创建的新目录，并且同一份机器可读回执（`attempt.directory`
-与 `attempt.facts.sha256`）就是它的命名凭据；`needs-analysis` 回执因此是该目录的写入授权，报告对与
+甲段的尝试目录不是这种：它是被写下来的工具为**这一次**运行新建的目录（或已存在、证据摘要完全相同且尚无报告的
+待分析目录，回执里 `reused: true`），并且同一份机器可读回执（`attempt.directory` 与 `attempt.facts.sha256`）
+就是它的命名凭据；`needs-analysis` 回执因此是该目录的写入授权，报告对与
 `issue-facts.json` 同目录写（§4.1 的 `record` 需要两者在一起），不必也不得再另起一个名字。它仍然**不是**
 `index.jsonl` 的登记对象：尝试目录**不进**交付索引，交付索引的四态问的是「目录 + manifest」，把没有 manifest 的
 尝试目录登记进去会让 `lookup` 读到一个虚假的已归档条目。两条登记线不合并：交付物走 §7.3，复盘报告走 §7.4。
@@ -477,8 +478,8 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 1. 选候选：已关闭 + 静默 ≥ 阈值 + 有 worktree 绑定；给不出 `pinnedSha` 的候选记 `unverified`，不猜。
 2. `--skip-recorded`：用 `retrospective_index.py reports --issue <n>` 读回，若已 `archived` 且本次 facts
    摘要与记录一致则跳过；重试沿用同一 attempt 标记，**不新开目录**。
-3. 输出目录：`<archive>/<issue>-<UTC stamp>/`，**每次尝试一个目录，绝不复用**（复用会让先前登记的行
-   变成 `unverified`，见 §9.2 第 2 条）。
+3. 输出目录：`<archive>/<issue>-<UTC stamp>/`，**每次尝试一个目录**；同一摘要不新开目录（复用会让先前
+   登记的旧行按 digest 变 `unverified`，见 §9.2 第 2 条，所以只复用“证据字节完全相同且尚无报告”的目录）。
 4. 机器可读结果：`no-candidate` / `skipped-recorded` / `unavailable` / `facts-only` / `needs-analysis`
    （最后一种表示“有新指针，值得花一次 Agent”）。
 5. 边界：只写 `<archive>` 下的新目录与一份候选清单；**不写** profile-state、不碰 worktree、不开 issue。
@@ -506,13 +507,15 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
   真的变了摘要才会变（多一个会话、多一条记录）。
 - **跳过不会饿死后面的候选，也不会无限积累目录**：`--skip-recorded` 命中时继续看下一个，而不是直接返回
   `skipped-recorded`；每次探测是一次 facts 提取（秒级、零模型），`--max-probes`（默认 5）是成本上界。上界之外的
-  候选靠回执里的**轮转游标** `probe_cursor` 在后续轮次轮到（每次探测结束都更新，跳过时也更新），否则固定列表
-  `[已登记 × 5, 新]` 会永远只探前 5 个。命中“已登记”的候选记在 `skipped`，本轮没探到的记在 `unprobed`，
-  两者都不静默丢。摘要与上一次尝试完全相同（未登记也未被分析）时不新开目录：`reused: true` 指回既有尝试目录，
-  所以待分析的 issue 不会每小时多出一个空目录。
+  候选靠回执里的**轮转游标** `probe_cursor` 在后续轮次轮到（每次成功提取后更新，跳过时也更新），否则固定列表
+  `[已登记 × 5, 新]` 会永远只探前 5 个。某个候选的 facts 提取失败时本轮是 `unavailable`、`failed` 点名它，游标
+  同样前移：留下不动会让一个坏工作区每小时占满预算并把后面的候选一直挡住，而“前移”不等于静默跳过——这一轮仍然
+  非 0 且写明了是谁。本轮**完全没探测**的候选记在 `unprobed`，选中的候选之后的记在 `deferred`，命中的登记记在
+  `skipped`，三者都不静默丢。
 - **写失败是 outcome，不是用法错误**：facts 已写之后失败（`attempt.json` 写不下去）返回 `unavailable` +
   `partial: true` + `attempt.directory`（若回执文件已落盘则一并给 `attempt.record` 与 `record_bytes`），
-  `attempt.facts.bytes` 是**读回**的实际字节数、`intended_bytes` 是应有字节数，两者不同即说明写被截断。
+  `attempt.facts.bytes` 是写入句柄 `fstat` 到的实际大小、`intended_bytes` 是应有字节数；写没走完时 `bytes`
+  为 `null`（不填应有值），两者不同即说明写被截断。
   尝试目录一创建就进回执，父目录 `fsync` 失败也只降级为 `directory_durable: false` 而不隐藏目录。快照写失败
   不改结局：`ok: false` 与 `snapshot: {written: false, error}` 写明这轮缺的是durable 回执，stdout 的结论与退出码照旧。
   上次崩溃留下的**无可用回执**目录（缺文件、解析不了、或与 facts 摘要不符）由 `_residue` 在下一份回执里点名，
@@ -520,6 +523,10 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 - **没有调用方指定的快照路径**：快照固定写 `<archive root>/retrospective-candidates.json`。曾经有过 `--out`，
   但它让一次跳过就能覆盖归档根内任意文件（包括两个索引），而设计 §9.3 只允许“一份候选清单”，所以该参数被删掉，
   而不是继续加白名单。
+- **写入绑定的是目录句柄，不是路径字符串**：先 `open` 归档根拿到 fd（`O_DIRECTORY|O_NOFOLLOW`），新建尝试目录、
+  打开尝试目录、写 facts / 回执、发布快照全部相对这个 fd（`os.open(..., dir_fd=)`、`os.replace(src_dir_fd=,
+  dst_dir_fd=)`）。校验过的是哪个目录，写进去的就是哪个目录：把根或尝试目录改名后换成符号链接，不会把写入重定向到
+  别处。路径校验（`root_directory`）只负责“选对了根”，不假装能防住随后的替换。
 - **“没查”不等于“查过是干净的”**：`self_contamination` 只对路径作断言（`verified_absent`）；被采纳会话的
   `parent_thread_id` 不在 facts 里时记在 `ancestry_unverified`（无法追溯来历，不猜），会话没有任何工作区元数据时
   `verified_absent` 保持 `null`。
@@ -560,7 +567,8 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 
 ### 9.6 边界（本节不改变的部分）
 
-- 报告仍只写注册过的归档目录 + 一行索引；不写 worktree、不改代码、不建/关 issue、不 `worktree archive`。
+- 报告仍只写注册过的归档目录（或 §7.3 例外里的选择器尝试目录）+ 一行索引；不写 worktree、不改代码、不建/关 issue、
+  不 `worktree archive`。
 - `proposal` 永不自动应用；`not_applied: true` 由校验器强制，界面也不提供执行入口。
 - 不聚合跨 issue、不做趋势、不评分排序（`retrospective_index.py metrics` 只列与对比）。
 - 新增的只有“选候选 + 幂等”这一件只读工具（`retrospective_automation.py`，已实现）；其余是配置

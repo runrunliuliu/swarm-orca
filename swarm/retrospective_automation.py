@@ -33,12 +33,14 @@ The four rules that decide most of the code below:
   readable timestamp). Neither is ever written as `""` or `0`, and neither silently degrades into
   the other layer: an unusable baseline stops the candidate instead of being passed on as "no
   baseline was given", which would make the facts state something the receipt contradicts.
-* **New facts, new directory; identical facts, no write.** `_attempt_directory` creates
+* **New facts, new directory; identical facts, no attempt write.** `_attempt_directory` creates
   `<archive root>/<issue>-<UTC stamp>/`; a collision gets a `-2` suffix. Reusing a directory is what
   turns a previously registered line into `unverified`, so it must not happen by accident — but
   rewriting the same bytes into a fresh directory every hour is pure accumulation, so the digest of
   the pending attempt decides: identical facts reuse it (`reused: true`, `needs-analysis` keeps
-  naming it) and nothing is written. A directory whose receipt is missing, unparsable or no longer
+  naming it) and nothing is written. A directory that already holds a report, or that a report row
+  names, is never reused: handing it back would invite a second write into a registered report and
+  turn the earlier index row `unverified`. A directory whose receipt is missing, unparsable or no longer
   matches its facts (a crash, a truncated write, a concurrent run) is never deleted and never
   adopted: `_residue` names it in the next result, so a partial attempt cannot look like no attempt.
 * **Skip writes no attempt.** The skip decision is made from facts built in memory: no directory is
@@ -48,7 +50,9 @@ The four rules that decide most of the code below:
 * **Bounded probing still makes progress.** Each probe is a facts extraction; `--max-probes` bounds
   how many one run may do, and the cursor persisted in the snapshot makes the next run start after
   the last probed issue. Without it, a fixed list whose first N entries are archived would answer
-  `skipped-recorded` forever and never reach the fresh tail.
+  `skipped-recorded` forever and never reach the fresh tail. A probe that fails still moves the
+  cursor: one broken worktree must not take the budget every hour, and this run is `unavailable`
+  with `failed` naming it, so moving on is not silent.
 * **A missing baseline is not an unusable one.** An absent `pinnedSha` does not stop the run — the
   facts say `git_coverage: unverified` and the report has to state that, which is the contract #117
   and the skill already share. A `pinnedSha` that is not a commit id does stop it: pretending the
@@ -56,10 +60,11 @@ The four rules that decide most of the code below:
 * **This module does not schedule itself.** No cron, no automation, no RPC, no network: the caller
   does the read-only query (for example `gh issue list --json`) and passes the JSON in. It never
   touches the worktree, never creates or closes an issue, never writes profile state, and never
-  applies a finding. Every write lands inside `<archive root>`, and the caller cannot redirect the
-  snapshot: the destination is fixed at `<archive root>/retrospective-candidates.json`, because a
-  caller-chosen path could overwrite an index or a report on a run that was supposed to write
-  nothing.
+  applies a finding. Every write is done relative to a directory handle opened at the start
+  (`O_DIRECTORY|O_NOFOLLOW` + `dir_fd=`), so replacing a checked path with a symlink cannot redirect
+  it, and the caller cannot redirect the snapshot: the destination is fixed at
+  `<archive root>/retrospective-candidates.json`, because a caller-chosen path could overwrite an
+  index or a report on a run that was supposed to write nothing.
 
 Not in scope, on purpose: choosing a model or a budget (`needs-analysis` is only a conclusion, the
 `issue-retrospective` skill does the writing), cross-issue aggregation, scoring, and any repair of
@@ -234,7 +239,7 @@ def _pinned_input(entry, base):
     return _input(raw.strip().lower(), RESOLVED, "candidates:pinnedSha")
 
 
-def _silence_input(worktree, roots, agents, checked_at, store_problems=()):
+def _silence_input(worktree, roots, agents, checked_at):
     """How long the worktree's newest session record has been untouched, from record mtimes.
 
     `mtime` is the cheap, host-local answer to "is anything still being written here", and it needs
@@ -249,18 +254,20 @@ def _silence_input(worktree, roots, agents, checked_at, store_problems=()):
     if worktree["status"] != RESOLVED:
         return _input(None, MISSING, "session_store:mtime",
                       detail="no resolved worktree to measure silence for")
-    if store_problems:
-        # A store that exists but cannot be enumerated was already probed in `_store_problems`;
-        # `discover` reports such a failure as "no sessions", which is why the probe, not the
-        # access bit, decides.
-        return _input(None, UNAVAILABLE_INPUT, "session_store:mtime",
-                      detail="session store root cannot be listed: " + ", ".join(store_problems),
-                      stores=[])
     try:
         found, discovered = session_retrospective.discover(roots, worktree["path"], agents)
     except OSError as error:
         return _input(None, UNAVAILABLE_INPUT, "session_store:mtime", detail=str(error),
                       stores=[])
+    problems = [f"{item.get('agent')}: {item.get('error')}" for item in discovered
+                if isinstance(item, dict) and item.get("status") == "unreadable"]
+    if problems:
+        # Discovery reports a directory it could not list. Reading that as "no sessions" would
+        # certify silence over records nobody could see, so an unreadable store wins over a
+        # readable one in another agent's store.
+        return _input(None, UNAVAILABLE_INPUT, "session_store:mtime",
+                      detail="session store could not be listed: " + "; ".join(problems),
+                      stores=discovered)
     if not found:
         return _input(None, MISSING, "session_store:mtime",
                       detail="no session record is bound to this worktree", stores=discovered)
@@ -286,12 +293,11 @@ def _within(candidate, roots):
     return any(candidate == root or candidate.startswith(root + os.sep) for root in roots)
 
 
-def _candidate(entry, position, *, roots, agents, ops, store_problems, quiet_seconds, checked_at,
-               base):
+def _candidate(entry, position, *, roots, agents, ops, quiet_seconds, checked_at, base):
     closed = _closed_input(entry)
     worktree = _worktree_input(entry)
     pinned = _pinned_input(entry, base)
-    silence = _silence_input(worktree, roots, agents, checked_at, store_problems)
+    silence = _silence_input(worktree, roots, agents, checked_at)
     reasons = []
     if closed["status"] == MISSING:
         reasons.append("not_closed")
@@ -407,6 +413,50 @@ def _contamination(ops, facts=None):
 
 ATTEMPT_NAME = re.compile(r"(?P<issue>[1-9][0-9]*)-(?P<stamp>[0-9]{8}T[0-9]{6}Z)"
                           r"(?:-(?P<ordinal>[2-9]|[1-9][0-9]+))?")
+#: Receipt fields a reader relies on. A receipt missing one of these is a fragment, not a receipt.
+RECEIPT_FIELDS = ("schema_version", "kind", "issue", "outcome", "checked_at", "attempt", "facts",
+                  "inputs", "thresholds", "self_contamination", "recorded")
+
+
+def _open_dir(path):
+    """A directory handle used for the writes that follow.
+
+    A validated *pathname* proves nothing about the next syscall: the root or an attempt directory
+    can be renamed away and replaced by a symlink between the check and the write. Holding the
+    directory handle and doing every create/replace relative to it makes the binding that was
+    checked the binding that is written to.
+    """
+    return os.open(str(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
+def _write_at(directory_fd, name, raw):
+    """Create one file inside `directory_fd` with O_EXCL and return its persisted size."""
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                 dir_fd=directory_fd)
+    try:
+        view = memoryview(raw)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+        return os.fstat(fd).st_size
+    finally:
+        os.close(fd)
+
+
+def _replace_at(directory_fd, name, raw):
+    """Publish a complete file atomically inside `directory_fd`; the name is never followed."""
+    temporary = f".{name}.{os.getpid()}.tmp"
+    try:
+        _write_at(directory_fd, temporary, raw)
+        os.replace(temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+    except BaseException:
+        try:
+            os.unlink(temporary, dir_fd=directory_fd)
+        except OSError:
+            pass
+        raise
+    os.fsync(directory_fd)
+    return len(raw)
 
 
 def _attempt_directories(root, issues):
@@ -422,44 +472,57 @@ def _attempt_directories(root, issues):
 
 
 def _receipt(directory):
-    """The parsed attempt receipt, or a string naming why it cannot be used as one.
+    """`(body, sizes)` for a usable attempt receipt, or `(None, reason)`.
 
     `is_file()` is not enough: a truncated receipt from a crash mid-write is still a file, and
-    treating it as a completed attempt would keep it out of `residue` forever. Only a receipt that
-    parses, says it is an attempt receipt, and still matches the facts digest beside it counts.
+    accepting it would keep the directory out of `residue` forever. A receipt has to parse, be an
+    attempt receipt for *this* directory, carry every field a reader relies on, name a known
+    outcome, and still match the facts digest beside it.
     """
     target = directory / ATTEMPT_RECORD
     if not target.is_file():
-        return "missing"
+        return None, "missing"
     try:
-        body = parse(target.read_bytes().decode("utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
-        return "unparsable"
-    if not isinstance(body, dict) or body.get("kind") != "retrospective-automation-attempt":
-        return "not_an_attempt_receipt"
-    try:
-        actual = digest((directory / FACTS).read_bytes())
+        receipt_raw = target.read_bytes()
+        facts_raw = (directory / FACTS).read_bytes()
     except OSError:
-        return "facts_missing"
-    if (body.get("facts") or {}).get("sha256") != actual:
-        return "facts_digest_mismatch"
-    return body
+        return None, "unreadable"
+    try:
+        body = parse(receipt_raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None, "unparsable"
+    if not isinstance(body, dict) or body.get("kind") != "retrospective-automation-attempt":
+        return None, "not_an_attempt_receipt"
+    missing = [field for field in RECEIPT_FIELDS if field not in body]
+    if missing:
+        return None, "incomplete_receipt (" + ", ".join(missing) + ")"
+    facts, inputs, thresholds = body.get("facts"), body.get("inputs"), body.get("thresholds")
+    if not isinstance(facts, dict) or not isinstance(inputs, dict) or not isinstance(thresholds, dict):
+        return None, "malformed_receipt (facts/inputs/thresholds must be objects)"
+    if not isinstance(facts.get("sha256"), str) or body.get("outcome") not in EXIT_CODES:
+        return None, "malformed_receipt (facts.sha256 or outcome)"
+    if type(body.get("schema_version")) is not int or type(body.get("issue")) is not int:
+        return None, "malformed_receipt (schema_version or issue)"
+    if body.get("attempt") != directory.name:
+        return None, "receipt_names_another_directory"
+    if digest(facts_raw) != facts["sha256"]:
+        return None, "facts_digest_mismatch"
+    if facts.get("bytes") != len(facts_raw):
+        return None, "facts_size_mismatch"
+    return body, {"facts": len(facts_raw), "record": len(receipt_raw)}
 
 
 def _residue(root, issues):
-    """Attempt directories that did not finish, named instead of adopted or deleted.
-
-    Deleting or adopting one would be a guess about what the crash left; naming it lets the next
-    receipt state that the attempt before it is not usable, instead of letting a partial run be
-    indistinguishable from no run.
-    """
+    """Attempt directories that did not finish, named instead of adopted or deleted."""
     found = []
     for issue, entry in _attempt_directories(root, issues):
-        receipt = _receipt(entry)
-        if isinstance(receipt, dict):
+        if (entry / retrospective_index.REPORT).is_file():
+            continue  # a report directory is not a fragment, whatever its receipt says
+        body, problem = _receipt(entry)
+        if body is not None:
             continue
-        found.append({"directory": str(entry), "issue": issue, "reason": receipt,
-                      "detail": f"attempt directory has no usable {ATTEMPT_RECORD} ({receipt}); "
+        found.append({"directory": str(entry), "issue": issue, "reason": problem,
+                      "detail": f"attempt directory has no usable {ATTEMPT_RECORD} ({problem}); "
                                 "not adopted, not deleted"})
     return found
 
@@ -477,9 +540,9 @@ def _snapshot_cursor(root):
 def _rotated(records, cursor):
     """Order the eligible list after the last probed issue, so a bounded budget still progresses.
 
-    Without this, a fixed candidate list of `[recorded, recorded, ..., fresh]` would probe the same
-    recorded prefix every hour and never reach the fresh tail; the cursor is persisted in the
-    snapshot (which every run writes) rather than in an extra state file.
+    Without this, a fixed list whose first N entries are archived would probe the same prefix every
+    hour and never reach the fresh tail; the cursor is persisted in the snapshot (written by every
+    run) instead of in an extra state file.
     """
     records = list(records)
     if cursor is None:
@@ -490,77 +553,74 @@ def _rotated(records, cursor):
     return records
 
 
-def _pending_attempt(root, issue, facts_sha):
-    """An attempt for this issue that already holds exactly these facts, newest first.
+def _pending_attempt(root, issue, facts_sha, registered_paths):
+    """An unregistered attempt for this issue that already holds exactly these facts.
 
     Rewriting identical bytes into a new directory every hour is pure accumulation, so identical
-    facts reuse the attempt that carries them: nothing is overwritten, and `needs-analysis` keeps
-    naming that directory until the report is registered.
+    facts reuse the attempt that carries them. Two exclusions keep that from being a re-authorization:
+    a directory that already holds a report, and a directory a report row names. Handing one of them
+    back as `needs-analysis` would invite a second write into an already registered report, which is
+    exactly what turns the earlier index row `unverified`.
     """
     for _issue, entry in reversed(_attempt_directories(root, {issue})):
-        receipt = _receipt(entry)
-        if isinstance(receipt, dict) and (receipt.get("facts") or {}).get("sha256") == facts_sha:
-            return entry
-    return None
+        if str(entry) in registered_paths or (entry / retrospective_index.REPORT).is_file():
+            continue
+        body, sizes = _receipt(entry)
+        if body is not None and body["facts"]["sha256"] == facts_sha:
+            return entry, sizes
+    return None, None
 
 
-def _store_problems(roots, agents):
-    """Store roots this run could not enumerate, as `agent: reason`.
+def _attempt_directory(root_fd, issue, moment):
+    """Create a fresh attempt directory under the pinned root handle.
 
-    Enumeration is attempted rather than inferred: an access bit says nothing about an EIO, and
-    `discover` turns a failed `scandir` into "no sessions", which would let an unreadable store look
-    like a quiet worktree.
-    """
-    problems = []
-    for agent in agents:
-        root = roots.get(agent)
-        if not isinstance(root, str) or not root or not os.path.isdir(root):
-            continue  # an absent root is discovery's own `root_missing` status, not an error
-        try:
-            with os.scandir(root) as entries:
-                next(entries, None)
-        except OSError as error:
-            problems.append(f"{agent}: {error.strerror or error}")
-    return problems
-
-
-def _attempt_directory(root, issue, moment):
-    """A fresh attempt directory; a collision gets a suffix rather than a reuse.
-
-    Returns `(directory, durability_error)`. The directory is returned even when the parent fsync
-    fails: it exists, so the caller must record it rather than report "no directory".
+    Returns `(name, durability_error)`. The name is returned even when the parent fsync fails: the
+    directory exists, so the caller must record it rather than report "no directory".
     """
     stamp = moment.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     for suffix in [""] + [f"-{number}" for number in range(2, 100)]:
-        target = root / f"{issue}-{stamp}{suffix}"
+        name = f"{issue}-{stamp}{suffix}"
         try:
-            os.mkdir(target, 0o700)
+            os.mkdir(name, 0o700, dir_fd=root_fd)
         except FileExistsError:
             continue
         try:
-            fsync_dir(root)
+            os.fsync(root_fd)
         except OSError as error:
-            return target, str(error)
-        return target, None
+            return name, str(error)
+        return name, None
     raise ValueError("retrospective_attempt_directory_exhausted")
 
 
-def _finish(result, root, code):
+def _finish(result, root, root_fd, code):
     """Write the snapshot and return `(result, exit_code)`; a failed snapshot is a stated gap.
 
     The snapshot is the run's durable receipt, not the only one: stdout carries the decision either
-    way. A failed snapshot therefore keeps the outcome and its exit code, clears `ok`, and names the
-    gap — putting it in the usage-error path would print nothing and hide the attempt already on
-    disk.
+    way. A failed snapshot therefore keeps the outcome and its exit code, clears `ok` and names the
+    gap; the usage-error path would print nothing and hide the attempt already on disk.
     """
     target = root / CANDIDATES_FILE
     try:
-        body = dict(result, candidates_file=str(target))
-        replace_json(target, body)
+        _replace_at(root_fd, CANDIDATES_FILE, canonical(dict(result, candidates_file=str(target)))
+                    + b"\n")
     except (OSError, ValueError) as error:
         return dict(result, ok=False, candidates_file=str(target),
                     snapshot={"written": False, "path": str(target), "error": str(error)}), code
-    return body, code
+    return dict(result, candidates_file=str(target)), code
+
+
+def _failed(result, root, root_fd, record, reason):
+    """A candidate whose probe failed: named, `unavailable`, and the cursor moves past it.
+
+    The cursor advances on purpose. Staying put would let one broken worktree take the budget every
+    hour and hide every candidate behind it; the failure is still loud — this run exits 3 and
+    `failed` names the issue — so advancing is not silently skipping.
+    """
+    result["failed"].append(record["issue"])
+    result["probe_cursor"] = record["issue"]
+    result.update(ok=False, outcome=UNAVAILABLE,
+                  reason=f"{reason} (issue {record['issue']}); the probe cursor moves past it")
+    return _finish(result, root, root_fd, EXIT_CODES[UNAVAILABLE])
 
 
 def evaluate(entries, *, archive_root, issue=None, quiet_minutes=DEFAULT_QUIET_MINUTES,
@@ -569,6 +629,7 @@ def evaluate(entries, *, archive_root, issue=None, quiet_minutes=DEFAULT_QUIET_M
              max_probes=DEFAULT_MAX_PROBES, checked_at=None):
     """Return `(result, exit_code)` for one run; writes only inside `<archive root>`."""
     root = root_directory(archive_root)
+    root_fd = _open_dir(root)
     checked = checked_at or datetime.now(timezone.utc)
     ops = [os.path.realpath(item) for item in ops_workspaces]
     for declared in ops_workspaces:
@@ -578,12 +639,10 @@ def evaluate(entries, *, archive_root, issue=None, quiet_minutes=DEFAULT_QUIET_M
     require(type(max_probes) is int and max_probes > 0, "--max-probes must be positive")
     quiet_seconds = quiet_minutes * 60
     roots = dict(roots or session_retrospective.default_roots())
-    store_problems = _store_problems(roots, agents)
     candidates = []
     for position, entry in enumerate(entries):
         record = _candidate(entry, position, roots=roots, agents=agents, ops=ops,
-                            store_problems=store_problems, quiet_seconds=quiet_seconds,
-                            checked_at=checked, base=base)
+                            quiet_seconds=quiet_seconds, checked_at=checked, base=base)
         if issue is not None and record["issue"] != issue:
             record["reasons"].append(NOT_REQUESTED)
             record["eligible"] = False
@@ -595,40 +654,36 @@ def evaluate(entries, *, archive_root, issue=None, quiet_minutes=DEFAULT_QUIET_M
                              "facts_only": facts_only, "issue": issue, "max_probes": max_probes},
               "self_contamination": _contamination(ops),
               "candidates": candidates, "selected": None, "deferred": [],
-              "skipped": [], "probed": [], "unprobed": [], "residue": [],
+              "skipped": [], "probed": [], "unprobed": [], "failed": [], "residue": [],
               "probe_cursor": _snapshot_cursor(root)}
     eligible = [record for record in candidates if record["eligible"]]
     result["residue"] = _residue(root, {record["issue"] for record in candidates})
     if not eligible:
         result["reason"] = ("no candidate in the list" if not candidates
                             else "no candidate passed the gate")
-        return _finish(result, root, EXIT_CODES[NO_CANDIDATE])
+        return _finish(result, root, root_fd, EXIT_CODES[NO_CANDIDATE])
 
     # Probe forward from where the last run stopped instead of always re-testing eligible[0]: a
     # fixed list plus an archived prefix would otherwise answer `skipped-recorded` forever and never
-    # reach the fresh candidates behind it. Each probe is one facts extraction (seconds, no model
-    # spend), so the budget bounds the work and the cursor makes the next run continue.
+    # reach the fresh candidates behind it.
     order = _rotated(eligible, result["probe_cursor"])
-    chosen, skipped = None, []
+    chosen = None
     for record in order[:max_probes]:
         result["probed"].append(record["issue"])
         try:
             facts = _facts(record, roots=roots, agents=agents, bindings=bindings,
                            pinned=record["inputs"]["pinned_sha"])
         except (OSError, ValueError) as error:
-            result.update(ok=False, outcome=UNAVAILABLE,
-                          reason=f"facts_unavailable: issue {record['issue']}: {error}")
-            return _finish(result, root, EXIT_CODES[UNAVAILABLE])
+            return _failed(result, root, root_fd, record,
+                           f"facts_unavailable: {error}")
         contamination = _contamination(ops, facts)
         result["self_contamination"] = contamination
         if contamination["verified_absent"] is False:
             # Nothing is written: a facts file that includes the review's own session would be
             # laundered into every report that reads it.
-            result.update(ok=False, outcome=UNAVAILABLE,
-                          reason=f"ops_workspace_session_present: issue {record['issue']}: the facts "
-                                 "would include the review itself; run the automation in a "
-                                 "worktree that is not being reviewed")
-            return _finish(result, root, EXIT_CODES[UNAVAILABLE])
+            return _failed(result, root, root_fd, record,
+                           "ops_workspace_session_present: the facts would include the review "
+                           "itself; run the automation in a worktree that is not being reviewed")
         raw = _facts_bytes(facts)
         facts_sha = digest(raw)
         registered = retrospective_index.reports(str(root), issue=record["issue"])
@@ -638,7 +693,7 @@ def evaluate(entries, *, archive_root, issue=None, quiet_minutes=DEFAULT_QUIET_M
                  "matching": len(matching), "answer": registered["answer"],
                  "facts_verdict": (facts.get("completeness") or {}).get("verdict")}
         if skip_recorded and registered["state"] == retrospective_index.ARCHIVED and matching:
-            skipped.append(entry)
+            result["skipped"].append(entry)
             continue
         if skip_recorded and matching:
             # A row that still reads back at these digests is not enough on its own: while any
@@ -649,21 +704,20 @@ def evaluate(entries, *, archive_root, issue=None, quiet_minutes=DEFAULT_QUIET_M
         chosen = (record, facts, raw, facts_sha, registered, entry)
         break
 
-    result["skipped"] = skipped
     if result["probed"]:
         result["probe_cursor"] = result["probed"][-1]
+    result["unprobed"] = [record["issue"] for record in order[len(result["probed"]):]]
     if chosen is None:
-        result["unprobed"] = [record["issue"] for record in order[max_probes:]]
         result.update(outcome=SKIPPED_RECORDED,
-                      reason=(f"{len(skipped)} probed candidate(s) already carry these exact facts"
+                      reason=(f"{len(result['skipped'])} probed candidate(s) already carry these "
+                              "exact facts"
                               + (f"; {len(result['unprobed'])} eligible candidate(s) not probed "
                                  f"(--max-probes {max_probes})" if result["unprobed"] else "")))
-        return _finish(result, root, EXIT_CODES[SKIPPED_RECORDED])
+        return _finish(result, root, root_fd, EXIT_CODES[SKIPPED_RECORDED])
 
     record, facts, raw, facts_sha, registered, recorded = chosen
     rank = order.index(record)
     result["deferred"] = [item["issue"] for item in order[rank + 1:]]
-    result["unprobed"] = [item["issue"] for item in order[max_probes:]]
     result["selected"] = {"issue": record["issue"], "position": record["position"],
                           "inputs": record["inputs"]}
     result["recorded"] = recorded
@@ -686,66 +740,70 @@ def evaluate(entries, *, archive_root, issue=None, quiet_minutes=DEFAULT_QUIET_M
         outcome = NEEDS_ANALYSIS
         reason = "facts written and not yet registered: hand this directory to the analysis agent"
 
-    existing = _pending_attempt(root, record["issue"], facts_sha)
+    registered_paths = {str(row.get("path")) for row in registered["reports"]}
+    existing, sizes = _pending_attempt(root, record["issue"], facts_sha, registered_paths)
     if existing is not None:
-        # These exact bytes are already on disk, so nothing is written: the attempt keeps its
-        # identity and the caller still has a candidate to analyse.
+        # These exact bytes are already on disk and no report claims them, so nothing is written.
         result.update(ok=outcome != UNAVAILABLE, outcome=outcome, reused=True,
                       reason=f"these facts are already written in {existing.name}; {reason}",
                       attempt={"directory": str(existing),
                                "label": str(existing.relative_to(root)),
                                "facts": {"name": FACTS, "sha256": facts_sha,
-                                         "bytes": os.path.getsize(existing / FACTS),
-                                         "intended_bytes": len(raw)},
+                                         "bytes": sizes["facts"], "intended_bytes": len(raw)},
                                "record": str(existing / ATTEMPT_RECORD),
-                               "record_bytes": os.path.getsize(existing / ATTEMPT_RECORD),
-                               "partial": False, "reused": True})
-        return _finish(result, root, EXIT_CODES[outcome])
+                               "record_bytes": sizes["record"], "partial": False, "reused": True})
+        return _finish(result, root, root_fd, EXIT_CODES[outcome])
 
     try:
-        directory, durability = _attempt_directory(root, record["issue"], checked)
+        name, durability = _attempt_directory(root_fd, record["issue"], checked)
     except (OSError, ValueError) as error:
         result.update(ok=False, outcome=UNAVAILABLE, partial=True,
                       reason=f"attempt_directory_failed: {error}")
-        return _finish(result, root, EXIT_CODES[UNAVAILABLE])
-    result["attempt"] = {"directory": str(directory), "label": str(directory.relative_to(root)),
+        return _finish(result, root, root_fd, EXIT_CODES[UNAVAILABLE])
+    directory = root / name
+    result["attempt"] = {"directory": str(directory), "label": name,
                          "facts": {"name": FACTS, "sha256": facts_sha,
                                    "intended_bytes": len(raw), "bytes": None},
                          "record": None, "partial": True, "reused": False,
                          "directory_durable": durability is None}
     receipt = {"schema_version": SCHEMA_VERSION, "kind": "retrospective-automation-attempt",
                "issue": record["issue"], "outcome": outcome, "reason": reason,
-               "checked_at": result["checked_at"], "archive_root": str(root),
-               "attempt": str(directory.relative_to(root)),
+               "checked_at": result["checked_at"], "archive_root": str(root), "attempt": name,
                "inputs": record["inputs"], "thresholds": result["thresholds"],
                "self_contamination": result["self_contamination"],
                "facts": {"name": FACTS, "sha256": facts_sha, "bytes": len(raw), "verdict": verdict},
                "recorded": recorded}
     try:
-        write_new(directory / FACTS, raw)
-        result["attempt"]["facts"]["bytes"] = os.path.getsize(directory / FACTS)
-        write_new(directory / ATTEMPT_RECORD, canonical(receipt) + b"\n")
+        # Every write goes through the pinned attempt handle, so a swapped path cannot redirect it.
+        attempt_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
+    except OSError as error:
+        result.update(ok=False, outcome=UNAVAILABLE, partial=True,
+                      reason=f"attempt_unusable: {error}: the new directory cannot be opened "
+                             "without following a link")
+        return _finish(result, root, root_fd, EXIT_CODES[UNAVAILABLE])
+    try:
+        result["attempt"]["facts"]["bytes"] = _write_at(attempt_fd, FACTS, raw)
+        result["attempt"]["record_bytes"] = _write_at(attempt_fd, ATTEMPT_RECORD,
+                                                     canonical(receipt) + b"\n")
+        result["attempt"]["record"] = str(directory / ATTEMPT_RECORD)
+        os.fsync(attempt_fd)
     except (OSError, ValueError) as error:
         # The directory is evidence; a usage error would print nothing and hide both it and the
-        # fact that this run was not clean. A receipt that landed before the failure is named.
-        persisted = (directory / ATTEMPT_RECORD).is_file()
+        # fact that this run was not clean.
         result.update(ok=False, outcome=UNAVAILABLE, partial=True,
                       reason=f"attempt_partial: {error}: the attempt directory is incomplete")
-        if persisted:
-            result["attempt"].update(record=str(directory / ATTEMPT_RECORD),
-                                     record_bytes=os.path.getsize(directory / ATTEMPT_RECORD))
-        if durability is not None:
-            result["attempt"]["durability_error"] = durability
-        return _finish(result, root, EXIT_CODES[UNAVAILABLE])
-    result["attempt"].update(record=str(directory / ATTEMPT_RECORD),
-                             record_bytes=os.path.getsize(directory / ATTEMPT_RECORD),
-                             partial=False)
+        return _finish(result, root, root_fd, EXIT_CODES[UNAVAILABLE])
+    finally:
+        os.close(attempt_fd)
+    result["attempt"]["partial"] = False
     if durability is not None:
         result["attempt"]["durability_error"] = durability
-        result["ok"] = False
-        reason = f"{reason}; the attempt directory's parent could not be fsynced ({durability})"
-    result.update(ok=result["ok"] and outcome != UNAVAILABLE, outcome=outcome, reason=reason)
-    return _finish(result, root, EXIT_CODES[outcome])
+    result.update(ok=result["ok"] and durability is None and outcome != UNAVAILABLE,
+                  outcome=outcome,
+                  reason=(reason if durability is None else
+                          f"{reason}; the attempt directory's parent could not be fsynced "
+                          f"({durability})"))
+    return _finish(result, root, root_fd, EXIT_CODES[outcome])
 
 
 def _roots(items):

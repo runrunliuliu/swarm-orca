@@ -342,14 +342,25 @@ class IdempotenceTests(AutomationCase):
 
     def test_a_repeat_with_identical_facts_reuses_the_attempt_without_writing(self):
         first = self.first_attempt()
-        self.register(first)
         code, result = self.run_json()
         self.assertEqual((code, result["outcome"]), (0, "needs-analysis"))
         self.assertTrue(result["reused"])
         self.assertEqual(Path(result["attempt"]["directory"]), first)
         self.assertTrue(result["attempt"]["reused"])
         self.assertEqual(self.attempt_directories(), [first.name])
-        self.assertEqual(len(self.index_lines()), 1)
+        self.assertEqual(self.index_lines(), [])
+
+    def test_a_registered_directory_is_never_offered_for_analysis_again(self):
+        first = self.first_attempt()
+        self.register(first)
+        before = sorted(item.name for item in first.iterdir())
+        # Without --skip-recorded the selector still must not hand an already registered report
+        # back as a fresh candidate: a second write there would invalidate the index row.
+        code, result = self.run_json()
+        self.assertEqual((code, result["outcome"]), (0, "needs-analysis"))
+        self.assertNotEqual(Path(result["attempt"]["directory"]), first)
+        self.assertEqual(sorted(item.name for item in first.iterdir()), before)
+        self.assertEqual(retrospective_index.reports(str(self.root), issue=89)["state"], "archived")
 
     def test_changed_facts_are_not_skipped_and_get_their_own_directory(self):
         first = self.first_attempt()
@@ -694,16 +705,16 @@ class RegressionTests(AutomationCase):
     def test_a_failed_receipt_write_reports_a_partial_attempt(self):
         self.session()
         self.write_candidates(self.gh_issue(worktree=self.selector))
-        real = automation.write_new
+        real = automation._write_at
         calls = {"count": 0}
 
-        def flaky(target, value):
+        def flaky(directory_fd, name, value):
             calls["count"] += 1
             if calls["count"] == 2:
                 raise OSError(28, "No space left on device")
-            return real(target, value)
+            return real(directory_fd, name, value)
 
-        with patch.object(automation, "write_new", side_effect=flaky):
+        with patch.object(automation, "_write_at", side_effect=flaky):
             code, result = self.run_json()
         self.assertEqual((code, result["outcome"]), (3, "unavailable"))
         self.assertTrue(result["partial"])
@@ -711,6 +722,25 @@ class RegressionTests(AutomationCase):
         self.assertIsNone(result["attempt"]["record"])
         directory = Path(result["attempt"]["directory"])
         self.assertEqual(sorted(item.name for item in directory.iterdir()), [automation.FACTS])
+
+    def test_a_failing_candidate_does_not_block_the_next_hour(self):
+        second = self.workspaces / "issue-90"
+        second.mkdir()
+        self.session()
+        self.session(cwd=second, session_id="pi-90", user_text="issue #90")
+        self.write_candidates(self.gh_issue(worktree=self.selector),
+                              self.gh_issue(issue=90, worktree=SELECTOR + str(second)))
+        with patch.object(session_retrospective, "build_facts",
+                          side_effect=ValueError("facts exploded")):
+            code, failed = self.run_json()
+        self.assertEqual((code, failed["outcome"]), (3, "unavailable"))
+        self.assertEqual(failed["failed"], [89])
+        self.assertEqual(failed["probe_cursor"], 89)
+        self.assertEqual(self.attempt_directories(), [])
+        # The cursor moved past the broken candidate, so the next hour reaches the healthy one.
+        code, healthy = self.run_json()
+        self.assertEqual((code, healthy["outcome"]), (0, "needs-analysis"))
+        self.assertEqual(healthy["selected"]["issue"], 90)
 
     def test_a_residue_attempt_is_named_and_not_adopted(self):
         self.session()

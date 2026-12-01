@@ -30,8 +30,10 @@ not in the facts, it does not go in the report.
     inventing one; a registered directory that no longer verifies is `unverified`, never `none`;
     `unknown` means no step declared an archive — report that and stop, never invent a directory;
   - the attempt directory named by a `needs-analysis` result from `retrospective_automation.py`
-    (§1.1): the selector created that directory for this run and its receipt carries the directory
-    and the digest of the `issue-facts.json` in it, so it is named by a tool, not by a caller. It is
+    (§1.1): the selector created it, or found it already holding exactly these facts
+    (`attempt.reused: true`), and its receipt carries the directory and the digest of the
+    `issue-facts.json` in it, so it is named by a tool, not by a caller. A directory that already
+    holds a `report.json` or a report row is never handed back this way. It is
     *not* a delivery registration — it never appears in `index.jsonl`, and that index's four states
     answer a different question (directory + manifest).
   Do not edit the worktree, do not stage, commit, push, open or merge a PR,
@@ -73,10 +75,10 @@ answer is never yours to improve:
 
 | selector outcome | what you do |
 | --- | --- |
-| `needs-analysis` | analyse the `attempt.directory` it names — that receipt is the write authorization (§0); `attempt.facts.sha256` is the digest of the `issue-facts.json` in it, and `attempt.partial` must be `false` |
+| `needs-analysis` | analyse the `attempt.directory` it names — that receipt is the write authorization (§0); `attempt.facts.sha256` is the digest of the `issue-facts.json` in it, and `attempt.partial` must be `false`. `attempt.reused: true` means this run found those exact facts already on disk, not that the directory is stale |
 | `facts-only` | facts were written but analysis was not requested; do not analyse |
 | `skipped-recorded` | every probed candidate already carries these exact facts; write nothing (`skipped` names them, `unprobed` names what the probe budget did not reach) |
-| `unavailable` | one of four things, all of which mean write nothing: facts extraction failed (no directory exists), the review's own session was found in the facts (nothing written), a write failed after the attempt directory existed (`partial: true`), or the facts verdict itself is `unavailable` (an attempt directory exists as evidence but is not a candidate) |
+| `unavailable` | one of four things, all of which mean write nothing: a probe failed (facts extraction threw, or the review's own session was found — `failed` names the issue and the probe cursor moved past it, so the next run looks at other candidates), a write failed after the attempt directory existed (`partial: true`), or the facts verdict itself is `unavailable` (an attempt directory exists as evidence but is not a candidate) |
 | `no-candidate` | nothing qualified this hour; write nothing |
 
 That selector does **not** decide findings, does not choose the model and does not create the

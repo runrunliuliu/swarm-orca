@@ -141,13 +141,19 @@ def discover(roots, worktree, agents=AGENTS):
             discovered.append({"agent": agent, "root": root, "status": "root_missing", "files": 0})
             continue
         if agent == "agy":
-            entries, unbound = _agy_candidates(root, worktree)
+            entries, unbound, problem = _agy_candidates(root, worktree)
             paths = [path for path, _workspace in entries]
         elif agent == "pi":
-            paths, entries = _pi_candidates(root, worktree), None
+            paths, problem = _pi_candidates(root, worktree)
+            entries = None
         else:
-            paths, entries = _rollout_candidates(root, worktree), None
+            paths, problem = _rollout_candidates(root, worktree)
+            entries = None
         entry = {"agent": agent, "root": root, "status": "ok", "files": len(paths)}
+        if problem:
+            # A directory that could not be listed is not "no sessions": the unread part could hold
+            # the newest activity. The status keeps that difference visible to every consumer.
+            entry.update(status="unreadable", error=problem)
         if agent == "agy" and unbound:
             # A conversation with no workspace binding is skipped, which must not read as "no such
             # session": say how many were skipped and why.
@@ -174,8 +180,8 @@ def _agy_candidates(root, worktree):
     unbound = 0
     try:
         conversations = sorted(os.scandir(brain), key=lambda entry: entry.name)
-    except OSError:
-        return found, unbound
+    except OSError as error:
+        return found, unbound, _problem(brain, error)
     for conversation in conversations:
         if not conversation.is_dir(follow_symlinks=False):
             continue
@@ -187,7 +193,7 @@ def _agy_candidates(root, worktree):
             unbound += 1
         elif _inside(workspace, worktree):
             found.append((transcript, workspace))
-    return found, unbound
+    return found, unbound, None
 
 
 def _agy_workspaces(history):
@@ -222,14 +228,20 @@ def _pi_header_cwd(path):
     return record.get("cwd")
 
 
+def _problem(path, error):
+    """One store path that could not be listed, named the same way in every adapter."""
+    return f"{path}: {getattr(error, 'strerror', None) or error}"
+
+
 def _pi_candidates(root, worktree):
     wanted = {pi_slug(worktree)}
     inside_prefix = pi_slug(worktree)[:-2]  # sessions started in a subdirectory of the worktree
     paths = []
     try:
         entries = sorted(os.scandir(root), key=lambda entry: entry.name)
-    except OSError:
-        return []
+    except OSError as error:
+        return [], _problem(root, error)
+    problem = None
     for entry in entries:
         if not entry.is_dir(follow_symlinks=False):
             continue
@@ -237,7 +249,8 @@ def _pi_candidates(root, worktree):
             continue
         try:
             inner = sorted(os.scandir(entry.path), key=lambda item: item.name)
-        except OSError:
+        except OSError as error:
+            problem = problem or _problem(entry.path, error)
             continue
         for item in inner:
             if not item.is_file(follow_symlinks=False) or not item.name.endswith(".jsonl"):
@@ -251,15 +264,17 @@ def _pi_candidates(root, worktree):
                 if cwd is None or not _inside(cwd, worktree):
                     continue
             paths.append(item.path)
-    return paths
+    return paths, problem
 
 
 def _rollout_candidates(root, worktree):
     paths = []
-    for day in _walk_dirs(root, depth=3):
+    problems = []
+    for day in _walk_dirs(root, depth=3, problems=problems):
         try:
             entries = sorted(os.scandir(day), key=lambda entry: entry.name)
-        except OSError:
+        except OSError as error:
+            problems.append(_problem(day, error))
             continue
         for entry in entries:
             if not entry.is_file(follow_symlinks=False) or not entry.name.endswith(".jsonl"):
@@ -269,11 +284,16 @@ def _rollout_candidates(root, worktree):
             meta = _first_payload(entry.path)
             if _workspace_matches(meta, worktree):
                 paths.append(entry.path)
-    return paths
+    return paths, (problems[0] if problems else None)
 
 
-def _walk_dirs(root, depth):
-    """Yield directories up to `depth` levels below `root` (day partitions, nothing deeper)."""
+def _walk_dirs(root, depth, problems=None):
+    """Yield directories up to `depth` levels below `root` (day partitions, nothing deeper).
+
+    A directory that cannot be listed is appended to `problems` (when the caller passed a list) and
+    still yielded: the caller decides whether the unread part matters, this helper does not guess.
+    """
+    problems = problems if problems is not None else []
     level = [root]
     for _ in range(depth):
         next_level = []
@@ -283,7 +303,8 @@ def _walk_dirs(root, depth):
                     for entry in entries:
                         if entry.is_dir(follow_symlinks=False):
                             next_level.append(entry.path)
-            except OSError:
+            except OSError as error:
+                problems.append(_problem(base, error))
                 continue
         yield from sorted(level)
         level = next_level
