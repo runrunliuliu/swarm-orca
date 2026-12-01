@@ -340,9 +340,9 @@ export function setTaskRecordBindingSettlement(
   )
 }
 
-/** Every in-place growth of one binding goes through here, so a session, run or
- *  settlement write cannot slip past the bounds `grown()` enforces. */
-function replaceBinding(
+/** Every in-place growth of one binding goes through here, so a session, run,
+ *  settlement or evidence-archive write cannot slip past the bounds `grown()` enforces. */
+export function replaceBinding(
   state: TaskRecordsState,
   record: TaskRecord,
   binding: TaskWorkspaceBinding,

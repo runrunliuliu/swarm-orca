@@ -5,8 +5,10 @@ import {
   setTaskRecordBindingSettlement,
   upsertTaskRecordBinding
 } from './task-records-updates'
+import { setTaskRecordBindingEvidenceArchive } from './task-records-evidence-archive'
 import {
   EMPTY_TASK_RECORDS,
+  TASK_RECORD_EVIDENCE_ARCHIVE_SCHEMA_VERSION,
   TASK_RECORDS_MAX_BINDINGS_PER_RECORD,
   TASK_RECORDS_MAX_DOMAIN_BYTES,
   TASK_RECORDS_MAX_RECORD_BYTES,
@@ -514,5 +516,142 @@ describe('missing binding and settlement precedence (N3 / N4)', () => {
       return
     }
     expect(recovered.state.byId[TASK_ID].bindings[0].usageSettlement).toEqual(known)
+  })
+})
+
+describe('setTaskRecordBindingEvidenceArchive', () => {
+  const ID = 'repo-1::/repo/feature'
+
+  function declared(evidenceArchive: Parameters<typeof setTaskRecordBindingEvidenceArchive>[1]['evidenceArchive'], now = 200) {
+    const bound = bind(EMPTY_TASK_RECORDS)
+    expect(bound.ok).toBe(true)
+    if (!bound.ok) {
+      throw new Error('bind failed')
+    }
+    return setTaskRecordBindingEvidenceArchive(bound.state, {
+      taskId: TASK_ID,
+      worktreeId: ID,
+      hostId: 'local',
+      evidenceArchive,
+      now
+    })
+  }
+
+  it('stores a declared directory and raises the record to the generation that can read it', () => {
+    const result = declared({
+      state: 'directory',
+      path: '/archive/issue-31-fix',
+      declaredAt: 150,
+      verifiedAt: null
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) {
+      return
+    }
+    expect(result.changed).toBe(true)
+    const record = result.state.byId[TASK_ID]
+    expect(record.bindings[0].evidenceArchive).toEqual({
+      state: 'directory',
+      path: '/archive/issue-31-fix',
+      declaredAt: 150,
+      verifiedAt: null
+    })
+    // A v3 build drops the field, so the record must say it holds a newer fact.
+    expect(record.schemaVersion).toBe(TASK_RECORD_EVIDENCE_ARCHIVE_SCHEMA_VERSION)
+  })
+
+  it('treats a replay as a no-op so a repeated worktree set cannot rewrite the record', () => {
+    const first = declared({
+      state: 'directory',
+      path: '/archive/issue-31-fix',
+      declaredAt: 150,
+      verifiedAt: null
+    })
+    expect(first.ok).toBe(true)
+    if (!first.ok) {
+      return
+    }
+    const replay = setTaskRecordBindingEvidenceArchive(first.state, {
+      taskId: TASK_ID,
+      worktreeId: ID,
+      hostId: 'local',
+      evidenceArchive: {
+        state: 'directory',
+        path: '/archive/issue-31-fix',
+        declaredAt: 999,
+        verifiedAt: null
+      },
+      now: 1_000
+    })
+    expect(replay).toMatchObject({ ok: true, changed: false })
+    if (replay.ok) {
+      expect(replay.state.byId[TASK_ID].bindings[0].evidenceArchive).toMatchObject({
+        declaredAt: 150
+      })
+    }
+  })
+
+  it('replaces a corrected declaration and keeps three states distinct', () => {
+    const first = declared({ state: 'none', reason: 'no evidence produced', declaredAt: 150 })
+    expect(first.ok).toBe(true)
+    if (!first.ok) {
+      return
+    }
+    expect(first.state.byId[TASK_ID].bindings[0].evidenceArchive).toMatchObject({
+      state: 'none',
+      reason: 'no evidence produced'
+    })
+    const corrected = setTaskRecordBindingEvidenceArchive(first.state, {
+      taskId: TASK_ID,
+      worktreeId: ID,
+      hostId: 'local',
+      evidenceArchive: { state: 'directory', path: '/archive/issue-31', declaredAt: 200, verifiedAt: null },
+      now: 300
+    })
+    expect(corrected.ok).toBe(true)
+    if (corrected.ok) {
+      expect(corrected.state.byId[TASK_ID].bindings[0].evidenceArchive).toMatchObject({
+        state: 'directory',
+        path: '/archive/issue-31'
+      })
+    }
+    const cleared = setTaskRecordBindingEvidenceArchive(
+      corrected.ok ? corrected.state : EMPTY_TASK_RECORDS,
+      { taskId: TASK_ID, worktreeId: ID, hostId: 'local', evidenceArchive: null, now: 400 }
+    )
+    expect(cleared.ok).toBe(true)
+    if (cleared.ok) {
+      // Cleared is `unknown` again, which is not the same statement as a declared `none`.
+      expect(cleared.state.byId[TASK_ID].bindings[0]).not.toHaveProperty('evidenceArchive')
+      expect(cleared.state.byId[TASK_ID].bindings[0]).toHaveProperty('isArchived')
+    }
+  })
+
+  it('clears only when something was declared', () => {
+    const bound = bind(EMPTY_TASK_RECORDS)
+    expect(bound.ok).toBe(true)
+    if (!bound.ok) {
+      return
+    }
+    expect(
+      setTaskRecordBindingEvidenceArchive(bound.state, {
+        taskId: TASK_ID,
+        worktreeId: ID,
+        hostId: 'local',
+        evidenceArchive: null,
+        now: 200
+      })
+    ).toMatchObject({ ok: true, changed: false })
+  })
+
+  it('answers missing_binding instead of inventing a record', () => {
+    const result = setTaskRecordBindingEvidenceArchive(EMPTY_TASK_RECORDS, {
+      taskId: TASK_ID,
+      worktreeId: ID,
+      hostId: 'local',
+      evidenceArchive: { state: 'none', reason: 'nothing', declaredAt: 1 },
+      now: 2
+    })
+    expect(result).toMatchObject({ ok: true, changed: false, skipped: 'missing_binding' })
   })
 })

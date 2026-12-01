@@ -526,3 +526,54 @@ describe('task records archive snapshot', () => {
     expect(binding.usageSettlement).toBeUndefined()
   })
 })
+
+describe('evidence archive through the metadata write', () => {
+  const DECLARATION = {
+    state: 'directory' as const,
+    path: '/archive/issue-31',
+    declaredAt: 100,
+    verifiedAt: null
+  }
+
+  it('mirrors the declared archive onto the binding', () => {
+    const state = runtime()
+    recordTaskRecordsForWorktreeMeta(state, ID, meta())
+    expect(
+      recordTaskRecordsForWorktreeMeta(state, ID, meta({ evidenceArchive: DECLARATION }))
+    ).toBe(true)
+    const binding = taskRecordForTask(state.state.taskRecords, QUERY)?.bindings[0]
+    expect(binding?.evidenceArchive).toEqual(DECLARATION)
+    // The workspace row was not archived: the two archives stay separate statements.
+    expect(binding?.isArchived).toBe(false)
+  })
+
+  it('records an explicit absence and can clear it back to unknown', () => {
+    const state = runtime()
+    recordTaskRecordsForWorktreeMeta(state, ID, meta())
+    recordTaskRecordsForWorktreeMeta(
+      state,
+      ID,
+      meta({ evidenceArchive: { state: 'none', reason: 'no files', declaredAt: 100 } })
+    )
+    expect(taskRecordForTask(state.state.taskRecords, QUERY)?.bindings[0].evidenceArchive).toEqual({
+      state: 'none',
+      reason: 'no files',
+      declaredAt: 100
+    })
+    recordTaskRecordsForWorktreeMeta(state, ID, meta({ evidenceArchive: null }))
+    expect(
+      taskRecordForTask(state.state.taskRecords, QUERY)?.bindings[0]
+    ).not.toHaveProperty('evidenceArchive')
+  })
+
+  it('leaves the declaration alone when the metadata write says nothing about it', () => {
+    const state = runtime()
+    recordTaskRecordsForWorktreeMeta(state, ID, meta({ evidenceArchive: DECLARATION }))
+    // An unrelated metadata edit (e.g. an archived-row refresh) carries no `evidenceArchive` key:
+    // absent means "no statement", never "clear it".
+    expect(recordTaskRecordsForWorktreeMeta(state, ID, meta({ comment: 'note' }))).toBe(false)
+    expect(taskRecordForTask(state.state.taskRecords, QUERY)?.bindings[0].evidenceArchive).toEqual(
+      DECLARATION
+    )
+  })
+})

@@ -1701,6 +1701,25 @@ TaskWorkspaceBinding {
 - 别名/改名解析（`priorWorktreeIds` / `worktreeIdentityAliases`）与 GC 解耦的显式用例。
 - M2a 的旧 build round-trip 实测（§8.9-1）与 domain 体量基线（§8.9-7）。
 
+### 8.11 证据归档声明（issue #109，v4）
+
+「归档」在这里是两个东西：`worktree archive` 只写 `isArchived`（无路径、无时间、无文件），而
+证据归档目录是交付真正的产物。此前 binding 里已经存了会话 transcript 的绝对路径，却没有一个字段
+存归档目录，于是一次交付可以完整走完、归档 workspace，却从未创建目录且没有任何一步报错。
+
+| 项 | 落点 | 规则 |
+| --- | --- | --- |
+| 类型 | `shared/evidence-archive.ts` | `{ state: 'directory', path, declaredAt, verifiedAt }` 或 `{ state: 'none', reason, declaredAt }`；**字段缺席 = 没人声明过（unknown）**，不是"没有归档" |
+| 存储 | `shared/task-records-types.ts` binding 的 `evidenceArchive?` | 逐 binding；`TASK_RECORD_EVIDENCE_ARCHIVE_SCHEMA_VERSION = 4`，写入该字段即把 record 抬到 v4，旧 build 原样拒绝整个 domain 而不是重建时丢掉声明 |
+| 写点 | `meta-types.ts` 的 `WorktreeMeta.evidenceArchive` → `recordTaskRecordsForWorktreeMeta` | 与 `isArchived` 同一条元数据写入路径（`setWorktreeMeta` / `setWorktreeMetaForHost`），**没有新 RPC 写者**；`null` 是显式清除，缺席是"不表态" |
+| 入口 | `orca worktree set --worktree <sel> --archive-directory <绝对路径 \| none:<理由> \| null>` | 一个 flag 覆盖两种状态；相对路径、空理由、多行理由在 schema 与 CLI 两处都被拒 |
+| 读 | `taskRecords.get` / IPC 投影 | 声明随 binding 返回；归档目录是否真的还在由读取方自己 `stat`，写者只记声明（`verifiedAt` 由核验方写，声明写入时为 `null`） |
+| 加载 | `task-records-normalize.ts` | 读不懂的声明被丢弃并计入 `discarded.fields`，不回退成 `unknown`：两者答案不同 |
+
+已知未做（不在本切片）：`history-task` 导出与工作台 UI 还没有展示该字段（读取面是 `taskRecords.get`）；
+`swarm/skills/worktree-delivery` 的归档目录工具仍需在收尾时调用 `worktree set --archive-directory` 把声明写进来，
+两侧写成同一个值，不一致时按冲突报告而不是各信一份。
+
 评审回执：codex-ark 对修复前版本（分支第一个提交 `c7d77fbd`，修复后已 amend）的只读评审原文见
 [review-codex-ark-issue-36.md](review-codex-ark-issue-36.md)（结论"需要返工"）。已修的处理：
 

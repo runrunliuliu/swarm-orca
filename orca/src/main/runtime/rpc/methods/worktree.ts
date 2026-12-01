@@ -167,6 +167,7 @@ export const WORKTREE_METHODS = [
         linkedWorkItem: params.linkedWorkItem,
         linkedTaskSourceContext: params.linkedTaskSourceContext,
         comment: params.comment,
+        evidenceArchive: params.evidenceArchive,
         isArchived: params.isArchived,
         isUnread: params.isUnread,
         isPinned: params.isPinned,

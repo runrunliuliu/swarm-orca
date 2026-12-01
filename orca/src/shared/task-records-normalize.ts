@@ -28,6 +28,7 @@ import {
   normalizeSessionRows
 } from './task-records-runs-normalize'
 import { normalizeExecutionHostId } from './execution-host'
+import { normalizeEvidenceArchive, type EvidenceArchive } from './evidence-archive'
 import { normalizeTaskProviderIdentity } from './task-provider-identity'
 
 /**
@@ -190,6 +191,15 @@ function normalizeBindings(
     const settlement = normalizeSettlement(entry.usageSettlement)
     const runs = entry.runs === undefined ? undefined : normalizeRunRows(entry.runs, discarded)
     const gaps = entry.gaps === undefined ? undefined : normalizeGapRows(entry.gaps, discarded)
+    // A declaration this build cannot read is dropped and counted, never defaulted to `unknown`:
+    // "unreadable" and "nobody declared anything" are different answers to the same question.
+    let evidenceArchive: EvidenceArchive | undefined
+    if (entry.evidenceArchive !== undefined) {
+      evidenceArchive = normalizeEvidenceArchive(entry.evidenceArchive) ?? undefined
+      if (evidenceArchive === undefined) {
+        discarded.fields += 1
+      }
+    }
     const binding: TaskWorkspaceBinding = {
       worktreeId,
       repoId,
@@ -208,7 +218,8 @@ function normalizeBindings(
       // same statement as "the snapshot writer looked and stored none".
       ...(runs === undefined ? {} : { runs }),
       ...(gaps === undefined ? {} : { gaps }),
-      ...(settlement ? { usageSettlement: settlement } : {})
+      ...(settlement ? { usageSettlement: settlement } : {}),
+      ...(evidenceArchive === undefined ? {} : { evidenceArchive })
     }
     bindings.push(withPreservedFields(binding, entry, KNOWN_BINDING_FIELDS))
   }

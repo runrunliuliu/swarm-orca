@@ -43,6 +43,7 @@ import {
   resolveCreateParentSelector
 } from './worktree-create-parent-selector'
 import { getOptionalLinearIssueLinkFlag } from './worktree-linear-issue-link'
+import { parseArchiveDirectoryFlag } from './worktree-archive-directory'
 import { printCreatedWorktree } from './worktree-create-agent-startup'
 
 function assertParentWorktreeFlagsCompatible(flags: Map<string, string | boolean>): void {
@@ -266,15 +267,13 @@ export const WORKTREE_HANDLERS: Record<string, CommandHandler> = {
   },
   'worktree set': async ({ flags, client, cwd, json }) => {
     assertParentWorktreeFlagsCompatible(flags)
-    const linearIssueLink = getOptionalLinearIssueLinkFlag(flags, 'linear-issue', {
-      allowNull: true
-    })
     const result = await client.call<{ worktree: RuntimeWorktreeRecord }>('worktree.set', {
       worktree: await getRequiredWorktreeSelector(flags, 'worktree', cwd, client),
       displayName: getOptionalStringFlag(flags, 'display-name'),
       linkedIssue: getOptionalNullableNumberFlag(flags, 'issue'),
-      ...linearIssueLink,
+      ...getOptionalLinearIssueLinkFlag(flags, 'linear-issue', { allowNull: true }),
       comment: getOptionalStringFlag(flags, 'comment'),
+      evidenceArchive: parseArchiveDirectoryFlag(getOptionalStringFlag(flags, 'archive-directory')),
       workspaceStatus: getOptionalStringFlag(flags, 'workspace-status'),
       parentWorktree: await getOptionalWorktreeSelector(flags, 'parent-worktree', cwd, client),
       noParent: flags.get('no-parent') === true

@@ -7,6 +7,7 @@ import {
 } from './task-records-updates'
 import {
   EMPTY_TASK_RECORDS,
+  TASK_RECORD_LIVE_OBSERVATION_SCHEMA_VERSION,
   TASK_RECORD_RUNS_SCHEMA_VERSION,
   TASK_RECORD_SCHEMA_VERSION,
   TASK_RECORDS_MAX_RUNS_PER_BINDING,
@@ -870,8 +871,10 @@ describe('schema version of a written record', () => {
     }
     // A v2 build can read `runs` but not this source value, and would rebuild the
     // record without the row; the version is what makes it refuse the domain
-    // verbatim instead (issue #53 follow-up).
-    expect(live.state.byId[TASK_ID].schemaVersion).toBe(TASK_RECORD_SCHEMA_VERSION)
+    // verbatim instead (issue #53 follow-up). It is the v3 constant, not the current
+    // ceiling: stamping a v3 fact as v4 would make a v3 build refuse a record it can
+    // otherwise read.
+    expect(live.state.byId[TASK_ID].schemaVersion).toBe(TASK_RECORD_LIVE_OBSERVATION_SCHEMA_VERSION)
   })
 
   it('keeps a v2 record at 2 when it stores a v2 row after the v3 bump', () => {

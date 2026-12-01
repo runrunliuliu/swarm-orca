@@ -40,7 +40,8 @@ export const KNOWN_BINDING_FIELDS = [
   'sessions',
   'runs',
   'gaps',
-  'usageSettlement'
+  'usageSettlement',
+  'evidenceArchive'
 ] as const
 
 export function withPreservedFields<T extends object>(
