@@ -46,6 +46,39 @@ GLOB_DIAGNOSTIC = re.compile(
     r"^(?:zsh|\(eval\)):(?:\d+:)?[ \t]+"
     r"(?P<marker>no matches found|nomatch: no match):[ \t]+\S[^\n]*$", re.MULTILINE)
 
+# A dispatched Worker's brief is not in its user text: the launch preamble names only the expected
+# task and dispatch ids, and the body arrives through `orca orchestration check`. That output is the
+# only place an intent reference exists for such a session, so it is kept - bounded, and with the
+# truncation recorded, because a brief we only half read must not read as "this issue is absent".
+# A check that names a target (`--run`, `--terminal`) reads someone *else's* inbox - the shape a
+# coordinator polling workers writes - so it is not this session's task statement.
+DISPATCH_CHECK = re.compile(r"\borchestration\s+check\b")
+DISPATCH_ADDRESSED = re.compile(r"--(?:run|terminal|dispatch|handle|to)[\s=]|run-use")
+DISPATCH_TEXT_LIMIT = 200_000
+
+
+def _dispatch_check(command):
+    if not isinstance(command, str) or not DISPATCH_CHECK.search(command):
+        return False
+    return not DISPATCH_ADDRESSED.search(command)
+
+
+def _keep_dispatch_text(session, line, text):
+    """Keep one `orchestration check` output as intent evidence, never more than the budget."""
+    if not isinstance(text, str):
+        # Unreadable output is a brief we could not read, not a session that names no issue.
+        session["dispatch_text_truncated"] = True
+        return
+    kept = session.setdefault("dispatch_text", [])
+    budget = DISPATCH_TEXT_LIMIT - sum(len(entry["text"]) for entry in kept)
+    if budget <= 0:
+        session["dispatch_text_truncated"] = True
+        return
+    body = text[:budget]
+    if len(body) < len(text):
+        session["dispatch_text_truncated"] = True
+    kept.append({"line": line, "text": body})
+
 
 def _glob_rejection(text, line, call, timestamp, next_record):
     """Positive output evidence only; no marker is unknown, not proof a check ran.
@@ -138,6 +171,8 @@ def parse_pi(path, issue=None):
                     if entry["call_id"] == (call.get("toolCallId") or message.get("toolCallId")):
                         entry["exit_code"] = code
                         entry["ok"] = None if code is None else code == 0
+                        if _dispatch_check(entry.get("command")):
+                            _keep_dispatch_text(session, index, output)
                         if rejection := _glob_rejection(
                                 texts, index, entry, record.get("timestamp"),
                                 records[record_position + 1] if record_position + 1 < len(records) else None):
@@ -364,6 +399,9 @@ def parse_codex_rollout(path, agent, issue=None):
             if calls and (payload.get("call_id") or payload.get("id")):
                 for call in reversed(calls):
                     if call["call_id"] == (payload.get("call_id") or payload.get("id")):
+                        if _dispatch_check(call.get("command")):
+                            _keep_dispatch_text(session, index,
+                                                " ".join(texts) if isinstance(texts, list) else output)
                         if rejection := _glob_rejection(
                                 texts, index, call, record.get("timestamp"),
                                 records[record_position + 1] if record_position + 1 < len(records) else None):
@@ -422,6 +460,8 @@ def _finish(session, issue=None):
     session.setdefault("first_edit_call", None)
     session.setdefault("calls_before_first_edit", None)
     session.setdefault("user_text", "")
+    session.setdefault("dispatch_text", [])
+    session.setdefault("dispatch_text_truncated", False)
     session.setdefault("last_at", None)
     session.setdefault("first_at", None)
     session.setdefault("intent_match", None)  # the orchestrator decides intent, after parsing

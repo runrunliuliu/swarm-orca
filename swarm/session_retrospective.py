@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 
 # Re-exported so callers (tests, docs, `python3 session_retrospective.py`) have one entry point.
@@ -31,8 +32,8 @@ from session_taxonomy import classify_tool
 
 # Kept importable from this module: older callers and the tests reach for these names here.
 __all__ = ["AGENTS", "CONTRACTS", "anomaly_pointers", "build_facts", "classify_tool", "discover",
-           "file_sha256", "intent_matches", "main", "parse_codex_rollout", "parse_pi", "pi_slug",
-           "prefix_sha256"]
+           "dispatch_identity", "file_sha256", "intent_matches", "issue_refs", "main",
+           "parse_codex_rollout", "parse_pi", "pi_slug", "prefix_sha256", "resolve_intent"]
 
 
 SCHEMA_VERSION = 1
@@ -237,16 +238,116 @@ def _workspace_matches(meta, worktree):
 
 
 # --- intent ------------------------------------------------------------------------------
-def intent_matches(session, issue):
-    """Does the user-side text of this session name the issue it is supposed to belong to?"""
-    if not issue:
-        return None
+#: A Worker transcript starts either with the launch preamble (its brief stays in the durable
+#: Dispatch inbox) or with the pasted dispatch body (the brief is the user text). Both name ids, and
+#: only the body carries the brief - which is why "the user text names no issue" is not evidence
+#: that a Worker belongs elsewhere.
+WORKER_LAUNCH = "You are a newly launched Orca Worker"
+WORKER_BODY = "You are a dispatched worker"
+EXPECTED_IDS = re.compile(r"Expected Task:\s*(?P<task>\S+?);\s*expected Dispatch:\s*(?P<dispatch>[^\s.]+)")
+TASK_ID = re.compile(r"Your task ID is:\s*(?P<task>\S+)")
+ISSUE_REF = re.compile(r"(?:#|issues/|issue-|issue )(\d+)(?!\d)")
+
+
+def issue_refs(text):
+    """Every issue number a piece of text names, in order, so two channels can be compared."""
+    return sorted({match.group(1) for match in ISSUE_REF.finditer(text or "")}, key=int)
+
+
+def dispatch_identity(session):
+    """The task/dispatch ids a Worker transcript states, or None when it is not a Worker session.
+
+    `statement_at` is where the session's own task statement begins: the injected instructions a
+    harness prepends (AGENTS.md, environment context) come first and are not this session's brief.
+    """
     text = session.get("user_text") or ""
-    if not text:
+    markers = [index for index in (text.find(WORKER_LAUNCH), text.find(WORKER_BODY)) if index >= 0]
+    if not markers:
         return None
-    number = str(issue).lstrip("#")
-    patterns = (f"#{number}", f"issues/{number}", f"issue {number}", f"issue-{number}")
-    return any(pattern in text for pattern in patterns)
+    identity = {"task": None, "dispatch": None, "statement_at": min(markers)}
+    match = EXPECTED_IDS.search(text)
+    if match:
+        identity.update(task=match.group("task"), dispatch=match.group("dispatch"))
+    elif match := TASK_ID.search(text):
+        identity["task"] = match.group("task")
+    return identity
+
+
+def resolve_intent(session, issue, bindings=None):
+    """Who does this session belong to, and what says so.
+
+    ``match`` is three-valued. ``None`` means *no evidence either way* - a dispatched Worker whose
+    inbox was never read is unverified, not a mismatch; folding that into ``False`` drops a real
+    session from every statistic while looking like a clean exclusion.
+
+    ``source`` names the channel: ``user_text``, ``dispatch`` (an explicit binding or the Dispatch
+    inbox text) or ``unknown``.
+
+    Admittance comes from any positive channel; a negative is only taken from a channel that states
+    the session's own task, so polling elsewhere in the same session cannot exclude it.
+    """
+    result = {"match": None, "source": "unknown", "issues": [], "dispatched": False}
+    identity = dispatch_identity(session)
+    if identity:
+        result.update(dispatched=True, task_id=identity["task"], dispatch_id=identity["dispatch"])
+    if not issue:
+        # No target, no judgement: the same rule the plain path always had.
+        return result
+    target = str(issue).lstrip("#")
+    if not identity:
+        text = session.get("user_text") or ""
+        if not text:
+            return result
+        refs = issue_refs(text)
+        return {**result, "match": target in refs, "source": "user_text", "issues": refs}
+    bound = _bound_issue(identity, bindings)
+    if bound is not None:
+        refs = _binding_refs(bound)
+        return {**result, "match": target in refs, "source": "dispatch", "issues": refs}
+    # A pasted dispatch body is this session's own task statement, so it decides before other inbox
+    # text does: a Worker whose body names the issue stays admitted even when the same session also
+    # polled a different terminal's inbox.
+    statement_refs = issue_refs((session.get("user_text") or "")[identity["statement_at"]:])
+    if target in statement_refs:
+        return {**result, "match": True, "source": "user_text", "issues": statement_refs}
+    inbox_refs = sorted({number for entry in session.get("dispatch_text") or []
+                         for number in issue_refs(entry.get("text"))}, key=int)
+    if target in inbox_refs:
+        return {**result, "match": True, "source": "dispatch", "issues": inbox_refs}
+    # No positive evidence left: a mismatch needs an authoritative negative, and half a brief is not
+    # one - if the text was cut off, the issue may be in the part we could not read.
+    if statement_refs:
+        return {**result, "match": False, "source": "user_text", "issues": statement_refs}
+    if inbox_refs and not session.get("dispatch_text_truncated"):
+        return {**result, "match": False, "source": "dispatch", "issues": inbox_refs}
+    return {**result, "issues": inbox_refs}
+
+
+def _bound_issue(identity, bindings):
+    """The issue an explicit dispatch/task binding names, or None. Never guessed from paths."""
+    for key in (identity.get("dispatch"), identity.get("task")):
+        if key and bindings and key in bindings:
+            return bindings[key]
+    return None
+
+
+def _binding_refs(bound):
+    """Issue numbers a binding names.
+
+    The binding value is an issue by construction, so a bare number counts too: the documented
+    ``--dispatch-binding ctx_x=89`` must not fall through to ``issue_refs`` (which only matches
+    ``#89`` / ``issues/89``) and silently exclude the Worker it was meant to admit.
+    """
+    refs = issue_refs(bound)
+    if refs:
+        return refs
+    bare = str(bound).strip().lstrip("#")
+    return [bare] if bare.isdigit() else []
+
+
+def intent_matches(session, issue, bindings=None):
+    """Does this session belong to `issue`? True, False, or None when nothing decides it."""
+    return resolve_intent(session, issue, bindings)["match"]
 
 def anomaly_pointers(sessions, thresholds=None):
     """Emit evidence pointers for the slices a reviewer should read, never a conclusion."""
@@ -438,7 +539,8 @@ def _first_line_after(path, moment):
             return index, stamp
     return None
 
-def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None, strict_intent=True):
+def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None, strict_intent=True,
+                dispatch_bindings=None):
     roots = roots or default_roots()
     candidates, discovered = discover(roots, worktree, agents)
     sessions, gaps = [], []
@@ -461,13 +563,26 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
         sessions.append(session)
     included, excluded = [], []
     for session in sessions:
-        matched = intent_matches(session, issue)
-        session["intent_match"] = matched
-        if strict_intent and issue and matched is False:
+        intent = resolve_intent(session, issue, dispatch_bindings)
+        session["intent_match"] = intent["match"]
+        session["intent_source"] = intent["source"]
+        if strict_intent and issue and intent["match"] is False:
             excluded.append({"agent": session["agent"], "path": session["path"],
                              "session_id": session.get("session_id"),
-                             "reason": "intent_mismatch"})
+                             "reason": "intent_mismatch", "intent_source": intent["source"],
+                             "issue_refs": intent["issues"]})
             continue
+        if issue and intent["match"] is None and intent["dispatched"]:
+            # Neither counted as this issue nor silently dropped: say what is missing, and name the ids
+            # a caller can bind explicitly.
+            gaps.append({"kind": "intent_unverified", "agent": session["agent"],
+                         "path": session["path"], "session_id": session.get("session_id"),
+                         "task_id": intent.get("task_id"),
+                         "dispatch_id": intent.get("dispatch_id"),
+                         "detail": ("dispatched Worker whose Dispatch inbox text names no issue; "
+                                    "bind it with --dispatch-binding <dispatch-or-task-id>=<issue>"
+                                    + (" (inbox text exceeded the read budget)"
+                                       if session.get("dispatch_text_truncated") else ""))})
         included.append(session)
     for session in included:
         for gap in session.get("gaps") or []:
@@ -494,7 +609,8 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
             "sessions": [{"agent": s["agent"], "session_id": s.get("session_id"),
                           "thread_source": s.get("thread_source"), "path": s["path"],
                           "sha256": s.get("sha256"), "bytes": s.get("bytes"),
-                          "intent_match": s.get("intent_match")} for s in included],
+                          "intent_match": s.get("intent_match"),
+                          "intent_source": s.get("intent_source")} for s in included],
         },
         "summary_metrics": _summary(included),
         "token_usage_groups": tokens,
@@ -623,6 +739,7 @@ def _public_session(session):
         "first_at": session.get("first_at"),
         "last_at": session.get("last_at"),
         "intent_match": session.get("intent_match"),
+        "intent_source": session.get("intent_source"),
         "turns": session.get("turns") or [],
         "tool_calls_by_kind": session.get("tool_calls_by_kind") or {},
         "first_edit_call": session.get("first_edit_call"),
@@ -639,6 +756,8 @@ def main(argv=None):
     parser.add_argument("--root", action="append", default=[], metavar="AGENT=PATH",
                         help="override a store root (repeatable)")
     parser.add_argument("--agents", default=",".join(AGENTS))
+    parser.add_argument("--dispatch-binding", action="append", default=[], metavar="ID=ISSUE",
+                        help="bind a dispatched Worker's dispatch or task id to an issue (repeatable)")
     parser.add_argument("--out", default=None)
     parser.add_argument("--explain", action="store_true")
     args = parser.parse_args(argv)
@@ -655,8 +774,15 @@ def main(argv=None):
     unknown = [agent for agent in agents if agent not in CONTRACTS]
     if unknown:
         return _usage_error(f"unsupported agent(s): {', '.join(unknown)}")
+    bindings = {}
+    for item in args.dispatch_binding:
+        key, _, value = item.partition("=")
+        if not key.strip() or not value.strip():
+            return _usage_error(f"--dispatch-binding expects ID=ISSUE, got {item!r}")
+        bindings[key.strip()] = value.strip()
 
-    facts = build_facts(args.worktree, issue=args.issue, roots=roots, agents=agents)
+    facts = build_facts(args.worktree, issue=args.issue, roots=roots, agents=agents,
+                        dispatch_bindings=bindings or None)
     text = json.dumps(facts, ensure_ascii=False, indent=2, sort_keys=True)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as sink:

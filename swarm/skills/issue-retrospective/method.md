@@ -64,8 +64,8 @@
 
 ### 2.9 轨迹可信度
 - **看什么**：读 `completeness.verdict`、`completeness.gaps`、`completeness.excluded_sessions` 及单模式是否存在 Run 账本。
-- **怎么判**：`verdict` 为 `partial` 或 `gaps` 非空（如 `open_turn`、`malformed_line`、缺会话存储），即判定总量指标仅为下界（漏 1 个会话即可掩盖主要耗时，`0` 容忍软化为 `complete`）。
-- **别误判**：`excluded_sessions` 按路径或时间窗剔除同机无关议题会话，属于正常过滤，不等于本任务漏采。
+- **怎么判**：`verdict` 为 `partial` 或 `gaps` 非空（如 `open_turn`、`malformed_line`、`intent_unverified`、缺会话存储），即判定总量指标仅为下界（漏 1 个会话即可掩盖主要耗时，`0` 容忍软化为 `complete`）。
+- **别误判**：`excluded_sessions` 按路径或时间窗剔除同机无关议题会话，属于正常过滤，不等于本任务漏采；排除条目的 `intent_source` / `issue_refs` 说明它是按哪条证据判定的。`intent_unverified` 是**覆盖缺口**而不是排除：dispatched Worker 的 brief 没能读到或绑定，该会话 `intent_match: null` 留在 `sessions` 里，需要补 `--dispatch-binding <dispatch-or-task-id>=<issue>` 或人工核对，不能当成「不属于本议题」。
 - **对应 category**：缺口原样抄入 `## 2. Completeness` 与 `## 5. Gaps`；仅当采集链路本身有可定位漏记缺陷时，额外立 `system_defect` / `observability_gap`。
 
 ### 2.10 授权与交接来源
