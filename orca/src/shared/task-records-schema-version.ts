@@ -1,4 +1,5 @@
 import {
+  TASK_RECORD_EVIDENCE_ARCHIVE_SCHEMA_VERSION,
   TASK_RECORD_RUNS_SCHEMA_VERSION,
   TASK_RECORD_SCHEMA_VERSION,
   type TaskWorkspaceBinding
@@ -14,11 +15,13 @@ import {
  * must make an older build refuse the domain verbatim instead of rebuilding the
  * record without the rows it cannot read.
  *
- * Two generations are recognised, each by the channels that arrived with it:
+ * Three generations are recognised, each by the channels that arrived with it:
  * - `TASK_RECORD_RUNS_SCHEMA_VERSION` (v2): `runs` / `gaps` exist, or a session
  *   row carries any of the snapshot fields.
  * - `TASK_RECORD_SCHEMA_VERSION` (v3): a stored run says it was observed while it
  *   ran (`source: 'live-observation'`), a value a v2 build would drop.
+ * - `TASK_RECORD_EVIDENCE_ARCHIVE_SCHEMA_VERSION` (v4): the binding carries the
+ *   delivery's declared evidence archive (issue #109), a field a v3 build drops.
  */
 
 /** True when the binding now holds something a build that only knows v1 could
@@ -61,6 +64,9 @@ export function taskRecordSchemaVersionForBinding(
   binding: TaskWorkspaceBinding,
   storedVersion: number
 ): number {
+  if (binding.evidenceArchive !== undefined) {
+    return Math.max(storedVersion, TASK_RECORD_EVIDENCE_ARCHIVE_SCHEMA_VERSION)
+  }
   if (carriesLiveObservationFacts(binding)) {
     return Math.max(storedVersion, TASK_RECORD_SCHEMA_VERSION)
   }

@@ -318,3 +318,40 @@ describe('session claim keys', () => {
     ).toBe('session_id:abc')
   })
 })
+
+describe('evidence archive declarations on a binding', () => {
+  function withArchive(evidenceArchive: unknown) {
+    const base = record()
+    return {
+      recordsVersion: TASK_RECORDS_VERSION,
+      byId: {
+        [base.taskId]: {
+          ...base,
+          bindings: [{ ...base.bindings[0], evidenceArchive }]
+        }
+      }
+    }
+  }
+
+  it('keeps both declared states across a load', () => {
+    for (const declaration of [
+      { state: 'directory', path: '/archive/issue-31', declaredAt: 5, verifiedAt: null },
+      { state: 'none', reason: 'no evidence files produced', declaredAt: 6 }
+    ]) {
+      const { state } = normalizeTaskRecords(withArchive(declaration))
+      expect(state.byId['task:github:repo-1:issue:31'].bindings[0].evidenceArchive).toEqual(
+        declaration
+      )
+    }
+  })
+
+  it('drops a declaration it cannot read and counts it, instead of calling it unknown', () => {
+    // Why the count: "unreadable" and "nobody declared anything" are different answers, and the
+    // load boundary must not silently turn the first into the second.
+    const { state, discarded } = normalizeTaskRecords(withArchive({ state: 'directory', path: 'rel' }))
+    expect(state.byId['task:github:repo-1:issue:31'].bindings[0]).not.toHaveProperty(
+      'evidenceArchive'
+    )
+    expect(discarded.fields).toBe(1)
+  })
+})

@@ -247,6 +247,100 @@ describe('orca cli worktree awareness', () => {
     })
   })
 
+  it('passes the declared evidence archive through worktree.set', async () => {
+    queueFixtures(
+      callMock,
+      okFixture('req_archive', {
+        worktree: {
+          ...buildWorktree('/tmp/repo/child', 'feature/child'),
+          comment: 'delivered'
+        }
+      })
+    )
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+
+    await main(
+      [
+        'worktree',
+        'set',
+        '--worktree',
+        'id:repo::/tmp/repo/child',
+        '--archive-directory',
+        '/archive/issue-42-fix',
+        '--json'
+      ],
+      '/tmp/repo'
+    )
+
+    expect(callMock).toHaveBeenCalledWith(
+      'worktree.set',
+      expect.objectContaining({
+        evidenceArchive: {
+          state: 'directory',
+          path: '/archive/issue-42-fix',
+          declaredAt: expect.any(Number),
+          verifiedAt: null
+        }
+      })
+    )
+  })
+
+  it('spells a declared absence and a clear, and refuses a relative archive path', async () => {
+    queueFixtures(
+      callMock,
+      okFixture('req_archive_none', {
+        worktree: { ...buildWorktree('/tmp/repo/child', 'feature/child'), comment: '' }
+      })
+    )
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+
+    await main(
+      [
+        'worktree',
+        'set',
+        '--worktree',
+        'id:repo::/tmp/repo/child',
+        '--archive-directory',
+        'none:no evidence files produced',
+        '--json'
+      ],
+      '/tmp/repo'
+    )
+    expect(callMock).toHaveBeenLastCalledWith(
+      'worktree.set',
+      expect.objectContaining({
+        evidenceArchive: {
+          state: 'none',
+          reason: 'no evidence files produced',
+          declaredAt: expect.any(Number)
+        }
+      })
+    )
+
+    callMock.mockClear()
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const priorExitCode = process.exitCode
+    await main(
+      [
+        'worktree',
+        'set',
+        '--worktree',
+        'id:repo::/tmp/repo/child',
+        '--archive-directory',
+        'archive/issue-42-fix',
+        '--json'
+      ],
+      '/tmp/repo'
+    )
+    expect(callMock).not.toHaveBeenCalled()
+    expect([...logSpy.mock.calls, ...errSpy.mock.calls].flat().join('\n')).toContain(
+      'absolute'
+    )
+    expect(process.exitCode).toBe(1)
+    process.exitCode = priorExitCode
+  })
+
   it('passes Linear URL metadata through worktree.set', async () => {
     queueFixtures(
       callMock,

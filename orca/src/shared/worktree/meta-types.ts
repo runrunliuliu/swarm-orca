@@ -13,6 +13,7 @@ import type {
 import type { TuiAgent } from '../tui-agent'
 import type { OrcaWorkspaceLayout } from '../global-settings-types'
 import type { DiffComment, MobileDiffReviewState } from '../diff-comment-types'
+import type { EvidenceArchive } from '../evidence-archive'
 import type { SparseTaskWorkspaceBinding } from './sparse-task-binding'
 
 // ─── Worktree metadata (persisted user-authored fields only) ─────────
@@ -102,4 +103,9 @@ export type WorktreeMeta = {
   automationProvenance?: AutomationWorkspaceProvenance
   /** System-owned provenance for workspaces created via `orca worktree create`. */
   cliProvenance?: CliWorkspaceProvenance
+  /** The evidence archive this task's delivery declared (issue #109). Absent means nobody
+   *  declared anything; `state: 'none'` is the explicit "this delivery has no evidence archive".
+   *  `null` is the explicit clear, so a `worktree set` can return the task to `unknown`.
+   *  Distinct from `isArchived`, which records only that the workspace row was put away. */
+  evidenceArchive?: EvidenceArchive | null
 }

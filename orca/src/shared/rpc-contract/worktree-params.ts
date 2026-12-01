@@ -126,6 +126,25 @@ export function assertLinkedWorkItemSourceContextMatch(
   }
 }
 
+/** The delivery's declared evidence archive (issue #109). `state: 'none'` is the explicit "this
+ *  delivery has no archive", not an empty path; the caller supplies `declaredAt` because it is the
+ *  moment the delivery made the claim, and a server clock would rewrite it on every replay. */
+const EvidenceArchiveDeclaration = z.discriminatedUnion('state', [
+  z.object({
+    state: z.literal('directory'),
+    path: z.string().min(2).refine((value) => value.startsWith('/'), {
+      message: 'Evidence archive path must be absolute'
+    }),
+    declaredAt: z.number().finite(),
+    verifiedAt: z.number().finite().nullable().optional()
+  }),
+  z.object({
+    state: z.literal('none'),
+    reason: z.string().min(1).max(200),
+    declaredAt: z.number().finite()
+  })
+])
+
 export const WorktreeSet = WorktreeSelector.extend({
   // Why: '' is the blanking contract — "fall back to the branch/folder name".
   // OptionalString coerced it to undefined, so on remote/SSH hosts clearing the
@@ -134,6 +153,9 @@ export const WorktreeSet = WorktreeSelector.extend({
   // Why: empty comments are meaningful metadata updates, so use the plain
   // string parser instead of OptionalString's empty-as-undefined behavior.
   comment: OptionalPlainString,
+  // Why nullable: `null` is the explicit clear back to "nobody declared anything"; omitting the
+  // field would be indistinguishable from leaving an existing declaration untouched.
+  evidenceArchive: EvidenceArchiveDeclaration.nullable().optional(),
   linkedIssue: TriStateLinkedIssue,
   linkedPR: TriStateLinkedIssue,
   suppressedGitHubPR: z.number().int().positive().nullable().optional(),

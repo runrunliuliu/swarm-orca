@@ -163,6 +163,25 @@ Update after a repro, fix, validation, handoff, or blocker. Keep it short and cu
 
 Card status uses `--workspace-status <id>`; defaults are `todo`, `in-progress`, `in-review`, `completed`.
 
+## Evidence Archive
+
+`worktree archive` only hides the workspace row; it records no path, no time and no file. Record the
+evidence archive the delivery actually wrote separately, and say so explicitly when there is none:
+
+```text
+ORCA worktree set --worktree active --archive-directory /archive/issue-42-fix --json
+ORCA worktree set --worktree active --archive-directory "none:no evidence files produced" --json
+ORCA worktree set --worktree active --archive-directory null --json
+```
+
+- An absolute directory names the evidence archive the delivery wrote: the report and its files, not
+  the workspace. Orca records it; it does not check that the directory exists.
+- `none:<reason>` is the explicit "this delivery has no evidence archive". An empty field is not a
+  declaration, and neither is a silent omission.
+- `null` clears a recorded declaration back to unknown.
+- The declaration is copied into the task record, so it outlives archiving or removing the
+  workspace — that is where "where is the archive of issue N" is answered.
+
 ## Terminals
 
 Common commands:

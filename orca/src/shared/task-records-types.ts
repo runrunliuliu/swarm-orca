@@ -2,6 +2,7 @@ import type { AgentType } from './agent-status-types'
 import type { AgentJournalTurnOutcome } from './agent-turn-outcome'
 import type { AutomationRunUsageUnavailableReason } from './automations-types'
 import type { ExecutionHostId } from './execution-host'
+import type { EvidenceArchive } from './evidence-archive'
 import type { TaskProviderIdentity } from './task-provider-identity'
 import type { TaskProvider } from './task-providers'
 
@@ -39,13 +40,18 @@ export const TASK_RECORDS_VERSION = 1
  *  older record keeps its version on load, and only a write that actually
  *  stores a fact of that generation raises it (see the writers in
  *  `task-records-updates.ts`). */
-export const TASK_RECORD_SCHEMA_VERSION = 3
+export const TASK_RECORD_SCHEMA_VERSION = 4
 /** The generation that added `runs` / `gaps` and the sessions' snapshot fields.
  *  Named separately because a record this build *creates* holds no run yet: it
  *  starts at this version and is raised to `TASK_RECORD_SCHEMA_VERSION` only by
  *  a write that stores a v3 fact. Creating every new record at v3 would make a
  *  downgrade lose the history of tasks that never used the new channel. */
 export const TASK_RECORD_RUNS_SCHEMA_VERSION = 2
+/** The generation that added the delivery's declared evidence archive (issue #109):
+ *  a v3 build cannot read it and would drop the field, so a write that stores one
+ *  raises the record to this version and an older build then refuses the domain
+ *  verbatim instead of rebuilding it without the declaration. */
+export const TASK_RECORD_EVIDENCE_ARCHIVE_SCHEMA_VERSION = 4
 
 /** Bounds (development plan §M2b A). A refusal is an error, never a truncation. */
 export const TASK_RECORDS_MAX_BINDINGS_PER_RECORD = 64
@@ -328,6 +334,10 @@ export type TaskWorkspaceBinding = {
    *  could write a run for. */
   gaps?: TaskRecordGap[]
   usageSettlement?: TaskUsageSettlement
+  /** v4. The evidence archive this task's delivery declared (issue #109): absent is "nobody
+   *  declared anything", `state: 'none'` is a declared absence with its reason. It is a
+   *  declaration, not a measurement — a reader that claims the directory exists checks it. */
+  evidenceArchive?: EvidenceArchive
 }
 
 export type TaskRecordIntent = {

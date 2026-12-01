@@ -14,6 +14,7 @@ import {
   upsertTaskRecordBinding,
   type TaskRecordsWriteResult
 } from '../../../shared/task-records-updates'
+import { setTaskRecordBindingEvidenceArchive } from '../../../shared/task-records-evidence-archive'
 import type {
   TaskRecord,
   TaskRecordsRemovalSnapshot,
@@ -90,7 +91,8 @@ function snapshotRetryKey(taskId: string, worktreeId: string, hostId: ExecutionH
 export function recordTaskRecordsForWorktreeMeta(
   runtime: TaskRecordsRuntime,
   worktreeId: string,
-  meta: Pick<WorktreeMeta, 'isArchived'> & Parameters<typeof taskRecordLinksForWorktree>[1],
+  meta: Pick<WorktreeMeta, 'isArchived' | 'evidenceArchive'> &
+    Parameters<typeof taskRecordLinksForWorktree>[1],
   /** Needed only to persist the asynchronous half of the archive snapshot; a
    *  caller that passes none still records the synchronous snapshot, it just cannot
    *  follow it up (see `archiveLookupPlan`). */
@@ -149,9 +151,21 @@ export function recordTaskRecordsForWorktreeMeta(
       reportRefusal('record binding', worktreeId, result)
       continue
     }
-    const beforeSnapshot = result.state
     current = result.state
     changed = changed || result.changed
+    // The declared archive lands on this one metadata write (issue #109), like `isArchived`.
+    if (meta.evidenceArchive !== undefined) {
+      const declared = setTaskRecordBindingEvidenceArchive(current, {
+        taskId, worktreeId, hostId: link.hostId, evidenceArchive: meta.evidenceArchive, now
+      })
+      if (!declared.ok) {
+        reportRefusal('record evidence archive', worktreeId, declared)
+        continue
+      }
+      current = declared.state
+      changed = changed || declared.changed
+    }
+    const beforeSnapshot = current
     // A no-op refresh (`changed: false`) is an archive of an already-archived row:
     // no state change happened, so there is no irreversible moment to freeze.
     const archived = result.changed
