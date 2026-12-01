@@ -127,3 +127,50 @@ class TestScopeTests(unittest.TestCase):
         self.assertEqual(search["search_terms"], ["build_facts"])
 
 
+class ReadTargetTests(unittest.TestCase):
+    """Which file and which line range a read opened - the unit the overlap arithmetic needs."""
+
+    def target(self, command, name="bash", **arguments):
+        return taxonomy.read_target(name, arguments, command)
+
+    def test_sed_ranges_are_read(self):
+        for command, expected in (("sed -n '10,30p' swarm/x.py", (10, 30)),
+                                  ("sed -n '10,+5p' swarm/x.py", (10, 15)),
+                                  ("sed -n '50p' swarm/x.py", (50, 50))):
+            target = self.target(command)
+            self.assertEqual((target["start"], target["end"]), expected, command)
+            self.assertEqual(target["source"], "command")
+
+    def test_head_states_its_count_or_states_nothing(self):
+        self.assertEqual(self.target("head -n 20 swarm/x.py")["end"], 20)
+        self.assertEqual(self.target("head -20 swarm/x.py")["end"], 20)
+        # A bare `head f` implies ten lines but says nothing: unknown, not guessed.
+        self.assertIsNone(self.target("head swarm/x.py"))
+
+    def test_whole_file_reads_state_no_end(self):
+        target = self.target("cat swarm/x.py")
+        self.assertEqual((target["path"], target["start"], target["end"]),
+                         ("swarm/x.py", 1, None))
+
+    def test_read_tool_arguments_carry_the_range(self):
+        target = self.target(None, name="Read", path="/x/y.py", offset=40, limit=20)
+        self.assertEqual((target["start"], target["end"], target["source"]), (40, 59, "arguments"))
+        # `end_line` is absolute, not a count: reading 5..9 is four lines, not 5..13.
+        target = self.target(None, name="Read", Path="/x/y.py", start_line=5, end_line=9)
+        self.assertEqual((target["start"], target["end"]), (5, 9))
+        self.assertIsNone(self.target(None, name="Read", path="/x/y.py")["end"])
+
+    def test_a_write_or_a_search_is_not_a_read_target(self):
+        for command in ("sed -i 's/a/b/' swarm/x.py", "grep -n foo swarm/x.py",
+                        "tests/run_offline.sh", None):
+            self.assertIsNone(self.target(command), command)
+
+    def test_annotate_call_only_records_a_target_for_reads(self):
+        read = taxonomy.annotate_call({"kind": "read", "name": "Read", "command": None},
+                                      {"file_path": "/x", "offset": 2, "limit": 3})
+        self.assertEqual(read["read_target"]["start"], 2)
+        edit = taxonomy.annotate_call({"kind": "edit", "name": "Read", "command": None},
+                                      {"file_path": "/x"})
+        self.assertIsNone(edit["read_target"])
+
+

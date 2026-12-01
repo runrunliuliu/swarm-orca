@@ -12,7 +12,8 @@ import re
 from datetime import datetime
 
 from session_records import (_as_dict, _bytes, _content_parts, _content_texts, _exit_code, _iso,
-                            _json_arg, _read_lines, _seconds, _sorted_counts, file_sha256)
+                            _json_arg, _read_lines, _seconds, _sorted_counts, file_sha256,
+                            output_markers)
 from session_taxonomy import (SHELL_TOOLS, annotate_call, classify_tool, _command_key,
                               _custom_call_commands, _custom_call_kinds)
 
@@ -188,6 +189,7 @@ def parse_pi(path, issue=None):
                         # duration measurable at all; without it the slicer must time the slice.
                         entry["result_line"] = index
                         entry["result_at"] = _iso(record.get("timestamp"))
+                        entry["output_markers"] = output_markers(texts, index, entry["ok"])
                         if _dispatch_check(entry.get("command")):
                             _keep_dispatch_text(session, index, output)
                         if rejection := _glob_rejection(
@@ -420,6 +422,7 @@ def parse_codex_rollout(path, agent, issue=None):
                     if call["call_id"] == (payload.get("call_id") or payload.get("id")):
                         call["result_line"] = index
                         call["result_at"] = _iso(record.get("timestamp"))
+                        call["output_markers"] = output_markers(texts, index, call.get("ok"))
                         if _dispatch_check(call.get("command")):
                             _keep_dispatch_text(session, index,
                                                 " ".join(texts) if isinstance(texts, list) else output)
@@ -479,8 +482,12 @@ def _finish(session, issue=None):
         # than omitting the key, so a rule can tell "not read" from "nothing there".
         call.setdefault("search_terms", [])
         call.setdefault("test_scope", None)
+        call.setdefault("read_target", None)
         call.setdefault("result_line", None)
         call.setdefault("result_at", None)
+        # A marker list states "nothing was printed" for an adapter with no output text (agy), which
+        # `blind_rules` is what distinguishes from "nothing matched".
+        call.setdefault("output_markers", [])
     session.setdefault("tool_calls_by_kind", {})
     session.setdefault("usage", {"known": False, "counter_semantics": "absent",
                                  "total_tokens": None, "input": None, "cached_input": None,

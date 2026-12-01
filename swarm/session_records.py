@@ -123,3 +123,76 @@ def _bytes(path):
 
 def _sorted_counts(counts):
     return {key: counts[key] for key in sorted(counts)}
+
+
+# --- output markers ----------------------------------------------------------------------
+# Diagnostics that a tool *printed*, collected at parse time because the output text is discarded
+# afterwards. Each entry names the slicer rule it feeds, so the rule never searches prose for its own
+# trigger.
+#
+# Two provenances, and the difference matters: `tui_turn_end_observation_timeout` and the gate codes
+# are strings this repository produces, so a rename here breaks a test in this repository. The
+# search-scope refusal is printed by the agent-runtime hook, which is not in this checkout - if it is
+# reworded, `search_guard_refused` goes blind and nothing here fails. Say that in the report rather
+# than treating an empty section as "nothing was refused".
+OUTPUT_MARKERS = (
+    ("search_guard_refused", "Refused by the search-scope gate"),
+    ("observation_timeout", "tui_turn_end_observation_timeout"),
+    ("observation_timeout", "ObservationBusy"),
+    ("protocol_gate_bounce", "file_pin_changed"),
+    ("protocol_gate_bounce", "agent_not_started"),
+    ("protocol_gate_bounce", "launch_unconfirmed"),
+)
+
+
+#: JSON fields a gate or budget writes its code into. `status` is there because the control plane
+#: reports some refusals that way; `= "file_pin_changed"` is deliberately *not* matched, because that
+#: is the shape of a source line doing the assignment, not of a diagnostic.
+MARKER_FIELDS = ("code", "error", "reason", "status")
+#: A class name ending in one of these, followed by its message: `ValueError: file_pin_changed`,
+#: `swarm.observation_budget.ObservationBusy: busy`, `ObservationTimeout: tui_turn_end_...`.
+MARKER_CLASS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Timeout|Busy|Changed|Stalled)"
+                          r"\b\s*:")
+
+
+def output_markers(text, line, ok=None):
+    """Marker hits in one tool output, de-duplicated per (rule, marker).
+
+    Two rules keep this from flagging prose, and both were forced by real transcripts rather than
+    imagined: a session that greps this repository prints `file_pin_changed` from a source line, from
+    a worktree directory name (`bug-launch-...-launch_unconfirmed-shell`) and from an issue body, and
+    the first version reported all three as gate bounces.
+
+    * The call must not have succeeded. `ok is True` means the tool reported success, so a code in
+      its output is something it printed *about* the text, not a bounce of that call.
+    * The marker must sit in a diagnostic-shaped line: `<Field>": "<marker>` (a gate's JSON), a class
+      name followed by its message, or the marker starting a line and followed by `:`. A bare
+      substring is not enough, and a source line assigning the value is not a diagnostic.
+
+    Neither test decides whether the diagnostic is genuine - the pointer keeps the call's own name
+    and command so the reviewer opens the slice.
+    """
+    if ok is True:
+        return []
+    if isinstance(text, list):
+        text = "\n".join(part for part in text if isinstance(part, str))
+    if not isinstance(text, str) or not text:
+        return []
+    lines = text.splitlines()
+    found = []
+    for rule, marker in OUTPUT_MARKERS:
+        if not any(marker in candidate and _marker_shape(marker, candidate) for candidate in lines):
+            continue
+        if (rule, marker) not in {(item["rule"], item["marker"]) for item in found}:
+            found.append({"rule": rule, "marker": marker, "line": line})
+    return found
+
+
+def _marker_shape(marker, text):
+    """Is this line a diagnostic that carries `marker`, rather than prose quoting it?"""
+    if re.match(re.escape(marker) + r"\s*:", text.strip()):
+        return True
+    fields = "|".join(MARKER_FIELDS)
+    if re.search(r'["\'](?:%s)["\']\s*:\s*["\']?%s' % (fields, re.escape(marker)), text):
+        return True
+    return bool(MARKER_CLASS.search(text)) and marker in text

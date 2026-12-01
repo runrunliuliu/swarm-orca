@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from session_adapters import (AGENTS, CONTRACTS, TURN_SEMANTICS, parse_agy, parse_codex_rollout,
                               parse_pi)
 from session_records import (_as_dict, _bytes, _exit_code, _iso, _read_lines, _seconds,
-                             _sorted_counts, file_sha256, prefix_sha256)
+                             _sorted_counts, OUTPUT_MARKERS, file_sha256, prefix_sha256)
 from session_taxonomy import FULL_SCOPE, TARGETED_SCOPE, classify_tool
 
 # Kept importable from this module: older callers and the tests reach for these names here.
@@ -41,6 +41,15 @@ __all__ = ["AGENTS", "CONTRACTS", "anomaly_pointers", "build_facts", "classify_t
 
 
 SCHEMA_VERSION = 1
+
+#: Rules fed by a diagnostic a tool printed; the marker registry lives in `session_records` because
+#: the output text is only available while parsing. Derived from the registry so a new marker cannot
+#: exist without its rule being listed here.
+MARKER_RULES = tuple(sorted({rule for rule, _marker in OUTPUT_MARKERS}))
+#: Reads of the same path whose ranges overlap this many times, with no edit in between, are the
+#: design's trigger (`method.md` §2.3 calls two re-reads of an unchanged range waste; the slicer's
+#: threshold is the design's three, and the analyst settles severity).
+REDUNDANT_READ_THRESHOLD = 3
 
 #: Where the generated index lives inside a worktree, and the row shape that maps a symbol to a
 #: file and a line range. The rule that reads it asks one question - was this name already mapped? -
@@ -506,8 +515,126 @@ def anomaly_pointers(sessions, thresholds=None, orientation=None):
     _inter_session_gaps(sessions, limits["idle_seconds"], pointer)
     _blind_symbol_search(sessions, pointer, orientation)
     _full_suite_runs(sessions, pointer)
+    _redundant_reads(sessions, pointer)
+    _output_markers(sessions, pointer)
     return sorted(pointers, key=lambda item: (item["agent"], item["path"], item["line_start"],
                                               item["trigger_rule"]))
+
+
+def _redundant_reads(sessions, pointer):
+    """The same line range of the same file read again, with no edit in between.
+
+    The unit is a cluster of overlapping ranges inside one edit-free stretch: line 10..30, 20..40,
+    35..50 are one cluster (three overlapping reads, one slice to open), while a read after an edit
+    starts a new one because the file may have changed underneath it.
+
+    Evidence, not a verdict: a read-only review legitimately opens the same range several times with
+    no edit, and `method.md` §2.3 is where that is judged.
+    """
+    for session in sessions:
+        calls = session.get("tool_calls") or []
+        by_path = {}
+        for position, call in enumerate(calls):
+            target = call.get("read_target")
+            if call.get("kind") == "read" and target:
+                by_path.setdefault(target["path"], []).append((position, call, target))
+        for path in sorted(by_path):
+            for cluster in _read_clusters(by_path[path], calls):
+                if len(cluster) < REDUNDANT_READ_THRESHOLD:
+                    continue
+                first, last = cluster[0][1], cluster[-1][1]
+                repeated = [call for _position, call, _target in cluster[1:]]
+                durations = [_call_seconds(call) for call in repeated]
+                known = [duration for duration in durations if duration is not None]
+                extra = {"path": path,
+                         "reads": len(cluster),
+                         "ranges": [[target["start"], target["end"]]
+                                    for _position, _call, target in cluster],
+                         "tools": sorted({str(call.get("name")) for _position, call, _t in cluster}),
+                         "range_source": cluster[0][2].get("source")}
+                measured = _waste(len(repeated), known, len(durations) - len(known))
+                if measured:
+                    extra["measured_waste"] = measured
+                summary = (f"`{path}` read {len(cluster)} times over overlapping ranges with no edit "
+                           f"in between" + _waste_note(known, len(durations) - len(known)))
+                end = _call_span(last)
+                pointer(session, "redundant_read", summary, first.get("line") or 1,
+                        {**extra, "line_end": end,
+                         "prefix_sha256": prefix_sha256(session["path"], end)})
+
+
+def _read_clusters(entries, calls):
+    """Overlapping read clusters within one edit-free stretch of `entries` (same path, in order)."""
+    clusters, current = [], []
+    previous_position = None
+    for position, call, target in entries:
+        if previous_position is not None:
+            edited = any(item.get("kind") == "edit"
+                         for item in calls[previous_position + 1:position])
+            if edited:
+                if current:
+                    clusters.append(current)
+                current = []
+        previous_position = position
+        if current and not _overlaps(current[-1][2], target):
+            clusters.append(current)
+            current = []
+        current.append((position, call, target))
+    if current:
+        clusters.append(current)
+    return clusters
+
+
+def _overlaps(left, right):
+    """Two ranges overlap, where `end = None` means "to end of file"."""
+    left_end = float("inf") if left.get("end") is None else left["end"]
+    right_end = float("inf") if right.get("end") is None else right["end"]
+    return left["start"] <= right_end and right["start"] <= left_end
+
+
+def _output_markers(sessions, pointer):
+    """Diagnostics a tool printed: a refused search, an observation timeout, a gate bounce.
+
+    One rule per marker family. `retried` separates "the gate spoke and the work tried again" from
+    "the gate spoke and the work stopped" - both are facts, and `method.md` §2.6 is where a single
+    guard refusal is read as the guard working rather than as waste.
+    """
+    for session in sessions:
+        calls = session.get("tool_calls") or []
+        for position, call in enumerate(calls):
+            for hit in call.get("output_markers") or []:
+                rule = hit.get("rule")
+                if rule not in MARKER_RULES:
+                    continue
+                extra = {"marker": hit.get("marker"), "name": call.get("name"),
+                         "kind": call.get("kind"), "command": call.get("command")}
+                if position + 1 < len(calls):
+                    following = calls[position + 1]
+                    extra["next_line"] = following.get("line")
+                    extra["next_kind"] = following.get("kind")
+                if rule == "protocol_gate_bounce":
+                    # The same command run again is a retry; a different command may be the repair,
+                    # which the analyst reads from `next_*`. Neither is guessed as "the fix".
+                    retry = next((later for later in calls[position + 1:]
+                                  if call.get("command") and later.get("command") == call.get("command")),
+                                 None)
+                    extra["retried"] = retry is not None
+                    if retry is not None:
+                        extra["retried_at_line"] = retry.get("line")
+                duration = _call_seconds(call)
+                if duration is not None:
+                    extra["measured_waste"] = {"turns": 1, "wall_seconds": duration}
+                if rule == "search_guard_refused":
+                    summary = ("the search-scope guard refused this call; the refusal wording comes "
+                               "from the agent-runtime hook, not from this repository")
+                elif rule == "observation_timeout":
+                    summary = (f"`{hit.get('marker')}` printed: the observation budget timed out or "
+                               "was busy during this call")
+                else:
+                    summary = (f"control-plane gate `{hit.get('marker')}` printed"
+                               + (f"; the same command ran again at line {extra.get('retried_at_line')}"
+                                  if extra.get("retried") else "; not retried as-is"))
+                pointer(session, rule, summary, call.get("line") or 1, extra)
 
 
 def _blind_symbol_search(sessions, pointer, orientation):
@@ -967,8 +1094,11 @@ def _blind_rules(sessions, orientation=None):
     for session in sessions:
         coverage = session.get("exit_code_coverage") or {}
         if session["agent"] == "agy" and coverage.get("results"):
+            # This adapter stores no per-call output text, so every rule that reads a diagnostic the
+            # tool printed is blind here, not just the glob marker.
             blind.append({"agent": session["agent"], "session_id": session.get("session_id"),
-                          "rules": ["silent_check_skipped"], "results": coverage.get("results"),
+                          "rules": ["silent_check_skipped", *MARKER_RULES],
+                          "results": coverage.get("results"),
                           "reason": "no per-call tool output text"})
         if coverage.get("results") and not coverage.get("with_verdict"):
             blind.append({"agent": session["agent"], "session_id": session.get("session_id"),

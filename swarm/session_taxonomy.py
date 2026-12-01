@@ -161,10 +161,126 @@ def test_scope(command):
 
 
 def annotate_call(call, arguments=None):
-    """Attach the two per-call facts to a parsed call, in the one place both modules agree on."""
+    """Attach the per-call facts to a parsed call, in the one place both modules agree on."""
     call["search_terms"] = search_terms(call.get("name"), arguments, call.get("command"))
     call["test_scope"] = (test_scope(call.get("command")) if call.get("kind") == "test" else None)
+    call["read_target"] = (read_target(call.get("name"), arguments, call.get("command"))
+                           if call.get("kind") == "read" else None)
     return call
+
+
+#: Argument names a read tool uses for the file it opened.
+READ_PATH_KEYS = ("file_path", "path", "Path", "file", "filename")
+#: Argument names for the first line read (1-based), how many lines, and an absolute last line.
+READ_OFFSET_KEYS = ("offset", "start_line", "startLine", "line", "from")
+READ_COUNT_KEYS = ("limit", "lines", "count")
+READ_END_KEYS = ("end_line", "endLine", "to")
+
+
+def read_target(name, arguments=None, command=None):
+    """Which file a read opened, and which line range of it, or None when the call does not say.
+
+    `end = None` means "to end of file" (`cat f`, or a read tool given no offset/limit), which
+    overlaps every other range in that file. A shape this function cannot decide returns None and is
+    not counted: guessing a range for `head f`'s implied 10 lines would let the overlap arithmetic
+    invent a duplicate read.
+    """
+    block = arguments if isinstance(arguments, dict) else {}
+    if (name or "").strip().lower() in READ_TOOLS:
+        path = _first_text(block, READ_PATH_KEYS)
+        if not path:
+            return None
+        start = _first_int(block, READ_OFFSET_KEYS)
+        count = _first_int(block, READ_COUNT_KEYS)
+        end = _first_int(block, READ_END_KEYS)
+        if end is None and count:
+            end = (start or 1) + count - 1
+        if start is None and end is None:
+            return {"path": path, "start": 1, "end": None, "source": "arguments"}
+        return {"path": path, "start": start or 1, "end": end, "source": "arguments"}
+    if isinstance(command, str):
+        for segment in _shell_segments(command):
+            target = _segment_read_target(segment)
+            if target:
+                return target
+    return None
+
+
+def _first_text(block, keys):
+    for key in keys:
+        value = block.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _first_int(block, keys):
+    for key in keys:
+        value = block.get(key)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and value.strip().isdigit():
+            return int(value.strip())
+    return None
+
+
+def _segment_read_target(tokens):
+    head, rest = _peel(tokens)
+    if not head:
+        return None
+    if head == "cat":
+        paths = [token for token in rest if not _is_flag(token)]
+        return {"path": paths[0], "start": 1, "end": None, "source": "command"} if len(paths) == 1 else None
+    if head == "sed":
+        return _sed_target(rest)
+    if head == "head":
+        return _head_target(rest)
+    return None
+
+
+def _sed_target(tokens):
+    """`sed -n 'A,Bp' f` -> lines A..B. Anything else (in-place, substitutions) is not a read."""
+    if "-n" not in tokens and "--quiet" not in tokens and "--silent" not in tokens:
+        return None
+    paths = [token for token in tokens if not _is_flag(token)]
+    script = next((token for token in paths if re.fullmatch(r"\d+(?:,\d+|,\+\d+)?p", token)), None)
+    if script is None:
+        return None
+    others = [token for token in paths if token != script]
+    if len(others) != 1:
+        return None
+    start_text, _, end_text = script[:-1].partition(",")
+    start = int(start_text)
+    if not end_text:
+        end = start
+    elif end_text.startswith("+"):
+        end = start + int(end_text[1:])
+    else:
+        end = int(end_text)
+    return {"path": others[0], "start": start, "end": end, "source": "command"}
+
+
+def _head_target(tokens):
+    """`head -n N f` / `head -N f` -> lines 1..N. A bare `head f` implies 10 lines but states nothing."""
+    count, path, index = None, None, 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in ("-n", "--lines") and index + 1 < len(tokens):
+            count = tokens[index + 1]
+            index += 2
+            continue
+        if re.fullmatch(r"-\d+", token):
+            count = token[1:]
+            index += 1
+            continue
+        if not _is_flag(token):
+            path = token if path is None else path
+        index += 1
+    if not path or not (count or "").isdigit():
+        return None
+    return {"path": path, "start": 1, "end": int(count), "source": "command"}
 
 
 def _shell_segments(command):

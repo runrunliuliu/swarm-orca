@@ -311,6 +311,23 @@ class AdapterTests(unittest.TestCase):
         self.assertIsNone(call["test_scope"])  # not a test call
         self.assertEqual((call["result_line"], call["result_at"]), (4, iso(1061)))
 
+    def test_paired_output_diagnostics_are_kept_on_the_call(self):
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "30" / "markers.jsonl",
+                           rollout_calls([("Bash", "orca orchestration worker-show --dispatch d", 1,
+                                           '{"code": "file_pin_changed"}')]))
+        call = adapters.parse_codex_rollout(str(path), "trae")["tool_calls"][0]
+        self.assertEqual(call["output_markers"],
+                         [{"rule": "protocol_gate_bounce", "marker": "file_pin_changed", "line": 4}])
+
+    def test_a_pi_read_call_records_its_path_and_range(self):
+        records = pi_session()
+        records[2]["message"]["content"][0].update(
+            name="Read", arguments={"file_path": "/x/y.py", "offset": 10, "limit": 5})
+        path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "read.jsonl", records)
+        call = adapters.parse_pi(str(path))["tool_calls"][0]
+        self.assertEqual(call["read_target"],
+                         {"path": "/x/y.py", "start": 10, "end": 14, "source": "arguments"})
+
     def test_rollout_calls_carry_the_test_scope(self):
         path = write_jsonl(self.root / "trae" / "2026" / "11" / "30" / "scope.jsonl",
                            rollout_calls([("Bash", "tests/run_offline.sh --fast", 0),

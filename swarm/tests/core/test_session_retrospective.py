@@ -1008,5 +1008,136 @@ class TestCostSliceTests(unittest.TestCase):
         self.assertIsNone(session["tool_calls"][1]["result_at"])
 
 
+class ReadAndMarkerSliceTests(unittest.TestCase):
+    """`redundant_read` and the diagnostics a tool printed.
+
+    The split matters: `redundant_read` is arithmetic over recorded read ranges, while the marker
+    rules read text somebody printed - including the agent-runtime hook's refusal wording, which this
+    repository does not own.
+    """
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.base = Path(scratch.name)
+        self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
+                      "codex-ark": str(self.base / "codex"), "agy": str(self.base / "agy")}
+
+    def session(self, calls, name="rollout-1.jsonl"):
+        path = write_jsonl(self.base / "trae" / "2026" / "11" / "30" / name, rollout_calls(calls))
+        return retrospective.parse_codex_rollout(str(path), "trae")
+
+    def rules(self, session):
+        return [item for item in retrospective.anomaly_pointers([session])]
+
+    def by_rule(self, session, rule):
+        return [item for item in self.rules(session) if item["trigger_rule"] == rule]
+
+    def test_three_overlapping_reads_of_one_file_are_one_pointer(self):
+        session = self.session([
+            ("Bash", "sed -n '10,30p' swarm/x.py", 0),
+            ("Bash", "sed -n '20,40p' swarm/x.py", 0),
+            ("Bash", "head -n 30 swarm/x.py", 0)])
+        pointers = self.by_rule(session, "redundant_read")
+        self.assertEqual(len(pointers), 1)
+        pointer = pointers[0]
+        self.assertEqual(pointer["path"], "swarm/x.py")
+        self.assertEqual(pointer["reads"], 3)
+        self.assertEqual(pointer["ranges"], [[10, 30], [20, 40], [1, 30]])
+        # Call lines are 3/5/7 and each is paired with its result record at 4/6/8, so the slice ends
+        # on the last paired result - the line that proves the range was actually returned.
+        self.assertEqual((pointer["line_start"], pointer["line_end"]), (3, 8))
+        # Two of the three reads are the repeated ones; the first bought the information.
+        self.assertEqual(pointer["measured_waste"]["turns"], 2)
+        self.assertEqual(pointer["prefix_sha256"],
+                         retrospective.prefix_sha256(session["path"], pointer["line_end"]))
+
+    def test_two_reads_are_below_the_threshold(self):
+        session = self.session([("Bash", "sed -n '10,30p' swarm/x.py", 0),
+                                ("Bash", "sed -n '20,40p' swarm/x.py", 0)])
+        self.assertEqual(self.by_rule(session, "redundant_read"), [])
+
+    def test_an_edit_between_reads_starts_a_new_cluster(self):
+        session = self.session([("Bash", "sed -n '1,20p' swarm/x.py", 0),
+                                ("Bash", "sed -n '1,20p' swarm/x.py", 0),
+                                ("Edit", "/x", 0),
+                                ("Bash", "sed -n '1,20p' swarm/x.py", 0)])
+        self.assertEqual(self.by_rule(session, "redundant_read"), [])
+        # Four reads with one edit in between: 2 + 2, neither cluster reaching three.
+        self.assertEqual(len(retrospective._read_clusters(
+            [(index, call, call["read_target"]) for index, call in
+             enumerate(session["tool_calls"]) if call.get("read_target")], session["tool_calls"])), 2)
+
+    def test_disjoint_ranges_of_one_file_are_not_redundant(self):
+        session = self.session([("Bash", "sed -n '1,10p' swarm/x.py", 0),
+                                ("Bash", "sed -n '100,110p' swarm/x.py", 0),
+                                ("Bash", "sed -n '500,510p' swarm/x.py", 0)])
+        self.assertEqual(self.by_rule(session, "redundant_read"), [])
+
+    def test_an_unknown_range_is_not_counted(self):
+        session = self.session([("Bash", "head swarm/x.py", 0), ("Bash", "head swarm/x.py", 0),
+                                ("Bash", "head swarm/x.py", 0)])
+        self.assertEqual(self.by_rule(session, "redundant_read"), [])
+
+    def test_the_search_guard_refusal_is_a_pointer_that_says_who_owns_the_wording(self):
+        session = self.session([("Bash", "git grep -n x -- 'swarm/*.py'", 1,
+                                 "Refused by the search-scope gate: it would walk above")])
+        pointer = self.by_rule(session, "search_guard_refused")[0]
+        self.assertEqual(pointer["marker"], "Refused by the search-scope gate")
+        self.assertEqual(pointer["kind"], "read")
+        self.assertIn("agent-runtime hook", pointer["summary"])
+        # The refusal's own duration is measurable; the retry's is not part of this pointer.
+        self.assertEqual(pointer["measured_waste"]["turns"], 1)
+
+    def test_observation_timeout_names_the_marker_it_saw(self):
+        session = self.session([("Bash", "tests/run_offline.sh", 1,
+                                 "ObservationTimeout: tui_turn_end_observation_timeout")])
+        pointer = self.by_rule(session, "observation_timeout")[0]
+        self.assertEqual(pointer["marker"], "tui_turn_end_observation_timeout")
+        self.assertIn("observation budget", pointer["summary"])
+
+    def test_a_gate_bounce_says_whether_the_same_command_was_retried(self):
+        bounced = self.session([("Bash", "orca orchestration worker-show --dispatch d", 1,
+                                 '{"code": "file_pin_changed"}'),
+                                ("Bash", "git status --porcelain", 0),
+                                ("Bash", "orca orchestration worker-show --dispatch d", 0)])
+        pointer = self.by_rule(bounced, "protocol_gate_bounce")[0]
+        self.assertIs(pointer["retried"], True)
+        self.assertEqual(pointer["retried_at_line"], 7)
+        self.assertEqual(pointer["next_kind"], "read")
+
+        repaired = self.session([("Bash", "orca orchestration worker-show --dispatch d", 1,
+                                  '{"code": "file_pin_changed"}'),
+                                 ("Bash", "git status --porcelain", 0)], name="rollout-2.jsonl")
+        pointer = self.by_rule(repaired, "protocol_gate_bounce")[0]
+        self.assertIs(pointer["retried"], False)
+        self.assertNotIn("retried_at_line", pointer)
+        self.assertIn("not retried", pointer["summary"])
+
+    def test_a_search_result_quoting_a_gate_code_is_not_a_bounce(self):
+        # Measured: grepping this repository prints `file_pin_changed` from a source line, from a
+        # worktree directory name and from an issue body. None of them is a gate bounce, and the
+        # first version of this rule reported all three.
+        session = self.session([("Bash", "git grep -n launch_unconfirmed -- 'swarm/*.py'", 0,
+                                 "swarm/x.py:12: launch_unconfirmed")])
+        self.assertEqual(self.by_rule(session, "protocol_gate_bounce"), [])
+
+    def test_a_gate_line_in_a_failed_call_keeps_the_command_beside_the_marker(self):
+        session = self.session([("Bash", "orca orchestration worker-show --dispatch d", 1,
+                                 '{"error": "agent_not_started"}')])
+        pointer = self.by_rule(session, "protocol_gate_bounce")[0]
+        self.assertEqual(pointer["command"], "orca orchestration worker-show --dispatch d")
+        self.assertEqual(pointer["marker"], "agent_not_started")
+
+    def test_unmarked_output_produces_no_marker_pointer(self):
+        session = self.session([("Bash", "git status --porcelain", 0)])
+        for rule in ("search_guard_refused", "observation_timeout", "protocol_gate_bounce"):
+            self.assertEqual(self.by_rule(session, rule), [], rule)
+
+    def test_marker_rules_are_names_the_blind_rule_report_knows(self):
+        self.assertEqual(set(retrospective.MARKER_RULES),
+                         {"search_guard_refused", "observation_timeout", "protocol_gate_bounce"})
+
+
 if __name__ == "__main__":
     unittest.main()
