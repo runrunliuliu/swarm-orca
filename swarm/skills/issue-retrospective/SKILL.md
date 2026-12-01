@@ -23,7 +23,9 @@ not in the facts, it does not go in the report.
   archive directory registered for this task — `<archive root>/<name>/`, resolved through
   `<archive root>/index.jsonl` by issue or worktree selector as
   [worktree-delivery](../worktree-delivery/SKILL.md) §5 defines, never guessed from a directory
-  name. An `archived` result names the directory to write into. If that index declares
+  name — plus, once the validator accepts them, one appended line in
+  `<archive root>/retrospective-index.jsonl` (§4.1). An `archived` result names the directory to
+  write into. If that index declares
   `archived: none (<reason>)`, there is no archive directory: say so and stop rather than
   inventing one; a directory registered there that no longer verifies is reported as `unverified`,
   never as `none`; `unknown` means no step declared an archive — report that and stop, never invent
@@ -169,6 +171,46 @@ means the check did not run (re-run with `--base`, or say so in `## 5. Gaps`).
 `max_turn_seconds` is only comparable inside one agent, never across two. `unavailable` facts mean no
 report at all (see §1), so `findings` is a list that may be empty only when the markdown says so.
 
+### 4.1 Register the report — the outbox
+
+A validated report that nobody registered cannot be found again by issue, and its
+`verification_metric` was never read by anything. One call appends one line per attempt to
+`<archive root>/retrospective-index.jsonl` (append-only, one JSON line per report, never rewritten):
+
+```bash
+python3 <swarm>/retrospective_index.py record \
+  --root <archive root> --issue <n> --worktree id:<repoId>::<worktreePath> \
+  --directory <archive>/<name>
+# --attempt defaults to the directory path relative to --root; a second attempt at the same issue
+# appends a second line instead of overwriting the first
+```
+
+The line records the issue, the full `<repoId>::<path>` selector, both file digests
+(`report.json`, `issue-facts.json`), `completeness.verdict`, the finding count, the severity
+histogram, `generated_at`, `recorded_at` and the report directory. The digests and the summary are
+read out of the files, never taken from what the caller says about them.
+
+Two read-only queries answer what used to need a directory listing:
+
+```bash
+python3 <swarm>/retrospective_index.py reports --root <archive root> --issue <n>
+python3 <swarm>/retrospective_index.py metrics --root <archive root> --issue <n> [--metric <text>]
+```
+
+`reports` reports the same four states as the archive lookup, and never a bare empty list:
+`archived` (every row reads back at its digest), `unverified` (a row no longer reads back, or an index
+line cannot be parsed — never `none`), `none` (an explicit `retrospective_index.py none --reason`
+declaration) and `unknown` (nothing declared). A row states its own problem, so a report whose file
+is gone reads as `unreadable` and one whose bytes changed reads as `mismatch`; both keep the row and
+its recorded identity visible instead of dropping it. A corrupt index line is named by line number.
+
+`metrics` lists the `verification_metric` text of every verified report, the numbers each text
+contains, and each finding's `measured_waste`, then shows which fields differ between consecutive
+reports of the same metric. It **lists and compares only**: it does not decide whether the metric was
+met, does not score, rank or aggregate across issues, and does not say why a number moved. Only rows
+that read back at their recorded digests contribute — a report that changed on disk contributes
+nothing until someone explains why.
+
 ## 5. Done means
 
 - Validator exits 0 on both files.
@@ -178,8 +220,11 @@ report at all (see §1), so `findings` is a list that may be empty only when the
 - `completeness.git_coverage.status` is `measured`, or the report says in `## 5. Gaps` why it is not
   (`unverified`/`unavailable`) and what was checked instead.
 - Each finding's pointer was actually opened and matches the summary written next to it.
-- Nothing outside the archive directory changed (`git -C <wt> status --porcelain` inside the worktree
-  is empty; this skill never writes there).
+- The report is registered: `retrospective_index.py record` appended its line and
+  `reports --issue <n>` answers `archived`, not `unknown` (or `none (<reason>)` is declared when no
+  report was written at all).
+- Nothing outside the archive directory and that one index line changed
+  (`git -C <wt> status --porcelain` inside the worktree is empty; this skill never writes there).
 
 ## 6. Boundaries
 

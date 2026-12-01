@@ -369,6 +369,26 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 
 `worktree archive` 的 `isArchived` 布尔不是上述任一状态的替代：它不记路径、不记时间、不记文件。
 
+### 7.4 出料端：报告索引与 `verification_metric` 复核入口
+
+实现：`retrospective_index.py`（`record` / `none` / `reports` / `metrics` 四个子命令）。报告写完之后，一条调用把这次尝试登记进
+**另一个** append-only 索引 `<archive root>/retrospective-index.jsonl`：与 §7.3 的 `index.jsonl` 同一个归档根、同一套四态词表、
+同一个写入实现（`delivery_archive._append` 的锁 + 单次写入 + fsync + 锁内读回），但**不是同一个文件**——`index.jsonl` 的行
+是 `kind: archive|none`，是「目录 + manifest」的登记，把报告行混进去会让 `lookup` 把报告行读成缺失的目录，那是改变既有契约。
+
+一行登记什么：issue、完整 worktree 选择器 `id:<repoId>::<path>`、`report.json` 与 `issue-facts.json` 的 sha256 与字节数、
+`completeness.verdict`、findings 数与 severity 分布、`generated_at`、`recorded_at`、报告目录（`path`，相对归档根的 `attempt` 标签）。
+摘要与判定都是从文件里读出来的，不是从调用方口述的。**同一 issue 的第二次尝试追加第二行，历史行不改写**。
+
+`reports` 只读反查，回答与 §7.3 同样的四态：`archived`（每行都按登记的摘要读回）、`unverified`（某行读不回，或索引里有无法解析的行）、
+`none`（显式 `kind: retrospective-none` 加理由）、`unknown`（从未声明）；两种“没有报告”与“报告不见了”不合并。行自身另带
+`unreadable` / `mismatch` 两态（文件读不到 / 摘要对不上），**有损坏的行按行号保留并计数**，不静默丢弃；只要存在一行无法解析，
+任何 key 都不能声称 `archived`——坏行无法归属，因此也无法证明“没有”。
+
+`metrics` 是 `verification_metric` 的复核入口：列出每份已验证报告声明的指标文本、文本里的数字（逐字引用，不解析成阈值）与
+该 finding 的 `measured_waste`，并给出同一指标在相邻两次报告之间哪些字段发生变化。它**只列出与对照**：不判定指标是否达成、
+不评分、不跨 Issue 聚合、不解释变化原因；摘要对不上的报告不贡献任何指标（否则等于替它背书）。
+
 ---
 
 ## 8. 分阶段实施计划（待立项）
