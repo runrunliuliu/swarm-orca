@@ -43,8 +43,10 @@ RETRO_MARKERS = (
     "index.jsonl",
     "archived: none (",
     "unverified",
-    "unknown",
 )
+# The skill must say what to do on `unknown`; the design record names the state itself.
+RETRO_SKILL_MARKERS = RETRO_MARKERS + ("no step declared an archive",)
+RETRO_DESIGN_MARKERS = RETRO_MARKERS + ("unknown",)
 
 # Artifact-relative paths: this file is published as `code/AGENTS.md`, where `swarm/` is the root.
 SWARM_AGENTS_MARKERS = (
@@ -86,8 +88,8 @@ class DeliveryArchiveDocumentTests(unittest.TestCase):
     def test_the_contract_is_stated_where_a_delivery_reads_it(self):
         self.assertEqual(document_problems({
             DELIVERY_SKILL: DELIVERY_MARKERS,
-            RETRO_SKILL: RETRO_MARKERS,
-            RETRO_DESIGN: RETRO_MARKERS,
+            RETRO_SKILL: RETRO_SKILL_MARKERS,
+            RETRO_DESIGN: RETRO_DESIGN_MARKERS,
             ROOT_AGENTS: ("<archive root>/index.jsonl", "archived: <dir> at", "none (<reason>)",
                           "swarm/delivery_archive.py"),
             SWARM_AGENTS: SWARM_AGENTS_MARKERS,

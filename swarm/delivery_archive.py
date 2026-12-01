@@ -73,7 +73,7 @@ NAME_PATTERN = re.compile(r"^issue-[1-9][0-9]*-[a-z0-9]+(?:-[a-z0-9]+)*(?:-[0-9]
 # regex can check the contract and `unverified` cannot be read as `none`.
 COMMENT_PATTERN = re.compile(
     r"^archived: (?:"
-    r"(?P<directory>/[^\n]*?) at (?P<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[^\n]+)"
+    r"(?P<directory>/[^\n]*?) at (?P<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+Z-]+)"
     r"|none \((?P<none_reason>[^()\n]+)\)"
     r"|unverified \((?P<unverified_reason>[^()\n]+)\)"
     r")$",
@@ -282,6 +282,7 @@ def create(root, *, issue, title, worktree, report, files=(), name=None):
     """
     root = root_directory(root)
     worktree = stored_worktree(worktree)
+    require(type(issue) is int and issue > 0, "archive_issue_invalid")
     require(isinstance(report, (str, bytes)) and report, "archive_report_required")
     require(isinstance(files, (list, tuple)), "archive_files_invalid")
     base = name_for(issue, title) if name is None else name

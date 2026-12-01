@@ -200,6 +200,18 @@ class DeliveryArchiveTests(unittest.TestCase):
         self.assertFalse(state["tail_incomplete"])
         self.assertFalse(state["ok"])
 
+    def test_a_second_declaration_on_one_line_is_not_swallowed_as_the_timestamp(self):
+        # The timestamp group is bounded, so a second declaration on the same line cannot be
+        # folded into `at` and reported as a valid archive.
+        self.assertEqual(parse_comment(
+            "archived: /p at 2026-01-01T00:00:00Z; archived: none (a)"), None)
+        self.assertEqual(parse_comment(
+            "archived: /p at 2026-01-01T00:00:00+00:00")["state"], ARCHIVED)
+
+    def test_an_explicit_name_does_not_bypass_the_issue_check(self):
+        with self.assertRaisesRegex(ValueError, "archive_issue_invalid"):
+            self.run_create(issue=0, name="issue-0-explicit")
+
     def test_cli_accepts_an_explicit_name_for_a_non_ascii_title(self):
         report = self.base / "report.md"
         report.write_text("# delivery report\n")
