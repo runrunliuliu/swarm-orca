@@ -137,6 +137,7 @@ flowchart LR
 python3 session_retrospective.py --worktree <worktree> --issue 89 --out issue-facts.json
 python3 session_retrospective.py --worktree <worktree> --issue 89 --explain   # 人读摘要
 python3 session_retrospective.py --worktree <worktree> --root trae=<store> --agents trae,pi
+python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-binding ctx_x=89
 ```
 
 退出码：`0` 表示事实已产出（`verdict` 可能是 `partial`/`unavailable`，它们是结论不是失败）；`2` 是用法错误（例如要求尚未支持的 `agy`）。
@@ -146,7 +147,12 @@ python3 session_retrospective.py --worktree <worktree> --root trae=<store> --age
 在输出任何统计值之前，先执行完整性判定（`complete` | `partial` | `unavailable`）：
 
 1. **文件与哈希固定**：对每个输入文件使用 `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` 读取稳定字节前缀并计算 `sha256`（复用 `runtime_binding.ordinary_file` 安全约束，拒绝特殊文件系统与中途篡改）。
-2. **归属确认（意图匹配）**：`cwd` / `runtime_workspace_roots` 只给出**候选**。同一 worktree 上可以先后跑实施、评审、交付多次会话（实测 #89 就是这样：1 个 pi 实施 + 1 个 trae 交付 + 1 个 trae 评审子会话），且子会话的 `cwd` 可能是 worktree 的子目录。必须再用 user 侧文本里的 issue 引用（`#89` / `issues/89`）或 dispatch id 确认归属；不匹配的会话进 `excluded_sessions` 并记 `intent_mismatch`，不能悄悄混入统计。`cwd` 用等值或“位于其下”的前缀判定，不用字符串相等。
+2. **归属确认（意图匹配）**：`cwd` / `runtime_workspace_roots` 只给出**候选**。同一 worktree 上可以先后跑实施、评审、交付多次会话（实测 #89 就是这样：1 个 pi 实施 + 1 个 trae 交付 + 1 个 trae 评审子会话），且子会话的 `cwd` 可能是 worktree 的子目录。`cwd` 用等值或“位于其下”的前缀判定，不用字符串相等。归属本身按**三态**判定，并记录来源（`intent_source`）：
+   - **`user_text`**：会话自己的任务陈述里出现 issue 引用（`#89` / `issues/89` / `issue 89` / `issue-89`）。dispatched Worker 把 Dispatch 正文粘进 user 文本时就是这一路；harness 前置注入的说明（AGENTS.md、环境上下文）在 Worker 前言之前，不算任务陈述。
+   - **`dispatch`**：会话是 dispatched Worker（user 文本含 `You are a newly launched Orca Worker` 或 `You are a dispatched worker` + `Expected Task:` / `task ID`），而 brief 不在 user 文本里。证据来自两处：调用方显式传入的 dispatch/task id → Issue 绑定（`--dispatch-binding <dispatch-or-task-id>=<issue>`，**不得由 facts 猜路径**），或本会话 `orca orchestration check` 取回的**自有 inbox** 正文——带 `--run` / `--terminal` 的 check 读的是别人的 inbox，属于编排动作，不能当作本会话的任务陈述。
+   - **`unknown`**：以上都拿不到可解析证据。这是「没看到」，不是「不属于」：会话留在 `sessions` 里且 `intent_match: null`，同时记一条 `intent_unverified` gap 并让 `verdict` 降级；不要静默计入，也不要静默排除。
+
+   判定顺序：显式绑定 → 自有任务陈述 / 自有 inbox 中的**正向**命中（任一路命中即计入，避免同一会话顺带轮询别处而误排除）；只有在没有正向命中时，才用「陈述明确指向另一个 Issue」或「未截断的 inbox 正文指向另一个 Issue」判 `intent_mismatch` 并进 `excluded_sessions`（排除条目带 `intent_source` 与 `issue_refs`，便于复核）。inbox 正文被读取预算截断时不判排除，按 `unknown` 处理：没读完的 brief 不能当作「没有这个 Issue」。
 3. **协议链完整性**：
    - `pi` 断链、非单调时间戳或缺少设置记录 → 记入 `gaps`。
    - `codex-ark` / `trae` 缺少 `session_meta`、存在 `partial_final_line` 或 `malformed_record` → 记入 `gaps`。

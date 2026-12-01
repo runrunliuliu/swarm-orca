@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from session_fixtures import WORKTREE, iso, pi_session, rollout, rollout_calls, write_jsonl
+from session_fixtures import (WORKTREE, dispatch_body, dispatched_worker, iso, pi_session, rollout,
+                             rollout_calls, worker_preamble, write_jsonl)
 import session_retrospective as retrospective
 
 
@@ -83,6 +84,168 @@ class DiscoveryAndIntentTests(unittest.TestCase):
         self.assertEqual(statuses, {"pi": "root_missing"})
 
 
+class DispatchedWorkerIntentTests(unittest.TestCase):
+    """A dispatched Worker's brief is in its Dispatch inbox, not in its user text.
+
+    Reading only the user text turned every Worker into `intent_mismatch`: the launch preamble names
+    task and dispatch ids, so the issue reference only exists in the `orchestration check` output.
+    """
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.base = Path(scratch.name)
+        self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
+                      "codex-ark": str(self.base / "codex"), "agy": str(self.base / "agy")}
+        self.count = 0
+
+    def facts(self, issue="#89", **kwargs):
+        kwargs.setdefault("roots", self.roots)
+        return retrospective.build_facts(WORKTREE, issue=issue, **kwargs)
+
+    def worker(self, **kwargs):
+        self.count += 1
+        return write_jsonl(self.base / "trae" / "2026" / "11" / "30" / f"rollout-{self.count}.jsonl",
+                           dispatched_worker(session_id=f"W{self.count}", **kwargs))
+
+    def test_inbox_naming_the_issue_admits_the_worker(self):
+        self.worker(inbox=dispatch_body(detail="fix issue #89"))
+        facts = self.facts()
+        self.assertEqual(facts["summary_metrics"]["sessions_count"], 1)
+        self.assertEqual(facts["completeness"]["excluded_sessions"], [])
+        session = facts["sessions"][0]
+        self.assertIs(session["intent_match"], True)
+        self.assertEqual(session["intent_source"], "dispatch")
+        self.assertEqual(facts["completeness"]["verdict"], "complete")
+
+    def test_inbox_bindings_are_read_from_the_check_output_by_the_adapters(self):
+        path = self.worker(inbox=dispatch_body(detail="fix issue #89"))
+        session = retrospective.parse_codex_rollout(str(path), "trae")
+        self.assertEqual([entry["line"] for entry in session["dispatch_text"]], [5])
+        self.assertIn("issue #89", session["dispatch_text"][0]["text"])
+        self.assertFalse(session["dispatch_text_truncated"])
+
+    def test_pi_dispatch_check_output_is_intent_evidence_too(self):
+        write_jsonl(self.base / "pi" / retrospective.pi_slug(WORKTREE) / "w.jsonl",
+                    pi_session(session_id="pi-w", user_text=worker_preamble(),
+                               command="orca orchestration check --wait --json",
+                               tool_output="=== TASK ===\nfix issue #89"))
+        facts = self.facts()
+        self.assertEqual([session["intent_source"] for session in facts["sessions"]],
+                         ["dispatch"])
+        self.assertIs(facts["sessions"][0]["intent_match"], True)
+
+    def test_explicit_binding_admits_a_worker_whose_inbox_is_unreadable(self):
+        self.worker(inbox="no messages")
+        facts = self.facts(dispatch_bindings={"ctx_1": "#89"})
+        self.assertEqual(facts["summary_metrics"]["sessions_count"], 1)
+        self.assertEqual(facts["sessions"][0]["intent_source"], "dispatch")
+        self.assertEqual(facts["completeness"]["gaps"], [])
+
+    def test_binding_by_task_id_works_like_the_dispatch_id(self):
+        self.worker(task="task_9", dispatch="ctx_9", inbox="no messages")
+        facts = self.facts(dispatch_bindings={"task_9": "acme/repo#89"})
+        self.assertIs(facts["sessions"][0]["intent_match"], True)
+        self.assertEqual(facts["sessions"][0]["intent_source"], "dispatch")
+
+    def test_inbox_naming_another_issue_is_excluded_as_a_mismatch(self):
+        self.worker(inbox=dispatch_body(detail="fix issue #7"))
+        facts = self.facts()
+        self.assertEqual(facts["sessions"], [])
+        excluded = facts["completeness"]["excluded_sessions"]
+        self.assertEqual([item["reason"] for item in excluded], ["intent_mismatch"])
+        self.assertEqual(excluded[0]["intent_source"], "dispatch")
+        self.assertEqual(excluded[0]["issue_refs"], ["7"])
+        self.assertEqual(facts["completeness"]["verdict"], "partial")
+
+    def test_explicit_binding_to_another_issue_is_excluded(self):
+        self.worker(inbox="no messages")
+        facts = self.facts(dispatch_bindings={"ctx_1": "acme/repo#7"})
+        self.assertEqual(facts["sessions"], [])
+        self.assertEqual(facts["completeness"]["excluded_sessions"][0]["reason"],
+                         "intent_mismatch")
+
+    def test_no_evidence_is_unverified_rather_than_excluded(self):
+        self.worker(inbox="no messages")
+        facts = self.facts()
+        self.assertEqual(facts["completeness"]["excluded_sessions"], [])
+        self.assertEqual([gap["kind"] for gap in facts["completeness"]["gaps"]],
+                         ["intent_unverified"])
+        gap = facts["completeness"]["gaps"][0]
+        self.assertEqual((gap["task_id"], gap["dispatch_id"]), ("task_1", "ctx_1"))
+        self.assertIn("--dispatch-binding", gap["detail"])
+        self.assertEqual(facts["completeness"]["verdict"], "partial")
+        session = facts["sessions"][0]
+        self.assertIsNone(session["intent_match"])
+        self.assertEqual(session["intent_source"], "unknown")
+
+    def test_pasted_dispatch_body_is_user_text_evidence(self):
+        self.worker(user_text="PR #23 rules\n" + dispatch_body(detail="fix issue #89"),
+                    inbox="no messages")
+        facts = self.facts()
+        self.assertEqual(facts["sessions"][0]["intent_source"], "user_text")
+        self.assertIs(facts["sessions"][0]["intent_match"], True)
+
+    def test_injected_instructions_are_not_the_task_statement(self):
+        # The harness prepends AGENTS.md, which mentions other issues; only the dispatch body counts.
+        self.worker(user_text="See PR #89 for the rules.\n" + dispatch_body(detail="fix issue #7"),
+                    inbox="no messages")
+        facts = self.facts()
+        self.assertEqual(facts["sessions"], [])
+        self.assertEqual(facts["completeness"]["excluded_sessions"][0]["reason"],
+                         "intent_mismatch")
+
+    def test_truncated_inbox_is_unknown_not_a_mismatch(self):
+        session = {"user_text": worker_preamble(), "dispatch_text_truncated": True,
+                   "dispatch_text": [{"line": 4, "text": "fix issue #7"}]}
+        intent = retrospective.resolve_intent(session, "#89")
+        self.assertIsNone(intent["match"])
+        self.assertEqual(intent["source"], "unknown")
+        self.assertEqual(intent["issues"], ["7"])
+        self.assertTrue(intent["dispatched"])
+
+    def test_a_check_addressed_to_another_terminal_is_not_this_workers_brief(self):
+        # A coordinator-shaped session polls other terminals: that inbox is not its task statement,
+        # so it may neither admit nor exclude the session.
+        for detail in ("fix issue #7", "fix issue #89"):
+            with self.subTest(detail=detail):
+                self.worker(calls=[
+                    ("Bash", "orca orchestration check --terminal term_x --json", 0,
+                     dispatch_body(detail=detail)),
+                    ("Bash", "orca orchestration check --wait --json", 0, "no messages")])
+                facts = self.facts()
+                self.assertEqual(facts["completeness"]["excluded_sessions"], [])
+                self.assertEqual({session["intent_source"] for session in facts["sessions"]},
+                                 {"unknown"})
+                self.assertEqual({gap["kind"] for gap in facts["completeness"]["gaps"]},
+                                 {"intent_unverified"})
+
+    def test_issue_refs_do_not_match_a_longer_number(self):
+        self.assertEqual(retrospective.issue_refs("#1030, issues/1031"), ["1030", "1031"])
+        self.assertEqual(retrospective.issue_refs("#103, issues/103 issue-103 issue 103"),
+                         ["103"])
+        self.assertIs(retrospective.intent_matches({"user_text": "see #1030"}, "#103"), False)
+
+    def test_plain_session_behaviour_is_unchanged(self):
+        write_jsonl(self.base / "trae" / "2026" / "11" / "30" / "rollout-plain.jsonl",
+                    rollout(user_text="please review #7"))
+        facts = self.facts()
+        self.assertEqual(facts["completeness"]["excluded_sessions"][0]["reason"],
+                         "intent_mismatch")
+        self.assertEqual(facts["completeness"]["excluded_sessions"][0]["intent_source"],
+                         "user_text")
+
+    def test_dispatch_binding_usage_errors(self):
+        for item in ("ctx_1", "=#89", "ctx_1="):
+            with self.subTest(item=item):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    code = retrospective.main(["--worktree", WORKTREE, "--issue", "89",
+                                               "--root", f"pi={self.base / 'pi'}",
+                                               "--root", f"trae={self.base / 'trae'}",
+                                               "--root", f"codex-ark={self.base / 'codex'}",
+                                               "--root", f"agy={self.base / 'agy'}",
+                                               "--dispatch-binding", item])
+                self.assertEqual(code, 2)
 
 
 class AgyDiscoveryTests(unittest.TestCase):
