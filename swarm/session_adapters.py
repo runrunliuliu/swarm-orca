@@ -39,6 +39,19 @@ CONTRACTS = {
     "agy": "antigravity-transcript-v1",
 }
 
+# What one entry of `turns` means per adapter. Same task, same work: `pi` opens a turn per user
+# message (a continuation counts), while `trae` opens one per `task_started`/`task_complete` pair,
+# so a single `trae` turn can span an entire delivery. A turn count or `max_turn_seconds` is only
+# comparable inside one adapter; `summary_metrics.turn_semantics_by_agent` says which boundary was
+# counted instead of letting one number describe both.
+TURN_SEMANTICS = {
+    "pi": "per_user_message",
+    "trae": "per_task_started",
+    "codex-ark": "per_task_started",
+    # USER_INPUT opens the turn; the planner steps that follow extend it rather than adding turns.
+    "agy": "per_user_request",
+}
+
 # Locally reproduced: zsh:1: no matches found and (eval):1: no matches found.
 # nomatch: no match is issue-requested compatibility, not locally reproduced; it
 # must have the same shell diagnostic prefix, never match arbitrary quoted prose.

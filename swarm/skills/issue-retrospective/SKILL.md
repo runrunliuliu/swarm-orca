@@ -37,13 +37,16 @@ Ask for (or find) exactly these, and stop if the first is missing:
 
 | Input | Where |
 | --- | --- |
-| Facts | `issue-facts.json` from `python3 session_retrospective.py --worktree <wt> --issue <n> --out ...` |
+| Facts | `issue-facts.json` from `python3 session_retrospective.py --worktree <wt> --issue <n> --base <pinnedSha> --out ...` |
 | Issue intent | the Issue body/title, and the `launch_mode` decision if the caller has it (`single` vs `swarm`) |
 | Outcome | `git -C <wt> diff --stat <pinnedSha>..HEAD` (the facts name the worktree, not the sha) |
 
-The Issue body and `<pinnedSha>` come from the caller's brief; this skill has no network access and no
-authority to infer them. If the brief does not carry one, write `unknown` in that field — never guess a
-commit or an issue number.
+The Issue body, `<pinnedSha>` and the issue's `closedAt` come from the caller's brief; this skill has
+no network access and no authority to infer them. Pass the sha as `--base` (that flag is what turns
+`completeness.git_coverage` from `unverified` into a measured commit-vs-session check) and the
+`closedAt` as `--issue-closed-at <ISO>` (the caller gets it with a read-only query such as
+`gh issue view <n> --json closedAt`). If the brief does not carry one, write `unknown` in that field —
+never guess a commit or an issue number.
 
 If the facts verdict is `unavailable`, say so in your reply and **do not write a report**: there is
 nothing to analyse, and `report.json` only accepts `complete` or `partial`.
@@ -138,14 +141,21 @@ The JSON has a fixed shape. Every key below is required; omitting one is an erro
 
 `completeness`, `summary_metrics` and `token_usage_groups` are copies; `facts.sha256` must equal the
 digest of the facts file (the validator checks it); `--markdown` is required and must name the facts
-worktree. `unavailable` facts mean no report at all (see §1), so `findings` is a list that may be
-empty only when the markdown says so.
+worktree. `completeness.git_coverage` is copied too when it is present: `measured` plus a non-zero
+`commits_outside_session_windows` is the gap that says the totals are a lower bound, and `unverified`
+means the check did not run (re-run with `--base`, or say so in `## 5. Gaps`).
+`summary_metrics.turn_semantics_by_agent` names the turn boundary each adapter counts; a turn count or
+`max_turn_seconds` is only comparable inside one agent, never across two. `unavailable` facts mean no
+report at all (see §1), so `findings` is a list that may be empty only when the markdown says so.
 
 ## 5. Done means
 
 - Validator exits 0 on both files.
 - `report.md` states the completeness verdict and every gap verbatim, including "ledger alignment not
-  verified" when the task was `single`-mode and no Run ledger existed.
+  verified" when the task was `single`-mode and no Run ledger existed, and every
+  `git_activity_outside_sessions` gap when one was emitted.
+- `completeness.git_coverage.status` is `measured`, or the report says in `## 5. Gaps` why it is not
+  (`unverified`/`unavailable`) and what was checked instead.
 - Each finding's pointer was actually opened and matches the summary written next to it.
 - Nothing outside the archive directory changed (`git -C <wt> status --porcelain` inside the worktree
   is empty; this skill never writes there).

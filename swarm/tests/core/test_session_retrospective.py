@@ -3,6 +3,8 @@
 import contextlib
 import io
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -549,6 +551,167 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(facts["completeness"]["gaps"][0]["kind"], "malformed_line")
 
 
+
+
+class GitCoverageTests(unittest.TestCase):
+    """Commit times are compared with session windows using read-only git metadata (issue #110)."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.base = Path(scratch.name)
+        self.repo = self.base / "worktree"
+        self.repo.mkdir()
+        self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
+                      "codex-ark": str(self.base / "codex"), "agy": str(self.base / "agy")}
+        self.git("init", "-q")
+
+    def git(self, *args, env=None):
+        return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=Fixture",
+                               "-c", "user.email=fixture@example.invalid",
+                               "-c", "commit.gpgsign=false", *args], check=True,
+                              capture_output=True, text=True, env=env).stdout
+
+    def commit(self, when, message="c"):
+        env = dict(os.environ, GIT_AUTHOR_DATE=iso(when), GIT_COMMITTER_DATE=iso(when))
+        self.git("commit", "-q", "--allow-empty", "-m", message, env=env)
+        return self.git("rev-parse", "HEAD").strip()
+
+    def pi(self):
+        write_jsonl(self.base / "pi" / retrospective.pi_slug(str(self.repo)) / "s.jsonl",
+                    pi_session(cwd=str(self.repo)))
+
+    def facts(self, **kwargs):
+        kwargs.setdefault("roots", self.roots)
+        return retrospective.build_facts(str(self.repo), **kwargs)
+
+    def argv(self, **overrides):
+        argv = ["--worktree", str(self.repo), "--issue", "89"]
+        for agent, path in self.roots.items():
+            argv += ["--root", f"{agent}={path}"]
+        for key, value in overrides.items():
+            argv += [f"--{key.replace('_', '-')}", value]
+        return argv
+
+    def test_commit_after_the_last_session_is_an_explicit_gap(self):
+        self.pi()  # window: first user message 1001 to the last stored record 1061
+        base = self.commit(1000)
+        self.commit(1020)
+        self.commit(2000)
+        facts = self.facts(issue="#89", base=base)
+        coverage = facts["completeness"]["git_coverage"]
+        self.assertEqual(coverage["status"], "measured")
+        self.assertEqual(coverage["merge_base"], base)
+        self.assertEqual(coverage["commits"], 2)
+        self.assertEqual(coverage["commits_inside_session_windows"], 1)
+        self.assertEqual(coverage["commits_outside_session_windows"], 1)
+        self.assertEqual(coverage["last_git_activity_at"], iso(2000))
+        gap = next(item for item in facts["completeness"]["gaps"]
+                   if item["kind"] == "git_activity_outside_sessions")
+        self.assertEqual(gap["count"], 1)
+        self.assertEqual(gap["last_git_activity_at"], iso(2000))
+        self.assertIn("lower bound", gap["detail"])
+        self.assertEqual(facts["completeness"]["verdict"], "partial")
+
+    def test_no_admitted_session_makes_every_commit_uncovered(self):
+        base = self.commit(1000)
+        self.commit(2000)
+        facts = self.facts(issue="#89", base=base)
+        coverage = facts["completeness"]["git_coverage"]
+        self.assertEqual((coverage["commits"], coverage["commits_outside_session_windows"]), (1, 1))
+        # Commits prove work happened, so "no sessions" is partial coverage, not "unavailable".
+        self.assertEqual(facts["completeness"]["verdict"], "partial")
+
+    def test_commits_inside_the_window_leave_the_verdict_complete(self):
+        self.pi()
+        base = self.commit(1000)
+        self.commit(1020)
+        self.commit(1050)
+        facts = self.facts(issue="#89", base=base)
+        coverage = facts["completeness"]["git_coverage"]
+        self.assertEqual(coverage["commits_outside_session_windows"], 0)
+        self.assertEqual(facts["completeness"]["gaps"], [])
+        self.assertEqual(facts["completeness"]["verdict"], "complete")
+
+    def test_without_a_base_coverage_is_unverified_not_zero(self):
+        self.pi()
+        self.commit(1000)
+        self.commit(2000)
+        facts = self.facts(issue="#89")
+        coverage = facts["completeness"]["git_coverage"]
+        self.assertEqual(coverage["status"], "unverified")
+        self.assertNotIn("commits_outside_session_windows", coverage)
+        self.assertEqual(facts["completeness"]["gaps"], [])
+        self.assertEqual(facts["completeness"]["verdict"], "complete")
+
+    def test_a_base_on_a_sibling_branch_reports_and_uses_the_merge_base(self):
+        self.pi()
+        first = self.commit(1000)
+        second = self.commit(1020)
+        self.git("checkout", "-q", "-b", "other", first)
+        self.commit(2000, "sibling")
+        self.git("checkout", "-q", "-")
+        coverage = self.facts(issue="#89", base="other")["completeness"]["git_coverage"]
+        self.assertEqual(coverage["merge_base"], first)
+        self.assertEqual(coverage["head"], second)
+        # Only the branch's own commit is in range; the sibling commit is not counted as uncovered.
+        self.assertEqual(coverage["commits"], 1)
+        self.assertEqual(coverage["commits_outside_session_windows"], 0)
+
+    def test_an_unresolvable_base_is_unavailable_not_zero(self):
+        self.pi()
+        self.commit(1000)
+        coverage = self.facts(issue="#89", base="no-such-rev")["completeness"]["git_coverage"]
+        self.assertEqual(coverage["status"], "unavailable")
+        self.assertIn("does not resolve", coverage["reason"])
+        self.assertNotIn("commits_outside_session_windows", coverage)
+
+    def test_issue_closed_at_is_recorded_and_attached_to_the_gap(self):
+        self.pi()
+        base = self.commit(1000)
+        self.commit(2000)
+        facts = self.facts(issue="#89", base=base, issue_closed_at=iso(3000))
+        self.assertEqual(facts["issue_closed_at"], iso(3000))
+        gap = next(item for item in facts["completeness"]["gaps"]
+                   if item["kind"] == "git_activity_outside_sessions")
+        self.assertEqual(gap["issue_closed_at"], iso(3000))
+
+    def test_cli_rejects_an_unmeasurable_base_and_a_bad_closed_at(self):
+        self.pi()
+        self.commit(1000)
+        for overrides in ({"base": "no-such-rev"}, {"issue_closed_at": "yesterday"}):
+            with self.subTest(overrides=overrides):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    code = retrospective.main(self.argv(**overrides))
+                self.assertEqual(code, 2)
+
+    def test_explain_states_the_coverage_result(self):
+        self.pi()
+        base = self.commit(1000)
+        self.commit(2000)
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = retrospective.main(self.argv(base=base) + ["--explain"])
+        self.assertEqual(code, 0)
+        self.assertIn("git coverage: 1 commit(s), 1 outside session windows", buffer.getvalue())
+
+
+class TurnSemanticsTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.base = Path(scratch.name)
+        self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
+                      "codex-ark": str(self.base / "codex")}
+
+    def test_each_agent_names_the_turn_boundary_it_counts(self):
+        write_jsonl(self.base / "pi" / retrospective.pi_slug(WORKTREE) / "p.jsonl",
+                    pi_session(session_id="p"))
+        write_jsonl(self.base / "trae" / "2026" / "11" / "29" / "rollout-t.jsonl",
+                    rollout(session_id="t", turns=2))
+        facts = retrospective.build_facts(WORKTREE, roots=self.roots)
+        self.assertEqual(facts["summary_metrics"]["turn_semantics_by_agent"],
+                         {"pi": "per_user_message", "trae": "per_task_started"})
 
 
 class CliTests(unittest.TestCase):

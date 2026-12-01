@@ -19,6 +19,10 @@
 - Facts verdict: `complete` | `partial` (copied from the facts — do not soften). `unavailable` means
   no report is written; say so in the reply instead of filling this file.
 - Gaps: <copy every `completeness.gaps` entry; write `none` only when the list is empty>
+- Commit coverage: <copy `completeness.git_coverage`: `status`, `commits`, `commits_outside_session_windows`,
+  `last_git_activity_at`; `unverified`/`unavailable` means the commit-vs-session check did not run — say
+  so in `## 5. Gaps` and do not call the window fully covered>
+- Issue closed: <copy facts `issue_closed_at`, or `unknown`>
 - Ledger alignment: `verified` | `not verified (single mode: no Run ledger)` | `not verified — <why>`
 - Excluded sessions: <count and reason, or `none`>
 - This report is read-only: nothing was applied, edited, filed or merged.
@@ -32,6 +36,8 @@ interpretation per number you actually use in a finding.
 - Canonical tool calls: <copied>
 - Calls before first edit: <copied>
 - Tokens by (agent, contract, semantics): <copied, keep `null` where the facts had `null`>
+- Turn semantics: <copy `summary_metrics.turn_semantics_by_agent`; state that turn counts and
+  `max_turn_seconds` are compared only within one agent, never across agents>
 
 ## 4. Findings
 

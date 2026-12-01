@@ -6,7 +6,7 @@
 
 ## 1. 五步流程
 
-1. **排时间线**：输入 `completeness`、`sessions`、`summary_metrics` 与空闲断点，按会话起止排出执行顺序与缺口边界，输出各阶段轮数与耗时占比表。
+1. **排时间线**：输入 `completeness`（含 `git_coverage`）、`sessions`、`summary_metrics` 与空闲断点，按会话起止排出执行顺序与缺口边界，输出各阶段轮数与耗时占比表。
 2. **选最大项**：输入耗时占比表与 `anomaly_pointers`，按潜在浪费耗时降序挑出前 `<= 5` 个异常点（理由见 §4），输出待读切片清单。
 3. **拼三元组**：输入待读切片的 `path` 与 `line_start..line_end`，按 §3 规则关联前置推理、调用行与同 `call_id` 输出行，输出单次动作完整事实。
 4. **判是否 brief 要求**：输入三元组事实、Issue 正文与调用方 brief，剥离契约、门禁与人工指令强制要求的动作，输出净冗余 `turns` 与 `wall_seconds`。
@@ -23,7 +23,7 @@
 ### 2.2 时间结构
 - **看什么**：读 `summary_metrics` 总墙钟、`sessions[*]` 起止时间戳，以及 `anomaly_pointers` 中 `idle_gap` 指向的前后相邻两条记录。
 - **怎么判**：机器侧连续两条记录间隔 `> 60 s` 且无长耗时测试输出（常规本地 RPC 与定向单测均在 60 s 内结束，超限指向命令阻塞或派发空窗）。
-- **别误判**：上一条记录是向用户提问或等待审批授权，随后的空窗是人工响应时间，不计入执行浪费。
+- **别误判**：上一条记录是向用户提问或等待审批授权，随后的空窗是人工响应时间，不计入执行浪费。**轮次口径跨适配器不可比**：读 `summary_metrics.turn_semantics_by_agent`（`pi`：每个用户消息一轮；`trae`/`codex-ark`：每个 `task_started`/`task_complete` 一轮，可能覆盖整次交付；`agy`：每个用户请求一轮）。同一工作量下 8 个 `pi` 轮与 1 个 `trae` 轮不是同一种单位，`max_turn_seconds` 不等于「某一步卡住」，跨 Agent 的轮数与耗时既不比较也不相加。
 - **对应 category**：多会话交接等待记 `swarm_roi` / `over_swarmed`；阻塞系统调用记 `system_defect` / `protocol_friction`（代码死锁记 `code_defect`）。
 
 ### 2.3 动作构成/定位成本
@@ -63,9 +63,9 @@
 - **对应 category**：小改动拆多会话记 `swarm_roi` / `over_swarmed`；大跨度串行硬扛记 `swarm_roi` / `under_swarmed`；派发 brief 丢上下文记 `swarm_roi` / `brief_distortion`。
 
 ### 2.9 轨迹可信度
-- **看什么**：读 `completeness.verdict`、`completeness.gaps`、`completeness.excluded_sessions` 及单模式是否存在 Run 账本。
-- **怎么判**：`verdict` 为 `partial` 或 `gaps` 非空（如 `open_turn`、`malformed_line`、`intent_unverified`、缺会话存储），即判定总量指标仅为下界（漏 1 个会话即可掩盖主要耗时，`0` 容忍软化为 `complete`）。
-- **别误判**：`excluded_sessions` 按路径或时间窗剔除同机无关议题会话，属于正常过滤，不等于本任务漏采；排除条目的 `intent_source` / `issue_refs` 说明它是按哪条证据判定的。`intent_unverified` 是**覆盖缺口**而不是排除：dispatched Worker 的 brief 没能读到或绑定，该会话 `intent_match: null` 留在 `sessions` 里，需要补 `--dispatch-binding <dispatch-or-task-id>=<issue>` 或人工核对，不能当成「不属于本议题」。
+- **看什么**：读 `completeness.verdict`、`completeness.gaps`、`completeness.excluded_sessions`、`completeness.git_coverage`（`status`、`commits_outside_session_windows`、`last_git_activity_at`）、facts 的 `issue_closed_at`，以及单模式是否存在 Run 账本。
+- **怎么判**：`verdict` 为 `partial` 或 `gaps` 非空（如 `open_turn`、`malformed_line`、`intent_unverified`、`sessions_unbound`、`git_activity_outside_sessions`、缺会话存储），即判定总量指标仅为下界（漏 1 个会话即可掩盖主要耗时，`0` 容忍软化为 `complete`）。`git_coverage.status` 不是 `measured` 时覆盖窗口**未经校验**（`unverified` 未给 `--base`，`unavailable` 是 git 读不到）：报告必须重跑 `session_retrospective.py --base <pinnedSha>` 或人工按 `git log --format='%H %ct' <pinnedSha>..HEAD` 核对，结论写进 `## 5. Gaps`，不得写成「无缺口」。
+- **别误判**：`excluded_sessions` 按路径或时间窗剔除同机无关议题会话，属于正常过滤，不等于本任务漏采；排除条目的 `intent_source` / `issue_refs` 说明它是按哪条证据判定的。`intent_unverified` 是**覆盖缺口**而不是排除：dispatched Worker 的 brief 没能读到或绑定，该会话 `intent_match: null` 留在 `sessions` 里，需要补 `--dispatch-binding <dispatch-or-task-id>=<issue>` 或人工核对，不能当成「不属于本议题」。`git_activity_outside_sessions` 用 committer 时间（rebase/cherry-pick 会改写），它只证明「这段时间没有任何被采纳会话的记录」，不等于该提交有问题；`issue_closed_at` 晚于最后一条会话/提交时，只能说明覆盖终点之后还有未归属时段（关单与合并常发生在另一个会话或主机），写进 `## 5. Gaps`，不按浪费定级。
 - **对应 category**：缺口原样抄入 `## 2. Completeness` 与 `## 5. Gaps`；仅当采集链路本身有可定位漏记缺陷时，额外立 `system_defect` / `observability_gap`。
 
 ### 2.10 授权与交接来源

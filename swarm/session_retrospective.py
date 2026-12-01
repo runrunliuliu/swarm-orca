@@ -22,18 +22,22 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
+from datetime import datetime, timezone
 
 # Re-exported so callers (tests, docs, `python3 session_retrospective.py`) have one entry point.
-from session_adapters import AGENTS, CONTRACTS, parse_agy, parse_codex_rollout, parse_pi
+from session_adapters import (AGENTS, CONTRACTS, TURN_SEMANTICS, parse_agy, parse_codex_rollout,
+                              parse_pi)
 from session_records import (_as_dict, _bytes, _exit_code, _iso, _read_lines, _seconds,
                              _sorted_counts, file_sha256, prefix_sha256)
 from session_taxonomy import classify_tool
 
 # Kept importable from this module: older callers and the tests reach for these names here.
 __all__ = ["AGENTS", "CONTRACTS", "anomaly_pointers", "build_facts", "classify_tool", "discover",
-           "dispatch_identity", "file_sha256", "intent_matches", "issue_refs", "main",
-           "parse_codex_rollout", "parse_pi", "pi_slug", "prefix_sha256", "resolve_intent"]
+           "dispatch_identity", "file_sha256", "git_coverage", "intent_matches", "issue_refs",
+           "main", "parse_codex_rollout", "parse_pi", "pi_slug", "prefix_sha256", "resolve_intent",
+           "session_windows"]
 
 
 SCHEMA_VERSION = 1
@@ -539,8 +543,151 @@ def _first_line_after(path, moment):
             return index, stamp
     return None
 
+
+# --- commit coverage ----------------------------------------------------------------------
+# A session window is where the facts can see work happening. A commit inside one is covered; a
+# commit outside every one of them is work the transcripts never recorded, which the totals must not
+# present as the whole task (issue #110: 3 commits and a next-day close landed after the last
+# recorded turn and nothing in the facts said so).
+
+def _moment(value):
+    """An aware datetime for an already-normalised timestamp, or None."""
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def session_windows(sessions):
+    """Merged [start, end] spans of the sessions that both recorded a turn and were admitted.
+
+    The window is first turn start to last stored line, not each turn's `ended_at`: in `pi` a turn
+    ends at the last assistant message, while the tool result that message produced - possibly the
+    commit itself - is a later record. Comparing a commit with `ended_at` would report work the
+    session did as work no session covered.
+    """
+    spans = []
+    for session in sessions:
+        if not session.get("turns"):
+            continue
+        starts = [moment for moment in (_moment(turn.get("started_at"))
+                                        for turn in session["turns"]) if moment]
+        start = min(starts) if starts else _moment(session.get("first_at"))
+        ends = [moment for moment in (_moment(turn.get("ended_at")) for turn in session["turns"])
+                if moment]
+        end = _moment(session.get("last_at")) or (max(ends) if ends else None)
+        if start and end and end >= start:
+            spans.append((start, end))
+    spans.sort()
+    merged = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+GIT_TIMEOUT = 30
+
+
+def _git(worktree, args):
+    """One read-only git command, or None when git is missing, slow, or the directory is no repo."""
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+    try:
+        return subprocess.run(["git", "--no-optional-locks", "-C", str(worktree), *args],
+                              capture_output=True, text=True, timeout=GIT_TIMEOUT, env=env,
+                              check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _commit_iso(epoch):
+    try:
+        return datetime.fromtimestamp(int(epoch), tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def git_coverage(worktree, base, windows, issue_closed_at=None):
+    """Compare commit committer times with `windows`, using read-only git metadata only.
+
+    Only `rev-parse`, `merge-base` and `git log --no-patch` (commit headers): no diff, no commit
+    body, no network. A failed read is `unavailable` and a missing `--base` is `unverified`; neither
+    is recorded as zero commits, and neither invents a gap the bytes do not support.
+    """
+    unknown = {"status": "unverified", "base": base, "issue_closed_at": issue_closed_at,
+               "reason": "no --base given, so commit times were not compared with session windows"}
+    if not base:
+        return unknown
+    if str(base).startswith("-"):
+        return {**unknown, "status": "unavailable",
+                "reason": f"base {base!r} is an option, not a revision"}
+    head = _git(worktree, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+    if head is None or head.returncode != 0:
+        return {**unknown, "status": "unavailable",
+                "reason": f"HEAD does not resolve to a commit in {worktree}"}
+    base_rev = _git(worktree, ["rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"])
+    if base_rev is None or base_rev.returncode != 0:
+        return {**unknown, "status": "unavailable",
+                "reason": f"base {base!r} does not resolve to a commit in {worktree}"}
+    head_sha, base_sha = head.stdout.strip(), base_rev.stdout.strip()
+    merge_base = _git(worktree, ["merge-base", base_sha, head_sha])
+    if merge_base is None or merge_base.returncode != 0 or not merge_base.stdout.strip():
+        # Two commits with no common ancestor: the range is not comparable, which is unknown, not 0.
+        return {**unknown, "status": "unavailable",
+                "reason": f"{base!r} and HEAD have no merge-base"}
+    merge_sha = merge_base.stdout.strip()
+    log = _git(worktree, ["log", "--no-patch", "--no-notes", "--no-decorate",
+                          "--format=%H%x09%ct", f"{merge_sha}..{head_sha}"])
+    if log is None or log.returncode != 0:
+        return {**unknown, "status": "unavailable", "reason": "git log failed for the commit range"}
+    moments = []
+    for line in log.stdout.splitlines():
+        _, _, epoch = line.partition("\t")
+        stamp = _commit_iso(epoch.strip())
+        if stamp is None:
+            return {**unknown, "status": "unavailable",
+                    "reason": "a commit in the range states no readable committer timestamp"}
+        moments.append(stamp)
+    outside = sum(1 for stamp in moments
+                  if not any(start <= _moment(stamp) <= end for start, end in windows))
+    return {"status": "measured", "base": base, "merge_base": merge_sha, "head": head_sha,
+            "commits": len(moments), "commits_inside_session_windows": len(moments) - outside,
+            "commits_outside_session_windows": outside,
+            "first_git_activity_at": min(moments) if moments else None,
+            "last_git_activity_at": max(moments) if moments else None,
+            "issue_closed_at": issue_closed_at}
+
+
+def _coverage_gap(coverage, issue_closed_at):
+    """The gap a measured, uncovered commit makes; None when there is nothing to report."""
+    outside = coverage.get("commits_outside_session_windows") or 0
+    if coverage.get("status") != "measured" or outside <= 0:
+        return None
+    gap = {"kind": "git_activity_outside_sessions", "count": outside,
+           "commits_outside_session_windows": outside,
+           "last_git_activity_at": coverage.get("last_git_activity_at"),
+           "detail": (f"{outside} of {coverage['commits']} commit(s) in "
+                      f"{coverage['merge_base'][:12]}..{coverage['head'][:12]} fall outside every "
+                      "admitted session window; summary_metrics are a lower bound for this task")}
+    if issue_closed_at:
+        gap["issue_closed_at"] = issue_closed_at
+    return gap
+
+
+def _coverage_text(coverage):
+    """One human-readable line for `--explain`; never reads as a count when the check did not run."""
+    if coverage.get("status") == "measured":
+        return (f"{coverage['commits']} commit(s), "
+                f"{coverage['commits_outside_session_windows']} outside session windows, "
+                f"last at {coverage.get('last_git_activity_at')}")
+    return f"{coverage.get('status')} ({coverage.get('reason')})"
+
 def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None, strict_intent=True,
-                dispatch_bindings=None):
+                dispatch_bindings=None, base=None, issue_closed_at=None):
     roots = roots or default_roots()
     candidates, discovered = discover(roots, worktree, agents)
     sessions, gaps = [], []
@@ -592,12 +739,17 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
             gaps.append({"kind": "sessions_unbound", "agent": entry["agent"],
                          "count": entry["unbound"],
                          "detail": "no history.jsonl binding, so the worktree is unknown"})
+    issue_closed_at = _iso(issue_closed_at) if issue_closed_at else None
+    coverage = git_coverage(worktree, base, session_windows(included), issue_closed_at)
+    if gap := _coverage_gap(coverage, issue_closed_at):
+        gaps.append(gap)
     tokens = _token_groups(included)
     blind = _blind_rules(included)
     verdict = _verdict(included, gaps, excluded)
     return {
         "schema_version": SCHEMA_VERSION,
         "issue": issue,
+        "issue_closed_at": issue_closed_at,
         "worktree": os.path.abspath(worktree),
         "completeness": {
             "verdict": verdict,
@@ -606,6 +758,7 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
             "excluded_sessions": sorted(excluded, key=lambda item: (item["agent"], item["path"])),
             "discovered": discovered,
             "blind_rules": blind,
+            "git_coverage": coverage,
             "sessions": [{"agent": s["agent"], "session_id": s.get("session_id"),
                           "thread_source": s.get("thread_source"), "path": s["path"],
                           "sha256": s.get("sha256"), "bytes": s.get("bytes"),
@@ -719,6 +872,10 @@ def _summary(sessions):
         "calls_before_first_edit_max": max(first_edit) if first_edit else None,
         "agents_involved": sorted({session["agent"] for session in sessions}),
         "subagent_sessions": sum(1 for session in sessions if session.get("thread_source") == "subagent"),
+        # A turn is not one unit across adapters (see `session_adapters.TURN_SEMANTICS`): count and
+        # duration are comparable inside one agent only, and this is the field that says so.
+        "turn_semantics_by_agent": {agent: TURN_SEMANTICS.get(agent)
+                                    for agent in sorted({session["agent"] for session in sessions})},
     }
 
 
@@ -758,6 +915,10 @@ def main(argv=None):
     parser.add_argument("--agents", default=",".join(AGENTS))
     parser.add_argument("--dispatch-binding", action="append", default=[], metavar="ID=ISSUE",
                         help="bind a dispatched Worker's dispatch or task id to an issue (repeatable)")
+    parser.add_argument("--base", default=None, metavar="SHA",
+                        help="pinned baseline commit; compares commit times with session windows")
+    parser.add_argument("--issue-closed-at", default=None, metavar="ISO",
+                        help="issue closedAt from a read-only query; used to judge the coverage end")
     parser.add_argument("--out", default=None)
     parser.add_argument("--explain", action="store_true")
     args = parser.parse_args(argv)
@@ -780,9 +941,21 @@ def main(argv=None):
         if not key.strip() or not value.strip():
             return _usage_error(f"--dispatch-binding expects ID=ISSUE, got {item!r}")
         bindings[key.strip()] = value.strip()
+    closed_at = None
+    if args.issue_closed_at:
+        closed_at = _iso(args.issue_closed_at)
+        if closed_at is None:
+            return _usage_error(
+                f"--issue-closed-at expects an ISO timestamp, got {args.issue_closed_at!r}")
 
     facts = build_facts(args.worktree, issue=args.issue, roots=roots, agents=agents,
-                        dispatch_bindings=bindings or None)
+                        dispatch_bindings=bindings or None, base=args.base,
+                        issue_closed_at=closed_at)
+    coverage = facts["completeness"]["git_coverage"]
+    if args.base and coverage["status"] == "unavailable":
+        # Asking for coverage and not getting it is a usage error, not an unverified verdict a
+        # reader has to notice in the JSON.
+        return _usage_error(f"commit coverage could not be measured: {coverage.get('reason')}")
     text = json.dumps(facts, ensure_ascii=False, indent=2, sort_keys=True)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as sink:
@@ -793,6 +966,7 @@ def main(argv=None):
         print(f"verdict: {facts['completeness']['verdict']}  sessions: {summary['sessions_count']}  "
               f"turns: {summary['total_turns']}")
         print("kinds: " + ", ".join(f"{k}={v}" for k, v in summary["canonical_tool_calls"].items()))
+        print(f"git coverage: {_coverage_text(coverage)}")
         for gap in facts["completeness"]["gaps"]:
             print(f"gap: {gap.get('agent')} {gap.get('kind')} line={gap.get('line')}")
         for pointer in facts["anomaly_pointers"]:
