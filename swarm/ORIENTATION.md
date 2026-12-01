@@ -36,7 +36,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-mint --record-file <path> -
 python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --json
 ```
 
-## 符号索引（50 个：协议文档点名的顶层定义与方法）
+## 符号索引（52 个：协议文档点名的顶层定义与方法）
 
 | 符号 | 位置 | 锚点 |
 | --- | --- | --- |
@@ -102,7 +102,9 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | `provider` | `tui_adapter.py:35-37` | `def provider` / `class provider` |
 | `receipt` | `operator_monitor.py:223-231` | `def receipt` / `class receipt` |
 | `reconcile` | `operator_authority.py:168-180` | `def reconcile` / `class reconcile` |
+| `record` | `retrospective_index.py:392-455` | `def record` / `class record` |
 | `report` | `control_plane_readiness.py:419-458` | `def report` / `class report` |
+| `reports` | `retrospective_index.py:289-294` | `def reports` / `class reports` |
 | `resolve` | `coordinator_worker_profiles.py:77-136` | `def resolve` / `class resolve` |
 | `resolve` | `startup_cli.py:43-57` | `def resolve` / `class resolve` |
 | `reviewed` | `coordinator_worker_profiles.py:54-64` | `def reviewed` / `class reviewed` |

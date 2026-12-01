@@ -159,15 +159,19 @@ def _write_file(target, raw):
         fsync_dir(directory)
 
 
-def _append(root, line):
+def _append(root, line, *, index=INDEX):
     """Append one complete line to the index and read it back under the same lock.
 
     The single `os.write` under the lock is what keeps an append to one line: a crash can still
     leave a fragment, which is why `lookup` reports an unparsable tail as `unverified`, never as
     "no declaration". The read-back stays inside the lock, so a concurrent delivery's append cannot
     land between our write and the check and make a successful append look torn.
+
+    `index` is the file name, defaulted so this module's own contract is unchanged: another index in
+    the same root (the retrospective report index) reuses this append — one implementation of the
+    lock, the single write, the fsync and the read-back — instead of forking it.
     """
-    target = root / INDEX
+    target = root / index
     created = not target.exists()
     fd = os.open(target, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
