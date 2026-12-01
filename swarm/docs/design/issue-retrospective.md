@@ -418,16 +418,17 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 
 方法里写死的阈值（`calls_before_first_edit > 8`、间隔 `> 60 s`、窗口 `> 200 行`、最多 5 条切片）目前是**方法约定**，不是 facts 的产物；facts 没有对应指针时，这些判据只能从切片手工确认，未确认的写进 `Gaps`。
 
-## 9. 每小时自动化与客户端呈现（2026-12-01，设计稿，未实现）
+## 9. 每小时自动化与客户端呈现（2026-12-01 设计；甲段选择器已实现，#122）
 
-本节记录“把复盘放进每小时定时任务、并在客户端看得见”的方案讨论。**它是设计，不是实施记录**：
-不新建调度器、不创建 Automation、不改 §0 的只读边界、不改本 skill 的契约、不授权任何部署或重启。
+本节记录“把复盘放进每小时定时任务、并在客户端看得见”的方案讨论。**甲段（候选选择 + 幂等）已按下方
+§9.3 实现为 `retrospective_automation.py`**，其余仍是设计：不新建调度器、不创建 Automation、不改 §0 的
+只读边界、不改本 skill 的契约、不授权任何部署或重启。
 
 ### 9.1 现状：能自动到哪一步
 
 | 环节 | 形态 | 每小时自动化 |
 | --- | --- | --- |
-| 事实提取 `session_retrospective.py` | 纯 CLI、只读、给定字节后确定性 | 可以。本机 2026-12-01 实测单工作区 **3.5 s**（17 个会话、18 个 turn），所以算力不是障碍 |
+| 事实提取 `session_retrospective.py` | 纯 CLI、只读、给定字节后确定性 | 可以。本机 2026-12-01 实测单工作区 **3.5 s**（17 个会话、18 个 turn），所以算力不是障碍；甲段（`retrospective_automation.py`）已在调用它 |
 | 报告校验 `issue_retrospective_report.py` | 纯 CLI、无状态 | 可以 |
 | 索引登记 `retrospective_index.py record` | CLI、append-only、带 append lock | 可以，但**没有幂等**（§9.3） |
 | 归因与成文（`findings` / `proposal`） | **需要 Agent** | 不可以“免费跑”：每次都是真实模型花费，须有显式授权的模型与预算 |
@@ -438,19 +439,20 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 
 1. **没有候选选择器。** 谁枚举“已关闭 issue → 关联 worktree → `pinnedSha` → `closedAt`”？skill 自己无网络
    访问，这三样本就必须由调用方给（`gh issue view <n> --json closedAt`、worktree 选择器、基线 commit）。
-   仓内没有任何组件做这件事，这是唯一必须**新写**的部分，且必须是只读的。
-2. **没有幂等。** `record()` 每次调用追加一行，没有“该 issue 已有 `archived` 报告就跳过”的判断。
+   仓内原本没有任何组件做这件事；现已由 §9.3 的 `retrospective_automation.py`（#122）承担，且它不联网：
+   输入就是调用方查好的候选 JSON。
+2. **没有幂等（已由 §9.3 甲段的 `--skip-recorded` 解决）。** `record()` 每次调用追加一行，没有“该 issue 已有 `archived` 报告就跳过”的判断。
    两条路都会破坏契约：写进同一目录 → 索引多行重复，且 `issue-facts.json` 一旦被覆盖，旧行按 digest
    重算变成 `unverified`（`_verify` 是重算，不是信任记录）；每轮开新目录 → 索引每小时一行，`metrics`
    里全是同一 issue 的连续对比。策略必须由包装层明确，不能靠 `record` 自己猜。
-3. **自污染（启用前必须解决）。** 复盘会话本身也是 agent session，落在同一个 store、`cwd` 也可能命中
+3. **自污染（已由 §9.3 甲段的 `--ops-worktree` 拒绝式解决，启用前必须实测）。** 复盘会话本身也是 agent session，落在同一个 store、`cwd` 也可能命中
    被复盘的工作区，于是**下一轮会把上一轮复盘会话当成任务会话扫进去**。现在就会发生（那类会话没有
    任务陈述，走 `intent_unverified`）。三种做法，按代价排序：
    - **专用工作区（零代码，推荐）**：automation 跑在一个只用于运维的工作区里，它的 `cwd` 不属于任何
      被复盘的 worktree，自然不进候选；验收方式是 facts 的 `sessions` 列表里不出现该工作区。
    - **独立 store 根**：给这类会话单独的 agent 配置目录，提取器用 `--root` 指向原 store，扫描面天然不含它。
    - **显式标记**：在会话首条 user 文本里写标记并在选择器里排除。最后选，因为它依赖对转录内容的猜测。
-4. **在跑 / 静默策略未定义。** issue 还开着、会话还在写时，facts 每轮都不一样；`verdict: unavailable`
+4. **在跑 / 静默策略未定义（甲段已按本条落地）。** issue 还开着、会话还在写时，facts 每轮都不一样；`verdict: unavailable`
    按契约**不许出报告**（校验器直接拒），`partial` 出了也会马上失真。建议候选门槛：issue 已关闭
    （`closedAt` 非空）**且** 该工作区最后一次会话记录静默 ≥ 30 分钟。阈值是方法约定，不是 facts 产物。
 
@@ -463,7 +465,7 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 
 ### 9.3 建议的两段式
 
-**甲段（每小时，零模型成本）**：一个只读包装件（建议名 `retrospective_automation.py`），职责固定为：
+**甲段（每小时，零模型成本）**：只读包装件 `swarm/retrospective_automation.py`，职责固定为：
 
 1. 选候选：已关闭 + 静默 ≥ 阈值 + 有 worktree 绑定；给不出 `pinnedSha` 的候选记 `unverified`，不猜。
 2. `--skip-recorded`：用 `retrospective_index.py reports --issue <n>` 读回，若已 `archived` 且本次 facts
@@ -473,6 +475,33 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 4. 机器可读结果：`no-candidate` / `skipped-recorded` / `unavailable` / `facts-only` / `needs-analysis`
    （最后一种表示“有新指针，值得花一次 Agent”）。
 5. 边界：只写 `<archive>` 下的新目录与一份候选清单；**不写** profile-state、不碰 worktree、不开 issue。
+
+实现注记（#122 已落地，口径以代码与 `tests/core/test_retrospective_automation.py` 为准）：
+
+- **出口即契约**：`needs-analysis` / `facts-only` 退出 0，`no-candidate` 退出 1、`unavailable` 退出 3、
+  `skipped-recorded` 退出 4。“没有候选”和“已经复盘过”给不同非 0 码，因为它们是关于这一小时的两件不同
+  事实，而 `--precheck` 只需要“非 0 即 `skipped_precheck`”。
+- **三态进料**：`completeness` 之外，候选的 `closedAt` / `worktree` / `pinnedSha` / 静默时长各记
+  `{value, status: resolved|missing|unavailable, source}`：`missing` 是调用方没给（或台账没有），
+  `unavailable` 是给了但本机用不了（别的机器上的 worktree、不是 commit id、不是可读时间戳）。缺
+  `pinnedSha` **不阻断**候选——facts 的 `git_coverage` 记 `unverified`，报告按 §7.3 必须在 `## 5. Gaps`
+  说明，这才是既有契约；`--base` 与 `--issue` 一起用可显式补基线。
+- **静默口径**：`session_retrospective.discover()` 决定“哪些会话属于这个 worktree”，静默取这些记录文件的
+  最新 `mtime`。选择器不另写一套归属规则，否则门槛与 facts 会对同一批字节给出两种答案。
+- **幂等靠摘要而非时间**：先在内存里构建 facts 并取 `_facts_bytes()` 的摘要（与 `session_retrospective.py
+  --out` 写出的字节完全相同），再和 `retrospective_index.py reports` 里每一行的 `facts.sha256` 比对；
+  `--skip-recorded` 只在读回状态为 `archived` 且摘要一致时跳过（坏行无法归属，所以 `unverified` 不能用来
+  证明“已经做过”）。**跳过时不建目录、不追加索引行**，工作区真的变了摘要才会变（多一个会话、多一条记录），
+  所以“每小时一次”永远是零写入的。
+- **不可用不是可分析**：facts 的 `verdict` 为 `unavailable`、或提取抛错、或检出运维工作区会话时，结果为
+  `unavailable`（非 0），绝不把这种目录交给乙段；被污染时不写 facts 文件，免得下游报告引用自己。
+- **自污染是拒绝而不是猜测**：`--ops-worktree` 声明的路径既不进候选，也不许出现在 facts 的 `sessions` 里；
+  结果里的 `self_contamination` 明写 `checked` 与 `verified_absent`，没声明就是 `checked: false`、
+  `verified_absent: null`——“没查过”不会伪装成“查过了是干净的”。
+- **只写两处**：`<archive>/<issue>-<UTC stamp>/`（`issue-facts.json` + `attempt.json`；重名加 `-2` 后缀，
+  绝不复用）与 `<archive>/retrospective-candidates.json`（每轮覆盖的候选清单与决策记录）。`attempt.json`
+  是这次尝试的证据，不是登记：没有 `report.json` 就不会有索引行。
+- **不自己调度**：没有 cron、没有 RPC、没有网络，也不会 `worktree archive`、开/关 issue、写 profile-state。
 
 **乙段（按需或每日一次 Agent）**：对 `needs-analysis` 的候选跑本 skill：读 facts → 按指针开 ≤5 个切片 →
 写 `report.md`/`report.json` → 校验器 exit 0 → `record`。每轮有界（建议每轮至多 1 个 issue），
@@ -506,4 +535,5 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 - 报告仍只写注册过的归档目录 + 一行索引；不写 worktree、不改代码、不建/关 issue、不 `worktree archive`。
 - `proposal` 永不自动应用；`not_applied: true` 由校验器强制，界面也不提供执行入口。
 - 不聚合跨 issue、不做趋势、不评分排序（`retrospective_index.py metrics` 只列与对比）。
-- 新增的只有“选候选 + 幂等”这一件只读工具；其余是配置（automation 配方）与既有能力的使用。
+- 新增的只有“选候选 + 幂等”这一件只读工具（`retrospective_automation.py`，已实现）；其余是配置
+  （automation 配方）与既有能力的使用。

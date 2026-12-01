@@ -46,7 +46,7 @@ Ask for (or find) exactly these, and stop if the first is missing:
 
 | Input | Where |
 | --- | --- |
-| Facts | `issue-facts.json` from `python3 session_retrospective.py --worktree <wt> --issue <n> --base <pinnedSha> --out ...` |
+| Facts | `issue-facts.json` from `python3 session_retrospective.py --worktree <wt> --issue <n> --base <pinnedSha> --out ...`, or an attempt directory the hourly selector wrote (§1.1) |
 | Issue intent | the Issue body/title, and the `launch_mode` decision if the caller has it (`single` vs `swarm`) |
 | Outcome | `git -C <wt> diff --stat <pinnedSha>..HEAD` (the facts name the worktree, not the sha) |
 
@@ -59,6 +59,25 @@ never guess a commit or an issue number.
 
 If the facts verdict is `unavailable`, say so in your reply and **do not write a report**: there is
 nothing to analyse, and `report.json` only accepts `complete` or `partial`.
+
+### 1.1 When the caller was the hourly selector
+
+An automation may hand you the directory that `retrospective_automation.py` (design §9.3, 甲段) just
+wrote instead of naming the worktree by hand. Its JSON result says which case you are in, and the
+answer is never yours to improve:
+
+| selector outcome | what you do |
+| --- | --- |
+| `needs-analysis` | analyse the `attempt.directory` it names; `attempt.facts.sha256` is the digest of the `issue-facts.json` in it |
+| `facts-only` | facts were written but analysis was not requested; do not analyse |
+| `skipped-recorded` | these exact facts are already registered; write nothing |
+| `unavailable` | facts could not be produced, or they would include the review's own session; write nothing |
+| `no-candidate` | nothing qualified this hour; write nothing |
+
+That selector does **not** decide findings, does not choose the model and does not create the
+report: it only makes “which issue, and was it already done” mechanical. Its candidate snapshot also
+records `self_contamination` — if `checked` is false, no ops workspace was declared, so say the
+review session itself was not excluded rather than assuming it was.
 
 ## 2. Procedure
 
