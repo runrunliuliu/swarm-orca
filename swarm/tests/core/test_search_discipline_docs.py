@@ -1,4 +1,4 @@
-"""Keep shell glob examples safe in every search-discipline entry document."""
+"""Keep unquoted `--include`/`--exclude` glob options out of the search-discipline entry documents."""
 
 import re
 import unittest

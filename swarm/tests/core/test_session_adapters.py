@@ -232,6 +232,22 @@ class AdapterTests(unittest.TestCase):
                     for call in (pi_call, rollout_call):
                         self.assertEqual(bool(call["zsh_glob_rejection"]), diagnostic and name == "bash")
 
+    def test_multipart_output_keeps_a_later_part_diagnostic_at_line_start(self):
+        records = pi_session(tool_output="first part")
+        records[3]["message"]["content"].append(
+            {"type": "text", "text": "zsh:1: no matches found: --include=*.py"})
+        path = write_jsonl(self.root / "pi-multipart.jsonl", records)
+        call = adapters.parse_pi(str(path))["tool_calls"][0]
+        self.assertEqual(call["zsh_glob_rejection"]["marker"], "no matches found")
+
+        records = rollout()
+        records[3]["payload"]["output"] = [
+            {"type": "input_text", "text": "first part"},
+            {"type": "input_text", "text": "zsh:1: no matches found: --include=*.py"}]
+        path = write_jsonl(self.root / "rollout-multipart.jsonl", records)
+        call = adapters.parse_codex_rollout(str(path), "trae")["tool_calls"][0]
+        self.assertEqual(call["zsh_glob_rejection"]["marker"], "no matches found")
+
     def test_glob_rejection_defaults_to_unknown_without_output_evidence(self):
         for output in ("ok", "Process exited with code 0"):
             path = write_jsonl(self.root / "clean.jsonl", pi_session(tool_output=output))

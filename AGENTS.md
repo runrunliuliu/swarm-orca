@@ -276,8 +276,9 @@ hook refuses the tool call with the rewrites below, and every Worker brief state
 Shell glob arguments must also be quoted (`--include='*.py'`, `--exclude='*.map'`) or replaced by
 the repo-scoped `git grep` form below. Empty output plus exit code 0 is not evidence that there were
 no matches unless the search command itself proves that it executed: zsh can reject an unquoted glob,
-`2>/dev/null` can hide that diagnostic, and a final pipeline command such as `head` can still supply
-status 0, making a failed search look like an empty one.
+a trailing per-command `2>/dev/null` does not suppress that expansion error (only an outer redirection
+covering the whole pipeline or `zsh -c` can hide it), and a final pipeline command such as `head` can
+still supply status 0, making a failed search look like an empty one.
 
 | Instead of | Use |
 | --- | --- |

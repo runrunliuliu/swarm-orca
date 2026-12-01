@@ -173,8 +173,10 @@ answered in 0.07 s and 0.26 s.
 The rule for every Worker brief is one line: **search inside your own worktree, never above it.**
 Shell globs must be quoted (`--include='*.py'`, `--exclude='*.map'`) or replaced by `git grep`.
 Empty output plus exit code 0 does not prove “no matches” unless the search command itself proves it
-executed: zsh may reject an unquoted glob before the search, `2>/dev/null` may hide the diagnostic,
-and a last pipeline command such as `head` may still return 0. The forms the brief names:
+executed: zsh may reject an unquoted glob before the search, a trailing per-command `2>/dev/null`
+does not suppress that expansion error (only an outer redirection covering the whole pipeline or
+`zsh -c` can hide it), and a last pipeline command such as `head` may still return 0. The forms the
+brief names:
 
 - `git grep -n <pattern> -- '<glob>'` is the default: tracked files only, indexed, repo-scoped;
 - otherwise `rg -n --max-depth 3 -g '!node_modules' -g '!.git' <pattern> <in-worktree path>`, or

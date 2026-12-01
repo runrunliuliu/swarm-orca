@@ -48,9 +48,14 @@ GLOB_DIAGNOSTIC = re.compile(
 
 
 def _glob_rejection(text, line, call, timestamp, next_record):
-    """Positive output evidence only; no marker is unknown, not proof a check ran."""
+    """Positive output evidence only; no marker is unknown, not proof a check ran.
+
+    ``text`` may be one string or the output's text parts; parts are joined with a
+    newline so a diagnostic that starts a later part is still at a line start."""
     if (call.get("name") or "").strip().lower() not in SHELL_TOOLS:
         return None
+    if isinstance(text, list):
+        text = "\n".join(part for part in text if isinstance(part, str))
     if isinstance(text, str) and (match := GLOB_DIAGNOSTIC.search(text)):
         next_line, following = next_record if next_record else (None, {})
         # Do not skip a malformed/missing-timestamp record to manufacture a duration.
@@ -124,7 +129,8 @@ def parse_pi(path, issue=None):
         if role == "toolResult":
             results += 1
             call = _as_dict(message.get("toolResult"))
-            output = " ".join(_content_texts(message.get("content")))
+            texts = _content_texts(message.get("content"))
+            output = " ".join(texts)
             code = _exit_code(output)
             verdicts += code is not None
             if call.get("toolCallId") or message.get("toolCallId"):
@@ -133,7 +139,7 @@ def parse_pi(path, issue=None):
                         entry["exit_code"] = code
                         entry["ok"] = None if code is None else code == 0
                         if rejection := _glob_rejection(
-                                output, index, entry, record.get("timestamp"),
+                                texts, index, entry, record.get("timestamp"),
                                 records[record_position + 1] if record_position + 1 < len(records) else None):
                             entry.setdefault("zsh_glob_rejection", rejection)
                         break
@@ -339,9 +345,12 @@ def parse_codex_rollout(path, agent, issue=None):
                 first_edit = len(calls)
         elif stream in (("response_item", "function_call_output"),
                         ("response_item", "custom_tool_call_output")):
-            output = payload.get("output")
-            if isinstance(output, list):
-                output = " ".join(_content_texts(output))
+            raw_output = payload.get("output")
+            if isinstance(raw_output, list):
+                texts = _content_texts(raw_output)
+                output = " ".join(texts)
+            else:
+                texts, output = raw_output, raw_output
             results += 1
             code = _exit_code(output)
             verdicts += code is not None
@@ -356,7 +365,7 @@ def parse_codex_rollout(path, agent, issue=None):
                 for call in reversed(calls):
                     if call["call_id"] == (payload.get("call_id") or payload.get("id")):
                         if rejection := _glob_rejection(
-                                output, index, call, record.get("timestamp"),
+                                texts, index, call, record.get("timestamp"),
                                 records[record_position + 1] if record_position + 1 < len(records) else None):
                             call.setdefault("zsh_glob_rejection", rejection)
                         break
