@@ -13,7 +13,7 @@ This module is the 甲段 of design §9.3 and nothing else. Per run it answers o
 | --- | --- | --- | --- |
 | `no-candidate` | no candidate passed the gate; nothing was attempted | 1 | snapshot only |
 | `skipped-recorded` | every probed candidate already carries these exact facts | 4 | snapshot only |
-| `unavailable` | facts were not produced, the ops workspace polluted them, a write failed after the attempt directory existed (`partial: true`), or the facts verdict itself is `unavailable` | 3 | snapshot; an attempt directory when facts were produced or a write failed |
+| `unavailable` | facts were not produced, the ops workspace polluted them, a write failed after the attempt directory existed (`partial: true`), the facts verdict itself is `unavailable`, or the report index cannot be read | 3 | snapshot; an attempt directory when facts were produced or a write failed |
 | `facts-only` | facts written; analysis was not requested (`--facts-only`) | 0 | attempt |
 | `needs-analysis` | facts written and new: hand this directory to the analysis agent | 0 | attempt |
 
@@ -41,9 +41,10 @@ The four rules that decide most of the code below:
   naming it) and nothing is written. A directory that already holds a report, or that any readable
   index row names, is never reused — including a row whose `issue` field is damaged, because it
   still names real evidence — and while the index holds an unparsable line no directory can be
-  proven unregistered, so the run refuses (`unavailable`, exit 3) before writing anything. Handing a
-  registered directory back would invite a second write into it and turn the earlier index row
-  `unverified`; writing a fresh attempt every hour would authorize the same analysis repeatedly. A directory whose receipt is missing, unparsable or no longer
+  proven unregistered, so the run refuses (`unavailable`, exit 3) before writing any attempt — the
+  snapshot is still rewritten, because it is the run's receipt. Handing a registered directory back
+  would invite a second write into it and turn the earlier index row `unverified`; writing a fresh
+  attempt every hour would authorize the same analysis repeatedly. A directory whose receipt is missing, unparsable or no longer
   matches its facts (a crash, a truncated write, a concurrent run) is never deleted and never
   adopted: `_residue` names it in the next result, so a partial attempt cannot look like no attempt.
 * **Skip writes no attempt.** The skip decision is made from facts built in memory: no directory is
