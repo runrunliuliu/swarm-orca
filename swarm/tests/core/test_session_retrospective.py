@@ -749,5 +749,264 @@ class CliTests(unittest.TestCase):
         self.assertEqual(facts["schema_version"], 1)
 
 
+# Local evidence served by `rg --max-depth 3`; a deep symbol is what a blind search costs.
+INDEX_ROWS = ("| `file_sha256` | `session_records.py:29-34` | `def file_sha256` |\n"
+              "| `build_facts` | `session_retrospective.py:600-640` | `def build_facts` |\n")
+
+
+def orientation_file(worktree, rows=INDEX_ROWS):
+    """Write the generated index into a synthetic worktree; `rows=""` makes it an empty index."""
+    path = Path(worktree) / "swarm" / "ORIENTATION.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# ORIENTATION\n\n## 符号索引\n\n| 符号 | 位置 | 定义 |\n| --- | --- | --- |\n" + rows,
+                    encoding="utf-8")
+    return path
+
+
+class SearchTaxSliceTests(unittest.TestCase):
+    """`blind_symbol_search`: the pattern names a symbol the generated index already maps.
+
+    Evidence only. The index proves the location was knowable inside the worktree; whether looking
+    it up by search was waste is `method.md` §2.3's judgement, not this rule's.
+    """
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.base = Path(scratch.name)
+        self.worktree = self.base / "worktree"
+        self.worktree.mkdir()
+        self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
+                      "codex-ark": str(self.base / "codex"), "agy": str(self.base / "agy")}
+
+    def pi(self, command, name="bash", arguments=None, session_id="pi-1"):
+        records = pi_session(session_id=session_id, cwd=str(self.worktree), command=command)
+        if arguments is not None:
+            records[2]["message"]["content"][0].update(name=name, arguments=arguments)
+        return write_jsonl(self.base / "pi" / retrospective.pi_slug(str(self.worktree))
+                           / f"{session_id}.jsonl", records)
+
+    def pointers(self, worktree=None, **facts_kwargs):
+        facts_kwargs.setdefault("issue", None)
+        facts_kwargs.setdefault("roots", self.roots)
+        facts = retrospective.build_facts(str(worktree or self.worktree), **facts_kwargs)
+        return facts, [item for item in facts["anomaly_pointers"]
+                       if item["trigger_rule"] == "blind_symbol_search"]
+
+    def test_index_rows_become_symbols_with_their_own_line(self):
+        orientation_file(self.worktree)
+        index = retrospective.orientation_index(str(self.worktree))
+        self.assertEqual(index["status"], "ok")
+        self.assertEqual(index["symbols"]["file_sha256"],
+                         {"line": 7, "where": "session_records.py:29-34"})
+        self.assertEqual(index["path"], os.path.join("swarm", "ORIENTATION.md"))
+
+    def test_a_missing_index_is_missing_not_an_empty_one(self):
+        self.assertEqual(retrospective.orientation_index(str(self.worktree))["status"], "missing")
+        orientation_file(self.worktree, rows="")
+        self.assertEqual(retrospective.orientation_index(str(self.worktree))["status"], "empty")
+
+    def test_searching_an_indexed_symbol_is_a_pointer_with_a_resolvable_prefix(self):
+        orientation_file(self.worktree)
+        path = self.pi("rg -n 'file_sha256' swarm/")
+        facts, pointers = self.pointers()
+        self.assertEqual(len(pointers), 1)
+        pointer = pointers[0]
+        self.assertEqual(pointer["symbols"], [{"symbol": "file_sha256", "index_line": 7,
+                                               "index_where": "session_records.py:29-34",
+                                               "searches": 1}])
+        self.assertEqual(pointer["symbols_total"], 1)
+        self.assertEqual(pointer["searches"], 1)
+        self.assertEqual((pointer["line_start"], pointer["line_end"]), (3, 4))
+        self.assertEqual(pointer["measured_waste"], {"turns": 1, "wall_seconds": 1.0})
+        self.assertEqual(pointer["prefix_sha256"],
+                         retrospective.prefix_sha256(str(path), pointer["line_end"]))
+        self.assertEqual(facts["completeness"]["orientation_index"],
+                         {"path": os.path.join("swarm", "ORIENTATION.md"), "status": "ok",
+                          "symbols": 2})
+
+    def test_a_structured_search_tool_is_read_from_its_arguments(self):
+        orientation_file(self.worktree)
+        self.pi(None, name="Grep", arguments={"pattern": "build_facts", "path": "swarm"})
+        _, pointers = self.pointers()
+        self.assertEqual([item["symbol"] for item in pointers[0]["symbols"]], ["build_facts"])
+        self.assertEqual(pointers[0]["symbols"][0]["index_line"], 8)
+
+    def test_two_symbols_share_one_pointer_and_name_every_hit(self):
+        orientation_file(self.worktree)
+        records = pi_session(cwd=str(self.worktree),
+                             command="rg -n 'build_facts|file_sha256|file_sha256' swarm/")
+        path = write_jsonl(self.base / "pi" / retrospective.pi_slug(str(self.worktree))
+                           / "two.jsonl", records)
+        session = retrospective.parse_pi(str(path))
+        pointer = retrospective.anomaly_pointers(
+            [session], orientation=retrospective.orientation_index(str(self.worktree)))[0]
+        self.assertEqual([item["symbol"] for item in pointer["symbols"]],
+                         ["build_facts", "file_sha256"])  # one call each: ties break by name
+        self.assertEqual(pointer["symbols_total"], 2)
+        self.assertIn("indexed name(s)", pointer["summary"])
+
+    def test_a_longer_name_that_contains_an_indexed_symbol_does_not_fire(self):
+        orientation_file(self.worktree)
+        self.pi("rg -n 'file_sha256sum' swarm/")
+        _, pointers = self.pointers()
+        self.assertEqual(pointers, [])
+
+    def test_one_pointer_per_session_and_the_last_hit_extends_the_range(self):
+        orientation_file(self.worktree)
+        records = pi_session(cwd=str(self.worktree), command="rg -n 'file_sha256' swarm/")
+        second = json.loads(json.dumps(records))[2]
+        second["id"], second["parentId"], second["timestamp"] = "a2", "a1", iso(1070)
+        second["message"]["content"][0]["id"] = "call-2"
+        records.append(second)
+        records.append({"type": "message", "id": "t2", "parentId": "a1", "timestamp": iso(1071),
+                        "message": {"role": "toolResult", "toolCallId": "call-2",
+                                    "content": [{"type": "text", "text": "ok"}]}})
+        path = write_jsonl(self.base / "pi" / retrospective.pi_slug(str(self.worktree))
+                           / "multi.jsonl", records)
+        session = retrospective.parse_pi(str(path))
+        pointer = retrospective.anomaly_pointers(
+            [session], orientation=retrospective.orientation_index(str(self.worktree)))[0]
+        self.assertEqual(pointer["searches"], 2)
+        self.assertEqual(pointer["line_start"], 3)
+        self.assertEqual(pointer["line_end"], 6)
+        self.assertEqual(pointer["measured_waste"]["turns"], 2)
+
+    def test_missing_index_is_a_blind_rule_and_a_gap_in_capability_only(self):
+        self.pi("rg -n 'file_sha256' swarm/")
+        facts, pointers = self.pointers()
+        self.assertEqual(pointers, [])
+        blind = [item for item in facts["completeness"]["blind_rules"]
+                 if "blind_symbol_search" in item["rules"]]
+        self.assertEqual(len(blind), 1)
+        self.assertIn("missing", blind[0]["reason"])
+        # A capability limit is not a session defect: the verdict stays complete.
+        self.assertEqual(facts["completeness"]["verdict"], "complete")
+
+    def test_searches_that_state_no_pattern_are_blind(self):
+        orientation_file(self.worktree)
+        self.pi("git status --porcelain", name="Bash")
+        records = pi_session(cwd=str(self.worktree), command=None)
+        records[2]["message"]["content"][0].update(name="Grep", arguments={})
+        write_jsonl(self.base / "pi" / retrospective.pi_slug(str(self.worktree))
+                   / "pi-2.jsonl", records)
+        facts, pointers = self.pointers()
+        self.assertEqual(pointers, [])
+        blind = [item for item in facts["completeness"]["blind_rules"]
+                 if "blind_symbol_search" in item["rules"]]
+        self.assertEqual(len(blind), 1)
+        self.assertIn("no pattern", blind[0]["reason"])
+
+    def test_one_unreadable_pattern_is_reported_even_with_others_read(self):
+        # "some searches had a pattern" is not the same as "no blind search": one unread call can
+        # hide the blind one, so the count of unread calls is what the blind entry states.
+        orientation_file(self.worktree)
+        records = pi_session(cwd=str(self.worktree), command="rg -n 'file_sha256' swarm/")
+        records[2]["message"]["content"].append(
+            {"type": "toolCall", "id": "call-2", "name": "Grep", "arguments": {}})
+        records.append({"type": "message", "id": "t2", "parentId": "a1", "timestamp": iso(1061),
+                        "message": {"role": "toolResult", "toolCallId": "call-2",
+                                    "content": [{"type": "text", "text": "ok"}]}})
+        write_jsonl(self.base / "pi" / retrospective.pi_slug(str(self.worktree))
+                   / "mixed.jsonl", records)
+        facts, pointers = self.pointers()
+        self.assertEqual([item["symbol"] for item in pointers[0]["symbols"]], ["file_sha256"])
+        blind = [item for item in facts["completeness"]["blind_rules"]
+                 if "blind_symbol_search" in item["rules"]]
+        self.assertEqual(len(blind), 1)
+        self.assertEqual(blind[0]["results"], 1)
+        self.assertIn("1 of 2", blind[0]["reason"])
+
+    def test_no_paired_result_leaves_the_slice_unmeasured_instead_of_zero(self):
+        orientation_file(self.worktree)
+        records = pi_session(cwd=str(self.worktree), command="rg -n 'file_sha256' swarm/")
+        records.pop()  # the toolResult record never landed
+        path = write_jsonl(self.base / "pi" / retrospective.pi_slug(str(self.worktree))
+                           / "orphan.jsonl", records)
+        session = retrospective.parse_pi(str(path))
+        pointer = retrospective.anomaly_pointers(
+            [session], orientation=retrospective.orientation_index(str(self.worktree)))[0]
+        self.assertNotIn("measured_waste", pointer)
+        self.assertIn("wall_seconds unknown", pointer["summary"])
+
+
+class TestCostSliceTests(unittest.TestCase):
+    """`unnecessary_full_suite`: repeated whole-suite runs while a narrower entry existed."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.base = Path(scratch.name)
+        self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
+                      "codex-ark": str(self.base / "codex"), "agy": str(self.base / "agy")}
+
+    def rollout(self, calls, name="rollout-1.jsonl"):
+        return write_jsonl(self.base / "trae" / "2026" / "11" / "30" / name,
+                           rollout_calls(calls))
+
+    def pointers(self, sessions):
+        return [item for item in retrospective.anomaly_pointers(sessions)
+                if item["trigger_rule"] == "unnecessary_full_suite"]
+
+    def session(self, calls, name="rollout-1.jsonl"):
+        return retrospective.parse_codex_rollout(str(self.rollout(calls, name)), "trae")
+
+    def test_two_full_runs_next_to_a_targeted_run_is_a_pointer(self):
+        session = self.session([("Bash", "tests/run_offline.sh --fast", 0),
+                                ("Bash", "tests/run_offline.sh --fast", 0),
+                                ("Bash", "tests/run_blast.sh --range HEAD~1", 0)])
+        pointers = self.pointers([session])
+        self.assertEqual(len(pointers), 1)
+        pointer = pointers[0]
+        self.assertEqual(pointer["full_suite_calls"], 2)
+        self.assertEqual(pointer["targeted_calls_in_issue"], 1)
+        self.assertEqual(pointer["measured_waste"]["turns"], 2)
+        self.assertEqual(pointer["prefix_sha256"],
+                         retrospective.prefix_sha256(session["path"], pointer["line_end"]))
+
+    def test_a_single_full_run_is_not_a_pointer(self):
+        session = self.session([("Bash", "tests/run_offline.sh", 0),
+                                ("Bash", "tests/run_blast.sh --range HEAD~1", 0)])
+        self.assertEqual(self.pointers([session]), [])
+
+    def test_without_a_targeted_run_the_narrower_path_is_not_claimed(self):
+        # Two full runs and no evidence that a narrower entry was used: the fact is counted in
+        # `test_scope`, but "it could have been narrowed" is not stated as a pointer.
+        session = self.session([("Bash", "tests/run_offline.sh", 0),
+                                ("Bash", "tests/run_offline.sh", 0)])
+        self.assertEqual(self.pointers([session]), [])
+
+    def test_a_targeted_run_in_another_session_of_the_issue_counts(self):
+        first = self.session([("Bash", "tests/run_offline.sh", 0),
+                              ("Bash", "tests/run_offline.sh", 0)], name="rollout-1.jsonl")
+        second = self.session([("Bash", "PYTHONPATH=.:tests python3 -m unittest core.test_x", 0)],
+                              name="rollout-2.jsonl")
+        self.assertEqual(len(self.pointers([first, second])), 1)
+        self.assertEqual(self.pointers([first]), [])
+
+    def test_selection_only_runs_do_not_count_as_full_suite(self):
+        session = self.session([("Bash", "tests/run_offline.sh --list", 0),
+                                ("Bash", "tests/run_offline.sh --list", 0),
+                                ("Bash", "tests/run_blast.sh --range main --dry-run", 0)])
+        self.assertEqual(self.pointers([session]), [])
+
+    def test_scope_counts_are_in_the_summary_and_unmeasured_totals_stay_null(self):
+        records = rollout_calls([("Bash", "tests/run_offline.sh", 0),
+                                 ("Bash", "tests/run_blast.sh --range HEAD~1", 0)])
+        # Drop the paired result of the targeted run: its duration is unknown, not zero.
+        records = [record for record in records
+                   if not (record.get("payload", {}).get("type") == "function_call_output"
+                           and record.get("payload", {}).get("call_id") == "c1")]
+        path = write_jsonl(self.base / "trae" / "2026" / "11" / "30" / "rollout-3.jsonl", records)
+        session = retrospective.parse_codex_rollout(str(path), "trae")
+        scope = retrospective.build_facts(WORKTREE, issue=None, roots=self.roots)["summary_metrics"]
+        self.assertEqual((scope["test_scope"]["full"], scope["test_scope"]["targeted"]),
+                         (1, 1))
+        self.assertEqual(scope["test_scope"]["calls_without_duration"], 1)
+        self.assertIsNone(scope["test_scope"]["targeted_wall_seconds"])
+        self.assertIsNotNone(scope["test_scope"]["full_wall_seconds"])
+        self.assertIsNone(session["tool_calls"][1]["result_at"])
+
+
 if __name__ == "__main__":
     unittest.main()

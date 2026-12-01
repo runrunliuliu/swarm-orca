@@ -4,12 +4,19 @@ Two measured surprises live here: `traex-tui` names its tools `Bash`/`Read`/`Age
 case-insensitive), and `2>&1`/`| tail` are plumbing rather than file writes (treating them as edits
 invented eight edits in a session with none). Runner commands are also normalised past their output
 filter, because a re-run with `| grep` instead of `| tail` is the same test run.
+
+Two per-call facts the slicer cannot reconstruct later are extracted here as well, because the raw
+arguments are only available while parsing: what a search actually looked for (`search_terms`) and
+whether a test run covered the whole suite or a selected subset (`test_scope`). Both are recorded by
+`annotate_call`, and both answer "unknown" rather than guess - a runner this module does not know is
+not counted as a full suite, and a flag value is never mistaken for a search pattern.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shlex
 
 
 SHELL_TOOLS = frozenset({"bash", "exec_command", "run_command", "shell", "terminal"})
@@ -24,6 +31,12 @@ ORCHESTRATION_TOOLS = frozenset({"agent", "task", "invoke_subagent", "send_messa
 # turned a delivery session with zero file writes into "8 edits" in the first pass.
 FILE_REDIRECT = re.compile(r"(?<![0-9&])>{1,2}\s*(?![&\s])")
 TEST_HINTS = ("run_blast.sh", "run_offline.sh", "-m unittest", "-m pytest", "vitest ")
+
+#: What a test invocation covered, for the test-cost dimension. `None` means the call does not say
+#: (a `--list` / `--dry-run` selection runs nothing, and an unrecognised runner is unknown rather
+#: than "the whole suite": reading it as `full` would invent a cost nobody measured).
+FULL_SCOPE = "full"
+TARGETED_SCOPE = "targeted"
 
 SEARCH_COMMANDS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack", "fd", "fdfind", "find"})
 READ_COMMANDS = frozenset({"cat", "sed", "head", "tail", "nl", "ls", "stat", "readlink", "sha256sum",
@@ -66,6 +79,319 @@ def _segments(command):
         segment = segment.strip()
         if segment and not re.fullmatch(r"cd\s+\S+", segment):
             yield segment
+
+
+# --- search patterns and test scope -------------------------------------------------------
+# Two per-call facts the slicer cannot derive afterwards (the raw arguments are gone by then): what a
+# search looked for, and whether a test run covered the whole suite. Both are recorded at parse time
+# by `annotate_call`, and both are conservative on purpose - an unreadable pattern or an unrecognised
+# runner is None, never a guess.
+
+#: Argument names that carry a search pattern. Deliberately *not* `path`/`file`: naming a file does
+#: not say what was looked for in it.
+PATTERN_ARGUMENTS = ("pattern", "query", "regex", "glob", "search", "name")
+#: Flags whose value is a pattern (`grep -e X`, `rg --regexp X`).
+PATTERN_FLAGS = ("-e", "--regexp")
+#: Flags that filter *paths* rather than state a pattern; their value is skipped, not reported.
+FILTER_VALUE_FLAGS = ("-g", "--glob", "--iglob")
+#: Flags whose value is a file of patterns; the file name is not the pattern.
+PATTERN_FILE_FLAGS = ("-f", "--file")
+#: `find` states its pattern as a flag value, not as the first positional.
+FIND_PATTERN_FLAGS = ("-name", "-iname", "-path", "-wholename", "-ilname", "-regex", "-ipath")
+SHELL_SEPARATORS = frozenset({"|", "||", "&&", ";", "&"})
+#: Runners that always run the whole suite unless a selector is given.
+SUITE_RUNNERS = ("run_offline.sh",)
+#: unittest selectors that narrow a run to a subset (`-s` is a start directory, not a selector).
+UNITTEST_NARROWERS = ("-p", "-k")
+#: Command wrappers that prefix a documented invocation, peeled before the head is read.
+WRAPPERS = frozenset({"env", "time", "command", "exec", "nohup", "sudo"})
+#: Node package runners: the real command is the next token (`node <script>`, `npx vitest run`).
+NODE_WRAPPERS = frozenset({"node", "npx", "pnpm", "yarn", "npm"})
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+#: Flags in a search argv whose next token is a value, not the pattern (`rg --max-depth 3 P`).
+#: `-r` is deliberately absent: recursive in `grep`, a replacement value in `rg`, and skipping the
+#: next token on the wrong reading would swallow the pattern itself.
+GREP_VALUE_FLAGS = ("-A", "--after-context", "-B", "--before-context", "-C", "--context",
+                    "-m", "--max-count", "--max-depth", "-M", "--max-columns",
+                    "-j", "--threads", "-E", "--encoding", "--include", "--exclude",
+                    "--exclude-dir", "--exclude-from", "--type", "--type-not", "-t",
+                    "--ignore-file", "--path-separator", "--sort", "--sortr", "--pre",
+                    "--pre-glob", "--replace")
+
+
+def search_terms(name, arguments=None, command=None):
+    """The patterns a search looked for, as written.
+
+    Two channels: a structured search tool states its pattern in an argument, a shell search states
+    it in argv. Kept verbatim because the rule that consumes them asks an exact question ("is this a
+    name the generated index already maps to a file and line range?"), which a normalised pattern
+    cannot answer.
+    """
+    terms = []
+    block = arguments if isinstance(arguments, dict) else {}
+    if (name or "").strip().lower() in SEARCH_TOOLS:
+        for key in PATTERN_ARGUMENTS:
+            value = block.get(key)
+            if isinstance(value, str) and value.strip():
+                terms.append(value.strip())
+    if isinstance(command, str):
+        for segment in _shell_segments(command):
+            terms.extend(_segment_search_terms(segment))
+    unique = []
+    for term in terms:
+        if term and term not in unique:
+            unique.append(term)
+    return unique[:8]
+
+
+def test_scope(command):
+    """Did this test invocation cover the whole suite, a selected subset, or neither?
+
+    `None` is not a failure: `run_offline.sh --list` and `run_blast.sh --dry-run` select without
+    running, and a runner this module does not know must stay unknown rather than be counted as a
+    full suite.
+    """
+    if not isinstance(command, str):
+        return None
+    for segment in _shell_segments(command):
+        scope = _segment_test_scope(segment)
+        if scope is not None:
+            return scope
+    return None
+
+
+def annotate_call(call, arguments=None):
+    """Attach the two per-call facts to a parsed call, in the one place both modules agree on."""
+    call["search_terms"] = search_terms(call.get("name"), arguments, call.get("command"))
+    call["test_scope"] = (test_scope(call.get("command")) if call.get("kind") == "test" else None)
+    return call
+
+
+def _shell_segments(command):
+    """argv-ish segments: `shlex` keeps a quoted `a|b` pattern whole, unlike splitting on `|`.
+
+    It also puts a spaced pipe in its own token, so the split below is still the shell's. A line the
+    tokenizer refuses (unbalanced quote, `$(...)`) falls back to whitespace splitting, which can only
+    lose precision, never invent a term.
+    """
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        tokens = command.split()
+    segment = []
+    for token in tokens:
+        if token in SHELL_SEPARATORS:
+            if segment:
+                yield _without_cd(segment)
+            segment = []
+        else:
+            segment.append(token)
+    if segment:
+        yield _without_cd(segment)
+
+
+def _without_cd(tokens):
+    if len(tokens) >= 2 and tokens[0] == "cd" and not tokens[1].startswith("-"):
+        return tokens[2:]
+    return tokens
+
+
+def _peel(tokens):
+    """(head, rest) once the wrappers that prefix a documented command are gone.
+
+    The documented invocations are `PYTHONPATH=.:tests python3 -B -m unittest ...` and
+    `node node_modules/vitest/vitest.mjs run ...`. Without this the head reads as a variable
+    assignment or as `node`, and every one of them classified as unknown.
+    """
+    tokens = list(tokens)
+    while tokens:
+        head = tokens[0]
+        if ASSIGNMENT.match(head):
+            tokens = tokens[1:]
+            continue
+        if head in WRAPPERS:
+            tokens = tokens[1:]
+            if tokens[:1] == ["-u"]:  # `env -u VAR python3 ...`
+                tokens = tokens[2:]
+            continue
+        if head in NODE_WRAPPERS:
+            rest = tokens[1:]
+            if rest[:1] in (["run"], ["exec"]):
+                rest = rest[1:]
+            if not rest:
+                return "", []
+            tokens = rest
+            continue
+        break
+    if not tokens:
+        return "", []
+    return _head(tokens[0]), tokens[1:]
+
+
+def _head(word):
+    head = word.strip("'\"")
+    if "/" in head:
+        head = os.path.basename(head.rstrip("/"))
+    return head
+
+
+def _is_flag(token):
+    return token.startswith("-") and token != "-"
+
+
+def _segment_search_terms(tokens):
+    head, rest = _peel(tokens)
+    if not head:
+        return []
+    if head == "git":
+        # `git grep` is the repo-scoped form the search guard recommends; the pattern is its argv.
+        return _grep_terms(rest[1:]) if rest[:1] == ["grep"] else []
+    if head.endswith("fast_search.py"):
+        return _first_positional(rest)
+    if head in ("python", "python3", "py"):
+        # `python3 swarm/fast_search.py <pattern>`; the interpreter is not part of the question.
+        script = next((token for token in rest if not _is_flag(token)), None)
+        if script and _head(script).endswith("fast_search.py"):
+            return _first_positional(rest[rest.index(script) + 1:])
+        return []
+    if head == "find":
+        return _find_terms(rest)
+    if head in ("fd", "fdfind"):
+        return _first_positional(rest)
+    if head in SEARCH_COMMANDS:
+        return _grep_terms(rest)
+    return []
+
+
+def _grep_terms(tokens):
+    """`grep`/`rg`/`ag` argv: the pattern is the first positional (later ones are paths)."""
+    terms, positionals, index = [], [], 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in PATTERN_FILE_FLAGS or token in FILTER_VALUE_FLAGS:
+            index += 2
+            continue
+        if token in PATTERN_FLAGS:
+            if index + 1 < len(tokens):
+                terms.append(tokens[index + 1])
+            index += 2
+            continue
+        if token.startswith("--") and "=" in token:
+            flag, _, value = token.partition("=")
+            if flag in PATTERN_FLAGS:
+                terms.append(value)
+            index += 1
+            continue
+        if token in GREP_VALUE_FLAGS:
+            index += 2
+            continue
+        if not _is_flag(token):
+            positionals.append(token)
+        index += 1
+    if positionals and not terms:
+        # A pattern flag already named the pattern, so every positional is a path.
+        #
+        # A numeric first positional is the leftover shape of a value flag this table does not know,
+        # so the first name-like one wins - a pattern carrying a digit (`file_sha256`) is not purely
+        # numeric and is unaffected.
+        named = [term for term in positionals if not term.isdigit()]
+        terms.append((named or positionals)[0])
+    return [term for term in terms if term]
+
+
+def _find_terms(tokens):
+    terms, index = [], 0
+    while index < len(tokens):
+        if tokens[index] in FIND_PATTERN_FLAGS and index + 1 < len(tokens):
+            terms.append(tokens[index + 1])
+            index += 2
+            continue
+        index += 1
+    return [term for term in terms if term]
+
+
+def _first_positional(tokens):
+    for token in tokens:
+        if not _is_flag(token):
+            return [token]
+    return []
+
+
+def _segment_test_scope(tokens):
+    head, rest = _peel(tokens)
+    if not head:
+        return None
+    if head in SUITE_RUNNERS:
+        if "--list" in rest:
+            return None  # selection only: no module runs, so no suite cost
+        if "--modules" in rest or _any_flag(rest, UNITTEST_NARROWERS):
+            return TARGETED_SCOPE
+        return FULL_SCOPE
+    if head == "run_blast.sh":
+        return None if "--dry-run" in rest else TARGETED_SCOPE
+    module = _python_module_runner(head, rest)
+    if module == "unittest":
+        return _unittest_scope(rest[rest.index("-m") + 2:])
+    if module == "pytest":
+        return _pytest_scope(rest[rest.index("-m") + 2:])
+    if head == "unittest":
+        return _unittest_scope(rest)
+    if head == "pytest":
+        return _pytest_scope(rest)
+    if head.startswith("vitest"):
+        return _pytest_scope(rest)
+    return None
+
+
+def _python_module_runner(head, rest):
+    """`unittest` / `pytest` reached through `python -B -m <module>`, or None."""
+    if head not in ("python", "python3", "py"):
+        return None
+    for index, token in enumerate(rest[:-1]):
+        if token == "-m" and rest[index + 1] in ("unittest", "pytest"):
+            return rest[index + 1]
+    return None
+
+
+def _any_flag(tokens, names):
+    for token in tokens:
+        if token in names or any(token.startswith(name + "=") for name in names):
+            return True
+    return False
+
+
+def _unittest_scope(tokens):
+    """Two shapes: `discover` (the whole tree unless narrowed) and named modules (a subset)."""
+    if "discover" in tokens:
+        return TARGETED_SCOPE if _any_flag(tokens, UNITTEST_NARROWERS) else FULL_SCOPE
+    positionals = _positionals(tokens, values_of=("-p", "-s", "-k", "-t"))
+    return TARGETED_SCOPE if positionals else FULL_SCOPE
+
+
+def _pytest_scope(tokens):
+    positionals = _positionals(tokens, values_of=("-k", "-m", "-c", "-n", "-p", "--maxfail",
+                                                 "--config", "--rootdir", "--maxWorkers"))
+    if positionals or _any_flag(tokens, ("-k", "-m")):
+        return TARGETED_SCOPE
+    # `vitest run --config C` on its own runs every test file the config discovers.
+    return FULL_SCOPE
+
+
+def _positionals(tokens, values_of=()):
+    """Non-flag tokens, skipping the values of flags that take one and the `run` verb."""
+    found, index = [], 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in values_of:
+            index += 2
+            continue
+        if token == "run":
+            index += 1
+            continue
+        if not _is_flag(token):
+            found.append(token)
+        index += 1
+    return found
 
 
 def _classify_segment(segment):

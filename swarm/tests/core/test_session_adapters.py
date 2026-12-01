@@ -117,6 +117,18 @@ class AgyAdapterTests(unittest.TestCase):
         session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
         self.assertEqual([gap["kind"] for gap in session["gaps"]], ["unknown_record_type"])
 
+    def test_agy_calls_carry_the_search_pattern_and_no_paired_result(self):
+        # The thin adapter sees no exit verdict, so `result_line`/`result_at` stay None - "not read",
+        # which the blind-rule entry states separately; it is not the same claim as "no time spent".
+        write_jsonl(self.transcript, self.compact(
+            {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+             "created_at": iso(1010), "tool_calls": [
+                 {"name": "grep", "args": {"command": "grep -rn foo ."}}]}))
+        call = adapters.parse_agy(str(self.transcript))["tool_calls"][0]
+        self.assertEqual(call["search_terms"], ["foo"])
+        self.assertIsNone(call["test_scope"])
+        self.assertIsNone(call["result_line"])
+
     def test_request_wrapper_is_stripped_before_intent_is_decided(self):
         # intent is the orchestrator's job (it needs the issue), so the parser only keeps clean text
         write_jsonl(self.transcript, self.compact())
@@ -283,9 +295,30 @@ class AdapterTests(unittest.TestCase):
                                                  "trae": str(self.root / "nope"),
                                                  "codex-ark": str(self.root / "nope")})
         self.assertEqual([item["rules"] for item in facts["completeness"]["blind_rules"]],
-                         [["consecutive_tool_error", "repeated_failing_test"]])
+                         [["consecutive_tool_error", "repeated_failing_test"],
+                          ["blind_symbol_search"]])
+        # The second entry is the synthetic worktree carrying no generated index: the search rule
+        # cannot fire there, which is a capability limit of the input, not of the session.
+        self.assertIn("missing", facts["completeness"]["blind_rules"][1]["reason"])
         # a capability limit, not a defect: the verdict is not downgraded for it
         self.assertEqual(facts["completeness"]["verdict"], "complete")
+
+    def test_pi_calls_carry_the_search_pattern_and_the_paired_result_line(self):
+        path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "annot.jsonl",
+                           pi_session(command="git grep -n file_sha256 -- 'swarm/*.py'"))
+        call = adapters.parse_pi(str(path))["tool_calls"][0]
+        self.assertEqual(call["search_terms"], ["file_sha256"])
+        self.assertIsNone(call["test_scope"])  # not a test call
+        self.assertEqual((call["result_line"], call["result_at"]), (4, iso(1061)))
+
+    def test_rollout_calls_carry_the_test_scope(self):
+        path = write_jsonl(self.root / "trae" / "2026" / "11" / "30" / "scope.jsonl",
+                           rollout_calls([("Bash", "tests/run_offline.sh --fast", 0),
+                                          ("Bash", "tests/run_blast.sh --range main", 0)]))
+        calls = adapters.parse_codex_rollout(str(path), "trae")["tool_calls"]
+        self.assertEqual([call["test_scope"] for call in calls], ["full", "targeted"])
+        self.assertEqual([call["result_line"] for call in calls], [4, 6])
+        self.assertEqual(calls[0]["result_at"], iso(1002))
 
     def test_pi_unknown_record_type_is_reported(self):
         path = write_jsonl(self.root / "pi" / retrospective.pi_slug(WORKTREE) / "u.jsonl",

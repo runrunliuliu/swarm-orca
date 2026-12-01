@@ -38,6 +38,10 @@ interpretation per number you actually use in a finding.
 - Tokens by (agent, contract, semantics): <copied, keep `null` where the facts had `null`>
 - Turn semantics: <copy `summary_metrics.turn_semantics_by_agent`; state that turn counts and
   `max_turn_seconds` are compared only within one agent, never across agents>
+- Test scope: <copy `summary_metrics.test_scope` (`full` / `targeted` / `unknown` and the two wall
+  sums); keep `null` where no call of that scope stated its duration>
+- Symbol index: <copy `completeness.orientation_index` (`path`, `status`, `symbols`); when `status`
+  is not `ok`, `blind_symbol_search` could not fire at all - say that, do not write "no blind search">
 
 ## 4. Findings
 

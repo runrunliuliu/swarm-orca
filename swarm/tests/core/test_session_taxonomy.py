@@ -1,5 +1,4 @@
 """What a tool call is, mapped to one canonical kind: capitalised names, shell plumbing, runners."""
-
 import json
 import tempfile
 import unittest
@@ -42,5 +41,89 @@ class ToolTaxonomyTests(unittest.TestCase):
 
     def test_unknown_tool_is_not_guessed(self):
         self.assertEqual(self.kind("schedule_reminder", when="now"), "exec_other")
+
+
+class SearchTermsTests(unittest.TestCase):
+    """Which token a search actually looked for: the pattern, not a flag value and not a path."""
+
+    def terms(self, command, name="bash", **arguments):
+        return taxonomy.search_terms(name, arguments, command)
+
+    def test_shell_search_pattern_is_the_first_positional(self):
+        self.assertEqual(self.terms("rg -n foo swarm"), ["foo"])
+        self.assertEqual(self.terms("git grep -n file_sha256 -- 'swarm/*.py'"), ["file_sha256"])
+        self.assertEqual(self.terms("cd /x && rg -n 'a|b' . | tail -5"), ["a|b"])
+
+    def test_value_flag_is_not_mistaken_for_the_pattern(self):
+        # `--max-depth 3` used to put `3` in front of the real pattern, hiding every hit.
+        self.assertEqual(self.terms("rg -n --max-depth 3 blind_symbol_search ."),
+                         ["blind_symbol_search"])
+        self.assertEqual(self.terms("rg -A 3 -m 2 session_windows swarm"), ["session_windows"])
+
+    def test_pattern_flags_and_find_name_are_read(self):
+        self.assertEqual(self.terms("grep -e 'a|b' -e dag ."), ["a|b", "dag"])
+        self.assertEqual(self.terms("find . -name '*.py' -type f"), ["*.py"])
+        self.assertEqual(self.terms("python3 swarm/fast_search.py build_facts"), ["build_facts"])
+        # `-g` filters paths in `rg`; it is not a pattern and its value must not become one.
+        self.assertEqual(self.terms("rg -g '*.py' file_sha256 swarm"), ["file_sha256"])
+
+    def test_structured_search_tool_states_its_pattern_as_an_argument(self):
+        self.assertEqual(self.terms(None, name="Grep", pattern="dispatch_identity", path="swarm"),
+                         ["dispatch_identity"])
+        # A path is not a pattern: naming a file does not say what was looked for in it.
+        self.assertEqual(self.terms(None, name="Grep", path="swarm"), [])
+
+    def test_a_command_that_searches_for_nothing_has_no_terms(self):
+        for command in ("ls -la", "git status --porcelain", ""):
+            self.assertEqual(self.terms(command), [], command)
+
+
+class TestScopeTests(unittest.TestCase):
+    """Whole suite, selected subset, or neither - the axis the test-cost dimension compares."""
+
+    def test_the_suite_runner_is_full_without_a_selector(self):
+        for command in ("tests/run_offline.sh", "tests/run_offline.sh --fast --jobs 4",
+                        "cd /x && tests/run_offline.sh 2>&1 | tail -20"):
+            self.assertEqual(taxonomy.test_scope(command), taxonomy.FULL_SCOPE, command)
+
+    def test_selectors_narrow_the_suite_runner(self):
+        for command in ('tests/run_offline.sh --modules a.b c.d',
+                        'tests/run_offline.sh -p "test_coordinator_*"'):
+            self.assertEqual(taxonomy.test_scope(command), taxonomy.TARGETED_SCOPE, command)
+
+    def test_blast_radius_and_single_modules_are_targeted(self):
+        for command in ("tests/run_blast.sh --range HEAD~1",
+                        "PYTHONPATH=.:tests python3 -B -m unittest operators.test_operator_monitor",
+                        "python3 -m pytest swarm/tests -q", "pytest -k weird"):
+            self.assertEqual(taxonomy.test_scope(command), taxonomy.TARGETED_SCOPE, command)
+
+    def test_discovery_and_bare_pytest_are_full(self):
+        for command in ("PYTHONPATH=.:tests python3 -m unittest discover -s tests",
+                        "env -u SWARM_WORKER_PROFILES PYTHONPATH=.:tests python3 -B -m unittest "
+                        "discover -s tests", "pytest",
+                        "node node_modules/vitest/vitest.mjs run --config config/vitest.config.ts"):
+            self.assertEqual(taxonomy.test_scope(command), taxonomy.FULL_SCOPE, command)
+
+    def test_vitest_paths_are_targeted(self):
+        self.assertEqual(taxonomy.test_scope(
+            "node node_modules/vitest/vitest.mjs run --config config/vitest.config.ts a/b.test.ts"),
+            taxonomy.TARGETED_SCOPE)
+
+    def test_selection_only_runs_are_unknown_not_zero(self):
+        # `--list` and `--dry-run` select without running: counting them as full-suite cost would
+        # invent time nobody spent.
+        for command in ("tests/run_offline.sh --list", "tests/run_blast.sh --range main --dry-run",
+                        "npm test", "go test ./...", None):
+            self.assertIsNone(taxonomy.test_scope(command), command)
+
+    def test_annotate_call_attaches_both_facts(self):
+        call = taxonomy.annotate_call({"kind": "test", "name": "Bash",
+                                       "command": "tests/run_offline.sh"})
+        self.assertEqual(call["test_scope"], taxonomy.FULL_SCOPE)
+        self.assertEqual(call["search_terms"], [])
+        search = taxonomy.annotate_call({"kind": "search", "name": "Grep", "command": None},
+                                        {"pattern": "build_facts"})
+        self.assertIsNone(search["test_scope"])
+        self.assertEqual(search["search_terms"], ["build_facts"])
 
 

@@ -13,8 +13,8 @@ from datetime import datetime
 
 from session_records import (_as_dict, _bytes, _content_parts, _content_texts, _exit_code, _iso,
                             _json_arg, _read_lines, _seconds, _sorted_counts, file_sha256)
-from session_taxonomy import (SHELL_TOOLS, classify_tool, _command_key, _custom_call_commands,
-                              _custom_call_kinds)
+from session_taxonomy import (SHELL_TOOLS, annotate_call, classify_tool, _command_key,
+                              _custom_call_commands, _custom_call_kinds)
 
 
 KNOWN_PI_RECORDS = frozenset({"session", "model_change", "thinking_level_change", "custom",
@@ -184,6 +184,10 @@ def parse_pi(path, issue=None):
                     if entry["call_id"] == (call.get("toolCallId") or message.get("toolCallId")):
                         entry["exit_code"] = code
                         entry["ok"] = None if code is None else code == 0
+                        # When the result record was found, its timestamp is what makes a per-call
+                        # duration measurable at all; without it the slicer must time the slice.
+                        entry["result_line"] = index
+                        entry["result_at"] = _iso(record.get("timestamp"))
                         if _dispatch_check(entry.get("command")):
                             _keep_dispatch_text(session, index, output)
                         if rejection := _glob_rejection(
@@ -211,11 +215,12 @@ def parse_pi(path, issue=None):
             canonical = classify_tool(part.get("name"), _json_arg(part.get("arguments")))
             tools[canonical] = tools.get(canonical, 0) + 1
             argument = _json_arg(part.get("arguments"))
-            calls.append({"line": index, "index": len(calls) + 1, "kind": canonical,
-                          "name": part.get("name"), "call_id": part.get("id"),
-                          "command": _command_key(argument.get("command") or argument.get("cmd")),
-                          "timestamp": _iso(record.get("timestamp")),
-                          "exit_code": None, "ok": None})
+            calls.append(annotate_call({"line": index, "index": len(calls) + 1, "kind": canonical,
+                                        "name": part.get("name"), "call_id": part.get("id"),
+                                        "command": _command_key(argument.get("command")
+                                                                or argument.get("cmd")),
+                                        "timestamp": _iso(record.get("timestamp")),
+                                        "exit_code": None, "ok": None}, argument))
             if canonical == "edit" and first_edit is None:
                 first_edit = len(calls)
     for turn in turns:
@@ -365,12 +370,13 @@ def parse_codex_rollout(path, agent, issue=None):
             inner_commands = _custom_call_commands(payload.get("input"))
             for position, (inner_name, canonical) in enumerate(inner_calls):
                 tools[canonical] = tools.get(canonical, 0) + 1
-                calls.append({"line": index, "index": len(calls) + 1, "kind": canonical,
-                              "name": inner_name,
-                              "call_id": (payload.get("call_id") or payload.get("id")) if position == 0 else None,
-                              "command": inner_commands[position] if position < len(inner_commands) else None,
-                              "timestamp": _iso(record.get("timestamp")),
-                              "exit_code": None, "ok": None})
+                calls.append(annotate_call({
+                    "line": index, "index": len(calls) + 1, "kind": canonical,
+                    "name": inner_name,
+                    "call_id": (payload.get("call_id") or payload.get("id")) if position == 0 else None,
+                    "command": inner_commands[position] if position < len(inner_commands) else None,
+                    "timestamp": _iso(record.get("timestamp")),
+                    "exit_code": None, "ok": None}))
                 if canonical == "edit" and first_edit is None:
                     first_edit = len(calls)
         elif stream == ("response_item", "agent_message"):
@@ -388,7 +394,7 @@ def parse_codex_rollout(path, agent, issue=None):
                     "command": _command_key(argument.get("command") or argument.get("cmd")),
                     "timestamp": _iso(record.get("timestamp")),
                     "exit_code": None, "ok": None}
-            calls.append(call)
+            calls.append(annotate_call(call, argument))
             if canonical == "edit" and first_edit is None:
                 first_edit = len(calls)
         elif stream in (("response_item", "function_call_output"),
@@ -412,6 +418,8 @@ def parse_codex_rollout(path, agent, issue=None):
             if calls and (payload.get("call_id") or payload.get("id")):
                 for call in reversed(calls):
                     if call["call_id"] == (payload.get("call_id") or payload.get("id")):
+                        call["result_line"] = index
+                        call["result_at"] = _iso(record.get("timestamp"))
                         if _dispatch_check(call.get("command")):
                             _keep_dispatch_text(session, index,
                                                 " ".join(texts) if isinstance(texts, list) else output)
@@ -466,6 +474,13 @@ def _finish(session, issue=None):
     session.setdefault("tool_calls", [])
     for call in session["tool_calls"]:
         call.setdefault("zsh_glob_rejection", None)
+        # Annotated at parse time when the raw arguments were still in hand; an adapter that did not
+        # annotate (or a call shape that carries none) states "no pattern" / "scope unknown" rather
+        # than omitting the key, so a rule can tell "not read" from "nothing there".
+        call.setdefault("search_terms", [])
+        call.setdefault("test_scope", None)
+        call.setdefault("result_line", None)
+        call.setdefault("result_at", None)
     session.setdefault("tool_calls_by_kind", {})
     session.setdefault("usage", {"known": False, "counter_semantics": "absent",
                                  "total_tokens": None, "input": None, "cached_input": None,
@@ -551,12 +566,13 @@ def parse_agy(path, workspace=None, issue=None):
                     continue
                 canonical = classify_tool(call.get("name"), _agy_args(call.get("args")))
                 tools[canonical] = tools.get(canonical, 0) + 1
-                calls.append({"line": index, "index": len(calls) + 1, "kind": canonical,
-                              "name": call.get("name"), "call_id": None,
-                              "command": _command_key(_agy_args(call.get("args")).get("command")
-                                                      or _agy_args(call.get("args")).get("CommandLine")),
-                              "timestamp": _iso(record.get("created_at")),
-                              "exit_code": None, "ok": None})
+                calls.append(annotate_call({
+                    "line": index, "index": len(calls) + 1, "kind": canonical,
+                    "name": call.get("name"), "call_id": None,
+                    "command": _command_key(_agy_args(call.get("args")).get("command")
+                                            or _agy_args(call.get("args")).get("CommandLine")),
+                    "timestamp": _iso(record.get("created_at")),
+                    "exit_code": None, "ok": None}, _agy_args(call.get("args"))))
                 if canonical == "edit" and first_edit is None:
                     first_edit = len(calls)
         elif kind == "GENERIC":
