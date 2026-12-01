@@ -20,8 +20,13 @@ not in the facts, it does not go in the report.
 ## 0. Contract and permissions
 
 - **Read-only.** The only files you write are the report pair (`report.md`, `report.json`) in the
-  archive directory the caller named. Do not edit the worktree, do not stage, commit, push, open or
-  merge a PR, do not create or close issues, do not run `orca worktree archive`.
+  archive directory registered for this task — `<archive root>/<name>/`, resolved through
+  `<archive root>/index.jsonl` by issue or worktree selector as
+  [worktree-delivery](../worktree-delivery/SKILL.md) §5 defines, never guessed from a directory
+  name. If that index declares `archived: none (<reason>)`, there is no archive directory: say so
+  and stop rather than inventing one; a directory registered there that no longer verifies is
+  reported as `unverified`, never as `none`. Do not edit the worktree, do not stage, commit, push,
+  open or merge a PR, do not create or close issues, do not run `orca worktree archive`.
 - **No auto-apply.** A finding's `proposal` is a suggestion for a human reviewer to turn into its own
   task. Nothing in this skill changes a file, a prompt, `ORIENTATION.md` or a threshold.
 - **Facts are copied, not paraphrased.** `summary_metrics` and `token_usage_groups` must be copied
@@ -98,7 +103,8 @@ symptoms in its `change_summary`.
 
 ## 4. Output
 
-Write both files into the archive directory the caller named (`report.md` + `report.json`). Sections
+Write both files into the registered archive directory (`report.md` + `report.json`; §0 — the
+same index lookup, not a name the caller happened to say). Sections
 are fixed; use `report-template.md` (same directory) as the skeleton.
 
 ```bash

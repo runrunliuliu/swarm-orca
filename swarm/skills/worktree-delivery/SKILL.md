@@ -129,6 +129,37 @@ row. It does not stop terminals or delete the branch; use workspace Sleep when s
 hibernate and resume. The same action is in the workspace context menu, and Restore is in the
 worktree visibility dialog. Do not simulate an archive by editing metadata or running raw Git.
 
+### Two different archives: the workspace row and the evidence directory
+
+`worktree archive` is metadata only: it sets `isArchived` and records no path, no time and no file.
+The **evidence archive directory** `<archive root>/<name>/` is the other thing, and archiving the
+workspace proves nothing about it — a delivery can archive the workspace, report success and never
+create the directory at all (issue #109). Which case applies is a decision this delivery states:
+
+- **The archive root is deployment input**, never guessed from a parent directory, a sibling
+  checkout or a same-named directory. The task supplies it; this repository states only the rule.
+- **The name is mechanical**, produced by [`delivery_archive.py`](../../delivery_archive.py)
+  (`issue-<number>-<title slug>`, a UTC stamp appended on collision) — do not invent a name per
+  session. Seven naming styles in one root is what makes the directory unfindable.
+- **It is registered in exactly two places, written by that one call** so they cannot drift:
+  `<archive root>/index.jsonl` (append-only, one JSON line per decision) and the workspace comment
+  value `archived: <absolute dir> at <timestamp>`. The index outlives a removed workspace, the
+  comment does not; the index is the registration, the comment is the pointer.
+- **No evidence archive is a value, not a default.** When the task genuinely produces none, record
+  it: `python3 <swarm>/delivery_archive.py none --root <archive root> --issue <n> --worktree
+  <repoId>::<path> --reason "<why>"` appends `kind: "none"` and returns
+  `archived: none (<why>)` for the comment. An empty field or a silent omission is not a
+  declaration.
+- **Reverse lookup is by index, never by directory name**:
+  `python3 <swarm>/delivery_archive.py lookup --root <archive root> --issue <n>` (or
+  `--worktree <repoId>::<path>`) returns one of four states. `archived` — the directory, its
+  manifest and the manifest digest verify. `none` — declared absent, with its reason. `unverified`
+  — registered, but the directory/manifest no longer matches, or the index tail is a crash
+  fragment. `unknown` — nothing was ever declared. `unverified` is not `none`, and `unknown` is
+  not "no archive": it is "no step was responsible", the failure this section exists to prevent.
+- The index is append-only. If a registered directory later disappears, put
+  `archived: unverified (<reason>)` in the comment; do not rewrite or delete index lines.
+
 A Task Workbench delivery instruction that was launched with `archiveAfter` owns a different order:
 send the delivery report first, then archive once as the last step, and if that archive fails report
 the failure without changing the delivery verdict (`swarm/docs/design/task-workbench/README.md` §7.12.3).

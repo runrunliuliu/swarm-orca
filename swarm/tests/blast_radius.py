@@ -84,6 +84,9 @@ DOC_ONLY_TESTS: dict[str, str] = {
         "pins skills/auto-evolve/scripts/launch_delivery.py and its wrapper fixtures by path",
     "core.test_issue_retrospective_report":
         "pins skills/issue-retrospective/** by path (skill contract + report template headings)",
+    "core.test_delivery_archive_docs":
+        "pins the evidence-archive contract in AGENTS.md, worktree-delivery/ and issue-retrospective/ "
+        "(skill text + design §7.3) by path",
 }
 
 # Modules under `tests/` that are code rather than fixtures. They are sources for the same reason
@@ -110,19 +113,22 @@ RUNNER_PATHS: dict[str, tuple[str, ...]] = {
 # Test fixtures are in here too: a fixture is a file a test reads by path, so without a row a diff
 # that changes only the fixture would select nothing (the launch-command wrappers are fixtures).
 PATH_MAP: dict[str, tuple[str, ...]] = {
-    "AGENTS.md": ("core.test_search_discipline_docs",),
+    "AGENTS.md": ("core.test_search_discipline_docs", "core.test_delivery_archive_docs"),
     "swarm/AGENTS.md": ("core.test_search_discipline_docs",),
     "swarm/docs/entry-paths.md": ("core.test_search_discipline_docs",),
     "swarm/docs/design/search-discipline.md": ("core.test_search_discipline_docs",),
+    "swarm/docs/design/issue-retrospective.md": ("core.test_delivery_archive_docs",),
     "swarm/skills/swarm-orchestration/": ("core.test_search_discipline_docs",),
     "swarm/skills/software-development/": ("core.test_search_discipline_docs",),
-    "swarm/skills/worktree-delivery/": ("core.test_search_discipline_docs",),
+    "swarm/skills/worktree-delivery/": ("core.test_search_discipline_docs",
+                                        "core.test_delivery_archive_docs"),
     "swarm/skills/incident-triage/": ("core.test_incident_triage_skill", "core.test_search_discipline_docs"),
     "swarm/skills/auto-evolve/": ("core.test_auto_evolve", "core.test_launch_delivery",
                                 "core.test_search_discipline_docs"),
     "swarm/tests/fixtures/launch-command/": ("core.test_launch_delivery",),
     "swarm/skills/issue-retrospective/": ("core.test_issue_retrospective_report",
-                                       "core.test_search_discipline_docs"),
+                                       "core.test_search_discipline_docs",
+                                       "core.test_delivery_archive_docs"),
 }
 
 

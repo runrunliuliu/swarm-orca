@@ -336,9 +336,23 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 ```
 
 ### 7.3 归档与读回校验规则
-与仓库通用归档契约一致：
-1. 复盘任务需显式指定独立的**工作目录**与**持久化归档目录**。
-2. 写入归档目录的 `report.md`、`report.json` 与 `issue-facts.json` 须对目标文件执行 `os.fsync` 及父目录 `fsync`，随后**只读重读副本并重算 SHA256** 进行比对（严禁在校验前调用全局 `sync`）。
+
+与仓库通用归档契约一致（操作细则见 [worktree delivery](../../skills/worktree-delivery/SKILL.md) §5），命名方、登记点与反查方式**只有一处定义**：
+
+1. 复盘任务需显式指定独立的**工作目录**与**持久化归档目录**。归档根是部署输入；具体名字由
+   `delivery_archive.py` 机械派生（`issue-<编号>-<标题 slug>`，重名追加 UTC 时间戳），不由调用方临时起名，
+   也不从目录名反推归属。
+2. 登记只有两处、由同一次调用写出，避免双写漂移：`<archive root>/index.jsonl`（append-only，一条 JSONL 一行
+   决策）与工作区 comment 的 `archived: <绝对目录> at <时间>`。索引是登记点（工作区被删后仍在），comment 是
+   指针。
+3. 反查只读索引：给定 issue 号或 worktree selector 返回 `archived` / `none` / `unverified` / `unknown` 四态；
+   `unverified`（已登记但目录或 manifest 不再相符、或索引尾部是崩溃残片）不得读成 `none`，`unknown`
+   （从未声明过）不得读成“没有归档”。
+4. 「本次没有证据归档」是显式值：`kind: "none"` 加理由，comment 写 `archived: none (<理由>)`；空字段或
+   默认省略不构成声明。
+5. 写入归档目录的 `report.md`、`report.json` 与 `issue-facts.json` 须对目标文件执行 `os.fsync` 及父目录 `fsync`，随后**只读重读副本并重算 SHA256** 进行比对（严禁在校验前调用全局 `sync`）。
+
+`worktree archive` 的 `isArchived` 布尔不是上述任一状态的替代：它不记路径、不记时间、不记文件。
 
 ---
 
