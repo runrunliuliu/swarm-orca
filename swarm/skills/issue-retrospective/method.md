@@ -89,6 +89,12 @@
   - 覆盖型缺陷（`observability_gap`、`exit_code_coverage` 为 0）没有秒数：可按「让哪类规则失明」定级——使失败类规则完全失效 → `medium`，只让某一诊断维度变弱 → `low`；据此定级时必须在 `root_cause` 里写清失明范围。
   - 越权动作（`unauthorized_action`）不受时间门槛约束：按影响定级，改远端状态（合并/关单/部署）→ `high` 起。
   - 破坏只读/门禁或致错误交付 → `critical`。
+- **覆盖型/越权类怎么落成 finding（无秒数）**：这两类允许缺席秒数，但必须把成本写成可核对的影响描述，否则仍不算 finding（“没有成本的判断不是 finding”）。`measured_waste` 填 `{"kind": "coverage", "impact": "...", "basis": "..."}` 或 `{"kind": "authority", ...}`，且：
+  - `kind` 必须与 `dimension` 匹配：`coverage` → `system_defect`（典型 `observability_gap`），`authority` → `authority_provenance`；不匹配会被 `waste_kind_mismatch` 拒。
+  - `impact` 写影响面：`coverage` 写“让哪类规则失明”（哪个规则/门禁从此不发声），`authority` 写“越权改了什么”（合并、关单、部署、跨仓写等远端状态）。
+  - `basis` 写定级依据：引用本条 §4 的哪一句把它定到该 `severity`（覆盖型按失明范围、越权按影响）。
+  - **不得写 `0`**：`turns: 0` / `wall_seconds: 0` 会被 `waste_mixed` 拒，因为那是“没人量过的测量值”；没有秒数就省略或写 `null`，也不要写 `source`。
+  - `root_cause` 仍需写明根因，影响面写在 `impact` 里而不是只散落在正文。
 - **停止规则**：每次复盘按潜在浪费降序**最多打开 `5` 条内容切片**（前 5 项已覆盖主要耗时异常，继续开窗会违背切片化初衷并拉高复盘自身定位税）。
 - **什么算切片**：读记录正文（命令、输出、推理）才算。为定位切片而做的一次**元数据扫描**（只取 `type`/时间戳/参数前 200 字符）不占这 5 条预算——但不许把扫描到的内容当成已核实的事实，凡未读正文的结论一律进 `Gaps`。
 - **超限写法**：第 6 条及以后未打开的指针禁止凭指针摘要硬写 finding，必须写入 `report.md` 的 `## 5. Gaps` 说明未核查的指针数与原因。
@@ -102,6 +108,7 @@
 - **为何第三遍不算浪费**：第 1 遍 `run_blast.sh` 是改动后的必要回归，第 3 遍是履行调用方 brief「归档前抓取实测证据」的强制契约动作（在 §1 第 4 步剔除），全过程只有无 `edit` 的第 2 遍重跑属于净浪费。
 - **`measured_waste` 从哪来**：规则自己发射了 `measured_waste` 就照抄（`source: "facts"`，可省略）；规则只发射指针时，按切片首尾两条记录的时间差计算，并写 `source: "slice"` 与一句 `basis` 说明算法，正文里也要写明这是按切片估的。
 - **`measured_waste` 填法**：只抄 `issue-facts.json` 中净冗余轮次的数字，不把第 1、3 遍算入——若仅针对单模块第二次重跑独立成条，填该冗余轮的 `turns: 1` 及 facts 对应轮次 `wall_seconds`（子进程耗时仅 `0.364 s`，因 `< 2` turns 且 `< 30 s` 按 §4 标 `low`）；若与第 2 遍手动重跑 `80` 用例同根因合并，则只累加这两次冗余重跑在 facts 中的 `turns` 与 `wall_seconds`。
+- **无秒数两类的填法**：覆盖型（`kind: "coverage"`，如某会话的退出码全部缺失使 `consecutive_tool_error` / `repeated_failing_test` 结构性失明）与越权类（`kind: "authority"`，如交付会话在无授权记录时 `gh pr merge`）走 §4 新增分支：只写 `impact` 与 `basis`，**不填 `turns` / `wall_seconds`，也不填 `0`**。这两类正是最该立为 finding 却最容易被挤进 `## 5. Gaps` 的结论——`Gaps` 只留“无法核实”的，不留给“无法用秒数表达”的。
 
 ## 6. 方法盲区
 

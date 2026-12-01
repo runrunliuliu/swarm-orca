@@ -108,6 +108,16 @@ class ReportCase(unittest.TestCase):
         return [item["code"] for item in reports.validate(
             facts or self.facts, report or self.report, transcript_reader=lambda path: self.lines)]
 
+    def untimed_waste(self, kind):
+        impact = {
+            "coverage": "every tool result is missing its exit code, so consecutive_tool_error "
+                        "can never fire on this trace",
+            "authority": "the delivery session ran `gh pr merge` and `gh issue close` with no "
+                         "authorisation record in the facts or the briefs",
+        }[kind]
+        return {"kind": kind, "impact": impact,
+                "basis": "method.md §4: rated by what it disables / changes, not by seconds"}
+
 
 class EnvelopeTests(ReportCase):
     def test_valid_report_has_no_errors(self):
@@ -288,6 +298,69 @@ class FindingTests(ReportCase):
                                           "basis": "difference between the two record timestamps"})
         self.assertEqual(self.errors(dict(self.report, findings=[ok])), [])
 
+    def test_a_coverage_defect_needs_no_seconds(self):
+        # The rules it blinds emit nothing, so there is no slice time to point at: the cost is the
+        # impact sentence. This is the shape #92's M3 run could not file.
+        finding = self.finding(dimension="system_defect", category="observability_gap",
+                               measured_waste=self.untimed_waste("coverage"))
+        self.assertEqual(self.errors(dict(self.report, findings=[finding])), [])
+
+    def test_an_unauthorised_action_needs_no_seconds(self):
+        finding = self.finding(dimension="authority_provenance", category="unauthorized_action",
+                               measured_waste=self.untimed_waste("authority"))
+        self.assertEqual(self.errors(dict(self.report, findings=[finding])), [])
+
+    def test_untimed_waste_still_needs_an_impact(self):
+        for bad in (None, "", "   "):
+            waste = self.untimed_waste("coverage")
+            if bad is None:
+                waste.pop("impact")
+            else:
+                waste["impact"] = bad
+            finding = self.finding(dimension="system_defect", category="observability_gap",
+                                   measured_waste=waste)
+            self.assertIn("waste_impact", self.errors(dict(self.report, findings=[finding])), repr(bad))
+        no_basis = self.untimed_waste("authority")
+        no_basis.pop("basis")
+        finding = self.finding(dimension="authority_provenance", category="unauthorized_action",
+                               measured_waste=no_basis)
+        self.assertIn("waste_basis", self.errors(dict(self.report, findings=[finding])))
+
+    def test_untimed_waste_kind_must_match_the_dimension(self):
+        # A coverage defect filed under authority_provenance would be routed to the wrong owner.
+        coverage_on_authority = self.finding(dimension="authority_provenance",
+                                             category="unauthorized_action",
+                                             measured_waste=self.untimed_waste("coverage"))
+        self.assertIn("waste_kind_mismatch",
+                      self.errors(dict(self.report, findings=[coverage_on_authority])))
+        authority_on_verification = self.finding(dimension="verification",
+                                                 category="redundant_verification",
+                                                 measured_waste=self.untimed_waste("authority"))
+        self.assertIn("waste_kind_mismatch",
+                      self.errors(dict(self.report, findings=[authority_on_verification])))
+        unknown = self.finding(measured_waste=dict(self.untimed_waste("coverage"), kind="vibes"))
+        self.assertIn("waste_kind", self.errors(dict(self.report, findings=[unknown])))
+
+    def test_untimed_waste_may_not_also_carry_seconds_or_a_source(self):
+        # `0` is the number that would look like a measurement nobody made, so both a real second
+        # count and a zero are refused, and `source` only describes timed numbers.
+        for seconds in ({"turns": 0, "wall_seconds": 0}, {"turns": 1, "wall_seconds": 30}):
+            finding = self.finding(dimension="system_defect", category="observability_gap",
+                                   measured_waste=dict(self.untimed_waste("coverage"), **seconds))
+            codes = self.errors(dict(self.report, findings=[finding]))
+            self.assertEqual(codes.count("waste_mixed"), 2, seconds)
+        sourced = self.finding(dimension="system_defect", category="observability_gap",
+                               measured_waste=dict(self.untimed_waste("coverage"), source="facts"))
+        self.assertIn("waste_source", self.errors(dict(self.report, findings=[sourced])))
+        nulled = self.finding(dimension="system_defect", category="observability_gap",
+                              measured_waste=dict(self.untimed_waste("coverage"),
+                                                  turns=None, wall_seconds=None))
+        self.assertEqual(self.errors(dict(self.report, findings=[nulled])), [])
+
+    def test_a_timed_finding_still_owes_both_numbers(self):
+        self.assertIn("waste_value", self.errors(dict(self.report, findings=[self.finding(
+            measured_waste={"turns": 1})])))
+
     def test_redundant_verification_is_its_own_category(self):
         finding = self.finding(dimension="verification", category="redundant_verification")
         self.assertEqual(self.errors(dict(self.report, findings=[finding])), [])
@@ -366,6 +439,18 @@ class SkillContractTests(unittest.TestCase):
         self.assertIn("source: \"slice\"", method)
         self.assertIn("覆盖型缺陷", method)
 
+    def test_method_and_template_define_the_untimed_waste_form(self):
+        # The method may allow a cost that is not time only because the validator understands it;
+        # documenting one without the other is how this bug appeared.
+        method = (SKILL / "method.md").read_text(encoding="utf-8")
+        self.assertIn('kind: "coverage"', method)
+        self.assertIn('kind: "authority"', method)
+        self.assertIn("不得写 `0`", method)
+        template = (SKILL / "report-template.md").read_text(encoding="utf-8")
+        self.assertIn('kind: "coverage"|"authority"', template)
+        for kind, dimension in reports.WASTE_KIND_BY_DIMENSION.items():
+            self.assertIn(dimension, reports.CATEGORY_BY_DIMENSION)
+
     def test_template_leaves_room_for_rejected_candidates(self):
         template = (SKILL / "report-template.md").read_text(encoding="utf-8")
         self.assertIn("### 5.1 Considered and rejected", template)
@@ -392,7 +477,7 @@ class SkillContractTests(unittest.TestCase):
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         for field in ("\"schema_version\"", "\"issue\"", "\"generated_at\"", "\"facts\"",
                       "\"id\"", "\"severity\"", "\"root_cause\"", "\"prefix_sha256\"",
-                      "\"verification_metric\"", "\"not_applied\""):
+                      "\"verification_metric\"", "\"not_applied\"", "\"kind\"", "\"impact\""):
             self.assertIn(field, text, field)
 
 

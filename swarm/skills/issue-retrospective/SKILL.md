@@ -82,8 +82,10 @@ Every finding carries all four, or it is not a finding:
 2. `evidence_pointers`: `{agent, session_id, path, sha256, line_start, line_end, prefix_sha256}` copied
    from the facts (for a pointer the facts did not emit, compute it the same way: sha256 over the
    first `line_end` lines). The validator rejects a pointer that does not resolve to a facts session.
-3. `measured_waste`: `{turns, wall_seconds}` from the facts. A judgement without a measured cost is an
-   opinion; leave it out.
+3. `measured_waste`: `{turns, wall_seconds}` from the facts — or, for a coverage defect or an
+   unauthorised action, `{kind: "coverage"|"authority", impact, basis}` with no seconds at all
+   (`method.md` §4). A judgement without a measured cost is an opinion; leave it out. Never write
+   `0` to stand in for a cost you could not measure.
 4. `proposal`: `{target_path, change_summary, verification_metric}` where `target_path` is
    repo-relative and `verification_metric` contains a number to count ("bare `sync` calls in worker
    sessions: 0", "search calls before first edit: <= 3").
@@ -134,6 +136,17 @@ The JSON has a fixed shape. Every key below is required; omitting one is an erro
   ],
   "not_applied": true
 }
+```
+
+`measured_waste` is timed by default; `kind` is the only way to state a cost without seconds, and it
+is limited to `coverage` (dimension `system_defect`) and `authority` (dimension
+`authority_provenance`). With `kind`, `turns` / `wall_seconds` / `source` must be omitted or `null`
+(a `0` there is a measurement nobody made), and both `impact` and `basis` are required:
+
+```json
+"measured_waste": {"kind": "coverage",
+                   "impact": "all exit codes unavailable, so consecutive_tool_error cannot fire",
+                   "basis": "method.md §4 coverage: the whole failure-class rule is blind -> medium"}
 ```
 
 `completeness`, `summary_metrics` and `token_usage_groups` are copies; `facts.sha256` must equal the
