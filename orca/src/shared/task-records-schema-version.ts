@@ -1,7 +1,7 @@
 import {
   TASK_RECORD_EVIDENCE_ARCHIVE_SCHEMA_VERSION,
+  TASK_RECORD_LIVE_OBSERVATION_SCHEMA_VERSION,
   TASK_RECORD_RUNS_SCHEMA_VERSION,
-  TASK_RECORD_SCHEMA_VERSION,
   type TaskWorkspaceBinding
 } from './task-records-types'
 
@@ -18,8 +18,9 @@ import {
  * Three generations are recognised, each by the channels that arrived with it:
  * - `TASK_RECORD_RUNS_SCHEMA_VERSION` (v2): `runs` / `gaps` exist, or a session
  *   row carries any of the snapshot fields.
- * - `TASK_RECORD_SCHEMA_VERSION` (v3): a stored run says it was observed while it
- *   ran (`source: 'live-observation'`), a value a v2 build would drop.
+ * - `TASK_RECORD_LIVE_OBSERVATION_SCHEMA_VERSION` (v3): a stored run says it was
+ *   observed while it ran (`source: 'live-observation'`), a value a v2 build would
+ *   drop.
  * - `TASK_RECORD_EVIDENCE_ARCHIVE_SCHEMA_VERSION` (v4): the binding carries the
  *   delivery's declared evidence archive (issue #109), a field a v3 build drops.
  */
@@ -68,7 +69,7 @@ export function taskRecordSchemaVersionForBinding(
     return Math.max(storedVersion, TASK_RECORD_EVIDENCE_ARCHIVE_SCHEMA_VERSION)
   }
   if (carriesLiveObservationFacts(binding)) {
-    return Math.max(storedVersion, TASK_RECORD_SCHEMA_VERSION)
+    return Math.max(storedVersion, TASK_RECORD_LIVE_OBSERVATION_SCHEMA_VERSION)
   }
   if (carriesV2Facts(binding)) {
     return Math.max(storedVersion, TASK_RECORD_RUNS_SCHEMA_VERSION)

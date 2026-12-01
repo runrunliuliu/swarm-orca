@@ -1,5 +1,10 @@
 import { z } from 'zod'
 import { normalizeExecutionHostId } from '../execution-host'
+import {
+  EVIDENCE_ARCHIVE_MAX_REASON,
+  isAbsoluteArchivePath,
+  isArchiveReason
+} from '../evidence-archive'
 import { isTuiAgent } from '../tui-agent-config'
 import type { TuiAgent } from '../tui-agent'
 import { SPARSE_TASK_CHECKOUT_MODE } from '../worktree/create-types'
@@ -128,19 +133,23 @@ export function assertLinkedWorkItemSourceContextMatch(
 
 /** The delivery's declared evidence archive (issue #109). `state: 'none'` is the explicit "this
  *  delivery has no archive", not an empty path; the caller supplies `declaredAt` because it is the
- *  moment the delivery made the claim, and a server clock would rewrite it on every replay. */
+ *  moment the delivery made the claim, and a server clock would rewrite it on every replay.
+ *  `verifiedAt` is null here: this is the writer path, and only a reader that checked the
+ *  directory may assert a verification. */
 const EvidenceArchiveDeclaration = z.discriminatedUnion('state', [
   z.object({
     state: z.literal('directory'),
-    path: z.string().min(2).refine((value) => value.startsWith('/'), {
+    path: z.string().refine(isAbsoluteArchivePath, {
       message: 'Evidence archive path must be absolute'
     }),
     declaredAt: z.number().finite(),
-    verifiedAt: z.number().finite().nullable().optional()
+    verifiedAt: z.null().optional()
   }),
   z.object({
     state: z.literal('none'),
-    reason: z.string().min(1).max(200),
+    reason: z.string().refine(isArchiveReason, {
+      message: `Evidence archive reason must be 1-${EVIDENCE_ARCHIVE_MAX_REASON} characters on one line`
+    }),
     declaredAt: z.number().finite()
   })
 ])

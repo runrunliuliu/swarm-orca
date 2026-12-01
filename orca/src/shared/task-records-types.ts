@@ -32,21 +32,27 @@ import type { TaskProvider } from './task-providers'
  * and PR #31 in one repository are two different tasks.
  */
 export const TASK_RECORDS_VERSION = 1
-/** Bumped to 2 when `runs` (and the sessions' snapshot fields) arrived, and to 3
- *  when `runs` gained the `live-observation` source (a run written while it is
- *  still running, so a closed TUI keeps its row). The bump exists so an older
- *  build rejects the whole domain verbatim instead of rebuilding a record
- *  without the rows it cannot read. The stored version is the record's own: an
- *  older record keeps its version on load, and only a write that actually
- *  stores a fact of that generation raises it (see the writers in
- *  `task-records-updates.ts`). */
+/** The current generation: bumped to 2 when `runs` (and the sessions' snapshot
+ *  fields) arrived, 3 when `runs` gained the `live-observation` source, and 4 when
+ *  the binding gained the delivery's declared evidence archive. This is the ceiling
+ *  this build can read; a higher stored version makes it reject the whole domain
+ *  verbatim instead of rebuilding a record without the facts it cannot read. The
+ *  stored version is the record's own: an older record keeps its version on load,
+ *  and only a write that actually stores a fact of that generation raises it (see
+ *  the writers in `task-records-updates.ts`). Stamp a fact with its own
+ *  per-generation constant below, never with this ceiling. */
 export const TASK_RECORD_SCHEMA_VERSION = 4
 /** The generation that added `runs` / `gaps` and the sessions' snapshot fields.
  *  Named separately because a record this build *creates* holds no run yet: it
- *  starts at this version and is raised to `TASK_RECORD_SCHEMA_VERSION` only by
- *  a write that stores a v3 fact. Creating every new record at v3 would make a
- *  downgrade lose the history of tasks that never used the new channel. */
+ *  starts at this version and is raised to
+ *  `TASK_RECORD_LIVE_OBSERVATION_SCHEMA_VERSION` only by a write that stores a v3
+ *  fact. Creating every new record at v3 would make a downgrade lose the history of
+ *  tasks that never used the new channel. */
 export const TASK_RECORD_RUNS_SCHEMA_VERSION = 2
+/** The generation that added the `live-observation` run source (issue #53
+ *  follow-up): a v2 build would drop such a row, so a write that stores one raises
+ *  the record here and an older build refuses the domain verbatim instead. */
+export const TASK_RECORD_LIVE_OBSERVATION_SCHEMA_VERSION = 3
 /** The generation that added the delivery's declared evidence archive (issue #109):
  *  a v3 build cannot read it and would drop the field, so a write that stores one
  *  raises the record to this version and an older build then refuses the domain

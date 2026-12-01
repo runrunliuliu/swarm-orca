@@ -33,6 +33,22 @@ describe('evidence archive declaration', () => {
     ).toThrow(/reason/)
   })
 
+  it('accepts a Windows drive or UNC path, because an Orca host can be Windows', () => {
+    for (const path of [
+      'C:\\archive\\issue-42',
+      'D:/archive/issue-42',
+      '\\\\host\\share\\issue-42'
+    ]) {
+      expect(parseEvidenceArchiveFlag(path, 1)).toMatchObject({ state: 'directory', path })
+      expect(normalizeEvidenceArchive({ state: 'directory', path, declaredAt: 1 })).toMatchObject({
+        path
+      })
+    }
+    // A bare prefix names no directory.
+    expect(() => parseEvidenceArchiveFlag('C:\\', 1)).toThrow(/absolute/)
+    expect(() => parseEvidenceArchiveFlag('\\\\', 1)).toThrow(/absolute/)
+  })
+
   it('normalizes only declarations it can read, so the load boundary can count a drop', () => {
     expect(normalizeEvidenceArchive({ state: 'directory', path: '/a/b', declaredAt: 1 })).toEqual({
       state: 'directory',
@@ -48,9 +64,9 @@ describe('evidence archive declaration', () => {
         verifiedAt: 2
       })
     ).toMatchObject({ verifiedAt: 2 })
-    expect(normalizeEvidenceArchive({ state: 'none', reason: 'none kept', declaredAt: 1 })).toMatchObject(
-      { state: 'none', reason: 'none kept' }
-    )
+    expect(
+      normalizeEvidenceArchive({ state: 'none', reason: 'none kept', declaredAt: 1 })
+    ).toMatchObject({ state: 'none', reason: 'none kept' })
 
     for (const bad of [
       undefined,

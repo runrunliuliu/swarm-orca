@@ -17,7 +17,8 @@
  * derives a path from a worktree, or turns a missing directory into `none`; a reader that wants to
  * claim the directory exists checks it then and records that separately.
  */
-export const EVIDENCE_ARCHIVE_STATES = ['directory', 'none'] as const
+import { isWindowsAbsolutePathLike } from './cross-platform-path'
+
 export const EVIDENCE_ARCHIVE_NONE_PREFIX = 'none:'
 export const EVIDENCE_ARCHIVE_MAX_REASON = 200
 
@@ -36,12 +37,24 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
 }
 
-/** Absolute, spelled as an absolute path. A worktree-relative string is not a locator. */
+/** Absolute on either platform family: a POSIX root or a Windows drive/UNC path. A
+ *  worktree-relative string is not a locator, and an Orca host can be Windows.
+ *  A bare root (`/`, `//`, `C:\`, `\\host`) names no directory to hold evidence. */
 export function isAbsoluteArchivePath(value: unknown): value is string {
-  return typeof value === 'string' && value.startsWith('/') && value.length > 1
+  if (typeof value !== 'string') {
+    return false
+  }
+  if (value.startsWith('/')) {
+    return value.length > 1 && value !== '//'
+  }
+  if (!isWindowsAbsolutePathLike(value)) {
+    return false
+  }
+  return /^[A-Za-z]:[\\/]./.test(value) || /^\\\\[^\\]+[\\/][^\\/]/.test(value)
 }
 
-function isArchiveReason(value: unknown): value is string {
+/** The one rule both the CLI flag and the RPC schema apply: one non-empty line. */
+export function isArchiveReason(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     value.length > 0 &&

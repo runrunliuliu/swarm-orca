@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  TASK_RECORD_LIVE_OBSERVATION_SCHEMA_VERSION,
   TASK_RECORD_SCHEMA_VERSION,
   TASK_RECORDS_MAX_RECORD_BYTES,
   type TaskRecord,
@@ -328,8 +329,9 @@ describe('task records live run ledger', () => {
     const saved = onDisk.taskRecords.byId['task:github:repo-1:issue:31']
     expect(saved.bindings[0].runs).toEqual([run])
     // A v2 build cannot read this source value, so the record may not keep
-    // claiming v2 (it would rebuild it without the row).
-    expect(saved.schemaVersion).toBe(TASK_RECORD_SCHEMA_VERSION)
+    // claiming v2 (it would rebuild it without the row). It is the v3 constant,
+    // not the current ceiling: a v3 build can read this record.
+    expect(saved.schemaVersion).toBe(TASK_RECORD_LIVE_OBSERVATION_SCHEMA_VERSION)
 
     const reopened = openStore(file)
     expect(reopened.getTaskRecordForTask(QUERY)?.bindings[0].runs).toEqual([run])
