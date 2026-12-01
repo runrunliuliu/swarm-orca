@@ -3,7 +3,8 @@
 状态：**P1（M1，任务详情 `Orca` tab）已实现并合入 main**，实现范围是 GitHub issue/PR；
 **P1c（版面收口：内容感知双列 / facts 通栏 / 历史去重）已评审并给出设计稿，未实现**（§7.13）；
 **P3（列表主轴）未开始**；**P4 的 `taskRecords` 数据面已落地**（issue #36，见 §8.10），
-动作层与 M2a 存储兼容验证未做。
+动作层与 M2a 存储兼容验证未做；
+**§7.14（复盘报告面）是方案设计稿，未实现、未新增 RPC**。
 调研基线：本仓库的 `orca/` 层（upstream `v1.4.219` 快照，见 `orca/upstream.json`、`orca/UPSTREAM.md`）。
 文中 `orca/...` 路径均相对本仓库根目录。
 核对日：2026-11-26（新增 §7.13 版面评审与设计稿；上一次 2026-11-18 重核 P1a/P1b/真实 `Orca` tab 与
@@ -1491,6 +1492,103 @@ true` 但 `status: null`（这个 host 上 Trae 不发布 turn 状态）。
 - 本节只改版式与可见性判定，不改 §8 的存储、§7.11 / §7.12 的交付语义，也不新增 RPC。
 - 设计稿是 HTML/CSS 渲染，不经过 live store / selector / RPC / 持久化；它证明不了真实数据、真实 agent 或真机交互。
 - 实施后需要重新跑 `run.mjs --all` 并补一张生产组件渲染图（`impl-*`）；设计稿不能替代它。
+
+### 7.14 复盘报告面：把 `issue-retrospective` 的结果放进来（2026-12-01，设计稿，未实现）
+
+`issue-retrospective` 已经能产出 `report.json` / `report.md`，并把每次尝试登记到
+`<archive root>/retrospective-index.jsonl`（设计见 [issue-retrospective](../issue-retrospective.md) §7.4）。
+本节只回答一个问题：**这些字节怎么在 `Orca` tab 里被看见，且不造出“假 0”**。
+它只是设计：不改生产组件、不新增 RPC、不碰 §8 的存储，也不授权实施。
+
+#### 7.14.1 结论：新增第 5 个面，不并进 facts 带
+
+`TaskWorkbenchPanel` 现在四个面：空态、历史条、Workspaces、Agents、facts 带（`Usage` + `Delivery`）。
+复盘报告不塞进 facts 带，三条理由：
+
+1. 一个任务有 **N 次尝试**（`retrospective_index.py` 每次 `record` 追加一行，重试不覆盖），
+   而 facts 带表达的是“当前一条状态”。
+2. 行上要有**第三级页面**（进 findings 列表）；facts 带的行是纯事实，没有跳转。
+3. 四种查询态要**逐个**印出来并各带原因句，一行 fact 装不下（§7.14.3）。
+
+所以新增 `Retrospective` 面，排在 facts 带之后；窄窗按 §7.3.1 的牺牲顺序排最后。
+面在“没有一次尝试”时也要渲染一行事实（`未运行` + 原因），而不是整块消失。
+
+#### 7.14.2 数据路径：只读 IPC，不写入任何 domain
+
+| 方案 | 做法 | 结论 |
+| --- | --- | --- |
+| **A. 只读 IPC** | main 进程读 `<archive root>/retrospective-index.jsonl` 与报告目录里的 `report.json`，投影层复刻 `retrospective_index.reports` 的四态并重算 digest | **采用** |
+| B. 写进 `taskRecords` | 把报告作为 binding 存进 §8.10 的 domain，由 join 层读 | 不采用 |
+
+B 不采用的原因：`taskRecords` 的权威写者是 main 进程的 Store（§8.4），Python 侧的内存外进程不是它的写者，
+要写就得再加一个摄取路径与 revision CAS 处理；而 `report.json` 已经是权威证据文件，再存一份会让
+“报告”有两个来源，digest 校验失去意义。将来若要让**归档/已删除工作区**也能读到历史报告（P3 的
+范围），仍按只读投影补，不动写入路径。
+
+archive root 是私有部署配置，不是仓库内容：未配置时按 §7.5 的既有规矩印 `未启用` + 一句原因 +
+`设置` 动作，不静默隐藏（隐藏会让“没配置”和“没跑过”长得一样）。
+
+#### 7.14.3 四态与禁用条件（与 §7.5 同构，禁止假 0）
+
+| 场景 | 触发条件 | UI 表现 |
+| --- | --- | --- |
+| 未配置 | 读不到 archive root 配置 | 面渲染一行 `未启用` + 原因 + `设置` |
+| 从未运行 | 索引里没有该 issue 的行，且没有 `none` 声明 | `未运行`（**不是**“没有发现问题”） |
+| 已归档 | 行的两个 digest 都读回匹配 | 每次尝试一行：`生成时间 · verdict · findings 数 · 最高 severity` |
+| 文件读不到 | 行存在，`report.json` / `issue-facts.json` 不在 | `未核验` + `unreadable`，行保留记录时的身份与时间 |
+| 字节已变 | 行存在，digest 不匹配 | `未核验` + `mismatch`，**不**改用新摘要重算 |
+| 索引行损坏 | 该行无法解析 | `未核验`，并指出**行号**（`reports` 的既有行为） |
+| 显式无报告 | `retrospective_index.py none --reason` 的行 | 原样印 `none (<reason>)` |
+| 无人声明 | 索引不存在或为空 | `未知`（既不是 `未运行` 也不是 `none`） |
+| 远程工作区 | `executionHostId` 非本地 | `远程主机` + 原因句：报告落在执行主机，本机读不到 |
+
+`partial` 的 verdict 必须连同 `completeness.gaps` 的**条数**一起显示，行上的点开详情后逐条原样列出
+——报告说 partial 而界面只印 `完成`，就是二次伪造。
+
+#### 7.14.4 字段映射（`report.json` 是闭集，不猜缺字段）
+
+| 报告字段 | 渲染 |
+| --- | --- |
+| `completeness.verdict` / `gaps` | 面顶部一行 + 详情内逐条原文 |
+| `findings[].severity` | 徽标（`low` / `medium` / `high` / `critical`，读者词另配） |
+| `findings[].dimension` / `category` | chip，取值来自 `issue_retrospective_report.py` 的闭集，不做同义合并 |
+| `findings[].title` / `root_cause` | 列表行 + 展开正文 |
+| `findings[].measured_waste` | 有时间成本时印 `turns` / `wall_seconds`；`kind` 为 `coverage` / `authority` 时印 `impact` + `basis`，**不**印 0 |
+| `findings[].proposal` | 只读文本三段（`target_path` / `change_summary` / `verification_metric`） |
+| `findings[].evidence_pointers` | 只读文本（`agent` · `session_id` · `line_start–line_end` · `sha256` 前缀），不做跳转（§7.14.7） |
+| `token_usage_groups` / `summary_metrics` | 只在详情里原样列出，不做跨 agent 相加 |
+
+`not_applied: true` 是校验器强制的：界面上**没有** Apply、建 issue 或改文件的动作。
+proposal 是给人立项的建议，入口只能通向既有的授权流程，不能在复盘面里一键执行。
+
+#### 7.14.5 主机与隐私边界
+
+- 报告只落在执行主机的私有归档里；客户端不在那台主机时印 `远程主机`，不假装读过。
+- 报告正文含 session id、本机路径与证据指针，属私有材料：不进公共仓、不进遥测、不回写 issue/PR 评论。
+- **不渲染 `report.md`**：结构化的 `report.json` 已足够，markdown 渲染会额外引入一个展示信任面
+  与整份模板的翻译负担，而闭环证据只需要 finding 的四个要素。
+
+#### 7.14.6 改动面与验收（实施时按此清单）
+
+| 面 | 落点 | 说明 |
+| --- | --- | --- |
+| 只读 IPC | `orca/src/main/ipc/`（新通道，只读） | 四态判定与 digest 重算在 main，渲染层不碰文件系统 |
+| 投影 | `orca/src/renderer/src/lib/task-workbench/task-workbench-retrospective.ts` | 纯函数：索引行 + 报告 → 行模型；四态与禁用条件都可单测 |
+| 面组件 | `components/task-workbench/TaskWorkbenchRetrospective.tsx` | 沿用 `task-workbench-section-heading.tsx` 的“名称 + 计数”与折叠控件 |
+| 装配 | `TaskWorkbenchPanel.tsx` | 第 5 个面，双列/窄窗两分支都要排；`data-testid` 进 harness 期望表 |
+| 文案 | 六语 i18n | 词级 zh/en，es/fr/ja/ko 保留既有译文（与 §7.4.3 同口径） |
+| 验收 | 定向 vitest（≤250 文件/批、`--maxWorkers=2`）+ `run.mjs --all` | 四态各一用例、digest mismatch、`none` 原样 reason、`未运行` 不读成“无问题” |
+
+#### 7.14.7 不做的，与证据缺口
+
+- **不做 transcript 跳转**：证据指针指向本机会话文件与行区间，要能点开就得先有会话查看器与跨主机读取，
+  一期只显示文本。
+- **不做跨 issue 聚合**：`issue-retrospective` 明确把聚合与长期趋势列为未建能力，这里也不假装有。
+- **不在 P3 之前做“Tasks 列表里的复盘”**：列表主轴未开始，本节只给 `Orca` tab 这一个入口；
+  而 `Orca` tab 目前只对 GitHub issue/PR 存在，本地任务与其它 tracker 看不到，这是既有边界。
+- **automation 的 `completed` 不等于报告 `archived`**：两层必须在界面上分开印，否则又是一个假状态
+  （调度侧设计见 [issue-retrospective](../issue-retrospective.md) §9）。
+- 本节是“设计 + 代码基线核对”，**没有** fixture 渲染图或真机截图，证据层级低于 §7.4.5 / §7.13。
 
 ---
 

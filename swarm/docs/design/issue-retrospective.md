@@ -1,6 +1,8 @@
 # Issue 级事后 Session 深度复盘 Agent（`issue-retrospective`）设计方案
 
 状态：**M1 S1/S2、M2、M3 已实现**。M1 S1：`session_retrospective.py`（`trae` / `pi` / `codex-ark` 三适配器、完整性门禁、工具归一化、Token 分组、异常切片指针）+ `tests/core/test_session_retrospective.py`。M2：`skills/issue-retrospective/{SKILL.md,method.md,report-template.md}`（`method.md` 由独立 `agy` 评审 Agent 依真实样本起草、人工拍板两个判断后并入）+ `issue_retrospective_report.py`（`report.json` 校验器：数字必须照抄 facts、证据指针必须解析到会话与 sha、finding 四要素齐全、`not_applied` 必须为真）+ `tests/core/test_issue_retrospective_report.py`，并已登记 `tests/blast_radius.py` 的 `DOC_ONLY_TESTS` / `PATH_MAP`。M1 S2（`agy` 薄适配）已完成：`parse_agy` 读 `brain/<conv-id>/.system_generated/logs/transcript.jsonl`，按 `truncated_fields` 行号从 `transcript_full.jsonl` 回补，workspace 只经 `history.jsonl` 的 `conversationId` 绑定，绑不上就 `cwd: null` + `workspace_unbound`，无绑定的会话计为 `sessions_unbound` 而不是静默丢弃；token 记 `counter_semantics: "unverified"`，工具无退出码 → 走 `blind_rules`。M3 试跑（#92）暴露的覆盖口径缺口已补：完整性门禁增加覆盖窗口校验（§5.1 第 6 条），提交时间落在全部被采纳会话窗口之外时产出 `git_activity_outside_sessions` 独立 gap；`issue_closed_at` 由调用方只读查询传入并记录；`summary_metrics.turn_semantics_by_agent` 标注轮次口径，跨适配器不比较。**M3 已完成**：四处入口登记在位（根 `AGENTS.md`、`swarm/AGENTS.md`、`swarm/README.md`、`docs/entry-paths.md`）；首次真实试跑（#92）在私有归档产出 `issue-facts.json` / `report.json` / `report.md` / `manifest.txt`，校验器 `exit 0`、只读重读重算 SHA256 全部匹配（记录见 #100 评论；产物与被复盘 worktree 的会话数据不在本仓）。试跑暴露的两个机制缺口已修（#110 覆盖窗口、#111 覆盖型/越权类 finding 无秒数），并补了 `blind_symbol_search` / `unnecessary_full_suite` 两条切片规则。**仍未做**：§5.2 列出的 2 条切片规则（`workspace_trust_stall` 尚无定义好的证据形状；`abandoned_file_edits` 需要编辑目标路径与 `pinnedSha..HEAD` 的 diff 比对）；跨 Issue 聚合与长期趋势不在本设计范围。
+**§9 是 2026-12-01 的方案讨论稿**（每小时定时接入与客户端呈现）：未实现，不授权创建/启用 automation、
+不授权启动 Agent 或任何部署动作，也不改变 §0 的只读边界。
 
 本文定义针对单个已结束 Issue 的跨 Agent 会话事后复盘架构、四类 Agent（`pi` / `codex-ark` / `trae` / `agy`）Transcript 归一化契约、确定性指标与异常切片规则，以及只读复盘报告 Schema。本文不授权启动 Agent、不改变现有启动或验收门禁、不授权自动修改代码或提示词；文中示例数据均为脱敏占位（`acme/repo#123`），不含真实主机、会话 ID、路径或用量。
 
@@ -415,3 +417,93 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 2. **影响门槛的连接词**。原稿 `wall < 30 s` **或** `turns < 2` 就封顶 `low`，会让「单轮阻塞 300 s」被降级；改为两项都小才封 `low`，并给 `wall > 120 s` 设 `high` 下限。
 
 方法里写死的阈值（`calls_before_first_edit > 8`、间隔 `> 60 s`、窗口 `> 200 行`、最多 5 条切片）目前是**方法约定**，不是 facts 的产物；facts 没有对应指针时，这些判据只能从切片手工确认，未确认的写进 `Gaps`。
+
+## 9. 每小时自动化与客户端呈现（2026-12-01，设计稿，未实现）
+
+本节记录“把复盘放进每小时定时任务、并在客户端看得见”的方案讨论。**它是设计，不是实施记录**：
+不新建调度器、不创建 Automation、不改 §0 的只读边界、不改本 skill 的契约、不授权任何部署或重启。
+
+### 9.1 现状：能自动到哪一步
+
+| 环节 | 形态 | 每小时自动化 |
+| --- | --- | --- |
+| 事实提取 `session_retrospective.py` | 纯 CLI、只读、给定字节后确定性 | 可以。本机 2026-12-01 实测单工作区 **3.5 s**（17 个会话、18 个 turn），所以算力不是障碍 |
+| 报告校验 `issue_retrospective_report.py` | 纯 CLI、无状态 | 可以 |
+| 索引登记 `retrospective_index.py record` | CLI、append-only、带 append lock | 可以，但**没有幂等**（§9.3） |
+| 归因与成文（`findings` / `proposal`） | **需要 Agent** | 不可以“免费跑”：每次都是真实模型花费，须有显式授权的模型与预算 |
+
+结论：**每小时自动出事实可以；每小时自动出报告要额外授权，而且必须先解掉下面四个缺口。**
+
+### 9.2 阻挡“每小时直接跑全套”的四个缺口
+
+1. **没有候选选择器。** 谁枚举“已关闭 issue → 关联 worktree → `pinnedSha` → `closedAt`”？skill 自己无网络
+   访问，这三样本就必须由调用方给（`gh issue view <n> --json closedAt`、worktree 选择器、基线 commit）。
+   仓内没有任何组件做这件事，这是唯一必须**新写**的部分，且必须是只读的。
+2. **没有幂等。** `record()` 每次调用追加一行，没有“该 issue 已有 `archived` 报告就跳过”的判断。
+   两条路都会破坏契约：写进同一目录 → 索引多行重复，且 `issue-facts.json` 一旦被覆盖，旧行按 digest
+   重算变成 `unverified`（`_verify` 是重算，不是信任记录）；每轮开新目录 → 索引每小时一行，`metrics`
+   里全是同一 issue 的连续对比。策略必须由包装层明确，不能靠 `record` 自己猜。
+3. **自污染（启用前必须解决）。** 复盘会话本身也是 agent session，落在同一个 store、`cwd` 也可能命中
+   被复盘的工作区，于是**下一轮会把上一轮复盘会话当成任务会话扫进去**。现在就会发生（那类会话没有
+   任务陈述，走 `intent_unverified`）。三种做法，按代价排序：
+   - **专用工作区（零代码，推荐）**：automation 跑在一个只用于运维的工作区里，它的 `cwd` 不属于任何
+     被复盘的 worktree，自然不进候选；验收方式是 facts 的 `sessions` 列表里不出现该工作区。
+   - **独立 store 根**：给这类会话单独的 agent 配置目录，提取器用 `--root` 指向原 store，扫描面天然不含它。
+   - **显式标记**：在会话首条 user 文本里写标记并在选择器里排除。最后选，因为它依赖对转录内容的猜测。
+4. **在跑 / 静默策略未定义。** issue 还开着、会话还在写时，facts 每轮都不一样；`verdict: unavailable`
+   按契约**不许出报告**（校验器直接拒），`partial` 出了也会马上失真。建议候选门槛：issue 已关闭
+   （`closedAt` 非空）**且** 该工作区最后一次会话记录静默 ≥ 30 分钟。阈值是方法约定，不是 facts 产物。
+
+另外两条工程事实，不是缺口但会决定设计：
+
+- **会话是主机本地的**（见 [agent session 归档](agent-session-archive-b.md)）。调度器所在主机只能复盘自己的
+  会话，别主机的工作区一律 `partial`，且这条必须写进报告，不能读成“没有异常”。
+- **3.5 s 是提取，不是总成本。** 每轮还要枚举候选、比对索引、写归档；这些都在秒级，成本大头是
+  Agent 归因那一轮。
+
+### 9.3 建议的两段式
+
+**甲段（每小时，零模型成本）**：一个只读包装件（建议名 `retrospective_automation.py`），职责固定为：
+
+1. 选候选：已关闭 + 静默 ≥ 阈值 + 有 worktree 绑定；给不出 `pinnedSha` 的候选记 `unverified`，不猜。
+2. `--skip-recorded`：用 `retrospective_index.py reports --issue <n>` 读回，若已 `archived` 且本次 facts
+   摘要与记录一致则跳过；重试沿用同一 attempt 标记，**不新开目录**。
+3. 输出目录：`<archive>/<issue>-<UTC stamp>/`，**每次尝试一个目录，绝不复用**（复用会让先前登记的行
+   变成 `unverified`，见 §9.2 第 2 条）。
+4. 机器可读结果：`no-candidate` / `skipped-recorded` / `unavailable` / `facts-only` / `needs-analysis`
+   （最后一种表示“有新指针，值得花一次 Agent”）。
+5. 边界：只写 `<archive>` 下的新目录与一份候选清单；**不写** profile-state、不碰 worktree、不开 issue。
+
+**乙段（按需或每日一次 Agent）**：对 `needs-analysis` 的候选跑本 skill：读 facts → 按指针开 ≤5 个切片 →
+写 `report.md`/`report.json` → 校验器 exit 0 → `record`。每轮有界（建议每轮至多 1 个 issue），
+跳过数量与原因要写在回执里，不能静默丢。
+
+### 9.4 调度落点：Orca automations，不新建调度器
+
+先例写在 [issue-sedimentation](issue-sedimentation.md) §10：定时任务用 automations（`trigger: 'scheduled'`），
+**不新建调度器**，且配方只做只读。套到本设计：
+
+- `--trigger hourly`（`AutomationSchedulePreset` 已有该预设）。
+- `--precheck <甲段选择器>`：非 0 退出即 `skipped_precheck`，**不派发会话、零花费**——这是“没有候选的
+  小时”的正确形态，也是每小时跑得起的前提。
+- prompt 只做甲段 + 乙段，且写明“只读、不应用 proposal、不建 issue、不改文件”。
+- 目标工作区用 §9.2 第 3 条的**专用运维工作区**；`--provider` 与模型按当前授权选，不在此文件里写死。
+- 先在 `--disabled` 状态创建并手工跑一次，确认 `skipped_precheck` / `dispatched` / `completed` 三种路径
+  都有回执，再启用。**启用是单独动作**，不由本设计授权。
+
+### 9.5 客户端呈现：两层，别混
+
+| 层 | 现成能力 | 结论 |
+| --- | --- | --- |
+| **运行层**（这工作在跑、跑了多久、成功还是被跳过） | automations 的 run 历史、runs dashboard、run 详情页（状态机含 `skipped_precheck`、用量归因） | 已可用，零 UI 开发 |
+| **报告层**（这次复盘发现了什么） | 无 | 需新增只读面，设计见 [task-workbench §7.14](task-workbench/README.md#714-复盘报告面把-issue-retrospective-的结果放进来2026-12-01设计稿未实现) |
+
+两层必须印**不同的事实**：run `completed` 只说明会话跑完了，`retrospective-index` 里 `archived` 才是
+“报告已归档且读回匹配”。把前者当后者就是再造一个假状态。
+
+### 9.6 边界（本节不改变的部分）
+
+- 报告仍只写注册过的归档目录 + 一行索引；不写 worktree、不改代码、不建/关 issue、不 `worktree archive`。
+- `proposal` 永不自动应用；`not_applied: true` 由校验器强制，界面也不提供执行入口。
+- 不聚合跨 issue、不做趋势、不评分排序（`retrospective_index.py metrics` 只列与对比）。
+- 新增的只有“选候选 + 幂等”这一件只读工具；其余是配置（automation 配方）与既有能力的使用。
