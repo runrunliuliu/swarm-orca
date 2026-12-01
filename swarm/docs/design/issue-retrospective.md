@@ -371,6 +371,13 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 
 `worktree archive` 的 `isArchived` 布尔不是上述任一状态的替代：它不记路径、不记时间、不记文件。
 
+**第三种目的地：选择器的尝试目录（#122，#9.3 甲段）。** §7.3 第 1~2 条防的是「调用方临时起名一个目录就当成归档」。
+甲段的尝试目录不是这种：它是被写下来的工具为**这一次**运行创建的新目录，并且同一份机器可读回执（`attempt.directory`
+与 `attempt.facts.sha256`）就是它的命名凭据；`needs-analysis` 回执因此是该目录的写入授权，报告对与
+`issue-facts.json` 同目录写（§4.1 的 `record` 需要两者在一起），不必也不得再另起一个名字。它仍然**不是**
+`index.jsonl` 的登记对象：尝试目录**不进**交付索引，交付索引的四态问的是「目录 + manifest」，把没有 manifest 的
+尝试目录登记进去会让 `lookup` 读到一个虚假的已归档条目。两条登记线不合并：交付物走 §7.3，复盘报告走 §7.4。
+
 ### 7.4 出料端：报告索引与 `verification_metric` 复核入口
 
 实现：`retrospective_index.py`（`record` / `none` / `reports` / `metrics` 四个子命令）。报告写完之后，一条调用把这次尝试登记进
@@ -483,21 +490,34 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
   事实，而 `--precheck` 只需要“非 0 即 `skipped_precheck`”。
 - **三态进料**：`completeness` 之外，候选的 `closedAt` / `worktree` / `pinnedSha` / 静默时长各记
   `{value, status: resolved|missing|unavailable, source}`：`missing` 是调用方没给（或台账没有），
-  `unavailable` 是给了但本机用不了（别的机器上的 worktree、不是 commit id、不是可读时间戳）。缺
-  `pinnedSha` **不阻断**候选——facts 的 `git_coverage` 记 `unverified`，报告按 §7.3 必须在 `## 5. Gaps`
-  说明，这才是既有契约；`--base` 与 `--issue` 一起用可显式补基线。
+  `unavailable` 是给了但本机用不了（别的机器上的 worktree、裸路径而不是全选择器、不是 commit id、不是可读
+  时间戳）。缺 `pinnedSha` **不阻断**候选——facts 的 `git_coverage` 记 `unverified`，报告按 §7.3 必须在
+  `## 5. Gaps` 说明，这才是既有契约；给了但**不是 commit id** 则不进入分析（`pinned_sha_unusable`），否则
+  facts 会写成“没给 `--base`”，与回执矛盾。`--base` 与 `--issue` 一起用可显式补基线。
 - **静默口径**：`session_retrospective.discover()` 决定“哪些会话属于这个 worktree”，静默取这些记录文件的
-  最新 `mtime`。选择器不另写一套归属规则，否则门槛与 facts 会对同一批字节给出两种答案。
+  最新 `mtime`。选择器不另写一套归属规则，否则门槛与 facts 会对同一批字节给出两种答案；但只要有
+  一条记录的 `stat` 失败、或某个 store 根存在却不可列举，静默就是 `unavailable`——那条读不到的记录可能正是
+  正在写入的那一条，“没找到”在这种时候是不成立的结论。
 - **幂等靠摘要而非时间**：先在内存里构建 facts 并取 `_facts_bytes()` 的摘要（与 `session_retrospective.py
-  --out` 写出的字节完全相同），再和 `retrospective_index.py reports` 里每一行的 `facts.sha256` 比对；
-  `--skip-recorded` 只在读回状态为 `archived` 且摘要一致时跳过（坏行无法归属，所以 `unverified` 不能用来
-  证明“已经做过”）。**跳过时不建目录、不追加索引行**，工作区真的变了摘要才会变（多一个会话、多一条记录），
-  所以“每小时一次”永远是零写入的。
-- **不可用不是可分析**：facts 的 `verdict` 为 `unavailable`、或提取抛错、或检出运维工作区会话时，结果为
-  `unavailable`（非 0），绝不把这种目录交给乙段；被污染时不写 facts 文件，免得下游报告引用自己。
-- **自污染是拒绝而不是猜测**：`--ops-worktree` 声明的路径既不进候选，也不许出现在 facts 的 `sessions` 里；
-  结果里的 `self_contamination` 明写 `checked` 与 `verified_absent`，没声明就是 `checked: false`、
-  `verified_absent: null`——“没查过”不会伪装成“查过了是干净的”。
+  --out` 写出的字节完全相同：同一份 `json.dumps(sort_keys=True, indent=2, ensure_ascii=False)`、同一个结尾换行、
+  且 `issue` 也按字符串传，因为 CLI 传的就是字符串，进出两端必须同字节），再和 `retrospective_index.py reports`
+  里每一行的 `facts.sha256` 比对；`--skip-recorded` 只在读回状态为 `archived` 且摘要一致时跳过（坏行无法归属，
+  所以 `unverified` 不能用来证明“已经做过”）。跳过时**不建尝试目录、不追加索引行**，只重写候选清单快照；工作区
+  真的变了摘要才会变（多一个会话、多一条记录）。
+- **跳过不会饿死后面的候选**：`--skip-recorded` 命中第一个候选时继续看下一个，而不是直接返回
+  `skipped-recorded`；否则固定优先级的候选列表会让一个已登记的 issue 把后面的永远挤在后面。每次探测是一次
+  facts 提取（秒级、零模型），`--max-probes`（默认 5）是成本上界，没用完/没轮到的候选在回执的 `probed` 与
+  `unprobed` 里点名。
+- **写失败是 outcome，不是用法错误**：facts 已写之后失败（`attempt.json` 写不下去、快照目标不可写）返回
+  `unavailable` + `partial: true` + `attempt.directory`，不把已存在的目录藏进 stderr；上次崩溃留下的无回执目录
+  由 `_residue` 在下一份回执里点名，既不删除也不冒领。
+- **`--out` 不得离开归档根**：快照目标必须落在 `<archive root>` 内（真实路径比较），且不得是 `index.jsonl`、
+  `retrospective-index.jsonl`、`manifest.txt` 这类已有证据文件——否则一次 `skipped-recorded` 就能覆盖历史。
+- **“没查”不等于“查过是干净的”**：`self_contamination` 只对路径作断言（`verified_absent`）；被采纳会话的
+  `parent_thread_id` 不在 facts 里时记在 `ancestry_unverified`（无法追溯来历，不猜），会话没有任何工作区元数据时
+  `verified_absent` 保持 `null`。
+- **不可用不是可分析**：`unavailable` 有三个入口，回执的 `reason` 分开写：facts 提取抛错（不写任何目录）、
+  运维工作区会话被检出（不写 facts）、facts 的 `verdict` 已是 `unavailable`（写尝试目录作为证据，仍非 0）。
 - **只写两处**：`<archive>/<issue>-<UTC stamp>/`（`issue-facts.json` + `attempt.json`；重名加 `-2` 后缀，
   绝不复用）与 `<archive>/retrospective-candidates.json`（每轮覆盖的候选清单与决策记录）。`attempt.json`
   是这次尝试的证据，不是登记：没有 `report.json` 就不会有索引行。

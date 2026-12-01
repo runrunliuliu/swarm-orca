@@ -181,13 +181,15 @@ class CandidateTests(AutomationCase):
         self.assertEqual(result["candidates"][0]["reasons"], ["worktree_missing"])
         self.assertEqual(inputs["pinned_sha"]["status"], "missing")
 
-    def test_a_bare_path_selector_is_incomplete_rather_than_a_match(self):
+    def test_a_bare_path_is_supplied_but_unusable_not_missing(self):
         self.session()
         self.write_candidates(self.gh_issue(worktree=str(self.worktree)))
         _code, result = self.run_json()
-        self.assertEqual(result["candidates"][0]["reasons"], ["worktree_missing"])
-        self.assertIn("id:<repoId>::<path>",
-                      result["candidates"][0]["inputs"]["worktree"]["detail"])
+        self.assertEqual(result["candidates"][0]["reasons"], ["worktree_unavailable"])
+        worktree = result["candidates"][0]["inputs"]["worktree"]
+        self.assertEqual((worktree["status"], worktree["value"]),
+                         ("unavailable", str(self.worktree)))
+        self.assertIn("id:<repoId>::<path>", worktree["detail"])
 
     def test_a_worktree_this_host_cannot_read_is_unavailable(self):
         self.session()
@@ -319,8 +321,8 @@ class IdempotenceTests(AutomationCase):
         code, result = self.run_json("--skip-recorded")
 
         self.assertEqual((code, result["outcome"]), (4, "skipped-recorded"))
-        self.assertEqual(result["recorded"]["state"], "archived")
-        self.assertEqual(result["recorded"]["matching"], 1)
+        self.assertEqual([item["state"] for item in result["skipped"]], ["archived"])
+        self.assertEqual([item["matching"] for item in result["skipped"]], [1])
         self.assertEqual(self.index_lines(), lines, "the skip must not append an index line")
         self.assertEqual(self.attempt_directories(), names, "the skip must not open a directory")
         self.assertEqual(sorted(item.name for item in directory.iterdir()), listing)
@@ -449,11 +451,241 @@ class ContractTests(AutomationCase):
                         "needs-analysis"):
             self.assertIn(outcome, section)
         self.assertIn("skipped_precheck", section)
+        # The corrections the review required, pinned so they cannot drift back out.
+        for claim in ("不建尝试目录", "ancestry_unverified", "--max-probes", "partial: true"):
+            self.assertIn(claim, section)
 
     def test_the_skill_says_where_the_facts_may_come_from(self):
         skill = SKILL.read_text(encoding="utf-8")
         self.assertIn("retrospective_automation.py", skill)
-        self.assertIn("skipped-recorded", skill)
+        for claim in ("skipped-recorded", "attempt.directory", "*not* a delivery registration",
+                      "ancestry_unverified"):
+            self.assertIn(claim, skill)
+
+
+class RegressionTests(AutomationCase):
+    """The findings an independent review raised against the first version, each pinned.
+
+    Every case here failed against that version: facts that differ from the CLI's own output, a
+    recorded first candidate starving the rest, `--out` overwriting an index, an unusable baseline
+    degrading into "no baseline given", and claims of absence the code could not support.
+    """
+
+    def test_the_selector_writes_the_same_facts_bytes_as_the_cli(self):
+        self.session()
+        cli = self.root / "cli-attempt"
+        cli.mkdir(mode=0o700)
+        with contextlib.redirect_stdout(io.StringIO()):
+            import session_retrospective
+            code = session_retrospective.main(
+                ["--worktree", str(self.worktree), "--issue", "89",
+                 "--root", f"pi={self.pi}", "--agents", "pi",
+                 "--issue-closed-at", "2026-12-01T00:00:00Z",
+                 "--out", str(cli / automation.FACTS)])
+        self.assertEqual(code, 0)
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        _code, result = self.run_json()
+        selected = Path(result["attempt"]["directory"]) / automation.FACTS
+        self.assertEqual(selected.read_bytes(), (cli / automation.FACTS).read_bytes(),
+                         "the two entry points must produce identical facts bytes")
+
+    def test_facts_registered_from_the_cli_are_skipped_by_the_selector(self):
+        self.session()
+        cli = self.root / "cli-attempt"
+        cli.mkdir(mode=0o700)
+        with contextlib.redirect_stdout(io.StringIO()):
+            import session_retrospective
+            session_retrospective.main(["--worktree", str(self.worktree), "--issue", "89",
+                                        "--root", f"pi={self.pi}", "--agents", "pi",
+                                        "--issue-closed-at", "2026-12-01T00:00:00Z",
+                                        "--out", str(cli / automation.FACTS)])
+        self.register(cli)
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        code, result = self.run_json("--skip-recorded")
+        self.assertEqual((code, result["outcome"]), (4, "skipped-recorded"))
+        self.assertNotIn("attempt", result, "a skip names no directory")
+
+    def test_a_baseline_that_is_not_a_commit_id_waits_for_a_fix(self):
+        self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector, pinned="main"))
+        code, result = self.run_json()
+        self.assertEqual((code, result["outcome"]), (1, "no-candidate"))
+        pinned = result["candidates"][0]["inputs"]["pinned_sha"]
+        self.assertEqual((pinned["status"], pinned["value"]), ("unavailable", "main"))
+        self.assertIn("pinned_sha_unusable", result["candidates"][0]["reasons"])
+        self.assertEqual(self.attempt_directories(), [])
+
+    def test_a_duplicate_issue_is_refused(self):
+        self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector),
+                              self.gh_issue(worktree=self.selector))
+        code, out, err = self.run_cli()
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("listed twice", json.loads(err)["error"])
+
+    def test_a_recorded_first_candidate_does_not_starve_the_second(self):
+        second = self.workspaces / "issue-90"
+        second.mkdir()
+        self.session()
+        self.session(cwd=second, session_id="pi-90", user_text="issue #90")
+        self.write_candidates(self.gh_issue(worktree=self.selector),
+                              self.gh_issue(issue=90, worktree=SELECTOR + str(second)))
+        code, first = self.run_json("--skip-recorded")
+        self.assertEqual((code, first["outcome"]), (0, "needs-analysis"))
+        self.register(Path(first["attempt"]["directory"]))
+        # Same fixed list, first issue now archived: the run must move on, not answer "skipped".
+        code, second_run = self.run_json("--skip-recorded")
+        self.assertEqual((code, second_run["outcome"]), (0, "needs-analysis"))
+        self.assertEqual(second_run["selected"]["issue"], 90)
+        self.assertEqual([item["issue"] for item in second_run["skipped"]], [89])
+
+    def test_the_probe_budget_is_named_when_it_ends_the_run(self):
+        second = self.workspaces / "issue-90"
+        second.mkdir()
+        self.session()
+        self.session(cwd=second, session_id="pi-90", user_text="issue #90")
+        self.write_candidates(self.gh_issue(worktree=self.selector),
+                              self.gh_issue(issue=90, worktree=SELECTOR + str(second)))
+        code, first = self.run_json("--skip-recorded")
+        self.register(Path(first["attempt"]["directory"]))
+        self.session(cwd=second, session_id="pi-90", user_text="issue #90")
+        # Record 90 as well, then bound the run to one probe.
+        code, second_run = self.run_json("--skip-recorded")
+        self.register(Path(second_run["attempt"]["directory"]), issue=90)
+        code, result = self.run_json("--skip-recorded", "--max-probes", "1")
+        self.assertEqual((code, result["outcome"]), (4, "skipped-recorded"))
+        self.assertEqual(result["probed"], [89])
+        self.assertEqual(result["unprobed"], [90])
+        self.assertIn("not probed", result["reason"])
+
+    def test_an_unreadable_session_record_makes_silence_unavailable(self):
+        record = self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        found = [("pi", str(self.pi / "gone.jsonl"), {}), ("pi", str(record), {})]
+        with patch.object(session_retrospective, "discover", return_value=(found, [])):
+            code, result = self.run_json()
+        silence = result["candidates"][0]["inputs"]["silence"]
+        self.assertEqual(silence["status"], "unavailable")
+        self.assertEqual(result["candidates"][0]["reasons"], ["session_store_unreadable"])
+        self.assertIn("could not be stat-ed", silence["detail"])
+        self.assertEqual(self.attempt_directories(), [])
+
+    def test_a_store_root_that_cannot_be_listed_is_unavailable(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can read a mode-000 directory")
+        self.session()
+        trae = self.pi.parent / "trae"
+        trae.mkdir(mode=0o700)
+        self.addCleanup(os.chmod, trae, 0o700)
+        os.chmod(trae, 0o000)
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        code, result = self.run_json("--agents", "pi,trae", "--root", f"trae={trae}")
+        silence = result["candidates"][0]["inputs"]["silence"]
+        self.assertEqual(silence["status"], "unavailable")
+        self.assertIn("trae", silence["detail"])
+
+    def test_a_session_that_states_no_workspace_prevents_the_absence_claim(self):
+        self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        facts = {"schema_version": 1, "issue": "89", "worktree": str(self.worktree),
+                 "completeness": {"verdict": "complete", "gaps": [],
+                                  "git_coverage": {"status": "unverified"}},
+                 "summary_metrics": {"sessions_count": 2},
+                 "sessions": [{"agent": "pi", "session_id": "pi-1", "cwd": str(self.worktree),
+                               "workspace_roots": []},
+                              {"agent": "agy", "session_id": "agy-1", "cwd": None,
+                               "workspace_roots": []}],
+                 "token_usage_groups": [], "anomaly_pointers": []}
+        with patch.object(session_retrospective, "build_facts", return_value=facts):
+            _code, result = self.run_json("--ops-worktree", str(self.ops))
+        contamination = result["self_contamination"]
+        self.assertIsNone(contamination["verified_absent"])
+        self.assertEqual([item["session_id"] for item in contamination["sessions_without_workspace"]],
+                         ["agy-1"])
+
+    def test_an_unlisted_parent_is_named_as_unverified_ancestry(self):
+        self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        facts = {"schema_version": 1, "issue": "89", "worktree": str(self.worktree),
+                 "completeness": {"verdict": "complete", "gaps": [],
+                                  "git_coverage": {"status": "unverified"}},
+                 "summary_metrics": {"sessions_count": 1},
+                 "sessions": [{"agent": "trae", "session_id": "child", "cwd": str(self.worktree),
+                               "workspace_roots": [str(self.worktree)],
+                               "parent_thread_id": "parent-not-in-facts"}],
+                 "token_usage_groups": [], "anomaly_pointers": []}
+        with patch.object(session_retrospective, "build_facts", return_value=facts):
+            _code, result = self.run_json("--ops-worktree", str(self.ops))
+        contamination = result["self_contamination"]
+        self.assertTrue(contamination["verified_absent"])
+        self.assertEqual(contamination["ancestry_unverified"], ["parent-not-in-facts"])
+
+    def test_out_cannot_escape_the_archive_root(self):
+        self.write_candidates()
+        escape = self.root.parent / "escape.json"
+        code, out, err = self.run_cli("--out", str(escape))
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("outside_archive_root", json.loads(err)["error"])
+        self.assertFalse(escape.exists())
+
+    def test_out_cannot_overwrite_an_index(self):
+        self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        _code, result = self.run_json()
+        self.register(Path(result["attempt"]["directory"]))
+        index = self.root / retrospective_index.INDEX
+        before = index.read_bytes()
+        for name in (retrospective_index.INDEX, "index.jsonl"):
+            code, out, err = self.run_cli("--out", str(self.root / name))
+            self.assertEqual((code, out), (2, ""), name)
+            self.assertIn("reserved", json.loads(err)["error"])
+        self.assertEqual(index.read_bytes(), before)
+
+    def test_out_cannot_land_inside_an_attempt_or_on_an_evidence_file(self):
+        self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        attempt = self.root / "89-20260101T000000Z"
+        attempt.mkdir(mode=0o700)
+        for target in (attempt / "snapshot.json", attempt / automation.FACTS,
+                       self.root / automation.FACTS, self.root / retrospective_index.REPORT):
+            code, out, err = self.run_cli("--out", str(target))
+            self.assertEqual((code, out), (2, ""), str(target))
+            self.assertIn("candidates_destination", json.loads(err)["error"])
+        self.assertEqual(sorted(item.name for item in attempt.iterdir()), [])
+
+    def test_a_failed_receipt_write_reports_a_partial_attempt(self):
+        self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        real = automation.write_new
+        calls = {"count": 0}
+
+        def flaky(target, value):
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise OSError(28, "No space left on device")
+            return real(target, value)
+
+        with patch.object(automation, "write_new", side_effect=flaky):
+            code, result = self.run_json()
+        self.assertEqual((code, result["outcome"]), (3, "unavailable"))
+        self.assertTrue(result["partial"])
+        self.assertIn("attempt_partial", result["reason"])
+        self.assertIsNone(result["attempt"]["record"])
+        directory = Path(result["attempt"]["directory"])
+        self.assertEqual(sorted(item.name for item in directory.iterdir()), [automation.FACTS])
+
+    def test_a_residue_attempt_is_named_and_not_adopted(self):
+        self.session()
+        stale = self.root / "89-20260101T000000Z"
+        stale.mkdir(mode=0o700)
+        (stale / automation.FACTS).write_bytes(b"{}\n")
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        _code, result = self.run_json()
+        self.assertEqual([item["directory"] for item in result["residue"]], [str(stale)])
+        self.assertTrue(result["residue"][0]["has_facts"])
+        # The residue is reported, never deleted or reused as this run's attempt.
+        self.assertTrue(stale.is_dir())
+        self.assertNotEqual(Path(result["attempt"]["directory"]), stale)
 
 
 if __name__ == "__main__":

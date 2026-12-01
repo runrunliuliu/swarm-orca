@@ -20,16 +20,21 @@ not in the facts, it does not go in the report.
 ## 0. Contract and permissions
 
 - **Read-only.** The only files you write are the report pair (`report.md`, `report.json`) in the
-  archive directory registered for this task — `<archive root>/<name>/`, resolved through
-  `<archive root>/index.jsonl` by issue or worktree selector as
-  [worktree-delivery](../worktree-delivery/SKILL.md) §5 defines, never guessed from a directory
-  name — plus, once the validator accepts them, one appended line in
-  `<archive root>/retrospective-index.jsonl` (§4.1). An `archived` result names the directory to
-  write into. If that index declares
-  `archived: none (<reason>)`, there is no archive directory: say so and stop rather than
-  inventing one; a directory registered there that no longer verifies is reported as `unverified`,
-  never as `none`; `unknown` means no step declared an archive — report that and stop, never invent
-  a directory. Do not edit the worktree, do not stage, commit, push, open or merge a PR,
+  directory this task is authorized to use, plus, once the validator accepts them, one appended line
+  in `<archive root>/retrospective-index.jsonl` (§4.1). Two ways a directory is authorized, and
+  nothing else is:
+  - the delivery archive directory, resolved through `<archive root>/index.jsonl` by issue or
+    worktree selector as [worktree-delivery](../worktree-delivery/SKILL.md) §5 defines, never guessed
+    from a directory name. An `archived` result names the directory to write into; a declaration of
+    `archived: none (<reason>)` means there is no archive directory — say so and stop rather than
+    inventing one; a registered directory that no longer verifies is `unverified`, never `none`;
+    `unknown` means no step declared an archive — report that and stop, never invent a directory;
+  - the attempt directory named by a `needs-analysis` result from `retrospective_automation.py`
+    (§1.1): the selector created that directory for this run and its receipt carries the directory
+    and the digest of the `issue-facts.json` in it, so it is named by a tool, not by a caller. It is
+    *not* a delivery registration — it never appears in `index.jsonl`, and that index's four states
+    answer a different question (directory + manifest).
+  Do not edit the worktree, do not stage, commit, push, open or merge a PR,
   do not create or close issues, do not run `orca worktree archive`.
 - **No auto-apply.** A finding's `proposal` is a suggestion for a human reviewer to turn into its own
   task. Nothing in this skill changes a file, a prompt, `ORIENTATION.md` or a threshold.
@@ -68,16 +73,18 @@ answer is never yours to improve:
 
 | selector outcome | what you do |
 | --- | --- |
-| `needs-analysis` | analyse the `attempt.directory` it names; `attempt.facts.sha256` is the digest of the `issue-facts.json` in it |
+| `needs-analysis` | analyse the `attempt.directory` it names — that receipt is the write authorization (§0); `attempt.facts.sha256` is the digest of the `issue-facts.json` in it, and `attempt.partial` must be `false` |
 | `facts-only` | facts were written but analysis was not requested; do not analyse |
-| `skipped-recorded` | these exact facts are already registered; write nothing |
-| `unavailable` | facts could not be produced, or they would include the review's own session; write nothing |
+| `skipped-recorded` | every probed candidate already carries these exact facts; write nothing (`skipped` names them, `unprobed` names what the probe budget did not reach) |
+| `unavailable` | one of three things, all of which mean write nothing: facts extraction failed (no directory exists), the review's own session was found in the facts (nothing written), or the facts verdict itself is `unavailable` (an attempt directory exists as evidence but is not a candidate) |
 | `no-candidate` | nothing qualified this hour; write nothing |
 
 That selector does **not** decide findings, does not choose the model and does not create the
-report: it only makes “which issue, and was it already done” mechanical. Its candidate snapshot also
-records `self_contamination` — if `checked` is false, no ops workspace was declared, so say the
-review session itself was not excluded rather than assuming it was.
+report: it only makes “which issue, and was it already done” mechanical. Its result also carries
+`self_contamination` — if `checked` is false, no ops workspace was declared, so say the review
+session itself was not excluded rather than assuming it was. `verified_absent` is a claim about
+*paths only*: when it is `null`, or when `ancestry_unverified` is non-empty, the session's own
+origin was not established and the report must not read that as “no self-pollution”.
 
 ## 2. Procedure
 
