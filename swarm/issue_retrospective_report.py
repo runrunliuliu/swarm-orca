@@ -4,7 +4,11 @@ Why this exists: the report is written by a model reading ``issue-facts.json``, 
 not a broken link - it is a confident sentence with a number that never appeared in the facts, or a
 finding whose "evidence" points at a line range that does not contain the event. A reviewer cannot
 recount every claim, so the claims that can be checked mechanically are checked here, and the rest
-are refused outright (a finding without measured waste or a countable metric is not a finding).
+are refused outright (a finding without a measured cost or a countable metric is not a finding). The
+cost is not always time: a coverage defect emits no seconds because the rules it blinds emit nothing,
+and an unauthorised action is rated by what it changed. Those two carry `measured_waste.kind` plus an
+impact sentence instead of `turns`/`wall_seconds`, so the rule stays "a finding states its cost"
+rather than "a finding states seconds".
 
 Two kinds of check, deliberately separated:
 
@@ -50,6 +54,13 @@ CATEGORY_BY_DIMENSION = {
 DIMENSIONS = tuple(CATEGORY_BY_DIMENSION)
 CATEGORIES = tuple(category for group in CATEGORY_BY_DIMENSION.values() for category in group)
 SEVERITIES = ("low", "medium", "high", "critical")
+
+# A cost with no seconds: which dimension each kind of untimed waste belongs to. Filing a coverage
+# defect under `authority_provenance` (or the reverse) sends it to the wrong owner, the same reason
+# every category has exactly one dimension. `turns: 0` / `wall_seconds: 0` are not an escape hatch -
+# they claim a measurement nobody made ("unknown is never 0").
+WASTE_KIND_BY_DIMENSION = {"coverage": "system_defect", "authority": "authority_provenance"}
+WASTE_KINDS = tuple(WASTE_KIND_BY_DIMENSION)
 
 # The report's sections are a contract: a missing section is how "we did not look" becomes
 # indistinguishable from "nothing was there".
@@ -247,6 +258,9 @@ def _check_waste(finding, where):
     waste = finding.get("measured_waste")
     if not isinstance(waste, dict):
         return [_error("waste_missing", f"{where}: measured_waste is required")]
+    if waste.get("kind") is not None:
+        # Timed by default: only `coverage` / `authority` may state a cost without seconds.
+        return _check_untimed_waste(finding, waste, where)
     errors = []
     for field in ("turns", "wall_seconds"):
         value = waste.get(field)
@@ -259,6 +273,38 @@ def _check_waste(finding, where):
         errors.append(_error("waste_source", f"{where}: measured_waste.source must be facts or slice"))
     if source == "slice" and not _non_empty_text(waste.get("basis")):
         errors.append(_error("waste_basis", f"{where}: a slice-derived waste needs a basis sentence"))
+    return errors
+
+
+def _check_untimed_waste(finding, waste, where):
+    """`kind` + `impact` + `basis` instead of seconds.
+
+    `impact` is the claim (which rule class went blind, what the unauthorised action changed);
+    `basis` is how the severity in method.md §4 was fixed from it. Two sentences, because a single
+    adjective is what `severity` already is, and the point of the branch is that the cost is
+    arguable at all.
+    """
+    kind = waste.get("kind")
+    if kind not in WASTE_KINDS:
+        return [_error("waste_kind", f"{where}: measured_waste.kind must be one of {WASTE_KINDS}, "
+                                      f"got {kind!r}")]
+    errors = []
+    expected = WASTE_KIND_BY_DIMENSION[kind]
+    if finding.get("dimension") != expected:
+        errors.append(_error("waste_kind_mismatch", f"{where}: a {kind} waste belongs to "
+                                                    f"{expected!r}, not {finding.get('dimension')!r}"))
+    for field in ("turns", "wall_seconds"):
+        if waste.get(field) is not None:
+            errors.append(_error("waste_mixed", f"{where}: a {kind} waste has no seconds; "
+                                                  f"measured_waste.{field} must be omitted or null"))
+    if waste.get("source") is not None:
+        errors.append(_error("waste_source", f"{where}: a {kind} waste has no timed source"))
+    if not _non_empty_text(waste.get("impact")):
+        errors.append(_error("waste_impact", f"{where}: a {kind} waste needs an impact sentence "
+                                              f"(which rule class went blind, or what the action changed)"))
+    if not _non_empty_text(waste.get("basis")):
+        errors.append(_error("waste_basis", f"{where}: a {kind} waste needs a basis sentence "
+                                            f"fixing its severity (method.md §4)"))
     return errors
 
 

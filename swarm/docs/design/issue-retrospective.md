@@ -234,7 +234,7 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 3. **完整性不许软化**：`completeness.verdict` 必须等于 facts 的判定（只有 `complete` / `partial`；`unavailable` 不出报告）；`partial` 还必须逐条抄 `gaps`，与 facts 不完全相同即拒。
 4. **证据必须可解析**：每个 `evidence_pointers` 要能在 facts 里找到同 `(agent, session_id, path)` 且 `sha256` 相同的会话；`prefix_sha256` 必填并按 `O_NOFOLLOW` 读到的文件重算；`line_end` 不得超出文件行数；文件读不到记 `pointer_unreadable` 而不是抛异常。
 5. **分类不许乱配**：`dimension` / `category` 都取自闭集，且 `category` 必须属于该 `dimension`（`CATEGORY_BY_DIMENSION`），`over_swarmed` 不能挂在 `system_defect` 下；`verification` 下的 `redundant_verification` 与 `unnecessary_full_suite`、`repeated_failure` 并列——「该跑的全跑了又重跑一遍」是第三种根因，不能借用 `protocol_friction`。
-6. **数字必须有限**：`measured_waste` 拒绝 `NaN` / `Infinity`；`generated_at` 接受 `Z` 与 `+HH:MM`（曾把合法的 `+00:00` 判成失败）。
+6. **数字必须有限**：`measured_waste` 拒绝 `NaN` / `Infinity`；`generated_at` 接受 `Z` 与 `+HH:MM`（曾把合法的 `+00:00` 判成失败）。**时间不是唯一成本**：`coverage` / `authority` 两类用 `{kind, impact, basis}` 声明无秒数成本（`kind` 与 `dimension` 必须匹配，见 §7.1），`turns` / `wall_seconds` / `source` 一并出现即拒——`0` 仍然是「没量过的测量值」，不是合法填法。
 7. **不许自动应用**：`not_applied` 必须为 `true`；`applied` / `commits` / `pull_requests` 等字段直接拒。
 8. **markdown 与 json 一致**：`--markdown` 必填；必须含只读声明与全部固定章节、必须写出 facts 里的 worktree（空模板因此过不了）；Findings 一节**只有**一句话说 “No findings” 而 `findings` 非空才判冲突（finding 正文引用这句话不算），`findings` 为空则必须显式写出。
 9. **`unavailable` 不出报告**：facts 判为 `unavailable` 时校验器直接拒任何 report（`unavailable_verdict`），与 SKILL.md §1 一致；行号按 `\n` 计数，文件尾部换行不额外增加一行。`report.json` 的完整字段表（含 `schema_version` / `issue` / `generated_at` / `finding.id` / `severity` 闭集）写在 SKILL.md §4，外部 Agent 不需要读代码。
@@ -243,7 +243,7 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 每条诊断发现（`Finding`）必须同时包含以下四项，缺一不可：
 1. **分类标签（`category`）**：限定于上述受控枚举词表。
 2. **精确证据指针（`evidence_pointers`）**：包含 `agent`、`session_id`、文件路径、`sha256` 及行区间，确保审阅者可一键复核原文。
-3. **实测损耗（`measured_waste`）**：该问题在本 Issue 中实际消耗的回合数与墙钟秒数（来自 `issue-facts.json`，不靠主观估算）。
+3. **实测损耗（`measured_waste`）**：该问题在本 Issue 中实际消耗的回合数与墙钟秒数（来自 `issue-facts.json`，不靠主观估算）。**覆盖型缺陷与越权动作没有秒数**（被它致盲的规则本来就不发声，越权按影响定级）：这两类改填 `{kind: "coverage"|"authority", impact, basis}`，`impact` 写失明范围或越权影响面，`basis` 写定级依据；不得写 `0` 充数，也不得因此把结论挤回 `## 5. Gaps`（`Gaps` 只收「无法核实」的）。
 4. **可验证改进建议（`proposal`）**：指明目标文件、改动摘要，以及一条**机器可计数的验收指标（`verification_metric`）**。
 
 ### 7.2 `report.json` Schema 定义（v1）

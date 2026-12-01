@@ -43,7 +43,10 @@ Repeat this block per finding. Keep `report.json` as the machine form; this sect
 - What happened: <2–4 sentences, each traceable to a pointer below>
 - Evidence: `<agent> <session path>:<line_start>-<line_end>` (`sha256 <prefix>`)
 - Measured waste: <turns>, <wall_seconds> s (<`source: facts` copied from the pointer, or `source:
-  slice` plus the basis sentence when you timed it yourself>)
+  slice` plus the basis sentence when you timed it yourself>) — or, for a coverage defect / an
+  unauthorised action, `kind: "coverage"|"authority"`, `impact: <which rule class went blind, or what
+  the action changed>`, `basis: <the method.md §4 clause that fixed the severity>`, and no seconds
+  (never `0`).
 - Root cause: <why it happened, at the level a fix can address>
 - Proposal: `<target_path>` — <change_summary>; verification metric: <countable metric>
 
