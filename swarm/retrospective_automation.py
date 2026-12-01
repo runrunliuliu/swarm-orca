@@ -41,8 +41,9 @@ The four rules that decide most of the code below:
   naming it) and nothing is written. A directory that already holds a report, or that any readable
   index row names, is never reused — including a row whose `issue` field is damaged, because it
   still names real evidence — and while the index holds an unparsable line no directory can be
-  proven unregistered, so reuse is refused rather than guessed. Handing a registered directory back
-  would invite a second write into it and turn the earlier index row `unverified`. A directory whose receipt is missing, unparsable or no longer
+  proven unregistered, so the run refuses (`unavailable`, exit 3) before writing anything. Handing a
+  registered directory back would invite a second write into it and turn the earlier index row
+  `unverified`; writing a fresh attempt every hour would authorize the same analysis repeatedly. A directory whose receipt is missing, unparsable or no longer
   matches its facts (a crash, a truncated write, a concurrent run) is never deleted and never
   adopted: `_residue` names it in the next result, so a partial attempt cannot look like no attempt.
 * **Skip writes no attempt.** The skip decision is made from facts built in memory: no directory is
@@ -600,18 +601,16 @@ def _rotated(records, cursor):
     return records
 
 
-def _pending_attempt(root, issue, facts_sha, recorded_directories, index_unusable=False):
+def _pending_attempt(root, issue, facts_sha, recorded_directories):
     """An unregistered attempt for this issue that already holds exactly these facts.
 
     Rewriting identical bytes into a new directory every hour is pure accumulation, so identical
     facts reuse the attempt that carries them. The exclusions keep that from being a
     re-authorization: a directory that already holds a report, and a directory named by *any*
     readable index row — not only a row whose `issue` still matches, because a damaged row that can
-    no longer be attributed still names real evidence. While the index holds a line that cannot be
-    parsed at all, no directory can be proven unregistered, so reuse is refused rather than guessed.
+    no longer be attributed still names real evidence. An index with an unparsable line never
+    reaches here: that run refuses earlier, because then no directory can be proven unregistered.
     """
-    if index_unusable:
-        return None, None
     for _issue, entry in reversed(_attempt_directories(root, {issue})):
         if str(entry) in recorded_directories or (entry / retrospective_index.REPORT).is_file():
             continue
@@ -728,9 +727,17 @@ def _run(entries, *, root, root_fd, issue=None, quiet_minutes=DEFAULT_QUIET_MINU
     # and while one line cannot be parsed, "this directory is unregistered" is not provable.
     rows, broken_lines, torn_tail = retrospective_index._read_rows(root)
     recorded_directories = {str(row["path"]) for row in rows if isinstance(row.get("path"), str)}
-    index_unusable = bool(broken_lines or torn_tail)
-    if index_unusable:
-        result["reuse_blocked"] = "index_unusable"
+    if broken_lines or torn_tail:
+        # An unparsable line could be this candidate's own registration, so "not registered yet" is
+        # not a conclusion this run can reach. Continuing would either re-authorize a registered
+        # directory (unbounded analysis of the same facts) or write a fresh attempt every hour
+        # against an archive nobody can read; both are worse than refusing and saying why.
+        problems = ([f"line {item['line']} ({item['reason']})" for item in broken_lines]
+                    + (["the index tail is incomplete"] if torn_tail else []))
+        result.update(ok=False, outcome=UNAVAILABLE,
+                      reason="retrospective_index_unusable: " + "; ".join(problems)
+                             + "; the index cannot prove which candidates are already registered")
+        return _finish(result, root, root_fd, EXIT_CODES[UNAVAILABLE])
     if not eligible:
         result["reason"] = ("no candidate in the list" if not candidates
                             else "no candidate passed the gate")
@@ -814,8 +821,7 @@ def _run(entries, *, root, root_fd, issue=None, quiet_minutes=DEFAULT_QUIET_MINU
         outcome = NEEDS_ANALYSIS
         reason = "facts written and not yet registered: hand this directory to the analysis agent"
 
-    existing, sizes = _pending_attempt(root, record["issue"], facts_sha, recorded_directories,
-                                       index_unusable)
+    existing, sizes = _pending_attempt(root, record["issue"], facts_sha, recorded_directories)
     if existing is not None:
         # These exact bytes are already on disk and no report claims them, so nothing is written.
         result.update(ok=outcome != UNAVAILABLE, outcome=outcome, reused=True,

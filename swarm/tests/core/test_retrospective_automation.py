@@ -375,15 +375,18 @@ class IdempotenceTests(AutomationCase):
         self.assertNotEqual(Path(result["attempt"]["directory"]), first)
         self.assertEqual(len(self.attempt_directories()), 2)
 
-    def test_an_index_line_that_no_longer_verifies_does_not_count_as_recorded(self):
+    def test_a_report_that_no_longer_verifies_does_not_count_as_recorded(self):
         directory = self.first_attempt()
         self.register(directory)
-        # A corrupt line could be this issue's own record, so it can never prove "already done".
-        with open(self.root / retrospective_index.INDEX, "ab") as sink:
-            sink.write(b"{not a line}\n")
+        # The row is still there but its bytes no longer match the digest it registered, so it
+        # cannot prove the work was done.
+        report = directory / retrospective_index.REPORT
+        report.write_bytes(report.read_bytes() + b" ")
         code, result = self.run_json("--skip-recorded")
         self.assertEqual((code, result["outcome"]), (0, "needs-analysis"))
         self.assertEqual(result["recorded"]["state"], "unverified")
+        self.assertEqual(result["recorded"]["matching"], 0)
+        self.assertNotEqual(Path(result["attempt"]["directory"]), directory)
 
 
 class SelfContaminationTests(AutomationCase):
@@ -837,17 +840,34 @@ class RegressionTests(AutomationCase):
         self.assertFalse(result.get("reused"))
         self.assertNotEqual(Path(result["attempt"]["directory"]), directory)
 
-    def test_reuse_is_refused_while_the_index_has_an_unparsable_line(self):
+    def test_an_unparsable_index_line_refuses_the_run_instead_of_repeating_it(self):
         self.session()
         self.write_candidates(self.gh_issue(worktree=self.selector))
         _code, first = self.run_json()
         attempt = Path(first["attempt"]["directory"])
         with open(self.root / retrospective_index.INDEX, "ab") as sink:
             sink.write(b"{not a line}\n")
-        _code, second = self.run_json()
-        self.assertEqual(second["reuse_blocked"], "index_unusable")
-        self.assertFalse(second.get("reused"))
-        self.assertNotEqual(Path(second["attempt"]["directory"]), attempt)
+        for _ in range(3):
+            code, result = self.run_json("--skip-recorded")
+            self.assertEqual((code, result["outcome"]), (3, "unavailable"))
+            self.assertIn("retrospective_index_unusable", result["reason"])
+            self.assertIn("line 1", result["reason"])
+        # No repeated attempt, no repeated analysis authorization, nothing touched.
+        self.assertEqual(self.attempt_directories(), [attempt.name])
+
+    def test_a_registered_report_is_not_reanalysed_while_the_index_is_unreadable(self):
+        self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        _code, first = self.run_json()
+        self.register(Path(first["attempt"]["directory"]))
+        index = self.root / retrospective_index.INDEX
+        before = index.read_bytes()
+        with open(index, "ab") as sink:
+            sink.write(b"{not a line}\n")
+        code, result = self.run_json("--skip-recorded")
+        self.assertEqual((code, result["outcome"]), (3, "unavailable"))
+        self.assertEqual(len(self.attempt_directories()), 1)
+        self.assertEqual(index.read_bytes(), before + b"{not a line}\n")
 
     def test_a_pre_existing_temporary_file_is_never_deleted(self):
         self.write_candidates()
