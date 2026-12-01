@@ -76,7 +76,7 @@ answer is never yours to improve:
 | `needs-analysis` | analyse the `attempt.directory` it names — that receipt is the write authorization (§0); `attempt.facts.sha256` is the digest of the `issue-facts.json` in it, and `attempt.partial` must be `false` |
 | `facts-only` | facts were written but analysis was not requested; do not analyse |
 | `skipped-recorded` | every probed candidate already carries these exact facts; write nothing (`skipped` names them, `unprobed` names what the probe budget did not reach) |
-| `unavailable` | one of three things, all of which mean write nothing: facts extraction failed (no directory exists), the review's own session was found in the facts (nothing written), or the facts verdict itself is `unavailable` (an attempt directory exists as evidence but is not a candidate) |
+| `unavailable` | one of four things, all of which mean write nothing: facts extraction failed (no directory exists), the review's own session was found in the facts (nothing written), a write failed after the attempt directory existed (`partial: true`), or the facts verdict itself is `unavailable` (an attempt directory exists as evidence but is not a candidate) |
 | `no-candidate` | nothing qualified this hour; write nothing |
 
 That selector does **not** decide findings, does not choose the model and does not create the
@@ -133,9 +133,10 @@ symptoms in its `change_summary`.
 
 ## 4. Output
 
-Write both files into the registered archive directory (`report.md` + `report.json`; §0 — the
-same index lookup, not a name the caller happened to say). Sections
-are fixed; use `report-template.md` (same directory) as the skeleton.
+Write both files into the destination §0 authorizes — either the delivery archive directory named
+by the index lookup, or the attempt directory named by a `needs-analysis` receipt (§1.1). Never a
+third name the caller happened to say. Sections are fixed; use `report-template.md` (same
+directory) as the skeleton.
 
 ```bash
 python3 <swarm>/issue_retrospective_report.py \

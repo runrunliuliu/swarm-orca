@@ -504,20 +504,28 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
   里每一行的 `facts.sha256` 比对；`--skip-recorded` 只在读回状态为 `archived` 且摘要一致时跳过（坏行无法归属，
   所以 `unverified` 不能用来证明“已经做过”）。跳过时**不建尝试目录、不追加索引行**，只重写候选清单快照；工作区
   真的变了摘要才会变（多一个会话、多一条记录）。
-- **跳过不会饿死后面的候选**：`--skip-recorded` 命中第一个候选时继续看下一个，而不是直接返回
-  `skipped-recorded`；否则固定优先级的候选列表会让一个已登记的 issue 把后面的永远挤在后面。每次探测是一次
-  facts 提取（秒级、零模型），`--max-probes`（默认 5）是成本上界，没用完/没轮到的候选在回执的 `probed` 与
-  `unprobed` 里点名。
-- **写失败是 outcome，不是用法错误**：facts 已写之后失败（`attempt.json` 写不下去、快照目标不可写）返回
-  `unavailable` + `partial: true` + `attempt.directory`，不把已存在的目录藏进 stderr；上次崩溃留下的无回执目录
-  由 `_residue` 在下一份回执里点名，既不删除也不冒领。
-- **`--out` 不得离开归档根**：快照目标必须落在 `<archive root>` 内（真实路径比较），且不得是 `index.jsonl`、
-  `retrospective-index.jsonl`、`manifest.txt` 这类已有证据文件——否则一次 `skipped-recorded` 就能覆盖历史。
+- **跳过不会饿死后面的候选，也不会无限积累目录**：`--skip-recorded` 命中时继续看下一个，而不是直接返回
+  `skipped-recorded`；每次探测是一次 facts 提取（秒级、零模型），`--max-probes`（默认 5）是成本上界。上界之外的
+  候选靠回执里的**轮转游标** `probe_cursor` 在后续轮次轮到（每次探测结束都更新，跳过时也更新），否则固定列表
+  `[已登记 × 5, 新]` 会永远只探前 5 个。命中“已登记”的候选记在 `skipped`，本轮没探到的记在 `unprobed`，
+  两者都不静默丢。摘要与上一次尝试完全相同（未登记也未被分析）时不新开目录：`reused: true` 指回既有尝试目录，
+  所以待分析的 issue 不会每小时多出一个空目录。
+- **写失败是 outcome，不是用法错误**：facts 已写之后失败（`attempt.json` 写不下去）返回 `unavailable` +
+  `partial: true` + `attempt.directory`（若回执文件已落盘则一并给 `attempt.record` 与 `record_bytes`），
+  `attempt.facts.bytes` 是**读回**的实际字节数、`intended_bytes` 是应有字节数，两者不同即说明写被截断。
+  尝试目录一创建就进回执，父目录 `fsync` 失败也只降级为 `directory_durable: false` 而不隐藏目录。快照写失败
+  不改结局：`ok: false` 与 `snapshot: {written: false, error}` 写明这轮缺的是durable 回执，stdout 的结论与退出码照旧。
+  上次崩溃留下的**无可用回执**目录（缺文件、解析不了、或与 facts 摘要不符）由 `_residue` 在下一份回执里点名，
+  既不删除也不冒领；回执完好且摘要一致的待分析目录不算 residue。
+- **没有调用方指定的快照路径**：快照固定写 `<archive root>/retrospective-candidates.json`。曾经有过 `--out`，
+  但它让一次跳过就能覆盖归档根内任意文件（包括两个索引），而设计 §9.3 只允许“一份候选清单”，所以该参数被删掉，
+  而不是继续加白名单。
 - **“没查”不等于“查过是干净的”**：`self_contamination` 只对路径作断言（`verified_absent`）；被采纳会话的
   `parent_thread_id` 不在 facts 里时记在 `ancestry_unverified`（无法追溯来历，不猜），会话没有任何工作区元数据时
   `verified_absent` 保持 `null`。
-- **不可用不是可分析**：`unavailable` 有三个入口，回执的 `reason` 分开写：facts 提取抛错（不写任何目录）、
-  运维工作区会话被检出（不写 facts）、facts 的 `verdict` 已是 `unavailable`（写尝试目录作为证据，仍非 0）。
+- **不可用不是可分析**：`unavailable` 有四个入口，回执的 `reason` 分开写：facts 提取抛错（不写任何目录）、
+  运维工作区会话被检出（不写 facts）、facts 的 `verdict` 已是 `unavailable`（写尝试目录作为证据，仍非 0）、
+  写盘失败（目录已存在，`partial: true`）。
 - **只写两处**：`<archive>/<issue>-<UTC stamp>/`（`issue-facts.json` + `attempt.json`；重名加 `-2` 后缀，
   绝不复用）与 `<archive>/retrospective-candidates.json`（每轮覆盖的候选清单与决策记录）。`attempt.json`
   是这次尝试的证据，不是登记：没有 `report.json` 就不会有索引行。

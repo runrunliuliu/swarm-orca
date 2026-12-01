@@ -103,7 +103,8 @@ class AutomationCase(unittest.TestCase):
         return code, json.loads(out)
 
     def attempt_directories(self):
-        return sorted(item.name for item in self.root.iterdir() if item.is_dir())
+        return sorted(item.name for item in self.root.iterdir()
+                      if item.is_dir() and automation.ATTEMPT_NAME.fullmatch(item.name))
 
     def index_lines(self):
         target = self.root / retrospective_index.INDEX
@@ -111,6 +112,18 @@ class AutomationCase(unittest.TestCase):
 
     def snapshot(self):
         return json.loads((self.root / automation.CANDIDATES_FILE).read_text(encoding="utf-8"))
+
+    def cli_attempt(self, issue, worktree):
+        """Register facts produced through the CLI, so this run leaves no probe cursor behind."""
+        directory = self.root / f"cli-{issue}"
+        directory.mkdir(mode=0o700)
+        with contextlib.redirect_stdout(io.StringIO()):
+            import session_retrospective
+            session_retrospective.main(["--worktree", str(worktree), "--issue", str(issue),
+                                        "--root", f"pi={self.pi}", "--agents", "pi",
+                                        "--issue-closed-at", "2026-12-01T00:00:00Z",
+                                        "--out", str(directory / automation.FACTS)])
+        return self.register(directory, issue=issue)
 
     def register(self, directory, *, issue=89, verdict="complete"):
         facts_raw = (directory / automation.FACTS).read_bytes()
@@ -327,28 +340,29 @@ class IdempotenceTests(AutomationCase):
         self.assertEqual(self.attempt_directories(), names, "the skip must not open a directory")
         self.assertEqual(sorted(item.name for item in directory.iterdir()), listing)
 
-    def test_skipping_is_opt_in_and_a_repeat_gets_its_own_directory(self):
+    def test_a_repeat_with_identical_facts_reuses_the_attempt_without_writing(self):
         first = self.first_attempt()
         self.register(first)
         code, result = self.run_json()
         self.assertEqual((code, result["outcome"]), (0, "needs-analysis"))
-        second = Path(result["attempt"]["directory"])
-        self.assertNotEqual(first, second)
-        self.assertEqual(len(self.attempt_directories()), 2)
-        # Same workspace, so the facts are identical: the second directory is a second attempt at
-        # the same bytes, which is exactly why a report may be registered against the first.
-        self.assertEqual((first / automation.FACTS).read_bytes(),
-                         (second / automation.FACTS).read_bytes())
+        self.assertTrue(result["reused"])
+        self.assertEqual(Path(result["attempt"]["directory"]), first)
+        self.assertTrue(result["attempt"]["reused"])
+        self.assertEqual(self.attempt_directories(), [first.name])
         self.assertEqual(len(self.index_lines()), 1)
 
-    def test_changed_facts_are_not_skipped(self):
+    def test_changed_facts_are_not_skipped_and_get_their_own_directory(self):
         first = self.first_attempt()
         self.register(first)
-        # A second session changes the workspace, so the recorded digest cannot describe it.
+        # A second session changes the workspace, so neither the recorded digest nor the pending
+        # attempt can describe it.
         self.session(session_id="pi-2", age_seconds=3600)
         code, result = self.run_json("--skip-recorded")
         self.assertEqual((code, result["outcome"]), (0, "needs-analysis"))
         self.assertEqual(result["recorded"]["matching"], 0)
+        self.assertFalse(result.get("reused"))
+        self.assertNotEqual(Path(result["attempt"]["directory"]), first)
+        self.assertEqual(len(self.attempt_directories()), 2)
 
     def test_an_index_line_that_no_longer_verifies_does_not_count_as_recorded(self):
         directory = self.first_attempt()
@@ -435,13 +449,11 @@ class ContractTests(AutomationCase):
             entries = automation.load_candidates("-")
         self.assertEqual(entries[0]["issue"], 89)
 
-    def test_the_candidate_snapshot_can_go_elsewhere(self):
+    def test_the_snapshot_name_is_fixed_so_no_caller_path_can_be_redirected(self):
         self.write_candidates()
-        target = self.root / "receipts"
-        target.mkdir()
-        _code, result = self.run_json("--out", str(target / "candidates.json"))
-        self.assertTrue((target / "candidates.json").is_file())
-        self.assertEqual(result["candidates_file"], str(target / "candidates.json"))
+        with self.assertRaises(SystemExit):
+            self.run_cli("--out", str(self.root / "elsewhere.json"))
+        self.assertEqual([item.name for item in self.root.iterdir()], [])
 
     def test_the_design_record_states_the_selector_and_its_outcomes(self):
         design = DESIGN.read_text(encoding="utf-8")
@@ -467,8 +479,9 @@ class RegressionTests(AutomationCase):
     """The findings an independent review raised against the first version, each pinned.
 
     Every case here failed against that version: facts that differ from the CLI's own output, a
-    recorded first candidate starving the rest, `--out` overwriting an index, an unusable baseline
-    degrading into "no baseline given", and claims of absence the code could not support.
+    recorded first candidate starving the rest (and only up to a probe budget), a caller-chosen
+    snapshot path that could overwrite an index, an unusable baseline degrading into "no baseline
+    given", and claims of absence or durability the code could not support.
     """
 
     def test_the_selector_writes_the_same_facts_bytes_as_the_cli(self):
@@ -533,30 +546,45 @@ class RegressionTests(AutomationCase):
         code, first = self.run_json("--skip-recorded")
         self.assertEqual((code, first["outcome"]), (0, "needs-analysis"))
         self.register(Path(first["attempt"]["directory"]))
-        # Same fixed list, first issue now archived: the run must move on, not answer "skipped".
+        # Same fixed list, first issue now archived: the probe cursor starts after 89, so the run
+        # moves on instead of answering "skipped" forever.
         code, second_run = self.run_json("--skip-recorded")
         self.assertEqual((code, second_run["outcome"]), (0, "needs-analysis"))
         self.assertEqual(second_run["selected"]["issue"], 90)
-        self.assertEqual([item["issue"] for item in second_run["skipped"]], [89])
+        self.assertEqual(second_run["probed"], [90])
+        self.assertEqual(second_run["deferred"], [89])
 
-    def test_the_probe_budget_is_named_when_it_ends_the_run(self):
-        second = self.workspaces / "issue-90"
-        second.mkdir()
-        self.session()
-        self.session(cwd=second, session_id="pi-90", user_text="issue #90")
-        self.write_candidates(self.gh_issue(worktree=self.selector),
-                              self.gh_issue(issue=90, worktree=SELECTOR + str(second)))
-        code, first = self.run_json("--skip-recorded")
-        self.register(Path(first["attempt"]["directory"]))
-        self.session(cwd=second, session_id="pi-90", user_text="issue #90")
-        # Record 90 as well, then bound the run to one probe.
-        code, second_run = self.run_json("--skip-recorded")
-        self.register(Path(second_run["attempt"]["directory"]), issue=90)
-        code, result = self.run_json("--skip-recorded", "--max-probes", "1")
-        self.assertEqual((code, result["outcome"]), (4, "skipped-recorded"))
-        self.assertEqual(result["probed"], [89])
-        self.assertEqual(result["unprobed"], [90])
-        self.assertIn("not probed", result["reason"])
+    def test_the_probe_budget_rotates_so_a_fixed_list_still_progresses(self):
+        candidates = [self.gh_issue(issue=89, worktree=self.selector)]
+        self.session(age_seconds=3600)
+        for issue in (90, 91):
+            worktree = self.workspaces / f"issue-{issue}"
+            worktree.mkdir()
+            self.session(cwd=worktree, session_id=f"pi-{issue}", user_text=f"issue #{issue}",
+                         age_seconds=3600)
+            candidates.append(self.gh_issue(issue=issue, worktree=SELECTOR + str(worktree)))
+        self.write_candidates(*candidates)
+
+        # Record the first two, leaving 91 fresh and outside a one-probe budget.
+        self.cli_attempt(89, self.worktree)
+        self.cli_attempt(90, self.workspaces / "issue-90")
+
+        code, first = self.run_json("--skip-recorded", "--max-probes", "1")
+        self.assertEqual((code, first["outcome"]), (4, "skipped-recorded"))
+        self.assertEqual(first["probed"], [89])
+        self.assertEqual(first["unprobed"], [90, 91])
+        self.assertIn("not probed", first["reason"])
+        self.assertEqual(first["probe_cursor"], 89)
+
+        code, second = self.run_json("--skip-recorded", "--max-probes", "1")
+        self.assertEqual((code, second["outcome"]), (4, "skipped-recorded"))
+        self.assertEqual(second["probed"], [90])
+        self.assertEqual(second["probe_cursor"], 90)
+
+        # The third run starts after 90 and finally reaches the fresh candidate.
+        code, third = self.run_json("--skip-recorded", "--max-probes", "1")
+        self.assertEqual((code, third["outcome"]), (0, "needs-analysis"))
+        self.assertEqual(third["selected"]["issue"], 91)
 
     def test_an_unreadable_session_record_makes_silence_unavailable(self):
         record = self.session()
@@ -583,6 +611,28 @@ class RegressionTests(AutomationCase):
         silence = result["candidates"][0]["inputs"]["silence"]
         self.assertEqual(silence["status"], "unavailable")
         self.assertIn("trae", silence["detail"])
+
+    def test_an_enumeration_error_is_not_hidden_by_a_readable_store(self):
+        # Access bits say nothing about an EIO, and `discover` turns a failed `scandir` into "no
+        # sessions": the enumeration has to be attempted, including when another store is readable.
+        record = self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        trae = self.pi.parent / "trae"
+        trae.mkdir(mode=0o700)
+        real_scandir = os.scandir
+
+        def failing_scandir(path, **options):
+            if os.fspath(path) == str(trae):
+                raise OSError(5, "Input/output error")
+            return real_scandir(path, **options)
+
+        with patch.object(automation.os, "scandir", side_effect=failing_scandir):
+            code, result = self.run_json("--agents", "pi,trae", "--root", f"trae={trae}")
+        silence = result["candidates"][0]["inputs"]["silence"]
+        self.assertEqual(silence["status"], "unavailable")
+        self.assertIn("trae", silence["detail"])
+        self.assertIn("Input/output error", silence["detail"])
+        self.assertEqual(self.attempt_directories(), [])
 
     def test_a_session_that_states_no_workspace_prevents_the_absence_claim(self):
         self.session()
@@ -620,38 +670,26 @@ class RegressionTests(AutomationCase):
         self.assertTrue(contamination["verified_absent"])
         self.assertEqual(contamination["ancestry_unverified"], ["parent-not-in-facts"])
 
-    def test_out_cannot_escape_the_archive_root(self):
-        self.write_candidates()
-        escape = self.root.parent / "escape.json"
-        code, out, err = self.run_cli("--out", str(escape))
-        self.assertEqual((code, out), (2, ""))
-        self.assertIn("outside_archive_root", json.loads(err)["error"])
-        self.assertFalse(escape.exists())
-
-    def test_out_cannot_overwrite_an_index(self):
+    def test_a_failed_snapshot_keeps_the_outcome_and_names_the_gap(self):
         self.session()
         self.write_candidates(self.gh_issue(worktree=self.selector))
-        _code, result = self.run_json()
-        self.register(Path(result["attempt"]["directory"]))
-        index = self.root / retrospective_index.INDEX
-        before = index.read_bytes()
-        for name in (retrospective_index.INDEX, "index.jsonl"):
-            code, out, err = self.run_cli("--out", str(self.root / name))
-            self.assertEqual((code, out), (2, ""), name)
-            self.assertIn("reserved", json.loads(err)["error"])
-        self.assertEqual(index.read_bytes(), before)
+        (self.root / automation.CANDIDATES_FILE).mkdir(mode=0o700)
+        code, result = self.run_json()
+        # The outcome and the attempt are real; only the durable receipt is missing, so the caller
+        # still gets them and the exit code still says "analyse this".
+        self.assertEqual((code, result["outcome"]), (0, "needs-analysis"))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["snapshot"]["written"], False)
+        self.assertTrue(result["snapshot"]["error"])
+        self.assertEqual(len(self.attempt_directories()), 1)
+        self.assertTrue((Path(result["attempt"]["directory"]) / automation.ATTEMPT_RECORD).is_file())
 
-    def test_out_cannot_land_inside_an_attempt_or_on_an_evidence_file(self):
+    def test_only_the_snapshot_and_one_attempt_appear_in_the_root(self):
         self.session()
         self.write_candidates(self.gh_issue(worktree=self.selector))
-        attempt = self.root / "89-20260101T000000Z"
-        attempt.mkdir(mode=0o700)
-        for target in (attempt / "snapshot.json", attempt / automation.FACTS,
-                       self.root / automation.FACTS, self.root / retrospective_index.REPORT):
-            code, out, err = self.run_cli("--out", str(target))
-            self.assertEqual((code, out), (2, ""), str(target))
-            self.assertIn("candidates_destination", json.loads(err)["error"])
-        self.assertEqual(sorted(item.name for item in attempt.iterdir()), [])
+        _code, _result = self.run_json()
+        names = sorted(item.name for item in self.root.iterdir())
+        self.assertEqual(names, sorted([automation.CANDIDATES_FILE] + self.attempt_directories()))
 
     def test_a_failed_receipt_write_reports_a_partial_attempt(self):
         self.session()
@@ -682,10 +720,20 @@ class RegressionTests(AutomationCase):
         self.write_candidates(self.gh_issue(worktree=self.selector))
         _code, result = self.run_json()
         self.assertEqual([item["directory"] for item in result["residue"]], [str(stale)])
-        self.assertTrue(result["residue"][0]["has_facts"])
+        self.assertEqual(result["residue"][0]["reason"], "missing")
         # The residue is reported, never deleted or reused as this run's attempt.
         self.assertTrue(stale.is_dir())
         self.assertNotEqual(Path(result["attempt"]["directory"]), stale)
+
+    def test_a_truncated_receipt_is_residue_not_a_finished_attempt(self):
+        self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        _code, first = self.run_json()
+        attempt = Path(first["attempt"]["directory"])
+        (attempt / automation.ATTEMPT_RECORD).write_bytes(b"{\"kind\"")
+        _code, second = self.run_json()
+        self.assertEqual([item["reason"] for item in second["residue"]], ["unparsable"])
+        self.assertFalse(second.get("reused"), "a truncated receipt cannot stand in for a receipt")
 
 
 if __name__ == "__main__":
