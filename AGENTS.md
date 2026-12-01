@@ -41,6 +41,14 @@ working inside `swarm/`, and keep it true in both places: the publisher copies i
   that host or container. Before claiming delivery, copy the report and its evidence into the
   archive, write an index (host, account, source working directory, resolved archive path,
   hosting filesystem, per-file SHA256) and read the copies back to compare hashes.
+- The evidence archive directory is a separate artifact from an archived workspace: `worktree
+  archive` records only `isArchived`, with no path, time or file. Its name is mechanical
+  (`issue-<number>-<slug>`, UTC stamp on collision); `swarm/delivery_archive.py` appends the
+  decision to `<archive root>/index.jsonl` (append-only) and returns the workspace comment value
+  `archived: <dir> at <timestamp>`, which the caller writes and reads back. Reverse lookup goes
+  through that index by issue or worktree selector and never by parsing the directory name. "No
+  evidence archive" is an explicit `none (<reason>)` declaration, never an empty field or a silent
+  omission. The operational rule is [worktree delivery](swarm/skills/worktree-delivery/SKILL.md) §5.
 - That read-back check is read-only: re-read the copies and recompute their digests. Do not put a
   global `sync` in front of it — on an NFS4 workspace that call can sit in `D` state
   (`wchan iterate_supers`) and never return, so the verification never runs and the evidence chain
