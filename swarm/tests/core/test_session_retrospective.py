@@ -148,6 +148,21 @@ class DispatchedWorkerIntentTests(unittest.TestCase):
         self.assertIs(facts["sessions"][0]["intent_match"], True)
         self.assertEqual(facts["sessions"][0]["intent_source"], "dispatch")
 
+    def test_bare_issue_number_binding_admits_the_worker(self):
+        # The documented form `--dispatch-binding ctx_x=89` names the issue without a '#'.
+        self.worker(inbox="no messages")
+        facts = self.facts(dispatch_bindings={"ctx_1": "89"})
+        self.assertEqual(facts["completeness"]["excluded_sessions"], [])
+        self.assertIs(facts["sessions"][0]["intent_match"], True)
+        self.assertEqual(facts["sessions"][0]["intent_source"], "dispatch")
+
+    def test_bare_issue_number_binding_to_another_issue_is_excluded(self):
+        self.worker(inbox="no messages")
+        facts = self.facts(dispatch_bindings={"ctx_1": "7"})
+        self.assertEqual(facts["sessions"], [])
+        self.assertEqual(facts["completeness"]["excluded_sessions"][0]["reason"],
+                         "intent_mismatch")
+
     def test_inbox_naming_another_issue_is_excluded_as_a_mismatch(self):
         self.worker(inbox=dispatch_body(detail="fix issue #7"))
         facts = self.facts()

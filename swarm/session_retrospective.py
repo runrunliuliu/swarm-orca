@@ -302,7 +302,7 @@ def resolve_intent(session, issue, bindings=None):
         return {**result, "match": target in refs, "source": "user_text", "issues": refs}
     bound = _bound_issue(identity, bindings)
     if bound is not None:
-        refs = issue_refs(bound)
+        refs = _binding_refs(bound)
         return {**result, "match": target in refs, "source": "dispatch", "issues": refs}
     # A pasted dispatch body is this session's own task statement, so it decides before other inbox
     # text does: a Worker whose body names the issue stays admitted even when the same session also
@@ -329,6 +329,20 @@ def _bound_issue(identity, bindings):
         if key and bindings and key in bindings:
             return bindings[key]
     return None
+
+
+def _binding_refs(bound):
+    """Issue numbers a binding names.
+
+    The binding value is an issue by construction, so a bare number counts too: the documented
+    ``--dispatch-binding ctx_x=89`` must not fall through to ``issue_refs`` (which only matches
+    ``#89`` / ``issues/89``) and silently exclude the Worker it was meant to admit.
+    """
+    refs = issue_refs(bound)
+    if refs:
+        return refs
+    bare = str(bound).strip().lstrip("#")
+    return [bare] if bare.isdigit() else []
 
 
 def intent_matches(session, issue, bindings=None):
