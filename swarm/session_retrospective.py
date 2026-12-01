@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -141,17 +142,17 @@ def discover(roots, worktree, agents=AGENTS):
             discovered.append({"agent": agent, "root": root, "status": "root_missing", "files": 0})
             continue
         try:
-            os.stat(root)
+            # One stat decides, and its result is reused: a second `os.path.isdir` is a second
+            # syscall whose EIO would be folded into False and read as "this host has no such store".
+            info = os.stat(root)
         except (FileNotFoundError, NotADirectoryError):
             discovered.append({"agent": agent, "root": root, "status": "root_missing", "files": 0})
             continue
         except OSError as error:
-            # `os.path.isdir` folds an EIO into False, which would read as "this host has no such
-            # store" instead of "the store is there and could not be read".
             discovered.append({"agent": agent, "root": root, "status": "unreadable", "files": 0,
                                "error": _problem(root, error)})
             continue
-        if not os.path.isdir(root):
+        if not stat.S_ISDIR(info.st_mode):
             discovered.append({"agent": agent, "root": root, "status": "root_missing", "files": 0})
             continue
         if agent == "agy":

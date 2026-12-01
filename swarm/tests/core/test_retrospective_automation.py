@@ -818,6 +818,37 @@ class RegressionTests(AutomationCase):
         self.assertNotEqual(Path(result["attempt"]["directory"]), directory)
         self.assertFalse((directory / retrospective_index.REPORT).exists())
 
+    def test_a_row_with_a_damaged_issue_field_still_names_its_directory(self):
+        self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        _code, first = self.run_json("--skip-recorded")
+        directory = Path(first["attempt"]["directory"])
+        self.register(directory)
+        (directory / retrospective_index.REPORT).unlink()
+        # The row can no longer be attributed to the issue (89 -> "89"), but it still names the
+        # directory; reuse must not depend on the row's issue field being readable.
+        index = self.root / retrospective_index.INDEX
+        rows = [json.loads(line) for line in index.read_bytes().splitlines()]
+        rows[-1]["issue"] = "89"
+        index.write_bytes(b"".join(json.dumps(row, sort_keys=True).encode() + b"\n"
+                                   for row in rows))
+        code, result = self.run_json("--skip-recorded")
+        self.assertEqual((code, result["outcome"]), (0, "needs-analysis"))
+        self.assertFalse(result.get("reused"))
+        self.assertNotEqual(Path(result["attempt"]["directory"]), directory)
+
+    def test_reuse_is_refused_while_the_index_has_an_unparsable_line(self):
+        self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        _code, first = self.run_json()
+        attempt = Path(first["attempt"]["directory"])
+        with open(self.root / retrospective_index.INDEX, "ab") as sink:
+            sink.write(b"{not a line}\n")
+        _code, second = self.run_json()
+        self.assertEqual(second["reuse_blocked"], "index_unusable")
+        self.assertFalse(second.get("reused"))
+        self.assertNotEqual(Path(second["attempt"]["directory"]), attempt)
+
     def test_a_pre_existing_temporary_file_is_never_deleted(self):
         self.write_candidates()
         marker = ".retrospective-candidates.json.<pid>.<random>.tmp"

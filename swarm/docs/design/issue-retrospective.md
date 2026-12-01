@@ -497,8 +497,10 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
   facts 会写成“没给 `--base`”，与回执矛盾。`--base` 与 `--issue` 一起用可显式补基线。
 - **静默口径**：`session_retrospective.discover()` 决定“哪些会话属于这个 worktree”，静默取这些记录文件的
   最新 `mtime`。选择器不另写一套归属规则，否则门槛与 facts 会对同一批字节给出两种答案；但只要有
-  一条记录的 `stat` 失败、或某个 store 根存在却不可列举，静默就是 `unavailable`——那条读不到的记录可能正是
-  正在写入的那一条，“没找到”在这种时候是不成立的结论。
+  一条记录的 `stat` 失败、或某个 store 根存在却不可列举（根、slug 子目录、day 目录任一层），静默就是
+  `unavailable`——那条读不到的记录可能正是正在写入的那一条，“没找到”在这种时候是不成立的结论。根目录的
+  “是目录 / 还是不存在”由**那一次** `os.stat` 的结果判定，不再补一次 `isdir`，否则第二次 `stat` 的 EIO 会被
+  折成“根不存在”。facts 阶段的同类失败进 `session_store_unreadable` gap，让 verdict 至少是 `partial`。
 - **幂等靠摘要而非时间**：先在内存里构建 facts 并取 `_facts_bytes()` 的摘要（与 `session_retrospective.py
   --out` 写出的字节完全相同：同一份 `json.dumps(sort_keys=True, indent=2, ensure_ascii=False)`、同一个结尾换行、
   且 `issue` 也按字符串传，因为 CLI 传的就是字符串，进出两端必须同字节），再和 `retrospective_index.py reports`

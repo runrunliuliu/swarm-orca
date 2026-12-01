@@ -38,9 +38,11 @@ The four rules that decide most of the code below:
   turns a previously registered line into `unverified`, so it must not happen by accident — but
   rewriting the same bytes into a fresh directory every hour is pure accumulation, so the digest of
   the pending attempt decides: identical facts reuse it (`reused: true`, `needs-analysis` keeps
-  naming it) and nothing is written. A directory that already holds a report, or that a report row
-  names, is never reused: handing it back would invite a second write into a registered report and
-  turn the earlier index row `unverified`. A directory whose receipt is missing, unparsable or no longer
+  naming it) and nothing is written. A directory that already holds a report, or that any readable
+  index row names, is never reused — including a row whose `issue` field is damaged, because it
+  still names real evidence — and while the index holds an unparsable line no directory can be
+  proven unregistered, so reuse is refused rather than guessed. Handing a registered directory back
+  would invite a second write into it and turn the earlier index row `unverified`. A directory whose receipt is missing, unparsable or no longer
   matches its facts (a crash, a truncated write, a concurrent run) is never deleted and never
   adopted: `_residue` names it in the next result, so a partial attempt cannot look like no attempt.
 * **Skip writes no attempt.** The skip decision is made from facts built in memory: no directory is
@@ -598,17 +600,20 @@ def _rotated(records, cursor):
     return records
 
 
-def _pending_attempt(root, issue, facts_sha, registered_paths):
+def _pending_attempt(root, issue, facts_sha, recorded_directories, index_unusable=False):
     """An unregistered attempt for this issue that already holds exactly these facts.
 
     Rewriting identical bytes into a new directory every hour is pure accumulation, so identical
-    facts reuse the attempt that carries them. Two exclusions keep that from being a re-authorization:
-    a directory that already holds a report, and a directory a report row names. Handing one of them
-    back as `needs-analysis` would invite a second write into an already registered report, which is
-    exactly what turns the earlier index row `unverified`.
+    facts reuse the attempt that carries them. The exclusions keep that from being a
+    re-authorization: a directory that already holds a report, and a directory named by *any*
+    readable index row — not only a row whose `issue` still matches, because a damaged row that can
+    no longer be attributed still names real evidence. While the index holds a line that cannot be
+    parsed at all, no directory can be proven unregistered, so reuse is refused rather than guessed.
     """
+    if index_unusable:
+        return None, None
     for _issue, entry in reversed(_attempt_directories(root, {issue})):
-        if str(entry) in registered_paths or (entry / retrospective_index.REPORT).is_file():
+        if str(entry) in recorded_directories or (entry / retrospective_index.REPORT).is_file():
             continue
         body, sizes = _receipt(entry)
         if body is not None and body["facts"]["sha256"] == facts_sha:
@@ -719,6 +724,13 @@ def _run(entries, *, root, root_fd, issue=None, quiet_minutes=DEFAULT_QUIET_MINU
               "probe_cursor": _snapshot_cursor(root)}
     eligible = [record for record in candidates if record["eligible"]]
     result["residue"] = _residue(root, {record["issue"] for record in candidates})
+    # Every readable row, whatever issue it claims, names a directory whose evidence is spoken for;
+    # and while one line cannot be parsed, "this directory is unregistered" is not provable.
+    rows, broken_lines, torn_tail = retrospective_index._read_rows(root)
+    recorded_directories = {str(row["path"]) for row in rows if isinstance(row.get("path"), str)}
+    index_unusable = bool(broken_lines or torn_tail)
+    if index_unusable:
+        result["reuse_blocked"] = "index_unusable"
     if not eligible:
         result["reason"] = ("no candidate in the list" if not candidates
                             else "no candidate passed the gate")
@@ -802,12 +814,8 @@ def _run(entries, *, root, root_fd, issue=None, quiet_minutes=DEFAULT_QUIET_MINU
         outcome = NEEDS_ANALYSIS
         reason = "facts written and not yet registered: hand this directory to the analysis agent"
 
-    # `reports` lists only rows that still verify; an unverified row is still a registered
-    # directory, and handing it back would let the next analysis change the evidence under the
-    # historical row just as surely as a verified one.
-    registered_paths = {str(row.get("path")) for key in ("reports", "unverified")
-                        for row in registered[key]}
-    existing, sizes = _pending_attempt(root, record["issue"], facts_sha, registered_paths)
+    existing, sizes = _pending_attempt(root, record["issue"], facts_sha, recorded_directories,
+                                       index_unusable)
     if existing is not None:
         # These exact bytes are already on disk and no report claims them, so nothing is written.
         result.update(ok=outcome != UNAVAILABLE, outcome=outcome, reused=True,
