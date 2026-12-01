@@ -419,14 +419,30 @@ RECEIPT_FIELDS = ("schema_version", "kind", "issue", "outcome", "checked_at", "a
 
 
 def _open_dir(path):
-    """A directory handle used for the writes that follow.
+    """A handle for `path` opened one component at a time, refusing every symbolic link.
 
-    A validated *pathname* proves nothing about the next syscall: the root or an attempt directory
-    can be renamed away and replaced by a symlink between the check and the write. Holding the
-    directory handle and doing every create/replace relative to it makes the binding that was
-    checked the binding that is written to.
+    A validated *pathname* proves nothing about the next syscall: the root, one of its ancestors, or
+    an attempt directory can be renamed away and replaced by a symlink between the check and the
+    write. `O_NOFOLLOW` only guards the last component, so the whole chain is walked from `/` with
+    `dir_fd=` and `O_NOFOLLOW`: whoever renamed an ancestor leaves the open failing (or opening the
+    directory that is still there), and a symlink in the chain is refused instead of followed. Every
+    create/replace afterwards is relative to this handle, so the binding that was checked is the
+    binding that is written to.
     """
-    return os.open(str(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    target = os.path.abspath(str(path))
+    if target == os.sep:
+        return os.open(os.sep, os.O_RDONLY | os.O_DIRECTORY)
+    directory_fd = os.open(os.sep, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for component in target.strip(os.sep).split(os.sep):
+            next_fd = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                              dir_fd=directory_fd)
+            os.close(directory_fd)
+            directory_fd = next_fd
+    except BaseException:
+        os.close(directory_fd)
+        raise
+    return directory_fd
 
 
 def _write_at(directory_fd, name, raw):
@@ -444,10 +460,29 @@ def _write_at(directory_fd, name, raw):
 
 
 def _replace_at(directory_fd, name, raw):
-    """Publish a complete file atomically inside `directory_fd`; the name is never followed."""
-    temporary = f".{name}.{os.getpid()}.tmp"
+    """Publish a complete file atomically inside `directory_fd`; the name is never followed.
+
+    The temporary name carries randomness so a collision is not expected, and cleanup runs only for
+    a temporary file this call created: an exclusive-open failure must never delete a file it found.
+    """
+    temporary = f".{name}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                 dir_fd=directory_fd)
     try:
-        _write_at(directory_fd, temporary, raw)
+        view = memoryview(raw)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        try:
+            os.unlink(temporary, dir_fd=directory_fd)
+        except OSError:
+            pass
+        raise
+    else:
+        os.close(fd)
+    try:
         os.replace(temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
     except BaseException:
         try:
@@ -499,12 +534,22 @@ def _receipt(directory):
     facts, inputs, thresholds = body.get("facts"), body.get("inputs"), body.get("thresholds")
     if not isinstance(facts, dict) or not isinstance(inputs, dict) or not isinstance(thresholds, dict):
         return None, "malformed_receipt (facts/inputs/thresholds must be objects)"
-    if not isinstance(facts.get("sha256"), str) or body.get("outcome") not in EXIT_CODES:
+    outcome = body.get("outcome")
+    if not isinstance(facts.get("sha256"), str) or not isinstance(outcome, str) or (
+            outcome not in EXIT_CODES):
+        # `outcome: []` is unhashable; a membership test would raise instead of naming the damage.
         return None, "malformed_receipt (facts.sha256 or outcome)"
-    if type(body.get("schema_version")) is not int or type(body.get("issue")) is not int:
+    if body.get("schema_version") != SCHEMA_VERSION or type(body.get("issue")) is not int:
         return None, "malformed_receipt (schema_version or issue)"
+    if not isinstance(body.get("checked_at"), str):
+        return None, "malformed_receipt (checked_at)"
+    if not isinstance(body.get("self_contamination"), dict) or not isinstance(body.get("recorded"), dict):
+        return None, "malformed_receipt (self_contamination or recorded)"
     if body.get("attempt") != directory.name:
         return None, "receipt_names_another_directory"
+    match = ATTEMPT_NAME.fullmatch(directory.name)
+    if match is None or int(match.group("issue")) != body["issue"]:
+        return None, "receipt_names_another_issue"
     if digest(facts_raw) != facts["sha256"]:
         return None, "facts_digest_mismatch"
     if facts.get("bytes") != len(facts_raw):
@@ -609,15 +654,17 @@ def _finish(result, root, root_fd, code):
     return dict(result, candidates_file=str(target)), code
 
 
-def _failed(result, root, root_fd, record, reason):
+def _failed(result, root, root_fd, record, reason, order=()):
     """A candidate whose probe failed: named, `unavailable`, and the cursor moves past it.
 
     The cursor advances on purpose. Staying put would let one broken worktree take the budget every
     hour and hide every candidate behind it; the failure is still loud — this run exits 3 and
-    `failed` names the issue — so advancing is not silently skipping.
+    `failed` names the issue — so advancing is not silently skipping. The candidates this run never
+    reached are named in `unprobed`, the same as on the other return paths.
     """
     result["failed"].append(record["issue"])
     result["probe_cursor"] = record["issue"]
+    result["unprobed"] = [item["issue"] for item in order[len(result["probed"]):]]
     result.update(ok=False, outcome=UNAVAILABLE,
                   reason=f"{reason} (issue {record['issue']}); the probe cursor moves past it")
     return _finish(result, root, root_fd, EXIT_CODES[UNAVAILABLE])
@@ -630,6 +677,20 @@ def evaluate(entries, *, archive_root, issue=None, quiet_minutes=DEFAULT_QUIET_M
     """Return `(result, exit_code)` for one run; writes only inside `<archive root>`."""
     root = root_directory(archive_root)
     root_fd = _open_dir(root)
+    try:
+        return _run(entries, root=root, root_fd=root_fd, issue=issue,
+                    quiet_minutes=quiet_minutes, roots=roots, agents=agents,
+                    ops_workspaces=ops_workspaces, base=base, bindings=bindings,
+                    skip_recorded=skip_recorded, facts_only=facts_only,
+                    max_probes=max_probes, checked_at=checked_at)
+    finally:
+        os.close(root_fd)
+
+
+def _run(entries, *, root, root_fd, issue=None, quiet_minutes=DEFAULT_QUIET_MINUTES,
+         roots=None, agents=session_retrospective.AGENTS, ops_workspaces=(), base=None,
+         bindings=None, skip_recorded=False, facts_only=False, max_probes=DEFAULT_MAX_PROBES,
+         checked_at=None):
     checked = checked_at or datetime.now(timezone.utc)
     ops = [os.path.realpath(item) for item in ops_workspaces]
     for declared in ops_workspaces:
@@ -675,7 +736,7 @@ def evaluate(entries, *, archive_root, issue=None, quiet_minutes=DEFAULT_QUIET_M
                            pinned=record["inputs"]["pinned_sha"])
         except (OSError, ValueError) as error:
             return _failed(result, root, root_fd, record,
-                           f"facts_unavailable: {error}")
+                           f"facts_unavailable: {error}", order)
         contamination = _contamination(ops, facts)
         result["self_contamination"] = contamination
         if contamination["verified_absent"] is False:
@@ -683,7 +744,8 @@ def evaluate(entries, *, archive_root, issue=None, quiet_minutes=DEFAULT_QUIET_M
             # laundered into every report that reads it.
             return _failed(result, root, root_fd, record,
                            "ops_workspace_session_present: the facts would include the review "
-                           "itself; run the automation in a worktree that is not being reviewed")
+                           "itself; run the automation in a worktree that is not being reviewed",
+                           order)
         raw = _facts_bytes(facts)
         facts_sha = digest(raw)
         registered = retrospective_index.reports(str(root), issue=record["issue"])
@@ -740,7 +802,11 @@ def evaluate(entries, *, archive_root, issue=None, quiet_minutes=DEFAULT_QUIET_M
         outcome = NEEDS_ANALYSIS
         reason = "facts written and not yet registered: hand this directory to the analysis agent"
 
-    registered_paths = {str(row.get("path")) for row in registered["reports"]}
+    # `reports` lists only rows that still verify; an unverified row is still a registered
+    # directory, and handing it back would let the next analysis change the evidence under the
+    # historical row just as surely as a verified one.
+    registered_paths = {str(row.get("path")) for key in ("reports", "unverified")
+                        for row in registered[key]}
     existing, sizes = _pending_attempt(root, record["issue"], facts_sha, registered_paths)
     if existing is not None:
         # These exact bytes are already on disk and no report claims them, so nothing is written.
@@ -764,7 +830,7 @@ def evaluate(entries, *, archive_root, issue=None, quiet_minutes=DEFAULT_QUIET_M
     result["attempt"] = {"directory": str(directory), "label": name,
                          "facts": {"name": FACTS, "sha256": facts_sha,
                                    "intended_bytes": len(raw), "bytes": None},
-                         "record": None, "partial": True, "reused": False,
+                         "record": None, "record_bytes": None, "partial": True, "reused": False,
                          "directory_durable": durability is None}
     receipt = {"schema_version": SCHEMA_VERSION, "kind": "retrospective-automation-attempt",
                "issue": record["issue"], "outcome": outcome, "reason": reason,
@@ -782,17 +848,25 @@ def evaluate(entries, *, archive_root, issue=None, quiet_minutes=DEFAULT_QUIET_M
                              "without following a link")
         return _finish(result, root, root_fd, EXIT_CODES[UNAVAILABLE])
     try:
-        result["attempt"]["facts"]["bytes"] = _write_at(attempt_fd, FACTS, raw)
-        result["attempt"]["record_bytes"] = _write_at(attempt_fd, ATTEMPT_RECORD,
-                                                     canonical(receipt) + b"\n")
-        result["attempt"]["record"] = str(directory / ATTEMPT_RECORD)
-        os.fsync(attempt_fd)
-    except (OSError, ValueError) as error:
-        # The directory is evidence; a usage error would print nothing and hide both it and the
-        # fact that this run was not clean.
-        result.update(ok=False, outcome=UNAVAILABLE, partial=True,
-                      reason=f"attempt_partial: {error}: the attempt directory is incomplete")
-        return _finish(result, root, root_fd, EXIT_CODES[UNAVAILABLE])
+        try:
+            result["attempt"]["facts"]["bytes"] = _write_at(attempt_fd, FACTS, raw)
+        except (OSError, ValueError) as error:
+            # The directory is evidence; a usage error would print nothing and hide both it and the
+            # fact that this run was not clean.
+            result.update(ok=False, outcome=UNAVAILABLE, partial=True,
+                          reason=f"attempt_partial: {error}: the attempt directory is incomplete")
+            return _finish(result, root, root_fd, EXIT_CODES[UNAVAILABLE])
+        try:
+            result["attempt"]["record"] = str(directory / ATTEMPT_RECORD)
+            result["attempt"]["record_bytes"] = _write_at(attempt_fd, ATTEMPT_RECORD,
+                                                         canonical(receipt) + b"\n")
+            os.fsync(attempt_fd)
+        except (OSError, ValueError) as error:
+            # The receipt name is known and its size is not, so `record_bytes` stays null instead of
+            # implying no receipt file exists.
+            result.update(ok=False, outcome=UNAVAILABLE, partial=True,
+                          reason=f"attempt_partial: {error}: the attempt receipt may be incomplete")
+            return _finish(result, root, root_fd, EXIT_CODES[UNAVAILABLE])
     finally:
         os.close(attempt_fd)
     result["attempt"]["partial"] = False

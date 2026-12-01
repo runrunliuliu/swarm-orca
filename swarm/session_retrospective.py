@@ -137,7 +137,21 @@ def discover(roots, worktree, agents=AGENTS):
     discovered = []
     for agent in agents:
         root = roots.get(agent)
-        if not root or not os.path.isdir(root):
+        if not root:
+            discovered.append({"agent": agent, "root": root, "status": "root_missing", "files": 0})
+            continue
+        try:
+            os.stat(root)
+        except (FileNotFoundError, NotADirectoryError):
+            discovered.append({"agent": agent, "root": root, "status": "root_missing", "files": 0})
+            continue
+        except OSError as error:
+            # `os.path.isdir` folds an EIO into False, which would read as "this host has no such
+            # store" instead of "the store is there and could not be read".
+            discovered.append({"agent": agent, "root": root, "status": "unreadable", "files": 0,
+                               "error": _problem(root, error)})
+            continue
+        if not os.path.isdir(root):
             discovered.append({"agent": agent, "root": root, "status": "root_missing", "files": 0})
             continue
         if agent == "agy":
@@ -1068,6 +1082,13 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
             gaps.append({"kind": "sessions_unbound", "agent": entry["agent"],
                          "count": entry["unbound"],
                          "detail": "no history.jsonl binding, so the worktree is unknown"})
+        if entry.get("status") == "unreadable":
+            # Discovery reported this at gate time too, but a store can fail between the two scans.
+            # The gap is what stops the surviving subset from being reported as a complete total.
+            gaps.append({"kind": "session_store_unreadable", "agent": entry.get("agent"),
+                         "root": entry.get("root"), "error": entry.get("error"),
+                         "detail": (f"{entry.get('error')}; sessions under this store could not be "
+                                    "listed, so every total here is a lower bound")})
     issue_closed_at = _iso(issue_closed_at) if issue_closed_at else None
     coverage = git_coverage(worktree, base, session_windows(included), issue_closed_at)
     if gap := _coverage_gap(coverage, issue_closed_at):

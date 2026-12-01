@@ -645,6 +645,24 @@ class RegressionTests(AutomationCase):
         self.assertIn("Input/output error", silence["detail"])
         self.assertEqual(self.attempt_directories(), [])
 
+    def test_a_failed_root_stat_is_not_a_missing_store(self):
+        record = self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        real_stat = os.stat
+
+        def failing_stat(path, *args, **kwargs):
+            if os.fspath(path) == str(self.pi):
+                raise OSError(5, "Input/output error")
+            return real_stat(path, *args, **kwargs)
+
+        with patch.object(session_retrospective.os, "stat", side_effect=failing_stat):
+            code, result = self.run_json()
+        silence = result["candidates"][0]["inputs"]["silence"]
+        self.assertEqual(silence["status"], "unavailable")
+        self.assertIn("Input/output error", silence["detail"])
+        self.assertEqual(result["candidates"][0]["reasons"], ["session_store_unreadable"])
+        self.assertTrue(str(record).endswith(".jsonl"))
+
     def test_a_session_that_states_no_workspace_prevents_the_absence_claim(self):
         self.session()
         self.write_candidates(self.gh_issue(worktree=self.selector))
@@ -719,7 +737,10 @@ class RegressionTests(AutomationCase):
         self.assertEqual((code, result["outcome"]), (3, "unavailable"))
         self.assertTrue(result["partial"])
         self.assertIn("attempt_partial", result["reason"])
-        self.assertIsNone(result["attempt"]["record"])
+        # The receipt name is known even though its write failed; its size is not, and stays null.
+        self.assertEqual(result["attempt"]["record"],
+                         str(Path(result["attempt"]["directory"]) / automation.ATTEMPT_RECORD))
+        self.assertIsNone(result["attempt"]["record_bytes"])
         directory = Path(result["attempt"]["directory"])
         self.assertEqual(sorted(item.name for item in directory.iterdir()), [automation.FACTS])
 
@@ -754,6 +775,69 @@ class RegressionTests(AutomationCase):
         # The residue is reported, never deleted or reused as this run's attempt.
         self.assertTrue(stale.is_dir())
         self.assertNotEqual(Path(result["attempt"]["directory"]), stale)
+
+    def test_a_receipt_with_an_unhashable_outcome_is_residue_not_a_crash(self):
+        self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        _code, first = self.run_json()
+        receipt = Path(first["attempt"]["directory"]) / automation.ATTEMPT_RECORD
+        body = json.loads(receipt.read_text(encoding="utf-8"))
+        body["outcome"] = []
+        receipt.write_text(json.dumps(body), encoding="utf-8")
+        code, second = self.run_json()
+        self.assertEqual((code, second["outcome"]), (0, "needs-analysis"))
+        self.assertEqual([item["reason"] for item in second["residue"]],
+                         ["malformed_receipt (facts.sha256 or outcome)"])
+
+    def test_a_receipt_naming_another_issue_is_residue(self):
+        self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        _code, first = self.run_json()
+        receipt = Path(first["attempt"]["directory"]) / automation.ATTEMPT_RECORD
+        body = json.loads(receipt.read_text(encoding="utf-8"))
+        body["issue"] = 90
+        receipt.write_text(json.dumps(body), encoding="utf-8")
+        _code, second = self.run_json()
+        self.assertEqual([item["reason"] for item in second["residue"]],
+                         ["receipt_names_another_issue"])
+
+    def test_an_indexed_attempt_is_not_reused_when_its_report_disappears(self):
+        self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        _code, first = self.run_json("--skip-recorded")
+        directory = Path(first["attempt"]["directory"])
+        self.register(directory)
+        # The row is now unverified (its report.json is gone) but it still names this directory:
+        # handing it back would let the next analysis rewrite the evidence under that row.
+        (directory / retrospective_index.REPORT).unlink()
+        self.assertEqual(retrospective_index.reports(str(self.root), issue=89)["state"],
+                         "unverified")
+        code, result = self.run_json("--skip-recorded")
+        self.assertEqual((code, result["outcome"]), (0, "needs-analysis"))
+        self.assertFalse(result.get("reused"))
+        self.assertNotEqual(Path(result["attempt"]["directory"]), directory)
+        self.assertFalse((directory / retrospective_index.REPORT).exists())
+
+    def test_a_pre_existing_temporary_file_is_never_deleted(self):
+        self.write_candidates()
+        marker = ".retrospective-candidates.json.<pid>.<random>.tmp"
+        with patch.object(automation.os, "urandom", return_value=b"\x00\x00\x00\x00"):
+            name = marker.replace("<pid>", str(os.getpid())).replace("<random>", "00000000")
+            (self.root / name).write_bytes(b"someone else's bytes")
+            code, result = self.run_json()
+            self.assertEqual(code, 1)
+            self.assertFalse(result["ok"])
+            self.assertEqual((self.root / name).read_bytes(), b"someone else's bytes")
+
+    def test_the_root_handle_is_closed_on_every_path(self):
+        if not os.path.isdir("/proc/self/fd"):
+            self.skipTest("no /proc to count descriptors")
+        self.write_candidates()
+        before = len(os.listdir("/proc/self/fd"))
+        for _ in range(5):
+            self.run_json()
+            self.run_cli("--ops-worktree", str(self.workspaces / "nope"))
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
 
     def test_a_truncated_receipt_is_residue_not_a_finished_attempt(self):
         self.session()

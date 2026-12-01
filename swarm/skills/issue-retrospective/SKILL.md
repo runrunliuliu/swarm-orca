@@ -33,7 +33,7 @@ not in the facts, it does not go in the report.
     (§1.1): the selector created it, or found it already holding exactly these facts
     (`attempt.reused: true`), and its receipt carries the directory and the digest of the
     `issue-facts.json` in it, so it is named by a tool, not by a caller. A directory that already
-    holds a `report.json` or a report row is never handed back this way. It is
+    holds a `report.json` or is named by a report row is never handed back this way. It is
     *not* a delivery registration — it never appears in `index.jsonl`, and that index's four states
     answer a different question (directory + manifest).
   Do not edit the worktree, do not stage, commit, push, open or merge a PR,

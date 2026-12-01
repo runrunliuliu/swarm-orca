@@ -507,15 +507,16 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
   真的变了摘要才会变（多一个会话、多一条记录）。
 - **跳过不会饿死后面的候选，也不会无限积累目录**：`--skip-recorded` 命中时继续看下一个，而不是直接返回
   `skipped-recorded`；每次探测是一次 facts 提取（秒级、零模型），`--max-probes`（默认 5）是成本上界。上界之外的
-  候选靠回执里的**轮转游标** `probe_cursor` 在后续轮次轮到（每次成功提取后更新，跳过时也更新），否则固定列表
+  候选靠回执里的**轮转游标** `probe_cursor` 在后续轮次轮到（每次成功提取后更新，跳过与失败时也更新），否则固定列表
   `[已登记 × 5, 新]` 会永远只探前 5 个。某个候选的 facts 提取失败时本轮是 `unavailable`、`failed` 点名它，游标
   同样前移：留下不动会让一个坏工作区每小时占满预算并把后面的候选一直挡住，而“前移”不等于静默跳过——这一轮仍然
-  非 0 且写明了是谁。本轮**完全没探测**的候选记在 `unprobed`，选中的候选之后的记在 `deferred`，命中的登记记在
+  非 0 且写明了是谁。本轮**完全没探测**的候选记在 `unprobed`（探测失败的那条路径也填），选中的候选之后的记在 `deferred`，命中的登记记在
   `skipped`，三者都不静默丢。
 - **写失败是 outcome，不是用法错误**：facts 已写之后失败（`attempt.json` 写不下去）返回 `unavailable` +
   `partial: true` + `attempt.directory`（若回执文件已落盘则一并给 `attempt.record` 与 `record_bytes`），
   `attempt.facts.bytes` 是写入句柄 `fstat` 到的实际大小、`intended_bytes` 是应有字节数；写没走完时 `bytes`
-  为 `null`（不填应有值），两者不同即说明写被截断。
+  为 `null`（不填应有值），两者不同即说明写被截断。回执一旦开始写，`attempt.record` 就给出路径，`record_bytes`
+  在大小未知时为 `null`——名字已知与大小未知分开写，不用 `null` 同时表示两件事。
   尝试目录一创建就进回执，父目录 `fsync` 失败也只降级为 `directory_durable: false` 而不隐藏目录。快照写失败
   不改结局：`ok: false` 与 `snapshot: {written: false, error}` 写明这轮缺的是durable 回执，stdout 的结论与退出码照旧。
   上次崩溃留下的**无可用回执**目录（缺文件、解析不了、或与 facts 摘要不符）由 `_residue` 在下一份回执里点名，
@@ -523,19 +524,21 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 - **没有调用方指定的快照路径**：快照固定写 `<archive root>/retrospective-candidates.json`。曾经有过 `--out`，
   但它让一次跳过就能覆盖归档根内任意文件（包括两个索引），而设计 §9.3 只允许“一份候选清单”，所以该参数被删掉，
   而不是继续加白名单。
-- **写入绑定的是目录句柄，不是路径字符串**：先 `open` 归档根拿到 fd（`O_DIRECTORY|O_NOFOLLOW`），新建尝试目录、
-  打开尝试目录、写 facts / 回执、发布快照全部相对这个 fd（`os.open(..., dir_fd=)`、`os.replace(src_dir_fd=,
-  dst_dir_fd=)`）。校验过的是哪个目录，写进去的就是哪个目录：把根或尝试目录改名后换成符号链接，不会把写入重定向到
-  别处。路径校验（`root_directory`）只负责“选对了根”，不假装能防住随后的替换。
+- **写入绑定的是目录句柄，而且句柄是逐段打开的**：从 `/` 开始按路径分量 `open(..., O_DIRECTORY|O_NOFOLLOW,
+  dir_fd=)` 拿到归档根的 fd（不解析任何符号链接，换掉一个祖先目录会在打开这一步失败），之后新建尝试目录、打开
+  尝试目录、写 facts / 回执、发布快照全部相对这个 fd（`os.open(..., dir_fd=)`、`os.replace(src_dir_fd=,
+  dst_dir_fd=)`）。校验后、打开前的祖先替换因此被拒绝而不是被跟随；校验后已持有句柄的替换不会改变写入目标。
+  `root_directory` 只负责“选对了根”，路径字符串本身不承担防替换的职责。句柄在 `evaluate` 的 `finally` 里关闭。
 - **“没查”不等于“查过是干净的”**：`self_contamination` 只对路径作断言（`verified_absent`）；被采纳会话的
   `parent_thread_id` 不在 facts 里时记在 `ancestry_unverified`（无法追溯来历，不猜），会话没有任何工作区元数据时
   `verified_absent` 保持 `null`。
 - **不可用不是可分析**：`unavailable` 有四个入口，回执的 `reason` 分开写：facts 提取抛错（不写任何目录）、
   运维工作区会话被检出（不写 facts）、facts 的 `verdict` 已是 `unavailable`（写尝试目录作为证据，仍非 0）、
   写盘失败（目录已存在，`partial: true`）。
-- **只写两处**：`<archive>/<issue>-<UTC stamp>/`（`issue-facts.json` + `attempt.json`；重名加 `-2` 后缀，
-  绝不复用）与 `<archive>/retrospective-candidates.json`（每轮覆盖的候选清单与决策记录）。`attempt.json`
-  是这次尝试的证据，不是登记：没有 `report.json` 就不会有索引行。
+- **只写两处**：`<archive>/<issue>-<UTC stamp>/`（`issue-facts.json` + `attempt.json`；重名加 `-2` 后缀）
+  与 `<archive>/retrospective-candidates.json`（每轮覆盖的候选清单与决策记录）。新摘要只写进新目录；同一摘要
+  指向既有目录时不写（见上）——所以“目录只属于一组事实”，而不是“每次运行一个目录”。`attempt.json` 是这次尝试
+  的证据，不是登记：没有 `report.json` 就不会有索引行。
 - **不自己调度**：没有 cron、没有 RPC、没有网络，也不会 `worktree archive`、开/关 issue、写 profile-state。
 
 **乙段（按需或每日一次 Agent）**：对 `needs-analysis` 的候选跑本 skill：读 facts → 按指针开 ≤5 个切片 →
