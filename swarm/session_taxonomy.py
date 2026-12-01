@@ -42,7 +42,7 @@ SEARCH_COMMANDS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack", "fd", 
 READ_COMMANDS = frozenset({"cat", "sed", "head", "tail", "nl", "ls", "stat", "readlink", "sha256sum",
                            "wc", "diff", "file", "jq", "echo", "printf", "which", "type"})
 MUTATE_COMMANDS = frozenset({"mkdir", "cp", "mv", "rm", "touch", "tee", "truncate", "chmod"})
-GIT_READ_SUBCOMMANDS = frozenset({"show", "diff", "status", "log", "ls-files", "rev-parse", "grep",
+GIT_READ_SUBCOMMANDS = frozenset({"show", "diff", "status", "log", "ls-files", "rev-parse",
                                   "blame", "describe", "cat-file", "branch"})
 GIT_MUTATE_SUBCOMMANDS = frozenset({"apply", "restore", "revert", "commit", "merge", "rebase",
                                     "cherry-pick", "stash"})
@@ -113,10 +113,18 @@ ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 #: next token on the wrong reading would swallow the pattern itself.
 GREP_VALUE_FLAGS = ("-A", "--after-context", "-B", "--before-context", "-C", "--context",
                     "-m", "--max-count", "--max-depth", "-M", "--max-columns",
-                    "-j", "--threads", "-E", "--encoding", "--include", "--exclude",
+                    "-j", "--threads", "--encoding", "--include", "--exclude",
                     "--exclude-dir", "--exclude-from", "--type", "--type-not", "-t",
                     "--ignore-file", "--path-separator", "--sort", "--sortr", "--pre",
                     "--pre-glob", "--replace")
+#: `-E` is `--encoding` (takes a value) for ripgrep but the extended-regex boolean for `grep`, so it
+#: cannot sit in the shared table above: skipping its value for `grep -E PATTERN` would swallow the
+#: pattern and report the path instead.
+RG_VALUE_FLAGS = ("-E",)
+#: `fd` value flags; its pattern is the first positional once these are skipped.
+FD_VALUE_FLAGS = ("-t", "--type", "-e", "--extension", "-d", "--max-depth", "-E", "--exclude",
+                  "-g", "--glob", "-S", "--size", "--changed-within", "--changed-before",
+                  "-o", "--owner", "-x", "--exec", "-X", "--exec-batch")
 
 
 def search_terms(name, arguments=None, command=None):
@@ -361,7 +369,7 @@ def _segment_search_terms(tokens):
         return []
     if head == "git":
         # `git grep` is the repo-scoped form the search guard recommends; the pattern is its argv.
-        return _grep_terms(rest[1:]) if rest[:1] == ["grep"] else []
+        return _grep_terms(rest[1:], "grep") if rest[:1] == ["grep"] else []
     if head.endswith("fast_search.py"):
         return _first_positional(rest)
     if head in ("python", "python3", "py"):
@@ -373,18 +381,25 @@ def _segment_search_terms(tokens):
     if head == "find":
         return _find_terms(rest)
     if head in ("fd", "fdfind"):
-        return _first_positional(rest)
+        return _fd_terms(rest)
     if head in SEARCH_COMMANDS:
-        return _grep_terms(rest)
+        return _grep_terms(rest, head)
     return []
 
 
-def _grep_terms(tokens):
+def _grep_terms(tokens, head="grep"):
     """`grep`/`rg`/`ag` argv: the pattern is the first positional (later ones are paths)."""
     terms, positionals, index = [], [], 0
+    pattern_file = False
     while index < len(tokens):
         token = tokens[index]
-        if token in PATTERN_FILE_FLAGS or token in FILTER_VALUE_FLAGS:
+        if token in PATTERN_FILE_FLAGS:
+            # A file of patterns states no extractable pattern: do not fall through to a positional,
+            # which is the search target (a path), not what was looked for.
+            pattern_file = True
+            index += 2
+            continue
+        if token in FILTER_VALUE_FLAGS or (head == "rg" and token in RG_VALUE_FLAGS):
             index += 2
             continue
         if token in PATTERN_FLAGS:
@@ -396,6 +411,8 @@ def _grep_terms(tokens):
             flag, _, value = token.partition("=")
             if flag in PATTERN_FLAGS:
                 terms.append(value)
+            if flag in PATTERN_FILE_FLAGS:
+                pattern_file = True
             index += 1
             continue
         if token in GREP_VALUE_FLAGS:
@@ -404,7 +421,7 @@ def _grep_terms(tokens):
         if not _is_flag(token):
             positionals.append(token)
         index += 1
-    if positionals and not terms:
+    if positionals and not terms and not pattern_file:
         # A pattern flag already named the pattern, so every positional is a path.
         #
         # A numeric first positional is the leftover shape of a value flag this table does not know,
@@ -430,6 +447,23 @@ def _first_positional(tokens):
     for token in tokens:
         if not _is_flag(token):
             return [token]
+    return []
+
+
+def _fd_terms(tokens):
+    """`fd`/`fdfind` argv: the pattern is the first positional after its value flags are skipped."""
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in FD_VALUE_FLAGS:
+            index += 2
+            continue
+        if token.startswith("--") and "=" in token:
+            index += 1
+            continue
+        if not _is_flag(token):
+            return [token]
+        index += 1
     return []
 
 
@@ -533,6 +567,10 @@ def _classify_segment(segment):
 
 def _classify_git(rest):
     sub = (rest.split() or [""])[0]
+    if sub == "grep":
+        # `git grep` is the repo-scoped search the guard recommends; it is a search, not a read,
+        # so the search-tax rule (which reads only `kind == "search"`) can see it.
+        return "search"
     if sub in GIT_READ_SUBCOMMANDS:
         return "read"
     if sub in GIT_MUTATE_SUBCOMMANDS:

@@ -650,42 +650,48 @@ def _blind_symbol_search(sessions, pointer, orientation):
         return
     for session in sessions:
         hits = {}
+        hit_calls = []
         for call in session.get("tool_calls") or []:
             if call.get("kind") != "search":
                 continue
+            named = []
             for term in call.get("search_terms") or []:
                 for name in _indexed_names_in(term, symbols):
-                    hit = hits.setdefault(name, {"searches": 0, "durations": [], "unknown": 0,
-                                                 "first": call.get("line") or 1,
-                                                 "last": None})
-                    hit["searches"] += 1
-                    hit["last"] = max(hit["last"] or 0, _call_span(call))
-                    duration = _call_seconds(call)
-                    if duration is None:
-                        hit["unknown"] += 1
-                    else:
-                        hit["durations"].append(duration)
-        if not hits:
+                    if name not in named:
+                        named.append(name)
+            if not named:
+                continue
+            # `turns` and the "search call(s)" count are calls, not (call, symbol) pairs: one call
+            # that names two indexed symbols is still one search. `symbols[]` keeps the per-symbol
+            # hit count for the analyst.
+            hit_calls.append(call)
+            for name in named:
+                hit = hits.setdefault(name, {"searches": 0, "first": call.get("line") or 1,
+                                             "last": None})
+                hit["searches"] += 1
+                hit["last"] = max(hit["last"] or 0, _call_span(call))
+        if not hit_calls:
             continue
         ordered = sorted(hits.items(), key=lambda item: (-item[1]["searches"], item[0]))
-        start = min(hit["first"] for _, hit in ordered)
-        end = max(hit["last"] or hit["first"] for _, hit in ordered)
-        durations = [duration for _, hit in ordered for duration in hit["durations"]]
-        unknown = sum(hit["unknown"] for _, hit in ordered)
-        searches = sum(hit["searches"] for _, hit in ordered)
+        start = min((call.get("line") or 1) for call in hit_calls)
+        end = max(_call_span(call) for call in hit_calls)
+        durations = [_call_seconds(call) for call in hit_calls]
+        known = [duration for duration in durations if duration is not None]
+        unknown = len(durations) - len(known)
+        searches = len(hit_calls)
         listed = ordered[:SEARCH_POINTER_SYMBOLS]
         extra = {"symbols": [{"symbol": name, "index_line": symbols[name]["line"],
                              "index_where": symbols[name]["where"],
                              "searches": hit["searches"]} for name, hit in listed],
                  "symbols_total": len(ordered), "searches": searches}
-        measured = _waste(searches, durations, unknown)
+        measured = _waste(searches, known, unknown)
         if measured:
             extra["measured_waste"] = measured
         names = ", ".join(f"`{name}`" for name, _hit in listed)
         more = f" and {len(ordered) - len(listed)} more" if len(ordered) > len(listed) else ""
         summary = (f"{searches} search call(s) for indexed name(s): {names}{more} - each already "
                    f"mapped in {ORIENTATION_RELATIVE} by file and line range"
-                   + _waste_note(durations, unknown))
+                   + _waste_note(known, unknown))
         pointer(session, "blind_symbol_search", summary, start,
                 {**extra, "line_end": end,
                  "prefix_sha256": prefix_sha256(session["path"], end)})

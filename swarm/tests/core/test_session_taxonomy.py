@@ -42,6 +42,13 @@ class ToolTaxonomyTests(unittest.TestCase):
     def test_unknown_tool_is_not_guessed(self):
         self.assertEqual(self.kind("schedule_reminder", when="now"), "exec_other")
 
+    def test_git_grep_is_a_search_not_a_read(self):
+        # The search-tax rule reads only `kind == "search"`; `git grep` is the form AGENTS.md tells
+        # agents to prefer, so classifying it as a read leaves the rule silently blind to it.
+        self.assertEqual(self.kind("Bash", command="git grep -n file_sha256 -- 'swarm/*.py'"),
+                         "search")
+        self.assertEqual(self.kind("Bash", command="git status --porcelain"), "read")
+
 
 class SearchTermsTests(unittest.TestCase):
     """Which token a search actually looked for: the pattern, not a flag value and not a path."""
@@ -66,6 +73,27 @@ class SearchTermsTests(unittest.TestCase):
         self.assertEqual(self.terms("python3 swarm/fast_search.py build_facts"), ["build_facts"])
         # `-g` filters paths in `rg`; it is not a pattern and its value must not become one.
         self.assertEqual(self.terms("rg -g '*.py' file_sha256 swarm"), ["file_sha256"])
+
+    def test_grep_extended_regex_flag_does_not_swallow_the_pattern(self):
+        # `-E` is the extended-regex boolean for `grep` but `--encoding` (takes a value) for `rg`;
+        # a shared value-flag table read the path as the pattern and hid every indexed hit.
+        self.assertEqual(self.terms("grep -E 'file_sha256' swarm/session_records.py"),
+                         ["file_sha256"])
+        self.assertEqual(self.terms("grep -n -E 'file_sha256|build_facts' swarm/"),
+                         ["file_sha256|build_facts"])
+        self.assertEqual(self.terms("git grep -E 'file_sha256' -- 'swarm/*.py'"), ["file_sha256"])
+        # For ripgrep the value really is consumed, so the next token is the pattern.
+        self.assertEqual(self.terms("rg -E utf-8 file_sha256 swarm"), ["file_sha256"])
+
+    def test_a_pattern_file_states_no_extractable_pattern(self):
+        # `grep -f pats.txt check` searches the *contents* of pats.txt; `check` is the target, not
+        # the pattern, and returning it invents a blind-search pointer against a path.
+        self.assertEqual(self.terms("grep -f pats.txt check"), [])
+        self.assertEqual(self.terms("rg --file=pats.txt build_facts swarm"), [])
+
+    def test_fd_value_flags_are_skipped_before_the_pattern(self):
+        self.assertEqual(self.terms("fd -t f build_facts"), ["build_facts"])
+        self.assertEqual(self.terms("fd -e py -t f session_windows"), ["session_windows"])
 
     def test_structured_search_tool_states_its_pattern_as_an_argument(self):
         self.assertEqual(self.terms(None, name="Grep", pattern="dispatch_identity", path="swarm"),

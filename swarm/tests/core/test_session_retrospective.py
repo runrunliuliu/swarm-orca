@@ -832,6 +832,14 @@ class SearchTaxSliceTests(unittest.TestCase):
         self.assertEqual([item["symbol"] for item in pointers[0]["symbols"]], ["build_facts"])
         self.assertEqual(pointers[0]["symbols"][0]["index_line"], 8)
 
+    def test_git_grep_is_a_search_so_the_recommended_form_reaches_the_rule(self):
+        # `git grep` is the repo-scoped form AGENTS.md tells agents to prefer; classifying it as a
+        # read would leave the pointer (and its blind-rule report) unable to see it.
+        orientation_file(self.worktree)
+        self.pi("git grep -n 'file_sha256' -- 'swarm/*.py'")
+        _, pointers = self.pointers()
+        self.assertEqual([item["symbol"] for item in pointers[0]["symbols"]], ["file_sha256"])
+
     def test_two_symbols_share_one_pointer_and_name_every_hit(self):
         orientation_file(self.worktree)
         records = pi_session(cwd=str(self.worktree),
@@ -844,6 +852,10 @@ class SearchTaxSliceTests(unittest.TestCase):
         self.assertEqual([item["symbol"] for item in pointer["symbols"]],
                          ["build_facts", "file_sha256"])  # one call each: ties break by name
         self.assertEqual(pointer["symbols_total"], 2)
+        # One call naming two symbols is one search, not two: `turns` counts calls everywhere else.
+        self.assertEqual(pointer["searches"], 1)
+        self.assertEqual(pointer["measured_waste"]["turns"], 1)
+        self.assertIn("1 search call(s)", pointer["summary"])
         self.assertIn("indexed name(s)", pointer["summary"])
 
     def test_a_longer_name_that_contains_an_indexed_symbol_does_not_fire(self):
@@ -1084,7 +1096,7 @@ class ReadAndMarkerSliceTests(unittest.TestCase):
                                  "Refused by the search-scope gate: it would walk above")])
         pointer = self.by_rule(session, "search_guard_refused")[0]
         self.assertEqual(pointer["marker"], "Refused by the search-scope gate")
-        self.assertEqual(pointer["kind"], "read")
+        self.assertEqual(pointer["kind"], "search")
         self.assertIn("agent-runtime hook", pointer["summary"])
         # The refusal's own duration is measurable; the retry's is not part of this pointer.
         self.assertEqual(pointer["measured_waste"]["turns"], 1)

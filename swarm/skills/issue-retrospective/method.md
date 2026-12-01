@@ -28,7 +28,7 @@
 
 ### 2.3 动作构成/定位成本
 - **看什么**：读 `summary_metrics.canonical_tool_calls` 的 `search`/`read`/`edit` 比例、`calls_before_first_edit`、首个 `edit` 前的调用切片，`anomaly_pointers` 中 `blind_symbol_search` 指向的调用（`symbols[]` 的 `symbol` / `index_line` / `index_where` 说明该符号在 `ORIENTATION.md` 里本来就有一行路径与行区间，`symbols_total` 给出命中符号总数），以及 `redundant_read`（`path` / `ranges` 说明重叠的是哪几段行区间，`reads` 是簇内次数）。
-- **怎么判**：`calls_before_first_edit > 8`（读索引表加打开源码与测试文件通常只需 3–5 步，超 8 步说明未用索引而在目录里盲搜），或无 `edit` 介入时同文件同区间被读 `>= 2` 次（文件未变无需重读）；有 `blind_symbol_search` 指针时，看该次搜索的模式是否**就是**索引已收录的符号名（是则说明索引就在工作区里却被绕过）。
+- **怎么判**：`calls_before_first_edit > 8`（读索引表加打开源码与测试文件通常只需 3–5 步，超 8 步说明未用索引而在目录里盲搜），或无 `edit` 介入时同文件同区间被读 `>= 3` 次（规则阈值：两次读取只有一次是重复，不足以发射指针；文件未变无需重读）；有 `blind_symbol_search` 指针时，看该次搜索的模式是否**就是**索引已收录的符号名（是则说明索引就在工作区里却被绕过）。
 - **别误判**：只读评审或故障诊断任务全程无 `edit`（`calls_before_first_edit` 为 `null`），不能按「修改前探测过多」判浪费。
 - **对应 category**：绕开索引广域搜索记 `orientation_tax` / `blind_search`；未修改却重复读取同一范围记 `orientation_tax` / `redundant_read`。
 
