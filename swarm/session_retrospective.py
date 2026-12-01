@@ -30,17 +30,85 @@ from datetime import datetime, timezone
 from session_adapters import (AGENTS, CONTRACTS, TURN_SEMANTICS, parse_agy, parse_codex_rollout,
                               parse_pi)
 from session_records import (_as_dict, _bytes, _exit_code, _iso, _read_lines, _seconds,
-                             _sorted_counts, file_sha256, prefix_sha256)
-from session_taxonomy import classify_tool
+                             _sorted_counts, OUTPUT_MARKERS, file_sha256, prefix_sha256)
+from session_taxonomy import FULL_SCOPE, TARGETED_SCOPE, classify_tool
 
 # Kept importable from this module: older callers and the tests reach for these names here.
 __all__ = ["AGENTS", "CONTRACTS", "anomaly_pointers", "build_facts", "classify_tool", "discover",
            "dispatch_identity", "file_sha256", "git_coverage", "intent_matches", "issue_refs",
-           "main", "parse_codex_rollout", "parse_pi", "pi_slug", "prefix_sha256", "resolve_intent",
-           "session_windows"]
+           "main", "orientation_index", "parse_codex_rollout", "parse_pi", "pi_slug",
+           "prefix_sha256", "resolve_intent", "session_windows"]
 
 
 SCHEMA_VERSION = 1
+
+#: Rules fed by a diagnostic a tool printed; the marker registry lives in `session_records` because
+#: the output text is only available while parsing. Derived from the registry so a new marker cannot
+#: exist without its rule being listed here.
+MARKER_RULES = tuple(sorted({rule for rule, _marker in OUTPUT_MARKERS}))
+#: Reads of the same path whose ranges overlap this many times, with no edit in between, are the
+#: design's trigger (`method.md` §2.3 calls two re-reads of an unchanged range waste; the slicer's
+#: threshold is the design's three, and the analyst settles severity).
+REDUNDANT_READ_THRESHOLD = 3
+
+#: Where the generated index lives inside a worktree, and the row shape that maps a symbol to a
+#: file and a line range. The rule that reads it asks one question - was this name already mapped? -
+#: so a row whose second cell is not a bare `path:lines` span (the layout table) is not an entry.
+ORIENTATION_RELATIVE = os.path.join("swarm", "ORIENTATION.md")
+INDEX_ROW = re.compile(r"^\|\s*`(?P<symbol>[A-Za-z_][A-Za-z0-9_]*)`\s*\|\s*`(?P<where>[^`]+)`\s*\|")
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+#: How many indexed symbols one pointer lists. A session can search for dozens; the pointer
+#: names the most-searched ones and states the total, because the analyst opens slices, not
+#: symbol lists.
+SEARCH_POINTER_SYMBOLS = 12
+
+
+def orientation_index(worktree):
+    """The symbols the generated index already maps to a file and line range.
+
+    Read-only, and "not there" is `missing`, not an empty index: an empty index would make
+    `blind_symbol_search` silently unable to fire while looking like a verified "nothing found".
+    `status` is `ok`, `empty` (file present, no index rows) or `missing`.
+    """
+    path = os.path.join(os.path.abspath(worktree), ORIENTATION_RELATIVE)
+    try:
+        lines = _read_lines(path)
+    except OSError:
+        return {"status": "missing", "path": ORIENTATION_RELATIVE, "symbols": {}}
+    symbols = {}
+    for number, line in enumerate(lines, 1):
+        text = line.decode("utf-8", "replace") if isinstance(line, bytes) else str(line)
+        match = INDEX_ROW.match(text)
+        if match and match.group("symbol") not in symbols:
+            symbols[match.group("symbol")] = {"line": number, "where": match.group("where")}
+    return {"status": "ok" if symbols else "empty", "path": ORIENTATION_RELATIVE,
+            "symbols": symbols}
+
+
+def _indexed_names_in(term, symbols):
+    """Indexed names a search pattern names exactly.
+
+    Token comparison, not substring: `file_sha256sum` does not name the indexed `file_sha256`, and a
+    rule that fired on it would report a search the index could never have answered.
+    """
+    text = term if isinstance(term, str) else ""
+    found = []
+    for token in IDENTIFIER.findall(text):
+        if token in symbols and token not in found:
+            found.append(token)
+    return found
+
+
+def _call_seconds(call):
+    """A call's own wall time, when both ends were recorded and the clock did not run backwards."""
+    duration = _seconds(call.get("result_at"), call.get("timestamp"))
+    return duration if duration is not None and duration >= 0 else None
+
+
+def _call_span(call):
+    """The last line a call's evidence reaches: its paired result record when that was found."""
+    return call.get("result_line") or call.get("line") or 1
+
 
 def default_roots():
     home = os.path.expanduser("~")
@@ -353,7 +421,7 @@ def intent_matches(session, issue, bindings=None):
     """Does this session belong to `issue`? True, False, or None when nothing decides it."""
     return resolve_intent(session, issue, bindings)["match"]
 
-def anomaly_pointers(sessions, thresholds=None):
+def anomaly_pointers(sessions, thresholds=None, orientation=None):
     """Emit evidence pointers for the slices a reviewer should read, never a conclusion."""
     limits = {"turn_seconds": 180, "idle_seconds": 120, "consecutive_errors": 2}
     limits.update(thresholds or {})
@@ -445,8 +513,248 @@ def anomaly_pointers(sessions, thresholds=None):
                         f"subagent finished {gap}s before the parent recorded anything", line or 1,
                         {"measured_waste": {"turns": 0, "wall_seconds": gap}})
     _inter_session_gaps(sessions, limits["idle_seconds"], pointer)
+    _blind_symbol_search(sessions, pointer, orientation)
+    _full_suite_runs(sessions, pointer)
+    _redundant_reads(sessions, pointer)
+    _output_markers(sessions, pointer)
     return sorted(pointers, key=lambda item: (item["agent"], item["path"], item["line_start"],
                                               item["trigger_rule"]))
+
+
+def _redundant_reads(sessions, pointer):
+    """The same line range of the same file read again, with no edit in between.
+
+    The unit is a cluster of overlapping ranges inside one edit-free stretch: line 10..30, 20..40,
+    35..50 are one cluster (three overlapping reads, one slice to open), while a read after an edit
+    starts a new one because the file may have changed underneath it.
+
+    Evidence, not a verdict: a read-only review legitimately opens the same range several times with
+    no edit, and `method.md` §2.3 is where that is judged.
+    """
+    for session in sessions:
+        calls = session.get("tool_calls") or []
+        by_path = {}
+        for position, call in enumerate(calls):
+            target = call.get("read_target")
+            if call.get("kind") == "read" and target:
+                by_path.setdefault(target["path"], []).append((position, call, target))
+        for path in sorted(by_path):
+            for cluster in _read_clusters(by_path[path], calls):
+                if len(cluster) < REDUNDANT_READ_THRESHOLD:
+                    continue
+                first, last = cluster[0][1], cluster[-1][1]
+                repeated = [call for _position, call, _target in cluster[1:]]
+                durations = [_call_seconds(call) for call in repeated]
+                known = [duration for duration in durations if duration is not None]
+                extra = {"path": path,
+                         "reads": len(cluster),
+                         "ranges": [[target["start"], target["end"]]
+                                    for _position, _call, target in cluster],
+                         "tools": sorted({str(call.get("name")) for _position, call, _t in cluster}),
+                         "range_source": cluster[0][2].get("source")}
+                measured = _waste(len(repeated), known, len(durations) - len(known))
+                if measured:
+                    extra["measured_waste"] = measured
+                summary = (f"`{path}` read {len(cluster)} times over overlapping ranges with no edit "
+                           f"in between" + _waste_note(known, len(durations) - len(known)))
+                end = _call_span(last)
+                pointer(session, "redundant_read", summary, first.get("line") or 1,
+                        {**extra, "line_end": end,
+                         "prefix_sha256": prefix_sha256(session["path"], end)})
+
+
+def _read_clusters(entries, calls):
+    """Overlapping read clusters within one edit-free stretch of `entries` (same path, in order)."""
+    clusters, current = [], []
+    previous_position = None
+    for position, call, target in entries:
+        if previous_position is not None:
+            edited = any(item.get("kind") == "edit"
+                         for item in calls[previous_position + 1:position])
+            if edited:
+                if current:
+                    clusters.append(current)
+                current = []
+        previous_position = position
+        if current and not _overlaps(current[-1][2], target):
+            clusters.append(current)
+            current = []
+        current.append((position, call, target))
+    if current:
+        clusters.append(current)
+    return clusters
+
+
+def _overlaps(left, right):
+    """Two ranges overlap, where `end = None` means "to end of file"."""
+    left_end = float("inf") if left.get("end") is None else left["end"]
+    right_end = float("inf") if right.get("end") is None else right["end"]
+    return left["start"] <= right_end and right["start"] <= left_end
+
+
+def _output_markers(sessions, pointer):
+    """Diagnostics a tool printed: a refused search, an observation timeout, a gate bounce.
+
+    One rule per marker family. `retried` separates "the gate spoke and the work tried again" from
+    "the gate spoke and the work stopped" - both are facts, and `method.md` §2.6 is where a single
+    guard refusal is read as the guard working rather than as waste.
+    """
+    for session in sessions:
+        calls = session.get("tool_calls") or []
+        for position, call in enumerate(calls):
+            for hit in call.get("output_markers") or []:
+                rule = hit.get("rule")
+                if rule not in MARKER_RULES:
+                    continue
+                extra = {"marker": hit.get("marker"), "name": call.get("name"),
+                         "kind": call.get("kind"), "command": call.get("command")}
+                if position + 1 < len(calls):
+                    following = calls[position + 1]
+                    extra["next_line"] = following.get("line")
+                    extra["next_kind"] = following.get("kind")
+                if rule == "protocol_gate_bounce":
+                    # The same command run again is a retry; a different command may be the repair,
+                    # which the analyst reads from `next_*`. Neither is guessed as "the fix".
+                    retry = next((later for later in calls[position + 1:]
+                                  if call.get("command") and later.get("command") == call.get("command")),
+                                 None)
+                    extra["retried"] = retry is not None
+                    if retry is not None:
+                        extra["retried_at_line"] = retry.get("line")
+                duration = _call_seconds(call)
+                if duration is not None:
+                    extra["measured_waste"] = {"turns": 1, "wall_seconds": duration}
+                if rule == "search_guard_refused":
+                    summary = ("the search-scope guard refused this call; the refusal wording comes "
+                               "from the agent-runtime hook, not from this repository")
+                elif rule == "observation_timeout":
+                    summary = (f"`{hit.get('marker')}` printed: the observation budget timed out or "
+                               "was busy during this call")
+                else:
+                    summary = (f"control-plane gate `{hit.get('marker')}` printed"
+                               + (f"; the same command ran again at line {extra.get('retried_at_line')}"
+                                  if extra.get("retried") else "; not retried as-is"))
+                pointer(session, rule, summary, call.get("line") or 1, extra)
+
+
+def _blind_symbol_search(sessions, pointer, orientation):
+    """Searches for names the generated index already maps to code, one pointer per session.
+
+    Evidence, not a verdict: the index proves the location was knowable inside the worktree, and
+    `method.md` §2.3 decides whether searching was waste (a read-only task that never edits still
+    legitimately looks things up). One pointer per session rather than per symbol: the analyst opens
+    slices, not symbol lists, and `symbols` names every hit with the index line that already had it.
+    """
+    symbols = (orientation or {}).get("symbols") or {}
+    if not symbols:
+        return
+    for session in sessions:
+        hits = {}
+        hit_calls = []
+        for call in session.get("tool_calls") or []:
+            if call.get("kind") != "search":
+                continue
+            named = []
+            for term in call.get("search_terms") or []:
+                for name in _indexed_names_in(term, symbols):
+                    if name not in named:
+                        named.append(name)
+            if not named:
+                continue
+            # `turns` and the "search call(s)" count are calls, not (call, symbol) pairs: one call
+            # that names two indexed symbols is still one search. `symbols[]` keeps the per-symbol
+            # hit count for the analyst.
+            hit_calls.append(call)
+            for name in named:
+                hit = hits.setdefault(name, {"searches": 0, "first": call.get("line") or 1,
+                                             "last": None})
+                hit["searches"] += 1
+                hit["last"] = max(hit["last"] or 0, _call_span(call))
+        if not hit_calls:
+            continue
+        ordered = sorted(hits.items(), key=lambda item: (-item[1]["searches"], item[0]))
+        start = min((call.get("line") or 1) for call in hit_calls)
+        end = max(_call_span(call) for call in hit_calls)
+        durations = [_call_seconds(call) for call in hit_calls]
+        known = [duration for duration in durations if duration is not None]
+        unknown = len(durations) - len(known)
+        searches = len(hit_calls)
+        listed = ordered[:SEARCH_POINTER_SYMBOLS]
+        extra = {"symbols": [{"symbol": name, "index_line": symbols[name]["line"],
+                             "index_where": symbols[name]["where"],
+                             "searches": hit["searches"]} for name, hit in listed],
+                 "symbols_total": len(ordered), "searches": searches}
+        measured = _waste(searches, known, unknown)
+        if measured:
+            extra["measured_waste"] = measured
+        names = ", ".join(f"`{name}`" for name, _hit in listed)
+        more = f" and {len(ordered) - len(listed)} more" if len(ordered) > len(listed) else ""
+        summary = (f"{searches} search call(s) for indexed name(s): {names}{more} - each already "
+                   f"mapped in {ORIENTATION_RELATIVE} by file and line range"
+                   + _waste_note(known, unknown))
+        pointer(session, "blind_symbol_search", summary, start,
+                {**extra, "line_end": end,
+                 "prefix_sha256": prefix_sha256(session["path"], end)})
+
+
+def _full_suite_runs(sessions, pointer):
+    """Repeated whole-suite runs while a narrower entry was demonstrably available.
+
+    "Available" is evidence, not a guess: some session for this issue ran a targeted runner
+    (`run_blast.sh`, `--modules`, one module), so the mapping existed in the repository the agent was
+    working in. Where that evidence is absent the pointer is not emitted - an unknown narrower path
+    is not a waste claim, and `summary_metrics.test_scope` still counts the runs.
+
+    Every hit is still one step from a finding: a brief can require a full run before archiving, and
+    `method.md` §4 step 4 strips those.
+    """
+    targeted = sum(1 for session in sessions for call in session.get("tool_calls") or []
+                   if call.get("test_scope") == TARGETED_SCOPE)
+    if not targeted:
+        return
+    for session in sessions:
+        calls = [call for call in session.get("tool_calls") or []
+                 if call.get("test_scope") == FULL_SCOPE]
+        if len(calls) < 2:
+            continue
+        durations = [_call_seconds(call) for call in calls]
+        known = [duration for duration in durations if duration is not None]
+        extra = {"full_suite_calls": len(calls),
+                 "targeted_calls_in_session": sum(
+                     1 for call in session.get("tool_calls") or []
+                     if call.get("test_scope") == TARGETED_SCOPE),
+                 "targeted_calls_in_issue": targeted,
+                 "first_command": str(calls[0].get("command") or "")[:160]}
+        measured = _waste(len(calls), known, len(durations) - len(known))
+        if measured:
+            extra["measured_waste"] = measured
+        summary = (f"{len(calls)} whole-suite runs in one session while {targeted} targeted run(s) "
+                   f"exist for this issue"
+                   + _waste_note(known, len(durations) - len(known)))
+        end = max(_call_span(call) for call in calls)
+        pointer(session, "unnecessary_full_suite", summary, calls[0].get("line") or 1,
+                {**extra, "line_end": end,
+                 "prefix_sha256": prefix_sha256(session["path"], end)})
+
+
+def _waste(turns, durations, unknown):
+    """`measured_waste` only when every call in the slice stated its own duration.
+
+    A partial sum would read as the slice's total, so a slice with one unmeasured call carries no
+    `measured_waste` at all and says so in its summary; the analyst then times it, which the report
+    validator requires to be marked `source: "slice"`.
+    """
+    if not durations or unknown:
+        return None
+    return {"turns": turns, "wall_seconds": round(sum(durations), 3)}
+
+
+def _waste_note(durations, unknown):
+    if durations and not unknown:
+        return ""
+    if not durations:
+        return f"; wall_seconds unknown: none of {unknown} call(s) recorded a paired result"
+    return f"; wall_seconds unknown: {unknown} call(s) recorded no paired result"
 
 
 def _inter_session_gaps(sessions, threshold, pointer):
@@ -744,7 +1052,8 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
     if gap := _coverage_gap(coverage, issue_closed_at):
         gaps.append(gap)
     tokens = _token_groups(included)
-    blind = _blind_rules(included)
+    orientation = orientation_index(worktree)
+    blind = _blind_rules(included, orientation)
     verdict = _verdict(included, gaps, excluded)
     return {
         "schema_version": SCHEMA_VERSION,
@@ -759,6 +1068,10 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
             "discovered": discovered,
             "blind_rules": blind,
             "git_coverage": coverage,
+            # What the search rule could see: the symbol index the worktree carries, or why it could
+            # not be read. Kept beside the gaps so a report can state the rule's actual reach.
+            "orientation_index": {"path": orientation["path"], "status": orientation["status"],
+                                  "symbols": len(orientation["symbols"])},
             "sessions": [{"agent": s["agent"], "session_id": s.get("session_id"),
                           "thread_source": s.get("thread_source"), "path": s["path"],
                           "sha256": s.get("sha256"), "bytes": s.get("bytes"),
@@ -768,7 +1081,7 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
         "summary_metrics": _summary(included),
         "token_usage_groups": tokens,
         "sessions": [_public_session(session) for session in included],
-        "anomaly_pointers": anomaly_pointers(included, thresholds),
+        "anomaly_pointers": anomaly_pointers(included, thresholds, orientation),
     }
 
 FIELDS = ("total_tokens", "input", "cached_input", "output", "reasoning")
@@ -777,22 +1090,43 @@ FIELDS = ("total_tokens", "input", "cached_input", "output", "reasoning")
 FAILURE_RULES = ("consecutive_tool_error", "repeated_failing_test")
 
 
-def _blind_rules(sessions):
+def _blind_rules(sessions, orientation=None):
     """Rules that cannot fire because tool verdicts or attributable output text are absent.
 
     A blank error section is ambiguous between "nothing failed" and "nothing was readable"; this is
-    what tells them apart, without pretending the session is defective."""
+    what tells them apart, without pretending the session is defective.
+    """
     blind = []
     for session in sessions:
         coverage = session.get("exit_code_coverage") or {}
         if session["agent"] == "agy" and coverage.get("results"):
+            # This adapter stores no per-call output text, so every rule that reads a diagnostic the
+            # tool printed is blind here, not just the glob marker.
             blind.append({"agent": session["agent"], "session_id": session.get("session_id"),
-                          "rules": ["silent_check_skipped"], "results": coverage.get("results"),
+                          "rules": ["silent_check_skipped", *MARKER_RULES],
+                          "results": coverage.get("results"),
                           "reason": "no per-call tool output text"})
         if coverage.get("results") and not coverage.get("with_verdict"):
             blind.append({"agent": session["agent"], "session_id": session.get("session_id"),
                           "rules": list(FAILURE_RULES), "results": coverage["results"],
                           "reason": "tool results state no exit code"})
+        if orientation is not None and orientation.get("status") != "ok":
+            # The rule reads the worktree's generated index; without one it cannot fire at all, and
+            # that is a capability limit rather than a session with no blind searches.
+            blind.append({"agent": session["agent"], "session_id": session.get("session_id"),
+                          "rules": ["blind_symbol_search"],
+                          "reason": f"{orientation.get('path')} is {orientation.get('status')}"})
+        else:
+            searches = [call for call in session.get("tool_calls") or []
+                        if call.get("kind") == "search"]
+            unannotated = [call for call in searches if not call.get("search_terms")]
+            if unannotated:
+                # One call whose pattern could not be read is enough to hide a blind search, so the
+                # count is reported rather than "some searches had a pattern".
+                blind.append({"agent": session["agent"], "session_id": session.get("session_id"),
+                              "rules": ["blind_symbol_search"], "results": len(unannotated),
+                              "reason": f"{len(unannotated)} of {len(searches)} search call(s) "
+                                        "state no pattern argument"})
     return sorted(blind, key=lambda item: (item["agent"], item["session_id"] or ""))
 
 
@@ -872,11 +1206,45 @@ def _summary(sessions):
         "calls_before_first_edit_max": max(first_edit) if first_edit else None,
         "agents_involved": sorted({session["agent"] for session in sessions}),
         "subagent_sessions": sum(1 for session in sessions if session.get("thread_source") == "subagent"),
+        # Test cost has two axes the analyst compares separately: how many runs of each scope, and
+        # how much wall time they took. A duration sum is reported only for calls whose paired result
+        # record was found; the rest is counted, never added as 0.
+        "test_scope": _test_scope(sessions),
         # A turn is not one unit across adapters (see `session_adapters.TURN_SEMANTICS`): count and
         # duration are comparable inside one agent only, and this is the field that says so.
         "turn_semantics_by_agent": {agent: TURN_SEMANTICS.get(agent)
                                     for agent in sorted({session["agent"] for session in sessions})},
     }
+
+
+def _test_scope(sessions):
+    counts = {FULL_SCOPE: 0, TARGETED_SCOPE: 0}
+    unknown = 0
+    seconds = {FULL_SCOPE: 0.0, TARGETED_SCOPE: 0.0}
+    measured = {FULL_SCOPE: 0, TARGETED_SCOPE: 0}
+    unmeasured = 0
+    for session in sessions:
+        for call in session.get("tool_calls") or []:
+            if call.get("kind") != "test":
+                continue
+            scope = call.get("test_scope")
+            if scope not in counts:
+                unknown += 1
+                continue
+            counts[scope] += 1
+            duration = _call_seconds(call)
+            if duration is None:
+                unmeasured += 1
+            else:
+                seconds[scope] += duration
+                measured[scope] += 1
+    return {"full": counts[FULL_SCOPE], "targeted": counts[TARGETED_SCOPE], "unknown": unknown,
+            # `None`, not 0, when no call of that scope stated its duration: "nobody measured it"
+            # and "it took no time" are different claims.
+            "full_wall_seconds": round(seconds[FULL_SCOPE], 3) if measured[FULL_SCOPE] else None,
+            "targeted_wall_seconds": (round(seconds[TARGETED_SCOPE], 3)
+                                      if measured[TARGETED_SCOPE] else None),
+            "calls_without_duration": unmeasured}
 
 
 def _public_session(session):
@@ -967,6 +1335,12 @@ def main(argv=None):
               f"turns: {summary['total_turns']}")
         print("kinds: " + ", ".join(f"{k}={v}" for k, v in summary["canonical_tool_calls"].items()))
         print(f"git coverage: {_coverage_text(coverage)}")
+        print(f"orientation index: {facts['completeness']['orientation_index']['path']} "
+              f"({facts['completeness']['orientation_index']['status']}, "
+              f"{facts['completeness']['orientation_index']['symbols']} symbols)")
+        scope = summary["test_scope"]
+        print(f"test scope: full={scope['full']} targeted={scope['targeted']} "
+              f"unknown={scope['unknown']}")
         for gap in facts["completeness"]["gaps"]:
             print(f"gap: {gap.get('agent')} {gap.get('kind')} line={gap.get('line')}")
         for pointer in facts["anomaly_pointers"]:
