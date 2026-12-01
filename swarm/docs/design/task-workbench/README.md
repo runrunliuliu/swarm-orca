@@ -4,7 +4,7 @@
 **P1c（版面收口：内容感知双列 / facts 通栏 / 历史去重）已评审并给出设计稿，未实现**（§7.13）；
 **P3（列表主轴）未开始**；**P4 的 `taskRecords` 数据面已落地**（issue #36，见 §8.10），
 动作层与 M2a 存储兼容验证未做；
-**§7.14（复盘报告面）是方案设计稿，未实现、未新增 RPC**。
+**§7.14（复盘报告面）的只读 IPC 已实现（issue #123），面组件、i18n 与 fixture 未实现；该面未新增 RPC**。
 调研基线：本仓库的 `orca/` 层（upstream `v1.4.219` 快照，见 `orca/upstream.json`、`orca/UPSTREAM.md`）。
 文中 `orca/...` 路径均相对本仓库根目录。
 核对日：2026-11-26（新增 §7.13 版面评审与设计稿；上一次 2026-11-18 重核 P1a/P1b/真实 `Orca` tab 与
@@ -1493,7 +1493,7 @@ true` 但 `status: null`（这个 host 上 Trae 不发布 turn 状态）。
 - 设计稿是 HTML/CSS 渲染，不经过 live store / selector / RPC / 持久化；它证明不了真实数据、真实 agent 或真机交互。
 - 实施后需要重新跑 `run.mjs --all` 并补一张生产组件渲染图（`impl-*`）；设计稿不能替代它。
 
-### 7.14 复盘报告面：把 `issue-retrospective` 的结果放进来（2026-12-01，设计稿，未实现）
+### 7.14 复盘报告面：把 `issue-retrospective` 的结果放进来（2026-12-01 设计稿；issue #123 已实现只读 IPC）
 
 `issue-retrospective` 已经能产出 `report.json` / `report.md`，并把每次尝试登记到
 `<archive root>/retrospective-index.jsonl`（设计见 [issue-retrospective](../issue-retrospective.md) §7.4）。
@@ -1527,6 +1527,34 @@ B 不采用的原因：`taskRecords` 的权威写者是 main 进程的 Store（�
 
 archive root 是私有部署配置，不是仓库内容：未配置时按 §7.5 的既有规矩印 `未启用` + 一句原因 +
 `设置` 动作，不静默隐藏（隐藏会让“没配置”和“没跑过”长得一样）。
+
+**落地（issue #123，只读 IPC 与四态；面组件仍属下一个 issue）**：
+
+- 通道 `taskWorkbench:retrospective`，preload 面为 `window.api.taskWorkbench.retrospective()`；
+  参数是 `{issue?}` / `{worktree?}` 二选一或同给（issue 只按编号匹配，worktree 接受完整
+  `<repoId>::<path>` 或裸绝对路径，与 `retrospective_index._matches` 同一条规则）。未给任何键返回
+  `invalid`，不是四态之一。
+- archive root 与事件证据归档同一种部署输入：环境变量 `ORCA_RETROSPECTIVE_ARCHIVE_ROOT`
+  （对照 `ORCA_INCIDENT_ARCHIVE_ROOT`）。未设置返回 `disabled` + 原因句，**不**返回 `unknown`；
+  设置了但索引读不出来返回 `unverified (index_unreadable)`，也不冒充“无人声明”。
+- 落点：`orca/src/main/task-workbench/retrospective-index-rows.ts`（读索引、逐行编号、键匹配）、
+  `retrospective-report-verify.ts`（重算 sha256、只在两份文件都匹配时解析 `report.json`）、
+  `retrospective-archive.ts`（四态与 `answer` 句）、`orca/src/main/ipc/task-workbench-retrospective.ts`
+  （通道）、`orca/src/shared/task-workbench-retrospective-types.ts`（契约）。
+- 语义逐条复刻 `retrospective_index.reports`：`state` 四态、`skipped: [{line, reason}]` 保留行号、
+  `tail_incomplete`、`recorded*`（索引行自述，含身份与时间）与验证结果分字段携带。索引里的 digest
+  **只用于比对**；`partial` 的 gaps 与 findings 计数取自已验证的 `report.json`，`mismatch` /
+  `unreadable` 行不返回文档、gaps 与计数（不把改动后的字节当成新摘要）。
+- 唯一比 Python 窄的地方：行记录的 `path` 若解析到 archive root 之外，按 `unreadable`
+  （`report_path_outside_root`）处理且不读该路径——`record()` 写不出这种行，状态词表不变。
+- 未落地（下一个 issue）：面组件、六语文案、`run.mjs --all` fixture、§7.14.3 那一行里的 `设置`
+  动作，以及本节 §7.14.6 列的 `task-workbench-retrospective.ts` 渲染层投影。当前 archive root 只有
+  部署环境变量这一个来源，`Settings` 里没有可写字段——`设置` 若要做，得先决定它写哪里。渲染层目前拿到的就是索引行 + 已验证的
+  `report.json`（`document`）与由它量出的 `completeness` / `findings`；字段到 UI 的映射（§7.14.4）
+  随面组件一起做，避免现在写一个没有消费方的纯函数。
+- 已验证（issue #123）：`vitest` 定向 2 个文件 22 个用例（四态、`mismatch`、`unreadable`、坏行行号、
+  torn tail、越界路径、只读性、未配置 = `disabled`）；`tsc` 的 node 与 web 两个 project 均 exit 0；
+  `check:code-quality:changed` 0 新增告警。没有真机 UI、没有远程主机读取。
 
 #### 7.14.3 四态与禁用条件（与 §7.5 同构，禁止假 0）
 
