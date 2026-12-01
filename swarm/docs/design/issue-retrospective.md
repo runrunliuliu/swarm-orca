@@ -534,13 +534,14 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 - **“没查”不等于“查过是干净的”**：`self_contamination` 只对路径作断言（`verified_absent`）；被采纳会话的
   `parent_thread_id` 不在 facts 里时记在 `ancestry_unverified`（无法追溯来历，不猜），会话没有任何工作区元数据时
   `verified_absent` 保持 `null`。
-- **不可用不是可分析**：`unavailable` 有四个入口，回执的 `reason` 分开写：facts 提取抛错（不写任何目录）、
+- **不可用不是可分析**：`unavailable` 有五个入口，回执的 `reason` 分开写：facts 提取抛错（不写任何目录）、
   运维工作区会话被检出（不写 facts）、facts 的 `verdict` 已是 `unavailable`（写尝试目录作为证据，仍非 0）、
-  写盘失败（目录已存在，`partial: true`）。
+  写盘失败（目录已存在，`partial: true`）、**索引有一行读不懂**（`retrospective_index_unusable`：不建尝试目录、
+  不授权乙段，只重写候选清单快照）。
 - **只写两处**：`<archive>/<issue>-<UTC stamp>/`（`issue-facts.json` + `attempt.json`；重名加 `-2` 后缀）
   与 `<archive>/retrospective-candidates.json`（每轮覆盖的候选清单与决策记录）。新摘要只写进新目录；同一摘要
   指向既有目录时不写（见上）——所以“目录只属于一组事实”，而不是“每次运行一个目录”。唯一的例外是索引不可读：
-  那本轮根本不产出候选（`unavailable`），既不复用也不新建。`attempt.json` 是这次尝试
+  那本轮根本不产出候选（`unavailable`），既不复用也不新建，只留下候选清单快照作为回执。`attempt.json` 是这次尝试
   的证据，不是登记：没有 `report.json` 就不会有索引行。
 - **不自己调度**：没有 cron、没有 RPC、没有网络，也不会 `worktree archive`、开/关 issue、写 profile-state。
 
