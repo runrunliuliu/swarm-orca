@@ -18,6 +18,7 @@ import { folderWorkspacesApi } from './api/folder-workspaces-bridge'
 import { sparsePresetsApi } from './api/sparse-presets-bridge'
 import { worktreesApi } from './api/worktrees-bridge'
 import { taskRecordsApi } from './api/task-records-bridge'
+import { taskWorkbenchApi } from './api/task-workbench-bridge'
 import { workspaceCleanupApi } from './api/workspace-cleanup-bridge'
 import { workspaceSpaceApi } from './api/workspace-space-bridge'
 import { workspacePortsApi } from './api/workspace-ports-bridge'
@@ -115,6 +116,7 @@ const api = {
   sparsePresets: sparsePresetsApi,
   worktrees: worktreesApi,
   taskRecords: taskRecordsApi,
+  taskWorkbench: taskWorkbenchApi,
   workspaceCleanup: workspaceCleanupApi,
   workspaceSpace: workspaceSpaceApi,
   workspacePorts: workspacePortsApi,

@@ -13,6 +13,7 @@ import { setWorktreeCatalogRemoteClientNotifier } from '../ipc/watched-worktree-
 import { registerWorktreeHandlers } from '../ipc/worktrees'
 import { registerWorkspaceCleanupHandlers } from '../ipc/workspace-cleanup'
 import { registerTaskRecordHandlers } from '../ipc/task-records'
+import { registerTaskWorkbenchRetrospectiveHandlers } from '../ipc/task-workbench-retrospective'
 import {
   registerPtyHandlers,
   type CodexHomePtySpawnedLifecycleArgs,
@@ -86,6 +87,7 @@ export function attachMainWindowServices(
   startFolderRepoGitUpgradeWatch(store, mainWindow)
   registerWorkspaceCleanupHandlers(store)
   registerTaskRecordHandlers(store)
+  registerTaskWorkbenchRetrospectiveHandlers()
   registerPtyHandlers(
     mainWindow,
     runtime,
