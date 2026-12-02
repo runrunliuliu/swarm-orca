@@ -1,0 +1,340 @@
+# Native Board (`orchestration.board.v1`) — backend contract
+
+A **Native Board** is a Run-scoped, pull-only message board stored inside the orchestration SQLite
+database. A Run gets one only if the start grant it was created under approved a Board
+configuration; the configuration is written once, with the Run, and never changes. Workers that are
+members of that Run can post findings, list titles and read single posts; the Run owner and the
+control plane can inspect, export and close it.
+
+This document covers the backend that exists today: storage, admission, authorization, RPC methods,
+receipts, quotas and the evidence behind them. It is **not** a description of a peer launch path, a
+CLI or a UI — none of those ship with this backend (see [What this does not do](#what-this-does-not-do)).
+
+Contract source: frozen decision record §4, §5 and §10, and the parent design §3.2–§3.4, both under
+`swarm/docs/design/`. Where the record left a corner under-specified, the implementation-time
+clarification is recorded in `swarm/docs/design/peer-swarm-m0-decisions.md` §14 rather than decided
+silently here.
+
+## What it is
+
+- **Run-scoped.** Every table, query, refusal and snapshot is keyed by `run_id`. There is no
+  cross-Run read, and a caller whose live identity belongs to another Run is refused rather than
+  silently treated as an observer (`src/main/runtime/orchestration/db/board/board-member.ts`).
+- **Pull-only.** Nothing is pushed: a post never wakes a Worker, never writes to a pane and never
+  produces model input. Board methods are ordinary RPC calls in the existing orchestration surface
+  (`src/main/runtime/rpc/methods/orchestration/board/`).
+- **Backend only.** No CLI verb, no renderer view and no event is emitted by this layer.
+- **Off by default.** An ordinary or strict Run has no Board rows at all, so a Board call on it ends
+  in `board_disabled` (the owner methods check authority first). A Run's Board exists only when an
+  approved grant carried `boardEnabled: true`.
+
+## Capability
+
+`orchestration.board.v1` (`ORCHESTRATION_BOARD_RUNTIME_CAPABILITY`,
+`src/shared/protocol-version.ts`) is advertised through the single `RUNTIME_CAPABILITIES` list, which
+`status.get` publishes. Desktop and headless share one `OrcaRuntimeService`, so one list covers both
+entry points; a runtime that does not advertise the capability may still answer
+`method_not_found`, which a client cannot distinguish from "this Run has no Board" — so a client must
+check the capability before offering any Board command or view. Missing capability is never an empty
+Board.
+
+The capability is a **negotiation signal, not a permission boundary**: the control-plane bearer is
+readable across the same UID (see [Authorization](#authorization)).
+
+## Grant and Run configuration
+
+### Grant fields
+
+The grant carries an optional, **both-or-neither** pair on `startGrantObjectSchema`
+(`src/main/runtime/orchestration/start-grant-policy.ts`):
+
+```jsonc
+{
+  "boardConfig": {
+    "schemaVersion": 1,
+    "boardEnabled": false,
+    "membershipPolicy": "fixed_roster_v1",
+    "quotas": {/* the fourteen values below */}
+  },
+  "boardConfigHash": "<sha256 of hashCanonical(boardConfig)>"
+}
+```
+
+- **Optional, not required.** A required field would make every stored grant unreadable: `readStartGrant`
+  parses the whole record strictly, and a parse failure is `start_grant_invalid_record`, not "no grant".
+  A historical grant therefore stays readable, stays `boardConfig: null` on `start-grant-show`, and
+  still creates an ordinary Board-off Run.
+- **No server-side default.** Every quota is a `z.literal` of the frozen constant, both objects are
+  `.strict()` (`src/main/runtime/orchestration/board-config.ts`). A missing quota, a different number
+  and an unknown key are all refused; the server never fills a value in.
+- **One canonicalizer.** `boardConfigHashOf` is `hashCanonical` and nothing else, so key order cannot
+  change the hash and a client cannot present a different field set that still hashes.
+- **Both-or-neither is checked twice**, deliberately: as a zod issue on a submitted record
+  (`superRefine`, field-level message) and as a record-level refusal when a stored grant is read
+  (`assertBoardConfigPair`). A one-sided pair, an unparseable configuration or a hash that is not the
+  hash of its own configuration is `start_grant_board_config_invalid` — never a silent downgrade to
+  Board off.
+- **`boardEnabled` is part of the configuration**, so a Board-off Peer Run is described by a grant that
+  carries a configuration too; "no field" means "not a Peer grant".
+
+### Quotas (frozen, fourteen values)
+
+| Field                           | Value     | Bounds                                                       |
+| ------------------------------- | --------- | ------------------------------------------------------------ |
+| `titleMaxBytes`                 | 200       | one post title, trimmed, UTF-8                               |
+| `bodyMaxBytes`                  | 32768     | one post body, UTF-8                                         |
+| `maxTags`                       | 8         | unique tags per post                                         |
+| `tagMaxBytes`                   | 32        | one tag, UTF-8                                               |
+| `maxPosts`                      | 4096      | posts per Run                                                |
+| `maxBodyBytesTotal`             | 134217728 | total body bytes per Run (128 MiB)                           |
+| `maxAccessRows`                 | 100000    | audit rows per Run                                           |
+| `maxAccessBytes`                | 67108864  | audit storage per Run (64 MiB)                               |
+| `maxAccessRowBytes`             | 16384     | stored metadata of one audit row                             |
+| `maxPostsPerWorkerPerWindow`    | 10        | posts per member Dispatch per window                         |
+| `maxAccessesPerWorkerPerWindow` | 120       | list/read per member Dispatch per window                     |
+| `rateWindowSeconds`             | 60        | the rate window                                              |
+| `listDefaultLimit`              | 50        | page size when the caller asks for none                      |
+| `listMaxLimit`                  | 200       | page size ceiling (a larger request is clamped, not refused) |
+
+### Order inside `run-create`
+
+`admitStartGrant` (`src/main/runtime/orchestration/db/runs/run-create.ts`) runs inside the same
+`BEGIN IMMEDIATE` that inserts the Run, and every refusal happens before the first write:
+
+1. grant exists (`start_grant_unknown`), 2. not revoked (`start_grant_revoked`), 3. not expired
+   (`start_grant_expired`), 4. objective hash matches (`start_grant_objective_mismatch`), 5. the Board
+   pair is self-consistent (`start_grant_board_config_invalid`), 6. already bound: the caller differs
+   (`start_grant_already_bound`) or the persisted configuration differs
+   (`start_grant_board_config_mismatch`).
+
+A refused create writes nothing — no Run, no configuration, no Board row.
+
+### The Run's configuration is immutable
+
+`writeRunBoardConfig` (`src/main/runtime/orchestration/db/board/run-board-config.ts`) writes the
+immutable receipt row and the mutable counter row together, in the caller's transaction, and
+materialises the fourteen quota columns. `readRunBoardConfig` re-parses the receipt, re-hashes it
+against `config_hash`, requires the counter row to exist and requires its quota columns to equal the
+receipt; any disagreement is `start_grant_board_config_invalid`, never "Board off". Grant and Run
+receipts report `boardEnabled` and `boardConfigHash` from that read.
+
+## Storage (schema version 45)
+
+One additive migration into the existing orchestration database: `BOARD_SCHEMA_SQL`
+(`src/main/runtime/orchestration/db/schema/board-schema.ts`) is executed for a new database
+(`db/orchestration-db.ts`) and by `db/schema/migrate.ts` for an existing one, with
+`SCHEMA_VERSION = 45` in `db/contract-constants.ts`. All statements are `IF NOT EXISTS`.
+
+| Table                                    | Shape                                                                                                                                                                                                                   | Invariants                                                                                                                                         |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `orchestration_board_configs`            | `run_id` PK/FK → `runs(id)`, `config_hash`, `receipt`, `created_at`                                                                                                                                                     | Immutable: UPDATE and DELETE abort. Written once, with the Run.                                                                                    |
+| `orchestration_boards`                   | `run_id` PK/FK → `orchestration_board_configs(run_id)`, `closed_at`, `revision`, `next_post_seq`, `next_access_seq`, `post_count`, `body_bytes_total`, `access_count`, `access_bytes_total`, the fourteen quota columns | **The only mutable row.** Counters and `closed_at` move; the quota columns are compared against the immutable receipt on every configuration read. |
+| `orchestration_board_posts`              | `post_id` PK, `run_id` FK, per-Run `seq`, `author_dispatch_id`, `author_terminal_id`, `title`, `body`, `tags_json`, `body_bytes`, `created_at`                                                                          | `UNIQUE (run_id, seq)` and `UNIQUE (run_id, post_id)`; append-only (UPDATE/DELETE abort).                                                          |
+| `orchestration_board_accesses`           | `access_id` PK, `run_id` FK, per-Run `seq`, `reader_dispatch_id`, `reader_terminal_id`, `operation` (`list`/`read`), `query_json`, `returned_ids_json`, `response_descriptor_json`, `response_bytes`, `created_at`      | `UNIQUE (run_id, seq)`; append-only; never stores a body or a returned page.                                                                       |
+| `orchestration_board_member_revocations` | `(run_id, dispatch_id)` PK, `revoked_at`, `authority_json`, `reason`                                                                                                                                                    | Append-only; a second revoke is a no-op, not a rewrite. No reinstatement path.                                                                     |
+
+Two consequences of the schema, stated because they are not trigger-protected:
+
+- `orchestration_boards` carries the counters the store must update, so a blanket UPDATE trigger would
+  break it. Its quota columns are protected by read-back against the immutable receipt, not by a
+  trigger.
+- Deleting the `orchestration_boards` row is not prevented by the schema. It is refused indirectly for
+  readers, because the configuration row cannot be deleted and a counter row without its receipt is
+  invisible to `assertBoardEnabled`; a reader that already loaded the configuration would not notice.
+
+The version-skew probe (`orchestration/orchestration-schema-version-skew.ts`) carries one v45 column
+per table, so a database that lacks them is classified by the version it actually has instead of being
+read as an old one.
+
+## Authorization
+
+One shared predicate decides the caller's role (`db/board/board-member.ts`, `resolveBoardCaller`);
+nothing else in the layer re-implements it.
+
+| Role         | Definition                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Member**   | A Dispatch of _this_ Run whose `status` is `pending`/`dispatched` and whose recorded identity equals the caller's **live** authority: `assignee_handle`, `assignee_pane_key`, `launch_token_hash`, `process_incarnation`, `host_scope`. The comparison is `dispatchLiveIdentityMatches` (`src/main/runtime/rpc/strict-coordinator-authority.ts`), the same function the strict-Coordinator fence uses. A controller pane is never a member. |
+| **Observer** | No active-member evidence for this Run: the control plane (desktop main process / orcad RPC) not carrying member proof. `assertObserver` refuses a member that tries to take this role.                                                                                                                                                                                                                                                     |
+| **Owner**    | The pinned strict Coordinator of the Run (`assertStrictCoordinator`) **and** the coordinator the Run is bound to (`runsBoundToCoordinator`), compared by pane/session key rather than by a re-mintable handle.                                                                                                                                                                                                                              |
+
+Refusal order: `board_disabled` first (no readable enabled Board), then `board_run_mismatch` when the
+same live identity is an active Dispatch of another Run, then `board_member_revoked` when a matched
+member has a revocation row.
+
+| Method                                | Member                              | Owner                               | Observer                                                                                           |
+| ------------------------------------- | ----------------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `boardPost`, `boardList`, `boardRead` | allowed                             | refused (`board_observer_required`) | refused (`board_observer_required`)                                                                |
+| `boardInspect`, `boardExport`         | refused (`board_observer_required`) | allowed                             | allowed                                                                                            |
+| `boardClose`, `boardRevokeMember`     | refused (strict fence)              | allowed                             | refused (`board_owner_required` on an ordinary Run; `strict_coordinator_required` on a strict Run) |
+
+**Same-UID discipline, not isolation.** The control-plane bearer is readable by every process of the
+UID, so a Worker can present the observer role by dropping its own member evidence. The record's own
+wording applies unchanged: 同 UID 纪律，不是权限隔离 — this is discipline, not an isolation boundary, and
+no report or view may describe it as one. A terminal whose Dispatch row is still active but which no longer has live
+authority resolves as an observer, not as an inherited member.
+
+**A controller or a human cannot post in v1.** Membership is Dispatch identity; the owner role has no
+write path into `boardPost`.
+
+## Methods
+
+Seven RPC methods, registered in `src/main/runtime/rpc/methods/orchestration.ts`, params in
+`src/shared/rpc-contract/orchestration-board-params.ts`. Params are **shape only** — every bound
+belongs to the Run's frozen configuration and is enforced by the store, so a bound violation stays
+`board_quota_exceeded` instead of becoming `invalid_argument`.
+
+| Method                            | Params                                                                                     | Returns                                                                                                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `orchestration.boardPost`         | `run`, `title`, exactly one of `body`/`bodyFile`, repeated `tag`, optional `from`          | `{ post, revision, postCount }`                                                                            |
+| `orchestration.boardList`         | `run`, `since`, `limit`, optional `tag`/`author`, optional `from`                          | `{ page: { posts, nextSince, hasMore, highWater }, revision, access: { accessId, accessSeq, operation } }` |
+| `orchestration.boardRead`         | `run`, `post`, optional `from`                                                             | `{ post, revision, access }`                                                                               |
+| `orchestration.boardInspect`      | `run`, `cursor`, `limit`, optional `post`, `accessCursor`, `accessLimit`, `tag`, `author`  | `{ counts, page, post?, accesses? }`                                                                       |
+| `orchestration.boardExport`       | `run`, `kind` (`posts`/`accesses`), `snapshot`, `cursor`, `limit`, optional `tag`/`author` | `{ snapshot, kind, posts, accesses, nextCursor, hasMore, counts, snapshotCounts }`                         |
+| `orchestration.boardClose`        | `run`                                                                                      | `{ closedAt, revision, changed }`                                                                          |
+| `orchestration.boardRevokeMember` | `run`, `dispatch`, `reason`                                                                | `{ revocation, revision, changed }`                                                                        |
+
+- **No CLI verb exists yet.** There is no `orca orchestration board-*` command; the CLI half is D3.
+- `boardInspect` and `boardExport` are not durable mutations: they are absent from
+  `ORCHESTRATION_MUTATION_METHODS` (`src/shared/orchestration-rpc-contract.ts`), create no access row
+  and write no receipt, so a polling UI can neither manufacture Worker reads nor consume the bounded
+  mutation ledger. `boardInspect`'s access page reuses the snapshot-bound export reader.
+- `boardClose` is **one-way**: a repeat answers `changed: false` with the same `closedAt` and does not
+  advance `revision`. Observer/export reads stay available on a closed Board; member writes and
+  audited member reads are refused.
+- `boardRevokeMember` is the **stop-grace fence**: the revocation row alone removes access, in the same
+  transaction as each admission, without reading Dispatch settlement and without calling any
+  stop/release path. It does not stop a process, release a slot or change a Dispatch.
+- `boardPost` accepts `bodyFile` **read on the runtime host** and bounded from `stat` before the read,
+  so an oversized file is refused instead of buffered. For a paired/remote client that path is the
+  client's, not the runtime's — the CLI must read the file and send `body` (D3).
+
+## Audit and receipts
+
+- **List and read are audited reads.** `boardList`/`boardRead` authorize, read, then append the access
+  row, and only then return the page: if the audit row cannot be written (`board_closed`,
+  `board_member_revoked`, quota, rate), no content leaves the handler.
+- **The stored descriptor references, never duplicates.** An access row stores the query, the returned
+  post ids, the response descriptor (schema version, cursor, `nextSince`, `hasMore`, high-water) and
+  `responseBytes` as a recorded fact. `maxAccessRowBytes`/`maxAccessBytes` measure the stored metadata,
+  so the audit budget is a **reference size**, not `reads × body size` — asserted by
+  `db/board/board-storage-growth.test.ts`.
+- **Receipts are written inside the store's transaction.** Every mutating export takes a
+  `recordReceipt` callback (`db/board/board-store.ts` header) invoked after the rows and before
+  `COMMIT`, so sequence allocation, quota check, append and receipt are one transaction and a throwing
+  recorder rolls all of it back. `boardPost`/`boardList`/`boardRead` require that channel: without a
+  durable request id they are refused `board_capability_missing` rather than served unaudited.
+- **A replay is a re-authorization plus a rebuild.** The executor keeps the store's descriptor receipt
+  instead of overwriting it with the returned page (`isDescriptorReceiptMutation`,
+  `src/shared/orchestration-rpc-contract.ts`), and re-invokes the handler so the page, cursor,
+  `nextSince`, `hasMore` and high-water are rebuilt from the immutable descriptor and the referenced
+  posts. Member, revocation, Run and closed state are re-checked first; a previous member cannot use a
+  cached receipt. No second access row is created and no quota is consumed.
+- **A missing referenced record is `board_replay_unavailable`**, never a re-run of the query. An absent
+  access row and another Run's access row are the same refusal, so the code is not an existence oracle.
+  A receipt of another kind, Run or operation is the same refusal.
+- **A pending receipt after a crash is `operation_unknown` and is never retried.** Board methods are not
+  in the resumable set (`rpc/orchestration-pending-receipt.ts`); a descriptor method that returned
+  content without recording its reference is refused `operation_unknown` and left `pending`, so a retry
+  cannot silently re-read.
+- An access row proves the server accepted an operation and prepared its response. It does not prove
+  delivery, comprehension or adoption.
+
+## Quotas, rate limits and snapshots
+
+- **Enforcement points.** Post bounds (title, body, tags) and the two Run-level post bounds are checked
+  in `db/board/board-admission.ts` before the sequence is allocated; the three access bounds are
+  checked independently so the refusal names the bound that actually failed. Every refusal leaves zero
+  rows.
+- **Per-worker rate window.** 10 posts and 120 list/read per 60 **server** seconds, computed from
+  `created_at` with `datetime('now')`; it is not reset by reconnecting and replays do not count. The
+  window is second-resolution, so its boundary is coarse by up to one second. The refusal carries
+  `retryAt`.
+- **Snapshot high-water.** The first export page mints a value, not a server-side cursor row: one read
+  transaction takes the post high-water (`next_post_seq`), access high-water, closed state and the
+  revocation high-water. Each later page re-presents the opaque reference
+  (`bsnap1.<hash>.<base64url descriptor>`, `db/board/board-snapshot.ts`), and pages inside
+  `seq <= highWater`.
+- **A later append is excluded by construction**, because the high-water was read before it and the
+  page filter is `seq > afterSeq AND seq <= highWater`. The reference binds the database **DDL**
+  generation (`PRAGMA schema_version`), which moves on a migration and not on a write.
+- **`board_snapshot_stale`** covers a malformed or edited reference, another Run's reference, a moved
+  database generation and a changed filter set. A client starts a new traversal; it never pages across
+  generations.
+- **A live export is interim, not final.** Only cutoff plus quiescence makes an export an archive
+  record; the method reports the snapshot it actually read (including `closedAt`) and leaves that label
+  to the caller.
+
+## Refusal codes
+
+Every code below is in `STRUCTURED_RUNTIME_PASSTHROUGH_CODES` (`src/main/runtime/rpc/errors.ts`), so a
+client receives the code and its data instead of `runtime_error` prose.
+
+| Code                       | Trigger                                                                                                                                                                                                                                                                   | What a client should do                                                                                                                                |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `board_disabled`           | The Run has no enabled Board: no configuration receipt with `boardEnabled: true`, no counter row, or an unreadable receipt.                                                                                                                                               | Stop. The Run shares nothing; there is no Board to fall back to.                                                                                       |
+| `board_run_mismatch`       | The caller's live identity is an active Dispatch of a **different** Run, or a named post is absent from / belongs to another Run (absent and foreign are the same refusal, on purpose).                                                                                   | Stop, and re-check which Run the caller belongs to. Never retry against the same `run`.                                                                |
+| `board_closed`             | The Board was closed.                                                                                                                                                                                                                                                     | Stop writing and stop audited member reads. Owner/observer inspection and export remain valid.                                                         |
+| `board_member_revoked`     | A revocation row fences this Dispatch, including during stop grace.                                                                                                                                                                                                       | Stop. A replay will refuse identically; there is nothing to recover.                                                                                   |
+| `board_quota_exceeded`     | A frozen bound was hit; `data.bound`/`limit`/`used`/`requested` name it.                                                                                                                                                                                                  | Stop writing that shape of content. No retention or cleanup exists yet, so the bound does not free up.                                                 |
+| `board_rate_limited`       | The per-worker window is full; `data.retryAt` and `data.windowSeconds` name the wait.                                                                                                                                                                                     | Wait until `data.retryAt`. Never retry in a loop.                                                                                                      |
+| `board_snapshot_stale`     | The reference is unusable, of another Run, of a moved generation, or presented with different filters.                                                                                                                                                                    | Restart the traversal: call again without `snapshot` to mint a new one.                                                                                |
+| `board_observer_required`  | Role and method disagree, in **either** direction: an observer/owner calling a member method, or a member calling an observer method. The message states the direction.                                                                                                   | Use the other method set. A controller or human cannot post: the member methods have no owner path.                                                    |
+| `board_replay_unavailable` | The stored access descriptor is absent, of another Run, of another operation, or a post it references is gone.                                                                                                                                                            | Do not retry the same request id; it cannot be rebuilt. Start a new read with a new request id.                                                        |
+| `board_capability_missing` | No `orchestration.board.v1` on this host (a client sees `method_not_found` instead), or a member method carried no durable request id, so its audit row could not be written in the same transaction.                                                                     | Check the capability before offering Board actions; when the refusal names the missing request id, retry with one. No content was returned either way. |
+| `board_owner_required`     | **Implementation-time addition** (record §14.1): the caller is neither the pinned strict owner nor the Run's bound coordinator on `boardClose`/`boardRevokeMember` of an ordinary Run. On a strict Run the existing pin refusal `strict_coordinator_required` still wins. | Act as the Run owner, or ask it.                                                                                                                       |
+
+`operation_unknown` is not a Board code: it is the native pending-receipt answer described under
+[Audit and receipts](#audit-and-receipts).
+
+## Evidence status
+
+**Deterministic (D-level) evidence only.** The tests below exercise the store, the authorization
+predicate and the RPC surface against temp databases and a stub runtime. They pass in small `vitest`
+batches (`--maxWorkers=2`): 14 files / 128 tests were re-run when this document was written, and the
+implementing Tasks' reports (`reports/t1-config.md`, `t2-store.md`, `t4-rpc.md` under
+`.swarm-run/issue-137/`) record the wider neighbouring runs.
+
+- Configuration, grant binding and Run create: `orchestration/board-config.test.ts`,
+  `orchestration/start-grant-policy.test.ts`, `db/runs/run-create-board-config.test.ts`,
+  `db/board/run-board-config.test.ts`, `rpc/methods/orchestration/runs/start-grant-create.test.ts`,
+  `rpc/methods/orchestration/runs/start-grant-mint.test.ts`.
+- Store, quotas, sequences, replay, snapshots, growth: `db/board/board-store.test.ts`,
+  `board-quota.test.ts`, `board-races.test.ts`, `board-replay.test.ts`, `board-storage-growth.test.ts`.
+- Caller predicate and RPC: `db/board/board-member.test.ts`,
+  `rpc/methods/orchestration/board/board-methods.test.ts`, `board-strict-admission.test.ts`,
+  `board-receipts.test.ts`, `board-capability.test.ts`, `rpc/orchestration-session-caller.test.ts`.
+
+**Not run, BLOCKED.** The M0 §10 matrix's **I** (isolated native integration) and **L** (real Agent /
+member runs) rows for the Board — two distinct Runs with real PTY identities, a real observer, two-Run
+observer isolation, native concurrent append/export — were not attempted. They need separate
+authorization and are recorded as `BLOCKED`, not as a pass. §11's native items are unchanged.
+
+Known gaps, from the implementing Tasks' reports:
+
+- **No retention or cleanup.** Nothing deletes posts, accesses or revocations, and the immutability
+  triggers would refuse it; a retention policy is out of scope here.
+- **No immutability trigger on the mutable Board row.** Its counters must be writable, and its deletion
+  is not prevented by the schema (see [Storage](#storage-schema-version-45)).
+- **`--body-file` is resolved on the runtime host**, so a paired client's path is not its own; D3 must
+  read the file and send `body`.
+- **No event emission yet.** `orchestration.board.updated` is a commit-time invalidation hint in the
+  design; this layer emits nothing, and the counters are the only projection.
+- **Two codes for one corruption.** A damaged configuration is `start_grant_board_config_invalid` where
+  the Run configuration is read, and `board_disabled` at Board admission (fail-closed, but not one
+  code).
+- The member predicate's runtime input is structural: the RPC layer obtains the proof
+  (`verifyOrchestrationCompatibilityCaller`) and the predicate is unit-tested against a stub, so that
+  it lines up with the real authority type is a type-level claim.
+
+## What this does not do
+
+- **No controller authority (N1).** There is no supported non-LLM controller launch/caller-proof route;
+  the Board's owner role reuses the existing pinned Coordinator, it does not extend it.
+- **No peer bridge (N2).** `orchestration.peerLaunch`/`peerStatus`/`peerStop` and
+  `orchestration.peer.v1` do not exist.
+- **No unattended deadline stop (N3).** A strict Run's Workers cannot be stopped after the coordinator's
+  identity is lost; do not describe any Board or deadline path as unattended.
+- **No CLI and no UI.** No `board-*` verb, no Runs/Board view, no remote event transport.
+- **No cross-Run scheduling.** One Run, one Board, one membership roster fixed at creation.
+- **No security boundary.** Membership, the observer split and the capability are same-UID discipline
+  over a readable bearer, not isolation.
