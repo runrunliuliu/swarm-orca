@@ -442,10 +442,9 @@ depend on an interactive shell profile.
 
 ## Upgrade
 
-`orca serve` never updates itself. In headless mode Orca wires up no auto-updater
-at all — the built-in updater only runs in the desktop GUI, and no paired mobile
-or web client can trigger it remotely. Upgrading is always a deliberate step:
-replace the AppImage and restart the service.
+Orca never updates itself — headless or desktop. There is no auto-updater to wire
+up, and no paired mobile or web client can install an update remotely. Upgrading is
+always a deliberate step: replace the AppImage and restart the service.
 
 Two facts make the persisted-state transition predictable:
 

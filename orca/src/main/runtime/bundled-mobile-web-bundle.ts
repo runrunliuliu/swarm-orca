@@ -34,8 +34,8 @@ export function getBundledMobileWebBundleRoot(): string | undefined {
   return roots.find((root) => existsSync(join(root, MANIFEST_FILENAME)))
 }
 
-// Why no invalidation: the bundle is immutable for the life of the install, and an auto-update
-// replaces it only by restarting the app, so a stale entry cannot outlive the process that read it.
+// Why no invalidation: the bundle is immutable for the life of the install, and installing a newer
+// release replaces it only by restarting the app, so a stale entry cannot outlive this process.
 // `undefined` means "not looked at yet", `null` means "looked, and this install has no bundle".
 let cachedBundle: BundledMobileWebBundle | null | undefined
 
