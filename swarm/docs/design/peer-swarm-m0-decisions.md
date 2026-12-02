@@ -1,7 +1,9 @@
 # M0 决策记录：Peer Swarm 控制器身份、Board 授权与执行契约（D1 / issue #136）
 
 > **状态：决策记录，已收敛接口，未实现、未部署、未 live 核验。** 设计基线是
-> [`peer-swarm-board.md` @ 927cdfa3](peer-swarm-board.md)（= 本文的父文档）。本文只回答该文档 §6
+> [`peer-swarm-board.md` @ 927cdfa3](peer-swarm-board.md)（= 本文的父文档）。本 D1 变更同时修正父文档
+> §4.2 的 deadline 句（从"guardian 调 worker-stop/release"改为"strict Run 无免 owner 停止路径，N3 前
+> BLOCKED"）；此后对父文档只增补状态行与指针，不再改正文契约。本文只回答该文档 §6
 > 「M0 decisions that must close」的五问、冻结 D2–D6 的交接接口，并把需要新增的原生能力单列为
 > N1/N2；它**不**授权创建 Run/终端、启动 Agent/评测、部署、重启、改权限、故障注入、合并或迁移。
 >
@@ -16,7 +18,7 @@
 | # | M0 问题 | 决策 | 状态 |
 | --- | --- | --- | --- |
 | 1 | 非 LLM 控制器能否取得并保持 caller proof？ | 现行受支持启动面**不能**；需要一个显式的 controller 启动角色与可恢复的授权记录 → **N1**。live 核验 BLOCKED。 | 冻结（N1 前置） |
-| 2 | scheduler/controller 死掉后谁按 deadline 停？ | 原生侧只有「终端守护进程 + 它的 systemd scope」，**没有** deadline 计时器。guardian 必须是独立受监督的主机进程，用 §7 的 operator 权限只做 stop/release。 | 冻结（部署前置） |
+| 2 | scheduler/controller 死掉后谁按 deadline 停？ | 原生侧只有「终端守护进程 + 它的 systemd scope」，**没有** deadline 计时器；且 granted（strict）Run 的 stop/release 需要 pinned coordinator 的 live proof，**不存在**独立主机 guardian 路由。截止兜底 = controller 活着时由它自己停；controller 死则 Run 永久 fenced，需 **N3**（原生 operator stop/release 权限）。 | 冻结（N3 前置；无人值守未宣称） |
 | 3 | 哪个 observer authority 能看/导出而 Worker 不能借它绕过审计？ | 「已验证 Run owner」或「持有控制面 bearer 且不携带本 Run 成员证据的调用者」；desktop 主进程与 orcad 必须走同一个判定；同 UID 不是安全边界。 | 冻结 |
 | 4 | composer → scheduler → 每 Run owner 的版本化 launch/status/stop 桥？ | 新增 `orchestration.peer.*`（`peerLaunch`/`peerStatus`/`peerStop`）+ `orchestration.peer.v1`；renderer 不携带任何凭据或终端句柄 → **N2**。 | 冻结（N2 前置） |
 | 5 | 无 issue 的 trial 用哪个归档 adapter？usage/transcript 在 release 前哪个窗口还能读？ | 复用同一个 `index.jsonl`，新增 `trial` 键与 `trial-<id>-<slug>` 命名；usage 只在 `settled → released` 之间可读，且当前只有配置的 provider adapter 覆盖。 | 冻结 |
@@ -93,8 +95,9 @@ D2/D3/D5 不被 N1/N2 阻塞，可按本文接口并行。本文不创建这些 
 - **不存在**一个既能给非 LLM 程序提供 caller proof、又被文档化/版本化、且在运行时重启后仍能
   继续承担 owner 动作的受支持路径。
 - 第三条路径"看起来能跑"，但它是内部 RPC 形状，且 **重启即永久失去 owner 身份**：`strict` 不
-  支持 rebind，`runRetireStrict` 只接受原始身份（§3）。后果不是一个可接受的降级，而是"Run 永远
-  无法退休"（worker 可 stop/release，但 retirement 永远拒绝），与父文档 §4.3 的证据链冲突。
+  支持 rebind，`runRetireStrict` 只接受原始身份（§3）。后果不是一个可接受的降级：owner 身份丢失后
+  stop/release/retire 全部永久拒绝（三者都要求 pinned coordinator 的 live proof，见 §3），Run 只能
+  按 §6.4 的人工 recovery 处理，与父文档 §4.3 的证据链冲突。
 - 因此 **Peer Runner 的控制器身份 = BLOCKED，直到 N1 交付**。不允许用 dummy Coordinator LLM、
   legacy Run、手填 `--from` 或复制 env 绕过。
 
@@ -123,19 +126,21 @@ N1 不包含：新的 Run 状态、新的 dispatch 状态、跨 Run 统一 owner
 | 动作 | 调用（CLI → RPC） | 权限/检查 | 效果 | 拒绝/未知 |
 | --- | --- | --- | --- | --- |
 | create | `orca orchestration run-create --strict-coordinator --grant <id> --objective <text>` → `orchestration.runCreateGranted` | `requireStrictTerminalCaller`（活的 native proof）；grant 必须在同一 `BEGIN IMMEDIATE` 内通过对象哈希、deadline、撤销、绑定检查（`orca/src/main/runtime/orchestration/db/runs/run-create.ts:47-105`）；已绑定时只允许"同 caller + 同 config"重放 | 写 `runs`（`consumer_generation=1`）、`strict_run_coordinators`（pin authority）、`start_grant_runs`（grant→run 1:1）；返回 `coordinatorPolicy: 'strict-v1'` 与 `effectsApplied` | `start_grant_unknown/revoked/expired/objective_mismatch/already_bound`；`strict_coordinator_required`（无 proof、rebind） |
-| dispatch | `orca orchestration worker-start --task <id>` → `orchestration.workerStart` | caller 必须是该 Run 当前绑定的 coordinator（`getCurrentRunForCoordinator`）+ `assertStrictCoordinator`；grant active dispatch 计数 `< maxWorkers`（`orca/src/main/runtime/orchestration/start-grant-spawn.ts:87-92`）；strict 拒绝 structured/federated（`.../worker/workers.ts:26-80`） | 创建 Worker 终端/dispatch，逐边写 receipt；返回 mode/dispatch id | `consumer_fenced`（不是该 Run 的 coordinator）、`start_grant_max_workers`（同一 grant）、`strict_coordinator_required`（结构化/远端 Worker） |
+| dispatch | `orca orchestration worker-start --task <id>` → `orchestration.workerStart` | caller 必须是该 Run 当前绑定的 coordinator（`getCurrentRunForCoordinator`）+ `assertStrictCoordinator`；grant active dispatch 计数 `< maxWorkers`（`orca/src/main/runtime/orchestration/start-grant-spawn.ts:87-92`）；strict 拒绝 structured/federated（`.../worker/workers.ts:26-80`） | 创建 Worker 终端/dispatch，逐边写 receipt；返回 mode/dispatch id | `consumer_fenced`（不是该 Run 的 coordinator）、`start_grant_worker_limit`（同一 grant）、`strict_coordinator_required`（结构化/远端 Worker） |
 | consume/ACK | `orca orchestration check --run <id>` → `orchestration.check` | caller-bound；Run owner 才能消费该 Run 邮箱；`inbox --pending` 只读窥视（`.../messaging/message-methods.ts:141-170`、`check-methods.ts:20-60`） | 投递并 ACK 生命周期消息；重复不重投 | `consumer_fenced`、`strict_coordinator_required`；未知=未消费，不推断为 idle |
-| stop | `orca orchestration worker-stop --dispatch <id>` → `orchestration.workerStop` | **没有** Run-owner 证明：只需控制面 bearer + dispatch id；settle 需要 `ptyKilled` 正证据（`.../worker/worker-stop.ts:17-25`、`:200-240`） | `beginWorkerStop` → 关闭终端 → `settleWorkerStop`；否则 `markWorkerStopUnknown` | `dispatch_not_found`；close 未证明退出 → `lastError` + 状态 `unknown`（不得记 stopped） |
+| stop | `orca orchestration worker-stop --dispatch <id>` → `orchestration.workerStop` | 该 dispatch 的 Run 若是 strict/granted（Peer Run 恒是），它是 `ORCHESTRATION_MUTATION_METHODS` 成员，经 `assertStrictCoordinatorRequest` → `assertStrictCoordinator` 要求 **pinned coordinator 的 live proof**（`orca/src/shared/orchestration-rpc-contract.ts:35-37`、`orca/src/main/runtime/rpc/strict-coordinator-request.ts:132-137`、`strict-coordinator-authority.ts:35-60`；`strict-coordinator.test.ts` 有"仅凭 dispatch id 被拒"的用例）；只有非 strict Run 才仅凭 bearer + dispatch id。settle 还需要 `ptyKilled` 正证据（`.../worker/worker-stop.ts:17-25`、`:200-240`） | `beginWorkerStop` → 关闭终端 → `settleWorkerStop`；否则 `markWorkerStopUnknown` | `strict_coordinator_required`（strict/granted Run 无 owner proof）；`dispatch_not_found`；close 未证明退出 → `lastError` + 状态 `unknown`（不得记 stopped） |
 | usage | `python3 swarm/worker_usage_preserve.py --cli ... --run --dispatch --binding --output` | dispatch 已 settled、资源 `owned`、`releaseState=not_requested`、匹配 binding、effective launch agent 必须是配置的 provider（今天为 `trae`） | 写一份不可变 usage receipt（`final:false`、`usage_imported:false`、`release_performed:false`）+ 明确 gap | 任一前置不成立即拒绝并**不写**；不是账单结论 |
-| release | `orca orchestration worker-release --dispatch <id>` → `orchestration.workerRelease` | 同样无 Run-owner 证明；retirement 之后被 fence 拒绝 | `requested → released/retained/unknown`；不删除 worktree、不改归档 | `retained` 带 reason + recovery；退休后 `strict_coordinator_required` |
+| release | `orca orchestration worker-release --dispatch <id>` → `orchestration.workerRelease` | 同样对 strict/granted Run 要求 pinned coordinator 的 live proof（同一 `assertStrictCoordinator`）；retirement 之后被 fence 拒绝 | `requested → released/retained/unknown`；不删除 worktree、不改归档 | `strict_coordinator_required`；`retained` 带 reason + recovery；退休后同样拒绝 |
 | retire | `orca orchestration run-retire-strict --run --generation --decision [--accept-residuals]` → `orchestration.runRetireStrict` | **只**原始 pinned 身份；要求 Tasks/Dispatches/gates settled、无 pending mutation receipt、terminal release 不是 `requested/releasing/unknown`（`.../runs/strict-run-retire.ts:113-230`） | 单事务写不可变 retirement receipt、解绑 owner、递增 consumer generation、fence 邮箱；`externalJobsVerified:false` | `strict_coordinator_required`；residual 需 `--accept-residuals "<reason>"`；退休后一切 mutation（含 worker-release）拒绝 |
 
 责任模块：strict authority/pin + Run create + grant 校验 + 生命周期（Orca，D2/D3 不新增 owner
 语义）；peer_Runner 只调用上表，不实现第二套身份。
 
-**必须记录的缺口（冻结）**：`workerStop`/`workerRelease`/`workerAbandon` 今天不检查 Run owner。
-这既是 §7 guardian 的合法入口，也是"同 UID 下 Worker 可停别人"的既有边界；Peer v1 不把它当
-安全边界，也不会用它替代 controller 的 owner 动作（Board 撤销/关闭仍需 owner）。
+**必须记录的边界（冻结）**：`workerStop`/`workerRelease`/`workerAbandon` 只在**非 strict** Run 上
+不检查 Run owner；Peer Run 由 `runCreateGranted` 写入 `strict_run_coordinators`
+（`strict-run-create.ts:55-66`、`run-create.ts:147-151`），所以这三个动作与 create/dispatch/retire
+一样要求 pinned coordinator 的 live proof，controller 身份丢失后永久拒绝。这不是可绕过的缺口，
+而是 §6.3 直接否决"独立主机 guardian 能兜底 stop/release"的原因。
 
 ## 4. D1-3 grant 的 `boardConfig` / `boardConfigHash` 扩展（问题 1 的授权面）
 
@@ -162,8 +167,13 @@ N1 不包含：新的 Run 状态、新的 dispatch 状态、跨 Run 统一 owner
 }
 ```
 
-- 规范化：`hashCanonical`（= `sha256(JSON.stringify(value))`，与 `objectiveHashOf` 同一实现），
-  **禁止**第二个规范化器；字段顺序由服务端重建对象决定，客户端不能自带"等价但不同字节"的配置。
+- 规范化：`hashCanonical` 先递归按键排序、丢弃 `undefined`，再 `sha256(JSON.stringify(...))`
+  （`orca/src/main/runtime/rpc/orchestration-mutation-receipt.ts:53-56,300-312`）；对字符串即
+  `sha256(JSON.stringify(value))`，`objectiveHashOf` 只覆盖字符串情形。**禁止**第二个规范化器；
+  键顺序由 `hashCanonical` 规范化，客户端不能自带不同字段集合或值的配置。
+- 字段集以本节 `boardConfig`（含 `schemaVersion`）为准；父文档 §3.1 写的
+  `{boardEnabled, membershipPolicy, quotas}` 是口语概括，是本节字段的子集，不得据此漏掉
+  `schemaVersion`。
 - 默认值必须**显式物化**：grant 里不出现"缺省 = 某值"的分支，服务端不补默认；缺字段就是拒绝。
 - `boardEnabled` 是配置的一部分（Board OFF 的 Peer 也要有 `boardConfig`），所以"没有字段"只能
   表示"非 Peer 的普通 grant"。
@@ -210,9 +220,10 @@ grant 立刻变成不可读记录。冻结的兼容表：
 ### 5.1 成员判定（server-side，冻结）
 
 - 成员 = 该 Run 下 `dispatch_contexts.status ∈ {pending, dispatched}` 的 dispatch，且其 assignee
-  的**活身份**与记录一致：`assignee_handle`、`assignee_pane_key`、
-  `assignee_orca_session_id`、`launch_token_hash`、`process_incarnation`、`host_scope` 全等
-  （复用 `assertStrictDispatchWorker` 的同一批字段，`strict-coordinator-authority.ts:119-150`）。
+  的**活身份**与记录一致：`assignee_handle`、`assignee_pane_key`、`launch_token_hash`、
+  `process_incarnation`、`host_scope` 全等（复用 `assertStrictDispatchWorker` 的同一批字段，
+  `strict-coordinator-authority.ts:119-144`；该函数不比较 `assignee_orca_session_id`，D2 若需要它
+  必须显式加断言）。
 - 客户端给的终端 id/`--from` 不参与成员判定；`boardRunMismatch` 在数据返回前判定。
 - 已 release/reuse 的终端不继承旧成员身份；dispatch settled 后成员资格即消失（revocation 只需
   处理"仍在 grace 内、dispatch 未 settle"的窗口）。
@@ -316,40 +327,43 @@ Board 的 native 计数。字段必须带 `source` 与 `observedAt`；缺失/过
   「Two long-lived processes」/「Service-restart survival」；服务侧 `swarm/deploy/orca-server/run`）。
 - 源码里没有 deadline 计时器、没有按 trial 的看门狗；`orchestration.runStop` 只停旧 coordinator
   loop（`.../gates/gates.ts:67`），与 strict Run 无关。
-- `worker-stop --dispatch` / `worker-release --dispatch` 是**已文档化的 CLI**，不需要 Run owner，
-  只需要控制面 bearer（`orca/src/cli/specs/orchestration-worker-specs.ts:82-110`）。
+- `worker-stop --dispatch` / `worker-release --dispatch` 是**已文档化的 CLI**，但**不是免 owner**：
+  对 strict/granted Run（Peer Run 恒是），二者经 `assertStrictCoordinatorRequest` →
+  `assertStrictCoordinator` 要求 pinned coordinator 的 live proof（§3 的 stop/release 行、
+  `strict-coordinator.test.ts` 的"仅凭 dispatch id 被拒"用例）。
 
-决策：
+决策（**不存在合法的独立主机 guardian 路由**）：
 
-- **合法 guardian = 独立受监督的主机计时器 + `swarm/peer_swarm/guardian.py`**，权限范围仅限
-  "journal 里登记的、属于本 trial Run 的 dispatch"：
-  1. 读 pinned journal（plan hash + 预声明 deadline + dispatch→Run 映射）；
-  2. 每个 dispatch 先用 `worker-show` 复核它确属本 trial 的 Run；
-  3. 调 `orca orchestration worker-stop --dispatch <id>`，再按计划调 `worker-release`；
-  4. **不得**调用 `run-retire-strict`、不得 `board-post/read/close/revoke`（owner-only）、不得发消息、
-     不得改 plan/journal 的既有记录。
-- 计时器的受支持形态：`systemd-run --user --unit=peer-trial-<id>-cutoff --on-active=<deadline>`；
-  它与 orcad 的 daemon scope 使用同一套宿主前置条件（PID1 是 systemd、user bus 可达、
-  `systemd-run` 在 PATH）。任一不满足 → **该路由不受支持**：只能"受监督地人工停"，不得声称
-  无人值守。
-- sunny-day 顺序仍是 controller 先做 `boardRevokeMember`/`boardClose` 与正常 stop；guardian 只在
-  "scheduler/controller 的 lease 过期"后作为兜底触发（reason 记录为 `guardian_backstop`），
-  避免双停竞态（`workerStop` 本身按 dispatch 合并）。
+- 一个独立的主机计时器进程不持有 controller 的 PTY 身份，因此**不能**在 controller 死后对 strict
+  Run 执行 stop/release。把它写成 guardian 会直接违反 §2.2/§3 的冻结事实。
+- **受支持**：controller 活着时由它自己按 deadline 做 `worker-stop`/`worker-release` 与 owner 动作
+  （Board 撤销/关闭、retire）；计时器最多向 controller 的 `run:<id>` 邮箱投递 intent（§8.2），
+  由 controller 执行，计时器本身不停任何东西。
+- **不受支持**：scheduler + controller 都死 → 没有 owner proof，Run 永久 fenced（与 §2.2 一致）；
+  daemon 死时的 scope 清理是进程组级 SIGTERM/SIGKILL，不是 trial 语义，也没有 usage/capture。
+- 要让 deadline 在 controller 死后仍无人值守生效，必须新增**原生 operator stop/release 权限
+  （N3）**：一个受审计、范围受限、可在没有 pinned coordinator 时 stop/release 指定 Run 的 dispatch
+  的路径，并显式拒绝 retire 与 Board owner 动作。N3 交付前，默认口径是"受监督运行"，不得宣称
+  无人值守 deadline。
+- 计时器（若部署方仍要）的形态是 `systemd-run --user --unit=peer-trial-<id>-cutoff
+  --on-active=<deadline>`，前置条件与 orcad daemon scope 相同（PID1 是 systemd、user bus 可达、
+  `systemd-run` 在 PATH）；任一不满足 → 该通知路由不受支持，只能人工受监督处理。
 
 ### 6.4 故障模型（冻结；未支持项不得宣称）
 
-| 故障 | guardian 能做什么 | 明确不宣称 |
+| 故障 | 今天能做什么 | 明确不宣称 |
 | --- | --- | --- |
-| scheduler 进程死，orcad/daemon/controller 都活 | 计时器仍触发；可由 controller 完成 cutoff；必要时 guardian 停 Worker | 不宣称"Board 一定已 fence"：撤销/关闭是 owner 动作，失败要作为 gap 记录 |
-| scheduler + controller 都死，orcad 活 | guardian 能 stop/release Worker（dispatch id + bearer） | **不能** revoke/close Board、**不能** retire Run（原始身份已失）→ Run 永久 fenced，必须人工按 recovery 流程处理 |
+| scheduler 进程死，orcad/daemon/controller 都活 | 计时器可向 controller 投递 cutoff intent，由 controller 完成 stop/release 与 owner 动作 | 不宣称"Board 一定已 fence"：撤销/关闭是 owner 动作，controller 不执行就要记为 gap |
+| scheduler + controller 都死，orcad 活 | **没有** stop/release 路由：无 owner proof，独立计时器停不了 strict Run 的 Worker | **不能** stop/release、**不能** revoke/close Board、**不能** retire Run（原始身份已失）→ Run 永久 fenced，必须人工按 recovery 流程处理；不得声称 guardian 能兜底 |
 | orcad 重启（daemon 存活） | PTY 存活；重启后 controller 的身份可恢复（N1 之后）；未恢复前 `unverifiable` | 不宣称"重启即恢复"：N1 的恢复断言未 live 验证前，只能报告未决资源 |
 | daemon 死 | scope 清理会给守护进程组 SIGTERM（5s 后 SIGKILL） | 不宣称"所有 Worker 都按 deadline 停"：这是进程组级清理，不是 trial 语义，也没有 usage/capture |
 | 主机掉电/内核 panic/user manager 死 | 无 | 完全未支持；重启后只能按 journal + native 读接口对账 |
 | 执行宿主网络/SSH 失联 | `unverifiable`（不是 `exited`） | 不宣称 exit，不释放槽、不重开 |
 | grant 过期/撤销 | 阻止新准入，不停已运行 Worker | 不把 grant 当 kill switch |
 
-**结论**：只有 §6.3 的计时器 + N1 的恢复路径在 A1 里被隔离故障验证之后，才可以对该故障集合
-宣称"无人值守 deadline 生效"。在此之前，默认口径是"受监督运行"。
+**结论**：strict Run 的无人值守 deadline 停靠在 N3（原生 operator stop/release 权限）交付并在 A1
+里被隔离故障验证之前**不支持**。今天只有"controller 活着时由 controller 自己停"这一条受支持；
+其余一律记 `unverifiable`/`BLOCKED`，默认口径是"受监督运行"。
 
 ## 7. D1-6 无 issue 归档 adapter 与 usage/transcript 存活窗口（问题 5）
 
@@ -429,9 +443,10 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
   `--from`。
 - `peerLaunch` 由 runtime 主进程/orcad 在宿主侧解析私有策略、创建受监督的 scheduler 进程；
   controller/worker 的 token 只存在于它们自己的 PTY env 与运行时授权记录里。
-- scheduler 只用控制面 bearer 做"读 + stop/release + 向 controller 的 `run:<id>` 邮箱发 intent"；
-  它**不**调用 owner-only 的 create/dispatch/retire。
-- intents 走既有 mailbox（`orchestration.send --to run:<id>`，operator 路径允许，见 §9.2），
+- scheduler 只用控制面 bearer 做"读 + 向 controller 的 `run:<id>` 邮箱发 intent"；它**不**做
+  stop/release（那需要 pinned coordinator 的 live proof，见 §3/§6.3），也**不**调用 owner-only 的
+  create/dispatch/retire。
+- intents 走既有 mailbox（`orchestration.send --to run:<id>`，operator→run 邮箱已由 `strict-coordinator.test.ts` 覆盖，见 §3 的 consume/ACK 行），
   schema 固定为 `peer-intent-v1`；Board 事件永不唤醒 Worker。
 - renderer 不获得 provider key、binding 路径或归档内容；只拿投影。
 
@@ -447,11 +462,13 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 | --- | --- | --- | --- | --- | --- |
 | **N1** | 原生 controller 终端身份：非 LLM 控制器的铸造、持久与恢复 | §2.3 全部；capability `orchestration.controller-launch.v1`；desktop+headless 双端；`runCreateStrict` 对本角色拒绝 | 无开发前置（本记录即契约） | D4、A1 | 不允许出现在 D4/D6 的 PR 里；Board/peer 方法不在本包 |
 | **N2** | 原生 Peer 桥：`orchestration.peer.*` 的 launch/status/stop 与受监督 scheduler 启动 | §8 全部；需求/响应 schema、capability、双端一致性、idempotency、拒绝码；`peerLaunch` 启动 scheduler 的受监督入口 | N1（controller 启动角色） | D6、A1 | 不实现 Board 存储/CLI（D2/D3）；不实现 Runner 逻辑（D4） |
+| **N3** | strict Run 的 operator stop/release 权限（截止兜底） | 一个受审计、范围受限、可在没有 pinned coordinator 时 stop/release 指定 Run 的 dispatch 的路径；显式拒绝 retire 与 Board owner 动作；desktop+headless 双端 | 无（可与 N1/N2 并行） | A1 的无人值守 deadline 声明、D4 的 guardian 验收 | 不实现 Board/Runner；不替代 controller 的正常 owner 动作 |
 
 不是原生依赖的项（不要建 N 包）：
 
-- **deadline guardian**：已文档化的 `worker-stop`/`worker-release` + systemd user timer 足够；
-  代码在 D4（Python）与部署侧，无新增 TypeScript authority。
+- **guardian 计时器与 journal**：`systemd-run --user` 计时器 + `swarm/peer_swarm/guardian.py` 的
+  通知/journal 逻辑属 D4（Python）与部署侧；但它**只能驱动活着的 controller**，真正停 strict Run
+  的权限是 N3，不是纯 Python 能补的。
 - **observer 路径**：desktop 主进程与 orcad 都已有控制面调用面，D2 只需实现共享判定（§5.4）。
 - **issue-less 归档**：纯 Python（§7.1），属 D4。
 
@@ -461,7 +478,7 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 | --- | --- | --- | --- |
 | D2 #137 | §4（grant/boardConfig/Run 配置/拒绝码）、§5.1（成员函数）、§5.2（撤销）、§5.3（轻量 receipt）、§5.5（快照）、§5.6（配额） | `orca/src/main/runtime/orchestration/**`、RPC/contract、迁移、vitest | 旧 grant 仍可读；config 哈希不一致拒绝；撤销并发准入；重放不重复写；快照分代；配额原子 |
 | D3 #138 | §5.4（observer 判定）、§5.7（事件/投影）、§3 的 `boardRevokeMember`/`boardClose` 权限 | CLI specs/handlers、capability、远端事件、双端 parity | inspect/export 不产生 access 行；成员调用 observer 被拒；无 Worker 唤醒；mixed-version 失败闭合 |
-| D4 #139 | §3 全表、§6.1/§6.2、§6.3/§6.4、§7.1/§7.2、§8.2（intent 走 mailbox） | `swarm/peer_swarm/**`、Python 测试、entry-paths/README 的实际 readiness | fake native/evaluator 的 D 级分支；隔离原生 I 级 owner/stop/ACK/release；usage 窗口；归档读回；guardian 单测 |
+| D4 #139 | §3 全表、§6.1/§6.2、§6.3/§6.4、§7.1/§7.2、§8.2（intent 走 mailbox） | `swarm/peer_swarm/**`、Python 测试、entry-paths/README 的实际 readiness | fake native/evaluator 的 D 级分支；隔离原生 I 级 owner/stop/ACK/release；usage 窗口；归档读回；guardian 只测"通知活着的 controller"，无人值守 stop 依赖 N3 |
 | D5 #140 | §7.2（usage 不被 evaluator 顶替）、父文档 §4.4 | `swarm/peer_swarm/evaluator*`、公共 adapter 接口、fixtures | 边界编辑、重复提交、跨组读取、隔离层声明、cutoff 后不合格 |
 | D6 #141 | §8（桥）、§5.5/§5.7（投影/未知语义）、§5.4（observer 不污染） | renderer composer、Runs/Board 视图、UI 文档与截图 | 重复点击对账、缺能力、stale/reconnect、Board-OFF 运行数、观察者不计 Worker read |
 
@@ -474,7 +491,7 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 | 轻量 receipt/快照/配额/分页 | D2 单测 + 体积用例 | 原生并发 append/export | — |
 | 控制器身份（N1） | 单测（token 未铸造/role 拒绝/恢复四元组） | **两个不同 Run owner 的完整生命周期**（= 本议题验收，BLOCKED） | A1 |
 | 预留/懒创建/对账 | D4 单测（重复 scheduler、未知启动、波次容量） | 隔离 runtime 的终端/进程清单 | A1 |
-| deadline guardian | D4 单测（lease 过期、只停本 trial、拒绝 owner 动作） | 隔离故障注入（scheduler 死） | A1 |
+| deadline guardian | D4 单测（lease 过期、只通知活着的 controller 停本 trial、拒绝 owner 动作） | 隔离故障注入（scheduler 死）；controller 死后的 stop/release 属 N3 | A1 |
 | usage/归档 | D4 单测 | release 前后窗口 | A1 |
 | peer 桥 | D6 组件/契约测试 | headless 真实创建/观察/停止 | 需模型授权 |
 
@@ -485,12 +502,13 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 1. N1 的 live 证明：同一隔离 runtime 内 controller 创建 Run、dispatch、consume/ACK、stop、usage、
    release、retire；以及 **运行时重启后**同 PTY 的恢复。当前 BLOCKED。
 2. 两个不同 Run owner 的隔离核验（本议题验收第 2 条）。当前 BLOCKED。
-3. guardian 在"仅 scheduler 死"与"scheduler+controller 都死"两种故障下的实测；后者预期只能
-   stop/release，retirement 仍缺。
+3. guardian 在"仅 scheduler 死"与"scheduler+controller 都死"两种故障下的实测；后者没有
+   stop/release 路由（无 owner proof），只能人工受监督 recovery，或等 N3 交付。
 4. `boardConfig` 的具体存储形状（Run 列 vs 1:1 表）与迁移版本号：D2 定，但必须在本文 §4.2 的
    校验顺序内。
 5. 旧客户端 + 新服务端在 `terminal.create` 上的字段剥离检测（N1 的 `--controller` 必须 fail closed）。
 6. provider 覆盖：当前 usage 读取只对 `trae` 有文档；其它 profile 只能记 gap。
+7. strict Run 在 controller 死后的 stop/release 兜底：需要 N3；在此之前无人值守 deadline 不支持。
 
 ## 12. 参考（只读复核来源）
 
@@ -511,7 +529,7 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 - `orca/src/main/runtime/rpc/methods/orchestration/worker/worker-stop.ts:17-25,200-240`
 - `orca/src/main/runtime/rpc/methods/orchestration/worker/worker-release.ts:20-30`
 - `orca/src/main/runtime/rpc/methods/orchestration/runs/strict-run-retire.ts:113-230`
-- `orca/src/main/runtime/rpc/methods/orchestration/messaging/message-methods.ts:141-170`、`check-methods.ts:20-60`、`routing.ts:31-90`
+- `orca/src/main/runtime/rpc/methods/orchestration/messaging/message-methods.ts:141-170`、`check-methods.ts:20-60`、`.../orchestration/routing.ts:31-90`
 - `orca/src/cli/specs/orchestration-worker-specs.ts:82-110`、`orchestration-run-specs.ts:24-71`
 - `orca/docs/reference/strict-coordinator.md`
 - `orca/docs/reference/orcad-operations.md`（two processes / service-restart survival / scope cleanup）
@@ -525,6 +543,6 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 | --- | --- | --- |
 | 决策记录逐项给出输入、权限、状态转换、拒绝行为、责任模块，无冲突契约 | §2–§8 | 完成（代码级） |
 | 有单独授权时隔离核验两个 Run owner 与完整生命周期；无授权明确 BLOCKED | §2.2、§3、§11.1–2 | **BLOCKED**（无授权，无模拟 proof） |
-| 说明 guardian 能处理/不能处理的故障，不支持时不宣称无人值守 | §6.3–§6.4 | 完成 |
+| 说明 guardian 能处理/不能处理的故障，不支持时不宣称无人值守 | §6.3–§6.4 | 完成（结论：strict Run 无独立 guardian；无人值守依赖 N3，未宣称） |
 | 列出需新增的原生依赖 issue，或用证据说明现有能力足够 | §9 | 完成（N1/N2；guardian/归档明确不需要原生包） |
 | D2–D6 接口、实施范围与 D/I/L 矩阵可据此执行 | §10 | 完成 |

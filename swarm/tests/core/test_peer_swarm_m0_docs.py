@@ -53,6 +53,14 @@ BLOCKED_MARKERS = (
 # Native prerequisites are separate issues; the record states which work is *not* native.
 NATIVE_PACKAGES = ("**N1**", "**N2**", "不是原生依赖的项")
 
+# Decision 2's guardian is only legitimate while the controller is alive: a strict/granted Run's
+# stop/release requires the pinned coordinator's live proof, so a separate host timer cannot act as
+# a stop authority after the controller dies and the fallback is a native package (N3).
+GUARDIAN_MARKERS = (
+    "不存在合法的独立主机 guardian 路由",
+    "**N3**",
+)
+
 
 def read(relative):
     return (REPOSITORY_ROOT / relative).read_text(encoding="utf-8")
@@ -66,7 +74,13 @@ def record_problems(design, record):
     """`{path: [missing markers]}`; empty means the record still says what it froze."""
     problems = {}
     absent = missing(
-        record, DECISION_HEADINGS + DECISION_MARKERS + BOUNDARY_MARKERS + BLOCKED_MARKERS + NATIVE_PACKAGES
+        record,
+        DECISION_HEADINGS
+        + DECISION_MARKERS
+        + BOUNDARY_MARKERS
+        + BLOCKED_MARKERS
+        + NATIVE_PACKAGES
+        + GUARDIAN_MARKERS,
     )
     if absent:
         problems[RECORD] = absent
