@@ -275,25 +275,71 @@ module.exports = {
   // disappears from Agent Session History in packaged builds only. Worker
   // entries reached solely from the Electron main process stay packed, since
   // asar redirects their app.asar paths.
+  // Why this list must cover the CLI's whole out/main require() closure and not
+  // only the entry files electron-vite emits: the CLI is tsc-compiled, so it
+  // requires main-process modules by relative path and each one needs a real
+  // file under app.asar.unpacked. Enumerating just the modules someone
+  // remembered shipped a Linux CLI whose `orca incident …` died with
+  // MODULE_NOT_FOUND on `../observability/redactor` (#132) — and 57 further
+  // modules, i.e. the hook-provider directories added after this list was first
+  // written. `verify:built-skills-cli` now walks the built closure and fails
+  // listing every module this list misses, before packaging rather than inside
+  // afterPack. A blanket `out/main/**` is not available as a shortcut: the
+  // worker-thread entries must stay inside app.asar (see
+  // src/main/worker-thread-entry-path.ts).
+  // Why a few entries are unpacked without the CLI requiring them (git-bash and
+  // runtime/runtime-metadata are reached only from main-process modules the CLI
+  // does not load; loading-store/profile-state-authority only through type
+  // imports): the rule checked here is "everything config/tsconfig.cli.json
+  // emits is extracted", which needs no per-module exception list to stay
+  // reviewable.
   asarUnpack: [
     'out/package.json',
     'out/cli/**',
     'out/shared/**',
     'out/main/agent-hooks/**',
+    'out/main/amp/**',
     'out/main/antigravity/**',
     'out/main/claude/**',
     'out/main/claude-accounts/keychain.js',
+    'out/main/codebuddy/**',
     'out/main/codex/**',
+    'out/main/codex-accounts/**',
+    'out/main/codex-cli/**',
+    'out/main/command-code/**',
     'out/main/copilot/**',
     'out/main/cursor/**',
+    'out/main/daemon/**',
+    'out/main/devin/**',
     'out/main/droid/**',
+    'out/main/dsh/**',
     'out/main/gemini/**',
     'out/main/grok/**',
     'out/main/hermes/**',
     'out/main/incidents/**',
-    'out/main/orca-profiles/profile-index-store.js',
+    'out/main/ipc/incident-mirror-coverage.js',
+    'out/main/kimi/**',
+    'out/main/macos-keychain/**',
+    'out/main/muse/**',
+    'out/main/observability/**',
+    'out/main/openclaude/**',
+    'out/main/orca-profiles/**',
+    'out/main/persistence/loading-store/**',
     'out/main/persistence/profile-state/**',
-    'out/main/startup/http1-compatibility-marker.js',
+    'out/main/qoder/**',
+    'out/main/runtime/**',
+    'out/main/sqlite/**',
+    'out/main/startup/**',
+    'out/main/windows/**',
+    'out/main/zcode/**',
+    'out/main/agent-state-file-reader.js',
+    'out/main/durable-file-write.js',
+    'out/main/git-bash.js',
+    'out/main/in-flight-run-dedupe.js',
+    'out/main/rolling-file-backup.js',
+    'out/main/win32-utils.js',
+    'out/main/windows-native-registry.js',
+    'out/main/worker-thread-entry-path.js',
     'out/main/daemon-entry.js',
     'out/main/session-scanner-service-entry.js',
     'out/main/wsl-transcript-fs-process-entry.js',

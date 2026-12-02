@@ -7,8 +7,10 @@ import { describe, expect, it } from 'vitest'
 
 const require = createRequire(import.meta.url)
 const {
+  assertUnpackCoverage,
   collectRuntimeClosure,
   runCli,
+  unpackCoverageGaps,
   verifySkillsCliRuntime
 } = require('./verify-skills-cli-runtime.cjs')
 
@@ -109,6 +111,50 @@ describe('skills CLI runtime closure', () => {
     } finally {
       await rm(root, { recursive: true, force: true })
     }
+  })
+
+  it('reports every closure file no asarUnpack pattern extracts', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'orca-skills-cli-closure-'))
+    try {
+      const mainDir = join(root, 'main')
+      await mkdir(mainDir, { recursive: true })
+      await writeSkillsCliFixture(root, "require('../../main/reached')\n")
+      await writeFile(join(mainDir, 'reached.js'), '', 'utf8')
+
+      expect(unpackCoverageGaps(root, ['out/cli/**', 'out/shared/**'])).toEqual([
+        'out/main/reached.js'
+      ])
+      // Why: the incident modules and the hook-provider directories are extracted by a prefix
+      // pattern, so a directory entry has to satisfy the same check as an exact path.
+      expect(unpackCoverageGaps(root, ['out/cli/**', 'out/main/**'])).toEqual([])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('names the uncovered files and where to fix the pattern list', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'orca-skills-cli-closure-'))
+    try {
+      const observabilityDir = join(root, 'main', 'observability')
+      await mkdir(observabilityDir, { recursive: true })
+      await writeSkillsCliFixture(root, "require('../../main/observability/redactor')\n")
+      await writeFile(join(observabilityDir, 'redactor.js'), '', 'utf8')
+
+      expect(() => assertUnpackCoverage(root, ['out/cli/**'])).toThrow(
+        /out\/main\/observability\/redactor\.js[\s\S]*asarUnpack/
+      )
+      expect(() =>
+        assertUnpackCoverage(root, ['out/cli/**', 'out/main/observability/**'])
+      ).not.toThrow()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses an asarUnpack shape it cannot interpret', () => {
+    expect(() => unpackCoverageGaps(tmpdir(), ['out/main/*.js'])).toThrow(
+      /neither an exact path nor/
+    )
   })
 
   it('rejects bare imports resolved outside the artifact', async () => {
@@ -222,6 +268,66 @@ describe('skills CLI runtime closure', () => {
 
       expect(() => collectRuntimeClosure(outDir, artifactRoot)).toThrow(
         /optional-native.*resolved outside/s
+      )
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('skills CLI command probes', () => {
+  // Why: `incident list` is the probe that would have caught #132 — the closure walk proved the
+  // files existed while the packaged CLI died with MODULE_NOT_FOUND the moment a user ran it. The
+  // fixture fails loudly when the probe is not handed an isolated, empty user-data directory, so a
+  // regression in that plumbing cannot silently read or write a real incident store.
+  const PROBE_SCRIPT = [
+    "const { existsSync, readdirSync } = require('node:fs')",
+    "const args = process.argv.slice(2).join(' ')",
+    'const write = (value) => process.stdout.write(JSON.stringify(value))',
+    "if (args === 'incident list --json') {",
+    "  const userDataPath = process.env.ORCA_USER_DATA_PATH || ''",
+    '  if (!existsSync(userDataPath) || readdirSync(userDataPath).length !== 0) {',
+    "    process.stderr.write('incident probe needs an empty ORCA_USER_DATA_PATH, got ' + userDataPath + '\\n')",
+    '    process.exit(4)',
+    '  }',
+    '  write({ incidents: [], total: 0, coverage: { userDataPath } })',
+    "} else if (args === 'skills list --json') {",
+    "  write({ topics: [{ name: 'orca-cli' }, { name: 'computer-use' }] })",
+    "} else if (args.startsWith('skills install ') || args.startsWith('skills update ')) {",
+    '  write({ executed: false })',
+    "} else if (args.startsWith('skills get ')) {",
+    "  process.stdout.write('name: ' + args.slice('skills get '.length) + '\\n')",
+    '} else {',
+    '  process.exit(3)',
+    '}'
+  ].join('\n')
+
+  async function writeProbeFixture(root) {
+    await mkdir(join(root, 'cli'), { recursive: true })
+    await writeFile(join(root, 'cli', 'index.js'), PROBE_SCRIPT, 'utf8')
+  }
+
+  it('executes one probe per CLI surface, including the incident store path', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'orca-skills-cli-probe-'))
+    try {
+      await writeProbeFixture(root)
+
+      expect(verifySkillsCliRuntime(root)).toEqual({ closureFiles: 1, commands: 6 })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects an incident probe that answers with an error envelope', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'orca-skills-cli-probe-'))
+    try {
+      await writeSkillsCliFixture(
+        root,
+        "process.stdout.write(JSON.stringify({ ok: false, error: { code: 'runtime_error' } }))\n"
+      )
+
+      expect(() => verifySkillsCliRuntime(root)).toThrow(
+        /incident list did not return a store listing/
       )
     } finally {
       await rm(root, { recursive: true, force: true })
