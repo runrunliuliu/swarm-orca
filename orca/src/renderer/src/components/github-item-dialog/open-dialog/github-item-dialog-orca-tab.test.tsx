@@ -15,6 +15,7 @@ import type {
   TaskWorkbenchView,
   TaskWorkbenchWorkspace
 } from '@/components/task-workbench/task-workbench-view'
+import type * as TaskWorkbenchRetrospectiveHook from '@/hooks/use-task-workbench-retrospective'
 import { OrcaTabContent, OrcaTabTrigger } from './github-item-dialog-orca-tab'
 
 const useTaskWorkbenchViewMock = vi.hoisted(() => vi.fn())
@@ -31,7 +32,7 @@ vi.mock('@/hooks/use-task-workbench-view', () => ({
 // (§7.14). The pure host-agreement helper stays real: deciding which execution
 // host the tab passes in is this file's own subject.
 vi.mock('@/hooks/use-task-workbench-retrospective', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/hooks/use-task-workbench-retrospective')>()
+  const actual = await importOriginal<typeof TaskWorkbenchRetrospectiveHook>()
   return {
     useTaskWorkbenchRetrospective: useRetrospectiveMock,
     retrospectiveExecutionHost: actual.retrospectiveExecutionHost
@@ -242,13 +243,14 @@ describe('GitHub item dialog Orca tab', () => {
     // never the PR number and never a guess (§7.14.2). The host is the one its
     // workspaces agree on; `null` means "local or undecided".
     expect(useRetrospectiveMock).toHaveBeenCalledWith({ issue: 412, executionHost: null })
-    const merged = panelMock.mock.calls[0][0].view as TaskWorkbenchView
-    expect(merged.retrospective).toEqual(RETROSPECTIVE)
-    // Everything else is the store hook's own answer, unchanged.
-    expect({ ...merged, retrospective: undefined }).toEqual({
-      ...TRACKER_VIEW,
-      retrospective: undefined
-    })
+    // Deep equality on `view` against the store hook's own answer plus exactly
+    // one field is what proves nothing else was touched: an extra, missing or
+    // rewritten key fails here without any cast to tell the compiler to stop
+    // looking. The sibling `layout` prop comes from the tab's own layout state,
+    // not from the merge, so it is matched by shape rather than asserted.
+    expect(panelMock).toHaveBeenCalledWith(
+      expect.objectContaining({ view: { ...TRACKER_VIEW, retrospective: RETROSPECTIVE } })
+    )
   })
 
   it('leaves the panel view untouched while the retrospective answer is pending', () => {

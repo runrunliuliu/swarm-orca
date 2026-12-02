@@ -1639,9 +1639,18 @@ proposal 是给人立项的建议，入口只能通向既有的授权流程，�
      issue 正文第 3 条的闭集字段只列到 `evidence_pointers`，这两项属报告顶层的原样列出，不在本
      issue 验收范围内，因此保持未做；它们不会以 `0` 或空行形式出现，而是根本不渲染。
   2. `task-workbench-fixtures.ts` 与 `tests/tools/task-workbench-rendered/run.mjs` 的
-     `max-lines` 超限是 **HEAD 即存在**的既有违规（实测 HEAD 副本分别 305 / 1241 行，上限 300 / 600），
-     本次**不修**：没有抬 `config/max-lines-baseline.txt`、没有加 `eslint-disable`/`oxlint-disable`、
-     也没有为凑行数拆分文件。只需知道这两条告警不是本次改动引入的。
+     `max-lines` 超限是**基线即存在**的既有违规（`oxlint --config .oxlintrc.json` 对交付后 HEAD 实测
+     446 / 1632 行，上限 300 / 600；基线 `a42809b8` 的副本按同一 `skipBlankLines`+`skipComments` 规则
+     是 305 / 1241，当时同样超限），本次**不修**：没有抬 `config/max-lines-baseline.txt`、
+     没有加 `eslint-disable`/`oxlint-disable`、也没有为凑行数拆分文件。只需知道这两条告警不是本次改动引入的。
+- **同批验收里的本地化实测状态**（免得只有一句“六语 i18n”被读成覆盖已核）：
+  `node config/scripts/verify-localization-catalogs.mjs` 与
+  `node config/scripts/verify-localization-extraction.mjs` 都是 **exit 0**（15407 处 key 引用通过；
+  13584 个 key，106 条动态默认值 / 1758 条未静态引用 / 54 条 inline default 差异均为报告项）；
+  `node config/scripts/audit-localization-coverage.mjs --check` 在 HEAD 上仍是 **exit 1**，offender 只有
+  `IncidentDetailDrawer.tsx:131`（`sha256:`）与 `IncidentGrayTables.tsx:186`（`exit`）两条，这两个文件
+  不在本 issue 的改动里（`git diff --stat a42809b8..HEAD` 为空），属既有红灯；没有把它们塞进 allowlist
+  来“洗干净”。
 
 ---
 
