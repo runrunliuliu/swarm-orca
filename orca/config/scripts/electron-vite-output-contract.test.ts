@@ -71,6 +71,7 @@ function failBootstrapWithBanner(options: {
 }
 
 const electronBuilderConfig = createRequire(import.meta.url)('../electron-builder.config.cjs')
+const { FileMatcher } = createRequire(import.meta.url)('app-builder-lib/out/fileMatcher')
 
 describe('Electron Vite output contract', () => {
   it("minifies main and renderer with rolldown's in-process minifier", () => {
@@ -122,12 +123,22 @@ describe('Electron Vite output contract', () => {
       expect(input).toHaveProperty(name)
     }
     expect(electronBuilderConfig.asarUnpack).toContain('out/main/persistence/profile-state/**')
-    expect(electronBuilderConfig.asarUnpack).toContain(
-      'out/main/orca-profiles/profile-index-store.js'
-    )
-    expect(electronBuilderConfig.asarUnpack).toContain(
+    // Why a FileMatcher rather than literal membership: these may be extracted by a directory
+    // pattern, and what this case is about is that the file lands outside app.asar (#132 moved
+    // `orca-profiles` and `startup` to directory entries).
+    const isUnpacked = new FileMatcher(
+      '/app',
+      '/dest',
+      (value) => value,
+      electronBuilderConfig.asarUnpack
+    ).createFilter()
+    for (const artifactFile of [
+      'out/main/persistence/profile-state/profile-state-access.js',
+      'out/main/orca-profiles/profile-index-store.js',
       'out/main/startup/http1-compatibility-marker.js'
-    )
+    ]) {
+      expect(isUnpacked(join('/app', artifactFile), { isDirectory: () => false })).toBe(true)
+    }
   })
 
   it('externalizes packaged dependencies but bundles self-contained main dependencies', () => {
