@@ -32,6 +32,11 @@ every upstream release. The desktop update chain is therefore gone from this sna
 a future sync that reintroduces it would undo a deliberate product decision (issue #127).
 
 What did **not** change: release artifact upload (`--publish` still produces `latest.yml` and the
-platform packages for manual download), and the remote-runtime update RPCs (`updater.*`), whose
-desktop-side implementation now answers `updater-unavailable` / `remote_update_manual_required`.
+platform packages for manual download).
+
+The remote-runtime update RPCs (`updater.getStatus|check|download|install`) still resolve and are
+still registered for paired clients, but their backend is gone with the updater: a host running this
+fork answers `updater-unavailable` / `remote_update_manual_required` instead of delegating, so a
+client must update such a host by hand. That degradation is a consequence of the removal, not a
+claim that remote updates still work.
 

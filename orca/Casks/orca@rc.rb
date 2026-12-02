@@ -26,9 +26,8 @@ cask "orca@rc" do
     end
   end
 
-  # Why: RC installs should follow Orca's prerelease-aware updater instead of
-  # waiting for Homebrew metadata churn between frequent release candidates.
-  auto_updates true
+  # Why no `auto_updates true`: this build has no in-app updater, so `brew upgrade`
+  # (fed by the livecheck below) is the only way an RC install moves forward.
   conflicts_with cask: "orca"
   depends_on macos: :big_sur
 

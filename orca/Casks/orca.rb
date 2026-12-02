@@ -15,12 +15,9 @@ cask "orca" do
     strategy :github_latest
   end
 
-  # Why: electron-updater (src/main/updater.ts) handles in-place updates by
-  # writing a new Orca.app into /Applications. Marking the cask auto_updates
-  # tells Homebrew not to compete with the in-app updater — `brew upgrade`
-  # becomes a no-op unless the user passes --greedy, and brew's version
-  # metadata stays aligned with whatever the app has swapped itself to.
-  auto_updates true
+  # Why no `auto_updates true`: this build has no in-app updater, so a user's only
+  # path to a new version here is `brew upgrade`. Declaring the app self-updating
+  # would turn that into a no-op unless they passed --greedy.
   conflicts_with cask: "orca@rc"
   depends_on macos: :big_sur
 
