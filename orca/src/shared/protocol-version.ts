@@ -1,4 +1,5 @@
 import { REMOTE_SERVER_UPDATE_CAPABILITY } from './remote-server-update'
+import { CONTROLLER_LAUNCH_RUNTIME_CAPABILITY } from './controller-launch'
 import * as agentResumeCapabilities from './agent-resume-runtime-capabilities'
 export * from './agent-resume-runtime-capabilities'
 import {
@@ -407,6 +408,9 @@ export const RUNTIME_CAPABILITIES = [
   TERMINAL_CREATE_SHELL_SELECTION_RUNTIME_CAPABILITY,
   // Read-only proof probe, not safe recovery or shared-profile activation.
   'orchestration.strict-caller-check.v1',
+  // Why: a separate capability, not implied by any board/peer capability. A host advertises it only
+  // where both the desktop and the headless runtime mint, persist and recover the controller role.
+  CONTROLLER_LAUNCH_RUNTIME_CAPABILITY,
   SESSION_TAB_CLOSE_INTENT_RUNTIME_CAPABILITY,
   SESSION_TABS_AUTHORITATIVE_INVENTORY_RUNTIME_CAPABILITY,
   SESSION_TABS_SPLIT_GROUP_PLACEMENT_RUNTIME_CAPABILITY,

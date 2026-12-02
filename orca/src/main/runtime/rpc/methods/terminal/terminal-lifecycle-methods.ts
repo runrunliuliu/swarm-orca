@@ -74,6 +74,7 @@ export const TERMINAL_LIFECYCLE_METHODS = [
                 ? { resumeProviderSession: params.resumeProviderSession }
                 : {}),
               ...(params.launchToken ? { launchToken: params.launchToken } : {}),
+              ...(params.controllerLaunch ? { controllerLaunch: params.controllerLaunch } : {}),
               ...(params.launchAgent ? { launchAgent: params.launchAgent } : {}),
               ...(params.startupAgent ? { startupAgent: params.startupAgent } : {}),
               ...(params.agentArgs !== undefined ? { agentArgs: params.agentArgs } : {}),

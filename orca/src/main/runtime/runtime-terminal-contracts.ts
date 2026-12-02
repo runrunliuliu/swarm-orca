@@ -7,6 +7,7 @@ import type {
 } from '../../shared/agent-session-host-authority'
 import type { AgentProviderSessionMetadata } from '../../shared/agent-session-resume'
 import type { OrchestrationCompatibilityHostStamp } from '../../shared/orchestration-compatibility-evidence'
+import type { ControllerLaunchRequest } from '../../shared/controller-launch'
 import type { TerminalOscColorQueryReplyColors } from '../../shared/terminal-osc-color-reply'
 import type {
   RuntimeTerminalPresentation,
@@ -41,6 +42,13 @@ export type TerminalCreateOptions = {
   launchConfig?: WorktreeStartupLaunch['launchConfig']
   resumeProviderSession?: AgentProviderSessionMetadata
   launchToken?: string
+  /**
+   * Opt this create into the native controller launch role
+   * (`orchestration.controller-launch.v1`). The host mints the launch secret, injects it into the
+   * PTY env, and persists only its hash with the pane identity; a caller-supplied `launchToken` is
+   * ignored so the secret is always host-chosen.
+   */
+  controllerLaunch?: ControllerLaunchRequest
   launchAgent?: TuiAgent
   /** Explicit source pane for a user-spawned agent tab; omitted when unknown. */
   spawnedFromPaneKey?: string
@@ -174,6 +182,12 @@ export type OrchestrationCompatibilityTerminalAuthority = {
   paneKey: string | null
   launchTokenHash: string | null
   hostScope: WorkerTerminalHostScope
+  /**
+   * A controller registration exists for this pane, but its incarnation/worktree/host scope no
+   * longer matches the live PTY. Never substitutable for a proof: verification reports
+   * `controller_identity_unrecoverable` instead of treating the terminal as an ordinary one.
+   */
+  controllerIdentityUnrecoverable?: true
 }
 
 export type OrchestrationCompatibilityCallerAuthority = Readonly<{
