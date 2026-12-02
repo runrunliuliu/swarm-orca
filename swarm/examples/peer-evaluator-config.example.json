@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "adapter": {"name": "mls-bench", "version": 1},
+  "score": {"direction": "maximize", "tieBreak": ["earliestAccepted", "candidateSha256"]},
+  "queue": {"maxOutstandingPerMember": 2, "maxQueueDepth": 8},
+  "limits": {
+    "wallSeconds": 900,
+    "cpuSeconds": 840,
+    "memoryBytes": 8589934592,
+    "outputBytes": 65536,
+    "threads": 4
+  },
+  "cpuAffinity": null,
+  "isolation": {"tier": "tier1-cooperative"},
+  "cutoff": {"drainSeconds": 120, "lateResultsArchived": true},
+  "adapterConfig": {
+    "harnessCommand": [
+      "/usr/local/bin/mlsbench-evaluate",
+      "--repo", "{repo}",
+      "--output", "{output}"
+    ],
+    "formula": "throughput-v1",
+    "metricsFile": "metrics.json",
+    "editSurface": {
+      "allowedLineRanges": {"eplb/custom_eplb.py": [[62, 209]]},
+      "allowedNewFiles": [],
+      "deletableFiles": []
+    },
+    "environment": {"MLS_BENCH_TASK": "mlsys-moe-load-balance"}
+  }
+}
