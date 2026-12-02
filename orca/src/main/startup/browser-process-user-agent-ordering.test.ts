@@ -84,7 +84,6 @@ vi.mock('./main-process-error-guards', () => ({
   installUnhandledRejectionLogging: vi.fn()
 }))
 vi.mock('./hydrate-shell-path')
-vi.mock('../runtime/remote-server-updater', () => ({ configureRemoteServerUpdater: vi.fn() }))
 vi.mock('../update-quit-state', () => ({ isQuittingForUpdate: () => false }))
 vi.mock('./dev-instance-identity', () => ({
   getDevInstanceIdentity: () => ({

@@ -5,9 +5,9 @@
  *
  * Retiring a field is not the same as erasing its traces, and two of them outlive the code:
  *
- * - An existing store file still carries the keys. `getPersistedUI` strips them while reading, so the
- *   in-memory state — and therefore the next whole-state save — no longer carries them. That is the
- *   migration: one launch, not a version-gated pass.
+ * - An existing store file still carries the keys. `normalizeLoadedUiState` strips them while loading
+ *   (that object becomes `state.ui`, which the save writer serializes wholesale) and marks the profile
+ *   for saving, so one launch rewrites the file without them. No version-gated migration pass.
  * - A client built before the removal (paired web/mobile shell, relay peer) can still send them in
  *   `ui.set`, whose schema is strict: an unlisted key makes the dispatcher reject the client's
  *   ENTIRE payload — sidebar widths, filters and agent acks included. So the keys stay listed in

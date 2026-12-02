@@ -248,16 +248,26 @@ describe('Store', () => {
     const store = await createStore()
     const ui = store.getUI() as Record<string, unknown>
     expect(ui.sidebarWidth).toBe(300)
-    for (const key of [
+    const retired = [
       'dismissedUpdateVersion',
       'lastUpdateCheckAt',
       'pendingUpdateNudgeId',
       'dismissedUpdateNudgeId',
       'releaseChannelOverride',
       'updateReassuranceSeen'
-    ]) {
+    ]
+    for (const key of retired) {
       expect(ui).not.toHaveProperty(key)
     }
+
+    // The in-memory view is only half of it: the save writer serializes `state.ui`, so the file
+    // must lose the keys too or they would be re-written on every save forever.
+    store.flush()
+    const persistedUI = (readDataFile() as PersistedState).ui as Record<string, unknown>
+    for (const key of retired) {
+      expect(persistedUI).not.toHaveProperty(key)
+    }
+    expect(persistedUI.sidebarWidth).toBe(300)
   })
 
   it('migrates missing rightSidebarOpen from the legacy default setting', async () => {
