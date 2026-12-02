@@ -546,3 +546,95 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 | 说明 guardian 能处理/不能处理的故障，不支持时不宣称无人值守 | §6.3–§6.4 | 完成（结论：strict Run 无独立 guardian；无人值守依赖 N3，未宣称） |
 | 列出需新增的原生依赖 issue，或用证据说明现有能力足够 | §9 | 完成（N1/N2；guardian/归档明确不需要原生包） |
 | D2–D6 接口、实施范围与 D/I/L 矩阵可据此执行 | §10 | 完成 |
+
+## 14. D2 实施期澄清（issue #137）
+
+> **状态：澄清记录，不是新契约，也不是新授权。** 本节只把 D2（issue #137）实施时遇到的六个未闭合角落
+> 逐项写成「冻结原文 → 澄清 → 落点」，不修改 §1–§13 的任何句子，也不改变已冻结接口的含义。证据等级仍
+> 是 D 级（定向 vitest）：§10 的 I/L 行未运行，保持 BLOCKED；§11 的原生项不变。本节不授权部署、启动、
+> live 核验、迁移或任何角色权限的扩大。
+
+### 14.1 `board_owner_required`：§5.6 拒绝码集合的附加码
+
+- **冻结原文**：§5.6 的拒绝码为 `board_disabled`、`board_run_mismatch`、`board_closed`、
+  `board_member_revoked`、`board_quota_exceeded`、`board_rate_limited`、`board_snapshot_stale`、
+  `board_observer_required`、`board_replay_unavailable`、`board_capability_missing`，共十个。
+- **澄清**：该集合没有描述「调用者既不是 pinned strict owner，也不是本 Run 绑定的 coordinator，却调用了
+  owner-only 方法（`boardClose`/`boardRevokeMember`）」的码。按 §4.2 之前写明的冲突处理规则（发现字段、
+  拒绝码或权限定义冲突时先显式澄清，不由实现静默选一套），D2 新增附加码 `board_owner_required`：它不替换
+  任何既有码，也不给任何调用者新权限。strict Run 上 pinned 检查先执行，所以被拒的仍是既有的
+  `strict_coordinator_required`；`board_owner_required` 是普通 Run 上「外部调用者」得到的明确答案。
+- **落点**：`orca/src/main/runtime/rpc/methods/orchestration/board/board-authorization.ts`
+  （`requireBoardOwner`：先 `assertStrictCoordinator`，再比对 `runsBoundToCoordinator`）、
+  `orca/src/main/runtime/rpc/errors.ts`（结构化透传列表）；测试
+  `board/board-methods.test.ts`（普通 Run）与 `board/board-strict-admission.test.ts`（strict Run 仍是 pin 拒绝）。
+
+### 14.2 `start_grant_board_config_required`：已实现并测试，但尚不可达
+
+- **冻结原文**：§4.3 的兼容表冻结「历史 grant 上请求 Board-ON → 拒绝
+  `start_grant_board_config_required`；不写入、不建 Run」。
+- **澄清**：该拒绝在 `board-config.ts` 的 `requireGrantBoardConfig` 中实现并有单测，但当前**没有可达路径**：
+  `runCreateGranted` 按 §4.2 不接收任何客户端 Board 参数（配置由 grant 派生），所以历史 grant 只会创建
+  普通的 Board-off Run，没有任何请求能以这个方式失败。它成为可达项的条件是出现一条接受「本 Run 需要
+  Board」显式意图的 peer 启动路径，而那条路径必须调用该 helper，而不是自行补一个默认配置。D2 没有为了让
+  它可达而新增客户端参数。
+- **落点**：`orca/src/main/runtime/orchestration/board-config.ts`（`requireGrantBoardConfig`）、
+  `board-config.test.ts`；调用面空缺记录在 `db/runs/run-create.ts` 的同名注释里。
+
+### 14.3 receipt 原子性：§5.6「同一事务」的具体形状
+
+- **冻结原文**：§5.6「原子性」行——「序列分配 + 配额检查 + append + receipt 完成在同一事务；拒绝不产生
+  任何行/事件」。
+- **澄清**：store 的每个写导出都接受一个 `recordReceipt` 回调，并在**自己的事务内**、写完 Board 行之后、
+  `COMMIT` 之前调用它，因此 `boardPost`、`boardList`、`boardRead` 的 receipt 与序列分配同生共死（回调节流
+  会连同已分配的 `seq` 一起回滚）。`boardClose`/`boardRevokeMember` 不分配序列、且由自己的行保证幂等，
+  所以只**在调用方带 durable request id 时**才记录 receipt：没有 request id 时它们仍正确工作，只是不留
+  native receipt（关闭权威本身只存在于 receipt 里，冻结 schema 没有对应列）。receipt 不存正文与返回列表，
+  只存 id/seq/revision 引用，其字节计入 access 存储预算（§5.3）。提交与 receipt 之间崩溃留下 `pending`
+  → `operation_unknown`，Board 方法不在可恢复集合内，**不重试**。
+- **落点**：`orca/src/main/runtime/orchestration/db/board/board-store.ts`（seam 的公开说明）、
+  `board-post-store.ts`、`board-access-store.ts`、`board-close-revoke.ts`；
+  `orca/src/main/runtime/rpc/methods/orchestration/board/board-authorization.ts`
+  （`requireBoardReceiptChannel` / `optionalBoardReceiptChannel`）、
+  `orca/src/main/runtime/rpc/orchestration-mutation-executor.ts`、
+  `orca/src/main/runtime/rpc/orchestration-pending-receipt.ts`；
+  测试 `db/board/board-store.test.ts`（recorder 抛错回滚）、`board/board-receipts.test.ts`。
+
+### 14.4 「成员调用 observer 方法」复用同一码，双向
+
+- **冻结原文**：§5.4 第 3 行——活跃成员携带本 Run 成员证据调用 observer 方法 → 拒绝
+  `board_observer_required`（不能「选 observer 角色」绕开审计）。
+- **澄清**：§5.6 冻结的码集合里没有单独的「需要成员」码，因此反方向（observer/owner 调用
+  `boardPost`/`boardList`/`boardRead`）复用同一个 `board_observer_required`，由 message 说明是哪一方向。
+  这不改变两种拒绝的语义，也不新增码：缺少成员证据的调用者在 v1 本来就不能 post。
+- **落点**：`orca/src/main/runtime/orchestration/db/board/board-member.ts`（`assertBoardMember` /
+  `assertObserver`）；测试 `db/board/board-member.test.ts`、`board/board-methods.test.ts`。
+
+### 14.5 §11 第 4 项闭合：Run 配置的存储形状 = 1:1 receipt 行 + 可变计数行
+
+- **冻结原文**：§11 第 4 项——「`boardConfig` 的具体存储形状（Run 列 vs 1:1 表）与迁移版本号：D2 定，
+  但必须在本文 §4.2 的校验顺序内」。
+- **澄清**：形状定为 v45 的两张表——不可变的 `orchestration_board_configs`（`run_id` PK/FK、
+  `config_hash`、`receipt`）加可变的 `orchestration_boards`（计数器、`closed_at` 与十四个配额列），
+  不是 `runs` 上的列。理由与代价都在 schema 注释里：把多字段冻结记录放在自己的 1:1 行，才能让「没有行」
+  与「Board-off 的普通 Run」可区分，历史 grant 也永远不会因为新列默认值而变得不可读；代价是可变的 Board
+  行**没有** immutability trigger（它的计数器必须可写），其删除**不被 schema 阻止**——配额列靠「读取时与
+  不可变 receipt 逐列比对」保护，而「已加载配置的读者不会察觉行被删除」这一点作为 schema 级缺口记录，留给
+  该文件的后续 owner。迁移版本号为 45。
+- **落点**：`orca/src/main/runtime/orchestration/db/schema/board-schema.ts`（DDL）、
+  `db/orchestration-db.ts` 与 `db/schema/migrate.ts`（新库/旧库同一段 `IF NOT EXISTS` SQL）、
+  `db/contract-constants.ts`（`SCHEMA_VERSION = 45`）、`db/board/run-board-config.ts`（唯一的写者与列比对
+  读回）；测试 `db/board/run-board-config.test.ts`（直接改配额列后拒绝）。
+
+### 14.6 证据等级：只有 D 级，I/L 仍是 BLOCKED
+
+- **冻结原文**：§10 的 D/I/L 矩阵与「I/L 未执行只能写 BLOCKED，不写 PASS」。
+- **澄清**：D2 的交付证据是定向 vitest（`db/board/**`、`orchestration/board-config.test.ts`、
+  `db/runs/run-create-board-config.test.ts`、`rpc/methods/orchestration/board/**`、
+  `start-grant-policy.test.ts`、`runs/start-grant-create.test.ts`、`runs/start-grant-mint.test.ts`），
+  全部是确定性离线断言。§10 中 Board 的 **I** 行（迁移 + 真实 DB 重开、两个 Run + observer 的隔离
+  runtime、原生并发 append/export）与 **L** 行（A1）**未运行，保持 BLOCKED**。§11 的原生项（N1 的 live
+  证明、两个 Run owner 的隔离核验等）不变，本议题不关闭它们。D3 的 CLI/observer 传输/D6 的 UI 仍未实现，
+  所以 `orchestration.board.v1` 目前只声明后端方法已接线，可被 CLI 与 UI 引用不等于它们存在。
+- **落点**：`orca/docs/reference/native-board.md`（对外参考文档的「Evidence status」一节列明同一结论与
+  已知缺口）；本 Run 的 `reports/t1-config.md`、`t2-store.md`、`t4-rpc.md`、`t7-docs.md`。
