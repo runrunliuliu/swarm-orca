@@ -57,8 +57,8 @@ and `orca-terminal-daemon.exe` report `Valid CN=SignPath Foundation`.
 there.
 
 It exists because the NSIS installer deletes the old install directory and force-
-kills every process imaged under it. Without relocation, an auto-update kills the
-terminal daemon and every live terminal with it. The copy is a run-as-node
+kills every process imaged under it. Without relocation, an upgrade (which runs
+that installer) kills the terminal daemon and every live terminal with it. The copy is a run-as-node
 `Orca.exe` rather than `node.exe` so there is no console flash and asar still
 resolves; `config/nsis/orca-installer-hooks.nsh` reaps it on a real uninstall
 (guarded by `${isUpdated}` so an update's `uninstallOldVersion` never fires it).

@@ -4,7 +4,8 @@ On Windows the terminal daemon does not run from the install directory. Before i
 daemon, Orca materializes a trimmed copy of its own runtime under
 `%LOCALAPPDATA%\Orca\daemon-host\<app version>\` and forks the daemon from there
 (`src/main/daemon/daemon-host-relocation.ts`). This is what keeps live terminals alive across an
-auto-update and across a crash of the main process.
+upgrade — running a newer installer replaces the install directory — and across a crash of the main
+process.
 
 Read this before changing the copy plan, the host exe name, the LOCALAPPDATA layout, or
 `config/nsis/orca-installer-hooks.nsh`.

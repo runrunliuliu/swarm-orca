@@ -114,8 +114,8 @@ async function readVerifiedWindow<T>(
   encode: (window: VerifiedWindow) => Promise<T>
 ): Promise<T> {
   const bundle = requireBundle()
-  // Checked before the asset lookup: a desktop that auto-updated mid-download must tell the
-  // client to restart from the manifest, not that its path went missing.
+  // Checked before the asset lookup: a desktop replaced by a newer install mid-download must tell
+  // the client to restart from the manifest, not that its path went missing.
   if (params.buildId !== bundle.manifest.buildId) {
     throw bundleError('mobile_web_bundle_build_changed')
   }

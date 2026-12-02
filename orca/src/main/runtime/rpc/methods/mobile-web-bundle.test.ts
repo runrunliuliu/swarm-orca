@@ -204,9 +204,9 @@ describe('an install that carries a mobile web bundle', () => {
     expect(errorMessage(response)).not.toBe('mobile_web_bundle_asset_unknown')
   })
 
-  // The auto-update case: the desktop replaced the bundle between the client's manifest call and
-  // its next chunk. The client must be told to restart from the manifest, not that its path is
-  // gone, so this is checked before the asset lookup.
+  // The upgrade case: the desktop replaced the bundle between the client's manifest call and its
+  // next chunk. The client must be told to restart from the manifest, not that its path is gone, so
+  // this is checked before the asset lookup.
   it('refuses the old buildId after the install swaps bundles mid-download', async () => {
     const script = bundle.assets.find((asset) => asset.path.endsWith('.js'))!
     expect((await chunk({ buildId: bundle.buildId, path: script.path, offset: 0 })).ok).toBe(true)

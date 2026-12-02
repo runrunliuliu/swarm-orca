@@ -38,9 +38,9 @@ export function clearRuntimeMetadata(userDataPath: string): void {
 
 /**
  * Why: clearing metadata unconditionally on quit would race with a sibling
- * Orca process during auto-updater handoff (the new process may already
- * have written its own metadata before the old process finishes tearing
- * down). The ownership guard — pid + runtimeId must both match the values
+ * Orca process during a relaunch or upgrade handoff (the new process may
+ * already have written its own metadata before the old process finishes
+ * tearing down). The ownership guard — pid + runtimeId must both match the values
  * the caller recorded at its own startup — keeps the clean-exit case honest
  * ('not_running' instead of 'stale_bootstrap') while refusing to erase the
  * replacement process's fresh bootstrap.

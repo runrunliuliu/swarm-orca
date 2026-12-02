@@ -104,7 +104,7 @@ export function installMainWindowStateLifecycle(args: {
   mainWindow.on('resize', saveBounds)
   mainWindow.on('move', saveBounds)
 
-  // Why: the auto-updater calls removeAllListeners('close') before quitting, so latch on app 'before-quit' too to freeze bounds during teardown.
+  // Why: a quit path can drop the window's 'close' listeners before quitting, so latch on app 'before-quit' too to freeze bounds during teardown.
   const freezeBoundsOnQuit = (): void => {
     windowClosing = true
     if (boundsTimer) {

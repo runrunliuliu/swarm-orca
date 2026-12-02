@@ -93,7 +93,7 @@ describe('runtime metadata', () => {
       expect(readRuntimeMetadata(userDataPath)).toBeNull()
     })
 
-    it('retains metadata when the pid does not match (simulates auto-update handoff)', () => {
+    it('retains metadata when the pid does not match (simulates an upgrade handoff)', () => {
       const userDataPath = mkdtempSync(join(tmpdir(), 'orca-runtime-metadata-'))
       tempDirs.push(userDataPath)
       writeRuntimeMetadata(userDataPath, {
@@ -113,9 +113,9 @@ describe('runtime metadata', () => {
     })
 
     it('retains metadata when only the runtimeId differs', () => {
-      // Why: pid reuse is possible across an auto-update (fork+exec keeps the
-      // old pid if the OS reassigns it quickly). The runtimeId check is the
-      // second-level guard that catches this even when pid collides.
+      // Why: pid reuse is possible across a relaunch (the OS can reassign the old
+      // pid quickly). The runtimeId check is the second-level guard that catches
+      // this even when pid collides.
       const userDataPath = mkdtempSync(join(tmpdir(), 'orca-runtime-metadata-'))
       tempDirs.push(userDataPath)
       writeRuntimeMetadata(userDataPath, {
