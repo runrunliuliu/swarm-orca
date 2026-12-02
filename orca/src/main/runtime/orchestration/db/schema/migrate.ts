@@ -13,6 +13,7 @@ import { migrateV39 } from './migrate-v39'
 import { migrateV40 } from './migrate-v40'
 import { DERIVED_DELIVERY_SCHEMA_SQL, migrateV41 } from './migrate-v41'
 import { migrateV42 } from './migrate-v42'
+import { BOARD_SCHEMA_SQL } from './board-schema'
 import { STRICT_COORDINATOR_SCHEMA_SQL } from './strict-coordinator-schema'
 import { STRICT_RETIREMENT_SCHEMA_SQL } from './strict-retirement-schema'
 
@@ -44,6 +45,7 @@ export function migrate(this: OrchestrationDb): void {
     migrateV42.call(this, current)
     this.db.exec(STRICT_COORDINATOR_SCHEMA_SQL)
     this.db.exec(STRICT_RETIREMENT_SCHEMA_SQL)
+    this.db.exec(BOARD_SCHEMA_SQL)
     this.createMailboxDeliveryIndexesIfPossible()
     // Why: rebuild steps above RENAME the table, which SQLite refuses while a view names it.
     this.db.exec(DERIVED_DELIVERY_SCHEMA_SQL)

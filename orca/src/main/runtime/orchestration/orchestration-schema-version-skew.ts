@@ -26,6 +26,11 @@ const POST_V6_COLUMNS = [
 ] as const
 
 const VERSIONED_POST_V6_COLUMNS = [
+  { version: 45, table: 'orchestration_board_configs', column: 'receipt' },
+  { version: 45, table: 'orchestration_boards', column: 'revision' },
+  { version: 45, table: 'orchestration_board_posts', column: 'seq' },
+  { version: 45, table: 'orchestration_board_accesses', column: 'response_descriptor_json' },
+  { version: 45, table: 'orchestration_board_member_revocations', column: 'revoked_at' },
   { version: 44, table: 'strict_run_retirements', column: 'receipt' },
   { version: 43, table: 'strict_run_coordinators', column: 'authority' },
   { version: 27, table: 'federated_dispatches', column: 'to_home_acknowledged_sequence' },
