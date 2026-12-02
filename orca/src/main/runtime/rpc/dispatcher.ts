@@ -21,6 +21,7 @@ import { orchestrationMigrationFence } from './orchestration-contract-fence'
 import { OrchestrationLegacyCompatibility } from './orchestration-legacy-compatibility'
 import type { RpcDispatchStreamingOptions } from './dispatcher-stream-options'
 import { mapDispatcherError } from './dispatcher-error-response'
+import { assertOperatorScopeMethod } from './strict-coordinator-operator-authority'
 import { parseRpcRequestParams } from './dispatcher-request-parsing'
 import { RpcStreamingDispatcher } from './rpc-streaming-dispatcher'
 import { invokeDispatcherUnaryMethod } from './dispatcher-unary-method-invocation'
@@ -68,6 +69,15 @@ export class RpcDispatcher {
         'method_not_found',
         `Unknown method: ${request.method}`
       )
+    }
+
+    // Why before params parse: a strict schema would otherwise answer `invalid_argument` for a
+    // scope spent on retirement, a Board owner action or new work, and the refusal would lose the
+    // boundary it means to name.
+    try {
+      assertOperatorScopeMethod(request.method, request.params)
+    } catch (error) {
+      return mapDispatcherError(request, meta, error)
     }
 
     const migrationFence = orchestrationMigrationFence(request, meta)

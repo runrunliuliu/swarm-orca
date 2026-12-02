@@ -35,6 +35,39 @@ a shared profile alone is not a blocker. Loss of
 identity stops affected writes; another terminal cannot claim ownership through
 run-use, copied credentials, a hand-written receipt or a new Run.
 
+## Operator deadline fallback
+
+`worker-stop` and `worker-release` need the pinned Coordinator's live proof, so a
+dead Coordinator fences its Run to a human procedure. Issue #148 adds one narrow,
+audited replacement you may use only when that owner is gone:
+
+```text
+ORCA orchestration operator-stop --run <run_id> --dispatch <dispatch_id> --actor <name> --reason <text> --json
+ORCA orchestration operator-release --run <run_id> --dispatch <dispatch_id> --actor <name> --reason <text> --json
+```
+
+It covers **one Run and one of its Dispatches**, requires the strict pin, and keeps
+the owner semantics: `stop` settles only on a proven terminal exit, and an unproven
+close leaves the Dispatch unsettled with outcome `unknown`. `release` keeps the same
+decisions as `worker-release` — a stopped worker's terminal stays `retained`, and a
+doubtful close reports `release_pending` / `release_unknown`.
+
+It refuses to replace a live owner (`operator_owner_live`), refuses a caller that
+claims a Run role (`operator_scope_violation`), and cannot retire a Run, close or
+revoke a Board, or create/dispatch work — carrying the operator scope on those calls
+is refused with `operator_scope_violation`. Ordinary Runs use the normal verbs
+(`operator_not_applicable`), retired Runs accept neither action
+(`operator_run_retired`), and remote/federated Dispatches are out of scope.
+
+Every admitted call appends who asked, why, the observed owner state and the effect
+outcome to an immutable audit before and after the action. Both values are
+declarations recorded beside what the runtime observed; same-user role discipline,
+not a security boundary.
+
+This adds no timer and no guardian. Unattended deadline enforcement stays unproven
+until the controller-death fault is verified on isolated resources; a deployment's
+own timer only makes the fallback usable, it does not make the claim.
+
 ## Original-Coordinator retirement
 
 After business and external Job reconciliation, the original live Coordinator
