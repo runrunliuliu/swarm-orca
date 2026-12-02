@@ -35,6 +35,16 @@ Electron needs a display. On a headless Linux host, point `DISPLAY` at the exist
   the deleted form: no `task-workbench-empty-state`, no Agents / Workspaces section, exactly two run
   rows, the trace-lost sentence, and neither `0 tokens` nor `$0` anywhere. F2c at 900×700 asserts
   `data-compact="true"` plus the Details control, and no note/action is mounted until it is used.
+- **The retrospective face (issue #124, §7.14).** `r1_retrospective_archived` renders one verified
+  attempt: the state line carries the main process' own answer sentence, and the row prints
+  `verdict partial` with its `2` gaps — the count `partial` is never allowed to print without. The
+  face is read through its own `data-wb-state` / `data-wb-value` attributes, so no state word can
+  pass by sharing a sentence with the one below it. `r2_retrospective_not_run` renders `Not run`
+  and asserts that neither `no findings` nor `no problems` appears anywhere in the face, which is the
+  "未运行 is not 没有发现问题" claim. `r3_retrospective_unverified` renders `Unverified` plus a row that
+  keeps its recorded identity at `data-wb-row-state="mismatch"` and prints no verdict or count.
+  Every retrospective fixture also asserts that no `0 s` appears: an untimed `coverage` / `authority`
+  cost has no seconds, and printing zero would claim a measurement nobody made.
 - No `pageerror`, and every `BrowserWindow` is `!visible && !focused`.
 - **`f15_delivered` / `f16_delivered_archived` / `deliver_confirm` at the widths in the matrix**
   (`1440×900`, `900×700`, `720×660`); PNGs and `*.report.json` land under `.bench-fixtures/`.
@@ -77,9 +87,12 @@ Electron needs a display. On a headless Linux host, point `DISPLAY` at the exist
 
 - Screenshots prove layout; the named DOM assertions are the pass/fail verdict. For the workbench
   fixtures there is no click, keyboard, resize or interaction path; the collapsible and archived
-  toggles are only asserted in their initial state. The delivery popover is likewise never opened
-  here; its open state and controls are covered by `TaskWorkbenchDelivery.deliver.test.tsx` and
-  `task-workbench-deliver-confirm.test.tsx`, not by a faked harness interaction.
+  toggles are only asserted in their initial state. The retrospective detail toggle is initial-state
+  only for the same reason: the finding-level fields (severity chip, `impact` + `basis`, the
+  read-only proposal and evidence pointers) are pinned by
+  `lib/task-workbench/task-workbench-retrospective.test.ts`, not by a faked harness interaction. The
+  delivery popover is likewise never opened here; its open state and controls are covered by
+  `TaskWorkbenchDelivery.deliver.test.tsx` and `task-workbench-deliver-confirm.test.tsx`.
 - No store, selector, RPC, persistence or locale switching is exercised. `i18n.ts` serves the
   English defaults; no locale file is fetched. F2d's `trace: 'deleted'` is fixture data: no
   persisted probe can produce it yet (issue #31 S2), so this run proves the rendering, not the
@@ -120,6 +133,9 @@ Electron needs a display. On a headless Linux host, point `DISPLAY` at the exist
 | P2b sidebar row | `d5_sidebar_draft_row` | 1440×900 |
 | G1 (mandatory) | `d6_github_task_rows` | 1440×900 |
 | G2 | `d6_github_task_rows` | 900×700 |
+| R1 | `r1_retrospective_archived` | 1440×900 |
+| R2 | `r2_retrospective_not_run` | 1440×900 |
+| R3 | `r3_retrospective_unverified` | 1440×900 |
 | calibration | `f1_baseline` | 900×700, 1280×479 |
 
 The P2b sidebar row is a single-fixture run, not part of `--all`: it is listed here as the evidence

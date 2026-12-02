@@ -345,6 +345,82 @@ export type DeliveryEvidence = {
   review?: 'pending' | 'approved' | 'changes-requested'
 }
 
+/** A cost the report stated. `time` carries the two figures it measured and keeps
+ *  an absent one `null`; `impact` is the untimed form (`kind: coverage` /
+ *  `authority`), which has no seconds to print — an unmeasured cost is never `0`
+ *  (README §7.14.4). */
+export type TaskWorkbenchRetrospectiveWaste =
+  | { kind: 'time'; turns: number | null; wallSeconds: number | null }
+  | { kind: 'impact'; impact: string; basis: string }
+
+/** One `report.json` finding, already reduced to the closed-set fields the face
+ *  prints (§7.14.4). `severity` / `dimension` / `category` stay verbatim: the
+ *  report's vocabulary is the closed set, and merging synonyms here would be a
+ *  second opinion the retrospective never stated. */
+export type TaskWorkbenchRetrospectiveFinding = {
+  severity: string
+  dimension: string
+  category: string
+  title: string
+  rootCause: string
+  /** `null` = the report carried no `measured_waste`, which is not `0` seconds. */
+  waste: TaskWorkbenchRetrospectiveWaste | null
+  proposal: { targetPath: string; changeSummary: string; verificationMetric: string } | null
+  /** Formatted read-only lines (`agent · session_id · lines · digest prefix`); no
+   *  transcript jump exists in this build (§7.14.7). */
+  evidencePointers: string[]
+}
+
+/** One attempt — one index line. An `unreadable` / `mismatch` row keeps the
+ *  identity and time it recorded and reports no document at all, so `verdict`,
+ *  `findingsCount` and `gapsCount` are `null` rather than measured zeros. */
+export type TaskWorkbenchRetrospectiveRow = {
+  /** `line:<1-based 行号>`: the index line is the attempt's identity. */
+  key: string
+  state: 'ok' | 'unreadable' | 'mismatch'
+  generatedAt: string | null
+  recordedAt: string | null
+  attempt: string | null
+  verdict: string | null
+  findingsCount: number | null
+  highestSeverity: string | null
+  /** `completeness.gaps` length; `null` when the report carried no list (which is
+   *  not "0 gaps"). */
+  gapsCount: number | null
+  /** The gap entries themselves, formatted read-only (§7.14.3: the detail lists
+   *  each gap the report stated, not only how many). Empty when the report
+   *  carried no list; the count above stays `null` in that case, so an empty list
+   *  here is never a measured zero. */
+  gaps: string[]
+  reasons: string[]
+  findings: TaskWorkbenchRetrospectiveFinding[]
+}
+
+/** `archived` = at least one row verified; `unverified` = a row's bytes changed or
+ *  could not be read; `none` = an explicit declaration; `unknown` = nobody
+ *  declared (the face prints 未运行, never "no findings"); `disabled` = no archive
+ *  root configured; `remote` = the report lives on the execution host. */
+export type TaskWorkbenchRetrospectiveState =
+  | 'archived'
+  | 'unverified'
+  | 'none'
+  | 'unknown'
+  | 'disabled'
+  | 'remote'
+
+export type TaskWorkbenchRetrospectiveView = {
+  state: TaskWorkbenchRetrospectiveState
+  /** The main process' own answer sentence, printed verbatim — including its
+   *  reason. Rewriting it here would be a second copy of the state's wording. */
+  answer: string
+  rows: TaskWorkbenchRetrospectiveRow[]
+  noneReasons: string[]
+  /** Lines the index could not parse; the number is the evidence, so it is kept. */
+  skippedLines: number[]
+  /** The index's last line was torn: what it would have said is unknown. */
+  tailIncomplete: boolean
+}
+
 export type TaskWorkbenchView = {
   /** Tracker identity when the task is bound to one; otherwise the workspace's
    *  own worktree id, which renders the "no tracker" badge instead of a provider. */
@@ -380,6 +456,11 @@ export type TaskWorkbenchView = {
    *  instead of guessing `main` (`worktree-delivery` §1). The confirm always
    *  labels it `默认值 · 需确认`, so a filled field is still a question. */
   targetBranchDefault?: string
+  /** The fifth face (README §7.14.1). Absent means this view carries no
+   *  retrospective data at all (a fixture built before the channel), so the face
+   *  is not rendered; present means it renders at least one fact row even in the
+   *  `unknown` / `none` / `disabled` states. */
+  retrospective?: TaskWorkbenchRetrospectiveView
 }
 
 // Why: components import every view type from one module, so they never reach
