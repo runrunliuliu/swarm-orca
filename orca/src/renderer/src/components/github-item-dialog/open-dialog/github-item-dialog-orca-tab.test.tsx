@@ -11,17 +11,32 @@ import { LOCAL_EXECUTION_HOST_ID } from '../../../../../shared/execution-host'
 import type { GitHubWorkItem } from '../../../../../shared/github/work-item-types'
 import type { TaskSourceContext } from '../../../../../shared/task-source-context'
 import type {
+  TaskWorkbenchRetrospectiveView,
   TaskWorkbenchView,
   TaskWorkbenchWorkspace
 } from '@/components/task-workbench/task-workbench-view'
 import { OrcaTabContent, OrcaTabTrigger } from './github-item-dialog-orca-tab'
 
 const useTaskWorkbenchViewMock = vi.hoisted(() => vi.fn())
+const useRetrospectiveMock = vi.hoisted(() => vi.fn())
 const panelMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@/hooks/use-task-workbench-view', () => ({
   useTaskWorkbenchView: useTaskWorkbenchViewMock
 }))
+
+// The retrospective hook has its own suite (its pending/absent/六态 contract and
+// the IPC query live there). This file owns only the merge into the panel's
+// `view`, so the hook is stubbed instead of reaching a second real IPC path
+// (§7.14). The pure host-agreement helper stays real: deciding which execution
+// host the tab passes in is this file's own subject.
+vi.mock('@/hooks/use-task-workbench-retrospective', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/use-task-workbench-retrospective')>()
+  return {
+    useTaskWorkbenchRetrospective: useRetrospectiveMock,
+    retrospectiveExecutionHost: actual.retrospectiveExecutionHost
+  }
+})
 
 // Why the panel is mocked: mounting the real panel pulls `TaskWorkbenchAgentRow`
 // -> `AgentKanbanCard` -> `lib/agent-catalog.tsx`, which imports
@@ -58,11 +73,26 @@ const WORKSPACE: TaskWorkbenchWorkspace = {
 const TRACKER_VIEW: TaskWorkbenchView = {
   identity: { kind: 'tracker', provider: { provider: 'github', owner: 'acme', repo: 'web-app' } },
   title: 'Add login auth',
-  tracker: { state: 'open', url: 'https://github.com/acme/web-app/issues/412' },
+  tracker: {
+    state: 'open',
+    url: 'https://github.com/acme/web-app/issues/412',
+    number: 412
+  },
   defaultWorkspace: { workspaceId: WORKSPACE.worktreeId, source: 'explicit' },
   agents: [],
   workspaces: [WORKSPACE],
   spend: { kind: 'unavailable', reason: 'no_matching_session' }
+}
+
+/** `unknown` is the smallest shape that still renders a fact line: the merge
+ *  must hand it over as-is, including the reason sentence. */
+const RETROSPECTIVE: TaskWorkbenchRetrospectiveView = {
+  state: 'unknown',
+  answer: 'unknown (no retrospective report registered for issue:412)',
+  rows: [],
+  noneReasons: [],
+  skippedLines: [],
+  tailIncomplete: false
 }
 
 const WORKSPACE_VIEW: TaskWorkbenchView = {
@@ -121,7 +151,11 @@ function renderOrcaTab(): void {
 
 beforeEach(async () => {
   useTaskWorkbenchViewMock.mockReset()
+  useRetrospectiveMock.mockReset()
   panelMock.mockReset()
+  // Default: nothing has landed, so every pre-§7.14 assertion keeps the view the
+  // store hook returned.
+  useRetrospectiveMock.mockReturnValue({ pending: true, view: null })
   await i18n.changeLanguage('en')
 })
 
@@ -196,6 +230,76 @@ describe('GitHub item dialog Orca tab', () => {
       kind: 'workspace',
       primaryWorktreeId: 'wt-feature-add-login'
     })
+  })
+
+  it('asks the retrospective channel for the page’s issue and merges only that field', () => {
+    useTaskWorkbenchViewMock.mockReturnValue(TRACKER_VIEW)
+    useRetrospectiveMock.mockReturnValue({ pending: false, view: RETROSPECTIVE })
+
+    renderOrcaTab()
+
+    // The query key is the issue number (`retrospective_index._matches`' rule),
+    // never the PR number and never a guess (§7.14.2). The host is the one its
+    // workspaces agree on; `null` means "local or undecided".
+    expect(useRetrospectiveMock).toHaveBeenCalledWith({ issue: 412, executionHost: null })
+    const merged = panelMock.mock.calls[0][0].view as TaskWorkbenchView
+    expect(merged.retrospective).toEqual(RETROSPECTIVE)
+    // Everything else is the store hook's own answer, unchanged.
+    expect({ ...merged, retrospective: undefined }).toEqual({
+      ...TRACKER_VIEW,
+      retrospective: undefined
+    })
+  })
+
+  it('leaves the panel view untouched while the retrospective answer is pending', () => {
+    useTaskWorkbenchViewMock.mockReturnValue(TRACKER_VIEW)
+    useRetrospectiveMock.mockReturnValue({ pending: true, view: null })
+
+    renderOrcaTab()
+
+    // Absent, not a stand-in `unknown`: pending must not claim the task never ran
+    // a retrospective (§7.14.3).
+    expect(panelMock.mock.calls[0][0].view).toBe(TRACKER_VIEW)
+    expect('retrospective' in panelMock.mock.calls[0][0].view).toBe(false)
+  })
+
+  it('does not ask for a retrospective without an issue number', () => {
+    // A PR page's tracker names the PR (§7.12 A3), so the issue key is absent.
+    useTaskWorkbenchViewMock.mockReturnValue({
+      ...TRACKER_VIEW,
+      tracker: { state: 'open', url: 'https://github.com/acme/web-app/pull/431' }
+    })
+
+    renderOrcaTab()
+
+    expect(useRetrospectiveMock).toHaveBeenCalledWith({ issue: null, executionHost: null })
+    expect(panelMock.mock.calls[0][0].view.retrospective).toBeUndefined()
+  })
+
+  it('hands a remote task’s execution host to the hook instead of asking locally', () => {
+    // One workspace, non-local host: the local archive cannot know this task, so
+    // the tab must pass the host on rather than read a local index (§7.14.3).
+    useTaskWorkbenchViewMock.mockReturnValue({
+      ...TRACKER_VIEW,
+      workspaces: [{ ...WORKSPACE, hostKind: 'ssh', executionHostId: 'ssh:build-box' }]
+    })
+    const remote: TaskWorkbenchRetrospectiveView = {
+      state: 'remote',
+      answer: 'the archive is on the execution host',
+      rows: [],
+      noneReasons: [],
+      skippedLines: [],
+      tailIncomplete: false
+    }
+    useRetrospectiveMock.mockReturnValue({ pending: false, view: remote })
+
+    renderOrcaTab()
+
+    expect(useRetrospectiveMock).toHaveBeenCalledWith({
+      issue: 412,
+      executionHost: 'ssh:build-box'
+    })
+    expect(panelMock.mock.calls[0][0].view.retrospective).toEqual(remote)
   })
 
   it('renders the empty notice and no panel when the hook returns null', () => {

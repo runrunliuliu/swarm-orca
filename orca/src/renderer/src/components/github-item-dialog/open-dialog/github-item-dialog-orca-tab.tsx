@@ -9,6 +9,10 @@ import type {
   TaskWorkbenchView
 } from '@/components/task-workbench/task-workbench-view'
 import { useTaskWorkbenchView } from '@/hooks/use-task-workbench-view'
+import {
+  retrospectiveExecutionHost,
+  useTaskWorkbenchRetrospective
+} from '@/hooks/use-task-workbench-retrospective'
 import { translate } from '@/i18n/i18n'
 import type { TaskSourceContext } from '../../../../../shared/task-source-context'
 
@@ -73,6 +77,25 @@ function useLiveLayout(
 function OrcaTabPanel({ view }: { view: TaskWorkbenchView }): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const layout = useLiveLayout(view, containerRef)
+  // §7.14: the retrospective face is a second, read-only source. It is merged
+  // here, not inside the store selector, because the store hook owns the task
+  // aggregate while this one owns a single IPC answer. `undefined` (no answer
+  // yet, or no issue to ask about) leaves every existing field and the shell's
+  // absence rule untouched. The archive this channel reads is the local one, so
+  // the task's own execution host decides whether asking is meaningful at all:
+  // one agreed non-local host projects `remote` without an IPC call.
+  const retrospectiveHost = useMemo(
+    () => retrospectiveExecutionHost(view.workspaces),
+    [view.workspaces]
+  )
+  const retrospective = useTaskWorkbenchRetrospective({
+    issue: view.tracker?.number ?? null,
+    executionHost: retrospectiveHost
+  })
+  const panelView = useMemo<TaskWorkbenchView>(
+    () => (retrospective.view === null ? view : { ...view, retrospective: retrospective.view }),
+    [retrospective.view, view]
+  )
 
   return (
     <div
@@ -80,16 +103,12 @@ function OrcaTabPanel({ view }: { view: TaskWorkbenchView }): React.JSX.Element 
       data-testid="task-workbench-tab"
       className="h-full min-h-0 overflow-y-auto scrollbar-sleek p-4"
     >
-      <TaskWorkbenchPanel view={view} layout={layout} />
+      <TaskWorkbenchPanel view={panelView} layout={layout} />
     </div>
   )
 }
 
-export function OrcaTabTrigger({
-  className
-}: {
-  className?: string
-}): React.JSX.Element {
+export function OrcaTabTrigger({ className }: { className?: string }): React.JSX.Element {
   return (
     <TabsTrigger value="orca" className={className}>
       <Bot className="size-3.5" />
@@ -116,8 +135,7 @@ export function OrcaTabContent({
   // §7.12 A3: the issue fact and the `关闭 issue` tick need the page's own
   // number. It is handed over only for an issue page — this dialog's tracker on
   // a PR page describes the PR, not a deliverable issue.
-  const trackedItem =
-    tracker && itemType === 'issue' ? { ...tracker, number } : tracker
+  const trackedItem = tracker && itemType === 'issue' ? { ...tracker, number } : tracker
   const view = useTaskWorkbenchView({
     repoId,
     number,
