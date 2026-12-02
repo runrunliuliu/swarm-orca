@@ -149,6 +149,16 @@ class EvaluatorTest(unittest.TestCase):
                 self.config()["adapterConfig"]))
         self.assertEqual(caught.exception.code, "evaluator_root_insecure")
 
+    def test_symlinked_store_root_is_refused(self):
+        real = self.root / "real-store"
+        real.mkdir(mode=0o700)
+        link = self.root / "link-store"
+        link.symlink_to(real, target_is_directory=True)
+        with self.assertRaises(Refusal) as caught:
+            Evaluator(link, config=self.config(), adapter=MlsBenchAdapter(
+                self.config()["adapterConfig"]))
+        self.assertEqual(caught.exception.code, "evaluator_root_insecure")
+
     # -- idempotency and conflicts --------------------------------------------------------
 
     def test_duplicate_request_replays_and_different_bytes_conflict(self):
@@ -161,6 +171,14 @@ class EvaluatorTest(unittest.TestCase):
         self.write_worktree("member-a", changed)
         conflict = self.refusal(lambda: evaluator.submit(self.request("member-a", "request-1")))
         self.assertEqual(conflict.code, "evaluator_submission_conflict")
+
+    def test_replay_after_cutoff_returns_the_same_submission(self):
+        evaluator = self.build(name="store-a", cutoff_seconds=60)
+        first = self.submit(evaluator, "member-a", "request-a")
+        evaluator.cutoff(trial_id=self.trial, reason="stop now")
+        replay = evaluator.submit(self.request("member-a", "request-a"))
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["submissionId"], first["submissionId"])
 
     def test_declared_candidate_hash_must_match(self):
         evaluator = self.build(name="store-a")
@@ -282,6 +300,19 @@ class EvaluatorTest(unittest.TestCase):
         archived = evaluator.archive_summary(trial_id=self.trial)
         self.assertEqual(archived["submissions"][0]["outcome"], "timeout")
 
+    def test_invalid_reason_is_not_the_raw_harness_text(self):
+        evaluator = self.build("invalid", name="store-invalid")
+        submitted = self.submit(evaluator)
+        evaluator.drain()
+        result = evaluator.result(trial_id=self.trial, run_id=self.run,
+                                  member_id="member-a",
+                                  submission_id=submitted["submissionId"])
+        self.assertEqual(result["outcome"], "invalid")
+        # The harness's own text may name hidden material; the Worker projection is a fixed label.
+        self.assertEqual(result["reason"], "harness_reported_invalid")
+        summary = evaluator.archive_summary(trial_id=self.trial)
+        self.assertEqual(summary["submissions"][0]["reason"], "synthetic-invalid")
+
     def test_claimed_label_and_score_are_never_used(self):
         evaluator = self.build(name="store-a")
         submitted = self.submit(evaluator, claimed={"score": 1e9, "outcome": "valid"})
@@ -305,6 +336,16 @@ class EvaluatorTest(unittest.TestCase):
                               "output" / "metrics.json").read_text(encoding="utf-8"))
         self.assertEqual(metrics["fileSha256"], submitted["manifest"][0]["sha256"])
         self.assertEqual(result["score"], 1.0)
+
+    def test_submission_is_a_delta_over_a_multi_file_baseline(self):
+        # A second baseline file that the Worker never submits must not read as a deletion.
+        (self.baseline / "src" / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+        evaluator = self.build(name="store-a")
+        submitted = self.submit(evaluator)  # only src/kernel.py
+        self.assertEqual(submitted["editReport"]["baselineFiles"], 2)
+        self.assertEqual(submitted["editReport"]["changedFiles"], 1)
+        result = evaluator.drain()["processed"][0]
+        self.assertEqual(result["outcome"], "valid")
 
     # -- isolation ------------------------------------------------------------------------
 
@@ -331,6 +372,14 @@ class EvaluatorTest(unittest.TestCase):
             os.environ, home="/tmp/home", temp="/tmp/temp", threads=1,
             extra={"OPENAI_API_KEY": "x"}))
         self.assertEqual(refused.code, "evaluator_adapter_config_invalid")
+
+    def test_adapter_environment_refuses_reserved_sandbox_names(self):
+        for name in ("PATH", "HOME", "TMPDIR", "TMP", "TEMP"):
+            with self.subTest(name=name):
+                refused = self.refusal(lambda: sanitize_environment(
+                    os.environ, home="/tmp/home", temp="/tmp/temp", threads=1,
+                    extra={name: "/elsewhere"}))
+                self.assertEqual(refused.code, "evaluator_adapter_config_invalid")
         exported = sanitize_environment(os.environ, home="/tmp/home", temp="/tmp/temp",
                                         threads=2, extra={"MLS_BENCH_TASK": "synthetic"})
         self.assertEqual(exported["MLS_BENCH_TASK"], "synthetic")
@@ -475,6 +524,21 @@ class EvaluatorTest(unittest.TestCase):
         self.assertEqual(row["outcome"], "unknown")
         self.assertIsNone(row["score"])
 
+    def test_recovery_adopts_a_result_written_before_the_state_marker(self):
+        evaluator = self.build(name="store-a")
+        submitted = self.submit(evaluator)
+        evaluator.drain()
+        # Crash window: the result is durable, but the state marker still says `running`.
+        evaluator._set_state(submitted["submissionId"], state="running",
+                             startedAt=stamp(self.now[0]))
+        restarted = Evaluator(evaluator.root, config=evaluator.config,
+                              adapter=evaluator.adapter, clock=self.clock)
+        recovered = restarted.recover()
+        self.assertNotIn(submitted["submissionId"], recovered["unknown"])
+        status = restarted.status(trial_id=self.trial, run_id=self.run, member_id="member-a")
+        self.assertEqual(status["submissions"][0]["state"], "finished")
+        self.assertEqual(status["submissions"][0]["outcome"], "valid")
+
     # -- configuration --------------------------------------------------------------------
 
     def test_config_and_adapter_mismatches_are_refused(self):
@@ -508,6 +572,18 @@ class EvaluatorTest(unittest.TestCase):
                               adapter=MlsBenchAdapter(config["adapterConfig"]),
                               clock=self.clock)
                 self.assertEqual(caught.exception.code, code)
+
+    def test_unavailable_cpu_affinity_is_refused(self):
+        available = set(os.sched_getaffinity(0))
+        unavailable = next(cpu for cpu in range(4096) if cpu not in available)
+        store = self.root / "store-affinity"
+        store.mkdir(mode=0o700)
+        config = self.config()
+        config["cpuAffinity"] = [unavailable]
+        with self.assertRaises(Refusal) as caught:
+            Evaluator(store, config=config,
+                      adapter=MlsBenchAdapter(config["adapterConfig"]), clock=self.clock)
+        self.assertEqual(caught.exception.code, "evaluator_config_invalid")
 
 
 if __name__ == "__main__":

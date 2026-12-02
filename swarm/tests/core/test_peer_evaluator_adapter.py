@@ -145,6 +145,15 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(verdict["outcome"], "error")
         self.assertEqual(verdict["reason"], "score_not_finite")
 
+    def test_metrics_path_that_is_a_fifo_is_refused_without_blocking(self):
+        # The candidate owns the output directory and can replace metrics.json with a FIFO. The
+        # trusted reader must return, not block forever in read(2).
+        (self.output / "metrics.json").unlink(missing_ok=True)
+        os.mkfifo(self.output / "metrics.json")
+        verdict = self.adapter.classify(process=process(), output_dir=self.output)
+        self.assertEqual(verdict["outcome"], "error")
+        self.assertEqual(verdict["reason"], "metrics_not_regular")
+
     def test_timeout_wins_over_metrics(self):
         verdict = self.classify({"success": True, "iterations": 10, "seconds": 1.0},
                                 timedOut=True)

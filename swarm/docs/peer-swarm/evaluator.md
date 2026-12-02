@@ -65,8 +65,8 @@ Rules, in order:
 6. The submission is rebuilt against the pinned baseline and validated against the adapter's
    **baseline** edit surface. A candidate's own line numbers are never consulted.
 7. Only then are the bytes copied into the store, read back and re-hashed, and the admission
-   queued. The queue bounds are checked before the copy; a failed copy releases the queue slot and
-   removes the partial directory.
+   queued. The queue bounds are checked before the copy; a failed copy removes the partial
+   directory and discards any queued token, so no admission outlives its stored bytes.
 
 Response: `submissionId`, `state: queued`, `acceptedAt`, `candidateSha256`, the manifest, the
 accepted edit report, and `claimed: {trusted: false, scored: false}`. A replay adds
@@ -91,8 +91,8 @@ harness — drain is separately bounded by the plan's evaluator-drain timeout.
 
 ### 2.4 `select`, `freeze_selection`, `record_hidden`
 
-`select` considers **only** results that are valid, accepted before the member's cutoff **and**
-finished before that cutoff. Late/drained results remain in the archive and in
+`select` considers **only** results that are valid, accepted at or before the member's cutoff
+**and** finished at or before that cutoff. Late/drained results remain in the archive and in
 `archive_summary` with `late: true`, and are listed in `ineligible` with a reason
 (`finished_after_cutoff`, `submitted_after_cutoff`, or the outcome name). Ordering is the declared
 rule: score in the adapter's direction, then earliest acceptance, then `candidateSha256`. There is
@@ -226,6 +226,7 @@ noise threshold was measured. That evidence is `NOT_RUN`, not "configured".
 | --- | --- |
 | `evaluator_schema_unsupported` | unknown protocol `schemaVersion` |
 | `evaluator_request_invalid` | missing/unknown field, bad identifier or oversized claim |
+| `evaluator_config_invalid` / `evaluator_config_missing_field` / `evaluator_config_unknown_field` | bad, absent or unknown evaluator config field (including an unavailable `cpuAffinity`) |
 | `evaluator_trial_unknown` / `evaluator_trial_invalid` / `evaluator_trial_conflict` | no such trial / bad registration / different re-registration |
 | `evaluator_member_mismatch` | wrong run, unknown member, or another member's submission id |
 | `evaluator_submission_unknown` / `evaluator_submission_conflict` | unknown id / same request with different bytes |
@@ -233,12 +234,13 @@ noise threshold was measured. That evidence is `NOT_RUN`, not "configured".
 | `evaluator_candidate_path_unsafe` / `evaluator_candidate_missing` / `evaluator_candidate_raced` | traversal, symlink, non-regular, absent, or changed during the read |
 | `evaluator_candidate_too_large` / `evaluator_candidate_invalid` | file/count/size bound, empty or duplicate file list |
 | `evaluator_edit_outside_surface` / `evaluator_edit_unsupported_file` / `evaluator_edit_surface_invalid` | edit in protected coordinates, non-text candidate, bad adapter surface |
-| `evaluator_member_limit` / `evaluator_queue_full` | per-member outstanding bound / global queue bound |
+| `evaluator_member_limit` / `evaluator_queue_full` / `evaluator_queue_duplicate` | per-member outstanding bound / global queue bound / the same admission token pushed twice |
 | `evaluator_cutoff_reached` | submission after the effective cutoff |
 | `evaluator_result_pending` | result requested before the evaluation finished |
-| `evaluator_selection_required` / `evaluator_selection_frozen` / `evaluator_hidden_*` | hidden scoring without a frozen selection / re-freeze would change the candidate / hidden-score validation |
+| `evaluator_selection_required` / `evaluator_selection_frozen` / `evaluator_hidden_invalid` / `evaluator_hidden_conflict` | hidden scoring without a frozen selection / re-freeze would change the candidate / invalid hidden score / conflicting hidden record |
 | `evaluator_isolation_tier_unsupported` | Tier 2 (or unknown tier) requested |
 | `evaluator_root_invalid` / `evaluator_root_insecure` | store root missing, linked or not owner-only |
+| `evaluator_baseline_invalid` / `evaluator_baseline_unsafe` | unpinnable baseline: not a directory, empty, too large, or containing a symlink/special file |
 | `evaluator_store_corrupt` / `evaluator_candidate_bytes_changed` | stored bytes no longer match the manifest |
 | `evaluator_adapter_mismatch` / `evaluator_score_direction_mismatch` / `evaluator_adapter_config_invalid` | adapter/config identity or shape errors |
 
@@ -263,7 +265,7 @@ leaderboard copy.
 
 | Layer | Status |
 | --- | --- |
-| D (deterministic, offline) | Implemented: `swarm/tests/core/test_peer_evaluator.py`, `..._candidate.py`, `..._adapter.py`. See the delivery report for the exact command and module selection. |
+| D (deterministic, offline) | Implemented: `swarm/tests/core/test_peer_evaluator.py`, `..._candidate.py`, `..._adapter.py`, `..._docs.py` (plus the blast-radius mapping test). See the delivery report for the exact command and module selection. |
 | I (isolated native integration) | `NOT_RUN`: no evaluator service was deployed and no native runtime was exercised. |
 | L (real Agent / real benchmark) | `NOT_RUN`: no model, benchmark, dataset or calibration was executed; separately authorized. |
 

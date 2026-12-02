@@ -45,6 +45,13 @@ class IntakeTests(unittest.TestCase):
                 candidate.normalize_path(value)
             self.assertEqual(caught.exception.code, "evaluator_candidate_path_unsafe", value)
 
+    def test_dotfile_and_underscore_components_are_accepted(self):
+        # Normal scaffolds contain `.gitignore`, `__init__.py` and `_private.py`; only `.`/`..`
+        # and separators are unsafe.
+        for value in (".gitignore", "src/__init__.py", "src/_private.py", "src/-flag.txt"):
+            with self.subTest(value=value):
+                self.assertEqual(candidate.normalize_path(value), value)
+
     def test_capture_reads_exact_bytes(self):
         self.write("src/kernel.py", b"work = 1\n")
         capture = candidate.capture_file(self.root, "src/kernel.py")
@@ -196,6 +203,18 @@ class EditSurfaceTests(unittest.TestCase):
             candidate.verify_edit_surface(
                 {"src/kernel.py": BASE},
                 {"src/kernel.py": BASE, "src/other.py": b"value = 1\n"}, surface_map)
+        self.assertEqual(caught.exception.details["reason"], "new_file_refused")
+
+    def test_single_star_does_not_cross_a_directory(self):
+        surface_map = surface({"src/kernel.py": self.allowed}, ["src/*.py"])
+        accepted = candidate.verify_edit_surface(
+            {"src/kernel.py": BASE},
+            {"src/kernel.py": BASE, "src/extra.py": b"value = 1\n"}, surface_map)
+        self.assertEqual(accepted["newFiles"], ["src/extra.py"])
+        with self.assertRaises(Refusal) as caught:
+            candidate.verify_edit_surface(
+                {"src/kernel.py": BASE},
+                {"src/kernel.py": BASE, "src/sub/extra.py": b"value = 1\n"}, surface_map)
         self.assertEqual(caught.exception.details["reason"], "new_file_refused")
 
     def test_non_utf8_candidate_is_refused(self):

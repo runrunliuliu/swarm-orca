@@ -17,6 +17,8 @@ unfalsifiable, so only these count:
   (c)  policy:          SHARED_MAP says the radius is wider than any import scan shows
   (d)  test helper:     a changed file under `swarm/tests/` -> the test modules importing it
   (e)  path policy:     a skill bundle path pinned by name (including scripts) -> PATH_MAP
+  (f)  nested package:  `swarm/<pkg>/sub/mod.py` -> the radius of the top-level package `<pkg>`,
+                        because `imported_modules` records only the top-level import name
 
 (d) exists because a shared fixture is neither a source nor a test module: editing one selected
 nothing at all, and the command's only escape was a hand-widened run — the unrepeatable

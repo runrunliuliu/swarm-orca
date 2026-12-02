@@ -29,7 +29,9 @@ MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_FILES = 256
 MAX_TOTAL_BYTES = 16 * 1024 * 1024
 
-_COMPONENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+# A path component may start with `.`, `_` or `-`: normal scaffolds and Python packages contain
+# `.gitignore`, `__init__.py` and similar names. `.` and `..` are rejected separately below.
+_COMPONENT = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _GLOB_SAFE = re.compile(r"^[A-Za-z0-9*?\[\]._/-]+$")
 
 
@@ -53,6 +55,30 @@ def normalize_glob(value):
     if "\\" in value or "\x00" in value or not _GLOB_SAFE.match(value):
         refuse("evaluator_edit_surface_invalid", pattern=value)
     return value
+
+
+def _glob_match(path, pattern):
+    """Component-wise glob: `*`/`?`/`[]` stay inside one component; `**` spans components.
+
+    `fnmatch.fnmatchcase` alone lets `*` cross `/`, so a declared `src/*.py` would also admit
+    `src/sub/extra.py`. Matching component by component keeps the declared new-file surface as
+    narrow as it reads, while `**` stays available as an explicit any-depth component.
+    """
+    path_parts = path.split("/")
+    pattern_parts = pattern.split("/")
+
+    def match(index, position):
+        if position == len(pattern_parts):
+            return index == len(path_parts)
+        if pattern_parts[position] == "**":
+            return any(match(skip, position + 1)
+                       for skip in range(index, len(path_parts) + 1))
+        if index == len(path_parts):
+            return False
+        return (fnmatch.fnmatchcase(path_parts[index], pattern_parts[position])
+                and match(index + 1, position + 1))
+
+    return match(0, 0)
 
 
 def _read_regular(path, fd):
@@ -291,7 +317,7 @@ def verify_edit_surface(baseline, candidate, surface):
             refuse("evaluator_edit_outside_surface", path=path, reason="unrepresentable_change")
     for path in sorted(set(candidate) - set(baseline)):
         normalized = normalize_path(path)
-        if not any(fnmatch.fnmatchcase(normalized, pattern)
+        if not any(_glob_match(normalized, pattern)
                    for pattern in surface["allowedNewFiles"]):
             refuse("evaluator_edit_outside_surface", path=normalized, reason="new_file_refused")
         new_files.append(normalized)
