@@ -22,6 +22,7 @@ import { routeDispatcherClientHostedBrowserRpc } from './dispatcher-client-brows
 import { needsLocalCallerFingerprint } from './dispatcher-caller-fingerprint'
 import { createDispatcherStreamingFeatureEmitter } from './dispatcher-streaming-feature-emitter'
 import { assertStrictCoordinatorRequest } from './strict-coordinator-request'
+import { assertOperatorScopeMethod } from './strict-coordinator-operator-authority'
 import { withStrictCoordinatorQuiescence } from './strict-coordinator-quiescence'
 import {
   needsOrchestrationCallerResolution,
@@ -79,6 +80,14 @@ export class RpcStreamingDispatcher {
           )
         )
       )
+      return
+    }
+
+    // Why before params parse: see the unary dispatcher; one boundary check for both transports.
+    try {
+      assertOperatorScopeMethod(request.method, request.params)
+    } catch (error) {
+      reply(JSON.stringify(mapDispatcherError(request, envelopeMeta, error)))
       return
     }
 
