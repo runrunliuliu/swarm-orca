@@ -1,331 +1,355 @@
 # Design: Peer Swarm and Native Orca Board (`orchestration.board.*`)
 
-> **Status:** Design draft (not implemented). This document specifies a general-purpose Orca/Swarm capability and does not authorize code changes, deployments, service restarts, or Agent startups.
+> **Status:** Design draft, not implemented. M0 decisions and native feasibility checks below remain open. This document authorizes no code implementation, deployment, service restart, Agent startup, evaluator execution, or migration of existing Runs.
 
 ## 1. Motivation and Scope
 
-Current `swarm-orca` execution paths center on **hierarchical software delivery** (Strict Coordinator TUI + Operator monitor/scheduler, where a Coordinator decomposes tasks, reviews outputs, and publishes heads).
+Peer Swarm is **decentralized parallel exploration**: peers independently attempt the same optimization, debugging, or research problem and each produces complete candidates. There is **no Coordinator LLM** assigning subproblems, steering research, reviewing intermediate ideas, or synthesizing a solution.
 
-A distinct class of work is **decentralized parallel exploration (Peer Swarm)**:
+A deterministic controller handles lifecycle, concurrency, deadlines, accounting and evidence. Optional sharing uses a **pull-only, Run-scoped Board**: Workers browse titles, read selected posts and publish findings. Board events never wake Workers or inject terminal input. Existing mailbox semantics remain for lifecycle messages, not as a second peer-sharing channel.
 
-- Multiple peer Agents independently tackle the same open-ended optimization, debugging, or research problem, each producing complete candidate solutions.
-- **No Coordinator LLM** steers research direction, partitions sub-tasks, or synthesizes solutions.
-- Optional **asynchronous team sharing** happens strictly through a **pull-only shared bulletin board / forum** (post findings/diffs/scores, list titles, read posts on demand), without push notifications or wakeup interruptions.
-- A deterministic controller manages only lifecycle, concurrency (`max_workers`), deadlines, usage preservation, and evidence archiving.
+Two separable deliveries:
 
-This design makes Peer Swarm and the shared Board **first-class, task-agnostic Orca/Swarm capabilities**. Benchmarks (such as MLS-Bench tasks) serve as the initial validation harness, not a hardcoded special case.
+- **Native Board:** a general Orca capability, optionally enabled on a Run; useful independently of Peer Runner.
+- **Peer Runner:** a new execution path, not an alternative name for Strict Coordinator TUI or its retired Supervisor. It needs its own owner/lifecycle contract before it can reuse native Workers.
 
-## 2. Reusing Existing Orca Primitives
+Benchmarks supply the first validation adapter, not the core protocol. Host identities, runtime IDs, model/profile paths, deployment records and experiment artifacts belong in deployment/private policy, not this public document. Private pilot plans must pin a revision of this contract and reconcile deviations before execution; historical installation checks do not prove current readiness.
 
-| Peer Swarm Concept | Native Orca / Swarm Primitive | Notes |
+### v1 scope
+
+One execution host and one selected native runtime; isolated Git worktrees; homogeneous, explicitly approved Worker profiles; fixed membership; no automatic replacement after a Worker fails. A single trial scheduler manages one or more Runs. Federation, controller takeover after identity loss, automatic merging, human research hints and adaptive research scheduling are out of scope. Folder workspaces remain supported by existing Orca features but Peer v1 rejects them explicitly rather than treating them as Git worktrees.
+
+## 2. Reusing Existing Orca Primitives — and Their Limits
+
+| Concept | Reuse | Boundary / required work |
 | --- | --- | --- |
-| Team / Collaboration Boundary | **1 Orca `Run`** | Team Run enables the Board (`boardEnabled=true`). An independent Agent runs in its own Run (or with `boardEnabled=false`). |
-| Member Workspace | **1 Orca `Worktree`** | One isolated directory/branch per Agent; never shared across peers. |
-| Member Agent | **1 Orca `Worker`** (`orchestration.workerStart`) | Reuses `worker-model-profiles.json`, native readiness, and session binding. |
-| Concurrency & Start Auth | **`start grant`** (`start-grant-mint` → `run-create --grant`) | Server-side `max_workers` accounting applies uniformly across all concurrent Workers. |
-| Usage & Cost Accounting | **`worker-usage-preserve`** | Pre-release usage snapshot per Worker; board-reading token cost naturally falls inside each Worker's session usage. |
-| Archiving & Post-Hoc Review | **`delivery_archive.py`** + **`issue-retrospective`** | Uniform evidence index and transcript-based retrospective across `pi` / `codex-ark` / `trae` / `agy`. |
-| Shared Team Forum | **New: `orchestration.board.*`** | Native Run-scoped pull-only Board (separate from point-to-point mailbox). |
+| Sharing group | One native Run | Board ON: one Run per team. Board OFF: one Run per independent Worker. |
+| Member workspace | One Orca worktree per Worker | Pin base SHA; separate directories/branches do not provide OS security isolation. |
+| Member execution | `orchestration.workerStart`, Task, Dispatch, native readiness | Requires an authorized Run owner; cannot be called by an arbitrary Python process. |
+| Admission | One start grant per Run | Native limit counts that grant's active dispatches, not all trial processes or all Runs. |
+| Usage | `worker-usage-preserve` and provider session evidence | Preserve before release; final vs pre-stop snapshots and missing counters must be distinguished. |
+| Archive | Existing copy/hash/read-back discipline; `delivery_archive.py` where applicable | The helper currently requires an issue and worktree selector; it is not a general trial exporter. |
+| Retrospective | Existing transcript fact extractors and `issue-retrospective` where applicable | A trial summary alone does not satisfy issue-based inputs or establish provider coverage. |
 
-### Why Board Is Separate from Mailbox
+### 2.1 Native owner identity is a blocking dependency
 
-Orca's existing mailbox (`orchestration.send` / `reply` / `check`) is designed for **directed messaging, delivery receipts, and pane/turn wakeups**. Reusing mailbox for team forums would introduce push/wakeup noise and blur delivery semantics. A dedicated pull-only Board keeps both protocols simple and preserves existing Strict Coordinator behavior untouched.
+The current source imposes three constraints (source-layout paths below are relative to the repository root):
+
+1. `orca/src/main/runtime/rpc/methods/orchestration/runs/strict-run-create.ts`: `runCreateGranted` requires `requireStrictTerminalCaller`, then pins that authority as the strict Run owner.
+2. `orca/src/main/runtime/rpc/methods/orchestration/worker/workers.ts`: `workerStart` resolves the caller's current Run and checks its pinned Coordinator authority. An explicit `--run` does not bypass this binding.
+3. `orca/src/main/runtime/orchestration/db/runs/run-create.ts`: a caller already bound to a strict Run cannot rebind to another Run. One controller terminal cannot simply create all independent Runs.
+
+**Proposed v1 route:** one dedicated native controller terminal per Run, running a deterministic program, not an LLM. The native field may still be named `coordinator`; it identifies a lifecycle owner, not a research manager. A separate trial scheduler passes fixed launch/stop intents to these controllers; it does not borrow their credentials or call owner-only RPCs on their behalf.
+
+This route is **not yet proven supported**. M0 must map and exercise the exact native launch/caller-proof path for a non-LLM program, including completion consumption/ACK, stop, usage preservation, release and owner retirement. A blank terminal, a hand-filled `--from`, or copied identity environment is not proof. If the route cannot satisfy existing checks, Peer Runner is blocked pending a separately reviewed controller-authority extension; do not downgrade to legacy Runs or launch a dummy Coordinator LLM.
+
+The controller accepts only the pinned trial plan and lifecycle intents; it cannot post findings, change prompts, make research-dependent candidate choices or relay research messages between peers. Final candidate selection is a deterministic application of the predeclared rule (§5.3), not a controller judgement. Only the bound controller consumes its Run's lifecycle inbox. Completion is recorded and acknowledged through the native protocol, not inferred from an idle title.
+
+### 2.2 Grant, trial and concurrency are different scopes
+
+[Start grant](start-grant.md) remains authoritative for grant semantics and implementation status. In particular:
+
+- `start_grant_runs.grant_id` is a primary key: **one grant → at most one Run**. Each independent Run needs its own approved grant; the Runner cannot derive new grants from one grant.
+- Native admission counts `pending` / `dispatched` dispatches under that grant. It is not an OS process limit; settled dispatches can cease counting before all processes are verified stopped.
+- Grant deadline/revocation blocks new admission; it does not stop an already-running Worker. Spend and writable roots are declarations/audit inputs, not hard billing or filesystem barriers.
+
+The trial plan therefore carries two limits:
+
+| Limit | Owner | Enforcement claim |
+| --- | --- | --- |
+| Per-Run `grant.maxWorkers` | Native runtime | Atomic dispatch admission for the bound Run only. |
+| Trial `max_workers` | Single deterministic scheduler | Reservations across all Runs, including starting, stopping and unresolved starts; released only after positive exit/resource reconciliation. Not a native cross-Run cap. |
+
+Use one execution-host-local scheduler lock and durable journal per trial; controllers accept only scheduler-reserved launch intents. A duplicate scheduler must refuse before spawning. A restart first reconciles all reservations with native objects and process evidence. Unknown starts keep their slots. No nested Agents or extra Runs may bypass the user's limit. Controller processes make no model calls and are accounted separately from Worker slots.
+
+v1 does not promise a machine-wide cap across unrelated trials, protection from an out-of-band launcher, or automatic takeover of a lost strict owner. Declare the limit scope in UI and reports, and serialize trials when no separately approved resource allocator exists.
 
 ## 3. Orca Native Board (`orchestration.board.*`)
 
-### 3.1 Capability and Run Configuration
+### 3.1 Capability and immutable Run configuration
 
-- **Capability tag**: `orchestration.board.v1` advertised in runtime status capabilities. Callers must check capability presence and fail closed if absent (no silent fallback to external files).
-- **Run option**: `boardEnabled: boolean` (default `false` on `runCreate` / `runCreateGranted` for full backward compatibility).
-  - When `boardEnabled === false`, all `board*` RPCs for that Run return a structured error (`board_disabled`).
+- Proposed capability `orchestration.board.v1` covers the complete backend/CLI contract below, including observer/export operations. Advertise it only when those methods, permissions and schemas are wired in both desktop and headless runtimes.
+- `boardEnabled` defaults to `false` on ordinary and granted Run creation. Persist it, return it in Run receipts, and include it in create replay/conflict checks. A retry cannot silently turn sharing on or off.
+- **v1 choice: bind approved configuration, not just replay arguments.** Propose a versioned grant field `boardConfigHash`, minted from canonical `{boardEnabled, membershipPolicy, quotas}` with defaults resolved explicitly. Require it for every Peer grant (including Board OFF) and granted Board-ON creation; verify it on initial create and against the immutable Run configuration **before** `admitStartGrant` can return `replayed: true`. The current function in `orca/src/main/runtime/orchestration/db/runs/run-create.ts` checks objective/caller but not these parameters. Changed enablement/quotas must refuse without writes, not replay the old Run. M0 must approve the grant schema/capability extension; legacy grants remain readable and retain ordinary Board-OFF behavior, but cannot silently gain Board permission or enter Peer mode.
+- Enabled Boards fix membership policy and quotas at creation. They cannot be toggled during a trial. A disabled Run returns `board_disabled` after caller authorization, including on observer/export calls.
+- Callers check capability **before any launch side effects**; no fallback to shared files or mailbox. Missing capability is not an empty Board.
+- Board capability alone does not authorize Peer launch or prove Runner availability. M2/M3 must define a separate, versioned Peer launch/status contract and readiness check, even for Board-OFF launches.
 
-### 3.2 Storage Schema (Orchestration SQLite)
+Old clients retain Board-OFF behavior; new clients must not rely on an optional field that an old server can silently strip. Follow the source-side `orca/docs/reference/remote-wire-compatibility.md`, including mixed-version event transport and both skew directions.
 
-Two narrow tables added via an additive migration in the existing orchestration SQLite database:
+### 3.2 Storage and invariants
 
-```sql
-CREATE TABLE IF NOT EXISTS orchestration_board_posts (
-  post_id            TEXT PRIMARY KEY,
-  run_id             TEXT NOT NULL,
-  seq                INTEGER NOT NULL,
-  author_terminal_id TEXT NOT NULL,
-  author_dispatch_id TEXT,
-  title              TEXT NOT NULL,
-  body               TEXT NOT NULL,
-  tags_json          TEXT NOT NULL DEFAULT '[]',
-  body_bytes         INTEGER NOT NULL,
-  created_at         TEXT NOT NULL,
-  UNIQUE(run_id, seq)
-);
+Use additive migration in the existing orchestration SQLite database. The following is the **logical schema for M0 review**, not migration code:
 
-CREATE TABLE IF NOT EXISTS orchestration_board_reads (
-  read_id            TEXT PRIMARY KEY,
-  run_id             TEXT NOT NULL,
-  post_id            TEXT NOT NULL,
-  reader_terminal_id TEXT NOT NULL,
-  reader_dispatch_id TEXT,
-  reader_kind        TEXT NOT NULL DEFAULT 'worker', -- 'worker' | 'operator_ui'
-  read_at            TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_board_posts_run_seq
-  ON orchestration_board_posts (run_id, seq);
-
-CREATE INDEX IF NOT EXISTS idx_board_reads_run_post
-  ON orchestration_board_reads (run_id, post_id);
-```
-
-### 3.3 RPC and CLI Surface
-
-Three minimal primitives, matching existing `orchestration.*` conventions:
-
-| RPC Method | Mutation? | CLI Command | Behavior |
-| --- | --- | --- | --- |
-| `orchestration.boardPost` | Yes | `orca orchestration board-post --run <runId> --title <text> --body <text> [--body-file <path>] [--tag <t>]` | Appends a post with monotonic per-Run `seq`. Returns `{ postId, runId, seq, authorTerminalId, title, bodyBytes, createdAt }`. |
-| `orchestration.boardList` | No (read-only) | `orca orchestration board-list --run <runId> [--since <seq>] [--limit <n>] [--tag <t>]` | Lists post **metadata only** (`postId`, `seq`, `title`, `authorTerminalId`, `tags`, `bodyBytes`, `createdAt`) — omits `body` to keep browsing cheap. |
-| `orchestration.boardRead` | Audit-only | `orca orchestration board-read --run <runId> --post <postId>` | Returns full post (`body` included) and appends a row to `orchestration_board_reads` for reader attribution and propagation analysis. |
-
-Size and rate guardrails (enforced server-side):
-
-- `title`: required, trimmed, max 200 UTF-8 bytes.
-- `body`: required, max 32 KiB UTF-8 bytes.
-- `tags`: optional list of up to 8 short strings (max 32 chars each).
-- `boardList` default limit `50`, max `200`.
-
-### 3.4 Isolation and Caller Verification
-
-- Every `board*` call resolves the caller's terminal/session identity through Orca's existing caller-binding mechanism (`agent-context` / orchestration caller authority).
-- **Strict Run isolation**:
-  - A Worker bound to `run_A` can only `post` / `list` / `read` on `run_A`. Any attempt to access `run_B` fails closed (`board_run_mismatch`).
-  - Independent-group Workers live in Runs with `boardEnabled=false` (or no shared Run members), so they have zero cross-agent visibility.
-  - Read-only inspection by the Run owner / operator (e.g., for archiving or retrospective export) is permitted without mutating posts, and is tagged distinctly from Worker reads.
-
-### 3.5 Orca UI Integration (`src/renderer/`)
-
-Peer Swarm and its Board integrate natively into Orca's existing launch and observation surfaces — no separate dashboard app or external web viewer is needed.
-
-#### A. Launch Entry (Reusing New Workspace Composer)
-
-Extends the existing start-mode segmented control in the New Workspace composer (see [new-workspace-swarm-launch](new-workspace-swarm-launch/README.md)) from 2 segments to 3, placed directly below the Agent selector and above `Advanced`:
-
-- `[ Single Agent ]` (default, unchanged)
-- `[ Swarm Coordinator ]` (existing hierarchical coordinator launch)
-- **`[ Peer Swarm ]`** (new: decentralized parallel exploration, no Coordinator LLM)
-
-When **`Peer Swarm`** is selected (never persisted as a global default), a compact inline row expands with public-safe parameters only (no private model/profile paths in `orca/`):
-
-| Field | Control | Default / Constraint |
+| Table | Required fields / keys | Invariants |
 | --- | --- | --- |
-| `Peers` | Number input | Default `4` (integer `1–32`; bounded by active `max_workers` grant) |
-| `Shared Board` | Toggle | Default `ON` (`boardEnabled=true`); `OFF` launches independent Runs (`boardEnabled=false`) |
-| `Time limit` | Duration input | Default `60m` (per-Worker wall-clock deadline) |
-| `Evaluator cmd` | Optional text input | Optional command exposed in prompt (e.g. `eval-submit`); empty for general non-benchmark tasks |
+| `orchestration_boards` | `run_id` PK/FK, immutable quotas, `next_post_seq`, `next_access_seq`, `revision`, byte/count totals, `closed_at` | Created only for enabled Runs; close is one-way. Counter updates and inserts share a transaction. |
+| `orchestration_board_posts` | `post_id` PK, `run_id` FK, per-Run `seq`, `author_dispatch_id`, `author_terminal_id`, `title`, `body`, `tags_json`, `body_bytes`, `created_at` | Unique `(run_id, seq)` and `(run_id, post_id)`; append-only; author comes from verified Worker dispatch. |
+| `orchestration_board_accesses` | `access_id` PK, `run_id`, per-Run `seq`, `reader_dispatch_id`, `reader_terminal_id`, `operation` (`list` / `read`), query metadata, returned post IDs, original response descriptor (schema version, cursors/high-water marks), response byte count, `created_at` | Worker accesses only; unique `(run_id, seq)`; immutable, bounded rows; no body duplication. A read names one post in the same Run. |
+| `orchestration_board_member_revocations` | `(run_id, dispatch_id)` PK/FK, server `revoked_at`, owner authority reference, reason | Append-only, no reinstatement; immediately fences that member independently of dispatch settlement. |
 
-Read-only summary line: `Peer Swarm · 4 peers · Board = ON · Limit = 60m · Base = main`
-Muted hint: `Creates 1 Run (boardEnabled=true) and 4 isolated worktrees; no Coordinator LLM.`
+All timestamps come from the server. Foreign keys and validation prevent dangling Run/post/dispatch references and cross-Run post attribution; do not rely on globally unique IDs alone. No cascade or retention task may delete evidence from an active/unarchived trial. Posts and accesses are immutable; Board counters/closed state are the only mutable rows.
 
-#### B. Observation Entries (`SidebarNav → Runs` Primary + Terminal Quick-Jump)
+Sequence allocation, quota checks, post/access append and mutation receipt completion must be atomic. Reuse native request identity/receipt machinery, including payload conflict detection and authority checks; do not invent a second idempotency scheme. Denial causes no post/access or notification. Events are emitted only after commit and are hints, not the durable history.
 
-Keep `WorktreeList` (Orca's default sidebar body) untouched to avoid invasive upstream diffs on worktree sorting/dragging/caching. Instead, hook into Orca's existing navigation and terminal surfaces:
+**Lightweight replay receipts:** `boardList` / `boardRead` store only a versioned `access_id` reference plus native request/payload/authority bindings, never the full returned list/body in the generic receipt table. Reconstruct the original response from the immutable access descriptor and referenced posts, not a fresh list query; cursors and high-water marks must also replay unchanged. The native receipt writer/replay adapter must support this form end-to-end, not wrap it in another full-response receipt. Retain referenced records through the receipt's supported lifetime; missing records cause an explicit replay-unavailable error, not re-execution. Include compact receipt bytes in the access storage budget and test growth against reference size, not `reads × body size`.
 
-1. **Primary entry — `SidebarNav` → `Runs`** (`src/renderer/src/components/sidebar/SidebarNav.tsx`):
-   - Add a `Runs` navigation button alongside `Tasks` and `Automations` (following the existing `shouldShow*Button` pattern; shown when the runtime advertises `orchestration.board.v1` or active Runs exist, with an active-count badge).
-   - Clicking `Runs` opens the **Runs view** (`activeView === 'runs'`): a compact Run list on the left (grouped by Run, showing mode `Peer Swarm`, `Board · N posts` or `Board off`, active workers, and remaining deadline) and the selected Run's tabbed workspace on the right: **`Overview`** | **`Workers (N)`** | **`Board (M)`** | **`Submissions`** (optional, shown only when an external evaluator is attached).
-2. **Secondary quick-jump — Worker terminal header**:
-   - When viewing an individual Worker's terminal pane, show compact `[Run Overview]` and `[Board (M)]` pills in the terminal header to jump straight back to the team view or Board.
-3. **Optional reuse in secondary views**:
-   - When the user explicitly switches to `SidebarAgentsList` (`sidebarBody === 'agents'`) or enables `AgentDashboardDrawer` (`experimentalAgentDashboardPopout`), reuse the same Run `Board · N` badge to deep-link into the `Runs` view.
+### 3.3 RPC and CLI surface
 
-#### C. Live Runtime View (`Overview` Tab)
+Keep **three Worker commands**, plus explicit observer/export operations. Names below are proposed, not available commands:
 
-Gives the operator a single-screen view of an active Peer Swarm Run without cycling through individual terminals:
+| RPC / CLI suffix under `orca orchestration` | Caller / effect | Contract |
+| --- | --- | --- |
+| `boardPost` / `board-post` | Active member Worker; mutation | `--run`, `--title`, exactly one of `--body` / `--body-file`, repeated `--tag`; append and return metadata including author dispatch and `seq`. |
+| `boardList` / `board-list` | Active member Worker; audit mutation | Metadata only: IDs, seq, title, author, tags, bytes, time. `--since`, `--limit`, optional tag/author filters. Records which metadata was returned. |
+| `boardRead` / `board-read` | Active member Worker; audit mutation | `--run`, `--post`; return full post and record access. Does not execute or apply its content. |
+| `boardInspect` / `board-inspect` | Verified Run owner or authorized observer; read-only | Metadata page, optional post detail, counts and paginated Worker access details; no Worker access row is created. Used by UI and operator inspection. |
+| `boardExport` / `board-export` | Verified Run owner or authorized observer; read-only | Snapshot descriptor and bounded pages of posts/accesses/configuration for archive. Does not manufacture Worker reads. |
+| `boardClose` / `board-close` | Verified Run owner; idempotent mutation | Close Worker posting/browsing at trial cutoff; observer/export remain readable. Cannot reopen. |
+| `boardRevokeMember` / `board-revoke-member` | Verified Run owner; idempotent mutation | `--run`, `--dispatch`, `--reason`; persist the member revocation at cutoff without waiting for stop/settlement. Does not stop the process or release a slot. |
 
-- **Top Run status bar**: Run ID/mode (`Peer Swarm · Board ON`), remaining wall-clock countdown (`25:48 left / 60m`), active worker count (`4/4 running`), cumulative usage snapshot (tokens/cost if available, `unknown` never shown as `0`), and `Stop Run` control.
-- **Peer Worker grid** (one live card per member):
-  - Live status dot (`running` / `evaluating` / `idle` / `stopped`) + pane live title / last tool activity;
-  - Worktree branch + latest diff/commit count;
-  - Board activity (`2 posts · 5 reads`);
-  - Optional evaluator summary (`best: 0.412 · 6 submits`, hidden on non-evaluator tasks);
-  - Quick actions: `Open Terminal` (focuses or splits that Worker's PTY) and `View Diff`.
-- **Live Activity Rail**: unified chronological feed of new Board posts, evaluation milestones (if enabled), and Worker lifecycle transitions; clicking a post jumps straight to that `#seq` in the `Board` tab.
-- **Team Best strip** (optional, evaluator-backed tasks only): highlights current team-best valid candidate (`Team Best: 0.412 · worker-2 · #7`) and score-over-time sparkline.
+**Paging and replay:**
 
-#### D. Board Panel Layout and Guardrails
-  - **Header**: Run selector/badge, tag filter (`improvement`, `failure`, etc.), author filter, and `boardEnabled` status.
-  - **Post list** (backed by `orchestration.boardList`): `#seq`, title, author Worker badge (click to focus that Worker's terminal pane), tags, relative timestamp, `bodyBytes`, and peer read ratio (e.g. `3/4 peers read`).
-  - **Post detail** (backed by `orchestration.boardRead` with `reader_kind='operator_ui'`): renders Markdown and fenced diff/code blocks, plus a **Read by** footer listing which peer Workers read the post and at what timestamp (live discovery-propagation view).
-- **Live refresh without disturbing Workers**:
-  - Runtime emits a lightweight UI-only notification event (`orchestration.board.updated`: `{ runId, latestSeq, postCount }`) over the existing renderer event channel so the Board tab updates live. This event **never** wakes or writes to any Worker terminal.
-- **Fairness & safety guardrails**:
-  - **Read-audit separation**: UI opens record `reader_kind='operator_ui'` (or skip `worker` read counts), so human observation never contaminates Worker reading-cost or propagation statistics.
-  - **Read-only by default in v1**: the Board tab is read-only for humans so operators cannot accidentally inject hints into a running team experiment (optional human posting can be added later behind an explicit Run flag).
-  - **Graceful capability handling**: hide the Board tab if the connected runtime lacks `orchestration.board.v1`; on `boardEnabled=false` Runs (such as independent-group Runs), display an explicit `Board disabled for this Run` state.
+- List ascending by `seq > since` (default `since=0`); default limit 50, maximum 200. Return `nextSince`, `hasMore`, and snapshot high-water marks. Tag/author filters bind to the cursor; changing them starts a new traversal. UI may reverse loaded rows, not cursor semantics.
+- A list/read retry with the same native request identity returns the same result and does not create another access. An intentional later call uses a new identity and counts as another access; distinct readers are a separate metric. Reauthorize every replay so a former member cannot use cached receipts to recover access.
+- Export takes post/access high-water marks, counts, closed state and member revocations in one read transaction; every page carries the same opaque snapshot reference bound to runtime/database generation, Run and filters. Later appends/revocations/close are excluded from that snapshot. A stale/unavailable snapshot refuses explicitly, never silently mixes generations. Export itself creates no Board access rows.
+- Final export is taken after cutoff and quiescence (§4.3). A live export is only an interim snapshot, even when internally consistent. No direct SQLite scraping by the Runner or renderer.
 
-#### Visual Mockups (v1)
+**Proposed server-side bounds (freeze in M0 and return effective values):**
 
-**1. Launch Entry — New Workspace Composer (`Single Agent | Swarm Coordinator | Peer Swarm`)**
+- Title: trimmed, nonempty, at most 200 UTF-8 bytes; body: nonempty, at most 32 KiB UTF-8 bytes.
+- Tags: at most 8 unique nonempty strings, each at most 32 UTF-8 bytes.
+- Per Run: at most 4,096 posts, 128 MiB of body data and 100,000 access rows; additionally cap combined serialized access data and its lightweight replay receipts at 64 MiB, with at most 16 KiB of query/returned-ID/response-descriptor metadata per access row. The first exhausted bound wins. Native mutation-receipt storage must have a compatible size/retention policy; retaining full list/read responses outside these tables must not silently defeat the storage bound.
+- Per Worker: at most 10 posts and 120 list/read accesses in a rolling 60-second server window. Replays do not consume a second quota. Do not reset limits by reconnecting a terminal.
+- Structured refusals include `board_disabled`, `board_run_mismatch`, `board_closed`, `board_member_revoked`, `board_quota_exceeded`, `board_rate_limited`, `board_snapshot_stale`; invalid arguments and caller denials reuse native errors. Return retry timing for rate refusal; no automatic retry storm.
+- Quota exhaustion refuses new Worker access rather than serving unaudited content. Observer/close/export have separately bounded pages and cannot be blocked by the Worker access quota. Database/disk failure remains an explicit evidence gap and must not delay stop indefinitely.
 
-![Orca New Workspace — Peer Swarm Launch Entry](assets/peer-swarm-launch-entry-ui.png)
+These limits bound growth; they are not performance claims. A representative volume/paging test is required before advertising v1.
 
-**2. Live Runtime View — `SidebarNav → Runs` Page (`Overview` Tab)**
+### 3.4 Caller verification, isolation and audit meaning
 
-![Orca Runs Page — Peer Swarm Live Runtime Overview](assets/peer-swarm-runtime-overview-ui.png)
+- Worker identity, dispatch membership and Run are derived server-side from existing caller evidence, including live incarnation/session binding. A terminal ID supplied by the client is not sufficient. Released/reused terminals cannot inherit old membership.
+- UI/operator inspection uses an authenticated observer path scoped to the selected runtime and permitted Run, not a fabricated terminal ID. M0 must map that path in both desktop and headless RPC authorization. Workers cannot select an observer role or use inspect/export to avoid audit.
+- Only active, non-revoked member Workers post/list/read. **Choose Board-side revocation (option A), not a new native dispatch status.** Check the revocation in the same transaction as each post/access admission and before serving any replay. Once `boardRevokeMember` commits, no later admission succeeds even while the Worker remains dispatched during stop grace. Previously admitted/in-flight responses cannot be retracted; record the boundary rather than claiming instantaneous erasure. Controllers and humans cannot post in v1. Finalized/closed Boards remain inspectable by authorized observers, not writable by old members.
+- Every lookup joins on both Run and post/dispatch identity. Authorization precedes data-dependent replies. UI subscriptions enforce the same Run scope and never broadcast titles or IDs to unauthorized callers.
+- Board OFF guarantees **no Board sharing**, not zero cross-agent visibility. Mailbox, source-control refs/objects, shared home directories, evaluator results and network access are separate channels; see §5.
 
-**3. Board View — `Runs` Page (`Board` Tab)**
+An access record proves that the server accepted an operation and prepared its response, **not** that delivery succeeded, the model understood it, or a discovery was adopted. Titles and tags convey information too, hence list accesses are recorded. Analysis may correlate accesses with later candidate diffs, but cannot call the audit alone a causal propagation trace.
 
-![Orca Native Board UI Mockup](assets/peer-swarm-board-ui.png)
+UI read ratios count distinct member dispatches with a body-read event, excluding the author, over the fixed admitted roster excluding the author. For four admitted members the denominator is three; self-reads and repeated reads remain in raw audit only. A one-member Run displays `N/A`, not `0/0`. Late membership/replacements are outside v1. Observer opens never count as Worker reads or Worker token usage; exact Board-attributable tokens cannot be inferred from byte counts.
 
-#### Wireframes (v1)
+### 3.5 Orca UI integration: minimum first, richer observation later
 
-**1. Left Sidebar Navigation (`SidebarNav.tsx` → `Runs` entry; `WorktreeList` unchanged)**
+Reuse Orca surfaces, not a separate dashboard. Follow `orca/docs/STYLEGUIDE.md` (source layout) and existing components, localization, keyboard and remote-loading behavior. No new renderer-owned agent-status cache or screen-scraping status classifier.
 
-```text
-┌─ Orca Sidebar ────────────────┐
-│ [🔍 Search                ⌘K ] │
-│   Tasks                       │
-│   Automations                 │
-│ ▶ Runs                    [2] │  ← new nav entry (same pattern as Tasks/Automations)
-├───────────────────────────────┤
-│ Worktrees                     │  ← default WorktreeList untouched
-│   repo-a / wt-1               │
-│   repo-a / wt-2               │
-└───────────────────────────────┘
-```
+#### A. Composer entry (M3, after Runner integration)
 
-**2. Live Runtime View — `Runs` Page (`Overview` tab)**
+Extend `Single Agent | Swarm Coordinator` with `Peer Swarm`, without persisting a new global default. The existing [Swarm entry](new-workspace-swarm-launch/README.md) only constructs/delivers a Coordinator prompt; that is **not** a launch adapter for a non-LLM Runner.
 
-```text
-┌─ Runs (2) ──────────┬─ Run: team-b1  [Peer Swarm · Board ON] ── 25:48 left ── [Stop Run] ┐
-│ ▶ team-b1           │  [● Overview ]  [ Workers (4) ]  [ Board (7) ]  [ Submissions (19) ]│
-│   4/4 · Board · 7   ├────────────────────────────────────────────────────────────────────┤
-│   25:48 left        │  Active: 4/4  │  Board: 7 posts / 18 peer reads │ Team Best: 0.412 │
-│                     ├────────────────────────────────────────────┬───────────────────────┤
-│   indep-a1          │ PEER WORKERS (4)                           │ LIVE ACTIVITY         │
-│   1/1 · Board off   │ ┌─ worker-1 (● running) [Terminal] [Diff]┐ │ 14:30 w2 posted #7    │
-│   25:46 left        │ │ wt/team-b1-w1 · 2 posts · 5 reads      │ │  "Locality-preserving │
-│                     │ │ best: 0.398 (5 submits)                │ │   replica packing"    │
-│                     │ │ last: running eval-submit...           │ │                       │
-│                     │ └────────────────────────────────────────┘ │ 14:29 w2 eval 0.412 ★ │
-│                     │ ┌─ worker-2 (● running) [Terminal] [Diff]┐ │                       │
-│                     │ │ wt/team-b1-w2 · 3 posts · 4 reads      │ │ 14:26 w1 read #6      │
-│                     │ │ best: 0.412 ★ (6 submits)              │ │                       │
-│                     │ │ last: refining group-aware LPT         │ │ 14:22 w1 posted #6    │
-│                     │ └────────────────────────────────────────┘ │  "Vectorized bin..."  │
-│                     │ ┌─ worker-3 (● running) [Terminal] [Diff]┐ │                       │
-│                     │ │ wt/team-b1-w3 · 1 post · 5 reads       │ │ 14:18 w4 eval FAIL    │
-│                     │ │ best: 0.371 (4 submits)                │ │  (timeout > 120s)     │
-│                     │ │ last: reading Board #7                 │ │                       │
-│                     │ └────────────────────────────────────────┘ │ 14:15 w4 posted #5    │
-│                     │ ┌─ worker-4 (● running) [Terminal] [Diff]┐ │  "Simulated annealing │
-│                     │ │ wt/team-b1-w4 · 1 post · 4 reads       │ │   overhead" [failure] │
-│                     │ │ best: 0.355 (4 submits)                │ │                       │
-│                     │ │ last: editing custom_eplb.py           │ │                       │
-│                     │ └────────────────────────────────────────┘ │                       │
-└─────────────────────┴────────────────────────────────────────────┴───────────────────────┘
-```
+| Field | Proposed UI | Validation / meaning |
+| --- | --- | --- |
+| Peers | Integer, suggested 4, range 1–32 | Team size (ON) or independent population size (OFF); not automatically the concurrency limit. |
+| Shared Board | ON/OFF | ON: one team Run; OFF: one Run/grant/controller per Worker. Summary must update counts. |
+| Trial `max_workers` | Explicit positive integer confirmation | Applies across these Runs. A team must fit concurrently; independent populations may be scheduled in waves. |
+| Time limit | Suggested 60m | Worker execution allowance; show separate trial latest-start/absolute stop deadlines. |
+| Evaluator | Optional configured adapter selector | Show its public command as a hint; arbitrary free-text shell commands are not trusted adapter configuration. |
 
-**3. `Runs` Page — `Board` tab**
+Model/profile, scope, budget, archive/working locations and operation permissions are resolved from the explicit deployment configuration and current authorization. No private paths are compiled into `orca/`; the selected Agent must resolve to an approved Worker profile, not a Coordinator profile by analogy. Defaults are suggestions, not permission to incur costs.
 
-```text
-┌─ Run: team-b1 ─────────────────────────────────────────────────────── [×] ────┐
-│  [ Workers (4) ]   [ Tasks ]   [ Messages ]   [● Board (7) ]                  │
-├───────────────────────────────────────────────────────────────────────────────┤
-│  Tag: [All ▾]   Author: [All ▾]          Read-only view (human post disabled) │
-├───────────────────────────────┬───────────────────────────────────────────────┤
-│ POSTS (7)                     │ #7  Locality-preserving replica packing       │
-│                               │ by worker-2 (↗ terminal) · 4m ago · 1.8 KiB   │
-│ ▶ #7 Locality-preserving...   │ Tags: [improvement] [score:0.412]             │
-│   worker-2 · 4m ago           ├───────────────────────────────────────────────┤
-│   [improvement]  3/4 read     │ Summary:                                      │
-│                               │ Switched second-stage packing to group-aware  │
-│   #6 Vectorized bin-pack...   │ LPT; reduced max/mean load ratio by 11%.      │
-│   worker-1 · 12m ago          │                                               │
-│   [improvement]  4/4 read     │ ```diff                                       │
-│                               │ - assign_flat(weights, num_replicas)          │
-│   #5 Simulated annealing...   │ + assign_group_aware_lpt(weights, groups)     │
-│   worker-4 · 19m ago          │ ```                                           │
-│   [failure]      2/4 read     │                                               │
-│                               │ Measured: small=0.43, med=0.41, large=0.39    │
-│   #4 Baseline profile notes   ├───────────────────────────────────────────────┤
-│   worker-3 · 28m ago          │ Read by peers (3/4):                          │
-│   [note]         4/4 read     │ • worker-1 (3m ago)  • worker-3 (2m ago)      │
-│                               │ • worker-4 (1m ago)  (UI views not counted)   │
-└───────────────────────────────┴───────────────────────────────────────────────┘
-```
+The submit chain is **validate → display resolved trial/grant/Run counts and authorization → confirm → execution-host Peer launch adapter → durable launch receipt → observe**. Duplicate clicks/replies reconcile the same launch request. Missing inputs, unsupported controller identity or launch capability block before creating worktrees or terminals. Never silently fall back to a Coordinator prompt or Single Agent.
 
-**4. Edge / Degraded States**
+Example summaries: `4 peers · Board ON · 1 Run · 4 worktrees · Workers ≤ 4` versus `4 independent peers · Board OFF · 4 Runs · 4 worktrees · Workers ≤ 2`. Include non-LLM controller count separately and avoid presenting a per-Worker timer as one shared team deadline.
 
-```text
-┌─ Board tab (boardEnabled=false) ────┐  ┌─ Board tab (boardEnabled=true, 0) ─┐
-│  Board disabled for this Run.       │  │  No posts yet on this Run's Board. │
-│  Workers in this Run cannot post    │  │  Workers can share findings via    │
-│  or read shared Board entries.      │  │  `orca orchestration board-post`.  │
-└─────────────────────────────────────┘  └────────────────────────────────────┘
-```
-*(If runtime lacks `orchestration.board.v1`, the Board tab and Dashboard badge are hidden.)*
+#### B. Minimum Runs/Board view (M3)
 
-### 3.6 Expected Touchpoints in `swarm-orca/orca/`
+Add `Runs` to `SidebarNav`, leaving default `WorktreeList` behavior unchanged. Show existing Runs when supported; hide unavailable Board actions rather than inventing empty data. Minimum tabs are `Workers` and `Board`, with a compact lifecycle/deadline summary and terminal links. Board is read-only for humans.
 
-Keep upstream diff minimal and well-tested:
+| Display / action | Source / behavior |
+| --- | --- |
+| Run mode, members, deadlines, trial limit, stop progress | Versioned Peer plan/status projection from M2; not inferred from `boardEnabled`. |
+| Agent status / liveness | Existing execution-host canonical status store; process verdicts remain `live` / `unverifiable` / `exited`. |
+| Post list, detail, tag/author filters, access counts | `boardInspect`; body only when opened, paginated audit details on demand. |
+| Usage | Provider/native usage with source and observation time; missing/stale values remain unknown/stale, never zero. |
+| Stop Run | Authorized request to its lifecycle owner, invoking §4.3; show `stop requested` until positively settled. Disabled when that control route is unavailable. |
+| Optional evaluation status / scores | Evaluator's versioned result records, not parsed from terminal text or self-reported Board tags. |
 
-1. `src/shared/orchestration-rpc-contract.ts`: register `orchestration.boardPost` (and audit classification for `boardRead`) and `orchestration.board.v1`.
-2. Orchestration SQLite store & migration: add the two tables and `boardPost` / `boardList` / `boardRead` store methods.
-3. `src/main/runtime/`: register RPC handlers with caller `runId` verification, `boardEnabled` check, and lightweight `orchestration.board.updated` renderer event.
-4. `src/cli/handlers/`: add `board-post`, `board-list`, `board-read` subcommands and `--board-enabled` on `run-create`.
-5. `src/renderer/`: add `Runs` nav entry in `SidebarNav.tsx` (`activeView === 'runs'`), the `Runs` page (`Overview` live worker grid + activity rail + read-only `Board` tab), and compact `[Run Overview]` / `[Board (M)]` pills in Worker terminal headers.
-6. Unit and RPC parity tests (`vitest`) covering migration, cross-Run denial, `board_disabled`, size limits, monotonic `seq`, `reader_kind` separation, and renderer component states.
+UI-only `orchestration.board.updated` is a commit-time invalidation hint containing `{runId, revision, latestPostSeq, latestAccessSeq}`. Posts/accesses invalidate counts; member revocation and whole-Board close also advance the revision and invalidate permissions. Coalesce notifications; on reconnect or revision gaps re-fetch the authoritative projection. A missed event must not lose posts. Use the supported remote event transport and capability checks, not a desktop-only callback. No Worker notification, pane input, attention/wakeup or model turn is permitted from this event.
+
+Markdown/code rendering treats post content as untrusted: sanitize HTML/URLs, do not auto-fetch remote images, execute commands or auto-apply diffs. Errors, Board disabled, no posts, stale connection, quota refusal and unavailable status are distinct states.
+
+#### C. Deferred view (M5)
+
+For complete-product delivery, the richer `Overview` adds live Worker cards, activity rail, diff summaries, terminal-header quick-jumps and, when an evaluator is configured, `Submissions`, best-candidate strip and score-over-time plots. Each field must have an authoritative source in the table above (or a reviewed extension). Evaluator activity is an overlay, not a new agent-status vocabulary. Missing data hides the optional feature or shows unknown; it never produces a synthetic best score.
+
+The original images below are **concept sketches, not implemented UI or acceptance evidence**. Their evaluator command field, single countdown, tab sets, status labels and read-ratio denominator predate this revision; the text contract above takes precedence. Replace launch/Board sketches with actual component captures in M3; replace or clearly keep deferring the Overview sketch until M5, rather than carrying obsolete details forward as implementation guidance.
+
+![Concept: Peer launch entry](assets/peer-swarm-launch-entry-ui.png)
+
+![Concept: deferred runtime overview](assets/peer-swarm-runtime-overview-ui.png)
+
+![Concept: Board layout](assets/peer-swarm-board-ui.png)
+
+### 3.6 Expected implementation touchpoints
+
+- Native RPC contracts/params, mutation receipt classification (including audited reads), capabilities, error passthrough, CLI specs/handlers and Run create/show/replay receipts.
+- Orchestration DB migrations/stores: configuration, sequences, immutable post/access history, quota admission, snapshots and close.
+- Runtime authorization for member vs observer vs owner, strict Worker effect permissions, renderer/remote event routing; both desktop and headless entry points.
+- Python `peer_swarm/`: plan validation, trial scheduler, per-Run controller, state journal, native lifecycle adapter and archive adapter; standard library only.
+- Renderer composer launch bridge and Runs/Board projection; existing canonical status and terminal/diff navigation, not a parallel store.
+- Entry docs, skill/policy routing and packaging: add a Peer path to `entry-paths.md` and `README.md` only with explicit implementation status. Existing strict/goal-loop Runs retain their original contracts; no automatic migration.
 
 ## 4. Swarm Generic Peer Runner (`swarm/peer_swarm/`)
 
-Implemented in `swarm/` using Python standard library only (consistent with `swarm-orca/AGENTS.md`):
+### 4.1 Fixed plan and provisioning
 
-### 4.1 Responsibilities (Strictly Non-Steering)
+A proposed `peer-trial-v1` plan is fixed before side effects. M0 defines its serialized schema and versioned launch/status/stop adapter. Required inputs:
 
-The Peer Runner is a deterministic orchestrator — **never** an LLM Coordinator:
+- Trial identity, raw task prompt/hash, authorization source, explicit runtime/CLI identity and private-policy entry/pin; absolute **working directory** and distinct **archive directory**, both resolved on the execution host.
+- Target repo, scaffold provenance, base SHA, per-member worktree selectors after provisioning, initial file manifest and permitted edit surface; no floating branch as the final baseline.
+- Fixed group/member assignment and order seed, full Worker profile/runtime pins, Board options/quotas and approved per-Run grant references. Planned Run/controller entries are logical slots, not pre-existing terminals or binding receipts; append actual native bindings to a separate execution journal as each wave is provisioned, without rewriting the fixed plan.
+- Trial `max_workers`, group size, launch-skew tolerance, startup timeout, per-Worker duration, absolute trial deadline, stop grace, evaluator-drain timeout, failure/retry policy and total budget/submission limits. Values are explicit, not invented by the controller.
+- Evaluator adapter/version/config hash or explicit `none`; score direction, validity and tie-breaking/selection rules; isolation tier and limitations; usage sources and permitted missing-data behavior.
 
-1. **Preflight**: verify `orchestration.board.v1` capability (when any group uses a Board), target repo/worktree baseline, model profile pin (`worker-model-profiles.json`), and `max_workers`.
-2. **Provisioning**:
-   - Create one Orca Run per team (`boardEnabled=true`) and one Orca Run per independent Agent (`boardEnabled=false`), bound to an operator-minted `start grant`.
-   - Create one dedicated Orca Worktree per Worker from the pinned base ref.
-3. **Uniform Prompting**:
-   - Every Worker receives the exact same base task prompt, model/profile, and resource/time limits.
-   - Team Workers receive **only** one short additional instruction block describing `orca orchestration board-list`, `board-read`, and `board-post` (e.g., browse before starting a new iteration; share verified improvements or informative failures with exact diffs/metrics; read others on demand). No forced periodic check-ins, assigned sub-roles, or manager steering.
-4. **Execution & Scheduling**:
-   - Enforce `max_workers` concurrency across active Workers; support interleaved scheduling across groups (e.g., alternating independent and team Runs) to avoid time-of-day or load bias.
-   - Enforce per-Worker wall-clock deadline (and optional budget/submission caps).
-5. **Teardown & Archiving**:
-   - At deadline (or early completion), capture `worker-usage-preserve` snapshot, export `boardList` + full posts + `board_reads` audit log, record each Worker's final git diff/HEAD, then call `worker-stop` / `worker-release`.
-   - Write a structured `trial-summary.json` and archive via `delivery_archive.py` so `issue-retrospective` can analyze runs uniformly.
+Prepare one clean worktree per Worker from the pinned scaffold. Record the upstream task commit and the sanitized scaffold commit separately: extracting allowed files into a clean repository creates a different commit, not the upstream SHA. Do not retain hidden/evaluator files in readable scaffold Git history, objects or refs. Verify resolved path, branch, HEAD and initial contents before launch; setup hooks may change them and must be included or rejected. Keep evaluator code, hidden data and shared leaderboard files out of the scaffold, but do not call this security isolation.
 
-### 4.2 Pluggable Evaluation Interface
+Provision with persistent native request identities; record Run/worktree/terminal/dispatch receipts as each side effect is confirmed. On partial provisioning failure, stop new starts and reconcile the existing objects. Do not delete evidence or create a second population because a response was lost. Each Worker receives the same base task/profile/resources; team prompts add only the fixed short Board usage block. Record all effective prompt differences, including automatic repository instructions.
 
-Peer Swarm itself knows nothing about any specific benchmark. A task may optionally supply an external evaluator command (e.g., `eval-submit <candidate-path>`) that:
+### 4.2 Scheduling, clocks and recovery
 
-- Validates allowed editable paths/ranges.
-- Hashes and stores every submitted candidate.
-- Runs evaluation in a controlled queue (pinned CPU cores / fixed thread counts / timeouts) and returns public metrics.
-- Keeps hidden evaluation datasets outside Worker workspaces for post-run offline scoring under a pre-declared candidate selection rule.
+- The trial scheduler reserves **a whole team** before launching it; no serial scheduling of a four-person team through two slots. Interleave/randomize complete team waves and equal-size independent comparison blocks, not individual team members across nonoverlapping hours.
+- **Board-OFF controllers are lazy, per wave:** create/bind a Run and its dedicated controller only after that wave has reservations and its pre-approved grants are revalidated. For 16 independent peers with `max_workers=4`, the plan names 16 grants/logical Run slots, but at most four unreclaimed controller terminals are provisioned at once. Before admitting the next wave, confirm the previous owners' required capture/release/retirement and terminal reclamation; an unverifiable controller still occupies this separate controller capacity. Keep historical Run/receipt records, never rebind an old controller to the next Run, and never auto-renew a grant that expired while queued.
+- Worker time starts at execution-host confirmation that its task prompt was submitted, not at a local UI click. Each gets `min(start + allowance, absolute trial deadline)`; report startup overhead separately. All starts must meet the pinned launch-skew tolerance. A failed/late start aborts that group according to the predeclared rule; no replacement or silent reduction in team size.
+- Evaluator queue wait counts against wall-clock time. Stop accepting new evaluations at the Worker's cutoff. Budget/submission caps identify which component enforces them; lagging usage snapshots only permit best-effort budget stopping, never a hard billing claim.
+- Controllers journal lifecycle intents before effects, consume native completion/failure once, then settle/ACK. Idle is not completion. No research prompts, progress nudges or model calls from the scheduler.
+- All timers/control live on the execution host; closing the observer UI must not stop scheduling or deadline handling. Reconciliation preserves original deadlines, group assignment, Board history, requests and archive directory.
+- Startup/controller failure, transport loss and runtime restart are different fault classes. On unavailable control, stop new admissions, retain reservations and report process state as `unverifiable`, never `exited`. Original identity loss blocks owner actions; v1 does not mint a replacement owner or continue through a different runtime.
 
-## 5. Isolation Boundaries and Limitations
+**Deadline fault boundary:** a Python timer is not a hard stop after its process dies; grant expiry is not a kill switch. M0 must identify a supported execution-host stop guardian and its legitimate authority/resource scope, independent of the trial scheduler's liveness. M2 must implement and test the chosen route before claiming unattended deadline enforcement. If no route survives a specified fault, report that fault as unsupported, require a separately approved supervised stop procedure, and do not label the deployment unattended-ready. No credential copying, broad process-name kills or automatic service restart is an acceptable substitute.
 
-- **Orca Board isolation is server-enforced**, preventing cross-Run/cross-Team forum leakage.
-- **Filesystem isolation is NOT provided by git worktrees or Conda alone**: Workers running under the same OS user could theoretically read sibling directories or local evaluator files.
-  - **Tier 1 (Internal / Smoke Validation)**: give each Worker a clean scaffold worktree containing only editable source; keep evaluator scripts, hidden tests, and sibling workspaces outside the worktree; run evaluation through a dedicated local service/CLI.
-  - **Tier 2 (Strict Benchmark Isolation)**: run Workers and the evaluator under separate OS UIDs / unprivileged sandboxes / containers so cross-workspace and hidden-test reads are prevented by the OS kernel.
-- Reports must always state which isolation tier was active.
+### 4.3 Bounded teardown and final evidence
 
-## 6. Phased Delivery Plan
+Persisted states: `prepared → provisioning → running → stopping → quiescent → captured → released → archived`. A partial/failed step records its reason and outstanding resources; it does not advance to a successful state. A failure can enter `stopping` from provisioning/running. Stop completion and archive completion are separate verdicts.
 
-| Milestone | Scope | Verification Gate |
+1. **Cutoff:** persist the stop reason; close new trial admissions on whole-trial stop, not ordinary completion of one wave. At each Worker cutoff the evaluator rejects new submissions for that member; for an enabled Board, commit `boardRevokeMember` before waiting for quiescence, independently of later dispatch settlement/release. At whole-Run stop, `boardClose` fences all members instead. Record fence request/commit times and any failed or late cutoff; bounded fence failure must not postpone the process-stop request or be reported as successful revocation. Dispatch stop requests promptly; snapshot/export failures must not delay them. Use a pre-stop usage snapshot only if needed by a provider, with a bounded timeout, and label it provisional.
+2. **Quiesce:** each legitimate controller uses the native stop/settlement path. Within the pinned grace, positively verify the exact Worker incarnation and relevant child processes have stopped. Drain or cancel pre-cutoff evaluator requests under the predeclared policy and separate timeout. A missing terminal, stop request acceptance or completed dispatch is not exit evidence.
+3. **Capture:** after writers are quiescent, preserve final usage **before release**, immutable evaluator candidates/results, Board snapshot/access log, final HEAD plus binary/staged/unstaged diffs and permitted untracked files. Final code is evidence, not automatically the chosen candidate. Include complete session/provider mappings and transcript coverage. If late usage cannot be read, retain the provisional snapshot and a coverage gap; do not relabel it final.
+4. **Release:** finish native settlement/ACK and release only reconciled resources. Retire the owner only when its required lifecycle actions are complete. No automatic worktree deletion, merge, archive flag update or removal of failed attempts.
+5. **Archive:** copy the captured bundle to the already registered archive, write the index/manifest, read the copies back and recompute hashes. Retry copying/verifying the same capture, never restart Workers or re-export live data under the old snapshot identity. If release succeeded but archive failed, report both facts separately.
+
+Store in `trial-summary.json`: plan/version/hash, baseline and effective prompts/profiles, member → grant/Run/controller/worktree/dispatch/provider-session mapping, timestamps/deadlines, reservation/peak/attempt counts, stop/exit evidence, evaluator queue/submission/candidate IDs and hashes, selection decisions, Board snapshot/counts/quotas, usage sources/coverage, isolation tier and every unresolved resource. Unknown usage stays null/unknown, not zero; aggregate cumulative session snapshots by their proper delta, not by summing them.
+
+Archive integration must not fabricate issue numbers. For an issue-backed trial, reuse `delivery_archive.py` only with real issue/worktree inputs and a member manifest. For issue-less trials, M0/M2 must define and validate a compatible explicit trial index/adapter; existing issue-based retrospective tooling is not assumed to accept it. Follow repository archive rules (resolved filesystem, per-file hashes, file/directory fsync where required, no global `sync`). Provider parsing and retrospective coverage are checked per chosen profile, not promised for all Agents by naming the skill.
+
+### 4.4 Pluggable evaluator contract
+
+The generic Runner knows no benchmark-specific edit range, script or scoring formula. An evaluator adapter must expose versioned submit/status/result/cutoff behavior and supply:
+
+- **Attribution and idempotency:** bind submission to trial/Run/member and request ID. Same request/hash returns the same submission; different bytes conflict. A Worker cannot fetch another group's candidates or results. A content cache must not leak cross-group timing or results; declare/disable it for comparisons.
+- **Immutable input:** accept candidate bytes (or safely copy a validated regular file), hash/store them before queueing, and evaluate that exact copy. Reject symlinks, traversal, unexpected paths/types and mutable-path races. If only one file is submitted, claim validity only of the reconstructed candidate; auditing unrelated worktree edits is a separate check.
+- **Edit surface:** reconstruct from the pinned clean baseline and validate protected prefix/suffix or explicit allowed hunks against those bytes. Numeric line ranges refer to the baseline, not the shifted candidate. Test insertions/deletions at both boundaries. Record other repository edits as violations where the task forbids them.
+- **Execution isolation:** the trusted service stores results/hidden data but runs candidate code in a disposable execution context, never importing submitted Python into the trusted service process. Sanitize subprocess environment/descriptors so they do not inherit service/Orca/model credentials. Public evaluation exposes no hidden-test files; offline hidden evaluation necessarily supplies test inputs, but its logs/results have no return channel to active Workers. These are enforceable isolation claims only with the Tier 2 restrictions in §5; a same-UID Tier 1 subprocess remains cooperative and can bypass environment hygiene through other access paths.
+- **Resource/queue policy:** fixed thread counts, CPU/memory/time/output limits, bounded outstanding submissions per member and deterministic fair scheduling. Record accepted, queued, started and finished timestamps, runtime/scorer versions, public metrics and typed errors. `taskset` is CPU affinity, **not exclusive physical-core allocation**; topology, SMT siblings, allowed cpusets and contention need separate verification.
+- **Finalization:** default selection considers only valid public results returned before that Worker's cutoff. Late/drained results are archived but ineligible, and draining never extends research time. Any alternative policy must be fixed before launch and used identically for both arms.
+- **Hidden evaluation:** freeze candidate selection before offline hidden scoring; do not use hidden scores to choose a different candidate. No public shared leaderboard or upstream benchmark checkout is modified as a side effect.
+
+## 5. Isolation Boundaries and Controlled Pilot
+
+### 5.1 Isolation tiers and threat model
+
+**Tier 1 — internal smoke:** clean scaffold worktrees, pinned prompts, scoped Board APIs and a separate evaluator queue. Same-UID Workers can still inspect sibling paths, shared Git objects/refs, home directories, evaluator files or credentials. RPC membership checks do not close those channels. Report this as cooperative, non-security-isolated validation, not “no cross-agent communication”.
+
+**Tier 2 — controlled comparison with enforced isolation:** separate Worker security contexts and a separate trusted evaluator service, with tested filesystem, credential, process and network policies. Merely changing the evaluator service UID is insufficient: submitted code executing as that UID acquires its access. Keep its execution compartment separate from the service and hidden-data store. Likewise, different worktree directories sharing a readable Git common directory are not isolated repositories.
+
+The isolation plan must address privilege escalation (including inherited sudo rights), shared sockets/home/cache, external network/Git access, hidden tests obtainable from a public upstream, and non-Board Orca surfaces (mailbox, terminal/file APIs, other groups' metrics). If a channel is only prohibited by prompt, label it policy-only. A benchmark called “hidden” is withheld during this trial, not necessarily secret or uncontaminated training data.
+
+Tier 1 results may support plumbing and exploratory observations; a claim about isolation-controlled collaboration requires Tier 2 evidence, or explicitly narrows its claim to the cooperative setting. Installing UIDs/sandboxes or changing service privileges is a separate authorized deployment, never an automatic fallback.
+
+### 5.2 Evaluator calibration before Agent starts
+
+A CPU optimization pilot must first pin benchmark/package/scaffold/scorer commits, dependencies, task metadata, allowed edits, dataset/seed hashes, metric direction and aggregation. Discover commands from the **installed version**; task names and package names may differ, and an older deployment recipe is not a command contract.
+
+Re-run all selected built-in baselines in the exact evaluation slots, including warmup/repetition policy and thread settings. Measure score variance and queue/service times under both one-slot and planned multi-slot load. Predeclare acceptable noise and validation thresholds; if they fail, fix/calibrate before collecting comparison samples. A host logical CPU count does not establish available physical cores or exclusive capacity. Historical leaderboard scores from other hardware are not the local performance baseline.
+
+Calibration with hidden data remains operator-only and does not enter Worker prompts/results. Resource pins and calibration evidence belong in the private adapter plan; general CPU installation context is in [MLS-Bench Local Conda](../deploy/mls-bench-local-conda.md), whose commands still require version verification.
+
+### 5.3 Fair comparison and candidate selection
+
+- Compare an N-member Board team against **best-of-N independent Workers**, with independent members preassigned to comparison blocks before execution. Board-OFF Runs remain separate; the comparison block is a statistical grouping, not a shared Run.
+- Use the same model/profile, scaffold, base task, per-member time, submission allowances and aggregate budget. Record Board prompt overhead and browsing tokens within actual session usage; the treatment costs are not subtracted away.
+- Randomize/interleave whole team waves and matched independent blocks with a recorded seed. Team members overlap in time; do not manufacture an apparent four-person team by scheduling them sequentially. Report actual launch skew, overlap, queue wait, throttling and incomplete/aborted groups.
+- Primary statistical units are team vs independent block, not their individual members. For example, two four-person teams versus eight independents gives **two team and two best-of-four control samples per batch**. Three batches yield six units per arm, not 24 independent team-member observations. Such a small pilot is exploratory, not a general effectiveness proof.
+- Predeclare score direction, finite/valid score rules and tie breaks (e.g. earliest accepted submission, then candidate hash). First freeze each member's best eligible public candidate; then choose the team/block primary candidate by the same public rule. Hidden-score all selected member candidates if desired, but report the preselected team/block candidate as primary; do not report hidden best-of-N as if it had been chosen without hidden data.
+- Failures, invalid submissions, partial populations and missing usage remain visible under the predefined analysis policy. Never replace only the unfavorable arm or drop stopped trials after seeing scores. Budget-normalized comparisons report unknown denominators rather than fabricated ratios.
+
+Report best valid public score vs elapsed time/tokens/cost, valid submission rate, time to first valid result, queue/runtime distribution, raw and unique Board accesses, and optional hidden score of the preselected candidate. Access-to-candidate correlations are exploratory; no causality is implied by a read event alone.
+
+## 6. Phased Delivery Plan and Verification
+
+These are **planned gates, none executed for this design**. Use the D/I/L distinction in [reliability](../testing/reliability.md); Peer validation is a separate profile and cannot be called the existing hierarchical `swarm-reliability-v2` core suite PASS.
+
+| Milestone | Scope | Required evidence before advancing |
 | --- | --- | --- |
-| **M1: Orca Native Board (Backend + CLI)** | SQLite schema, `orchestration.board.*` RPCs, CLI `board-post/list/read`, `boardEnabled` Run flag, capability `orchestration.board.v1` | Targeted `vitest` suites (DB migration, RPC parity, cross-Run denial, `reader_kind` separation, CLI formatting) |
-| **M1.5: Orca Runs & Board UI (Renderer)** | `SidebarNav` `Runs` entry, `Runs` page (`Overview` live worker cards + activity rail + read-only `Board` tab), terminal header quick-jump pills, live `orchestration.board.updated` refresh, `operator_ui` read isolation | Renderer `vitest` component tests + live visual check on a sample Run |
-| **M2: Swarm Peer Runner** | `swarm/peer_swarm/` stdlib runner, prompt builder, deadline/teardown/usage-preserve, board export & archive integration | Offline Python `unittest` suite (fake Orca CLI, interleaved schedule, teardown invariants) |
-| **M3: Live Smoke Validation** | Deploy updated `orcad` (separately authorized) → 2-Agent × 20 min smoke on first pilot task | Verify end-to-end `board-post/list/read`, UI live Board rendering, evaluator queue, deadline stop, usage snapshot, archive read-back |
-| **M4: Controlled Pilot** | Multi-batch Independent vs Team comparison (team = independent statistical unit) | Pre-registered metrics: best valid score vs budget/time/tokens, valid submission rate, board read/write audit, optional offline hidden eval |
+| **M0: contracts and feasibility** | Freeze plan/API/quota schemas, non-LLM owner route, per-Run grants/trial reservations, observer authorization, deadline fault model/guardian and issue-less archive route | Written decision record with exact native calls/permissions and failure behavior; separately authorized isolated native feasibility check of controller proof and two distinct Run owners. Unsupported routes stay BLOCKED. |
+| **M1: Native Board backend + CLI** | DB, Worker commands, inspect/export/close/member revocation, capability and grant-bound Run config/replay | Targeted vitest: migration, identity/run isolation, receipt replay, concurrent seq/quota admission, paging/export, volume bounds, no Worker wakeups, headless/desktop RPC parity and mixed versions. |
+| **M2: minimal Peer Runner** | Stdlib plan/scheduler/controllers, native lifecycle client adapter, deadlines, reconciliation, snapshots, archive and evaluator protocol adapter; required native bridge/guardian changes tracked separately below | Targeted Python tests with fake native/evaluator for deterministic branches; isolated native integration for real owner/stop/ACK/release behavior. Fake success alone is insufficient. Versioned launch/status/stop contract exposed for M3. |
+| **M3: minimum UI + actual launch bridge** | Composer confirmation/launch, compact Runs/Workers/Board view, authorized stop, remote refresh | Component tests plus real headless rendered creation/observation/stop flow against M2; Board-OFF population counts, missing capability, duplicate submit, reconnect/stale state, observer non-contamination. No real model costs without separate authorization. |
+| **M4: live smoke** | Separately authorized deployment and a short two-Worker team trial on one adapter | Real Board interaction, scoped evaluator submission, deadline stop/quiescence, final usage coverage, immutable snapshots and archive read-back; targeted fault exercises below. No effectiveness conclusion. |
+| **M5: richer observation / independent controlled pilot** | Full Overview/evaluator UI for the complete-product Epic; separately authorized calibrated comparison (§5) | UI acceptance and experiment evidence are separate. Rich UI does not block minimum smoke; experiment completion or positive benefit does not block software delivery. |
+
+M1 and M2 implementation can overlap only after their M0 contracts are fixed. A CLI-only M4 smoke may precede M3, but must explicitly exclude UI acceptance; a claim of the full launch/observe path requires M3 as well. Existing plans using the old “M1.5 UI / M3 smoke / M4 pilot” numbering must map by **scope**, not silently reuse those labels.
+
+### Issue decomposition and closure ownership
+
+Use one **complete-product Epic**, seven development issues and two separate acceptance/experiment issues. The labels below are planning aliases, **not GitHub issue numbers**. The Epic explicitly includes Composer, Runs/Board, stop controls **and full Overview/evaluation observation** (§3.5C); the optional benchmark experiment is linked but non-blocking.
+
+| Alias | Issue scope | Owned documentation / acceptance |
+| --- | --- | --- |
+| D1 | M0 contracts and native feasibility | Fixed design revision, exact native calls/permissions, open/blocked findings and implementation dependencies. No unapproved live probes. |
+| D2 | Native Board backend: configuration/grant binding, storage, RPC authorization, lightweight replay, member revocation, quotas and snapshots | Backend/API contract and the corresponding M1 deterministic/native assertions. |
+| D3 | Board CLI, observer/export transport integration, capabilities and remote UI-only events | CLI/operator examples, error/version behavior, desktop/headless parity; no Worker wakeups. |
+| D4 | Python Peer Runner core: scheduler/controllers, native client adapters, lazy waves, cutoff/reconciliation, usage and archive | Runner plan/operation/recovery documentation; add the CLI Peer route and its actual readiness to `entry-paths.md` / `README.md`. No new TypeScript RPC/runtime authority hidden in this issue. |
+| D5 | Generic evaluator protocol and first reusable MLS-Bench adapter | Adapter configuration/interface, validity/cutoff/selection rules, isolation limits and calibration procedure; fixtures and reusable code only. |
+| D6 | Composer launch integration and minimum Runs/Workers/Board UI | UI instructions and replacement launch/Board captures; update `entry-paths.md` / `README.md` with UI availability and end-to-end launch/observe/stop evidence. |
+| D7 | Full Overview and evaluation observation (§3.5C) | Worker cards, activity/submission views, score plots and navigation with authoritative sources; replace the deferred Overview sketch and document degraded states. |
+| A1 | Separately authorized real end-to-end/fault acceptance | Board-ON collaboration and Board-OFF waves, cutoff/resource reconciliation, usage gaps and archive read-back; preserve exact scope/fault-model evidence. |
+| E1 | Separately authorized controlled comparison (§5) | Calibration, pre-registered matched units/selection, isolation evidence and results including negative or inconclusive outcomes. Not a software-close prerequisite. |
+
+**Cross-layer split after D1:** D4 stays in `swarm/peer_swarm/` and related Python tests/docs. If existing Orca primitives cannot supply the approved owner route, add **N1: native controller authority**. If UI → Runner launch/status/stop or the host stop guardian needs new TypeScript RPC/runtime behavior, add **N2: native bridge/guardian** (split further if needed), with its own permissions, compatibility and tests. D4 consumes those contracts and D6 integrates them; neither silently implements the native prerequisite. The seven development issues are a base breakdown, not a cap that forces missing work into an oversized PR.
+
+**D5 public boundary:** only general protocols and public, reusable adapter code/configuration schemas belong in `swarm-orca`. Host paths, private Conda locations, credentials, real calibration/submission data, deployment-specific policies and live IDs stay in the private execution plan/archive. Public fixtures must be synthetic or appropriately distributable; document procedure, not private results.
+
+**Dependencies and completion:** D1 fixes interfaces before dependent implementation; D2/D3 and D4/D5 may then progress in parallel, with native prerequisites explicitly blocking their dependent acceptance. D6 needs the Board/Runner/native bridge integration. D7 may follow D6 without delaying A1's minimum-path acceptance. The minimum delivery is D1–D6 + A1 and applicable native prerequisites; the **complete-product Epic closes only after D1–D7 + A1 and all required native prerequisites** are accepted and integrated into the confirmed target branch. Later D7 changes need their own affected integration evidence. E1 is a separate linked experiment: no positive score gain is required to close either software delivery or an honestly reported experiment. Missing live authorization leaves A1 blocked, not passed.
+
+Before creating the issues, publish the reviewed document revision and cite its immutable commit in every issue. Each issue states dependencies, write scope, confirmed baseline/worktree binding before modification, observable acceptance, owned documentation and operational authorization exclusions. Subsequent contract changes update the design and affected issues explicitly; a tracking issue is not a deployment/start grant. This section creates no issues, commits or operational authorization.
+
+### Minimum failure matrix
+
+| Boundary | Deterministic / native assertion | Live evidence when authorized |
+| --- | --- | --- |
+| Caller/Board isolation | Wrong Run/post, forged observer, reused terminal, closed/disabled Board all refuse; no body/title leaks | Two distinct Runs plus observer; authorized members succeed and cross-Run operations fail. |
+| Pull-only / audit | Post/read/list replay exactly once; observer/export do not count; no terminal/wakeup path; list titles audited | Peer deliberately pulls a post; record any later use separately. No observed adoption is a valid experimental outcome, not a Board failure. |
+| Capacity / partial launch | Duplicate scheduler, concurrent reservations, unknown spawn and team startup failure never overbook or silently reduce group size; Board-OFF lazy waves bound controller terminals and preserve queued grant deadlines | Positive Worker/process inventory vs reservations; no replacement while prior start remains unknown. |
+| Cutoff / stop | Slow export, usage failure, evaluator backlog and failed close cannot postpone stop indefinitely; concurrent member revocation vs post/list/read/replay tested while dispatch remains active in stop grace | Deadline/authorized Stop reaches verified quiescence within the declared grace, or reports unresolved resources without release claims. |
+| Fault recovery | Scheduler/controller/runtime loss distinguished; original intents reconciled, no deadline reset, duplicate launch or owner takeover | Separately authorized fault on isolated resources; guardian/approved stop procedure works under exactly the declared fault model. |
+| Evaluator | Boundary edits, path races, duplicate submissions, cross-group reads, forged/invalid metrics, queue fairness and hidden-data access tested | Execute frozen candidate bytes in the declared isolation tier; slot/thread/noise evidence and cutoff eligibility retained. |
+| Archive / versions | Snapshot pages consistent across concurrent appends; partial copy retries same capture; stale cursor and old runtime fail clearly | Hash read-back from actual archive filesystem; complete member map and explicit usage/transcript gaps. |
+
+Run the narrow affected modules, not whole suites by default. Orca vitest batches always use `--maxWorkers=2`; Python uses the repository's targeted/blast runner and reports mode/job count. Test additions and executions are separate claims. Save command, baseline, result, scope and gaps; screenshots/mockups or offline helpers are not live acceptance.
+
+### M0 decisions that must close before a launch implementation is accepted
+
+1. Can a non-LLM native controller obtain and retain valid caller proof for the full lifecycle? What exact supported launch route does it use?
+2. Which execution-host guardian can stop scoped resources if the scheduler or Run controller dies, and which faults remain unsupported? No unattended claim without this answer.
+3. Which native observer authority allows UI/export but cannot be claimed by Workers, on both transports? Verify the chosen Board-side member revocation fence, including concurrent admission/replay during stop grace; do not substitute dispatch activity for this fence.
+4. What versioned launch/status/stop bridge joins composer → scheduler → per-Run owner without carrying credentials in the renderer?
+5. Which archive adapter supports trials without an issue, and which chosen provider's final usage/transcript survives stop but precedes release?
+
+M0 fixes these interfaces and bounds; it does not broaden this task's operational authorization or make the draft an available execution path.
 
 ## 7. Claims and Non-Authorization
 
-- Passing M1/M2 offline tests does not prove live runtime readiness or benchmark validity.
-- Implementing M1 requires a separate, explicitly authorized deployment/restart to activate `orchestration.board.v1` on any live host.
-- Starting live Workers requires explicit user confirmation of `max_workers`, model profile, budget/time cap, and target workspace baseline.
+- Native Board isolation, quota enforcement, Peer launching and deadline control above are **requirements**, not current runtime claims.
+- No Coordinator LLM means no research manager, not no owner identity, no lifecycle messages or no deterministic control process.
+- Passing offline tests proves only their asserted logic. Deployment, real native identity/lifecycle behavior, real Agent collaboration, security isolation and experimental benefit require distinct evidence.
+- Runtime/CLI capability checks and exact target/profile/baseline, working/archive locations, concurrency, budgets, time limits and allowed fault operations must be confirmed before live work. Existing private policy may require an explicit Peer-path approval; this design does not override it.
+- Deployment/restart, privilege/sandbox changes, Agent/evaluator starts, training, merge and cleanup are separately authorized. No existing Run or policy is silently migrated by this document.
