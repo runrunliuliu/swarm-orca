@@ -19,7 +19,19 @@ The tag and commit above were verified with:
 git ls-remote --tags https://github.com/stablyai/orca.git 'v1.4.219*'
 ```
 
-`v1.4.219` is an annotated tag; use the dereferenced `^{}` commit as the source-code baseline for future comparisons and updates.
+`v1.4.219` is an annotated tag; its dereferenced `^{}` commit is the provenance baseline this snapshot was reviewed against. This tree is not re-synced from it — see "Permanent fork" below.
 
 This snapshot intentionally does not include the private workspace Git history, local runtime state, credentials, caches, dependency folders, or build outputs. Public release still requires a privacy scan, license review, and independent build/test verification.
+
+## Permanent fork
+
+This tree is **not** re-synced from `stablyai/orca`. The product decision was that the desktop app
+is no longer auto-updated, which only makes the removal of `electron-updater` and its whole reminder
+surface affordable: under continued upstream sync those deletions would have to be re-decided on
+every upstream release. The desktop update chain is therefore gone from this snapshot by design, and
+a future sync that reintroduces it would undo a deliberate product decision (issue #127).
+
+What did **not** change: release artifact upload (`--publish` still produces `latest.yml` and the
+platform packages for manual download), and the remote-runtime update RPCs (`updater.*`), whose
+desktop-side implementation now answers `updater-unavailable` / `remote_update_manual_required`.
 

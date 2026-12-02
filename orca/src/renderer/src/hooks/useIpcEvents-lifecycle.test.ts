@@ -94,8 +94,6 @@ const EXPECTED_DIRECT_CALLBACK_METHODS = [
   'ui.onToggleStatusBar',
   'ui.onToggleWorktreePalette',
   'ui.onWorktreeHistoryNavigate',
-  'updater.onClearDismissal',
-  'updater.onStatus',
   'workspaceSpace.onProgress',
   'worktrees.onBaseStatus',
   'worktrees.onChanged',
@@ -159,8 +157,6 @@ const EXPECTED_CALLBACK_REGISTRATION_SEQUENCE = [
   'ui.onTerminalTabCloseRequest',
   'ui.onSleepWorktree',
   'ui.onResumeSleepingAgents',
-  'updater.onStatus',
-  'updater.onClearDismissal',
   'ui.onFullscreenChanged',
   'browser.onGuestLoadFailed',
   'browser.onCertificateFailureChanged',
@@ -247,11 +243,11 @@ describe('useIpcEvents App-lifetime lifecycle', () => {
     const cleanupOrder: string[] = []
     const listeners = new Map<string, ListenerRecord[]>()
     const storeSubscriptions: { active: boolean; cleanup: Mock }[] = []
-    const setUpdateStatus = vi.fn()
+    const setRateLimitsFromPush = vi.fn()
     const storeState = new Proxy(
       createHarnessStoreState({
         tabsByWorktree: { 'wt-1': [] },
-        setUpdateStatus,
+        setRateLimitsFromPush,
         workspaceSessionReady: true,
         runtimeEnvironments: [{ id: 'runtime-1' }],
         runtimeStatusByEnvironmentId: new Map([['runtime-1', { status: 'connected' }]])
@@ -403,18 +399,7 @@ describe('useIpcEvents App-lifetime lifecycle', () => {
       'ui.consumePendingOpenSettings',
       'ui.consumePendingSkillShare'
     ])
-    expect(
-      groupOrder([
-        'updater.getStatus',
-        'updater.onStatus',
-        'updater.onClearDismissal',
-        'rateLimits.onUpdate',
-        'rateLimits.get'
-      ])
-    ).toEqual([
-      'updater.getStatus',
-      'updater.onStatus',
-      'updater.onClearDismissal',
+    expect(groupOrder(['rateLimits.onUpdate', 'rateLimits.get'])).toEqual([
       'rateLimits.onUpdate',
       'rateLimits.get'
     ])
@@ -500,13 +485,13 @@ describe('useIpcEvents App-lifetime lifecycle', () => {
       )
     ).toBe(true)
 
-    const statusWritesBeforePostUnmountEvent = setUpdateStatus.mock.calls.length
-    for (const record of listeners.get('updater.onStatus') ?? []) {
+    const statusWritesBeforePostUnmountEvent = setRateLimitsFromPush.mock.calls.length
+    for (const record of listeners.get('rateLimits.onUpdate') ?? []) {
       if (record.active) {
         record.callback({ state: 'available' })
       }
     }
-    expect(setUpdateStatus).toHaveBeenCalledTimes(statusWritesBeforePostUnmountEvent)
+    expect(setRateLimitsFromPush).toHaveBeenCalledTimes(statusWritesBeforePostUnmountEvent)
 
     const secondCleanup = installAppLifetimeIpcEvents(recordCleanupPhase)
     expect(

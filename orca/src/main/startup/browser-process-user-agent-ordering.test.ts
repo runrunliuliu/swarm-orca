@@ -85,13 +85,7 @@ vi.mock('./main-process-error-guards', () => ({
 }))
 vi.mock('./hydrate-shell-path')
 vi.mock('../runtime/remote-server-updater', () => ({ configureRemoteServerUpdater: vi.fn() }))
-vi.mock('../updater', () => ({
-  getRemoteServerUpdaterSnapshot: vi.fn(),
-  checkForRemoteServerUpdate: vi.fn(),
-  downloadRemoteServerUpdate: vi.fn(),
-  installRemoteServerUpdate: vi.fn(),
-  isQuittingForUpdate: () => false
-}))
+vi.mock('../update-quit-state', () => ({ isQuittingForUpdate: () => false }))
 vi.mock('./dev-instance-identity', () => ({
   getDevInstanceIdentity: () => ({
     isDev: true,

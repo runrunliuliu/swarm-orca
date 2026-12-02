@@ -24,14 +24,7 @@ import {
   installUnhandledRejectionLogging
 } from './main-process-error-guards'
 import { hydrateShellPath, mergePathSegments } from './hydrate-shell-path'
-import { configureRemoteServerUpdater } from '../runtime/remote-server-updater'
-import {
-  getRemoteServerUpdaterSnapshot,
-  checkForRemoteServerUpdate,
-  downloadRemoteServerUpdate,
-  installRemoteServerUpdate,
-  isQuittingForUpdate
-} from '../updater'
+import { isQuittingForUpdate } from '../update-quit-state'
 import { getDevInstanceIdentity, shouldApplyPreReadyAppName } from './dev-instance-identity'
 import { enableRendererHeapHeadroom } from './renderer-heap-headroom'
 import { isStartupDiagnosticsEnabled, logStartupDiagnostic } from './startup-diagnostics'
@@ -164,7 +157,8 @@ function initializeMainProcessPreflight(options: MainProcessPreflightOptions): b
     // second main window and abort launch; runtime launch releases it once that window exists.
     initialState: 'initializing',
     activateWindow: () => {
-      // Why: an updater replacement must not resurrect the old app bundle.
+      // Why: an update-install quit must not resurrect the old app bundle. This fork never
+      // installs an update, so the predicate is constant, but the call sites stay unchanged.
       if (!isQuittingForUpdate()) {
         options.focusExistingWindow()
       }
@@ -176,12 +170,10 @@ function initializeMainProcessPreflight(options: MainProcessPreflightOptions): b
   installUnhandledRejectionLogging()
   // Why: expose the app version via process.env so main and the forked daemon can set TERM_PROGRAM_VERSION without importing electron.
   process.env.ORCA_APP_VERSION = app.getVersion()
-  configureRemoteServerUpdater({
-    getSnapshot: getRemoteServerUpdaterSnapshot,
-    check: checkForRemoteServerUpdate,
-    download: downloadRemoteServerUpdate,
-    install: installRemoteServerUpdate
-  })
+  // Why no configureRemoteServerUpdater() call: desktop auto-update is gone, so there is no
+  // implementation to hand the remote-updater adapter. Its built-in fallback answers every remote
+  // `updater.*` RPC with support reason 'updater-unavailable' / 'remote_update_manual_required',
+  // which is the honest answer for a host that cannot install its own update any more.
   patchPackagedProcessPath()
   // Why: the sync seed above covers early IPC (homebrew/nix); the async login-shell probe below (packaged only) then adds the user's rc PATH.
   if (app.isPackaged && process.platform !== 'win32') {

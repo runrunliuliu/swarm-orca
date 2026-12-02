@@ -234,21 +234,21 @@ export const getGeneralCliSearchEntries = createLocalizedCatalog(() => [
   }
 ])
 
-export const getGeneralUpdateSearchEntries = createLocalizedCatalog(() => [
+export const getGeneralRemoteServerUpdateSearchEntries = createLocalizedCatalog(() => [
   {
-    title: translate('auto.components.settings.general.search.e15af4eb64', 'Check for Updates'),
+    title: translate(
+      'auto.components.settings.GeneralRemoteServerUpdates.title',
+      'Remote Orca Servers'
+    ),
     description: translate(
-      'auto.components.settings.general.search.79ff46776e',
-      'Check for app updates and install a newer Orca version.'
+      'auto.components.settings.GeneralRemoteServerUpdates.description',
+      'Check and update paired Orca servers from this client.'
     ),
     keywords: [
-      ...translateSearchKeyword('auto.components.settings.general.search.f89a94773c', 'update'),
-      ...translateSearchKeyword('auto.components.settings.general.search.9e86ccd05c', 'version'),
-      ...translateSearchKeyword(
-        'auto.components.settings.general.search.c9d8c1ce66',
-        'release notes'
-      ),
-      ...translateSearchKeyword('auto.components.settings.general.search.e49e739a59', 'download')
+      ...translateSearchKeyword('auto.components.settings.general.search.b7c1a4ee12', 'update'),
+      ...translateSearchKeyword('auto.components.settings.general.search.4d2f9b0a71', 'server'),
+      ...translateSearchKeyword('auto.components.settings.general.search.8ac3e5d20f', 'paired'),
+      ...translateSearchKeyword('auto.components.settings.general.search.1f6b7c9d38', 'version')
     ]
   }
 ])
@@ -266,7 +266,7 @@ export function getGeneralPaneSearchEntries(
     ...(options.includeProjectRuntime === false ? [] : getGeneralProjectRuntimeSearchEntries()),
     ...getGeneralEditorSearchEntries(),
     ...getGeneralCliSearchEntries(),
-    ...getGeneralUpdateSearchEntries(),
+    ...getGeneralRemoteServerUpdateSearchEntries(),
     ...getGeneralSupportSearchEntries()
   ]
 }

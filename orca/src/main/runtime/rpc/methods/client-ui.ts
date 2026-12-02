@@ -1,4 +1,5 @@
 import { omitPairingLocalUiFields } from '../../../../shared/pairing-local-ui-fields'
+import { omitRetiredUpdateUiFields } from '../../../../shared/retired-update-ui-fields'
 import type { PersistedUIState } from '../../../../shared/persisted-ui-state-types'
 import { defineMethod } from '../core'
 import {
@@ -68,7 +69,9 @@ export const CLIENT_UI_METHODS = [
     // an unlisted key would make the dispatcher reject an old client's ENTIRE payload.
     handler: (params, { runtime }) => ({
       ui: omitPairingLocalUiFields(
-        runtime.updateUIState(omitPairingLocalUiFields(params) as Partial<PersistedUIState>)
+        runtime.updateUIState(
+          omitRetiredUpdateUiFields(omitPairingLocalUiFields(params)) as Partial<PersistedUIState>
+        )
       )
     })
   }),

@@ -251,6 +251,10 @@ export function registerAppHandlers(store: Store, options: RegisterAppHandlersOp
 
   ipcMain.handle('app:getFeatureWallAssetBaseUrl', (): string => getFeatureWallAssetBaseUrl())
 
+  // Why here rather than a dedicated updater bridge: the renderer reports this version in crash,
+  // feedback and latency diagnostics, none of which is about updating.
+  ipcMain.handle('app:getVersion', (): string => app.getVersion())
+
   ipcMain.handle('app:getIdentity', (): AppIdentity => {
     const identity = getDevInstanceIdentity(is.dev)
     return {

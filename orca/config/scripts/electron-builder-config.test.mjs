@@ -17,12 +17,6 @@ const FpmTarget = require('app-builder-lib/out/targets/FpmTarget').default
 const electronBuilderNativeRebuild = require('./electron-builder-native-rebuild.cjs')
 
 describe('electron-builder config', () => {
-  it('keeps the packaged app identity aligned with local-build validation', () => {
-    expect(electronBuilderConfig.appId).toBe(
-      require('../../src/shared/local-build-compatibility-contract.json').appId
-    )
-  })
-
   it('excludes repo-only source trees from app.asar', () => {
     expect(electronBuilderConfig.files).toEqual(
       expect.arrayContaining([
@@ -305,9 +299,16 @@ describe('electron-builder config', () => {
   })
 
   it.each(CLI_MAIN_ENTRY_NAMES)('unpacks the plain-Node CLI dependency %s', (entryName) => {
-    const matcher = new FileMatcher('/app', '/dest', (value) => value, electronBuilderConfig.asarUnpack)
+    const matcher = new FileMatcher(
+      '/app',
+      '/dest',
+      (value) => value,
+      electronBuilderConfig.asarUnpack
+    )
     const isUnpacked = matcher.createFilter()
-    expect(isUnpacked(join('/app', `out/main/${entryName}.js`), { isDirectory: () => false })).toBe(true)
+    expect(isUnpacked(join('/app', `out/main/${entryName}.js`), { isDirectory: () => false })).toBe(
+      true
+    )
   })
 
   // Why: without the unpacked entry the watcher client silently falls back to
@@ -478,38 +479,17 @@ describe('electron-builder config', () => {
     expect(electronBuilderConfig.npmRebuild).toBe(true)
   })
 
-  // Why: the .deb/.rpm update-recovery path keys entirely off the resources/package-type marker that
-  // app-builder-lib's FpmTarget writes. If packaging silently stops shipping an fpm target, or adds
-  // one the recovery path does not cover, getLinuxRootPackageType() returns null, autoInstallOnAppQuit
-  // quietly goes back to true, and no unit test notices.
-  describe('linux root-package update recovery contract', () => {
-    // FpmTarget writes resources/package-type only for targets it supports auto-update for.
-    const MARKER_TARGETS = new Set(['deb', 'rpm', 'pacman'])
-    const RECOVERABLE_TARGETS = new Set(['deb', 'rpm'])
+  // Why: Linux root-package artifacts (deb/rpm) are a packaging promise on their own — users install
+  // them directly from a release — so which targets we produce must stay pinned.
+  describe('linux root-package packaging contract', () => {
+    const ROOT_PACKAGE_TARGETS = new Set(['deb', 'rpm'])
     const linuxTargets = electronBuilderConfig.linux.target.map((entry) =>
       typeof entry === 'string' ? entry : entry.target
     )
 
     it('still ships an AppImage plus at least one root-package target', () => {
       expect(linuxTargets).toContain('AppImage')
-      expect(linuxTargets.some((target) => MARKER_TARGETS.has(target))).toBe(true)
-    })
-
-    it('ships no root-package target the recovery path cannot recover', () => {
-      const unrecoverable = linuxTargets.filter(
-        (target) => MARKER_TARGETS.has(target) && !RECOVERABLE_TARGETS.has(target)
-      )
-      expect(unrecoverable).toEqual([])
-    })
-
-    it('accepts exactly the markers electron-updater maps to a root-package updater', async () => {
-      const source = await readFile(
-        new URL('../../src/main/linux-update-package-type.ts', import.meta.url),
-        'utf8'
-      )
-      for (const target of linuxTargets.filter((entry) => RECOVERABLE_TARGETS.has(entry))) {
-        expect(source).toContain(`value === '${target}'`)
-      }
+      expect(linuxTargets.some((target) => ROOT_PACKAGE_TARGETS.has(target))).toBe(true)
     })
 
     it('keeps the pinned FpmTarget overwrite for configured deb and rpm artifacts', async () => {
@@ -519,7 +499,7 @@ describe('electron-builder config', () => {
       )
 
       expect(source).toContain('path.join(resourceDir, "package-type"), target')
-      for (const target of RECOVERABLE_TARGETS) {
+      for (const target of ROOT_PACKAGE_TARGETS) {
         expect(electronBuilderConfig[target]).toBeDefined()
       }
     })

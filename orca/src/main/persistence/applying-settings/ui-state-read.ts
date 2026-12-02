@@ -32,13 +32,18 @@ import {
   normalizeSortBy
 } from './ui-selection-normalization'
 import { stripMainOwnedTelemetryMarkerFromUI } from './ui-interaction-merge'
+import { omitRetiredUpdateUiFields } from '../../../shared/retired-update-ui-fields'
 
 /** Returns normalized UI state with the authoritative active view and without the main-owned telemetry marker. */
 export function getPersistedUI(
   state: PersistedState,
   activeView: PersistedState['ui']['activeView']
 ): PersistedState['ui'] {
-  const uiState = stripMainOwnedTelemetryMarkerFromUI(state.ui)
+  // Why also drop the retired update fields: the spread below carries any key the stored blob
+  // still has, so without this an old profile would keep `dismissedUpdateVersion` and friends in
+  // its JSON forever. Removing them here is the one-time cleanup; the next save writes the blob
+  // without them. Client payloads are tolerated separately (see shared/retired-update-ui-fields.ts).
+  const uiState = omitRetiredUpdateUiFields(stripMainOwnedTelemetryMarkerFromUI(state.ui))
   return {
     ...getDefaultUIState(),
     ...uiState,
