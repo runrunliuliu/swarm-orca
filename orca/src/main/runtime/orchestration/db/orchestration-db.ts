@@ -42,8 +42,9 @@ class OrchestrationDbCore {
           throw new Error('administrative_history_unfinished_permit')
         }
         resume(this.db)
-        if (!hasStrictContinuityResume(this.db, true))
+        if (!hasStrictContinuityResume(this.db, true)) {
           throw new Error('strict_continuity_resume_required')
+        }
         this.db.pragma('synchronous = FULL')
         this.db.pragma('busy_timeout = 5000')
         // A sealed database is already migrated; restoration must not rewrite its snapshot.
