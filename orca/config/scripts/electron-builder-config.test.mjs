@@ -3,6 +3,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/p
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { parse as parseJsonc } from 'jsonc-parser'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { CLI_MAIN_ENTRY_NAMES } from '../build-plugins/plain-node-entry-guard'
 import { writeMobileWebBundleFixtureTree } from './mobile-web-bundle-fixture-tree.mjs'
@@ -309,6 +310,36 @@ describe('electron-builder config', () => {
     expect(isUnpacked(join('/app', `out/main/${entryName}.js`), { isDirectory: () => false })).toBe(
       true
     )
+  })
+
+  // Why this exists beside the built-closure walk in verify-skills-cli-runtime: `asarUnpack` is
+  // enumerated by hand while `config/tsconfig.cli.json` is the tsc project that emits the CLI's
+  // main-process modules, and the two drifted — the packaged CLI could not require
+  // ../observability/redactor, nor 57 other modules (#132). The built-closure walk is authoritative
+  // but needs a full build; this one fails in `pnpm test`, and it is exact rather than approximate
+  // because that project's `include` list is the emitted set (checked when it was written).
+  it('unpacks every main-process module the CLI compiler project emits', async () => {
+    const tsconfig = parseJsonc(
+      await readFile(join(REPO_ROOT, 'config', 'tsconfig.cli.json'), 'utf8')
+    )
+    const mainModules = tsconfig.include
+      .filter((entry) => entry.startsWith('../src/main/'))
+      .map((entry) => `out/${entry.replace('../src/', '')}`.replace(/\.ts$/, '.js'))
+    // Why: a vacuous pass would be worse than no test — an include list that stopped matching the
+    // prefix would otherwise assert nothing at all.
+    expect(mainModules.length).toBeGreaterThan(100)
+
+    const isUnpacked = new FileMatcher(
+      '/app',
+      '/dest',
+      (value) => value,
+      electronBuilderConfig.asarUnpack
+    ).createFilter()
+    expect(
+      mainModules.filter(
+        (module) => !isUnpacked(join('/app', module), { isDirectory: () => false })
+      )
+    ).toEqual([])
   })
 
   // Why: without the unpacked entry the watcher client silently falls back to
