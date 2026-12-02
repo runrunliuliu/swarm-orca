@@ -13,7 +13,6 @@ const {
   verifyPackagedMainRuntimeDeps
 } = require('./packaged-runtime-node-modules.cjs')
 const { verifyLinuxGlibcFloor } = require('./scripts/verify-linux-glibc-floor.cjs')
-const { writeMacBuildCompatibility } = require('./scripts/mac-build-compatibility.cjs')
 const {
   MOBILE_WEB_BUNDLE_DIR,
   assertMobileWebBundleBuilt
@@ -338,25 +337,6 @@ module.exports = {
     if (context.electronPlatformName === 'linux') {
       writeFileSync(join(resourcesDir, 'package-type'), 'AppImage')
     }
-    if (context.electronPlatformName === 'darwin') {
-      const architectureByEnum = { 1: 'x64', 3: 'arm64' }
-      const architecture = architectureByEnum[context.arch]
-      if (!architecture) {
-        throw new Error(`Unsupported local-build compatibility architecture: ${context.arch}`)
-      }
-      const version = context.packager.appInfo.version
-      let commit = process.env.ORCA_BUILD_COMMIT || process.env.GITHUB_SHA || 'unknown'
-      if (commit === 'unknown') {
-        try {
-          commit = execFileSync('git', ['rev-parse', '--short=12', 'HEAD'], {
-            encoding: 'utf8'
-          }).trim()
-        } catch {
-          // Source archives can still produce a signed build with an explicit version.
-        }
-      }
-      writeMacBuildCompatibility(resourcesDir, { version, commit, architecture })
-    }
     stampPackagedCliVersion(resourcesDir, context.packager.appInfo.version)
     prunePackagedRuntimeNodeModules(resourcesDir, context.electronPlatformName, context.arch)
     // Why: a Linux runner-image glibc bump silently shipped a node-pty pty.node
@@ -435,16 +415,12 @@ module.exports = {
   win: {
     executableName: 'Orca',
     // Why: Windows installers are signed after electron-builder packaging by
-    // SignPath, so the packager cannot infer the updater publisherName.
+    // SignPath, so the packager cannot infer the publisher name.
     //
     // Why dev channels drop it instead: they ship unsigned, because SignPath's
-    // approval waits are budgeted in hours and cannot fit an hourly cadence.
-    // electron-updater Authenticode-verifies every installer it downloads
-    // against the publisherName baked into the *installed* app's app-update.yml
-    // (NsisUpdater.verifySignature), and skips verification entirely when that
-    // name is absent. An unsigned build that still claimed 'SignPath Foundation'
-    // would therefore reject its own channel's next build — and its way back to
-    // stable with it. Dropping it is what makes dev→dev and dev→stable work.
+    // approval waits are budgeted in hours and cannot fit an hourly cadence, so
+    // claiming 'SignPath Foundation' there would stamp an identity the build
+    // does not have.
     // Why a sign hook on a build that does not sign: it is the only moment
     // electron-builder exposes the NSIS uninstaller (built in its own makensis
     // pass, embedded, then deleted). The hook signs nothing — it relays the file
@@ -455,7 +431,6 @@ module.exports = {
       sign: signWindowsUninstallerViaSignPath,
       ...(isWinDevChannel ? {} : { publisherName: 'SignPath Foundation' })
     },
-    ...(isWinDevChannel ? { verifyUpdateCodeSignature: false } : {}),
     extraResources: [
       ...commonExtraResources,
       ...windowsRuntimeResources,

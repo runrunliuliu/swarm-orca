@@ -15,6 +15,10 @@ import {
 } from '../applying-settings/ui-selection-normalization'
 import { stripMainOwnedTelemetryMarkerFromUI } from '../applying-settings/ui-interaction-merge'
 import {
+  RETIRED_UPDATE_UI_FIELDS,
+  omitRetiredUpdateUiFields
+} from '../../../shared/retired-update-ui-fields'
+import {
   readDeprecatedExperimentFlag,
   resolveSetupGuideSidebarDismissedOnLoad
 } from '../applying-settings/onboarding-normalization'
@@ -174,13 +178,22 @@ export function normalizeLoadedUiState(
   ) {
     markNeedsSave()
   }
+  // Why mark: the strip below only cleans the in-memory state, so without this an old profile would
+  // keep the retired keys in its JSON until some unrelated edit happened to trigger a save.
+  if (RETIRED_UPDATE_UI_FIELDS.some((key) => key in (parsed.ui ?? {}))) {
+    markNeedsSave()
+  }
   return {
     ...defaults.ui,
     // Why: missing card properties follow the persisted layout mode; explicit choices are preserved below.
     worktreeCardProperties: getWorktreeCardModeProperties(
       loadedCompactWorktreeCards ? 'Compact' : 'Default'
     ),
-    ...stripMainOwnedTelemetryMarkerFromUI(parsed.ui),
+    // Why the retired update fields go here rather than only in a read view: this object becomes
+    // `state.ui`, and the save writer serializes `state.ui` wholesale, so a key left in it is
+    // re-written on every save forever. Dropping it at load is the migration; an old profile also
+    // gets `markNeedsSave` so the file loses the keys on the next write.
+    ...omitRetiredUpdateUiFields(stripMainOwnedTelemetryMarkerFromUI(parsed.ui)),
     // Why: migrate once from the retired Appearance setting only when no explicit chrome preference exists yet.
     rightSidebarOpen,
     rightSidebarTab: normalizeRightSidebarTab(parsed.ui?.rightSidebarTab),

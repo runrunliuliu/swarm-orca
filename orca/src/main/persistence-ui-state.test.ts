@@ -89,7 +89,6 @@ describe('Store', () => {
     const ui = store.getUI()
     expect(ui.sidebarWidth).toBe(400)
     expect(ui.groupBy).toBe('repo') // default preserved
-    expect(ui.dismissedUpdateVersion).toBeNull()
   })
 
   it('round-trips and normalizes the host-qualified manual repo order', async () => {
@@ -224,6 +223,51 @@ describe('Store', () => {
       expect.objectContaining({ id: 'compact-repo', path: '/compact/repo' })
     )
     expect(parsed.ui.sidebarWidth).toBe(321)
+  })
+
+  it('drops the retired desktop-update fields from a profile that still carries them', async () => {
+    // An old profile's JSON still has these keys; loading must remove them rather than re-save them.
+    writeDataFile({
+      schemaVersion: 1,
+      repos: [],
+      worktreeMeta: {},
+      settings: {},
+      ui: {
+        sidebarWidth: 300,
+        dismissedUpdateVersion: '1.0.99',
+        lastUpdateCheckAt: 1234,
+        pendingUpdateNudgeId: 'nudge-1',
+        dismissedUpdateNudgeId: 'nudge-0',
+        releaseChannelOverride: 'hourly',
+        updateReassuranceSeen: true
+      },
+      githubCache: { pr: {}, issue: {} },
+      workspaceSession: {}
+    })
+
+    const store = await createStore()
+    const ui = store.getUI() as Record<string, unknown>
+    expect(ui.sidebarWidth).toBe(300)
+    const retired = [
+      'dismissedUpdateVersion',
+      'lastUpdateCheckAt',
+      'pendingUpdateNudgeId',
+      'dismissedUpdateNudgeId',
+      'releaseChannelOverride',
+      'updateReassuranceSeen'
+    ]
+    for (const key of retired) {
+      expect(ui).not.toHaveProperty(key)
+    }
+
+    // The in-memory view is only half of it: the save writer serializes `state.ui`, so the file
+    // must lose the keys too or they would be re-written on every save forever.
+    store.flush()
+    const persistedUI = (readDataFile() as PersistedState).ui as Record<string, unknown>
+    for (const key of retired) {
+      expect(persistedUI).not.toHaveProperty(key)
+    }
+    expect(persistedUI.sidebarWidth).toBe(300)
   })
 
   it('migrates missing rightSidebarOpen from the legacy default setting', async () => {
@@ -683,14 +727,6 @@ describe('Store', () => {
     store.updateUI({ worktreeCardProperties: ['inline-agents'] })
 
     expect(store.getUI().worktreeCardProperties).toEqual(['status', 'unread', 'inline-agents'])
-  })
-
-  it('persists updater reminder metadata in UI state', async () => {
-    const store = await createStore()
-    store.updateUI({ dismissedUpdateVersion: '1.0.99', lastUpdateCheckAt: 1234 })
-    const ui = store.getUI()
-    expect(ui.dismissedUpdateVersion).toBe('1.0.99')
-    expect(ui.lastUpdateCheckAt).toBe(1234)
   })
 
   it('normalizes default browser zoom UI writes', async () => {

@@ -1,4 +1,6 @@
-// Regenerate the electron-updater `.blockmap` for a (re-signed) Windows installer.
+// Regenerate the `.blockmap` companion for a (re-signed) Windows installer.
+// `config/scripts/verify-release-required-assets.mjs` still requires that asset in a
+// release, so re-signing an installer needs this to keep the published pair consistent.
 // electron-builder 26 dropped the app-builder-bin Go binary; blockmap generation
 // now lives in app-builder-lib's pure-JS `buildBlockMap`. Mirrors createBlockmap's
 // "gzip" format for the standalone NSIS installer blockmap.
