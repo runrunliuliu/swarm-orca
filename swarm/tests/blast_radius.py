@@ -89,6 +89,8 @@ DOC_ONLY_TESTS: dict[str, str] = {
         "(skill text + design §7.3) by path",
     "core.test_worker_brief_docs":
         "pins the Worker brief handoff contract in skills/swarm-orchestration/SKILL.md by path",
+    "core.test_peer_swarm_m0_docs":
+        "pins the D1 M0 decision record and its parent design (peer-swarm-board.md) by path",
 }
 
 # Modules under `tests/` that are code rather than fixtures. They are sources for the same reason
@@ -122,6 +124,8 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     "swarm/docs/design/issue-retrospective.md": ("core.test_delivery_archive_docs",
                                                  "core.test_retrospective_index",
                                                  "core.test_retrospective_automation"),
+    "swarm/docs/design/peer-swarm-board.md": ("core.test_peer_swarm_m0_docs",),
+    "swarm/docs/design/peer-swarm-m0-decisions.md": ("core.test_peer_swarm_m0_docs",),
     "swarm/skills/swarm-orchestration/": ("core.test_search_discipline_docs",
                                            "core.test_worker_brief_docs"),
     "swarm/skills/software-development/": ("core.test_search_discipline_docs",),
