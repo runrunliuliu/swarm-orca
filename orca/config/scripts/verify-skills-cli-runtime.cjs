@@ -1,5 +1,6 @@
-const { existsSync, readFileSync, realpathSync } = require('node:fs')
+const { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } = require('node:fs')
 const { builtinModules, createRequire, isBuiltin } = require('node:module')
+const { tmpdir } = require('node:os')
 const { dirname, isAbsolute, join, relative, resolve, sep } = require('node:path')
 const { spawnSync } = require('node:child_process')
 const ts = require('typescript-api')
@@ -135,9 +136,9 @@ function collectRuntimeClosure(outDir, artifactRoot = dirname(outDir)) {
   return [...visited].sort()
 }
 
-function runCli(outDir, args, timeoutMs = CLI_COMMAND_TIMEOUT_MS) {
+function runCli(outDir, args, timeoutMs = CLI_COMMAND_TIMEOUT_MS, extraEnv = {}) {
   const entry = resolve(outDir, 'cli', 'index.js')
-  const env = { ...process.env, NODE_PATH: '' }
+  const env = { ...process.env, ...extraEnv, NODE_PATH: '' }
   delete env.ORCA_CLI_CWD
   const result = spawnSync(process.execPath, [entry, ...args], {
     cwd: dirname(outDir),
@@ -171,12 +172,96 @@ function parseJson(label, output) {
   }
 }
 
+// Why a hand-written matcher rather than app-builder-lib's FileMatcher: this runs from
+// `verify:built-skills-cli` on every build, so it must not depend on a transitively hoisted
+// electron-builder package. Every asarUnpack entry today is either an exact path or a
+// `prefix/**` directory, and any other shape fails loudly here instead of matching nothing.
+function asarUnpackPatternMatcher(pattern) {
+  if (pattern.endsWith('/**')) {
+    const prefix = pattern.slice(0, -'/**'.length)
+    return (candidate) => candidate === prefix || candidate.startsWith(`${prefix}/`)
+  }
+  if (pattern.includes('*')) {
+    throw new Error(
+      `[verify-skills-cli-runtime] asarUnpack pattern "${pattern}" is neither an exact path nor ` +
+        'a "<dir>/**" prefix. Teach asarUnpackPatternMatcher this shape so the unpack coverage ' +
+        'check keeps matching what electron-builder actually extracts.'
+    )
+  }
+  return (candidate) => candidate === pattern
+}
+
+/**
+ * Artifact-relative paths the packaged CLI would require that `asarUnpack` leaves inside app.asar.
+ *
+ * Only `out/` is examined: bare requires resolve to packaged node_modules, whose closure the
+ * afterPack runtime-deps checks own. Without this pre-pack check the same omission only surfaced
+ * once a package had been built, as a MODULE_NOT_FOUND inside afterPack (#132).
+ * @param outDir - Built `out/` directory.
+ * @param asarUnpack - electron-builder `asarUnpack` patterns.
+ * @returns Sorted artifact paths, `out/…` relative, that no pattern extracts.
+ */
+function unpackCoverageGaps(outDir, asarUnpack) {
+  const root = realpathSync(outDir)
+  const matchers = asarUnpack.map(asarUnpackPatternMatcher)
+  return (
+    collectRuntimeClosure(root)
+      // Why only out/: packaged node_modules are copied and pruned by
+      // packaged-runtime-node-modules.cjs and checked by verifyPackagedMainRuntimeDeps, so comparing
+      // this checkout's node_modules against asarUnpack would report a layout that never ships.
+      .filter((file) => !isOutsideRoot(root, file))
+      .map((file) => `out/${relative(root, file).split(sep).join('/')}`)
+      .filter((artifactFile) => !matchers.some((matches) => matches(artifactFile)))
+      .sort()
+  )
+}
+
+function assertUnpackCoverage(outDir, asarUnpack) {
+  const gaps = unpackCoverageGaps(outDir, asarUnpack)
+  if (gaps.length === 0) {
+    return
+  }
+  throw new Error(
+    `[verify-skills-cli-runtime] asarUnpack does not extract ${gaps.length} file(s) the packaged ` +
+      `CLI requires from app.asar.unpacked/, so requiring them fails with MODULE_NOT_FOUND:\n` +
+      `${gaps.map((file) => `  ${file}`).join('\n')}\n` +
+      'Add them to `asarUnpack` in config/electron-builder.config.cjs (or unpack their directory).'
+  )
+}
+
 function verifySkillsCliRuntime(outDir, artifactRoot = dirname(outDir), options = {}) {
   const absoluteOutDir = resolve(outDir)
   const closure = collectRuntimeClosure(absoluteOutDir, resolve(artifactRoot))
   if (options.executeCommands === false) {
     return { closureFiles: closure.length, commands: 0 }
   }
+  // Why: the closure walk proves every file exists, not that the command a user runs *loads*
+  // them, and a path that is only reached by one handler is exactly what a whole-artifact check
+  // misses. `incident list` is the cheapest probe of that family — it is local-only, read-only and
+  // needs no running runtime. The temp user-data dir keeps it on the "no store on this host yet"
+  // path, so it neither reads nor creates the packaging machine's real incident store.
+  const emptyUserDataDir = mkdtempSync(join(tmpdir(), 'orca-skills-cli-incident-'))
+  let incidents
+  try {
+    incidents = parseJson(
+      'incident list',
+      runCli(absoluteOutDir, ['incident', 'list', '--json'], CLI_COMMAND_TIMEOUT_MS, {
+        ORCA_USER_DATA_PATH: emptyUserDataDir
+      })
+    )
+  } finally {
+    rmSync(emptyUserDataDir, { recursive: true, force: true })
+  }
+  if (!Array.isArray(incidents.incidents) || typeof incidents.total !== 'number') {
+    throw new Error(
+      `[verify-skills-cli-runtime] incident list did not return a store listing:\n${JSON.stringify(
+        incidents,
+        null,
+        2
+      )}`
+    )
+  }
+
   const list = parseJson('skills list', runCli(absoluteOutDir, ['skills', 'list', '--json']))
   const topicNames = new Set(list.topics?.map((topic) => topic.name))
   for (const topic of ['orca-cli', 'computer-use']) {
@@ -210,20 +295,37 @@ function verifySkillsCliRuntime(outDir, artifactRoot = dirname(outDir), options 
     throw new Error('[verify-skills-cli-runtime] a dry-run reported execution')
   }
 
-  return { closureFiles: closure.length, commands: 5 }
+  return { closureFiles: closure.length, commands: 6 }
+}
+
+// Why the exports are assigned before the entry block: when this file runs as the packaging script it
+// requires electron-builder.config.cjs, which requires this module back and destructures
+// `verifySkillsCliRuntime` at that moment. Node reports a circular-dependency warning (and hands out
+// an undefined function) unless the exports already exist when that second require runs.
+module.exports = {
+  assertUnpackCoverage,
+  collectRuntimeClosure,
+  runCli,
+  unpackCoverageGaps,
+  verifySkillsCliRuntime
 }
 
 if (require.main === module) {
+  const outDir = process.argv[2] ?? 'out'
   try {
-    const result = verifySkillsCliRuntime(process.argv[2] ?? 'out')
+    // Why here and not in afterPack: at this point `out/` is the tree the packager will read, so the
+    // closure can be compared against asarUnpack seconds after the build instead of after a full
+    // package has been produced. Every packaging entry point in package.json runs
+    // `verify:built-skills-cli` (via build:desktop/build:release) before electron-builder.
+    const { asarUnpack } = require('../electron-builder.config.cjs')
+    assertUnpackCoverage(outDir, asarUnpack)
+    const result = verifySkillsCliRuntime(outDir)
     console.log(
-      `[verify-skills-cli-runtime] ${result.closureFiles} closure files and ` +
-        `${result.commands} commands passed`
+      `[verify-skills-cli-runtime] ${result.closureFiles} closure files, ` +
+        `${result.commands} commands and asarUnpack coverage passed`
     )
   } catch (error) {
     console.error(error instanceof Error ? error.message : error)
     process.exitCode = 1
   }
 }
-
-module.exports = { collectRuntimeClosure, runCli, verifySkillsCliRuntime }
