@@ -9,6 +9,7 @@ import {
   revokeBoardMember
 } from './board-store'
 import {
+  addBoardDispatch,
   boardRowCounts,
   createBoardTestRun,
   openFileBoardDatabase,
@@ -35,6 +36,7 @@ describe('Board store concurrency', () => {
   it('allocates contiguous unique sequences across two connections and keeps exact counters', () => {
     const first = openConnection()
     const runId = createBoardTestRun(first.db).runId
+    addBoardDispatch(first.db, runId, author.dispatchId)
     const second = openConnection({ path: first.path, dir: first.dir })
 
     // Ten appends is the per-Dispatch window limit (§5.6), so the stop here is the bound, not the race.
@@ -66,6 +68,7 @@ describe('Board store concurrency', () => {
   it('serializes two writers: the second commits before the first takes the lock, so seq stays contiguous', () => {
     const first = openConnection()
     const runId = createBoardTestRun(first.db).runId
+    addBoardDispatch(first.db, runId, author.dispatchId)
     const second = openConnection({ path: first.path, dir: first.dir })
     const sqlite = sqliteFor(first.db)
     const exec = sqlite.exec.bind(sqlite)
@@ -100,6 +103,7 @@ describe('Board store concurrency', () => {
   it('refuses a second writer while the first holds the write lock, leaving no rows behind', () => {
     const first = openConnection()
     const runId = createBoardTestRun(first.db).runId
+    addBoardDispatch(first.db, runId, author.dispatchId)
     const second = openConnection({ path: first.path, dir: first.dir })
     sqliteFor(second.db).pragma('busy_timeout = 0')
     const sqlite = sqliteFor(first.db)
@@ -128,6 +132,7 @@ describe('Board store concurrency', () => {
   it('excludes a post committed after the snapshot from that snapshot pages, and refuses a stale ref', () => {
     const first = openConnection()
     const runId = createBoardTestRun(first.db).runId
+    addBoardDispatch(first.db, runId, author.dispatchId)
     appendBoardPost(first.db, { runId, author, title: 'inside the snapshot', body: 'b' })
     const second = openConnection({ path: first.path, dir: first.dir })
 
@@ -168,6 +173,7 @@ describe('Board store concurrency', () => {
   it('refuses a snapshot whose filters or database generation changed', () => {
     const first = openConnection()
     const runId = createBoardTestRun(first.db).runId
+    addBoardDispatch(first.db, runId, author.dispatchId)
     appendBoardPost(first.db, { runId, author, title: 'one', body: 'b' })
     const page1 = boardExportPage(first.db, { runId, kind: 'posts' })
 
@@ -215,6 +221,7 @@ describe('Board store concurrency', () => {
     // can pass, while the Dispatch is still `dispatched`, i.e. still inside stop grace.
     const first = openConnection()
     const runId = createBoardTestRun(first.db).runId
+    addBoardDispatch(first.db, runId, author.dispatchId)
     const second = openConnection({ path: first.path, dir: first.dir })
     const sqlite = sqliteFor(first.db)
     const exec = sqlite.exec.bind(sqlite)

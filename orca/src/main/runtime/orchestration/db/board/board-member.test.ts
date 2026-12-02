@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { OrchestrationDb } from '../orchestration-db'
 import {
   assertBoardMember,
-  assertBoardMemberForRead,
   assertObserver,
   resolveBoardCaller,
   type BoardCallerProof,
@@ -90,7 +89,6 @@ describe('Board member resolution', () => {
     )
     expect(role).toEqual({ role: 'member', dispatchId, terminalId: HANDLE })
     expect(assertBoardMember(role)).toEqual(role)
-    expect(assertBoardMemberForRead(role)).toEqual(role)
     expect(refusalOf(() => assertObserver(role))).toMatchObject({
       code: 'board_observer_required',
       data: { dispatchId }
@@ -196,6 +194,84 @@ describe('Board member resolution', () => {
     ).toMatchObject({
       code: 'board_run_mismatch',
       data: { runId: first, dispatchRunId: second, dispatchId }
+    })
+  })
+
+  it('fences a revoked member whose live identity changed instead of falling through to observer', () => {
+    // Review P2-3: the terminal restarted, so no candidate matches the live identity — the revoked
+    // Dispatch is still `dispatched` in stop grace, and §5.2 says no later admission succeeds.
+    const database = open()
+    const runId = createBoardTestRun(database).runId
+    const dispatchId = insertBoardDispatch(database, {
+      runId,
+      handle: HANDLE,
+      paneKey: PANE,
+      launchTokenHash: TOKEN,
+      processIncarnation: INCARNATION
+    })
+    database.db
+      .prepare(
+        `INSERT INTO orchestration_board_member_revocations (
+           run_id, dispatch_id, revoked_at, authority_json, reason
+         ) VALUES (?, ?, datetime('now'), '{}', 'roster cut')`
+      )
+      .run(runId, dispatchId)
+
+    const restarted = liveAuthority({ launchTokenHash: 'new-token', processIncarnation: 'pty_w:9' })
+    expect(
+      refusalOf(() => resolveBoardCaller(runtimeOf(restarted), database, runId, proofOf(restarted)))
+    ).toMatchObject({ code: 'board_member_revoked', data: { runId, dispatchId } })
+  })
+
+  it('judges a new Dispatch on a reused terminal by its own identity, not by the old one', () => {
+    // §3.4 / issue acceptance 1: a released terminal inherits nothing. The old Dispatch is settled and
+    // revoked, the new Dispatch on the same handle has its own live identity — and the old audit
+    // identity must not be attributed to it.
+    const database = open()
+    const runId = createBoardTestRun(database).runId
+    const oldDispatch = insertBoardDispatch(database, {
+      runId,
+      handle: HANDLE,
+      paneKey: PANE,
+      launchTokenHash: TOKEN,
+      processIncarnation: INCARNATION,
+      status: 'completed'
+    })
+    database.db
+      .prepare(
+        `INSERT INTO orchestration_board_member_revocations (
+           run_id, dispatch_id, revoked_at, authority_json, reason
+         ) VALUES (?, ?, datetime('now'), '{}', 'old roster')`
+      )
+      .run(runId, oldDispatch)
+
+    const reusedPane = OTHER_PANE
+    const newDispatch = insertBoardDispatch(database, {
+      runId,
+      handle: HANDLE,
+      paneKey: reusedPane,
+      launchTokenHash: 'second-token',
+      processIncarnation: 'pty_w:2'
+    })
+    expect(newDispatch).not.toBe(oldDispatch)
+
+    const live = liveAuthority({
+      paneKey: reusedPane,
+      launchTokenHash: 'second-token',
+      processIncarnation: 'pty_w:2'
+    })
+    expect(resolveBoardCaller(runtimeOf(live), database, runId, proofOf(live))).toEqual({
+      role: 'member',
+      dispatchId: newDispatch,
+      terminalId: HANDLE
+    })
+
+    // The old identity is settled, so it inherits nothing: it resolves as the observer §5.4 documents
+    // (the same-UID caveat — a process can drop its evidence). What the predicate must not do is
+    // attribute the new Dispatch's membership, or the old Dispatch's revocation, to it.
+    const oldLive = liveAuthority()
+    expect(resolveBoardCaller(runtimeOf(oldLive), database, runId, proofOf(oldLive))).toEqual({
+      role: 'observer'
     })
   })
 

@@ -11,16 +11,22 @@ import {
   readBoardPost,
   revokeBoardMember
 } from './board-store'
+import type { BoardAccessAppendInput } from './board-store'
+import type { BoardAuthor } from './board-types'
 import {
+  addBoardDispatch,
   boardRowCounts,
+  createBoardOffTestRun,
   createBoardTestRun,
   createBoardlessTestRun,
+  FROZEN_BOARD_LIMITS,
+  insertBoardRow,
   openMemoryBoardDatabase,
   readBoardRow,
-  refusalOf
+  refusalOf,
+  writeBoardConfigRow
 } from './board-test-fixture'
-
-const author = { dispatchId: 'ctx_author', terminalId: 'term_author' }
+import { seedBoardPosts } from './board-test-seed'
 
 describe('Board store', () => {
   let db: OrchestrationDb | undefined
@@ -38,6 +44,7 @@ describe('Board store', () => {
   it('round-trips a post through append, metadata list and full read', () => {
     const database = open()
     const runId = createBoardTestRun(database).runId
+    const author = addAuthor(database, runId)
 
     const appended = appendBoardPost(database, {
       runId,
@@ -50,8 +57,8 @@ describe('Board store', () => {
     expect(appended.post).toMatchObject({
       runId,
       seq: 1,
-      authorDispatchId: 'ctx_author',
-      authorTerminalId: 'term_author',
+      authorDispatchId: author.dispatchId,
+      authorTerminalId: author.terminalId,
       title: 'first finding',
       tags: ['parser', 'bug'],
       bodyBytes: 8
@@ -74,15 +81,11 @@ describe('Board store', () => {
   it('allocates a contiguous, never reused sequence and keeps counters exact', () => {
     const database = open()
     const runId = createBoardTestRun(database).runId
+    const author = addAuthor(database, runId)
 
     const seqs = [0, 1, 2, 3, 4].map(
       (index) =>
-        appendBoardPost(database, {
-          runId,
-          author,
-          title: `post ${index}`,
-          body: 'body'
-        }).post.seq
+        appendBoardPost(database, { runId, author, title: `post ${index}`, body: 'body' }).post.seq
     )
 
     expect(seqs).toEqual([1, 2, 3, 4, 5])
@@ -99,7 +102,12 @@ describe('Board store', () => {
   it('returns metadata only from a list page', () => {
     const database = open()
     const runId = createBoardTestRun(database).runId
-    appendBoardPost(database, { runId, author, title: 'metadata only', body: 'secret body' })
+    appendBoardPost(database, {
+      runId,
+      author: addAuthor(database, runId),
+      title: 'metadata only',
+      body: 'secret body'
+    })
 
     const [entry] = listBoardPosts(database, { runId }).posts
     expect(entry).not.toHaveProperty('body')
@@ -118,52 +126,46 @@ describe('Board store', () => {
     )
   })
 
-  it('walks since/limit/hasMore and clamps the limit to the Board row maximum', () => {
+  it('walks since/limit/hasMore and clamps the limit to the frozen Board row maximum', () => {
     const database = open()
-    const runId = createBoardTestRun(database, {
-      limits: { listDefaultLimit: 2, listMaxLimit: 3 }
-    }).runId
-    for (const index of [1, 2, 3, 4, 5]) {
-      appendBoardPost(database, { runId, author, title: `post ${index}`, body: 'b' })
-    }
+    const runId = createBoardTestRun(database).runId
+    // The bounds are frozen (§4.1) and the record is verified, so a page longer than the default is
+    // seeded directly rather than by shrinking `listDefaultLimit`.
+    const author = addAuthor(database, runId)
+    seedBoardPosts(database, runId, 205, { dispatchId: author.dispatchId })
 
     const first = listBoardPosts(database, { runId })
-    expect(first.posts.map((post) => post.seq)).toEqual([1, 2])
-    expect(first.nextSince).toBe(2)
+    expect(first.posts).toHaveLength(FROZEN_BOARD_LIMITS.listDefaultLimit)
+    expect(first.posts.map((post) => post.seq).slice(0, 2)).toEqual([1, 2])
+    expect(first.nextSince).toBe(FROZEN_BOARD_LIMITS.listDefaultLimit)
     expect(first.hasMore).toBe(true)
-    expect(first.highWater).toBe(5)
+    expect(first.highWater).toBe(205)
 
     const second = listBoardPosts(database, { runId, since: first.nextSince })
-    expect(second.posts.map((post) => post.seq)).toEqual([3, 4])
+    expect(second.posts[0].seq).toBe(51)
     expect(second.hasMore).toBe(true)
 
-    const third = listBoardPosts(database, { runId, since: second.nextSince })
-    expect(third.posts.map((post) => post.seq)).toEqual([5])
-    expect(third.hasMore).toBe(false)
-
-    expect(listBoardPosts(database, { runId, limit: 99 }).posts).toHaveLength(3)
-    expect(listBoardPosts(database, { runId, since: 5 }).posts).toEqual([])
-    expect(listBoardPosts(database, { runId, since: 5 }).nextSince).toBe(5)
+    expect(listBoardPosts(database, { runId, limit: 999 }).posts).toHaveLength(
+      FROZEN_BOARD_LIMITS.listMaxLimit
+    )
+    expect(listBoardPosts(database, { runId, since: 205 }).posts).toEqual([])
+    expect(listBoardPosts(database, { runId, since: 205 }).nextSince).toBe(205)
   })
 
   it('filters by tag and author without changing the cursor meaning', () => {
     const database = open()
     const runId = createBoardTestRun(database).runId
+    const author = addAuthor(database, runId)
+    const other = addAuthor(database, runId, 'ctx_other')
     appendBoardPost(database, { runId, author, title: 'a', body: 'b', tags: ['parser'] })
     appendBoardPost(database, { runId, author, title: 'c', body: 'd', tags: ['ui'] })
-    appendBoardPost(database, {
-      runId,
-      author: { dispatchId: 'ctx_other', terminalId: 'term_other' },
-      title: 'e',
-      body: 'f',
-      tags: ['parser']
-    })
+    appendBoardPost(database, { runId, author: other, title: 'e', body: 'f', tags: ['parser'] })
 
+    expect(listBoardPosts(database, { runId, tag: 'parser' }).posts.map((p) => p.seq)).toEqual([
+      1, 3
+    ])
     expect(
-      listBoardPosts(database, { runId, tag: 'parser' }).posts.map((post) => post.seq)
-    ).toEqual([1, 3])
-    expect(
-      listBoardPosts(database, { runId, author: 'ctx_other' }).posts.map((post) => post.seq)
+      listBoardPosts(database, { runId, author: other.dispatchId }).posts.map((p) => p.seq)
     ).toEqual([3])
     expect(listBoardPosts(database, { runId, tag: 'parser', since: 1 }).posts).toHaveLength(1)
   })
@@ -171,15 +173,23 @@ describe('Board store', () => {
   it('keeps Runs isolated: a foreign post is a run mismatch and a foreign list is empty', () => {
     const database = open()
     const first = createBoardTestRun(database, { objective: 'first' }).runId
-    const second = createBoardTestRun(database, { objective: 'second' }).runId
-    const post = appendBoardPost(database, { runId: first, author, title: 'scoped', body: 'b' })
+    const second = createBoardTestRun(database, {
+      objective: 'second',
+      handle: 'term_second',
+      paneKey: 'tab_second:leaf_second'
+    }).runId
+    const post = appendBoardPost(database, {
+      runId: first,
+      author: addAuthor(database, first),
+      title: 'scoped',
+      body: 'b'
+    })
 
     expect(listBoardPosts(database, { runId: second }).posts).toEqual([])
     expect(refusalOf(() => readBoardPost(database, second, post.post.postId))).toMatchObject({
       code: 'board_run_mismatch',
       data: { runId: second, postId: post.post.postId }
     })
-
     // Unknown and foreign must be indistinguishable, so the refusal above is also the unknown case.
     expect(refusalOf(() => readBoardPost(database, second, 'bpost_unknown'))).toMatchObject({
       code: 'board_run_mismatch'
@@ -189,15 +199,13 @@ describe('Board store', () => {
   it('refuses a Board-less or Board-off Run with board_disabled and writes nothing', () => {
     const database = open()
     const boardless = createBoardlessTestRun(database)
-    const boardOff = createBoardOffRun(database)
+    const boardOff = createBoardOffTestRun(database)
 
     for (const runId of [boardless, boardOff]) {
+      const author = { dispatchId: 'ctx_author', terminalId: 'term_author' }
       expect(
         refusalOf(() => appendBoardPost(database, { runId, author, title: 't', body: 'b' }))
-      ).toMatchObject({
-        code: 'board_disabled',
-        data: { runId }
-      })
+      ).toMatchObject({ code: 'board_disabled', data: { runId } })
       expect(refusalOf(() => listBoardPosts(database, { runId }))).toMatchObject({
         code: 'board_disabled'
       })
@@ -212,6 +220,7 @@ describe('Board store', () => {
   it('closes one-way: later writes are board_closed, reads stay available, repeat is idempotent', () => {
     const database = open()
     const runId = createBoardTestRun(database).runId
+    const author = addAuthor(database, runId)
     const post = appendBoardPost(database, { runId, author, title: 'before close', body: 'b' })
 
     const closed = closeBoard(database, {
@@ -230,10 +239,7 @@ describe('Board store', () => {
     const before = boardRowCounts(database, runId)
     expect(
       refusalOf(() => appendBoardPost(database, { runId, author, title: 'after close', body: 'b' }))
-    ).toMatchObject({
-      code: 'board_closed',
-      data: { runId, closedAt: closed.closedAt }
-    })
+    ).toMatchObject({ code: 'board_closed', data: { runId, closedAt: closed.closedAt } })
     expect(boardRowCounts(database, runId)).toEqual(before)
     expect(readBoardRow(database, runId).revision).toBe(closed.revision)
 
@@ -244,27 +250,63 @@ describe('Board store', () => {
     expect(readBoardPost(database, runId, post.post.postId).body).toBe('b')
   })
 
+  it('serves an export traversal that started before boardClose and refuses new member writes', () => {
+    const database = open()
+    const runId = createBoardTestRun(database).runId
+    const author = addAuthor(database, runId)
+    appendBoardPost(database, { runId, author, title: 'in the snapshot', body: 'b' })
+
+    const started = boardExportPage(database, { runId, kind: 'posts', limit: 1 })
+    expect(started.snapshot.closedAt).toBeNull()
+
+    const closed = closeBoard(database, {
+      runId,
+      authority: { role: 'run_owner', terminalHandle: 'term_coordinator' }
+    })
+
+    // The traversal keeps its snapshot: same high-water, no closedAt, same rows.
+    const resumed = boardExportPage(database, {
+      runId,
+      kind: 'posts',
+      snapshotRef: started.snapshot.ref,
+      cursor: started.nextCursor,
+      limit: 1
+    })
+    expect(resumed.snapshot.closedAt).toBeNull()
+    expect(resumed.snapshot.postHighWater).toBe(started.snapshot.postHighWater)
+    expect(resumed.posts).toEqual([])
+    expect(resumed.hasMore).toBe(false)
+
+    // A new traversal sees the close, and member writes are refused.
+    const fresh = boardExportPage(database, { runId, kind: 'posts', limit: 1 })
+    expect(fresh.snapshot.closedAt).toBe(closed.closedAt)
+    expect(
+      refusalOf(() => appendBoardPost(database, { runId, author, title: 't', body: 'b' }))
+    ).toMatchObject({ code: 'board_closed' })
+  })
+
   it('revokes a member append-only and idempotently without touching Dispatch state', () => {
     const database = open()
     const runId = createBoardTestRun(database).runId
+    const member = addAuthor(database, runId, 'ctx_revoked')
 
     const first = revokeBoardMember(database, {
       runId,
-      dispatchId: 'ctx_revoked',
+      dispatchId: member.dispatchId,
       authority: { role: 'run_owner', terminalHandle: 'term_coordinator' },
       reason: 'left the roster'
     })
     expect(first.changed).toBe(true)
     expect(first.revocation).toMatchObject({
       run_id: runId,
-      dispatch_id: 'ctx_revoked',
+      dispatch_id: member.dispatchId,
       reason: 'left the roster'
     })
     const revision = readBoardRow(database, runId).revision
 
     const second = revokeBoardMember(database, {
       runId,
-      dispatchId: 'ctx_revoked',
+      dispatchId: member.dispatchId,
       authority: { role: 'run_owner', terminalHandle: 'term_coordinator' },
       reason: 'left the roster'
     })
@@ -274,44 +316,174 @@ describe('Board store', () => {
 
     // The revocation alone fences the member: the store never consults Dispatch settlement.
     expect(
-      refusalOf(() =>
-        appendBoardPost(database, {
-          runId,
-          author: { dispatchId: 'ctx_revoked', terminalId: 'term_revoked' },
-          title: 't',
-          body: 'b'
-        })
-      )
+      refusalOf(() => appendBoardPost(database, { runId, author: member, title: 't', body: 'b' }))
     ).toMatchObject({
       code: 'board_member_revoked',
-      data: { runId, dispatchId: 'ctx_revoked' }
+      data: { runId, dispatchId: member.dispatchId }
     })
     expect(boardRowCounts(database, runId).posts).toBe(0)
+  })
+
+  it('refuses a revocation that names an unknown or another Run dispatch, without advancing revision', () => {
+    const database = open()
+    const first = createBoardTestRun(database, { objective: 'first' }).runId
+    const second = createBoardTestRun(database, {
+      objective: 'second',
+      handle: 'term_second',
+      paneKey: 'tab_second:leaf_second'
+    }).runId
+    const foreign = addAuthor(database, second, 'ctx_foreign')
+    const before = readBoardRow(database, first)
+
+    for (const dispatchId of ['ctx_does_not_exist', foreign.dispatchId]) {
+      expect(
+        refusalOf(() =>
+          revokeBoardMember(database, {
+            runId: first,
+            dispatchId,
+            authority: { role: 'run_owner', terminalHandle: 'term_coordinator' },
+            reason: 'typo'
+          })
+        )
+      ).toMatchObject({ code: 'board_run_mismatch', data: { runId: first, dispatchId } })
+    }
+    expect(boardRowCounts(database, first).revocations).toBe(0)
+    expect(readBoardRow(database, first).revision).toBe(before.revision)
+  })
+
+  it('refuses a post/access whose author dispatch is not a dispatch of the Run', () => {
+    const database = open()
+    const first = createBoardTestRun(database, { objective: 'first' }).runId
+    const second = createBoardTestRun(database, {
+      objective: 'second',
+      handle: 'term_second',
+      paneKey: 'tab_second:leaf_second'
+    }).runId
+    const foreign = addAuthor(database, second, 'ctx_foreign')
+    const dangling: BoardAuthor = { dispatchId: 'ctx_missing', terminalId: 'term_missing' }
+
+    for (const author of [foreign, dangling]) {
+      expect(
+        refusalOf(() => appendBoardPost(database, { runId: first, author, title: 't', body: 'b' }))
+      ).toMatchObject({
+        code: 'board_run_mismatch',
+        data: { runId: first, dispatchId: author.dispatchId }
+      })
+      expect(refusalOf(() => appendBoardAccess(database, listAccess(first, author)))).toMatchObject(
+        { code: 'board_run_mismatch' }
+      )
+    }
+    expect(boardRowCounts(database, first)).toEqual({ posts: 0, accesses: 0, revocations: 0 })
+    expect(readBoardRow(database, first)).toMatchObject({
+      next_post_seq: 0,
+      next_access_seq: 0,
+      revision: 0
+    })
+  })
+
+  it('refuses a quota-column UPDATE and a reopen, while counters stay writable', () => {
+    const database = open()
+    const runId = createBoardTestRun(database).runId
+
+    expect(() =>
+      database.db
+        .prepare('UPDATE orchestration_boards SET body_max_bytes = 1048576 WHERE run_id = ?')
+        .run(runId)
+    ).toThrow(/board_config_immutable/)
+    expect(() =>
+      database.db
+        .prepare(
+          "UPDATE orchestration_boards SET created_at = '1970-01-01 00:00:00' WHERE run_id = ?"
+        )
+        .run(runId)
+    ).toThrow(/board_config_immutable/)
+
+    const closed = closeBoard(database, {
+      runId,
+      authority: { role: 'run_owner', terminalHandle: 'term_coordinator' }
+    })
+    expect(() =>
+      database.db
+        .prepare('UPDATE orchestration_boards SET closed_at = NULL WHERE run_id = ?')
+        .run(runId)
+    ).toThrow(/board_config_immutable/)
+    expect(readBoardRow(database, runId).closed_at).not.toBeNull()
+    expect(closed.changed).toBe(true)
+
+    // The mutable half keeps working: this is what every append does.
+    expect(() =>
+      database.db
+        .prepare('UPDATE orchestration_boards SET post_count = 7, revision = 8 WHERE run_id = ?')
+        .run(runId)
+    ).not.toThrow()
+    expect(readBoardRow(database, runId)).toMatchObject({ post_count: 7, revision: 8 })
+  })
+
+  it('refuses admission on a damaged configuration instead of reading it as Board-off', () => {
+    const database = open()
+
+    // A receipt that no writer could produce: `boardEnabled` only, no quotas, no membership policy.
+    const truncated = database.createRun({
+      objective: 'truncated receipt',
+      coordinatorHandle: 'term_truncated',
+      coordinatorPaneKey: 'tab_truncated:leaf_truncated'
+    }).id
+    database.db
+      .prepare(
+        `INSERT INTO orchestration_board_configs (run_id, config_hash, receipt, created_at)
+         VALUES (?, 'deadbeef', '{"schemaVersion":1,"boardEnabled":true}', datetime('now'))`
+      )
+      .run(truncated)
+    insertBoardRow(database, truncated)
+
+    // A record whose materialised quota column disagrees with its verified receipt. An INSERT can
+    // carry the drift (the immutability trigger guards UPDATE); the receipt check is what catches it.
+    const drifted = database.createRun({
+      objective: 'drifted row',
+      coordinatorHandle: 'term_drifted',
+      coordinatorPaneKey: 'tab_drifted:leaf_drifted'
+    }).id
+    writeBoardConfigRow(database, drifted, true)
+    insertBoardRow(database, drifted, { body_max_bytes: 1_048_576 })
+
+    for (const runId of [truncated, drifted]) {
+      const author = { dispatchId: 'ctx_author', terminalId: 'term_author' }
+      expect(
+        refusalOf(() => appendBoardPost(database, { runId, author, title: 't', body: 'b' }))
+      ).toMatchObject({ code: 'start_grant_board_config_invalid', data: { runId } })
+      expect(boardRowCounts(database, runId)).toEqual({ posts: 0, accesses: 0, revocations: 0 })
+    }
+  })
+
+  it('reports inspection counters from the boards row', () => {
+    const database = open()
+    const runId = createBoardTestRun(database).runId
+    appendBoardPost(database, {
+      runId,
+      author: addAuthor(database, runId),
+      title: 'counting',
+      body: '12345'
+    })
+
+    expect(boardCounts(database, runId)).toEqual({
+      postCount: 1,
+      bodyBytesTotal: 5,
+      accessCount: 0,
+      accessBytesTotal: 0,
+      revision: 1,
+      closedAt: null
+    })
+    expect(readBoardAdminState(database, runId)).toMatchObject({
+      limits: { titleMaxBytes: 200, bodyMaxBytes: 32_768, maxPosts: 4_096, listMaxLimit: 200 }
+    })
   })
 
   it('exports access pages as descriptors only, without manufacturing a new access row', () => {
     const database = open()
     const runId = createBoardTestRun(database).runId
-    const reader = { dispatchId: 'ctx_reader', terminalId: 'term_reader' }
+    const reader = addAuthor(database, runId, 'ctx_reader')
     for (const index of [1, 2]) {
-      appendBoardAccess(database, {
-        runId,
-        reader,
-        operation: 'list',
-        query: { since: 0, limit: 50, tag: null, author: null },
-        returnedIds: [],
-        responseDescriptor: {
-          schemaVersion: 1,
-          kind: 'list',
-          filters: { tag: null, author: null },
-          since: 0,
-          limit: 50,
-          nextSince: 0,
-          hasMore: false,
-          highWater: 0
-        },
-        responseBytes: 64 * index
-      })
+      appendBoardAccess(database, { ...listAccess(runId, reader), responseBytes: 64 * index })
     }
     const accessesBefore = readBoardRow(database, runId).access_count
 
@@ -319,7 +491,10 @@ describe('Board store', () => {
     expect(page1.accesses).toHaveLength(1)
     expect(page1.posts).toEqual([])
     expect(page1.hasMore).toBe(true)
-    expect(page1.accesses[0]).toMatchObject({ readerDispatchId: 'ctx_reader', responseBytes: 64 })
+    expect(page1.accesses[0]).toMatchObject({
+      readerDispatchId: reader.dispatchId,
+      responseBytes: 64
+    })
 
     const page2 = boardExportPage(database, {
       runId,
@@ -337,27 +512,10 @@ describe('Board store', () => {
     expect(readBoardRow(database, runId).access_count).toBe(accessesBefore)
   })
 
-  it('reports inspection counters from the boards row', () => {
-    const database = open()
-    const runId = createBoardTestRun(database).runId
-    appendBoardPost(database, { runId, author, title: 'counting', body: '12345' })
-
-    expect(boardCounts(database, runId)).toEqual({
-      postCount: 1,
-      bodyBytesTotal: 5,
-      accessCount: 0,
-      accessBytesTotal: 0,
-      revision: 1,
-      closedAt: null
-    })
-    expect(readBoardAdminState(database, runId)).toMatchObject({
-      limits: { titleMaxBytes: 200, bodyMaxBytes: 32_768, maxPosts: 4_096, listMaxLimit: 200 }
-    })
-  })
-
   it('runs the receipt recorder inside the write transaction and rolls back when it throws', () => {
     const database = open()
     const runId = createBoardTestRun(database).runId
+    const author = addAuthor(database, runId)
     const observed: { inTransaction: boolean; revision: number }[] = []
 
     const appended = appendBoardPost(
@@ -392,36 +550,29 @@ describe('Board store', () => {
   })
 })
 
-/** A Board-off Peer Run: both rows exist, `boardEnabled` is false (§4.1 keeps the field explicit). */
-function createBoardOffRun(db: OrchestrationDb): string {
-  const run = db.createRun({
-    objective: 'board off run',
-    coordinatorHandle: 'term_off',
-    coordinatorPaneKey: 'tab_off:leaf_off'
-  })
-  const receipt = JSON.stringify({
-    schemaVersion: 1,
-    boardEnabled: false,
-    membershipPolicy: 'fixed_roster_v1',
-    quotas: {}
-  })
-  db.db
-    .prepare(
-      `INSERT INTO orchestration_board_configs (run_id, config_hash, receipt, created_at)
-       VALUES (?, ?, ?, datetime('now'))`
-    )
-    .run(run.id, 'board-off-hash', receipt)
-  db.db
-    .prepare(
-      `INSERT INTO orchestration_boards (
-         run_id, created_at, closed_at, revision, next_post_seq, next_access_seq, post_count,
-         body_bytes_total, access_count, access_bytes_total, title_max_bytes, body_max_bytes,
-         max_tags, tag_max_bytes, max_posts, max_body_bytes_total, max_access_rows, max_access_bytes,
-         max_access_row_bytes, max_posts_per_worker_per_window,
-         max_accesses_per_worker_per_window, rate_window_seconds, list_default_limit, list_max_limit
-       ) VALUES (?, datetime('now'), NULL, 0, 0, 0, 0, 0, 0, 0, 200, 32768, 8, 32, 4096,
-         134217728, 100000, 67108864, 16384, 10, 120, 60, 50, 200)`
-    )
-    .run(run.id)
-  return run.id
+/** A dispatch of this Run under an id the test appends with (§3.2 Dispatch-in-Run check). */
+function addAuthor(db: OrchestrationDb, runId: string, dispatchId = 'ctx_author'): BoardAuthor {
+  addBoardDispatch(db, runId, dispatchId)
+  return { dispatchId, terminalId: `term_${dispatchId}` }
+}
+
+function listAccess(runId: string, reader: BoardAuthor): BoardAccessAppendInput {
+  return {
+    runId,
+    reader,
+    operation: 'list',
+    query: { since: 0, limit: 50, tag: null, author: null },
+    returnedIds: [],
+    responseDescriptor: {
+      schemaVersion: 1,
+      kind: 'list',
+      filters: { tag: null, author: null },
+      since: 0,
+      limit: 50,
+      nextSince: 0,
+      hasMore: false,
+      highWater: 0
+    },
+    responseBytes: 0
+  }
 }

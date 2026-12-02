@@ -5,6 +5,7 @@ import {
   enforceAccessQuota,
   enforceWorkerRate,
   invalidArgument,
+  requireDispatchInRun,
   requireMemberNotRevoked,
   requireOpen,
   requireReturnedIds
@@ -29,6 +30,7 @@ import type {
   BoardAuthor,
   BoardDatabase,
   BoardListResponseDescriptor,
+  BoardMutationReceipt,
   BoardPostRow,
   BoardReadResponseDescriptor,
   BoardReceiptRecorder
@@ -50,14 +52,27 @@ export type BoardAccessAppendInput = {
   responseDescriptor: BoardAccessResponseDescriptor
   /** Size of the response the caller prepared; stored as a fact, never as content. */
   responseBytes: number
+  /**
+   * Serialized bytes of the durable half of the receipt that this table does not hold: the native
+   * request/payload/authority binding the caller persists beside the Board row (§5.3: "receipt bytes
+   * count toward the access storage budget"). The store adds the bytes of the descriptor receipt it
+   * hands to `recordReceipt` itself, so the two halves of the budget are both accounted and neither is
+   * taken on trust from a single number.
+   */
+  receiptBytes?: number
 }
 
 /**
  * Append one immutable access row: the audit record of a list/read, never the returned bodies.
  *
- * `rowBytes` (the serialized query + returned ids + response descriptor) is what the three access
- * bounds measure, so `maxAccessRowBytes` bounds one audit row and `maxAccessBytes` bounds the Run's
- * whole audit storage — independently of how much content the reads returned.
+ * The budget is the *stored* footprint, in three components — the serialized query, the returned ids,
+ * the response descriptor, plus the two receipt halves (§5.3). `maxAccessRowBytes` bounds one audit row
+ * and `maxAccessBytes` bounds the Run's whole audit storage, both independent of how much content the
+ * reads returned.
+ *
+ * Order inside the transaction: closed → revoked → Dispatch-in-Run → sequence/revision → budget →
+ * insert → counters → receipt → `COMMIT`. Sequence and revision are computed in memory before the
+ * budget check because the receipt descriptor names them; nothing is written unless the check passes.
  */
 export function appendBoardAccess(
   db: BoardDatabase,
@@ -69,10 +84,17 @@ export function appendBoardAccess(
   if (!Number.isSafeInteger(input.responseBytes) || input.responseBytes < 0) {
     throw invalidArgument('responseBytes must be a non-negative integer')
   }
+  if (
+    input.receiptBytes !== undefined &&
+    (!Number.isSafeInteger(input.receiptBytes) || input.receiptBytes < 0)
+  ) {
+    throw invalidArgument('receiptBytes must be a non-negative integer')
+  }
   const queryJson = JSON.stringify(input.query)
   const returnedIdsJson = JSON.stringify(input.returnedIds)
   const descriptorJson = JSON.stringify(input.responseDescriptor)
-  const rowBytes = utf8Bytes(queryJson) + utf8Bytes(returnedIdsJson) + utf8Bytes(descriptorJson)
+  const descriptorBytes =
+    utf8Bytes(queryJson) + utf8Bytes(returnedIdsJson) + utf8Bytes(descriptorJson)
   const accessId = generateId('bacc')
 
   const transaction = beginLifecycleWriteTransaction(db.db, 'board_append_access')
@@ -80,9 +102,22 @@ export function appendBoardAccess(
     const state = assertBoardEnabled(db, input.runId)
     requireOpen(state, input.runId)
     requireMemberNotRevoked(db, input.runId, input.reader.dispatchId)
+    // §3.2: the reader is a Dispatch of *this* Run (review P2-2).
+    requireDispatchInRun(db, input.runId, input.reader.dispatchId)
+    const seq = state.board.next_access_seq + 1
+    const revision = state.board.revision + 1
+    const receipt: BoardMutationReceipt = {
+      kind: 'access',
+      runId: input.runId,
+      revision,
+      accessId,
+      accessSeq: seq,
+      operation: input.operation
+    }
+    const receiptBytes = utf8Bytes(JSON.stringify(receipt)) + (input.receiptBytes ?? 0)
+    const rowBytes = descriptorBytes + receiptBytes
     enforceAccessQuota(state, rowBytes)
     enforceWorkerRate(db, state, input.reader.dispatchId, 'accesses')
-    const seq = state.board.next_access_seq + 1
     db.db
       .prepare(
         `INSERT INTO orchestration_board_accesses (
@@ -102,7 +137,6 @@ export function appendBoardAccess(
         descriptorJson,
         input.responseBytes
       )
-    const revision = state.board.revision + 1
     db.db
       .prepare(
         `UPDATE orchestration_boards
@@ -116,14 +150,7 @@ export function appendBoardAccess(
         .prepare('SELECT created_at FROM orchestration_board_accesses WHERE access_id = ?')
         .get(accessId) as { created_at: string }
     ).created_at
-    recordReceipt?.({
-      kind: 'access',
-      runId: input.runId,
-      revision,
-      accessId,
-      accessSeq: seq,
-      operation: input.operation
-    })
+    recordReceipt?.(receipt)
     commitLifecycleWriteTransaction(db.db, transaction)
     return {
       access: {
@@ -178,15 +205,20 @@ export function getBoardAccess(
  * posts. Never issues the list/read query again, so the cursor, `nextSince`, `hasMore` and the
  * high-water mark replay byte-for-byte.
  *
- * A referenced post that is not in this Run is `board_replay_unavailable`. A closed Board refuses the
- * replay as well: §5.3 reauthorizes every replay, including the closed state.
+ * A referenced post that is not in this Run is `board_replay_unavailable`. Re-authorization is part of
+ * the replay (§5.3): a closed Board refuses it, and when the caller names the reading Dispatch a §5.2
+ * revocation refuses it too — the RPC layer passes it so a former member cannot recover content
+ * through a receipt from before the cut (review P3-1).
  */
 export function replayBoardAccess(
   db: BoardDatabase,
-  input: { runId: string; accessId: string }
+  input: { runId: string; accessId: string; readerDispatchId?: string }
 ): BoardAccessReplay {
   const access = getBoardAccess(db, input.runId, input.accessId)
   requireOpen(assertBoardEnabled(db, input.runId), input.runId)
+  if (input.readerDispatchId !== undefined) {
+    requireMemberNotRevoked(db, input.runId, input.readerDispatchId)
+  }
   if (access.operation === 'read') {
     const descriptor = access.responseDescriptor as BoardReadResponseDescriptor
     return {

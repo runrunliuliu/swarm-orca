@@ -1,11 +1,16 @@
 import { defineMethod } from '../../../core'
 import { BoardListParams } from '../../../../../../shared/rpc-contract/orchestration-board-params'
-import { appendBoardAccess, assertBoardEnabled, listBoardPosts } from '../../../../orchestration/db/board/board-store'
+import {
+  appendBoardAccess,
+  assertBoardEnabled,
+  listBoardPosts
+} from '../../../../orchestration/db/board/board-store'
 import { clampPageLimit, normalizeCursor } from '../../../../orchestration/db/board/board-admission'
 import type { BoardListResponseDescriptor } from '../../../../orchestration/db/board/board-types'
 import {
   boardAccessRef,
   boardListResponse,
+  boardReceiptBindingBytes,
   replayedAccessRef,
   replayedBoardAccess
 } from './board-member-responses'
@@ -34,7 +39,7 @@ export const BOARD_LIST_METHOD = defineMethod({
     const member = requireBoardMember(ctx, proof, params.run)
     const recordReceipt = requireBoardReceiptChannel(ctx, 'orchestration.boardList')
 
-    const replayed = replayedBoardAccess(ctx, params.run, 'list')
+    const replayed = replayedBoardAccess(ctx, params.run, 'list', member.dispatchId)
     if (replayed && replayed.replay.operation === 'list') {
       return boardListResponse(
         replayed.replay.page,
@@ -77,7 +82,8 @@ export const BOARD_LIST_METHOD = defineMethod({
         query: { since, limit, tag, author },
         returnedIds: page.posts.map((post) => post.postId),
         responseDescriptor,
-        responseBytes: Buffer.byteLength(JSON.stringify(page), 'utf8')
+        responseBytes: Buffer.byteLength(JSON.stringify(page), 'utf8'),
+        receiptBytes: boardReceiptBindingBytes(ctx)
       },
       recordReceipt
     )

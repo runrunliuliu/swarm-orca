@@ -16,6 +16,31 @@ import type {
 } from '../../../../orchestration/db/board/board-types'
 import { boardRefusal } from '../../../../orchestration/db/board/board-types'
 
+/**
+ * Bytes of the durable receipt this request persists *beside* the Board access row (§5.3: receipt bytes
+ * count toward the access storage budget).
+ *
+ * The Board access descriptor's own bytes are counted by `appendBoardAccess`, because the store builds
+ * that descriptor; what the store cannot see is the native binding the executor stores with it
+ * (`mutation_receipts`' identity columns). This is the serialized size of exactly those four fields, so
+ * the two halves add up to the receipt's real footprint instead of one number being asserted on trust.
+ */
+export function boardReceiptBindingBytes(ctx: RpcContext): number {
+  const binding = ctx.orchestrationMutation
+  if (!binding) {
+    return 0
+  }
+  return Buffer.byteLength(
+    JSON.stringify({
+      callerFingerprint: binding.callerFingerprint,
+      requestId: binding.requestId,
+      method: binding.method,
+      payloadHash: binding.payloadHash
+    }),
+    'utf8'
+  )
+}
+
 /** The `kind: 'access'` arm of the store's receipt: id + sequence + revision, never content. */
 export type BoardAccessReceipt = Extract<BoardMutationReceipt, { kind: 'access' }>
 
@@ -63,24 +88,31 @@ export function boardReadResponse(
 export function replayedBoardAccess(
   ctx: RpcContext,
   runId: string,
-  operation: 'list' | 'read'
+  operation: 'list' | 'read',
+  readerDispatchId: string
 ): { replay: BoardAccessReplay; receipt: BoardAccessReceipt } | undefined {
   const recorded: unknown = ctx.replayedMutationReceipt
   if (recorded === undefined) {
     return undefined
   }
-  if (!isBoardAccessReceipt(recorded) || recorded.runId !== runId || recorded.operation !== operation) {
+  if (
+    !isBoardAccessReceipt(recorded) ||
+    recorded.runId !== runId ||
+    recorded.operation !== operation
+  ) {
     throw boardRefusal(
       'board_replay_unavailable',
       `Request ${ctx.orchestrationMutation?.requestId ?? 'unknown'} recorded a different Board operation for Run ${runId}; it cannot be replayed as ${operation}.`,
       { runId, expected: operation }
     )
   }
-  // Re-authorization already happened in the handler (member + revocation + Run + closed state is
-  // re-checked inside the store); this call only rebuilds.
+  // Re-authorization already happened in the handler (member + revocation + Run + closed state); the
+  // reader dispatch is passed in as well so the rebuild itself re-checks the §5.2 fence, which closes
+  // the window between the handler's check and the rebuild (review P3-1).
   const replay = replayBoardAccess(ctx.runtime.getOrchestrationDb(), {
     runId,
-    accessId: recorded.accessId
+    accessId: recorded.accessId,
+    readerDispatchId: readerDispatchId
   })
   return { replay, receipt: recorded }
 }

@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { COORD, WORKER, strictCoordinatorHarness } from '../../../strict-coordinator-test-fixture'
 import { resultOf } from '../../../orchestration-session-caller-test-fixture'
-import { boardRowCounts } from '../../../../orchestration/db/board/board-test-fixture'
+import {
+  boardRowCounts,
+  readBoardRow
+} from '../../../../orchestration/db/board/board-test-fixture'
 import type { OrchestrationDb } from '../../../../orchestration/db'
 import { createBoardRun, type BoardRpcHarness } from './board-rpc-test-fixture'
 
@@ -19,10 +22,13 @@ describe('Board list/read receipts stay descriptors', () => {
   let h: BoardRpcHarness
   let run: string
   let postId: string
+  let memberDispatchId: string
 
   beforeEach(async () => {
     h = strictCoordinatorHarness(false)
-    run = createBoardRun(h).runId
+    const board = createBoardRun(h)
+    run = board.runId
+    memberDispatchId = board.memberDispatchId
     const posted = resultOf(
       await h.call(
         'orchestration.boardPost',
@@ -115,6 +121,85 @@ describe('Board list/read receipts stay descriptors', () => {
     expect(receipt).not.toContain('"posts"')
   })
 
+  it('refuses a replay for a member revoked after the original list', async () => {
+    // §5.2: a revocation committed while the Dispatch is still active fences later admissions *and*
+    // later replays — the audit reference is not a way to recover content from before the cut.
+    const first = resultOf(
+      await h.call('orchestration.boardList', { run, from: WORKER }, WORKER, 'req_revoked')
+    ) as { page: unknown }
+    expect(accessCount()).toBe(1)
+
+    resultOf(
+      await h.call(
+        'orchestration.boardRevokeMember',
+        { run, from: COORD, dispatch: memberDispatchId, reason: 'cutoff' },
+        COORD
+      )
+    )
+
+    expect(
+      await h.call('orchestration.boardList', { run, from: WORKER }, WORKER, 'req_revoked')
+    ).toMatchObject({
+      ok: false,
+      error: { code: 'board_member_revoked', data: { dispatchId: memberDispatchId } }
+    })
+    // The descriptor still exists — a replay is refused by authorization, not by a missing row.
+    expect(boardRowCounts(h.db, run)).toEqual({ posts: 1, accesses: 1, revocations: 1 })
+    expect(first.page).toBeDefined()
+  })
+
+  it('counts the receipt half of a read inside the access storage budget', async () => {
+    // §5.3: receipt bytes count toward the access budget (review P3-8). The bound is asserted against the
+    // two halves the server actually persists: the access descriptor and the native receipt row.
+    const listed = resultOf(
+      await h.call('orchestration.boardList', { run, from: WORKER }, WORKER, 'req_budget')
+    ) as { access: { accessId: string } }
+    const access = h.db.db
+      .prepare(
+        `SELECT query_json, returned_ids_json, response_descriptor_json
+         FROM orchestration_board_accesses WHERE access_id = ?`
+      )
+      .get(listed.access.accessId) as {
+      query_json: string
+      returned_ids_json: string
+      response_descriptor_json: string
+    }
+    const receipt = h.db.db
+      .prepare(
+        `SELECT caller_fingerprint, request_id, method, payload_hash, receipt
+         FROM mutation_receipts WHERE request_id = ?`
+      )
+      .get('req_budget') as {
+      caller_fingerprint: string
+      request_id: string
+      method: string
+      payload_hash: string
+      receipt: string
+    }
+
+    const descriptorBytes =
+      Buffer.byteLength(access.query_json, 'utf8') +
+      Buffer.byteLength(access.returned_ids_json, 'utf8') +
+      Buffer.byteLength(access.response_descriptor_json, 'utf8')
+    const bindingBytes = Buffer.byteLength(
+      JSON.stringify({
+        callerFingerprint: receipt.caller_fingerprint,
+        requestId: receipt.request_id,
+        method: receipt.method,
+        payloadHash: receipt.payload_hash
+      }),
+      'utf8'
+    )
+
+    expect(readBoardRow(h.db, run).access_bytes_total).toBe(
+      descriptorBytes + Buffer.byteLength(receipt.receipt, 'utf8') + bindingBytes
+    )
+    // The receipt half is genuinely inside the budget, and no body is stored either way.
+    expect(Buffer.byteLength(receipt.receipt, 'utf8') + bindingBytes).toBeGreaterThan(0)
+    expect(receipt.receipt).not.toContain(BODY)
+    expect(access.query_json).not.toContain(BODY)
+  })
+
   it('refuses a replay whose access row is gone instead of answering with the descriptor', async () => {
     resultOf(await h.call('orchestration.boardList', { run, from: WORKER }, WORKER, 'req_lost'))
     const row = h.db.db
@@ -123,7 +208,9 @@ describe('Board list/read receipts stay descriptors', () => {
     // The descriptor still parses; its referenced row does not exist any more (a pruned/foreign row is
     // the same refusal, so a replay cannot be used as an existence oracle).
     h.db.db
-      .prepare('UPDATE mutation_receipts SET receipt = ? WHERE caller_fingerprint = ? AND request_id = ?')
+      .prepare(
+        'UPDATE mutation_receipts SET receipt = ? WHERE caller_fingerprint = ? AND request_id = ?'
+      )
       .run(
         JSON.stringify({
           kind: 'access',

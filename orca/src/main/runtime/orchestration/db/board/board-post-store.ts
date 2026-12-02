@@ -4,6 +4,7 @@ import {
   enforcePostQuota,
   enforceWorkerRate,
   requireBody,
+  requireDispatchInRun,
   requireMemberNotRevoked,
   requireOpen,
   requireTags,
@@ -35,9 +36,9 @@ export type BoardPostAppendInput = {
 /**
  * Append one immutable post.
  *
- * Order inside the transaction is the frozen one: closed → revoked → per-Run quota → per-worker rate →
- * `seq = next_post_seq + 1` → insert → counters/`revision` → receipt → `COMMIT`. The two per-Run bounds
- * are checked before the sequence is allocated, so a refusal cannot burn a `seq`.
+ * Order inside the transaction is the frozen one: closed → revoked → Dispatch-in-Run → per-Run quota →
+ * per-worker rate → `seq = next_post_seq + 1` → insert → counters/`revision` → receipt → `COMMIT`. The
+ * checks before the sequence allocation mean a refusal cannot burn a `seq`.
  */
 export function appendBoardPost(
   db: BoardDatabase,
@@ -57,6 +58,8 @@ export function appendBoardPost(
     const state = assertBoardEnabled(db, input.runId)
     requireOpen(state, input.runId)
     requireMemberNotRevoked(db, input.runId, input.author.dispatchId)
+    // §3.2: the author is a Dispatch of *this* Run, not merely an id the caller supplied (review P2-2).
+    requireDispatchInRun(db, input.runId, input.author.dispatchId)
     enforcePostQuota(state, bodyBytes)
     enforceWorkerRate(db, state, input.author.dispatchId, 'posts')
     const seq = state.board.next_post_seq + 1

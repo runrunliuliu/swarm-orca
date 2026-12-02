@@ -50,6 +50,31 @@ export function requireMemberNotRevoked(
   }
 }
 
+/**
+ * §3.2 "validation prevents dangling Run/dispatch references": the referenced Dispatch must exist and
+ * belong to this Run.
+ *
+ * Checked in code, not by a foreign key, because SQLite cannot add a `REFERENCES` clause to an existing
+ * column without rebuilding the table, and the node driver is opened with `PRAGMA foreign_keys` off
+ * (`db/runs/run-create.ts` relies on that). A `REFERENCES` written into the v45 DDL would therefore be
+ * decoration, and a table rebuild of the Board tables would rewrite a frozen schema.
+ *
+ * A foreign-or-dangling id is `board_run_mismatch` and, because this runs before any row is written,
+ * it advances no sequence and no `revision`.
+ */
+export function requireDispatchInRun(db: BoardDatabase, runId: string, dispatchId: string): void {
+  const row = db.db
+    .prepare('SELECT 1 AS found FROM dispatch_contexts WHERE id = ? AND run_id = ?')
+    .get(dispatchId, runId) as { found: number } | undefined
+  if (!row) {
+    throw boardRefusal(
+      'board_run_mismatch',
+      `Dispatch ${dispatchId} does not belong to Run ${runId}; a Board row may only name a Dispatch of its own Run.`,
+      { runId, dispatchId }
+    )
+  }
+}
+
 export function enforcePostQuota(state: BoardAdminState, bodyBytes: number): void {
   const { board, limits } = state
   if (board.post_count + 1 > limits.maxPosts) {

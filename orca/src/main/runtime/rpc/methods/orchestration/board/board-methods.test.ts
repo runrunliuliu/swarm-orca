@@ -10,7 +10,10 @@ import {
   strictCoordinatorHarness
 } from '../../../strict-coordinator-test-fixture'
 import { resultOf } from '../../../orchestration-session-caller-test-fixture'
-import { boardRowCounts } from '../../../../orchestration/db/board/board-test-fixture'
+import {
+  FROZEN_BOARD_LIMITS,
+  boardRowCounts
+} from '../../../../orchestration/db/board/board-test-fixture'
 import { createBoardRun, createBoardlessRun, type BoardRpcHarness } from './board-rpc-test-fixture'
 
 /** A member posting on its own Run, on both kinds of Run (§5.1 + Decision D4). */
@@ -48,7 +51,11 @@ describe.each([
     expect(listed.access.operation).toBe('list')
 
     const read = resultOf(
-      await h.call('orchestration.boardRead', { run, from: WORKER, post: posted.post.postId }, WORKER)
+      await h.call(
+        'orchestration.boardRead',
+        { run, from: WORKER, post: posted.post.postId },
+        WORKER
+      )
     ) as { post: { body: string }; access: { operation: string } }
     expect(read.post.body).toBe('the body')
     expect(read.access.operation).toBe('read')
@@ -59,11 +66,12 @@ describe.each([
 
   it('refuses the Run owner on a member method and a member on the observer methods', async () => {
     // The owner is not a member (§5.1: the controller pane is never its own Worker).
-    expect(await h.call('orchestration.boardPost', { run, from: COORD, title: 't', body: 'b' }, COORD))
-      .toMatchObject({
-        ok: false,
-        error: { code: 'board_observer_required', data: { resolved: 'observer' } }
-      })
+    expect(
+      await h.call('orchestration.boardPost', { run, from: COORD, title: 't', body: 'b' }, COORD)
+    ).toMatchObject({
+      ok: false,
+      error: { code: 'board_observer_required', data: { resolved: 'observer' } }
+    })
 
     // A member cannot silently take the observer role and read without an audit row (§5.4 row 3).
     for (const method of ['orchestration.boardInspect', 'orchestration.boardExport'] as const) {
@@ -153,9 +161,9 @@ describe('board owner-only methods', () => {
   it('refuses a foreign caller with board_owner_required on an ordinary Run', async () => {
     h = strictCoordinatorHarness(false)
     const run = createBoardRun(h).runId
-    expect(await h.call('orchestration.boardClose', { run, from: OPERATOR }, OPERATOR)).toMatchObject(
-      { ok: false, error: { code: 'board_owner_required', data: { runId: run } } }
-    )
+    expect(
+      await h.call('orchestration.boardClose', { run, from: OPERATOR }, OPERATOR)
+    ).toMatchObject({ ok: false, error: { code: 'board_owner_required', data: { runId: run } } })
     expect(
       await h.call(
         'orchestration.boardRevokeMember',
@@ -168,12 +176,15 @@ describe('board owner-only methods', () => {
 
   it('reads --body-file on the runtime host and refuses an oversized one before buffering it', async () => {
     h = strictCoordinatorHarness(false)
-    const run = createBoardRun(h, { limits: { bodyMaxBytes: 16 } }).runId
+    const run = createBoardRun(h).runId
     const dir = mkdtempSync(join(tmpdir(), 'orca-board-body-'))
     const small = join(dir, 'small.md')
     const large = join(dir, 'large.md')
     writeFileSync(small, 'from a file')
-    writeFileSync(large, 'x'.repeat(4096))
+    // The bound is the frozen `bodyMaxBytes`; a quota may not be shrunk for a test (P1-1 verifies the
+    // record), so the file is one byte over the real limit.
+    const limit = FROZEN_BOARD_LIMITS.bodyMaxBytes
+    writeFileSync(large, 'x'.repeat(limit + 1))
 
     const posted = resultOf(
       await h.call(
@@ -185,16 +196,24 @@ describe('board owner-only methods', () => {
     expect(posted.post.bodyBytes).toBe(11)
 
     expect(
-      await h.call('orchestration.boardPost', { run, from: WORKER, title: 't', bodyFile: large }, WORKER)
+      await h.call(
+        'orchestration.boardPost',
+        { run, from: WORKER, title: 't', bodyFile: large },
+        WORKER
+      )
     ).toMatchObject({
       ok: false,
       error: {
         code: 'board_quota_exceeded',
-        data: { bound: 'bodyMaxBytes', limit: 16, used: 4096 }
+        data: { bound: 'bodyMaxBytes', limit }
       }
     })
     expect(
-      await h.call('orchestration.boardPost', { run, from: WORKER, title: 't', bodyFile: join(dir, 'nope') }, WORKER)
+      await h.call(
+        'orchestration.boardPost',
+        { run, from: WORKER, title: 't', bodyFile: join(dir, 'nope') },
+        WORKER
+      )
     ).toMatchObject({ ok: false, error: { code: 'invalid_argument' } })
     rmSync(dir, { recursive: true, force: true })
   })
@@ -204,8 +223,9 @@ describe('board owner-only methods', () => {
     const plain = createBoardlessRun(h)
     // `boardInspect` is not a durable mutation, so the strict fence does not pre-empt the predicate:
     // this is the `board_disabled` code path on a caller with no Board at all.
-    expect(await h.call('orchestration.boardInspect', { run: plain, from: COORD }, COORD))
-      .toMatchObject({ ok: false, error: { code: 'board_disabled', data: { runId: plain } } })
+    expect(
+      await h.call('orchestration.boardInspect', { run: plain, from: COORD }, COORD)
+    ).toMatchObject({ ok: false, error: { code: 'board_disabled', data: { runId: plain } } })
   })
 
   it('refuses a non-pinned terminal on a strict Run with the strict refusal', async () => {
@@ -258,8 +278,9 @@ describe('board owner-only methods', () => {
       ok: false,
       error: { code: 'strict_coordinator_required' }
     })
-    expect(
-      await h.call('orchestration.boardClose', { run, from: COORD })
-    ).toMatchObject({ ok: false, error: { code: 'strict_coordinator_required' } })
+    expect(await h.call('orchestration.boardClose', { run, from: COORD })).toMatchObject({
+      ok: false,
+      error: { code: 'strict_coordinator_required' }
+    })
   })
 })

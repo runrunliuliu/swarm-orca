@@ -74,6 +74,17 @@ const OTHER_RUN_CANDIDATES_SQL = `SELECT id, run_id, assignee_handle, assignee_p
        WHERE assignee_handle = ? AND run_id <> ? AND status IN ('pending', 'dispatched')
        ORDER BY rowid DESC`
 
+// Why by handle, not by the matched candidate: a revoked member whose terminal restarted has a new live
+// identity, so it matches no candidate — but its Dispatch is still `dispatched` in stop grace, and the
+// revocation must fence it before the observer fallback can hand it `boardInspect`/`boardExport` (§5.2).
+const REVOKED_MEMBER_BY_TERMINAL_SQL = `SELECT revocation.dispatch_id
+       FROM orchestration_board_member_revocations AS revocation
+       JOIN dispatch_contexts AS dispatch ON dispatch.id = revocation.dispatch_id
+       WHERE revocation.run_id = ? AND dispatch.assignee_handle = ?
+         AND dispatch.status IN ('pending', 'dispatched')
+       ORDER BY revocation.revoked_at DESC
+       LIMIT 1`
+
 /**
  * Resolve this caller for `runId`: an active member Dispatch of that Run, or the observer role.
  *
@@ -82,7 +93,12 @@ const OTHER_RUN_CANDIDATES_SQL = `SELECT id, run_id, assignee_handle, assignee_p
  *   * `board_run_mismatch` — no member in this Run, but the same live identity is an active Dispatch
  *     of another Run: the evidence points elsewhere, so returning "observer" would hide a mistake
  *     (or a cross-Run probe) behind a legitimate role.
- *   * `board_member_revoked` — a member matched, and a §5.2 revocation row fences it.
+ *   * `board_member_revoked` — a member matched, or the caller's terminal carries a revoked Dispatch of
+ *     this Run that is still active (a restarted terminal does not shed the fence), and a §5.2
+ *     revocation row fences it.
+ *
+ * A *different* Dispatch on the same reused terminal is a different identity: the revocation join above
+ * is by `dispatch_id`, so the old fence never applies to a new assignee.
  */
 export function resolveBoardCaller(
   runtime: BoardCallerRuntime,
@@ -128,6 +144,7 @@ export function resolveBoardCaller(
     }
   }
 
+  assertNotRevokedMemberOnTerminal(db, runId, proof)
   assertNotAnotherRunsMember(db, runId, proof, liveIdentity)
   return { role: 'observer' }
 }
@@ -149,9 +166,6 @@ export function assertBoardMember(role: BoardCallerRole): BoardMemberRole {
   }
   return role
 }
-
-/** §5.1 wording: `boardList`/`boardRead` admit only a member Dispatch. */
-export const assertBoardMemberForRead = assertBoardMember
 
 /**
  * Observer-only methods (`boardInspect`, `boardExport`).
@@ -180,6 +194,23 @@ function isControllerPane(
   }
   const policy = strictCoordinatorPolicy(db, runId)
   return policy ? isEquivalentPaneKey(paneKey, policy.authority.paneKey) : false
+}
+
+function assertNotRevokedMemberOnTerminal(
+  db: BoardDatabase,
+  runId: string,
+  proof: BoardCallerProof
+): void {
+  const row = db.db.prepare(REVOKED_MEMBER_BY_TERMINAL_SQL).get(runId, proof.terminalHandle) as
+    | { dispatch_id: string }
+    | undefined
+  if (row) {
+    throw boardRefusal(
+      'board_member_revoked',
+      `Terminal ${proof.terminalHandle} still holds the revoked Dispatch ${row.dispatch_id} of Run ${runId}; a revoked member is not an observer.`,
+      { runId, dispatchId: row.dispatch_id }
+    )
+  }
 }
 
 function assertNotAnotherRunsMember(
