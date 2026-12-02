@@ -23,6 +23,8 @@ import { buildAgentStartupPlan } from '../../shared/tui-agent-startup'
 import { resolveAgentStartupPlanInputs } from '../../shared/agent-startup-plan-inputs'
 import { agentStartedTelemetry } from '../agent-launch/agent-started-telemetry'
 import { assertTraeWorkerWorkspaceWriteOptions } from './trae-worker-workspace-write'
+import { OrchestrationError } from './orchestration/orchestration-error'
+import { CONTROLLER_LAUNCH_UNSUPPORTED_CODE } from '../../shared/controller-launch'
 
 export class OrcaRuntimeWithResolveWorktreeRemovalTarget extends OrcaRuntimeWithRemoveManagedWorktree {
   protected async resolveWorktreeRemovalTarget(
@@ -170,6 +172,31 @@ export class OrcaRuntimeWithResolveWorktreeRemovalTarget extends OrcaRuntimeWith
     })
     if (shellRefusal) {
       throw shellRefusal
+    }
+    if (opts.controllerLaunch) {
+      // Why refused instead of resolved: the agent launch resolution below rewrites a bare command
+      // (say `codex`) into a managed TUI launch. A controller's command is the controlled program
+      // itself, and turning it into an agent launch would both change what runs and attach the
+      // wrong identity to it.
+      if (
+        !opts.command ||
+        opts.startupAgent !== undefined ||
+        opts.launchConfig !== undefined ||
+        opts.launchToken !== undefined ||
+        opts.launchAgent !== undefined ||
+        opts.resumeProviderSession !== undefined ||
+        opts.agentArgs !== undefined ||
+        opts.launchPreferences !== undefined ||
+        opts.shellOverride !== undefined ||
+        opts.claudeAgentTeamsSourceCommand !== undefined
+      ) {
+        throw new OrchestrationError(
+          CONTROLLER_LAUNCH_UNSUPPORTED_CODE,
+          'A controller terminal takes --command and nothing else: it cannot combine with an agent launch, agent arguments, a shell override or a resume request.',
+          { worktreeId: workspace.id }
+        )
+      }
+      return opts
     }
     // Why: raw shell commands like `codex exec` must remain user-authored shell.
     // Only unmanaged, repo-backed, bare agent launches get Settings defaults.

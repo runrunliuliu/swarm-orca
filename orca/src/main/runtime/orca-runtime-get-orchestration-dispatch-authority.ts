@@ -1,5 +1,5 @@
 // @ts-nocheck -- mechanically split from OrcaRuntimeService; behavior is covered by AST equivalence and characterization tests.
-import { OrcaRuntimeWithVerifyOrchestrationCompatibilityCaller } from './orca-runtime-verify-orchestration-compatibility-caller'
+import { OrcaRuntimeWithControllerLaunchAuthority } from './orca-runtime-controller-launch-authority'
 import type { OrchestrationCompatibilityTerminalAuthority } from './runtime-terminal-contracts'
 import { createHash } from 'node:crypto'
 import {
@@ -25,7 +25,7 @@ import { readOrchestrationFleetAgentStatusSnapshot } from './orchestration-fleet
 import { resolveStructuredWorkerAuthority } from './structured-worker-authority'
 import { matchesProcessIncarnation } from './orchestration/worker-terminal-process-liveness'
 
-export class OrcaRuntimeWithGetOrchestrationDispatchAuthority extends OrcaRuntimeWithVerifyOrchestrationCompatibilityCaller {
+export class OrcaRuntimeWithGetOrchestrationDispatchAuthority extends OrcaRuntimeWithControllerLaunchAuthority {
   /** Every pane key this PTY could be addressed by, including restored receipts. */
   protected collectPaneKeysForPty(ptyId: string): Set<string> {
     const paneKeys = new Set<string>()
@@ -112,6 +112,41 @@ export class OrcaRuntimeWithGetOrchestrationDispatchAuthority extends OrcaRuntim
     if (!hostScope) {
       return null
     }
+    // Why before the ordinary authority: a controller has no agent launch token to hash, so its
+    // proof can only come from the durable registration matched to this exact live PTY. A
+    // registration that no longer matches is reported, never silently downgraded to "ordinary
+    // terminal" — the caller owes a controller_identity_unrecoverable refusal instead.
+    const agentLaunchTokenHash = pty.launchToken
+      ? createHash('sha256').update(pty.launchToken).digest('hex')
+      : null
+    if (!agentLaunchTokenHash) {
+      const controllerLaunch = this.resolveControllerLaunchRegistration(pty)
+      if (controllerLaunch.status === 'unrecoverable') {
+        return {
+          runtimeId: this.runtimeId,
+          terminalHandle,
+          ptyId,
+          worktreeId: pty.worktreeId,
+          processIncarnation: this.getTerminalProcessIncarnation(terminalHandle),
+          paneKey: pty.paneKey,
+          launchTokenHash: null,
+          hostScope,
+          controllerIdentityUnrecoverable: true
+        }
+      }
+      if (controllerLaunch.status === 'registered') {
+        return {
+          runtimeId: this.runtimeId,
+          terminalHandle,
+          ptyId,
+          worktreeId: pty.worktreeId,
+          processIncarnation: this.getTerminalProcessIncarnation(terminalHandle),
+          paneKey: pty.paneKey,
+          launchTokenHash: controllerLaunch.registration.launchTokenHash,
+          hostScope
+        }
+      }
+    }
     return {
       runtimeId: this.runtimeId,
       terminalHandle,
@@ -119,9 +154,7 @@ export class OrcaRuntimeWithGetOrchestrationDispatchAuthority extends OrcaRuntim
       worktreeId: pty.worktreeId,
       processIncarnation: this.getTerminalProcessIncarnation(terminalHandle),
       paneKey: pty.paneKey,
-      launchTokenHash: pty.launchToken
-        ? createHash('sha256').update(pty.launchToken).digest('hex')
-        : null,
+      launchTokenHash: agentLaunchTokenHash,
       hostScope
     }
   }
@@ -131,6 +164,7 @@ export class OrcaRuntimeWithGetOrchestrationDispatchAuthority extends OrcaRuntim
     if (!pty) {
       return
     }
+    this.retireControllerLaunchAuthorization(pty)
     const receipt = this.restoredOrchestrationAuthorityByPtyId.get(ptyId)
     if (!pty.launchToken && !receipt && !pty.launchAgent) {
       return

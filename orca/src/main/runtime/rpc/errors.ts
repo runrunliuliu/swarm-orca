@@ -33,6 +33,11 @@ import { NESTED_WORKER_DEPTH_EXCEEDED_CODE } from '../../../shared/nested-worker
 import { WORKTREE_CREATE_COLLISION_CODE } from '../../../shared/new-workspace/worktree-create-collision'
 import { AGENT_LAUNCH_PANE_ALREADY_LIVE_CODE } from '../../../shared/agent-launch-pane-already-live'
 import { AGENT_LAUNCH_SESSION_ALREADY_EXISTS_CODE } from '../../../shared/agent-launch-session-already-exists'
+import {
+  CONTROLLER_IDENTITY_UNRECOVERABLE_CODE,
+  CONTROLLER_LAUNCH_UNSUPPORTED_CODE,
+  CONTROLLER_REQUIRES_START_GRANT_CODE
+} from '../../../shared/controller-launch'
 
 export function successResponse(id: string, meta: RpcEnvelopeMeta, result: unknown): RpcSuccess {
   return {
@@ -98,6 +103,12 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
   'not_found',
   'strict_coordinator_required',
   'strict_continuity_required',
+  // Controller launch identity: a host too old to mint the role must fail closed rather than
+  // spawn a bare shell; a controller bound by a grant must not use the strict entry point; and a
+  // registration whose recovery tuple no longer matches must name that rather than look ordinary.
+  CONTROLLER_LAUNCH_UNSUPPORTED_CODE,
+  CONTROLLER_REQUIRES_START_GRANT_CODE,
+  CONTROLLER_IDENTITY_UNRECOVERABLE_CODE,
   // Start-grant refusals are decisions the caller must tell apart — "expired" retries with a new
   // mint, "revoked" stops, "objective mismatch" means the wrong objective was passed. Flattened to
   // `runtime_error` a client could only pattern-match the message text.

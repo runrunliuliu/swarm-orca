@@ -217,7 +217,54 @@ Run scope so later work is not mistaken for the retired attempt; old unscoped re
 remain conservative. Run, Task, Dispatch, mutation and retirement records are retained.
 Strict history continues to prohibit database reset.
 
-## Offline administrator history archival
+## Native controller terminals (`orchestration.controller-launch.v1`)
+
+A Peer controller is a deterministic program, not a TUI agent, so it has no agent hook to
+attest its own launch. Without a supported identity such a controller could not legally hold
+orchestration caller proof, and the alternatives (a dummy Coordinator LLM, a legacy Run, or a
+copied `--from`) are explicitly not supported. The controller launch role exists for that case
+and only for it.
+
+```text
+orca terminal create --worktree active --controller --command /opt/peer/controller --json
+```
+
+`--controller` requires `--command` (an absolute path on a local host), and cannot combine with
+`--agent`, `--agent-args`, `--model`, `--effort`, `--backend-variant`, `--shell` or a resume
+request: the command is the controlled program, never a managed agent launch. The host mints the
+launch secret, injects it as `ORCA_AGENT_LAUNCH_TOKEN` exactly where an agent launch would, and
+persists **only its sha256 hash** with the pane identity in the orchestration database. The
+secret itself never leaves the controller's environment.
+
+Recovery requires the whole tuple to match the live PTY — same pane, same worktree, same
+incarnation, same host scope, same launch-token hash. There is no hook fallback and no cross-
+runtime takeover: a restarted runtime on the same PTY re-derives the proof from the durable
+registration, which is why this role does not depend on an agent hook. A registration that
+exists but no longer matches its live PTY is refused as `controller_identity_unrecoverable`
+rather than treated as an ordinary terminal.
+
+Role boundaries, enforced server-side:
+
+| Action | Controller |
+| --- | --- |
+| `orchestration.strictCallerCheck` | Allowed; reports `role: "controller"` |
+| `orchestration.runCreateGranted` | Allowed — the only way a controller binds a Run |
+| `orchestration.runCreateStrict` | Refused with `controller_requires_start_grant` |
+| Dispatch assignee | Never — workers are started as new terminals, and a controller is not an agent |
+| `grant.maxWorkers` | Not consumed: the slot counts Dispatches, not terminals |
+| Agent status / model events | None produced: no agent launch config, token or agent identity |
+
+An execution host advertises `orchestration.controller-launch.v1` only when it can mint, persist
+and recover the role; the desktop and headless (`orcad`) hosts share one runtime implementation,
+so neither can advertise it alone. The CLI refuses a host that does not advertise it
+(`controller_launch_unsupported`) instead of creating a bare shell that can never hold identity.
+The capability is separate from `orchestration.strict-caller-check.v1` and is not implied by any
+Board/Peer capability.
+
+Boundaries: this is a launch role, not a second Run authority. It adds no Run or Dispatch state,
+no cross-Run owner, and no automatic rebind. A controller that dies leaves its Run fenced exactly
+as any strict Run does; recovery for that case is a separate native permission, not this role.
+
 
 The Linux independent-Server maintenance entry
 `config/scripts/orchestration-history-maintenance.ts` supports explicitly authorized
@@ -286,6 +333,18 @@ immutable binding, and rollback. Retirement tests additionally cover original id
 host exit verdicts, quiescence, inventory races, durable replay and released-pane reuse;
 schema tests cover v43 upgrade and immutable retirement after restart. These are offline
 tests, not live Agent execution.
+
+Controller launch has its own offline coverage, and it is the only kind claimed so far:
+`orca-runtime-controller-launch-authority.test.ts` (hash-only persistence, restart recovery
+from the database with no hook or agent-status row, secret still required, incarnation and
+worktree mismatch refusal, retirement fenced by incarnation), `controller-launch-role.test.ts`
+(`strictCallerCheck` role, `controller_requires_start_grant`, granted create admitted),
+`controller-launch-registration.test.ts` (tuple round-trip, replacement, retire-by-incarnation,
+non-hash refusal, unreadable record), `terminal-create-controller-launch-param.test.ts`
+(versioned request, unknown member/version refusal, agent-launch exclusivity),
+`terminal-controller-launch.test.ts` (capability refusal, reachability, flag validation). No
+isolated native runtime, no real controller process and no runtime restart on a live PTY were
+exercised; that integration level stays BLOCKED until it is separately authorized.
 
 Validation on 2026-10-22 used `ORCA_BACKGROUND_LAUNCH=1` and Vitest `--maxWorkers=2`:
 
