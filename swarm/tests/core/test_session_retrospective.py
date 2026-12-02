@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from session_fixtures import (WORKTREE, dispatch_body, dispatched_worker, iso, pi_session, rollout,
                              rollout_calls, worker_preamble, write_jsonl)
@@ -77,6 +78,51 @@ class DiscoveryAndIntentTests(unittest.TestCase):
         self.assertEqual(facts["completeness"]["verdict"], "partial")
         self.assertEqual([item["reason"] for item in facts["completeness"]["excluded_sessions"]],
                          ["intent_mismatch"])
+
+    def test_an_unreadable_store_is_a_gap_not_a_complete_empty_run(self):
+        # A store that exists but cannot be listed is not "no sessions": the surviving subset must
+        # not be reported as a complete total.
+        write_jsonl(self.base / "pi" / retrospective.pi_slug(WORKTREE) / "a.jsonl", pi_session())
+        real_scandir = os.scandir
+        root = str(self.base / "pi")
+
+        def failing_scandir(path, *args, **kwargs):
+            if os.fspath(path) == root:
+                raise OSError(5, "Input/output error")
+            return real_scandir(path, *args, **kwargs)
+
+        with patch.object(retrospective.os, "scandir", side_effect=failing_scandir):
+            facts = self.facts()
+        kinds = [gap["kind"] for gap in facts["completeness"]["gaps"]]
+        self.assertIn("session_store_unreadable", kinds)
+        self.assertEqual(facts["completeness"]["verdict"], "partial")
+        gap = [gap for gap in facts["completeness"]["gaps"]
+               if gap["kind"] == "session_store_unreadable"][0]
+        self.assertIn("Input/output error", gap["detail"])
+
+    def test_the_directory_type_comes_from_the_stat_that_succeeded(self):
+        # `os.path.isdir` after a successful `os.stat` is a second syscall; an EIO there used to be
+        # folded into "missing root", which certified absence instead of reporting it.
+        record = write_jsonl(self.base / "pi" / retrospective.pi_slug(WORKTREE) / "a.jsonl",
+                             pi_session())
+        real_stat = os.stat
+        pi_root = str(self.base / "pi")
+        seen = {"calls": 0}
+
+        def failing_second_stat(path, *args, **kwargs):
+            if os.fspath(path) == pi_root:
+                seen["calls"] += 1
+                if seen["calls"] == 2:  # an EIO on the redundant second stat
+                    raise OSError(5, "Input/output error")
+            return real_stat(path, *args, **kwargs)
+
+        with patch.object(retrospective.os, "stat", side_effect=failing_second_stat):
+            facts = self.facts()
+        statuses = {item["agent"]: item["status"] for item in facts["completeness"]["discovered"]}
+        self.assertEqual(statuses["pi"], "ok")
+        self.assertEqual(seen["calls"], 1, "one stat decides; the result is reused")
+        self.assertEqual([session["session_id"] for session in facts["sessions"]], ["pi-1"])
+        self.assertTrue(record.is_file())
 
     def test_missing_root_is_a_gap_not_a_zero_session(self):
         facts = self.facts(roots={"pi": str(self.base / "nope")}, agents=("pi",))

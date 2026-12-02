@@ -120,7 +120,8 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     "swarm/docs/entry-paths.md": ("core.test_search_discipline_docs",),
     "swarm/docs/design/search-discipline.md": ("core.test_search_discipline_docs",),
     "swarm/docs/design/issue-retrospective.md": ("core.test_delivery_archive_docs",
-                                                 "core.test_retrospective_index"),
+                                                 "core.test_retrospective_index",
+                                                 "core.test_retrospective_automation"),
     "swarm/skills/swarm-orchestration/": ("core.test_search_discipline_docs",
                                            "core.test_worker_brief_docs"),
     "swarm/skills/software-development/": ("core.test_search_discipline_docs",),
@@ -132,6 +133,7 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     "swarm/tests/fixtures/launch-command/": ("core.test_launch_delivery",),
     "swarm/skills/issue-retrospective/": ("core.test_issue_retrospective_report",
                                        "core.test_retrospective_index",
+                                       "core.test_retrospective_automation",
                                        "core.test_search_discipline_docs",
                                        "core.test_delivery_archive_docs"),
 }

@@ -20,16 +20,23 @@ not in the facts, it does not go in the report.
 ## 0. Contract and permissions
 
 - **Read-only.** The only files you write are the report pair (`report.md`, `report.json`) in the
-  archive directory registered for this task — `<archive root>/<name>/`, resolved through
-  `<archive root>/index.jsonl` by issue or worktree selector as
-  [worktree-delivery](../worktree-delivery/SKILL.md) §5 defines, never guessed from a directory
-  name — plus, once the validator accepts them, one appended line in
-  `<archive root>/retrospective-index.jsonl` (§4.1). An `archived` result names the directory to
-  write into. If that index declares
-  `archived: none (<reason>)`, there is no archive directory: say so and stop rather than
-  inventing one; a directory registered there that no longer verifies is reported as `unverified`,
-  never as `none`; `unknown` means no step declared an archive — report that and stop, never invent
-  a directory. Do not edit the worktree, do not stage, commit, push, open or merge a PR,
+  directory this task is authorized to use, plus, once the validator accepts them, one appended line
+  in `<archive root>/retrospective-index.jsonl` (§4.1). Two ways a directory is authorized, and
+  nothing else is:
+  - the delivery archive directory, resolved through `<archive root>/index.jsonl` by issue or
+    worktree selector as [worktree-delivery](../worktree-delivery/SKILL.md) §5 defines, never guessed
+    from a directory name. An `archived` result names the directory to write into; a declaration of
+    `archived: none (<reason>)` means there is no archive directory — say so and stop rather than
+    inventing one; a registered directory that no longer verifies is `unverified`, never `none`;
+    `unknown` means no step declared an archive — report that and stop, never invent a directory;
+  - the attempt directory named by a `needs-analysis` result from `retrospective_automation.py`
+    (§1.1): the selector created it, or found it already holding exactly these facts
+    (`attempt.reused: true`), and its receipt carries the directory and the digest of the
+    `issue-facts.json` in it, so it is named by a tool, not by a caller. A directory that already
+    holds a `report.json` or is named by a report row is never handed back this way. It is
+    *not* a delivery registration — it never appears in `index.jsonl`, and that index's four states
+    answer a different question (directory + manifest).
+  Do not edit the worktree, do not stage, commit, push, open or merge a PR,
   do not create or close issues, do not run `orca worktree archive`.
 - **No auto-apply.** A finding's `proposal` is a suggestion for a human reviewer to turn into its own
   task. Nothing in this skill changes a file, a prompt, `ORIENTATION.md` or a threshold.
@@ -46,7 +53,7 @@ Ask for (or find) exactly these, and stop if the first is missing:
 
 | Input | Where |
 | --- | --- |
-| Facts | `issue-facts.json` from `python3 session_retrospective.py --worktree <wt> --issue <n> --base <pinnedSha> --out ...` |
+| Facts | `issue-facts.json` from `python3 session_retrospective.py --worktree <wt> --issue <n> --base <pinnedSha> --out ...`, or an attempt directory the hourly selector wrote (§1.1) |
 | Issue intent | the Issue body/title, and the `launch_mode` decision if the caller has it (`single` vs `swarm`) |
 | Outcome | `git -C <wt> diff --stat <pinnedSha>..HEAD` (the facts name the worktree, not the sha) |
 
@@ -59,6 +66,27 @@ never guess a commit or an issue number.
 
 If the facts verdict is `unavailable`, say so in your reply and **do not write a report**: there is
 nothing to analyse, and `report.json` only accepts `complete` or `partial`.
+
+### 1.1 When the caller was the hourly selector
+
+An automation may hand you the directory that `retrospective_automation.py` (design §9.3, 甲段) just
+wrote instead of naming the worktree by hand. Its JSON result says which case you are in, and the
+answer is never yours to improve:
+
+| selector outcome | what you do |
+| --- | --- |
+| `needs-analysis` | analyse the `attempt.directory` it names — that receipt is the write authorization (§0); `attempt.facts.sha256` is the digest of the `issue-facts.json` in it, and `attempt.partial` must be `false`. `attempt.reused: true` means this run found those exact facts already on disk, not that the directory is stale |
+| `facts-only` | facts were written but analysis was not requested; do not analyse |
+| `skipped-recorded` | every probed candidate already carries these exact facts; write nothing (`skipped` names them, `unprobed` names what the probe budget did not reach) |
+| `unavailable` | one of four things, all of which mean write nothing: a probe failed (facts extraction threw, or the review's own session was found — `failed` names the issue and the probe cursor moved past it, so the next run looks at other candidates), a write failed after the attempt directory existed (`partial: true`), or the facts verdict itself is `unavailable` (an attempt directory exists as evidence but is not a candidate) |
+| `no-candidate` | nothing qualified this hour; write nothing |
+
+That selector does **not** decide findings, does not choose the model and does not create the
+report: it only makes “which issue, and was it already done” mechanical. Its result also carries
+`self_contamination` — if `checked` is false, no ops workspace was declared, so say the review
+session itself was not excluded rather than assuming it was. `verified_absent` is a claim about
+*paths only*: when it is `null`, or when `ancestry_unverified` is non-empty, the session's own
+origin was not established and the report must not read that as “no self-pollution”.
 
 ## 2. Procedure
 
@@ -107,9 +135,10 @@ symptoms in its `change_summary`.
 
 ## 4. Output
 
-Write both files into the registered archive directory (`report.md` + `report.json`; §0 — the
-same index lookup, not a name the caller happened to say). Sections
-are fixed; use `report-template.md` (same directory) as the skeleton.
+Write both files into the destination §0 authorizes — either the delivery archive directory named
+by the index lookup, or the attempt directory named by a `needs-analysis` receipt (§1.1). Never a
+third name the caller happened to say. Sections are fixed; use `report-template.md` (same
+directory) as the skeleton.
 
 ```bash
 python3 <swarm>/issue_retrospective_report.py \
