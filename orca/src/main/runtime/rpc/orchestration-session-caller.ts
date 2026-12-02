@@ -65,7 +65,16 @@ export const ORCHESTRATION_CALLER_PARAM: Readonly<Record<string, CallerParam>> =
   'orchestration.taskCreate': 'callerTerminalHandle',
   'orchestration.taskList': 'callerTerminalHandle',
   'orchestration.taskUpdate': 'callerTerminalHandle',
-  'orchestration.workerStart': 'from'
+  'orchestration.workerStart': 'from',
+  // Native Board (issue #137). Every Board method names its caller in `from`; the member/owner decision
+  // is the store's predicate, but a session caller still has to be resolved to that terminal first.
+  'orchestration.boardPost': 'from',
+  'orchestration.boardList': 'from',
+  'orchestration.boardRead': 'from',
+  'orchestration.boardInspect': 'from',
+  'orchestration.boardExport': 'from',
+  'orchestration.boardClose': 'from',
+  'orchestration.boardRevokeMember': 'from'
 }
 
 export type OrchestrationRequestRoute = {

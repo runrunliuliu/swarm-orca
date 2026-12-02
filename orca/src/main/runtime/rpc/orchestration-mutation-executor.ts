@@ -1,10 +1,12 @@
 import {
+  isDescriptorReceiptMutation,
   isDurableMutation,
   isTerminalPromptMutation
 } from '../../../shared/orchestration-rpc-contract'
 import type { OrcaRuntimeService } from '../orca-runtime'
 import type { OrcaSessionId } from '../../../shared/orca-session-address'
 import { OrchestrationError } from '../orchestration/orchestration-error'
+import { assertPendingReceiptRefused } from './orchestration-pending-receipt'
 import type { RpcRequest } from './core'
 import {
   assertStrictCoordinator,
@@ -13,7 +15,6 @@ import {
 import {
   attachMutationReceipt,
   EFFECT_FREE_WORKER_DONE_CHECKPOINT,
-  getPendingWorkerStartRecovery,
   hashCanonical,
   isResumablePendingWorkerDone,
   markReplayedPromptIncarnationReplaced,
@@ -76,6 +77,9 @@ export class OrchestrationMutationExecutor {
     const key = `${callerFingerprint}:${requestId}`
     const db = this.runtime.getOrchestrationDb()
     const isPromptMutation = isTerminalPromptMutation(request.method, params)
+    // A Board list/read receipt is an access descriptor, never the page it returned (§5.3). Every branch
+    // that would otherwise replace the handler-recorded receipt with the response checks this.
+    const descriptorReceipt = isDescriptorReceiptMutation(request.method)
     const existingPromptReceipt = isPromptMutation
       ? db.getMutationReceipt(callerFingerprint, requestId)
       : undefined
@@ -172,7 +176,7 @@ export class OrchestrationMutationExecutor {
           true
         )
       }
-      if (!shouldObserveCompletedMutation(request.method, params, receipt)) {
+      if (!descriptorReceipt && !shouldObserveCompletedMutation(request.method, params, receipt)) {
         return attachMutationReceipt(stripMutationReplayNudge(receipt), requestId, true)
       }
       let recordedReplayReceipt: unknown = receipt
@@ -181,10 +185,9 @@ export class OrchestrationMutationExecutor {
           identity,
           recordReceipt: (result) => {
             recordedReplayReceipt = result
-            db.completeMutationReceipt({
-              ...identity,
-              receipt: JSON.stringify(attachMutationReceipt(result, requestId, true))
-            })
+            if (!descriptorReceipt) {
+              this.completeReceipt(db, identity, attachMutationReceipt(result, requestId, true))
+            }
           },
           markWorkerDoneEffectFree: () => undefined,
           markEffectPossible: () => undefined,
@@ -195,15 +198,17 @@ export class OrchestrationMutationExecutor {
       try {
         const observed = await replayObservation
         const replayed = attachMutationReceipt(observed, requestId, true)
-        db.completeMutationReceipt({
-          ...identity,
-          receipt: JSON.stringify(preserveMutationReplayNudge(replayed, recordedReplayReceipt))
-        })
+        if (!descriptorReceipt) {
+          this.completeReceipt(db, identity, preserveMutationReplayNudge(replayed, recordedReplayReceipt))
+        }
         return replayed
       } catch (error) {
+        // A descriptor replay that cannot be rebuilt fails explicitly (`board_replay_unavailable`,
+        // `board_closed`) instead of answering with the descriptor's shape (§5.3).
         if (
-          error instanceof OrchestrationError &&
-          ['strict_coordinator_required', 'strict_continuity_required'].includes(error.code)
+          descriptorReceipt ||
+          (error instanceof OrchestrationError &&
+            ['strict_coordinator_required', 'strict_continuity_required'].includes(error.code))
         ) {
           throw error
         }
@@ -219,38 +224,19 @@ export class OrchestrationMutationExecutor {
       if (active) {
         return attachMutationReceipt(await active.promise, requestId, true)
       }
-      if (isTerminalPromptMutation(request.method, params)) {
-        throw new OrchestrationError(
-          'operation_unknown',
-          `Terminal prompt ${requestId} may have reached its exact terminal incarnation before restart. It will not be sent again.`,
-          { requestId }
-        )
-      }
-      if (request.method !== 'orchestration.workerRelease' && !resumedPendingWorkerDone) {
-        const recovery = getPendingWorkerStartRecovery(request.method, begun.row.receipt)
-        throw new OrchestrationError(
-          'operation_unknown',
-          recovery
-            ? `Worker start ${requestId} was accepted as Dispatch ${recovery.dispatchId} before restart. Inspect that Dispatch; do not start another worker.`
-            : `Mutation ${requestId} may have been accepted before restart. Retry inspection or recovery with the same request ID.`,
-          recovery
-            ? {
-                requestId,
-                dispatchId: recovery.dispatchId,
-                recoveryCommand: `orca orchestration worker-show --dispatch ${recovery.dispatchId} --json`
-              }
-            : { requestId }
-        )
-      }
+      assertPendingReceiptRefused(request.method, params, begun.row.receipt, requestId)
     }
 
     let recordedReceipt: unknown
     const recordReceipt = (result: unknown): void => {
       recordedReceipt = result
-      db.completeMutationReceipt({
-        ...identity,
-        receipt: JSON.stringify(attachMutationReceipt(result, requestId, resumedPendingMutation))
-      })
+      // Why verbatim for a descriptor: the audit reference *is* the receipt, and the response it would
+      // otherwise be wrapped into is exactly what §5.3 forbids storing.
+      this.completeReceipt(
+        db,
+        identity,
+        descriptorReceipt ? result : attachMutationReceipt(result, requestId, resumedPendingMutation)
+      )
       // Keep completed receipts when post-commit notification fails; retries replay the durable effect.
       effectPossible = true
     }
@@ -274,10 +260,17 @@ export class OrchestrationMutationExecutor {
     try {
       const result = await active
       const receipted = attachMutationReceipt(result, requestId, resumedPendingMutation)
-      db.completeMutationReceipt({
-        ...identity,
-        receipt: JSON.stringify(preserveMutationReplayNudge(receipted, recordedReceipt))
-      })
+      if (descriptorReceipt) {
+        // Content returned without its access reference would make the response the receipt (§5.3).
+        // Leaving the row `pending` makes a retry answer `operation_unknown` rather than re-read.
+        if (recordedReceipt === undefined) {
+          throw new OrchestrationError('operation_unknown', MISSING_DESCRIPTOR(requestId), {
+            requestId
+          })
+        }
+        return receipted
+      }
+      this.completeReceipt(db, identity, preserveMutationReplayNudge(receipted, recordedReceipt))
       return receipted
     } catch (error) {
       if (
@@ -290,6 +283,14 @@ export class OrchestrationMutationExecutor {
     } finally {
       this.inFlight.delete(key)
     }
+  }
+
+  private completeReceipt(
+    db: ReturnType<OrcaRuntimeService['getOrchestrationDb']>,
+    identity: { callerFingerprint: string; requestId: string; method: string; payloadHash: string },
+    receipt: unknown
+  ): void {
+    db.completeMutationReceipt({ ...identity, receipt: JSON.stringify(receipt) })
   }
 
   // A replayed prompt may name a terminal that is gone; an unreadable binding is a changed one.
@@ -305,6 +306,9 @@ export class OrchestrationMutationExecutor {
     return this.runtime.getOrchestrationDb().getOrCreateLocalMutationCallerFingerprint()
   }
 }
+
+const MISSING_DESCRIPTOR = (requestId: string): string =>
+  `Mutation ${requestId} completed without recording its Board access reference.`
 
 const executorsByRuntime = new WeakMap<OrcaRuntimeService, OrchestrationMutationExecutor>()
 

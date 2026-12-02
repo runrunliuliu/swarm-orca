@@ -357,6 +357,15 @@ import {
   NotificationsSubscribeParams
 } from './notifications-params'
 import {
+  BoardCloseParams,
+  BoardExportParams,
+  BoardInspectParams,
+  BoardListParams,
+  BoardPostParams,
+  BoardReadParams,
+  BoardRevokeMemberParams
+} from './orchestration-board-params'
+import {
   FederationDispatchParams,
   FederationFleetSnapshotParams,
   FederationOutputReadParams,
@@ -1005,6 +1014,13 @@ export const RPC_PARAMS_BY_METHOD = {
   'notifications.unregisterPush': null,
   'notifications.unsubscribe': NotificationUnsubscribeParams,
   'orchestration.ask': AskParams,
+  'orchestration.boardClose': BoardCloseParams,
+  'orchestration.boardExport': BoardExportParams,
+  'orchestration.boardInspect': BoardInspectParams,
+  'orchestration.boardList': BoardListParams,
+  'orchestration.boardPost': BoardPostParams,
+  'orchestration.boardRead': BoardReadParams,
+  'orchestration.boardRevokeMember': BoardRevokeMemberParams,
   'orchestration.check': CheckParams,
   'orchestration.dispatch': DispatchParams,
   'orchestration.dispatchShow': DispatchShowParams,
