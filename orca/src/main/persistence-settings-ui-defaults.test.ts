@@ -128,8 +128,6 @@ describe('Store', () => {
     expect(ui.rightSidebarTab).toBe('explorer')
     expect(ui.groupBy).toBe('repo')
     expect(ui.lastActiveRepoId).toBeNull()
-    expect(ui.dismissedUpdateVersion).toBeNull()
-    expect(ui.lastUpdateCheckAt).toBeNull()
     expect(ui.setupGuideSidebarDismissed).toBe(false)
     expect(ui.setupGuideBrowserMilestoneMigrated).toBe(true)
     expect(ui.setupGuideBrowserMilestoneLegacyComplete).toBe(false)

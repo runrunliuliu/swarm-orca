@@ -8,6 +8,9 @@ import { UI_STORAGE_KEY, writeJson } from './web-storage'
 export function createWebAppApi(): Partial<PreloadApi> {
   return {
     app: {
+      // The web shell has no packaged version of its own; it used to read this from the desktop
+      // updater bridge, which no longer exists.
+      getVersion: () => Promise.resolve('web'),
       getIdentity: () =>
         Promise.resolve({
           name: 'Orca',

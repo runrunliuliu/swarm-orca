@@ -616,6 +616,32 @@ describe('client UI RPC methods', () => {
     expect(runtime.updateUIState).toHaveBeenCalledWith(payload)
   })
 
+  // Why separate from the drift cases above: an older paired client still sends these keys, and the
+  // strict schema must accept them so the rest of its payload lands — but they must never reach the
+  // persisted state (see shared/retired-update-ui-fields.ts).
+  it('accepts retired update fields from an older client and drops them before persisting', async () => {
+    const runtime = {
+      getRuntimeId: () => 'test-runtime',
+      updateUIState: vi.fn(() => getDefaultUIState())
+    } as unknown as OrcaRuntimeService
+    const dispatcher = new RpcDispatcher({ runtime, methods: CLIENT_UI_METHODS })
+
+    const response = await dispatcher.dispatch(
+      makeRequest('ui.set', {
+        sidebarWidth: 321,
+        dismissedUpdateVersion: '1.2.3',
+        lastUpdateCheckAt: 99,
+        pendingUpdateNudgeId: 'nudge',
+        dismissedUpdateNudgeId: null,
+        releaseChannelOverride: 'hourly',
+        updateReassuranceSeen: true
+      })
+    )
+
+    expect(response).toMatchObject({ ok: true })
+    expect(runtime.updateUIState).toHaveBeenCalledWith({ sidebarWidth: 321 })
+  })
+
   it('accepts the whole debounced App writer payload', async () => {
     const runtime = {
       getRuntimeId: () => 'test-runtime',

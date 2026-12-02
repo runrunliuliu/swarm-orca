@@ -8,12 +8,9 @@ import {
   resetLazyChunkReloadRequestsForTest
 } from './lazy-with-retry'
 import { preventUnloadAndScheduleShutdownCheckpointReset } from './shutdown-checkpoint-guard'
-import {
-  isIntentionalAppRestartInProgress,
-  registerUpdaterBeforeUnloadBypass
-} from './updater-beforeunload'
+import { isIntentionalAppRestartInProgress, registerAppRestartTracking } from './app-restart-state'
 import { ORCA_RENDERER_UNLOAD_PREVENTED_EVENT } from '../../../shared/renderer-shutdown-events'
-import { ORCA_APP_RESTART_ABORTED_EVENT } from '../../../shared/updater-renderer-events'
+import { ORCA_APP_RESTART_ABORTED_EVENT } from '../../../shared/app-restart-events'
 import {
   ORCA_EDITOR_PREPARE_HOT_EXIT_EVENT,
   type EditorPrepareHotExitDetail
@@ -378,7 +375,7 @@ describe('loadLazyWithRetry recovery reload vs the dirty-editor-tab unload veto'
       hotExitBackups: 0,
       restartLatchAtNavigation: false
     }
-    const cleanupBypass = registerUpdaterBeforeUnloadBypass()
+    const cleanupBypass = registerAppRestartTracking()
 
     const dirtyTabGuard = (event: Event): void => {
       if (isIntentionalAppRestartInProgress()) {

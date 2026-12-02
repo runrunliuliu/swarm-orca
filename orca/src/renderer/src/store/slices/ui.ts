@@ -13,7 +13,7 @@ import { createUiPreferenceActions } from './ui/ui-slice-preference-actions'
 import { createUiSurfaceActions } from './ui/ui-slice-surface-actions'
 import { createUiPersistenceActions } from './ui/ui-slice-persistence-actions'
 import { createUiHydrationActions } from './ui/ui-slice-hydration-actions'
-import { createUiUpdateActions } from './ui/ui-slice-update-actions'
+import { createUiClientActions } from './ui/ui-slice-client-actions'
 
 export type {
   AgentSendPopoverTargetMode,
@@ -39,5 +39,5 @@ export const createUISlice: StateCreator<AppState, [], [], UISlice> = (set, get)
     ...createUiSurfaceActions(set, get),
     ...createUiPersistenceActions(set, get),
     ...createUiHydrationActions(set, get),
-    ...createUiUpdateActions(set, get)
+    ...createUiClientActions(set, get)
   }) as UISlice

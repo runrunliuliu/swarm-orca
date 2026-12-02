@@ -45,19 +45,9 @@ describe('getUpdateCheckClickOptions', () => {
     })
   })
 
-  it('gives local build selection precedence over release channel modifiers', () => {
-    expect(
-      getUpdateCheckClickOptions(clickEvent({ altKey: true, shiftKey: true, metaKey: true }), true)
-    ).toEqual({ localBuild: true })
-    expect(getUpdateCheckClickOptions(clickEvent({ altKey: true }), false)).toEqual({
-      includePrerelease: false,
-      includePerfPrerelease: false
-    })
-  })
-
   it('formats the tooltip hint by platform', () => {
     expect(getUpdateCheckHint(true)).toBe(
-      '⇧+click checks the latest RC; ⌘+click checks the latest perf build. ⌥+click chooses a local macOS build.'
+      '⇧+click checks the latest RC; ⌘+click checks the latest perf build.'
     )
     expect(getUpdateCheckHint(false)).toBe(
       'Shift+click checks the latest RC; Ctrl+click checks the latest perf build.'
