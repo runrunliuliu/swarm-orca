@@ -125,4 +125,55 @@ describe('TaskWorkbenchPanel', () => {
     expect(screen.queryByTestId('task-workbench-empty-state')).not.toBeInTheDocument()
     expect(screen.queryByTestId('task-workbench-workspaces-create')).not.toBeInTheDocument()
   })
+
+  /** A view whose retrospective data exists but says nothing: the face must still
+   *  render one fact row (§7.14.3 forbids the silent block). */
+  function notRunView(overrides: Partial<TaskWorkbenchView> = {}): TaskWorkbenchView {
+    return emptyView({
+      retrospective: {
+        state: 'unknown',
+        answer: 'unknown (no retrospective report registered for issue #124)',
+        rows: [],
+        noneReasons: [],
+        skippedLines: [],
+        tailIncomplete: false
+      },
+      ...overrides
+    })
+  }
+
+  it('renders the retrospective face after the facts strip when the view carries one', () => {
+    render(<TaskWorkbenchPanel view={notRunView()} layout={LAYOUT} />)
+
+    const facts = screen.getByTestId('task-workbench-facts')
+    const retrospective = screen.getByTestId('task-workbench-retrospective')
+    expect(retrospective).toHaveAttribute('data-wb-state', 'unknown')
+    // Exported bits: DOCUMENT_POSITION_FOLLOWING means the face comes later.
+    expect(
+      facts.compareDocumentPosition(retrospective) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+  })
+
+  it('renders the retrospective face in the narrow layout too, last', () => {
+    render(<TaskWorkbenchPanel view={notRunView()} layout={{ ...LAYOUT, columns: 'single' }} />)
+
+    const agents = screen.getByTestId('task-workbench-agents')
+    const retrospective = screen.getByTestId('task-workbench-retrospective')
+    expect(
+      agents.compareDocumentPosition(retrospective) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+  })
+
+  it('renders no retrospective face when the view carries no retrospective data', () => {
+    render(<TaskWorkbenchPanel view={emptyView()} layout={LAYOUT} />)
+
+    expect(screen.queryByTestId('task-workbench-retrospective')).not.toBeInTheDocument()
+  })
+
+  it('keeps the retrospective fact visible while history discovery is pending', () => {
+    render(<TaskWorkbenchPanel view={notRunView({ historyPending: true })} layout={LAYOUT} />)
+
+    expect(screen.getByTestId('task-workbench-retrospective')).toBeInTheDocument()
+    expect(screen.queryByTestId('task-workbench-facts')).not.toBeInTheDocument()
+  })
 })

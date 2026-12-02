@@ -29,33 +29,164 @@ const outputRoot = path.join(root, '.bench-fixtures')
 mkdirSync(outputRoot, { recursive: true })
 
 const SCOPE =
-  'Production TaskWorkbenchPanel and its seven sections plus the issue #31 run-history strip, rendered with the committed P1a and delivery fixtures (§7.11 testids and §7.12 delivered/archived states), the production delivery confirmation (its deliver scope), the production folder-workspace row with its draft/linked marker, and the production GitHub task rows with the P3 row-activity badge. Proves data-testid presence/counts, the rendered layout decision, degradation copy, the delivery state signature and fact items, the six §7.11 delivery-entry states and their closed-popover semantics, the confirmation scope defaults without a dialog role, history facts/compact/trace-lost claims plus the record-sourced archived rows with their per-row locate and resume actions, the archived fold-row count equal to the facts agent count, the compact strip measured unclipped at 900 and 899 (rect, content width, viewport containment), per-row draft badge/link text, per-row activity kind/label next to an unchanged tracker state, badge geometry inside the viewport, hidden/unfocused windows, no pageerror and CDP screenshots. It does not exercise a live store action, RPC, popover interaction (the confirmation is rendered directly) or locale switching.'
+  'Production TaskWorkbenchPanel and its seven sections plus the issue #31 run-history strip, the issue #124 retrospective face (archived / never-run / unverified), rendered with the committed P1a and delivery fixtures (§7.11 testids and §7.12 delivered/archived states), the production delivery confirmation (its deliver scope), the production folder-workspace row with its draft/linked marker, and the production GitHub task rows with the P3 row-activity badge. Proves data-testid presence/counts, the rendered layout decision, degradation copy, the delivery state signature and fact items, the six §7.11 delivery-entry states and their closed-popover semantics, the confirmation scope defaults without a dialog role, history facts/compact/trace-lost claims plus the record-sourced archived rows with their per-row locate and resume actions, the archived fold-row count equal to the facts agent count, the retrospective state sentence and row facts with no false zero seconds or "no findings" claim, the compact strip measured unclipped at 900 and 899 (rect, content width, viewport containment), per-row draft badge/link text, per-row activity kind/label next to an unchanged tracker state, badge geometry inside the viewport, hidden/unfocused windows, no pageerror and CDP screenshots. It does not exercise a live store action, RPC, popover interaction (the confirmation is rendered directly), the retrospective detail toggle, or locale switching.'
 
 // Contract §4.2 plus the two §7.11 delivery-only fixture rows, copied by hand:
 // the fixture data is the other side of this pin, so a fixture edit that changes
 // a count fails here instead of silently moving every layout decision with it.
 const CONTRACT_COUNTS = {
   f1_baseline: { workspaces: 1, agents: 2, activeAgents: 1, attentionAgents: 0, historyAgents: 1 },
-  f2a_zero_workspace_open: { workspaces: 0, agents: 0, activeAgents: 0, attentionAgents: 0, historyAgents: 0 },
-  f2b_zero_workspace_closed: { workspaces: 0, agents: 0, activeAgents: 0, attentionAgents: 0, historyAgents: 0 },
-  f2c_archived_only_closed: { workspaces: 1, agents: 2, activeAgents: 0, attentionAgents: 0, historyAgents: 2 },
-  f2d_deleted_with_history: { workspaces: 0, agents: 0, activeAgents: 0, attentionAgents: 0, historyAgents: 0 },
-  f3_many_workspaces_agents: { workspaces: 3, agents: 10, activeAgents: 4, attentionAgents: 1, historyAgents: 5 },
-  f4_usage_disabled: { workspaces: 1, agents: 2, activeAgents: 1, attentionAgents: 0, historyAgents: 1 },
-  f5_archived_only: { workspaces: 1, agents: 1, activeAgents: 0, attentionAgents: 0, historyAgents: 1 },
-  f6_no_tracker: { workspaces: 1, agents: 1, activeAgents: 1, attentionAgents: 0, historyAgents: 0 },
-  f7_remote_workspace: { workspaces: 1, agents: 1, activeAgents: 1, attentionAgents: 0, historyAgents: 0 },
-  f8_failure_outcome: { workspaces: 1, agents: 1, activeAgents: 0, attentionAgents: 0, historyAgents: 1 },
-  f9_long_labels: { workspaces: 1, agents: 3, activeAgents: 2, attentionAgents: 0, historyAgents: 1 },
-  f10_ambiguous_session: { workspaces: 1, agents: 2, activeAgents: 1, attentionAgents: 0, historyAgents: 1 },
-  f11_no_matching_session: { workspaces: 1, agents: 2, activeAgents: 1, attentionAgents: 0, historyAgents: 1 },
-  f12_new_workspace_no_agents: { workspaces: 1, agents: 0, activeAgents: 0, attentionAgents: 0, historyAgents: 0 },
-  f13_existing_deliver_session: { workspaces: 1, agents: 1, activeAgents: 0, attentionAgents: 0, historyAgents: 1 },
-  f14_zero_delivery_evidence: { workspaces: 1, agents: 0, activeAgents: 0, attentionAgents: 0, historyAgents: 0 },
+  f2a_zero_workspace_open: {
+    workspaces: 0,
+    agents: 0,
+    activeAgents: 0,
+    attentionAgents: 0,
+    historyAgents: 0
+  },
+  f2b_zero_workspace_closed: {
+    workspaces: 0,
+    agents: 0,
+    activeAgents: 0,
+    attentionAgents: 0,
+    historyAgents: 0
+  },
+  f2c_archived_only_closed: {
+    workspaces: 1,
+    agents: 2,
+    activeAgents: 0,
+    attentionAgents: 0,
+    historyAgents: 2
+  },
+  f2d_deleted_with_history: {
+    workspaces: 0,
+    agents: 0,
+    activeAgents: 0,
+    attentionAgents: 0,
+    historyAgents: 0
+  },
+  f3_many_workspaces_agents: {
+    workspaces: 3,
+    agents: 10,
+    activeAgents: 4,
+    attentionAgents: 1,
+    historyAgents: 5
+  },
+  f4_usage_disabled: {
+    workspaces: 1,
+    agents: 2,
+    activeAgents: 1,
+    attentionAgents: 0,
+    historyAgents: 1
+  },
+  f5_archived_only: {
+    workspaces: 1,
+    agents: 1,
+    activeAgents: 0,
+    attentionAgents: 0,
+    historyAgents: 1
+  },
+  f6_no_tracker: {
+    workspaces: 1,
+    agents: 1,
+    activeAgents: 1,
+    attentionAgents: 0,
+    historyAgents: 0
+  },
+  f7_remote_workspace: {
+    workspaces: 1,
+    agents: 1,
+    activeAgents: 1,
+    attentionAgents: 0,
+    historyAgents: 0
+  },
+  f8_failure_outcome: {
+    workspaces: 1,
+    agents: 1,
+    activeAgents: 0,
+    attentionAgents: 0,
+    historyAgents: 1
+  },
+  f9_long_labels: {
+    workspaces: 1,
+    agents: 3,
+    activeAgents: 2,
+    attentionAgents: 0,
+    historyAgents: 1
+  },
+  f10_ambiguous_session: {
+    workspaces: 1,
+    agents: 2,
+    activeAgents: 1,
+    attentionAgents: 0,
+    historyAgents: 1
+  },
+  f11_no_matching_session: {
+    workspaces: 1,
+    agents: 2,
+    activeAgents: 1,
+    attentionAgents: 0,
+    historyAgents: 1
+  },
+  f12_new_workspace_no_agents: {
+    workspaces: 1,
+    agents: 0,
+    activeAgents: 0,
+    attentionAgents: 0,
+    historyAgents: 0
+  },
+  f13_existing_deliver_session: {
+    workspaces: 1,
+    agents: 1,
+    activeAgents: 0,
+    attentionAgents: 0,
+    historyAgents: 1
+  },
+  f14_zero_delivery_evidence: {
+    workspaces: 1,
+    agents: 0,
+    activeAgents: 0,
+    attentionAgents: 0,
+    historyAgents: 0
+  },
   // §7.12: one completed workspace with a merged PR and one finished DELIVER
   // session, so the delivered row and its two facts are on screen.
-  f15_delivered: { workspaces: 1, agents: 1, activeAgents: 0, attentionAgents: 0, historyAgents: 1 },
-  f16_delivered_archived: { workspaces: 1, agents: 1, activeAgents: 0, attentionAgents: 0, historyAgents: 1 }
+  f15_delivered: {
+    workspaces: 1,
+    agents: 1,
+    activeAgents: 0,
+    attentionAgents: 0,
+    historyAgents: 1
+  },
+  f16_delivered_archived: {
+    workspaces: 1,
+    agents: 1,
+    activeAgents: 0,
+    attentionAgents: 0,
+    historyAgents: 1
+  },
+  // §7.14 (issue #124): the retrospective face adds data, not workspaces or
+  // agents, so the three shapes share one count row.
+  r1_retrospective_archived: {
+    workspaces: 1,
+    agents: 0,
+    activeAgents: 0,
+    attentionAgents: 0,
+    historyAgents: 0
+  },
+  r2_retrospective_not_run: {
+    workspaces: 1,
+    agents: 0,
+    activeAgents: 0,
+    attentionAgents: 0,
+    historyAgents: 0
+  },
+  r3_retrospective_unverified: {
+    workspaces: 1,
+    agents: 0,
+    activeAgents: 0,
+    attentionAgents: 0,
+    historyAgents: 0
+  }
 }
 
 // The single-run path is the only implementation; --all is a sequential loop
@@ -99,7 +230,14 @@ const SHOT_MATRIX = [
   // Issue #27: the wide list row, then the same rows at a narrow window, where
   // §7.2's row priority must keep the mark on screen.
   { id: 'G1', fixture: 'd6_github_task_rows', width: 1440, height: 900, mandatory: true },
-  { id: 'G2', fixture: 'd6_github_task_rows', width: 900, height: 700 }
+  { id: 'G2', fixture: 'd6_github_task_rows', width: 900, height: 700 },
+  // §7.14 (issue #124): the three retrospective shapes the face must not blur
+  // together — one verified attempt, the never-run state, and a row whose bytes
+  // no longer match. The static pass does not click, so each shot is the row
+  // facts plus the state sentence; the finding detail is pinned by vitest.
+  { id: 'R1', fixture: 'r1_retrospective_archived', width: 1440, height: 900 },
+  { id: 'R2', fixture: 'r2_retrospective_not_run', width: 1440, height: 900 },
+  { id: 'R3', fixture: 'r3_retrospective_unverified', width: 1440, height: 900 }
 ]
 
 // Calibration probes, not part of S1-S10: these exercise the branches the
@@ -288,6 +426,11 @@ export function derive(fixtureKey, width, height) {
       !(run.trace !== undefined && run.trace.presence !== 'present')
   ).length
   const spend = view.spend
+  // §7.14: the fifth face is optional, so every pre-§7.14 fixture derives zero
+  // for each retrospective id instead of moving an existing expectation.
+  const retrospective = view.retrospective
+  const retroRows = retrospective?.rows ?? []
+  const retroOkRows = retroRows.filter((row) => row.state === 'ok')
   const delivery = view.delivery
   const deliverProjection = projectTaskWorkbenchDeliver(view)
   const outcomes = visibleRows.flatMap((row) => (row.outcome ? [row.outcome] : []))
@@ -411,12 +554,45 @@ export function derive(fixtureKey, width, height) {
     // projection, never copied from a list of fixture names. The rendered pass
     // does not click, so the shared confirmation must stay closed.
     'task-workbench-deliver-action': deliverProjection.action.kind === 'none' ? 0 : 1,
-    'task-workbench-deliver-confirm': 0
+    'task-workbench-deliver-confirm': 0,
+    'task-workbench-retrospective': retrospective === undefined ? 0 : 1,
+    'task-workbench-retrospective-state': retrospective === undefined ? 0 : 1,
+    'task-workbench-retrospective-row': retroRows.length,
+    'task-workbench-retrospective-row-verdict': retroOkRows.length,
+    'task-workbench-retrospective-row-findings-count': retroOkRows.length,
+    'task-workbench-retrospective-row-severity': retroOkRows.filter(
+      (row) => row.highestSeverity !== null
+    ).length,
+    // A partial verdict prints with its gap count or not at all (§7.14.3), so the id
+    // tracks the same condition the component does.
+    'task-workbench-retrospective-gaps': retroOkRows.filter((row) => row.gapsCount !== null)
+      .length,
+    // The detail control only exists for a verified row with something to list
+    // (findings, or the gaps' own text), and the static pass never opens it.
+    'task-workbench-retrospective-detail-toggle': retroOkRows.filter(
+      (row) => row.findings.length > 0 || row.gaps.length > 0
+    ).length,
+    'task-workbench-retrospective-detail': 0,
+    'task-workbench-retrospective-finding': 0,
+    'task-workbench-retrospective-skipped': (retrospective?.skippedLines.length ?? 0) > 0 ? 1 : 0,
+    'task-workbench-retrospective-tail-incomplete': retrospective?.tailIncomplete === true ? 1 : 0
   }
 
   // README §7.12 §6.2: the state word is the projection's own state, never a
   // second vocabulary. Kept as literals so a copy edit in the component has to
   // be a deliberate edit here too.
+  // §7.14 §7.14.3: the state word is the reader's word, printed next to the main
+  // process' own sentence. Kept as literals so a copy edit in the component has
+  // to be a deliberate edit here too.
+  const RETROSPECTIVE_STATE_WORD = {
+    archived: null,
+    unverified: 'Unverified',
+    none: 'none',
+    disabled: 'Not enabled',
+    unknown: 'Not run',
+    remote: 'Remote host'
+  }
+
   const DELIVER_STATE_WORD = {
     'no-workspace': null,
     archived: 'Archived',
@@ -484,7 +660,50 @@ export function derive(fixtureKey, width, height) {
         }
         return parts.length === 0 ? null : parts.join(' · ')
       })()
-    }
+    },
+    // §7.14: the row facts and the state sentence, derived from the fixture. The
+    // first verified row is the one a screenshot can show without a click, so the
+    // expectations name that row instead of the whole list.
+    retrospective:
+      retrospective === undefined
+        ? null
+        : (() => {
+            const reason = retrospective.noneReasons.at(-1)
+            const sentence =
+              retrospective.state === 'none'
+                ? reason === undefined
+                  ? null
+                  : '(' + reason + ')'
+                : retrospective.answer.trim().length === 0
+                  ? null
+                  : retrospective.answer
+            const word = RETROSPECTIVE_STATE_WORD[retrospective.state]
+            const firstOk = retroOkRows.at(0)
+            return {
+              state: retrospective.state,
+              // The component prints the word and the main-process sentence in two
+              // spans inside one flex row, so their text is adjacent with no
+              // whitespace between them; the gap is visual only.
+              stateText: [word, sentence].filter((part) => part !== null).join(''),
+              rows: retroRows.length,
+              unverifiedRows: retroRows.filter((row) => row.state !== 'ok').length,
+              // Read from the row's own data-wb-value attribute, the one the
+              // component sets beside the printed number: an assertion on text
+              // would only prove a label and a value ended up next to each other.
+              rowFacts:
+                firstOk === undefined
+                  ? null
+                  : {
+                      verdict: firstOk.verdict ?? 'unknown',
+                      findings:
+                        firstOk.findingsCount === null
+                          ? 'unknown'
+                          : String(firstOk.findingsCount),
+                      severity: firstOk.highestSeverity,
+                      gaps: firstOk.gapsCount === null ? null : String(firstOk.gapsCount)
+                    }
+            }
+          })()
   }
 
   return {
@@ -666,12 +885,7 @@ function assertHistoryGeometry(failures, history, viewport) {
   // Named, so a header that lost the NEW badge cannot pass by being smaller.
   compare(failures, 'history:new-badge', history.headerItems.at(0)?.text ?? null, 'NEW')
   if (history.compact) {
-    compare(
-      failures,
-      'history:details-toggle',
-      history.headerItems.at(-1)?.text ?? null,
-      'Details'
-    )
+    compare(failures, 'history:details-toggle', history.headerItems.at(-1)?.text ?? null, 'Details')
   }
 }
 
@@ -729,9 +943,7 @@ async function collectDeliverConfirm(page) {
       submitText: text(submit),
       submitDisabled: submit?.hasAttribute('disabled') ?? false,
       scope,
-      closeIssueLabel: text(
-        document.getElementById('task-workbench-deliver-close-issue-label')
-      ),
+      closeIssueLabel: text(document.getElementById('task-workbench-deliver-close-issue-label')),
       scopeLabelPresent: (panel?.textContent ?? '').includes('Deliver scope')
     }
   })
@@ -740,7 +952,8 @@ async function collectDeliverConfirm(page) {
 async function collectDom(page) {
   return page.evaluate(() => {
     const text = (element) => (element?.textContent ?? '').replace(/\s+/g, ' ').trim()
-    const texts = (selector) => [...document.querySelectorAll(selector)].map((element) => text(element))
+    const texts = (selector) =>
+      [...document.querySelectorAll(selector)].map((element) => text(element))
     const testIds = {}
     for (const element of document.querySelectorAll('[data-testid]')) {
       const id = element.getAttribute('data-testid')
@@ -757,8 +970,9 @@ async function collectDom(page) {
           }
         : null,
       tokenChips: texts('[data-testid="task-workbench-agent-row-tokens"]'),
-      agentRowDotStates: [...document.querySelectorAll('[data-testid="task-workbench-agent-row-dot"]')]
-        .map((element) => element.getAttribute('data-dot-state')),
+      agentRowDotStates: [
+        ...document.querySelectorAll('[data-testid="task-workbench-agent-row-dot"]')
+      ].map((element) => element.getAttribute('data-dot-state')),
       outcomeBadges: texts('[data-testid="task-workbench-agent-row-outcome"]'),
       spendStatus: text(document.querySelector('[data-testid="task-workbench-spend-status"]')),
       spendTotal: text(document.querySelector('[data-testid="task-workbench-spend-total"]')),
@@ -777,18 +991,18 @@ async function collectDom(page) {
               .querySelector('[data-testid="task-workbench-delivery-state"]')
               ?.getAttribute('data-state') ?? null,
           stateText: text(document.querySelector('[data-testid="task-workbench-delivery-state"]')),
-          factsText: text(document.querySelector('[data-testid="task-workbench-delivery-facts"]')) || null,
+          factsText:
+            text(document.querySelector('[data-testid="task-workbench-delivery-facts"]')) || null,
           claims: {
             commits: texts('[data-testid="task-workbench-delivery-commits"]'),
-            pullRequests: [
-              ...(row?.querySelectorAll('span') ?? [])
-            ].map((element) => text(element)).filter((value) => /^PR #\d+$/.test(value)),
+            pullRequests: [...(row?.querySelectorAll('span') ?? [])]
+              .map((element) => text(element))
+              .filter((value) => /^PR #\d+$/.test(value)),
             checks: texts('[data-testid="task-workbench-delivery-checks"]'),
             reviews: texts('[data-testid="task-workbench-delivery-review"]')
           },
-          confirmCount: document.querySelectorAll(
-            '[data-testid="task-workbench-deliver-confirm"]'
-          ).length,
+          confirmCount: document.querySelectorAll('[data-testid="task-workbench-deliver-confirm"]')
+            .length,
           action:
             action === null
               ? null
@@ -832,7 +1046,9 @@ async function collectDom(page) {
         return {
           facts: text(factsNode),
           compact: node.getAttribute('data-compact') === 'true',
-          traceLost: text(document.querySelector('[data-testid="task-workbench-history-trace-lost"]')),
+          traceLost: text(
+            document.querySelector('[data-testid="task-workbench-history-trace-lost"]')
+          ),
           runs: document.querySelectorAll('[data-testid="task-workbench-history-run"]').length,
           // Counted from the fold, not reused from the view that produced both
           // numbers, so "fold rows == facts agents" can actually disagree.
@@ -847,6 +1063,42 @@ async function collectDom(page) {
         }
       })(),
       bodyText: document.body.innerText,
+      // §7.14: read the fifth face by its own testids and its own attributes, so
+      // the state word and the row values cannot pass by sharing a sentence.
+      retrospective: (() => {
+        const node = document.querySelector('[data-testid="task-workbench-retrospective"]')
+        if (!node) {
+          return null
+        }
+        const value = (id) =>
+          document
+            .querySelector(`[data-testid="task-workbench-retrospective-${id}"]`)
+            ?.getAttribute('data-wb-value') ?? null
+        const rows = [
+          ...document.querySelectorAll('[data-testid="task-workbench-retrospective-row"]')
+        ]
+        return {
+          state: node.getAttribute('data-wb-state'),
+          stateText: text(
+            document.querySelector('[data-testid="task-workbench-retrospective-state"]')
+          ),
+          rows: rows.length,
+          unverifiedRows: rows.filter((row) => row.getAttribute('data-wb-row-state') !== 'ok')
+            .length,
+          // All four ids are absent at once only when the face has no verified
+          // row, which is the derived `null` rather than four nulls.
+          rowFacts: (() => {
+            const facts = {
+              verdict: value('row-verdict'),
+              findings: value('row-findings-count'),
+              severity: value('row-severity'),
+              gaps: value('gaps')
+            }
+            return Object.values(facts).every((entry) => entry === null) ? null : facts
+          })(),
+          text: text(node)
+        }
+      })(),
       viewport: {
         width: window.innerWidth,
         height: window.innerHeight,
@@ -877,7 +1129,13 @@ async function runOne(entry, builds) {
       : expectation.githubRows
         ? { githubRows: expectation.githubRows }
         : expectation.found
-          ? { label: expectation.label, summary: expectation.summary, counts: expectation.counts, layout: expectation.layout, semantic: expectation.semantic }
+          ? {
+              label: expectation.label,
+              summary: expectation.summary,
+              counts: expectation.counts,
+              layout: expectation.layout,
+              semantic: expectation.semantic
+            }
           : { found: false }
     const contractCounts = CONTRACT_COUNTS[entry.fixture]
     if (
@@ -887,7 +1145,11 @@ async function runOne(entry, builds) {
       !expectation.deliverConfirm &&
       !contractCounts
     ) {
-      failures.push({ name: 'counts:missing-contract-row', expected: 'a §4.2 row', actual: entry.fixture })
+      failures.push({
+        name: 'counts:missing-contract-row',
+        expected: 'a §4.2 row',
+        actual: entry.fixture
+      })
     }
     if (
       expectation.found &&
@@ -900,12 +1162,17 @@ async function runOne(entry, builds) {
       compare(
         failures,
         'counts:sum',
-        expectation.counts.activeAgents + expectation.counts.attentionAgents + expectation.counts.historyAgents,
+        expectation.counts.activeAgents +
+          expectation.counts.attentionAgents +
+          expectation.counts.historyAgents,
         expectation.counts.agents
       )
     }
 
-    app = await electron.launch({ args: [builds.main], env: { ...builds.env, ORCA_BACKGROUND_LAUNCH: '1' } })
+    app = await electron.launch({
+      args: [builds.main],
+      env: { ...builds.env, ORCA_BACKGROUND_LAUNCH: '1' }
+    })
     const page = await app.firstWindow()
     page.on('pageerror', (error) => {
       pageErrors.push(error.message)
@@ -916,13 +1183,16 @@ async function runOne(entry, builds) {
         consoleErrors.push(message.text())
       }
     })
-    await app.evaluate(({ BrowserWindow }, size) => {
-      const windows = BrowserWindow.getAllWindows()
-      if (windows.length !== 1) {
-        throw new Error(`Expected one window, found ${windows.length}`)
-      }
-      windows[0].setContentSize(size.width, size.height)
-    }, { width: entry.width, height: entry.height })
+    await app.evaluate(
+      ({ BrowserWindow }, size) => {
+        const windows = BrowserWindow.getAllWindows()
+        if (windows.length !== 1) {
+          throw new Error(`Expected one window, found ${windows.length}`)
+        }
+        windows[0].setContentSize(size.width, size.height)
+      },
+      { width: entry.width, height: entry.height }
+    )
     const url = `${pathToFileURL(path.join(builds.renderer, 'index.html')).href}?fixture=${encodeURIComponent(entry.fixture)}`
     await page.goto(url)
     await page.waitForSelector(
@@ -950,7 +1220,10 @@ async function runOne(entry, builds) {
     report.viewport = dom.viewport
     report.counts = expectation.found ? expectation.counts : null
     report.layout = { expected: expectation.found ? expectation.layout : null, actual: dom.layout }
-    report.testIds = { expected: expectation.found ? expectation.expectedTestIds : null, actual: dom.testIds }
+    report.testIds = {
+      expected: expectation.found ? expectation.expectedTestIds : null,
+      actual: dom.testIds
+    }
     report.semantic = {
       expected: expectation.found ? expectation.semantic : null,
       actual: {
@@ -962,6 +1235,7 @@ async function runOne(entry, builds) {
         spendTotal: dom.spendTotal,
         archivedCards: dom.archivedCards,
         deliver: dom.deliverEntry,
+        retrospective: dom.retrospective,
         historyFacts: dom.history?.facts ?? null,
         historyCompact: dom.history?.compact ?? null,
         historyTraceLost: dom.history?.traceLost ?? null,
@@ -1028,9 +1302,24 @@ async function runOne(entry, builds) {
         }
         // The badge is additive: the tracker pill keeps reporting the provider's
         // own state on the same row, whatever the Orca mark says.
-        compare(failures, `github-row:${expectedRow.title}:tracker-state`, actualRow.pillText, 'Open')
-        compare(failures, `github-row:${expectedRow.title}:activity`, actualRow.activity, expectedRow.activity)
-        compare(failures, `github-row:${expectedRow.title}:label`, actualRow.badgeText, expectedRow.label)
+        compare(
+          failures,
+          `github-row:${expectedRow.title}:tracker-state`,
+          actualRow.pillText,
+          'Open'
+        )
+        compare(
+          failures,
+          `github-row:${expectedRow.title}:activity`,
+          actualRow.activity,
+          expectedRow.activity
+        )
+        compare(
+          failures,
+          `github-row:${expectedRow.title}:label`,
+          actualRow.badgeText,
+          expectedRow.label
+        )
         if (expectedRow.activity === null) {
           continue
         }
@@ -1038,7 +1327,12 @@ async function runOne(entry, builds) {
         // narrow window. A zero-width or off-screen pill is a badge that was
         // squeezed out, which a text assertion alone would not catch.
         const rect = actualRow.badgeRect
-        compare(failures, `github-row:${expectedRow.title}:badge-width`, rect !== null && rect.width > 0, true)
+        compare(
+          failures,
+          `github-row:${expectedRow.title}:badge-width`,
+          rect !== null && rect.width > 0,
+          true
+        )
         compare(
           failures,
           `github-row:${expectedRow.title}:badge-in-viewport`,
@@ -1070,7 +1364,12 @@ async function runOne(entry, builds) {
       compare(failures, 'confirm:submit-disabled', confirm.submitDisabled, false)
       compare(failures, 'confirm:submit-label', confirm.submitText, 'Start delivery')
       compare(failures, 'confirm:scope-label', confirm.scopeLabelPresent, true)
-      compare(failures, 'confirm:close-issue-label', confirm.closeIssueLabel, expectedConfirm.closeIssueLabel)
+      compare(
+        failures,
+        'confirm:close-issue-label',
+        confirm.closeIssueLabel,
+        expectedConfirm.closeIssueLabel
+      )
       for (const expectedScope of expectedConfirm.scope) {
         const actualScope = confirm.scope.find((scope) => scope.id === expectedScope.id)
         if (actualScope === undefined) {
@@ -1095,7 +1394,12 @@ async function runOne(entry, builds) {
         )
       }
     } else if (expectation.found) {
-      compare(failures, 'panel:layout-columns', dom.layout?.columns ?? null, expectation.layout.columns)
+      compare(
+        failures,
+        'panel:layout-columns',
+        dom.layout?.columns ?? null,
+        expectation.layout.columns
+      )
       compare(failures, 'panel:layout-json', dom.layout?.json ?? null, expectation.layout)
       for (const [id, expectedCount] of Object.entries(expectation.expectedTestIds)) {
         const actualCount = dom.testIds[id] ?? 0
@@ -1131,7 +1435,12 @@ async function runOne(entry, builds) {
         expectedDeliver.factsText
       )
       if (expectedDeliver.action.kind === 'none') {
-        compare(failures, `deliver:${expectedDeliver.state}:action-absent`, actualDeliver.action, null)
+        compare(
+          failures,
+          `deliver:${expectedDeliver.state}:action-absent`,
+          actualDeliver.action,
+          null
+        )
       } else {
         compare(
           failures,
@@ -1143,7 +1452,12 @@ async function runOne(entry, builds) {
       if (expectedDeliver.state === 'one-writer' && expectedDeliver.action.kind === 'deliver') {
         const reason = expectedDeliver.action.disabledReason.fallback
         compare(failures, 'deliver:one-writer:disabled', actualDeliver.action?.disabled, true)
-        compare(failures, 'deliver:one-writer:aria-disabled', actualDeliver.action?.ariaDisabled, 'true')
+        compare(
+          failures,
+          'deliver:one-writer:aria-disabled',
+          actualDeliver.action?.ariaDisabled,
+          'true'
+        )
         compare(
           failures,
           'deliver:one-writer:aria-describedby',
@@ -1152,13 +1466,23 @@ async function runOne(entry, builds) {
         )
         compare(failures, 'deliver:one-writer:title', actualDeliver.action?.wrapperTitle, reason)
         compare(failures, 'deliver:one-writer:reason', actualDeliver.action?.describedText, reason)
-        compare(failures, 'deliver:one-writer:reason-sr-only', actualDeliver.action?.describedSrOnly, true)
+        compare(
+          failures,
+          'deliver:one-writer:reason-sr-only',
+          actualDeliver.action?.describedSrOnly,
+          true
+        )
       } else if (
         expectedDeliver.state === 'deliver-session' &&
         expectedDeliver.action.kind === 'open-terminal'
       ) {
         compare(failures, 'deliver:existing-session:enabled', actualDeliver.action?.disabled, false)
-        compare(failures, 'deliver:existing-session:label', actualDeliver.action?.label, 'Open terminal')
+        compare(
+          failures,
+          'deliver:existing-session:label',
+          actualDeliver.action?.label,
+          'Open terminal'
+        )
       } else if (expectedDeliver.action.kind === 'deliver') {
         compare(
           failures,
@@ -1166,15 +1490,20 @@ async function runOne(entry, builds) {
           actualDeliver.action?.disabled,
           !expectedDeliver.action.enabled
         )
-        compare(failures, `deliver:${expectedDeliver.state}:label`, actualDeliver.action?.label, 'Deliver…')
-      }
-      if (expectedDeliver.state === 'zero-evidence') {
         compare(
           failures,
-          'deliver:zero-evidence:claims',
-          actualDeliver.claims,
-          { commits: [], pullRequests: [], checks: [], reviews: [] }
+          `deliver:${expectedDeliver.state}:label`,
+          actualDeliver.action?.label,
+          'Deliver…'
         )
+      }
+      if (expectedDeliver.state === 'zero-evidence') {
+        compare(failures, 'deliver:zero-evidence:claims', actualDeliver.claims, {
+          commits: [],
+          pullRequests: [],
+          checks: [],
+          reviews: []
+        })
         compare(
           failures,
           'deliver:zero-evidence:no-zero-commit-copy',
@@ -1183,7 +1512,12 @@ async function runOne(entry, builds) {
         )
       }
       compare(failures, 'semantic:token-chips', [...dom.tokenChips].sort(), semantic.tokenChips)
-      compare(failures, 'semantic:outcome-badges', [...dom.outcomeBadges].sort(), semantic.outcomeBadges)
+      compare(
+        failures,
+        'semantic:outcome-badges',
+        [...dom.outcomeBadges].sort(),
+        semantic.outcomeBadges
+      )
       if (entry.fixture === 'f8_failure_outcome') {
         compare(failures, 'semantic:f8-dot-states', dom.agentRowDotStates, ['failed'])
         compare(failures, 'semantic:f8-outcome-badges', dom.outcomeBadges, ['Failed'])
@@ -1192,8 +1526,18 @@ async function runOne(entry, builds) {
       const statusText = dom.spendStatus === '' ? null : dom.spendStatus
       compare(failures, 'semantic:spend-status-word', statusText, semantic.spendStatusWord)
       if (semantic.spendTotal) {
-        compare(failures, 'semantic:spend-total-tokens', dom.spendTotal.includes(semantic.spendTotal.tokens), true)
-        compare(failures, 'semantic:spend-total-cost', dom.spendTotal.includes(semantic.spendTotal.cost), true)
+        compare(
+          failures,
+          'semantic:spend-total-tokens',
+          dom.spendTotal.includes(semantic.spendTotal.tokens),
+          true
+        )
+        compare(
+          failures,
+          'semantic:spend-total-cost',
+          dom.spendTotal.includes(semantic.spendTotal.cost),
+          true
+        )
       }
       compare(failures, 'semantic:archived-cards', dom.archivedCards, semantic.archivedVisibleCards)
       compare(failures, 'semantic:no-fake-zero', /\$0(?:\.00)?(?![\d.])/.test(dom.bodyText), false)
@@ -1243,11 +1587,65 @@ async function runOne(entry, builds) {
       } else {
         compare(failures, 'history:absent', dom.history, null)
       }
-      compare(failures, 'semantic:delivered-text', dom.bodyText.includes('Delivered'), semantic.deliveredExpected)
+      compare(
+        failures,
+        'semantic:delivered-text',
+        dom.bodyText.includes('Delivered'),
+        semantic.deliveredExpected
+      )
+      // §7.14: the fifth face prints a state and row facts, or nothing at all.
+      if (semantic.retrospective === null) {
+        compare(failures, 'retrospective:absent', dom.retrospective, null)
+      } else {
+        compare(
+          failures,
+          'retrospective:state-attr',
+          dom.retrospective?.state ?? null,
+          semantic.retrospective.state
+        )
+        compare(
+          failures,
+          'retrospective:state-text',
+          dom.retrospective?.stateText ?? null,
+          semantic.retrospective.stateText
+        )
+        compare(
+          failures,
+          'retrospective:rows',
+          dom.retrospective?.rows ?? 0,
+          semantic.retrospective.rows
+        )
+        compare(
+          failures,
+          'retrospective:unverified-rows',
+          dom.retrospective?.unverifiedRows ?? 0,
+          semantic.retrospective.unverifiedRows
+        )
+        compare(
+          failures,
+          'retrospective:row-facts',
+          dom.retrospective?.rowFacts ?? null,
+          semantic.retrospective.rowFacts
+        )
+        // Issue #124's two negative claims: an untimed cost never prints seconds,
+        // and the never-run state never borrows "no findings".
+        const retroText = dom.retrospective?.text ?? ''
+        compare(failures, 'retrospective:no-zero-seconds', /\b0\s*s\b/.test(retroText), false)
+        compare(
+          failures,
+          'retrospective:not-run-not-no-findings',
+          /no findings|no problems/i.test(retroText),
+          false
+        )
+      }
     } else {
       const errorNode = dom.testIds['task-workbench-fixture-error'] ?? 0
       compare(failures, 'fixture:error-node', errorNode, 1)
-      failures.push({ name: 'fixture:unknown', expected: 'a known fixture key', actual: entry.fixture })
+      failures.push({
+        name: 'fixture:unknown',
+        expected: 'a known fixture key',
+        actual: entry.fixture
+      })
     }
 
     const cdp = await page.context().newCDPSession(page)
@@ -1257,15 +1655,10 @@ async function runOne(entry, builds) {
     writeFileSync(path.join(outputRoot, screenshotFile), buffer)
     const png = readPngSize(buffer)
     report.screenshot = { file: screenshotFile, ...png }
-    compare(
-      failures,
-      'screenshot:size',
-      png,
-      {
-        width: Math.round(dom.viewport.width * dom.viewport.devicePixelRatio),
-        height: Math.round(dom.viewport.height * dom.viewport.devicePixelRatio)
-      }
-    )
+    compare(failures, 'screenshot:size', png, {
+      width: Math.round(dom.viewport.width * dom.viewport.devicePixelRatio),
+      height: Math.round(dom.viewport.height * dom.viewport.devicePixelRatio)
+    })
 
     const windows = await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows().map((window) => ({
@@ -1275,7 +1668,12 @@ async function runOne(entry, builds) {
     )
     report.windows = windows
     compare(failures, 'windows:count', windows.length, 1)
-    compare(failures, 'windows:hidden-unfocused', windows.every((window) => !window.visible && !window.focused), true)
+    compare(
+      failures,
+      'windows:hidden-unfocused',
+      windows.every((window) => !window.visible && !window.focused),
+      true
+    )
     compare(failures, 'pageerror:count', pageErrors.length, 0)
   } catch (error) {
     failures.push({
@@ -1302,7 +1700,9 @@ async function runOne(entry, builds) {
 async function main() {
   const options = parseArgs(process.argv.slice(2))
   if (options.help) {
-    console.log('Usage: node tests/tools/task-workbench-rendered/run.mjs --fixture <key> --width <n> --height <n>')
+    console.log(
+      'Usage: node tests/tools/task-workbench-rendered/run.mjs --fixture <key> --width <n> --height <n>'
+    )
     console.log('       node tests/tools/task-workbench-rendered/run.mjs --all [--calibrate]')
     return
   }
@@ -1342,8 +1742,13 @@ async function main() {
       failed: reports.filter((report) => !report.pass).length,
       totalWallMs: Date.now() - startedAt
     }
-    writeFileSync(path.join(outputRoot, 'task-workbench-summary.json'), `${JSON.stringify(summary, null, 2)}\n`)
-    console.log(`summary: ${summary.passed}/${summary.runs.length} passed, ${summary.totalWallMs} ms`)
+    writeFileSync(
+      path.join(outputRoot, 'task-workbench-summary.json'),
+      `${JSON.stringify(summary, null, 2)}\n`
+    )
+    console.log(
+      `summary: ${summary.passed}/${summary.runs.length} passed, ${summary.totalWallMs} ms`
+    )
   }
   if (reports.some((report) => !report.pass)) {
     process.exitCode = 1

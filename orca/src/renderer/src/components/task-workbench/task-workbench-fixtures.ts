@@ -26,7 +26,7 @@ import {
   zeroDeliveryEvidence,
   zeroWorkspace
 } from './task-workbench-fixtures-support'
-import type { TaskWorkbenchView } from './task-workbench-view'
+import type { TaskWorkbenchRetrospectiveView, TaskWorkbenchView } from './task-workbench-view'
 
 /**
  * The twelve P1a workbench scenarios (p1a-ui-shell-plan.md §3) plus the two
@@ -40,6 +40,105 @@ import type { TaskWorkbenchView } from './task-workbench-view'
  * The scenario keys are the harness CLI argument and therefore a contract; the
  * per-fixture counts are fixed by 00-contract.md §4.2.
  */
+
+/** README §7.14 fixtures (issue #124). Three shapes, because the face must not
+ *  let four different absences look alike: one archived attempt that is honestly
+ *  `partial` (two gaps, a timed finding and an untimed `coverage` one — the pair
+ *  that forbids printing `0` seconds), the never-run state (`unknown`, never
+ *  "no problems found"), and a row whose bytes no longer match its digest.
+ *  Every value stays inside `issue_retrospective_report.py`'s closed sets. */
+const RETROSPECTIVE_ARCHIVED: TaskWorkbenchRetrospectiveView = {
+  state: 'archived',
+  answer: 'archived: 1 report(s) for issue:412',
+  rows: [
+    {
+      key: 'line:1',
+      state: 'ok',
+      generatedAt: '2026-12-01T09:12:00Z',
+      recordedAt: '2026-12-01T09:14:00Z',
+      attempt: 'issue-412-attempt-1',
+      verdict: 'partial',
+      findingsCount: 2,
+      highestSeverity: 'high',
+      gapsCount: 2,
+      gaps: [
+        'git_activity_outside_sessions: two commits landed outside a session',
+        'ledger_alignment: ledger alignment not verified'
+      ],
+      reasons: [],
+      findings: [
+        {
+          severity: 'high',
+          dimension: 'orientation_tax',
+          category: 'blind_search',
+          title: 'Read the checkout before the symbol index',
+          rootCause: 'The pane searched first and read ORIENTATION.md last.',
+          waste: { kind: 'time', turns: 9, wallSeconds: 640 },
+          proposal: {
+            targetPath: 'swarm/ORIENTATION.md',
+            changeSummary: 'Add the symbol the pane had to search for.',
+            verificationMetric: 'symbol searches per pane'
+          },
+          evidencePointers: ['claude · sess-a1f9 · 44–71 · 3f9c2ab1']
+        },
+        {
+          severity: 'medium',
+          dimension: 'system_defect',
+          category: 'observability_gap',
+          title: 'Archived fold showed no gap sentence',
+          rootCause: 'The fold printed an empty list where the record had none.',
+          waste: {
+            kind: 'impact',
+            impact: 'A workspace with no recorded runs read as a workspace that ran nothing.',
+            basis: 'Medium: the reader is misled about state, no irreversible action follows.'
+          },
+          proposal: {
+            targetPath: 'orca/src/renderer/src/components/task-workbench/TaskWorkbenchHistory.tsx',
+            changeSummary: 'Print the record’s own gap sentence in the fold.',
+            verificationMetric: 'fixtures rendering the empty-fold sentence'
+          },
+          evidencePointers: ['codex · sess-b7d2 · 12–30 · 8a41c07d']
+        }
+      ]
+    }
+  ],
+  noneReasons: [],
+  skippedLines: [],
+  tailIncomplete: false
+}
+
+const RETROSPECTIVE_NOT_RUN: TaskWorkbenchRetrospectiveView = {
+  state: 'unknown',
+  answer: 'unknown (no retrospective report registered for issue:412)',
+  rows: [],
+  noneReasons: [],
+  skippedLines: [],
+  tailIncomplete: false
+}
+
+const RETROSPECTIVE_UNVERIFIED: TaskWorkbenchRetrospectiveView = {
+  state: 'unverified',
+  answer: 'unverified (report_sha256_mismatch)',
+  rows: [
+    {
+      key: 'line:3',
+      state: 'mismatch',
+      generatedAt: '2026-11-30T21:40:00Z',
+      recordedAt: '2026-11-30T21:42:00Z',
+      attempt: 'issue-412-attempt-1',
+      verdict: null,
+      findingsCount: null,
+      highestSeverity: null,
+      gapsCount: null,
+      gaps: [],
+      reasons: ['report_sha256_mismatch'],
+      findings: []
+    }
+  ],
+  noneReasons: [],
+  skippedLines: [],
+  tailIncomplete: false
+}
 
 export type TaskWorkbenchFixture = {
   view: TaskWorkbenchView
@@ -307,7 +406,9 @@ export const TASK_WORKBENCH_FIXTURES = {
     summary: 'A finished DELIVER session makes the entry reopen its terminal instead of launching.',
     view: tracked('Add login auth', WS_LOGIN, 'open', {
       agents: [
-        row('f13-1', 'claude', 'done', 'Deliver the workspace', rollup(144_000), { conversationName: 'DELIVER' })
+        row('f13-1', 'claude', 'done', 'Deliver the workspace', rollup(144_000), {
+          conversationName: 'DELIVER'
+        })
       ],
       spend: availableSpend(144_000, 0.36, [providerSpend('claude', 144_000, 0.36)])
     })
@@ -315,7 +416,8 @@ export const TASK_WORKBENCH_FIXTURES = {
 
   f14_zero_delivery_evidence: {
     label: 'F14 · zero delivery evidence',
-    summary: 'Evidence was read and found zero commits and no pull request, without inventing a claim.',
+    summary:
+      'Evidence was read and found zero commits and no pull request, without inventing a claim.',
     view: tracked('Add login auth', WS_LOGIN, 'open', {
       agents: [],
       spend: { kind: 'unavailable', reason: 'no_matching_session' },
@@ -336,6 +438,60 @@ export const TASK_WORKBENCH_FIXTURES = {
     label: 'F16 · delivered, then archived',
     summary: 'An archived workspace keeps its delivery facts and loses only the entry.',
     view: deliveredView({ archived: true })
+  },
+
+  // §7.14: the retrospective face. The three absences are separate fixtures on
+  // purpose — a single "has a report" case would let `unknown` and `unverified`
+  // borrow the archived layout.
+  r1_retrospective_archived: {
+    label: 'R1 · retrospective archived',
+    summary:
+      'One attempt reads back at its digest: partial with 2 gaps, a timed finding and an untimed coverage one.',
+    view: tracked(
+      'Add login auth',
+      WS_LOGIN,
+      'open',
+      {
+        agents: [],
+        spend: { kind: 'unavailable', reason: 'no_matching_session' },
+        retrospective: RETROSPECTIVE_ARCHIVED
+      },
+      412
+    )
+  },
+
+  r2_retrospective_not_run: {
+    label: 'R2 · retrospective never run',
+    summary:
+      'Nothing was ever declared for this issue: 未运行, which must not read as "no problems found".',
+    view: tracked(
+      'Add login auth',
+      WS_LOGIN,
+      'open',
+      {
+        agents: [],
+        spend: { kind: 'unavailable', reason: 'no_matching_session' },
+        retrospective: RETROSPECTIVE_NOT_RUN
+      },
+      412
+    )
+  },
+
+  r3_retrospective_unverified: {
+    label: 'R3 · retrospective unverified',
+    summary:
+      'The index row exists but its bytes changed: 未核验 plus the recorded identity, no report body.',
+    view: tracked(
+      'Add login auth',
+      WS_LOGIN,
+      'open',
+      {
+        agents: [],
+        spend: { kind: 'unavailable', reason: 'no_matching_session' },
+        retrospective: RETROSPECTIVE_UNVERIFIED
+      },
+      412
+    )
   }
 } satisfies Record<string, TaskWorkbenchFixture>
 
