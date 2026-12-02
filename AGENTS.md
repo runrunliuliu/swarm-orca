@@ -21,11 +21,12 @@ deployment; publishing, switching the pointer and relinking skills are deploy ac
 
 | Path | Origin | How to treat it |
 | --- | --- | --- |
-| `orca/` | Reviewed snapshot of upstream `v1.4.219` (see `orca/upstream.json`, `orca/UPSTREAM.md`) | Upstream code and its own `orca/AGENTS.md`. Change it only for a narrow, tested fix; do not reformat, rename, or restyle it, and do not carry private configuration into it. |
+| `orca/` | Reviewed snapshot of upstream `v1.4.219`, **permanently forked** (see `orca/upstream.json`, `orca/UPSTREAM.md`) | Upstream code and its own `orca/AGENTS.md`. New upstream versions are no longer merged (desktop auto-update was removed for that reason, #127), so the work here is ordinary reviewed development: still do not reformat, rename, or restyle unrelated code, and do not carry private configuration into it. |
 | `swarm/` | This project's orchestration code, docs, skills | Normal development area. Python here is standard-library only. |
 
-When a change spans both layers, keep the upstream diff minimal and put the reasoning in the
-commit message: it has to survive the next upstream upgrade.
+When a change spans both layers, put the reasoning in the commit message. There is no upstream
+upgrade left to survive, but a later reader still has to reconstruct why the two layers changed
+together.
 
 `swarm/AGENTS.md` is the same kind of guidance written for the `swarm/` layer alone. Read it when
 working inside `swarm/`, and keep it true in both places: the publisher copies it to the artifact's

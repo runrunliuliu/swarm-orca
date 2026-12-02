@@ -26,7 +26,7 @@ import { inspectProcessLiveness, mergeProcessLivenessVerdict } from './daemon-pr
 
 /**
  * Relocate the terminal daemon's process image out of the app install dir into LOCAL userData so it
- * survives Windows auto-updates: the NSIS installer deletes the old install and force-kills every process
+ * survives a Windows upgrade: the NSIS installer deletes the old install and force-kills every process
  * imaged under it, which would otherwise kill the daemon and its live terminals. The relocated exe is a
  * run-as-node Orca.exe copy (not node.exe) so there's no console flash and asar still resolves. Fail-open:
  * any failure returns null and the caller forks the install-dir host (pre-relocation behavior).

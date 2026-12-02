@@ -10,17 +10,13 @@ const CHECKPOINT_ERROR_PREFIX = 'Renderer shutdown checkpoint was not completed:
 // has no producer — STA-5668 follow-up). It is just a deterministic snapshot-build failure.
 const CORRUPT_HISTORY_ENTRY = { url: null, title: 'corrupt persisted history', lastVisitedAt: 0 }
 
-test('recovers update install from a corrupt clean session but preserves dirty drafts', async ({
+// Why the restart path rather than an update install: this fork has no app updater, and
+// `app.restart` is the surviving caller of the same renderer checkpoint. A snapshot-build
+// failure must still block the restart and name its cause instead of tearing the window down.
+test('blocks an app restart on a corrupt clean session but preserves dirty drafts', async ({
   orcaPage,
   testRepoPath
 }) => {
-  const fallbackLogs: string[] = []
-  orcaPage.on('console', (message) => {
-    if (message.text().includes('Full renderer session snapshot failed; using durable session')) {
-      fallbackLogs.push(message.text())
-    }
-  })
-
   const dirtyResult = await orcaPage.evaluate(
     async ({ filePath, worktreeId, corruptEntry }) => {
       const store = window.__store
@@ -41,7 +37,7 @@ test('recovers update install from a corrupt clean session but preserves dirty d
       state.markFileDirty(fileId, true)
 
       try {
-        await window.api.updater.quitAndInstall()
+        await window.api.app.restart()
         return null
       } catch (error) {
         return String((error as Error)?.message ?? error)
@@ -62,25 +58,4 @@ test('recovers update install from a corrupt clean session but preserves dirty d
   // Pin the cause to the corrupt row, not just any named failure; only the member name
   // survives V8 rewording of "Cannot read properties of null".
   expect(dirtyResult).toContain('toLowerCase')
-
-  const cleanResult = await orcaPage.evaluate(async (corruptEntry) => {
-    const store = window.__store
-    if (!store) {
-      throw new Error('window.__store is not available')
-    }
-    const state = store.getState()
-    const originalHistory = state.browserUrlHistory
-    state.browserUrlHistory = [corruptEntry] as unknown as typeof state.browserUrlHistory
-    try {
-      await window.api.updater.quitAndInstall()
-      return 'continued'
-    } catch (error) {
-      return String((error as Error)?.message ?? error)
-    } finally {
-      state.browserUrlHistory = originalHistory
-    }
-  }, CORRUPT_HISTORY_ENTRY)
-
-  expect(cleanResult).toBe('continued')
-  expect(fallbackLogs).toHaveLength(1)
 })

@@ -38,19 +38,15 @@ describe('electron-builder dev-channel identity', () => {
     const config = loadConfigWithEnv({})
 
     expect(config.win.signtoolOptions.publisherName).toBe('SignPath Foundation')
-    expect(config.win.verifyUpdateCodeSignature).toBeUndefined()
     expect(config.publish.repo).toBe('orca')
     expect(config.publish.releaseType).toBe('draft')
   })
 
-  // The whole point of the change: an unsigned build that advertised a
-  // publisherName would Authenticode-verify — and reject — every installer it
-  // ever downloaded, including its own way back to stable.
-  it('drops the publisherName and disables update signature checks on Windows dev builds', () => {
+  // Why: an unsigned build must not stamp an identity it does not have.
+  it('drops the publisherName on Windows dev builds', () => {
     const config = loadConfigWithEnv(WIN_ADHOC_ENV)
 
     expect(config.win.signtoolOptions?.publisherName).toBeUndefined()
-    expect(config.win.verifyUpdateCodeSignature).toBe(false)
   })
 
   it.each([
@@ -90,7 +86,7 @@ describe('collectDevChannelPackagingProblems', () => {
   const goodWinConfig = {
     publish: { repo: 'orca-adhoc', releaseType: 'prerelease' },
     extraMetadata: { version: '1.4.178-adhoc.20260819010203' },
-    win: { verifyUpdateCodeSignature: false }
+    win: {}
   }
   const env = { ORCA_ADHOC_BUILD_VERSION: '1.4.178-adhoc.20260819010203' }
 
@@ -130,7 +126,6 @@ describe('collectDevChannelPackagingProblems', () => {
       env
     })
 
-    expect(problems.join('\n')).toContain('verifyUpdateCodeSignature must be false')
     expect(problems.join('\n')).toContain('publisherName is set to "SignPath Foundation"')
   })
 

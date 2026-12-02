@@ -7,18 +7,20 @@ Settings are grouped into panes. Everything here is searchable with `Cmd-,` then
 ## General
 
 - **Orca CLI** — register the bundled command-line tool for shells and agents.
-- **Updates** — check for and install updates. Modifier clicks on **Check for Updates**:
+- **Remote Orca Servers** — check and update paired Orca servers from this client. Modifier clicks on **Check for Server Updates** reach the prerelease channels:
 
-| Modifier                                               | Effect                                                                                                                                         |
-| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Shift+click**                                        | Include the latest **RC** prerelease                                                                                                           |
-| **Cmd+click** (macOS) / **Ctrl+click** (Windows/Linux) | Latest **perf**-tagged prerelease                                                                                                              |
-| **Option+click** (macOS only)                          | Pick a **validated local macOS build** (compatibility-checked). Failures surface as “Could Not Use Local Build” with **Choose Another Build**. |
+| Modifier                                               | Effect                               |
+| ------------------------------------------------------ | ------------------------------------ |
+| **Shift+click**                                        | Include the latest **RC** prerelease |
+| **Cmd+click** (macOS) / **Ctrl+click** (Windows/Linux) | Latest **perf**-tagged prerelease    |
 
 - **Open in menu** — choose apps on the worktree **Open in** menu. VS Code / Insiders enable **Remote SSH** open for SSH worktrees; other editors remain local-path only.
 - **UI zoom** — per-install UI scale.
 - **Default new-worktree name** — custom prefix or marine creatures.
 - **Editor Word Wrap** — default wrap for file editors (on by default). Toggle from a file tab's **⋯** menu or `Alt+Z`. Separate from **Diff Word Wrap**.
+
+There is no update section: Orca does not update itself. See [Updates](/docs/install#updates) for
+how to move to a newer release.
 
 ## Appearance
 
@@ -98,7 +100,6 @@ Settings are grouped into panes. Everything here is searchable with `Cmd-,` then
 - Agent-finished: system, sound, chip.
 - Custom desktop notification sound per category.
 - PR check failures.
-- Update available.
 
 ## Voice
 
