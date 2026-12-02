@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { hashCanonical } from '../rpc/orchestration-mutation-receipt'
+import { BOARD_CONFIG_QUOTAS, boardConfigHashOf, type BoardConfig } from './board-config'
 import {
   objectiveHashOf,
   readGrantForRun,
+  readStartGrant,
   startGrantBindingSchema,
   startGrantRevocationSchema,
   startGrantSchema,
+  startGrantSubmittedSchema,
   type StartGrant
 } from './start-grant-policy'
 
@@ -38,6 +41,24 @@ function valid(overrides: Record<string, unknown> = {}): Record<string, unknown>
     executionAuthorized: false,
     ...overrides
   }
+}
+
+function boardConfig(overrides: Partial<BoardConfig> = {}): BoardConfig {
+  return {
+    schemaVersion: 1,
+    boardEnabled: true,
+    membershipPolicy: 'fixed_roster_v1',
+    quotas: { ...BOARD_CONFIG_QUOTAS },
+    ...overrides
+  }
+}
+
+/** A grant that carries the approval's Board configuration, as §4.1 spells it. */
+function withBoard(
+  config: BoardConfig = boardConfig(),
+  hash: string = boardConfigHashOf(config)
+): Record<string, unknown> {
+  return valid({ boardConfig: config, boardConfigHash: hash })
 }
 
 function issuePaths(input: Record<string, unknown>): string[] {
@@ -204,6 +225,74 @@ describe('start grant record', () => {
       readGrantForRun(fake as never, 'run_1')
     } catch (error) {
       expect(error).toMatchObject({ code: 'start_grant_invalid_record' })
+    }
+  })
+
+  it('keeps a grant minted before the Board extension readable', () => {
+    // §4.3: the fields are optional precisely so historical grants do not become unreadable records.
+    const parsed = startGrantSchema.parse(valid())
+    expect(parsed.boardConfig).toBeUndefined()
+    expect(parsed.boardConfigHash).toBeUndefined()
+    expect(Object.keys(parsed)).not.toContain('boardConfig')
+  })
+
+  it('accepts an approved Board configuration and its hash as one pair', () => {
+    const parsed = startGrantSchema.parse(withBoard())
+    expect(parsed.boardConfig).toEqual(boardConfig())
+    expect(parsed.boardConfigHash).toBe(boardConfigHashOf(boardConfig()))
+    // An explicit null is the spelling of absence, so a shown record can be resubmitted unchanged.
+    const nulled = startGrantSchema.parse(valid({ boardConfig: null, boardConfigHash: null }))
+    expect(nulled.boardConfig ?? null).toBeNull()
+  })
+
+  it('refuses a one-sided Board pair as a field issue, not as a silent downgrade', () => {
+    expect(rejectedAt(valid({ boardConfig: boardConfig() }), 'boardConfigHash')).toBe(true)
+    expect(rejectedAt(valid({ boardConfigHash: boardConfigHashOf(boardConfig()) }), 'boardConfig')).toBe(
+      true
+    )
+    // The submitted shape is what a client sends; the complete parse is where the pair is checked.
+    const submitted = startGrantSubmittedSchema
+    expect(submitted.safeParse(valid({ boardConfig: boardConfig() })).success).toBe(true)
+    expect(
+      startGrantSchema.safeParse({ ...submitted.parse(valid({ boardConfig: boardConfig() })), minter })
+        .success
+    ).toBe(false)
+  })
+
+  it('refuses a Board hash that is not the hash of its own configuration', () => {
+    const wrong = boardConfigHashOf(boardConfig({ boardEnabled: false }))
+    expect(rejectedAt(withBoard(boardConfig(), wrong), 'boardConfigHash')).toBe(true)
+    expect(issuePaths(withBoard())).toEqual([])
+  })
+
+  it('refuses a Board configuration that a client completed with its own numbers', () => {
+    const quotas = { ...BOARD_CONFIG_QUOTAS, bodyMaxBytes: 65_536 }
+    expect(
+      rejectedAt(withBoard({ ...boardConfig(), quotas } as BoardConfig), 'boardConfig')
+    ).toBe(true)
+    expect(rejectedAt(withBoard({ ...boardConfig(), schemaVersion: 2 } as never), 'boardConfig')).toBe(
+      true
+    )
+  })
+
+  it('reports a damaged Board pair on a stored record as the Board refusal', () => {
+    // The pair check lives in `startGrantSchema`, so a stored row is refused while it is parsed; §4.2
+    // names the Board code for it and keeps `start_grant_invalid_record` for the other damage.
+    const rows = new Map<string, unknown>([
+      [
+        'SELECT grant_id, receipt FROM start_grants WHERE grant_id = ?',
+        {
+          grant_id: '2f6f2b0e-3a4c-4b6f-9a9f-1f0f9c3f5d21',
+          receipt: JSON.stringify(valid({ boardConfig: boardConfig() }))
+        }
+      ]
+    ])
+    const fake = { db: { prepare: (sql: string) => ({ get: () => rows.get(sql) }) } }
+    try {
+      readStartGrant(fake as never, '2f6f2b0e-3a4c-4b6f-9a9f-1f0f9c3f5d21')
+      throw new Error('expected a refusal')
+    } catch (error) {
+      expect(error).toMatchObject({ code: 'start_grant_board_config_invalid' })
     }
   })
 

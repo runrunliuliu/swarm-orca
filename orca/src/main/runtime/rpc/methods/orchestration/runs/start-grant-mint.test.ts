@@ -2,9 +2,21 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { COORD, OPERATOR, strictCoordinatorHarness } from '../../../strict-coordinator-test-fixture'
 import { resultOf } from '../../../orchestration-session-caller-test-fixture'
 import { objectiveHashOf, type StartGrant } from '../../../../orchestration/start-grant-policy'
+import {
+  BOARD_CONFIG_QUOTAS,
+  boardConfigHashOf,
+  type BoardConfig
+} from '../../../../orchestration/board-config'
 
 const OBJECTIVE = 'review the parser, read only'
 const GRANT = '2f6f2b0e-3a4c-4b6f-9a9f-1f0f9c3f5d21'
+
+const BOARD_CONFIG: BoardConfig = {
+  schemaVersion: 1,
+  boardEnabled: true,
+  membershipPolicy: 'fixed_roster_v1',
+  quotas: { ...BOARD_CONFIG_QUOTAS }
+}
 
 type Harness = ReturnType<typeof strictCoordinatorHarness>
 
@@ -142,6 +154,37 @@ describe('start grant mint, show and revoke', () => {
       state: { valid: boolean; expired: boolean }
     }
     expect(shown.state).toMatchObject({ valid: false, expired: true })
+  })
+
+  it('shows an absent Board pair as null, so "not a peer grant" has one spelling', async () => {
+    resultOf(await mint())
+    const shown = resultOf(await show()) as {
+      grant: { boardConfig: unknown; boardConfigHash: unknown }
+    }
+    expect(shown.grant.boardConfig).toBeNull()
+    expect(shown.grant.boardConfigHash).toBeNull()
+  })
+
+  it('round-trips an approved Board configuration through mint and show', async () => {
+    resultOf(
+      await mint({
+        boardConfig: BOARD_CONFIG,
+        boardConfigHash: boardConfigHashOf(BOARD_CONFIG)
+      })
+    )
+    const shown = resultOf(await show()) as {
+      grant: { boardConfig: BoardConfig | null; boardConfigHash: string | null }
+    }
+    expect(shown.grant.boardConfig).toEqual(BOARD_CONFIG)
+    expect(shown.grant.boardConfigHash).toBe(boardConfigHashOf(BOARD_CONFIG))
+  })
+
+  it('refuses a submitted grant whose Board pair is one-sided', async () => {
+    expect(await mint({ boardConfig: BOARD_CONFIG })).toMatchObject({
+      ok: false,
+      error: { code: 'start_grant_invalid_record' }
+    })
+    expect(h.db.db.prepare('SELECT COUNT(*) AS n FROM start_grants').get()).toEqual({ n: 0 })
   })
 
   it('records one withdrawal, replays the same intent, and refuses a different one', async () => {

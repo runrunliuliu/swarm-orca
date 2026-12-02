@@ -6,7 +6,7 @@ import {
 } from '../../../../../../shared/rpc-contract/orchestration-runs-params'
 import { requireStrictTerminalCaller } from '../../../strict-coordinator-authority'
 import { hashCanonical } from '../../../orchestration-mutation-receipt'
-import { exposeRun } from './run-receipt'
+import { exposeRun, exposeRunWithBoard, runBoardReceiptOf } from './run-receipt'
 
 // A distinct verb makes new-client/old-server activation fail instead of stripping an optional flag.
 export const STRICT_RUN_CREATE_METHODS = [
@@ -62,7 +62,9 @@ export const STRICT_RUN_CREATE_METHODS = [
         }
       }
       return {
-        run: exposeRun(run),
+        // The Board half of the receipt is read from the Run's own immutable configuration, which the
+        // create above just wrote in the same transaction.
+        run: exposeRunWithBoard(run, runBoardReceiptOf(db, run.id)),
         coordinatorPolicy: 'strict-v1' as const,
         effectsApplied: !replayed
       }
