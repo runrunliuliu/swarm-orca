@@ -4,7 +4,8 @@
 **P1c（版面收口：内容感知双列 / facts 通栏 / 历史去重）已评审并给出设计稿，未实现**（§7.13）；
 **P3（列表主轴）未开始**；**P4 的 `taskRecords` 数据面已落地**（issue #36，见 §8.10），
 动作层与 M2a 存储兼容验证未做；
-**§7.14（复盘报告面）的只读 IPC 已实现（issue #123），面组件、i18n 与 fixture 未实现；该面未新增 RPC**。
+**§7.14（复盘报告面）的只读 IPC 已由 issue #123 落地，面组件、六语 i18n 与 harness fixture 由
+issue #124 落地**（证据见 §7.14.7）；该面未新增 RPC。
 调研基线：本仓库的 `orca/` 层（upstream `v1.4.219` 快照，见 `orca/upstream.json`、`orca/UPSTREAM.md`）。
 文中 `orca/...` 路径均相对本仓库根目录。
 核对日：2026-11-26（新增 §7.13 版面评审与设计稿；上一次 2026-11-18 重核 P1a/P1b/真实 `Orca` tab 与
@@ -1493,7 +1494,7 @@ true` 但 `status: null`（这个 host 上 Trae 不发布 turn 状态）。
 - 设计稿是 HTML/CSS 渲染，不经过 live store / selector / RPC / 持久化；它证明不了真实数据、真实 agent 或真机交互。
 - 实施后需要重新跑 `run.mjs --all` 并补一张生产组件渲染图（`impl-*`）；设计稿不能替代它。
 
-### 7.14 复盘报告面：把 `issue-retrospective` 的结果放进来（2026-12-01 设计稿；issue #123 已实现只读 IPC）
+### 7.14 复盘报告面：把 `issue-retrospective` 的结果放进来（2026-12-01 设计稿；只读 IPC 由 issue #123 落地，面组件、六语 i18n 与 harness fixture 由 issue #124 落地）
 
 `issue-retrospective` 已经能产出 `report.json` / `report.md`，并把每次尝试登记到
 `<archive root>/retrospective-index.jsonl`（设计见 [issue-retrospective](../issue-retrospective.md) §7.4）。
@@ -1547,11 +1548,12 @@ archive root 是私有部署配置，不是仓库内容：未配置时按 §7.5 
   `unreadable` 行不返回文档、gaps 与计数（不把改动后的字节当成新摘要）。
 - 唯一比 Python 窄的地方：行记录的 `path` 若解析到 archive root 之外，按 `unreadable`
   （`report_path_outside_root`）处理且不读该路径——`record()` 写不出这种行，状态词表不变。
-- 未落地（下一个 issue）：面组件、六语文案、`run.mjs --all` fixture、§7.14.3 那一行里的 `设置`
-  动作，以及本节 §7.14.6 列的 `task-workbench-retrospective.ts` 渲染层投影。当前 archive root 只有
-  部署环境变量这一个来源，`Settings` 里没有可写字段——`设置` 若要做，得先决定它写哪里。渲染层目前拿到的就是索引行 + 已验证的
+- 已由 issue #124 落地：面组件、六语文案、`run.mjs --all` 的三形态 fixture，以及本节 §7.14.6 列的
+  `task-workbench-retrospective.ts` 渲染层投影。渲染层拿到的就是索引行 + 已验证的
   `report.json`（`document`）与由它量出的 `completeness` / `findings`；字段到 UI 的映射（§7.14.4）
-  随面组件一起做，避免现在写一个没有消费方的纯函数。
+  由 `projectTaskWorkbenchRetrospective` 完成（issue #124）。仍未落地：§7.14.3 那一行里的 `设置`
+  动作——当前 archive root 只有部署环境变量这一个来源，`Settings` 里没有可写字段，`设置` 若要做，
+  得先决定它写哪里。
 - 已验证（issue #123）：`vitest` 定向 2 个文件 22 个用例（四态、`mismatch`、`unreadable`、坏行行号、
   torn tail、越界路径、只读性、未配置 = `disabled`）；`tsc` 的 node 与 web 两个 project 均 exit 0；
   `check:code-quality:changed` 0 新增告警。
@@ -1624,7 +1626,31 @@ proposal 是给人立项的建议，入口只能通向既有的授权流程，�
   而 `Orca` tab 目前只对 GitHub issue/PR 存在，本地任务与其它 tracker 看不到，这是既有边界。
 - **automation 的 `completed` 不等于报告 `archived`**：两层必须在界面上分开印，否则又是一个假状态
   （调度侧设计见 [issue-retrospective](../issue-retrospective.md) §9）。
-- 本节是“设计 + 代码基线核对”，**没有** fixture 渲染图或真机截图，证据层级低于 §7.4.5 / §7.13。
+- 本节原是“设计 + 代码基线核对”，**没有** fixture 渲染图或真机截图。issue #124 之后有了 fixture
+  渲染图：`ui/impl-20261202-retrospective-archived.png`、`ui/impl-20261202-retrospective-not-run.png`、
+  `ui/impl-20261202-retrospective-unverified.png`（fixture `r1_retrospective_archived` /
+  `r2_retrospective_not_run` / `r3_retrospective_unverified` · 1440×900，同名的
+  `task-workbench-<fixture>-1440x900.report.json` 是逐次期望表报告），由
+  `cd orca && DISPLAY=:97 ORCA_BACKGROUND_LAUNCH=1 node tests/tools/task-workbench-rendered/run.mjs --all`
+  产出（2026-12-02 独立重跑 30/30 通过）。它们证明渲染，**不**证明 live store / RPC / 交互，也没有真机
+  截图，证据层级仍低于 §7.4.5 / §7.13；详情展开与 finding 级字段由定向 vitest 钉住。
+- **issue #124 明确未做的两件事，记在这里以免被读成“已完成”**：
+  1. 设计表 §7.14.4 里 `token_usage_groups` / `summary_metrics` 两项**未投影、未渲染**（审查 NB-4）。
+     issue 正文第 3 条的闭集字段只列到 `evidence_pointers`，这两项属报告顶层的原样列出，不在本
+     issue 验收范围内，因此保持未做；它们不会以 `0` 或空行形式出现，而是根本不渲染。
+  2. `task-workbench-fixtures.ts` 与 `tests/tools/task-workbench-rendered/run.mjs` 的
+     `max-lines` 超限是**基线即存在**的既有违规（`oxlint --config .oxlintrc.json` 对交付后 HEAD 实测
+     446 / 1632 行，上限 300 / 600；基线 `a42809b8` 的副本按同一 `skipBlankLines`+`skipComments` 规则
+     是 305 / 1241，当时同样超限），本次**不修**：没有抬 `config/max-lines-baseline.txt`、
+     没有加 `eslint-disable`/`oxlint-disable`、也没有为凑行数拆分文件。只需知道这两条告警不是本次改动引入的。
+- **同批验收里的本地化实测状态**（免得只有一句“六语 i18n”被读成覆盖已核）：
+  `node config/scripts/verify-localization-catalogs.mjs` 与
+  `node config/scripts/verify-localization-extraction.mjs` 都是 **exit 0**（15407 处 key 引用通过；
+  13584 个 key，106 条动态默认值 / 1758 条未静态引用 / 54 条 inline default 差异均为报告项）；
+  `node config/scripts/audit-localization-coverage.mjs --check` 在 HEAD 上仍是 **exit 1**，offender 只有
+  `IncidentDetailDrawer.tsx:131`（`sha256:`）与 `IncidentGrayTables.tsx:186`（`exit`）两条，这两个文件
+  不在本 issue 的改动里（`git diff --stat a42809b8..HEAD` 为空），属既有红灯；没有把它们塞进 allowlist
+  来“洗干净”。
 
 ---
 

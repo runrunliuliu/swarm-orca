@@ -6,6 +6,7 @@ import { TaskWorkbenchFacts } from './TaskWorkbenchFacts'
 import { TaskWorkbenchHistory } from './TaskWorkbenchHistory'
 import { RecordSourceNotice } from './task-workbench-record-source-notice'
 import { TaskWorkbenchPendingAction } from './task-workbench-pending-action'
+import { TaskWorkbenchRetrospective } from './TaskWorkbenchRetrospective'
 import { TaskWorkbenchWorkspaces } from './TaskWorkbenchWorkspaces'
 import type { TaskWorkbenchLayout, TaskWorkbenchView } from './task-workbench-view'
 
@@ -19,10 +20,11 @@ import type { TaskWorkbenchLayout, TaskWorkbenchView } from './task-workbench-vi
  * the item detail, so the page's h1, its topbar and its meta line already said who
  * the task is. The second h1, the second identity line and the second
  * `Open workspace` button were pure repetition — and the button had no handler,
- * while the page header's same-shaped one does. What is left is four faces: the
- * (optional) empty state, the (optional) run-history strip, Workspaces, Agents
- * and the facts strip, 20px apart, each one surface. The screen's only filled
- * primary button is therefore the page header's.
+ * while the page header's same-shaped one does. What is left is five faces: the
+ * (optional) empty state, the (optional) run-history strip, Workspaces, Agents,
+ * the facts strip and — when the view carries one (§7.14.1) — the retrospective
+ * face, 20px apart, each one surface. The screen's only filled primary button is
+ * therefore the page header's.
  */
 
 export type TaskWorkbenchPanelProps = {
@@ -133,6 +135,12 @@ export function TaskWorkbenchPanel({ view, layout }: TaskWorkbenchPanelProps): R
             <TaskWorkbenchFacts view={view} layout={layout} />
           </div>
         )}
+
+        {/* The fifth face sits after the facts strip in both layouts, which is
+            also the narrow-window sacrifice order: it is last, and never folded
+            away (§7.14.1). It states its own facts even while history discovery
+            is pending, because it reads a different source. */}
+        <TaskWorkbenchRetrospective view={view} />
       </div>
     </section>
   )
