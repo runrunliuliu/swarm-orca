@@ -58,6 +58,10 @@ export const ORCHESTRATION_FEDERATION_LIFECYCLE_SETTLEMENT_RUNTIME_CAPABILITY =
   'orchestration.federation-lifecycle-settlement.v1' as const
 export const ORCHESTRATION_WORKER_STOP_VERDICT_RUNTIME_CAPABILITY =
   'orchestration.worker-stop-verdict.v1' as const
+// Why: a client that cannot negotiate this must not plan an unattended deadline stop; the
+// capability names the audited operator path only, never a guardian timer (issue #148).
+export const ORCHESTRATION_OPERATOR_RECOVERY_RUNTIME_CAPABILITY =
+  'orchestration.operator-recovery.v1' as const
 export const ORCHESTRATION_WORKER_LAUNCH_PREFERENCES_RUNTIME_CAPABILITY =
   'orchestration.worker-launch-preferences.v1' as const
 // Why: older worker-start schemas strip sparse directories before creation, so clients must
@@ -407,6 +411,7 @@ export const RUNTIME_CAPABILITIES = [
   TERMINAL_CREATE_SHELL_SELECTION_RUNTIME_CAPABILITY,
   // Read-only proof probe, not safe recovery or shared-profile activation.
   'orchestration.strict-caller-check.v1',
+  ORCHESTRATION_OPERATOR_RECOVERY_RUNTIME_CAPABILITY,
   SESSION_TAB_CLOSE_INTENT_RUNTIME_CAPABILITY,
   SESSION_TABS_AUTHORITATIVE_INVENTORY_RUNTIME_CAPABILITY,
   SESSION_TABS_SPLIT_GROUP_PLACEMENT_RUNTIME_CAPABILITY,
