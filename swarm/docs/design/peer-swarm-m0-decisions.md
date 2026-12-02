@@ -638,3 +638,68 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
   所以 `orchestration.board.v1` 目前只声明后端方法已接线，可被 CLI 与 UI 引用不等于它们存在。
 - **落点**：`orca/docs/reference/native-board.md`（对外参考文档的「Evidence status」一节列明同一结论与
   已知缺口）；本 Run 的 `reports/t1-config.md`、`t2-store.md`、`t4-rpc.md`、`t7-docs.md`。
+
+### 14.7 计数行的强制边界：冻结半区由 trigger 保护，计数器可写，删除不受保护
+
+- **冻结原文**：§3.2 表——`orchestration_boards` 的 immutable quotas / counters 行、"Counter updates and
+  inserts share a transaction"、"Board counters/closed state are the only mutable rows"；§3.1「启用后的
+  Board 在创建时固定 membership policy 与 quotas，trial 期间不可切换」。
+- **澄清**（review P1-1，fix `1ad6ced7`）：v45 的 `orchestration_boards` 现在有
+  `trg_orchestration_boards_immutable`（`BEFORE UPDATE`）：`run_id`、`created_at`、十四个配额列、以及
+  「已经设置的 `closed_at`」不可改；计数器、`revision` 与两条序列列必须保持可写（每次 append 都移动它们），
+  关闭仍是单向。**删除仍不被 schema 阻止**（没有 DELETE trigger）。准入侧不再信任未校验的行：
+  `assertBoardEnabled` 先走 `readRunBoardConfig`（receipt 重解析、`config_hash` 重算、十四列逐列比对），
+  所以「计数行缺失 / 配额列漂移 / receipt 被截断」是**记录级拒绝** `start_grant_board_config_invalid`，
+  既不是 `board_disabled`，也绝不被当作 Board-OFF 放行。这条替换了旧口径「配额列只靠读回、没有 trigger」。
+- **落点**：`orca/src/main/runtime/orchestration/db/schema/board-schema.ts`（trigger 与其注释）、
+  `db/board/board-admin-state.ts`（`assertBoardEnabled` 三种互不重叠的结果）、
+  `db/board/run-board-config.ts`（校验读回）。测试：`db/board/board-store.test.ts`（配额列 UPDATE、重新
+  打开、损坏配置三类拒绝，且计数器 UPDATE 仍可行）、`db/board/run-board-config.test.ts`（漂移用例改为
+  以 re-INSERT 制造状态，因为 UPDATE 已被 trigger 拒绝，断言不变）。
+
+### 14.8 §3.2「`orchestration_boards` 只在启用时创建」的读取口径
+
+- **冻结原文**：§3.2 表第一行——「Created only for enabled Runs; close is one-way.」
+- **澄清**（review P2-1，按「改记录、不改代码」的决定）：实现是**每个「已配置」的 Run 一行**——grant 带
+  `boardConfig` 时（含 `boardEnabled:false` 的 Peer Run）`writeRunBoardConfig` 同时写 receipt 行与计数行，
+  因此「是否启用」是 **receipt 的属性**，不是计数行存在与否。理由：只有一个写者
+  （`writeRunBoardConfig`）与一个读者（`readRunBoardConfig`），若按 `boardEnabled` 决定是否写计数行，就会
+  出现「有 receipt、无计数行」的第三种状态，读者必须同时接受它，等于把一条不变量拆成两条；保持一行则
+  「配置存在」与「配额存在」始终是同一事实。**后果（给 D3/D6 的计数口径）**：任何「Board-OFF 运行数」
+  必须读 receipt 的 `boardEnabled`，不能把 `SELECT COUNT(*) FROM orchestration_boards` 当成「启用的
+  Board 数」；D2 不因此改代码，本记录据此把 §3.2 的这句话读作「一行 / 每个已配置 Run」。
+- **落点**：`db/board/run-board-config.ts`（唯一写者，两行同写）、`db/board/board-admin-state.ts`（用
+  receipt 的 `boardEnabled` 判定启用）。测试：`db/board/board-grant-integration.test.ts`（Board-ON 准入
+  `seq 1`、Board-OFF 拒绝 `board_disabled`）、`db/runs/run-create-board-config.test.ts`。
+
+### 14.9 两处精度说明（§4.2 的码名与校验次序）
+
+- **冻结原文**：§4.2 第 3 项——「已绑定时的重放判定 = 同 caller authority **且** 同 board 配置；任一
+  不同仍按 `start_grant_already_bound` 拒绝」；§4.2 第 1 项把 pair 的形状/哈希校验列为插入的两步之一。
+- **澄清 (a)（review P3-4）**：实现里 caller 相同、配置不同时返回 `start_grant_board_config_mismatch`
+  （`run-create.ts` 的 `admitStartGrant`）。两者属同一拒绝类（都不写、都不返回旧 Run），但客户端是按
+  **code** 分支的，所以以 code 为准：caller 不同 = `start_grant_already_bound`；caller 相同而配置不同 =
+  `start_grant_board_config_mismatch`。本项据此修正第 3 项的口径，不回改代码。
+- **澄清 (b)（review P3-5）**：pair 的校验实际上可能排在「存在/撤销/过期/objective」之前，因为
+  `readStartGrant` 对整条记录严格解析：一个「已过期且配置损坏」的 grant 报
+  `start_grant_board_config_invalid`，而不是 `expired`。三种结果都是拒绝、都不写、都不产生 Run，只是 code
+  的先后不同；`run-create.ts` 仍保留 §4.2 顺序中的第二次独立读取。
+- **落点**：`orca/src/main/runtime/orchestration/db/runs/run-create.ts`、
+  `orca/src/main/runtime/orchestration/start-grant-policy.ts`、
+  `orca/src/main/runtime/orchestration/board-config.ts`；测试 `db/runs/run-create-board-config.test.ts`、
+  `orchestration/start-grant-policy.test.ts`。
+
+### 14.10 列级 v45 损坏：检测得到，不就地修复
+
+- **冻结原文**：`f1ec1e6c` 的 schema 注释/交接——「版本倾斜探测学会 v45 的列，使部分写入的数据库重放迁移
+  链，而不是自称 v45」。
+- **澄清**（review P3-11）：该说法成立但**不充分**。按表探测（`VERSIONED_POST_V6_COLUMNS` 每表一列）确实
+  让迁移链重放，但 v45 的每条语句都是 `CREATE … IF NOT EXISTS`，对已存在的表是空操作，所以**缺一列**的
+  状态在重放后依然缺列（实测：删掉 `orchestration_board_configs.receipt` 后重开，戳仍是 45，
+  `SELECT receipt` 仍报 `no such column`）。崩溃不会产生这种状态（尾段在一个事务里），构建/DDL 不一致
+  会——正是探测列表当初为 v34 存在的那类情形。因此口径冻结为「**检测得到、不就地修复**」：恢复手段是重建
+  快照（re-snapshot），不是指望重放补齐；也**不**授权给冻结 schema 加 `ALTER TABLE` 路径。
+- **落点**：`orca/src/main/runtime/orchestration/db/schema/board-schema.ts` 头部注释、
+  `db/schema/migrate.ts` 的 P3-10 注记（resume 路径在 `db/orchestration-db.ts` 直接返回、不读
+  `user_version`，因此可能报裸 `no such table` 而不是结构化拒绝）；测试
+  `db/board/board-migration.test.ts`、`orchestration/orchestration-version-skew-migration.test.ts`。
