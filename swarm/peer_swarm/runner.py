@@ -44,6 +44,7 @@ _CREDENTIAL_NAME = re.compile(
     r"CONDA_|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|LD_PRELOAD|LD_LIBRARY_PATH)",
     re.IGNORECASE)
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
+_RESERVED_ENV = ("PATH", "HOME", "TMPDIR", "TMP", "TEMP")
 
 
 def is_credential_name(name):
@@ -74,6 +75,11 @@ def sanitize_environment(base, *, home, temp, threads, extra=None):
         if is_credential_name(name):
             refuse("evaluator_adapter_config_invalid", field="environment", name=name,
                    reason="credential_shaped_name_refused")
+        if name in _RESERVED_ENV:
+            # The sandbox pins these to its own directories; an adapter value must not redirect
+            # HOME/TMP/PATH away from the reconstructed sandbox.
+            refuse("evaluator_adapter_config_invalid", field="environment", name=name,
+                   reason="reserved_name")
         if not isinstance(value, str) or "\x00" in value or len(value) > 1024:
             refuse("evaluator_adapter_config_invalid", field="environment", name=name)
         environment[name] = value
@@ -217,7 +223,8 @@ def isolation_declaration(tier="tier1-cooperative"):
         "network": "not restricted",
         "disk": "not quota-bounded; only captured output is bounded",
         "nonClaims": [
-            "same-UID candidates can read sibling paths, the evaluator store and the service env",
+            "same-UID candidates can read and write sibling paths, the evaluator store and the "
+            "service env",
             "cpuAffinity is not exclusive physical-core allocation",
             "no filesystem, process or network policy is enforced",
             "Tier 2 claims require a real executor and are not available from this config",

@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import stat
 from pathlib import Path
 
 from coordinator_io import canonical, digest
@@ -47,18 +48,37 @@ def expand(argv, *, repo, output, home, temp):
 
 
 def read_metrics(output_dir, name="metrics.json", *, limit=65536):
-    """Read the harness result document from the sandbox output directory, safely."""
+    """Read the harness result document from the sandbox output directory, safely.
+
+    The candidate controls the output directory, so the path may be a FIFO or another special file
+    by the time the trusted process reads it. `O_NONBLOCK` keeps the open from blocking, and the
+    regular-file check runs before any read, so a candidate cannot wedge the evaluator in `read`.
+    """
     if not isinstance(name, str) or "/" in name or name.startswith("."):
         refuse("evaluator_adapter_config_invalid", field="metricsFile")
     target = Path(output_dir) / name
     try:
-        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return None, "metrics_missing"
     except OSError:
         return None, "metrics_unreadable"
     try:
-        raw = os.read(fd, limit + 1)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None, "metrics_not_regular"
+        if info.st_size > limit:
+            return None, "metrics_too_large"
+        chunks, remaining = [], info.st_size
+        while remaining:
+            chunk = os.read(fd, min(remaining, 1 << 16))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+    except OSError:
+        return None, "metrics_unreadable"
     finally:
         os.close(fd)
     if len(raw) > limit:
@@ -100,6 +120,10 @@ class Adapter:
     def parse(self, *, process, output_dir):
         """Return `{success, score, metric, reason, details}` or `{error}` for unreadable output."""
         raise NotImplementedError("adapter.parse")
+
+    def classify(self, *, process, output_dir):
+        """Turn process evidence into a protocol outcome; `JsonMetricsAdapter` implements it."""
+        raise NotImplementedError("adapter.classify")
 
     def config_hash(self, value):
         return digest(canonical(self.validate(value)))

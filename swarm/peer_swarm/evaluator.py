@@ -33,6 +33,7 @@ import re
 import secrets
 import shutil
 import stat
+import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -76,6 +77,8 @@ def _private_root(value):
     target = Path(os.fspath(value))
     if not target.is_absolute() or not target.exists():
         refuse("evaluator_root_invalid", reason="existing_absolute_directory_required")
+    if target.is_symlink():
+        refuse("evaluator_root_insecure", reason="symlink_not_allowed")
     target = target.resolve(strict=True)
     info = target.stat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
@@ -103,6 +106,11 @@ class Evaluator:
     def __init__(self, root, *, config, adapter, clock=time.time):
         self.root = _private_root(root)
         self.config = config_module.validate(config)
+        if self.config["cpuAffinity"] is not None:
+            unavailable = sorted(set(self.config["cpuAffinity"]) - set(os.sched_getaffinity(0)))
+            if unavailable:
+                refuse("evaluator_config_invalid", field="cpuAffinity",
+                       reason="cpu_not_available", unavailable=unavailable)
         self.adapter = adapter
         self._clock = clock
         described = adapter.describe()
@@ -235,7 +243,10 @@ class Evaluator:
         values = {}
         for entry in manifest:
             target = Path(directory) / entry["path"]
-            fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+            except OSError as error:
+                refuse("evaluator_store_corrupt", path=entry["path"], errno=error.errno)
             try:
                 info = os.fstat(fd)
                 if not stat.S_ISREG(info.st_mode):
@@ -357,13 +368,15 @@ class Evaluator:
         self._member(trial, run_id, member)
         request_id = _identifier(request["requestId"], "evaluator_request_invalid", "requestId")
 
-        cutoff_at = self._cutoff_for(trial, member)
-        if self._now() >= cutoff_at:
-            refuse("evaluator_cutoff_reached", cutoffAt=cutoff_at, memberId=member)
-
+        # A retry of an already-accepted request replays even after cutoff: the board contract is
+        # "same request/hash returns the same submission", and a replay admits no new work.
         previous = self._request_record(member, request_id)
         if previous is not None:
             return self._replay_request(trial, previous, request)
+
+        cutoff_at = self._cutoff_for(trial, member)
+        if self._now() >= cutoff_at:
+            refuse("evaluator_cutoff_reached", cutoffAt=cutoff_at, memberId=member)
 
         claims = request.get("claimed")
         if claims is not None:
@@ -377,8 +390,14 @@ class Evaluator:
             refuse("evaluator_candidate_hash_mismatch",
                    declared=request["candidateSha256"], computed=manifest_hash)
         baseline = self._baseline()
+        submitted = {item["path"]: item["raw"] for item in captures}
+        # A submission is a delta over the pinned baseline: only the named paths are replaced.
+        # Verify the same reconstructed tree `_evaluate` runs (baseline | submitted), so a
+        # multi-file baseline does not force a Worker to resubmit every unchanged file. A delta
+        # submission cannot express file removal; `deletableFiles` is not reachable through
+        # `submit` until the request carries a removal field.
         report = candidate.verify_edit_surface(
-            baseline, {item["path"]: item["raw"] for item in captures},
+            baseline, dict(baseline) | submitted,
             self.adapter.edit_surface(trial["baselineManifest"]))
 
         # Bound the admission before the immutable copy; enqueue only after the bytes and the
@@ -415,10 +434,20 @@ class Evaluator:
             request_path = self._request_record_path(member, request_id)
             request_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
             self.queue.push(member, submission_id)
-            _write_once(request_path,
-                        {"requestId": request_id, "memberId": member, "runId": run_id,
-                         "trialId": trial["trialId"], "submissionId": submission_id,
-                         "candidateSha256": manifest_hash, "acceptedAt": accepted_at})
+            created = _write_once(request_path,
+                                  {"requestId": request_id, "memberId": member, "runId": run_id,
+                                   "trialId": trial["trialId"], "submissionId": submission_id,
+                                   "candidateSha256": manifest_hash, "acceptedAt": accepted_at})
+            if not created:
+                # Lost a concurrent admission race for the same (member, requestId). Keep the first
+                # durable record, release this attempt's queue slot and stored copy, then replay it.
+                self.queue.discard(member, submission_id)
+                shutil.rmtree(directory, ignore_errors=True)
+                existing = self._request_record(member, request_id)
+                if existing is None:
+                    refuse("evaluator_submission_conflict", requestId=request_id,
+                           reason="request_record_race")
+                return self._replay_request(trial, existing, request)
         except Exception:
             self.queue.discard(member, submission_id)
             shutil.rmtree(directory, ignore_errors=True)
@@ -505,8 +534,8 @@ class Evaluator:
         record = self._submission(submission_id)
         if (record["trialId"] != trial["trialId"] or record["runId"] != run_id
                 or record["memberId"] != member):
-            # Same refusal for "belongs to another member" and "does not exist here": a Worker
-            # cannot probe another group's candidate ids.
+            # A known id that belongs to another member/run/trial is a member mismatch; a
+            # non-existent id is already `evaluator_submission_unknown` from `_submission`.
             refuse("evaluator_member_mismatch", reason="submission_not_visible_to_member")
         return record
 
@@ -530,7 +559,7 @@ class Evaluator:
                    "acceptedAt": record["acceptedAt"]}
             if result is not None:
                 row.update({"outcome": result["outcome"], "score": result["score"],
-                            "reason": result["reason"],
+                            "reason": self._public_reason(result),
                             "finishedAt": result["finishedAt"],
                             "eligible": self._eligible(result, cutoff_at)})
             submissions.append(row)
@@ -550,6 +579,14 @@ class Evaluator:
             return False
         return result["acceptedAt"] <= cutoff_at and result["finishedAt"] <= cutoff_at
 
+    @staticmethod
+    def _public_reason(result):
+        """Worker-facing reason. An `invalid` reason is the harness's own text and may name hidden
+        material, so it is replaced with a fixed label; the raw reason stays in the result record."""
+        if result["outcome"] == "invalid":
+            return "harness_reported_invalid"
+        return result["reason"]
+
     def result(self, *, trial_id, run_id, member_id, submission_id):
         trial = self._trial()
         _identifier(trial_id, "evaluator_trial_unknown", "trialId")
@@ -564,7 +601,7 @@ class Evaluator:
         return {"ok": True, "schemaVersion": PROTOCOL_VERSION,
                 "submissionId": submission_id, "state": "finished",
                 "outcome": result["outcome"], "score": result["score"],
-                "metric": result["metric"], "reason": result["reason"],
+                "metric": result["metric"], "reason": self._public_reason(result),
                 "acceptedAt": result["acceptedAt"], "finishedAt": result["finishedAt"],
                 "candidateSha256": result["candidateSha256"],
                 "eligible": self._eligible(result, cutoff_at)}
@@ -616,7 +653,7 @@ class Evaluator:
                 process = runner.run(argv, cwd=sandbox / "repo", env=environment,
                                      limits=self.config["limits"],
                                      affinity=self.config["cpuAffinity"])
-            except OSError as error:
+            except (OSError, subprocess.SubprocessError) as error:
                 process = {"refused": "harness_start_failed",
                            "error": type(error).__name__}
                 verdict = {"outcome": "error",
@@ -626,12 +663,10 @@ class Evaluator:
                     verdict = self.adapter.classify(process=process,
                                                     output_dir=sandbox / "output")
                 except Refusal as refusal:
-                    verdict = {"outcome": "error", "reason": f"adapter_{refusal.code}",
-                               "score": None}
+                    verdict = {"outcome": "error", "reason": refusal.code, "score": None}
         except Refusal as refusal:
             process = {"refused": refusal.code, "details": refusal.details}
-            verdict = {"outcome": "error", "reason": f"evaluator_{refusal.code}",
-                       "score": None}
+            verdict = {"outcome": "error", "reason": refusal.code, "score": None}
         except OSError as error:
             process = {"refused": "sandbox_failed", "error": type(error).__name__}
             verdict = {"outcome": "error", "reason": "evaluator_sandbox_failed",
@@ -677,6 +712,14 @@ class Evaluator:
             if record["state"] == "finished":
                 continue
             if record["state"] == "running":
+                existing = self._result(submission_id)
+                if existing is not None:
+                    # Crash window: the result was durable but the state marker was not updated.
+                    # Adopt the recorded outcome instead of overwriting it with `unknown`.
+                    self._set_state(submission_id, state="finished",
+                                    outcome=existing["outcome"], score=existing["score"],
+                                    finishedAt=existing["finishedAt"])
+                    continue
                 result = {
                     "schemaVersion": PROTOCOL_VERSION, "submissionId": submission_id,
                     "trialId": record["trialId"], "runId": record["runId"],

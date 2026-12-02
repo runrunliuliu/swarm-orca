@@ -8,6 +8,7 @@ marker fails here rather than leaving a silent gap.
 
 import json
 from pathlib import Path
+import re
 import unittest
 
 from peer_swarm import config as config_module
@@ -23,6 +24,9 @@ EXAMPLE = SWARM / "examples" / "peer-evaluator-config.example.json"
 ERROR_CODES = (
     "evaluator_schema_unsupported",
     "evaluator_request_invalid",
+    "evaluator_config_invalid",
+    "evaluator_config_missing_field",
+    "evaluator_config_unknown_field",
     "evaluator_trial_unknown",
     "evaluator_trial_conflict",
     "evaluator_member_mismatch",
@@ -33,6 +37,9 @@ ERROR_CODES = (
     "evaluator_edit_outside_surface",
     "evaluator_member_limit",
     "evaluator_queue_full",
+    "evaluator_queue_duplicate",
+    "evaluator_baseline_invalid",
+    "evaluator_baseline_unsafe",
     "evaluator_cutoff_reached",
     "evaluator_result_pending",
     "evaluator_selection_frozen",
@@ -70,6 +77,14 @@ class PublicEvaluatorDocsTests(unittest.TestCase):
         text = PROTOCOL_DOC.read_text(encoding="utf-8")
         for code in ERROR_CODES:
             self.assertIn(code, text)
+        # Derive the set from the source, so a newly raised code that the table omits fails here
+        # instead of drifting silently. `refuse("evaluator_...")` is a refusal code; reason strings
+        # such as `evaluator_restarted` are not matched because they are not `refuse` arguments.
+        raised = set()
+        pattern = re.compile(r'refuse\(\s*"(evaluator_[a-z_]+)"')
+        for source in (SWARM / "peer_swarm").rglob("*.py"):
+            raised.update(pattern.findall(source.read_text(encoding="utf-8")))
+        self.assertEqual(sorted(code for code in raised if code not in text), [])
         for marker in BOUNDARY_MARKERS:
             self.assertIn(marker, text)
         self.assertIn("Protocol version | `1`", text)
