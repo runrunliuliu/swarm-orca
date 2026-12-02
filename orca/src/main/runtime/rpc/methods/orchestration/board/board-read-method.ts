@@ -5,6 +5,7 @@ import type { BoardReadResponseDescriptor } from '../../../../orchestration/db/b
 import {
   boardAccessRef,
   boardReadResponse,
+  boardReceiptBindingBytes,
   replayedAccessRef,
   replayedBoardAccess
 } from './board-member-responses'
@@ -32,7 +33,7 @@ export const BOARD_READ_METHOD = defineMethod({
     const member = requireBoardMember(ctx, proof, params.run)
     const recordReceipt = requireBoardReceiptChannel(ctx, 'orchestration.boardRead')
 
-    const replayed = replayedBoardAccess(ctx, params.run, 'read')
+    const replayed = replayedBoardAccess(ctx, params.run, 'read', member.dispatchId)
     if (replayed && replayed.replay.operation === 'read') {
       return boardReadResponse(
         replayed.replay.post,
@@ -57,7 +58,8 @@ export const BOARD_READ_METHOD = defineMethod({
         query: { postId: post.postId },
         returnedIds: [post.postId],
         responseDescriptor,
-        responseBytes: Buffer.byteLength(JSON.stringify(post), 'utf8')
+        responseBytes: Buffer.byteLength(JSON.stringify(post), 'utf8'),
+        receiptBytes: boardReceiptBindingBytes(ctx)
       },
       recordReceipt
     )

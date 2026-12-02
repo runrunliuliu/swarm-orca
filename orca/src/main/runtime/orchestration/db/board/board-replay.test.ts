@@ -10,6 +10,7 @@ import {
   replayBoardAccess
 } from './board-store'
 import {
+  addBoardDispatch,
   boardRowCounts,
   createBoardTestRun,
   openMemoryBoardDatabase,
@@ -32,9 +33,20 @@ describe('Board replay from an access descriptor', () => {
     return db
   }
 
+  /** A Board Run plus the dispatch row every append now has to name (§3.2 Dispatch-in-Run). */
+  function boardRun(
+    database: OrchestrationDb,
+    objective?: string,
+    dispatchId = author.dispatchId
+  ): string {
+    const runId = createBoardTestRun(database, objective ? { objective } : {}).runId
+    addBoardDispatch(database, runId, dispatchId)
+    return runId
+  }
+
   it('rebuilds the original list page cursor, hasMore and high-water marks', () => {
     const database = open()
-    const runId = createBoardTestRun(database).runId
+    const runId = boardRun(database)
     for (const index of [1, 2, 3]) {
       appendBoardPost(database, { runId, author, title: `post ${index}`, body: `body ${index}` })
     }
@@ -73,7 +85,7 @@ describe('Board replay from an access descriptor', () => {
 
   it('rebuilds a read without re-running the query', () => {
     const database = open()
-    const runId = createBoardTestRun(database).runId
+    const runId = boardRun(database)
     const post = appendBoardPost(database, { runId, author, title: 'read me', body: 'the body' })
     const access = appendBoardAccess(database, {
       runId,
@@ -97,7 +109,8 @@ describe('Board replay from an access descriptor', () => {
 
   it('refuses an unknown or foreign access row explicitly instead of querying again', () => {
     const database = open()
-    const first = createBoardTestRun(database, { objective: 'first' }).runId
+    const first = boardRun(database, 'first')
+    // `second` exists only to be a foreign Run for the lookup: it needs a Board, not a member.
     const second = createBoardTestRun(database, { objective: 'second' }).runId
     const access = appendBoardAccess(database, {
       runId: first,
@@ -136,11 +149,12 @@ describe('Board replay from an access descriptor', () => {
 
   it('refuses a replay that references a post of another Run, never falling back to a fresh query', () => {
     const database = open()
-    const first = createBoardTestRun(database, { objective: 'first' }).runId
-    const second = createBoardTestRun(database, { objective: 'second' }).runId
+    const first = boardRun(database, 'first')
+    const foreignAuthor = { dispatchId: 'ctx_foreign', terminalId: 'term_foreign' }
+    const second = boardRun(database, 'second', foreignAuthor.dispatchId)
     const foreignPost = appendBoardPost(database, {
       runId: second,
-      author,
+      author: foreignAuthor,
       title: 'foreign',
       body: 'b'
     })
@@ -180,7 +194,7 @@ describe('Board replay from an access descriptor', () => {
 
   it('reauthorizes the closed state on replay', () => {
     const database = open()
-    const runId = createBoardTestRun(database).runId
+    const runId = boardRun(database)
     const post = appendBoardPost(database, { runId, author, title: 'before close', body: 'b' })
     const access = appendBoardAccess(database, {
       runId,

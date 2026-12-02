@@ -18,6 +18,12 @@ import { STRICT_COORDINATOR_SCHEMA_SQL } from './strict-coordinator-schema'
 import { STRICT_RETIREMENT_SCHEMA_SQL } from './strict-retirement-schema'
 
 // Why: CREATE TABLE IF NOT EXISTS won't alter existing DBs; migrate in a txn that bumps user_version only on success (atomic all-or-nothing).
+//
+// Known gap, not repaired here (review P3-10): the resume path in `orchestration-db.ts` returns before
+// this function and before the `BOARD_SCHEMA_SQL` exec, so a database restored at v44 by a v45 runtime
+// would answer a Board query with SQLite's raw `no such table` instead of a structured refusal. It is
+// reachable only through a same-version planned restart, and the fix belongs to the resume contract
+// (read `user_version` there), not to this tail.
 export function migrate(this: OrchestrationDb): void {
   const storedVersion = this.db.pragma('user_version', { simple: true }) as number
   const current = resolveOrchestrationMigrationStartVersion(this.db, storedVersion, SCHEMA_VERSION)
@@ -45,6 +51,14 @@ export function migrate(this: OrchestrationDb): void {
     migrateV42.call(this, current)
     this.db.exec(STRICT_COORDINATOR_SCHEMA_SQL)
     this.db.exec(STRICT_RETIREMENT_SCHEMA_SQL)
+    // Why BOTH here and in `orchestration-db.ts`: the two entry points cover different databases. This
+    // tail is the migration path — it runs only when the stored `user_version` is below
+    // `SCHEMA_VERSION` (or when the version-skew probe saw an incomplete post-v6 schema), inside the
+    // single migration transaction that writes the stamp last. `orchestration-db.ts` execs the same
+    // script on every non-resume open, which is the create path for a fresh database and the repair path
+    // for a stamp that already says 45. Both are idempotent (`CREATE … IF NOT EXISTS`), so running the
+    // script twice is a no-op; deleting either line leaves the other path able to open a database that is
+    // missing the tables (breaking the resume path, which returns before both and must not need them).
     this.db.exec(BOARD_SCHEMA_SQL)
     this.createMailboxDeliveryIndexesIfPossible()
     // Why: rebuild steps above RENAME the table, which SQLite refuses while a view names it.

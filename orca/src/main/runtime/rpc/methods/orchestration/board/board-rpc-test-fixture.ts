@@ -9,7 +9,6 @@ import {
   insertBoardDispatch,
   insertStrictCoordinator
 } from '../../../../orchestration/db/board/board-test-fixture'
-import type { BoardLimits } from '../../../../orchestration/db/board/board-types'
 import { COORD, OTHER, WORKER } from '../../../strict-coordinator-test-fixture'
 import type { strictCoordinatorHarness } from '../../../strict-coordinator-test-fixture'
 
@@ -18,8 +17,6 @@ export type BoardRpcHarness = ReturnType<typeof strictCoordinatorHarness>
 export type BoardRunOptions = {
   /** Pin the Coordinator, so the Run is a strict-v1 Run with the live-owner predicate. */
   strict?: boolean
-  /** Tighten individual frozen bounds for a refusal test. */
-  limits?: Partial<BoardLimits>
   /** Bind the Run to another terminal than COORD (for `board_owner_required`). */
   ownerHandle?: string
   /** Create the WORKER member Dispatch. Off for a Run the Worker must *not* be a member of. */
@@ -36,7 +33,9 @@ export type BoardRun = { runId: string; memberDispatchId: string }
  * the join between the two fixtures rather than a second implementation of either.
  */
 export function createBoardRun(h: BoardRpcHarness, options: BoardRunOptions = {}): BoardRun {
-  const created = createBoardTestRun(h.db, options.limits ? { limits: options.limits } : {})
+  // No quota override: admission verifies the record against the frozen numbers (P1-1), so a shrunk bound
+  // would be a damaged record rather than a differently-configured Board.
+  const created = createBoardTestRun(h.db)
   const owner = authorityOf(h, options.ownerHandle ?? COORD)
   h.db.db
     .prepare('UPDATE runs SET coordinator_handle = ?, coordinator_pane_key = ? WHERE id = ?')

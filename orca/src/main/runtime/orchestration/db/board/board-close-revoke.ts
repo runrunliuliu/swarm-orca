@@ -1,6 +1,6 @@
 // Run-owner mutations: append-only member revocation (§5.2) and one-way close (§5.5/§3.3).
 import { assertBoardEnabled, readBoardMemberRevocation } from './board-admin-state'
-import { requireAuthority, requireReason } from './board-admission'
+import { requireAuthority, requireDispatchInRun, requireReason } from './board-admission'
 import type {
   BoardAuthorityRef,
   BoardCloseResult,
@@ -28,6 +28,11 @@ export type BoardRevokeInput = {
  * The row alone is the fence: this does not look at Dispatch settlement and calls no stop/release
  * path, so it takes effect during stop grace. Repeating it for the same `(runId, dispatchId)` returns
  * the existing row and does not advance `revision` again.
+ *
+ * A new revocation must name a Dispatch of this Run (§3.2; checked in code because a `REFERENCES` on an
+ * existing column would need a table rebuild and the node driver runs with foreign keys off). Without
+ * it, a typo'd id would persist a permanent no-op fence and a cross-Run id would be accepted and fence
+ * nothing — both advance `revision` while fencing nobody (review P2-2).
  */
 export function revokeBoardMember(
   db: BoardDatabase,
@@ -45,6 +50,7 @@ export function revokeBoardMember(
       commitLifecycleWriteTransaction(db.db, transaction)
       return { revocation: existing, revision: state.board.revision, changed: false }
     }
+    requireDispatchInRun(db, input.runId, input.dispatchId)
     db.db
       .prepare(
         `INSERT INTO orchestration_board_member_revocations (

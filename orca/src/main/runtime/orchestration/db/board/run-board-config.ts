@@ -106,9 +106,7 @@ export function writeRunBoardConfig(
   const record = boardConfigSchema.parse(config)
   const configHash = boardConfigHashOf(record)
   const createdAt = new Date().toISOString()
-  db.db
-    .prepare(INSERT_CONFIG_SQL)
-    .run(runId, configHash, JSON.stringify(record), createdAt)
+  db.db.prepare(INSERT_CONFIG_SQL).run(runId, configHash, JSON.stringify(record), createdAt)
   db.db.prepare(INSERT_BOARD_SQL).run(runId, createdAt, ...quotaColumns(record.quotas))
   return { runId, config: record, configHash, createdAt }
 }
@@ -123,7 +121,9 @@ export function writeRunBoardConfig(
  */
 export function readRunBoardConfig(db: BoardDb, runId: string): RunBoardConfig | undefined {
   const row = db.db
-    .prepare('SELECT config_hash, receipt, created_at FROM orchestration_board_configs WHERE run_id = ?')
+    .prepare(
+      'SELECT config_hash, receipt, created_at FROM orchestration_board_configs WHERE run_id = ?'
+    )
     .get(runId)
   if (!row) {
     return undefined
@@ -152,13 +152,13 @@ export function readRunBoardConfig(db: BoardDb, runId: string): RunBoardConfig |
     return invalidRunBoardConfigRecord(runId, 'the Board row is missing')
   }
   // The receipt is the record, but quota accounting reads these columns, so a disagreement between
-  // them is a damaged record rather than "use whichever is convenient": the schema has no trigger on
-  // `orchestration_boards` (its counters must stay writable), so this read-back is the check that
-  // keeps the materialised numbers tied to the frozen configuration.
+  // them is a damaged record rather than "use whichever is convenient". `trg_orchestration_boards_immutable`
+  // now refuses an UPDATE of the frozen half (the counters stay writable), so a disagreement is only
+  // reachable through a writer that bypassed this module — an INSERT, or a pre-trigger database. This
+  // read-back is still the check that keeps the materialised numbers tied to the frozen configuration,
+  // and the store calls it on every admission (`assertBoardEnabled`).
   const expected = quotaColumns(parsed.data.quotas)
-  const drifted = QUOTA_COLUMN_NAMES.findIndex(
-    (column, index) => board[column] !== expected[index]
-  )
+  const drifted = QUOTA_COLUMN_NAMES.findIndex((column, index) => board[column] !== expected[index])
   if (drifted !== -1) {
     return invalidRunBoardConfigRecord(
       runId,

@@ -131,6 +131,8 @@ function mintBoardSnapshot(
       'SELECT MAX(revoked_at) AS max_revoked_at FROM orchestration_board_member_revocations WHERE run_id = ?'
     )
     .get(board.run_id) as { max_revoked_at: string | null } | undefined
+  // Why expose the timestamps: a snapshot is a public value (an export page), so it carries the same
+  // UTC-labelled instants as `boardCounts`/post metadata rather than SQLite's zone-less storage form.
   const descriptor: BoardSnapshotDescriptor = {
     schemaVersion: 1,
     runId: board.run_id,
@@ -138,8 +140,10 @@ function mintBoardSnapshot(
     filters,
     postHighWater: board.next_post_seq,
     accessHighWater: board.next_access_seq,
-    closedAt: board.closed_at,
-    maxRevokedAt: revocation?.max_revoked_at ?? null
+    closedAt: board.closed_at ? (exposeUtcTimestamp(board.closed_at) ?? board.closed_at) : null,
+    maxRevokedAt: revocation?.max_revoked_at
+      ? (exposeUtcTimestamp(revocation.max_revoked_at) ?? revocation.max_revoked_at)
+      : null
   }
   return { ...descriptor, ref: createBoardSnapshotRef(descriptor) }
 }

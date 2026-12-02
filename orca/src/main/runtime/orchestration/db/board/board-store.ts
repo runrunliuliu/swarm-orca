@@ -38,15 +38,28 @@
 // `recordReceipt?: (receipt: BoardMutationReceipt) => void`. It is invoked **inside** the write
 // transaction, after the Board rows are written and before `COMMIT`, so the caller can persist its
 // lightweight mutation receipt in the same transaction (atomically: either both survive or neither).
-// The receipt is a reference — id/seq/revision — never a body or a returned list (§5.3), which is what
-// keeps receipt storage inside the access budget. A recorder that throws rolls the whole write back,
-// including the sequence allocation; the store does not catch it. The recorder must therefore be
-// transaction-neutral (a plain INSERT): the store already holds the write lock.
+// The receipt is a reference — id/seq/revision — never a body or a returned list (§5.3). Its bytes, plus
+// the bytes of the binding the caller persists beside it (`appendBoardAccess`'s `receiptBytes`), are
+// added to the access storage budget, so the 64 MiB bound covers both halves of a read's audit trail.
+// A recorder that throws rolls the whole write back, including the sequence allocation; the store does
+// not catch it. The recorder must therefore be transaction-neutral (a plain INSERT): the store already
+// holds the write lock.
 //
 // ATOMICITY. All mutating exports open their own `BEGIN IMMEDIATE` (or a `SAVEPOINT` when the caller
-// already holds a transaction) and every refusal happens before any row is written, so a refusal leaves
-// zero rows. Reads that must be mutually consistent (a page plus its counts, a snapshot's high-water
-// marks) run in one read transaction, never as separate statements.
+// already holds a transaction). The Board's own checks — closed, revocation, Dispatch-in-Run, quota,
+// rate — run before this module writes anything, so they cannot leave a row behind. That is not the
+// whole statement: `recordReceipt` runs *after* the rows, inside the same transaction, so a recorder
+// that throws has already written them — what makes the refusal zero-row is the rollback that the
+// transaction wrapper performs, including the sequence allocation the write consumed. Reads that must be
+// mutually consistent (a page plus its counts, a snapshot's high-water marks) run in one read
+// transaction, never as separate statements.
+//
+// DISPATCH REFERENCES ARE VALIDATED IN CODE, NOT BY FOREIGN KEY (§3.2). A `REFERENCES` clause cannot be
+// added to an existing column without rebuilding the table, and the node driver runs with
+// `PRAGMA foreign_keys` off (`db/runs/run-create.ts` relies on that), so a FK written into the v45 DDL
+// would be decoration. Every write instead checks `dispatch_contexts.id AND run_id` inside its own
+// transaction (`requireDispatchInRun`): a foreign or dangling dispatch is `board_run_mismatch` and
+// writes nothing. Do not "fix" this back into the schema without also turning foreign keys on.
 //
 // WHAT THE STORE DELIBERATELY DOES NOT DO. It does not resolve callers (see `board-member.ts`), it does
 // not create Boards (T1's `writeRunBoardConfig` writes `orchestration_boards`; there is no production

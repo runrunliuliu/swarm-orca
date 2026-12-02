@@ -1,9 +1,11 @@
 // Admin state and the `board_disabled` gate.
 //
 // The v45 schema splits a Board across two rows: the immutable configuration receipt
-// (`orchestration_board_configs`, written once by T1's `writeRunBoardConfig`) and the mutable counter
-// row (`orchestration_boards`). Admission needs both, and this module is the single place that decides
+// (`orchestration_board_configs`, written once by `writeRunBoardConfig`) and the mutable counter row
+// (`orchestration_boards`). Admission needs both, and this module is the single place that decides
 // "this Run has an enabled Board" for every write and every member read.
+import { OrchestrationError } from '../../orchestration-error'
+import { readRunBoardConfig } from './run-board-config'
 import { boardRefusal } from './board-types'
 import type {
   BoardAdminState,
@@ -23,25 +25,39 @@ export function readBoardAdminState(db: BoardDatabase, runId: string): BoardAdmi
 }
 
 /**
- * The admission gate for every write and every member read: `board_disabled` unless the Run has an
- * enabled Board.
+ * The admission gate for every write and every member read.
  *
- * Enabled means *both* rows agree: the configuration receipt says `boardEnabled: true` and the mutable
- * Board row exists. A Run with no configuration (an ordinary or strict Run), a Board-off Peer Run, a
- * receipt that cannot be read, and a configuration whose Board row is missing are all `board_disabled`
- * — admission must never proceed on a record it could not read. The invalid-record refusal for a
- * damaged configuration belongs to T1's `readRunBoardConfig`, which is the module that reports it.
+ * The enforced numbers are the verified record, not a row someone could have edited (review P1-1):
+ * `readRunBoardConfig` re-parses the receipt, re-checks `config_hash` and compares the fourteen
+ * materialised quota columns against it, and the schema's `trg_orchestration_boards_immutable` refuses
+ * an UPDATE of either half. So this function has exactly three outcomes, and they do not overlap:
  *
- * The quotas themselves are read from the Board row, because that is the row the counters live in and
- * the row this store keeps consistent (§3.2: counters and inserts share a transaction).
+ *   * no configuration row — `board_disabled` (an ordinary or strict Run);
+ *   * a configuration whose receipt says `boardEnabled: false` — `board_disabled` (a Board-off Peer Run);
+ *   * a damaged record — a receipt that does not parse or re-hash, a configuration with no Board row, or
+ *     a quota column that disagrees with the receipt — `start_grant_board_config_invalid` (§4.2/§4.3's
+ *     record-level refusal, never a downgrade and never an admission).
+ *
+ * Once a configuration is verified enabled, the counters and limits below come from the same Board row
+ * the checks just reconciled, so nothing downstream re-reads an unverified number.
  */
 export function assertBoardEnabled(db: BoardDatabase, runId: string): BoardAdminState {
-  if (!boardConfigEnabled(db, runId)) {
+  const config = readRunBoardConfig(db, runId)
+  if (!config) {
+    throw boardDisabled(runId)
+  }
+  if (!config.config.boardEnabled) {
     throw boardDisabled(runId)
   }
   const state = readBoardAdminState(db, runId)
   if (!state) {
-    throw boardDisabled(runId)
+    // Unreachable through `readRunBoardConfig` (it already refuses a configuration without its Board
+    // row); kept so a future reader change cannot turn this into a silent Board-off.
+    throw new OrchestrationError(
+      'start_grant_board_config_invalid',
+      `Run ${runId} has an enabled Board configuration but no Board row; the record is unreadable, not Board-off.`,
+      { runId }
+    )
   }
   return state
 }
@@ -77,25 +93,6 @@ export function boardLimitsOf(row: BoardRow): BoardLimits {
     rateWindowSeconds: row.rate_window_seconds,
     listDefaultLimit: row.list_default_limit,
     listMaxLimit: row.list_max_limit
-  }
-}
-
-function boardConfigEnabled(db: BoardDatabase, runId: string): boolean {
-  const row = db.db
-    .prepare('SELECT receipt FROM orchestration_board_configs WHERE run_id = ?')
-    .get(runId) as { receipt: string } | undefined
-  if (!row) {
-    return false
-  }
-  try {
-    const parsed: unknown = JSON.parse(row.receipt)
-    return (
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      (parsed as { boardEnabled?: unknown }).boardEnabled === true
-    )
-  } catch {
-    return false
   }
 }
 

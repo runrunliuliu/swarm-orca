@@ -1,16 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { OrchestrationDb } from '../orchestration-db'
-import {
-  boardConfigHashOf,
-  BOARD_CONFIG_QUOTAS,
-  type BoardConfig
-} from '../../board-config'
+import { boardConfigHashOf, BOARD_CONFIG_QUOTAS, type BoardConfig } from '../../board-config'
 import {
   boardConfigHashForRun,
   boardEnabledForRun,
   readRunBoardConfig,
   writeRunBoardConfig
 } from './run-board-config'
+import { insertBoardRow } from './board-test-fixture'
 
 function config(overrides: Partial<BoardConfig> = {}): BoardConfig {
   return {
@@ -52,8 +49,7 @@ describe('Run Board configuration store', () => {
     }).id
   }
 
-  const count = (sql: string): number =>
-    (db.db.prepare(sql).get() as { n: number }).n
+  const count = (sql: string): number => (db.db.prepare(sql).get() as { n: number }).n
 
   it('writes and reads the configuration back unchanged', () => {
     open()
@@ -169,12 +165,7 @@ describe('Run Board configuration store', () => {
       .prepare(
         'INSERT INTO orchestration_board_configs (run_id, config_hash, receipt, created_at) VALUES (?, ?, ?, ?)'
       )
-      .run(
-        runId,
-        boardConfigHashOf(config()),
-        JSON.stringify(config()),
-        new Date().toISOString()
-      )
+      .run(runId, boardConfigHashOf(config()), JSON.stringify(config()), new Date().toISOString())
     expectRefusal(() => readRunBoardConfig(db, runId), 'start_grant_board_config_invalid')
   })
 
@@ -182,12 +173,12 @@ describe('Run Board configuration store', () => {
     open()
     const runId = newRun()
     writeRunBoardConfig(db, runId, config())
-    // The schema deliberately leaves `orchestration_boards` updatable (its counters live there), so a
-    // direct write can desync the materialised quotas from the frozen configuration. The reader must
-    // refuse that state rather than enforce a different limit than the one that was approved.
-    db.db
-      .prepare('UPDATE orchestration_boards SET body_max_bytes = ? WHERE run_id = ?')
-      .run(1, runId)
+    // The quota columns are guarded by `trg_orchestration_boards_immutable`, so an UPDATE can no longer
+    // desync them — the state is now reachable only by a writer that bypassed `writeRunBoardConfig`
+    // entirely, which is what a re-INSERT models (the trigger guards UPDATE, and the row's PK is the
+    // Run). The reader must still refuse it rather than enforce a limit that was never approved.
+    db.db.prepare('DELETE FROM orchestration_boards WHERE run_id = ?').run(runId)
+    insertBoardRow(db, runId, { body_max_bytes: 1 })
     expectRefusal(() => readRunBoardConfig(db, runId), 'start_grant_board_config_invalid')
   })
 
