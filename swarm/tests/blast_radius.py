@@ -135,6 +135,13 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     "swarm/skills/auto-evolve/": ("core.test_auto_evolve", "core.test_launch_delivery",
                                 "core.test_search_discipline_docs"),
     "swarm/tests/fixtures/launch-command/": ("core.test_launch_delivery",),
+    "swarm/docs/peer-swarm/": ("core.test_peer_evaluator_docs", "core.test_peer_evaluator",
+                              "core.test_peer_evaluator_candidate",
+                              "core.test_peer_evaluator_adapter"),
+    "swarm/examples/peer-evaluator-config.example.json": ("core.test_peer_evaluator_docs",),
+    "swarm/tests/fixtures/peer-evaluator/": ("core.test_peer_evaluator",
+                                             "core.test_peer_evaluator_candidate",
+                                             "core.test_peer_evaluator_adapter"),
     "swarm/skills/issue-retrospective/": ("core.test_issue_retrospective_report",
                                        "core.test_retrospective_index",
                                        "core.test_retrospective_automation",
@@ -312,7 +319,10 @@ def select(range_spec: str) -> tuple[dict[str, dict[str, str]], list[str], list[
         elif str(path).startswith("swarm/") and path.suffix == ".py" and name in radius.sources:
             reasons = radius.tests_for_source(name)
         elif str(path).startswith("swarm/") and path.suffix == ".py":
-            package = path.parent.name
+            # A module inside a package belongs to its *top-level* package: nested board/adapter
+            # modules under `swarm/peer_swarm/adapters/` are reached through the same tests as the
+            # package itself. `path.parent.name` answered "adapters", which is not a source.
+            package = path.parts[1] if len(path.parts) > 2 else path.stem
             reasons = radius.tests_for_source(package) if package in radius.sources else {}
         else:
             skipped.append(change)
