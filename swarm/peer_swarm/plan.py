@@ -1,0 +1,350 @@
+"""The fixed `peer-trial-v1` plan, read and re-verified by the Python Runner.
+
+The bridge (`orchestration.peerLaunch`, issue #147) validates the same document before it writes
+`plan.v1.json` and starts the supervised scheduler. The Runner re-reads it because it is the party
+that will act on the contents: a plan that drifted between launch and read is a different plan, and
+recomputing its hash here is what makes that visible instead of inheriting whatever file happens to
+be there.
+
+Two additions are Python-side, and deliberately not fields of the frozen plan:
+
+* the **grant reference document** a `grantRef` points at is a `start_grant` submission record (the
+  same document `start-grant-mint --record-file` takes), so the Runner can call `run-create
+  --grant <grantId> --objective <objectiveText>` without inventing either value;
+* group semantics — one group is one Run, and a Board-OFF member must be its own group because
+  Board OFF means one Run per independent peer, not a shared Run with sharing switched off.
+
+Nothing here is discovered from a parent directory, an environment variable or a default. Every
+value is in the plan or the pinned grant record, and a missing one is a refusal before any effect.
+"""
+
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+
+from coordinator_io import canonical, digest
+
+from .errors import refuse
+
+SCHEMA_VERSION = 1
+GRANT_SCHEMA_VERSION = 1
+
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
+
+_PLAN_FIELDS = ("schemaVersion", "trialId", "task", "runtime", "baseline", "members", "limits",
+                "budget", "board", "evaluator", "selection")
+_LIMIT_FIELDS = ("maxWorkers", "controllerLimit", "launchSkewMs", "startupTimeoutMs",
+                 "perWorkerDurationMs", "trialDeadlineAt", "stopGraceMs", "evaluatorDrainMs")
+
+
+def _object(value, *, code, field, keys, required=None):
+    if not isinstance(value, dict):
+        refuse(code, field=field, reason="object_required")
+    unknown = sorted(set(value) - set(keys))
+    if unknown:
+        refuse(code, field=field, reason="unknown_field", fields=unknown)
+    missing = sorted(set(keys if required is None else required) - set(value))
+    if missing:
+        refuse(code, field=field, reason="missing_field", fields=missing)
+    return value
+
+
+def _string(value, *, code, field, low=1, high=4096):
+    if not isinstance(value, str) or not low <= len(value) <= high:
+        refuse(code, field=field, low=low, high=high)
+    return value
+
+
+def _path_component(value, *, code, field):
+    """A member id names a directory, so a separator or a dot entry would escape it."""
+    _string(value, code=code, field=field, high=128)
+    if value in (".", "..") or any(char in value for char in ("/", "\\", "\x00")):
+        refuse(code, field=field, reason="path_component_required")
+    return value
+
+
+def _integer(value, *, code, field, low, high):
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        refuse(code, field=field, low=low, high=high)
+    return value
+
+
+def _sha(value, *, code, field):
+    if not isinstance(value, str) or not _SHA256.match(value):
+        refuse(code, field=field, reason="sha256_hex_required")
+    return value
+
+
+def _absolute(value, *, code, field):
+    if not isinstance(value, str) or not value or not value.startswith("/"):
+        refuse(code, field=field, reason="absolute_path_required")
+    return value
+
+
+def _instant(value, *, code, field):
+    if not isinstance(value, str):
+        refuse(code, field=field, reason="instant_required")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        refuse(code, field=field, reason="instant_required")
+    if parsed.utcoffset() is None:
+        refuse(code, field=field, reason="offset_required")
+    return parsed
+
+
+def plan_hash(plan):
+    """sha256 over the canonical plan: key order is not identity, a value is."""
+    return digest(canonical(plan))
+
+
+def prompt_hash(prompt):
+    return digest(prompt.encode("utf-8"))
+
+
+def validate(raw, *, now=None, require_future_deadline=True):
+    """Validate one `peer-trial-v1` document and return it normalised.
+
+    Mirrors the frozen schema: unknown fields are refused rather than stripped, because a plan the
+    Runner silently narrows is not the plan the caller hashed.
+    """
+    code = "peer_plan_invalid"
+    plan = _object(raw, code=code, field="plan", keys=_PLAN_FIELDS)
+    if plan["schemaVersion"] != SCHEMA_VERSION:
+        refuse("peer_schema_unsupported", schemaVersion=plan["schemaVersion"],
+               supported=SCHEMA_VERSION)
+    _string(plan["trialId"], code=code, field="trialId", high=128)
+
+    task = _object(plan["task"], code=code, field="task", keys=("prompt", "promptSha256"))
+    _string(task["prompt"], code=code, field="task.prompt", high=65_536)
+    _sha(task["promptSha256"], code=code, field="task.promptSha256")
+    if prompt_hash(task["prompt"]) != task["promptSha256"]:
+        refuse(code, field="task.promptSha256", reason="prompt_hash_mismatch")
+
+    runtime = _object(plan["runtime"], code=code, field="runtime", keys=("cli", "profile"))
+    _string(runtime["cli"], code=code, field="runtime.cli", high=64)
+    _string(runtime["profile"], code=code, field="runtime.profile", high=256)
+
+    baseline = _object(plan["baseline"], code=code, field="baseline",
+                       keys=("repo", "baseSha", "scaffoldSha"))
+    _absolute(baseline["repo"], code=code, field="baseline.repo")
+    for field in ("baseSha", "scaffoldSha"):
+        if not isinstance(baseline[field], str) or not _GIT_SHA.match(baseline[field]):
+            refuse(code, field="baseline." + field, reason="git_sha_required")
+
+    members = plan["members"]
+    if not isinstance(members, list) or not 1 <= len(members) <= 64:
+        refuse(code, field="members", reason="count_out_of_range")
+    seen_ids, seen_seats = set(), set()
+    for index, raw_member in enumerate(members):
+        member = _object(raw_member, code=code, field="members[%d]" % index,
+                         keys=("memberId", "group", "order", "grantRef"))
+        _path_component(member["memberId"], code=code,
+                        field="members[%d].memberId" % index)
+        _string(member["group"], code=code, field="members[%d].group" % index, high=128)
+        _integer(member["order"], code=code, field="members[%d].order" % index, low=0, high=63)
+        ref = _object(member["grantRef"], code=code, field="members[%d].grantRef" % index,
+                      keys=("path", "sha256"))
+        _absolute(ref["path"], code=code, field="members[%d].grantRef.path" % index)
+        _sha(ref["sha256"], code=code, field="members[%d].grantRef.sha256" % index)
+        if member["memberId"] in seen_ids:
+            refuse(code, field="members", reason="duplicate_member_id",
+                   memberId=member["memberId"])
+        seen_ids.add(member["memberId"])
+        seat = (member["group"], member["order"])
+        if seat in seen_seats:
+            refuse(code, field="members", reason="duplicate_seat",
+                   group=member["group"], order=member["order"])
+        seen_seats.add(seat)
+
+    limits = _object(plan["limits"], code=code, field="limits", keys=_LIMIT_FIELDS)
+    for field, low, high in (("maxWorkers", 1, 64), ("controllerLimit", 1, 64),
+                             ("launchSkewMs", 0, 86_400_000),
+                             ("startupTimeoutMs", 1_000, 3_600_000),
+                             ("perWorkerDurationMs", 1_000, 604_800_000),
+                             ("stopGraceMs", 0, 600_000),
+                             ("evaluatorDrainMs", 0, 600_000)):
+        _integer(limits[field], code=code, field="limits." + field, low=low, high=high)
+    _instant(limits["trialDeadlineAt"], code=code, field="limits.trialDeadlineAt")
+
+    # `maxCostUnits` is the one optional plan field (the frozen schema declares it `.optional()`),
+    # so it is checked only when present.
+    budget = _object(plan["budget"], code=code, field="budget",
+                     keys=("maxSubmissions", "maxCostUnits"), required=("maxSubmissions",))
+    _integer(budget["maxSubmissions"], code=code, field="budget.maxSubmissions",
+             low=1, high=100_000)
+    if "maxCostUnits" in budget:
+        _integer(budget["maxCostUnits"], code=code, field="budget.maxCostUnits",
+                 low=0, high=1_000_000_000)
+
+    _object(plan["board"], code=code, field="board", keys=("enabled",))
+    if not isinstance(plan["board"]["enabled"], bool):
+        refuse(code, field="board.enabled", reason="boolean_required")
+
+    evaluator = plan["evaluator"]
+    if evaluator is not None:
+        evaluator = _object(evaluator, code=code, field="evaluator",
+                            keys=("adapter", "version", "configSha256"))
+        _string(evaluator["adapter"], code=code, field="evaluator.adapter", high=64)
+        _integer(evaluator["version"], code=code, field="evaluator.version", low=1, high=1000)
+        _sha(evaluator["configSha256"], code=code, field="evaluator.configSha256")
+
+    selection = _object(plan["selection"], code=code, field="selection",
+                        keys=("direction", "tieBreak"))
+    if selection["direction"] not in ("minimize", "maximize"):
+        refuse(code, field="selection.direction", reason="direction_required")
+    if list(selection["tieBreak"]) != ["earliestAccepted", "candidateSha256"]:
+        refuse(code, field="selection.tieBreak", reason="frozen_tie_break_required")
+
+    now = now or datetime.now(timezone.utc)
+    if require_future_deadline and _instant(limits["trialDeadlineAt"], code=code,
+                                            field="limits.trialDeadlineAt") <= now:
+        # A launch needs a future deadline; a restart after it must still be able to reconcile,
+        # so only the admission read passes `require_future_deadline=True`.
+        refuse(code, field="limits.trialDeadlineAt", reason="deadline_not_in_future")
+
+    groups = group_members(plan, code=code)
+    if plan["board"]["enabled"]:
+        widest = max(len(group["members"]) for group in groups)
+        if widest > limits["maxWorkers"]:
+            # A team is admitted as a whole; serialising its members through fewer slots would
+            # manufacture a team that never overlapped, which the design forbids.
+            refuse(code, field="limits.maxWorkers", reason="team_must_fit_concurrently",
+                   teamSize=widest, maxWorkers=limits["maxWorkers"])
+    else:
+        for group in groups:
+            if len(group["members"]) != 1:
+                refuse(code, field="members", reason="board_off_member_must_be_its_own_group",
+                       group=group["group"])
+    return plan
+
+
+def group_members(plan, *, code="peer_plan_invalid"):
+    """Fold members into Runs, in plan order; the group is the Run, not a scheduling convenience."""
+    groups = []
+    index = {}
+    for member in plan["members"]:
+        group_name = member["group"]
+        if group_name not in index:
+            index[group_name] = len(groups)
+            groups.append({"group": group_name, "members": []})
+        groups[index[group_name]]["members"].append(member)
+    for group in groups:
+        group["members"].sort(key=lambda item: item["order"])
+        refs = {(item["grantRef"]["path"], item["grantRef"]["sha256"])
+                for item in group["members"]}
+        if len(refs) != 1:
+            # One Run has one grant. Two grants in one group would be two approvals wearing one
+            # Run, and run-create binds exactly one of them.
+            refuse(code, field="members", reason="group_needs_one_grant",
+                   group=group["group"])
+        path, sha = next(iter(refs))
+        group["grantRef"] = {"path": path, "sha256": sha}
+        group["runSlot"] = "%s-%s" % (plan["trialId"], group["group"])
+    return groups
+
+
+def resolved(plan):
+    """The counts the bridge also reports, recomputed from the plan rather than trusted."""
+    groups = group_members(plan)
+    return {"peers": len(plan["members"]), "runs": len(groups),
+            "worktrees": len(plan["members"]),
+            "workerLimit": plan["limits"]["maxWorkers"],
+            "controllerLimit": plan["limits"]["controllerLimit"],
+            "controllerCapacity": min(plan["limits"]["controllerLimit"], len(groups))}
+
+
+def read_pinned(path, sha256, *, what="authorization ref"):
+    """Read one pinned document and require its current bytes to still hash to the pin."""
+    target = Path(path)
+    if not target.is_absolute():
+        refuse("peer_plan_invalid", field=what, reason="absolute_path_required")
+    try:
+        info = target.stat()
+    except OSError:
+        refuse("peer_plan_invalid", field=what, reason="unreadable", path=str(target))
+    if not target.is_file():
+        refuse("peer_plan_invalid", field=what, reason="not_a_file", path=str(target))
+    raw = target.read_bytes()
+    actual = digest(raw)
+    if actual != sha256:
+        refuse("peer_plan_invalid", field=what, reason="pin_changed", path=str(target),
+               expected=sha256, actual=actual)
+    return raw, info
+
+
+def read_grant_ref(ref, *, code="peer_plan_invalid"):
+    """Read the pinned `start_grant` submission record a plan's `grantRef` names.
+
+    It is the same document `start-grant-mint --record-file` accepts, so the two values the Runner
+    needs — the grant id and the objective — cannot be typed twice and disagree.
+    """
+    raw, _ = read_pinned(ref["path"], ref["sha256"], what="grantRef")
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        refuse(code, field="grantRef", reason="not_json", path=ref["path"])
+    if not isinstance(document, dict):
+        refuse(code, field="grantRef", reason="object_required")
+    if document.get("schemaVersion") != GRANT_SCHEMA_VERSION:
+        refuse("peer_schema_unsupported", field="grantRef",
+               schemaVersion=document.get("schemaVersion"), supported=GRANT_SCHEMA_VERSION)
+    if document.get("kind") != "start_grant":
+        refuse(code, field="grantRef", reason="start_grant_required")
+    grant_id = document.get("grantId")
+    if not isinstance(grant_id, str) or not 1 <= len(grant_id) <= 128:
+        refuse(code, field="grantRef.grantId")
+    objective = document.get("objectiveText")
+    if not isinstance(objective, str) or not 1 <= len(objective) <= 16_384:
+        refuse(code, field="grantRef.objectiveText")
+    return {"grantId": grant_id, "objectiveText": objective, "record": document,
+            "sha256": ref["sha256"], "path": ref["path"]}
+
+
+def resolve_directories(working_dir, archive_dir):
+    """Two different, already existing absolute directories; neither may contain the other."""
+    working = resolve_real_path(working_dir)
+    archive = resolve_real_path(archive_dir)
+    for field, value in (("workingDir", working), ("archiveDir", archive)):
+        if not value.is_absolute():
+            refuse("peer_plan_invalid", field=field, reason="absolute_path_required")
+        if not value.is_dir():
+            refuse("peer_plan_invalid", field=field, reason="directory_required", path=str(value))
+    if working == archive:
+        refuse("peer_plan_invalid", fields=["workingDir", "archiveDir"],
+               reason="directories_must_differ")
+    if _nested(working, archive) or _nested(archive, working):
+        refuse("peer_plan_invalid", fields=["workingDir", "archiveDir"],
+               reason="directories_must_not_nest")
+    return working, archive
+
+
+def resolve_real_path(value):
+    """`readlink -f` for a path that may not exist yet (the bridge may create it after launch)."""
+    target = Path(value)
+    if not target.is_absolute():
+        return target
+    probe = target
+    suffix = []
+    while not probe.exists():
+        parent = probe.parent
+        if parent == probe:
+            return target
+        suffix.insert(0, probe.name)
+        probe = parent
+    resolved = probe.resolve()
+    for name in suffix:
+        resolved = resolved / name
+    return resolved
+
+
+def _nested(parent, child):
+    try:
+        child.relative_to(parent)
+    except ValueError:
+        return False
+    return child != parent
+
+

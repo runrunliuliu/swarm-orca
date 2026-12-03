@@ -1,0 +1,219 @@
+# Peer Runner: plan, scheduling, recovery and archive (D4 / issue #139)
+
+> **Status:** implemented and tested at the **D** level (deterministic, offline) only. The **I**
+> (isolated native integration) and **L** (real Agent) rows are `NOT_RUN` in this delivery: no
+> controller terminal was created, no Run was dispatched, no native owner lifecycle was exercised
+> and no trial was deployed. Passing the modules named in §11 proves the asserted scheduling,
+> teardown and archive logic; it is not a lifecycle acceptance result. Operational use needs the
+> separate authorization described in [peer-swarm-board.md](../design/peer-swarm-board.md) §6.
+
+Scope: `swarm/peer_swarm/` plus the two entries `swarm/peer_runner.py` (scheduler) and
+`swarm/peer_controller.py` (one per Run). The Runner consumes only the frozen native verbs
+(`orchestration.peer.v1` from #147, M0 §3's lifecycle table, N3's audited operator fallback); it adds
+no TypeScript authority, no second identity and no Board implementation.
+
+## 1. Who does what
+
+| Party | Identity | May do | May not do |
+| --- | --- | --- | --- |
+| `orchestration.peerLaunch` (native bridge) | control plane | validate the plan, write `plan.v1.json`, start the supervised scheduler, record launches/stops | schedule waves, own a Run, touch Board state |
+| scheduler (`peer_runner.py`) | none | reserve whole teams, create a controller terminal, write slot assignments/intents, read native objects, export the Board, capture evidence, archive | create a Run, dispatch/stop/release a Worker, revoke/close a Board, retire a Run |
+| controller (`peer_controller.py`, one per Run) | the pinned coordinator proof in its own controller terminal | the M0 §3 table: `run-create --grant`, `worker-start`, `check`, `worker-stop`, `worker-release`, `board-revoke-member`/`board-close`, `run-retire-strict` | any scheduling decision, research choice, posting to the Board, model call, a second Run |
+| evaluator (optional, D5) | trusted service | `cutoff`, `drain`, `freeze_selection`, `archive_summary` | choose candidates from hidden scores or extend research time |
+
+The scheduler never "borrows" the controller's credential: the controller program is started by
+`orca terminal create --controller`, which mints the identity into that PTY only.
+
+## 2. Inputs the scheduler receives
+
+The frozen bridge argv is exactly:
+
+```text
+<scheduler command> ...args --launch-id <id> --plan <plan.v1.json> \
+  --state-dir <workingDir>/.peer-trial --control-plane-url <url> --bearer-file <path>
+```
+
+Two inputs are **not** in that argv, and this implementation does not guess them:
+
+| Input | Where it comes from | Behaviour when absent |
+| --- | --- | --- |
+| working directory | `parent(state-dir)` (the bridge always writes `stateDir = workingDir/.peer-trial`) | — |
+| archive root | `--archive-dir`, else `PEER_TRIAL_ARCHIVE_DIR` from the pinned scheduler policy | refuse `peer_archive_unconfigured` before any effect |
+| usage binding (optional) | `PEER_TRIAL_USAGE_BINDING`, `PEER_TRIAL_USAGE_BINDING_SHA256`, `PEER_TRIAL_RUNTIME_ID`, `PEER_TRIAL_USAGE_PROVIDER` | usage is `unknown` with a gap; never `0` |
+| Orca CLI | `plan.runtime.cli` (an executable name on `PATH`, never a path) | refuse `peer_plan_invalid` |
+
+**Known gap:** the frozen `peerLaunch` request carries `archiveDir`, but the frozen scheduler argv
+does not pass it, so the Runner cannot prove that its archive root is the directory the launch was
+approved with. The deployment pins it in the scheduler policy; a mismatch is reported here, not
+silently resolved. The control-plane URL/bearer are validated (owned, `0600`, non-empty) and only a
+fingerprint is recorded: this implementation's native transport is the version-matched `orca` CLI on
+the execution host, not a direct bearer-authenticated HTTP transport.
+
+## 3. The plan and the grant reference
+
+`plan.py` re-validates the `peer-trial-v1` document (closed schema, prompt hash, unique member ids
+and seats, deadline in the future, `maxWorkers`), and adds two Python-side rules:
+
+1. **One group is one Run.** All members of a group must name the same `grantRef`; two grants in one
+   group would be two approvals behind one Run (`group_needs_one_grant`).
+2. **Board ON** requires the widest team to fit in `maxWorkers` (`team_must_fit_concurrently`) — a
+   team is admitted as a whole, and serialising it through fewer slots would fabricate a team that
+   never overlapped. **Board OFF** requires each member to be its own group
+   (`board_off_member_must_be_its_own_group`), because Board OFF means one Run per independent peer.
+
+Member ids are additionally required to be safe path components (no `/`, `\`, NUL, or `.`/`..`),
+because the Runner uses each id as a directory name under the state directory.
+
+`grantRef` points at a pinned `start_grant` submission record — the same document
+`start-grant-mint --record-file` accepts. The Runner reads `grantId` and `objectiveText` from it after
+re-verifying the pinned sha256, and re-reads the grant through `start-grant-show` before creating
+each Run. The referenced document must still hash to the pin (`preserve`-style freshness); a changed
+file is `peer_plan_invalid/pin_changed`.
+
+## 4. Journal, lock and reservations
+
+* One append-only `<stateDir>/journal.v1.jsonl` (`peer-trial-journal/v1`), one writer, `fsync` per
+  record. `orchestration.peerStatus` reads its **last** line for the trial state.
+* One `flock` on `<stateDir>/scheduler.lock`; a second scheduler is refused with
+  `peer_scheduler_exists` **before** it spawns anything.
+* Reservations are journal records, not a mutable table: `reservation_requested`,
+  `reservation_released`, `controller_reclaimed`. `ReservationBook` folds them in file order, so a
+  restart recomputes the same outstanding reservations.
+* A release requires non-empty evidence and refuses while any member's start is `unknown`; an
+  unverifiable controller keeps its controller slot.
+* The trial states are `prepared → provisioning → running → stopping → quiescent → captured →
+  released → archived`. A failed step records its reason and does not advance.
+
+Workspace evidence lives beside the journal (`<stateDir>/slots/<slotId>/`, `captures/<slotId>/`);
+the scheduler writes a slot assignment **before** it creates the controller terminal, and a wrapper
+script whose `exec` line names only paths derived from that state directory.
+
+## 5. Scheduling
+
+* The scheduler reserves **the whole team** before any controller exists and never splits it.
+* Controller terminals are lazy per wave: Board OFF creates a Run + controller only when that wave
+  holds a reservation and its grant re-validated. Unreclaimed controllers are bounded by
+  `min(controllerLimit, groups)`.
+* The next wave is admitted only after the previous group's capture, release, retirement and
+  terminal reclamation are recorded with evidence. A controller that cannot be re-identified keeps
+  its slot, so the bound is never exceeded by "forgetting" it.
+* `unknown` start = reservation retained, no second population, no silent team-size reduction.
+* A grant that expires (or is revoked) while its group is still queued is skipped with
+  `group_skipped/grant_unavailable`; it is not renewed and not used.
+* A stop marker (`stop.v1.json`, written by `peerStop` only after the signal was delivered) or the
+  absolute `trialDeadlineAt` stops new admissions, requests cutoff intents, and keeps the trial's
+  original deadlines. Nothing is recomputed from "now".
+
+## 6. Termination and evidence order
+
+For each group, the controller stops its Workers; the scheduler then:
+
+1. **Cutoff/stop** — per-member deadline or the stop intent; the controller revokes each member
+   (`board-revoke-member`) before waiting, and closes the Board on a whole-Run stop.
+2. **Quiesce** — the controller's `worker-stop` must return a settled receipt (`stopped` /
+   `succeeded` / `failed` and no `lastError`); anything else is `worker_stop_unknown` and is not
+   released.
+3. **Usage** — `worker_usage_preserve.py` is called before release. The receipt is always
+   `final: false`; an unconfigured or unsupported provider is `coverage: unknown`.
+4. **Capture** — final HEAD, binary diff, status and permitted untracked hashes per worktree; the
+   Board export (when enabled) bound to the snapshot the first page minted; the evaluator's
+   `archive_summary`. Each blocking step has a bounded wait (`capture_step_timeout`) so a slow
+   export cannot postpone the release request.
+5. **Release** — the scheduler writes the `release` intent; the controller calls `worker-release`
+   and retires the Run only when every member was released. `retained`/`release_pending`/unknown is
+   kept as such and blocks retirement.
+6. **Reclaim** — `orca terminal close` must report `ptyKilled`; otherwise the controller slot stays
+   occupied and the reservation is not released.
+7. **Archive** — copy the capture to the archive root, write the manifest, re-read the copies and
+   recompute every hash. A retry reuses the same capture and the same directory; a changed capture
+   is `archive_manifest_mismatch`, not a second attempt.
+
+`trial-summary.json` is written inside the capture (before archiving) with the archive verdict as
+`pending`; the verdict itself is the journal's `archived` record and the archive index entry.
+
+## 7. Usage and missing data
+
+* `usage.final` is always `false` in a Runner summary.
+* A member with no receipt has `tokens: null` and `coverage: "unknown"`; a number without a receipt
+  is refused by `summary.validate`.
+* Summing cumulative session snapshots is not done here; a provider that survives stop but not
+  release is covered by the frozen §7.2 window and nothing else.
+
+## 8. Archive adapter
+
+One append-only index, a new `trial` key (M0 §7.1):
+
+* name `trial-<trial-id>-<slug>` (both parts slugged mechanically; reverse lookup is the index,
+  never the directory name);
+* `issue` is `null` for an issue-less trial — no number is fabricated; an issue-backed trial passes
+  the real issue and worktree instead;
+* `manifest.json` keeps per-file sha256, and `lookup(root, trial=...)` returns
+  `archived`/`unverified`/`none`/`unknown` exactly like the issue form;
+* `declare_none(root, trial=...)` returns `archived: none (<reason>)`;
+* the issue-keyed behaviour is unchanged (existing `delivery_archive` tests still pass).
+
+Read-back is a read plus a recomputation. No global `sync` is placed before it: on an NFS4 workspace
+that call can hang in `D` state and the verification would never run.
+
+## 9. Fault model (what is and is not supported)
+
+Frozen by M0 §6.3–§6.4; this implementation does not widen it.
+
+| Fault | This Runner | Not claimed |
+| --- | --- | --- |
+| scheduler dies, controller alive | the controller enforces its own per-member cutoff/stop from the plan and the stop marker; the next scheduler reconciles from the journal | archive/release: without the scheduler's capture, the controller records `awaiting_release` and exits after a bounded wait |
+| scheduler + controller die | nothing can prove the owner role; the Run is fenced | no automatic stop/release/retire; the audited `operator-stop`/`operator-release` (N3) path is the only recovery |
+| Orca runtime restarts, daemon alive | PTYs survive; the controller journal is reconciled on the next run; the controller identity is recoverable per N1 | "restart means resumed" is not claimed: unverifiable resources are reported |
+| terminal daemon dies | scope cleanup is process-group SIGTERM/SIGKILL | not a trial-semantic stop, no usage/capture |
+| host power loss / kernel panic | nothing | restart-time reconciliation only |
+| network/SSH loss | `unverifiable` | never reported as `exited`; no slot released |
+| grant expiry/revocation | blocks new admission | not a kill switch for a running Worker |
+
+**Deadline timer (`guardian.py`).** `systemd-run --user --on-active=…` may append the same `cutoff`
+intent the scheduler writes, and a live controller executes it. It never stops, releases, revokes,
+closes or retires anything, and it is refused by name (`peer_guardian_unsupported`) when PID 1,
+the user manager or `systemd-run` is unavailable. Unattended deadline enforcement after controller
+death remains **unsupported** until N3's operator path is exercised in the isolated A1 fault test.
+
+## 10. Refusal codes this layer owns
+
+`peer_plan_invalid`, `peer_plan_hash_mismatch`, `peer_schema_unsupported` (shared names with the
+bridge), `peer_state_dir_invalid`, `peer_scheduler_exists`, `peer_journal_invalid`,
+`peer_state_transition_invalid`, `peer_reservation_duplicate`,
+`peer_reservation_unknown`, `peer_release_unproven`, `peer_reclaim_invalid`,
+`peer_controller_exists`, `peer_controller_start_unknown`, `peer_controller_reclaim_unknown`,
+`peer_controller_reclaim_unproven`, `peer_controller_wrapper_changed`, `peer_assignment_invalid`,
+`peer_assignment_conflict`, `peer_grant_unavailable`, `peer_grant_mismatch`,
+`peer_grant_already_bound`, `peer_provision_failed`, `peer_provision_missing`,
+`peer_worktree_conflict`, `peer_worktree_dirty`, `peer_provision_unavailable`,
+`peer_native_outcome_unknown`,
+`peer_control_plane_invalid`, `peer_capture_missing`, `peer_capture_invalid`,
+`peer_capture_changed`, `peer_summary_invalid`, `peer_guardian_unsupported`,
+`peer_guardian_intent_invalid`,
+`peer_archive_unconfigured`, `archive_failed`, `archive_manifest_mismatch`,
+`archive_key_invalid`, `archive_trial_invalid`, `archive_members_invalid`.
+
+`NativeRefusal` keeps the native code (for example `strict_coordinator_required`,
+`start_grant_worker_limit`, `board_observer_required`), so a caller can distinguish a contract
+refusal from this layer's own.
+
+## 11. Verification status
+
+| Layer | Status |
+| --- | --- |
+| D (deterministic, offline) | Implemented: `swarm/tests/core/test_peer_runner_plan.py`, `..._journal.py`, `..._native.py`, `..._scheduler.py`, `..._controller.py`, `..._archive.py`, `..._docs.py`. See the delivery report for the exact command, mode and job count. |
+| I (isolated native integration) | **NOT_RUN** in this delivery: no controller terminal, Run, dispatch, stop, release or retire was executed against a native runtime. The fake-native success in the D tests does not substitute. |
+| L (real Agent / real benchmark) | **NOT_RUN**: no model, Agent, benchmark or calibration was executed; separately authorized. |
+
+What the D tests do assert: a 16-peer `max_workers=4` fixture creates at most four controllers and
+never 16; controller capacity can bound a wider worker limit; an unknown controller start keeps its
+reservation; a queued expired grant is skipped; restart does not repeat a controller start or change
+the deadline; stop without exit evidence is not released; an archive failure is not reported as
+archived; a retry reuses the same capture; unknown usage is `null`, not `0`.
+
+## 12. Public boundary
+
+No host paths, credentials, private policy values, real Run/Task/Dispatch/terminal ids, private
+adapter configurations, calibration data or archived evidence live in this package or its tests.
+Deployment supplies the archive root, usage binding, controller python and native CLI resolution at
+runtime; the private execution plan pins them by hash where the design requires it.
