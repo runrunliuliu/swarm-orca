@@ -1,4 +1,5 @@
 import type { PeerLaunchProfileIssue } from './peer-trial-launch-profile'
+import type { PeerTrialErrorCode } from './orchestration-peer-codes'
 
 /**
  * The launch receipts the composer keeps so the Runs view can reopen a trial after a restart.
@@ -70,16 +71,25 @@ export function readPeerLaunchReceipts(value: unknown): PeerLaunchReceiptRecord[
   return receipts.slice(0, PEER_LAUNCH_RECEIPT_LIMIT)
 }
 
+/**
+ * The composer's own block codes plus every native `orchestration.peer.v1` refusal. A native refusal
+ * keeps its own code (`peer_plan_hash_mismatch`, `peer_launch_exists`, …) so a caller can branch on
+ * it instead of reading prose; `launch_failed` is the replay of a launch whose spawn already failed.
+ */
+export type PeerLaunchBlockCode =
+  | 'profile_not_configured'
+  | 'profile_unreadable'
+  | 'profile_invalid'
+  | 'remote_host_unsupported'
+  | 'capability_missing'
+  | 'selection_invalid'
+  | 'launch_failed'
+  | PeerTrialErrorCode
+
 /** A blocking problem the composer must show instead of a launch button. */
 export type PeerLaunchBlock = {
   /** Stable code so the renderer copy and the tests can name one state. */
-  code:
-    | 'profile_not_configured'
-    | 'profile_unreadable'
-    | 'profile_invalid'
-    | 'remote_host_unsupported'
-    | 'capability_missing'
-    | 'selection_invalid'
+  code: PeerLaunchBlockCode
   message: string
   issues?: PeerLaunchProfileIssue[]
   missing?: string[]

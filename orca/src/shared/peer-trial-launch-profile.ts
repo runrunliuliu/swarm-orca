@@ -26,9 +26,9 @@ export { isFutureInstant } from './peer-trial-launch-profile-plan'
  * It is intentionally *not* a new field on the frozen plan: the plan the bridge hashes stays exactly
  * `peer-trial-v1`, so composing a launch cannot change the run contract D4 already implements.
  *
- * The file is read from the execution host (an absolute path, by the same `fs.readFile` capability
- * the editor uses). It carries paths, not secrets: authorization files are pinned by hash and the
- * scheduler reads its own bearer, so this document never holds a token.
+ * The document is pasted into Settings on the execution host; every path inside it is validated
+ * there by the bridge, which is the authority. It carries paths, not secrets: authorization files
+ * are pinned by hash and the scheduler reads its own bearer, so this document never holds a token.
  */
 
 export const PEER_LAUNCH_PROFILE_SCHEMA_VERSION = 1
