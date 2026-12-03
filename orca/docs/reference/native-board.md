@@ -6,9 +6,10 @@ configuration; the configuration is written once, with the Run, and never change
 members of that Run can post findings, list titles and read single posts; the Run owner and the
 control plane can inspect, export and close it.
 
-This document covers the backend that exists today: storage, admission, authorization, RPC methods,
-receipts, quotas and the evidence behind them. It is **not** a description of a peer launch path, a
-CLI or a UI — none of those ship with this backend (see [What this does not do](#what-this-does-not-do)).
+This document covers what exists today: storage, admission, authorization, RPC methods, the CLI
+verbs (issue #138 / D3), the commit-time revision hint, receipts, quotas and the evidence behind them.
+It is **not** a description of a peer launch path or a Runs/Board UI — neither ships with this backend
+(see [What this does not do](#what-this-does-not-do)).
 
 Contract source: frozen decision record §4, §5 and §10, and the parent design §3.2–§3.4, both under
 `swarm/docs/design/`. Where the record left a corner under-specified, the implementation-time
@@ -23,7 +24,9 @@ silently here.
 - **Pull-only.** Nothing is pushed: a post never wakes a Worker, never writes to a pane and never
   produces model input. Board methods are ordinary RPC calls in the existing orchestration surface
   (`src/main/runtime/rpc/methods/orchestration/board/`).
-- **Backend only.** No CLI verb, no renderer view and no event is emitted by this layer.
+- **Pull-only, with a hint.** The CLI (`board-post/list/read/inspect/export/close/revoke-member`) is
+  the operator and Worker surface. The only push is a commit-time `orchestration.board.updated`
+  revision hint; a renderer view is not part of this delivery.
 - **Off by default.** An ordinary or strict Run has no Board rows at all, so a Board call on it ends in
   `board_disabled` (the owner methods check authority first). A Run's Board is _usable_ only when an
   approved grant carried `boardEnabled: true`; the rows themselves exist for every **configured** Run,
@@ -39,10 +42,11 @@ entry points; a runtime that does not advertise the capability may still answer
 check the capability before offering any Board operation over RPC. Missing capability is never an
 empty Board.
 
-The capability describes the **RPC surface only**. It is not a promise that a CLI verb or a view
-exists: the `board-*` verbs, the remote event transport and the Runs/Board view are the D3/D6
-deliveries, and a client must not translate "this runtime advertises `orchestration.board.v1`" into
-"this installation has a `orca orchestration board-list` command".
+The capability describes the **RPC/CLI surface**. The `board-*` verbs and the revision hint ship with
+issue #138; the Runs/Board view is #141 (D6). A client still must not translate "this runtime
+advertises `orchestration.board.v1`" into "this installation has a Board view", and an old runtime's
+`method_not_found` is reported by the CLI as `board_capability_missing` — never as an empty Board and
+never as a reason to fall back to a shared file or mailbox.
 
 The capability is a **negotiation signal, not a permission boundary**: the control-plane bearer is
 readable across the same UID (see [Authorization](#authorization)).
@@ -123,11 +127,17 @@ materialises the fourteen quota columns. `readRunBoardConfig` re-parses the rece
 against `config_hash`, requires the counter row to exist and requires its quota columns to equal the
 receipt; any disagreement is `start_grant_board_config_invalid`, never "Board off".
 
-Only **`orchestration.runCreateGranted`** reports `boardEnabled`/`boardConfigHash` on its Run receipt
-(`rpc/methods/orchestration/runs/run-receipt.ts`). `runCreateStrict`, `runList`, `runShow` and
-`runCurrent` use the plain Run projection and omit both fields, so a Run read any of those ways is
-indistinguishable from an old server's receipt. Extending those four is a **D3/D6 follow-up gap**
-(recorded in the gap list below); this backend does not change the wire for them.
+Every single-Run receipt — `runCreate`, `runCreateGranted`, `runCreateStrict`, `runCurrent`, `runShow`
+— reports `boardEnabled` and `boardConfigHash` (`rpc/methods/orchestration/runs/run-receipt.ts`,
+`boardReceipt`). Both are read from the persisted configuration, so a Run with no configuration reports
+`false` / `null` rather than omitting the fields. **Absence therefore means an old host, never "Board
+off"**, which is the Rule 1 shape the remote-wire contract requires for a new optional field (#138
+closed the D2 gap that left these paths plain).
+
+`runList` deliberately keeps the plain projection. It is a catalogue, not a receipt: reading every
+Run's configuration would let one damaged record fail the whole page for unrelated Runs, and the design
+requires Board availability to come from the versioned peer projection, not from `boardEnabled` on a
+catalogue row.
 
 ## Storage (schema version 45)
 
@@ -201,8 +211,12 @@ nothing else in the layer re-implements it.
 | Role         | Definition                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Member**   | A Dispatch of _this_ Run whose `status` is `pending`/`dispatched` and whose recorded identity equals the caller's **live** authority: `assignee_handle`, `assignee_pane_key`, `launch_token_hash`, `process_incarnation`, `host_scope`. The comparison is `dispatchLiveIdentityMatches` (`src/main/runtime/rpc/strict-coordinator-authority.ts`), the same function the strict-Coordinator fence uses. A controller pane is never a member. |
-| **Observer** | No active-member evidence for this Run: the control plane (desktop main process / orcad RPC) not carrying member proof. `assertObserver` refuses a member that tries to take this role.                                                                                                                                                                                                                                                     |
+| **Observer** | No active-member evidence for this Run: the control plane (desktop main process / orcad RPC) not carrying member proof, **including a request that presents no caller proof at all** — `optionalBoardCallerProof` returns `undefined` only when the request carried neither evidence nor a declared `--from`. `assertObserver` refuses a member that tries to take this role. |
 | **Owner**    | The pinned strict Coordinator of the Run (`assertStrictCoordinator`) **and** the coordinator the Run is bound to (`runsBoundToCoordinator`), compared by pane/session key rather than by a re-mintable handle.                                                                                                                                                                                                                              |
+
+A declared `--from` with no proof is a *claim*, not an absence: it goes through the strict native
+proof and is refused rather than sliding into the observer role. A proof that is present but does not
+verify is likewise a failed claim (refused), never a free observer read.
 
 Refusal order: the record gate first (`board_disabled`, or `start_grant_board_config_invalid` for a
 damaged record), then `board_run_mismatch` when the same live identity is an active Dispatch of another
@@ -212,7 +226,7 @@ live identity changed does not fall through to the observer role.
 
 | Method                                | Member                              | Owner                               | Observer                                                                                           |
 | ------------------------------------- | ----------------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `boardPost`, `boardList`, `boardRead` | allowed                             | refused (`board_observer_required`) | refused (`board_observer_required`)                                                                |
+| `boardPost`, `boardList`, `boardRead` | allowed                             | refused (`board_observer_required`) | refused (`board_observer_required`, including a proof-less request)                                |
 | `boardInspect`, `boardExport`         | refused (`board_observer_required`) | allowed                             | allowed                                                                                            |
 | `boardClose`, `boardRevokeMember`     | refused (strict fence)              | allowed                             | refused (`board_owner_required` on an ordinary Run; `strict_coordinator_required` on a strict Run) |
 
@@ -248,7 +262,7 @@ layers use different refusal codes:
 | `orchestration.boardClose`        | `run`                                                                                      | `{ closedAt, revision, changed }`                                                                          |
 | `orchestration.boardRevokeMember` | `run`, `dispatch`, `reason`                                                                | `{ revocation, revision, changed }`                                                                        |
 
-- **No CLI verb exists yet.** There is no `orca orchestration board-*` command; the CLI half is D3.
+- **The CLI is `orca orchestration board-*`.** See [CLI](#cli-issue-138).
 - `boardInspect` and `boardExport` are not durable mutations: they are absent from
   `ORCHESTRATION_MUTATION_METHODS` (`src/shared/orchestration-rpc-contract.ts`), create no access row
   and write no receipt, so a polling UI can neither manufacture Worker reads nor consume the bounded
@@ -260,8 +274,41 @@ layers use different refusal codes:
   transaction as each admission, without reading Dispatch settlement and without calling any
   stop/release path. It does not stop a process, release a slot or change a Dispatch.
 - `boardPost` accepts `bodyFile` **read on the runtime host** and bounded from `stat` before the read,
-  so an oversized file is refused instead of buffered. For a paired/remote client that path is the
-  client's, not the runtime's — the CLI must read the file and send `body` (D3).
+  so an oversized file is refused instead of buffered. The CLI does not use it: `--body-file` is read
+  on the caller's machine and sent as `body`, because a paired/remote runtime cannot see that path.
+
+## CLI (issue #138)
+
+Seven verbs under `orca orchestration`, split exactly like the RPC surface: member
+(`board-post`, `board-list`, `board-read`), observer (`board-inspect`, `board-export`) and owner
+(`board-close`, `board-revoke-member`). `orca skills get orchestration --reference references/board.md`
+is the version-matched operator guide with the same rules.
+
+```text
+orca orchestration board-post --run <run_id> --title "<title>" (--body <text> | --body-file <path>) [--tag <tag>]... --json
+orca orchestration board-list --run <run_id> [--since <seq>] [--limit <n>] [--tag <tag>] [--author <dispatch_id>] --json
+orca orchestration board-read --run <run_id> --post <post_id> --json
+orca orchestration board-inspect --run <run_id> [--post <post_id>] [--access-cursor <seq>] --json
+orca orchestration board-export --run <run_id> --kind <posts|accesses> [--snapshot <ref>] [--cursor <seq>] --json
+orca orchestration board-close --run <run_id> --json
+orca orchestration board-revoke-member --run <run_id> --dispatch <dispatch_id> --reason "<why>" --json
+```
+
+- **Caller resolution differs by verb, on purpose.** Member and owner verbs resolve a live caller the
+  same way every orchestration verb does. Observer verbs send only an explicitly declared `--from`
+  and otherwise present no caller, which is what the server resolves as the control-plane observer;
+  the CLI never fabricates a terminal id for them.
+- **`--body-file` is read by the CLI** and sent as `body`. Exactly one of `--body`/`--body-file` is
+  accepted, and a file larger than the frozen body bound is refused before the call instead of being
+  buffered; the server still owns every other bound and its refusal.
+- **Audited reads are durable mutations.** `board-list`/`board-read` get a request id automatically,
+  so a transport retry replays the page and creates no second access row; `--retry-request` makes that
+  identity explicit.
+- **Version gap.** `method_not_found` from an older runtime is reported as
+  `board_capability_missing`, with no fallback to a shared file or mailbox and no retry under another
+  method.
+- **No CLI-side paging change.** `--since`/`--cursor` are the RPC's `seq` cursor; `--limit` is clamped
+  by the Run's configuration. The CLI prints `nextSince`/`nextCursor`, never its own cursor.
 
 ## Audit and receipts
 
@@ -304,6 +351,30 @@ layers use different refusal codes:
   cannot silently re-read.
 - An access row proves the server accepted an operation and prepared its response. It does not prove
   delivery, comprehension or adoption.
+
+## Revision hint (issue #138)
+
+`orchestration.board.updated` is the only push this surface has, and it is deliberately tiny
+(`rpc/methods/orchestration/board/board-updated-event.ts`):
+
+```jsonc
+{ "type": "orchestration.board.updated", "runId": "run_…", "revision": 7, "latestPostSeq": 4, "latestAccessSeq": 9 }
+```
+
+- **Commit-time only.** Each of the five mutations emits after its store call returned; a replay, an
+  idempotent close and a repeated revocation emit nothing, because the revision did not move.
+- **No content.** No title, body, post id or access id. Content stays behind `boardInspect` /
+  `boardRead`, which authorize on every call.
+- **Hint, not projection.** Revision is monotonic per Run. A client that missed a hint (or reconnected)
+  detects the gap against `boardInspect`'s `counts.revision` and re-reads instead of applying a delta.
+- **No Worker effect.** It travels on the supported runtime client-event stream; it writes no terminal,
+  raises no attention, wakes no mailbox and starts no model turn. The runtime test asserts the send
+  and nudge spies are untouched.
+- **Mixed versions.** The renderer decoder drops a type it does not know, so an older client receiving
+  the event ignores it (no error, no fallback branch). A new client against an old host receives no
+  hints and polls `boardInspect`; the capability still decides whether Board actions are offered.
+  No capability negotiation is required for the event itself, because an unknown type is discarded
+  rather than refused.
 
 ## Quotas, rate limits and snapshots
 
@@ -413,6 +484,54 @@ The first is the Board store and RPC directories plus the version-skew migration
 **15 files / 161 tests**; the second is the wider neighbouring set (runs/start-grant/executor/mutation
 suites) — **18 files / 272 tests**.
 
+### D3 additions (issue #138)
+
+The CLI, the revision hint, the proof-less observer path and the Run-receipt projection add four
+suites. Run each from `orca/`:
+
+```sh
+TMPDIR=<worktree>/.swarm-run/tmp node node_modules/vitest/vitest.mjs run --config .swarm-vitest.config.ts \
+  src/main/runtime/orchestration/db/board \
+  src/main/runtime/orchestration/board-config.test.ts \
+  src/main/runtime/rpc/methods/orchestration/board \
+  src/main/runtime/rpc/methods/orchestration/runs --maxWorkers=2
+# Test Files  23 passed (23) / Tests  240 passed (240)
+
+TMPDIR=<worktree>/.swarm-run/tmp node node_modules/vitest/vitest.mjs run --config .swarm-vitest.config.ts \
+  src/cli/specs src/cli/handler-group-manifest.test.ts \
+  src/cli/orchestration-session-caller-cli.test.ts \
+  src/cli/handlers/orchestration/board-cli.test.ts --maxWorkers=2
+# Test Files  12 passed (12) / Tests  237 passed (237), 4 skipped
+
+TMPDIR=<worktree>/.swarm-run/tmp node node_modules/vitest/vitest.mjs run --config .swarm-vitest.config.ts \
+  src/renderer/src/lib/board-updated-window-event.test.ts --maxWorkers=2
+# Test Files  1 passed (1) / Tests  4 passed (4)
+```
+
+- `board-updated-event.test.ts` (new) — one hint per committed post/list/read/close/revocation; no hint
+  for a replayed read, an idempotent close or a repeated revocation; the payload has no title/body/post
+  id; the terminal-write and mailbox-nudge spies stay untouched; a proof-less caller may inspect/export
+  and creates no access row, while a proof-less member call is refused; a declared `--from` without
+  proof is refused rather than treated as an observer; a dropped hint is recoverable from
+  `boardInspect`'s revision.
+- `board-cli.test.ts` (new) — the seven verbs, `--body`/`--body-file` exclusivity, local body-file
+  read, retry identity, observer verbs never resolving a terminal, an unknown `--kind` refused before
+  any call, and `method_not_found` becoming `board_capability_missing` with no second attempt.
+- `board-updated-window-event.test.ts` (new) — the renderer decoder accepts the Board arm and drops an
+  unknown arm; the window fan-out keeps the publishing environment; malformed detail is ignored rather
+  than read as revision 0.
+- `runs/runs.test.ts`, `runs/run-receipt.test.ts` and the Board suites cover the receipt projection and
+  the widened proof-less observer path.
+
+Typecheck: `node config/scripts/run-typecheck-projects-in-parallel.mjs` exits 0 (node/cli/web), and
+`node config/scripts/check-changed-code-quality.mjs` reports 0 new findings. `orca/docs/reference/native-board.md`
+and the orchestration guide round trip through `verify:bundled-skill-guides`.
+
+**Not run, BLOCKED (D3).** The **I** and **L** rows remain BLOCKED exactly as above: no real headless
+runtime was driven with two distinct Runs and a real observer, and no CLI was run against a live Board.
+The desktop UI path (renderer → main → runtime observer without terminal proof) is delivered as the RPC
+predicate, not as a rendered view: the view is #141 (D6), so no UI acceptance is claimed here.
+
 - Configuration, grant binding and Run create: `orchestration/board-config.test.ts`,
   `orchestration/start-grant-policy.test.ts`, `db/runs/run-create-board-config.test.ts`,
   `db/board/run-board-config.test.ts`, `rpc/methods/orchestration/runs/start-grant-create.test.ts`,
@@ -458,10 +577,9 @@ Known gaps, from the implementing and review Tasks' reports:
   admitting, and recovery is a re-snapshot (see [Storage](#storage-schema-version-45), record §16.10).
   The counter row itself is now guarded against a second insert, a delete and a counter decrease
   (review B1), so "delete and re-insert" is not a way back either.
-- **`--body-file` is resolved on the runtime host**, so a paired client's path is not its own; D3 must
-  read the file and send `body`.
-- **No event emission yet.** `orchestration.board.updated` is a commit-time invalidation hint in the
-  design; this layer emits nothing, and the counters are the only projection.
+- **`--body-file` is resolved on the runtime host** for the RPC field of that name, so a paired
+  client's path is not its own. The CLI therefore reads the file locally and sends `body`; the RPC's
+  `bodyFile` remains available to a caller running on the runtime host.
 - **A damaged record refuses rather than admitting.** `start_grant_board_config_invalid` is reachable from
   corrupt data on every admission, which is the fail-closed direction the record asks for but is a
   behaviour change for a database damaged before `1ad6ced7`: such a Run's Board refuses writes instead of
@@ -481,7 +599,8 @@ Known gaps, from the implementing and review Tasks' reports:
   `orchestration.peer.v1` do not exist.
 - **No unattended deadline stop (N3).** A strict Run's Workers cannot be stopped after the coordinator's
   identity is lost; do not describe any Board or deadline path as unattended.
-- **No CLI and no UI.** No `board-*` verb, no Runs/Board view, no remote event transport.
+- **No Runs/Board view.** The CLI and the revision hint exist (#138); the renderer view is #141 and
+  is not implemented here.
 - **No cross-Run scheduling.** One Run, one Board, one membership roster fixed at creation.
 - **No security boundary.** Membership, the observer split and the capability are same-UID discipline
   over a readable bearer, not isolation.

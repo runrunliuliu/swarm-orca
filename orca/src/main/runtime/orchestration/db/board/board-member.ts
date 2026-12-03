@@ -88,6 +88,9 @@ const REVOKED_MEMBER_BY_TERMINAL_SQL = `SELECT revocation.dispatch_id
 /**
  * Resolve this caller for `runId`: an active member Dispatch of that Run, or the observer role.
  *
+ * A missing proof resolves as the observer role (see the early return below); the two assertions in
+ * this module keep the member and observer method sets from swapping roles.
+ *
  * Refusals, in the order they are decided:
  *   * `board_disabled` — the Run has no enabled Board (no `orchestration_boards` row).
  *   * `board_run_mismatch` — no member in this Run, but the same live identity is an active Dispatch
@@ -104,9 +107,18 @@ export function resolveBoardCaller(
   runtime: BoardCallerRuntime,
   db: BoardDatabase,
   runId: string,
-  proof: BoardCallerProof
+  proof?: BoardCallerProof
 ): BoardCallerRole {
   assertBoardEnabled(db, runId)
+  // No proof at all is the control-plane observer path M0 §5.4 freezes: a desktop IPC / orcad RPC
+  // caller holding the runtime bearer and presenting no member evidence. It is *only* reachable for
+  // `boardInspect`/`boardExport` (a member method then refuses with `board_observer_required`), and it
+  // is the same-UID discipline the record documents, not an isolation boundary: a process can drop its
+  // own evidence. Present-but-invalid evidence never lands here — the RPC layer refuses it first, so
+  // this branch is exactly "nothing was claimed", never "the claim failed".
+  if (!proof) {
+    return { role: 'observer' }
+  }
   // The proof's pane must still be the live pane: `verifyOrchestrationCompatibilityCaller` returns the
   // live pane key, so a difference means the caller is presenting a proof of a different incarnation.
   const live = runtime.getOrchestrationDispatchAuthority(proof.terminalHandle)

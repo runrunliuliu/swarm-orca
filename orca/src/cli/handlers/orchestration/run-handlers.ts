@@ -98,7 +98,7 @@ export const ORCHESTRATION_RUN_HANDLERS: Record<string, CommandHandler> = {
       throw new Error('--grant requires --strict-coordinator; a start grant only covers a strict Run.')
     }
     const result = await callOrchestrationMutation<{
-      run: { id: string; objective: string; consumer_generation: number }
+      run: { id: string; objective: string; consumer_generation: number; boardEnabled?: boolean }
       effectsApplied?: boolean
     }>(
       client,
@@ -114,11 +114,17 @@ export const ORCHESTRATION_RUN_HANDLERS: Record<string, CommandHandler> = {
         ...(grant !== undefined ? { grant } : {})
       }
     )
-    printResult(result, json, (r) =>
-      r.effectsApplied === false
-        ? `Run ${r.run.id} already created by this grant: ${r.run.objective}`
-        : `Run ${r.run.id} created and bound: ${r.run.objective}`
-    )
+    printResult(result, json, (r) => {
+      const created =
+        r.effectsApplied === false
+          ? `Run ${r.run.id} already created by this grant: ${r.run.objective}`
+          : `Run ${r.run.id} created and bound: ${r.run.objective}`
+      // Why: the Board half of the receipt is the only place a caller can see which approval the Run
+      // runs under without reading the grant; absent means an old host, so it is not printed as "off".
+      return r.run.boardEnabled === undefined
+        ? created
+        : `${created}\nboard=${r.run.boardEnabled ? 'on' : 'off'}`
+    })
   },
 
   'orchestration run-use': async ({ flags, client, cwd, json }) => {
@@ -136,11 +142,11 @@ export const ORCHESTRATION_RUN_HANDLERS: Record<string, CommandHandler> = {
   'orchestration run-current': async ({ flags, client, cwd, json }) => {
     const from = await resolveCoordinatorTerminalHandle(flags, cwd, client)
     const result = await client.call<{
-      run: { id: string; objective: string } | null
+      run: { id: string; objective: string; boardEnabled?: boolean } | null
     }>('orchestration.runCurrent', { from })
     printResult(result, json, (r) =>
       r.run
-        ? `${r.run.id} ${r.run.objective}`
+        ? `${r.run.id} ${r.run.objective}${r.run.boardEnabled === undefined ? '' : ` board=${r.run.boardEnabled ? 'on' : 'off'}`}`
         : `No Run is bound to this ${from === undefined ? 'session' : 'terminal'}.`
     )
   },
@@ -174,14 +180,23 @@ export const ORCHESTRATION_RUN_HANDLERS: Record<string, CommandHandler> = {
         consumer_generation: number
         legacy: number
         created_at: string
+        boardEnabled?: boolean
+        boardConfigHash?: string | null
       }
     }>('orchestration.runShow', { id: getRequiredStringFlag(flags, 'id') })
     printResult(
       result,
       json,
-      (r) =>
-        `${r.run.id}${r.run.legacy ? ' [legacy, inspect only]' : ''} ${r.run.objective}\n` +
-        `consumer generation ${r.run.consumer_generation}; created ${r.run.created_at}`
+      (r) => {
+        const board =
+          r.run.boardEnabled === undefined
+            ? ''
+            : `\nboard=${r.run.boardEnabled ? 'on' : 'off'}${r.run.boardConfigHash ? ` config ${r.run.boardConfigHash}` : ''}`
+        return (
+          `${r.run.id}${r.run.legacy ? ' [legacy, inspect only]' : ''} ${r.run.objective}\n` +
+          `consumer generation ${r.run.consumer_generation}; created ${r.run.created_at}${board}`
+        )
+      }
     )
   }
 }

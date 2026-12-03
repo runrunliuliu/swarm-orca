@@ -15,10 +15,11 @@ import {
   replayedBoardAccess
 } from './board-member-responses'
 import {
-  boardCallerProof,
+  optionalBoardCallerProof,
   requireBoardMember,
   requireBoardReceiptChannel
 } from './board-authorization'
+import { emitBoardUpdated } from './board-updated-event'
 
 /**
  * `orchestration.boardList` — metadata page, audited (§5.1, §5.3).
@@ -35,7 +36,7 @@ export const BOARD_LIST_METHOD = defineMethod({
   name: 'orchestration.boardList',
   params: BoardListParams,
   handler: (params, ctx) => {
-    const proof = boardCallerProof(ctx, params.from)
+    const proof = optionalBoardCallerProof(ctx, params.from)
     const member = requireBoardMember(ctx, proof, params.run)
     const recordReceipt = requireBoardReceiptChannel(ctx, 'orchestration.boardList')
 
@@ -87,6 +88,8 @@ export const BOARD_LIST_METHOD = defineMethod({
       },
       recordReceipt
     )
+    // A replay returned above; this is a fresh audited read, so the counter it moved is a new revision.
+    emitBoardUpdated(ctx, params.run, appended.revision)
     return boardListResponse(page, appended.revision, boardAccessRef(appended.access))
   }
 })

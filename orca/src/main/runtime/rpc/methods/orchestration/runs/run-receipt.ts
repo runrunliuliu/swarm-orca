@@ -27,12 +27,17 @@ export type RunReceipt = Omit<RunRow, (typeof INTERNAL_RUN_COLUMNS)[number]> &
 
 /**
  * `board` is optional so the many call sites that project an ordinary Run keep their exact shape; a
- * granted Run passes `runBoardReceiptOf(...)` and gains the two fields last, after the Run columns.
+ * received Run passes `runBoardReceiptOf(...)` and gains the two fields last, after the Run columns.
+ * Since issue #138 every single-Run receipt uses `exposeRunWithBoard` (create, create-granted,
+ * create-strict, current, show), so absence of the field means an old host, not Board off. `runList`
+ * deliberately keeps the plain projection: reading every Run's configuration would make one damaged
+ * record fail a whole page, and Board availability is a peer-projection field, not a catalogue field.
  */
 /**
- * `exposeRun` keeps its one-argument shape (it is used as a `map` callback over listed Runs), and a
- * Run that has a configuration uses `exposeRunWithBoard`, which appends the two fields after the Run
- * columns so the receipt keeps its existing order.
+ * `exposeRun` keeps its one-argument shape (it is used as a `map` callback and by call sites that
+ * project a Run without a database handle), and a Run that has a configuration uses
+ * `exposeRunWithBoard`, which appends the two fields after the Run columns so the receipt keeps its
+ * existing order. A Run with no configuration reports `false` / `null` through `runBoardReceiptOf`.
  */
 export function exposeRun(run: RunRow): RunReceipt {
   return stripInternalColumns(run) as RunReceipt

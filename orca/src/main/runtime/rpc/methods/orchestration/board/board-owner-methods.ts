@@ -9,6 +9,7 @@ import {
   optionalBoardReceiptChannel,
   requireBoardOwner
 } from './board-authorization'
+import { emitBoardUpdated } from './board-updated-event'
 
 /**
  * `orchestration.boardClose` — one-way close, Run owner only (§3.3, §5.5).
@@ -29,6 +30,10 @@ export const BOARD_CLOSE_METHOD = defineMethod({
       { runId: params.run, authority },
       optionalBoardReceiptChannel(ctx)
     )
+    // An idempotent repeat did not advance the revision, so it is not a change worth a hint.
+    if (closed.changed) {
+      emitBoardUpdated(ctx, params.run, closed.revision)
+    }
     return { closedAt: closed.closedAt, revision: closed.revision, changed: closed.changed }
   }
 })
@@ -55,6 +60,9 @@ export const BOARD_REVOKE_MEMBER_METHOD = defineMethod({
       },
       optionalBoardReceiptChannel(ctx)
     )
+    if (revoked.changed) {
+      emitBoardUpdated(ctx, params.run, revoked.revision)
+    }
     return {
       revocation: {
         runId: revoked.revocation.run_id,

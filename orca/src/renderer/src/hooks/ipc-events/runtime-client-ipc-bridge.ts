@@ -2,6 +2,7 @@ import { applyHostWorktreeTerminalSleepState } from '@/components/terminal-pane/
 import { dispatchTerminalSideEffectBatch } from '@/components/terminal-pane/terminal-side-effect-facts-handler'
 import { emitAutomationsChangedWindowEvent } from '@/lib/automations-changed-window-event'
 import { applyNativeChatLaunchDraftResolved } from '@/runtime/native-chat-launch-draft-runtime-resolution'
+import { emitBoardUpdatedWindowEvent } from '@/lib/board-updated-window-event'
 import { getRuntimeEnvironmentRevision } from '@/runtime/runtime-environment-revision'
 import {
   applyRuntimeEnvironmentSshStateChanged,
@@ -116,6 +117,12 @@ export function registerRuntimeClientIpcBridge(
           executionHostId: toRuntimeExecutionHostId(environmentId)
         })
       )
+      return
+    }
+    if (event.type === 'orchestration.board.updated') {
+      // Why: the hint is scoped to the publishing environment, and it carries no content — a consumer
+      // must re-read `boardInspect` rather than derive a projection from the event itself.
+      emitBoardUpdatedWindowEvent({ environmentId, ...event })
       return
     }
     if (event.type === 'linearLinkedIssueUpdated') {

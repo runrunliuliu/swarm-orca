@@ -46,10 +46,31 @@ export function boardCallerProof(
   )
 }
 
+/**
+ * The proof for a method an observer may call, or `undefined` when the caller presented none.
+ *
+ * M0 §5.4 gives the control-plane operator (desktop main process IPC / orcad RPC) the observer role on
+ * `boardInspect`/`boardExport` *without* member evidence, so requiring a terminal proof there would make
+ * the UI/archive half of the contract unreachable. The absence must be real, though: a request that
+ * names `--from` while carrying no proof is a claim, and it goes through the same refusal as any other
+ * forged handle. Evidence that is present but does not verify is likewise a failed claim, never a free
+ * observer read — `boardCallerProof` throws for it.
+ */
+export function optionalBoardCallerProof(
+  ctx: RpcContext,
+  declaredFrom: string | undefined
+): BoardCallerProof | undefined {
+  const evidence = ctx.orchestrationCompatibilityEvidence
+  if ((!evidence || !evidence.terminalHandle) && declaredFrom === undefined) {
+    return undefined
+  }
+  return boardCallerProof(ctx, declaredFrom)
+}
+
 /** §5.1: the one shared predicate, with the runtime consulted only for the live identity behind the proof. */
 export function boardCallerRole(
   ctx: RpcContext,
-  proof: BoardCallerProof,
+  proof: BoardCallerProof | undefined,
   runId: string
 ): BoardCallerRole {
   return resolveBoardCaller(ctx.runtime, ctx.runtime.getOrchestrationDb(), runId, proof)
@@ -58,7 +79,7 @@ export function boardCallerRole(
 /** `boardPost`/`boardList`/`boardRead`: a member Dispatch of this Run, audited by its access row. */
 export function requireBoardMember(
   ctx: RpcContext,
-  proof: BoardCallerProof,
+  proof: BoardCallerProof | undefined,
   runId: string
 ): BoardMemberRole {
   return assertBoardMember(boardCallerRole(ctx, proof, runId))
@@ -68,11 +89,13 @@ export function requireBoardMember(
  * `boardInspect`/`boardExport`: the Run owner or the control-plane observer, never a member.
  *
  * The member check runs first on purpose: a member that could choose the observer role would read
- * without the access row every member read records (§5.4 row 3).
+ * without the access row every member read records (§5.4 row 3). `proof` is optional here only: no
+ * evidence at all is the control-plane observer, while a member that *does* present evidence is
+ * refused rather than allowed to read unaudited.
  */
 export function requireBoardObserver(
   ctx: RpcContext,
-  proof: BoardCallerProof,
+  proof: BoardCallerProof | undefined,
   runId: string
 ): BoardObserverRole {
   return assertObserver(boardCallerRole(ctx, proof, runId))

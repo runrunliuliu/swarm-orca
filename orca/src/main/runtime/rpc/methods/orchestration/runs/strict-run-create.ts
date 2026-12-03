@@ -9,7 +9,7 @@ import {
   assertControllerMayBindStrictRun
 } from '../../../strict-coordinator-authority'
 import { hashCanonical } from '../../../orchestration-mutation-receipt'
-import { exposeRun, exposeRunWithBoard, runBoardReceiptOf } from './run-receipt'
+import { exposeRunWithBoard, runBoardReceiptOf } from './run-receipt'
 
 // A distinct verb makes new-client/old-server activation fail instead of stripping an optional flag.
 export const STRICT_RUN_CREATE_METHODS = [
@@ -98,7 +98,10 @@ export const STRICT_RUN_CREATE_METHODS = [
       if (priorRun) {
         ctx.runtime.cancelMessageWaiters(`run:${priorRun.id}`)
       }
-      return { run: exposeRun(run), coordinatorPolicy: 'strict-v1' as const }
+      return {
+        run: exposeRunWithBoard(run, runBoardReceiptOf(db, run.id)),
+        coordinatorPolicy: 'strict-v1' as const
+      }
     }
   })
 ]

@@ -1,7 +1,7 @@
 import { defineMethod } from '../../../core'
 import { BoardExportParams } from '../../../../../../shared/rpc-contract/orchestration-board-params'
 import { boardExportPage } from '../../../../orchestration/db/board/board-store'
-import { boardCallerProof, requireBoardObserver } from './board-authorization'
+import { optionalBoardCallerProof, requireBoardObserver } from './board-authorization'
 
 /**
  * `orchestration.boardExport` — snapshot-bound archive pages, owner/observer only (§5.5).
@@ -18,7 +18,7 @@ export const BOARD_EXPORT_METHOD = defineMethod({
   name: 'orchestration.boardExport',
   params: BoardExportParams,
   handler: (params, ctx) => {
-    const proof = boardCallerProof(ctx, params.from)
+    const proof = optionalBoardCallerProof(ctx, params.from)
     requireBoardObserver(ctx, proof, params.run)
     return boardExportPage(ctx.runtime.getOrchestrationDb(), {
       runId: params.run,
