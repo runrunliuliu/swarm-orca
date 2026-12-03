@@ -9,6 +9,7 @@ import {
 } from '../../../shared/agent-session-wire-refusals'
 import type { RpcEnvelopeMeta, RpcFailure, RpcSuccess } from './core'
 import { ORCHESTRATION_SESSION_CALLER_ERROR_CODES } from '../../../shared/orchestration-session-caller-codes'
+import { OPERATOR_RECOVERY_ERROR_CODES } from '../../../shared/orchestration-operator-recovery-codes'
 import { computerUseErrorRecoveryData } from '../../../shared/computer-use-error-recovery'
 import { COMPUTER_ERROR_CODES } from '../../../shared/runtime-types'
 import { LINEAR_ERROR_CODES } from '../../../shared/linear/agent-access'
@@ -33,6 +34,11 @@ import { NESTED_WORKER_DEPTH_EXCEEDED_CODE } from '../../../shared/nested-worker
 import { WORKTREE_CREATE_COLLISION_CODE } from '../../../shared/new-workspace/worktree-create-collision'
 import { AGENT_LAUNCH_PANE_ALREADY_LIVE_CODE } from '../../../shared/agent-launch-pane-already-live'
 import { AGENT_LAUNCH_SESSION_ALREADY_EXISTS_CODE } from '../../../shared/agent-launch-session-already-exists'
+import {
+  CONTROLLER_IDENTITY_UNRECOVERABLE_CODE,
+  CONTROLLER_LAUNCH_UNSUPPORTED_CODE,
+  CONTROLLER_REQUIRES_START_GRANT_CODE
+} from '../../../shared/controller-launch'
 
 export function successResponse(id: string, meta: RpcEnvelopeMeta, result: unknown): RpcSuccess {
   return {
@@ -98,6 +104,12 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
   'not_found',
   'strict_coordinator_required',
   'strict_continuity_required',
+  // Controller launch identity: a host too old to mint the role must fail closed rather than
+  // spawn a bare shell; a controller bound by a grant must not use the strict entry point; and a
+  // registration whose recovery tuple no longer matches must name that rather than look ordinary.
+  CONTROLLER_LAUNCH_UNSUPPORTED_CODE,
+  CONTROLLER_REQUIRES_START_GRANT_CODE,
+  CONTROLLER_IDENTITY_UNRECOVERABLE_CODE,
   // Start-grant refusals are decisions the caller must tell apart — "expired" retries with a new
   // mint, "revoked" stops, "objective mismatch" means the wrong objective was passed. Flattened to
   // `runtime_error` a client could only pattern-match the message text.
@@ -206,7 +218,10 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
   // Why: an owner conflict is a distinct client decision (reload the host, re-adopt,
   // stop offering the action) — flattened to runtime_error it can only be guessed at.
   ...Object.values(AUTOMATION_OWNER_CONFLICT_CODES),
-  ...Object.values(ORCHESTRATION_SESSION_CALLER_ERROR_CODES)
+  ...Object.values(ORCHESTRATION_SESSION_CALLER_ERROR_CODES),
+  // Why (issue #148): each operator-fallback refusal is a different next move — drive the live
+  // owner, fix the Run/Dispatch scope, supply the audit fields, or use the ordinary worker verb.
+  ...Object.values(OPERATOR_RECOVERY_ERROR_CODES)
 ])
 
 export function mapRuntimeError(id: string, meta: RpcEnvelopeMeta, error: unknown): RpcFailure {

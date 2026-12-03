@@ -36,6 +36,12 @@ import {
   listSupportedWindowsShellOverrides
 } from '../../shared/windows-terminal-shell'
 import { TERMINAL_CREATE_SHELL_SELECTION_RUNTIME_CAPABILITY } from '../../shared/protocol-version'
+import {
+  CONTROLLER_LAUNCH_RUNTIME_CAPABILITY,
+  CONTROLLER_LAUNCH_SCHEMA_VERSION,
+  CONTROLLER_LAUNCH_UNSUPPORTED_CODE
+} from '../../shared/controller-launch'
+import { isAbsolute } from 'node:path'
 import { isTuiAgent } from '../../shared/tui-agent-config'
 import {
   getBrowserWorktreeSelector,
@@ -159,6 +165,7 @@ export const TERMINAL_HANDLERS: Record<string, CommandHandler> = {
     }
     const command = getOptionalStringFlag(flags, 'command')
     const agent = getOptionalStringFlag(flags, 'agent')
+    const controller = flags.get('controller') === true
     if (agent !== undefined && !isTuiAgent(agent)) {
       throw new RuntimeClientError('invalid_argument', `Unknown TUI agent: ${agent}`)
     }
@@ -168,6 +175,24 @@ export const TERMINAL_HANDLERS: Record<string, CommandHandler> = {
     const backendVariant = getOptionalStringFlag(flags, 'backend-variant')
     if (agent !== undefined && command !== undefined) {
       throw new RuntimeClientError('invalid_argument', '--agent cannot combine with --command')
+    }
+    if (controller && agent !== undefined) {
+      throw new RuntimeClientError(
+        'invalid_argument',
+        '--controller cannot combine with --agent: a controller is a non-agent program, and an agent launch would attach a different identity to the terminal.'
+      )
+    }
+    if (controller && command === undefined) {
+      throw new RuntimeClientError(
+        'invalid_argument',
+        '--controller requires --command: a controller terminal runs a specific program, not an interactive shell.'
+      )
+    }
+    if (controller && !client.isRemote && command !== undefined && !isAbsolute(command)) {
+      throw new RuntimeClientError(
+        'invalid_argument',
+        '--controller requires --command to be an absolute path on the execution host, so the controller program cannot be resolved from whatever shell state happens to exist.'
+      )
     }
     if (agent === undefined && (agentArgs || model || effort || backendVariant)) {
       throw new RuntimeClientError(
@@ -182,9 +207,36 @@ export const TERMINAL_HANDLERS: Record<string, CommandHandler> = {
       throw new RuntimeClientError('invalid_argument', '--backend-variant requires --model')
     }
     const useRendererBackedInteractiveTerminal =
-      !client.isRemote && shouldUseRendererBackedInteractiveTerminal(command)
+      !controller && !client.isRemote && shouldUseRendererBackedInteractiveTerminal(command)
     const focus = flags.get('focus') === true
     const shell = getOptionalStringFlag(flags, 'shell')
+    if (controller && shell !== undefined) {
+      throw new RuntimeClientError(
+        'invalid_argument',
+        '--controller cannot combine with --shell: the controller program is the terminal process, and a shell override would wrap it in another one.'
+      )
+    }
+    if (controller) {
+      // Why a capability gate instead of sending the param hopefully: an older host strips
+      // `controllerLaunch` and hands back a healthy bare shell with no caller identity at all.
+      // Nothing in that reply says the role was ignored, so a controller that trusted it would
+      // only discover the loss when its first Run create is refused.
+      const status = await client.getCliStatus()
+      if (!status.result.runtime.reachable) {
+        throw new RuntimeClientError(
+          'runtime_unavailable',
+          'Orca could not verify controller launch support on the execution host, so no terminal was created. Wait for the execution host to become reachable and retry.'
+        )
+      }
+      if (
+        status.result.runtime.capabilities?.includes(CONTROLLER_LAUNCH_RUNTIME_CAPABILITY) !== true
+      ) {
+        throw new RuntimeClientError(
+          CONTROLLER_LAUNCH_UNSUPPORTED_CODE,
+          'This Orca host does not support controller terminals (orchestration.controller-launch.v1) and would create a bare shell that can never hold orchestration identity instead. No terminal was created; update Orca on the execution host.'
+        )
+      }
+    }
     if (shell !== undefined) {
       if (!isSupportedWindowsShellOverride(shell)) {
         throw new RuntimeClientError(
@@ -229,6 +281,9 @@ export const TERMINAL_HANDLERS: Record<string, CommandHandler> = {
           }
         : {}),
       ...(shell !== undefined ? { shell } : {}),
+      ...(controller
+        ? { controllerLaunch: { schemaVersion: CONTROLLER_LAUNCH_SCHEMA_VERSION } }
+        : {}),
       title: getOptionalStringFlag(flags, 'title'),
       // Why: interactive local agent TUIs need the renderer-backed terminal
       // path for browser-side features, but CLI creates must stay backgrounded

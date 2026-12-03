@@ -12,6 +12,8 @@ import { createHash } from 'node:crypto'
 import type { RuntimePtyWorktreeRecord } from './runtime-terminal-state-records'
 import { parsePaneKey } from '../../shared/stable-pane-id'
 import { launchTokenHashForStatusRow } from './orchestration/worker-provider-session'
+import { OrchestrationError } from './orchestration/orchestration-error'
+import { CONTROLLER_IDENTITY_UNRECOVERABLE_CODE } from '../../shared/controller-launch'
 
 export class OrcaRuntimeWithVerifyOrchestrationCompatibilityCaller extends OrcaRuntimeWithSerializeHeadlessTerminalBuffer {
   verifyOrchestrationCompatibilityCaller(
@@ -33,6 +35,15 @@ export class OrcaRuntimeWithVerifyOrchestrationCompatibilityCaller extends OrcaR
       !this.orchestrationCompatibilityHostMatches(terminal.hostScope, host)
     ) {
       return null
+    }
+    if (terminal.controllerIdentityUnrecoverable) {
+      // Why here and not as a plain null: a lost controller identity must name itself, or the
+      // caller reads "you are not the Coordinator" and goes looking for a role that never existed.
+      throw new OrchestrationError(
+        CONTROLLER_IDENTITY_UNRECOVERABLE_CODE,
+        'The controller launch identity recorded for this pane no longer matches its live incarnation, worktree and host scope, so no orchestration action is authorized from this terminal. Start a new controller terminal.',
+        { paneKey: terminal.paneKey, terminalHandle }
+      )
     }
     const launchTokenHash = createHash('sha256').update(launchToken).digest('hex')
     let terminalProvenance: 'current_runtime' | 'restored'

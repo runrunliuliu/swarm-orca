@@ -1,4 +1,5 @@
 import type { AttemptObservationStoreMethods } from './attempt-observation-store'
+import type { ControllerLaunchRegistrationMethods } from './controller-launch-registration'
 import type { CoordinatorRunStoreMethods } from './coordinator-runs/coordinator-run-store'
 import type { DecisionGateStoreMethods } from './decision-gates/decision-gate-store'
 import type { DispatchCompletionMethods } from './dispatch-context/dispatch-completion'
@@ -49,6 +50,7 @@ import type { CreateTablesMethods } from './schema/create-tables'
 import type { MigrateLegacyContractStorageMethods } from './schema/migrate-legacy-contract-storage'
 import type { SchemaMigrateMethods } from './schema/migrate'
 import type { SchemaColumnProbesMethods } from './schema/schema-column-probes'
+import type { StrictOperatorRecoveryAuditMethods } from './strict-operator-recovery-audit'
 import type { TaskStoreMethods } from './tasks/task-store'
 import type { TaskStatusTransitionMethods } from './tasks/task-status-transition'
 import type { FederatedWorkerStartReconcileMethods } from './worker-dispatch/federated-worker-start-reconcile'
@@ -67,6 +69,7 @@ import type { WorkerTerminalResourceStoreMethods } from './worker-terminal/worke
 import type { WorkerTerminalTransferMethods } from './worker-terminal/worker-terminal-transfer'
 
 export type OrchestrationDbMethods = AttemptObservationStoreMethods &
+  ControllerLaunchRegistrationMethods &
   CreateTablesMethods &
   SchemaMigrateMethods &
   SchemaColumnProbesMethods &
@@ -132,4 +135,5 @@ export type OrchestrationDbMethods = AttemptObservationStoreMethods &
   WorkerReportSettlementMethods &
   DecisionGateStoreMethods &
   CoordinatorRunStoreMethods &
+  StrictOperatorRecoveryAuditMethods &
   OrchestrationResetMethods

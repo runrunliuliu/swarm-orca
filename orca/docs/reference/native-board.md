@@ -12,7 +12,7 @@ CLI or a UI — none of those ship with this backend (see [What this does not do
 
 Contract source: frozen decision record §4, §5 and §10, and the parent design §3.2–§3.4, both under
 `swarm/docs/design/`. Where the record left a corner under-specified, the implementation-time
-clarification is recorded in `swarm/docs/design/peer-swarm-m0-decisions.md` §14 rather than decided
+clarification is recorded in `swarm/docs/design/peer-swarm-m0-decisions.md` §16 rather than decided
 silently here.
 
 ## What it is
@@ -172,7 +172,7 @@ limits. One property still sits outside the triggers:
 - **Column-level v45 damage is detected, not repaired.** Every table and index is `CREATE … IF NOT EXISTS`,
   so the version-skew probe can force the v45 tail to replay, but a _missing column_ on an existing
   table survives that replay. A crash cannot produce it (the tail is one transaction); a build/DDL
-  mismatch can. Recovery is a re-snapshot, not an in-place repair — recorded as record §14.10.
+  mismatch can. Recovery is a re-snapshot, not an in-place repair — recorded as record §16.10.
 
 The version-skew probe (`orchestration/orchestration-schema-version-skew.ts`) carries one v45 column
 per table, so a database that lacks them is classified by the version it actually has instead of being
@@ -369,7 +369,7 @@ client receives the code and its data instead of `runtime_error` prose.
 | `board_observer_required`  | Role and method disagree, in **either** direction: an observer/owner calling a member method, or a member calling an observer method. The message states the direction.                                                                                                   | Use the other method set. A controller or human cannot post: the member methods have no owner path.                                                    |
 | `board_replay_unavailable` | The stored access descriptor is absent, of another Run, of another operation, or a post it references is gone.                                                                                                                                                            | Do not retry the same request id; it cannot be rebuilt. Start a new read with a new request id.                                                        |
 | `board_capability_missing` | No `orchestration.board.v1` on this host (a client sees `method_not_found` instead), or a member method carried no durable request id, so its audit row could not be written in the same transaction.                                                                     | Check the capability before offering Board actions; when the refusal names the missing request id, retry with one. No content was returned either way. |
-| `board_owner_required`     | **Implementation-time addition** (record §14.1): the caller is neither the pinned strict owner nor the Run's bound coordinator on `boardClose`/`boardRevokeMember` of an ordinary Run. On a strict Run the existing pin refusal `strict_coordinator_required` still wins. | Act as the Run owner, or ask it.                                                                                                                       |
+| `board_owner_required`     | **Implementation-time addition** (record §16.1): the caller is neither the pinned strict owner nor the Run's bound coordinator on `boardClose`/`boardRevokeMember` of an ordinary Run. On a strict Run the existing pin refusal `strict_coordinator_required` still wins. | Act as the Run owner, or ask it.                                                                                                                       |
 
 Three **record-level** codes are not Board codes, are in the same passthrough set, and every Board
 admission can return the first one:
@@ -378,7 +378,7 @@ admission can return the first one:
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `start_grant_board_config_invalid`  | The persisted configuration record is unreadable (receipt does not parse or re-hash, counter row missing, quota column disagrees with the receipt). Deliberately not `board_disabled`: "the approval is unreadable" and "there is no approval" must not collapse. |
 | `start_grant_board_config_mismatch` | A replay of `runCreateGranted` with the same caller asked for a different configuration.                                                                                                                                                                          |
-| `start_grant_board_config_required` | A historical grant (no `boardConfig`) was asked to open a Board. Implemented and tested but currently unreachable over the wire (record §14.2).                                                                                                                   |
+| `start_grant_board_config_required` | A historical grant (no `boardConfig`) was asked to open a Board. Implemented and tested but currently unreachable over the wire (record §16.2).                                                                                                                   |
 
 `operation_unknown` is not a Board code: it is the native pending-receipt answer described under
 [Audit and receipts](#audit-and-receipts).
@@ -440,7 +440,7 @@ revoked member on a reused terminal is fenced), **P2-4** (writer → store integ
 (migration pinned by a test), **P2-6** (the rolling window proved), **P2-7** (two over-claiming comments
 corrected), **P3-1** (the replay re-authorizes the reader), **P3-2**, **P3-6**, **P3-8** (receipt bytes in
 the access budget), **P3-9** (the test fixture imports the frozen constants), and **P3-10/P3-11** (the
-resume-path and column-level gaps documented as detected, not repaired — record §14.10).
+resume-path and column-level gaps documented as detected, not repaired — record §16.10).
 
 **Not run, BLOCKED.** The M0 §10 matrix's **I** (isolated native integration) and **L** (real Agent /
 member runs) rows for the Board — two distinct Runs with real PTY identities, a real observer, two-Run
@@ -451,11 +451,11 @@ Known gaps, from the implementing and review Tasks' reports:
 
 - **No retention or cleanup.** Nothing deletes posts, accesses or revocations, and the immutability
   triggers would refuse it; a retention policy is out of scope here.
-- **A counter row exists for every configured Run, Board-off included** (record §14.8). This is a
+- **A counter row exists for every configured Run, Board-off included** (record §16.8). This is a
   recorded decision, not a defect: `boardEnabled` lives on the receipt, so a later count of Board-off
   Runs must read that field — `SELECT COUNT(*) FROM orchestration_boards` is "configured", not "enabled".
 - **Column-level v45 damage is detected, not repaired**; it refuses at the record level rather than
-  admitting, and recovery is a re-snapshot (see [Storage](#storage-schema-version-45), record §14.10).
+  admitting, and recovery is a re-snapshot (see [Storage](#storage-schema-version-45), record §16.10).
   The counter row itself is now guarded against a second insert, a delete and a counter decrease
   (review B1), so "delete and re-insert" is not a way back either.
 - **`--body-file` is resolved on the runtime host**, so a paired client's path is not its own; D3 must

@@ -384,6 +384,7 @@ import {
   RunParams,
   RunStopParams
 } from './orchestration-gates-params'
+import { OperatorRecoveryParams } from './orchestration-operator-recovery-params'
 import {
   AskParams,
   CheckParams,
@@ -1038,6 +1039,8 @@ export const RPC_PARAMS_BY_METHOD = {
   'orchestration.gateList': GateListParams,
   'orchestration.gateResolve': GateResolveParams,
   'orchestration.inbox': InboxParams,
+  'orchestration.operatorRelease': OperatorRecoveryParams,
+  'orchestration.operatorStop': OperatorRecoveryParams,
   'orchestration.plannedRestart': PlannedRestartParams,
   'orchestration.reply': ReplyParams,
   'orchestration.requestShow': RequestShowParams,

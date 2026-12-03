@@ -132,6 +132,36 @@ describe('orchestration recovery command identity', () => {
     ])
   })
 
+  it('rebuilds the operator fallback with its audit scope, never a bare dispatch id', () => {
+    expect(
+      buildOrchestrationRecoveryCommand('orchestration.operatorStop', {
+        run: 'run_1',
+        dispatch: 'dispatch_1',
+        operatorScope: { actor: 'guardian', reason: 'owner gone at deadline' }
+      })
+    ).toEqual([
+      resolveOrchestrationCliExecutable(),
+      'orchestration',
+      'operator-stop',
+      '--run',
+      'run_1',
+      '--dispatch',
+      'dispatch_1',
+      '--actor',
+      'guardian',
+      '--reason',
+      'owner gone at deadline'
+    ])
+    // Without both audit fields there is no lawful command to offer.
+    expect(
+      buildOrchestrationRecoveryCommand('orchestration.operatorRelease', {
+        run: 'run_1',
+        dispatch: 'dispatch_1',
+        operatorScope: { actor: 'guardian' }
+      })
+    ).toBeUndefined()
+  })
+
   it('does not fabricate identity for unsupported mutations or malformed params', () => {
     expect(buildOrchestrationRecoveryCommand('orchestration.send', {})).toBeUndefined()
     expect(buildOrchestrationRecoveryCommand('orchestration.workerStart', null)).toBeUndefined()

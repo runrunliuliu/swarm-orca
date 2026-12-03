@@ -35,6 +35,8 @@ const ORCHESTRATION_MUTATION_METHODS = new Set([
   'orchestration.workerStop',
   'orchestration.workerAbandon',
   'orchestration.workerRelease',
+  'orchestration.operatorStop',
+  'orchestration.operatorRelease',
   'orchestration.workerRetain',
   'orchestration.ask',
   'orchestration.gateCreate',

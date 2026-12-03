@@ -190,7 +190,7 @@ caller（`run-create.ts:52-97`）。插入两步，都在同一个 `BEGIN IMMEDI
    board 配置逐字段相等；不等 → `start_grant_board_config_mismatch`。
 3. 已绑定时的重放判定 = 同 caller authority **且** 同 board 配置；任一不同仍按
    `start_grant_already_bound` 拒绝（不返回旧 Run）。caller 相同、仅配置不同时实际返回的码是
-   `start_grant_board_config_mismatch`，见 §14.9(a)。
+   `start_grant_board_config_mismatch`，见 §16.9(a)。
 
 Run 的 board 配置在 `runCreateGranted` 首次提交时写入不可变 Run 配置（列或 1:1 表，D2 决定迁移
 形状），并在 Run receipt 返回 `boardEnabled` + `boardConfigHash`；`runCreateStrict` 的普通 Run
@@ -548,16 +548,64 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 | 列出需新增的原生依赖 issue，或用证据说明现有能力足够 | §9 | 完成（N1/N2；guardian/归档明确不需要原生包） |
 | D2–D6 接口、实施范围与 D/I/L 矩阵可据此执行 | §10 | 完成 |
 
-## 14. D2 实施期澄清（issue #137）
+## 14. N3 实现状态（issue #148，只增补，不改本文契约）
+
+§9 的 N3 工作包已实现，冻结契约不变：
+
+| 项 | 落地值 |
+| --- | --- |
+| capability | `orchestration.operator-recovery.v1`（desktop IPC 与 headless `orcad` 同进程能力表，缺一侧不广告） |
+| RPC / CLI | `orchestration.operatorStop` / `orchestration.operatorRelease`；`orca orchestration operator-stop` / `operator-release --run --dispatch --actor --reason` |
+| 授权边界 | 必须命名一个 strict/granted Run 与该 Run 的一个 Dispatch；pinned Coordinator 仍活着时拒绝 `operator_owner_live`；claim Run 角色（Coordinator/成员）拒绝 `operator_scope_violation` |
+| 显式拒绝 | `runRetireStrict`、Board owner 动作（`boardClose`/`boardRevokeMember`）与 create/dispatch/start 一律不接受该 scope（`operator_scope_violation`）；federated dispatch 与已退休 Run 另有专门拒绝码 |
+| 证据规则 | 复用 owner 的 stop/release 实现：无 `ptyKilled` 正证据即 `unknown` 且不 settle；release 的 `retained`/`pending`/`unknown` 语义不变 |
+| 审计 | 新表 `strict_run_operator_actions`，append-only（UPDATE/DELETE 触发器拒绝）：effect 前写 `intent`（actor、reason、观察到的 owner 状态、transport class、mutation request id），effect 后写 `outcome`（完整 receipt）；只有 `intent` 无 `outcome` = 效果未知，不得删除 |
+| 测试 | D：`orca/src/main/runtime/rpc/strict-coordinator-operator-recovery.test.ts`；I：`orca/src/main/runtime/strict-run-operator-recovery.integration.test.ts`（真实 runtime + 真实 DB，controller 死亡后完成 stop 与 release，并验证第二个 Run 不受影响） |
+
+仍然**不**宣称、不由本议题交付的部分：
+
+1. 没有任何 deadline 计时器/guardian 进程；计时与 journal 仍属 D4，权限只到本路径为止。
+2. A1 #143 的 controller 失活隔离故障验收未执行（§11.2、§11.7 仍为 BLOCKED），因此"strict Run 支持无人值守 deadline 停止"的对外口径不变。
+3. Owner rebind、跨 runtime 接管、Board revoke/close 与 retire 的兜底仍未实现，也不允许用本路径代做。
+4. 本实现只有离线 D/I 证据；没有部署、重启、真实 Agent 或 live 故障注入。
+
+## 15. N1 实施状态（离线，issue #146）
+
+§2.3 的冻结契约已在 `orca/` 中实现（离线验证；原生集成与 live 核验仍 **BLOCKED**）。本条只记录
+"N1 现在落在哪些文件、哪一层证据已经成立"，不改动 §2.3 的任何契约内容。
+
+- 能力与启动面：`orchestration.controller-launch.v1` 作为独立 capability 广告（desktop 与 headless
+  共用同一 runtime 实现，缺一侧就无法单独广告）；CLI 面为
+  `orca terminal create --controller --command <abs> [--worktree <selector>]`，`--controller` 与
+  `--agent`（以及 agent 启动系参数、`--shell`）互斥，`--command` 必填。
+- 铸造与持久化：host 侧铸造 launch token 并注入 `ORCA_AGENT_LAUNCH_TOKEN`，只把
+  `{launchTokenHash, incarnationId, paneKey, worktreeId, hostScope}` 落到
+  `orca/src/main/runtime/orchestration/db/controller-launch-registration.ts`（表
+  `controller_terminal_authorizations`，与 Run 状态无关）；token 本身只在 PTY env 里。
+- 恢复边界：`orca/src/main/runtime/orca-runtime-controller-launch-authority.ts` 只接受五元组全等；
+  重启后从该记录重算 hash，不需要 agent hook，也不能跨 incarnation/pane/worktree/hostScope 接管。
+  记录存在但元组不再匹配 → `controller_identity_unrecoverable`。
+- 与 strict 的关系：`strictCallerCheck` 返回 `role`（`coordinator` / `controller`）；controller 可
+  `runCreateGranted`，`runCreateStrict` 以 `controller_requires_start_grant` 拒绝。controller 终端
+  不写 `launchToken`/`launchAgent`（因此没有 agent-status/model 事件），不是 dispatch assignee 来源，
+  也不占 `grant.maxWorkers`。
+- 旧端 fail closed：CLI 在发送前检查 capability，缺失即以 `controller_launch_unsupported` 拒绝，
+  不降级为裸 shell；RPC 参数中 `controllerLaunch` 为 `.strict()` 对象，未知成员/未知版本直接拒绝。
+- 证据等级：D 级（离线单测）已成立，覆盖 hash-only 持久化、重启恢复、密钥仍必需、incarnation/
+  worktree 不匹配拒绝、按 incarnation 退休、角色门禁、参数与 CLI 拒绝。I 级（隔离原生 runtime 的
+  完整生命周期、运行时重启后同 PTY 恢复、两个不同 Run owner）与 L 级均 **BLOCKED**，未执行，不得
+  用模拟 proof 代替；§11.1–2 因此仍未闭合。
+
+## 16. D2 实施期澄清（issue #137）
 
 > **状态：澄清/修正清单（不是新契约，也不是新授权）。** 本节把 D2（issue #137）实施与独立审查中遇到的
-> 未闭合角落逐项写成「冻结原文 → 澄清 → 落点」。**措辞是澄清，含义是修正**：§14.8、§14.9 与 §14.11
+> 未闭合角落逐项写成「冻结原文 → 澄清 → 落点」。**措辞是澄清，含义是修正**：§16.8、§16.9 与 §16.11
 > 重新表述了 §3.2 与 §4.2 第 3 项的读法（其余各条只补空位，不改变冻结句子的含义），因此 §3.2 与 §4.2
 > 第 3 项各加了一行指针指向它——读者不应从冻结正文自行推导出与实现不同的结论。§1–§13 的字句没有被改写，
 > 正文改动只有这两行指针（review T8 §3.9）。证据等级仍是 D 级（定向 vitest）：§10 的 I/L 行未运行，
 > 保持 BLOCKED；§11 的原生项不变。本节不授权部署、启动、live 核验、迁移或任何角色权限的扩大。
 
-### 14.1 `board_owner_required`：§5.6 拒绝码集合的附加码
+### 16.1 `board_owner_required`：§5.6 拒绝码集合的附加码
 
 - **冻结原文**：§5.6 的拒绝码为 `board_disabled`、`board_run_mismatch`、`board_closed`、
   `board_member_revoked`、`board_quota_exceeded`、`board_rate_limited`、`board_snapshot_stale`、
@@ -572,7 +620,7 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
   `orca/src/main/runtime/rpc/errors.ts`（结构化透传列表）；测试
   `board/board-methods.test.ts`（普通 Run）与 `board/board-strict-admission.test.ts`（strict Run 仍是 pin 拒绝）。
 
-### 14.2 `start_grant_board_config_required`：已实现并测试，但尚不可达
+### 16.2 `start_grant_board_config_required`：已实现并测试，但尚不可达
 
 - **冻结原文**：§4.3 的兼容表冻结「历史 grant 上请求 Board-ON → 拒绝
   `start_grant_board_config_required`；不写入、不建 Run」。
@@ -584,7 +632,7 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 - **落点**：`orca/src/main/runtime/orchestration/board-config.ts`（`requireGrantBoardConfig`）、
   `board-config.test.ts`；调用面空缺记录在 `db/runs/run-create.ts` 的同名注释里。
 
-### 14.3 receipt 原子性：§5.6「同一事务」的具体形状
+### 16.3 receipt 原子性：§5.6「同一事务」的具体形状
 
 - **冻结原文**：§5.6「原子性」行——「序列分配 + 配额检查 + append + receipt 完成在同一事务；拒绝不产生
   任何行/事件」。
@@ -603,7 +651,7 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
   `orca/src/main/runtime/rpc/orchestration-pending-receipt.ts`；
   测试 `db/board/board-store.test.ts`（recorder 抛错回滚）、`board/board-receipts.test.ts`。
 
-### 14.4 「成员调用 observer 方法」复用同一码，双向
+### 16.4 「成员调用 observer 方法」复用同一码，双向
 
 - **冻结原文**：§5.4 第 3 行——活跃成员携带本 Run 成员证据调用 observer 方法 → 拒绝
   `board_observer_required`（不能「选 observer 角色」绕开审计）。
@@ -613,7 +661,7 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 - **落点**：`orca/src/main/runtime/orchestration/db/board/board-member.ts`（`assertBoardMember` /
   `assertObserver`）；测试 `db/board/board-member.test.ts`、`board/board-methods.test.ts`。
 
-### 14.5 §11 第 4 项闭合：Run 配置的存储形状 = 1:1 receipt 行 + 可变计数行
+### 16.5 §11 第 4 项闭合：Run 配置的存储形状 = 1:1 receipt 行 + 可变计数行
 
 - **冻结原文**：§11 第 4 项——「`boardConfig` 的具体存储形状（Run 列 vs 1:1 表）与迁移版本号：D2 定，
   但必须在本文 §4.2 的校验顺序内」。
@@ -621,15 +669,15 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
   `config_hash`、`receipt`）加可变的 `orchestration_boards`（计数器、`closed_at` 与十四个配额列），
   不是 `runs` 上的列。理由与代价都在 schema 注释里：把多字段冻结记录放在自己的 1:1 行，才能让「没有行」
   与「Board-off 的普通 Run」可区分，历史 grant 也永远不会因为新列默认值而变得不可读。**原句「代价是可变的
-  Board 行没有 immutability trigger、其删除不被 schema 阻止」已被 §14.7 取代**：`1ad6ced7` 起计数行的冻结
+  Board 行没有 immutability trigger、其删除不被 schema 阻止」已被 §16.7 取代**：`1ad6ced7` 起计数行的冻结
   半区由 `BEFORE UPDATE` trigger 保护，其后的 review B1 又加了 `BEFORE INSERT`/`BEFORE DELETE` 两条守卫
-  （§14.11）。配额列仍靠「读取时与不可变 receipt 逐列比对」保护。迁移版本号为 45。
+  （§16.11）。配额列仍靠「读取时与不可变 receipt 逐列比对」保护。迁移版本号为 45。
 - **落点**：`orca/src/main/runtime/orchestration/db/schema/board-schema.ts`（DDL）、
   `db/orchestration-db.ts` 与 `db/schema/migrate.ts`（新库/旧库同一段 `IF NOT EXISTS` SQL）、
   `db/contract-constants.ts`（`SCHEMA_VERSION = 45`）、`db/board/run-board-config.ts`（唯一的写者与列比对
   读回）；测试 `db/board/run-board-config.test.ts`（直接改配额列后拒绝）。
 
-### 14.6 证据等级：只有 D 级，I/L 仍是 BLOCKED
+### 16.6 证据等级：只有 D 级，I/L 仍是 BLOCKED
 
 - **冻结原文**：§10 的 D/I/L 矩阵与「I/L 未执行只能写 BLOCKED，不写 PASS」。
 - **澄清**：D2 的交付证据是定向 vitest（`db/board/**`、`orchestration/board-config.test.ts`、
@@ -642,7 +690,7 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 - **落点**：`orca/docs/reference/native-board.md`（对外参考文档的「Evidence status」一节列明同一结论与
   已知缺口）；本 Run 的 `reports/t1-config.md`、`t2-store.md`、`t4-rpc.md`、`t7-docs.md`。
 
-### 14.7 计数行的强制边界：冻结半区由 trigger 保护，计数器只增不减（语句边界见 §14.11）
+### 16.7 计数行的强制边界：冻结半区由 trigger 保护，计数器只增不减（语句边界见 §16.11）
 
 - **冻结原文**：§3.2 表——`orchestration_boards` 的 immutable quotas / counters 行、"Counter updates and
   inserts share a transaction"、"Board counters/closed state are the only mutable rows"；§3.1「启用后的
@@ -650,7 +698,7 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 - **澄清**（review P1-1，fix `1ad6ced7`）：v45 的 `orchestration_boards` 现在有
   `trg_orchestration_boards_immutable`（`BEFORE UPDATE`）：`run_id`、`created_at`、十四个配额列、以及
   「已经设置的 `closed_at`」不可改；计数器、`revision` 与两条序列列必须保持可写（每次 append 都移动它们），
-  关闭仍是单向。**删除与重建由 §14.11 的两条守卫补上**（review B1 关闭了 `INSERT OR REPLACE` 重开）。
+  关闭仍是单向。**删除与重建由 §16.11 的两条守卫补上**（review B1 关闭了 `INSERT OR REPLACE` 重开）。
   准入侧不再信任未校验的行：
   `assertBoardEnabled` 先走 `readRunBoardConfig`（receipt 重解析、`config_hash` 重算、十四列逐列比对），
   所以「计数行缺失 / 配额列漂移 / receipt 被截断」是**记录级拒绝** `start_grant_board_config_invalid`，
@@ -661,7 +709,7 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
   打开、损坏配置三类拒绝，且计数器 UPDATE 仍可行）、`db/board/run-board-config.test.ts`（漂移用例改为
   以 re-INSERT 制造状态，因为 UPDATE 已被 trigger 拒绝，断言不变）。
 
-### 14.8 §3.2「`orchestration_boards` 只在启用时创建」的读取口径
+### 16.8 §3.2「`orchestration_boards` 只在启用时创建」的读取口径
 
 - **冻结原文**：§3.2 表第一行——「Created only for enabled Runs; close is one-way.」
 - **澄清**（review P2-1，按「改记录、不改代码」的决定）：实现是**每个「已配置」的 Run 一行**——grant 带
@@ -676,7 +724,7 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
   receipt 的 `boardEnabled` 判定启用）。测试：`db/board/board-grant-integration.test.ts`（Board-ON 准入
   `seq 1`、Board-OFF 拒绝 `board_disabled`）、`db/runs/run-create-board-config.test.ts`。
 
-### 14.9 两处精度说明（§4.2 的码名与校验次序）
+### 16.9 两处精度说明（§4.2 的码名与校验次序）
 
 - **冻结原文**：§4.2 第 3 项——「已绑定时的重放判定 = 同 caller authority **且** 同 board 配置；任一
   不同仍按 `start_grant_already_bound` 拒绝」；§4.2 第 1 项把 pair 的形状/哈希校验列为插入的两步之一。
@@ -693,7 +741,7 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
   `orca/src/main/runtime/orchestration/board-config.ts`；测试 `db/runs/run-create-board-config.test.ts`、
   `orchestration/start-grant-policy.test.ts`。
 
-### 14.10 列级 v45 损坏：检测得到，不就地修复
+### 16.10 列级 v45 损坏：检测得到，不就地修复
 
 - **冻结原文**：`f1ec1e6c` 的 schema 注释/交接——「版本倾斜探测学会 v45 的列，使部分写入的数据库重放迁移
   链，而不是自称 v45」。
@@ -708,10 +756,10 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
   `user_version`，因此可能报裸 `no such table` 而不是结构化拒绝）；测试
   `db/board/board-migration.test.ts`、`orchestration/orchestration-version-skew-migration.test.ts`。
 
-### 14.11 计数行的语句边界：INSERT 一次、DELETE 不删、计数器只增不减
+### 16.11 计数行的语句边界：INSERT 一次、DELETE 不删、计数器只增不减
 
 - **冻结原文**：§3.2 表——`orchestration_boards` 的「Created only for enabled Runs; close is one-way.」与
-  「Counter updates and inserts share a transaction」；§14.7 的 trigger 口径。
+  「Counter updates and inserts share a transaction」；§16.7 的 trigger 口径。
 - **澄清**（review T8 B1，实测）：`BEFORE UPDATE` trigger 看不见 `INSERT OR REPLACE`（它是 delete+insert，
   而 `recursive_triggers` 默认关闭时 `BEFORE DELETE` 也拦不住 REPLACE），所以一条保留全部十四个配额列、
   只清 `closed_at` 的 `INSERT OR REPLACE` 能重开已关闭的 Board，下一次 `appendBoardPost` 会被放行；另外
@@ -727,7 +775,7 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
      算减少——每个配额的「已用」侧因此不可被重置。
 - **边界**：这三条是**同一 UID 内防误操作**的守卫，不是对抗对手的隔离——能打开数据库的进程可以删掉 trigger。
   这与 §5.4 的同 UID 纪律一致，任何文档不得把它写成安全边界。repair（恢复）语义由此改为「重建快照」，
-  与 §14.10 相同。
+  与 §16.10 相同。
 - **落点**：`orca/src/main/runtime/orchestration/db/schema/board-schema.ts`（三条 trigger 与注释）；测试
   `db/board/board-store.test.ts`（`INSERT OR REPLACE` 被拒且关闭状态存活、`DELETE` 被拒、七类计数器下降
   被拒、正常 close/append 仍可行）、`db/board/run-board-config.test.ts`（漂移状态改为「首次 INSERT」构造）。
