@@ -103,9 +103,9 @@ describe('board configuration record', () => {
   it('pins the version and the membership policy to their frozen literals', () => {
     expect(rejectedAt(config({ schemaVersion: 2 as never }), 'schemaVersion')).toBe(true)
     expect(rejectedAt(config({ schemaVersion: 0 as never }), 'schemaVersion')).toBe(true)
-    expect(rejectedAt(config({ membershipPolicy: 'dynamic_v1' as never }), 'membershipPolicy')).toBe(
-      true
-    )
+    expect(
+      rejectedAt(config({ membershipPolicy: 'dynamic_v1' as never }), 'membershipPolicy')
+    ).toBe(true)
     expect(rejectedAt(config({ boardEnabled: 'yes' as never }), 'boardEnabled')).toBe(true)
   })
 

@@ -9,6 +9,13 @@
 // default through SQLite's own ALTER defaults. Keeping it in its own 1:1 row means "no row" and
 // "Board-off ordinary Run" stay distinguishable, and historical grants never become unreadable.
 //
+// Foreign keys ARE enforced here: `node:sqlite`'s `DatabaseSync` defaults `foreign_keys` to on and the bun
+// driver sets the pragma explicitly (`sqlite/bun-sqlite-database.ts`), which `db/schema/start-grant-schema.test.ts`
+// pins. The Board tables therefore keep their `REFERENCES` clauses. The *dispatch* columns carry no
+// `REFERENCES` on purpose and are validated in code instead (`db/board/board-admission.ts`): SQLite cannot
+// add a foreign key to an existing table without rebuilding it, and the rule this surface needs is
+// stronger than a reference — "and this Dispatch belongs to *this* Run".
+//
 // v45 damage is DETECTED, not repaired. Every statement below is `CREATE … IF NOT EXISTS`, so the
 // version-skew predicate (`orchestration-schema-version-skew.ts`, one probe column per table) can
 // force the v45 tail to replay after whole tables are dropped, but a *column*-level gap survives the
@@ -55,11 +62,29 @@ CREATE TABLE IF NOT EXISTS orchestration_boards (
   list_default_limit INTEGER NOT NULL,
   list_max_limit INTEGER NOT NULL
 );
--- Why: the fourteen quota columns and created_at are the record the Board enforces, and closed_at
--- is one-way (§3.1/§3.2 "immutable quotas", "close is one-way"). The counters, revision and the two
--- sequence columns must stay writable — every append moves them — so the trigger names only the
--- frozen half. Deleting the row is still not blocked; a missing Board row reads as a damaged record
--- (readRunBoardConfig), so admission refuses instead of downgrading to Board-off.
+-- Why three guards on one row rather than a single UPDATE trigger (review B1): the frozen half is only
+-- one of the ways this row is damaged. INSERT OR REPLACE is a delete-then-insert that a BEFORE UPDATE
+-- trigger cannot see, a BEFORE DELETE trigger does not intercept while recursive_triggers is off
+-- (default), and one statement that preserves the fourteen quotas and clears closed_at reopens a closed
+-- Board with nothing for the read-back to compare against. So:
+--   * INSERT once per Run - a second row for a run_id that already has one aborts, which is what makes
+--     INSERT OR REPLACE fail instead of silently rewriting closed_at and the counters;
+--   * DELETE never - the record is one row per configured Run, and re-inserting a deleted row is refused
+--     by the guard above (a missing row alone already reads as a damaged record, never as Board-off);
+--   * UPDATE frozen half - run_id, created_at, the fourteen quota columns and an already-set closed_at,
+--     i.e. "close is one-way" (3.1/3.2) and "the approved quotas cannot move in place";
+--   * UPDATE counters/sequences - allowed, because every append moves them, but only NON-DECREASING:
+--     a decrease (zeroing included) is a refusal, so the "used" side of every quota cannot be reset.
+-- Scope, stated honestly: this is defence against accident and against a wrong writer inside one UID, not
+-- against an adversary. Any process that can open this database can drop a trigger, and the same-UID
+-- caveat of the record's 5.4 applies to the whole Board surface.
+CREATE TRIGGER IF NOT EXISTS trg_orchestration_boards_insert_once
+BEFORE INSERT ON orchestration_boards
+WHEN EXISTS (SELECT 1 FROM orchestration_boards WHERE run_id = NEW.run_id)
+BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_orchestration_boards_delete
+BEFORE DELETE ON orchestration_boards
+BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;
 CREATE TRIGGER IF NOT EXISTS trg_orchestration_boards_immutable
 BEFORE UPDATE ON orchestration_boards
 WHEN OLD.run_id <> NEW.run_id
@@ -79,6 +104,13 @@ WHEN OLD.run_id <> NEW.run_id
   OR OLD.list_default_limit <> NEW.list_default_limit
   OR OLD.list_max_limit <> NEW.list_max_limit
   OR (OLD.closed_at IS NOT NULL AND NEW.closed_at IS NOT OLD.closed_at)
+  OR NEW.revision < OLD.revision
+  OR NEW.next_post_seq < OLD.next_post_seq
+  OR NEW.next_access_seq < OLD.next_access_seq
+  OR NEW.post_count < OLD.post_count
+  OR NEW.body_bytes_total < OLD.body_bytes_total
+  OR NEW.access_count < OLD.access_count
+  OR NEW.access_bytes_total < OLD.access_bytes_total
 BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;
 
 CREATE TABLE IF NOT EXISTS orchestration_board_posts (

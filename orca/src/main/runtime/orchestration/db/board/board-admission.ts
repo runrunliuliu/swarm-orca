@@ -54,10 +54,11 @@ export function requireMemberNotRevoked(
  * §3.2 "validation prevents dangling Run/dispatch references": the referenced Dispatch must exist and
  * belong to this Run.
  *
- * Checked in code, not by a foreign key, because SQLite cannot add a `REFERENCES` clause to an existing
- * column without rebuilding the table, and the node driver is opened with `PRAGMA foreign_keys` off
- * (`db/runs/run-create.ts` relies on that). A `REFERENCES` written into the v45 DDL would therefore be
- * decoration, and a table rebuild of the Board tables would rewrite a frozen schema.
+ * Checked in code rather than by a foreign key for two reasons that hold whether or not foreign keys are
+ * on (they are on: `node:sqlite` defaults them on, the bun driver sets the pragma, and the Board tables'
+ * `REFERENCES` clauses are enforced): SQLite cannot add a `REFERENCES` clause to an existing column
+ * without rebuilding the table, and a plain reference would still not express what this check needs —
+ * that the Dispatch belongs to *this* Run.
  *
  * A foreign-or-dangling id is `board_run_mismatch` and, because this runs before any row is written,
  * it advances no sequence and no `revision`.

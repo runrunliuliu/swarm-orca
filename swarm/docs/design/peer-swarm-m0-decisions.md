@@ -189,7 +189,8 @@ caller（`run-create.ts:52-97`）。插入两步，都在同一个 `BEGIN IMMEDI
 2. Run create 请求（服务端从 grant 派生，不新增客户端参数）与该 Run 已持久化的
    board 配置逐字段相等；不等 → `start_grant_board_config_mismatch`。
 3. 已绑定时的重放判定 = 同 caller authority **且** 同 board 配置；任一不同仍按
-   `start_grant_already_bound` 拒绝（不返回旧 Run）。
+   `start_grant_already_bound` 拒绝（不返回旧 Run）。caller 相同、仅配置不同时实际返回的码是
+   `start_grant_board_config_mismatch`，见 §14.9(a)。
 
 Run 的 board 配置在 `runCreateGranted` 首次提交时写入不可变 Run 配置（列或 1:1 表，D2 决定迁移
 形状），并在 Run receipt 返回 `boardEnabled` + `boardConfigHash`；`runCreateStrict` 的普通 Run
@@ -549,10 +550,12 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 
 ## 14. D2 实施期澄清（issue #137）
 
-> **状态：澄清记录，不是新契约，也不是新授权。** 本节只把 D2（issue #137）实施时遇到的六个未闭合角落
-> 逐项写成「冻结原文 → 澄清 → 落点」，不修改 §1–§13 的任何句子，也不改变已冻结接口的含义。证据等级仍
-> 是 D 级（定向 vitest）：§10 的 I/L 行未运行，保持 BLOCKED；§11 的原生项不变。本节不授权部署、启动、
-> live 核验、迁移或任何角色权限的扩大。
+> **状态：澄清/修正清单（不是新契约，也不是新授权）。** 本节把 D2（issue #137）实施与独立审查中遇到的
+> 未闭合角落逐项写成「冻结原文 → 澄清 → 落点」。**措辞是澄清，含义是修正**：§14.8、§14.9 与 §14.11
+> 重新表述了 §3.2 与 §4.2 第 3 项的读法（其余各条只补空位，不改变冻结句子的含义），因此 §3.2 与 §4.2
+> 第 3 项各加了一行指针指向它——读者不应从冻结正文自行推导出与实现不同的结论。§1–§13 的字句没有被改写，
+> 正文改动只有这两行指针（review T8 §3.9）。证据等级仍是 D 级（定向 vitest）：§10 的 I/L 行未运行，
+> 保持 BLOCKED；§11 的原生项不变。本节不授权部署、启动、live 核验、迁移或任何角色权限的扩大。
 
 ### 14.1 `board_owner_required`：§5.6 拒绝码集合的附加码
 
@@ -617,10 +620,10 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 - **澄清**：形状定为 v45 的两张表——不可变的 `orchestration_board_configs`（`run_id` PK/FK、
   `config_hash`、`receipt`）加可变的 `orchestration_boards`（计数器、`closed_at` 与十四个配额列），
   不是 `runs` 上的列。理由与代价都在 schema 注释里：把多字段冻结记录放在自己的 1:1 行，才能让「没有行」
-  与「Board-off 的普通 Run」可区分，历史 grant 也永远不会因为新列默认值而变得不可读；代价是可变的 Board
-  行**没有** immutability trigger（它的计数器必须可写），其删除**不被 schema 阻止**——配额列靠「读取时与
-  不可变 receipt 逐列比对」保护，而「已加载配置的读者不会察觉行被删除」这一点作为 schema 级缺口记录，留给
-  该文件的后续 owner。迁移版本号为 45。
+  与「Board-off 的普通 Run」可区分，历史 grant 也永远不会因为新列默认值而变得不可读。**原句「代价是可变的
+  Board 行没有 immutability trigger、其删除不被 schema 阻止」已被 §14.7 取代**：`1ad6ced7` 起计数行的冻结
+  半区由 `BEFORE UPDATE` trigger 保护，其后的 review B1 又加了 `BEFORE INSERT`/`BEFORE DELETE` 两条守卫
+  （§14.11）。配额列仍靠「读取时与不可变 receipt 逐列比对」保护。迁移版本号为 45。
 - **落点**：`orca/src/main/runtime/orchestration/db/schema/board-schema.ts`（DDL）、
   `db/orchestration-db.ts` 与 `db/schema/migrate.ts`（新库/旧库同一段 `IF NOT EXISTS` SQL）、
   `db/contract-constants.ts`（`SCHEMA_VERSION = 45`）、`db/board/run-board-config.ts`（唯一的写者与列比对
@@ -639,7 +642,7 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 - **落点**：`orca/docs/reference/native-board.md`（对外参考文档的「Evidence status」一节列明同一结论与
   已知缺口）；本 Run 的 `reports/t1-config.md`、`t2-store.md`、`t4-rpc.md`、`t7-docs.md`。
 
-### 14.7 计数行的强制边界：冻结半区由 trigger 保护，计数器可写，删除不受保护
+### 14.7 计数行的强制边界：冻结半区由 trigger 保护，计数器只增不减（语句边界见 §14.11）
 
 - **冻结原文**：§3.2 表——`orchestration_boards` 的 immutable quotas / counters 行、"Counter updates and
   inserts share a transaction"、"Board counters/closed state are the only mutable rows"；§3.1「启用后的
@@ -647,7 +650,8 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 - **澄清**（review P1-1，fix `1ad6ced7`）：v45 的 `orchestration_boards` 现在有
   `trg_orchestration_boards_immutable`（`BEFORE UPDATE`）：`run_id`、`created_at`、十四个配额列、以及
   「已经设置的 `closed_at`」不可改；计数器、`revision` 与两条序列列必须保持可写（每次 append 都移动它们），
-  关闭仍是单向。**删除仍不被 schema 阻止**（没有 DELETE trigger）。准入侧不再信任未校验的行：
+  关闭仍是单向。**删除与重建由 §14.11 的两条守卫补上**（review B1 关闭了 `INSERT OR REPLACE` 重开）。
+  准入侧不再信任未校验的行：
   `assertBoardEnabled` 先走 `readRunBoardConfig`（receipt 重解析、`config_hash` 重算、十四列逐列比对），
   所以「计数行缺失 / 配额列漂移 / receipt 被截断」是**记录级拒绝** `start_grant_board_config_invalid`，
   既不是 `board_disabled`，也绝不被当作 Board-OFF 放行。这条替换了旧口径「配额列只靠读回、没有 trigger」。
@@ -703,3 +707,28 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
   `db/schema/migrate.ts` 的 P3-10 注记（resume 路径在 `db/orchestration-db.ts` 直接返回、不读
   `user_version`，因此可能报裸 `no such table` 而不是结构化拒绝）；测试
   `db/board/board-migration.test.ts`、`orchestration/orchestration-version-skew-migration.test.ts`。
+
+### 14.11 计数行的语句边界：INSERT 一次、DELETE 不删、计数器只增不减
+
+- **冻结原文**：§3.2 表——`orchestration_boards` 的「Created only for enabled Runs; close is one-way.」与
+  「Counter updates and inserts share a transaction」；§14.7 的 trigger 口径。
+- **澄清**（review T8 B1，实测）：`BEFORE UPDATE` trigger 看不见 `INSERT OR REPLACE`（它是 delete+insert，
+  而 `recursive_triggers` 默认关闭时 `BEFORE DELETE` 也拦不住 REPLACE），所以一条保留全部十四个配额列、
+  只清 `closed_at` 的 `INSERT OR REPLACE` 能重开已关闭的 Board，下一次 `appendBoardPost` 会被放行；另外
+  计数器的「已用」侧此前没有任何保护（`UPDATE … SET post_count = 0` 被允许）。因此 v45 的计数行现在由三条
+  trigger 覆盖，语句边界成为冻结事实：
+  1. `trg_orchestration_boards_insert_once`（`BEFORE INSERT`，`WHEN EXISTS(SELECT 1 FROM
+     orchestration_boards WHERE run_id = NEW.run_id)`）：同一 Run 的第二行（含 `INSERT OR REPLACE`）一律
+     abort；第一条 INSERT 仍允许，所以「首次写入即为目标状态」仍是构造漂移/种子状态的唯一合法方式。
+  2. `trg_orchestration_boards_delete`（`BEFORE DELETE`）：计数行不可删，也不会被重建为合法记录。
+  3. `trg_orchestration_boards_immutable`（`BEFORE UPDATE`）：冻结半区（`run_id`、`created_at`、十四个配额
+     列、已设置的 `closed_at`）不可改，且计数器与序列列只能**不减**（`revision`、`next_post_seq`、
+     `next_access_seq`、`post_count`、`body_bytes_total`、`access_count`、`access_bytes_total`），归零也
+     算减少——每个配额的「已用」侧因此不可被重置。
+- **边界**：这三条是**同一 UID 内防误操作**的守卫，不是对抗对手的隔离——能打开数据库的进程可以删掉 trigger。
+  这与 §5.4 的同 UID 纪律一致，任何文档不得把它写成安全边界。repair（恢复）语义由此改为「重建快照」，
+  与 §14.10 相同。
+- **落点**：`orca/src/main/runtime/orchestration/db/schema/board-schema.ts`（三条 trigger 与注释）；测试
+  `db/board/board-store.test.ts`（`INSERT OR REPLACE` 被拒且关闭状态存活、`DELETE` 被拒、七类计数器下降
+  被拒、正常 close/append 仍可行）、`db/board/run-board-config.test.ts`（漂移状态改为「首次 INSERT」构造）。
+  第二次独立审查的准入探针不再复现「重开后被放行」：`INSERT OR REPLACE` 现在被上述第 1 条拒绝。

@@ -55,11 +55,15 @@ export type BoardAccessAppendInput = {
   /**
    * Serialized bytes of the durable half of the receipt that this table does not hold: the native
    * request/payload/authority binding the caller persists beside the Board row (§5.3: "receipt bytes
-   * count toward the access storage budget"). The store adds the bytes of the descriptor receipt it
-   * hands to `recordReceipt` itself, so the two halves of the budget are both accounted and neither is
-   * taken on trust from a single number.
+   * count toward the access storage budget").
+   *
+   * REQUIRED, deliberately (review P3-8): the store adds the bytes of the descriptor receipt it hands to
+   * `recordReceipt` itself, but it cannot see what the caller persists around it, and an omitted number
+   * would silently undercount the 64 MiB bound. A caller that persists no native binding passes `0`; a
+   * caller that does passes the exact serialized size (`boardReceiptBindingBytes` in the RPC layer). The
+   * value is part of both access bounds and of `access_bytes_total`.
    */
-  receiptBytes?: number
+  receiptBytes: number
 }
 
 /**
@@ -84,10 +88,7 @@ export function appendBoardAccess(
   if (!Number.isSafeInteger(input.responseBytes) || input.responseBytes < 0) {
     throw invalidArgument('responseBytes must be a non-negative integer')
   }
-  if (
-    input.receiptBytes !== undefined &&
-    (!Number.isSafeInteger(input.receiptBytes) || input.receiptBytes < 0)
-  ) {
+  if (!Number.isSafeInteger(input.receiptBytes) || input.receiptBytes < 0) {
     throw invalidArgument('receiptBytes must be a non-negative integer')
   }
   const queryJson = JSON.stringify(input.query)
@@ -114,7 +115,7 @@ export function appendBoardAccess(
       accessSeq: seq,
       operation: input.operation
     }
-    const receiptBytes = utf8Bytes(JSON.stringify(receipt)) + (input.receiptBytes ?? 0)
+    const receiptBytes = utf8Bytes(JSON.stringify(receipt)) + input.receiptBytes
     const rowBytes = descriptorBytes + receiptBytes
     enforceAccessQuota(state, rowBytes)
     enforceWorkerRate(db, state, input.reader.dispatchId, 'accesses')

@@ -76,7 +76,10 @@ export function assertPendingReceiptRefused(
       { requestId }
     )
   }
-  if (method === 'orchestration.workerRelease' || isResumablePendingWorkerDone(method, params, receipt)) {
+  if (
+    method === 'orchestration.workerRelease' ||
+    isResumablePendingWorkerDone(method, params, receipt)
+  ) {
     return
   }
   const recovery = getPendingWorkerStartRecovery(method, receipt)

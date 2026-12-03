@@ -12,6 +12,7 @@ import Database from '../../../../sqlite/sync-database'
 import { resolveOrchestrationMigrationStartVersion } from '../../orchestration-schema-version-skew'
 import { SCHEMA_VERSION } from '../contract-constants'
 import { OrchestrationDb } from '../orchestration-db'
+import { migrate } from '../schema/migrate'
 
 const BOARD_TABLES = [
   'orchestration_board_configs',
@@ -66,6 +67,37 @@ describe('Board schema migration (v44 → v45)', () => {
     } finally {
       reopened.close()
     }
+  })
+
+  it('applies the v45 tail when migrate() runs on its own, without the create-tables path', () => {
+    // Review P2-5: the first case above would still pass with `migrate.ts`'s BOARD_SCHEMA_SQL line
+    // deleted, because `orchestration-db.ts` execs the same DDL on every non-resume open. This case calls
+    // `migrate()` directly on the v44 file, with a stub `this` (the only method it reaches for), so the
+    // migration wiring itself is what must create the tables.
+    const { path } = databaseFile()
+    new OrchestrationDb(path).close()
+    const raw = new Database(path)
+    raw.pragma('foreign_keys = OFF')
+    for (const table of BOARD_TABLES) {
+      raw.exec(`DROP TABLE IF EXISTS ${table}`)
+    }
+    // Only the Board tables are missing, so the version-skew probe classifies the file as v44 and just
+    // the v45 tail has to run (`resolveOrchestrationMigrationStartVersion` is the previous case's subject).
+    raw.pragma('user_version = 44')
+
+    const stub = {
+      db: raw,
+      createMailboxDeliveryIndexesIfPossible: () => {}
+    } as unknown as OrchestrationDb
+    migrate.call(stub)
+
+    expect(raw.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION)
+    for (const table of BOARD_TABLES) {
+      expect(
+        raw.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)
+      ).toBeDefined()
+    }
+    raw.close()
   })
 
   it('reports a v45 database that lost a Board table as v6, and the replay restores it', () => {

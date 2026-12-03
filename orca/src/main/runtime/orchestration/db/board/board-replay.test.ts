@@ -68,7 +68,8 @@ describe('Board replay from an access descriptor', () => {
         hasMore: page.hasMore,
         highWater: page.highWater
       },
-      responseBytes: 512
+      responseBytes: 512,
+      receiptBytes: 0
     })
 
     const replay = replayBoardAccess(database, { runId, accessId: access.access.accessId })
@@ -94,7 +95,8 @@ describe('Board replay from an access descriptor', () => {
       query: { postId: post.post.postId },
       returnedIds: [post.post.postId],
       responseDescriptor: { schemaVersion: 1, kind: 'read', postId: post.post.postId },
-      responseBytes: post.post.bodyBytes
+      responseBytes: post.post.bodyBytes,
+      receiptBytes: 0
     })
 
     const replay = replayBoardAccess(database, { runId, accessId: access.access.accessId })
@@ -128,7 +130,8 @@ describe('Board replay from an access descriptor', () => {
         hasMore: false,
         highWater: 0
       },
-      responseBytes: 0
+      responseBytes: 0,
+      receiptBytes: 0
     })
     const before = boardRowCounts(database, first)
 
@@ -175,7 +178,8 @@ describe('Board replay from an access descriptor', () => {
         hasMore: false,
         highWater: 1
       },
-      responseBytes: 128
+      responseBytes: 128,
+      receiptBytes: 0
     })
     const before = boardRowCounts(database, first)
 
@@ -203,7 +207,8 @@ describe('Board replay from an access descriptor', () => {
       query: { postId: post.post.postId },
       returnedIds: [post.post.postId],
       responseDescriptor: { schemaVersion: 1, kind: 'read', postId: post.post.postId },
-      responseBytes: 1
+      responseBytes: 1,
+      receiptBytes: 0
     })
     closeBoard(database, { runId, authority: { role: 'run_owner' } })
 

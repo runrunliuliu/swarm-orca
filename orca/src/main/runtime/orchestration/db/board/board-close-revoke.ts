@@ -29,10 +29,10 @@ export type BoardRevokeInput = {
  * path, so it takes effect during stop grace. Repeating it for the same `(runId, dispatchId)` returns
  * the existing row and does not advance `revision` again.
  *
- * A new revocation must name a Dispatch of this Run (§3.2; checked in code because a `REFERENCES` on an
- * existing column would need a table rebuild and the node driver runs with foreign keys off). Without
- * it, a typo'd id would persist a permanent no-op fence and a cross-Run id would be accepted and fence
- * nothing — both advance `revision` while fencing nobody (review P2-2).
+ * A new revocation must name a Dispatch of this Run (§3.2; checked in code because SQLite cannot add a
+ * `REFERENCES` to an existing column without a table rebuild, and a reference would not carry the Run).
+ * Without it, a typo'd id would persist a permanent no-op fence and a cross-Run id would be accepted and
+ * fence nothing — both advance `revision` while fencing nobody (review P2-2).
  */
 export function revokeBoardMember(
   db: BoardDatabase,

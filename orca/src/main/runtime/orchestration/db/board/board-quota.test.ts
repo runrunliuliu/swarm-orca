@@ -430,7 +430,8 @@ function listAccess(
       hasMore: false,
       highWater: returnedIds.length
     },
-    responseBytes: 1024
+    responseBytes: 1024,
+    receiptBytes: 0
   }
 }
 

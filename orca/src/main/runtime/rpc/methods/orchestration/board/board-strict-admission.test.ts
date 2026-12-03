@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { COORD, OPERATOR, OTHER, WORKER, strictCoordinatorHarness } from '../../../strict-coordinator-test-fixture'
+import {
+  COORD,
+  OPERATOR,
+  OTHER,
+  WORKER,
+  strictCoordinatorHarness
+} from '../../../strict-coordinator-test-fixture'
 import { createBoardRun, type BoardRpcHarness } from './board-rpc-test-fixture'
 
 /**
@@ -63,7 +69,11 @@ describe('strict Run admission for Board member methods', () => {
 
   it('admits the pinned owner on the same strict Run', async () => {
     const board = createBoardRun(h, { strict: true })
-    const closed = await h.call('orchestration.boardClose', { run: board.runId, from: COORD }, COORD)
+    const closed = await h.call(
+      'orchestration.boardClose',
+      { run: board.runId, from: COORD },
+      COORD
+    )
     expect(closed).toMatchObject({ ok: true, result: { changed: true } })
   })
 
@@ -76,8 +86,9 @@ describe('strict Run admission for Board member methods', () => {
     expect(
       await h.call('orchestration.boardInspect', { run: board.runId, from: OPERATOR }, OPERATOR)
     ).toMatchObject({ ok: true })
-    expect(await h.call('orchestration.boardInspect', { run: board.runId, from: OTHER }, OTHER))
-      .toMatchObject({ ok: true })
+    expect(
+      await h.call('orchestration.boardInspect', { run: board.runId, from: OTHER }, OTHER)
+    ).toMatchObject({ ok: true })
   })
 })
 

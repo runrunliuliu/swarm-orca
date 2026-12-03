@@ -112,6 +112,15 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
   'start_grant_worker_limit',
   'start_grant_repo_not_granted',
   'start_grant_remote_unsupported',
+  // The Board-configuration record refusals are decisions too, and the Board's fail-closed admission
+  // depends on a client seeing them: `invalid` means "the persisted approval is unreadable" (retry after
+  // an operator repairs or re-snapshots the database, and do not read it as Board-off), `mismatch` means
+  // "the same caller asked for a different configuration" (a client bug, not a transient failure), and
+  // `required` means "this grant predates the Board extension". Flattened to `runtime_error` the only
+  // signal left is prose, which is why the reference doc's refusal section promises them by name.
+  'start_grant_board_config_invalid',
+  'start_grant_board_config_mismatch',
+  'start_grant_board_config_required',
   // `start_grant_self_minted` is intentionally absent: the check is gated on an open owner decision,
   // so there is no code path to forward yet. Add it here in the same change that enables the check.
   // Native Board refusals (M0 §5.6) are decisions, not transport failures: a quota refusal is retryable
