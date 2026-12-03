@@ -85,7 +85,7 @@ Use additive migration in the existing orchestration SQLite database. The follow
 
 | Table | Required fields / keys | Invariants |
 | --- | --- | --- |
-| `orchestration_boards` | `run_id` PK/FK, immutable quotas, `next_post_seq`, `next_access_seq`, `revision`, byte/count totals, `closed_at` | Created only for enabled Runs; close is one-way. Counter updates and inserts share a transaction. <br>实现读法：本行按「一行 / 每个**已配置**的 Run」读（§14.8），语句边界（单次 INSERT、不可 DELETE、计数器只增不减）见 §14.11。 |
+| `orchestration_boards` | `run_id` PK/FK, immutable quotas, `next_post_seq`, `next_access_seq`, `revision`, byte/count totals, `closed_at` | Created only for enabled Runs; close is one-way. Counter updates and inserts share a transaction. <br>实现读法：本行按「一行 / 每个**已配置**的 Run」读（§16.8），语句边界（单次 INSERT、不可 DELETE、计数器只增不减）见 §16.11。 |
 | `orchestration_board_posts` | `post_id` PK, `run_id` FK, per-Run `seq`, `author_dispatch_id`, `author_terminal_id`, `title`, `body`, `tags_json`, `body_bytes`, `created_at` | Unique `(run_id, seq)` and `(run_id, post_id)`; append-only; author comes from verified Worker dispatch. |
 | `orchestration_board_accesses` | `access_id` PK, `run_id`, per-Run `seq`, `reader_dispatch_id`, `reader_terminal_id`, `operation` (`list` / `read`), query metadata, returned post IDs, original response descriptor (schema version, cursors/high-water marks), response byte count, `created_at` | Worker accesses only; unique `(run_id, seq)`; immutable, bounded rows; no body duplication. A read names one post in the same Run. |
 | `orchestration_board_member_revocations` | `(run_id, dispatch_id)` PK/FK, server `revoked_at`, owner authority reference, reason | Append-only, no reinstatement; immediately fences that member independently of dispatch settlement. |

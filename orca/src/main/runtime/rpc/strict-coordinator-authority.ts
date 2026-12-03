@@ -13,6 +13,8 @@ import { isEquivalentPaneKey } from '../orchestration/db/pane-key-match'
 import { hashCanonical } from './orchestration-mutation-receipt'
 import { assertNoAdministrativeHistoryFence } from '../orchestration/administrative-history-fence'
 import type { DispatchContextRow } from '../orchestration/types'
+import { OrchestrationError } from '../orchestration/orchestration-error'
+import { CONTROLLER_REQUIRES_START_GRANT_CODE } from '../../../shared/controller-launch'
 
 export function requireStrictTerminalCaller(
   runtime: OrcaRuntimeService,
@@ -23,12 +25,37 @@ export function requireStrictTerminalCaller(
     currentRuntimeLaunchSufficient: true
   })
   if (!proof || (declared !== undefined && proof.terminalHandle !== declared)) {
+    // Why before the generic refusal: a controller whose recovery tuple no longer matches is not
+    // an ordinary unauthorized terminal, and "get your Coordinator" would send the operator to a
+    // role that never existed for it. Only a matching implementation can say which it is.
+    if (proof === null) {
+      runtime.assertControllerIdentityRecoverable(evidence?.terminalHandle ?? '')
+    }
     strictCoordinatorRefusal(
       'strict',
       'a live native terminal caller proof is required (a --from handle is not proof)'
     )
   }
   return proof
+}
+
+/**
+ * A controller may only bind a strict Run through a start grant. `runCreateStrict` has no grant behind it,
+ * so allowing it would let a non-LLM controller create a Run with no approved objective, deadline
+ * or maxWorkers — exactly the discipline strict-v1 exists to enforce.
+ */
+export function assertControllerMayBindStrictRun(
+  runtime: OrcaRuntimeService,
+  terminalHandle: string
+): void {
+  if (runtime.getOrchestrationLaunchRole(terminalHandle) !== 'controller') {
+    return
+  }
+  throw new OrchestrationError(
+    CONTROLLER_REQUIRES_START_GRANT_CODE,
+    'A controller terminal may create a strict Run only under a start grant: use run-create --grant <id> --strict-coordinator instead of run-create-strict.',
+    { terminalHandle }
+  )
 }
 
 export function assertStrictCoordinator(ctx: RpcContext, runId: string): void {

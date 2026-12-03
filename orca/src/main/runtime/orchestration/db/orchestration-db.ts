@@ -10,11 +10,13 @@ import {
 import { createTables } from './schema/create-tables'
 import { migrate } from './schema/migrate'
 import { STRICT_COORDINATOR_SCHEMA_SQL } from './schema/strict-coordinator-schema'
+import { CONTROLLER_LAUNCH_SCHEMA_SQL } from './schema/controller-launch-schema'
 import { STRICT_RETIREMENT_SCHEMA_SQL } from './schema/strict-retirement-schema'
 import { STRICT_CONTINUITY_SCHEMA_SQL } from './schema/strict-continuity-schema'
 import { ADMINISTRATIVE_HISTORY_SCHEMA_SQL } from './schema/administrative-history-schema'
 import { BOARD_SCHEMA_SQL, applyBoardTriggers } from './schema/board-schema'
 import { START_GRANT_SCHEMA_SQL } from './schema/start-grant-schema'
+import { STRICT_OPERATOR_RECOVERY_SCHEMA_SQL } from './schema/strict-operator-recovery-schema'
 import { backfillStructuredWorkerOrcaSessionIds } from './schema/structured-worker-orca-session-backfill'
 import { assertStrictContinuityDatabaseWritable } from '../strict-continuity-admission'
 import { hasStrictContinuityResume } from '../strict-continuity-resume'
@@ -42,7 +44,9 @@ class OrchestrationDbCore {
           throw new Error('administrative_history_unfinished_permit')
         }
         resume(this.db)
-        if (!hasStrictContinuityResume(this.db, true)) throw new Error('strict_continuity_resume_required')
+        if (!hasStrictContinuityResume(this.db, true)) {
+          throw new Error('strict_continuity_resume_required')
+        }
         this.db.pragma('synchronous = FULL')
         this.db.pragma('busy_timeout = 5000')
         // A sealed database is already migrated; restoration must not rewrite its snapshot.
@@ -64,9 +68,13 @@ class OrchestrationDbCore {
     migrate.call(this as unknown as OrchestrationDb)
     this.db.exec(STRICT_COORDINATOR_SCHEMA_SQL)
     this.db.exec(STRICT_RETIREMENT_SCHEMA_SQL)
+    // Why not a schema-version bump: CREATE TABLE IF NOT EXISTS is idempotent, and a controller
+    // launch adds a new table rather than altering an existing row shape.
+    this.db.exec(CONTROLLER_LAUNCH_SCHEMA_SQL)
     this.db.exec(STRICT_CONTINUITY_SCHEMA_SQL)
     this.db.exec(ADMINISTRATIVE_HISTORY_SCHEMA_SQL)
     this.db.exec(START_GRANT_SCHEMA_SQL)
+    this.db.exec(STRICT_OPERATOR_RECOVERY_SCHEMA_SQL)
     this.db.exec(BOARD_SCHEMA_SQL)
     applyBoardTriggers(this.db)
     if (this.db.prepare('SELECT 1 FROM administrative_history_permits LIMIT 1').get()) {

@@ -112,6 +112,33 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
     ]
   },
   {
+    path: ['orchestration', 'operator-stop'],
+    summary:
+      'Stop one Dispatch of a strict Run whose pinned Coordinator is gone (audited fallback)',
+    usage:
+      'orca orchestration operator-stop --run <run_id> --dispatch <dispatch_id> --actor <name> --reason <text> [--retry-request <id>] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'run', 'dispatch', 'actor', 'reason', 'retry-request'],
+    notes: [
+      'Capability orchestration.operator-recovery.v1. An older runtime refuses the unknown method; do not retry it as worker-stop with a fabricated identity.',
+      'Admitted only while the pinned Coordinator of that granted/strict Run can no longer prove itself. A live owner still refuses with operator_owner_live — drive the Coordinator instead.',
+      'Scope is one named Run and one of its Dispatches. It cannot retire the Run, close or revoke a Board, or create/dispatch work; operator_scope_violation names that boundary.',
+      'The runtime first records actor, reason, observed coordinator authority and caller class in an append-only audit, then acts, then records the outcome. A request id that replays returns the stored receipt instead of acting twice.',
+      'outcome settled needs positive exit evidence from the terminal close. A close that could not be proven leaves the Dispatch unsettled and reports unknown; retained is a release decision that left the surface in place.'
+    ]
+  },
+  {
+    path: ['orchestration', 'operator-release'],
+    summary: 'Release one settled Dispatch terminal of a strict Run whose Coordinator is gone',
+    usage:
+      'orca orchestration operator-release --run <run_id> --dispatch <dispatch_id> --actor <name> --reason <text> [--retry-request <id>] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'run', 'dispatch', 'actor', 'reason', 'retry-request'],
+    notes: [
+      'The release half of the audited operator fallback; same capability, scope, audit record and refusals as operator-stop.',
+      'Preserves the owner path semantics: a retained, pending or unknown release is reported as such and never rewritten into released.',
+      'Run it after operator-stop has reported settled. It stops no process and archives nothing.'
+    ]
+  },
+  {
     path: ['orchestration', 'worker-retain'],
     summary: 'Keep one supervised worker terminal live for debugging',
     usage:

@@ -15,6 +15,9 @@ describe.each([false, true])('strict caller check (streaming=%s)', (streaming) =
     const result = resultOf(await h.call('orchestration.strictCallerCheck', { from: COORD }, COORD))
     expect(result).toEqual({
       coordinatorPolicy: 'strict-v1',
+      // Why a role and not a boolean: a controller holds the same proof but must never bind a Run
+      // through runCreateStrict, so the caller has to be able to tell the two apart.
+      role: 'coordinator',
       caller: {
         terminalHandle: COORD,
         paneKey: h.authorities.get(COORD)?.paneKey,

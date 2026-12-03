@@ -21,6 +21,7 @@ src/main/runtime/orca-runtime-close-mobile-session-tab.ts
 src/main/runtime/orca-runtime-close-structured-agent-session-tab.ts
 src/main/runtime/orca-runtime-collect-mobile-visible-graph-changed-worktrees.ts
 src/main/runtime/orca-runtime-controller-knows-pty-is-live.ts
+src/main/runtime/orca-runtime-controller-launch-authority.ts
 src/main/runtime/orca-runtime-core.ts
 src/main/runtime/orca-runtime-create-agent-prompt-render-gate.ts
 src/main/runtime/orca-runtime-create-agent-session.ts

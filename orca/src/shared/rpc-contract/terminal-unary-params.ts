@@ -8,6 +8,7 @@ import {
   listSupportedWindowsShellOverrides
 } from '../windows-terminal-shell'
 import { TERMINAL_PANE_SPLIT_SOURCES } from '../feature-education-telemetry'
+import { CONTROLLER_LAUNCH_SCHEMA_VERSION } from '../controller-launch'
 
 export const TerminalHandle = z.object({
   terminal: requiredString('Missing terminal handle'),
@@ -158,61 +159,87 @@ export const TerminalSetViewerColors = z.object({
   colors: TerminalColorQueryReplyColorsParam
 })
 
-export const TerminalCreateParams = z.object({
-  worktree: OptionalString,
-  clientMutationId: z.string().min(1).max(128).optional(),
-  reconcileExisting: z.boolean().optional(),
-  command: OptionalString,
-  startupCommandDelivery: z.enum(['fast', 'shell-ready']).optional(),
-  env: z.record(z.string(), z.string()).optional(),
-  envToDelete: z.array(z.string().min(1).max(256)).max(32).optional(),
-  launchConfig: z
-    .object({
-      agentCommand: z.string().optional(),
-      agentArgs: z.string(),
-      agentEnv: z.record(z.string(), z.string()),
-      ompResumeFilePath: z
-        .string()
-        .min(1)
-        .max(32 * 1024)
-        .optional()
-    })
-    .optional(),
-  resumeProviderSession: z
-    .object({
-      key: z.enum(['session_id', 'conversation_id']),
-      id: z.string().min(1).max(512),
-      transcriptPath: z.string().min(1).max(32_768).optional()
-    })
-    .optional(),
-  launchToken: OptionalString,
-  launchAgent: z.string().refine(isTuiAgent).optional(),
-  // Additive terminal-agent launch fields. Older hosts strip them, so callers that require
-  // identity-bearing launches must verify the returned terminal/session before strict use.
-  startupAgent: z.string().refine(isTuiAgent).optional(),
-  agentArgs: AgentArgs.optional(),
-  launchPreferences: LaunchPreferences.optional(),
-  terminalKittyKeyboardProtocol: z.boolean().optional(),
-  terminalColorQueryReplies: TerminalColorQueryReplyColorsParam.optional(),
-  title: OptionalString,
-  focus: z.unknown().optional(),
-  rendererBacked: z.unknown().optional(),
-  activate: z.unknown().optional(),
-  presentation: z.enum(['background', 'focused']).optional(),
-  tabId: OptionalString,
-  leafId: OptionalString,
-  // Why refused at the boundary rather than at spawn: only the host knows the allowlist, and a
-  // relay-side throw reaches the caller as an opaque spawn failure after the round trip.
-  shell: z
-    .string()
-    .refine(isSupportedWindowsShellOverride, {
-      message: `shell must be one of: ${listSupportedWindowsShellOverrides().join(', ')}`
-    })
-    // Why here: the host is authoritative, so it canonicalizes even when a client did not; the
-    // spawn path exact-matches `.exe` spellings and must never see `cmd` or `Git-Bash`.
-    .transform((shell) => canonicalizeWindowsShellOverride(shell) ?? shell)
-    .optional()
-})
+export const TerminalCreateParams = z
+  .object({
+    worktree: OptionalString,
+    clientMutationId: z.string().min(1).max(128).optional(),
+    reconcileExisting: z.boolean().optional(),
+    command: OptionalString,
+    startupCommandDelivery: z.enum(['fast', 'shell-ready']).optional(),
+    env: z.record(z.string(), z.string()).optional(),
+    envToDelete: z.array(z.string().min(1).max(256)).max(32).optional(),
+    launchConfig: z
+      .object({
+        agentCommand: z.string().optional(),
+        agentArgs: z.string(),
+        agentEnv: z.record(z.string(), z.string()),
+        ompResumeFilePath: z
+          .string()
+          .min(1)
+          .max(32 * 1024)
+          .optional()
+      })
+      .optional(),
+    resumeProviderSession: z
+      .object({
+        key: z.enum(['session_id', 'conversation_id']),
+        id: z.string().min(1).max(512),
+        transcriptPath: z.string().min(1).max(32_768).optional()
+      })
+      .optional(),
+    launchToken: OptionalString,
+    launchAgent: z.string().refine(isTuiAgent).optional(),
+    // Additive terminal-agent launch fields. Older hosts strip them, so callers that require
+    // identity-bearing launches must verify the returned terminal/session before strict use.
+    startupAgent: z.string().refine(isTuiAgent).optional(),
+    agentArgs: AgentArgs.optional(),
+    launchPreferences: LaunchPreferences.optional(),
+    terminalKittyKeyboardProtocol: z.boolean().optional(),
+    terminalColorQueryReplies: TerminalColorQueryReplyColorsParam.optional(),
+    title: OptionalString,
+    focus: z.unknown().optional(),
+    rendererBacked: z.unknown().optional(),
+    activate: z.unknown().optional(),
+    presentation: z.enum(['background', 'focused']).optional(),
+    tabId: OptionalString,
+    leafId: OptionalString,
+    // Why strict: a controller launch is an identity claim. An unknown member must be refused by
+    // the host rather than stripped, so a future client cannot believe it asked for more than v1.
+    controllerLaunch: z
+      .object({ schemaVersion: z.literal(CONTROLLER_LAUNCH_SCHEMA_VERSION) })
+      .strict()
+      .optional(),
+    // Why refused at the boundary rather than at spawn: only the host knows the allowlist, and a
+    // relay-side throw reaches the caller as an opaque spawn failure after the round trip.
+    shell: z
+      .string()
+      .refine(isSupportedWindowsShellOverride, {
+        message: `shell must be one of: ${listSupportedWindowsShellOverrides().join(', ')}`
+      })
+      // Why here: the host is authoritative, so it canonicalizes even when a client did not; the
+      // spawn path exact-matches `.exe` spellings and must never see `cmd` or `Git-Bash`.
+      .transform((shell) => canonicalizeWindowsShellOverride(shell) ?? shell)
+      .optional()
+  })
+  // Why refused at the contract boundary too: the runtime also refuses these, but a client that
+  // never reaches it should learn the same rule instead of a spawn error later.
+  .refine(
+    (params) =>
+      params.controllerLaunch === undefined ||
+      (params.command !== undefined &&
+        params.startupAgent === undefined &&
+        params.launchConfig === undefined &&
+        params.launchToken === undefined &&
+        params.launchAgent === undefined &&
+        params.agentArgs === undefined &&
+        params.launchPreferences === undefined &&
+        params.resumeProviderSession === undefined),
+    {
+      message:
+        'controllerLaunch requires --command and cannot combine with an agent launch (startupAgent/launchAgent/launchConfig/launchToken/agentArgs/launchPreferences/resumeProviderSession)',
+      path: ['controllerLaunch']
+    }
+  )
 
 export const TerminalSplit = TerminalHandle.extend({
   direction: z
