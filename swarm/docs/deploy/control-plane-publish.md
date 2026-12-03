@@ -92,7 +92,7 @@
 原因是一次实测的失败模式：早先 `code/AGENTS.md` 复制的是仓库 `swarm-orca/AGENTS.md`，它写“all paths are
 repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个路径不存在（真实位置是
 `code/docs/entry-paths.md`，就在同目录 `docs/` 下）。会话按提示找不到，改用 `find / -maxdepth 8` 全盘搜索——
-本机 `/example-mount-a`、`/example-mount-b`（NFS4）都挂在 `/` 下，这一步是纯耗时，而且 `ls docs` 里本来就有那个文件。
+全盘搜索还会遍历无关的网络挂载，这一步是纯耗时，而且 `ls docs` 里本来就有那个文件。
 
 #### 死链检查（`source-layout-link`）
 

@@ -1,8 +1,8 @@
 /**
  * Pins which registration owns a `path:` selector when two repos on one host spell one directory.
  *
- * Live case: repo `fin_verl` is registered at its main checkout, while a second repo
- * (`example-linked-worktree`) is registered at a linked worktree of the same `.git`.
+ * Example: one repo is registered at its main checkout, while a second repo
+ * is registered at a linked worktree of the same `.git`.
  * Scanning the second repo reports every worktree of the shared repository, so the main
  * checkout appeared twice. `path:<main checkout>` used to collapse to `candidates[0]` — repo
  * insertion order — and produced `<second-repo-id>::<main checkout>`: an id that no
