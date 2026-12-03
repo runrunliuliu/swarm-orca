@@ -273,7 +273,54 @@ describe('submitting a launch', () => {
       }
     })
     expect(result.ok).toBe(false)
-    expect(result.ok === false && result.block.message).toContain('peer_plan_hash_mismatch')
+    // The code is preserved, not flattened into `selection_invalid`: a caller can branch on it.
+    expect(result.ok === false && result.block.code).toBe('peer_plan_hash_mismatch')
+    expect(result.ok === false && result.block.message).toContain('nope')
+  })
+
+  it('reports a replayed launch_failed instead of accepting it', async () => {
+    // A first spawn failure throws, but the bridge records the launch; a duplicate click with the
+    // same key replays `state: 'launch_failed'` and `effectsApplied: false`. It must not write a
+    // receipt or look like a trial that started.
+    const loaded = loadedProfile()
+    const result = await launchPeerTrial({
+      target: LOCAL,
+      profile: loaded.profile,
+      profileId: loaded.profile.profileId,
+      selection: SELECTION,
+      callRpc: async <TResult>(_target: RuntimeClientTarget, method: string): Promise<TResult> => {
+        if (method === 'status.get') {
+          return { capabilities: ALL_CAPABILITIES } as TResult
+        }
+        return {
+          schemaVersion: 1,
+          launchId: 'launch-failed-1',
+          state: 'launch_failed',
+          planSha256: '0'.repeat(64),
+          resolved: {
+            peers: 2,
+            runs: 1,
+            worktrees: 2,
+            workerLimit: 2,
+            controllerLimit: 2,
+            controllerCapacity: 1
+          },
+          launchReceipt: {
+            schemaVersion: 1,
+            launchId: 'launch-failed-1',
+            planSha256: '0'.repeat(64),
+            recordedAt: '2026-01-01T00:00:00Z',
+            authorization: { refs: [] },
+            supervision: { kind: 'none' }
+          },
+          effectsApplied: false
+        } as TResult
+      }
+    })
+    expect(result.ok).toBe(false)
+    expect(result.ok === false && result.block.code).toBe('launch_failed')
+    expect(result.ok === false && result.block.message).toContain('launch-failed-1')
+    expect(result.ok === false && 'receipt' in result).toBe(false)
   })
 })
 

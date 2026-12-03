@@ -18696,11 +18696,11 @@
         "queueFollowUpsToggleLabel": "Toggle queue follow-ups"
       },
       "peerLaunchProfile": {
-        "description": "The composer reads this document on the local execution host and shows the resolved trial before anything starts. It carries the task, the baseline SHAs, the approved grants, the budget, the absolute deadline and the pinned authorization files; the profile path is the only thing stored here.",
+        "description": "The composer reads this JSON document from Settings and shows the resolved trial before anything starts. It carries the task, the baseline SHAs, the approved grants, the budget, the absolute deadline and the pinned authorization files; this document is what Settings stores.",
         "keywordBoard": "board",
         "keywordPeer": "peer",
         "keywordProfile": "profile",
-        "placeholder": "/absolute/path/on/the/execution/host/peer-trial-profile.json",
+        "placeholder": "{\"schemaVersion\":1,\"profileId\":\"…\",\"plan\":{…},\"peers\":{…},\"launch\":{…}}",
         "title": "Peer trial launch profile",
         "empty": "No profile saved.",
         "invalid": "Not a usable peer-trial-launch-profile-v1 document.",
@@ -18735,7 +18735,7 @@
           "peers": "Peers",
           "peersBound": "1–{{value0}} approved",
           "profile": "Launch profile",
-          "profileHint": "Set the absolute path in Settings → Orchestration. This build never ships a profile, a grant or an archive directory.",
+          "profileHint": "Paste the profile JSON document in Settings → Orchestration. This build never ships a profile, a grant or an archive directory.",
           "profileLoading": "Reading the profile…",
           "profileMissing": "not configured",
           "refs": "Pinned authorization files",

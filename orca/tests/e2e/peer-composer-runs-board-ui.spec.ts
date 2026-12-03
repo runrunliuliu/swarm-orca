@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { Page } from '@stablyai/playwright-test'
 import { expect, test } from './helpers/orca-app'
+import { startScenarioEvidence } from './helpers/evidence-capture'
 import { openSidebarWorkspaceComposer } from './helpers/sidebar-project-dialog'
 import { waitForActiveWorktree, waitForSessionReady } from './helpers/store'
 
@@ -27,6 +28,17 @@ import { waitForActiveWorktree, waitForSessionReady } from './helpers/store'
  * Runner and a deployment, A1), that the Board has content (no Worker posts), and that usage is
  * complete (no provider session). The Board tab is not reachable without a Run, which is itself the
  * honest state this spec asserts.
+ *
+ * Evidence uses the repository's B lane (`helpers/evidence-capture.ts`): the test opens
+ * `startScenarioEvidence` before touching the app and closes it with `finish`, which writes
+ * `pr-evidence/<slug>/manifest.json` with every image hashed. Run it as lane B (see
+ * `swarm/docs/testing/e2e-evidence.md`):
+ *
+ *   DISPLAY=:97 SKIP_BUILD=1 ORCA_CAPTURE_EVIDENCE=1 ORCA_E2E_EVIDENCE_RECORDING=1 \
+ *     node node_modules/playwright/cli.js test --config tests/playwright.config.ts \
+ *     --project electron-headless --workers=1 tests/e2e/peer-composer-runs-board-ui.spec.ts
+ *
+ * Without `ORCA_CAPTURE_EVIDENCE` the spec is an ordinary A-lane test that leaves no files behind.
  */
 const STUB_SCHEDULER = `#!/bin/sh
 # Minimal stand-in for swarm/peer_runner.py: report the states the bridge projects, then wait for
@@ -53,22 +65,28 @@ while :; do
 done
 `
 
-/**
- * Optional B-lane stills (`ORCA_CAPTURE_EVIDENCE=1`), the same convention as
- * `swarm-launch-terms-form.spec.ts`. They document the M3 minimum states; without the env var the
- * spec leaves no files behind.
- */
-const EVIDENCE_DIR =
-  process.env.ORCA_CAPTURE_EVIDENCE === '1'
-    ? path.join(process.cwd(), 'pr-evidence', 'issue-141-peer-composer-runs-board-ui')
-    : null
+const SLUG = 'issue-141-peer-composer-runs-board-ui'
 
-async function capture(page: Page, name: string): Promise<void> {
-  if (!EVIDENCE_DIR) {
-    return
+const COMMAND =
+  'DISPLAY=:97 SKIP_BUILD=1 ORCA_CAPTURE_EVIDENCE=1 ORCA_E2E_EVIDENCE_RECORDING=1 ' +
+  'node node_modules/playwright/cli.js test --config tests/playwright.config.ts ' +
+  '--project electron-headless --workers=1 tests/e2e/peer-composer-runs-board-ui.spec.ts'
+
+/** What this stub-backed scenario does not observe, so the manifest does not imply more. */
+function notCaptured(recordingEnabled: boolean): string[] {
+  const gaps = [
+    'The scheduler is a /bin/sh stub, not the Python Runner: no Worker, no Run, no model turn, no controller terminal and no spend are exercised, so the trial header reports counts rather than Run ids.',
+    'The Board has no content: no Worker posts, so the only Board state shown is the legacy inspect-only Run reporting `board_disabled` ("no shared Board").',
+    'Clip pacing is a sampling request, not a frame rate: a forced-paint capture can take most of a second while the renderer is busy, so the clip shows the states in order, not continuous motion.',
+    'No real-time X11 grab was taken; the clip comes from BrowserWindow.capturePage() inside the app.',
+    'Typed text is visible in the stills and the clip: they are local evidence and were not redacted.'
+  ]
+  if (!recordingEnabled) {
+    gaps.push(
+      'No clip: this run set ORCA_CAPTURE_EVIDENCE but not ORCA_E2E_EVIDENCE_RECORDING, so only stills were captured — an unobserved span, not a recording failure.'
+    )
   }
-  mkdirSync(EVIDENCE_DIR, { recursive: true })
-  await page.screenshot({ path: path.join(EVIDENCE_DIR, name), fullPage: false })
+  return gaps
 }
 
 type Fixture = {
@@ -160,11 +178,17 @@ async function setPeerProfile(page: Page, profileJson: string): Promise<void> {
 }
 
 test('Peer composer launches a supervised trial, observes it, and stops it for real', async ({
+  electronApp,
   orcaPage
 }) => {
   test.skip(process.platform === 'win32', 'the stub scheduler is a /bin/sh script')
   test.setTimeout(240_000)
   const fixture = buildFixture()
+  const evidence = await startScenarioEvidence({
+    page: orcaPage,
+    electronApp,
+    slug: SLUG
+  })
 
   try {
     await waitForSessionReady(orcaPage)
@@ -191,12 +215,18 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
     // Two deliberate actions: review, then launch.
     const review = dialog.getByRole('button', { name: /Review Peer trial/ })
     await expect(review).toBeEnabled({ timeout: 30_000 })
-    await capture(orcaPage, '01-scenario-composer-peer-mode.png')
+    await evidence.capture(
+      '01-scenario-composer-peer-mode.png',
+      'Composer in Peer mode: the resolved trial summary before anything starts.'
+    )
     await review.click()
     const confirm = dialog.locator('[data-peer-launch-confirm]')
     await expect(confirm).toBeVisible()
     await expect(confirm).toContainText('Launch trial')
-    await capture(orcaPage, '02-scenario-peer-launch-confirm.png')
+    await evidence.capture(
+      '02-scenario-peer-launch-confirm.png',
+      'The deliberate second click: the launch confirmation the user submits.'
+    )
     await dialog.locator('[data-peer-launch-confirm-submit]').click()
 
     // The composer closes and the Runs view opens on the accepted launch.
@@ -209,7 +239,10 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
     await expect(panel).toHaveAttribute('data-peer-trial-tone', 'live', { timeout: 60_000 })
     await expect(panel).toContainText('journal runner_journal')
     await expect(panel).toContainText('scheduler running')
-    await capture(orcaPage, '03-scenario-runs-trial-panel.png')
+    await evidence.capture(
+      '03-scenario-runs-trial-panel.png',
+      'Runs view: the trial header projected from the journal, tone live.'
+    )
 
     // The catalogue is the host's own Runs, not a filtered view of this trial: the trial reports
     // counts, not Run ids, and this stub schedules none. The database's legacy inspect-only Run is
@@ -223,7 +256,10 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
     await catalogue.getByRole('button', { name: /Legacy orchestration state/ }).click()
     await orcaPage.getByRole('tab', { name: 'Board' }).click()
     await expect(orcaPage.locator('[data-run-board-panel]')).toContainText('no shared Board')
-    await capture(orcaPage, '04-scenario-board-not-configured.png')
+    await evidence.capture(
+      '04-scenario-board-not-configured.png',
+      'Board tab for the legacy Run: `board_disabled` is shown as "no shared Board", not an empty Board.'
+    )
 
     // Stop: an explicit reason, then the accepted request. Quiescence is a separately observed fact.
     await orcaPage.locator('[data-peer-trial-stop="request"]').click()
@@ -238,6 +274,17 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
     // derived from the journal, and a dead scheduler is still not reported as a finished trial.
     await expect(panel).toContainText('Stop requested', { timeout: 60_000 })
     await expect(panel).toContainText('journal runner_journal')
+
+    await evidence.finish({
+      slug: SLUG,
+      issue: 141,
+      command: COMMAND,
+      notCaptured: notCaptured(evidence.recordingEnabled),
+      note: 'Stub scheduler only: the wiring is real, but no Worker, Run, model turn or spend is exercised.'
+    })
+  } catch (error) {
+    await evidence.abort()
+    throw error
   } finally {
     rmSync(fixture.root, { recursive: true, force: true })
   }

@@ -12,6 +12,10 @@ import {
 } from '../../../shared/peer-trial-launch-profile'
 import type { PeerLaunchBlock, PeerLaunchReceiptRecord } from '../../../shared/peer-launch-receipts'
 import {
+  PEER_TRIAL_ERROR_CODES,
+  type PeerTrialErrorCode
+} from '../../../shared/orchestration-peer-codes'
+import {
   PEER_TRIAL_RUNTIME_CAPABILITY,
   PEER_TRIAL_SCHEMA_VERSION,
   type PeerTrialLaunchResult,
@@ -222,6 +226,20 @@ export async function launchPeerTrial(args: {
       request,
       { timeoutMs: 60_000 }
     )
+    if (result.state === 'launch_failed') {
+      // A replay of a launch whose scheduler spawn failed answers `launch_failed` with
+      // `effectsApplied: false` instead of throwing. Treating it as accepted would write a receipt
+      // and navigate to Runs for a trial that never started, so report the recorded failure.
+      return {
+        ok: false,
+        block: {
+          code: 'launch_failed',
+          message:
+            `The recorded launch ${result.launchId} failed to start; replaying the same request ` +
+            'reports that failure instead of starting a trial.'
+        }
+      }
+    }
     const acceptedAt = result.launchReceipt?.recordedAt ?? new Date().toISOString()
     return {
       ok: true,
@@ -247,10 +265,20 @@ export async function launchPeerTrial(args: {
   }
 }
 
+const PEER_TRIAL_ERROR_CODE_SET = new Set<string>(Object.values(PEER_TRIAL_ERROR_CODES))
+
+/** Keep a bridge refusal's own code; a transport error is not a peer refusal. */
+function asPeerTrialErrorCode(code: string): PeerTrialErrorCode | null {
+  return PEER_TRIAL_ERROR_CODE_SET.has(code) ? (code as PeerTrialErrorCode) : null
+}
+
 /** A refusal is the bridge's own code; a transport failure is not the same fact. */
 function launchErrorBlock(error: unknown): PeerLaunchBlock {
   if (error instanceof RuntimeRpcCallError) {
-    return { code: 'selection_invalid', message: `${error.code}: ${error.message}` }
+    const native = asPeerTrialErrorCode(error.code)
+    return native
+      ? { code: native, message: error.message }
+      : { code: 'selection_invalid', message: `${error.code}: ${error.message}` }
   }
   return {
     code: 'selection_invalid',

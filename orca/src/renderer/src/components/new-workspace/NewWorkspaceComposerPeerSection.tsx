@@ -64,7 +64,7 @@ export function NewWorkspaceComposerPeerSection({
           <p className="text-[11.5px] text-muted-foreground">
             {translate(
               'components.new.workspace.peer.profileHint',
-              'Set the absolute path in Settings → Orchestration. This build never ships a profile, a grant or an archive directory.'
+              'Paste the profile JSON document in Settings → Orchestration. This build never ships a profile, a grant or an archive directory.'
             )}
           </p>
         </div>
