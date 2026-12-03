@@ -1,8 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   OXLINT_SCANS,
+  collectAddedLineRanges,
   diagnosticTouchesAddedLines,
   isAntiSlopDirectiveUnusedWarning,
   isMovedCode,
@@ -10,6 +12,9 @@ import {
   overlapsAddedLines,
   parseAddedLineRanges
 } from './check-changed-code-quality.mjs'
+
+const orcaRoot = path.resolve(import.meta.dirname, '..', '..')
+const gateScript = path.join(orcaRoot, 'config', 'scripts', 'check-changed-code-quality.mjs')
 
 describe('changed-code quality line matching', () => {
   it('parses added and replaced hunk ranges while ignoring deletions', () => {
@@ -162,5 +167,201 @@ describe('anti-slop directive unused warning', () => {
         isAntiSlopDirectiveUnusedWarning({ ...diagnostic, message: 'Unexpected any.' }, root)
       ).toBe(false)
     })
+  })
+})
+
+// Why String.raw: the stub is JavaScript source, so its `\r?\n` and `\.tsx?$` regexes must stay
+// backslash-escaped; a plain template literal would turn `\r`/`\n` into real characters.
+const STUB_OXLINT_SOURCE = String.raw`
+const { readFileSync } = require('node:fs')
+const diagnostics = []
+for (const file of process.argv.slice(2).filter((argument) => /\.tsx?$/.test(argument))) {
+  readFileSync(file, 'utf8')
+    .split(/\r?\n/)
+    .forEach((line, index) => {
+      if (line.includes('gateFixtureFinding()')) {
+        diagnostics.push({
+          code: 'fixture/rule',
+          message: 'fixture finding',
+          filename: file,
+          labels: [{ span: { line: index + 1 } }]
+        })
+      }
+    })
+}
+process.stdout.write(JSON.stringify({ diagnostics }))
+`
+
+function git(cwd, args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+}
+
+function commitAll(gitRoot, message) {
+  git(gitRoot, ['add', '-A'])
+  git(gitRoot, [
+    '-c',
+    'user.name=fixture',
+    '-c',
+    'user.email=fixture@example.com',
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '--quiet',
+    '-m',
+    message
+  ])
+}
+
+// Why this shape: orca/ inside swarm-orca is a package directory that is a plain subdirectory of
+// the git root, and that is the only layout where a repo-relative diff path is not a
+// package-relative one. The fixture reproduces it in isolation, or standalone with `nested: false`.
+function createCheckout({ nested }) {
+  const gitRoot = mkdtempSync(path.join(orcaRoot, 'config', 'changed-quality-checkout-'))
+  const packageRoot = nested ? path.join(gitRoot, 'pkg') : gitRoot
+  mkdirSync(path.join(packageRoot, 'src'), { recursive: true })
+  // The scans resolve oxlint through a package.json, and main() refuses a root without one.
+  writeFileSync(path.join(packageRoot, 'package.json'), '{"name":"fixture-checkout"}\n')
+  writeFileSync(path.join(packageRoot, '.gitignore'), 'node_modules/\n')
+  writeFileSync(path.join(packageRoot, 'src', 'fixture.ts'), 'export const value = 1\n')
+  git(gitRoot, ['init', '--quiet'])
+  commitAll(gitRoot, 'baseline')
+  return { gitRoot, packageRoot }
+}
+
+// Why a stub: the finding has to come from a linter process the gate spawns, so this pins the path
+// resolution and the exit classification. The real binary's rule semantics are already pinned by
+// casting-code-quality.test.mjs, and stubbing keeps this test free of a prepared node_modules.
+function createStubOxlint(packageRoot) {
+  const stubDirectory = path.join(packageRoot, 'node_modules', 'oxlint')
+  mkdirSync(path.join(stubDirectory, 'bin'), { recursive: true })
+  writeFileSync(
+    path.join(stubDirectory, 'package.json'),
+    JSON.stringify({ name: 'oxlint', version: '0.0.0', bin: { oxlint: 'bin/oxlint.js' } })
+  )
+  writeFileSync(path.join(stubDirectory, 'bin', 'oxlint.js'), STUB_OXLINT_SOURCE)
+}
+
+function runGate(packageRoot) {
+  return spawnSync(process.execPath, [gateScript, 'HEAD'], {
+    cwd: packageRoot,
+    encoding: 'utf8',
+    // Why pin: on a pull_request event the gate takes its base from HEAD^1, and the fixture has
+    // one commit.
+    env: { ...process.env, GITHUB_EVENT_NAME: 'push', ORCA_CODE_QUALITY_BASE: '' }
+  })
+}
+
+describe('changed-code quality across package and git roots', () => {
+  it('resolves diff and untracked paths against the package root', () => {
+    const { gitRoot, packageRoot } = createCheckout({ nested: true })
+    try {
+      writeFileSync(
+        path.join(packageRoot, 'src', 'fixture.ts'),
+        'export const value = 1\nexport const added = 2\n'
+      )
+      writeFileSync(path.join(packageRoot, 'src', 'untracked.ts'), 'export const untracked = 1\n')
+      mkdirSync(path.join(gitRoot, 'elsewhere'), { recursive: true })
+      writeFileSync(
+        path.join(gitRoot, 'elsewhere', 'outside.ts'),
+        'export const outside = 1\n'
+      )
+
+      const collected = collectAddedLineRanges(packageRoot, 'HEAD')
+
+      expect(collected.gitRoot).not.toBe(packageRoot)
+      expect([...collected.rangesByFile.keys()].sort()).toEqual([
+        'src/fixture.ts',
+        'src/untracked.ts'
+      ])
+      expect(collected.rangesByFile.get('src/fixture.ts')).toEqual([{ start: 2, end: 2 }])
+      expect(collected.changedSourceFiles).toBe(2)
+      expect(collected.unresolvedFiles).toEqual([])
+    } finally {
+      rmSync(gitRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps package-relative keys when the package root is the git root', () => {
+    const { gitRoot, packageRoot } = createCheckout({ nested: false })
+    try {
+      writeFileSync(
+        path.join(packageRoot, 'src', 'fixture.ts'),
+        'export const value = 1\nexport const added = 2\n'
+      )
+      const collected = collectAddedLineRanges(packageRoot, 'HEAD')
+
+      expect(collected.gitRoot).toBe(packageRoot)
+      expect([...collected.rangesByFile.keys()]).toEqual(['src/fixture.ts'])
+      expect(collected.rangesByFile.get('src/fixture.ts')).toEqual([{ start: 2, end: 2 }])
+    } finally {
+      rmSync(gitRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('fails on a finding in an added line and names the file', () => {
+    const { gitRoot, packageRoot } = createCheckout({ nested: true })
+    try {
+      createStubOxlint(packageRoot)
+      writeFileSync(
+        path.join(packageRoot, 'src', 'fixture.ts'),
+        'export const value = 1\nexport const next = 2\ngateFixtureFinding()\n'
+      )
+
+      const result = runGate(packageRoot)
+
+      expect(result.status).toBe(1)
+      expect(result.stderr).toContain('src/fixture.ts:3')
+      expect(result.stdout).toContain('across 1 changed file(s)')
+    } finally {
+      rmSync(gitRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('passes and reports the file count when there is no new finding', () => {
+    const { gitRoot, packageRoot } = createCheckout({ nested: true })
+    try {
+      createStubOxlint(packageRoot)
+      writeFileSync(
+        path.join(packageRoot, 'src', 'fixture.ts'),
+        'export const value = 1\nexport const added = 2\n'
+      )
+
+      const result = runGate(packageRoot)
+
+      expect(result.status).toBe(0)
+      expect(result.stdout).toContain('across 1 changed file(s)')
+      expect(result.stdout).not.toContain('no changed JavaScript or TypeScript')
+    } finally {
+      rmSync(gitRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses to pass when a diff path does not resolve under the package root', () => {
+    const { gitRoot, packageRoot } = createCheckout({ nested: true })
+    try {
+      // A dangling symlink is listed by git but not readable as a file: the answer is "cannot
+      // tell", never "no changed files".
+      symlinkSync('missing-target.ts', path.join(packageRoot, 'src', 'dangling.ts'))
+
+      const result = runGate(packageRoot)
+
+      expect(result.status).toBe(2)
+      expect(result.stderr).toContain('src/dangling.ts')
+      expect(result.stderr).toContain(`git root:     ${gitRoot}`)
+    } finally {
+      rmSync(gitRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses a root that is not a package root', () => {
+    const { gitRoot } = createCheckout({ nested: true })
+    try {
+      const result = runGate(gitRoot)
+
+      expect(result.status).toBe(2)
+      expect(result.stderr).toContain('is not an Orca package root')
+    } finally {
+      rmSync(gitRoot, { recursive: true, force: true })
+    }
   })
 })
