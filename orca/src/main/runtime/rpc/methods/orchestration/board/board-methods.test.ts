@@ -12,9 +12,15 @@ import {
 import { resultOf } from '../../../orchestration-session-caller-test-fixture'
 import {
   FROZEN_BOARD_LIMITS,
-  boardRowCounts
+  boardRowCounts,
+  insertBoardRow
 } from '../../../../orchestration/db/board/board-test-fixture'
-import { createBoardRun, createBoardlessRun, type BoardRpcHarness } from './board-rpc-test-fixture'
+import {
+  authorityOf,
+  createBoardRun,
+  createBoardlessRun,
+  type BoardRpcHarness
+} from './board-rpc-test-fixture'
 
 /** A member posting on its own Run, on both kinds of Run (§5.1 + Decision D4). */
 describe.each([
@@ -216,6 +222,35 @@ describe('board owner-only methods', () => {
       )
     ).toMatchObject({ ok: false, error: { code: 'invalid_argument' } })
     rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('surfaces the record-level refusal for a damaged Board configuration over the dispatcher', async () => {
+    h = strictCoordinatorHarness(false)
+    // A damaged record can only be the *first* configuration of a Run: the receipt row is immutable and
+    // the counter row refuses a second insert (review B1). Truncated receipt, nothing for the read-back
+    // to compare, so the record-level refusal is the only thing that can stop the admission.
+    const runId = h.db.createRun({
+      objective: 'run whose board record is damaged',
+      coordinatorHandle: COORD,
+      coordinatorPaneKey: authorityOf(h, COORD).paneKey ?? ''
+    }).id
+    h.db.db
+      .prepare(
+        `INSERT INTO orchestration_board_configs (run_id, config_hash, receipt, created_at)
+         VALUES (?, 'deadbeef', '{"schemaVersion":1,"boardEnabled":true}', datetime('now'))`
+      )
+      .run(runId)
+    insertBoardRow(h.db, runId)
+
+    // Over the real dispatcher: without the code in `STRUCTURED_RUNTIME_PASSTHROUGH_CODES` this arrives
+    // as `runtime_error` with prose, which is the whole fail-closed path being invisible to a client.
+    expect(
+      await h.call('orchestration.boardInspect', { run: runId, from: COORD }, COORD)
+    ).toMatchObject({
+      ok: false,
+      error: { code: 'start_grant_board_config_invalid', data: { runId } }
+    })
+    expect(boardRowCounts(h.db, runId)).toEqual({ posts: 0, accesses: 0, revocations: 0 })
   })
 
   it('refuses the observer methods on a Run with no Board, whichever Run kind owns it', async () => {

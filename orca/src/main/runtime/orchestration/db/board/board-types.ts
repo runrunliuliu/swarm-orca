@@ -282,10 +282,8 @@ export type BoardCounts = {
 }
 
 /** Counts derived *inside* the snapshot's high-water marks, so they describe the snapshot only. */
-export type BoardSnapshotCounts = {
-  posts: number
-  accesses: number
-}
+/** Counts inside the snapshot's bound: posts/accesses by `seq`, revocations by the revocation high-water. */
+export type BoardSnapshotCounts = { posts: number; accesses: number; revocations: number }
 
 export type BoardExportPage = {
   snapshot: BoardSnapshot

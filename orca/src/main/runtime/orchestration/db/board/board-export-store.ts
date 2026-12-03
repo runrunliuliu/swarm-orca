@@ -24,6 +24,7 @@ import type {
   BoardPostDetail,
   BoardRow,
   BoardSnapshot,
+  BoardSnapshotCounts,
   BoardSnapshotDescriptor,
   BoardSnapshotFilters
 } from './board-types'
@@ -188,7 +189,7 @@ function snapshotCountsOf(
   db: BoardDatabase,
   runId: string,
   snapshot: BoardSnapshot
-): { posts: number; accesses: number } {
+): BoardSnapshotCounts {
   const posts = db.db
     .prepare(
       'SELECT COUNT(*) AS count FROM orchestration_board_posts WHERE run_id = ? AND seq <= ?'
@@ -199,7 +200,23 @@ function snapshotCountsOf(
       'SELECT COUNT(*) AS count FROM orchestration_board_accesses WHERE run_id = ? AND seq <= ?'
     )
     .get(runId, snapshot.accessHighWater) as { count: number }
-  return { posts: posts.count, accesses: accesses.count }
+  // The revocation half of the snapshot (§5.5, acceptance bullet 6): revocations are the one Board row
+  // with no sequence, so `maxRevokedAt` — taken in the same read transaction as the two high-waters — is
+  // their bound. A snapshot with no revocation yet carries `null`, which counts zero.
+  //
+  // Granularity, stated: `revoked_at` is `datetime('now')`, i.e. second resolution, so a revocation that
+  // commits in the same second *after* the snapshot would also satisfy `<= maxRevokedAt`. A reader that
+  // needs "exactly the revocations this snapshot observed" must treat the same second as ambiguous; the
+  // close and append halves of the same bullet are exact (they have sequence numbers).
+  const revocations =
+    snapshot.maxRevokedAt === null
+      ? { count: 0 }
+      : (db.db
+          .prepare(
+            'SELECT COUNT(*) AS count FROM orchestration_board_member_revocations WHERE run_id = ? AND revoked_at <= ?'
+          )
+          .get(runId, snapshot.maxRevokedAt) as { count: number })
+  return { posts: posts.count, accesses: accesses.count, revocations: revocations.count }
 }
 
 /**

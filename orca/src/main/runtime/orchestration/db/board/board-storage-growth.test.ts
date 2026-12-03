@@ -79,7 +79,8 @@ describe('Board storage growth (§5.6 / §3.3)', () => {
         returnedIds: postIds,
         responseDescriptor,
         // The response the server prepared is the sum of the bodies; it is recorded, not stored.
-        responseBytes: bodyBytes
+        responseBytes: bodyBytes,
+        receiptBytes: 0
       },
       (recorded) => {
         receipt = recorded
@@ -109,7 +110,8 @@ describe('Board storage growth (§5.6 / §3.3)', () => {
       query,
       returnedIds: postIds,
       responseDescriptor,
-      responseBytes: bodyBytes
+      responseBytes: bodyBytes,
+      receiptBytes: 0
     })
     const after = readBoardRow(database, runId).access_bytes_total
     expect(after - before).toBe(bytesPerAccessRow)
@@ -140,7 +142,8 @@ describe('Board storage growth (§5.6 / §3.3)', () => {
         query: { postId: post.post.postId },
         returnedIds: [post.post.postId],
         responseDescriptor: { schemaVersion: 1, kind: 'read', postId: post.post.postId },
-        responseBytes: post.post.bodyBytes
+        responseBytes: post.post.bodyBytes,
+        receiptBytes: 0
       },
       (recorded) => {
         receipt = recorded

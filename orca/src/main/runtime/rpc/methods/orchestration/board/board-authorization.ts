@@ -24,7 +24,10 @@ import type {
   BoardObserverRole,
   BoardReceiptRecorder
 } from '../../../../orchestration/db/board/board-types'
-import { assertStrictCoordinator, requireStrictTerminalCaller } from '../../../strict-coordinator-authority'
+import {
+  assertStrictCoordinator,
+  requireStrictTerminalCaller
+} from '../../../strict-coordinator-authority'
 
 /**
  * The live caller proof for this request.
@@ -123,10 +126,7 @@ function boardOwnerRequired(runId: string, terminalHandle: string): Orchestratio
  * transaction, and a member read would be served with no audit row — the "unaudited content" §5.6
  * forbids. Fail closed instead of serving it.
  */
-export function requireBoardReceiptChannel(
-  ctx: RpcContext,
-  method: string
-): BoardReceiptRecorder {
+export function requireBoardReceiptChannel(ctx: RpcContext, method: string): BoardReceiptRecorder {
   const record = ctx.recordMutationReceipt
   if (!record) {
     throw boardRefusal(

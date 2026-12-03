@@ -7,7 +7,7 @@ import {
   readRunBoardConfig,
   writeRunBoardConfig
 } from './run-board-config'
-import { insertBoardRow } from './board-test-fixture'
+import { insertBoardRow, writeBoardConfigRow } from './board-test-fixture'
 
 function config(overrides: Partial<BoardConfig> = {}): BoardConfig {
   return {
@@ -172,12 +172,11 @@ describe('Run Board configuration store', () => {
   it('reads a Board row whose quotas drifted from the receipt as an invalid record', () => {
     open()
     const runId = newRun()
-    writeRunBoardConfig(db, runId, config())
-    // The quota columns are guarded by `trg_orchestration_boards_immutable`, so an UPDATE can no longer
-    // desync them — the state is now reachable only by a writer that bypassed `writeRunBoardConfig`
-    // entirely, which is what a re-INSERT models (the trigger guards UPDATE, and the row's PK is the
-    // Run). The reader must still refuse it rather than enforce a limit that was never approved.
-    db.db.prepare('DELETE FROM orchestration_boards WHERE run_id = ?').run(runId)
+    // The quota columns are guarded on UPDATE, and the counter row now also refuses a second INSERT for
+    // the same Run and any DELETE (review B1). So the drifted state is created the only way a wrong
+    // writer could still create it: as the *first and only* insert for this Run, alongside the receipt.
+    // The reader must still refuse it rather than enforce a limit that was never approved.
+    writeBoardConfigRow(db, runId, true)
     insertBoardRow(db, runId, { body_max_bytes: 1 })
     expectRefusal(() => readRunBoardConfig(db, runId), 'start_grant_board_config_invalid')
   })

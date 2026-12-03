@@ -58,8 +58,9 @@ describe('orchestration.board.v1', () => {
       { run: runId, from: WORKER, post: 'bpost_missing' },
       { evidence: h.evidence(WORKER) }
     )
-    expect(await h.dispatcher.dispatch({ ...request, orchestrationRequestId: undefined }))
-      .toMatchObject({ ok: false, error: { code: 'board_capability_missing' } })
+    expect(
+      await h.dispatcher.dispatch({ ...request, orchestrationRequestId: undefined })
+    ).toMatchObject({ ok: false, error: { code: 'board_capability_missing' } })
     expect(boardRowCounts(h.db, runId).accesses).toBe(0)
   })
 })

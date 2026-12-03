@@ -1,10 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { COORD, WORKER, strictCoordinatorHarness } from '../../../strict-coordinator-test-fixture'
 import { resultOf } from '../../../orchestration-session-caller-test-fixture'
-import {
-  boardRowCounts,
-  readBoardRow
-} from '../../../../orchestration/db/board/board-test-fixture'
+import { boardRowCounts, readBoardRow } from '../../../../orchestration/db/board/board-test-fixture'
 import type { OrchestrationDb } from '../../../../orchestration/db'
 import { createBoardRun, type BoardRpcHarness } from './board-rpc-test-fixture'
 
@@ -121,9 +118,15 @@ describe('Board list/read receipts stay descriptors', () => {
     expect(receipt).not.toContain('"posts"')
   })
 
-  it('refuses a replay for a member revoked after the original list', async () => {
+  it('refuses a replay at the handler when the member was revoked after the original list', async () => {
     // §5.2: a revocation committed while the Dispatch is still active fences later admissions *and*
     // later replays — the audit reference is not a way to recover content from before the cut.
+    //
+    // Scope (review P3-1): this case proves the **handler's** re-authorization (`requireBoardMember`
+    // before the rebuild), which is what a client actually experiences. The authority for
+    // `replayBoardAccess`'s own `readerDispatchId` parameter — the store-side re-check inside the
+    // rebuild — is `db/board/board-quota.test.ts` › "refuses a replay for a revoked reader even though
+    // the descriptor is intact"; this case would pass without that parameter.
     const first = resultOf(
       await h.call('orchestration.boardList', { run, from: WORKER }, WORKER, 'req_revoked')
     ) as { page: unknown }

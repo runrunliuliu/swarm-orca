@@ -419,6 +419,119 @@ describe('Board store', () => {
     expect(readBoardRow(database, runId)).toMatchObject({ post_count: 7, revision: 8 })
   })
 
+  it('refuses a second counter row, a delete and a counter decrease, while normal close/append still work', () => {
+    const database = open()
+    const runId = createBoardTestRun(database).runId
+    const author = addAuthor(database, runId)
+    appendBoardPost(database, { runId, author, title: 'before close', body: 'b' })
+    const closed = closeBoard(database, {
+      runId,
+      authority: { role: 'run_owner', terminalHandle: 'term_coordinator' }
+    })
+    expect(closed.changed).toBe(true)
+
+    // Review B1: `INSERT OR REPLACE` is a delete-then-insert the BEFORE UPDATE trigger cannot see, and a
+    // BEFORE DELETE trigger does not intercept it while recursive_triggers is off. The BEFORE INSERT guard
+    // is what makes it abort — with every quota column preserved, so the record-level read-back would have
+    // nothing to catch.
+    const row = readBoardRow(database, runId)
+    const columns = Object.keys(row) as (keyof typeof row)[]
+    const placeholders = columns.map(() => '?').join(', ')
+    const values = columns.map((column) => (column === 'closed_at' ? null : row[column]))
+    expect(() =>
+      database.db
+        .prepare(
+          `INSERT OR REPLACE INTO orchestration_boards (${columns.join(', ')}) VALUES (${placeholders})`
+        )
+        .run(...values)
+    ).toThrow(/board_config_immutable/)
+
+    // The closed state survived the attempt and a post is still refused.
+    expect(readBoardRow(database, runId).closed_at).toBe(row.closed_at)
+    expect(
+      refusalOf(() => appendBoardPost(database, { runId, author, title: 't', body: 'b' }))
+    ).toMatchObject({ code: 'board_closed' })
+
+    // The row itself cannot be removed, so "delete and re-insert with the quotas intact" is not a way back.
+    expect(() =>
+      database.db.prepare('DELETE FROM orchestration_boards WHERE run_id = ?').run(runId)
+    ).toThrow(/board_config_immutable/)
+    expect(readBoardRow(database, runId)).toMatchObject({ post_count: 1, closed_at: row.closed_at })
+
+    // Counters and sequences stay writable but only upwards: a decrease (zeroing included) is refused, so
+    // the "used" side of every quota cannot be reset.
+    for (const statement of [
+      // A decrease from any current value, including from zero (`- 1` covers the columns this Run has
+      // not moved, which is what makes the guard independent of the seed state).
+      'UPDATE orchestration_boards SET post_count = post_count - 1 WHERE run_id = ?',
+      'UPDATE orchestration_boards SET revision = revision - 1 WHERE run_id = ?',
+      'UPDATE orchestration_boards SET next_post_seq = next_post_seq - 1 WHERE run_id = ?',
+      'UPDATE orchestration_boards SET next_access_seq = next_access_seq - 1 WHERE run_id = ?',
+      'UPDATE orchestration_boards SET access_count = access_count - 1 WHERE run_id = ?',
+      'UPDATE orchestration_boards SET access_bytes_total = access_bytes_total - 1 WHERE run_id = ?',
+      'UPDATE orchestration_boards SET body_bytes_total = body_bytes_total - 1 WHERE run_id = ?',
+      // Zeroing a moved counter is the same refusal.
+      'UPDATE orchestration_boards SET post_count = 0 WHERE run_id = ?',
+      'UPDATE orchestration_boards SET revision = 0 WHERE run_id = ?'
+    ]) {
+      expect(() => database.db.prepare(statement).run(runId)).toThrow(/board_config_immutable/)
+    }
+    expect(readBoardRow(database, runId)).toMatchObject({ post_count: 1, next_post_seq: 1 })
+
+    // The two normal paths still work on an untouched Run: an append moves the counters up, close is one-way.
+    const openRun = createBoardTestRun(database, {
+      objective: 'still appendable',
+      handle: 'term_open',
+      paneKey: 'tab_open:leaf_open'
+    }).runId
+    const openAuthor = addAuthor(database, openRun, 'ctx_open_author')
+    expect(
+      appendBoardPost(database, { runId: openRun, author: openAuthor, title: 't', body: 'b' }).post
+        .seq
+    ).toBe(1)
+    expect(readBoardRow(database, openRun)).toMatchObject({
+      post_count: 1,
+      next_post_seq: 1,
+      revision: 1
+    })
+    expect(closeBoard(database, { runId: openRun, authority: { role: 'run_owner' } }).changed).toBe(
+      true
+    )
+  })
+
+  it('excludes a revocation committed after the snapshot from that snapshot counts', () => {
+    const database = open()
+    const runId = createBoardTestRun(database).runId
+    const member = addAuthor(database, runId, 'ctx_member')
+
+    const started = boardExportPage(database, { runId, kind: 'posts', limit: 1 })
+    expect(started.snapshot.maxRevokedAt).toBeNull()
+    expect(started.snapshotCounts).toEqual({ posts: 0, accesses: 0, revocations: 0 })
+
+    revokeBoardMember(database, {
+      runId,
+      dispatchId: member.dispatchId,
+      authority: { role: 'run_owner', terminalHandle: 'term_coordinator' },
+      reason: 'cut at the snapshot boundary'
+    })
+
+    // The traversal that already started keeps its counts: its revocation high-water is still `null`.
+    const resumed = boardExportPage(database, {
+      runId,
+      kind: 'posts',
+      snapshotRef: started.snapshot.ref,
+      cursor: started.nextCursor,
+      limit: 1
+    })
+    expect(resumed.snapshot.maxRevokedAt).toBeNull()
+    expect(resumed.snapshotCounts).toEqual({ posts: 0, accesses: 0, revocations: 0 })
+
+    // A fresh traversal sees it.
+    const fresh = boardExportPage(database, { runId, kind: 'posts', limit: 1 })
+    expect(fresh.snapshot.maxRevokedAt).not.toBeNull()
+    expect(fresh.snapshotCounts).toEqual({ posts: 0, accesses: 0, revocations: 1 })
+  })
+
   it('refuses admission on a damaged configuration instead of reading it as Board-off', () => {
     const database = open()
 
@@ -483,7 +596,10 @@ describe('Board store', () => {
     const runId = createBoardTestRun(database).runId
     const reader = addAuthor(database, runId, 'ctx_reader')
     for (const index of [1, 2]) {
-      appendBoardAccess(database, { ...listAccess(runId, reader), responseBytes: 64 * index })
+      appendBoardAccess(database, {
+        ...listAccess(runId, reader),
+        responseBytes: 64 * index
+      })
     }
     const accessesBefore = readBoardRow(database, runId).access_count
 
@@ -506,7 +622,7 @@ describe('Board store', () => {
     expect(page2.accesses).toHaveLength(1)
     expect(page2.hasMore).toBe(false)
     expect(page2.accesses[0].responseBytes).toBe(128)
-    expect(page2.snapshotCounts).toEqual({ posts: 0, accesses: 2 })
+    expect(page2.snapshotCounts).toEqual({ posts: 0, accesses: 2, revocations: 0 })
 
     // Export is an observer read: it never records an access of its own.
     expect(readBoardRow(database, runId).access_count).toBe(accessesBefore)
@@ -573,6 +689,7 @@ function listAccess(runId: string, reader: BoardAuthor): BoardAccessAppendInput 
       hasMore: false,
       highWater: 0
     },
-    responseBytes: 0
+    responseBytes: 0,
+    receiptBytes: 0
   }
 }

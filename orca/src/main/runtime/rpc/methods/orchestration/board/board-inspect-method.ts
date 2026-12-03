@@ -31,8 +31,7 @@ export const BOARD_INSPECT_METHOD = defineMethod({
       ...(params.tag === undefined ? {} : { tag: params.tag }),
       ...(params.author === undefined ? {} : { author: params.author })
     })
-    const post =
-      params.post === undefined ? undefined : readBoardPost(db, params.run, params.post)
+    const post = params.post === undefined ? undefined : readBoardPost(db, params.run, params.post)
     // The audit page reuses the snapshot-bound export reader, so inspection cannot page a Run
     // differently from an archive traversal. It is the only reader of access rows this layer has.
     const accesses =

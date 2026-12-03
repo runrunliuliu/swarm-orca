@@ -139,7 +139,7 @@ describe('Board store concurrency', () => {
     const page1 = boardExportPage(first.db, { runId, kind: 'posts', limit: 10 })
     expect(page1.posts.map((post) => post.seq)).toEqual([1])
     expect(page1.snapshot.postHighWater).toBe(1)
-    expect(page1.snapshotCounts).toEqual({ posts: 1, accesses: 0 })
+    expect(page1.snapshotCounts).toEqual({ posts: 1, accesses: 0, revocations: 0 })
 
     appendBoardPost(second.db, { runId, author, title: 'after the snapshot', body: 'b' })
 
@@ -153,7 +153,7 @@ describe('Board store concurrency', () => {
     expect(page2.posts).toEqual([])
     expect(page2.hasMore).toBe(false)
     // The snapshot's own view is still two rows old <= high-water 1; the live counters moved on.
-    expect(page2.snapshotCounts).toEqual({ posts: 1, accesses: 0 })
+    expect(page2.snapshotCounts).toEqual({ posts: 1, accesses: 0, revocations: 0 })
     expect(page2.counts.postCount).toBe(2)
 
     const fresh = boardExportPage(first.db, { runId, kind: 'posts', limit: 10 })
@@ -259,7 +259,8 @@ describe('Board store concurrency', () => {
           query: { postId: 'bpost_any' },
           returnedIds: ['bpost_any'],
           responseDescriptor: { schemaVersion: 1, kind: 'read', postId: 'bpost_any' },
-          responseBytes: 1
+          responseBytes: 1,
+          receiptBytes: 0
         })
       )
     ).toMatchObject({ code: 'board_member_revoked' })

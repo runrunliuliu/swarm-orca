@@ -6,13 +6,12 @@ import {
   objectiveHashOf,
   type StartGrant
 } from '../../start-grant-policy'
-import {
-  boardConfigHashOf,
-  BOARD_CONFIG_QUOTAS,
-  type BoardConfig
-} from '../../board-config'
+import { boardConfigHashOf, BOARD_CONFIG_QUOTAS, type BoardConfig } from '../../board-config'
 import { readRunBoardConfig, writeRunBoardConfig } from '../board/run-board-config'
-import { exposeRunWithBoard, runBoardReceiptOf } from '../../../rpc/methods/orchestration/runs/run-receipt'
+import {
+  exposeRunWithBoard,
+  runBoardReceiptOf
+} from '../../../rpc/methods/orchestration/runs/run-receipt'
 
 const OBJECTIVE = 'run a peer trial with a Board'
 const GRANT = '2f6f2b0e-3a4c-4b6f-9a9f-1f0f9c3f5d21'
@@ -36,10 +35,7 @@ function config(overrides: Partial<BoardConfig> = {}): BoardConfig {
 }
 
 /** A grant as the record carries it. `board` is the pair, or `undefined` for a historical grant. */
-function grant(
-  board: BoardConfig | undefined,
-  overrides: Partial<StartGrant> = {}
-): StartGrant {
+function grant(board: BoardConfig | undefined, overrides: Partial<StartGrant> = {}): StartGrant {
   const objectiveText = overrides.objectiveText ?? OBJECTIVE
   return {
     schemaVersion: 1,
@@ -131,9 +127,9 @@ describe('Run create under a granted Board configuration', () => {
       configHash: boardConfigHashOf(config())
     })
     expect(
-      db.db.prepare('SELECT body_max_bytes AS v FROM orchestration_boards WHERE run_id = ?').get(
-        run.id
-      )
+      db.db
+        .prepare('SELECT body_max_bytes AS v FROM orchestration_boards WHERE run_id = ?')
+        .get(run.id)
     ).toEqual({ v: BOARD_CONFIG_QUOTAS.bodyMaxBytes })
   })
 
@@ -261,15 +257,13 @@ describe('Run create under a granted Board configuration', () => {
     open()
     // The writer refuses an unparseable record, so a one-sided pair can only appear as a damaged row;
     // the refusal is the record-level one §4.2 names for the Board pair, never "no configuration".
-    db.db
-      .prepare('INSERT INTO start_grants (grant_id, receipt) VALUES (?, ?)')
-      .run(
-        GRANT,
-        JSON.stringify({
-          ...grant(undefined),
-          boardConfig: config()
-        })
-      )
+    db.db.prepare('INSERT INTO start_grants (grant_id, receipt) VALUES (?, ?)').run(
+      GRANT,
+      JSON.stringify({
+        ...grant(undefined),
+        boardConfig: config()
+      })
+    )
     const before = rowCounts()
 
     expectRefusal(() => create(), 'start_grant_board_config_invalid')
