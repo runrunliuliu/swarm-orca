@@ -2,6 +2,8 @@ import React from 'react'
 import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
 import { parseSwarmMaxWorkers, type NewWorkspaceLaunchMode } from '@/lib/swarm-launch-prompt'
+import type { PeerLaunchComposer } from '@/hooks/use-peer-launch-composer'
+import { NewWorkspaceComposerPeerSection } from './NewWorkspaceComposerPeerSection'
 
 type NewWorkspaceComposerLaunchModeSectionProps = {
   launchMode: NewWorkspaceLaunchMode
@@ -18,6 +20,11 @@ type NewWorkspaceComposerLaunchModeSectionProps = {
    * function the launch uses, so the confirm surface cannot drift from what is sent.
    */
   launchTermsSummary?: string | null
+  /**
+   * Peer mode state. Absent means the caller has not wired Peer launches, so the segment is offered
+   * but its block says so instead of pretending to be a launch surface.
+   */
+  peer?: PeerLaunchComposer
 }
 
 const SEGMENT_CLASS =
@@ -40,7 +47,8 @@ export function NewWorkspaceComposerLaunchModeSection({
   onMaxWorkersChange,
   coordinatorAgentLabel,
   taskSourceLabel,
-  launchTermsSummary = null
+  launchTermsSummary = null,
+  peer
 }: NewWorkspaceComposerLaunchModeSectionProps): React.JSX.Element {
   const labelId = React.useId()
   const maxWorkersInputId = React.useId()
@@ -56,6 +64,11 @@ export function NewWorkspaceComposerLaunchModeSection({
       mode: 'swarm',
       glyph: '◈',
       label: translate('auto.components.new.workspace.launch.mode.swarm', 'Swarm Coordinator')
+    },
+    {
+      mode: 'peer',
+      glyph: '◎',
+      label: translate('auto.components.new.workspace.launch.mode.peer', 'Peer Swarm')
     }
   ]
 
@@ -91,11 +104,29 @@ export function NewWorkspaceComposerLaunchModeSection({
           </button>
         ))}
       </div>
+      {launchMode === 'peer' ? (
+        peer ? (
+          <NewWorkspaceComposerPeerSection
+            peer={peer}
+            peersMax={peer.profile ? peer.profile.peers.max : null}
+          />
+        ) : (
+          <p className="pt-2.5 text-xs text-muted-foreground">
+            {translate(
+              'auto.components.new.workspace.launch.mode.peerUnwired',
+              'Peer launch is not wired on this surface.'
+            )}
+          </p>
+        )
+      ) : null}
       {launchMode === 'swarm' ? (
         <div className="space-y-2 pt-2.5">
           <div className="flex items-baseline gap-2">
             <label htmlFor={maxWorkersInputId} className="text-xs text-muted-foreground">
-              max_workers
+              {translate(
+                'auto.components.new.workspace.NewWorkspaceComposerLaunchModeSection.a430a76081',
+                'max_workers'
+              )}
             </label>
             <input
               id={maxWorkersInputId}

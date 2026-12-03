@@ -18,6 +18,7 @@ type OrchestrationPaneSearchOptions = {
 
 const NESTED_WORKER_DEPTH_SEARCH_ENTRY_ID = 'nested-worker-depth'
 const SWARM_LAUNCH_TERMS_SEARCH_ENTRY_ID = 'swarm-launch-terms'
+const PEER_LAUNCH_PROFILE_SEARCH_ENTRY_ID = 'peer-launch-profile'
 
 const getAllOrchestrationPaneSearchEntries = createLocalizedCatalog(() => [
   {
@@ -97,6 +98,22 @@ const getAllOrchestrationPaneSearchEntries = createLocalizedCatalog(() => [
     title: getSwarmLaunchTermsTitle(),
     description: getSwarmLaunchTermsDescription(),
     keywords: getSwarmLaunchTermsSearchKeywords()
+  },
+  {
+    id: PEER_LAUNCH_PROFILE_SEARCH_ENTRY_ID,
+    title: translate(
+      'components.settings.peerLaunchProfile.title',
+      'Peer trial launch profile'
+    ),
+    description: translate(
+      'components.settings.peerLaunchProfile.description',
+      'The Peer composer reads this document and shows the resolved trial before anything starts. It carries the task, the baseline SHAs, the approved grants, the budget, the absolute deadline and the pinned authorization files; the population size, Board choice, max_workers and time limit are the only values picked per launch.'
+    ),
+    keywords: [
+      ...translateSearchKeyword('components.settings.peerLaunchProfile.keywordPeer', 'peer'),
+      ...translateSearchKeyword('components.settings.peerLaunchProfile.keywordProfile', 'profile'),
+      ...translateSearchKeyword('components.settings.peerLaunchProfile.keywordBoard', 'board')
+    ]
   }
 ])
 
