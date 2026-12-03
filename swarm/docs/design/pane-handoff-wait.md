@@ -371,9 +371,9 @@ pi pre-tool hook 拒绝 `sleep N` 且 `N>=30` 的 `bash` 调用，回显三层�
   `provider: "unsupported"` / `observation: "unsupported"`，只有 `input_accepted`。此时 T3 **不能**给出完成
   判据，只能 `unverifiable`；把 `tui-idle` 当完成会直接退化成“屏幕 sleep + 看一眼”的假阳性。
   **这一项足以推翻“任何 pane 交接都能换成 wait_pane 成功判定”的强结论。**
-- **R8 runtime/入口漂移**。评审期间，一个评审者用 `/home/tiger/.local/bin/orca-server-cli` 看到
-  `run-list` 返回 `runtime_unavailable`，另一个用 `orca` 看到 42 条 Run；同一会话里 shim 又报
-  `stale_bootstrap`。方案不改 runtime 仍成立，但**证据与验收命令必须固定入口、环境与失败口径**，
+- **R8 runtime/入口漂移**。独立 Server CLI、桌面 CLI 与 shim 可能连接不同实例，
+  也可能分别返回 `runtime_unavailable` 或 `stale_bootstrap`，不能混用它们的查询结果。
+  方案不改 runtime 仍成立，但**证据与验收命令必须固定入口、环境与失败口径**，
   否则“未绑 Run / mailbox 可用”这类结论不可重放。
 
 ## 9. 不做 / 不授权

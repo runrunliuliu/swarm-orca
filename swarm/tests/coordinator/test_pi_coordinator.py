@@ -29,7 +29,7 @@ class PiPlanTests(unittest.TestCase):
         self.policy_path = self.root / "policy.json"
         self.policy_path.write_text(json.dumps({
             "schema_version": 1, "scope": "swarm_coordinator_only", "provider": "pi",
-            "model": {"provider": "platform", "id": "ep-20261022142731-wnrq6"},
+            "model": {"provider": "platform", "id": "ep-example-coordinator"},
             "thinking_level": "medium"}))
         self.brief = self.root / "brief.md"
         self.brief.write_text("# brief\n")
@@ -52,7 +52,7 @@ class PiPlanTests(unittest.TestCase):
         self.assertEqual(plan["phase"], "bootstrap")
         self.assertIsNone(plan["resume_session"])
         self.assertEqual(plan["argv"], [str(self.executable), "--provider", "platform",
-                                       "--model", "ep-20261022142731-wnrq6:medium"])
+                                       "--model", "ep-example-coordinator:medium"])
 
     def helper_root(self):
         root = self.root / "helpers"
@@ -139,7 +139,7 @@ class PiPlanTests(unittest.TestCase):
         self.assertNotIn("Max, sandbox", fragment)
         argv_tail = shlex.split(strict["native_launch"]["agent_args"])
         self.assertEqual(argv_tail[:4], ["--provider", "platform", "--model",
-                                         "ep-20261022142731-wnrq6:medium"])
+                                         "ep-example-coordinator:medium"])
         prompt = argv_tail[-1]
         self.assertEqual(strict["native_launch"]["short_prompt_sha256"],
                          coordinator_strict.digest(prompt.encode("utf-8")))

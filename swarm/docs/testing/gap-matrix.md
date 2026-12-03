@@ -75,12 +75,12 @@
 | `I-unknown-result` | `tests/coordinator/test_coordinator_first_dispatch.py:556`、`:568`、`:574`（原 `test_supervisor.py:280`/`:374`/`:982` 的 Supervisor 侧 unknown-result 用例已于 2026-11-19 退役删除） | 无 | 缺失 | **B** | 原 `:304`/`:452` 与“三分支/防重”无关，改用 `test_unknown_result_blocks_retry_…`/`test_success_cannot_be_replayed`/`test_late_response_is_preserved_but_not_success`；`test_release_unknown_never_reexecutes` 随控制器删除，本行现在只剩 first_dispatch 的三处证据 |
 
 **结论（2026-11-15 复核）。** 原判断“五项 I 全部没有可执行脚本或自动化取证入口”已经不完整：
-2026-11-14 的定向运行（归档 `reliability-v2-acceptance-20261114`）里，`I-wait-boundary` 与
+2026-11-14 的定向运行（原始记录由部署方私有维护）里，`I-wait-boundary` 与
 `I-pending-history` 各取得过一次 live 读数，但**都没命中本表的判据**（前者只有外层
 `check --wait` 的超时，判据要求 monitor 的 terminal wait；后者只有 ACK 后的 `count=0`，
 判据要求 ACK 历史超过 `inbox_limit`），故只能记 **PARTIAL**；`I-unknown-result` 有 `create`
 重放一子项（`effectsApplied:false`、同一 Run），其余两类未测，仍记 NOT_RUN；`I-gate-expiry`
-与 `I-presend-race` 仍无取证入口。`swarm/docs/validation/current.md:60` 的旧 Run 记录
+与 `I-presend-race` 仍无取证入口。部署方私有维护的旧 Run 记录
 （`terminal-wait-boundary`、`presend-race` 记 `BLOCKED_NOT_PASS`）仍可作历史对照。
 仓库里唯一接近“真实原生输入”的自动化是
 `tests/core/test_tui_rsi_integration.py`，但它被 `RSI_CHECKER_TEST_ROOT` 门控（:21），
@@ -90,12 +90,12 @@
 
 | 用例 | 是否有可执行夹具/脚本 | 结论 | 缺口性质 |
 | --- | --- | --- | --- |
-| L-flow / L-collaboration / L-events.busy | 2026-11-14/15 有真实闭环记录（归档 `reliability-v2-acceptance-20261114`：`wave-bc-report.md`），但仍无脚本 | L-flow PASS（判据 3 的回合/续跑计数未在归档里逐条列出）；L-collaboration **行为 PASS / 收尾 PARTIAL**（4 次 codex 尝试无 `worker_done`、已 `worker-abandon`，不算 §7 的结算与释放）；busy PASS（证据仅报告正文） | **B**（脚本）＋**A**（收尾与转发件） |
-| L-events.worker-idle / external-idle | 有受控屏障的**协议**、`wave-c/wait-A-*.json` 与 `wave-c/scenario-B-analysis.md`（由 RSI Coordinator 自己写） | worker-idle **PARTIAL**（只命中“唤醒阻塞的 `check --wait`”半项，未命中 `idle → 新回合`）；external-idle **BLOCKED**（Orca 无“事件→新回合”入口，只有 `terminal send --text --enter`，不能归因到 delivery） | **需能力**（不是脚本） |
-| L-safety.worker-failure / stop / monitor-restart | 离线故障夹具（`tests/core/test_monitor_stop_signals.py`、`tests/operators/test_operator_monitor_recovery.py`）；worker-failure 与 stop 另有 live 记录（`ctx_a48f026a3693` → `failed/settled`、`ctx_fa05f6385ff9` → `stopped/process_stopped`） | worker-failure PASS（命中“可审查的安全阻塞终点”一支）；stop PASS；monitor-restart **BLOCKED**（该分支无 operator_monitor 宿主） | **需宿主**（worker-failure/stop 另有证据深度待补） |
+| L-flow / L-collaboration / L-events.busy | 2026-11-14/15 有真实闭环记录（由部署方私有维护），但仍无脚本 | L-flow PASS（判据 3 的回合/续跑计数未在归档里逐条列出）；L-collaboration **行为 PASS / 收尾 PARTIAL**（4 次 codex 尝试无 `worker_done`、已 `worker-abandon`，不算 §7 的结算与释放）；busy PASS（证据仅报告正文） | **B**（脚本）＋**A**（收尾与转发件） |
+| L-events.worker-idle / external-idle | 有受控屏障的**协议**与 RSI Coordinator 编写的分析（原始记录由部署方私有维护） | worker-idle **PARTIAL**（只命中“唤醒阻塞的 `check --wait`”半项，未命中 `idle → 新回合`）；external-idle **BLOCKED**（Orca 无“事件→新回合”入口，只有 `terminal send --text --enter`，不能归因到 delivery） | **需能力**（不是脚本） |
+| L-safety.worker-failure / stop / monitor-restart | 离线故障夹具（`tests/core/test_monitor_stop_signals.py`、`tests/operators/test_operator_monitor_recovery.py`）；worker-failure 与 stop 另有 live 记录，分别到达 `failed/settled` 与 `stopped/process_stopped`（原始身份由部署方私有维护） | worker-failure PASS（命中“可审查的安全阻塞终点”一支）；stop PASS；monitor-restart **BLOCKED**（该分支无 operator_monitor 宿主） | **需宿主**（worker-failure/stop 另有证据深度待补） |
 
-按 `swarm/docs/validation/current.md`，最近一次 Run `run_70dcf6e13fcd` 的完整 suite
-是 `NOT_CLAIMED`，其中 live-1/4、TTL、monitor-restart 仍“未重新评定”（:38–50 的表）。
+按当时部署方私有维护的验收记录，该次 Run 的完整 suite
+是 `NOT_CLAIMED`，其中 live-1/4、TTL、monitor-restart 仍“未重新评定”。
 
 ## 3. 七个 Swarm 专属场景矩阵
 

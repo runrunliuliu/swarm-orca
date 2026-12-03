@@ -620,7 +620,7 @@ class ProgressWatchTests(unittest.TestCase):
         config = copy.deepcopy(self.config)
         guid = "a643eefc-3dcd-44f3-b92c-3c0ecfc4121a"
         config.update(runtime=guid, incarnation=guid, terminal="term_" + guid,
-                      run="run_db5d14ca5304", workspace=guid + "::/work")
+                      run="run_123456789012", workspace=guid + "::/work")
         watch.validate_config(config)
         binding = dict(scope_id="scope-test", authority_sha256="a" * 64, context_sha256="c" * 64)
         watch.validate_config(dict(config, authority_binding=binding))

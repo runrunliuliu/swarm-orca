@@ -2,6 +2,27 @@
 
 Imported on: 2026-11-04
 
+## Public-boundary hardening — 2026-12-03
+
+- Removed deployment identifiers, host paths and live runtime identities from the
+  affected public documentation and fixtures; technical conclusions remain.
+- Removed file-wide Gitleaks exemptions. Historical clean results below used a
+  broader allowlist and are not evidence that the previously excluded files are safe.
+  Newly visible findings need review; do not restore file-wide exclusions to get a pass.
+- Added checks for deployment-shaped endpoint IDs and live runtime IDs in Swarm
+  documentation. These supplement default secret rules, not a complete privacy audit.
+- A Gitleaks 8.24.2 scan of the tracked working-tree snapshot after this cleanup found
+  no matches for those two new rules, but reported 150 candidates under the default
+  secret rules. Those include fixtures and source-code false positives and have not
+  all been adjudicated. The stricter full scan is **not clean**; no broad exemption
+  or baseline was added to suppress that review backlog.
+- Scanner regression: from `swarm/`, set `GITLEAKS` to a Gitleaks 8.24.2+ executable
+  and run `tests/run_offline.sh --modules core.test_public_repository_boundary --jobs 1`.
+  Without that explicit executable the scanner regression is skipped.
+- This is current-tree cleanup only. Existing commit identities and deleted material
+  in Git history, forks, PRs and attachments require separate review and authorization;
+  changing the current files does not withdraw previously published information.
+
 ## Incremental Swarm sync — 2026-11-04
 
 - Updated bootstrap RPCs to share a bounded transport deadline; timeout requires reconciliation, not mutation retry.

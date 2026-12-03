@@ -425,7 +425,7 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(len(self.captured), 1)
 
     def test_research_claim_gap_preserves_authorized_analysis_without_training(self):
-        # Regression shape of run_e90984a07d96, not its private data or authorization.
+        # A training barrier must not block separately authorized provenance research.
         record = self.checkpoint("continue", self.start + timedelta(seconds=1))
         record["requirements"][0]["path_review_ref"] = "joint-key-and-official-identity-gap-review"
         record["paths"][0]["operation"] = "inspect producer provenance and extraction feasibility"
