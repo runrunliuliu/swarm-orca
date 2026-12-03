@@ -642,8 +642,18 @@ describe('every orchestration verb, enumerated', () => {
     // result below is about the id, not a harness that cannot observe a guess.
     setEnv({})
     const population = await verbsThatGuess()
+    // Every verb that resolves a caller through the implicit-terminal guess. The Board member/owner
+    // verbs belong here (a Worker must prove itself); board-inspect/board-export do not, because they
+    // send only an explicitly declared --from and otherwise let the host resolve the observer.
+    // board-post is absent for a harness reason, not a behaviour one: it validates --run/--title/body
+    // before resolving a caller, and the shared flag set below has no --run, so it never reaches the
+    // guess here. Its caller resolution is the same helper every other verb uses.
     expect(population).toEqual([
       'ask',
+      'board-close',
+      'board-list',
+      'board-read',
+      'board-revoke-member',
       'check',
       'dispatch',
       'dispatch-show',
@@ -653,8 +663,12 @@ describe('every orchestration verb, enumerated', () => {
       'reply',
       'run-create',
       'run-current',
+      'run-retire-strict',
       'run-use',
       'send',
+      'start-grant-mint',
+      'start-grant-revoke',
+      'strict-caller-check',
       'task-create',
       'task-list',
       'task-update',

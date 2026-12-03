@@ -6,10 +6,11 @@ import { appendBoardPost, assertBoardEnabled } from '../../../../orchestration/d
 import { boardRefusal } from '../../../../orchestration/db/board/board-types'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import {
-  boardCallerProof,
+  optionalBoardCallerProof,
   requireBoardMember,
   requireBoardReceiptChannel
 } from './board-authorization'
+import { emitBoardUpdated } from './board-updated-event'
 
 /**
  * `orchestration.boardPost` — append one post, member only (§5.1, §5.6).
@@ -22,7 +23,7 @@ export const BOARD_POST_METHOD = defineMethod({
   name: 'orchestration.boardPost',
   params: BoardPostParams,
   handler: (params, ctx) => {
-    const proof = boardCallerProof(ctx, params.from)
+    const proof = optionalBoardCallerProof(ctx, params.from)
     const member = requireBoardMember(ctx, proof, params.run)
     const recordReceipt = requireBoardReceiptChannel(ctx, 'orchestration.boardPost')
     const db = ctx.runtime.getOrchestrationDb()
@@ -44,6 +45,8 @@ export const BOARD_POST_METHOD = defineMethod({
       },
       recordReceipt
     )
+    // After commit only: the hint announces a revision a rollback could otherwise have erased.
+    emitBoardUpdated(ctx, params.run, appended.revision)
     return { post: appended.post, revision: appended.revision, postCount: appended.postCount }
   }
 })

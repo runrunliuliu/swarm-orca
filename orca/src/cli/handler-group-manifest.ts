@@ -148,7 +148,14 @@ export const HANDLER_GROUPS: readonly HandlerGroup[] = [
       'orchestration gate-create',
       'orchestration gate-resolve',
       'orchestration gate-list',
-      'orchestration reset'
+      'orchestration reset',
+      'orchestration board-post',
+      'orchestration board-list',
+      'orchestration board-read',
+      'orchestration board-inspect',
+      'orchestration board-export',
+      'orchestration board-close',
+      'orchestration board-revoke-member'
     ],
     load: async () => (await import('./handlers/orchestration.js')).ORCHESTRATION_HANDLERS
   },

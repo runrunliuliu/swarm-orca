@@ -10,10 +10,11 @@ import {
   replayedBoardAccess
 } from './board-member-responses'
 import {
-  boardCallerProof,
+  optionalBoardCallerProof,
   requireBoardMember,
   requireBoardReceiptChannel
 } from './board-authorization'
+import { emitBoardUpdated } from './board-updated-event'
 
 /**
  * `orchestration.boardRead` — one full post, audited (§5.1, §5.3).
@@ -29,7 +30,7 @@ export const BOARD_READ_METHOD = defineMethod({
   name: 'orchestration.boardRead',
   params: BoardReadParams,
   handler: (params, ctx) => {
-    const proof = boardCallerProof(ctx, params.from)
+    const proof = optionalBoardCallerProof(ctx, params.from)
     const member = requireBoardMember(ctx, proof, params.run)
     const recordReceipt = requireBoardReceiptChannel(ctx, 'orchestration.boardRead')
 
@@ -63,6 +64,7 @@ export const BOARD_READ_METHOD = defineMethod({
       },
       recordReceipt
     )
+    emitBoardUpdated(ctx, params.run, appended.revision)
     return boardReadResponse(post, appended.revision, boardAccessRef(appended.access))
   }
 })
