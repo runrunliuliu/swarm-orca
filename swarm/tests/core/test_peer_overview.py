@@ -273,6 +273,21 @@ class EvaluationDocumentTest(unittest.TestCase):
         self.assertEqual(document["counts"]["eligible"], 1)
         self.assertIsNone(document["submissions"][1]["score"])
 
+    def test_invalid_reason_is_sanitized_but_a_valid_reason_passes_through(self):
+        invalid = submission("sub-2", "peer-2", None, outcome="invalid", eligible=False)
+        invalid["reason"] = "hidden-verification-failed: test_secret_42"
+        valid = submission("sub-1", "peer-1", 1.0)
+        valid["reason"] = "all checks passed"
+        document = overview.evaluation_document(
+            plan=plan(), plan_sha256=PLAN_SHA,
+            summary=summary_document([invalid, valid]))
+        reasons = {row["submissionId"]: row["reason"] for row in document["submissions"]}
+        # An `invalid` reason is harness text and may name hidden material; the projection uses
+        # the same fixed label as every other public surface.
+        self.assertEqual(reasons["sub-2"], "harness_reported_invalid")
+        self.assertEqual(reasons["sub-1"], "all checks passed")
+        self.assertNotIn("test_secret_42", json.dumps(document))
+
     def test_frozen_selection_wins_over_a_re_derivation(self):
         rows = [submission("sub-1", "peer-1", 1.0), submission("sub-2", "peer-2", 4.0)]
         frozen = {"frozen": True, "frozenAt": "2026-01-01T00:30:00+00:00",

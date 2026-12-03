@@ -24,6 +24,7 @@ from pathlib import Path
 from coordinator_io import canonical, digest, replace_json
 
 from . import controller as controller_module
+from .evaluator import public_reason
 
 MEMBERS_SCHEMA_VERSION = 1
 MEMBERS_FILE = "members.v1.json"
@@ -212,6 +213,9 @@ def _public_submission(row):
     record["eligible"] = row.get("eligible") is True
     record["late"] = row.get("late") is True
     record["score"] = row["score"] if _finite(row.get("score")) else None
+    # `archive_summary` keeps the raw harness reason; a projection that leaves the evaluator store
+    # must use the same sanitized text as every other public surface.
+    record["reason"] = public_reason(row)
     return record
 
 

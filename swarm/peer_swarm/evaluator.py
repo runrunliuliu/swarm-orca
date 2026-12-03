@@ -102,6 +102,18 @@ def _write_once(target, value):
     return True
 
 
+def public_reason(result):
+    """Public-facing reason. An `invalid` reason is the harness's own text and may name hidden
+    material, so it is replaced with a fixed label; the raw reason stays in the result record.
+
+    Every surface that leaves the evaluator store (a Worker-facing `result`, the control-plane
+    Overview projection) goes through this; `archive_summary` keeps the raw text on purpose.
+    """
+    if result.get("outcome") == "invalid":
+        return "harness_reported_invalid"
+    return result.get("reason")
+
+
 class Evaluator:
     def __init__(self, root, *, config, adapter, clock=time.time):
         self.root = _private_root(root)
@@ -581,11 +593,7 @@ class Evaluator:
 
     @staticmethod
     def _public_reason(result):
-        """Worker-facing reason. An `invalid` reason is the harness's own text and may name hidden
-        material, so it is replaced with a fixed label; the raw reason stays in the result record."""
-        if result["outcome"] == "invalid":
-            return "harness_reported_invalid"
-        return result["reason"]
+        return public_reason(result)
 
     def result(self, *, trial_id, run_id, member_id, submission_id):
         trial = self._trial()

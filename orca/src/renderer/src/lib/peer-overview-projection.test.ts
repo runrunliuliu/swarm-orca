@@ -4,6 +4,7 @@ import type {
   PeerTrialMemberRow,
   PeerTrialSubmission
 } from '../../../shared/peer-trial'
+import en from '@/i18n/locales/en.json'
 import type { WorkerListRowWire } from './runs-wire-types'
 import {
   activityLabel,
@@ -206,21 +207,47 @@ describe('diff and usage copy', () => {
         gaps: ['usage_source_unavailable']
       })
     ).toBe('tokens not reported · coverage unknown · pre-release')
-    expect(usageLabel({
-      final: false,
-      coverage: 'partial',
-      state: 'preserved_partial',
-      tokens: 1200,
-      source: 'worker_usage_preserve',
-      observedAt: null,
-      gaps: []
-    })).toBe('1200 tokens · coverage partial · pre-release')
+    expect(
+      usageLabel({
+        final: false,
+        coverage: 'partial',
+        state: 'preserved_partial',
+        tokens: 1200,
+        source: 'worker_usage_preserve',
+        observedAt: null,
+        gaps: []
+      })
+    ).toBe('1200 tokens · coverage partial · pre-release')
   })
 
-  it('has no user-facing copy left in this module', () => {
-    // Sentences live at the call site so every one of them is extracted for localization; the
-    // module only decides state codes and numbers.
-    expect(Object.keys(member({}))).not.toContain('label')
+  it('declares every display phrase it builds in the English catalog', () => {
+    // The module resolves its own words through `translate('components.runs.overview.*', fallback)`.
+    // Pin the catalog entries so a phrase cannot silently revert to hard-coded English that no
+    // translator ever sees.
+    const overview = (en as { components: { runs: { overview: Record<string, unknown> } } })
+      .components.runs.overview
+    const expected: Record<string, string> = {
+      bestNone: 'No eligible result yet',
+      bestSourceFrozen: 'frozen selection',
+      bestSourceRule: 'declared rule',
+      diffBinary: '{{value0}} binary',
+      diffFileBinary: '{{value0}} · binary',
+      diffFilePlural: '{{value0}} files',
+      diffFileSingular: '{{value0}} file',
+      diffUntracked: '{{value0}} untracked',
+      outcomeAfterCutoff: 'after cutoff',
+      outcomeIneligible: 'ineligible',
+      scoreUnknown: 'unknown',
+      usageCoverage: 'coverage {{value0}}',
+      usageCoverageUnknown: 'coverage unknown',
+      usageNotCaptured: 'usage not captured yet',
+      usagePreRelease: 'pre-release',
+      usageTokens: '{{value0}} tokens',
+      usageTokensNotReported: 'tokens not reported'
+    }
+    for (const [key, value] of Object.entries(expected)) {
+      expect(overview[key], key).toBe(value)
+    }
   })
 })
 
@@ -286,7 +313,12 @@ describe('labels', () => {
     expect(
       bestCandidateLabel(
         evaluation({
-          best: { submissionId: 'sub-1', memberId: 'peer-1', score: 1.5, source: 'frozen_selection' }
+          best: {
+            submissionId: 'sub-1',
+            memberId: 'peer-1',
+            score: 1.5,
+            source: 'frozen_selection'
+          }
         })
       )
     ).toContain('frozen selection')

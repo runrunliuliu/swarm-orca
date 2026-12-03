@@ -7,6 +7,7 @@ import type {
   PeerTrialUsage
 } from '../../../shared/peer-trial'
 import type { WorkerListRowWire } from './runs-wire-types'
+import { translate } from '@/i18n/i18n'
 
 /**
  * Display-only projections for the full Overview (D7, design §3.5C).
@@ -14,6 +15,9 @@ import type { WorkerListRowWire } from './runs-wire-types'
  * Every value shown here is read off the Runner's projection or the native fleet row it belongs to.
  * This module chooses words, joins by identity (`dispatchId`) and computes plot coordinates; it never
  * turns an absent fact into `0`, never rates a Worker, and never derives a candidate from a score.
+ *
+ * The words it chooses are resolved through the localization catalog (`components.runs.overview.*`)
+ * at call time, so the same English fallback also carries the translator's target text.
  */
 
 export type MemberTone = 'live' | 'pending' | 'stopped' | 'failed' | 'unknown'
@@ -34,8 +38,8 @@ export type MemberStateCode =
 /**
  * The member's state as the controller/dispatch reports it — never inferred from quiet output.
  *
- * The code is what the panel translates; this module holds no user-facing copy, so every sentence
- * the Overview shows goes through the localization catalog at its call site.
+ * The code is what the panel translates; the module's own display copy is resolved through the
+ * localization catalog too, so no English sentence escapes the catalog.
  */
 export function memberState(member: PeerTrialMemberRow): {
   tone: MemberTone
@@ -87,16 +91,28 @@ export function workerForMember(
 
 /** `+12 −3` style totals, with untracked files named separately rather than folded in. */
 export function diffTotals(diff: PeerTrialDiffSummary): string {
-  const parts = [
-    `${diff.filesChanged} file${diff.filesChanged === 1 ? '' : 's'}`,
-    `+${diff.insertions}`,
-    `−${diff.deletions}`
-  ]
+  const fileCount =
+    diff.filesChanged === 1
+      ? translate('components.runs.overview.diffFileSingular', '{{value0}} file', {
+          value0: diff.filesChanged
+        })
+      : translate('components.runs.overview.diffFilePlural', '{{value0}} files', {
+          value0: diff.filesChanged
+        })
+  const parts = [fileCount, `+${diff.insertions}`, `−${diff.deletions}`]
   if (diff.untrackedFiles > 0) {
-    parts.push(`${diff.untrackedFiles} untracked`)
+    parts.push(
+      translate('components.runs.overview.diffUntracked', '{{value0}} untracked', {
+        value0: diff.untrackedFiles
+      })
+    )
   }
   if (diff.binaryFiles > 0) {
-    parts.push(`${diff.binaryFiles} binary`)
+    parts.push(
+      translate('components.runs.overview.diffBinary', '{{value0}} binary', {
+        value0: diff.binaryFiles
+      })
+    )
   }
   return parts.join(' · ')
 }
@@ -104,7 +120,9 @@ export function diffTotals(diff: PeerTrialDiffSummary): string {
 export function diffFileLines(diff: PeerTrialDiffSummary, limit = 3): string[] {
   return diff.files.slice(0, limit).map((file) => {
     if (file.insertions === null || file.deletions === null) {
-      return `${file.path} · binary`
+      return translate('components.runs.overview.diffFileBinary', '{{value0}} · binary', {
+        value0: file.path
+      })
     }
     return `${file.path} · +${file.insertions} −${file.deletions}`
   })
@@ -116,11 +134,21 @@ export function diffFileLines(diff: PeerTrialDiffSummary, limit = 3): string[] {
  */
 export function usageLabel(usage: PeerTrialUsage | null): string {
   if (!usage) {
-    return 'usage not captured yet'
+    return translate('components.runs.overview.usageNotCaptured', 'usage not captured yet')
   }
-  const coverage = usage.coverage === 'unknown' ? 'coverage unknown' : `coverage ${usage.coverage}`
-  const tokens = usage.tokens === null ? 'tokens not reported' : `${usage.tokens} tokens`
-  return `${tokens} · ${coverage} · pre-release`
+  const coverage =
+    usage.coverage === 'unknown'
+      ? translate('components.runs.overview.usageCoverageUnknown', 'coverage unknown')
+      : translate('components.runs.overview.usageCoverage', 'coverage {{value0}}', {
+          value0: usage.coverage
+        })
+  const tokens =
+    usage.tokens === null
+      ? translate('components.runs.overview.usageTokensNotReported', 'tokens not reported')
+      : translate('components.runs.overview.usageTokens', '{{value0}} tokens', {
+          value0: usage.tokens
+        })
+  return `${tokens} · ${coverage} · ${translate('components.runs.overview.usagePreRelease', 'pre-release')}`
 }
 
 /** One activity line: the Runner's own event, with the member/slot it names. */
@@ -139,9 +167,11 @@ export function activityLabel(record: PeerTrialActivityRecord): string {
 
 export function formatScore(value: number | null): string {
   if (value === null || !Number.isFinite(value)) {
-    return 'unknown'
+    return translate('components.runs.overview.scoreUnknown', 'unknown')
   }
-  return Number.isInteger(value) ? String(value) : value.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
+  return Number.isInteger(value)
+    ? String(value)
+    : value.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
 }
 
 /** The submissions that can be plotted: a finished, finite public score at a known time. */
@@ -206,18 +236,27 @@ export function scoreSeries(evaluation: PeerTrialEvaluation | null): ScoreSeries
 export function bestCandidateLabel(evaluation: PeerTrialEvaluation | null): string {
   const best = evaluation?.best
   if (!best) {
-    return 'No eligible result yet'
+    return translate('components.runs.overview.bestNone', 'No eligible result yet')
   }
-  const source = best.source === 'frozen_selection' ? 'frozen selection' : 'declared rule'
+  const source =
+    best.source === 'frozen_selection'
+      ? translate('components.runs.overview.bestSourceFrozen', 'frozen selection')
+      : translate('components.runs.overview.bestSourceRule', 'declared rule')
   return `${best.submissionId} · ${best.memberId} · ${formatScore(best.score)} · ${source}`
 }
 
 export function submissionOutcomeLabel(row: PeerTrialSubmission): string {
   if (row.late) {
-    return `${row.outcome ?? row.state} · after cutoff`
+    return `${row.outcome ?? row.state} · ${translate(
+      'components.runs.overview.outcomeAfterCutoff',
+      'after cutoff'
+    )}`
   }
   if (!row.eligible) {
-    return `${row.outcome ?? row.state} · ineligible`
+    return `${row.outcome ?? row.state} · ${translate(
+      'components.runs.overview.outcomeIneligible',
+      'ineligible'
+    )}`
   }
   return row.outcome ?? row.state
 }
