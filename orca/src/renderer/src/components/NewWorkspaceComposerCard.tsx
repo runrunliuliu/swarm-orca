@@ -186,6 +186,7 @@ export default function NewWorkspaceComposerCard(
       maxWorkers={props.maxWorkers ?? ''}
       onMaxWorkersChange={props.onMaxWorkersChange ?? (() => {})}
       launchTermsSummary={props.launchTermsSummary ?? null}
+      {...(props.peerLaunch ? { peer: props.peerLaunch } : {})}
       coordinatorAgentLabel={
         agentCatalog.find((candidate) => candidate.id === props.quickAgent)?.label ?? null
       }

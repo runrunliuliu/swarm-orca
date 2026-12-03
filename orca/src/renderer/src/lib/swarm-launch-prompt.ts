@@ -1,6 +1,11 @@
 /**
- * The new-workspace composer's launch mode: today's single agent, or a Swarm
- * Coordinator that dispatches Workers itself.
+ * The new-workspace composer's launch mode: today's single agent, a Swarm
+ * Coordinator that dispatches Workers itself, or a Peer trial launched on the
+ * execution host (`orchestration.peer.v1`).
+ *
+ * Peer mode does not build a prompt and does not create an Orca worktree: the
+ * Runner provisions its own worktrees from the pinned plan, so this module only
+ * has to keep it out of the coordinator/single prompt paths.
  *
  * This module owns the only two things that mode changes — the first prompt and
  * whether it is submitted — plus the `max_workers` field's parse rule. It
@@ -10,7 +15,7 @@
  * writes in Settings; the repository supplies no budget, writable root or merge
  * permission as a default.
  */
-export type NewWorkspaceLaunchMode = 'single' | 'swarm'
+export type NewWorkspaceLaunchMode = 'single' | 'swarm' | 'peer'
 
 /**
  * What the composer's launch-mode section hands to submit. `maxWorkers` is the
@@ -56,6 +61,12 @@ export function launchModeBlocksCreate(
   rawMaxWorkers: string,
   agentSelected: boolean
 ): boolean {
+  if (launchMode === 'peer') {
+    // Peer mode has its own gate (resolved plan + capabilities). Reusing the
+    // coordinator's agent/max_workers rule here would hide a Peer trial behind a
+    // field it never sends.
+    return true
+  }
   return launchMode === 'swarm' && (!agentSelected || parseSwarmMaxWorkers(rawMaxWorkers) === null)
 }
 

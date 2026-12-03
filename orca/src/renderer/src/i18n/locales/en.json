@@ -1053,6 +1053,21 @@
             }
           }
         }
+      },
+      "peer": {
+        "launch": {
+          "client": {
+            "25dbfae96d": "These choices cannot be launched as written.",
+            "40b6fd683c": "The profile at {{value0}} could not be read on this host.",
+            "4546b4f72e": "A stop request must record why it was made.",
+            "efb4fca830": "The execution host does not advertise what a Peer trial needs, so nothing was started."
+          }
+        },
+        "runs": {
+          "projection": {
+            "f8a8f0b185": "The Board could not be read. What is shown is the last page that did load."
+          }
+        }
       }
     },
     "hooks": {
@@ -1794,7 +1809,8 @@
         "createWorktree": "Create worktree",
         "createWorkspace": "Create workspace",
         "fa90f739a5": "Choose the project, workspace name, and agent before creating the workspace.",
-        "createAndStartCoordinator": "Create workspace & start coordinator"
+        "createAndStartCoordinator": "Create workspace & start coordinator",
+        "reviewPeerTrial": "Review Peer trial"
       },
       "PullRequestPage": {
         "2560588245": "Failed to request reviewer",
@@ -5421,7 +5437,8 @@
           "fee535205b": "Tasks",
           "d599269755": "Hide from sidebar",
           "artifacts": "Artifacts",
-          "skills": "Skills"
+          "skills": "Skills",
+          "runs": "Runs"
         },
         "SidebarRepositoryFilterSection": {
           "d3a9c4cea1": "Clear",
@@ -14231,11 +14248,17 @@
               "maxWorkersInvalid": "Enter a whole number from 1 to 1000.",
               "hint": "Launch terms saved in Settings are treated as given. Anything they do not cover is not authorized: the Coordinator skips it, records it as blocked and continues instead of asking you item by item. With no terms yet it asks before starting; with no link it asks for the goal first.",
               "termsSummaryTitle": "Authorization this launch carries",
-              "termsSummaryHint": "Sent in the first prompt only. Edit it in Settings → Orchestration; a change never reaches a session that already started."
+              "termsSummaryHint": "Sent in the first prompt only. Edit it in Settings → Orchestration; a change never reaches a session that already started.",
+              "peer": "Peer Swarm",
+              "peerUnwired": "Peer launch is not wired on this surface."
             }
           },
           "NewWorkspaceComposerLaunchModeSection": {
-            "13b4ab780a": "Pick an agent to run the Coordinator."
+            "13b4ab780a": "Pick an agent to run the Coordinator.",
+            "a430a76081": "max_workers"
+          },
+          "NewWorkspaceComposerPeerSection": {
+            "1a9a595685": "unknown"
           }
         }
       },
@@ -17798,6 +17821,15 @@
         "workspaceCount": "{{value0}}",
         "showMore": "Show {{value0}} more workspaces",
         "notWired": "Not available in this version"
+      },
+      "runs": {
+        "BoardPostBody": {
+          "8681d21ae6": "image",
+          "ec5953474b": "(not loaded)"
+        },
+        "RunBoardPanel": {
+          "72b2a1c6a7": "id(s) ·"
+        }
       }
     },
     "i18n": {
@@ -18662,10 +18694,138 @@
         "queueFollowUpsTitle": "Queue follow-ups",
         "queueFollowUpsCopy": "Messages you send while the agent is working wait as cards you can steer, edit, or delete. Messages with images send right away.",
         "queueFollowUpsToggleLabel": "Toggle queue follow-ups"
+      },
+      "peerLaunchProfile": {
+        "description": "The composer reads this document on the local execution host and shows the resolved trial before anything starts. It carries the task, the baseline SHAs, the approved grants, the budget, the absolute deadline and the pinned authorization files; the profile path is the only thing stored here.",
+        "keywordBoard": "board",
+        "keywordPeer": "peer",
+        "keywordProfile": "profile",
+        "placeholder": "/absolute/path/on/the/execution/host/peer-trial-profile.json",
+        "title": "Peer trial launch profile",
+        "empty": "No profile saved.",
+        "invalid": "Not a usable peer-trial-launch-profile-v1 document.",
+        "save": "Save profile",
+        "valid": "Reads as {{value0}}."
       }
     },
     "agentChildRow": {
       "ended": "Ended"
+    },
+    "new": {
+      "workspace": {
+        "peer": {
+          "authorization": "Authorization",
+          "authorizationRefs": "{{value0}} pinned file(s)",
+          "board": "Shared Board",
+          "boardOff": "Board OFF",
+          "boardOn": "Board ON",
+          "confirmBody": "This starts {{value0}} supervised process(es) with the profile above. Duplicate clicks reconcile to the same launch; a second population needs different choices.",
+          "confirmCancel": "Cancel",
+          "confirmLaunch": "Launch trial",
+          "confirmTitle": "Launch this trial on the execution host?",
+          "deadline": "Absolute stop",
+          "duration": "Time limit",
+          "evaluator": "Evaluator",
+          "grants": "Grants",
+          "launching": "Launching…",
+          "maxWorkers": "max_workers",
+          "minutes": "min",
+          "missingCapabilities": "Missing: {{value0}}",
+          "noEvaluator": "none configured",
+          "peers": "Peers",
+          "peersBound": "1–{{value0}} approved",
+          "profile": "Launch profile",
+          "profileHint": "Set the absolute path in Settings → Orchestration. This build never ships a profile, a grant or an archive directory.",
+          "profileLoading": "Reading the profile…",
+          "profileMissing": "not configured",
+          "refs": "Pinned authorization files",
+          "refsHint": "The execution host re-reads each file and refuses the launch if its content no longer matches the pin.",
+          "reload": "Reload",
+          "summaryIndependent": "{{value0}} independent peers · Board OFF · {{value1}} Runs · {{value2}} worktrees · Workers ≤ {{value3}} · {{value4}} controller(s) at once",
+          "summaryPending": "The resolved trial appears here once the fields are valid.",
+          "summaryTeam": "{{value0}} peers · Board ON · {{value1}} Run · {{value2}} worktrees · Workers ≤ {{value3}} · {{value4}} controller(s)",
+          "unknownValue": "unknown"
+        }
+      }
+    },
+    "runs": {
+      "board": {
+        "audit": "Worker access audit",
+        "auditEmpty": "No logged Worker access yet.",
+        "auditHint": "Worker reads only. Opening the Board here never creates one of these rows.",
+        "closed": "Board closed at {{value0}}",
+        "counts": "{{value0}} posts · {{value1}} accesses · revision {{value2}}",
+        "countsPending": "Reading Board counters…",
+        "empty": "No posts yet. An empty list is not the same as a disabled Board.",
+        "filterAuthor": "Filter by author Dispatch",
+        "filterTag": "Filter by tag",
+        "loadMore": "Load more posts",
+        "loadMoreAudit": "Load more audit rows",
+        "observed": "observed {{value0}}",
+        "postLoading": "Reading the post…",
+        "postMeta": "post {{value0}} · {{value1}} bytes · {{value2}}",
+        "reload": "Reload",
+        "countsUnavailable": "Counters unavailable"
+      },
+      "catalogue": {
+        "empty": "This host has no Runs.",
+        "failed": "Could not read Runs: {{value0}}",
+        "loadMore": "Load more Runs",
+        "note": "A trial reports counts, not its Run ids, so this list is not filtered by trial. Selecting a Run reads its Workers and Board directly.",
+        "title": "Run catalogue on this host"
+      },
+      "close": "Close",
+      "detail": {
+        "board": "Board",
+        "pick": "Select a Run to inspect it.",
+        "tabs": "Run detail",
+        "workers": "Workers"
+      },
+      "subtitle": "Native Run state, observed — nothing here is cached or inferred",
+      "title": "Runs",
+      "trial": {
+        "archiveDir": "archive {{value0}}",
+        "boardOff": "Board OFF",
+        "boardOn": "Board ON",
+        "controllerLimit": "Controller limit",
+        "controllers": "Controllers",
+        "evaluator": "evaluator {{value0}}",
+        "journal": "journal {{value0}}",
+        "launchId": "launch {{value0}}",
+        "loading": "Reading the trial projection…",
+        "noEvaluator": "none configured",
+        "peers": "Peers",
+        "runs": "Runs",
+        "scheduler": "scheduler {{value0}}",
+        "stale": "The host did not answer ({{value0}}). What is shown is the last projection and may be stale.",
+        "stop": "Stop trial",
+        "stopAccepted": "Stop accepted. The trial is stopping; quiescence has to be observed here, not assumed.",
+        "stopCancel": "Cancel",
+        "stopConfirm": "Request stop",
+        "stopReason": "Reason for stopping this trial",
+        "stopScope": "This stops the trial through its supervised scheduler. It never impersonates the Run owner.",
+        "unknown": "Trial state unknown",
+        "unknownValue": "unknown",
+        "workerLimit": "Workers ≤",
+        "workingDir": "working {{value0}}",
+        "worktrees": "Worktrees",
+        "notOnThisHost": "this launch is not recorded on the selected execution host"
+      },
+      "trials": {
+        "empty": "No Peer trial has been launched from this device yet. Start one from the workspace composer with the Peer Swarm mode; it is never derived from an existing Run.",
+        "title": "Peer trials launched here"
+      },
+      "workers": {
+        "empty": "No Worker Dispatch has been reported for this Run yet.",
+        "liveness": "{{value0}} · {{value1}}",
+        "loadMore": "Load more Workers",
+        "meta": "dispatch {{value0}} · {{value1}} · outcome {{value2}}",
+        "openTerminal": "Terminal",
+        "stale": "The host did not answer ({{value0}}). Rows below are the last reply and may be stale — a lost connection is not an exit.",
+        "stopUnavailable": "Per-Run stop is unavailable: {{value0}}"
+      },
+      "hostLocal": "local execution host",
+      "hostPaired": "paired runtime {{value0}}"
     }
   },
   "dashboardPopout": {
