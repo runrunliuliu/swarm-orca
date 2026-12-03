@@ -14,6 +14,7 @@ import { CONTROLLER_LAUNCH_SCHEMA_SQL } from './schema/controller-launch-schema'
 import { STRICT_RETIREMENT_SCHEMA_SQL } from './schema/strict-retirement-schema'
 import { STRICT_CONTINUITY_SCHEMA_SQL } from './schema/strict-continuity-schema'
 import { ADMINISTRATIVE_HISTORY_SCHEMA_SQL } from './schema/administrative-history-schema'
+import { BOARD_SCHEMA_SQL, applyBoardTriggers } from './schema/board-schema'
 import { START_GRANT_SCHEMA_SQL } from './schema/start-grant-schema'
 import { STRICT_OPERATOR_RECOVERY_SCHEMA_SQL } from './schema/strict-operator-recovery-schema'
 import { PEER_TRIAL_SCHEMA_SQL } from './schema/peer-trial-schema'
@@ -75,6 +76,8 @@ class OrchestrationDbCore {
     this.db.exec(ADMINISTRATIVE_HISTORY_SCHEMA_SQL)
     this.db.exec(START_GRANT_SCHEMA_SQL)
     this.db.exec(STRICT_OPERATOR_RECOVERY_SCHEMA_SQL)
+    this.db.exec(BOARD_SCHEMA_SQL)
+    applyBoardTriggers(this.db)
     // Why not a schema-version bump: these are new tables rather than an altered row shape, and
     // CREATE TABLE IF NOT EXISTS lands them on both a fresh and an existing database.
     this.db.exec(PEER_TRIAL_SCHEMA_SQL)

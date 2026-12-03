@@ -46,8 +46,41 @@ const ORCHESTRATION_MUTATION_METHODS = new Set([
   'orchestration.federationAck',
   'orchestration.federationImport',
   'orchestration.federationStop',
-  'orchestration.federationRelease'
+  'orchestration.federationRelease',
+  // Native Board (issue #137). `boardInspect`/`boardExport` are deliberately absent: they create no
+  // access row and no receipt (§5.4), so a durable receipt would invent an audit row a read never made
+  // and let UI polling consume the bounded mutation ledger.
+  'orchestration.boardPost',
+  'orchestration.boardList',
+  'orchestration.boardRead',
+  'orchestration.boardClose',
+  'orchestration.boardRevokeMember'
 ])
+
+/**
+ * Board methods a member Dispatch may call on its own Run (§5.1). Listed here so the strict-Run
+ * admission (`rpc/strict-coordinator-request.ts`) and the RPC layer read one list instead of two.
+ */
+export const BOARD_MEMBER_METHODS: readonly string[] = [
+  'orchestration.boardPost',
+  'orchestration.boardList',
+  'orchestration.boardRead'
+]
+
+export function isBoardMemberMethod(method: string): boolean {
+  return BOARD_MEMBER_METHODS.includes(method)
+}
+
+/**
+ * Methods whose durable receipt is an immutable *descriptor* rather than a response (§5.3).
+ *
+ * The mutation executor keeps the descriptor the handler recorded inside the store's transaction instead
+ * of overwriting it with the returned page, and on a replay it re-invokes the handler so the page is
+ * rebuilt from the descriptor and re-authorized, instead of replaying stored bytes.
+ */
+export function isDescriptorReceiptMutation(method: string): boolean {
+  return method === 'orchestration.boardList' || method === 'orchestration.boardRead'
+}
 
 const RETIRED_ORCHESTRATION_METHODS = new Set(['orchestration.run', 'orchestration.runStop'])
 

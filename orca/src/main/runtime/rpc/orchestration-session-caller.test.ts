@@ -78,7 +78,21 @@ const MINIMAL_PARAMS: Readonly<Record<string, Record<string, unknown>>> = {
   'orchestration.taskCreate': { spec: 's' },
   'orchestration.taskList': {},
   'orchestration.taskUpdate': { id: 'task_missing', status: 'completed' },
-  'orchestration.workerStart': { spec: 's' }
+  'orchestration.workerStart': { spec: 's' },
+  // Native Board (issue #137): one entry per caller-reading method. `run` is a placeholder id on
+  // purpose — these cases only need to reach the dispatcher entry, and a refusal further in (board
+  // disabled, Run unknown) still proves the caller was resolved as the session.
+  'orchestration.boardPost': { run: 'run_missing', title: 't', body: 'b' },
+  'orchestration.boardList': { run: 'run_missing' },
+  'orchestration.boardRead': { run: 'run_missing', post: 'bpost_missing' },
+  'orchestration.boardInspect': { run: 'run_missing' },
+  'orchestration.boardExport': { run: 'run_missing', kind: 'posts' },
+  'orchestration.boardClose': { run: 'run_missing' },
+  'orchestration.boardRevokeMember': {
+    run: 'run_missing',
+    dispatch: 'ctx_missing',
+    reason: 'revoked during inspection'
+  }
 }
 
 describe('orchestration session callers at the dispatch entry', () => {
@@ -107,10 +121,11 @@ describe('orchestration session callers at the dispatch entry', () => {
       .sort()
 
     // The population includes the read-only strict caller check.
-    // 49 methods / 33 party-naming pairs: this snapshot already registered one more of each than the
-    // numbers pinned here before the start-grant work (45 / 29), plus the four grant verbs.
-    expect(registry.size).toBe(49)
-    expect(partyNaming).toHaveLength(33)
+    // 56 methods / 40 party-naming pairs: this snapshot already registered one more of each than the
+    // numbers pinned here before the start-grant work (45 / 29), plus the four grant verbs, plus the
+    // seven Native Board methods (all of which name their caller in `from`).
+    expect(registry.size).toBe(56)
+    expect(partyNaming).toHaveLength(40)
     expect(partyNaming).toEqual(
       [
         ...Object.entries(ORCHESTRATION_CALLER_PARAM).map(

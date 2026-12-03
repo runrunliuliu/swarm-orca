@@ -108,6 +108,15 @@ A rule that reads what an agent CLI paints on a terminal — readiness, blocked 
 
 Clients and remote Orca servers update independently, so mixed versions are the normal state. Before changing anything a paired client and host exchange — RPC params, stream frames, or the content either side publishes over them — follow [`docs/reference/remote-wire-compatibility.md`](./docs/reference/remote-wire-compatibility.md). A new optional field is safe; a new stream opcode must be capability-negotiated because decoders drop unknown opcodes silently; and changing what the host publishes reaches old clients even with no wire change.
 
+## Native Board
+
+The Run-scoped Native Board (`orchestration.board.*`, capability `orchestration.board.v1`) is a
+**backend** capability: storage, member/observer/owner authorization, quotas, audited reads and
+lightweight replay receipts. It ships no CLI verb, no renderer view and no event. Before changing a
+Board method, its admission order, a quota or a refusal code, read
+[`docs/reference/native-board.md`](./docs/reference/native-board.md): it records what the code actually
+does and which evidence rows are still BLOCKED, so a change does not quietly widen the contract.
+
 ## Git Binary Compatibility
 
 Orca runs the user's Git binary on native, WSL, and SSH hosts, which may all have different versions. Treat Git 2.25 as the core-workflow baseline and follow [`docs/reference/git-compatibility.md`](./docs/reference/git-compatibility.md).

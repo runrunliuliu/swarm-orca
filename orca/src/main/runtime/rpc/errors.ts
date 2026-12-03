@@ -125,8 +125,32 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
   'start_grant_worker_limit',
   'start_grant_repo_not_granted',
   'start_grant_remote_unsupported',
+  // The Board-configuration record refusals are decisions too, and the Board's fail-closed admission
+  // depends on a client seeing them: `invalid` means "the persisted approval is unreadable" (retry after
+  // an operator repairs or re-snapshots the database, and do not read it as Board-off), `mismatch` means
+  // "the same caller asked for a different configuration" (a client bug, not a transient failure), and
+  // `required` means "this grant predates the Board extension". Flattened to `runtime_error` the only
+  // signal left is prose, which is why the reference doc's refusal section promises them by name.
+  'start_grant_board_config_invalid',
+  'start_grant_board_config_mismatch',
+  'start_grant_board_config_required',
   // `start_grant_self_minted` is intentionally absent: the check is gated on an open owner decision,
   // so there is no code path to forward yet. Add it here in the same change that enables the check.
+  // Native Board refusals (M0 §5.6) are decisions, not transport failures: a quota refusal is retryable
+  // after its `retryAt`, a revoked member stops, a stale snapshot needs a fresh traversal, and a caller
+  // that is neither the pinned owner nor the Run's bound coordinator must not read "try again".
+  // Flattened to `runtime_error` the only signal left is prose.
+  'board_disabled',
+  'board_run_mismatch',
+  'board_closed',
+  'board_member_revoked',
+  'board_quota_exceeded',
+  'board_rate_limited',
+  'board_snapshot_stale',
+  'board_observer_required',
+  'board_replay_unavailable',
+  'board_capability_missing',
+  'board_owner_required',
   'administrative_history_quarantined',
   WORKTREE_CREATE_COLLISION_CODE,
   'worktree_id_requires_full_path',
