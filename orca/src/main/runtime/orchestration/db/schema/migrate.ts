@@ -13,7 +13,7 @@ import { migrateV39 } from './migrate-v39'
 import { migrateV40 } from './migrate-v40'
 import { DERIVED_DELIVERY_SCHEMA_SQL, migrateV41 } from './migrate-v41'
 import { migrateV42 } from './migrate-v42'
-import { BOARD_SCHEMA_SQL } from './board-schema'
+import { BOARD_SCHEMA_SQL, applyBoardTriggers } from './board-schema'
 import { STRICT_COORDINATOR_SCHEMA_SQL } from './strict-coordinator-schema'
 import { STRICT_RETIREMENT_SCHEMA_SQL } from './strict-retirement-schema'
 
@@ -60,6 +60,7 @@ export function migrate(this: OrchestrationDb): void {
     // script twice is a no-op; deleting either line leaves the other path able to open a database that is
     // missing the tables (breaking the resume path, which returns before both and must not need them).
     this.db.exec(BOARD_SCHEMA_SQL)
+    applyBoardTriggers(this.db)
     this.createMailboxDeliveryIndexesIfPossible()
     // Why: rebuild steps above RENAME the table, which SQLite refuses while a view names it.
     this.db.exec(DERIVED_DELIVERY_SCHEMA_SQL)

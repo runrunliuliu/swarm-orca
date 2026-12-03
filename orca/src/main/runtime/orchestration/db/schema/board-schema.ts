@@ -1,3 +1,5 @@
+import type Database from '../../../../sqlite/sync-database'
+
 // Run-scoped Native Board storage (issue #137 / alias D2).
 //
 // The logical schema is frozen by the M0 decision record (peer-swarm-m0-decisions.md §3.2, §4.1,
@@ -23,13 +25,15 @@
 // state (the tail runs in one transaction); a build/DDL mismatch can, exactly as the v34 case the
 // probe list exists for. Recovery is a re-snapshot, not an in-place repair.
 //
-// The triggers are the exception to `IF NOT EXISTS`: each one is dropped and recreated by name (the
-// pattern `migrate-v42.ts` uses for the runs triggers), because `CREATE TRIGGER IF NOT EXISTS` leaves
-// an *existing* database carrying the body it already had — a widened guard would never reach it
-// (review T11 N1: the counter clause added in `e14c01d2` was absent on a database that predated it).
-// Both open paths exec this SQL, so both converge. Recreating a trigger moves `PRAGMA schema_version`
-// on every open, so a snapshot reference minted before a reopen reads as a moved generation
-// (`board_snapshot_stale`) — the safe direction; an ordinary data write still does not move it.
+// The triggers are the exception to `IF NOT EXISTS`, and they are applied by `applyBoardTriggers` below
+// rather than by this SQL string: `CREATE TRIGGER IF NOT EXISTS` leaves an *existing* database carrying
+// the body it already had (review T11 N1 — the counter clause added in `e14c01d2` was absent on a
+// database that predated it), so a body change has to replace the trigger. It is replaced only when the
+// stored body differs apart from whitespace (review T13 X1): dropping and recreating every trigger on
+// every open turns each open into a schema write, which blocks behind another connection's
+// `BEGIN IMMEDIATE` and moves `PRAGMA schema_version` on every reopen — and a moved generation makes
+// every outstanding export snapshot read as `board_snapshot_stale`. With the gate, a database whose
+// bodies already match is opened with no trigger write at all.
 export const BOARD_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS orchestration_board_configs (
   run_id TEXT PRIMARY KEY REFERENCES runs(id),
@@ -37,22 +41,9 @@ CREATE TABLE IF NOT EXISTS orchestration_board_configs (
   receipt TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
-DROP TRIGGER IF EXISTS trg_orchestration_board_config_update;
-CREATE TRIGGER trg_orchestration_board_config_update
-BEFORE UPDATE ON orchestration_board_configs
-BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;
-DROP TRIGGER IF EXISTS trg_orchestration_board_config_delete;
-CREATE TRIGGER trg_orchestration_board_config_delete
-BEFORE DELETE ON orchestration_board_configs
-BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;
 -- The configuration row is as immutable as the counter row next to it: UPDATE and DELETE were already
 -- refused, but without this guard one INSERT OR REPLACE could replace the receipt and flip a Board-off
 -- Run to ENABLED (or an enabled one to disabled) through assertBoardEnabled (review T11 N2).
-DROP TRIGGER IF EXISTS trg_orchestration_board_config_insert_once;
-CREATE TRIGGER trg_orchestration_board_config_insert_once
-BEFORE INSERT ON orchestration_board_configs
-WHEN EXISTS (SELECT 1 FROM orchestration_board_configs WHERE run_id = NEW.run_id)
-BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;
 
 CREATE TABLE IF NOT EXISTS orchestration_boards (
   run_id TEXT PRIMARY KEY REFERENCES orchestration_board_configs(run_id),
@@ -96,17 +87,88 @@ CREATE TABLE IF NOT EXISTS orchestration_boards (
 -- Scope, stated honestly: this is defence against accident and against a wrong writer inside one UID, not
 -- against an adversary. Any process that can open this database can drop a trigger, and the same-UID
 -- caveat of the record's 5.4 applies to the whole Board surface.
-DROP TRIGGER IF EXISTS trg_orchestration_boards_insert_once;
-CREATE TRIGGER trg_orchestration_boards_insert_once
+
+CREATE TABLE IF NOT EXISTS orchestration_board_posts (
+  post_id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES orchestration_boards(run_id),
+  seq INTEGER NOT NULL,
+  author_dispatch_id TEXT NOT NULL,
+  author_terminal_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  tags_json TEXT NOT NULL,
+  body_bytes INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (run_id, seq),
+  UNIQUE (run_id, post_id)
+);
+CREATE INDEX IF NOT EXISTS idx_board_posts_run_seq ON orchestration_board_posts(run_id, seq);
+CREATE INDEX IF NOT EXISTS idx_board_posts_author ON orchestration_board_posts(run_id, author_dispatch_id);
+
+CREATE TABLE IF NOT EXISTS orchestration_board_accesses (
+  access_id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES orchestration_boards(run_id),
+  seq INTEGER NOT NULL,
+  reader_dispatch_id TEXT NOT NULL,
+  reader_terminal_id TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  query_json TEXT NOT NULL,
+  returned_ids_json TEXT NOT NULL,
+  response_descriptor_json TEXT NOT NULL,
+  response_bytes INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (run_id, seq),
+  UNIQUE (run_id, access_id)
+);
+CREATE INDEX IF NOT EXISTS idx_board_accesses_run_seq ON orchestration_board_accesses(run_id, seq);
+CREATE INDEX IF NOT EXISTS idx_board_accesses_reader ON orchestration_board_accesses(run_id, reader_dispatch_id);
+
+CREATE TABLE IF NOT EXISTS orchestration_board_member_revocations (
+  run_id TEXT NOT NULL REFERENCES orchestration_boards(run_id),
+  dispatch_id TEXT NOT NULL,
+  revoked_at TEXT NOT NULL,
+  authority_json TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  PRIMARY KEY (run_id, dispatch_id)
+);
+`
+
+const BOARD_TRIGGERS = [
+  {
+    name: 'trg_orchestration_board_config_update',
+    sql: `CREATE TRIGGER trg_orchestration_board_config_update
+BEFORE UPDATE ON orchestration_board_configs
+BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;`
+  },
+  {
+    name: 'trg_orchestration_board_config_delete',
+    sql: `CREATE TRIGGER trg_orchestration_board_config_delete
+BEFORE DELETE ON orchestration_board_configs
+BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;`
+  },
+  {
+    name: 'trg_orchestration_board_config_insert_once',
+    sql: `CREATE TRIGGER trg_orchestration_board_config_insert_once
+BEFORE INSERT ON orchestration_board_configs
+WHEN EXISTS (SELECT 1 FROM orchestration_board_configs WHERE run_id = NEW.run_id)
+BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;`
+  },
+  {
+    name: 'trg_orchestration_boards_insert_once',
+    sql: `CREATE TRIGGER trg_orchestration_boards_insert_once
 BEFORE INSERT ON orchestration_boards
 WHEN EXISTS (SELECT 1 FROM orchestration_boards WHERE run_id = NEW.run_id)
-BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;
-DROP TRIGGER IF EXISTS trg_orchestration_boards_delete;
-CREATE TRIGGER trg_orchestration_boards_delete
+BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;`
+  },
+  {
+    name: 'trg_orchestration_boards_delete',
+    sql: `CREATE TRIGGER trg_orchestration_boards_delete
 BEFORE DELETE ON orchestration_boards
-BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;
-DROP TRIGGER IF EXISTS trg_orchestration_boards_immutable;
-CREATE TRIGGER trg_orchestration_boards_immutable
+BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;`
+  },
+  {
+    name: 'trg_orchestration_boards_immutable',
+    sql: `CREATE TRIGGER trg_orchestration_boards_immutable
 BEFORE UPDATE ON orchestration_boards
 WHEN OLD.run_id <> NEW.run_id
   OR OLD.created_at <> NEW.created_at
@@ -132,73 +194,73 @@ WHEN OLD.run_id <> NEW.run_id
   OR NEW.body_bytes_total < OLD.body_bytes_total
   OR NEW.access_count < OLD.access_count
   OR NEW.access_bytes_total < OLD.access_bytes_total
-BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;
-
-CREATE TABLE IF NOT EXISTS orchestration_board_posts (
-  post_id TEXT PRIMARY KEY,
-  run_id TEXT NOT NULL REFERENCES orchestration_boards(run_id),
-  seq INTEGER NOT NULL,
-  author_dispatch_id TEXT NOT NULL,
-  author_terminal_id TEXT NOT NULL,
-  title TEXT NOT NULL,
-  body TEXT NOT NULL,
-  tags_json TEXT NOT NULL,
-  body_bytes INTEGER NOT NULL,
-  created_at TEXT NOT NULL,
-  UNIQUE (run_id, seq),
-  UNIQUE (run_id, post_id)
-);
-CREATE INDEX IF NOT EXISTS idx_board_posts_run_seq ON orchestration_board_posts(run_id, seq);
-CREATE INDEX IF NOT EXISTS idx_board_posts_author ON orchestration_board_posts(run_id, author_dispatch_id);
-DROP TRIGGER IF EXISTS trg_orchestration_board_post_update;
-CREATE TRIGGER trg_orchestration_board_post_update
+BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;`
+  },
+  {
+    name: 'trg_orchestration_board_post_update',
+    sql: `CREATE TRIGGER trg_orchestration_board_post_update
 BEFORE UPDATE ON orchestration_board_posts
-BEGIN SELECT RAISE(ABORT, 'board_post_immutable'); END;
-DROP TRIGGER IF EXISTS trg_orchestration_board_post_delete;
-CREATE TRIGGER trg_orchestration_board_post_delete
+BEGIN SELECT RAISE(ABORT, 'board_post_immutable'); END;`
+  },
+  {
+    name: 'trg_orchestration_board_post_delete',
+    sql: `CREATE TRIGGER trg_orchestration_board_post_delete
 BEFORE DELETE ON orchestration_board_posts
-BEGIN SELECT RAISE(ABORT, 'board_post_immutable'); END;
-
-CREATE TABLE IF NOT EXISTS orchestration_board_accesses (
-  access_id TEXT PRIMARY KEY,
-  run_id TEXT NOT NULL REFERENCES orchestration_boards(run_id),
-  seq INTEGER NOT NULL,
-  reader_dispatch_id TEXT NOT NULL,
-  reader_terminal_id TEXT NOT NULL,
-  operation TEXT NOT NULL,
-  query_json TEXT NOT NULL,
-  returned_ids_json TEXT NOT NULL,
-  response_descriptor_json TEXT NOT NULL,
-  response_bytes INTEGER NOT NULL,
-  created_at TEXT NOT NULL,
-  UNIQUE (run_id, seq),
-  UNIQUE (run_id, access_id)
-);
-CREATE INDEX IF NOT EXISTS idx_board_accesses_run_seq ON orchestration_board_accesses(run_id, seq);
-CREATE INDEX IF NOT EXISTS idx_board_accesses_reader ON orchestration_board_accesses(run_id, reader_dispatch_id);
-DROP TRIGGER IF EXISTS trg_orchestration_board_access_update;
-CREATE TRIGGER trg_orchestration_board_access_update
+BEGIN SELECT RAISE(ABORT, 'board_post_immutable'); END;`
+  },
+  {
+    name: 'trg_orchestration_board_access_update',
+    sql: `CREATE TRIGGER trg_orchestration_board_access_update
 BEFORE UPDATE ON orchestration_board_accesses
-BEGIN SELECT RAISE(ABORT, 'board_access_immutable'); END;
-DROP TRIGGER IF EXISTS trg_orchestration_board_access_delete;
-CREATE TRIGGER trg_orchestration_board_access_delete
+BEGIN SELECT RAISE(ABORT, 'board_access_immutable'); END;`
+  },
+  {
+    name: 'trg_orchestration_board_access_delete',
+    sql: `CREATE TRIGGER trg_orchestration_board_access_delete
 BEFORE DELETE ON orchestration_board_accesses
-BEGIN SELECT RAISE(ABORT, 'board_access_immutable'); END;
-
-CREATE TABLE IF NOT EXISTS orchestration_board_member_revocations (
-  run_id TEXT NOT NULL REFERENCES orchestration_boards(run_id),
-  dispatch_id TEXT NOT NULL,
-  revoked_at TEXT NOT NULL,
-  authority_json TEXT NOT NULL,
-  reason TEXT NOT NULL,
-  PRIMARY KEY (run_id, dispatch_id)
-);
-DROP TRIGGER IF EXISTS trg_orchestration_board_revocation_update;
-CREATE TRIGGER trg_orchestration_board_revocation_update
+BEGIN SELECT RAISE(ABORT, 'board_access_immutable'); END;`
+  },
+  {
+    name: 'trg_orchestration_board_revocation_update',
+    sql: `CREATE TRIGGER trg_orchestration_board_revocation_update
 BEFORE UPDATE ON orchestration_board_member_revocations
-BEGIN SELECT RAISE(ABORT, 'board_revocation_immutable'); END;
-DROP TRIGGER IF EXISTS trg_orchestration_board_revocation_delete;
-CREATE TRIGGER trg_orchestration_board_revocation_delete
+BEGIN SELECT RAISE(ABORT, 'board_revocation_immutable'); END;`
+  },
+  {
+    name: 'trg_orchestration_board_revocation_delete',
+    sql: `CREATE TRIGGER trg_orchestration_board_revocation_delete
 BEFORE DELETE ON orchestration_board_member_revocations
-BEGIN SELECT RAISE(ABORT, 'board_revocation_immutable'); END;
-`
+BEGIN SELECT RAISE(ABORT, 'board_revocation_immutable'); END;`
+  }
+] as const
+
+/**
+ * Whitespace- and terminator-insensitive comparison.
+ *
+ * SQLite stores the statement text as it was written except for the terminating semicolon, which it
+ * drops (`sqlite_master.sql` ends at `END`). Comparing without it is what lets an unchanged body be
+ * recognised as unchanged.
+ */
+function normalizeTriggerSql(sql: string): string {
+  return sql.replace(/\s+/g, ' ').trim().replace(/;$/, '').trim()
+}
+
+/**
+ * Applies the Board triggers, replacing a stored body only when it differs.
+ *
+ * Both open paths call this after `BOARD_SCHEMA_SQL` (a new database in `db/orchestration-db.ts`, an
+ * existing one in `db/schema/migrate.ts`), so a build that changes a guard reaches every database while
+ * an unchanged one costs a read and no write.
+ */
+export function applyBoardTriggers(db: Database.Database): void {
+  for (const trigger of BOARD_TRIGGERS) {
+    const row = db
+      .prepare('SELECT sql FROM sqlite_master WHERE type = ? AND name = ?')
+      .get('trigger', trigger.name) as { sql: string | null } | undefined
+    if (row?.sql && normalizeTriggerSql(row.sql) === normalizeTriggerSql(trigger.sql)) {
+      continue
+    }
+    db.exec(`DROP TRIGGER IF EXISTS ${trigger.name};`)
+    db.exec(trigger.sql)
+  }
+}

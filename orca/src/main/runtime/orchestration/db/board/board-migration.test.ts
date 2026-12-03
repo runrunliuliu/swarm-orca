@@ -12,6 +12,7 @@ import Database from '../../../../sqlite/sync-database'
 import { resolveOrchestrationMigrationStartVersion } from '../../orchestration-schema-version-skew'
 import { SCHEMA_VERSION } from '../contract-constants'
 import { OrchestrationDb } from '../orchestration-db'
+import { applyBoardTriggers } from '../schema/board-schema'
 import { migrate } from '../schema/migrate'
 import { createBoardTestRun } from './board-test-fixture'
 
@@ -130,8 +131,8 @@ describe('Board schema migration (v44 → v45)', () => {
   it('replaces a pre-fix immutable-trigger body when an existing database is opened', () => {
     // Review T11 N1: both open paths exec the DDL, but every statement used to be `CREATE … IF NOT
     // EXISTS`, so a database that already carried this trigger kept the old body and the widened
-    // counter clause never applied. The triggers are now dropped and recreated by name, so a reopen
-    // replaces the body. A brand-new database cannot see the difference; this file can.
+    // counter clause never applied. A differing body is now replaced on open (and an unchanged one is
+    // left untouched, see the next case). A brand-new database cannot see the difference; this file can.
     const { path } = databaseFile()
     const created = new OrchestrationDb(path)
     const runId = createBoardTestRun(created).runId
@@ -164,6 +165,32 @@ describe('Board schema migration (v44 → v45)', () => {
       ).toThrowError(/board_config_immutable/)
     } finally {
       reopened.close()
+    }
+  })
+
+  it('writes nothing when the stored trigger bodies already match', () => {
+    // Review T13 X1: replacing every trigger on every open turned each open into a schema write — it
+    // queued behind another connection's BEGIN IMMEDIATE and moved PRAGMA schema_version, which makes
+    // an outstanding export snapshot read as board_snapshot_stale. Applying the triggers to a database
+    // whose bodies already match must therefore be a read-only no-op. Other startup steps have their
+    // own writes (so this asserts the Board triggers' contribution, not the whole open).
+    const { path } = databaseFile()
+    const db = new OrchestrationDb(path)
+    try {
+      const versionBefore = db.db.pragma('schema_version', { simple: true }) as number
+      const triggersOf = () =>
+        db.db
+          .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
+          .all() as { name: string; sql: string }[]
+      const before = triggersOf()
+
+      applyBoardTriggers(db.db)
+
+      expect(db.db.pragma('schema_version', { simple: true })).toBe(versionBefore)
+      expect(triggersOf()).toEqual(before)
+      expect(before.length).toBeGreaterThanOrEqual(12)
+    } finally {
+      db.close()
     }
   })
 
