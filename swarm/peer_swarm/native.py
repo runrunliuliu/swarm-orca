@@ -110,12 +110,6 @@ class NativeClient:
     def status(self):
         return self.call(["status", "--json"])
 
-    def capabilities(self):
-        result = self.status()
-        runtime = result.get("runtime") if isinstance(result, dict) else None
-        capabilities = runtime.get("capabilities") if isinstance(runtime, dict) else None
-        return list(capabilities) if isinstance(capabilities, list) else []
-
     def grant_show(self, grant):
         return self.call(["orchestration", "start-grant-show", "--grant", grant])
 
@@ -205,14 +199,6 @@ def _envelope(text):
         if isinstance(value, dict) and ("ok" in value or "error" in value or "result" in value):
             return value
     return None
-
-
-def require_capabilities(capabilities, required):
-    """Every required capability, or one refusal naming what the host is missing."""
-    missing = sorted(set(required) - set(capabilities))
-    if missing:
-        refuse("peer_capability_missing", missing=missing,
-               reason="execution_host_does_not_advertise_the_capability")
 
 
 def read_bearer(path):

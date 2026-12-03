@@ -69,10 +69,14 @@ def git_evidence(worktree, *, git="git", runner=None):
     status = call("status", "--porcelain=v1")
     diff = call("diff", "--binary", "HEAD")
     untracked = [line[3:] for line in status.splitlines() if line.startswith("?? ")]
+    root = Path(worktree).resolve()
     files = []
     for path in untracked:
         target = (Path(worktree) / path).resolve()
-        if not str(target).startswith(str(Path(worktree).resolve())):
+        try:
+            # `relative_to`, not a string prefix: `/repo/worktree-evil` is not inside `/repo/worktree`.
+            target.relative_to(root)
+        except ValueError:
             # A symlink out of the worktree is not "a permitted untracked file".
             files.append({"path": path, "sha256": None, "gap": "outside_worktree"})
             continue

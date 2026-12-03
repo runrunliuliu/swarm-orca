@@ -22,6 +22,7 @@ from coordinator_io import canonical, digest
 from . import controller as controller_module
 from .errors import refuse
 from .journal import AppendLog
+from .native import NativeOutcomeUnknown
 
 CONTROLLER_ENTRY = Path(__file__).resolve().parent.parent / "peer_controller.py"
 
@@ -65,8 +66,12 @@ class TerminalSupervisor:
         terminal = (result or {}).get("terminal") or {}
         handle = terminal.get("handle")
         if not handle:
-            refuse("peer_controller_start_unknown", slotId=assignment["slotId"],
-                   reason="no_terminal_handle")
+            # The native call may have created a terminal without returning a handle. A plain
+            # refusal would tell the scheduler no terminal exists and release the reservation while
+            # a controller could still be alive.
+            raise NativeOutcomeUnknown("peer_controller_start_unknown",
+                                       slotId=assignment["slotId"],
+                                       reason="no_terminal_handle")
         self._terminals[assignment["slotId"]] = handle
         return {"terminal": handle, "wrapper": str(wrapper),
                 "wrapperSha256": digest(wrapper.read_bytes()),

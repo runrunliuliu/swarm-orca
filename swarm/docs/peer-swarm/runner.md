@@ -61,6 +61,9 @@ and seats, deadline in the future, `maxWorkers`), and adds two Python-side rules
    never overlapped. **Board OFF** requires each member to be its own group
    (`board_off_member_must_be_its_own_group`), because Board OFF means one Run per independent peer.
 
+Member ids are additionally required to be safe path components (no `/`, `\`, NUL, or `.`/`..`),
+because the Runner uses each id as a directory name under the state directory.
+
 `grantRef` points at a pinned `start_grant` submission record — the same document
 `start-grant-mint --record-file` accepts. The Runner reads `grantId` and `objectiveText` from it after
 re-verifying the pinned sha256, and re-reads the grant through `start-grant-show` before creating
@@ -186,8 +189,9 @@ bridge), `peer_state_dir_invalid`, `peer_scheduler_exists`, `peer_journal_invali
 `peer_native_outcome_unknown`,
 `peer_control_plane_invalid`, `peer_capture_missing`, `peer_capture_invalid`,
 `peer_capture_changed`, `peer_summary_invalid`, `peer_guardian_unsupported`,
+`peer_guardian_intent_invalid`,
 `peer_archive_unconfigured`, `archive_failed`, `archive_manifest_mismatch`,
-`archive_key_invalid`, `archive_trial_invalid`.
+`archive_key_invalid`, `archive_trial_invalid`, `archive_members_invalid`.
 
 `NativeRefusal` keeps the native code (for example `strict_coordinator_required`,
 `start_grant_worker_limit`, `board_observer_required`), so a caller can distinguish a contract

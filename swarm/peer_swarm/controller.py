@@ -60,6 +60,14 @@ def fold(records):
             facts["runId"] = details.get("runId")
             facts["generation"] = details.get("generation")
             facts["phase"] = "running"
+        elif event == "run_create_failed":
+            # The Run was never created, so the group is terminal: the scheduler must be able to
+            # tear the slot down instead of waiting for a watchdog that no controller will feed.
+            facts["phase"] = "failed"
+        elif event == "run_create_unknown":
+            # The Run may exist. This is terminal for scheduling, but the scheduler keeps the
+            # reservation because release cannot be proven.
+            facts["phase"] = "owner_unavailable"
         elif event == "worker_started" and member:
             facts["members"][member] = {
                 "dispatchId": details.get("dispatchId"), "taskId": details.get("taskId"),
@@ -113,6 +121,14 @@ def fold(records):
             facts["phase"] = "owner_unavailable"
             facts["gaps"].append({"code": "controller_owner_unavailable",
                                   "codeDetail": details.get("code")})
+        elif event == "controller_failed":
+            # Recorded just before `_finish("failed")`; honour it even if the process dies before
+            # the `controller_final` line is written.
+            facts["phase"] = "failed"
+        elif event == "controller_final":
+            # The controller's own terminal phase is authoritative; it is the last record and covers
+            # every finish path (including owner_unavailable and a successful release).
+            facts["phase"] = details.get("phase") or facts["phase"]
     return facts
 
 

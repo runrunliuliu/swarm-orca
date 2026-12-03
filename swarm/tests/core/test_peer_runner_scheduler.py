@@ -374,6 +374,123 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(summary["plan"]["limits"]["trialDeadlineAt"],
                          document["limits"]["trialDeadlineAt"])
 
+    def test_an_unknown_start_with_spare_capacity_is_not_reserved_twice(self):
+        # The bug this pins: with spare capacity the scheduler used to pick the unknown slot again,
+        # append a second `reservation_requested`, and abort the trial with
+        # `peer_reservation_duplicate` instead of starting the next group.
+        farm = Farm(finish_after=1)
+        farm.unknown.add("slot-00")
+        document = plan_document(
+            self.work, 2, max_workers=2, controller_limit=2,
+            deadline=(datetime.now(timezone.utc) + timedelta(seconds=20)).isoformat())
+        now = [datetime.now(timezone.utc)]
+
+        def clock():
+            now[0] += timedelta(seconds=1)
+            return now[0]
+
+        result = self.scheduler(document, farm, clock=clock).run()
+        self.assertEqual(farm.started, ["slot-01"])
+        self.assertTrue(any(gap["code"] == "controller_start_unknown" for gap in result["gaps"]))
+        self.assertEqual(result["state"], "released")
+        self.assertTrue(any(gap["code"] == "unreleased_reservation" for gap in result["gaps"]))
+        summary = json.loads((self.state / "captures" / "trial-summary.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(summary["reservations"]["active"], ["slot-00"])
+
+    def test_a_controller_that_reports_unresolved_keeps_its_reservation(self):
+        farm = Farm(finish_after=1)
+        farm.release_gaps.add("slot-00")
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        result = self.scheduler(document, farm).run()
+        self.assertEqual(result["state"], "released")
+        self.assertTrue(any(gap["code"] == "release_unproven" for gap in result["gaps"]))
+        summary = json.loads((self.state / "captures" / "trial-summary.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(summary["reservations"]["active"], ["slot-00"])
+
+    def test_a_configured_usage_provider_is_preserved_not_degraded_to_unknown(self):
+        from peer_swarm import usage as usage_module
+        original = usage_module._run_preserve
+        seen = {}
+
+        def fake_preserve(config, run_id, dispatch_id, output, timeout):
+            # The preserve helper requires its output directory to exist before it starts.
+            self.assertTrue(output.parent.is_dir())
+            output.write_text('{"state": "preserved_partial"}\n', encoding="utf-8")
+            seen["output"] = output
+            return ({"coverage": "partial", "state": "preserved_partial",
+                     "receipt": {"path": str(output), "sha256": "0" * 64},
+                     "gaps": [], "observedAt": "2026-01-01T00:00:00+00:00"}, None)
+
+        usage_module._run_preserve = fake_preserve
+        self.addCleanup(setattr, usage_module, "_run_preserve", original)
+        farm = Farm(finish_after=1)
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        scheduler = self.scheduler(document, farm)
+        scheduler.usage_config = {"binding": "binding.json", "bindingSha256": "c" * 64,
+                                  "runtimeId": "runtime-1", "provider": "trae"}
+        result = scheduler.run()
+        self.assertEqual(result["state"], "archived")
+        summary = json.loads((self.state / "captures" / "trial-summary.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(summary["usage"]["members"]["peer-00"]["coverage"], "partial")
+        self.assertEqual(seen["output"].parent.name, "usage")
+        self.assertTrue(seen["output"].is_file())
+
+    def test_a_restart_at_captured_reuses_the_written_capture_rows(self):
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        plan_path = self.work / "plan.json"
+        plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
+        plan_hash = plan_module.plan_hash(plan_module.validate(document))
+        journal = open_journal(self.state, plan_sha256=plan_hash)
+        journal.append(state="prepared", event="trial_prepared", details={
+            "launchId": "launch-1", "planSha256": plan_hash,
+            "trialId": document["trialId"],
+            "workingDir": str(self.work), "archiveDir": str(self.archive),
+            "controlPlane": {"url": "http://127.0.0.1:9", "bearer": {"sha256": "f" * 64}},
+            "resolved": plan_module.resolved(plan_module.validate(document)),
+            "slots": [{"slotId": "slot-00", "group": "g00", "members": ["peer-00"]}]})
+        journal.transition("provisioning", event="provisioning_started", details={})
+        provisioner = FakeProvisioner(self.work)
+        binding = provisioner.provision(document["members"], scaffold_sha="b" * 40)
+        journal.transition("running", event="provisioned",
+                           details={"worktrees": binding["worktrees"],
+                                    "manifestSha256": "0" * 64})
+        journal.append(state="running", event=RESERVATION_REQUESTED,
+                       details={"reservationId": "slot-00", "members": ["peer-00"],
+                                "controllerSlot": True, "group": "g00"})
+        journal.append(state="running", event="controller_started",
+                       details={"slotId": "slot-00", "terminal": "term-slot-00",
+                                "wrapper": "/w", "wrapperSha256": "0" * 64})
+        journal.append(state="running", event="group_torn_down",
+                       details={"slotId": "slot-00"})
+        journal.append(state="running", event="reservation_released",
+                       details={"reservationId": "slot-00",
+                                "evidence": {"released": ["peer-00"],
+                                             "controllerReclaimed": True}})
+        journal.transition("stopping", event="trial_stopping", details={})
+        journal.transition("quiescent", event="quiescent", details={})
+        journal.transition("captured", event="capture_complete", details={})
+        capture_dir = self.state / "captures" / "slot-00"
+        capture_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        row = {"slot": {"slotId": "slot-00", "group": "g00", "members": ["peer-00"]},
+               "manifest": {"schemaVersion": 1, "kind": "peer_trial_capture", "files": []},
+               "manifestSha256": "0" * 64,
+               "members": [{"memberId": "peer-00", "runId": "run-00",
+                            "dispatchId": "d-peer-00", "dispatchState": "stopped",
+                            "worktree": str(self.work / "worktrees" / "peer-00"),
+                            "evidence": {"head": "a" * 40}}],
+               "usage": {"peer-00": {"final": False, "coverage": "unknown",
+                                     "receipt": None, "gaps": []}},
+               "board": None, "evaluator": None, "directory": str(capture_dir)}
+        (capture_dir / "capture-row.json").write_text(json.dumps(row) + "\n", encoding="utf-8")
+        result = self.scheduler(document, Farm()).run()
+        self.assertEqual(result["state"], "archived")
+        summary = json.loads((self.state / "captures" / "trial-summary.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual([row["memberId"] for row in summary["members"]], ["peer-00"])
+
 
 if __name__ == "__main__":
     unittest.main()

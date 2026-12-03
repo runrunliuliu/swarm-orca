@@ -182,6 +182,15 @@ class PinnedInputTest(unittest.TestCase):
             plan_module.resolve_directories(str(self.work), str(nested))
         self.assertEqual(raised.exception.details.get("reason"), "directories_must_not_nest")
 
+    def test_a_member_id_cannot_escape_its_directory(self):
+        # The member id is used as a directory name under the state directory, so a separator or a
+        # dot entry would let a plan write outside it.
+        for bad in ("../peer", "peer/one", "..", "a\\b"):
+            with self.assertRaises(Refusal) as raised:
+                plan_module.validate(plan_document([member(bad, "team-a")]))
+            self.assertEqual(raised.exception.code, "peer_plan_invalid")
+            self.assertEqual(raised.exception.details.get("reason"), "path_component_required")
+
 
 if __name__ == "__main__":
     unittest.main()

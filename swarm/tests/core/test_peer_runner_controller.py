@@ -287,6 +287,30 @@ class ControllerTest(unittest.TestCase):
         self.assertIn("run_retire_blocked", [record["event"] for record in
                                              AppendLog(self.slot_dir / "controller.jsonl").read()])
 
+    def test_fold_maps_an_early_controller_failure_to_a_terminal_phase(self):
+        # Without this the scheduler never sees a terminal phase, never tears the slot down, and the
+        # trial ends on the watchdog with the reservation held.
+        records = [
+            {"event": "controller_prepared"},
+            {"event": "controller_failed", "details": {"code": "peer_grant_unavailable"}},
+            {"event": "controller_final", "details": {"phase": "failed"}},
+        ]
+        self.assertEqual(fold(records)["phase"], "failed")
+
+    def test_fold_maps_run_create_failure_before_a_final_record(self):
+        records = [
+            {"event": "controller_prepared"},
+            {"event": "run_create_failed", "details": {"code": "start_grant_worker_limit"}},
+        ]
+        self.assertEqual(fold(records)["phase"], "failed")
+
+    def test_fold_maps_run_create_unknown_to_a_terminal_but_unreleased_phase(self):
+        records = [
+            {"event": "controller_prepared"},
+            {"event": "run_create_unknown", "details": {"reason": "timeout"}},
+        ]
+        self.assertEqual(fold(records)["phase"], "owner_unavailable")
+
 
 if __name__ == "__main__":
     unittest.main()

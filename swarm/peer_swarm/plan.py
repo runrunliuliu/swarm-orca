@@ -57,6 +57,14 @@ def _string(value, *, code, field, low=1, high=4096):
     return value
 
 
+def _path_component(value, *, code, field):
+    """A member id names a directory, so a separator or a dot entry would escape it."""
+    _string(value, code=code, field=field, high=128)
+    if value in (".", "..") or any(char in value for char in ("/", "\\", "\x00")):
+        refuse(code, field=field, reason="path_component_required")
+    return value
+
+
 def _integer(value, *, code, field, low, high):
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
         refuse(code, field=field, low=low, high=high)
@@ -133,7 +141,8 @@ def validate(raw, *, now=None, require_future_deadline=True):
     for index, raw_member in enumerate(members):
         member = _object(raw_member, code=code, field="members[%d]" % index,
                          keys=("memberId", "group", "order", "grantRef"))
-        _string(member["memberId"], code=code, field="members[%d].memberId" % index, high=128)
+        _path_component(member["memberId"], code=code,
+                        field="members[%d].memberId" % index)
         _string(member["group"], code=code, field="members[%d].group" % index, high=128)
         _integer(member["order"], code=code, field="members[%d].order" % index, low=0, high=63)
         ref = _object(member["grantRef"], code=code, field="members[%d].grantRef" % index,
@@ -339,8 +348,3 @@ def _nested(parent, child):
     return child != parent
 
 
-def plan_document(raw, *, now=None, require_future_deadline=True):
-    """Validate and return what the scheduler records: the plan, its hash and its resolved shape."""
-    plan = validate(raw, now=now, require_future_deadline=require_future_deadline)
-    return {"plan": plan, "planSha256": plan_hash(plan), "resolved": resolved(plan),
-            "groups": group_members(plan)}
