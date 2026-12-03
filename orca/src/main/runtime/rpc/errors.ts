@@ -10,6 +10,7 @@ import {
 import type { RpcEnvelopeMeta, RpcFailure, RpcSuccess } from './core'
 import { ORCHESTRATION_SESSION_CALLER_ERROR_CODES } from '../../../shared/orchestration-session-caller-codes'
 import { OPERATOR_RECOVERY_ERROR_CODES } from '../../../shared/orchestration-operator-recovery-codes'
+import { PEER_TRIAL_ERROR_CODES } from '../../../shared/orchestration-peer-codes'
 import { computerUseErrorRecoveryData } from '../../../shared/computer-use-error-recovery'
 import { COMPUTER_ERROR_CODES } from '../../../shared/runtime-types'
 import { LINEAR_ERROR_CODES } from '../../../shared/linear/agent-access'
@@ -221,7 +222,10 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
   ...Object.values(ORCHESTRATION_SESSION_CALLER_ERROR_CODES),
   // Why (issue #148): each operator-fallback refusal is a different next move — drive the live
   // owner, fix the Run/Dispatch scope, supply the audit fields, or use the ordinary worker verb.
-  ...Object.values(OPERATOR_RECOVERY_ERROR_CODES)
+  ...Object.values(OPERATOR_RECOVERY_ERROR_CODES),
+  // Why (issue #147): each Peer bridge refusal is a different next move — negotiate a newer host,
+  // fix the plan or its hash, use another idempotency key, or supply the controller role.
+  ...Object.values(PEER_TRIAL_ERROR_CODES)
 ])
 
 export function mapRuntimeError(id: string, meta: RpcEnvelopeMeta, error: unknown): RpcFailure {

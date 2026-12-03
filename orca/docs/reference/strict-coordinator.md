@@ -268,6 +268,58 @@ Boundaries: this is a launch role, not a second Run authority. It adds no Run or
 no cross-Run owner, and no automatic rebind. A controller that dies leaves its Run fenced exactly
 as any strict Run does; recovery for that case is a separate native permission, not this role.
 
+## Native Peer trial bridge (`orchestration.peer.v1`)
+
+A Peer trial is a scheduled population of Runs, not one Coordinator's loop. Issue #147 adds the
+versioned bridge a composer or CLI uses to start, observe and stop one, without either of them
+holding a credential or a terminal handle.
+
+```text
+orca orchestration peer-launch --request <file> --json
+orca orchestration peer-status --launch <launch-id> --json
+orca orchestration peer-stop --launch <launch-id> --reason <text> --idempotency-key <key> --json
+```
+
+RPC: `orchestration.peerLaunch` / `orchestration.peerStatus` / `orchestration.peerStop`; capability
+`orchestration.peer.v1`, advertised by the same runtime service the desktop IPC and `orcad` share.
+It is separate from `orchestration.board.v1` and `orchestration.controller-launch.v1`, and a host
+that does not advertise it is refused by name rather than given a plausible-looking answer.
+
+The launch request is `{ schemaVersion: 1, plan, planSha256, workingDir, archiveDir,
+authorization: { refs: [{ path, sha256 }] }, idempotencyKey }`. There is no field for a token, a
+model key, a provider path or a terminal handle: the bridge has nowhere to put one, and an unknown
+member is `peer_schema_unsupported` rather than a silently stripped field.
+
+- **The plan is fixed and hashed.** `peer-trial-v1` is a closed schema; `planSha256` is computed
+  over the canonical JSON, so key order is not part of the plan's identity. The pinned task prompt
+  hash and the trial deadline must hold, member ids and seats must be unique, and `maxWorkers` may
+  not exceed the planned members.
+- **Idempotency is bound to the plan.** The same `idempotencyKey` with the same plan returns the
+  same `launchId` and `effectsApplied: false`; the same key with another plan is
+  `peer_plan_hash_mismatch`; a plan already launching is `peer_launch_exists`. Every refusal in this
+  paragraph happens before a worktree, terminal or plan file exists.
+- **The host starts the scheduler, not the caller.** Each pinned authorization file is read and
+  must still hash to its pin; exactly one may declare `peerTrialScheduler` with the command, its
+  arguments and the control-plane URL/bearer **file**. The scheduler reads that bearer itself, so no
+  token travels through the bridge, and a credential-shaped environment name in the policy is
+  refused rather than forwarded.
+- **Supervision is an OS identity, not a remembered pid.** The scheduler runs in its own process
+  group; the bridge records the pid with its `/proc/<pid>/stat` start time and process group, and
+  signals the group only after re-identifying it. A pid it cannot prove is `peer_stop_unavailable`
+  and nothing is recorded as stopped. A zombie counts as already gone.
+- **Status projects three authorities.** The launch record, the observed scheduler process and the
+  Runner journal (`.peer-trial/journal.v1.jsonl`) each carry `source` and `observedAt`. A missing
+  journal leaves the trial `unknown` with a gap, a dead scheduler is `exited` and not "finished",
+  and a delivered stop with no journal evidence reports `quiescence_unproven`. Counts come from the
+  fixed plan, so they cannot drift into an inferred population.
+- **Stop accepts, it does not claim quiescence.** `peerStop` returns `state: "stop_requested"` and
+  its `acceptedAt`; only `peerStatus` can report the trial actually stopping.
+
+Boundaries: this bridge starts a supervised process and reports what it can prove. It does not
+implement Runner scheduling, Board storage or UI, does not read Board events into a trial state,
+and does not make deadline enforcement unattended — a strict Run's stop/release without its live
+owner is the separate audited operator path below.
+
 ## Operator deadline fallback (audited stop/release)
 
 A granted (strict) Run's `worker-stop`/`worker-release` require the **pinned Coordinator's live

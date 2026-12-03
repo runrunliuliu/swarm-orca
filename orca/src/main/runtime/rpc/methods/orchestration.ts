@@ -4,6 +4,7 @@ import { START_GRANT_METHODS } from './orchestration/runs/start-grant-methods'
 import { STRICT_RUN_RETIRE_METHODS } from './orchestration/runs/strict-run-retire'
 import { ORCHESTRATION_WORKER_METHODS } from './orchestration/worker/worker-methods'
 import { ORCHESTRATION_FEDERATION_METHODS } from './orchestration/federation/federation-methods'
+import { ORCHESTRATION_PEER_METHODS } from './orchestration/peer/peer-methods'
 import { ORCHESTRATION_MUTATION_REQUEST_METHODS } from './orchestration/runs/mutation-request-show'
 import { ORCHESTRATION_SEND_METHODS } from './orchestration/messaging/send-methods'
 import { ORCHESTRATION_CHECK_METHODS } from './orchestration/messaging/check-methods'
@@ -29,6 +30,7 @@ export const ORCHESTRATION_METHODS = [
   ...STRICT_RUN_RETIRE_METHODS,
   ...ORCHESTRATION_RUN_METHODS,
   ...ORCHESTRATION_WORKER_METHODS,
+  ...ORCHESTRATION_PEER_METHODS,
   ...ORCHESTRATION_FEDERATION_METHODS,
   ...ORCHESTRATION_MUTATION_REQUEST_METHODS,
   ...ORCHESTRATION_SEND_METHODS,
