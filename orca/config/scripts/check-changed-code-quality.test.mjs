@@ -170,7 +170,9 @@ describe('anti-slop directive unused warning', () => {
   })
 })
 
-const STUB_OXLINT_SOURCE = `
+// Why String.raw: the stub is JavaScript source, so its `\r?\n` and `\.tsx?$` regexes must stay
+// backslash-escaped; a plain template literal would turn `\r`/`\n` into real characters.
+const STUB_OXLINT_SOURCE = String.raw`
 const { readFileSync } = require('node:fs')
 const diagnostics = []
 for (const file of process.argv.slice(2).filter((argument) => /\.tsx?$/.test(argument))) {
