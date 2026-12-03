@@ -30,10 +30,11 @@ OWN_CODES = (
     "peer_assignment_conflict", "peer_grant_unavailable", "peer_grant_mismatch",
     "peer_grant_already_bound", "peer_provision_failed", "peer_provision_missing",
     "peer_provision_unavailable", "peer_worktree_conflict", "peer_worktree_dirty",
-    "peer_native_outcome_unknown", "peer_control_plane_invalid", "peer_capture_missing",
-    "peer_capture_invalid", "peer_capture_changed", "peer_summary_invalid",
-    "peer_guardian_unsupported", "peer_archive_unconfigured", "archive_failed",
-    "archive_manifest_mismatch", "archive_key_invalid", "archive_trial_invalid",
+    "peer_native_outcome_unknown", "peer_control_plane_invalid",
+    "peer_capture_missing", "peer_capture_invalid", "peer_capture_changed",
+    "peer_summary_invalid", "peer_guardian_unsupported", "peer_guardian_intent_invalid",
+    "peer_archive_unconfigured", "archive_failed", "archive_manifest_mismatch",
+    "archive_key_invalid", "archive_trial_invalid", "archive_members_invalid",
 )
 
 IMPLEMENTATION = tuple((SWARM / "peer_swarm").glob("*.py")) + (

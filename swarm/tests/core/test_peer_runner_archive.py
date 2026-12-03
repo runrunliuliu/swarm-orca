@@ -43,6 +43,18 @@ class GitEvidenceTest(unittest.TestCase):
         self.assertIn("+two", evidence["diff"])
         self.assertEqual([row["path"] for row in evidence["untracked"]], ["new.txt"])
 
+    def test_a_sibling_directory_that_shares_the_prefix_is_outside(self):
+        # A string-prefix check treats `/root/repo-evil` as inside `/root/repo`; the path must be
+        # compared component-wise instead.
+        sibling = self.root / "repo-evil"
+        sibling.mkdir()
+        (sibling / "secret.txt").write_text("secret\n", encoding="utf-8")
+        (self.repo / "link.txt").symlink_to(sibling / "secret.txt")
+        evidence = capture_module.git_evidence(self.repo)
+        rows = {row["path"]: row for row in evidence["untracked"]}
+        self.assertEqual(rows["link.txt"]["gap"], "outside_worktree")
+        self.assertIsNone(rows["link.txt"]["sha256"])
+
     def test_a_bounded_step_that_does_not_answer_is_a_gap_not_a_hang(self):
         def slow():
             time.sleep(5)

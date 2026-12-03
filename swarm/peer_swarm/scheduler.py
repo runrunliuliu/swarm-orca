@@ -78,7 +78,6 @@ class Scheduler:
         self._terminal_handles = {}
         self._captures = {}
         self._last_archive = {"state": "not_run"}
-        self._grace_deadline = None
         self._slot_grace = {}
 
     # -- entry -----------------------------------------------------------------------------
@@ -106,6 +105,7 @@ class Scheduler:
         if journal.state() == "provisioning":
             return self._write_summary(journal.state())
         self.bindings = getattr(self, "bindings", {}) or self._read_bindings(journal)
+        self._load_captures(journal)
         if journal.state() == "running":
             self._schedule(journal)
         self._quiesce(journal)
@@ -167,6 +167,24 @@ class Scheduler:
                 return {row["memberId"]: row
                         for row in (record.get("details") or {}).get("worktrees", [])}
         return {}
+
+    def _load_captures(self, journal):
+        """A restart at `captured` reuses the rows the previous process already wrote.
+
+        Without this, `_summary_document` would see no members and refuse a summary for a trial
+        whose capture is already complete.
+        """
+        for slot in self._slots(journal):
+            slot_id = slot["slotId"]
+            if slot_id in self._captures:
+                continue
+            row_path = self.state_dir / "captures" / slot_id / "capture-row.json"
+            if not row_path.is_file():
+                continue
+            try:
+                self._captures[slot_id] = json.loads(row_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
 
     def _control_plane(self):
         if not isinstance(self.control_plane_url, str) or "://" not in self.control_plane_url:
@@ -234,7 +252,7 @@ class Scheduler:
                 self._begin_cutoff(journal, stop)
                 self._sleep(self.poll_seconds)
                 continue
-            next_slot = self._next_slot(journal, started)
+            next_slot = self._next_slot(journal, started, torn)
             if next_slot is None or not self._fits(ReservationBook(journal.records()), next_slot):
                 self._sleep(self.poll_seconds)
                 continue
@@ -265,10 +283,6 @@ class Scheduler:
                 self.supervisor.request_cutoff(slot["slotId"], reason=reason)
                 journal.append(state="running", event="cutoff_requested",
                                details={"slotId": slot["slotId"], "reason": reason})
-        if self._grace_deadline is None:
-            self._grace_deadline = self._clock() + timedelta(
-                milliseconds=self.plan["limits"]["stopGraceMs"]
-                + self.plan["limits"]["evaluatorDrainMs"])
 
     def _expire_watchdogs(self, journal, started, torn, now):
         """Bound a controller that stopped reporting without a stop request.
@@ -316,10 +330,17 @@ class Scheduler:
         return (book.worker_slots_used() + len(slot["members"]) <= self.resolved["workerLimit"]
                 and book.controller_slots_used() < self.resolved["controllerCapacity"])
 
-    def _next_slot(self, journal, started):
+    def _next_slot(self, journal, started, torn):
+        # An unknown controller start is not in `started` (its terminal handle is unknown), but its
+        # reservation is still outstanding: re-reserving it would append a second
+        # `reservation_requested` and `ReservationBook` refuses that as `peer_reservation_duplicate`.
+        # Skip any slot that already holds an active reservation or was already torn down.
+        active = ReservationBook(journal.records()).active()
         for slot in self._slots(journal):
-            if slot["slotId"] not in started:
-                return slot
+            slot_id = slot["slotId"]
+            if slot_id in started or slot_id in torn or slot_id in active:
+                continue
+            return slot
         return None
 
     def _start_slot(self, journal, slot):
@@ -462,8 +483,13 @@ class Scheduler:
             # Ask once before checking the clock: a zero grace window still means "ask now", not
             # "give up without looking".
             observation = self.supervisor.observe(slot["slotId"])
-            if observation.get("phase") in ("released", "unresolved"):
+            if observation.get("phase") == "released":
                 return observation, None
+            if observation.get("phase") == "unresolved":
+                # A terminal observation is not a release: the controller could not prove it, so the
+                # reservation is kept and the group is recorded as unresolved, never as archived.
+                return observation, {"code": "release_unproven",
+                                     "detail": "the controller reported the group unresolved"}
             if self._clock() >= deadline:
                 return None, {"code": "release_unproven",
                               "detail": "the controller did not report a release inside "
@@ -486,6 +512,10 @@ class Scheduler:
             row = json.loads(row_path.read_text(encoding="utf-8"))
             self._captures[slot["slotId"]] = row
             return row
+        # `worker_usage_preserve.py` requires its output directory to exist before it runs; the
+        # bundle writer would create it only later, so create it here first.
+        usage_dir = directory / "usage"
+        usage_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         observation = observation or self.supervisor.observe(slot["slotId"])
         assignment = self._assignment(slot)
         files = {}
@@ -506,12 +536,17 @@ class Scheduler:
                 files["git/%s/status.txt" % member_id] = evidence["status"]
                 files["git/%s/untracked.json" % member_id] = \
                     capture_module.json_bytes(evidence["untracked"])
+            usage_output = usage_dir / ("%s.receipt.json" % member_id)
             usage = usage_module.capture_pre_release(
                 run_id=observation.get("runId") or "",
                 dispatch_id=dispatch.get("dispatchId") or "",
-                output_path=directory / ("usage/%s.json" % member_id),
+                output_path=usage_output,
                 config=self.usage_config, timeout=self.capture_timeout)
             usage_rows[member_id] = usage
+            if usage_output.is_file() and not usage_output.is_symlink():
+                # The preserve script writes its own receipt; carry it into the manifest instead of
+                # overwriting it with the summary document.
+                files["usage/%s.receipt.json" % member_id] = usage_output.read_bytes()
             files["usage/%s.json" % member_id] = capture_module.json_bytes(usage)
             members.append({"memberId": member_id, "runId": observation.get("runId"),
                             "dispatchId": dispatch.get("dispatchId"),
@@ -630,7 +665,7 @@ class Scheduler:
                 title="peer trial %s" % self.plan["trialId"],
                 report=summary_module.report(document), capture_dir=capture_dir,
                 members=[row["memberId"] for row in document["members"]])
-        except ValueError as error:  # `Refusal` and delivery_archive's code-only ValueError
+        except (ValueError, OSError) as error:  # Refusal, delivery_archive ValueError, disk I/O
             code = getattr(error, "code", None) or str(error)
             self._last_archive = {"state": "failed", "detail": code}
             self.gaps.append({"code": "archive_failed", "detail": code})

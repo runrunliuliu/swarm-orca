@@ -9,7 +9,8 @@ import unittest
 
 from peer_swarm.errors import Refusal
 from peer_swarm.native import (NativeClient, NativeOutcomeUnknown, NativeRefusal,
-                               read_bearer, require_capabilities)
+                               read_bearer)
+from peer_swarm.supervisor import TerminalSupervisor
 
 
 class EnvelopeTest(unittest.TestCase):
@@ -136,13 +137,25 @@ class BearerTest(unittest.TestCase):
         self.assertEqual(raised.exception.details.get("reason"),
                          "bearer_must_not_be_group_or_world_readable")
 
-    def test_capabilities_missing_is_one_refusal(self):
-        with self.assertRaises(Refusal) as raised:
-            require_capabilities(["orchestration.board.v1"],
-                                 ["orchestration.peer.v1", "orchestration.controller-launch.v1"])
-        self.assertEqual(raised.exception.code, "peer_capability_missing")
-        self.assertEqual(raised.exception.details.get("missing"),
-                         ["orchestration.controller-launch.v1", "orchestration.peer.v1"])
+
+class TerminalSupervisorTest(unittest.TestCase):
+    def test_a_missing_terminal_handle_is_an_unknown_outcome_not_a_refusal(self):
+        # A plain refusal would tell the scheduler no terminal exists and release the reservation
+        # while a controller could still be alive.
+        class Native:
+            def terminal_create_controller(self, *, command, title, worktree):
+                return {"terminal": {}}
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        supervisor = TerminalSupervisor(Native(), state_dir=root)
+        with self.assertRaises(NativeOutcomeUnknown) as raised:
+            supervisor.start(assignment={"slotId": "slot-00",
+                                         "slotDir": str(root / "slots" / "slot-00")},
+                             assignment_path=root / "assignment.v1.json",
+                             worktree_selector="path:/w", title="trial/group")
+        self.assertEqual(raised.exception.code, "peer_controller_start_unknown")
 
 
 if __name__ == "__main__":

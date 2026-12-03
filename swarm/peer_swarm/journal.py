@@ -22,9 +22,9 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from coordinator_io import LockBusy, canonical, directory_lock, digest, fsync_dir, timestamp
+from coordinator_io import LockBusy, canonical, directory_lock, fsync_dir, timestamp
 
-from .errors import refuse
+from .errors import Refusal, refuse
 
 JOURNAL_SCHEMA_VERSION = 1
 JOURNAL_FILE = "journal.v1.jsonl"
@@ -161,18 +161,6 @@ class Journal:
                    reason="another_scheduler_holds_the_trial_lock")
 
 
-def reservation_request(records):
-    """Fold the journal into the reservations that are still outstanding.
-
-    A reservation is outstanding from `reservation_requested` until **both** its worker members are
-    released with evidence and, when it created a controller, that controller is reclaimed. A record
-    that reports an unknown start therefore keeps occupying its slots: nothing here expires, because
-    a missed response is not evidence that no process exists.
-    """
-    book = ReservationBook(records)
-    return book
-
-
 class ReservationBook:
     def __init__(self, records):
         self._requested = {}
@@ -298,14 +286,6 @@ def _instant(value):
             value = value.replace(tzinfo=timezone.utc)
         return value.isoformat()
     return timestamp(value).isoformat()
-
-
-def journal_digest(path):
-    """Per-file identity for the archive manifest; a missing journal is not an empty digest."""
-    target = Path(path)
-    if not target.is_file():
-        refuse("peer_journal_missing", path=str(target))
-    return digest(target.read_bytes())
 
 
 class AppendLog:
