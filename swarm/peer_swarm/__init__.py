@@ -1,4 +1,4 @@
-"""Generic Peer Swarm evaluator protocol and the first reusable adapter (D5 / issue #140).
+"""Peer Swarm: the generic evaluator protocol (D5 / issue #140) and the Python Runner (D4 / #139).
 
 The package deliberately keeps the Runner core benchmark-agnostic: edit surfaces, harness
 commands and scoring formulae live in `peer_swarm/adapters/`. The trusted service in

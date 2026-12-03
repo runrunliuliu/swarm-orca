@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""The supervised Peer trial scheduler entry (`orchestration.peer.v1` starts this process).
+
+The bridge hands it exactly the frozen argument set — launch id, plan file, state directory,
+control-plane URL and bearer file path — and this module resolves the rest from the pinned plan and
+the deployment policy, never from a default:
+
+* `runtime.cli` names the version-matched `orca` executable used for native calls;
+* the archive root comes from `--archive-dir`, else `PEER_TRIAL_ARCHIVE_DIR`; the bridge's frozen
+  scheduler argv does not carry the launch request's archive directory, so the deployment pins it
+  in the scheduler policy and a mismatch is reported as a gap rather than guessed;
+* the optional usage binding comes from the `PEER_TRIAL_USAGE_*` names below. Without it usage is
+  `unknown` with a gap — never `0`.
+
+Exit status: `0` only when the trial reached `archived`; `1` for a recorded failure or unresolved
+resource. The process's stdout is not a status channel (the bridge reads the journal), so the JSON
+line is for the scheduler log.
+"""
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from peer_swarm import plan as plan_module  # noqa: E402
+from peer_swarm.errors import Refusal  # noqa: E402
+from peer_swarm.native import NativeClient  # noqa: E402
+from peer_swarm.provision import GitProvisioner  # noqa: E402
+from peer_swarm.scheduler import Scheduler  # noqa: E402
+from peer_swarm.supervisor import TerminalSupervisor  # noqa: E402
+
+USAGE_ENV = {
+    "binding": "PEER_TRIAL_USAGE_BINDING",
+    "bindingSha256": "PEER_TRIAL_USAGE_BINDING_SHA256",
+    "runtimeId": "PEER_TRIAL_RUNTIME_ID",
+    "provider": "PEER_TRIAL_USAGE_PROVIDER",
+}
+
+
+def parse(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--launch-id", required=True)
+    parser.add_argument("--plan", required=True)
+    parser.add_argument("--state-dir", required=True)
+    parser.add_argument("--control-plane-url", required=True)
+    parser.add_argument("--bearer-file", required=True)
+    parser.add_argument("--archive-dir", default=None)
+    parser.add_argument("--poll-seconds", type=float, default=5.0)
+    parser.add_argument("--capture-timeout", type=float, default=60.0)
+    return parser.parse_args(argv)
+
+
+def usage_config():
+    config = {key: os.environ.get(name) for key, name in USAGE_ENV.items()}
+    return {key: value for key, value in config.items() if value}
+
+
+def archive_dir(argument):
+    value = argument or os.environ.get("PEER_TRIAL_ARCHIVE_DIR")
+    if not value:
+        raise Refusal("peer_archive_unconfigured",
+                      detail="pass --archive-dir or pin PEER_TRIAL_ARCHIVE_DIR in the "
+                             "scheduler policy; the frozen bridge argv carries no archive path")
+    return value
+
+
+def main(argv=None):
+    args = parse(argv)
+    try:
+        document = json.loads(Path(args.plan).read_bytes().decode("utf-8"))
+        plan = plan_module.validate(document, require_future_deadline=False)
+        cli = plan["runtime"]["cli"]
+        native = NativeClient(cli)
+        state_dir = Path(args.state_dir)
+        scheduler = Scheduler(
+            plan_path=args.plan, state_dir=state_dir, launch_id=args.launch_id,
+            control_plane_url=args.control_plane_url, bearer_file=args.bearer_file,
+            archive_dir=archive_dir(args.archive_dir), native=native,
+            supervisor=TerminalSupervisor(native, state_dir=state_dir),
+            provisioner=GitProvisioner(plan["baseline"]["repo"], state_dir.parent),
+            usage_config=usage_config(), poll_seconds=args.poll_seconds,
+            capture_timeout=args.capture_timeout)
+        result = scheduler.run()
+    except Refusal as refusal:
+        print(json.dumps(refusal.as_dict(), sort_keys=True))
+        return 1
+    except OSError as error:
+        # The plan, state directory or an input document was unreadable. That is a refusal before
+        # any effect, not a scheduler crash; the bridge reads the journal, which stayed empty.
+        print(json.dumps({"ok": False, "error": "peer_input_unreadable",
+                          "details": {"detail": str(error)[:500]}}, sort_keys=True))
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result.get("state") == "archived" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

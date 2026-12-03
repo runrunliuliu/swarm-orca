@@ -44,7 +44,8 @@ working inside `swarm/`, and keep it true in both places: the publisher copies i
   hosting filesystem, per-file SHA256) and read the copies back to compare hashes.
 - The evidence archive directory is a separate artifact from an archived workspace: `worktree
   archive` records only `isArchived`, with no path, time or file. Its name is mechanical
-  (`issue-<number>-<slug>`, UTC stamp on collision); `swarm/delivery_archive.py` appends the
+  (`issue-<number>-<slug>`, or `trial-<id>-<slug>` for a Peer trial; UTC stamp on collision);
+  `swarm/delivery_archive.py` appends the
   decision to `<archive root>/index.jsonl` (append-only) and returns the workspace comment value
   `archived: <dir> at <timestamp>`, which the caller writes and reads back. Reverse lookup goes
   through that index by issue or worktree selector and never by parsing the directory name. "No
