@@ -16,12 +16,20 @@
 // add a foreign key to an existing table without rebuilding it, and the rule this surface needs is
 // stronger than a reference — "and this Dispatch belongs to *this* Run".
 //
-// v45 damage is DETECTED, not repaired. Every statement below is `CREATE … IF NOT EXISTS`, so the
-// version-skew predicate (`orchestration-schema-version-skew.ts`, one probe column per table) can
+// v45 damage is DETECTED, not repaired. Every table and index below is `CREATE … IF NOT EXISTS`, so
+// the version-skew predicate (`orchestration-schema-version-skew.ts`, one probe column per table) can
 // force the v45 tail to replay after whole tables are dropped, but a *column*-level gap survives the
 // replay: `IF NOT EXISTS` is a no-op on a table that already exists. A crash cannot produce that
 // state (the tail runs in one transaction); a build/DDL mismatch can, exactly as the v34 case the
 // probe list exists for. Recovery is a re-snapshot, not an in-place repair.
+//
+// The triggers are the exception to `IF NOT EXISTS`: each one is dropped and recreated by name (the
+// pattern `migrate-v42.ts` uses for the runs triggers), because `CREATE TRIGGER IF NOT EXISTS` leaves
+// an *existing* database carrying the body it already had — a widened guard would never reach it
+// (review T11 N1: the counter clause added in `e14c01d2` was absent on a database that predated it).
+// Both open paths exec this SQL, so both converge. Recreating a trigger moves `PRAGMA schema_version`
+// on every open, so a snapshot reference minted before a reopen reads as a moved generation
+// (`board_snapshot_stale`) — the safe direction; an ordinary data write still does not move it.
 export const BOARD_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS orchestration_board_configs (
   run_id TEXT PRIMARY KEY REFERENCES runs(id),
@@ -29,11 +37,21 @@ CREATE TABLE IF NOT EXISTS orchestration_board_configs (
   receipt TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
-CREATE TRIGGER IF NOT EXISTS trg_orchestration_board_config_update
+DROP TRIGGER IF EXISTS trg_orchestration_board_config_update;
+CREATE TRIGGER trg_orchestration_board_config_update
 BEFORE UPDATE ON orchestration_board_configs
 BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;
-CREATE TRIGGER IF NOT EXISTS trg_orchestration_board_config_delete
+DROP TRIGGER IF EXISTS trg_orchestration_board_config_delete;
+CREATE TRIGGER trg_orchestration_board_config_delete
 BEFORE DELETE ON orchestration_board_configs
+BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;
+-- The configuration row is as immutable as the counter row next to it: UPDATE and DELETE were already
+-- refused, but without this guard one INSERT OR REPLACE could replace the receipt and flip a Board-off
+-- Run to ENABLED (or an enabled one to disabled) through assertBoardEnabled (review T11 N2).
+DROP TRIGGER IF EXISTS trg_orchestration_board_config_insert_once;
+CREATE TRIGGER trg_orchestration_board_config_insert_once
+BEFORE INSERT ON orchestration_board_configs
+WHEN EXISTS (SELECT 1 FROM orchestration_board_configs WHERE run_id = NEW.run_id)
 BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;
 
 CREATE TABLE IF NOT EXISTS orchestration_boards (
@@ -78,14 +96,17 @@ CREATE TABLE IF NOT EXISTS orchestration_boards (
 -- Scope, stated honestly: this is defence against accident and against a wrong writer inside one UID, not
 -- against an adversary. Any process that can open this database can drop a trigger, and the same-UID
 -- caveat of the record's 5.4 applies to the whole Board surface.
-CREATE TRIGGER IF NOT EXISTS trg_orchestration_boards_insert_once
+DROP TRIGGER IF EXISTS trg_orchestration_boards_insert_once;
+CREATE TRIGGER trg_orchestration_boards_insert_once
 BEFORE INSERT ON orchestration_boards
 WHEN EXISTS (SELECT 1 FROM orchestration_boards WHERE run_id = NEW.run_id)
 BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;
-CREATE TRIGGER IF NOT EXISTS trg_orchestration_boards_delete
+DROP TRIGGER IF EXISTS trg_orchestration_boards_delete;
+CREATE TRIGGER trg_orchestration_boards_delete
 BEFORE DELETE ON orchestration_boards
 BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;
-CREATE TRIGGER IF NOT EXISTS trg_orchestration_boards_immutable
+DROP TRIGGER IF EXISTS trg_orchestration_boards_immutable;
+CREATE TRIGGER trg_orchestration_boards_immutable
 BEFORE UPDATE ON orchestration_boards
 WHEN OLD.run_id <> NEW.run_id
   OR OLD.created_at <> NEW.created_at
@@ -129,10 +150,12 @@ CREATE TABLE IF NOT EXISTS orchestration_board_posts (
 );
 CREATE INDEX IF NOT EXISTS idx_board_posts_run_seq ON orchestration_board_posts(run_id, seq);
 CREATE INDEX IF NOT EXISTS idx_board_posts_author ON orchestration_board_posts(run_id, author_dispatch_id);
-CREATE TRIGGER IF NOT EXISTS trg_orchestration_board_post_update
+DROP TRIGGER IF EXISTS trg_orchestration_board_post_update;
+CREATE TRIGGER trg_orchestration_board_post_update
 BEFORE UPDATE ON orchestration_board_posts
 BEGIN SELECT RAISE(ABORT, 'board_post_immutable'); END;
-CREATE TRIGGER IF NOT EXISTS trg_orchestration_board_post_delete
+DROP TRIGGER IF EXISTS trg_orchestration_board_post_delete;
+CREATE TRIGGER trg_orchestration_board_post_delete
 BEFORE DELETE ON orchestration_board_posts
 BEGIN SELECT RAISE(ABORT, 'board_post_immutable'); END;
 
@@ -153,10 +176,12 @@ CREATE TABLE IF NOT EXISTS orchestration_board_accesses (
 );
 CREATE INDEX IF NOT EXISTS idx_board_accesses_run_seq ON orchestration_board_accesses(run_id, seq);
 CREATE INDEX IF NOT EXISTS idx_board_accesses_reader ON orchestration_board_accesses(run_id, reader_dispatch_id);
-CREATE TRIGGER IF NOT EXISTS trg_orchestration_board_access_update
+DROP TRIGGER IF EXISTS trg_orchestration_board_access_update;
+CREATE TRIGGER trg_orchestration_board_access_update
 BEFORE UPDATE ON orchestration_board_accesses
 BEGIN SELECT RAISE(ABORT, 'board_access_immutable'); END;
-CREATE TRIGGER IF NOT EXISTS trg_orchestration_board_access_delete
+DROP TRIGGER IF EXISTS trg_orchestration_board_access_delete;
+CREATE TRIGGER trg_orchestration_board_access_delete
 BEFORE DELETE ON orchestration_board_accesses
 BEGIN SELECT RAISE(ABORT, 'board_access_immutable'); END;
 
@@ -168,10 +193,12 @@ CREATE TABLE IF NOT EXISTS orchestration_board_member_revocations (
   reason TEXT NOT NULL,
   PRIMARY KEY (run_id, dispatch_id)
 );
-CREATE TRIGGER IF NOT EXISTS trg_orchestration_board_revocation_update
+DROP TRIGGER IF EXISTS trg_orchestration_board_revocation_update;
+CREATE TRIGGER trg_orchestration_board_revocation_update
 BEFORE UPDATE ON orchestration_board_member_revocations
 BEGIN SELECT RAISE(ABORT, 'board_revocation_immutable'); END;
-CREATE TRIGGER IF NOT EXISTS trg_orchestration_board_revocation_delete
+DROP TRIGGER IF EXISTS trg_orchestration_board_revocation_delete;
+CREATE TRIGGER trg_orchestration_board_revocation_delete
 BEFORE DELETE ON orchestration_board_member_revocations
 BEGIN SELECT RAISE(ABORT, 'board_revocation_immutable'); END;
 `

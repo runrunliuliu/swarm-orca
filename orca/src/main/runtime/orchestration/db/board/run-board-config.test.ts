@@ -7,6 +7,7 @@ import {
   readRunBoardConfig,
   writeRunBoardConfig
 } from './run-board-config'
+import { assertBoardEnabled } from './board-admin-state'
 import { insertBoardRow, writeBoardConfigRow } from './board-test-fixture'
 
 function config(overrides: Partial<BoardConfig> = {}): BoardConfig {
@@ -120,11 +121,73 @@ describe('Run Board configuration store', () => {
     expect(() =>
       db.db.prepare('DELETE FROM orchestration_board_configs WHERE run_id = ?').run(runId)
     ).toThrowError(/board_config_immutable/)
-    // A second configuration for one Run is a different Run's approval, not an edit.
+    // A second configuration for one Run is a different Run's approval, not an edit; the insert-once
+    // guard refuses it before the primary-key constraint would (review T11 N2).
     expect(() => writeRunBoardConfig(db, runId, config({ boardEnabled: false }))).toThrowError(
-      /UNIQUE|PRIMARY KEY|constraint/i
+      /board_config_immutable/
     )
     expect(readRunBoardConfig(db, runId)?.config).toEqual(config())
+  })
+
+  it('refuses INSERT OR REPLACE on a configured Run and cannot flip Board-off to enabled', () => {
+    open()
+    // Measured residual before the insert-once guard: one INSERT OR REPLACE on the configuration row
+    // flipped a Board-off Run to usable, and the reverse direction disabled an enabled Board. Both
+    // statements are refused now, and the production gate still reads the original receipt.
+    const enabledRun = newRun()
+    writeRunBoardConfig(db, enabledRun, config())
+    const enabledRow = db.db
+      .prepare(
+        'SELECT config_hash, receipt, created_at FROM orchestration_board_configs WHERE run_id = ?'
+      )
+      .get(enabledRun)
+    const offReceipt = JSON.stringify(config({ boardEnabled: false }))
+
+    for (const statement of [
+      `INSERT OR REPLACE INTO orchestration_board_configs (run_id, config_hash, receipt, created_at)
+       VALUES (?, ?, ?, ?)`,
+      `REPLACE INTO orchestration_board_configs (run_id, config_hash, receipt, created_at)
+       VALUES (?, ?, ?, ?)`,
+      `INSERT INTO orchestration_board_configs (run_id, config_hash, receipt, created_at)
+       VALUES (?, ?, ?, ?)`
+    ]) {
+      expect(() =>
+        db.db
+          .prepare(statement)
+          .run(
+            enabledRun,
+            boardConfigHashOf(config({ boardEnabled: false })),
+            offReceipt,
+            new Date().toISOString()
+          )
+      ).toThrowError(/board_config_immutable/)
+    }
+    expect(
+      db.db
+        .prepare(
+          'SELECT config_hash, receipt, created_at FROM orchestration_board_configs WHERE run_id = ?'
+        )
+        .get(enabledRun)
+    ).toEqual(enabledRow)
+    expect(assertBoardEnabled(db, enabledRun).board.closed_at).toBeNull()
+
+    const boardOffRun = newRun()
+    writeRunBoardConfig(db, boardOffRun, config({ boardEnabled: false }))
+    expect(() =>
+      db.db
+        .prepare(
+          `INSERT OR REPLACE INTO orchestration_board_configs (run_id, config_hash, receipt, created_at)
+           VALUES (?, ?, ?, ?)`
+        )
+        .run(
+          boardOffRun,
+          boardConfigHashOf(config()),
+          JSON.stringify(config()),
+          new Date().toISOString()
+        )
+    ).toThrowError(/board_config_immutable/)
+    expect(readRunBoardConfig(db, boardOffRun)?.config.boardEnabled).toBe(false)
+    expectRefusal(() => assertBoardEnabled(db, boardOffRun), 'board_disabled')
   })
 
   it('reports a Run without a configuration as Board off, not as an unknown', () => {
