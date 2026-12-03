@@ -5,6 +5,7 @@ import {
 import { CONTROLLER_LAUNCH_RUNTIME_CAPABILITY } from '../../../../../../shared/controller-launch'
 import { PEER_TRIAL_ERROR_CODES as CODES } from '../../../../../../shared/orchestration-peer-codes'
 import type { PeerJournalSeams } from './peer-journal'
+import type { PeerOverviewSeams } from './peer-overview-projection'
 import type { PeerPolicySeams } from './peer-policy'
 import type { PeerSupervisorSeams } from './peer-process-identity'
 import { peerRefusal } from './peer-refusal'
@@ -35,6 +36,8 @@ export type PeerBridgeSeams = {
   policy?: Partial<PeerPolicySeams>
   supervisor?: Partial<PeerSupervisorSeams>
   journal?: Partial<PeerJournalSeams>
+  /** The D7 Overview projection files (`members.v1.json`, `evaluation.v1.json`). */
+  overview?: Partial<PeerOverviewSeams>
   /** Wall clock in milliseconds, for the deadline rule only. */
   now?: () => number
 }

@@ -243,6 +243,7 @@ noise threshold was measured. That evidence is `NOT_RUN`, not "configured".
 | `evaluator_baseline_invalid` / `evaluator_baseline_unsafe` | unpinnable baseline: not a directory, empty, too large, or containing a symlink/special file |
 | `evaluator_store_corrupt` / `evaluator_candidate_bytes_changed` | stored bytes no longer match the manifest |
 | `evaluator_adapter_mismatch` / `evaluator_score_direction_mismatch` / `evaluator_adapter_config_invalid` | adapter/config identity or shape errors |
+| `evaluator_adapter_unsupported` | a plan declares an adapter name/version this build does not provide (the Runner resolves it from the registry rather than substituting another adapter) |
 
 ## 9. Storage and durability
 

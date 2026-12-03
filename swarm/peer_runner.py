@@ -26,6 +26,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from peer_swarm import plan as plan_module  # noqa: E402
+from peer_swarm import adapters as adapters_module  # noqa: E402
+from peer_swarm import config as evaluator_config  # noqa: E402
+from peer_swarm import evaluator as evaluator_module  # noqa: E402
 from peer_swarm.errors import Refusal  # noqa: E402
 from peer_swarm.native import NativeClient  # noqa: E402
 from peer_swarm.provision import GitProvisioner  # noqa: E402
@@ -37,6 +40,13 @@ USAGE_ENV = {
     "bindingSha256": "PEER_TRIAL_USAGE_BINDING_SHA256",
     "runtimeId": "PEER_TRIAL_RUNTIME_ID",
     "provider": "PEER_TRIAL_USAGE_PROVIDER",
+}
+
+# The optional evaluator handle. Both names are needed; without them a trial that declares an
+# evaluator runs with `evaluation` absent and a recorded gap, never with a fabricated score.
+EVALUATOR_ENV = {
+    "root": "PEER_TRIAL_EVALUATOR_ROOT",
+    "config": "PEER_TRIAL_EVALUATOR_CONFIG",
 }
 
 
@@ -56,6 +66,32 @@ def parse(argv=None):
 def usage_config():
     config = {key: os.environ.get(name) for key, name in USAGE_ENV.items()}
     return {key: value for key, value in config.items() if value}
+
+
+def evaluator_for(plan, *, environ=None):
+    """The trusted evaluator handle a deployment configured, or `None`.
+
+    A declared evaluator with no root/config is not an error before the trial starts: the plan is
+    still runnable, and the missing observation is reported as a gap. A config that does not hash to
+    the plan's pinned `configSha256`, or names an adapter this build lacks, is refused by name —
+    scoring with a different rule than the plan declared would be a different trial.
+    """
+    declared = plan.get("evaluator")
+    if not declared:
+        return None
+    environ = os.environ if environ is None else environ
+    root = environ.get(EVALUATOR_ENV["root"])
+    config_path = environ.get(EVALUATOR_ENV["config"])
+    if not root or not config_path:
+        return None
+    document = json.loads(Path(config_path).read_bytes().decode("utf-8"))
+    config = evaluator_config.validate(document)
+    pinned = evaluator_config.config_hash(config)
+    if pinned != declared.get("configSha256"):
+        raise Refusal("peer_plan_invalid", field="evaluator.configSha256",
+                      reason="config_changed", computed=pinned)
+    adapter = adapters_module.for_evaluator(declared, config["adapterConfig"])
+    return evaluator_module.Evaluator(root, config=config, adapter=adapter)
 
 
 def archive_dir(argument):
@@ -81,6 +117,7 @@ def main(argv=None):
             archive_dir=archive_dir(args.archive_dir), native=native,
             supervisor=TerminalSupervisor(native, state_dir=state_dir),
             provisioner=GitProvisioner(plan["baseline"]["repo"], state_dir.parent),
+            evaluator=evaluator_for(plan),
             usage_config=usage_config(), poll_seconds=args.poll_seconds,
             capture_timeout=args.capture_timeout)
         result = scheduler.run()

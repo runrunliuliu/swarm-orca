@@ -10,7 +10,8 @@ import {
 } from '../../../../../../shared/rpc-contract/orchestration-peer-params'
 import { assertPeerEnvelope, parsePeerBody, peerRefusal } from './peer-refusal'
 import { resolvePeerTrial } from './peer-plan'
-import { readPeerTrialJournal } from './peer-journal'
+import { readPeerTrialJournal, readPeerTrialJournalLines } from './peer-journal'
+import { readPeerOverview } from './peer-overview-projection'
 import { defaultPeerSupervisorSeams } from './peer-process-identity'
 import { probePeerScheduler } from './peer-supervisor'
 import type { PeerBridgeSeams } from './peer-runtime-support'
@@ -21,6 +22,9 @@ import type { PeerBridgeSeams } from './peer-runtime-support'
  * the Runner's journal; it never derives the trial state from Board events, never reads a stopped
  * trial as finished, and reports a missing fact as `unknown` with a gap rather than as `0`.
  */
+/** The activity rail is a bounded tail; a longer trial streams more, it does not lose one. */
+const OVERVIEW_ACTIVITY_LIMIT = 50
+
 export async function runPeerStatus(
   params: unknown,
   ctx: RpcContext,
@@ -45,6 +49,12 @@ export async function runPeerStatus(
     ...seams.supervisor
   })
   const journal = readPeerTrialJournal(record.stateDir, seams.journal)
+  const overview = readPeerOverview(record.stateDir, {
+    evaluatorConfigured: record.plan.evaluator !== null,
+    activityLimit: OVERVIEW_ACTIVITY_LIMIT,
+    seams: seams.overview,
+    journalLines: readPeerTrialJournalLines(record.stateDir, seams.journal)
+  })
   const stop = db.readPeerTrialStopRequest(record.launchId)
   // The plan was validated at launch; re-validating it against this request's clock would refuse
   // to report a trial that has since passed its own deadline.
@@ -105,6 +115,7 @@ export async function runPeerStatus(
       }
     },
     counts: { ...resolved, source: 'plan', observedAt: record.createdAt },
+    overview,
     gaps
   }
 }

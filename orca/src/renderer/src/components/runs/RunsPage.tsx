@@ -17,11 +17,14 @@ import {
   type BoardInspectCall
 } from './RunBoardPanel'
 import { RunWorkersPanel, type WorkerListCall } from './RunWorkersPanel'
-import { PeerTrialPanel, type PeerTrialStatusCall, type PeerTrialStopCall } from './PeerTrialPanel'
+import { PeerTrialPanel, type PeerTrialStopCall } from './PeerTrialPanel'
+import { PeerOverviewPanel } from './PeerOverviewPanel'
+import { usePeerTrialStatus, type PeerTrialStatusCall } from '@/hooks/use-peer-trial-status'
 import { translate } from '@/i18n/i18n'
 
 /**
- * The minimum Runs view (D6, #141; design §3.5B).
+ * The Runs view: the minimum surfaces (D6, #141; design §3.5B) plus the full Overview (D7/M5,
+ * §3.5C).
  *
  * Two separate authorities are shown, deliberately not fused:
  *
@@ -32,6 +35,9 @@ import { translate } from '@/i18n/i18n'
  * attribution. So the catalogue is the host's Runs, not a per-trial filter — inventing the mapping
  * from timestamps or objectives would be exactly the renderer-side inference §3.5B forbids. The
  * gap is stated in the page and in the reference document.
+ *
+ * The launch's projection is polled **once** by this page and handed to both panels, so the trial
+ * header and the Overview cannot disagree about the same trial.
  */
 
 export type RunsPageDeps = {
@@ -88,6 +94,7 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
   const selectedReceipt =
     deps.receipts.find((receipt) => receipt.launchId === selectedLaunchId) ?? null
   const selectedRun = runs.find((run) => run.id === selectedRunId) ?? null
+  const trial = usePeerTrialStatus(selectedReceipt?.launchId ?? '', deps.callPeerStatus)
 
   return (
     <main className="relative flex h-full min-h-0 flex-1 flex-col bg-background pt-5 text-foreground md:pt-6">
@@ -146,12 +153,22 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
             </div>
           )}
           {selectedReceipt ? (
-            <PeerTrialPanel
-              key={selectedReceipt.launchId}
-              receipt={selectedReceipt}
-              callStatus={deps.callPeerStatus}
-              callStop={deps.callPeerStop}
-            />
+            <div className="space-y-2" key={selectedReceipt.launchId}>
+              <PeerTrialPanel
+                receipt={selectedReceipt}
+                status={trial.status}
+                failure={trial.failure}
+                reload={trial.reload}
+                callStop={deps.callPeerStop}
+              />
+              <PeerOverviewPanel
+                launchId={selectedReceipt.launchId}
+                overview={trial.status?.overview ?? null}
+                statusFailure={trial.failure}
+                callWorkerList={deps.callWorkerList}
+                openTerminal={deps.openTerminal}
+              />
+            </div>
           ) : null}
         </section>
 

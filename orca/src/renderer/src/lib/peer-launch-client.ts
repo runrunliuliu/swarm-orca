@@ -65,9 +65,10 @@ export function loadPeerLaunchProfile(args: { storedProfile: unknown }): PeerLau
       state: 'blocked',
       block: {
         code: 'profile_not_configured',
-        message:
-          'No Peer launch profile is saved in Settings → Orchestration. The composer never ' +
-          'invents a task, a grant, a budget or a deadline.'
+        message: translate(
+          'components.runs.peer.profileNotConfigured',
+          'No Peer launch profile is saved in Settings → Orchestration. The composer never invents a task, a grant, a budget or a deadline.'
+        )
       }
     }
   }
@@ -76,7 +77,11 @@ export function loadPeerLaunchProfile(args: { storedProfile: unknown }): PeerLau
       state: 'blocked',
       block: {
         code: 'profile_invalid',
-        message: `The saved profile is larger than the ${PEER_LAUNCH_PROFILE_MAX_BYTES}-byte bound.`
+        message: translate(
+          'components.runs.peer.profileTooLarge',
+          'The saved profile is larger than the {{value0}}-byte bound.',
+          { value0: String(PEER_LAUNCH_PROFILE_MAX_BYTES) }
+        )
       }
     }
   }
@@ -88,7 +93,10 @@ export function loadPeerLaunchProfile(args: { storedProfile: unknown }): PeerLau
       state: 'blocked',
       block: {
         code: 'profile_invalid',
-        message: 'The saved Peer launch profile is not JSON.'
+        message: translate(
+          'components.runs.peer.profileNotJson',
+          'The saved Peer launch profile is not JSON.'
+        )
       }
     }
   }
@@ -102,7 +110,10 @@ export function loadPeerLaunchProfile(args: { storedProfile: unknown }): PeerLau
 function profileInvalidBlock(issues: PeerLaunchProfileIssue[]): PeerLaunchBlock {
   return {
     code: 'profile_invalid',
-    message: 'The saved Peer launch profile is not usable as written.',
+    message: translate(
+      'components.runs.peer.profileNotUsable',
+      'The saved Peer launch profile is not usable as written.'
+    ),
     issues
   }
 }

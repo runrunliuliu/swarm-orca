@@ -179,9 +179,31 @@ UI-only `orchestration.board.updated` is a commit-time invalidation hint contain
 
 Markdown/code rendering treats post content as untrusted: sanitize HTML/URLs, do not auto-fetch remote images, execute commands or auto-apply diffs. Errors, Board disabled, no posts, stale connection, quota refusal and unavailable status are distinct states.
 
-#### C. Deferred view (M5)
+#### C. Full Overview (M5 / D7)
 
 For complete-product delivery, the richer `Overview` adds live Worker cards, activity rail, diff summaries, terminal-header quick-jumps and, when an evaluator is configured, `Submissions`, best-candidate strip and score-over-time plots. Each field must have an authoritative source in the table above (or a reviewed extension). Evaluator activity is an overlay, not a new agent-status vocabulary. Missing data hides the optional feature or shows unknown; it never produces a synthetic best score.
+
+**Reviewed extension — the Runner's two observation projections.** The rows above name the sources, but two of them are not reachable from the bridge: the member→Run/dispatch binding lives in the per-Run controller's slot log, and evaluator records live in a private store whose root the plan does not carry. D7 therefore adds two files the **scheduler** writes inside the trial state directory, and `orchestration.peerStatus` reads back unchanged:
+
+| File | Written from | What it may contain |
+| --- | --- | --- |
+| `members.v1.json` | plan + `controller.fold` of each slot log + capture row + a bounded `git diff --numstat` of the worktree | one row per planned member: run/dispatch ids, controller terminal, worktree, bounded diff summary, usage *coverage*, per-member gaps |
+| `evaluation.v1.json` | the evaluator's own `archive_summary` document | public submission records, the frozen preselection, the declared rule, counts — **never** `claimed`, manifests, harness output or hidden scores |
+
+The bridge adds `configured` (from the recorded plan) and the source, and computes nothing else; the renderer joins a member row to its native fleet row on `dispatchId`, which is identity, not inference. Field rules:
+
+| Field | Source | Freshness | Unknown behaviour |
+| --- | --- | --- | --- |
+| Worker card state | slot-log `controller.fold` (dispatch) else controller phase | written each scheduler poll | `unknown` / "not started yet"; never `done` |
+| Liveness glyph | native fleet `liveness.verdict` when the dispatch joins | per `workerList` read | falls back to the member fact; a failed fleet read is named stale, not an exit |
+| Diff summary | live `git diff --numstat HEAD` + untracked count | each poll | `diff: null` + `diff_summary_unavailable`; a clean tree is a measured `0` |
+| Usage | capture's pre-release record | after capture | `coverage: unknown`, `tokens: null`, `final: false` — never `0` |
+| Activity | the Runner journal's own lines, bounded tail | each poll | no journal → no rail + gap; a truncated tail says so |
+| Submissions / scores | evaluator records via `archive_summary` | each poll while running, again at capture | section hidden when the plan declares no evaluator; configured-but-absent is `source: 'absent'` + gap |
+| Best candidate | the frozen selection, else the same declared rule over eligible rows | with the projection | "no eligible result yet"; a Worker's own claim is never scored |
+| Score over time | `finishedAt` × public `score`, plotted by the renderer | with the projection | nothing is plotted rather than a synthetic zero; one point is not drawn as a trend |
+
+Hidden scores are audit evidence only: the projection records `hidden.recorded` as a boolean and never the values, and no code path may reselect a candidate from them (§5.3).
 
 **M3 replaced the launch and Board sketches with captures from the real renderer** (the headless I
 run in `orca/tests/e2e/peer-composer-runs-board-ui.spec.ts`, synthetic fixture profile, no model
@@ -197,7 +219,7 @@ sketches showed are still not implemented, and the text contract above remains a
 
 ![Capture: a Run with no Board configuration](assets/peer-swarm-board-ui.png)
 
-![Concept: deferred runtime overview (still deferred to M5/D7)](assets/peer-swarm-runtime-overview-ui.png)
+![Capture: the Overview with two worker cards, the activity rail and the evaluator records](assets/peer-swarm-runtime-overview-ui.png)
 
 ### 3.6 Expected implementation touchpoints
 
@@ -321,8 +343,23 @@ and `orca/src/shared/peer-trial-compose.ts`, with its operation reference and ev
 database, a real `peerLaunch`, a supervised **stub** scheduler and a real `peerStop`. There was no
 Worker, Run, controller terminal, model call or evaluator, so **L stays NOT_RUN**, and the Board
 capture is the `board_disabled` state. Known gaps are listed in that reference: no launch-listing RPC
-(only this device's receipts), no trial→Run attribution in the catalogue, no usage display (D7/M5),
+(only this device's receipts), no trial→Run attribution in the catalogue, no usage display (added by D7/M5, below),
 per-Run stop intentionally absent, and the profile stored as a settings document rather than a path.
+
+**M5/D7 status (D-level plus the same I-level wiring run):** the **Overview** — worker cards (member,
+group/order, run/dispatch ids, worktree, bounded diff summary, usage coverage, per-member gaps, a
+terminal-header quick-jump when the native fleet row names a handle), the bounded Runner-journal
+activity rail, and the evaluator section (public submissions, best-candidate strip with the frozen
+or the declared rule, score-over-time plot, ineligible/late markers, hidden-recorded notice) — is
+implemented in `orca/src/renderer/src/components/runs/PeerOverviewPanel.tsx`,
+`lib/peer-overview-projection.ts` and the bridge's `peer-overview-projection.ts`, fed by the Runner's
+`members.v1.json` / `evaluation.v1.json` (new `swarm/peer_swarm/overview.py`). Evidence is **D**
+(component, unit and Python tests) plus one **I** run: the same headless renderer path as M3, now with
+the stub scheduler writing both projections, which is what the Overview capture above shows. That run
+still has **no Worker, Run, controller terminal, model call or evaluator service**, so the diff and
+score numbers in it are stub fixtures and **L stays NOT_RUN**. The reference and its evidence table are
+in [`orca/docs/reference/peer-launch-ui.md`](../../../orca/docs/reference/peer-launch-ui.md); the
+Runner-side projection contract is in [`peer-swarm/runner.md`](../peer-swarm/runner.md) §4.1.
 
 M1 and M2 implementation can overlap only after their M0 contracts are fixed. A CLI-only M4 smoke may precede M3, but must explicitly exclude UI acceptance; a claim of the full launch/observe path requires M3 as well. Existing plans using the old “M1.5 UI / M3 smoke / M4 pilot” numbering must map by **scope**, not silently reuse those labels.
 

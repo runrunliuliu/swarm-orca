@@ -193,7 +193,8 @@ class SchedulerTest(unittest.TestCase):
         self.bearer.write_text("token\n", encoding="utf-8")
         os.chmod(self.bearer, 0o600)
 
-    def scheduler(self, document, farm, *, native=None, plan_name="plan.json", clock=None):
+    def scheduler(self, document, farm, *, native=None, plan_name="plan.json", clock=None,
+                  evaluator=None, diff_stat=None):
         plan_path = self.work / plan_name
         plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
         os.chmod(plan_path, 0o600)
@@ -202,7 +203,8 @@ class SchedulerTest(unittest.TestCase):
             control_plane_url="http://127.0.0.1:9", bearer_file=str(self.bearer),
             archive_dir=self.archive, native=native or FakeNative(), supervisor=farm,
             provisioner=FakeProvisioner(self.work), poll_seconds=0,
-            sleep=lambda _seconds: None, clock=clock)
+            sleep=lambda _seconds: None, clock=clock, evaluator=evaluator,
+            diff_stat=diff_stat)
 
     def test_sixteen_peers_four_workers_two_controllers(self):
         farm = Farm(finish_after=5)
@@ -490,6 +492,120 @@ class SchedulerTest(unittest.TestCase):
         summary = json.loads((self.state / "captures" / "trial-summary.json")
                              .read_text(encoding="utf-8"))
         self.assertEqual([row["memberId"] for row in summary["members"]], ["peer-00"])
+
+
+class FakeEvaluator:
+    """The trusted service's `archive_summary`, in the shape the evaluator itself returns."""
+
+    def __init__(self, rows, *, direction="maximize"):
+        self.rows = rows
+        self.direction = direction
+        self.calls = []
+
+    def archive_summary(self, *, trial_id):
+        self.calls.append(trial_id)
+        return {
+            "schemaVersion": 1,
+            "trial": {"trialId": trial_id, "runId": "run-slot-00", "members": ["peer-00"],
+                      "cutoffAt": "2030-01-01T00:00:00+00:00", "baselineHash": "0" * 64,
+                      "adapter": {"name": "mls-bench", "version": 1},
+                      "configHash": "1" * 64,
+                      "registeredAt": "2026-01-01T00:00:00+00:00"},
+            "rule": {"direction": self.direction,
+                     "tieBreak": ["earliestAccepted", "candidateSha256"]},
+            "submissions": self.rows,
+            "selection": None,
+            "hidden": None,
+        }
+
+
+def evaluator_declaration():
+    return {"adapter": "mls-bench", "version": 1, "configSha256": "1" * 64}
+
+
+def submission_row(submission_id, member, score):
+    return {"submissionId": submission_id, "memberId": member, "requestId": "req-" + member,
+            "state": "finished", "acceptedAt": "2026-01-01T00:10:00+00:00",
+            "candidateSha256": "2" * 64, "manifest": [], "editReport": {},
+            "claimed": {"score": 99.0}, "outcome": "valid", "score": score, "reason": None,
+            "finishedAt": "2026-01-01T00:11:00+00:00", "eligible": True, "late": False}
+
+
+class ObservationProjectionTest(SchedulerTest):
+    """D7: the two projections the Overview reads, written by the real scheduler."""
+
+    def test_members_projection_publishes_one_honest_row_per_member(self):
+        document = plan_document(self.work, 2, max_workers=2, controller_limit=2)
+        result = self.scheduler(document, Farm(finish_after=2)).run()
+        self.assertEqual(result["state"], "archived")
+        projection = json.loads((self.state / "members.v1.json").read_text(encoding="utf-8"))
+        self.assertEqual(projection["schemaVersion"], 1)
+        self.assertEqual(projection["trialId"], "trial-16")
+        rows = projection["members"]
+        self.assertEqual([row["memberId"] for row in rows], ["peer-00", "peer-01"])
+        for index, row in enumerate(rows):
+            slot = "slot-%02d" % index
+            self.assertEqual(row["slotId"], slot)
+            self.assertEqual(row["runId"], "run-" + slot)
+            self.assertEqual(row["dispatchId"], "d-" + row["memberId"])
+            self.assertEqual(row["controllerTerminal"], "term-" + slot)
+            self.assertEqual(row["worktree"], str(self.work / "worktrees" / row["memberId"]))
+            # A clean scaffold has no changes; that is a measured 0, unlike a usage counter the
+            # capture never carried, which stays null.
+            self.assertEqual(row["diff"]["filesChanged"], 0)
+            self.assertEqual(row["usage"]["coverage"], "unknown")
+            self.assertIsNone(row["usage"]["tokens"])
+
+    def test_evaluation_projection_is_absent_when_the_plan_declares_no_evaluator(self):
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        self.scheduler(document, Farm(finish_after=2)).run()
+        self.assertFalse((self.state / "evaluation.v1.json").exists())
+
+    def test_evaluation_projection_is_published_when_the_evaluator_answers(self):
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        document["evaluator"] = evaluator_declaration()
+        evaluator = FakeEvaluator([submission_row("sub-1", "peer-00", 1.5)])
+        result = self.scheduler(document, Farm(finish_after=2), evaluator=evaluator).run()
+        self.assertEqual(result["state"], "archived")
+        # The projection is written while running and again before the summary; neither write is
+        # allowed to fail the trial.
+        self.assertIn("trial-16", evaluator.calls)
+        projection = json.loads((self.state / "evaluation.v1.json").read_text(encoding="utf-8"))
+        self.assertEqual(projection["best"]["submissionId"], "sub-1")
+        self.assertEqual(projection["counts"]["eligible"], 1)
+        self.assertNotIn("claimed", projection["submissions"][0])
+        self.assertFalse(any(gap["code"] == "evaluator_unconfigured"
+                             for gap in result["gaps"]))
+
+    def test_a_declared_evaluator_without_a_handle_is_a_gap_not_a_zero(self):
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        document["evaluator"] = evaluator_declaration()
+        result = self.scheduler(document, Farm(finish_after=2)).run()
+        self.assertTrue(any(gap["code"] == "evaluator_unconfigured"
+                            for gap in result["gaps"]))
+        self.assertFalse((self.state / "evaluation.v1.json").exists())
+
+    def test_an_unreadable_diff_is_a_gap_and_the_trial_still_archives(self):
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        plan_path = self.work / "plan.json"
+        plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
+        os.chmod(plan_path, 0o600)
+
+        def no_git(worktree):
+            raise OSError("git unavailable")
+
+        scheduler = Scheduler(
+            plan_path=plan_path, state_dir=self.state, launch_id="launch-1",
+            control_plane_url="http://127.0.0.1:9", bearer_file=str(self.bearer),
+            archive_dir=self.archive, native=FakeNative(), supervisor=Farm(finish_after=2),
+            provisioner=FakeProvisioner(self.work), poll_seconds=0,
+            sleep=lambda _seconds: None, diff_stat=no_git)
+        result = scheduler.run()
+        self.assertEqual(result["state"], "archived")
+        projection = json.loads((self.state / "members.v1.json").read_text(encoding="utf-8"))
+        self.assertIsNone(projection["members"][0]["diff"])
+        self.assertIn("diff_summary_unavailable",
+                      [gap["code"] for gap in projection["members"][0]["gaps"]])
 
 
 if __name__ == "__main__":

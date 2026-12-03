@@ -391,6 +391,278 @@ describe('peer status projection', () => {
   })
 })
 
+describe('peer overview projection', () => {
+  let h: Harness
+
+  beforeEach(() => {
+    h = harness()
+  })
+
+  const stateDirOf = () => join(h.workspace.workingDir, '.peer-trial')
+
+  const writeJson = (name: string, value: unknown) =>
+    writeFileSync(join(stateDirOf(), name), `${JSON.stringify(value)}\n`)
+
+  function memberDocument(): unknown {
+    return {
+      schemaVersion: 1,
+      kind: 'peer_trial_members',
+      trialId: 'trial-alpha',
+      planSha256: 'a'.repeat(64),
+      observedAt: '2026-01-01T00:02:00.000Z',
+      members: [
+        {
+          memberId: 'peer-1',
+          group: 'team-a',
+          order: 0,
+          slotId: 'slot-00',
+          runId: 'run-1',
+          dispatchId: 'dispatch-1',
+          dispatchState: 'started',
+          controllerTerminal: 'term-1',
+          controllerPhase: 'running',
+          worktree: '/srv/worktrees/peer-1',
+          worktreeSelector: 'path:/srv/worktrees/peer-1',
+          head: 'f'.repeat(40),
+          diffSha256: '1'.repeat(64),
+          diff: {
+            source: 'git',
+            observedAt: '2026-01-01T00:02:00.000Z',
+            filesChanged: 2,
+            trackedFiles: 2,
+            untrackedFiles: 0,
+            insertions: 12,
+            deletions: 3,
+            binaryFiles: 0,
+            files: [{ path: 'src/kernel.py', insertions: 12, deletions: 3 }],
+            truncated: false
+          },
+          usage: {
+            final: false,
+            coverage: 'unknown',
+            state: 'unavailable',
+            tokens: null,
+            source: 'worker_usage_preserve',
+            observedAt: null,
+            gaps: ['usage_source_unavailable']
+          },
+          release: null,
+          gaps: []
+        },
+        {
+          memberId: 'peer-2',
+          group: 'team-a',
+          order: 1,
+          runId: null,
+          dispatchId: null,
+          diff: null,
+          usage: null,
+          gaps: [{ code: 'worker_stop_unproven', memberId: 'peer-2' }]
+        }
+      ],
+      gaps: []
+    }
+  }
+
+  function evaluationDocument(): unknown {
+    return {
+      schemaVersion: 1,
+      kind: 'peer_trial_evaluation',
+      trialId: 'trial-alpha',
+      planSha256: 'a'.repeat(64),
+      observedAt: '2026-01-01T00:03:00.000Z',
+      adapter: { adapter: 'mls-bench', version: 1, configSha256: '1'.repeat(64) },
+      rule: { direction: 'maximize', tieBreak: ['earliestAccepted', 'candidateSha256'] },
+      submissions: [
+        {
+          submissionId: 'sub-1',
+          memberId: 'peer-1',
+          requestId: 'req-1',
+          state: 'finished',
+          acceptedAt: '2026-01-01T00:01:00.000Z',
+          finishedAt: '2026-01-01T00:01:30.000Z',
+          outcome: 'valid',
+          score: 1.5,
+          reason: null,
+          candidateSha256: '2'.repeat(64),
+          eligible: true,
+          late: false
+        }
+      ],
+      counts: { submissions: 1, finished: 1, eligible: 1 },
+      best: {
+        submissionId: 'sub-1',
+        memberId: 'peer-1',
+        score: 1.5,
+        source: 'declared_rule' as const
+      },
+      perMember: [
+        {
+          memberId: 'peer-1',
+          submissionId: 'sub-1',
+          score: 1.5,
+          acceptedAt: '2026-01-01T00:01:00.000Z',
+          finishedAt: '2026-01-01T00:01:30.000Z'
+        }
+      ],
+      selection: null,
+      hidden: { recorded: false },
+      gaps: []
+    }
+  }
+
+  function journalLine(seq: number, event: string, extra: Record<string, unknown> = {}): string {
+    return `${JSON.stringify({
+      schemaVersion: 1,
+      seq,
+      state: 'running',
+      event,
+      observedAt: '2026-01-01T00:01:00.000Z',
+      details: extra
+    })}\n`
+  }
+
+  it('reports an absent projection as a gap rather than an empty trial', async () => {
+    const launched = await runPeerLaunch(peerLaunchRequestFixture(h.workspace), h.ctx, h.seams)
+    const status = await runPeerStatus(
+      { schemaVersion: 1, launchId: launched.launchId },
+      h.ctx,
+      h.seams
+    )
+    expect(status.overview?.members).toBeNull()
+    expect(status.overview?.activity).toBeNull()
+    expect(status.overview?.evaluation).toEqual({
+      configured: false,
+      source: 'absent',
+      observedAt: null,
+      adapter: null,
+      rule: null,
+      submissions: [],
+      counts: null,
+      best: null,
+      perMember: [],
+      selection: null,
+      hidden: { recorded: false },
+      gaps: []
+    })
+    expect(status.overview?.gaps.map((gap) => gap.code)).toEqual(
+      expect.arrayContaining(['overview_unavailable', 'activity_unavailable'])
+    )
+  })
+
+  it('projects member facts, the activity tail and the evaluator records', async () => {
+    const base = peerPlanFixture()
+    const plan = {
+      ...base,
+      evaluator: { adapter: 'mls-bench', version: 1, configSha256: '1'.repeat(64) }
+    }
+    const launched = await runPeerLaunch(
+      peerLaunchRequestFixture(h.workspace, { plan, planSha256: peerTrialPlanSha256(plan) }),
+      h.ctx,
+      h.seams
+    )
+    writeJson('members.v1.json', memberDocument())
+    writeJson('evaluation.v1.json', evaluationDocument())
+    writeFileSync(
+      join(stateDirOf(), 'journal.v1.jsonl'),
+      journalLine(1, 'trial_prepared') +
+        journalLine(2, 'controller_started', { slotId: 'slot-00', terminal: 'term-1' }) +
+        journalLine(3, 'worker_started', { slotId: 'slot-00', memberId: 'peer-1' })
+    )
+    const status = await runPeerStatus(
+      { schemaVersion: 1, launchId: launched.launchId },
+      h.ctx,
+      h.seams
+    )
+    const overview = status.overview
+    expect(overview?.membersObservedAt).toBe('2026-01-01T00:02:00.000Z')
+    const first = overview?.members?.[0]
+    expect(first).toMatchObject({
+      memberId: 'peer-1',
+      runId: 'run-1',
+      dispatchId: 'dispatch-1',
+      controllerTerminal: 'term-1',
+      worktree: '/srv/worktrees/peer-1'
+    })
+    expect(first?.diff).toMatchObject({ filesChanged: 2, insertions: 12, deletions: 3 })
+    expect(first?.usage).toMatchObject({ coverage: 'unknown', tokens: null, final: false })
+    // A member the Runner has not reached keeps nulls instead of zeros.
+    expect(overview?.members?.[1]).toMatchObject({
+      memberId: 'peer-2',
+      runId: null,
+      dispatchId: null,
+      diff: null,
+      usage: null
+    })
+    expect(overview?.activity?.records.map((row) => row.event)).toEqual([
+      'trial_prepared',
+      'controller_started',
+      'worker_started'
+    ])
+    expect(overview?.activity?.records[2]).toMatchObject({
+      slotId: 'slot-00',
+      memberId: 'peer-1',
+      state: 'running'
+    })
+    expect(overview?.evaluation).toMatchObject({
+      configured: true,
+      source: 'runner_projection',
+      counts: { submissions: 1, finished: 1, eligible: 1 },
+      best: { submissionId: 'sub-1', memberId: 'peer-1', score: 1.5, source: 'declared_rule' },
+      hidden: { recorded: false }
+    })
+    expect(overview?.evaluation?.submissions[0]).not.toHaveProperty('claimed')
+  })
+
+  it('bounds the activity tail and says it truncated', async () => {
+    const launched = await runPeerLaunch(peerLaunchRequestFixture(h.workspace), h.ctx, h.seams)
+    const lines = Array.from({ length: 60 }, (_, index) => journalLine(index + 1, 'recorded'))
+    writeFileSync(join(stateDirOf(), 'journal.v1.jsonl'), lines.join(''))
+    const status = await runPeerStatus(
+      { schemaVersion: 1, launchId: launched.launchId },
+      h.ctx,
+      h.seams
+    )
+    expect(status.overview?.activity?.records).toHaveLength(50)
+    expect(status.overview?.activity?.totalRecords).toBe(60)
+    expect(status.overview?.activity?.truncated).toBe(true)
+    expect(status.overview?.activity?.records[0].seq).toBe(11)
+  })
+
+  it('treats a damaged projection as unreadable, not as an empty one', async () => {
+    const launched = await runPeerLaunch(peerLaunchRequestFixture(h.workspace), h.ctx, h.seams)
+    writeFileSync(join(stateDirOf(), 'members.v1.json'), '{"schemaVersion":1}\n')
+    const status = await runPeerStatus(
+      { schemaVersion: 1, launchId: launched.launchId },
+      h.ctx,
+      h.seams
+    )
+    expect(status.overview?.members).toBeNull()
+    expect(status.overview?.gaps.map((gap) => gap.code)).toContain('overview_unreadable')
+  })
+
+  it('reports a configured evaluator with no records as absent, never as zero', async () => {
+    const base = peerPlanFixture()
+    const plan = {
+      ...base,
+      evaluator: { adapter: 'mls-bench', version: 1, configSha256: '1'.repeat(64) }
+    }
+    const launched = await runPeerLaunch(
+      peerLaunchRequestFixture(h.workspace, { plan, planSha256: peerTrialPlanSha256(plan) }),
+      h.ctx,
+      h.seams
+    )
+    const status = await runPeerStatus(
+      { schemaVersion: 1, launchId: launched.launchId },
+      h.ctx,
+      h.seams
+    )
+    expect(status.overview?.evaluation).toMatchObject({ configured: true, source: 'absent' })
+    expect(status.overview?.evaluation?.counts).toBeNull()
+    expect(status.overview?.evaluation?.submissions).toEqual([])
+  })
+})
+
 describe('peer stop', () => {
   let h: Harness
 

@@ -25,6 +25,14 @@ export const PEER_TRIAL_STOP_FILE = 'stop.v1.json'
 export const PEER_TRIAL_LOG_FILE = 'scheduler.log'
 export const PEER_TRIAL_JOURNAL_SCHEMA_VERSION = 1
 
+/**
+ * The Runner's two observation projections (D7/M5). They are written by the scheduler that owns the
+ * facts and read back unchanged; the bridge adds `configured`/`source`/gaps, never a derived number.
+ */
+export const PEER_TRIAL_MEMBERS_FILE = 'members.v1.json'
+export const PEER_TRIAL_EVALUATION_FILE = 'evaluation.v1.json'
+export const PEER_TRIAL_OVERVIEW_SCHEMA_VERSION = 1
+
 /** A pinned input: absolute path on the execution host plus the sha256 it must still have. */
 export type PeerTrialRef = { path: string; sha256: string }
 
@@ -137,6 +145,8 @@ export type PeerTrialStatusResult = {
     }
   }
   counts: PeerTrialResolved & { source: 'plan'; observedAt: string }
+  /** The Overview projection (D7). Optional only so a D6-era payload stays parseable. */
+  overview?: PeerTrialOverview
   gaps: { code: string; detail: string }[]
 }
 
@@ -155,6 +165,135 @@ export type PeerTrialJournalRecord = {
   schemaVersion: typeof PEER_TRIAL_JOURNAL_SCHEMA_VERSION
   state: string
   observedAt?: string
+}
+
+/**
+ * One member's bounded diff summary. `null` on a row means the summary could not be read, which is a
+ * gap — a clean worktree is `filesChanged: 0`, and the two are never the same value.
+ */
+export type PeerTrialDiffSummary = {
+  source: 'git'
+  observedAt: string | null
+  filesChanged: number
+  trackedFiles: number
+  untrackedFiles: number
+  insertions: number
+  deletions: number
+  binaryFiles: number
+  files: { path: string; insertions: number | null; deletions: number | null }[]
+  truncated: boolean
+}
+
+/**
+ * Usage as the capture recorded it: pre-release, never final, and a counter it did not carry is
+ * `null`. `coverage: 'unknown'` is the reading, not `0` tokens.
+ */
+export type PeerTrialUsage = {
+  final: false
+  coverage: string
+  state: string | null
+  tokens: number | null
+  source: string
+  observedAt: string | null
+  gaps: string[]
+}
+
+export type PeerTrialOverviewGap = { code: string; detail?: string | null; memberId?: string }
+
+/** One planned member, with the Run/dispatch its controller reported and nothing inferred. */
+export type PeerTrialMemberRow = {
+  memberId: string
+  group: string
+  order: number
+  slotId: string | null
+  runId: string | null
+  dispatchId: string | null
+  dispatchState: string | null
+  controllerTerminal: string | null
+  controllerPhase: string | null
+  worktree: string | null
+  worktreeSelector: string | null
+  head: string | null
+  diffSha256: string | null
+  diff: PeerTrialDiffSummary | null
+  usage: PeerTrialUsage | null
+  release: { state?: string } | null
+  gaps: PeerTrialOverviewGap[]
+}
+
+/** One Runner journal event, as the activity rail shows it (no terminal text, no file bytes). */
+export type PeerTrialActivityRecord = {
+  seq: number
+  observedAt: string | null
+  state: string
+  event: string
+  memberId: string | null
+  slotId: string | null
+  reason: string | null
+}
+
+export type PeerTrialActivityPage = {
+  source: 'runner_journal'
+  records: PeerTrialActivityRecord[]
+  totalRecords: number
+  truncated: boolean
+}
+
+/** A public evaluation result. `claimed`/manifest/harness output are never projected. */
+export type PeerTrialSubmission = {
+  submissionId: string
+  memberId: string
+  requestId: string | null
+  state: string
+  acceptedAt: string | null
+  finishedAt: string | null
+  outcome: string | null
+  score: number | null
+  reason: string | null
+  candidateSha256: string | null
+  eligible: boolean
+  late: boolean
+}
+
+export type PeerTrialEvaluation = {
+  /** From the recorded plan: a trial without an evaluator hides the section, it does not show 0. */
+  configured: boolean
+  source: 'runner_projection' | 'absent'
+  observedAt: string | null
+  adapter: { adapter: string; version: number; configSha256: string } | null
+  rule: { direction: string; tieBreak: string[] } | null
+  submissions: PeerTrialSubmission[]
+  counts: { submissions: number; finished: number; eligible: number } | null
+  best: {
+    submissionId: string
+    memberId: string
+    score: number | null
+    source: 'frozen_selection' | 'declared_rule'
+  } | null
+  perMember: {
+    memberId: string
+    submissionId: string
+    score: number | null
+    acceptedAt: string | null
+    finishedAt: string | null
+  }[]
+  selection: { frozen: boolean; selectionHash: string | null; frozenAt: string | null } | null
+  /** Hidden material is audit evidence: a boolean, never a display score. */
+  hidden: { recorded: boolean }
+  gaps: PeerTrialOverviewGap[]
+}
+
+/**
+ * The Overview ranges over a trial's planned members. `members: null` is "no projection yet" (a
+ * reported gap); `[]` would claim a trial with no members, which the plan cannot express.
+ */
+export type PeerTrialOverview = {
+  schemaVersion: typeof PEER_TRIAL_OVERVIEW_SCHEMA_VERSION
+  members: PeerTrialMemberRow[] | null
+  membersObservedAt: string | null
+  activity: PeerTrialActivityPage | null
+  evaluation: PeerTrialEvaluation | null
+  gaps: PeerTrialOverviewGap[]
 }
 
 /**

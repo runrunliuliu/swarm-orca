@@ -18781,6 +18781,72 @@
         "tabs": "Run detail",
         "workers": "Workers"
       },
+      "hostLocal": "local execution host",
+      "hostPaired": "paired runtime {{value0}}",
+      "overview": {
+        "absent": "The Runner has not published a member projection for this trial. That is an absent projection, not a trial with no members.",
+        "activity": "Live activity",
+        "activityAbsent": "No Runner journal has answered, so there is no activity to show.",
+        "activityNone": "The journal has no records yet.",
+        "activityTruncated": "Bounded tail of {{value1}} journal records; {{value0}} shown.",
+        "adapterUnknown": "adapter not reported",
+        "best": "Best candidate",
+        "diffTruncated": "more files not shown",
+        "diffUnknown": "diff not read ({{value0}})",
+        "dispatchRef": "dispatch {{value0}}",
+        "evaluation": "Evaluation",
+        "evaluationAbsent": "no evaluation projection written yet",
+        "evaluationObserved": "observed {{value0}}",
+        "finished": "Finished",
+        "fleetStale": "Worker liveness could not be re-read: {{value0}}",
+        "gap": {
+          "controllerOwnerUnavailable": "the controller lost the identity its owner actions need",
+          "diffSummaryUnavailable": "the worktree diff could not be read for this row",
+          "slotLogUnreadable": "the controller log could not be read for this slot",
+          "workerReleaseUnproven": "release was not proven, so the resource is retained",
+          "workerStopUnproven": "the stop was not proven; the Worker may still be alive"
+        },
+        "hidden": "hidden scores recorded (audit only, never shown or used to reselect)",
+        "member": "Member",
+        "memberBest": "member best",
+        "noDispatch": "no dispatch reported",
+        "noProjection": "no member projection yet",
+        "noScores": "No finished submission carries a public score yet. Nothing is plotted rather than plotting zeros.",
+        "observed": "observed {{value0}}",
+        "outcome": "Outcome",
+        "plotCaption": "Public scores by finish time. Filled points are eligible; muted points were late or invalid.",
+        "plotLabel": "{{value0}} submissions scored; best {{value1}}, worst {{value2}}; {{value3}} is better",
+        "plotSingle": "One finished result so far; a single point is not a trend.",
+        "rule": "{{value0}} is better",
+        "ruleUnknown": "direction not reported",
+        "runRef": "run {{value0}}",
+        "score": "Score",
+        "stale": "The host did not answer ({{value0}}). This Overview is the last projection and may be stale.",
+        "state": {
+          "controllerFailed": "Controller failed",
+          "controllerPhase": "Controller {{value0}}",
+          "controllerPrepared": "Controller prepared",
+          "controllerQuiescent": "Controller quiescent",
+          "controllerRunning": "Controller running",
+          "dispatched": "Worker dispatched",
+          "notStarted": "Not started yet",
+          "ownerUnavailable": "Run owner unavailable",
+          "startFailed": "Worker start failed",
+          "stopped": "Worker stopped",
+          "unverifiable": "Worker state unverifiable"
+        },
+        "submission": "Submission",
+        "terminal": "Terminal",
+        "waiting": "Reading the trial projection…",
+        "workers": "Peer workers ({{value0}})",
+        "worktree": "worktree {{value0}}"
+      },
+      "peer": {
+        "profileNotConfigured": "No Peer launch profile is saved in Settings → Orchestration. The composer never invents a task, a grant, a budget or a deadline.",
+        "profileNotJson": "The saved Peer launch profile is not JSON.",
+        "profileNotUsable": "The saved Peer launch profile is not usable as written.",
+        "profileTooLarge": "The saved profile is larger than the {{value0}}-byte bound."
+      },
       "subtitle": "Native Run state, observed — nothing here is cached or inferred",
       "title": "Runs",
       "trial": {
@@ -18823,9 +18889,7 @@
         "openTerminal": "Terminal",
         "stale": "The host did not answer ({{value0}}). Rows below are the last reply and may be stale — a lost connection is not an exit.",
         "stopUnavailable": "Per-Run stop is unavailable: {{value0}}"
-      },
-      "hostLocal": "local execution host",
-      "hostPaired": "paired runtime {{value0}}"
+      }
     }
   },
   "dashboardPopout": {
