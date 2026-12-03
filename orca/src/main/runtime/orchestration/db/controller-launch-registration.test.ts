@@ -22,6 +22,24 @@ let db: OrchestrationDb
 afterEach(() => db.close())
 
 describe('controller launch registrations', () => {
+  it.each([undefined, 'incarnation-1'])(
+    'retires safely in a pre-controller snapshot (%s)',
+    (incarnation) => {
+      db = new OrchestrationDb(':memory:')
+      db.db.exec('DROP TABLE controller_terminal_authorizations')
+      expect(db.readControllerLaunchRegistration(PANE_KEY)).toBeNull()
+      expect(() => db.deleteControllerLaunchRegistration(PANE_KEY, incarnation)).not.toThrow()
+    }
+  )
+
+  it('does not hide other retirement database errors', () => {
+    db = new OrchestrationDb(':memory:')
+    db.db.exec(
+      'ALTER TABLE controller_terminal_authorizations RENAME COLUMN incarnation_id TO old_incarnation'
+    )
+    expect(() => db.deleteControllerLaunchRegistration(PANE_KEY, 'incarnation-1')).toThrow()
+  })
+
   it('round-trips the whole recovery tuple', () => {
     db = new OrchestrationDb(':memory:')
     db.recordControllerLaunchRegistration(registration())

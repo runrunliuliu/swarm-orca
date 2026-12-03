@@ -17,6 +17,8 @@ unfalsifiable, so only these count:
   (c)  policy:          SHARED_MAP says the radius is wider than any import scan shows
   (d)  test helper:     a changed file under `swarm/tests/` -> the test modules importing it
   (e)  path policy:     a skill bundle path pinned by name (including scripts) -> PATH_MAP
+  (f)  nested package:  `swarm/<pkg>/sub/mod.py` -> the radius of the top-level package `<pkg>`,
+                        because `imported_modules` records only the top-level import name
 
 (d) exists because a shared fixture is neither a source nor a test module: editing one selected
 nothing at all, and the command's only escape was a hand-widened run — the unrepeatable
@@ -135,6 +137,13 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     "swarm/skills/auto-evolve/": ("core.test_auto_evolve", "core.test_launch_delivery",
                                 "core.test_search_discipline_docs"),
     "swarm/tests/fixtures/launch-command/": ("core.test_launch_delivery",),
+    "swarm/docs/peer-swarm/": ("core.test_peer_evaluator_docs", "core.test_peer_evaluator",
+                              "core.test_peer_evaluator_candidate",
+                              "core.test_peer_evaluator_adapter"),
+    "swarm/examples/peer-evaluator-config.example.json": ("core.test_peer_evaluator_docs",),
+    "swarm/tests/fixtures/peer-evaluator/": ("core.test_peer_evaluator",
+                                             "core.test_peer_evaluator_candidate",
+                                             "core.test_peer_evaluator_adapter"),
     "swarm/skills/issue-retrospective/": ("core.test_issue_retrospective_report",
                                        "core.test_retrospective_index",
                                        "core.test_retrospective_automation",
@@ -312,7 +321,10 @@ def select(range_spec: str) -> tuple[dict[str, dict[str, str]], list[str], list[
         elif str(path).startswith("swarm/") and path.suffix == ".py" and name in radius.sources:
             reasons = radius.tests_for_source(name)
         elif str(path).startswith("swarm/") and path.suffix == ".py":
-            package = path.parent.name
+            # A module inside a package belongs to its *top-level* package: nested board/adapter
+            # modules under `swarm/peer_swarm/adapters/` are reached through the same tests as the
+            # package itself. `path.parent.name` answered "adapters", which is not a source.
+            package = path.parts[1] if len(path.parts) > 2 else path.stem
             reasons = radius.tests_for_source(package) if package in radius.sources else {}
         else:
             skipped.append(change)

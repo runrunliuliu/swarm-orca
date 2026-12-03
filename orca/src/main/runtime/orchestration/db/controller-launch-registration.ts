@@ -74,7 +74,7 @@ export function readControllerLaunchRegistration(
     // Why: a continuity snapshot sealed before this table existed is restored read-only and is
     // never re-migrated. "This snapshot predates controller launch" is a fact about that file, not
     // a corrupt record; the live PTY cannot have a registration in a database that never had one.
-    if (error instanceof Error && /no such table/.test(error.message)) {
+    if (isMissingControllerTable(error)) {
       return null
     }
     throw error
@@ -98,19 +98,33 @@ export function deleteControllerLaunchRegistration(
   paneKey: string,
   incarnationId?: string
 ): void {
-  if (incarnationId === undefined) {
+  try {
+    if (incarnationId === undefined) {
+      this.db
+        .prepare('DELETE FROM controller_terminal_authorizations WHERE pane_key = ?')
+        .run(paneKey)
+      return
+    }
+    // Why the incarnation: two runtimes share one database file, and retiring the old PTY must not
+    // erase the record a replacement terminal already wrote on the same pane.
     this.db
-      .prepare('DELETE FROM controller_terminal_authorizations WHERE pane_key = ?')
-      .run(paneKey)
-    return
+      .prepare(
+        'DELETE FROM controller_terminal_authorizations WHERE pane_key = ? AND incarnation_id = ?'
+      )
+      .run(paneKey, incarnationId)
+  } catch (error) {
+    // Pre-controller continuity snapshots have no registration to retire.
+    if (!isMissingControllerTable(error)) {
+      throw error
+    }
   }
-  // Why the incarnation: two runtimes share one database file, and retiring the old PTY must not
-  // erase the record a replacement terminal already wrote on the same pane.
-  this.db
-    .prepare(
-      'DELETE FROM controller_terminal_authorizations WHERE pane_key = ? AND incarnation_id = ?'
-    )
-    .run(paneKey, incarnationId)
+}
+
+function isMissingControllerTable(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    /no such table: (?:main\.)?controller_terminal_authorizations\b/.test(error.message)
+  )
 }
 
 export type ControllerLaunchRegistrationMethods = {

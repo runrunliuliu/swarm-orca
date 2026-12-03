@@ -42,6 +42,10 @@ export function buildOrchestrationRecoveryCommand(
     const recoverableArgs = recoverableOrchestrationArgs(originalArgs)
     return recoverableArgs ? [executable, ...recoverableArgs] : undefined
   }
+  const operatorCommand = operatorRecoveryArgs(executable, method, params)
+  if (operatorCommand) {
+    return operatorCommand
+  }
   const command =
     method === 'orchestration.workerStart'
       ? 'worker-start'
@@ -99,4 +103,58 @@ export function recoverableOrchestrationArgs(args: readonly string[]): string[] 
     result.push(arg)
   }
   return result
+}
+
+/** The operator fallback carries a nested scope, so the flat flag loop above cannot rebuild it. */
+function operatorRecoveryArgs(
+  executable: string,
+  method: string,
+  params: unknown
+): string[] | undefined {
+  const command =
+    method === 'orchestration.operatorStop'
+      ? 'operator-stop'
+      : method === 'orchestration.operatorRelease'
+        ? 'operator-release'
+        : undefined
+  if (
+    !command ||
+    typeof params !== 'object' ||
+    params === null ||
+    !('run' in params) ||
+    !('dispatch' in params)
+  ) {
+    return undefined
+  }
+  const { run, dispatch } = params
+  const scope = 'operatorScope' in params ? params.operatorScope : undefined
+  if (
+    typeof run !== 'string' ||
+    !run ||
+    typeof dispatch !== 'string' ||
+    !dispatch ||
+    typeof scope !== 'object' ||
+    scope === null ||
+    !('actor' in scope) ||
+    !('reason' in scope)
+  ) {
+    return undefined
+  }
+  const { actor, reason } = scope
+  if (typeof actor !== 'string' || !actor || typeof reason !== 'string' || !reason) {
+    return undefined
+  }
+  return [
+    executable,
+    'orchestration',
+    command,
+    '--run',
+    run,
+    '--dispatch',
+    dispatch,
+    '--actor',
+    actor,
+    '--reason',
+    reason
+  ]
 }

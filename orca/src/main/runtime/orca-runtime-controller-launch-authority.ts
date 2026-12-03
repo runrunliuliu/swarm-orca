@@ -1,4 +1,4 @@
-// @ts-nocheck -- mechanically split from OrcaRuntimeService; behavior is covered by AST equivalence and characterization tests.
+// @ts-nocheck -- runtime mixin accesses members declared by downstream subclasses; covered by controller launch authority tests.
 import { createHash, randomUUID } from 'node:crypto'
 import { OrcaRuntimeWithVerifyOrchestrationCompatibilityCaller } from './orca-runtime-verify-orchestration-compatibility-caller'
 import type { RuntimePtyWorktreeRecord } from './runtime-terminal-state-records'
@@ -126,19 +126,6 @@ export class OrcaRuntimeWithControllerLaunchAuthority extends OrcaRuntimeWithVer
   }
 
   /**
-   * Record the launch identity a PTY may present. A controller records no agent launch token:
-   * `launchToken`/`launchAgent` are the TUI-agent identity this pane would otherwise claim.
-   */
-  protected recordPtyLaunchIdentity(
-    pty: RuntimePtyWorktreeRecord,
-    args: { controllerLaunch: boolean; launchToken: string | undefined; launchAgent: unknown }
-  ): void {
-    pty.launchToken = args.controllerLaunch ? null : (args.launchToken ?? null)
-    pty.launchIncarnationId = !args.controllerLaunch && args.launchToken ? pty.incarnationId : null
-    pty.launchAgent = args.controllerLaunch ? null : (args.launchAgent ?? null)
-  }
-
-  /**
    * Persist the controller registration for a freshly spawned terminal.
    *
    * Called after the PTY is registered, because the recovery tuple includes the incarnation the
@@ -172,11 +159,9 @@ export class OrcaRuntimeWithControllerLaunchAuthority extends OrcaRuntimeWithVer
 
   /** Drop the registration with the terminal that owned it; a reused pane mints a fresh one. */
   protected retireControllerLaunchAuthorization(pty: RuntimePtyWorktreeRecord): void {
-    const resolved = this.controllerLaunchRegistrationsByPtyId.get(pty.ptyId)
     this.controllerLaunchRegistrationsByPtyId.delete(pty.ptyId)
-    // Only a pane that actually resolved a registration owns a row: an ordinary terminal exit must
-    // not pay a database open just to delete nothing.
-    if (!resolved || resolved.resolution.status === 'none' || !pty.paneKey || !pty.incarnationId) {
+    // A restarted runtime may receive the exit before any caller has populated its cache.
+    if (!pty.paneKey || !pty.incarnationId) {
       return
     }
     // Why the incarnation and not just the pane: a peer runtime may already have registered the

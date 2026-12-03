@@ -547,7 +547,28 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 | 列出需新增的原生依赖 issue，或用证据说明现有能力足够 | §9 | 完成（N1/N2；guardian/归档明确不需要原生包） |
 | D2–D6 接口、实施范围与 D/I/L 矩阵可据此执行 | §10 | 完成 |
 
-## 14. N1 实施状态（离线，issue #146）
+## 14. N3 实现状态（issue #148，只增补，不改本文契约）
+
+§9 的 N3 工作包已实现，冻结契约不变：
+
+| 项 | 落地值 |
+| --- | --- |
+| capability | `orchestration.operator-recovery.v1`（desktop IPC 与 headless `orcad` 同进程能力表，缺一侧不广告） |
+| RPC / CLI | `orchestration.operatorStop` / `orchestration.operatorRelease`；`orca orchestration operator-stop` / `operator-release --run --dispatch --actor --reason` |
+| 授权边界 | 必须命名一个 strict/granted Run 与该 Run 的一个 Dispatch；pinned Coordinator 仍活着时拒绝 `operator_owner_live`；claim Run 角色（Coordinator/成员）拒绝 `operator_scope_violation` |
+| 显式拒绝 | `runRetireStrict`、Board owner 动作（`boardClose`/`boardRevokeMember`）与 create/dispatch/start 一律不接受该 scope（`operator_scope_violation`）；federated dispatch 与已退休 Run 另有专门拒绝码 |
+| 证据规则 | 复用 owner 的 stop/release 实现：无 `ptyKilled` 正证据即 `unknown` 且不 settle；release 的 `retained`/`pending`/`unknown` 语义不变 |
+| 审计 | 新表 `strict_run_operator_actions`，append-only（UPDATE/DELETE 触发器拒绝）：effect 前写 `intent`（actor、reason、观察到的 owner 状态、transport class、mutation request id），effect 后写 `outcome`（完整 receipt）；只有 `intent` 无 `outcome` = 效果未知，不得删除 |
+| 测试 | D：`orca/src/main/runtime/rpc/strict-coordinator-operator-recovery.test.ts`；I：`orca/src/main/runtime/strict-run-operator-recovery.integration.test.ts`（真实 runtime + 真实 DB，controller 死亡后完成 stop 与 release，并验证第二个 Run 不受影响） |
+
+仍然**不**宣称、不由本议题交付的部分：
+
+1. 没有任何 deadline 计时器/guardian 进程；计时与 journal 仍属 D4，权限只到本路径为止。
+2. A1 #143 的 controller 失活隔离故障验收未执行（§11.2、§11.7 仍为 BLOCKED），因此"strict Run 支持无人值守 deadline 停止"的对外口径不变。
+3. Owner rebind、跨 runtime 接管、Board revoke/close 与 retire 的兜底仍未实现，也不允许用本路径代做。
+4. 本实现只有离线 D/I 证据；没有部署、重启、真实 Agent 或 live 故障注入。
+
+## 15. N1 实施状态（离线，issue #146）
 
 §2.3 的冻结契约已在 `orca/` 中实现（离线验证；原生集成与 live 核验仍 **BLOCKED**）。本条只记录
 "N1 现在落在哪些文件、哪一层证据已经成立"，不改动 §2.3 的任何契约内容。
