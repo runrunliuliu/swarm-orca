@@ -12,9 +12,21 @@ import {
   objectiveHashOf,
   type StartGrant
 } from '../../../../orchestration/start-grant-policy'
+import {
+  BOARD_CONFIG_QUOTAS,
+  boardConfigHashOf,
+  type BoardConfig
+} from '../../../../orchestration/board-config'
 
 const OBJECTIVE = 'review the parser, read only'
 const GRANT = '2f6f2b0e-3a4c-4b6f-9a9f-1f0f9c3f5d21'
+
+const BOARD_CONFIG: BoardConfig = {
+  schemaVersion: 1,
+  boardEnabled: true,
+  membershipPolicy: 'fixed_roster_v1',
+  quotas: { ...BOARD_CONFIG_QUOTAS }
+}
 
 function grant(overrides: Partial<StartGrant> = {}): StartGrant {
   const objectiveText = overrides.objectiveText ?? OBJECTIVE
@@ -184,6 +196,27 @@ describe('run create under a start grant', () => {
       error: { code: 'invalid_argument' }
     })
     expect(runCount()).toBe(0)
+  })
+
+  it('reports the Board configuration in the granted Run receipt, on the wire', async () => {
+    insertStartGrant(
+      h.db,
+      grant({ boardConfig: BOARD_CONFIG, boardConfigHash: boardConfigHashOf(BOARD_CONFIG) })
+    )
+    const created = resultOf(await create(COORD, GRANT)) as {
+      run: { boardEnabled: boolean; boardConfigHash: string | null }
+    }
+    expect(created.run.boardEnabled).toBe(true)
+    expect(created.run.boardConfigHash).toBe(boardConfigHashOf(BOARD_CONFIG))
+  })
+
+  it('reports boardEnabled: false and boardConfigHash: null for a historical grant', async () => {
+    insertStartGrant(h.db, grant())
+    const created = resultOf(await create(COORD, GRANT)) as {
+      run: { boardEnabled: boolean; boardConfigHash: string | null }
+    }
+    expect(created.run.boardEnabled).toBe(false)
+    expect(created.run.boardConfigHash).toBeNull()
   })
 
   it('leaves the plain and strict create paths untouched', async () => {

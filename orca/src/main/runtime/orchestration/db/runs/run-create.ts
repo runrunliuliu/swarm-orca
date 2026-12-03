@@ -11,6 +11,8 @@ import {
 import { OrchestrationError } from '../../orchestration-error'
 import type { OrchestrationCompatibilityCallerAuthority } from '../../../runtime-terminal-contracts'
 import { hashCanonical } from '../../../rpc/orchestration-mutation-receipt'
+import { assertBoardConfigPair, type BoardConfigPair } from '../../board-config'
+import { readRunBoardConfig, writeRunBoardConfig } from '../board/run-board-config'
 import {
   bindStartGrantToRun,
   objectiveHashOf,
@@ -37,6 +39,14 @@ export type StartGrantAdmission = {
 }
 
 /**
+ * What a grant admits: either this is an exact replay (nothing is written) or a new Run may be created
+ * under `board`, the configuration the grant approved.
+ */
+type StartGrantAdmitted =
+  | { replayed: true; run: RunRow }
+  | { replayed: false; board: BoardConfigPair | undefined }
+
+/**
  * The grant checks, in this order, before the caller's first write.
  *
  * They run inside the same `BEGIN IMMEDIATE` as the insert so that "may this grant still cover a Run"
@@ -48,7 +58,7 @@ function admitStartGrant(
   db: OrchestrationDb,
   params: CoordinatorBinding,
   admission: StartGrantAdmission
-): { replayed: true; run: RunRow } | undefined {
+): StartGrantAdmitted {
   const grant = readStartGrant(db, admission.grantId)
   if (!grant) {
     throw new OrchestrationError(
@@ -79,21 +89,39 @@ function admitStartGrant(
       { grantId: grant.grantId }
     )
   }
+  // §4.2 step 1. Neither refusal below is a downgrade: a one-sided pair, an unparseable configuration
+  // or a hash that is not the hash of its own configuration is `start_grant_board_config_invalid`.
+  // `readStartGrant` enforces the same rule while parsing the record, so a stored row usually fails
+  // there first with the same code; this is the second, independent reader for the same rule.
+  const board = assertBoardConfigPair(grant, grant.grantId)
   const bound = readStartGrantBinding(db, { grantId: grant.grantId })
   if (!bound) {
-    return undefined
+    return { replayed: false, board }
   }
   const sameCaller =
     hashCanonical(bound.boundAuthority) === hashCanonical(admission.authority)
   const existing = db.getRun(bound.runId)
-  if (sameCaller && existing) {
-    return { replayed: true, run: existing }
+  if (!sameCaller || !existing) {
+    throw new OrchestrationError(
+      'start_grant_already_bound',
+      `Start grant ${grant.grantId} already covers Run ${bound.runId}; one approval creates one Run.`,
+      { grantId: grant.grantId, runId: bound.runId }
+    )
   }
-  throw new OrchestrationError(
-    'start_grant_already_bound',
-    `Start grant ${grant.grantId} already covers Run ${bound.runId}; one approval creates one Run.`,
-    { grantId: grant.grantId, runId: bound.runId }
-  )
+  // §4.2 step 3: a replay is the same caller *and* the same Board configuration. The persisted
+  // configuration is the authority — it is immutable and it is what this Run already runs with — so a
+  // grant that spells a different one is refused instead of handing back a Run whose Board contradicts
+  // the approval being replayed. Reading it is fail-closed for the same reason: a persisted row that
+  // cannot be read is `start_grant_board_config_invalid`, never "Board off".
+  const persisted = readRunBoardConfig(db, bound.runId)
+  if ((persisted?.configHash ?? null) !== (board?.configHash ?? null)) {
+    throw new OrchestrationError(
+      'start_grant_board_config_mismatch',
+      `Start grant ${grant.grantId} approves a different Board configuration than Run ${bound.runId} was created with; a Run's configuration cannot be changed.`,
+      { grantId: grant.grantId, runId: bound.runId }
+    )
+  }
+  return { replayed: true, run: existing }
 }
 
 function insertRun(
@@ -109,15 +137,17 @@ function insertRun(
   const id = generateId('run')
   db.db.exec('BEGIN IMMEDIATE')
   let replayed: { run: RunRow } | undefined
+  let board: BoardConfigPair | undefined
   try {
     // The grant is read before the rebinding fence: an exact replay of the same create must return
     // the Run this grant already covers, and the fence would otherwise refuse it as a rebind (the
     // Coordinator is bound to that very Run).
     const existing = admission ? admitStartGrant(db, params, admission) : undefined
-    if (existing) {
-      replayed = existing
+    if (existing?.replayed) {
+      replayed = { run: existing.run }
       db.db.exec('COMMIT')
     } else {
+      board = existing?.board
       const current = db.getCurrentRunForCoordinator(coordinator)
       if (current && strictCoordinatorPolicy(db, current.id)) {
         strictCoordinatorRefusal(
@@ -153,6 +183,12 @@ function insertRun(
           runId: id,
           boundAuthority: admission.authority
         })
+      }
+      // §4.2 step 2: the approval's configuration becomes the Run's immutable one inside the same
+      // transaction that inserts the Run, so "Run exists without its configuration" is never an
+      // observable state and a later refusal rolls both rows back together.
+      if (board) {
+        writeRunBoardConfig(db, id, board.config)
       }
       db.db.exec('COMMIT')
       if (params.strictCoordinator) {

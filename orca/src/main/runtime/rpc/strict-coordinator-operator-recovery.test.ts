@@ -269,12 +269,6 @@ describe('strict Run operator stop/release', () => {
     ]
     for (const [method, params] of attempts) {
       const response = await h.call(method, { ...params, operatorScope: SCOPE })
-      if (method.startsWith('orchestration.board')) {
-        // Board owner actions have no method in this build; when D3 adds them the scope guard is
-        // what refuses the operator scope, so an unknown method is the honest current answer.
-        expect(response).toMatchObject(refused('method_not_found'))
-        continue
-      }
       expect(response).toMatchObject(refused('operator_scope_violation'))
     }
     expect(h.db.getWorkerDispatch(dispatch)?.state).not.toBe('stopped')

@@ -1,5 +1,8 @@
 import type { RpcContext } from './core'
-import { isOrchestrationMutation } from '../../../shared/orchestration-rpc-contract'
+import {
+  isBoardMemberMethod,
+  isOrchestrationMutation
+} from '../../../shared/orchestration-rpc-contract'
 import { ORCHESTRATION_CALLER_PARAM } from './orchestration-session-caller'
 import {
   hasStrictCoordinatorRuns,
@@ -10,6 +13,7 @@ import {
   assertNoStrictRawInput,
   assertStrictCoordinator,
   assertStrictRecipient,
+  dispatchLiveIdentityMatches,
   requireStrictTerminalCaller,
   strictTargetRunIds
 } from './strict-coordinator-authority'
@@ -250,6 +254,33 @@ export function assertStrictCoordinatorRequest(
           assertStrictCoordinator(ctx, runId)
         }
       }
+    }
+    return
+  }
+  // Native Board member methods (§5.1): a Worker may post/list/read the Board of its *own* Run, because
+  // the Board member predicate is the authorization (Decision D4) and there is no controller route into
+  // those methods at all. Everything else a Worker must not do stays refused here: acting on another Run,
+  // or presenting a handle whose live identity its Dispatch does not match.
+  if (isBoardMemberMethod(method) && senderRuns.length) {
+    const proof = requireStrictTerminalCaller(
+      ctx.runtime,
+      ctx.orchestrationCompatibilityEvidence,
+      declared
+    )
+    const dispatch =
+      db.getActiveDispatchForIdentity(proof.terminalHandle, proof.paneKey) ??
+      db.getLatestDispatchForTerminal(proof.terminalHandle)
+    const declaredRun = str('run')
+    if (
+      !dispatch ||
+      !dispatchLiveIdentityMatches(dispatch, proof) ||
+      !senderRuns.includes(dispatch.run_id) ||
+      (declaredRun !== undefined && declaredRun !== dispatch.run_id)
+    ) {
+      strictCoordinatorRefusal(
+        senderRuns[0]!,
+        'Worker caller does not match its Dispatch identity or the Run it named'
+      )
     }
     return
   }

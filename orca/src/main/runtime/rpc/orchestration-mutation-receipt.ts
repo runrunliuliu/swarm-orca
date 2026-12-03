@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto'
 import { isTerminalPromptMutation } from '../../../shared/orchestration-rpc-contract'
+import { isWorkerDoneSend } from './orchestration-pending-receipt'
 import { parsePaneKey } from '../../../shared/stable-pane-id'
 import type { OrcaRuntimeService } from '../orca-runtime'
 import type { OrcaSessionId } from '../../../shared/orca-session-address'
 
-export const EFFECT_FREE_WORKER_DONE_CHECKPOINT = JSON.stringify({
-  pending: { effectFree: 'worker_done' }
-})
+// Moved with the rest of the pending-receipt concern; re-exported so no importer changes.
+export { EFFECT_FREE_WORKER_DONE_CHECKPOINT } from './orchestration-pending-receipt'
 
 const REPLAY_NUDGE_KEY = '__orcaReplayNudge'
 
@@ -236,13 +236,6 @@ export function stripMutationReplayNudge(receipt: unknown): unknown {
   return result
 }
 
-export function isResumablePendingWorkerDone(
-  method: string,
-  params: unknown,
-  receipt: string | null
-): boolean {
-  return isWorkerDoneSend(method, params) && receipt === EFFECT_FREE_WORKER_DONE_CHECKPOINT
-}
 
 export function readWorkerDoneReplayNudge(
   method: string,
@@ -280,22 +273,11 @@ export function attachMutationReceipt(
   return { ...(result as Record<string, unknown>), mutation: { requestId, replayed } }
 }
 
-export function getPendingWorkerStartRecovery(
-  method: string,
-  receipt: string | null
-): { dispatchId: string } | undefined {
-  if (method !== 'orchestration.workerStart' || !receipt) {
-    return undefined
-  }
-  try {
-    const parsed = JSON.parse(receipt) as { accepted?: { dispatchId?: unknown } }
-    return typeof parsed.accepted?.dispatchId === 'string'
-      ? { dispatchId: parsed.accepted.dispatchId }
-      : undefined
-  } catch {
-    return undefined
-  }
-}
+// Re-exported (not re-defined): the pending-receipt concern owns these two now.
+export {
+  getPendingWorkerStartRecovery,
+  isResumablePendingWorkerDone
+} from './orchestration-pending-receipt'
 
 function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -314,12 +296,3 @@ function canonicalize(value: unknown): unknown {
   return result
 }
 
-function isWorkerDoneSend(method: string, params: unknown): boolean {
-  return (
-    method === 'orchestration.send' &&
-    Boolean(params) &&
-    typeof params === 'object' &&
-    !Array.isArray(params) &&
-    (params as { type?: unknown }).type === 'worker_done'
-  )
-}
