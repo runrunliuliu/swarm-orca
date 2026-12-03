@@ -780,3 +780,36 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
   `db/board/board-store.test.ts`（`INSERT OR REPLACE` 被拒且关闭状态存活、`DELETE` 被拒、七类计数器下降
   被拒、正常 close/append 仍可行）、`db/board/run-board-config.test.ts`（漂移状态改为「首次 INSERT」构造）。
   第二次独立审查的准入探针不再复现「重开后被放行」：`INSERT OR REPLACE` 现在被上述第 1 条拒绝。
+
+## 17. N2 实施状态（离线，issue #147）
+
+§8 的冻结契约已在 `orca/` 中实现（离线验证；原生 live 核验与 D4 的 Runner 语义仍 **BLOCKED**）。
+本条只记录 N2 落在哪些文件、哪一层的证据成立，不改动 §8 的任何契约内容。
+
+- 能力与接口：`orchestration.peer.v1` 作为独立 capability 广告（desktop 与 headless `orcad` 共用同一
+  runtime 实现，因此不存在只广告一侧的路径）；RPC 为 `orchestration.peerLaunch` /
+  `orchestration.peerStatus` / `orchestration.peerStop`，CLI 为 `orca orchestration peer-launch
+  --request <file>` / `peer-status --launch` / `peer-stop --launch --reason --idempotency-key`。
+  三个方法都用 `z.unknown()` 接原始参数并自行校验 envelope，因此未知 `schemaVersion` 与未知成员都返回
+  `peer_schema_unsupported`（契约点名的码），而不是 dispatcher 的通用解析错误。
+- 计划与哈希：`peer-trial-v1` 计划 schema 闭合（未知字段拒绝），`planSha256` 覆盖规范化后的计划，
+  因此键序不是计划身份的一部分；`task.promptSha256` 与截止时间必须在未来，成员 id/座位唯一，
+  `limits.maxWorkers` 不得超过计划成员数。工作目录必须存在、归档目录不得与它相同或互相包含。
+- 幂等与拒绝码：`idempotency_key` 在 `peer_trial_launches` 上唯一；同键同 hash 重放返回同 `launchId`
+  与 `effectsApplied:false`，同键不同 plan 返回 `peer_plan_hash_mismatch`，同 plan 已有未停止的
+  launch 返回 `peer_launch_exists`。N1 缺失时 `peer_controller_unsupported`，不降级裸 shell。
+- 宿主侧凭据边界：请求只带 `authorization.refs`（绝对路径 + sha256）。受监督 scheduler 的命令行、
+  control-plane URL 与 bearer **文件路径**来自执行宿主解析出的私有策略（`peerTrialScheduler` /
+  `controlPlane`），scheduler 自己读 bearer 文件；凭据形状的 env 名直接拒绝。响应只有监督类别
+  （`process-group`）、计划哈希与投影，没有 pid、argv、bearer 路径或 token。
+- 受监督启动与停止：scheduler 以独立进程组（`detached`）启动，桥只记录 pid + `/proc/<pid>/stat`
+  的启动时间与进程组；`peerStop` 只在能重新识别该身份时才向进程组发 `SIGTERM`，否则
+  `peer_stop_unavailable` 且不写任何"已停止"记录。僵尸进程按"已退出"处理（信号不能证明任何事）。
+- 状态投影：`peerStatus` 只读三类源（native bridge 记录、`/proc` 观察、Runner journal
+  `.peer-trial/journal.v1.jsonl`），每项带 `source`/`observedAt`；journal 缺失是 `unknown` + gap
+  （`runner_journal_unavailable`），scheduler 退出不等于试验结束（`scheduler_not_running`），
+  已投递 stop 但没有 journal 证据时是 `quiescence_unproven`。
+- 证据等级：D 级（`peer-plan.test.ts`、`peer-supervisor.test.ts`、`peer-methods.test.ts`、
+  `peer-cli.test.ts`）与 I 级（`peer-launch.integration.test.ts`：真实 DB + 真实 dispatcher +
+  真实子进程的启动/状态/停止/重放对账，Linux `/proc` 身份检查）已成立。L 级、真实 Python Runner
+  （D4）与部署/重启均未执行；因此"受监督 scheduler 真的能跑完一次 trial"仍不能作为结论。
