@@ -1,0 +1,252 @@
+/**
+ * Native integration half of issue #147: a real orchestration database, the real RPC dispatcher and
+ * a real supervised child process. It starts a scheduler, observes it, asks it to stop, waits for it
+ * to leave, and proves a replay of the launch and of the stop applies nothing twice.
+ *
+ * The child is a stand-in for the D4 Runner — this issue does not implement Runner scheduling — but
+ * it is a real OS process in its own process group, which is what the supervision contract is about.
+ * Deterministic refusal coverage lives in `peer-methods.test.ts`.
+ *
+ * Linux only: the identity check reads `/proc/<pid>/stat`, and a host without procfs reports
+ * `unknown` rather than pretending to know.
+ */
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { OrcaRuntimeService } from '../../../../orca-runtime'
+import { store } from '../../../../orca-runtime-test-fixtures.spec'
+import { OrchestrationDb } from '../../../../orchestration/db'
+import { RpcDispatcher } from '../../../dispatcher'
+import { ORCHESTRATION_METHODS } from '../../../methods/orchestration'
+import { orchestrationRequest, resultOf } from '../../../orchestration-session-caller-test-fixture'
+import type {
+  PeerTrialLaunchResult,
+  PeerTrialStatusResult,
+  PeerTrialStopResult
+} from '../../../../../../shared/peer-trial'
+import { peerTrialPlanSha256 } from '../../../../../../shared/peer-trial-plan-hash'
+import { peerPlanFixture, sha256Text } from './peer-bridge.test-fixture'
+
+const linuxIt = it.skipIf(process.platform !== 'linux')
+
+const SCHEDULER_SCRIPT = `
+const { writeFileSync } = require('node:fs')
+const { join } = require('node:path')
+const argv = process.argv.slice(2)
+const stateDir = argv[argv.indexOf('--state-dir') + 1]
+const launchId = argv[argv.indexOf('--launch-id') + 1]
+writeFileSync(join(stateDir, 'ready.v1.json'), JSON.stringify({ launchId }))
+process.on('SIGTERM', () => {
+  writeFileSync(join(stateDir, 'stopped.v1.json'), JSON.stringify({ launchId }))
+  process.exit(0)
+})
+setInterval(() => {}, 250)
+`
+
+type Harness = {
+  db: OrchestrationDb
+  dispatcher: RpcDispatcher
+  root: string
+  workingDir: string
+  archiveDir: string
+  stateDir: string
+  request: Record<string, unknown>
+}
+
+const cleanups: (() => void)[] = []
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) {
+    cleanup()
+  }
+})
+
+function harness(): Harness {
+  const root = mkdtempSync(join(tmpdir(), 'orca-peer-integration-'))
+  const workingDir = join(root, 'work')
+  const archiveDir = join(root, 'archive')
+  mkdirSync(workingDir)
+  mkdirSync(archiveDir)
+  const schedulerPath = join(root, 'scheduler.js')
+  writeFileSync(schedulerPath, SCHEDULER_SCRIPT)
+  const bearerFile = join(root, 'bearer')
+  writeFileSync(bearerFile, 'integration-bearer', { mode: 0o600 })
+  const policyPath = join(root, 'policy.json')
+  const policy = `${JSON.stringify({
+    schemaVersion: 1,
+    peerTrialScheduler: { command: process.execPath, args: [schedulerPath] },
+    controlPlane: { url: 'http://127.0.0.1:9', bearerFile }
+  })}\n`
+  writeFileSync(policyPath, policy)
+  const plan = peerPlanFixture()
+  const stateDir = join(workingDir, '.peer-trial')
+  const db = new OrchestrationDb(join(root, 'orchestration.db'))
+  const runtime = new OrcaRuntimeService(store)
+  runtime.setOrchestrationDb(db)
+  const dispatcher = new RpcDispatcher({ runtime, methods: ORCHESTRATION_METHODS })
+  cleanups.push(() => {
+    // Why: never leave a detached scheduler behind, even when an assertion failed first.
+    for (const row of db.db
+      .prepare("SELECT supervision_json FROM peer_trial_launches WHERE state = 'accepted'")
+      .all() as { supervision_json: string | null }[]) {
+      const supervision = row.supervision_json
+        ? (JSON.parse(row.supervision_json) as { pid?: number })
+        : {}
+      if (supervision.pid) {
+        try {
+          process.kill(-supervision.pid, 'SIGKILL')
+        } catch {
+          // already gone
+        }
+      }
+    }
+    db.close()
+  })
+  return {
+    db,
+    dispatcher,
+    root,
+    workingDir,
+    archiveDir,
+    stateDir,
+    request: {
+      schemaVersion: 1,
+      plan,
+      planSha256: peerTrialPlanSha256(plan),
+      workingDir,
+      archiveDir,
+      authorization: { refs: [{ path: policyPath, sha256: sha256Text(policy) }] },
+      idempotencyKey: 'idem-integration-0001'
+    }
+  }
+}
+
+async function waitFor<T>(
+  read: () => Promise<T>,
+  done: (value: T) => boolean,
+  timeoutMs = 5_000
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = await read()
+    if (done(value) || Date.now() > deadline) {
+      return value
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+}
+
+describe('supervised peer trial launch (native)', () => {
+  linuxIt(
+    'starts, observes, stops and reconciles one launch',
+    async () => {
+      const h = harness()
+      const launched = resultOf(
+        await h.dispatcher.dispatch(orchestrationRequest('orchestration.peerLaunch', h.request))
+      ) as unknown as PeerTrialLaunchResult
+      expect(launched.state).toBe('accepted')
+      expect(launched.effectsApplied).toBe(true)
+
+      const statusCall = () =>
+        h.dispatcher
+          .dispatch(
+            orchestrationRequest('orchestration.peerStatus', {
+              schemaVersion: 1,
+              launchId: launched.launchId
+            })
+          )
+          .then((response) => resultOf(response) as unknown as PeerTrialStatusResult)
+
+      const running = await waitFor(
+        statusCall,
+        (value) => value.projection.scheduler.state === 'running'
+      )
+      expect(running.projection.scheduler.state).toBe('running')
+      expect(running.state).toBe('unknown')
+      expect(running.gaps.map((gap) => gap.code)).toContain('runner_journal_unavailable')
+
+      const stopped = resultOf(
+        await h.dispatcher.dispatch(
+          orchestrationRequest('orchestration.peerStop', {
+            schemaVersion: 1,
+            launchId: launched.launchId,
+            reason: 'trial finished',
+            idempotencyKey: 'idem-integration-stop-1'
+          })
+        )
+      ) as unknown as PeerTrialStopResult
+      expect(stopped).toMatchObject({ state: 'stop_requested', delivery: 'sent', replayed: false })
+
+      const exited = await waitFor(
+        statusCall,
+        (value) => value.projection.scheduler.state === 'exited'
+      )
+      expect(exited.projection.scheduler.state).toBe('exited')
+      expect(exited.projection.stop.state).toBe('requested')
+      expect(exited.state).toBe('unknown')
+      expect(exited.gaps.map((gap) => gap.code)).toEqual(
+        expect.arrayContaining(['scheduler_not_running', 'quiescence_unproven'])
+      )
+
+      const replayLaunch = resultOf(
+        await h.dispatcher.dispatch(orchestrationRequest('orchestration.peerLaunch', h.request))
+      ) as unknown as PeerTrialLaunchResult
+      expect(replayLaunch.launchId).toBe(launched.launchId)
+      expect(replayLaunch.effectsApplied).toBe(false)
+
+      const replayStop = resultOf(
+        await h.dispatcher.dispatch(
+          orchestrationRequest('orchestration.peerStop', {
+            schemaVersion: 1,
+            launchId: launched.launchId,
+            reason: 'trial finished',
+            idempotencyKey: 'idem-integration-stop-1'
+          })
+        )
+      ) as unknown as PeerTrialStopResult
+      expect(replayStop.replayed).toBe(true)
+      expect(replayStop.acceptedAt).toBe(stopped.acceptedAt)
+    },
+    30_000
+  )
+
+  linuxIt(
+    'refuses a stop for a launch whose scheduler already exited',
+    async () => {
+      const h = harness()
+      const launched = resultOf(
+        await h.dispatcher.dispatch(orchestrationRequest('orchestration.peerLaunch', h.request))
+      ) as unknown as PeerTrialLaunchResult
+      const row = h.db.db
+        .prepare('SELECT supervision_json FROM peer_trial_launches WHERE launch_id = ?')
+        .get(launched.launchId) as { supervision_json: string }
+      const { pid } = JSON.parse(row.supervision_json) as { pid: number }
+      process.kill(-pid, 'SIGKILL')
+      const status = await waitFor(
+        () =>
+          h.dispatcher
+            .dispatch(
+              orchestrationRequest('orchestration.peerStatus', {
+                schemaVersion: 1,
+                launchId: launched.launchId
+              })
+            )
+            .then((response) => resultOf(response) as unknown as PeerTrialStatusResult),
+        (value) => value.projection.scheduler.state === 'exited'
+      )
+      expect(status.projection.scheduler.state).toBe('exited')
+
+      const failure = await h.dispatcher.dispatch(
+        orchestrationRequest('orchestration.peerStop', {
+          schemaVersion: 1,
+          launchId: launched.launchId,
+          reason: 'trial finished',
+          idempotencyKey: 'idem-integration-stop-2'
+        })
+      )
+      expect(failure).toMatchObject({ ok: false, error: { code: 'peer_stop_unavailable' } })
+    },
+    30_000
+  )
+})

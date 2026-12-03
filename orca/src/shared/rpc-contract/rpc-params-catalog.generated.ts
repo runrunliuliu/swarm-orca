@@ -396,6 +396,7 @@ import {
   TaskCreateParams,
   TaskListParams
 } from './orchestration-params'
+import { PeerBridgeRawParams } from './orchestration-peer-params'
 import { RequestShowParams } from './orchestration-runs-mutation-request-show-params'
 import {
   RunCreateGrantedParams,
@@ -1041,6 +1042,9 @@ export const RPC_PARAMS_BY_METHOD = {
   'orchestration.inbox': InboxParams,
   'orchestration.operatorRelease': OperatorRecoveryParams,
   'orchestration.operatorStop': OperatorRecoveryParams,
+  'orchestration.peerLaunch': PeerBridgeRawParams,
+  'orchestration.peerStatus': PeerBridgeRawParams,
+  'orchestration.peerStop': PeerBridgeRawParams,
   'orchestration.plannedRestart': PlannedRestartParams,
   'orchestration.reply': ReplyParams,
   'orchestration.requestShow': RequestShowParams,
