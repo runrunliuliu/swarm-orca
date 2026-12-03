@@ -67,7 +67,9 @@ RESERVED = (MANIFEST, REPORT, INDEX)
 # The one naming rule. A hand-invented name cannot be reverse-looked-up by anything, which is the
 # observed 7-styles-in-one-root problem; a mechanical name plus the index makes the name itself
 # non-load-bearing.
-NAME_PATTERN = re.compile(r"^issue-[1-9][0-9]*-[a-z0-9]+(?:-[a-z0-9]+)*(?:-[0-9]{8}T[0-9]{6}Z)?$")
+NAME_PATTERN = re.compile(
+    r"^(?:issue-[1-9][0-9]*-|trial-)(?:[a-z0-9]+)(?:-[a-z0-9]+)*"
+    r"(?:-[0-9]{8}T[0-9]{6}Z)?$")
 
 # Carrier B: the worktree comment value. One line, three shapes, no free text around them, so a
 # regex can check the contract and `unverified` cannot be read as `none`.
@@ -106,6 +108,17 @@ def slug(title):
 def name_for(issue, title):
     require(type(issue) is int and issue > 0, "archive_issue_invalid")
     return f"issue-{issue}-{slug(title)}"
+
+
+def name_for_trial(trial, title):
+    """One naming rule for a trial too: `trial-<trial-id>-<slug>` (M0 §7.1).
+
+    The trial id is slugged like the title because a plan's id is not restricted to a filename
+    alphabet; the index — not the directory name — is the reverse lookup, so this is a mechanical
+    restriction rather than an identity.
+    """
+    require(isinstance(trial, str) and trial.strip(), "archive_trial_invalid")
+    return f"trial-{slug(trial)}-{slug(title)}"
 
 
 def relative_target(value):
@@ -222,8 +235,10 @@ def _read_index(root):
     return rows, tail_incomplete
 
 
-def _matches(row, issue, worktree):
+def _matches(row, issue, worktree, trial=None):
     if issue is not None and row.get("issue") != issue:
+        return False
+    if trial is not None and row.get("trial") != trial:
         return False
     if worktree is not None:
         recorded = row.get("worktree")
@@ -274,7 +289,8 @@ def parse_comment(text):
     return {"state": UNVERIFIED, "reason": match.group("unverified_reason")}
 
 
-def create(root, *, issue, title, worktree, report, files=(), name=None):
+def create(root, *, issue=None, title, worktree=None, report, files=(), name=None,
+           trial=None, members=None):
     """Create `<archive root>/<name>/`, register it, and return its receipt.
 
     `report` is the delivery report text written as `report.md`. `files` is
@@ -285,11 +301,22 @@ def create(root, *, issue, title, worktree, report, files=(), name=None):
     deletes or overwrites one.
     """
     root = root_directory(root)
-    worktree = stored_worktree(worktree)
-    require(type(issue) is int and issue > 0, "archive_issue_invalid")
+    # Exactly one key: an issue-backed delivery and a trial are different archives, and a name
+    # that carried both would make the reverse lookup ambiguous.
+    require((issue is None) != (trial is None), "archive_key_invalid")
+    if issue is not None:
+        worktree = stored_worktree(worktree)
+        require(type(issue) is int and issue > 0, "archive_issue_invalid")
+    else:
+        require(isinstance(trial, str) and trial.strip(), "archive_trial_invalid")
+        worktree = stored_worktree(worktree) if worktree is not None else None
+        require(members is None or isinstance(members, (list, tuple)), "archive_members_invalid")
     require(isinstance(report, (str, bytes)) and report, "archive_report_required")
     require(isinstance(files, (list, tuple)), "archive_files_invalid")
-    base = name_for(issue, title) if name is None else name
+    if issue is not None:
+        base = name_for(issue, title) if name is None else name
+    else:
+        base = name_for_trial(trial, title) if name is None else name
     require(NAME_PATTERN.match(base or "") is not None, "archive_name_invalid")
 
     destination = root / base
@@ -326,7 +353,9 @@ def create(root, *, issue, title, worktree, report, files=(), name=None):
         "kind": "delivery_evidence_archive",
         "name": base,
         "issue": issue,
+        "trial": trial,
         "worktree": worktree,
+        "members": list(members or []),
         "created_at": now(),
         "files": rows,
         "gaps": gaps,
@@ -338,7 +367,9 @@ def create(root, *, issue, title, worktree, report, files=(), name=None):
         "kind": "archive",
         "name": base,
         "issue": issue,
+        "trial": trial,
         "worktree": worktree,
+        "members": list(members or []),
         "path": str(destination),
         "created_at": manifest["created_at"],
         "manifest_sha256": manifest_sha256,
@@ -363,34 +394,42 @@ def create(root, *, issue, title, worktree, report, files=(), name=None):
             "gap_count": len(gaps), "comment": comment_for(entry)}
 
 
-def declare_none(root, *, issue, worktree, reason):
+def declare_none(root, *, issue=None, worktree=None, trial=None, reason):
     """Record "this delivery has no evidence archive", with the reason, as a queryable value."""
     root = root_directory(root)
-    worktree = stored_worktree(worktree)
+    require((issue is None) != (trial is None), "archive_key_invalid")
+    if issue is not None:
+        worktree = stored_worktree(worktree)
+    elif worktree is not None:
+        worktree = stored_worktree(worktree)
     # The reason lives inside parentheses in the comment value, so it cannot contain them; 200
     # characters keeps one decision on one readable line.
     require(isinstance(reason, str) and 0 < len(reason) <= 200
             and not re.search(r"[()\n]", reason), "archive_none_reason_invalid")
-    require(type(issue) is int and issue > 0, "archive_issue_invalid")
+    if issue is not None:
+        require(type(issue) is int and issue > 0, "archive_issue_invalid")
+    else:
+        require(isinstance(trial, str) and trial.strip(), "archive_trial_invalid")
     entry = {"schema_version": SCHEMA_VERSION, "kind": "none", "issue": issue,
-             "worktree": worktree, "created_at": now(), "reason": reason}
+             "trial": trial, "worktree": worktree, "created_at": now(), "reason": reason}
     _append(root, entry)
     return {"ok": True, "state": NONE, "reason": reason, "comment": comment_for(entry)}
 
 
-def lookup(root, *, issue=None, worktree=None):
-    """Reverse lookup by issue number or worktree selector; never by parsing the directory name.
+def lookup(root, *, issue=None, worktree=None, trial=None):
+    """Reverse lookup by issue number, trial id or worktree selector; never by directory name.
 
     Returns the four distinct states rather than a bare path: `unknown` (nothing declared) and
     `none` (declared absent) are different facts, and `unverified` (declared, no longer matching)
     must not read as either.
     """
     root = root_directory(root)
-    require(issue is not None or worktree is not None, "archive_lookup_key_required")
+    require(issue is not None or worktree is not None or trial is not None,
+            "archive_lookup_key_required")
     if worktree is not None:
         worktree_selector(worktree)
     rows, tail_incomplete = _read_index(root)
-    matched = [row for row in rows if _matches(row, issue, worktree)]
+    matched = [row for row in rows if _matches(row, issue, worktree, trial)]
     archived, unverified, declared_none = [], [], []
     for row in matched:
         if row["kind"] == "none":

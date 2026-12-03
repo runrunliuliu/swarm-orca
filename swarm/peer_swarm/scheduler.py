@@ -1,0 +1,750 @@
+"""The trial scheduler: reservations, lazy waves, deadlines, teardown and archive.
+
+One scheduler owns one trial (the journal lock is the proof), and it owns exactly the decisions no
+Run owner may delegate: which whole team is admitted next, which controller slot exists, when the
+trial stops admitting, and in what order quiescence → usage → capture → release → archive happens.
+It performs no owner action itself; every Run-scoped effect is in `controller.py`.
+
+Frozen rules implemented here rather than described:
+
+* a team is reserved as a whole; a four-person team is never serialised through two slots;
+* controller terminals are created lazily per wave, and unreclaimed controllers are bounded by
+  `controllerCapacity`; an unverifiable controller keeps its slot;
+* a start whose answer was lost is `unknown`, keeps its worker slots, and is never replaced by a
+  second population;
+* a grant that expires while its Run is still queued is not renewed and not used;
+* the next wave is admitted only after the previous owner's capture, release, retirement and
+  terminal reclamation are recorded with evidence;
+* a restart reads the journal, the slot logs and the capture rows, so it does not reset a deadline,
+  create a second Run, or overwrite earlier failure evidence.
+
+Phases (`Journal` state): prepared → provisioning → running → stopping → quiescent → captured →
+released → archived. A failure records its reason and stays in the current state.
+"""
+
+import json
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from coordinator_io import digest, replace_json
+
+from . import archive as archive_module
+from . import capture as capture_module
+from . import plan as plan_module
+from . import summary as summary_module
+from . import usage as usage_module
+from .errors import Refusal, refuse
+from .journal import (CONTROLLER_RECLAIMED, RESERVATION_RELEASED, RESERVATION_REQUESTED,
+                      ReservationBook, open_journal, peak_workers)
+from .native import NativeOutcomeUnknown, read_bearer
+from .supervisor import write_assignment
+
+TERMINAL_PHASES = ("awaiting_release", "released", "unresolved", "failed", "owner_unavailable")
+# Events that record something the trial could not prove; folded back into the summary on restart.
+GAP_EVENTS = {
+    "provision_failed": "provision_failed",
+    "controller_start_unknown": "controller_start_unknown",
+    "controller_start_failed": "controller_start_failed",
+    "quiescence_unproven": "quiescence_unproven",
+    "release_incomplete": "release_incomplete",
+    "archive_failed": "archive_failed",
+}
+
+DEFAULT_POLL_SECONDS = 5.0
+
+
+class Scheduler:
+    def __init__(self, *, plan_path, state_dir, launch_id, control_plane_url, bearer_file,
+                 archive_dir, native, supervisor, provisioner=None, evaluator=None,
+                 usage_config=None, clock=None, sleep=None, poll_seconds=None,
+                 capture_timeout=capture_module.DEFAULT_TIMEOUT):
+        self.plan_path = Path(plan_path)
+        self.state_dir = Path(state_dir).resolve()
+        self.launch_id = launch_id
+        self.control_plane_url = control_plane_url
+        self.bearer_file = bearer_file
+        self.archive_dir = Path(archive_dir)
+        self.native = native
+        self.supervisor = supervisor
+        self.provisioner = provisioner
+        self.evaluator = evaluator
+        self.usage_config = usage_config or {}
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._sleep = sleep or time.sleep
+        self.poll_seconds = poll_seconds or DEFAULT_POLL_SECONDS
+        self.capture_timeout = capture_timeout
+        self.gaps = []
+        self._terminal_handles = {}
+        self._captures = {}
+        self._last_archive = {"state": "not_run"}
+        self._grace_deadline = None
+        self._slot_grace = {}
+
+    # -- entry -----------------------------------------------------------------------------
+
+    def run(self):
+        try:
+            document = json.loads(self.plan_path.read_bytes().decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            refuse("peer_plan_invalid", field="planFile", reason="not_json")
+        self.plan = plan_module.validate(document, now=self._clock(),
+                                        require_future_deadline=False)
+        self.plan_sha256 = plan_module.plan_hash(self.plan)
+        self.groups = plan_module.group_members(self.plan)
+        self.resolved = plan_module.resolved(self.plan)
+        self.working_dir, self.archive_dir = plan_module.resolve_directories(
+            str(self.state_dir.parent), str(self.archive_dir))
+        self.journal = open_journal(self.state_dir, plan_sha256=self.plan_sha256)
+        with self.journal.holder():
+            return self._run()
+
+    def _run(self):
+        journal = self.journal
+        if journal.state() is None or journal.state() == "prepared":
+            self._prepare(journal)
+        if journal.state() == "provisioning":
+            return self._write_summary(journal.state())
+        self.bindings = getattr(self, "bindings", {}) or self._read_bindings(journal)
+        if journal.state() == "running":
+            self._schedule(journal)
+        self._quiesce(journal)
+        if journal.state() == "quiescent":
+            self._capture(journal)
+        if journal.state() == "captured":
+            self._release(journal)
+        if journal.state() == "released":
+            self._archive(journal)
+        return self._write_summary(journal.state())
+
+    # -- preparation -----------------------------------------------------------------------
+
+    def _prepare(self, journal):
+        if journal.state() is None:
+            journal.append(state="prepared", event="trial_prepared",
+                           details=dict(self._plan_details(),
+                                        controlPlane=self._control_plane()))
+        if journal.state() == "prepared":
+            journal.transition("provisioning", event="provisioning_started",
+                               details={"planSha256": self.plan_sha256})
+        if journal.state() == "provisioning":
+            binding, gap = capture_module.call_bounded(self._provision, self.capture_timeout)
+            if gap is not None or binding is None:
+                self.gaps.append(dict(gap or {"code": "provision_failed"},
+                                      code="provision_failed"))
+                journal.append(state="provisioning", event="provision_failed",
+                               details={"gap": gap or {"code": "provision_failed"}})
+                return
+            journal.transition("running", event="provisioned",
+                               details={"worktrees": binding["worktrees"],
+                                        "manifestSha256": binding["manifest"]["sha256"]})
+        self.bindings = self._read_bindings(journal)
+
+    def _plan_details(self):
+        return {
+            "launchId": self.launch_id,
+            "planSha256": self.plan_sha256,
+            "resolved": self.resolved,
+            "trialId": self.plan["trialId"],
+            "workingDir": str(self.working_dir),
+            "archiveDir": str(self.archive_dir),
+            "slots": [{"slotId": self._slot_id(index), "group": group["group"],
+                       "members": [member["memberId"] for member in group["members"]]}
+                      for index, group in enumerate(self.groups)],
+        }
+
+    def _provision(self):
+        if self.provisioner is None:
+            refuse("peer_provision_unavailable", reason="no_provisioner_configured")
+        self.provisioner.verify_baseline(self.plan["baseline"]["baseSha"],
+                                         self.plan["baseline"]["scaffoldSha"])
+        return self.provisioner.provision(self.plan["members"],
+                                          scaffold_sha=self.plan["baseline"]["scaffoldSha"])
+
+    def _read_bindings(self, journal):
+        for record in reversed(journal.records()):
+            if record.get("event") == "provisioned":
+                return {row["memberId"]: row
+                        for row in (record.get("details") or {}).get("worktrees", [])}
+        return {}
+
+    def _control_plane(self):
+        if not isinstance(self.control_plane_url, str) or "://" not in self.control_plane_url:
+            refuse("peer_control_plane_invalid", reason="absolute_url_required")
+        # Only a fingerprint is recorded. The Runner's native calls are the version-matched CLI on
+        # the execution host; a direct bearer transport is documented as a D4 gap, and the bearer
+        # is never echoed, copied into an environment or written to the journal.
+        return {"url": self.control_plane_url, "bearer": read_bearer(self.bearer_file)}
+
+    # -- scheduling and per-wave teardown --------------------------------------------------
+
+    @staticmethod
+    def _slot_id(index):
+        return "slot-%02d" % index
+
+    def _slots(self, journal):
+        for record in journal.records():
+            if record.get("event") == "trial_prepared":
+                return (record.get("details") or {}).get("slots", [])
+        return self._plan_details()["slots"]
+
+    def _started_slots(self, journal):
+        started = {}
+        for record in journal.records():
+            details = record.get("details") or {}
+            event = record.get("event")
+            if event == "controller_started":
+                started[details.get("slotId")] = details
+                if details.get("terminal"):
+                    self._terminal_handles[details.get("slotId")] = details["terminal"]
+            elif event in ("group_skipped", "group_not_started"):
+                started.setdefault(details.get("slotId"), "skipped")
+        return started
+
+    def _torn_down(self, journal):
+        return {record.get("details", {}).get("slotId")
+                for record in journal.records()
+                if record.get("event") == "group_torn_down"}
+
+    def _schedule(self, journal):
+        while journal.state() == "running":
+            started = self._started_slots(journal)
+            torn = self._torn_down(journal)
+            for slot in self._slots(journal):
+                marker = started.get(slot["slotId"])
+                if marker in (None, "skipped") or slot["slotId"] in torn:
+                    continue
+                observation = self.supervisor.observe(slot["slotId"])
+                if observation.get("phase") in TERMINAL_PHASES:
+                    self._teardown_slot(journal, slot, observation)
+            started = self._started_slots(journal)
+            torn = self._torn_down(journal)
+            if all(started.get(slot["slotId"]) in ("skipped",) or slot["slotId"] in torn
+                   for slot in self._slots(journal)):
+                return
+            now = self._clock()
+            self._expire_watchdogs(journal, started, torn, now)
+            started = self._started_slots(journal)
+            torn = self._torn_down(journal)
+            if all(started.get(slot["slotId"]) == "skipped" or slot["slotId"] in torn
+                   for slot in self._slots(journal)):
+                return
+            stop = self._stop_marker()
+            if stop is not None or now >= self._deadline():
+                self._begin_cutoff(journal, stop)
+                self._sleep(self.poll_seconds)
+                continue
+            next_slot = self._next_slot(journal, started)
+            if next_slot is None or not self._fits(ReservationBook(journal.records()), next_slot):
+                self._sleep(self.poll_seconds)
+                continue
+            grant = plan_module.read_grant_ref(self._grant_ref(next_slot["group"]))
+            shown = self.native.grant_show(grant["grantId"])
+            if not (shown.get("state") or {}).get("valid"):
+                # Queued grant expired or revoked: not renewed, not used. No terminal was created
+                # under it, so this skip costs no slot.
+                journal.append(state="running", event="group_skipped",
+                               details={"slotId": next_slot["slotId"],
+                                        "reason": "grant_unavailable",
+                                        "grantId": grant["grantId"]})
+                continue
+            self._start_slot(journal, next_slot)
+            self._sleep(self.poll_seconds)
+
+    def _begin_cutoff(self, journal, stop):
+        reason = (stop or {}).get("reason") or "trial_deadline"
+        started = self._started_slots(journal)
+        for slot in self._slots(journal):
+            if slot["slotId"] not in started:
+                journal.append(state="running", event="group_not_started",
+                               details={"slotId": slot["slotId"], "reason": reason})
+        for slot in self._slots(journal):
+            if started.get(slot["slotId"]) in (None, "skipped"):
+                continue
+            if not self._cutoff_sent(journal, slot["slotId"]):
+                self.supervisor.request_cutoff(slot["slotId"], reason=reason)
+                journal.append(state="running", event="cutoff_requested",
+                               details={"slotId": slot["slotId"], "reason": reason})
+        if self._grace_deadline is None:
+            self._grace_deadline = self._clock() + timedelta(
+                milliseconds=self.plan["limits"]["stopGraceMs"]
+                + self.plan["limits"]["evaluatorDrainMs"])
+
+    def _expire_watchdogs(self, journal, started, torn, now):
+        """Bound a controller that stopped reporting without a stop request.
+
+        The watchdog is derived from the recorded `controller_started` time, not from "now", so a
+        restart does not extend it. Expiry requests the same cutoff intent a deadline would; when
+        the grace window passes without quiescence the group is marked unresolved and its
+        reservation is **kept** — capacity is not recovered by forgetting it.
+        """
+        for slot in self._slots(journal):
+            marker = started.get(slot["slotId"])
+            if marker in (None, "skipped") or slot["slotId"] in torn:
+                continue
+            started_at = marker.get("startedAt") if isinstance(marker, dict) else None
+            if not started_at:
+                continue
+            limit = self._watchdog_at(started_at)
+            if now < limit:
+                continue
+            if not self._cutoff_sent(journal, slot["slotId"]):
+                self.supervisor.request_cutoff(slot["slotId"], reason="watchdog")
+                journal.append(state="running", event="cutoff_requested",
+                               details={"slotId": slot["slotId"], "reason": "watchdog"})
+            grace = self._slot_grace.setdefault(slot["slotId"], now + self._grace_window())
+            if now > grace:
+                self.gaps.append({"code": "group_watchdog_expired",
+                                  "slotId": slot["slotId"]})
+                journal.append(state="running", event="release_incomplete",
+                               details={"slotId": slot["slotId"],
+                                        "reason": "group_watchdog_expired"})
+                journal.append(state="running", event="group_torn_down",
+                               details={"slotId": slot["slotId"], "reason": "unresolved"})
+
+    def _watchdog_at(self, started_at):
+        return (datetime.fromisoformat(started_at)
+                + timedelta(milliseconds=self.plan["limits"]["startupTimeoutMs"]
+                            + self.plan["limits"]["perWorkerDurationMs"])
+                + self._grace_window())
+
+    def _grace_window(self):
+        return timedelta(milliseconds=self.plan["limits"]["stopGraceMs"]
+                         + self.plan["limits"]["evaluatorDrainMs"])
+
+    def _fits(self, book, slot):
+        return (book.worker_slots_used() + len(slot["members"]) <= self.resolved["workerLimit"]
+                and book.controller_slots_used() < self.resolved["controllerCapacity"])
+
+    def _next_slot(self, journal, started):
+        for slot in self._slots(journal):
+            if slot["slotId"] not in started:
+                return slot
+        return None
+
+    def _start_slot(self, journal, slot):
+        journal.append(state="running", event=RESERVATION_REQUESTED,
+                       details={"reservationId": slot["slotId"],
+                                "members": slot["members"], "controllerSlot": True,
+                                "group": slot["group"]})
+        assignment = self._assignment(slot)
+        try:
+            path = write_assignment(assignment)
+            result = self.supervisor.start(
+                assignment=assignment, assignment_path=path,
+                worktree_selector=self._controller_worktree(slot),
+                title="%s/%s" % (self.plan["trialId"], slot["group"]))
+        except NativeOutcomeUnknown as unknown:
+            # The terminal may exist. The reservation stays, so the slot and the controller
+            # capacity stay occupied until a positive reconcile says otherwise.
+            journal.append(state="running", event="controller_start_unknown",
+                           details={"slotId": slot["slotId"], "reason": unknown.code,
+                                    "reservationKept": True})
+            self.gaps.append({"code": "controller_start_unknown",
+                              "slotId": slot["slotId"]})
+            return
+        except Refusal as refusal:
+            journal.append(state="running", event="controller_start_failed",
+                           details={"slotId": slot["slotId"], "code": refusal.code})
+            self.gaps.append({"code": "controller_start_failed",
+                              "slotId": slot["slotId"], "detail": refusal.code})
+            # A refusal happens before a terminal exists, so nothing can be running: that is
+            # positive evidence, and only this case releases the reservation.
+            self._release_reservation(journal, slot["slotId"],
+                                      evidence={"controllerTerminal": "absent",
+                                                "run": "not_created",
+                                                "reason": refusal.code})
+            journal.append(state="running", event="group_torn_down",
+                           details={"slotId": slot["slotId"], "reason": "start_failed"})
+            return
+        journal.append(state="running", event="controller_started",
+                       details={"slotId": slot["slotId"], **result})
+        if result.get("terminal"):
+            self._terminal_handles[slot["slotId"]] = result["terminal"]
+
+    def _assignment(self, slot):
+        members = []
+        for member in self._group(slot["group"])["members"]:
+            binding = self.bindings.get(member["memberId"]) or {}
+            if not binding:
+                refuse("peer_provision_missing", memberId=member["memberId"])
+            members.append({"memberId": member["memberId"], "order": member["order"],
+                            "worktree": binding["path"], "selector": binding["selector"]})
+        return {
+            "schemaVersion": 1,
+            "slotId": slot["slotId"],
+            "trialId": self.plan["trialId"],
+            "planSha256": self.plan_sha256,
+            "planFile": str(self.plan_path),
+            "group": slot["group"],
+            "members": members,
+            "workingDir": str(self.working_dir),
+            "archiveDir": str(self.archive_dir),
+            "stateDir": str(self.state_dir),
+            "slotDir": str(self.state_dir / "slots" / slot["slotId"]),
+            "board": {"enabled": bool(self.plan["board"]["enabled"])},
+            "createdAt": self._clock().isoformat(),
+        }
+
+    def _controller_worktree(self, slot):
+        for member in self._group(slot["group"])["members"]:
+            binding = self.bindings.get(member["memberId"])
+            if binding:
+                return binding["selector"]
+        refuse("peer_provision_missing", group=slot["group"])
+
+    def _group(self, name):
+        for group in self.groups:
+            if group["group"] == name:
+                return group
+        refuse("peer_assignment_invalid", group=name)
+
+    def _grant_ref(self, group_name):
+        return self._group(group_name)["grantRef"]
+
+    def _deadline(self):
+        return datetime.fromisoformat(self.plan["limits"]["trialDeadlineAt"])
+
+    def _stop_marker(self):
+        path = self.state_dir / "stop.v1.json"
+        if not path.is_file():
+            return None
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"reason": "unreadable_stop_marker"}
+
+    def _cutoff_sent(self, journal, slot_id):
+        return any(record.get("event") == "cutoff_requested"
+                   and (record.get("details") or {}).get("slotId") == slot_id
+                   for record in journal.records())
+
+    # -- one wave's teardown ---------------------------------------------------------------
+
+    def _teardown_slot(self, journal, slot, observation):
+        capture = self._capture_slot(journal, slot, observation)
+        self.supervisor.request_release(slot["slotId"])
+        released, gap = self._await_release(slot)
+        if gap is not None:
+            # `_await_release` already waited the full grace window. The group is done for
+            # scheduling purposes, its evidence stays a gap, and its reservation is kept: an
+            # unverifiable owner still occupies its slot.
+            self.gaps.append(dict(gap, slotId=slot["slotId"]))
+            journal.append(state="running", event="release_incomplete",
+                           details={"slotId": slot["slotId"], "reason": gap["code"]})
+            journal.append(state="running", event="group_torn_down",
+                           details={"slotId": slot["slotId"], "reason": "unresolved"})
+            return
+        terminal = self._terminal_handles.get(slot["slotId"])
+        reclaim, gap = capture_module.call_bounded(
+            lambda: self.supervisor.reclaim(slot["slotId"], terminal=terminal),
+            self.capture_timeout)
+        if gap is not None or reclaim is None:
+            self.gaps.append(dict(gap or {"code": "controller_reclaim_failed"},
+                                  slotId=slot["slotId"]))
+            journal.append(state="running", event="release_incomplete",
+                           details={"slotId": slot["slotId"],
+                                    "reason": "controller_reclaim_unproven"})
+            return
+        journal.append(state="running", event=CONTROLLER_RECLAIMED,
+                       details={"reservationId": slot["slotId"], "evidence": reclaim})
+        self._release_reservation(journal, slot["slotId"], evidence={
+            "capture": capture["manifestSha256"],
+            "released": sorted((released or {}).get("released") or {}),
+            "controllerReclaimed": reclaim.get("ptyKilled") is True,
+        })
+        journal.append(state="running", event="group_torn_down",
+                       details={"slotId": slot["slotId"]})
+
+    def _await_release(self, slot):
+        deadline = self._clock() + self._grace_window()
+        while True:
+            # Ask once before checking the clock: a zero grace window still means "ask now", not
+            # "give up without looking".
+            observation = self.supervisor.observe(slot["slotId"])
+            if observation.get("phase") in ("released", "unresolved"):
+                return observation, None
+            if self._clock() >= deadline:
+                return None, {"code": "release_unproven",
+                              "detail": "the controller did not report a release inside "
+                                        "the grace window"}
+            self._sleep(self.poll_seconds)
+
+    def _release_reservation(self, journal, slot_id, *, evidence):
+        ReservationBook(journal.records()).release(slot_id, evidence=evidence)
+        journal.append(state=journal.state(), event=RESERVATION_RELEASED,
+                       details={"reservationId": slot_id, "evidence": evidence})
+
+    # -- capture ---------------------------------------------------------------------------
+
+    def _capture_slot(self, journal, slot, observation=None):
+        if slot["slotId"] in self._captures:
+            return self._captures[slot["slotId"]]
+        directory = self.state_dir / "captures" / slot["slotId"]
+        row_path = directory / "capture-row.json"
+        if row_path.is_file():
+            row = json.loads(row_path.read_text(encoding="utf-8"))
+            self._captures[slot["slotId"]] = row
+            return row
+        observation = observation or self.supervisor.observe(slot["slotId"])
+        assignment = self._assignment(slot)
+        files = {}
+        usage_rows = {}
+        members = []
+        for member in assignment["members"]:
+            member_id = member["memberId"]
+            dispatch = (observation.get("members") or {}).get(member_id) or {}
+            evidence, gap = capture_module.call_bounded(
+                lambda member=member: capture_module.git_evidence(member["worktree"]),
+                self.capture_timeout)
+            if gap is not None:
+                self.gaps.append(dict(gap, code="code_capture_failed", memberId=member_id))
+                evidence = None
+            else:
+                files["git/%s/diff.patch" % member_id] = evidence["diff"]
+                files["git/%s/head.txt" % member_id] = evidence["head"] + "\n"
+                files["git/%s/status.txt" % member_id] = evidence["status"]
+                files["git/%s/untracked.json" % member_id] = \
+                    capture_module.json_bytes(evidence["untracked"])
+            usage = usage_module.capture_pre_release(
+                run_id=observation.get("runId") or "",
+                dispatch_id=dispatch.get("dispatchId") or "",
+                output_path=directory / ("usage/%s.json" % member_id),
+                config=self.usage_config, timeout=self.capture_timeout)
+            usage_rows[member_id] = usage
+            files["usage/%s.json" % member_id] = capture_module.json_bytes(usage)
+            members.append({"memberId": member_id, "runId": observation.get("runId"),
+                            "dispatchId": dispatch.get("dispatchId"),
+                            "dispatchState": dispatch.get("state"),
+                            "worktree": member["worktree"], "evidence": evidence})
+        board = None
+        if self.plan["board"]["enabled"] and observation.get("runId"):
+            board = capture_module.board_export(self.native, observation["runId"],
+                                                timeout=self.capture_timeout)
+            files["board/export.json"] = capture_module.json_bytes(board)
+            for gap in board["gaps"]:
+                self.gaps.append(dict(gap, slotId=slot["slotId"]))
+        evaluator, gap = capture_module.evaluator_summary(
+            self.evaluator, self.plan["trialId"], timeout=self.capture_timeout)
+        if gap is not None:
+            self.gaps.append(dict(gap, code="evaluator_capture_failed"))
+        elif evaluator is not None:
+            files["evaluator/summary.json"] = capture_module.json_bytes(evaluator)
+        manifest = capture_module.write_bundle(directory, files)
+        row = {"slot": slot, "manifest": manifest,
+               "manifestSha256": digest(capture_module.json_bytes(manifest)),
+               "members": members, "usage": usage_rows, "board": board,
+               "evaluator": evaluator, "directory": str(directory)}
+        replace_json(row_path, row)
+        self._captures[slot["slotId"]] = row
+        return row
+
+    def _capture(self, journal):
+        """State-level transition; every wave's capture already happened during scheduling."""
+        started = self._started_slots(journal)
+        for slot in self._slots(journal):
+            if started.get(slot["slotId"]) in (None, "skipped"):
+                continue
+            if slot["slotId"] not in self._captures:
+                self._capture_slot(journal, slot)
+        journal.transition("captured", event="capture_complete",
+                           details={"captures": {slot: row["manifestSha256"]
+                                                 for slot, row in self._captures.items()}})
+
+    def _quiesce(self, journal):
+        if journal.state() == "running":
+            journal.transition("stopping", event="trial_stopping",
+                               details={"reason": "schedule_complete"})
+        if journal.state() == "stopping":
+            unresolved = [slot["slotId"] for slot in self._slots(journal)
+                          if self._started_slots(journal).get(slot["slotId"])
+                          not in (None, "skipped")
+                          and slot["slotId"] not in self._torn_down(journal)]
+            if unresolved:
+                self.gaps.append({"code": "quiescence_unproven", "slots": sorted(unresolved)})
+                journal.append(state="stopping", event="quiescence_unproven",
+                               details={"slots": sorted(unresolved)})
+            journal.transition("quiescent", event="quiescent",
+                               details={"gapCount": len(self.gaps)})
+
+    # -- release of anything a restart left behind -----------------------------------------
+
+    def _release(self, journal):
+        """Nothing normally remains; a restart can still find a capture without a release."""
+        started = self._started_slots(journal)
+        torn = self._torn_down(journal)
+        failures = []
+        for slot in self._slots(journal):
+            if started.get(slot["slotId"]) in (None, "skipped"):
+                continue
+            if slot["slotId"] in torn:
+                continue
+            self.supervisor.request_release(slot["slotId"])
+            observation, gap = self._await_release(slot)
+            if gap is not None:
+                failures.append(slot["slotId"])
+                self.gaps.append(dict(gap, slotId=slot["slotId"]))
+                continue
+            terminal = self._terminal_handles.get(slot["slotId"])
+            reclaim, gap = capture_module.call_bounded(
+                lambda slot=slot, terminal=terminal: self.supervisor.reclaim(
+                    slot["slotId"], terminal=terminal), self.capture_timeout)
+            if gap is not None or reclaim is None:
+                failures.append(slot["slotId"])
+                self.gaps.append(dict(gap or {"code": "controller_reclaim_failed"},
+                                      slotId=slot["slotId"]))
+                continue
+            journal.append(state="captured", event=CONTROLLER_RECLAIMED,
+                           details={"reservationId": slot["slotId"], "evidence": reclaim})
+            self._release_reservation(journal, slot["slotId"], evidence={
+                "released": sorted((observation or {}).get("released") or {}),
+                "controllerReclaimed": reclaim.get("ptyKilled") is True})
+        if failures:
+            journal.append(state="captured", event="release_incomplete",
+                           details={"slots": failures})
+            return
+        journal.transition("released", event="release_complete",
+                           details={"gapCount": len(self.gaps)})
+
+    # -- archive ---------------------------------------------------------------------------
+
+    def _archive(self, journal):
+        capture_dir = self.state_dir / "captures"
+        capture_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        active = sorted(ReservationBook(journal.records()).active())
+        if active:
+            # Copying evidence is fine, but calling the trial archived while a controller or its
+            # Workers may still exist would be a completion claim this Runner cannot make.
+            self.gaps.append({"code": "unreleased_reservation", "slots": active})
+        summary_path = capture_dir / "trial-summary.json"
+        if summary_path.is_file():
+            # A retry archives the capture it already took; regenerating the summary would change
+            # the bytes and turn the retry into a different archive.
+            document = json.loads(summary_path.read_text(encoding="utf-8"))
+        else:
+            document = self._summary_document(journal)
+            summary_module.write(summary_path, document)
+        try:
+            receipt = archive_module.archive_capture(
+                self.archive_dir, trial_id=self.plan["trialId"],
+                title="peer trial %s" % self.plan["trialId"],
+                report=summary_module.report(document), capture_dir=capture_dir,
+                members=[row["memberId"] for row in document["members"]])
+        except ValueError as error:  # `Refusal` and delivery_archive's code-only ValueError
+            code = getattr(error, "code", None) or str(error)
+            self._last_archive = {"state": "failed", "detail": code}
+            self.gaps.append({"code": "archive_failed", "detail": code})
+            journal.append(state="released", event="archive_failed", details={"code": code})
+            return
+        self._last_archive = {"state": receipt["state"], "path": receipt["path"],
+                              "name": receipt["name"], "retry": receipt.get("retry")}
+        if active:
+            journal.append(state="released", event="archive_held_unreleased",
+                           details={"slots": active, "archive": self._last_archive})
+            return
+        journal.transition("archived", event="archived", details=self._last_archive)
+
+    # -- summary ---------------------------------------------------------------------------
+
+    def _summary_document(self, journal):
+        records = journal.records()
+        started = self._started_slots(journal)
+        rows = []
+        usage_by_member = {}
+        for slot in self._slots(journal):
+            if started.get(slot["slotId"]) in (None, "skipped"):
+                for member_id in slot["members"]:
+                    usage_by_member[member_id] = {
+                        "final": False, "coverage": "unknown", "receipt": None,
+                        "gaps": ["member_not_started"]}
+                    rows.append(summary_module.member_row(
+                        member=self._member(member_id),
+                        binding=self.bindings.get(member_id) or {}, run_id=None,
+                        controller_terminal=None, dispatch={},
+                        usage=usage_by_member[member_id], release={"state": "none"},
+                        evidence=None, gaps=["member_not_started"]))
+                continue
+            capture_row = self._captures.get(slot["slotId"]) or {}
+            observation = self.supervisor.observe(slot["slotId"])
+            for member in capture_row.get("members", []):
+                member_id = member["memberId"]
+                usage = (capture_row.get("usage") or {}).get(member_id) or {}
+                usage_by_member[member_id] = usage
+                rows.append(summary_module.member_row(
+                    member=self._member(member_id),
+                    binding=self.bindings.get(member_id) or {},
+                    run_id=member.get("runId"),
+                    controller_terminal=self._terminal_handles.get(slot["slotId"]),
+                    dispatch={"dispatchId": member.get("dispatchId"),
+                              "state": member.get("dispatchState")},
+                    usage=usage,
+                    release=(observation.get("released") or {}).get(member_id)
+                    or {"state": "unknown"},
+                    evidence=member.get("evidence"), gaps=[]))
+        book = ReservationBook(records)
+        peak, peak_controllers = peak_workers(records)
+        gaps = list(self.gaps) + self._journal_gaps(records)
+        return summary_module.build(
+            plan=self.plan, plan_sha256=self.plan_sha256, launch_id=self.launch_id,
+            state=journal.state(), resolved=self.resolved,
+            started_at=(records[0].get("observedAt") if records else None),
+            finished_at=self._clock().isoformat(), working_dir=self.working_dir,
+            archive_dir=self.archive_dir,
+            control_plane={"url": self.control_plane_url,
+                           "bearerSha256": self._control_fingerprint(records)},
+            members=rows,
+            reservations={"peakWorkers": peak, "peakControllers": peak_controllers,
+                          "workerSlotsUsed": book.worker_slots_used(),
+                          "controllerSlotsUsed": book.controller_slots_used(),
+                          "active": sorted(book.active())},
+            usage=usage_module.summary(usage_by_member),
+            evaluator=next((row.get("evaluator") for row in self._captures.values()
+                            if row.get("evaluator") is not None), None),
+            board={"enabled": bool(self.plan["board"]["enabled"]),
+                   "export": next((row.get("board") for row in self._captures.values()
+                                   if row.get("board")), None)},
+            gaps=gaps,
+            selection={"direction": self.plan["selection"]["direction"],
+                       "tieBreak": list(self.plan["selection"]["tieBreak"])},
+            # The summary is captured *into* the archive, so it cannot contain the archive's own
+            # verdict without a second write that would change the captured bytes. The verdict is
+            # the journal's `archived` record and the delivery index entry.
+            archive={"state": "pending",
+                     "note": "archive verdict is in the trial journal and the archive index"})
+
+    def _journal_gaps(self, records):
+        gaps = []
+        for record in records:
+            code = GAP_EVENTS.get(record.get("event"))
+            if code:
+                details = record.get("details") or {}
+                gaps.append({"code": code, "observedAt": record.get("observedAt"),
+                             "slotId": details.get("slotId"),
+                             "detail": details.get("code") or details.get("reason")})
+        return gaps
+
+    def _control_fingerprint(self, records):
+        for record in records:
+            control = (record.get("details") or {}).get("controlPlane") or {}
+            bearer = control.get("bearer") or {}
+            if bearer.get("sha256"):
+                return bearer["sha256"]
+        return None
+
+    def _member(self, member_id):
+        for member in self.plan["members"]:
+            if member["memberId"] == member_id:
+                return member
+        refuse("peer_plan_invalid", field="members", reason="unknown_member",
+               memberId=member_id)
+
+    def _write_summary(self, state):
+        archive = self._last_archive
+        if state == "archived" and archive.get("state") == "not_run":
+            for record in reversed(self.journal.records()):
+                if record.get("event") == "archived":
+                    archive = record.get("details") or archive
+                    break
+        return {"launchId": self.launch_id, "state": state,
+                "trialId": self.plan["trialId"], "planSha256": self.plan_sha256,
+                "gaps": list(self.gaps), "archive": archive}
