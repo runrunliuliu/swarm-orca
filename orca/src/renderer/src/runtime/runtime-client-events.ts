@@ -80,18 +80,26 @@ function handleRuntimeClientEventResponse(
   }
 }
 
-function isRuntimeClientEvent(
-  message: RuntimeClientEventStreamMessage
-): message is RuntimeClientEvent {
+/**
+ * The client-event arm set. Exported so its forward-compatibility property is pinned by a test: a type
+ * this build does not know is *dropped*, never surfaced as an error, which is what lets a newer host
+ * start publishing a new event (e.g. `orchestration.board.updated`) to an older client.
+ */
+export function isRuntimeClientEvent(message: unknown): message is RuntimeClientEvent {
+  if (typeof message !== 'object' || message === null) {
+    return false
+  }
+  const type: unknown = Reflect.get(message, 'type')
   return (
-    message.type === 'reposChanged' ||
-    message.type === 'worktreesChanged' ||
-    message.type === 'nativeChatLaunchDraftResolved' ||
-    message.type === 'terminalSideEffects' ||
-    message.type === 'sshStateChanged' ||
-    message.type === 'automationsChanged' ||
-    message.type === 'linearLinkedIssueUpdated' ||
-    message.type === 'activateWorktree' ||
-    message.type === 'worktreeTerminalSleepState'
+    type === 'reposChanged' ||
+    type === 'worktreesChanged' ||
+    type === 'nativeChatLaunchDraftResolved' ||
+    type === 'terminalSideEffects' ||
+    type === 'sshStateChanged' ||
+    type === 'automationsChanged' ||
+    type === 'linearLinkedIssueUpdated' ||
+    type === 'activateWorktree' ||
+    type === 'worktreeTerminalSleepState' ||
+    type === 'orchestration.board.updated'
   )
 }

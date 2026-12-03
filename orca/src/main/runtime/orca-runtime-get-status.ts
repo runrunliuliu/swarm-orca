@@ -32,6 +32,7 @@ import type { RuntimePtyController } from './runtime-pty-controller-contract'
 import type { RuntimeNotifier } from './runtime-notifier-contract'
 import type {
   AutomationsChangedPayload,
+  BoardUpdatedPayload,
   RuntimeClientEvent
 } from '../../shared/runtime-client-events'
 import { parsePaneKey } from '../../shared/stable-pane-id'
@@ -295,5 +296,13 @@ export class OrcaRuntimeWithGetStatus extends OrcaRuntimeWithGetRuntimeId {
   notifyAutomationsChanged(payload: AutomationsChangedPayload = {}): void {
     this.notifier?.automationsChanged?.(payload)
     this.emitClientEvent({ type: 'automationsChanged', ...payload })
+  }
+
+  // Why a public entry point: Board commits happen inside RPC handlers, which must publish only after
+  // the store's transaction committed. The event is the frozen §5.7 hint, not a projection — it is
+  // emitted with no title, body or post id, and an old client drops the unknown event type (the
+  // renderer decoder returns false for a type it does not know), so no capability gate is needed.
+  notifyBoardUpdated(payload: BoardUpdatedPayload): void {
+    this.emitClientEvent({ type: 'orchestration.board.updated', ...payload })
   }
 }

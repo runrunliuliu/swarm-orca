@@ -1,7 +1,8 @@
 import { defineMethod } from '../../../core'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import { assertCallerHandleMatchesEvidence, resolveOrchestrationCaller } from './run-scope'
-import { exposeRun } from './run-receipt'
+import { exposeRun, exposeRunWithBoard, runBoardReceiptOf, type RunReceipt } from './run-receipt'
+import type { OrchestrationDb } from '../../../../orchestration/db'
 import type { OrcaRuntimeService } from '../../../../orca-runtime'
 import type { OrchestrationCallerIdentity } from '../../../../orchestration/orchestration-caller-identity'
 import { currentDispatchAssigneeRun } from '../messaging/recipient-routing'
@@ -16,6 +17,21 @@ import {
   RunShowParams,
   RunUseParams
 } from '../../../../../../shared/rpc-contract/orchestration-runs-params'
+
+/**
+ * Every single-Run receipt carries the Board half (issue #138 / D3).
+ *
+ * `runCreateGranted` already reported it, and leaving the other paths plain made the same Run describe
+ * itself differently depending on which verb read it — a client could not tell "this host omits the
+ * field" from "this Run is Board off". Reading it off the persisted configuration (never off the grant
+ * or a default) keeps the one authority D2 froze. `runList` is the exception, and says why below.
+ */
+function boardReceipt(
+  db: Pick<OrchestrationDb, 'db'>,
+  run: Parameters<typeof exposeRun>[0]
+): RunReceipt {
+  return exposeRunWithBoard(run, runBoardReceiptOf(db, run.id))
+}
 
 function cancelBoundDispatchWaiters(
   runtime: OrcaRuntimeService,
@@ -53,7 +69,7 @@ export const ORCHESTRATION_RUN_METHODS = [
       if (priorRun) {
         runtime.cancelMessageWaiters(`run:${priorRun.id}`)
       }
-      return { run: exposeRun(run) }
+      return { run: boardReceipt(db, run) }
     }
   }),
   defineMethod({
@@ -126,7 +142,7 @@ export const ORCHESTRATION_RUN_METHODS = [
       })
       const run = runtime.getOrchestrationDb().getCurrentRunForCoordinator(caller)
       return {
-        run: run ? exposeRun(run) : null,
+        run: run ? boardReceipt(runtime.getOrchestrationDb(), run) : null,
         coordinatorPolicy:
           run && strictCoordinatorPolicy(runtime.getOrchestrationDb(), run.id) ? 'strict-v1' : null
       }
@@ -137,6 +153,10 @@ export const ORCHESTRATION_RUN_METHODS = [
     params: RunListParams,
     handler: (params, { runtime }) => {
       const listed = runtime.getOrchestrationDb().listRuns(params)
+      // Why the list stays plain: it is a catalogue, not a receipt for one Run. Reading every Run's
+      // persisted configuration would turn one damaged record into a failed page for every other Run,
+      // and the design says Board availability comes from the versioned peer projection — not from
+      // `boardEnabled` on a catalogue row.
       return { ...listed, runs: listed.runs.map(exposeRun) }
     }
   }),
@@ -149,7 +169,7 @@ export const ORCHESTRATION_RUN_METHODS = [
         throw new OrchestrationError('run_not_found', `Run ${params.id} was not found.`)
       }
       return {
-        run: exposeRun(run),
+        run: boardReceipt(runtime.getOrchestrationDb(), run),
         strictRetirement: strictRunRetirement(runtime.getOrchestrationDb(), run.id),
         coordinatorPolicy: strictCoordinatorPolicy(runtime.getOrchestrationDb(), run.id)
           ? 'strict-v1'

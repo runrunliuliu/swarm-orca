@@ -175,6 +175,37 @@ it with `task-update --status completed`. Enumerate the terminals still owing a
 decision with `worker-list --run <run_id> --terminal-state reclaimable --json`,
 and do not end the coordinator turn until it returns none.
 
+## Native Board (pull-only, optional)
+
+A Run may have a Native Board approved by its start grant. It is pull-only: no post wakes
+a worker, writes a terminal, or starts a turn. A dispatched worker shares findings with:
+
+```text
+ORCA orchestration board-post --run <run_id> --title "<short title>" --body "<finding>" --json
+ORCA orchestration board-list --run <run_id> --json
+ORCA orchestration board-read --run <run_id> --post <post_id> --json
+```
+
+List is metadata only; read returns one body and records an audited access. Exactly one of
+`--body` / `--body-file` on a post, and repeating a command with `--retry-request` replays it
+instead of appending or re-reading. Only an active member Dispatch may post/list/read: a
+controller or a human cannot post, and a member cannot use the observer verbs to avoid audit.
+
+The Run owner (or the control plane) inspects and exports without creating Worker reads, and
+closes or revokes at cutoff:
+
+```text
+ORCA orchestration board-inspect --run <run_id> --json
+ORCA orchestration board-export --run <run_id> --kind posts --json
+ORCA orchestration board-close --run <run_id> --json
+ORCA orchestration board-revoke-member --run <run_id> --dispatch <dispatch_id> --reason "<why>" --json
+```
+
+A live export is interim, not final archive material. `orchestration.board.updated` is only a
+revision hint; re-read `board-inspect` after a gap. An older runtime answers
+`board_capability_missing`; do not fall back to a shared file or mailbox. Details, paging and
+every refusal code are in the Board reference.
+
 ## Conditional references
 
 This compact guide is sufficient for the normal local loop. At an action gate
@@ -194,6 +225,7 @@ older CLI rejects `--full`, keep this kernel's safety floor, use that command's
 | Inbox replay, follow-up messages, group addresses, or decision gates                                          | `references/messaging-and-gates.md`       |
 | Failed/stopped/unknown attempts, retry, stop, abandon, retain, or uncertain release                           | `references/recovery-and-cleanup.md`      |
 | Custom argv or terminal topology that `worker-start` cannot express                                           | `references/low-level-topology.md`        |
+| Posting, browsing, inspecting, exporting or fencing a Native Board                                            | `references/board.md`                     |
 | Any legacy label, adopted Run, compatibility receipt, or takeover                                             | `references/legacy-contract-migration.md` |
 
 Retired scheduler commands are not aliases for Run creation. Recovery commands

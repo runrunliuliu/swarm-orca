@@ -3,9 +3,11 @@ import { GLOBAL_FLAGS } from '../args'
 import { GATE_CREATE_FLAGS, OVERRIDE_NOTE, TASK_UPDATE_FLAGS } from './acceptance-flags'
 import { ORCHESTRATION_WORKER_COMMAND_SPECS } from './orchestration-worker-specs'
 import { ORCHESTRATION_RUN_COMMAND_SPECS } from './orchestration-run-specs'
+import { ORCHESTRATION_BOARD_COMMAND_SPECS } from './orchestration-board-specs'
 
 export const ORCHESTRATION_COMMAND_SPECS: CommandSpec[] = [
   ...ORCHESTRATION_RUN_COMMAND_SPECS,
+  ...ORCHESTRATION_BOARD_COMMAND_SPECS,
   {
     path: ['orchestration', 'run-use'],
     summary: 'Bind this coordinator terminal to an existing Run',

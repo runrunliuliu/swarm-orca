@@ -6,7 +6,7 @@ import {
   listBoardPosts,
   readBoardPost
 } from '../../../../orchestration/db/board/board-store'
-import { boardCallerProof, requireBoardObserver } from './board-authorization'
+import { optionalBoardCallerProof, requireBoardObserver } from './board-authorization'
 
 /**
  * `orchestration.boardInspect` — owner/observer view, read-only (§5.4, §5.5).
@@ -15,13 +15,15 @@ import { boardCallerProof, requireBoardObserver } from './board-authorization'
  * it must not be able to manufacture Worker reads (§5.4) or consume the bounded mutation ledger.
  *
  * The member check runs first inside `requireBoardObserver`: a member presenting member evidence here is
- * refused `board_observer_required` instead of silently reading un-audited.
+ * refused `board_observer_required` instead of silently reading un-audited. A caller that presents no
+ * evidence at all is the control-plane observer the design names (desktop IPC / orcad RPC), which is
+ * why the proof is optional for this method and required for the member ones.
  */
 export const BOARD_INSPECT_METHOD = defineMethod({
   name: 'orchestration.boardInspect',
   params: BoardInspectParams,
   handler: (params, ctx) => {
-    const proof = boardCallerProof(ctx, params.from)
+    const proof = optionalBoardCallerProof(ctx, params.from)
     requireBoardObserver(ctx, proof, params.run)
     const db = ctx.runtime.getOrchestrationDb()
     const page = listBoardPosts(db, {
