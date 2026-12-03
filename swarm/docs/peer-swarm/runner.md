@@ -40,6 +40,7 @@ Two inputs are **not** in that argv, and this implementation does not guess them
 | working directory | `parent(state-dir)` (the bridge always writes `stateDir = workingDir/.peer-trial`) | — |
 | archive root | `--archive-dir`, else `PEER_TRIAL_ARCHIVE_DIR` from the pinned scheduler policy | refuse `peer_archive_unconfigured` before any effect |
 | usage binding (optional) | `PEER_TRIAL_USAGE_BINDING`, `PEER_TRIAL_USAGE_BINDING_SHA256`, `PEER_TRIAL_RUNTIME_ID`, `PEER_TRIAL_USAGE_PROVIDER` | usage is `unknown` with a gap; never `0` |
+| evaluator handle (optional, D7) | `PEER_TRIAL_EVALUATOR_ROOT` + `PEER_TRIAL_EVALUATOR_CONFIG`; the adapter is resolved from the plan's `evaluator.adapter`/`version`, and the config must hash to the plan's `evaluator.configSha256` | the trial still runs and `evaluation` is absent with an `evaluator_unconfigured` gap — never a fabricated score |
 | Orca CLI | `plan.runtime.cli` (an executable name on `PATH`, never a path) | refuse `peer_plan_invalid` |
 
 **Known gap:** the frozen `peerLaunch` request carries `archiveDir`, but the frozen scheduler argv
@@ -87,6 +88,22 @@ file is `peer_plan_invalid/pin_changed`.
 Workspace evidence lives beside the journal (`<stateDir>/slots/<slotId>/`, `captures/<slotId>/`);
 the scheduler writes a slot assignment **before** it creates the controller terminal, and a wrapper
 script whose `exec` line names only paths derived from that state directory.
+
+### 4.1 Observation projections (D7)
+
+The scheduler publishes two read-only projections inside the state directory; `orchestration.peerStatus`
+reads them back and adds only `configured`/`source`/gaps. They are not a second state store — the journal
+stays the only authority on the trial state.
+
+| File | Built from | Rules |
+| --- | --- | --- |
+| `<stateDir>/members.v1.json` | plan, `controller.fold` of `slots/<slotId>/controller.jsonl`, the capture row, and a bounded `git diff --numstat` per worktree | one row per planned member; an unreached member is `null`s, not zeros; a clean tree is a measured `0`; an unreadable diff is `null` + `diff_summary_unavailable`; usage is the capture's pre-release record with `tokens: null` when it carried none |
+| `<stateDir>/evaluation.v1.json` | `Evaluator.archive_summary` when the plan declares an evaluator | public fields only (`claimed`, `manifest`, `editReport` are dropped); `best` is the frozen preselection, else the declared rule over eligible rows; hidden scores appear as `hidden.recorded: true` and never as values; a rule that differs from the plan's is a gap and the plan wins |
+
+Both writes are bounded (`call_bounded` for the evaluator read, subprocess timeouts for git) and a failed
+write is a recorded gap (`members_projection_failed` / `evaluation_projection_failed`), never a trial
+failure. They are refreshed on each scheduling poll and once more before the summary, so a finished trial
+carries its final observation even when the UI never opened.
 
 ## 5. Scheduling
 
@@ -201,7 +218,7 @@ refusal from this layer's own.
 
 | Layer | Status |
 | --- | --- |
-| D (deterministic, offline) | Implemented: `swarm/tests/core/test_peer_runner_plan.py`, `..._journal.py`, `..._native.py`, `..._scheduler.py`, `..._controller.py`, `..._archive.py`, `..._docs.py`. See the delivery report for the exact command, mode and job count. |
+| D (deterministic, offline) | Implemented: `swarm/tests/core/test_peer_runner_plan.py`, `..._journal.py`, `..._native.py`, `..._scheduler.py`, `..._controller.py`, `..._archive.py`, `..._docs.py`, and `..._overview.py` (D7 observation projections and the adapter registry). See the delivery report for the exact command, mode and job count. |
 | I (isolated native integration) | **NOT_RUN** in this delivery: no controller terminal, Run, dispatch, stop, release or retire was executed against a native runtime. The fake-native success in the D tests does not substitute. |
 | L (real Agent / real benchmark) | **NOT_RUN**: no model, Agent, benchmark or calibration was executed; separately authorized. |
 
@@ -209,7 +226,10 @@ What the D tests do assert: a 16-peer `max_workers=4` fixture creates at most fo
 never 16; controller capacity can bound a wider worker limit; an unknown controller start keeps its
 reservation; a queued expired grant is skipped; restart does not repeat a controller start or change
 the deadline; stop without exit evidence is not released; an archive failure is not reported as
-archived; a retry reuses the same capture; unknown usage is `null`, not `0`.
+archived; a retry reuses the same capture; unknown usage is `null`, not `0`; the member projection publishes one
+honest row per member and a clean diff is `0` while an unreadable one is `null` with a gap; an evaluator
+projection is absent (not empty) when no handle is configured, and a Worker's self-reported claim never
+reaches it.
 
 ## 12. Public boundary
 

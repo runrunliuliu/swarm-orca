@@ -31,12 +31,14 @@ from coordinator_io import digest, replace_json
 
 from . import archive as archive_module
 from . import capture as capture_module
+from . import controller as controller_module
+from . import overview as overview_module
 from . import plan as plan_module
 from . import summary as summary_module
 from . import usage as usage_module
 from .errors import Refusal, refuse
 from .journal import (CONTROLLER_RECLAIMED, RESERVATION_RELEASED, RESERVATION_REQUESTED,
-                      ReservationBook, open_journal, peak_workers)
+                      AppendLog, ReservationBook, open_journal, peak_workers)
 from .native import NativeOutcomeUnknown, read_bearer
 from .supervisor import write_assignment
 
@@ -58,7 +60,7 @@ class Scheduler:
     def __init__(self, *, plan_path, state_dir, launch_id, control_plane_url, bearer_file,
                  archive_dir, native, supervisor, provisioner=None, evaluator=None,
                  usage_config=None, clock=None, sleep=None, poll_seconds=None,
-                 capture_timeout=capture_module.DEFAULT_TIMEOUT):
+                 capture_timeout=capture_module.DEFAULT_TIMEOUT, diff_stat=None):
         self.plan_path = Path(plan_path)
         self.state_dir = Path(state_dir).resolve()
         self.launch_id = launch_id
@@ -74,6 +76,7 @@ class Scheduler:
         self._sleep = sleep or time.sleep
         self.poll_seconds = poll_seconds or DEFAULT_POLL_SECONDS
         self.capture_timeout = capture_timeout
+        self.diff_stat = diff_stat or overview_module.diff_summary
         self.gaps = []
         self._terminal_handles = {}
         self._captures = {}
@@ -95,6 +98,11 @@ class Scheduler:
         self.working_dir, self.archive_dir = plan_module.resolve_directories(
             str(self.state_dir.parent), str(self.archive_dir))
         self.journal = open_journal(self.state_dir, plan_sha256=self.plan_sha256)
+        if self.plan.get("evaluator") and self.evaluator is None:
+            self.gaps.append({
+                "code": "evaluator_unconfigured",
+                "detail": "the plan declares an evaluator and this deployment supplied no "
+                          "evaluator root/config; evaluation observation is absent, not zero"})
         with self.journal.holder():
             return self._run()
 
@@ -115,6 +123,7 @@ class Scheduler:
             self._release(journal)
         if journal.state() == "released":
             self._archive(journal)
+        self._write_observation(journal)
         return self._write_summary(journal.state())
 
     # -- preparation -----------------------------------------------------------------------
@@ -226,6 +235,7 @@ class Scheduler:
 
     def _schedule(self, journal):
         while journal.state() == "running":
+            self._write_observation(journal)
             started = self._started_slots(journal)
             torn = self._torn_down(journal)
             for slot in self._slots(journal):
@@ -678,6 +688,55 @@ class Scheduler:
                            details={"slots": active, "archive": self._last_archive})
             return
         journal.transition("archived", event="archived", details=self._last_archive)
+
+    # -- observation projections (D7 / M5, design §3.5C) ----------------------------------
+
+    def _write_observation(self, journal):
+        """Publish both projections. A projection failure is a gap, never a trial failure."""
+        self._write_members(journal)
+        self._write_evaluation()
+
+    def _write_members(self, journal):
+        try:
+            document = overview_module.member_rows(
+                plan=self.plan, plan_sha256=self.plan_sha256,
+                bindings=getattr(self, "bindings", {}) or {},
+                slots=self._slots(journal), slot_logs=self._slot_logs(journal),
+                terminal_handles=self._terminal_handles, captures=self._captures,
+                diff_stat=self.diff_stat, observed_at=self._clock().isoformat())
+            overview_module.write(self.state_dir, overview_module.MEMBERS_FILE, document)
+        except (OSError, ValueError) as error:
+            self._note_observation_gap("members_projection_failed", error)
+
+    def _write_evaluation(self):
+        if not self.plan.get("evaluator") or self.evaluator is None:
+            return
+        summary, gap = capture_module.call_bounded(
+            lambda: self.evaluator.archive_summary(trial_id=self.plan["trialId"]),
+            self.capture_timeout)
+        if gap is not None or summary is None:
+            self._note_observation_gap("evaluation_projection_failed",
+                                       gap or {"code": "no_summary"})
+            return
+        try:
+            document = overview_module.evaluation_document(
+                plan=self.plan, plan_sha256=self.plan_sha256, summary=summary,
+                observed_at=self._clock().isoformat())
+            overview_module.write(self.state_dir, overview_module.EVALUATION_FILE, document)
+        except (OSError, ValueError) as error:
+            self._note_observation_gap("evaluation_projection_failed", error)
+
+    def _slot_logs(self, journal):
+        """Each controller's own slot log, read as evidence; a torn tail is already skipped."""
+        return {slot["slotId"]: AppendLog(
+            self.state_dir / "slots" / slot["slotId"] / controller_module.SLOT_LOG).read()
+            for slot in self._slots(journal)}
+
+    def _note_observation_gap(self, code, error):
+        if any(gap.get("code") == code for gap in self.gaps):
+            return
+        detail = getattr(error, "code", None) or type(error).__name__
+        self.gaps.append({"code": code, "detail": str(detail)[:200]})
 
     # -- summary ---------------------------------------------------------------------------
 

@@ -48,6 +48,62 @@ function status(overrides: Partial<PeerTrialStatusResult> = {}): PeerTrialStatus
       observedAt: '2026-01-01T00:00:00Z'
     },
     gaps: [],
+    overview: {
+      schemaVersion: 1,
+      membersObservedAt: '2026-01-01T00:01:00Z',
+      members: [
+        {
+          memberId: 'peer-1',
+          group: 'team-a',
+          order: 0,
+          slotId: 'slot-00',
+          runId: 'run-1',
+          dispatchId: 'dispatch-1',
+          dispatchState: 'started',
+          controllerTerminal: 'term-controller',
+          controllerPhase: 'running',
+          worktree: '/srv/worktrees/peer-1',
+          worktreeSelector: 'path:/srv/worktrees/peer-1',
+          head: null,
+          diffSha256: null,
+          diff: null,
+          usage: null,
+          release: null,
+          gaps: []
+        }
+      ],
+      activity: {
+        source: 'runner_journal',
+        totalRecords: 1,
+        truncated: false,
+        records: [
+          {
+            seq: 1,
+            observedAt: '2026-01-01T00:01:00Z',
+            state: 'running',
+            event: 'worker_started',
+            memberId: 'peer-1',
+            slotId: 'slot-00',
+            reason: null
+          }
+        ]
+      },
+      evaluation: {
+        configured: false,
+        source: 'absent',
+        observedAt: null,
+        adapter: null,
+        rule: null,
+        submissions: [],
+        counts: null,
+        best: null,
+        perMember: [],
+        selection: null,
+        hidden: { recorded: false },
+        gaps: []
+      },
+      gaps: []
+    },
     ...overrides
   }
 }
@@ -138,6 +194,10 @@ describe('RunsPageView', () => {
     expect(panel?.textContent).toContain('journal runner_journal')
     expect(panel?.textContent).toContain('scheduler running')
     expect(container.textContent).toContain('Optimise the parser.')
+    // D7: the same projection renders the trial's Overview, including the activity tail.
+    expect(container.textContent).toContain('Peer workers (1)')
+    expect(container.querySelector('[data-peer-member="peer-1"]')).not.toBeNull()
+    expect(container.textContent).toContain('worker_started · peer-1')
   })
 
   it('says there is no trial yet instead of showing an empty projection', async () => {

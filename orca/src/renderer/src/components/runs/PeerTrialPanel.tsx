@@ -17,33 +17,15 @@ import { translate } from '@/i18n/i18n'
  * launch record, the observed scheduler process and the Runner journal. `Stop trial` calls
  * `peerStop`, which only *accepts*: the label stays `stop requested` until `peerStatus` reports
  * quiescence, and a missing journal is `unknown`, never `stopped`.
+ *
+ * Since D7 the projection is polled once by the page and handed to this header *and* the Overview, so
+ * the two panels cannot disagree about the same trial.
  */
 
-export type PeerTrialStatusCall = (launchId: string) => Promise<PeerTrialStatusResult>
 export type PeerTrialStopCall = (
   launchId: string,
   reason: string
 ) => Promise<{ ok: true } | { ok: false; message: string }>
-
-const POLL_INTERVAL_MS = 5_000
-
-/**
- * A launch record lives in one execution host's database, so observing it from a *different* host is
- * `peer_launch_not_found` — not an empty trial. Name that instead of showing a raw code.
- */
-function readFailureText(error: unknown): string {
-  const code =
-    typeof error === 'object' && error !== null && typeof Reflect.get(error, 'code') === 'string'
-      ? (Reflect.get(error, 'code') as string)
-      : null
-  if (code === 'peer_launch_not_found') {
-    return translate(
-      'components.runs.trial.notOnThisHost',
-      'this launch is not recorded on the selected execution host'
-    )
-  }
-  return error instanceof Error ? error.message : String(error)
-}
 
 // Theme tokens only: a tone is an existing status/neutral role, not a new palette entry.
 const TONE_CLASS: Record<PeerTrialTone, string> = {
@@ -56,38 +38,21 @@ const TONE_CLASS: Record<PeerTrialTone, string> = {
 
 export function PeerTrialPanel({
   receipt,
-  callStatus,
+  status,
+  failure,
+  reload,
   callStop
 }: {
   receipt: PeerLaunchReceiptRecord
-  callStatus: PeerTrialStatusCall
+  status: PeerTrialStatusResult | null
+  failure: string | null
+  reload: () => Promise<void>
   callStop: PeerTrialStopCall
 }): React.JSX.Element {
-  const [status, setStatus] = React.useState<PeerTrialStatusResult | null>(null)
-  const [failure, setFailure] = React.useState<string | null>(null)
   const [asking, setAsking] = React.useState(false)
   const [reason, setReason] = React.useState('')
   const [stopping, setStopping] = React.useState(false)
   const [stopMessage, setStopMessage] = React.useState<string | null>(null)
-  const load = React.useCallback(async () => {
-    try {
-      const next = await callStatus(receipt.launchId)
-      setStatus(next)
-      setFailure(null)
-    } catch (error) {
-      // Keep the last projection and say it is stale; never reinterpret a transport loss as state.
-      setFailure(readFailureText(error))
-    }
-  }, [callStatus, receipt.launchId])
-
-  React.useEffect(() => {
-    setStatus(null)
-    setFailure(null)
-    setStopMessage(null)
-    void load()
-    const timer = window.setInterval(() => void load(), POLL_INTERVAL_MS)
-    return () => window.clearInterval(timer)
-  }, [load])
 
   const headline = status ? peerTrialHeadline(status) : null
   const toneClass = headline ? TONE_CLASS[headline.tone] : TONE_CLASS.unknown
@@ -112,11 +77,11 @@ export function PeerTrialPanel({
       )
       setAsking(false)
       setReason('')
-      await load()
+      await reload()
     } finally {
       setStopping(false)
     }
-  }, [callStop, load, reason, receipt.launchId, stopping])
+  }, [callStop, reload, reason, receipt.launchId, stopping])
 
   return (
     <section

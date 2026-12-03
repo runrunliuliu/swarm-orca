@@ -74,5 +74,73 @@ class RunnerEntryTest(unittest.TestCase):
         self.assertEqual(code, 1)
 
 
+def evaluator_config():
+    return {
+        "schemaVersion": 1,
+        "adapter": {"name": "mls-bench", "version": 1},
+        "score": {"direction": "maximize",
+                  "tieBreak": ["earliestAccepted", "candidateSha256"]},
+        "queue": {"maxOutstandingPerMember": 2, "maxQueueDepth": 8},
+        "limits": {"wallSeconds": 60, "cpuSeconds": 30, "memoryBytes": 128 * 1024 * 1024,
+                   "outputBytes": 64 * 1024, "threads": 1},
+        "cpuAffinity": None,
+        "isolation": {"tier": "tier1-cooperative"},
+        "cutoff": {"drainSeconds": 5, "lateResultsArchived": True},
+        "adapterConfig": {
+            "harnessCommand": ["/usr/bin/score", "{repo}", "{output}"],
+            "formula": "throughput-v1",
+            "editSurface": {"allowedLineRanges": {"src/kernel.py": [[1, 2]]}},
+        },
+    }
+
+
+class EvaluatorBindingTest(RunnerEntryTest):
+    """D7: the optional evaluator handle, and what a missing or changed one means."""
+
+    def store(self):
+        root = self.root / "evaluator-store"
+        root.mkdir(mode=0o700)
+        return root
+
+    def config_file(self, document=None):
+        target = self.root / "evaluator.json"
+        payload = document if document is not None else evaluator_config()
+        target.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+        return target
+
+    def declared(self):
+        from peer_swarm import config as evaluator_config_module
+        return {"adapter": "mls-bench", "version": 1,
+                "configSha256": evaluator_config_module.config_hash(evaluator_config())}
+
+    def test_no_declared_evaluator_means_no_handle(self):
+        self.assertIsNone(peer_runner.evaluator_for({"evaluator": None}, environ={}))
+
+    def test_a_declared_evaluator_without_a_root_is_absent_not_a_zero(self):
+        plan = {"evaluator": self.declared()}
+        self.assertIsNone(peer_runner.evaluator_for(plan, environ={}))
+        self.assertIsNone(peer_runner.evaluator_for(
+            plan, environ={"PEER_TRIAL_EVALUATOR_ROOT": str(self.store())}))
+
+    def test_a_configured_evaluator_is_bound_to_the_pinned_config_hash(self):
+        plan = {"evaluator": self.declared()}
+        evaluator = peer_runner.evaluator_for(plan, environ={
+            "PEER_TRIAL_EVALUATOR_ROOT": str(self.store()),
+            "PEER_TRIAL_EVALUATOR_CONFIG": str(self.config_file()),
+        })
+        self.assertEqual(evaluator.config["adapter"], {"name": "mls-bench", "version": 1})
+
+    def test_a_config_that_does_not_match_the_pin_is_refused(self):
+        from peer_swarm.errors import Refusal
+        plan = {"evaluator": dict(self.declared(), configSha256="0" * 64)}
+        with self.assertRaises(Refusal) as caught:
+            peer_runner.evaluator_for(plan, environ={
+                "PEER_TRIAL_EVALUATOR_ROOT": str(self.store()),
+                "PEER_TRIAL_EVALUATOR_CONFIG": str(self.config_file()),
+            })
+        self.assertEqual(caught.exception.code, "peer_plan_invalid")
+        self.assertEqual(caught.exception.details["field"], "evaluator.configSha256")
+
+
 if __name__ == "__main__":
     unittest.main()

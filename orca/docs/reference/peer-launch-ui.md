@@ -1,16 +1,19 @@
-# Peer launch and the minimum Runs / Workers / Board view (D6, issue #141)
+# Peer launch, the Runs view and the full Overview (D6 #141, D7 #142)
 
-> **Status:** implemented and tested at the **D** level (deterministic component/unit tests) plus one
-> **I**-level headless run that goes through the real renderer, IPC, runtime, orchestration database,
-> `orchestration.peerLaunch` and a supervised scheduler process. That scheduler is a **stub**, not
-> `swarm/peer_runner.py`, so no Worker, Run, controller terminal, model call or spend was involved.
-> **L** (a real trial with real Agents) is `NOT_RUN`. Nothing here authorizes a deployment, a restart,
-> a real trial, model budget or a merge.
+> **Status:** the minimum surfaces (D6) and the full Overview (D7) are implemented and tested at the
+> **D** level (deterministic component/unit tests) plus one **I**-level headless run that goes through
+> the real renderer, IPC, runtime, orchestration database, `orchestration.peerLaunch` and a supervised
+> scheduler process. That scheduler is a **stub**, not `swarm/peer_runner.py`, so no Worker, Run,
+> controller terminal, model call or spend was involved, and the Overview's projection files in that run
+> are stub fixtures rather than Runner output. **L** (a real trial with real Agents) is `NOT_RUN`.
+> Nothing here authorizes a deployment, a restart, a real trial, model budget or a merge.
 
-Scope: the renderer surfaces only — `orca/src/renderer/src/components/runs/`, the composer's Peer
-mode (`components/new-workspace/NewWorkspaceComposerPeerSection.tsx`), the settings entry, and the
-shared plan/profile composition (`orca/src/shared/peer-trial-compose.ts`,
-`peer-trial-launch-profile.ts`). The frozen contracts it consumes are
+Scope: the renderer surfaces only — `orca/src/renderer/src/components/runs/` (including the D7
+`PeerOverviewPanel`), the composer's Peer mode
+(`components/new-workspace/NewWorkspaceComposerPeerSection.tsx`), the settings entry, the shared
+plan/profile composition (`orca/src/shared/peer-trial-compose.ts`,
+`peer-trial-launch-profile.ts`), and the bridge-side projection reader
+(`src/main/runtime/rpc/methods/orchestration/peer/peer-overview-projection.ts`). The frozen contracts it consumes are
 [the design](../../../swarm/docs/design/peer-swarm-board.md) §3.5/§4 and
 [M0 §8](../../../swarm/docs/design/peer-swarm-m0-decisions.md); the bridge's own reference is
 [strict-coordinator.md](strict-coordinator.md#native-peer-trial-bridge-orchestrationpeerv1).
@@ -140,6 +143,23 @@ ledger.
 - `orchestration.board.updated` is treated as an invalidation hint: the panel re-reads the
   authoritative projection, so a missed event or a reconnect cannot lose posts.
 
+### Overview (D7, §3.5C)
+
+Rendered under the trial header from the **same** `peerStatus` poll (one projection per trial, two
+panels — they cannot disagree). Three regions:
+
+| Region | Read from | States it must keep distinct |
+| --- | --- | --- |
+| Worker cards | `overview.members` (`members.v1.json`) + native `orchestration.workerList` joined on `dispatchId` | dispatched / stopped / failed / unverifiable / not-started-yet; `diff: null` is "diff not read", a clean tree is `0 files`; usage shows `tokens not reported · coverage unknown · pre-release`, never `0`; per-member gaps in words (`worker_stop_unproven` = "may still be alive") |
+| Live activity | `overview.activity` — a bounded tail (50) of the Runner journal | no journal → no rail + gap; a truncated tail says how many records exist; newest first; no terminal text is read or rendered |
+| Evaluation | `overview.evaluation` (`evaluation.v1.json`, only when the plan declares an evaluator) | `configured: false` → the section is hidden; configured but absent → "no evaluation projection written yet"; no finished public score → nothing is plotted; one point → "a single point is not a trend"; `hidden.recorded` → a notice, never the scores |
+
+The best-candidate strip shows the projection's decision (`frozen selection` when one was frozen,
+otherwise `declared rule`) — the renderer never applies the rule itself. The score plot is a coordinate
+projection of `finishedAt` × public `score`; eligible points are filled, late/invalid ones muted, and the
+caption names which direction is better. A terminal quick-jump appears only when the native fleet row
+names a handle: the panel does not invent a target and does not route to the controller terminal.
+
 ## 4. Capabilities and failure behaviour
 
 The composer reads `status.get` from the target host before submitting and refuses by name when
@@ -156,7 +176,8 @@ pre-effect one. An unreachable host reports the missing capability rather than p
 | D | `orca/src/renderer/src/lib/peer-launch-client.test.ts` | Parsing without host access, the capability gate, request shape, deterministic idempotency key, refusal pass-through, stop reason and key |
 | D | `orca/src/renderer/src/lib/peer-runs-projection.test.ts` | Phase/tone mapping, "dead scheduler is not finished", "accepted stop is not quiescent", Worker glyph rules, Board refusal states, unknown-not-zero |
 | D | `orca/src/renderer/src/components/runs/*.test.tsx`, `components/new-workspace/NewWorkspaceComposerPeerSection.test.tsx`, `hooks/use-peer-launch-composer.test.tsx` | The rendered confirm step, the resolve/launch split, receipts, stale/refusal/unknown panels, Board body sanitization and no remote image, audit-on-demand, stop flow |
-| I | `orca/tests/e2e/peer-composer-runs-board-ui.spec.ts` (headless Electron, real IPC/runtime/database) | Composer → confirm → real `peerLaunch` → supervised stub scheduler → `peerStatus` projection → real `peerStop`; the Run catalogue is the host's own; a Run without Board configuration reads `board_disabled` |
+| D | `orca/src/renderer/src/components/runs/PeerOverviewPanel.test.tsx`, `lib/peer-overview-projection.test.ts`, `src/main/runtime/rpc/methods/orchestration/peer/peer-methods.test.ts` | The Overview's rendered states (unknown-not-zero, absent-not-empty, ineligible-not-hidden, stale-not-exited), the display projections, and the bridge's projection reader (paging, damaged files, configured-but-absent evaluator) |
+| I | `orca/tests/e2e/peer-composer-runs-board-ui.spec.ts` (headless Electron, real IPC/runtime/database) | Composer → confirm → real `peerLaunch` → supervised stub scheduler → `peerStatus` projection (trial header **and** Overview: member cards, activity rail, evaluator records and plot) → real `peerStop`; the Run catalogue is the host's own; a Run without Board configuration reads `board_disabled` |
 | L | — | **NOT_RUN.** No real Runner, Worker, controller terminal, model call, Board post or evaluator |
 
 The I run's scheduler is a `/bin/sh` stub that writes `journal.v1.jsonl` and exits on `SIGTERM`. It
@@ -169,8 +190,9 @@ or Board interaction, which remain D4/N2/A1 evidence.
    chips come from the receipts this device recorded. A trial launched from the CLI on the same host
    is not shown here until a listing projection exists.
 2. **No trial→Run attribution.** The catalogue is the host's Runs, not the trial's (see §3).
-3. **Usage is not shown.** Provider/native usage with source and observation time is D7/M5 work; a
-   missing counter must not become `0`, so the minimum view omits the field rather than guessing.
+3. **Usage coverage, not tokens.** The Overview shows what the capture records (`coverage`, `final:
+   false`, tokens when a record carries a number); `worker_usage_preserve` today records coverage only,
+   so a token total is still `not reported`. A missing counter is never rendered as `0`.
 4. **No Board content in the I run.** With no Worker there is no post; the Board tab's populated path
    is covered by component tests (D) only.
 5. **Settings hold the profile.** A deployment cannot install it through `orca settings update`
@@ -178,9 +200,22 @@ or Board interaction, which remain D4/N2/A1 evidence.
    separate work.
 6. **The absolute deadline is the profile's.** A trial cannot extend it from the UI, and a time limit
    longer than it is cut off by it (stated in the panel, not blocked).
+7. **The Overview's member/evaluator projections are Runner-written.** In the I run the stub scheduler
+   writes both files, so the diff and score values there are fixtures. Real values require the Python
+   Runner (D4) with an evaluator handle configured; `evaluation.v1.json` requires that deployment to
+   supply `PEER_TRIAL_EVALUATOR_ROOT`/`_CONFIG`, otherwise the section reports the gap.
+8. **The Overview is trial-scoped.** It renders the planned members of the selected launch; the Run
+   catalogue below it is still the host's Runs and remains unattributed (gap 2), so a Run's membership
+   is read from the member rows' `runId`, not from the catalogue.
 
 Captures: `swarm/docs/design/assets/peer-swarm-launch-entry-ui.png`,
-`peer-swarm-runs-trial-ui.png` and `peer-swarm-board-ui.png` are real captures from that I run (the
+`peer-swarm-runs-trial-ui.png`, `peer-swarm-runtime-overview-ui.png` (D7: the Overview, replacing the
+deferred sketch) and `peer-swarm-board-ui.png` are real captures from that I run (the
 spec writes them to `pr-evidence/issue-141-peer-composer-runs-board-ui/` when run with
 `ORCA_CAPTURE_EVIDENCE=1`; that directory is local evidence and is not committed), not concept
-sketches. The Overview capture remains deferred to D7/M5.
+sketches.
+
+The stub's journal writer previously escaped its own newline (`\n` inside the format string), which
+put every state on one physical line and made the bridge report `unknown`; D7 fixes the fixture, so the
+I run now reaches `data-peer-trial-tone="live"` and the Overview projection. Report that correction as a
+fixture fix, not as extra product behaviour.

@@ -41,8 +41,10 @@ import { waitForActiveWorktree, waitForSessionReady } from './helpers/store'
  * Without `ORCA_CAPTURE_EVIDENCE` the spec is an ordinary A-lane test that leaves no files behind.
  */
 const STUB_SCHEDULER = `#!/bin/sh
-# Minimal stand-in for swarm/peer_runner.py: report the states the bridge projects, then wait for
-# the supervisor's SIGTERM and record quiescence before exiting.
+# Minimal stand-in for swarm/peer_runner.py: report the states the bridge projects, write the two
+# observation projections the Overview reads, then wait for the supervisor's SIGTERM and record
+# quiescence before exiting. The projections are STUB fixtures: the real Runner computes them from
+# controller slot logs, live git diffs and the evaluator's own records (D7, #142).
 state_dir=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -54,12 +56,24 @@ if [ -z "$state_dir" ]; then
   exit 2
 fi
 journal="$state_dir/journal.v1.jsonl"
+# printf terminates the record itself: one real newline per state, so each record is its own journal
+# line. A literal backslash-n would put them all on one line and leave the bridge reporting "unknown"
+# for a trial that is running; the string escape below must stay doubled to reach sh as backslash-n.
 write_state() {
-  printf '{"schemaVersion":1,"state":"%s","observedAt":"%s"}\\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$journal"
+  printf '{"schemaVersion":1,"state":"%s","event":"%s","observedAt":"%s"}\\n' "$1" "\${2:-recorded}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$journal"
 }
-write_state prepared
-write_state running
-trap 'write_state quiescent; exit 0' TERM INT
+write_projections() {
+  cat > "$state_dir/members.v1.json" <<'JSON'
+{"schemaVersion":1,"kind":"peer_trial_members","trialId":"e2e-team2-w2","planSha256":"e2e-stub","observedAt":"2026-01-01T00:05:00.000Z","members":[{"memberId":"peer-1","group":"team","order":0,"slotId":"slot-00","runId":"run_legacy_local","dispatchId":null,"dispatchState":null,"controllerTerminal":"term-controller-1","controllerPhase":"running","worktree":"/srv/stub/worktrees/peer-1","worktreeSelector":"path:/srv/stub/worktrees/peer-1","head":null,"diffSha256":null,"diff":{"source":"git","observedAt":"2026-01-01T00:05:00.000Z","filesChanged":2,"trackedFiles":2,"untrackedFiles":0,"insertions":18,"deletions":4,"binaryFiles":0,"files":[{"path":"eplb/custom_eplb.py","insertions":14,"deletions":4},{"path":"eplb/helpers.py","insertions":4,"deletions":0}],"truncated":false},"usage":{"final":false,"coverage":"unknown","state":"unavailable","tokens":null,"source":"worker_usage_preserve","observedAt":null,"gaps":["usage_source_unavailable"]},"release":null,"gaps":[]},{"memberId":"peer-2","group":"team","order":1,"slotId":"slot-00","runId":"run_legacy_local","dispatchId":null,"dispatchState":null,"controllerTerminal":"term-controller-1","controllerPhase":"running","worktree":"/srv/stub/worktrees/peer-2","worktreeSelector":"path:/srv/stub/worktrees/peer-2","head":null,"diffSha256":null,"diff":{"source":"git","observedAt":"2026-01-01T00:05:00.000Z","filesChanged":1,"trackedFiles":1,"untrackedFiles":0,"insertions":5,"deletions":9,"binaryFiles":0,"files":[{"path":"eplb/custom_eplb.py","insertions":5,"deletions":9}],"truncated":false},"usage":null,"release":null,"gaps":[{"code":"worker_stop_unproven","memberId":"peer-2"}]}],"gaps":[]}
+JSON
+  cat > "$state_dir/evaluation.v1.json" <<'JSON'
+{"schemaVersion":1,"kind":"peer_trial_evaluation","trialId":"e2e-team2-w2","planSha256":"e2e-stub","observedAt":"2026-01-01T00:06:00.000Z","adapter":{"adapter":"mls-bench","version":1,"configSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"rule":{"direction":"minimize","tieBreak":["earliestAccepted","candidateSha256"]},"submissions":[{"submissionId":"sub-e2e-1","memberId":"peer-1","requestId":"req-e2e-1","state":"finished","acceptedAt":"2026-01-01T00:02:00.000Z","finishedAt":"2026-01-01T00:03:00.000Z","outcome":"valid","score":2.4,"reason":null,"candidateSha256":"1111111111111111111111111111111111111111111111111111111111111111","eligible":true,"late":false},{"submissionId":"sub-e2e-2","memberId":"peer-2","requestId":"req-e2e-2","state":"finished","acceptedAt":"2026-01-01T00:03:00.000Z","finishedAt":"2026-01-01T00:04:00.000Z","outcome":"valid","score":2.1,"reason":null,"candidateSha256":"2222222222222222222222222222222222222222222222222222222222222222","eligible":true,"late":false},{"submissionId":"sub-e2e-3","memberId":"peer-1","requestId":"req-e2e-3","state":"finished","acceptedAt":"2026-01-01T00:05:00.000Z","finishedAt":"2026-01-01T00:06:00.000Z","outcome":"valid","score":1.8,"reason":null,"candidateSha256":"3333333333333333333333333333333333333333333333333333333333333333","eligible":true,"late":false},{"submissionId":"sub-e2e-4","memberId":"peer-2","requestId":"req-e2e-4","state":"finished","acceptedAt":"2026-01-01T00:06:30.000Z","finishedAt":"2026-01-01T00:07:00.000Z","outcome":"valid","score":1.2,"reason":null,"candidateSha256":"4444444444444444444444444444444444444444444444444444444444444444","eligible":false,"late":true}],"counts":{"submissions":4,"finished":4,"eligible":3},"best":{"submissionId":"sub-e2e-3","memberId":"peer-1","score":1.8,"source":"declared_rule"},"perMember":[{"memberId":"peer-1","submissionId":"sub-e2e-3","score":1.8,"acceptedAt":"2026-01-01T00:05:00.000Z","finishedAt":"2026-01-01T00:06:00.000Z"},{"memberId":"peer-2","submissionId":"sub-e2e-2","score":2.1,"acceptedAt":"2026-01-01T00:03:00.000Z","finishedAt":"2026-01-01T00:04:00.000Z"}],"selection":null,"hidden":{"recorded":false},"gaps":[]}
+JSON
+}
+write_state prepared trial_prepared
+write_projections
+write_state running provisioned
+trap 'write_state quiescent trial_stopping; exit 0' TERM INT
 while :; do
   sleep 1
 done
@@ -79,7 +93,8 @@ function notCaptured(recordingEnabled: boolean): string[] {
     'The Board has no content: no Worker posts, so the only Board state shown is the legacy inspect-only Run reporting `board_disabled` ("no shared Board").',
     'Clip pacing is a sampling request, not a frame rate: a forced-paint capture can take most of a second while the renderer is busy, so the clip shows the states in order, not continuous motion.',
     'No real-time X11 grab was taken; the clip comes from BrowserWindow.capturePage() inside the app.',
-    'Typed text is visible in the stills and the clip: they are local evidence and were not redacted.'
+    'Typed text is visible in the stills and the clip: they are local evidence and were not redacted.',
+    'The member and evaluation projections in this run are written by the stub scheduler. The real Runner computes members.v1.json from controller slot logs plus live git diffs, and evaluation.v1.json from an evaluator it actually holds; no evaluator service ran here, so the scores are fixtures.'
   ]
   if (!recordingEnabled) {
     gaps.push(
@@ -150,7 +165,12 @@ function buildFixture(): Fixture {
         evaluatorDrainMs: 0
       },
       budget: { maxSubmissions: 1 },
-      evaluator: null,
+      // Declared so the Overview's evaluation section is reachable; the projection is the stub's.
+      evaluator: {
+        adapter: 'mls-bench',
+        version: 1,
+        configSha256: 'a'.repeat(64)
+      },
       selection: { direction: 'minimize', tieBreak: ['earliestAccepted', 'candidateSha256'] },
       defaultWorkerDurationMs: 600_000,
       maxWorkerDurationMs: 1_800_000
@@ -242,6 +262,35 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
     await evidence.capture(
       '03-scenario-runs-trial-panel.png',
       'Runs view: the trial header projected from the journal, tone live.'
+    )
+
+    // The full Overview (D7): member cards with their own diff/usage facts, the bounded activity
+    // rail, and the evaluation section the declared evaluator makes reachable. Everything below is
+    // read from the projection files the stub wrote at `running`; nothing is parsed from a terminal.
+    const overview = orcaPage.locator('[data-peer-overview]')
+    await expect(overview).toContainText('Peer workers (2)', { timeout: 60_000 })
+    await expect(orcaPage.locator('[data-peer-member="peer-1"]')).toContainText(
+      '2 files · +18 · −4'
+    )
+    await expect(orcaPage.locator('[data-peer-member="peer-1"]')).toContainText(
+      'tokens not reported · coverage unknown'
+    )
+    // A Worker whose stop was not proven says so, instead of rendering as exited.
+    await expect(orcaPage.locator('[data-peer-member="peer-2"]')).toContainText(
+      'may still be alive'
+    )
+    await expect(orcaPage.locator('[data-peer-activity-seq]').first()).toBeVisible()
+    const evaluation = orcaPage.locator('[data-peer-evaluation]')
+    await expect(evaluation).toContainText('Best candidate')
+    await expect(orcaPage.locator('[data-peer-evaluation-best]')).toContainText('sub-e2e-3')
+    await expect(orcaPage.locator('[data-peer-score-plot] svg')).toBeVisible()
+    // The late result stays visible as ineligible: it is not silently dropped.
+    await expect(orcaPage.locator('[data-peer-submission="sub-e2e-4"]')).toContainText(
+      'after cutoff'
+    )
+    await evidence.capture(
+      '05-scenario-overview.png',
+      'Overview: worker cards from the member projection, the Runner-journal activity rail, and the evaluator records with the declared rule and a public score series.'
     )
 
     // The catalogue is the host's own Runs, not a filtered view of this trial: the trial reports
