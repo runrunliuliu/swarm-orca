@@ -12,6 +12,7 @@ import { ORCHESTRATION_MESSAGE_METHODS } from './orchestration/messaging/message
 import { ORCHESTRATION_DISPATCH_METHODS } from './orchestration/runs/dispatch-methods'
 import { ORCHESTRATION_ASK_METHODS } from './orchestration/messaging/ask-methods'
 import { ORCHESTRATION_GATE_METHODS } from './orchestration/gates/gates'
+import { ORCHESTRATION_BOARD_METHODS } from './orchestration/board/board-methods'
 import { ORCHESTRATION_RESET_METHODS } from './orchestration/runs/reset-methods'
 import { PlannedRestartParams } from '../../../../shared/rpc-contract/planned-restart-params'
 import { defineMethod } from '../core'
@@ -38,5 +39,6 @@ export const ORCHESTRATION_METHODS = [
   ...ORCHESTRATION_DISPATCH_METHODS,
   ...ORCHESTRATION_ASK_METHODS,
   ...ORCHESTRATION_GATE_METHODS,
+  ...ORCHESTRATION_BOARD_METHODS,
   ...ORCHESTRATION_RESET_METHODS
 ]

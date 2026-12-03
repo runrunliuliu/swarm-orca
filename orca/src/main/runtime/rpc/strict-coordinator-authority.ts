@@ -12,6 +12,7 @@ import { resolveOrchestrationParty } from '../orchestration/orchestration-party'
 import { isEquivalentPaneKey } from '../orchestration/db/pane-key-match'
 import { hashCanonical } from './orchestration-mutation-receipt'
 import { assertNoAdministrativeHistoryFence } from '../orchestration/administrative-history-fence'
+import type { DispatchContextRow } from '../orchestration/types'
 import { OrchestrationError } from '../orchestration/orchestration-error'
 import { CONTROLLER_REQUIRES_START_GRANT_CODE } from '../../../shared/controller-launch'
 
@@ -143,6 +144,57 @@ export function assertStrictReplayRecipient(
   }
 }
 
+/** The persisted columns that record a Dispatch assignee's live identity. */
+export type DispatchLiveIdentityColumns = Pick<
+  DispatchContextRow,
+  'assignee_pane_key' | 'launch_token_hash' | 'process_incarnation' | 'host_scope'
+>
+
+/** The live (PTY-derived) identity those columns are compared with. */
+export type LiveWorkerIdentity = {
+  paneKey: string | null | undefined
+  launchTokenHash: string | null | undefined
+  processIncarnation: string | null | undefined
+  hostScope: unknown
+}
+
+/**
+ * The single comparison of a Dispatch's recorded live identity against the identity the runtime
+ * observes now.
+ *
+ * `assertStrictDispatchWorker` and the Board member predicate (`db/board/board-member.ts`) must agree
+ * on this field set — M0 §5.1 forbids a second, private copy of it — so both call this function
+ * instead of repeating the six comparisons.
+ *
+ * A persisted `host_scope` that is not JSON matches nothing: an unreadable identity is a non-match,
+ * never a parse error escaping an admission check.
+ */
+export function dispatchLiveIdentityMatches(
+  dispatch: DispatchLiveIdentityColumns,
+  live: LiveWorkerIdentity
+): boolean {
+  if (!live.paneKey || !dispatch.assignee_pane_key || !live.launchTokenHash) {
+    return false
+  }
+  if (live.launchTokenHash !== dispatch.launch_token_hash) {
+    return false
+  }
+  if (live.processIncarnation !== dispatch.process_incarnation) {
+    return false
+  }
+  if (!isEquivalentPaneKey(live.paneKey, dispatch.assignee_pane_key)) {
+    return false
+  }
+  if (!dispatch.host_scope) {
+    return false
+  }
+  try {
+    return hashCanonical(live.hostScope) === hashCanonical(JSON.parse(dispatch.host_scope))
+  } catch {
+    return false
+  }
+}
+
 export function assertStrictDispatchWorker(runtime: OrcaRuntimeService, dispatchId: string): void {
   const db = runtime.getExistingOrchestrationDb?.()
   const dispatch = db?.getDispatchContextById(dispatchId)
@@ -154,13 +206,12 @@ export function assertStrictDispatchWorker(runtime: OrcaRuntimeService, dispatch
     : null
   if (
     !worker?.paneKey ||
-    !dispatch.assignee_pane_key ||
-    !worker.launchTokenHash ||
-    worker.launchTokenHash !== dispatch.launch_token_hash ||
-    worker.processIncarnation !== dispatch.process_incarnation ||
-    !isEquivalentPaneKey(worker.paneKey, dispatch.assignee_pane_key) ||
-    !dispatch.host_scope ||
-    hashCanonical(worker.hostScope) !== hashCanonical(JSON.parse(dispatch.host_scope))
+    !dispatchLiveIdentityMatches(dispatch, {
+      paneKey: worker.paneKey,
+      launchTokenHash: worker.launchTokenHash,
+      processIncarnation: worker.processIncarnation,
+      hostScope: worker.hostScope
+    })
   ) {
     strictCoordinatorRefusal(dispatch.run_id, 'Worker launch identity changed before delivery')
   }

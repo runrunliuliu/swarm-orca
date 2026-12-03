@@ -149,7 +149,14 @@ function exposeGrant(db: OrchestrationDb, grant: StartGrant) {
   const revocation = readStartGrantRevocation(db, grant.grantId)
   const binding = readStartGrantBinding(db, { grantId: grant.grantId })
   return {
-    grant,
+    // The Board pair is absent from grants minted before §4.1, and a reader distinguishing "not a peer
+    // grant" from "a field the server forgot" needs one spelling for absence: `null`, never a default
+    // configuration and never a Board-OFF grant with no configuration at all.
+    grant: {
+      ...grant,
+      boardConfig: grant.boardConfig ?? null,
+      boardConfigHash: grant.boardConfigHash ?? null
+    },
     state: {
       // Derived at read time from the server clock, never stored: a stored "valid" flag would be a
       // claim about the past that the next request could not rely on.

@@ -1,6 +1,11 @@
 import { posix } from 'node:path'
 import { z } from 'zod'
 import { hashCanonical } from '../rpc/orchestration-mutation-receipt'
+import {
+  boardConfigPairProblem,
+  boardConfigSchema,
+  invalidBoardConfigRecord
+} from './board-config'
 import type { OrchestrationDb } from './db'
 import { OrchestrationError } from './orchestration-error'
 import { strictTerminalAuthoritySchema } from './strict-coordinator-policy'
@@ -52,6 +57,12 @@ const startGrantObjectSchema = z
       z.object({ kind: z.literal('capped'), limitUsd: z.number().positive() })
     ]),
     deadline: z.string().datetime({ offset: true }),
+    // The Board half of the approval (§4.1). Optional, not defaulted: a required field would make
+    // every historical grant unreadable, and "no configuration" means "not a peer grant" rather than
+    // "Board off" — a Board-OFF peer grant carries a full configuration with `boardEnabled: false`.
+    // `null` is accepted as the spelling of absence so a shown record can be resubmitted unchanged.
+    boardConfig: boardConfigSchema.nullable().optional(),
+    boardConfigHash: sha256.nullable().optional(),
     minter: strictTerminalAuthoritySchema,
     mintedAt: z.string().datetime({ offset: true }),
     executionAuthorized: z.literal(false)
@@ -79,6 +90,16 @@ export const startGrantSchema = startGrantObjectSchema.superRefine((grant, ctx) 
     assertUnique(ctx, scope.worktreeIds ?? [], ['repos', index, 'worktreeIds'])
   }
   assertUnique(ctx, grant.writableRoots, ['writableRoots'])
+  // §4.2 step 1, as a field issue: a submitted record is refused here (the mint handler parses the
+  // complete record a second time), and a stored record is refused by the same rule in `readStartGrant`.
+  const boardProblem = boardConfigPairProblem(grant)
+  if (boardProblem) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: [boardProblem.field],
+      message: boardProblem.message
+    })
+  }
 })
 
 export const startGrantRevocationSchema = z.object({
@@ -149,6 +170,39 @@ function parseReceipt<T>(schema: z.ZodType<T>, grantId: string, receipt: string)
   return parsed.data
 }
 
+const BOARD_CONFIG_FIELDS = ['boardConfig', 'boardConfigHash']
+
+/**
+ * A grant record, where damage inside the Board pair gets the code §4.2 names for it.
+ *
+ * The two refusals are the same record-level fact (`start_grant_invalid_record` and
+ * `start_grant_board_config_invalid` are synonyms, both "unreadable record, never absent"), but the
+ * Board-specific one tells a reader which half of the approval was damaged instead of leaving them to
+ * guess from a field path. Everything else still reports `start_grant_invalid_record`.
+ */
+function parseGrantReceipt(grantId: string, receipt: string): StartGrant {
+  let raw: unknown
+  try {
+    raw = JSON.parse(receipt)
+  } catch {
+    return invalidGrantRecord(grantId, 'not JSON')
+  }
+  const parsed = startGrantSchema.safeParse(raw)
+  if (parsed.success) {
+    return parsed.data
+  }
+  const boardIssue = parsed.error.issues.find((issue) =>
+    BOARD_CONFIG_FIELDS.includes(String(issue.path[0]))
+  )
+  if (boardIssue) {
+    return invalidBoardConfigRecord(
+      grantId,
+      `${boardIssue.path.join('.') || 'root'}: ${boardIssue.message}`
+    )
+  }
+  return invalidGrantRecord(grantId, parsed.error.issues[0]?.message ?? 'schema mismatch')
+}
+
 const grantRow = z.object({ grant_id: z.string(), receipt: z.string() })
 const bindingRow = z.object({ grant_id: z.string(), run_id: z.string(), receipt: z.string() })
 const revocationRow = z.object({ grant_id: z.string(), receipt: z.string() })
@@ -161,7 +215,7 @@ export function readStartGrant(db: GrantDb, grantId: string): StartGrant | undef
     return undefined
   }
   const parsed = grantRow.parse(row)
-  return parseReceipt(startGrantSchema, parsed.grant_id, parsed.receipt)
+  return parseGrantReceipt(parsed.grant_id, parsed.receipt)
 }
 
 export function readStartGrantRevocation(
