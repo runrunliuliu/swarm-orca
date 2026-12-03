@@ -1,28 +1,15 @@
 import { z } from 'zod'
 import { hashCanonical } from '../rpc/orchestration-mutation-receipt'
 import { OrchestrationError } from './orchestration-error'
+import { BOARD_CONFIG_QUOTAS } from '../../../shared/orchestration-board-quotas'
+
+export { BOARD_CONFIG_QUOTAS }
 
 /**
- * The fourteen numbers the M0 record freezes for an approved Board configuration
- * (`peer-swarm-m0-decisions.md` §4.1). Exported once so the schema, the Run store and the tests read
- * the same set: a second copy of a quota is how the enforced number and the documented one drift.
+ * The fourteen frozen numbers live in `src/shared/orchestration-board-quotas.ts` because the CLI's
+ * local `--body-file` pre-read needs the same value; this module keeps re-exporting them so the schema,
+ * the Run store and the tests still read one source (`peer-swarm-m0-decisions.md` §4.1).
  */
-export const BOARD_CONFIG_QUOTAS = {
-  titleMaxBytes: 200,
-  bodyMaxBytes: 32_768,
-  maxTags: 8,
-  tagMaxBytes: 32,
-  maxPosts: 4_096,
-  maxBodyBytesTotal: 134_217_728,
-  maxAccessRows: 100_000,
-  maxAccessBytes: 67_108_864,
-  maxAccessRowBytes: 16_384,
-  maxPostsPerWorkerPerWindow: 10,
-  maxAccessesPerWorkerPerWindow: 120,
-  rateWindowSeconds: 60,
-  listDefaultLimit: 50,
-  listMaxLimit: 200
-} as const
 
 /**
  * Every quota is a literal rather than a bounded number the server could complete: §4.1 freezes both

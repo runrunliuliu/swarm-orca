@@ -52,6 +52,9 @@ describe('orca search command spec', () => {
     // that has to be visible here rather than an incidental side effect of adding a spec.
     const intentionalRepeatable: Record<string, string[] | undefined> = {
       'orchestration worker-start': ['sparse-dir'],
+      // Why: one post carries a small, bounded set of tags (8); repeating the flag is the decision
+      // the Board contract makes visible, not a transport detail.
+      'orchestration board-post': ['tag'],
       'worktree create': ['sparse-task-dir', 'sparse-task-required'],
       // Why: `incident report` accepts up to eight evidence pointers (issue-sedimentation §7.5);
       // repeating the flag is the decision that cap makes visible, not a side effect of the spec.

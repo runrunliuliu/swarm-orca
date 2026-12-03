@@ -46,6 +46,18 @@ export type RuntimeClientEvent =
       startup?: WorktreeStartupLaunch
       defaultTabs?: WorktreeDefaultTabsLaunch
     }
+  // Why: the Native Board is pull-only, so its only push surface is a commit-time invalidation hint.
+  // It carries no title, no body and no post id — a client that lost the event (or is not authorized
+  // to read the Board) can only learn "this Run's revision moved", and must re-read the authoritative
+  // projection (`boardInspect`) to get counts or content. Revision is monotonic per Run, so a client
+  // that sees a jump knows it missed a hint and re-fetches instead of trying to replay a delta.
+  | {
+      type: 'orchestration.board.updated'
+      runId: string
+      revision: number
+      latestPostSeq: number
+      latestAccessSeq: number
+    }
 
 export type RuntimeClientEventStreamMessage =
   | ({ type: 'ready'; subscriptionId: string } & {
@@ -60,6 +72,13 @@ export type RuntimeClientEventStreamMessage =
 export type RuntimeActivateWorktreeEvent = Extract<RuntimeClientEvent, { type: 'activateWorktree' }>
 
 export type AutomationsChangedEvent = Extract<RuntimeClientEvent, { type: 'automationsChanged' }>
+
+/** The Board revision hint's payload (§5.7). Content never travels on it. */
+export type BoardUpdatedEvent = Extract<
+  RuntimeClientEvent,
+  { type: 'orchestration.board.updated' }
+>
+export type BoardUpdatedPayload = Omit<BoardUpdatedEvent, 'type'>
 
 /** Publisher payload; `selector` scoping is added by a later host-scope step. */
 export type AutomationsChangedPayload = Omit<AutomationsChangedEvent, 'type'>
