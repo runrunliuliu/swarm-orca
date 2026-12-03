@@ -857,6 +857,9 @@
       },
       "new": {
         "workspace": {
+          "NewWorkspaceComposerPeerSection": {
+            "1a9a595685": "unknown"
+          },
           "SmartWorkspaceNameField": {
             "69ce292138": "linear",
             "9c004911c3": "gitlab"
@@ -2846,6 +2849,13 @@
         "symlink": "Symbolic links cannot be attached.",
         "unsupported": "Unsupported file type."
       },
+      "peer": {
+        "launch": {
+          "client": {
+            "40b6fd683c": "The profile at {{value0}} could not be read on this host."
+          }
+        }
+      },
       "terminal": {
         "shortcut": {
           "capture": {
@@ -3021,6 +3031,14 @@
         "waitMoment": "Wait a moment."
       }
     },
+    "new": {
+      "workspace": {
+        "peer": {
+          "profileLoading": "Reading the profile…",
+          "profileMissing": "not configured"
+        }
+      }
+    },
     "onboarding": {
       "integrations": {
         "capabilities": {
@@ -3029,6 +3047,11 @@
           "reviewStatus": "See issue state, review status, and CI checks on every worktree",
           "startWorkspaceFromIssue": "Start a workspace from any GitHub issue or pull request, prefilled with its title and context"
         }
+      }
+    },
+    "settings": {
+      "peerLaunchProfile": {
+        "description": "The composer reads this JSON document from Settings and shows the resolved trial before anything starts. It carries the task, the baseline SHAs, the approved grants, the budget, the absolute deadline and the pinned authorization files; this document is what Settings stores."
       }
     },
     "workspace": {

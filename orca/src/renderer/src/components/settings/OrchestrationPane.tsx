@@ -27,6 +27,7 @@ import { resolveNestedWorkerMaxDepth } from '../../../../shared/nested-worker-de
 import { isPairedWebClientWindow } from '@/lib/desktop-window-chrome'
 import { NumberField } from './SettingsFormControls'
 import { SwarmLaunchTermsSetting } from './SwarmLaunchTermsSetting'
+import { PeerLaunchProfileSetting } from './PeerLaunchProfileSetting'
 import {
   getNestedWorkerDepthDescription,
   getNestedWorkerDepthTitle
@@ -177,6 +178,13 @@ export function OrchestrationPane({
           }}
         />
       ) : null}
+
+      <PeerLaunchProfileSetting
+        value={settings.peerLaunchProfile ?? ''}
+        onSave={(peerLaunchProfile) => {
+          void updateSettings({ peerLaunchProfile })
+        }}
+      />
 
       <SwarmLaunchTermsSetting
         value={settings.swarmLaunchTerms ?? ''}

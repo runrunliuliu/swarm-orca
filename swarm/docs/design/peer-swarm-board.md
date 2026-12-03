@@ -183,13 +183,21 @@ Markdown/code rendering treats post content as untrusted: sanitize HTML/URLs, do
 
 For complete-product delivery, the richer `Overview` adds live Worker cards, activity rail, diff summaries, terminal-header quick-jumps and, when an evaluator is configured, `Submissions`, best-candidate strip and score-over-time plots. Each field must have an authoritative source in the table above (or a reviewed extension). Evaluator activity is an overlay, not a new agent-status vocabulary. Missing data hides the optional feature or shows unknown; it never produces a synthetic best score.
 
-The original images below are **concept sketches, not implemented UI or acceptance evidence**. Their evaluator command field, single countdown, tab sets, status labels and read-ratio denominator predate this revision; the text contract above takes precedence. Replace launch/Board sketches with actual component captures in M3; replace or clearly keep deferring the Overview sketch until M5, rather than carrying obsolete details forward as implementation guidance.
+**M3 replaced the launch and Board sketches with captures from the real renderer** (the headless I
+run in `orca/tests/e2e/peer-composer-runs-board-ui.spec.ts`, synthetic fixture profile, no model
+call). They are evidence of the *minimum* surfaces only: the composer shows the resolved trial and
+the confirm step, the Runs page shows the bridge's projection for a trial whose scheduler is a stub,
+and the Board capture is the `board_disabled` state — no Worker ever posted, so no populated Board was
+observed. The evaluator command field, single countdown, tab set and read-ratio denominator the
+sketches showed are still not implemented, and the text contract above remains authoritative.
 
-![Concept: Peer launch entry](assets/peer-swarm-launch-entry-ui.png)
+![Capture: the composer's Peer mode with the resolved trial](assets/peer-swarm-launch-entry-ui.png)
 
-![Concept: deferred runtime overview](assets/peer-swarm-runtime-overview-ui.png)
+![Capture: the Runs view with one trial's projection](assets/peer-swarm-runs-trial-ui.png)
 
-![Concept: Board layout](assets/peer-swarm-board-ui.png)
+![Capture: a Run with no Board configuration](assets/peer-swarm-board-ui.png)
+
+![Concept: deferred runtime overview (still deferred to M5/D7)](assets/peer-swarm-runtime-overview-ui.png)
 
 ### 3.6 Expected implementation touchpoints
 
@@ -299,6 +307,22 @@ These are **planned gates, none executed for this design**. Use the D/I/L distin
 | **M5: richer observation / independent controlled pilot** | Full Overview/evaluator UI for the complete-product Epic; separately authorized calibrated comparison (§5) | UI acceptance and experiment evidence are separate. Rich UI does not block minimum smoke; experiment completion or positive benefit does not block software delivery. |
 
 **M1 status (D2 only):** the **backend half** of M1 — Board storage and migration, member/observer/owner authorization, quotas and rate limits, the seven `orchestration.board.*` RPC methods, audited reads with lightweight replay receipts, and the grant-bound immutable Run configuration (alias D2, issue #137) — is implemented on branch `runrunliuliu/peer-swarm-m1-native-board` (schema `f1ec1e6c`, configuration `a511d6b7`, store `c6399e06`, RPC `865bbc69`, documents `9925e24e`/`de9d59ae`) with **D-level evidence only**; the targeted vitest areas are listed in [`orca/docs/reference/native-board.md`](../../../orca/docs/reference/native-board.md). It has been reviewed twice by independent Tasks, and the second review's three blockers (a closed Board reopened by `INSERT OR REPLACE`; a false foreign-key rationale; a record-level refusal code flattened on the wire) plus its eleven document claims are fixed in the commit that follows `de9d59ae` on this branch, with tests named in the same reference doc. The **CLI half remains D3** (no `board-*` verb, no remote observer/event transport) and the view remains D6, so the capability advertises the backend methods only. The M0 live/native check and this table's native assertions are **unchanged, not run and BLOCKED**, not passed. This status paragraph adds no requirement and removes none.
+
+**M3 status (D-level plus one I-level wiring run):** the **renderer half** — the composer's Peer
+mode (peer count, Board ON/OFF, trial `max_workers`, per-Worker time limit, the configured evaluator
+and the profile's authorization summary), the two-step validate/confirm/launch chain against
+`orchestration.peerLaunch`, the durable launch receipts, and the minimum Runs view (trial projection
+from `peerStatus`, `runList` catalogue, `workerList` with the canonical status vocabulary,
+`boardInspect` with sanitized bodies and on-demand audit, and `peerStop`) — is implemented in
+`orca/src/renderer/src/components/runs/`, `components/new-workspace/NewWorkspaceComposerPeerSection.tsx`
+and `orca/src/shared/peer-trial-compose.ts`, with its operation reference and evidence table in
+[`orca/docs/reference/peer-launch-ui.md`](../../../orca/docs/reference/peer-launch-ui.md). Evidence is
+**D** (component/unit tests) plus one **I** run: a real headless renderer, IPC, runtime, orchestration
+database, a real `peerLaunch`, a supervised **stub** scheduler and a real `peerStop`. There was no
+Worker, Run, controller terminal, model call or evaluator, so **L stays NOT_RUN**, and the Board
+capture is the `board_disabled` state. Known gaps are listed in that reference: no launch-listing RPC
+(only this device's receipts), no trial→Run attribution in the catalogue, no usage display (D7/M5),
+per-Run stop intentionally absent, and the profile stored as a settings document rather than a path.
 
 M1 and M2 implementation can overlap only after their M0 contracts are fixed. A CLI-only M4 smoke may precede M3, but must explicitly exclude UI acceptance; a claim of the full launch/observe path requires M3 as well. Existing plans using the old “M1.5 UI / M3 smoke / M4 pilot” numbering must map by **scope**, not silently reuse those labels.
 
