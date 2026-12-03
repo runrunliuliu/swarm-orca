@@ -39,7 +39,7 @@ export function requireStrictTerminalCaller(
 }
 
 /**
- * A controller may only bind a Run through a start grant. `runCreateStrict` has no grant behind it,
+ * A controller may only bind a strict Run through a start grant. `runCreateStrict` has no grant behind it,
  * so allowing it would let a non-LLM controller create a Run with no approved objective, deadline
  * or maxWorkers — exactly the discipline strict-v1 exists to enforce.
  */
@@ -52,7 +52,7 @@ export function assertControllerMayBindStrictRun(
   }
   throw new OrchestrationError(
     CONTROLLER_REQUIRES_START_GRANT_CODE,
-    'A controller terminal may create a Run only under a start grant: use run-create --grant <id> --strict-coordinator instead of run-create-strict.',
+    'A controller terminal may create a strict Run only under a start grant: use run-create --grant <id> --strict-coordinator instead of run-create-strict.',
     { terminalHandle }
   )
 }

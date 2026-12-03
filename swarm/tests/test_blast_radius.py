@@ -27,6 +27,34 @@ GUARD_MODULE = "core.test_search_discipline_docs"
 ROOT_ENTRY_DOCUMENT = "AGENTS.md"
 
 
+class NestedPackageTests(unittest.TestCase):
+    """A module nested inside a package maps to that package, not to its immediate directory."""
+
+    def setUp(self):
+        self.blast = blast_radius
+        self.radius = blast_radius.Radius()
+
+    def test_a_nested_package_module_uses_the_top_level_package_radius(self):
+        change = "swarm/peer_swarm/adapters/mls_bench.py"
+        with patch.object(self.blast, "changed_paths", return_value=[change]):
+            selection, skipped, removed, unmapped = self.blast.select("HEAD..HEAD")
+        self.assertEqual(unmapped, [])
+        self.assertEqual(skipped, [])
+        self.assertEqual(set(selection[change]),
+                         set(self.radius.tests_for_source("peer_swarm")))
+
+    def test_a_nested_package_marker_selects_the_same_radius_instead_of_skipping(self):
+        # A marker carries no behaviour, but selecting the package's tests is harmless and keeps a
+        # package rename from looking like a diff that affects nothing.
+        change = "swarm/peer_swarm/adapters/__init__.py"
+        with patch.object(self.blast, "changed_paths", return_value=[change]):
+            selection, skipped, removed, unmapped = self.blast.select("HEAD..HEAD")
+        self.assertEqual(unmapped, [])
+        self.assertEqual(skipped, [])
+        self.assertEqual(set(selection[change]),
+                         set(self.radius.tests_for_source("peer_swarm")))
+
+
 class PathPolicyTests(unittest.TestCase):
     def setUp(self):
         self.blast = blast_radius

@@ -196,7 +196,8 @@ export class OrcaRuntimeWithResolveWorktreeRemovalTarget extends OrcaRuntimeWith
           { worktreeId: workspace.id }
         )
       }
-      return opts
+      // An adopted PTY cannot receive the new controller secret minted for this create.
+      return { ...opts, requireFreshPane: true }
     }
     // Why: raw shell commands like `codex exec` must remain user-authored shell.
     // Only unmanaged, repo-backed, bare agent launches get Settings defaults.

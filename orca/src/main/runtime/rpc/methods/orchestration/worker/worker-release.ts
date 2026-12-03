@@ -5,7 +5,8 @@ import {
   workerTerminalSurfaceFromEffects,
   type WorkerTerminalSurface
 } from '../../../../orchestration/worker-terminal-ownership'
-import { defineMethod } from '../../../core'
+import { defineMethod, type RpcContext } from '../../../core'
+import type { OrcaRuntimeService } from '../../../../orca-runtime'
 import { releaseFederatedWorker } from '../federation/federated-worker-release'
 import { ORCHESTRATION_WORKER_LIST_METHOD } from './worker-list-method'
 import { resolvePinnedFederatedServer } from './worker-observation'
@@ -17,92 +18,103 @@ import {
 import { WorkerDispatchParams, WorkerRetainParams } from './worker-release-schemas'
 import { OrchestrationWorkerTerminalUserInputParams } from '../../../../../../shared/rpc-contract/orchestration-worker-release-params'
 
+/**
+ * One release completion for the Run owner and the audited operator fallback (issue #148), so
+ * `retained`, `release_pending` and `release_unknown` keep meaning exactly what they meant before.
+ */
+export async function releaseWorkerDispatch(
+  runtime: OrcaRuntimeService,
+  dispatchId: string,
+  orchestrationMutation: RpcContext['orchestrationMutation']
+): Promise<WorkerReleaseReceipt> {
+  const db = runtime.getOrchestrationDb()
+  const federated = db.getFederatedDispatch(dispatchId)
+  if (federated) {
+    if (!orchestrationMutation) {
+      throw new OrchestrationError(
+        'invalid_argument',
+        'Remote worker-release requires a durable retry request.'
+      )
+    }
+    return releaseFederatedWorker({
+      runtime,
+      server: resolvePinnedFederatedServer(runtime, federated),
+      federated,
+      dispatchId,
+      requestId: orchestrationMutation.requestId
+    })
+  }
+  // A pane mounted on that handle right now outranks the creation snapshot: without this the
+  // request stage corrected a legacy claim to disposable and closed a pane a human was typing
+  // in (W11 probe D). The DB layer holds no runtime, so it is handed the two lookups here.
+  const requested = db.requestWorkerTerminalRelease(dispatchId, runtime)
+  if (requested.disposition === 'already_released') {
+    return {
+      dispatchId,
+      state: 'already_released',
+      processAction: 'none',
+      archive: archiveSummary(requested.resource)
+    }
+  }
+  if (requested.disposition === 'retained') {
+    const resource = requested.resource
+    // The surface is creation-time evidence the receipt needs as much as the completion path
+    // does: `user_takeover` on an undiscoverable row must not be told "close that pane yourself"
+    // when the record says no Orca window ever hosted it (R5 §7.2-1).
+    const surface: WorkerTerminalSurface = resource
+      ? workerTerminalSurfaceFromEffects(
+          db.getWorkerDispatch(resource.owner_dispatch_id)?.effects,
+          resource.terminal_handle
+        )
+      : 'unknown'
+    const processIncarnation = resource?.process_incarnation
+    if (
+      processIncarnation &&
+      (await runtime.inspectTerminalProcessIncarnationLiveness(
+        processIncarnation,
+        resource.host_scope
+      )) === 'exited'
+    ) {
+      const reconciled = db.settleDeadWorkerTerminalRelease({
+        requestingDispatchId: dispatchId,
+        resourceId: resource.id,
+        processIncarnation
+      })
+      if (reconciled.disposition === 'released') {
+        runtime.notifyMessageArrived(`dispatch:${dispatchId}`, 'status')
+        return {
+          dispatchId,
+          state: 'released',
+          processAction: 'none',
+          archive: archiveSummary(reconciled.resource)
+        }
+      }
+    }
+    return {
+      dispatchId,
+      state: 'retained',
+      reason: requested.reason,
+      processAction: 'none',
+      archive: archiveSummary(resource),
+      // A retained release that closes nothing must name the reason-specific way out; without
+      // this the receipt was `processAction: none` plus a label (issue #69).
+      recovery: retainedRecovery(dispatchId, requested.reason, surface)
+    }
+  }
+  return completeWorkerTerminalRelease({
+    runtime,
+    db,
+    dispatchId,
+    resource: requested.resource
+  })
+}
+
 export const ORCHESTRATION_WORKER_RELEASE_METHODS = [
   defineMethod({
     name: 'orchestration.workerRelease',
     params: WorkerDispatchParams,
-    handler: async (params, { runtime, orchestrationMutation }): Promise<WorkerReleaseReceipt> => {
-      const db = runtime.getOrchestrationDb()
-      const federated = db.getFederatedDispatch(params.dispatch)
-      if (federated) {
-        if (!orchestrationMutation) {
-          throw new OrchestrationError(
-            'invalid_argument',
-            'Remote worker-release requires a durable retry request.'
-          )
-        }
-        return releaseFederatedWorker({
-          runtime,
-          server: resolvePinnedFederatedServer(runtime, federated),
-          federated,
-          dispatchId: params.dispatch,
-          requestId: orchestrationMutation.requestId
-        })
-      }
-      // A pane mounted on that handle right now outranks the creation snapshot: without this the
-      // request stage corrected a legacy claim to disposable and closed a pane a human was typing
-      // in (W11 probe D). The DB layer holds no runtime, so it is handed the two lookups here.
-      const requested = db.requestWorkerTerminalRelease(params.dispatch, runtime)
-      if (requested.disposition === 'already_released') {
-        return {
-          dispatchId: params.dispatch,
-          state: 'already_released',
-          processAction: 'none',
-          archive: archiveSummary(requested.resource)
-        }
-      }
-      if (requested.disposition === 'retained') {
-        const resource = requested.resource
-        // The surface is creation-time evidence the receipt needs as much as the completion path
-        // does: `user_takeover` on an undiscoverable row must not be told "close that pane yourself"
-        // when the record says no Orca window ever hosted it (R5 §7.2-1).
-        const surface: WorkerTerminalSurface = resource
-          ? workerTerminalSurfaceFromEffects(
-              db.getWorkerDispatch(resource.owner_dispatch_id)?.effects,
-              resource.terminal_handle
-            )
-          : 'unknown'
-        const processIncarnation = resource?.process_incarnation
-        if (
-          processIncarnation &&
-          (await runtime.inspectTerminalProcessIncarnationLiveness(
-            processIncarnation,
-            resource.host_scope
-          )) === 'exited'
-        ) {
-          const reconciled = db.settleDeadWorkerTerminalRelease({
-            requestingDispatchId: params.dispatch,
-            resourceId: resource.id,
-            processIncarnation
-          })
-          if (reconciled.disposition === 'released') {
-            runtime.notifyMessageArrived(`dispatch:${params.dispatch}`, 'status')
-            return {
-              dispatchId: params.dispatch,
-              state: 'released',
-              processAction: 'none',
-              archive: archiveSummary(reconciled.resource)
-            }
-          }
-        }
-        return {
-          dispatchId: params.dispatch,
-          state: 'retained',
-          reason: requested.reason,
-          processAction: 'none',
-          archive: archiveSummary(resource),
-          // A retained release that closes nothing must name the reason-specific way out; without
-          // this the receipt was `processAction: none` plus a label (issue #69).
-          recovery: retainedRecovery(params.dispatch, requested.reason, surface)
-        }
-      }
-      return completeWorkerTerminalRelease({
-        runtime,
-        db,
-        dispatchId: params.dispatch,
-        resource: requested.resource
-      })
-    }
+    handler: (params, { runtime, orchestrationMutation }) =>
+      releaseWorkerDispatch(runtime, params.dispatch, orchestrationMutation)
   }),
   defineMethod({
     name: 'orchestration.workerRetain',

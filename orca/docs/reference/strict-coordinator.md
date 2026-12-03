@@ -248,7 +248,7 @@ Role boundaries, enforced server-side:
 | Action | Controller |
 | --- | --- |
 | `orchestration.strictCallerCheck` | Allowed; reports `role: "controller"` |
-| `orchestration.runCreateGranted` | Allowed — the only way a controller binds a Run |
+| `orchestration.runCreateGranted` | Allowed — required for a controller to create a strict Run |
 | `orchestration.runCreateStrict` | Refused with `controller_requires_start_grant` |
 | Dispatch assignee | Never — workers are started as new terminals, and a controller is not an agent |
 | `grant.maxWorkers` | Not consumed: the slot counts Dispatches, not terminals |
@@ -261,10 +261,83 @@ so neither can advertise it alone. The CLI refuses a host that does not advertis
 The capability is separate from `orchestration.strict-caller-check.v1` and is not implied by any
 Board/Peer capability.
 
+This role does not add a gate to non-strict `orchestration.runCreate`; that legacy path is not a
+supported substitute for a Peer controller's granted Run.
+
 Boundaries: this is a launch role, not a second Run authority. It adds no Run or Dispatch state,
 no cross-Run owner, and no automatic rebind. A controller that dies leaves its Run fenced exactly
 as any strict Run does; recovery for that case is a separate native permission, not this role.
 
+## Operator deadline fallback (audited stop/release)
+
+A granted (strict) Run's `worker-stop`/`worker-release` require the **pinned Coordinator's live
+proof**. When that process is gone, no host guardian can stop or release its Dispatches, and the
+Run stays fenced to a human procedure. Issue #148 adds exactly one narrow, audited replacement:
+
+```text
+orca orchestration operator-stop --run <run-id> --dispatch <dispatch-id> \
+  --actor <name> --reason <text> [--retry-request <id>] --json
+orca orchestration operator-release --run <run-id> --dispatch <dispatch-id> \
+  --actor <name> --reason <text> [--retry-request <id>] --json
+```
+
+RPC: `orchestration.operatorStop` / `orchestration.operatorRelease`; capability
+`orchestration.operator-recovery.v1`, advertised by the same runtime service that serves desktop
+IPC and `orcad`. An old host answers `method_not_found`; that is the fail-closed answer, not a
+reason to retry with a fabricated identity or as an ordinary Run.
+
+### What it does, and only that
+
+- Scope is **one Run and one of its Dispatches**, both named by the caller. The Dispatch must
+  belong to that Run and the Run must carry the strict pin.
+- It reuses the owner lifecycle code (`stopWorkerDispatch`, `releaseWorkerDispatch`), so a `stop`
+  settles only on positive exit evidence from the terminal close (`ptyKilled`) and a close that
+  cannot be proven leaves the Dispatch unsettled with outcome `unknown`. `release` keeps the
+  existing release decisions: `retained` for a stopped worker's terminal, `release_pending` /
+  `release_unknown` when a close is in doubt. Nothing here may ever report `exited` from absent
+  evidence.
+- It refuses to stand in for a live owner: when the pinned Coordinator's exact process still holds
+  the terminal, the request fails with `operator_owner_live`. The fallback exists for a lost owner,
+  not for a busy one.
+- It refuses a caller that claims a Run role (`operator_scope_violation`): a Coordinator or a
+  Dispatch member has its own path, and a Worker must not gain a second one.
+- It refuses what the design keeps owner-only: `orchestration.runRetireStrict`, Board owner actions
+  (`boardClose`, `boardRevokeMember`) and any create/dispatch/start call that carries the operator
+  scope. Cross-runtime (federated) Dispatches and retired Runs are refused too.
+
+| Code | Meaning |
+| --- | --- |
+| `operator_audit_required` | `--actor`/`--reason` blank: the request records both, so neither may be empty |
+| `operator_scope_violation` | caller claims a Run role, or spent the operator scope on another method |
+| `operator_owner_live` | the pinned Coordinator is still the live owner; drive it |
+| `operator_run_mismatch` | that Dispatch belongs to a different Run |
+| `operator_not_applicable` | ordinary (non granted/strict) Run: use `worker-stop`/`worker-release` |
+| `operator_run_retired` | retirement already settled the Run's Dispatches |
+| `operator_dispatch_not_found`, `operator_federated_unsupported` | scope cannot be honoured here |
+
+### Audit
+
+Before the first process or release effect, the runtime appends an `intent` row to
+`strict_run_operator_actions` with the Run, Dispatch, action, declared actor, declared reason,
+observed transport class (`mobile`/`runtime`/`undeclared`), the observed coordinator state
+(`lost`) and the mutation request id; it appends the `outcome` row (with the full effect receipt)
+when the action returns. Both rows are immutable (SQLite triggers). An `intent` with no `outcome`
+is the durable record of an effect the process never got to report: inspect the Dispatch before
+retrying, and never delete the row.
+
+The actor and the reason are **declarations**: the runtime records what it was told beside what it
+observed. The control-plane bearer is readable by the same OS user, so this is audited role
+discipline, not an isolation boundary — the same honesty rule the observer path states.
+
+### What this does not claim
+
+This change adds no deadline timer, no guardian process and no scheduler. A deployment that wants
+an unattended deadline still has to run its own timer, and the unsupported faults listed in
+[the M0 record](../../../swarm/docs/design/peer-swarm-m0-decisions.md) §6.4 stay unsupported: no
+Board revoke/close, no retirement, no owner rebind. Unattended strict-Run deadline enforcement
+remains **unproven** until the isolated controller-death fault is verified separately.
+
+## Offline administrator history archival
 
 The Linux independent-Server maintenance entry
 `config/scripts/orchestration-history-maintenance.ts` supports explicitly authorized
@@ -331,8 +404,11 @@ changes, placement revalidation, and complete terminal `worker-start` handling w
 mocked host operations. `strict-coordinator-schema.test.ts` covers migration, restart,
 immutable binding, and rollback. Retirement tests additionally cover original identity,
 host exit verdicts, quiescence, inventory races, durable replay and released-pane reuse;
-schema tests cover v43 upgrade and immutable retirement after restart. These are offline
-tests, not live Agent execution.
+schema tests cover v43 upgrade and immutable retirement after restart. The operator fallback
+adds `rpc/strict-coordinator-operator-recovery.test.ts` (deterministic refusals, audit rows,
+unproven-exit outcomes, replay) and `strict-run-operator-recovery.integration.test.ts` (a real
+runtime and database: controller death, stop, release, and an untouched second Run). These are
+offline tests, not live Agent execution.
 
 Controller launch has its own offline coverage, and it is the only kind claimed so far:
 `orca-runtime-controller-launch-authority.test.ts` (hash-only persistence, restart recovery

@@ -21,6 +21,11 @@ import { assertStrictRetirementCaller } from './strict-coordinator-retirement-au
 import { assertNoAdministrativeHistoryFence } from '../orchestration/administrative-history-fence'
 import { isStrictCoordinatorEffect, isStrictSessionEffect } from './strict-coordinator-effect-scope'
 import { assertNoStrictContinuitySeal } from '../orchestration/strict-continuity-store'
+import {
+  assertOperatorScopeMethod,
+  authorizeStrictOperatorRecovery,
+  isOperatorRecoveryMethod
+} from './strict-coordinator-operator-authority'
 
 // Runs before compatibility and durable replay in both transports; never trust the declared role.
 export function assertStrictCoordinatorRequest(
@@ -28,6 +33,9 @@ export function assertStrictCoordinatorRequest(
   params: unknown,
   ctx: RpcContext
 ): void {
+  // The scope is checked before the effect-scope early return: spending it on another method is
+  // refused even when that method would otherwise bypass the whole strict gate.
+  assertOperatorScopeMethod(method, params)
   const mailboxCheck = method === 'orchestration.check'
   if (!isStrictCoordinatorEffect(method, params)) {
     return
@@ -100,6 +108,16 @@ export function assertStrictCoordinatorRequest(
   // This narrow handler authenticates the original pin even after retirement for receipt replay.
   if (method === 'orchestration.runRetireStrict') {
     assertStrictRetirementCaller(ctx, str('run') ?? '', str('from'))
+    return
+  }
+  // The one other entry point: an audited operator stop/release for a Run whose pinned owner is
+  // gone. It never reaches the owner checks below, so it can never stand in for one.
+  if (isOperatorRecoveryMethod(method)) {
+    authorizeStrictOperatorRecovery(
+      ctx,
+      params,
+      method === 'orchestration.operatorStop' ? 'stop' : 'release'
+    )
     return
   }
 

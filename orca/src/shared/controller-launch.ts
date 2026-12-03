@@ -9,7 +9,7 @@
  * hook and without rebinding across incarnations, panes, worktrees or host scopes.
  *
  * Scope discipline: this is a launch role, not a second Run authority. A controller may only create
- * a Run under a start grant (`runCreateGranted`); `runCreateStrict` stays Coordinator-only. It never
+ * a strict Run under a start grant (`runCreateGranted`); `runCreateStrict` stays Coordinator-only. It never
  * becomes a Dispatch assignee, produces no model/agent-status events and occupies no
  * `grant.maxWorkers` slot, because a Dispatch slot counts Workers, not terminals.
  */

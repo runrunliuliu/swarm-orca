@@ -1,10 +1,14 @@
 import { createHash } from 'node:crypto'
+import { BrowserWindow } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { makePaneKey } from '../../shared/stable-pane-id'
 import { OrcaRuntimeService } from './orca-runtime'
 import { OrchestrationDb } from './orchestration/db'
 import type { RuntimePtyWorktreeRecord } from './runtime-terminal-state-records'
 import type { ControllerLaunchRegistration } from '../../shared/controller-launch'
+import { CONTROLLER_LAUNCH_RUNTIME_CAPABILITY } from '../../shared/controller-launch'
+import { RUNTIME_CAPABILITIES } from '../../shared/protocol-version'
+import { setRuntimeDesktopSurface } from './runtime-desktop-surface'
 
 vi.mock('electron', () => ({
   app: { getPath: vi.fn(() => '/tmp'), isPackaged: false },
@@ -69,9 +73,55 @@ function registerControllerPty(
 let db: OrchestrationDb
 afterEach(() => {
   db.close()
+  setRuntimeDesktopSurface(null)
+  vi.mocked(BrowserWindow.fromId).mockReturnValue(null)
 })
 
 describe('controller launch identity', () => {
+  it.each(['desktop', 'headless'] as const)(
+    '%s advertises controller launch and recovers the same durable identity',
+    (mode) => {
+      db = new OrchestrationDb(':memory:')
+      const runtime = controllerRuntime(db)
+      if (mode === 'desktop') {
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: this status probe only reads the window liveness method.
+        vi.mocked(BrowserWindow.fromId).mockReturnValue({
+          isDestroyed: () => false
+        } as BrowserWindow)
+        setRuntimeDesktopSurface({
+          findWindowById: BrowserWindow.fromId,
+          showNotification: () => false,
+          onIpc: () => {},
+          removeIpcListener: () => {}
+        })
+        runtime.attachWindow(1)
+      }
+      expect(runtime.getStatus().authoritativeWindowId).toBe(mode === 'desktop' ? 1 : null)
+      expect(runtime.getStatus().capabilities?.includes('browser.screencast.v1')).toBe(
+        mode === 'desktop'
+      )
+      expect(CONTROLLER_LAUNCH_RUNTIME_CAPABILITY).toBe('orchestration.controller-launch.v1')
+      expect(RUNTIME_CAPABILITIES).toContain(CONTROLLER_LAUNCH_RUNTIME_CAPABILITY)
+      expect(runtime.getStatus().capabilities).toContain(CONTROLLER_LAUNCH_RUNTIME_CAPABILITY)
+      const pty = registerControllerPty(runtime)
+      internalsOf(runtime).persistControllerLaunchAuthorization(pty, LAUNCH_TOKEN)
+      const restarted = controllerRuntime(db)
+      if (mode === 'desktop') {
+        restarted.attachWindow(1)
+      }
+      const restored = registerControllerPty(restarted)
+      const terminalHandle = internalsOf(restarted).issuePtyHandle(restored)
+      expect(restarted.getStatus().capabilities).toContain(CONTROLLER_LAUNCH_RUNTIME_CAPABILITY)
+      expect(restarted.getOrchestrationLaunchRole(terminalHandle)).toBe('controller')
+      expect(
+        restarted.verifyOrchestrationCompatibilityCaller(
+          { terminalHandle, paneKey: PANE_KEY, launchToken: LAUNCH_TOKEN },
+          { currentRuntimeLaunchSufficient: true }
+        )
+      ).toMatchObject({ launchTokenHash: launchHash(LAUNCH_TOKEN) })
+    }
+  )
+
   it('persists only the launch hash with the pane tuple, never the secret', () => {
     db = new OrchestrationDb(':memory:')
     const runtime = controllerRuntime(db)
@@ -211,5 +261,47 @@ describe('controller launch identity', () => {
 
     internalsOf(runtime).retireControllerLaunchAuthorization(replacement)
     expect(db.readControllerLaunchRegistration(PANE_KEY)).toBeNull()
+  })
+
+  it('removes the durable authorization on exit before a restarted runtime has resolved it', async () => {
+    db = new OrchestrationDb(':memory:')
+    const before = controllerRuntime(db)
+    internalsOf(before).persistControllerLaunchAuthorization(
+      registerControllerPty(before),
+      LAUNCH_TOKEN
+    )
+
+    const after = controllerRuntime(db)
+    const restored = registerControllerPty(after)
+    await after.onPtyExit(restored.ptyId, 0, INCARNATION_ID)
+    expect(db.readControllerLaunchRegistration(PANE_KEY)).toBeNull()
+
+    const replacement = registerControllerPty(after, 'ordinary-pty', 'ordinary-incarnation')
+    const handle = internalsOf(after).issuePtyHandle(replacement)
+    expect(() => after.assertControllerIdentityRecoverable(handle)).not.toThrow()
+    expect(after.getOrchestrationLaunchRole(handle)).toBe('coordinator')
+  })
+
+  it('preserves a replacement registration when an unresolved old incarnation exits', async () => {
+    db = new OrchestrationDb(':memory:')
+    const before = controllerRuntime(db)
+    internalsOf(before).persistControllerLaunchAuthorization(
+      registerControllerPty(before),
+      LAUNCH_TOKEN
+    )
+    const after = controllerRuntime(db)
+    const restored = registerControllerPty(after)
+    db.recordControllerLaunchRegistration({
+      paneKey: PANE_KEY,
+      worktreeId: WORKTREE_ID,
+      incarnationId: 'new-incarnation',
+      launchTokenHash: launchHash('new-token'),
+      hostScope: { kind: 'local', hostId: 'local' }
+    })
+    await after.onPtyExit(restored.ptyId, 0, INCARNATION_ID)
+    expect(db.readControllerLaunchRegistration(PANE_KEY)).toMatchObject({
+      incarnationId: 'new-incarnation',
+      launchTokenHash: launchHash('new-token')
+    })
   })
 })
