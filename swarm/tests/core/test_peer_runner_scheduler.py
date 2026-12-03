@@ -1,0 +1,379 @@
+"""Scheduler: wave reservations, lazy controllers, unknown starts, restart and archive failure.
+
+The native side is a scripted farm: it answers with the shapes the real supervisor returns and
+advances a slot from `running` to `awaiting_release` when the test says the wave is done. That keeps
+these assertions about scheduling decisions (which no native call can prove) and leaves the real
+CLI mapping to `test_peer_runner_native.py`.
+"""
+
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from peer_swarm import plan as plan_module
+from peer_swarm.errors import Refusal
+from peer_swarm.journal import (RESERVATION_REQUESTED, open_journal)
+from peer_swarm.native import NativeOutcomeUnknown
+from peer_swarm.scheduler import Scheduler
+
+
+def sha(text):
+    return plan_module.digest(text.encode("utf-8"))
+
+
+def grant_document(grant_id, objective="optimise the kernel", members=1, board=False):
+    return {"schemaVersion": 1, "kind": "start_grant", "grantId": grant_id,
+            "objectiveText": objective, "maxWorkers": members,
+            "boardConfig": {"schemaVersion": 1, "boardEnabled": board}}
+
+
+def write_grant(root, grant_id, *, members=1, board=False):
+    target = root / ("grant-%s.json" % grant_id)
+    target.write_text(json.dumps(grant_document(grant_id, members=members, board=board)) + "\n",
+                      encoding="utf-8")
+    os.chmod(target, 0o600)
+    return {"path": str(target), "sha256": sha(target.read_text(encoding="utf-8"))}
+
+
+def plan_document(root, peers, *, max_workers=4, controller_limit=2, board=False,
+                  deadline=None, groups=None):
+    prompt = "Optimise the kernel."
+    members = []
+    for index in range(peers):
+        group = groups[index] if groups else "g%02d" % index
+        members.append({"memberId": "peer-%02d" % index, "group": group, "order": 0,
+                        "grantRef": write_grant(root, "grant-%02d" % index, board=board)})
+    return {
+        "schemaVersion": 1,
+        "trialId": "trial-16",
+        "task": {"prompt": prompt, "promptSha256": sha(prompt)},
+        "runtime": {"cli": "orca", "profile": "trae"},
+        "baseline": {"repo": str(root / "scaffold"), "baseSha": "a" * 40,
+                     "scaffoldSha": "b" * 40},
+        "members": members,
+        "limits": {"maxWorkers": max_workers, "controllerLimit": controller_limit,
+                   "launchSkewMs": 30_000, "startupTimeoutMs": 120_000,
+                   "perWorkerDurationMs": 900_000,
+                   "trialDeadlineAt": deadline or (
+                       datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+                   "stopGraceMs": 30_000, "evaluatorDrainMs": 60_000},
+        "budget": {"maxSubmissions": 12},
+        "board": {"enabled": board},
+        "evaluator": None,
+        "selection": {"direction": "maximize",
+                      "tieBreak": ["earliestAccepted", "candidateSha256"]},
+    }
+
+
+def init_repo(path):
+    path.mkdir(parents=True, exist_ok=True)
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@e", "PATH": os.environ.get("PATH", "")}
+    subprocess.run(["git", "init", "-q"], cwd=path, check=True, env=env)
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "scaffold"], cwd=path,
+                   check=True, env=env)
+
+
+class FakeNative:
+    def __init__(self, *, valid_grants=None):
+        self.valid_grants = valid_grants or {}
+        self.calls = []
+
+    def grant_show(self, grant):
+        self.calls.append(("grant_show", grant))
+        return {"state": {"valid": self.valid_grants.get(grant, True)},
+                "grant": {}, "run": None}
+
+
+class Farm:
+    """Scripted native controllers: one phase per started slot."""
+
+    def __init__(self, *, finish_after=2, clock=None):
+        self.started = []
+        self.members = {}
+        self.phases = {}
+        self.cutoffs = []
+        self.releases = []
+        self.reclaims = []
+        self._seen = {}
+        self.finish_after = finish_after
+        self.release_gaps = set()
+        self.ignore_cutoff = False
+        self.reclaim_gaps = set()
+        self.max_workers = 0
+        self.max_controllers = 0
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self.unknown = set()
+
+    def start(self, *, assignment, assignment_path, worktree_selector, title):
+        slot = assignment["slotId"]
+        if slot in self.unknown:
+            raise NativeOutcomeUnknown("peer_native_outcome_unknown", reason="test_timeout")
+        self.started.append(slot)
+        self.members[slot] = [member["memberId"] for member in assignment["members"]]
+        self.phases[slot] = "running"
+        self.max_workers = max(self.max_workers,
+                               sum(len(self.members[key]) for key in self.phases
+                                   if self.phases[key] != "released"))
+        self.max_controllers = max(self.max_controllers,
+                                   len([key for key, phase in self.phases.items()
+                                        if phase not in ("released",)]))
+        return {"terminal": "term-" + slot, "wrapper": "/fake/wrapper",
+                "wrapperSha256": "0" * 64, "startedAt": self._clock().isoformat()}
+
+    def observe(self, slot):
+        if self.phases.get(slot) == "running":
+            self._seen[slot] = self._seen.get(slot, 0) + 1
+            if self._seen[slot] >= self.finish_after:
+                self.phases[slot] = "awaiting_release"
+        phase = self.phases.get(slot, "prepared")
+        released = ({member: {"state": "released"} for member in self.members.get(slot, [])}
+                    if phase in ("released", "unresolved") else {})
+        return {"phase": phase, "runId": "run-" + slot,
+                "members": {member: {"dispatchId": "d-" + member, "state": "stopped"}
+                            for member in self.members.get(slot, [])},
+                "released": released, "gaps": []}
+
+    def request_cutoff(self, slot, *, reason, member_id=None):
+        self.cutoffs.append((slot, reason))
+        if self.ignore_cutoff:
+            return
+        if self.phases.get(slot) in ("running", None):
+            self.phases[slot] = "awaiting_release"
+
+    def request_release(self, slot):
+        self.releases.append(slot)
+        self.phases[slot] = "unresolved" if slot in self.release_gaps else "released"
+
+    def reclaim(self, slot, *, terminal=None):
+        self.reclaims.append((slot, terminal))
+        if slot in self.reclaim_gaps:
+            raise NativeOutcomeUnknown("peer_native_outcome_unknown", reason="test_timeout")
+        return {"terminal": terminal, "ptyKilled": True,
+                "observedAt": self._clock().isoformat()}
+
+
+class FakeProvisioner:
+    def __init__(self, root):
+        self.root = root
+
+    def verify_baseline(self, base_sha, scaffold_sha):
+        return {"repo": str(self.root)}
+
+    def provision(self, members, *, scaffold_sha):
+        rows = []
+        for member in members:
+            path = self.root / "worktrees" / member["memberId"]
+            init_repo(path)
+            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=path, check=True,
+                                  stdout=subprocess.PIPE).stdout.decode().strip()
+            rows.append({"memberId": member["memberId"], "group": member["group"],
+                         "path": str(path), "selector": "path:" + str(path),
+                         "head": head, "state": "created",
+                         "manifestSha256": "0" * 64})
+        return {"worktrees": rows, "manifest": {"sha256": "0" * 64, "entries": 1},
+                "root": str(self.root)}
+
+
+class SchedulerTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.work = self.root / "work"
+        self.work.mkdir(mode=0o700)
+        self.archive = self.root / "archive"
+        self.archive.mkdir(mode=0o700)
+        self.state = self.work / ".peer-trial"
+        self.bearer = self.root / "bearer"
+        self.bearer.write_text("token\n", encoding="utf-8")
+        os.chmod(self.bearer, 0o600)
+
+    def scheduler(self, document, farm, *, native=None, plan_name="plan.json", clock=None):
+        plan_path = self.work / plan_name
+        plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
+        os.chmod(plan_path, 0o600)
+        return Scheduler(
+            plan_path=plan_path, state_dir=self.state, launch_id="launch-1",
+            control_plane_url="http://127.0.0.1:9", bearer_file=str(self.bearer),
+            archive_dir=self.archive, native=native or FakeNative(), supervisor=farm,
+            provisioner=FakeProvisioner(self.work), poll_seconds=0,
+            sleep=lambda _seconds: None, clock=clock)
+
+    def test_sixteen_peers_four_workers_two_controllers(self):
+        farm = Farm(finish_after=5)
+        document = plan_document(self.work, 16, max_workers=4, controller_limit=4)
+        result = self.scheduler(document, farm).run()
+        self.assertEqual(result["state"], "archived")
+        self.assertEqual(len(farm.started), 16)
+        self.assertEqual(len(set(farm.started)), 16)
+        self.assertEqual(farm.max_workers, 4)
+        self.assertEqual(farm.max_controllers, 4)
+        self.assertEqual(len(farm.reclaims), 16)
+        summary = json.loads((self.state / "captures" / "trial-summary.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(summary["reservations"]["peakWorkers"], 4)
+        self.assertEqual(summary["reservations"]["peakControllers"], 4)
+        # The summary is written before the archive step so its bytes can be captured into the
+        # archive; the archive verdict is a separate field, never a guessed state.
+        self.assertEqual(summary["state"], "released")
+        self.assertEqual(summary["archive"]["state"], "pending")
+        self.assertEqual(result["archive"]["state"], "archived")
+
+    def test_controller_capacity_bounds_a_wider_worker_limit(self):
+        farm = Farm(finish_after=5)
+        document = plan_document(self.work, 6, max_workers=6, controller_limit=2)
+        result = self.scheduler(document, farm).run()
+        self.assertEqual(result["state"], "archived")
+        # A Worker slot is not a controller slot: two controller terminals cannot supervise six
+        # concurrent Runs, so the constructible wave is bounded by the smaller limit.
+        self.assertLessEqual(farm.max_workers, 2)
+        self.assertLessEqual(farm.max_controllers, 2)
+
+    def test_an_unknown_controller_start_keeps_the_slot_and_capacity(self):
+        farm = Farm(finish_after=1)
+        farm.unknown.add("slot-00")
+        document = plan_document(
+            self.work, 3, max_workers=1, controller_limit=1,
+            deadline=(datetime.now(timezone.utc) + timedelta(seconds=8)).isoformat())
+        now = [datetime.now(timezone.utc)]
+
+        def clock():
+            now[0] += timedelta(seconds=1)
+            return now[0]
+
+        result = self.scheduler(document, farm, clock=clock).run()
+        # The first slot never started and its reservation was kept; nothing else fits behind it.
+        self.assertEqual(farm.started, [])
+        self.assertTrue(any(gap["code"] == "controller_start_unknown"
+                            for gap in result["gaps"]))
+        # The archive copy may exist, but the trial is not called archived while the reservation
+        # (and therefore a possibly-live controller) is outstanding.
+        self.assertEqual(result["state"], "released")
+        self.assertTrue(any(gap["code"] == "unreleased_reservation"
+                            for gap in result["gaps"]))
+        summary = json.loads((self.state / "captures" / "trial-summary.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(summary["reservations"]["active"], ["slot-00"])
+        self.assertEqual(summary["reservations"]["workerSlotsUsed"], 1)
+
+    def test_a_silent_controller_is_bounded_by_a_watchdog_and_keeps_its_slot(self):
+        farm = Farm(finish_after=10 ** 9)
+        document = plan_document(
+            self.work, 2, max_workers=1, controller_limit=1,
+            deadline=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+        document["limits"].update({"startupTimeoutMs": 1000,
+                                   "perWorkerDurationMs": 1000,
+                                   "stopGraceMs": 0, "evaluatorDrainMs": 0})
+        farm.ignore_cutoff = True
+        now = [datetime.now(timezone.utc)]
+
+        def clock():
+            now[0] += timedelta(seconds=1)
+            return now[0]
+
+        result = self.scheduler(document, farm, clock=clock).run()
+        self.assertEqual(result["state"], "released")
+        self.assertTrue(any(gap["code"] == "group_watchdog_expired"
+                            for gap in result["gaps"]))
+        summary = json.loads((self.state / "captures" / "trial-summary.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(summary["reservations"]["active"], ["slot-00"])
+
+    def test_a_queued_grant_that_expired_is_not_used_or_renewed(self):
+        farm = Farm(finish_after=1)
+        document = plan_document(self.work, 2, max_workers=1, controller_limit=1)
+        native = FakeNative(valid_grants={"grant-00": False})
+        result = self.scheduler(document, farm, native=native).run()
+        self.assertNotIn("slot-00", farm.started)
+        self.assertIn("slot-01", farm.started)
+        self.assertEqual(result["state"], "archived")
+
+    def test_a_stop_marker_stops_admission_and_records_the_reason(self):
+        farm = Farm(finish_after=100)
+        document = plan_document(self.work, 3, max_workers=1, controller_limit=1)
+        scheduler = self.scheduler(document, farm)
+        stop = self.state / "stop.v1.json"
+        stop.parent.mkdir(mode=0o700, exist_ok=True)
+        stop.write_text(json.dumps({"reason": "operator", "requestedAt":
+                                    datetime.now(timezone.utc).isoformat()}),
+                        encoding="utf-8")
+        result = scheduler.run()
+        self.assertEqual(result["state"], "archived")
+        self.assertEqual(farm.started, [])
+        journal = (self.state / "journal.v1.jsonl").read_text(encoding="utf-8")
+        self.assertIn("operator", journal)
+        summary = json.loads((self.state / "captures" / "trial-summary.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(len(summary["members"]), 3)
+        self.assertTrue(all(row["release"]["state"] == "none"
+                            for row in summary["members"]))
+
+    def test_a_second_scheduler_is_refused_by_the_trial_lock(self):
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        scheduler = self.scheduler(document, Farm())
+        journal = open_journal(self.state, plan_sha256=plan_module.plan_hash(
+            plan_module.validate(document)))
+        with journal.holder():
+            with self.assertRaises(Refusal) as raised:
+                scheduler.run()
+        self.assertEqual(raised.exception.code, "peer_scheduler_exists")
+
+    def test_archive_failure_is_recorded_and_not_reported_as_archived(self):
+        farm = Farm(finish_after=1)
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        scheduler = self.scheduler(document, farm)
+        os.chmod(self.archive, 0o777)
+        self.addCleanup(os.chmod, self.archive, 0o700)
+        result = scheduler.run()
+        self.assertEqual(result["state"], "released")
+        self.assertTrue(any(gap["code"] == "archive_failed" for gap in result["gaps"]))
+        self.assertEqual(result["archive"]["state"], "failed")
+
+    def test_restart_does_not_start_a_second_controller_or_reset_the_deadline(self):
+        document = plan_document(self.work, 2, max_workers=1, controller_limit=1)
+        plan_path = self.work / "plan.json"
+        plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
+        plan_hash = plan_module.plan_hash(plan_module.validate(document))
+        journal = open_journal(self.state, plan_sha256=plan_hash)
+        journal.append(state="prepared", event="trial_prepared", details={
+            "launchId": "launch-1", "planSha256": plan_hash,
+            "trialId": document["trialId"],
+            "workingDir": str(self.work), "archiveDir": str(self.archive),
+            "controlPlane": {"url": "http://127.0.0.1:9",
+                             "bearer": {"sha256": "f" * 64}},
+            "resolved": plan_module.resolved(plan_module.validate(document)),
+            "slots": [{"slotId": "slot-00", "group": "g00", "members": ["peer-00"]},
+                      {"slotId": "slot-01", "group": "g01", "members": ["peer-01"]}]})
+        journal.transition("provisioning", event="provisioning_started", details={})
+        provisioner = FakeProvisioner(self.work)
+        binding = provisioner.provision(document["members"], scaffold_sha="b" * 40)
+        journal.transition("running", event="provisioned",
+                           details={"worktrees": binding["worktrees"],
+                                    "manifestSha256": "0" * 64})
+        journal.append(state="running", event=RESERVATION_REQUESTED,
+                       details={"reservationId": "slot-00", "members": ["peer-00"],
+                                "controllerSlot": True, "group": "g00"})
+        journal.append(state="running", event="controller_started",
+                       details={"slotId": "slot-00", "terminal": "term-slot-00",
+                                "wrapper": "/w", "wrapperSha256": "0" * 64})
+        farm = Farm(finish_after=1)
+        farm.members["slot-00"] = ["peer-00"]
+        farm.phases["slot-00"] = "awaiting_release"
+        scheduler = self.scheduler(document, farm)
+        result = scheduler.run()
+        self.assertEqual(result["state"], "archived")
+        self.assertNotIn("slot-00", farm.started)
+        self.assertIn("slot-01", farm.started)
+        summary = json.loads((self.state / "captures" / "trial-summary.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(summary["plan"]["limits"]["trialDeadlineAt"],
+                         document["limits"]["trialDeadlineAt"])
+
+
+if __name__ == "__main__":
+    unittest.main()

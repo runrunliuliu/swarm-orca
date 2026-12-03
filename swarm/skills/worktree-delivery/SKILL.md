@@ -139,7 +139,8 @@ create the directory at all (issue #109). Which case applies is a decision this 
 - **The archive root is deployment input**, never guessed from a parent directory, a sibling
   checkout or a same-named directory. The task supplies it; this repository states only the rule.
 - **The name is mechanical**, produced by [`delivery_archive.py`](../../delivery_archive.py)
-  (`issue-<number>-<title slug>`, a UTC stamp appended on collision) — do not invent a name per
+  (`issue-<number>-<title slug>`; a Peer trial uses `trial-<id>-<slug>`; a UTC stamp is
+  appended on collision) — do not invent a name per
   session. Seven naming styles in one root is what makes the directory unfindable.
 - **It is registered in two places from one decision**: `create` appends the index line and
   returns the comment value, which the caller writes with `orca worktree set --comment`.
