@@ -35,6 +35,7 @@ import {
   type NewWorkspaceLaunchMode
 } from '@/lib/swarm-launch-prompt'
 import { resolveSwarmLaunchAuthorizationTerms } from '../../../shared/swarm-launch-terms'
+import { usePeerLaunchComposer } from '@/hooks/use-peer-launch-composer'
 
 // Why: match App-level AddRepoDialog loading — the add flow is off the hot
 // path for the composer, so keep its clone/SSH machinery out of the entry render.
@@ -228,16 +229,31 @@ function QuickTabBody({
   const launchModeForCreate: NewWorkspaceLaunchMode = isFolderWorkspaceTarget
     ? 'single'
     : launchMode
+  const peerLaunch = usePeerLaunchComposer({
+    active,
+    mode: launchModeForCreate,
+    onLaunched: onClose
+  })
+  // Why the peer gate replaces (not adds to) the workspace gates: a Peer trial creates no Orca
+  // worktree, so a missing workspace name or project says nothing about whether it can launch.
   const createDisabled =
-    composerCreateDisabled ||
-    launchModeBlocksCreate(launchModeForCreate, maxWorkers, quickAgent !== null)
+    launchModeForCreate === 'peer'
+      ? peerLaunch.blockers.length > 0 || peerLaunch.composition === null || peerLaunch.launching
+      : composerCreateDisabled ||
+        launchModeBlocksCreate(launchModeForCreate, maxWorkers, quickAgent !== null)
   // Why the same resolver the launch uses: the confirm surface must show what will be sent, not
   // a re-rendering of the settings, so it cannot drift from the brief.
   const launchTermsSummary = resolveSwarmLaunchAuthorizationTerms(settings)
 
   const handleCreate = useCallback(async (): Promise<void> => {
+    if (launchModeForCreate === 'peer') {
+      // Why two steps: a Peer launch starts processes on the execution host, so the confirm surface
+      // shows the resolved trial and the authorization it carries before the adapter is called.
+      peerLaunch.beginConfirm()
+      return
+    }
     await submitQuick(quickAgent, { mode: launchModeForCreate, maxWorkers: parsedMaxWorkers })
-  }, [launchModeForCreate, parsedMaxWorkers, quickAgent, submitQuick])
+  }, [launchModeForCreate, parsedMaxWorkers, peerLaunch, quickAgent, submitQuick])
   // Why: Add Project layers over the composer as a nested dialog instead of
   // replacing it in the activeModal slot — closing the composer mid-flow (and
   // losing the typed name/prompt) was the old, abrupt behavior. Once opened it
@@ -279,14 +295,19 @@ function QuickTabBody({
   )
   const primaryActionLabel = isFolderWorkspaceTarget
     ? getFolderWorkspacePrimaryActionLabel()
-    : launchModeForCreate === 'swarm'
-      ? translate(
-          'auto.components.NewWorkspaceComposerModal.createAndStartCoordinator',
-          'Create workspace & start coordinator'
-        )
-      : cardProps.selectedRepoIsGit
-        ? translate('auto.components.NewWorkspaceComposerModal.createWorktree', 'Create worktree')
-        : translate('auto.components.NewWorkspaceComposerModal.createWorkspace', 'Create workspace')
+    : launchModeForCreate === 'peer'
+      ? translate('auto.components.NewWorkspaceComposerModal.reviewPeerTrial', 'Review Peer trial')
+      : launchModeForCreate === 'swarm'
+        ? translate(
+            'auto.components.NewWorkspaceComposerModal.createAndStartCoordinator',
+            'Create workspace & start coordinator'
+          )
+        : cardProps.selectedRepoIsGit
+          ? translate('auto.components.NewWorkspaceComposerModal.createWorktree', 'Create worktree')
+          : translate(
+              'auto.components.NewWorkspaceComposerModal.createWorkspace',
+              'Create workspace'
+            )
 
   // Cmd/Ctrl+Enter submits. Escape belongs to the dialog's dismissable layer:
   // the page-style "blur the focused field first" rule assumes the user chose
@@ -359,6 +380,7 @@ function QuickTabBody({
         maxWorkers={maxWorkers}
         onMaxWorkersChange={setMaxWorkers}
         launchTermsSummary={launchTermsSummary}
+        peerLaunch={peerLaunch}
         createDisabled={createDisabled}
         onOpenAgentSettings={() => setAgentSettingsOpen(true)}
         onCreate={() => void handleCreate()}

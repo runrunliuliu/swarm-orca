@@ -49,10 +49,14 @@ describe('NewWorkspaceComposerLaunchModeSection', () => {
     container = null
   })
 
-  it('offers both start modes and selects the single agent by default', () => {
+  it('offers all three start modes and selects the single agent by default', () => {
     container = renderSection()
 
-    expect(segmentLabels(container)).toEqual(['◇Single agent', '◈Swarm Coordinator'])
+    expect(segmentLabels(container)).toEqual([
+      '◇Single agent',
+      '◈Swarm Coordinator',
+      '◎Peer Swarm'
+    ])
     expect(container.querySelector('button[aria-pressed="true"]')?.textContent).toBe(
       '◇Single agent'
     )
@@ -100,6 +104,14 @@ describe('NewWorkspaceComposerLaunchModeSection', () => {
     expect(summary?.textContent).toContain('Authorization this launch carries')
     expect(summary?.textContent).toContain('预算：USD 40.00 上限')
     expect(summary?.textContent).toContain('a change never reaches a session that already started')
+  })
+
+  it('renders the Peer block only in Peer mode, and says when it is unwired', () => {
+    container = renderSection({ launchMode: 'peer' })
+
+    expect(container.querySelector('[data-new-workspace-peer]')).toBeNull()
+    expect(container.textContent).toContain('Peer launch is not wired on this surface')
+    expect(maxWorkersInput(container)).toBeNull()
   })
 
   it('shows no authorization summary for a single agent or an empty term set', () => {
