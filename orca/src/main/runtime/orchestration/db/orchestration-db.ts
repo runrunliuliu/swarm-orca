@@ -10,6 +10,7 @@ import {
 import { createTables } from './schema/create-tables'
 import { migrate } from './schema/migrate'
 import { STRICT_COORDINATOR_SCHEMA_SQL } from './schema/strict-coordinator-schema'
+import { CONTROLLER_LAUNCH_SCHEMA_SQL } from './schema/controller-launch-schema'
 import { STRICT_RETIREMENT_SCHEMA_SQL } from './schema/strict-retirement-schema'
 import { STRICT_CONTINUITY_SCHEMA_SQL } from './schema/strict-continuity-schema'
 import { ADMINISTRATIVE_HISTORY_SCHEMA_SQL } from './schema/administrative-history-schema'
@@ -66,6 +67,9 @@ class OrchestrationDbCore {
     migrate.call(this as unknown as OrchestrationDb)
     this.db.exec(STRICT_COORDINATOR_SCHEMA_SQL)
     this.db.exec(STRICT_RETIREMENT_SCHEMA_SQL)
+    // Why not a schema-version bump: CREATE TABLE IF NOT EXISTS is idempotent, and a controller
+    // launch adds a new table rather than altering an existing row shape.
+    this.db.exec(CONTROLLER_LAUNCH_SCHEMA_SQL)
     this.db.exec(STRICT_CONTINUITY_SCHEMA_SQL)
     this.db.exec(ADMINISTRATIVE_HISTORY_SCHEMA_SQL)
     this.db.exec(START_GRANT_SCHEMA_SQL)

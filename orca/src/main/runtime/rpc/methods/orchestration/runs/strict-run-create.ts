@@ -4,7 +4,10 @@ import {
   RunCreateParams,
   RunCurrentParams
 } from '../../../../../../shared/rpc-contract/orchestration-runs-params'
-import { requireStrictTerminalCaller } from '../../../strict-coordinator-authority'
+import {
+  requireStrictTerminalCaller,
+  assertControllerMayBindStrictRun
+} from '../../../strict-coordinator-authority'
 import { hashCanonical } from '../../../orchestration-mutation-receipt'
 import { exposeRun } from './run-receipt'
 
@@ -23,6 +26,9 @@ export const STRICT_RUN_CREATE_METHODS = [
       // verify the live proof again: this observation is not launch authorization.
       return {
         coordinatorPolicy: 'strict-v1' as const,
+        // Why report the role: a controller is a legitimate proof holder for granted Runs but
+        // must never be admitted to runCreateStrict, so the caller can see which it is holding.
+        role: ctx.runtime.getOrchestrationLaunchRole(proof.terminalHandle) ?? 'coordinator',
         caller: {
           terminalHandle: proof.terminalHandle,
           paneKey: proof.paneKey,
@@ -77,6 +83,7 @@ export const STRICT_RUN_CREATE_METHODS = [
         ctx.orchestrationCompatibilityEvidence,
         params.from
       )
+      assertControllerMayBindStrictRun(ctx.runtime, authority.terminalHandle)
       const db = ctx.runtime.getOrchestrationDb()
       const priorRun = db.getCurrentRunForPane(authority.paneKey)
       const run = db.createRun({

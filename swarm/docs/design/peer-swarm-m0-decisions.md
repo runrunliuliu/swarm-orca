@@ -567,3 +567,30 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 2. A1 #143 的 controller 失活隔离故障验收未执行（§11.2、§11.7 仍为 BLOCKED），因此"strict Run 支持无人值守 deadline 停止"的对外口径不变。
 3. Owner rebind、跨 runtime 接管、Board revoke/close 与 retire 的兜底仍未实现，也不允许用本路径代做。
 4. 本实现只有离线 D/I 证据；没有部署、重启、真实 Agent 或 live 故障注入。
+
+## 15. N1 实施状态（离线，issue #146）
+
+§2.3 的冻结契约已在 `orca/` 中实现（离线验证；原生集成与 live 核验仍 **BLOCKED**）。本条只记录
+"N1 现在落在哪些文件、哪一层证据已经成立"，不改动 §2.3 的任何契约内容。
+
+- 能力与启动面：`orchestration.controller-launch.v1` 作为独立 capability 广告（desktop 与 headless
+  共用同一 runtime 实现，缺一侧就无法单独广告）；CLI 面为
+  `orca terminal create --controller --command <abs> [--worktree <selector>]`，`--controller` 与
+  `--agent`（以及 agent 启动系参数、`--shell`）互斥，`--command` 必填。
+- 铸造与持久化：host 侧铸造 launch token 并注入 `ORCA_AGENT_LAUNCH_TOKEN`，只把
+  `{launchTokenHash, incarnationId, paneKey, worktreeId, hostScope}` 落到
+  `orca/src/main/runtime/orchestration/db/controller-launch-registration.ts`（表
+  `controller_terminal_authorizations`，与 Run 状态无关）；token 本身只在 PTY env 里。
+- 恢复边界：`orca/src/main/runtime/orca-runtime-controller-launch-authority.ts` 只接受五元组全等；
+  重启后从该记录重算 hash，不需要 agent hook，也不能跨 incarnation/pane/worktree/hostScope 接管。
+  记录存在但元组不再匹配 → `controller_identity_unrecoverable`。
+- 与 strict 的关系：`strictCallerCheck` 返回 `role`（`coordinator` / `controller`）；controller 可
+  `runCreateGranted`，`runCreateStrict` 以 `controller_requires_start_grant` 拒绝。controller 终端
+  不写 `launchToken`/`launchAgent`（因此没有 agent-status/model 事件），不是 dispatch assignee 来源，
+  也不占 `grant.maxWorkers`。
+- 旧端 fail closed：CLI 在发送前检查 capability，缺失即以 `controller_launch_unsupported` 拒绝，
+  不降级为裸 shell；RPC 参数中 `controllerLaunch` 为 `.strict()` 对象，未知成员/未知版本直接拒绝。
+- 证据等级：D 级（离线单测）已成立，覆盖 hash-only 持久化、重启恢复、密钥仍必需、incarnation/
+  worktree 不匹配拒绝、按 incarnation 退休、角色门禁、参数与 CLI 拒绝。I 级（隔离原生 runtime 的
+  完整生命周期、运行时重启后同 PTY 恢复、两个不同 Run owner）与 L 级均 **BLOCKED**，未执行，不得
+  用模拟 proof 代替；§11.1–2 因此仍未闭合。
