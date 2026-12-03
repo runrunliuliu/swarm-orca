@@ -134,11 +134,13 @@ indistinguishable from an old server's receipt. Extending those four is a **D3/D
 One additive migration into the existing orchestration database: `BOARD_SCHEMA_SQL`
 (`src/main/runtime/orchestration/db/schema/board-schema.ts`) is executed for a new database
 (`db/orchestration-db.ts`) and by `db/schema/migrate.ts` for an existing one, with
-`SCHEMA_VERSION = 45` in `db/contract-constants.ts`. All statements are `IF NOT EXISTS`.
+`SCHEMA_VERSION = 45` in `db/contract-constants.ts`. Tables and indexes are `CREATE … IF NOT EXISTS`;
+every trigger is dropped and recreated by name, so an existing database picks up a widened guard body
+instead of silently keeping the one it already had (review T11 N1).
 
 | Table                                    | Shape                                                                                                                                                                                                                   | Invariants                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `orchestration_board_configs`            | `run_id` PK/FK → `runs(id)`, `config_hash`, `receipt`, `created_at`                                                                                                                                                     | Immutable: UPDATE and DELETE abort. Written once, with the Run.                                                                                                                                                                                                                                                                                                                                                              |
+| `orchestration_board_configs`            | `run_id` PK/FK → `runs(id)`, `config_hash`, `receipt`, `created_at`                                                                                                                                                     | Immutable: UPDATE, DELETE and a second INSERT (including `INSERT OR REPLACE`) abort. Written once, with the Run.                                                                                                                                                                                                                                                                                                             |
 | `orchestration_boards`                   | `run_id` PK/FK → `orchestration_board_configs(run_id)`, `closed_at`, `revision`, `next_post_seq`, `next_access_seq`, `post_count`, `body_bytes_total`, `access_count`, `access_bytes_total`, the fourteen quota columns | **The counter row — one per configured Run** (a Board-off Peer Run has one too; `boardEnabled` on the receipt decides use, not existence). `run_id`, `created_at`, the fourteen quota columns and an already-set `closed_at` are immutable by trigger; the counters, `revision` and the two sequence columns accept updates but only **non-decreasing** ones. A second row for the same Run and any DELETE of the row abort. |
 | `orchestration_board_posts`              | `post_id` PK, `run_id` FK, per-Run `seq`, `author_dispatch_id`, `author_terminal_id`, `title`, `body`, `tags_json`, `body_bytes`, `created_at`                                                                          | `UNIQUE (run_id, seq)` and `UNIQUE (run_id, post_id)`; append-only (UPDATE/DELETE abort).                                                                                                                                                                                                                                                                                                                                    |
 | `orchestration_board_accesses`           | `access_id` PK, `run_id` FK, per-Run `seq`, `reader_dispatch_id`, `reader_terminal_id`, `operation` (`list`/`read`), `query_json`, `returned_ids_json`, `response_descriptor_json`, `response_bytes`, `created_at`      | `UNIQUE (run_id, seq)`; append-only; never stores a body or a returned page.                                                                                                                                                                                                                                                                                                                                                 |
@@ -165,7 +167,7 @@ row cannot be re-created: it stays a **damaged record**, so every Board call on 
 `start_grant_board_config_invalid` (the read-back refuses a missing row) instead of admitting with no
 limits. One property still sits outside the triggers:
 
-- **Column-level v45 damage is detected, not repaired.** Every statement is `CREATE … IF NOT EXISTS`,
+- **Column-level v45 damage is detected, not repaired.** Every table and index is `CREATE … IF NOT EXISTS`,
   so the version-skew probe can force the v45 tail to replay, but a _missing column_ on an existing
   table survives that replay. A crash cannot produce it (the tail is one transaction); a build/DDL
   mismatch can. Recovery is a re-snapshot, not an in-place repair — recorded as record §14.10.
@@ -336,7 +338,8 @@ layers use different refusal codes:
   `<= maxRevokedAt` too. The post and access halves are exact because they carry sequence numbers.
 - **A later append is excluded by construction**, because the high-water was read before it and the
   page filter is `seq > afterSeq AND seq <= highWater`. The reference binds the database **DDL**
-  generation (`PRAGMA schema_version`), which moves on a migration and not on a write.
+  generation (`PRAGMA schema_version`), which moves on a migration and on a reopen (the Board triggers
+  are recreated by name) and not on a write.
 - **`board_snapshot_stale`** covers a malformed or edited reference, another Run's reference, a moved
   database generation and a changed filter set. A client starts a new traversal; it never pages across
   generations.
@@ -379,10 +382,31 @@ admission can return the first one:
 
 **Deterministic (D-level) evidence only.** The tests below exercise the store, the authorization
 predicate and the RPC surface against temp databases and a stub runtime. They pass in small `vitest`
-batches (`--maxWorkers=2`): the board store and RPC directories plus the version-skew migration and
-`db.test.ts` were re-run for this revision — **15 files / 159 tests** — and the wider neighbouring set
-(runs/start-grant/executor/mutation suites) reproduced at **18 files / 203 tests**. Both commands are
-in the evidence list below, so the numbers can be reproduced from this checkout.
+batches (`--maxWorkers=2`). Two commands, run from `orca/` with `TMPDIR` on a writable path (here
+`<worktree>/.swarm-run/tmp`), produce the figures below:
+
+```sh
+TMPDIR=<worktree>/.swarm-run/tmp node node_modules/vitest/vitest.mjs run --config .swarm-vitest.config.ts \
+  src/main/runtime/orchestration/db/board \
+  src/main/runtime/rpc/methods/orchestration/board \
+  src/main/runtime/orchestration/orchestration-version-skew-migration.test.ts \
+  src/main/runtime/orchestration/db.test.ts --maxWorkers=2
+# Test Files  15 passed (15) / Tests  161 passed (161)
+
+TMPDIR=<worktree>/.swarm-run/tmp node node_modules/vitest/vitest.mjs run --config .swarm-vitest.config.ts \
+  src/main/runtime/orchestration/db/runs \
+  src/main/runtime/orchestration/board-config.test.ts \
+  src/main/runtime/orchestration/start-grant-policy.test.ts \
+  src/main/runtime/rpc/methods/orchestration/runs \
+  src/main/runtime/orchestration/orchestration-mutation-executor.test.ts \
+  src/main/runtime/rpc/orchestration-session-caller.test.ts \
+  src/main/runtime/orchestration/db/schema --maxWorkers=2
+# Test Files  18 passed (18) / Tests  272 passed (272)
+```
+
+The first is the Board store and RPC directories plus the version-skew migration and `db.test.ts` —
+**15 files / 161 tests**; the second is the wider neighbouring set (runs/start-grant/executor/mutation
+suites) — **18 files / 272 tests**.
 
 - Configuration, grant binding and Run create: `orchestration/board-config.test.ts`,
   `orchestration/start-grant-policy.test.ts`, `db/runs/run-create-board-config.test.ts`,

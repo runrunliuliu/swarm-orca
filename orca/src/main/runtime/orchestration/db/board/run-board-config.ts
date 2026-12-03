@@ -153,10 +153,11 @@ export function readRunBoardConfig(db: BoardDb, runId: string): RunBoardConfig |
   }
   // The receipt is the record, but quota accounting reads these columns, so a disagreement between
   // them is a damaged record rather than "use whichever is convenient". `trg_orchestration_boards_immutable`
-  // now refuses an UPDATE of the frozen half (the counters stay writable), so a disagreement is only
-  // reachable through a writer that bypassed this module — an INSERT, or a pre-trigger database. This
-  // read-back is still the check that keeps the materialised numbers tied to the frozen configuration,
-  // and the store calls it on every admission (`assertBoardEnabled`).
+  // refuses an UPDATE of the frozen half (the counters stay writable) and both rows have an insert-once
+  // guard, so through the schema a drift is only creatable as the *first* INSERT for a Run or by a
+  // process that dropped a trigger (review T11 N2; the same-UID boundary). This read-back is still the
+  // check that keeps the materialised numbers tied to the frozen configuration, and the store calls it
+  // on every admission (`assertBoardEnabled`).
   const expected = quotaColumns(parsed.data.quotas)
   const drifted = QUOTA_COLUMN_NAMES.findIndex((column, index) => board[column] !== expected[index])
   if (drifted !== -1) {

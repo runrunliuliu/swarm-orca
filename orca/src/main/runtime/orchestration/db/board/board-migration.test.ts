@@ -13,6 +13,33 @@ import { resolveOrchestrationMigrationStartVersion } from '../../orchestration-s
 import { SCHEMA_VERSION } from '../contract-constants'
 import { OrchestrationDb } from '../orchestration-db'
 import { migrate } from '../schema/migrate'
+import { createBoardTestRun } from './board-test-fixture'
+
+// The `trg_orchestration_boards_immutable` body as builds before `e14c01d2` created it: the frozen
+// half only, no counter/sequence clause. Reproduced verbatim because that is the body an existing
+// database carries, and a `CREATE … IF NOT EXISTS` reopen used to leave it in place.
+const PRE_FIX_IMMUTABLE_TRIGGER_SQL = `
+CREATE TRIGGER trg_orchestration_boards_immutable
+BEFORE UPDATE ON orchestration_boards
+WHEN OLD.run_id <> NEW.run_id
+  OR OLD.created_at <> NEW.created_at
+  OR OLD.title_max_bytes <> NEW.title_max_bytes
+  OR OLD.body_max_bytes <> NEW.body_max_bytes
+  OR OLD.max_tags <> NEW.max_tags
+  OR OLD.tag_max_bytes <> NEW.tag_max_bytes
+  OR OLD.max_posts <> NEW.max_posts
+  OR OLD.max_body_bytes_total <> NEW.max_body_bytes_total
+  OR OLD.max_access_rows <> NEW.max_access_rows
+  OR OLD.max_access_bytes <> NEW.max_access_bytes
+  OR OLD.max_access_row_bytes <> NEW.max_access_row_bytes
+  OR OLD.max_posts_per_worker_per_window <> NEW.max_posts_per_worker_per_window
+  OR OLD.max_accesses_per_worker_per_window <> NEW.max_accesses_per_worker_per_window
+  OR OLD.rate_window_seconds <> NEW.rate_window_seconds
+  OR OLD.list_default_limit <> NEW.list_default_limit
+  OR OLD.list_max_limit <> NEW.list_max_limit
+  OR (OLD.closed_at IS NOT NULL AND NEW.closed_at IS NOT OLD.closed_at)
+BEGIN SELECT RAISE(ABORT, 'board_config_immutable'); END;
+`
 
 const BOARD_TABLES = [
   'orchestration_board_configs',
@@ -100,6 +127,46 @@ describe('Board schema migration (v44 → v45)', () => {
     raw.close()
   })
 
+  it('replaces a pre-fix immutable-trigger body when an existing database is opened', () => {
+    // Review T11 N1: both open paths exec the DDL, but every statement used to be `CREATE … IF NOT
+    // EXISTS`, so a database that already carried this trigger kept the old body and the widened
+    // counter clause never applied. The triggers are now dropped and recreated by name, so a reopen
+    // replaces the body. A brand-new database cannot see the difference; this file can.
+    const { path } = databaseFile()
+    const created = new OrchestrationDb(path)
+    const runId = createBoardTestRun(created).runId
+    created.close()
+
+    const raw = new Database(path)
+    raw.exec('DROP TRIGGER IF EXISTS trg_orchestration_boards_immutable')
+    raw.exec(PRE_FIX_IMMUTABLE_TRIGGER_SQL)
+    // The old body is really installed, and on it a counter reset is allowed (the pre-fix state).
+    expect(triggerBodyOf(raw, 'trg_orchestration_boards_immutable')).not.toMatch(/NEW\.post_count/)
+    raw.prepare('UPDATE orchestration_boards SET post_count = 1 WHERE run_id = ?').run(runId)
+    expect(() =>
+      raw.prepare('UPDATE orchestration_boards SET post_count = 0 WHERE run_id = ?').run(runId)
+    ).not.toThrow()
+    raw.close()
+
+    // One open by the current build is what `db/orchestration-db.ts` and `db/schema/migrate.ts` do.
+    const reopened = new OrchestrationDb(path)
+    try {
+      expect(triggerBodyOf(reopened.db, 'trg_orchestration_boards_immutable')).toMatch(
+        /NEW\.post_count < OLD\.post_count/
+      )
+      reopened.db
+        .prepare('UPDATE orchestration_boards SET post_count = 1 WHERE run_id = ?')
+        .run(runId)
+      expect(() =>
+        reopened.db
+          .prepare('UPDATE orchestration_boards SET post_count = 0 WHERE run_id = ?')
+          .run(runId)
+      ).toThrowError(/board_config_immutable/)
+    } finally {
+      reopened.close()
+    }
+  })
+
   it('reports a v45 database that lost a Board table as v6, and the replay restores it', () => {
     const { path } = databaseFile()
     new OrchestrationDb(path).close()
@@ -126,6 +193,13 @@ function databaseFile(): { path: string; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), 'orca-board-migration-'))
   dirs.push(dir)
   return { path: join(dir, 'orchestration.db'), dir }
+}
+
+function triggerBodyOf(db: Database.Database, name: string): string {
+  const row = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?")
+    .get(name) as { sql: string } | undefined
+  return row?.sql ?? ''
 }
 
 function existingTables(db: OrchestrationDb): string[] {
