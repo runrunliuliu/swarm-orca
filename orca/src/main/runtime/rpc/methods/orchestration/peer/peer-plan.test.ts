@@ -1,0 +1,163 @@
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { OrchestrationError } from '../../../../orchestration/orchestration-error'
+import { PEER_TRIAL_ERROR_CODES as CODES } from '../../../../../../shared/orchestration-peer-codes'
+import { peerTrialPlanSha256 } from '../../../../../../shared/peer-trial-plan-hash'
+import {
+  assertPeerTrialPlanHash,
+  readPeerTrialPlan,
+  resolvePeerDirectories,
+  resolvePeerTrial
+} from './peer-plan'
+import { peerPlanFixture } from './peer-bridge.test-fixture'
+
+const roots: string[] = []
+
+afterEach(() => {
+  for (const root of roots.splice(0)) {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+function tempDir(): string {
+  const root = mkdtempSync(join(tmpdir(), 'orca-peer-plan-'))
+  roots.push(root)
+  return root
+}
+
+function refusal(run: () => unknown): { code: string; data?: unknown } {
+  try {
+    run()
+  } catch (error) {
+    if (error instanceof OrchestrationError) {
+      return { code: error.code, data: error.data }
+    }
+    throw error
+  }
+  throw new Error('expected a refusal, got a result')
+}
+
+/**
+ * D-level coverage of the plan rules: the closed schema, the pinned prompt and deadline, the member
+ * seats, the canonical hash, and the two-directory contract. Nothing here starts a process.
+ */
+describe('peer trial plan validation', () => {
+  it('accepts the fixture plan and resolves the frozen counts', () => {
+    const plan = readPeerTrialPlan(peerPlanFixture())
+    expect(resolvePeerTrial(plan)).toEqual({
+      peers: 3,
+      runs: 2,
+      worktrees: 3,
+      workerLimit: 2,
+      controllerLimit: 1,
+      controllerCapacity: 1
+    })
+  })
+
+  it('refuses a plan body with an unknown field rather than stripping it', () => {
+    const plan = { ...peerPlanFixture(), token: 'nope' }
+    expect(refusal(() => readPeerTrialPlan(plan)).code).toBe(CODES.planInvalid)
+  })
+
+  it('refuses an unknown plan schema version', () => {
+    const plan = { ...peerPlanFixture(), schemaVersion: 2 }
+    expect(refusal(() => readPeerTrialPlan(plan)).code).toBe(CODES.planInvalid)
+  })
+
+  it('refuses a prompt the plan does not pin', () => {
+    const base = peerPlanFixture()
+    const plan = { ...base, task: { ...base.task, prompt: 'a different task' } }
+    const { code, data } = refusal(() => readPeerTrialPlan(plan))
+    expect(code).toBe(CODES.planInvalid)
+    expect(JSON.stringify(data)).toContain('task.promptSha256')
+  })
+
+  it('refuses a deadline that is not in the future', () => {
+    const base = peerPlanFixture()
+    const plan = {
+      ...base,
+      limits: { ...base.limits, trialDeadlineAt: '2020-01-01T00:00:00.000Z' }
+    }
+    expect(refusal(() => readPeerTrialPlan(plan)).code).toBe(CODES.planInvalid)
+  })
+
+  it('refuses two members in one seat and two members with one id', () => {
+    const base = peerPlanFixture()
+    const shared = base.members[0]!
+    expect(
+      refusal(() =>
+        readPeerTrialPlan({
+          ...base,
+          members: [shared, { ...base.members[1]!, order: shared.order }]
+        })
+      ).code
+    ).toBe(CODES.planInvalid)
+    expect(
+      refusal(() =>
+        readPeerTrialPlan({
+          ...base,
+          members: [shared, { ...base.members[1]!, memberId: shared.memberId }]
+        })
+      ).code
+    ).toBe(CODES.planInvalid)
+  })
+
+  it('refuses more worker slots than planned peers', () => {
+    const base = peerPlanFixture()
+    const plan = {
+      ...base,
+      members: [base.members[0]!],
+      limits: { ...base.limits, maxWorkers: 3 }
+    }
+    expect(refusal(() => readPeerTrialPlan(plan)).code).toBe(CODES.planInvalid)
+  })
+
+  it('names a plan hash mismatch instead of launching another plan', () => {
+    const plan = readPeerTrialPlan(peerPlanFixture())
+    expect(assertPeerTrialPlanHash(plan, peerTrialPlanSha256(plan))).toBe(peerTrialPlanSha256(plan))
+    expect(refusal(() => assertPeerTrialPlanHash(plan, 'd'.repeat(64))).code).toBe(
+      CODES.planHashMismatch
+    )
+  })
+
+  it('hashes the canonical plan, so key order is not part of its identity', () => {
+    const plan = readPeerTrialPlan(peerPlanFixture())
+    const reordered = Object.fromEntries(Object.entries(plan).toReversed())
+    expect(peerTrialPlanSha256(reordered)).toBe(peerTrialPlanSha256(plan))
+  })
+})
+
+describe('peer trial directories', () => {
+  it('accepts two distinct directories and resolves them', () => {
+    const root = tempDir()
+    const workingDir = join(root, 'work')
+    const archiveDir = join(root, 'archive')
+    mkdirSync(workingDir)
+    mkdirSync(archiveDir)
+    expect(resolvePeerDirectories(workingDir, archiveDir).workingDir).toBe(workingDir)
+  })
+
+  it('refuses a relative path, one directory, and one nested in the other', () => {
+    const root = tempDir()
+    const workingDir = join(root, 'work')
+    mkdirSync(workingDir)
+    expect(refusal(() => resolvePeerDirectories('relative/work', join(root, 'archive'))).code).toBe(
+      CODES.planInvalid
+    )
+    expect(refusal(() => resolvePeerDirectories(workingDir, workingDir)).code).toBe(
+      CODES.planInvalid
+    )
+    expect(
+      refusal(() => resolvePeerDirectories(workingDir, join(workingDir, 'evidence'))).code
+    ).toBe(CODES.planInvalid)
+  })
+
+  it('refuses a working directory that is not a directory', () => {
+    const root = tempDir()
+    expect(
+      refusal(() => resolvePeerDirectories(join(root, 'absent'), join(root, 'archive'))).code
+    ).toBe(CODES.planInvalid)
+  })
+})
