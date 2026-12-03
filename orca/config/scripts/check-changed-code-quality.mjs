@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
@@ -135,51 +135,99 @@ function resolveBase(root, requestedBase) {
   throw new Error('Pass the pull request base SHA or make origin/main available locally.')
 }
 
+// Why two roots: `git diff` prints paths relative to the git root, while oxlint runs in the package
+// root (its configs are passed relative to it) and reports its diagnostics in that same space. In
+// the standalone checkout they coincide; when the package is a plain subdirectory of a larger
+// repository (orca/ inside swarm-orca) joining a repo-relative path onto the package root silently
+// finds nothing, so every path below is normalized to the package root first.
+function resolveGitRoot(root) {
+  return runGit(root, ['rev-parse', '--show-toplevel']).trim()
+}
+
+function resolvePackagePrefix(root, gitRoot) {
+  const prefix = path
+    .relative(realpathSync(gitRoot), realpathSync(root))
+    .split(path.sep)
+    .join('/')
+  if (prefix.startsWith('..') || path.isAbsolute(prefix)) {
+    throw new Error(`Package root ${root} is not inside the git root ${gitRoot}.`)
+  }
+  return prefix
+}
+
+function packageRelativePath(repoPath, packagePrefix) {
+  if (packagePrefix === '') {
+    return repoPath
+  }
+  if (!repoPath.startsWith(`${packagePrefix}/`)) {
+    return null
+  }
+  return repoPath.slice(packagePrefix.length + 1)
+}
+
 export function collectAddedLineRanges(root, requestedBase) {
+  const gitRoot = resolveGitRoot(root)
   // On a pull_request checkout HEAD is the merge commit, so its first parent is the base side and
   // no merge base has to be computed. Resolving it first is what lets CI checkout shallowly: the
   // payload base SHA can lag HEAD^1 by any number of commits and need not be in the graph at all.
   // Off that ref (local runs) the requested base is an arbitrary branch tip, so the merge base is
   // still what isolates this branch's own lines.
   const comparisonBase =
-    resolvePullRequestDiffBase(root, null) ??
-    runGit(root, ['merge-base', resolveBase(root, requestedBase), 'HEAD']).trim()
+    resolvePullRequestDiffBase(gitRoot, null) ??
+    runGit(gitRoot, ['merge-base', resolveBase(gitRoot, requestedBase), 'HEAD']).trim()
   const changedFiles = splitNullDelimited(
-    runGit(root, ['diff', '--name-only', '-z', '--diff-filter=ACMRTUB', comparisonBase, '--'])
+    runGit(gitRoot, ['diff', '--name-only', '-z', '--diff-filter=ACMRTUB', comparisonBase, '--'])
   )
   const untrackedFiles = splitNullDelimited(
-    runGit(root, ['ls-files', '--others', '--exclude-standard', '-z'])
+    runGit(gitRoot, ['ls-files', '--others', '--full-name', '--exclude-standard', '-z'])
   )
+  const packagePrefix = resolvePackagePrefix(root, gitRoot)
   const rangesByFile = new Map()
+  // Why collect instead of continue: a diff path that matches a source file but cannot be read
+  // under the package root means the two path spaces disagree. Reporting it as "no changed files"
+  // is the silent pass this gate must never produce again.
+  const unresolvedFiles = []
+  let changedSourceFiles = 0
 
-  for (const file of changedFiles) {
-    if (
-      !isRootCodeQualityPath(file) ||
-      !SOURCE_FILE_PATTERN.test(file) ||
-      !existsSync(path.join(root, file))
-    ) {
+  for (const repoPath of changedFiles) {
+    const file = packageRelativePath(repoPath, packagePrefix)
+    if (file === null || !isRootCodeQualityPath(file) || !SOURCE_FILE_PATTERN.test(file)) {
       continue
     }
-    const diff = runGit(root, ['diff', '--unified=0', '--no-color', comparisonBase, '--', file])
+    changedSourceFiles += 1
+    if (!existsSync(path.join(root, file))) {
+      unresolvedFiles.push(file)
+      continue
+    }
+    const diff = runGit(gitRoot, [
+      'diff',
+      '--unified=0',
+      '--no-color',
+      comparisonBase,
+      '--',
+      repoPath
+    ])
     const ranges = parseAddedLineRanges(diff)
     if (ranges.length > 0) {
       rangesByFile.set(file, ranges)
     }
   }
 
-  for (const file of untrackedFiles) {
+  for (const repoPath of untrackedFiles) {
+    const file = packageRelativePath(repoPath, packagePrefix)
+    if (file === null || !isRootCodeQualityPath(file) || !SOURCE_FILE_PATTERN.test(file)) {
+      continue
+    }
+    changedSourceFiles += 1
     const absolutePath = path.join(root, file)
-    if (
-      !isRootCodeQualityPath(file) ||
-      !SOURCE_FILE_PATTERN.test(file) ||
-      !existsSync(absolutePath)
-    ) {
+    if (!existsSync(absolutePath)) {
+      unresolvedFiles.push(file)
       continue
     }
     const lineCount = readFileSync(absolutePath, 'utf8').split(/\r?\n/).length
     rangesByFile.set(file, [{ start: 1, end: lineCount }])
   }
-  return { comparisonBase, rangesByFile }
+  return { comparisonBase, gitRoot, changedSourceFiles, rangesByFile, unresolvedFiles }
 }
 
 function parseOxlintOutput(stdout, label) {
@@ -220,19 +268,21 @@ function normalizeSourceLine(line) {
   return line.replace(/\s+/g, ' ').trim()
 }
 
-export function collectBaseLineBlocks(root, comparisonBase, files = null) {
+export function collectBaseLineBlocks(gitRoot, comparisonBase, files = null) {
   // Why: in a split, the moved code's base text lives in the ORIGINAL file, which is
   // often deleted or renamed away. Deleted paths never reach the changed-file list
   // (it filters to ACMRTUB), so read every path the diff touches, deletions included.
   const paths =
     files ??
-    splitNullDelimited(runGit(root, ['diff', '--name-only', '-z', comparisonBase, '--'])).filter(
+    splitNullDelimited(runGit(gitRoot, ['diff', '--name-only', '-z', comparisonBase, '--'])).filter(
       (file) => SOURCE_FILE_PATTERN.test(file)
     )
   const blocks = []
   for (const file of paths) {
+    // Why the git root: `git show <base>:<path>` wants a repository-relative path, not one of the
+    // package-relative paths rangesByFile is keyed by.
     const result = spawnSync('git', ['show', `${comparisonBase}:${file}`], {
-      cwd: root,
+      cwd: gitRoot,
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024
     })
@@ -419,16 +469,41 @@ export function main(
   root = process.cwd(),
   requestedBase = process.argv.slice(2).find((argument) => argument !== '--')
 ) {
-  const { comparisonBase, rangesByFile } = collectAddedLineRanges(root, requestedBase)
+  const { comparisonBase, gitRoot, changedSourceFiles, rangesByFile, unresolvedFiles } =
+    collectAddedLineRanges(root, requestedBase)
   const files = [...rangesByFile.keys()]
+
+  if (!existsSync(path.join(root, 'package.json'))) {
+    // Why: the scans resolve their configs relative to the package root, so a root above or below
+    // it can never produce a meaningful answer -- and with no files resolved it would print a pass.
+    console.error(
+      `Changed-code quality gate: ${root} is not an Orca package root (no package.json there).`
+    )
+    return 2
+  }
+
+  if (unresolvedFiles.length > 0) {
+    console.error(
+      `Changed-code quality gate: ${unresolvedFiles.length} changed source file(s) from the diff do not exist under the package root; refusing to report a pass.`
+    )
+    console.error(`  package root: ${root}`)
+    console.error(`  git root:     ${gitRoot}`)
+    for (const file of unresolvedFiles) {
+      console.error(`  missing:      ${file}`)
+    }
+    return 2
+  }
+
   if (files.length === 0) {
     console.log(
-      `Changed-code quality gate: no changed JavaScript or TypeScript since ${comparisonBase.slice(0, 12)}.`
+      changedSourceFiles === 0
+        ? `Changed-code quality gate: no changed JavaScript or TypeScript since ${comparisonBase.slice(0, 12)}.`
+        : `Changed-code quality gate: no added lines in ${changedSourceFiles} changed JavaScript or TypeScript file(s) since ${comparisonBase.slice(0, 12)}.`
     )
     return 0
   }
 
-  const baseBlocks = collectBaseLineBlocks(root, comparisonBase)
+  const baseBlocks = collectBaseLineBlocks(gitRoot, comparisonBase)
 
   let failures = 0
   for (const scan of OXLINT_SCANS) {
