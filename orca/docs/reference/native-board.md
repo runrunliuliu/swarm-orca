@@ -135,8 +135,10 @@ One additive migration into the existing orchestration database: `BOARD_SCHEMA_S
 (`src/main/runtime/orchestration/db/schema/board-schema.ts`) is executed for a new database
 (`db/orchestration-db.ts`) and by `db/schema/migrate.ts` for an existing one, with
 `SCHEMA_VERSION = 45` in `db/contract-constants.ts`. Tables and indexes are `CREATE … IF NOT EXISTS`;
-every trigger is dropped and recreated by name, so an existing database picks up a widened guard body
-instead of silently keeping the one it already had (review T11 N1).
+the triggers are applied by `applyBoardTriggers(db)` on both open paths, which compares the stored body in
+`sqlite_master` with the expected one and drops/recreates a trigger **only when the body differs**. So an
+existing database picks up a widened guard instead of silently keeping the one it already had (review T11
+N1), while a database whose bodies already match is opened with no trigger write at all (review T13 X1).
 
 | Table                                    | Shape                                                                                                                                                                                                                   | Invariants                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -338,8 +340,11 @@ layers use different refusal codes:
   `<= maxRevokedAt` too. The post and access halves are exact because they carry sequence numbers.
 - **A later append is excluded by construction**, because the high-water was read before it and the
   page filter is `seq > afterSeq AND seq <= highWater`. The reference binds the database **DDL**
-  generation (`PRAGMA schema_version`), which moves on a migration and on a reopen (the Board triggers
-  are recreated by name) and not on a write.
+  generation (`PRAGMA schema_version`), which moves on a migration and not on an ordinary write. A reopen
+  also moves it, and that is not this backend's doing: the Board triggers no longer write when their body
+  matches (review T13 X1), while the pre-existing strict-retirement and administrative-history schema
+  steps still rewrite their triggers on every non-resume open, so a reference minted before a reopen
+  reads as a moved generation.
 - **`board_snapshot_stale`** covers a malformed or edited reference, another Run's reference, a moved
   database generation and a changed filter set. A client starts a new traversal; it never pages across
   generations.
