@@ -94,8 +94,9 @@ DOC_ONLY_TESTS: dict[str, str] = {
     "core.test_peer_swarm_m0_docs":
         "pins the D1 M0 decision record and its parent design (peer-swarm-board.md) by path",
     "core.test_public_repository_boundary":
-        "pins the repository's .gitleaks.toml scanner config by path; the scanner is opt-in "
-        "(GITLEAKS=), so the module has no importable subject and asserts nothing without it",
+        "pins the repository's .gitleaks.toml scanner config by path; its reviewed rules and "
+        "allowlist are asserted without the opt-in GITLEAKS scanner, so the module has no "
+        "importable subject",
 }
 
 # Modules under `tests/` that are code rather than fixtures. They are sources for the same reason
@@ -128,7 +129,8 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     "AGENTS.md": ("core.test_search_discipline_docs", "core.test_delivery_archive_docs"),
     ".gitleaks.toml": ("core.test_public_repository_boundary",),
     "swarm/AGENTS.md": ("core.test_search_discipline_docs", "core.test_delivery_archive_docs"),
-    "swarm/docs/entry-paths.md": ("core.test_search_discipline_docs",),
+    "swarm/docs/entry-paths.md": ("core.test_search_discipline_docs",
+                                  "core.test_peer_experiment_prereg_docs"),
     "swarm/docs/design/search-discipline.md": ("core.test_search_discipline_docs",),
     "swarm/docs/design/issue-retrospective.md": ("core.test_delivery_archive_docs",
                                                  "core.test_retrospective_index",
@@ -147,11 +149,21 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     "swarm/docs/peer-swarm/": ("core.test_peer_evaluator_docs", "core.test_peer_evaluator",
                               "core.test_peer_evaluator_candidate",
                               "core.test_peer_evaluator_adapter"),
+    # runner.md is read by name in `core.test_peer_runner_docs` and `core.test_peer_experiment_prereg_docs`;
+    # the evaluator modules are kept from the directory prefix so a runner-only diff does not narrow.
+    "swarm/docs/peer-swarm/runner.md": ("core.test_peer_runner_docs",
+                                        "core.test_peer_experiment_prereg_docs",
+                                        "core.test_peer_evaluator_docs", "core.test_peer_evaluator",
+                                        "core.test_peer_evaluator_candidate",
+                                        "core.test_peer_evaluator_adapter"),
     "swarm/docs/peer-swarm/experiment-e1-prereg.md": ("core.test_peer_experiment_prereg_docs",),
     "swarm/docs/peer-swarm/plan-skeleton.md": ("core.test_peer_trial_plan_example",),
     "swarm/examples/peer-trial-plan-team.example.json": ("core.test_peer_trial_plan_example",),
     "swarm/examples/peer-trial-plan-independent.example.json": ("core.test_peer_trial_plan_example",),
-    "swarm/examples/peer-evaluator-config.example.json": ("core.test_peer_evaluator_docs",),
+    # The example plans pin this config's hash, so a config-only diff must also run the module that
+    # recomputes the pin (`core.test_peer_trial_plan_example`), not just the config validator.
+    "swarm/examples/peer-evaluator-config.example.json": ("core.test_peer_evaluator_docs",
+                                                          "core.test_peer_trial_plan_example"),
     "swarm/tests/fixtures/peer-evaluator/": ("core.test_peer_evaluator",
                                              "core.test_peer_evaluator_candidate",
                                              "core.test_peer_evaluator_adapter"),

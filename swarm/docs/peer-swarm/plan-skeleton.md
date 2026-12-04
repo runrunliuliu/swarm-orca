@@ -1,4 +1,4 @@
-# `peer-trial-v1` plan skeleton (two arms of one batch)
+# `peer-trial-v1` plan skeleton (the two arm shapes)
 
 > **Status:** two synthetic example plans with D-level (offline) validation only. Nothing here was
 > launched: no Run, Worker, controller terminal, model call or evaluator service exists for these
@@ -6,6 +6,10 @@
 > repeated-hex pins that satisfy the schema on purpose name no real repository, grant or archive.
 > They exist so a plan can be written, hashed and refused/validated *before* an authorized launch,
 > and so the two arms cannot drift into one document by accident.
+>
+> They are **shape templates, not a matched batch**: the team file is one team of 2 and the
+> independent file is two blocks of 2, so the two differ in `T`. A real batch fixes `N`, `T`, `I`
+> and `k` in the pre-registration ([experiment-e1-prereg.md](experiment-e1-prereg.md) §3).
 
 Files:
 
@@ -67,7 +71,7 @@ recomputes that hash instead of trusting the literal.
 | `limits.maxWorkers` / `controllerLimit` | deployment authorization (`maxWorkers ≥ N` for Board ON) | ranges |
 | `limits.perWorkerDurationMs` / `trialDeadlineAt` | authorization; deadline absolute UTC | deadline must be in the future at admission |
 | `budget.maxSubmissions` / `maxCostUnits` | authorization (per member / aggregate) | ranges |
-| `evaluator.adapter` / `version` / `configSha256` | the private evaluator plan | adapter must be one this build has |
+| `evaluator.adapter` / `version` / `configSha256` | the private evaluator plan | shape only; the adapter registry is checked at launch (`for_evaluator`), not offline |
 | `selection.direction` / `tieBreak` | pre-registered rule | tie break is frozen to `earliestAccepted`, `candidateSha256` |
 
 ## 4. What offline validation does not prove
@@ -79,7 +83,8 @@ the execution host can answer:
 | --- | --- |
 | the grant file exists and still hashes to its pin | `peer_plan_invalid` / `pin_changed` |
 | the archive root is configured | `peer_archive_unconfigured` |
-| the evaluator root/config are present and reachable | `evaluation` absent + `evaluator_unconfigured` gap (the trial still runs) |
+| the evaluator root/config are unset | `evaluation` absent + `evaluator_unconfigured` gap (the trial still runs) |
+| the evaluator root/config are set but unreadable, or the config no longer matches the plan pin | `peer_input_unreadable`, or `peer_plan_invalid` / `config_changed`; no trial starts |
 | `runtime.cli` resolves and the control plane answers | native refusal through the `peer_*` codes |
 | a clean worktree can be provisioned from the pinned scaffold | `peer_worktree_conflict`, `peer_worktree_dirty`, `peer_provision_*` |
 | a deadline guardian exists | `peer_guardian_unsupported` |

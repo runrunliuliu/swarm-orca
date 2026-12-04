@@ -77,7 +77,7 @@ Filled by the operator:
 | Independent members per batch `I` (= `T` best-of-N blocks of size `N`) | `<I = T * N>` |
 | Batches `k` (planned, fixed before T-3) | `<k>` |
 | Statistical units per arm | `<T * k>` team units vs `<T * k>` block units |
-| Controller capacity bound (`controllerLimit`) | `<>= N; deployment value>` |
+| Controller capacity bound (`controllerLimit`) | `<deployment value; capacity = min(controllerLimit, groups)>` |
 | Randomization seed for wave order | `<seed>` |
 | Wave order record | `<where the realized order is written at T-3, append-only>` |
 
@@ -105,7 +105,7 @@ deviation (§13) instead of being described as a controlled variable.
 | Per-member duration (`limits.perWorkerDurationMs`) | `<ms>` | plan + controller cutoff |
 | Trial deadline (`limits.trialDeadlineAt`, absolute, UTC) | `<instant>` | plan + scheduler; never recomputed from "now" |
 | Launch skew tolerance / startup timeout | `<launchSkewMs> / <startupTimeoutMs>` | plan; violation aborts the group |
-| Submission allowance (`budget.maxSubmissions`, per member) | `<int>` | plan + evaluator queue bounds |
+| Submission allowance (`budget.maxSubmissions`, per member) | `<int>` | plan range-check only; evaluator queue depth (`maxOutstandingPerMember`/`maxQueueDepth`) is a separate limit |
 | Aggregate budget (`budget.maxCostUnits`) and its stop owner | `<units> / <which component stops>` | best-effort stop only; no hard billing claim |
 | Evaluation slots: threads, CPU/memory limits, affinity | `<values>` | evaluator config `limits`/`cpuAffinity`; affinity is not exclusive cores |
 | Warmup / repeats / task slot | `<policy>` | calibration (§9) and evaluation slots |
@@ -165,7 +165,8 @@ Secondary endpoints (all recorded, none replaced by an aggregate):
 | Cutoff / watchdog / whole-trial deadline | `cutoff`; recorded with its reason and time; results after cutoff are ineligible |
 | Invalid or rejected submission | counted against the valid-submission rate, retained in evidence |
 | Usage unreadable | `tokens: null`, `coverage: unknown`; never `0` |
-| Evaluator unconfigured or failed | trial still runs; `evaluation` absent with a recorded gap; the report makes **no** score claim for that unit |
+| Evaluator unconfigured (root/config env unset) | trial still runs; `evaluation` absent with a recorded gap; the report makes **no** score claim for that unit |
+| Evaluator configured but unreadable, or its config no longer matches the plan pin | launch refusal (`peer_input_unreadable` / `peer_plan_invalid` `config_changed`); no sample is collected |
 | Archive copy or verification failure | reported as a separate fact from release; not reported as archived |
 | Stop or release unproven | retained as `unknown`; the unit is not counted as a completed sample |
 
