@@ -12,6 +12,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -275,6 +277,67 @@ class SchedulerTest(unittest.TestCase):
         # concurrent Runs, so the constructible wave is bounded by the smaller limit.
         self.assertLessEqual(farm.max_workers, 2)
         self.assertLessEqual(farm.max_controllers, 2)
+
+    def test_a_provisioning_timeout_stops_before_any_controller_or_terminal_is_created(self):
+        # Issue #173: the worktree readiness wait can legitimately outlast the capture timeout, so
+        # provisioning has its own bound; when that bound fires, the trial stops instead of
+        # starting a controller terminal on a worktree the runtime never confirmed.
+        release = threading.Event()
+        work = self.work
+        farm = Farm(finish_after=1)
+
+        class BlockingProvisioner(FakeProvisioner):
+            def provision(self, members, *, scaffold_sha):
+                release.wait(5.0)
+                return {"worktrees": [], "manifest": {"sha256": "0" * 64, "entries": 0},
+                        "root": str(work)}
+
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        plan_path = self.work / "plan.json"
+        plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
+        os.chmod(plan_path, 0o600)
+        scheduler = Scheduler(
+            plan_path=plan_path, state_dir=self.state, launch_id="launch-1",
+            control_plane_url="http://127.0.0.1:9", bearer_file=str(self.bearer),
+            archive_dir=self.archive, native=FakeNative(), supervisor=farm,
+            provisioner=BlockingProvisioner(self.work), poll_seconds=0,
+            sleep=lambda _seconds: None, provision_timeout=0.05)
+        try:
+            result = scheduler.run()
+        finally:
+            release.set()
+        # The bound fired while the provisioner was still waiting: the trial does not advance, the
+        # gap names the timeout, and no controller start (which creates the controller terminal)
+        # was attempted.
+        self.assertEqual(result["state"], "provisioning")
+        self.assertTrue(any(gap["code"] == "provision_failed" for gap in result["gaps"]))
+        self.assertEqual(farm.started, [])
+
+    def test_a_provisioning_step_longer_than_the_capture_timeout_still_reaches_scheduling(self):
+        # The positive half of the same contract: a readiness wait longer than `capture_timeout`
+        # but inside `provision_timeout` must be allowed to finish, not abandoned as a capture
+        # step timeout.
+        class SlowProvisioner(FakeProvisioner):
+            def provision(self, members, *, scaffold_sha):
+                time.sleep(0.2)
+                return super().provision(members, scaffold_sha=scaffold_sha)
+
+        farm = Farm(finish_after=1)
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        plan_path = self.work / "plan.json"
+        plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
+        os.chmod(plan_path, 0o600)
+        scheduler = Scheduler(
+            plan_path=plan_path, state_dir=self.state, launch_id="launch-1",
+            control_plane_url="http://127.0.0.1:9", bearer_file=str(self.bearer),
+            archive_dir=self.archive, native=FakeNative(), supervisor=farm,
+            provisioner=SlowProvisioner(self.work), poll_seconds=0,
+            sleep=lambda _seconds: None, capture_timeout=0.05, provision_timeout=5.0)
+        result = scheduler.run()
+        self.assertNotEqual(result["state"], "provisioning")
+        self.assertFalse(any(gap["code"] == "provision_failed" for gap in result["gaps"]))
+        self.assertEqual(farm.started, ["slot-00"])
+        self.assertEqual(result["state"], "archived")
 
     def test_the_summary_names_how_each_run_ended(self):
         # Two independent Runs that ended differently must not collapse into one trial-wide answer.

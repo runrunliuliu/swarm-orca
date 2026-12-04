@@ -64,7 +64,8 @@ class Scheduler:
                  archive_dir, native, supervisor, provisioner=None, evaluator=None,
                  archive_handoff=None,
                  usage_config=None, clock=None, sleep=None, poll_seconds=None,
-                 capture_timeout=capture_module.DEFAULT_TIMEOUT, diff_stat=None):
+                 capture_timeout=capture_module.DEFAULT_TIMEOUT, provision_timeout=None,
+                 diff_stat=None):
         self.plan_path = Path(plan_path)
         self.state_dir = Path(state_dir).resolve()
         self.launch_id = launch_id
@@ -84,6 +85,11 @@ class Scheduler:
         self._sleep = sleep or time.sleep
         self.poll_seconds = poll_seconds or DEFAULT_POLL_SECONDS
         self.capture_timeout = capture_timeout
+        # Provisioning is bounded separately because it includes the worktree readiness wait: the
+        # capture timeout alone would abandon a healthy provisioning step while the runtime is
+        # still indexing the new worktrees (issue #173).
+        self.provision_timeout = (capture_timeout if provision_timeout is None
+                                  else provision_timeout)
         self.diff_stat = diff_stat or overview_module.diff_summary
         self.gaps = []
         self._terminal_handles = {}
@@ -145,7 +151,7 @@ class Scheduler:
             journal.transition("provisioning", event="provisioning_started",
                                details={"planSha256": self.plan_sha256})
         if journal.state() == "provisioning":
-            binding, gap = capture_module.call_bounded(self._provision, self.capture_timeout)
+            binding, gap = capture_module.call_bounded(self._provision, self.provision_timeout)
             if gap is not None or binding is None:
                 self.gaps.append(dict(gap or {"code": "provision_failed"},
                                       code="provision_failed"))

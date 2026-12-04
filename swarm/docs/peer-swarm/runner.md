@@ -66,6 +66,13 @@ old argv and the old environment fallback, and the task-level compose entry refu
 fingerprint is recorded: this implementation's native transport is the version-matched `orca` CLI on
 the execution host, not a direct bearer-authenticated HTTP transport.
 
+The scheduler has one timing input of its own: `--worktree-ready-timeout` (default 300 s) bounds how
+long provisioning waits for Orca to index the worktrees it just created. The provisioning step is
+bounded by that budget plus `--capture-timeout`; bounding it by the capture timeout alone would
+abandon a healthy readiness wait (issue #173). Both budgets must be finite and positive — a NaN or
+infinite timeout would never expire — and invalid values are refused as
+`peer_provision_unavailable` instead of becoming a silent loop.
+
 Every refusal is printed as one JSON line to **both** stdout and stderr, and the bridge appends both
 of the scheduler's streams to `<stateDir>/scheduler.log`. `orchestration.peerStatus` reads the last
 line back: a refusal that happened before the first journal record becomes a `scheduler_refused`
@@ -171,6 +178,20 @@ carries its final observation even when the UI never opened.
 
 ## 5. Scheduling
 
+* Provisioning ends with a bounded readiness wait. `git worktree add` creates the directory, but the
+  runtime indexes worktrees asynchronously, so `terminal create --worktree path:<new>` issued too
+  early is refused with `selector_not_found` (measured 40-200 s of index lag, issue #173). Each
+  binding's own selector — the exact value the controller terminal will use — is probed through
+  `orca worktree show` until it resolves, under **one** shared deadline (`--worktree-ready-timeout`,
+  default 300 s). The deadline is enforced around **every** probe, not once per round: a probe is
+  handed the remaining budget as its transport timeout, an answer that arrives after the deadline is
+  discarded even when it says "ready", and no later member is probed once it has passed. A timeout
+  is `peer_worktree_not_ready`, so the trial stops instead of handing the scheduler a binding it
+  cannot address; a refusal that is not `selector_not_found` (for example `selector_ambiguous`) is
+  re-raised immediately, and a worktree that is dirty is refused before the runtime is asked at all.
+  An empty or malformed identity answer is not readiness, and the verified full `id:` selector from
+  the answer replaces the `path:` selector the probe was given. `bindings[].readiness` records the
+  requested and resolved selectors, probes and elapsed wait.
 * The scheduler reserves **the whole team** before any controller exists and never splits it.
 * Controller terminals are lazy per wave: Board OFF creates a Run + controller only when that wave
   holds a reservation and its grant re-validated. Unreclaimed controllers are bounded by
@@ -334,7 +355,8 @@ bridge), `peer_state_dir_invalid`, `peer_scheduler_exists`, `peer_journal_invali
 `peer_controller_reclaim_unproven`, `peer_controller_wrapper_changed`, `peer_assignment_invalid`,
 `peer_assignment_conflict`, `peer_grant_unavailable`, `peer_grant_mismatch`,
 `peer_grant_already_bound`, `peer_provision_failed`, `peer_provision_missing`,
-`peer_worktree_conflict`, `peer_worktree_dirty`, `peer_provision_unavailable`,
+`peer_worktree_conflict`, `peer_worktree_dirty`, `peer_worktree_not_ready`,
+`peer_provision_unavailable`,
 `peer_native_outcome_unknown`,
 `peer_control_plane_invalid`, `peer_capture_missing`, `peer_capture_invalid`,
 `peer_capture_changed`, `peer_summary_invalid`, `peer_guardian_unsupported`,
@@ -350,13 +372,20 @@ refusal from this layer's own.
 
 | Layer | Status |
 | --- | --- |
-| D (deterministic, offline) | Implemented: `swarm/tests/core/test_peer_runner_plan.py`, `..._journal.py`, `..._native.py`, `..._scheduler.py`, `..._controller.py`, `..._archive.py`, `..._docs.py`, and `..._overview.py` (D7 observation projections and the adapter registry). See the delivery report for the exact command, mode and job count. |
+| D (deterministic, offline) | Implemented: `swarm/tests/core/test_peer_runner_plan.py`, `..._journal.py`, `..._native.py`, `..._provision.py`, `..._scheduler.py`, `..._controller.py`, `..._archive.py`, `..._docs.py`, and `..._overview.py` (D7 observation projections and the adapter registry). See the delivery report for the exact command, mode and job count. |
 | I (isolated native integration) | **NOT_RUN** in this delivery: no controller terminal, Run, dispatch, stop, release or retire was executed against a native runtime. The fake-native success in the D tests does not substitute. |
 | L (real Agent / real benchmark) | **NOT_RUN**: no model, Agent, benchmark or calibration was executed; separately authorized. |
 
 What the D tests do assert: a 16-peer `max_workers=4` fixture creates at most four controllers and
-never 16; controller capacity can bound a wider worker limit; an unknown controller start keeps its
-reservation; a queued expired grant is skipped; restart does not repeat a controller start or change
+never 16; controller capacity can bound a wider worker limit; provisioning probes each new
+worktree's terminal selector under one bounded wait, hands each probe the remaining budget, refuses
+a success that lands after the deadline (and never probes later members past it), and refuses
+`peer_worktree_not_ready` when the runtime never indexes it; a non-`selector_not_found` refusal is
+not retried, an empty/malformed identity is not readiness, a dirty worktree is refused before the
+probe, an adopted worktree is checked too, and invalid/non-finite timing inputs are refused; a
+provisioning step longer than the capture timeout but inside its own budget still reaches
+scheduling, while one that times out starts no controller; an unknown controller start keeps
+its reservation; a queued expired grant is skipped; restart does not repeat a controller start or change
 the deadline; a fully reported group ends before its allowance as `completed`, a partial report keeps
 waiting until the remaining member's cutoff (reason `cutoff`), a report landing in the same poll as
 the elapsed allowance is a completion, an unattributed `worker_done` is a gap, and an unreadable

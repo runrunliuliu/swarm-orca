@@ -86,7 +86,7 @@ the execution host can answer:
 | the evaluator root/config are unset | `evaluation` absent + `evaluator_unconfigured` gap (the trial still runs) |
 | the evaluator root/config are set but unreadable, or the config no longer matches the plan pin | `peer_input_unreadable`, or `peer_plan_invalid` / `config_changed`; no trial starts |
 | `runtime.cli` resolves and the control plane answers | native refusal through the `peer_*` codes |
-| a clean worktree can be provisioned from the pinned scaffold | `peer_worktree_conflict`, `peer_worktree_dirty`, `peer_provision_*` |
+| a clean worktree can be provisioned from the pinned scaffold, and the runtime resolves its terminal selector | `peer_worktree_conflict`, `peer_worktree_dirty`, `peer_worktree_not_ready`, `peer_provision_*` |
 | a deadline guardian exists | `peer_guardian_unsupported` |
 | the isolation tier can be honoured | `tier1-cooperative` is the only tier this build can declare; `tier2-enforced` is refused `evaluator_isolation_tier_unsupported` |
 

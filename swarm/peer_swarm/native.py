@@ -110,6 +110,50 @@ class NativeClient:
     def status(self):
         return self.call(["status", "--json"])
 
+    def worktree_show(self, worktree, *, timeout=None):
+        # `timeout` is the caller's remaining budget: a readiness probe must not outlive it via
+        # this client's much longer default transport timeout.
+        return self.call(["worktree", "show", "--worktree", worktree], timeout=timeout)
+
+    def worktree_identity(self, selector, *, timeout=None):
+        """The runtime's verified identity for a selector, or `None` when it is not indexed yet.
+
+        `selector_not_found` is the runtime's answer for a worktree its asynchronous scan has not
+        indexed (issue #173), and an unanswered read is not evidence of readiness, so both are
+        `None`. Any other refusal is a real answer and is re-raised: an ambiguity must stay an
+        ambiguity instead of becoming a retry.
+
+        A result that does not identify the same worktree — empty, missing fields, or an id/path
+        that disagrees with itself or with the requested path — is `None` as well, never readiness.
+        The returned `id:` selector is the identity callers should address from then on.
+        """
+        try:
+            result = self.worktree_show(selector, timeout=timeout)
+        except NativeRefusal as refusal:
+            if refusal.code != "selector_not_found":
+                raise
+            return None
+        except NativeOutcomeUnknown:
+            return None
+        worktree = result.get("worktree") if isinstance(result, dict) else None
+        if not isinstance(worktree, dict):
+            return None
+        worktree_id = worktree.get("id")
+        path = worktree.get("path")
+        if not isinstance(worktree_id, str) or not isinstance(path, str):
+            return None
+        repo_id, separator, id_path = worktree_id.partition("::")
+        if not separator or not repo_id or not id_path:
+            return None
+        if not _same_path(id_path, path):
+            return None
+        declared_repo = worktree.get("repoId")
+        if isinstance(declared_repo, str) and declared_repo and declared_repo != repo_id:
+            return None
+        if selector.startswith("path:") and not _same_path(path, selector[len("path:"):]):
+            return None
+        return {"id": worktree_id, "path": path, "selector": "id:" + worktree_id}
+
     def grant_show(self, grant):
         return self.call(["orchestration", "start-grant-show", "--grant", grant])
 
@@ -212,6 +256,14 @@ class NativeClient:
     def operator_release(self, *, run, dispatch, actor, reason):
         return self.call(["orchestration", "operator-release", "--run", run,
                           "--dispatch", dispatch, "--actor", actor, "--reason", reason])
+
+
+def _same_path(left, right):
+    """Compare two paths as the filesystem spells them; a mismatch is not the same worktree."""
+    try:
+        return Path(left).resolve() == Path(right).resolve()
+    except (OSError, RuntimeError):
+        return False
 
 
 def _envelope(text):
