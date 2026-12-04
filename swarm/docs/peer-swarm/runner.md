@@ -103,6 +103,30 @@ and seats, deadline in the future, `maxWorkers`), and adds two Python-side rules
 Member ids are additionally required to be safe path components (no `/`, `\`, NUL, or `.`/`..`),
 because the Runner uses each id as a directory name under the state directory.
 
+`runtime` is the **Worker launch pin** (#169). `agent` and `model` are both **required** and become
+`--agent` / `--model`: a Worker started without a pinned model runs the host's own agent
+configuration, which is default drift rather than the plan the operator approved. A plan that keeps
+the old single `runtime.profile` is refused by name (`runtime.profile` / `profile_replaced`), because
+that one string was passed as `--agent` and so could never pin a model as well.
+
+The two optional options are capability-bound rather than agent-blind: `backendVariant` (Trae's
+Max/standard switch) is refused for any other agent (`backend_variant_agent_not_applicable`, values
+`max`/`standard` only), and `effort` is refused for `pi` (`effort_agent_not_applicable`), whose
+thinking ladder the CLI deliberately does not rewrite. Which agent/model/effort/variant
+*combinations* exist — Trae `gpt-5.4` requiring an explicit `standard`, a model with no Max option, an
+agent with no launch-time model selection — is the runtime's per-model catalog, checked at dispatch.
+That refusal arrives as `worker_start_failed` and aborts the group; no default is invented here.
+
+`ready` is not by itself proof of the pin. The controller compares the receipt's `requested` and
+`effective` selections with the plan for every field the plan pins, and records
+`{requested, effective, verdict, detail}` in its journal. A missing, malformed or disagreeing receipt
+is `verdict: unproven`: the `worker_started` Dispatch is kept, the group is cut off through the
+normal cutoff → stop → release path, and the fact is recorded as `launch_unproven` /
+`worker_launch_unproven`. A failed or unknown start records the same launch evidence, so the
+operator path still sees what was asked. The scheduler carries the record into the capture row,
+`members.v1.json` and `trial-summary.json`; the archived report states the plan's pin and each
+member's effective launch (`unproven` when there is no receipt).
+
 `grantRef` points at a pinned `start_grant` submission record — the same document
 `start-grant-mint --record-file` accepts. The Runner reads `grantId` and `objectiveText` from it after
 re-verifying the pinned sha256, and re-reads the grant through `start-grant-show` before creating

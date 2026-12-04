@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { PEER_TRIAL_SCHEMA_VERSION } from './peer-trial'
+import { PeerTrialRuntimeSchema } from './peer-trial-runtime-schema'
 import { PeerTrialRefSchema } from './rpc-contract/orchestration-peer-params'
 
 /**
@@ -113,14 +114,15 @@ const SafeId = z
  * A reusable preference. It may narrow what the host allows; it can never widen it, and it never
  * carries a task prompt, a baseline SHA, a grant or an absolute deadline (that is the bug #168
  * exists to remove — task data living in a global preset).
+ *
+ * `runtime` is the frozen plan's Worker launch pin (#169): a preset is copied into the plan's
+ * `runtime` verbatim, so it cannot keep the replaced `profile` field and then be refused at launch.
  */
 export const PeerComposePresetSchema = z
   .object({
     presetId: SafeId,
     label: z.string().min(1).max(120),
-    runtime: z
-      .object({ cli: z.string().min(1).max(64), profile: z.string().min(1).max(256) })
-      .strict(),
+    runtime: PeerTrialRuntimeSchema,
     peers: z.object({ max: z.number().int().min(1).max(32), suggested: z.number().int().min(1).max(32) }).strict(),
     boardSuggested: z.boolean(),
     durationMinutes: z

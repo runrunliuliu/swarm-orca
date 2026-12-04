@@ -24,7 +24,7 @@ def plan_document(work):
         "trialId": "trial-handoff",
         "task": {"prompt": prompt,
                  "promptSha256": __import__("hashlib").sha256(prompt.encode()).hexdigest()},
-        "runtime": {"cli": "orca", "profile": "trae"},
+        "runtime": {"cli": "orca", "agent": "trae", "model": "gpt-5.6-sol"},
         "baseline": {"repo": str(work), "baseSha": "a" * 40, "scaffoldSha": "b" * 40},
         "members": [{"memberId": "peer-1", "group": "g0", "order": 0,
                      "grantRef": {"path": str(work / "grant.json"), "sha256": "c" * 64}}],

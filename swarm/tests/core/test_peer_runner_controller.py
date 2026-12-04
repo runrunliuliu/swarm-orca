@@ -51,6 +51,7 @@ class FakeNative:
         self.run_creates = 0
         self.worker_starts = []
         self.worker_worktrees = []
+        self.worker_launches = []
         self.stops = []
         self.releases = []
         self.retires = []
@@ -72,6 +73,9 @@ class FakeNative:
         self.close_refusal = None
         self.closed_runs = set()
         self.mail = []
+        # How `worker-start` reports the launch: `echo` is the real resolver's answer (effective ==
+        # requested), the others model a receipt that does not prove the plan's pin.
+        self.launch_receipt = "echo"
         self.check_calls = []
         self.acked = []
         self.check_failure = None
@@ -94,7 +98,8 @@ class FakeNative:
     def run_show(self, run):
         return {"run": {"id": run, "consumer_generation": 1}}
 
-    def worker_start(self, *, prompt, worktree, agent, run, member, title):
+    def worker_start(self, *, prompt, worktree, agent, run, member, title, model=None,
+                     effort=None, backend_variant=None):
         self.start_attempts.append(member)
         if member in self.start_unknown:
             raise NativeOutcomeUnknown("peer_native_outcome_unknown", member=member)
@@ -106,9 +111,26 @@ class FakeNative:
                     "state": "not_ready", "lastError": "agent did not report ready"}
         self.worker_starts.append(member)
         self.worker_worktrees.append(worktree)
+        self.worker_launches.append({"agent": agent, "model": model, "effort": effort,
+                                     "backendVariant": backend_variant})
         self.events.append("start:" + member)
-        return {"runId": run, "taskId": "t-" + member, "dispatchId": "d-" + member,
-                "state": "ready"}
+        result = {"runId": run, "taskId": "t-" + member, "dispatchId": "d-" + member,
+                  "state": "ready"}
+        # The native receipt carries the launch it actually applied; the controller must record and
+        # verify it. `requested` never stands in for `effective`.
+        selection = {"agent": agent, "model": model, "effort": effort}
+        if backend_variant:
+            selection["backendVariant"] = backend_variant
+        if self.launch_receipt == "absent":
+            return result
+        if self.launch_receipt == "effective_absent":
+            return dict(result, launch={"requested": selection, "effective": None})
+        if self.launch_receipt == "mismatch":
+            wrong = dict(selection, model="host-default-model")
+            return dict(result, launch={"requested": selection, "effective": wrong})
+        if self.launch_receipt == "malformed":
+            return dict(result, launch={"requested": selection, "effective": "gpt-5.4"})
+        return dict(result, launch={"requested": selection, "effective": dict(selection)})
 
     def worker_stop(self, dispatch):
         if self.stop_refusal is not None:
@@ -182,6 +204,10 @@ class FakeNative:
 
 class ControllerTest(unittest.TestCase):
     def setUp(self):
+        self.reset()
+
+    def reset(self):
+        """A fresh trial root; one test may need several when it compares receipt modes."""
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
@@ -217,7 +243,8 @@ class ControllerTest(unittest.TestCase):
             "schemaVersion": 1,
             "trialId": "trial-1",
             "task": {"prompt": messages[0], "promptSha256": sha(messages[0])},
-            "runtime": {"cli": "orca", "profile": "trae"},
+            "runtime": {"cli": "orca", "agent": "trae", "model": "gpt-5.4",
+                        "effort": "high", "backendVariant": "standard"},
             "baseline": {"repo": str(self.work), "baseSha": "a" * 40,
                          "scaffoldSha": "b" * 40},
             "members": members_rows,
@@ -302,6 +329,58 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(native.worker_worktrees,
                          ["path:" + str(self.work / "wt-peer-00"),
                           "path:" + str(self.work / "wt-peer-01")])
+
+    def test_dispatch_forwards_the_plan_launch_pin_and_records_the_effective_one(self):
+        native = FakeNative(board=True)
+        controller = self.controller(self.build(board=True), native)
+        self.release_intent()
+        controller.run()
+        pin = {"agent": "trae", "model": "gpt-5.4", "effort": "high",
+               "backendVariant": "standard"}
+        self.assertEqual(native.worker_launches[0], pin)
+        records = AppendLog(self.slot_dir / "controller.jsonl").read()
+        started = [record for record in records if record["event"] == "worker_started"]
+        self.assertEqual(len(started), 2)
+        for record in started:
+            launch = record["details"]["launch"]
+            self.assertEqual(launch["requested"], pin)
+            self.assertEqual(launch["effective"], pin)
+            self.assertEqual(launch["verdict"], "confirmed")
+        # `fold` is what the scheduler reads; a launch recorded but not folded would be lost
+        # before it reaches the capture and the archive.
+        facts = fold(records)
+        self.assertEqual(facts["members"]["peer-00"]["launch"]["effective"]["model"],
+                         "gpt-5.4")
+        self.assertEqual(facts["members"]["peer-00"]["launch"]["verdict"], "confirmed")
+
+    def test_an_unproven_launch_receipt_is_not_a_proven_start(self):
+        # `ready` only says a Worker exists. Without a receipt that names this pin, the group is
+        # stopped through the normal cutoff -> stop -> release path; the Dispatch is kept, never
+        # dropped as a no-effect refusal and never replaced by a second start.
+        for mode in ("absent", "effective_absent", "mismatch", "malformed"):
+            with self.subTest(mode=mode):
+                self.reset()
+                native = FakeNative(board=True)
+                native.launch_receipt = mode
+                controller = self.controller(self.build(board=True), native)
+                self.release_intent()
+                result = controller.run()
+                records = AppendLog(self.slot_dir / "controller.jsonl").read()
+                events = [record["event"] for record in records]
+                facts = fold(records)
+                self.assertEqual(native.worker_starts, ["peer-00"])
+                self.assertIn("start_aborted", events)
+                self.assertIn("worker_start_skipped", events)
+                self.assertIn("launch_unproven", events)
+                self.assertEqual(facts["termination"], "launch_unproven")
+                self.assertEqual(facts["members"]["peer-00"]["dispatchId"], "d-peer-00")
+                self.assertEqual(facts["members"]["peer-00"]["launch"]["verdict"], "unproven")
+                self.assertIn("worker_launch_unproven",
+                              [gap["code"] for gap in facts["gaps"]])
+                # The Worker that may be running is stopped and released, not abandoned.
+                self.assertEqual(native.stops, ["d-peer-00"])
+                self.assertEqual(native.releases, ["d-peer-00"])
+                self.assertEqual(result["phase"], "released")
 
     def test_a_restart_adopts_the_run_and_does_not_dispatch_twice(self):
         native = FakeNative(board=True)

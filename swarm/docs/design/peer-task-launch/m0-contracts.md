@@ -95,7 +95,7 @@ peer_review_tokens      token PK, draft_id, revision, snapshot_sha256, expires_a
   }],
   "presets": [{
     "presetId": "kernel-default", "label": "…",
-    "runtime": { "cli": "orca", "profile": "peer-default" },
+    "runtime": { "cli": "orca", "agent": "trae", "model": "gpt-5.6-sol" },
     "peers": { "max": 4, "suggested": 2 }, "boardSuggested": true,
     "durationMinutes": { "suggested": 60, "max": 240 },
     "limits": { "controllerLimit": 2, "launchSkewMs": 30000, "startupTimeoutMs": 120000,
@@ -113,6 +113,7 @@ peer_review_tokens      token PK, draft_id, revision, snapshot_sha256, expires_a
 - `workspaceRoot` 是主机为该 repo 记录的工作区根（等价于原生 `computeWorkspaceRoot` 的结果）。
   真实主机由部署工具生成；本仓库不内置任何真实路径。
 - preset 只含可复用偏好：没有 prompt、SHA、grant、绝对 deadline（这是 #168 要消除的混层）。
+- preset 的 `runtime` 就是冻结计划的 Worker launch pin（`agent` + `model` 必有，`effort`/`backendVariant` 可选；#169）。它被逐字复制进 plan，因此不能保留已被替换的 `profile` 字段——否则 compose 成功、launch 才被拒。
 
 ## 4. 授权解析（只读）
 

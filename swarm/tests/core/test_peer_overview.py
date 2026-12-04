@@ -25,7 +25,7 @@ def plan(members=None, *, evaluator=None, direction="maximize"):
         "schemaVersion": 1,
         "trialId": "trial-m5",
         "task": {"prompt": "Optimise the kernel.", "promptSha256": "b" * 64},
-        "runtime": {"cli": "orca", "profile": "trae"},
+        "runtime": {"cli": "orca", "agent": "trae", "model": "gpt-5.6-sol"},
         "baseline": {"repo": "/srv/scaffold", "baseSha": "c" * 40, "scaffoldSha": "d" * 40},
         "members": members or [
             {"memberId": "peer-1", "group": "g1", "order": 0,
@@ -118,7 +118,11 @@ class MemberRowsTest(unittest.TestCase):
             {"event": "run_created", "observedAt": "2026-01-01T00:00:01Z",
              "details": {"runId": "run-7"}},
             {"event": "worker_started", "observedAt": "2026-01-01T00:00:02Z",
-             "details": {"memberId": "peer-1", "dispatchId": "d-1", "taskId": "t-1"}},
+             "details": {"memberId": "peer-1", "dispatchId": "d-1", "taskId": "t-1",
+                         "launch": {"requested": {"agent": "trae", "model": "gpt-5.4"},
+                                    "effective": {"agent": "trae", "model": "gpt-5.4"}}}},
+            {"event": "worker_started", "observedAt": "2026-01-01T00:00:02Z",
+             "details": {"memberId": "peer-2", "dispatchId": "d-2", "taskId": "t-2"}},
             {"event": "worker_released", "observedAt": "2026-01-01T00:00:03Z",
              "details": {"memberId": "peer-1", "state": "released"}},
             {"event": "worker_stop_unknown", "details": {"memberId": "peer-2"}},
@@ -139,6 +143,9 @@ class MemberRowsTest(unittest.TestCase):
         self.assertEqual(first["controllerPhase"], "running")
         self.assertEqual(first["release"], {"memberId": "peer-1", "state": "released"})
         self.assertEqual(first["worktree"], "/srv/w1")
+        # The launch receipt is a projection field, not a separate document.
+        self.assertEqual(first["launch"]["effective"]["model"], "gpt-5.4")
+        self.assertIsNone(second["launch"])
         # A Worker whose stop could not be proven keeps the unproven fact in its own row.
         self.assertEqual(second["dispatchState"], "unverifiable")
         self.assertIn("worker_stop_unproven", [gap["code"] for gap in second["gaps"]])

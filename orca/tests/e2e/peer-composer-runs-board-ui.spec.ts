@@ -154,7 +154,7 @@ function buildFixture(): Fixture {
     plan: {
       trialIdPrefix: 'e2e',
       task: { prompt, promptSha256: sha256(prompt) },
-      runtime: { cli: 'orca', profile: 'e2e/stub' },
+      runtime: { cli: 'orca', agent: 'trae', model: 'gpt-5.6-sol' },
       baseline: { repo: root, baseSha: 'a'.repeat(40), scaffoldSha: 'b'.repeat(40) },
       limits: {
         controllerLimit: 2,

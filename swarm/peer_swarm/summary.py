@@ -14,7 +14,7 @@ SUMMARY_SCHEMA_VERSION = 1
 
 
 def member_row(*, member, binding, run_id, controller_terminal, dispatch, usage, release,
-               evidence, gaps):
+               evidence, gaps, launch=None):
     return {
         "memberId": member["memberId"],
         "group": member["group"],
@@ -26,6 +26,9 @@ def member_row(*, member, binding, run_id, controller_terminal, dispatch, usage,
         "headAtCapture": evidence.get("head") if evidence else None,
         "dispatchId": dispatch.get("dispatchId"),
         "dispatchState": dispatch.get("state"),
+        # The launch pin the controller asked for and the launch the runtime reported. `effective`
+        # is null when there is no receipt, which is an unproven launch, not a host default.
+        "launch": launch,
         "providerSession": None,
         "usage": usage,
         "release": release,
@@ -90,6 +93,16 @@ def validate(document):
     ids = [row["memberId"] for row in members]
     if len(set(ids)) != len(ids):
         refuse("peer_summary_invalid", field="members", reason="duplicate_member")
+    for row in members:
+        launch = row.get("launch")
+        if launch is None:
+            continue
+        if not isinstance(launch, dict) or not isinstance(launch.get("requested"), dict):
+            refuse("peer_summary_invalid", field="members.launch",
+                   reason="requested_launch_required", memberId=row["memberId"])
+        if launch.get("effective") is not None and not isinstance(launch["effective"], dict):
+            refuse("peer_summary_invalid", field="members.launch.effective",
+                   reason="object_or_null_required", memberId=row["memberId"])
     archive = document.get("archive") or {}
     if archive.get("state") == "archived" and archive.get("issue") is not None:
         # An issue number is never invented for a trial that has none.
@@ -126,6 +139,10 @@ def report(document):
         "- finished: %s" % (document["finishedAt"] or "unknown"),
         "- isolation: %s (cooperative, not a security boundary)" % document["isolationTier"],
         "- termination: %s" % (document.get("termination") or {}).get("reason", "unknown"),
+        # A frozen summary need not carry the plan (the archive renders whatever the capture froze);
+        # a missing plan is `unknown`, never a crash or an invented pin.
+        "- worker launch pin (plan): %s" % _launch_text(
+            (document.get("plan") or {}).get("runtime")),
         "",
         "## Members",
         "",
@@ -138,6 +155,16 @@ def report(document):
             row["dispatchState"] or "unknown",
             (row["usage"] or {}).get("coverage", "unknown"),
             (row["release"] or {}).get("state", "unknown")))
+    lines += ["", "## Worker launches", "",
+              "The pin is what the plan authorized; effective is what the runtime reported, and",
+              "`unproven` means no launch receipt reached the journal.", "",
+              "| member | effective launch |", "| --- | --- |"]
+    for row in document["members"]:
+        effective = ((row.get("launch") or {}).get("effective"))
+        lines.append("| %s | %s |" % (
+            row["memberId"],
+            _launch_text(effective) if isinstance(effective, dict) else "unproven"))
+
     lines += ["", "## Gaps", ""]
     if not document["gaps"]:
         lines.append("No gaps recorded.")
@@ -146,3 +173,13 @@ def report(document):
     lines += ["", "## Usage", "",
               "Pre-release snapshots only; a missing counter is `null`, never `0`.", ""]
     return "\n".join(lines) + "\n"
+
+
+def _launch_text(config):
+    """One launch pin as `field=value` pairs in plan order; an absent field is simply absent."""
+    if not isinstance(config, dict):
+        return "unknown"
+    parts = ["%s=%s" % (field, config[field])
+             for field in ("agent", "model", "effort", "backendVariant")
+             if config.get(field) is not None]
+    return ", ".join(parts) if parts else "unpinned"

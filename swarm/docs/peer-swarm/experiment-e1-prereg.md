@@ -101,7 +101,7 @@ deviation (§13) instead of being described as a controlled variable.
 | Raw task prompt (`task.prompt` + `promptSha256`) | `<prompt ref + hash>` | plan validation refuses a prompt/hash mismatch |
 | Team prompt delta | `<the fixed short Board usage block, and nothing else>` | recorded; all other prompt differences listed |
 | Baseline repo, `baseSha`, `scaffoldSha` | `<pins>` | plan validation (`git_sha_required`) |
-| Model / profile pin (`runtime.profile`, `runtime.cli`) | `<approved pin>` | private policy; `runtime.cli` is an executable name on `PATH` |
+| Worker launch pin (`runtime.agent` and `runtime.model`, both required; optional `runtime.effort`, Trae-only `runtime.backendVariant`, `runtime.cli`) | `<approved pin>` | plan refuses a missing agent or model, a profile, a Trae variant on another agent, Pi effort, or an invalid value; `runtime.cli` is an executable name on `PATH`; the per-model option ladder is refused by the runtime at dispatch |
 | Per-member duration (`limits.perWorkerDurationMs`) | `<ms>` | plan + controller cutoff |
 | Trial deadline (`limits.trialDeadlineAt`, absolute, UTC) | `<instant>` | plan + scheduler; never recomputed from "now" |
 | Launch skew tolerance / startup timeout | `<launchSkewMs> / <startupTimeoutMs>` | plan; violation aborts the group |
@@ -237,7 +237,7 @@ back to no default:
 
 | Input | Supplied by |
 | --- | --- |
-| Approved model / profile / runtime CLI pin | private model/profile policy |
+| Approved agent / model / effort / runtime CLI pin | private model/profile policy |
 | Positive integer `max_workers`, `controllerLimit`, per-member allowance, trial deadline | explicit deployment authorization |
 | Total budget and cost units, and which component enforces the stop | explicit authorization |
 | One approved `start_grant` record per group, pinned by path + sha256 | start-grant minting (one grant per Run) |
@@ -251,7 +251,7 @@ back to no default:
 
 Published even when it is unfavourable, in this order:
 
-1. **Setup** — plan hash, prompt/profile/scaffold pins, evaluator version and config hash, isolation
+1. **Setup** — plan hash, prompt/agent/model/scaffold pins, evaluator version and config hash, isolation
    tier and its unclosed channels, calibration verdict and measured noise, `N/T/I/k`, seeds.
 2. **Per-unit table** — every planned unit with status (`completed`/`cutoff`/`failed`), primary
    score and the frozen candidate hash.

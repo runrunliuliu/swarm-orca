@@ -28,7 +28,7 @@ class RunnerEntryTest(unittest.TestCase):
             "schemaVersion": 1, "trialId": "trial-1",
             "task": {"prompt": prompt, "promptSha256": __import__("hashlib").sha256(
                 prompt.encode()).hexdigest()},
-            "runtime": {"cli": "orca", "profile": "trae"},
+            "runtime": {"cli": "orca", "agent": "trae", "model": "gpt-5.6-sol"},
             "baseline": {"repo": str(self.work), "baseSha": "a" * 40,
                          "scaffoldSha": "b" * 40},
             "members": [{"memberId": "peer-1", "group": "g0", "order": 0,

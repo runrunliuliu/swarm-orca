@@ -22,7 +22,7 @@ def plan_document(members=None, *, board=False, max_workers=4, controller_limit=
         "trialId": "trial-alpha",
         "task": {"prompt": "Summarise the repository.", "promptSha256": plan_module.prompt_hash(
             "Summarise the repository.")},
-        "runtime": {"cli": "orca", "profile": "trae"},
+        "runtime": {"cli": "orca", "agent": "trae", "model": "gpt-5.6-sol"},
         "baseline": {"repo": "/srv/scaffold", "baseSha": "a" * 40, "scaffoldSha": "b" * 40},
         "members": members if members is not None else [member("peer-1", "team-a")],
         "limits": {"maxWorkers": max_workers, "controllerLimit": controller_limit,
@@ -127,6 +127,102 @@ class PlanTest(unittest.TestCase):
             plan_module.validate(plan_document(
                 [member("peer-1", "team-a", 0), member("peer-2", "team-a", 0)], board=True))
         self.assertEqual(raised.exception.details.get("reason"), "duplicate_seat")
+
+    def runtime_document(self, **runtime):
+        document = plan_document([member("peer-1", "team-a")])
+        document["runtime"] = runtime
+        return document
+
+    def test_runtime_pins_the_agent_model_and_optional_launch_options(self):
+        # #169: one string used to serve as `--agent`, so a plan could not pin an agent and a model.
+        document = self.runtime_document(cli="orca", agent="trae", model="gpt-5.6-sol",
+                                         effort="high", backendVariant="max")
+        validated = plan_module.validate(document)
+        self.assertEqual(plan_module.launch_config(validated),
+                         {"agent": "trae", "model": "gpt-5.6-sol", "effort": "high",
+                          "backendVariant": "max"})
+
+    def test_an_unpinned_option_stays_absent_instead_of_becoming_a_default(self):
+        # The model itself is never optional: only an option the plan deliberately omits is absent.
+        validated = plan_module.validate(
+            self.runtime_document(cli="orca", agent="codex", model="gpt-5.3-codex"))
+        self.assertEqual(plan_module.launch_config(validated),
+                         {"agent": "codex", "model": "gpt-5.3-codex"})
+
+    def test_the_old_profile_field_is_refused_by_name(self):
+        with self.assertRaises(Refusal) as raised:
+            plan_module.validate(self.runtime_document(cli="orca", profile="trae"))
+        self.assertEqual(raised.exception.code, "peer_plan_invalid")
+        self.assertEqual(raised.exception.details.get("reason"), "profile_replaced")
+        self.assertEqual(raised.exception.details.get("field"), "runtime.profile")
+
+    def test_runtime_requires_an_agent_and_a_model(self):
+        with self.assertRaises(Refusal) as raised:
+            plan_module.validate(self.runtime_document(cli="orca"))
+        self.assertEqual(raised.exception.details.get("reason"), "missing_field")
+        self.assertEqual(raised.exception.details.get("fields"), ["agent", "model"])
+        # A Worker without a pinned model runs the host's own agent configuration; #169's
+        # acceptance is that this is refused instead of reported as an unpinned success.
+        with self.assertRaises(Refusal) as raised:
+            plan_module.validate(self.runtime_document(cli="orca", agent="codex"))
+        self.assertEqual(raised.exception.details.get("reason"), "missing_field")
+        self.assertEqual(raised.exception.details.get("fields"), ["model"])
+
+    def test_launch_values_are_fail_closed(self):
+        cases = [
+            ({"agent": "Trae", "model": "gpt-5.6-sol"}, "runtime.agent", "identifier_required"),
+            ({"agent": "trae", "model": "gpt 5.6"}, "runtime.model", "identifier_required"),
+            ({"agent": "trae", "model": "gpt-5.6-sol", "effort": "very-high!"},
+             "runtime.effort", "identifier_required"),
+            ({"agent": "trae", "model": "gpt-5.6-sol", "backendVariant": "Max"},
+             "runtime.backendVariant", "backend_variant_unsupported"),
+        ]
+        for runtime, field, reason in cases:
+            with self.subTest(runtime=runtime):
+                with self.assertRaises(Refusal) as raised:
+                    plan_module.validate(self.runtime_document(cli="orca", **runtime))
+                self.assertEqual(raised.exception.details.get("field"), field)
+                self.assertEqual(raised.exception.details.get("reason"), reason)
+
+    def test_an_option_the_agent_cannot_carry_is_not_applicable(self):
+        # `backendVariant` is Trae's Max/standard switch; another agent must not be handed it.
+        with self.assertRaises(Refusal) as raised:
+            plan_module.validate(self.runtime_document(
+                cli="orca", agent="codex", model="gpt-5.3-codex", backendVariant="max"))
+        self.assertEqual(raised.exception.details.get("field"), "runtime.backendVariant")
+        self.assertEqual(raised.exception.details.get("reason"),
+                         "backend_variant_agent_not_applicable")
+        # Pi's thinking ladder is not a Trae effort value, so the CLI refuses it; the plan does too.
+        with self.assertRaises(Refusal) as raised:
+            plan_module.validate(self.runtime_document(
+                cli="orca", agent="pi", model="provider/model", effort="high"))
+        self.assertEqual(raised.exception.details.get("field"), "runtime.effort")
+        self.assertEqual(raised.exception.details.get("reason"),
+                         "effort_agent_not_applicable")
+
+    def test_plan_accepts_every_well_formed_pin_shape(self):
+        # The plan checks shape only; whether a combination is offered is the runtime catalog's
+        # answer at dispatch (see test_peer_launch_pin_integration), so "accepted here" is not
+        # "supported by every agent".
+        combinations = [
+            {"agent": "trae", "model": "gpt-5.6-sol", "effort": "high", "backendVariant": "max"},
+            {"agent": "trae", "model": "gpt-5.4", "backendVariant": "standard"},
+            {"agent": "trae", "model": "DeepSeek-V4-Flash", "effort": "medium"},
+            {"agent": "codex", "model": "gpt-5.3-codex", "effort": "high"},
+            {"agent": "pi", "model": "provider/model"},
+        ]
+        for runtime in combinations:
+            with self.subTest(runtime=runtime):
+                validated = plan_module.validate(self.runtime_document(cli="orca", **runtime))
+                self.assertEqual(plan_module.launch_config(validated), runtime)
+
+    def test_an_unknown_launch_option_is_refused_not_ignored(self):
+        with self.assertRaises(Refusal) as raised:
+            plan_module.validate(self.runtime_document(cli="orca", agent="trae",
+                                                       model="gpt-5.6-sol",
+                                                       temperature=0.2))
+        self.assertEqual(raised.exception.details.get("reason"), "unknown_field")
+        self.assertEqual(raised.exception.details.get("fields"), ["temperature"])
 
 
 class PinnedInputTest(unittest.TestCase):

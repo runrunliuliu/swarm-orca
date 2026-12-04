@@ -16,7 +16,7 @@ function profile(overrides: Partial<PeerLaunchProfile> = {}): PeerLaunchProfile 
     plan: {
       trialIdPrefix: 'trial',
       task: { prompt: PROMPT, promptSha256: 'a'.repeat(64) },
-      runtime: { cli: 'orca', profile: 'worker/approved' },
+      runtime: { cli: 'orca', agent: 'trae', model: 'gpt-5.4', effort: 'high' },
       baseline: {
         repo: '/srv/repo',
         baseSha: 'b'.repeat(40),
@@ -69,7 +69,7 @@ function policy(
       {
         presetId: 'kernel-default',
         label: 'Kernel default',
-        runtime: { cli: 'orca', profile: 'worker/approved' },
+        runtime: { cli: 'orca', agent: 'trae', model: 'gpt-5.4', effort: 'high' },
         peers: { max: 3, suggested: 2 },
         boardSuggested: true,
         durationMinutes: { suggested: 60, max: 240 },

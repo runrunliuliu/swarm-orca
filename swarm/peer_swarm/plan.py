@@ -33,10 +33,37 @@ GRANT_SCHEMA_VERSION = 1
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 
+# `runtime` is the Worker launch pin, so each member is spelled the way the native CLI spells it:
+# an Orca agent id (`--agent`), a provider model id (`--model`), a reasoning effort (`--effort`) and
+# the Trae backend variant (`--backend-variant`). `profile` could name only one thing, and being
+# passed as `--agent` it could never pin a model as well (#169).
+#
+# `model` is required, not optional: a Worker started without one runs whatever the host's own agent
+# configuration says, which is default drift and not the plan the operator approved. An agent that
+# cannot honour a launch-time model pin is therefore refused at dispatch by the native runtime (its
+# catalog is the authority for that, not this document).
+#
+# The two optional options are capability-bound rather than agent-blind:
+# * `backendVariant` is Trae's Max/standard switch, so it is refused for any other agent instead of
+#   being sent as a flag that agent does not read;
+# * `effort` is refused for Pi, whose thinking ladder the CLI deliberately does not rewrite into a
+#   Trae effort value.
+# Which agent/model/effort/variant *choices* exist (and Trae `gpt-5.4` requiring an explicit
+# `standard` variant, or a model with no Max option) is a per-model catalog question answered by the
+# native resolver at dispatch. That refusal is `worker_start_failed` and aborts the group; nothing
+# here invents a default in its place.
+_AGENT_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:+@/-]{0,127}$")
+_EFFORT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+_BACKEND_VARIANTS = ("max", "standard")
+_BACKEND_VARIANT_AGENTS = ("trae",)
+_EFFORT_EXEMPT_AGENTS = ("pi",)
+
 _PLAN_FIELDS = ("schemaVersion", "trialId", "task", "runtime", "baseline", "members", "limits",
                 "budget", "board", "evaluator", "selection")
 _LIMIT_FIELDS = ("maxWorkers", "controllerLimit", "launchSkewMs", "startupTimeoutMs",
                  "perWorkerDurationMs", "trialDeadlineAt", "stopGraceMs", "evaluatorDrainMs")
+_RUNTIME_FIELDS = ("cli", "agent", "model", "effort", "backendVariant")
 
 
 def _object(value, *, code, field, keys, required=None):
@@ -62,6 +89,13 @@ def _path_component(value, *, code, field):
     _string(value, code=code, field=field, high=128)
     if value in (".", "..") or any(char in value for char in ("/", "\\", "\x00")):
         refuse(code, field=field, reason="path_component_required")
+    return value
+
+
+def _pattern(value, *, code, field, pattern, low=1, high=4096):
+    _string(value, code=code, field=field, low=low, high=high)
+    if not pattern.match(value):
+        refuse(code, field=field, reason="identifier_required")
     return value
 
 
@@ -123,9 +157,30 @@ def validate(raw, *, now=None, require_future_deadline=True):
     if prompt_hash(task["prompt"]) != task["promptSha256"]:
         refuse(code, field="task.promptSha256", reason="prompt_hash_mismatch")
 
-    runtime = _object(plan["runtime"], code=code, field="runtime", keys=("cli", "profile"))
+    if isinstance(plan["runtime"], dict) and "profile" in plan["runtime"]:
+        # Named instead of left to `unknown_field`: the old field was one string doing two jobs, and
+        # an operator who keeps it must be told which two fields replaced it.
+        refuse(code, field="runtime.profile", reason="profile_replaced",
+               use=["runtime.agent", "runtime.model"])
+    runtime = _object(plan["runtime"], code=code, field="runtime", keys=_RUNTIME_FIELDS,
+                      required=("cli", "agent", "model"))
     _string(runtime["cli"], code=code, field="runtime.cli", high=64)
-    _string(runtime["profile"], code=code, field="runtime.profile", high=256)
+    _pattern(runtime["agent"], code=code, field="runtime.agent", pattern=_AGENT_ID, high=64)
+    _pattern(runtime["model"], code=code, field="runtime.model", pattern=_MODEL_ID, high=128)
+    if "effort" in runtime and runtime["agent"] in _EFFORT_EXEMPT_AGENTS:
+        refuse(code, field="runtime.effort", reason="effort_agent_not_applicable",
+               agent=runtime["agent"])
+    if "effort" in runtime:
+        _pattern(runtime["effort"], code=code, field="runtime.effort", pattern=_EFFORT_ID,
+                 high=32)
+    if "backendVariant" in runtime:
+        if runtime["agent"] not in _BACKEND_VARIANT_AGENTS:
+            refuse(code, field="runtime.backendVariant",
+                   reason="backend_variant_agent_not_applicable", agent=runtime["agent"],
+                   supportedAgents=list(_BACKEND_VARIANT_AGENTS))
+        if runtime["backendVariant"] not in _BACKEND_VARIANTS:
+            refuse(code, field="runtime.backendVariant", reason="backend_variant_unsupported",
+                   supported=list(_BACKEND_VARIANTS))
 
     baseline = _object(plan["baseline"], code=code, field="baseline",
                        keys=("repo", "baseSha", "scaffoldSha"))
@@ -219,6 +274,21 @@ def validate(raw, *, now=None, require_future_deadline=True):
                 refuse(code, field="members", reason="board_off_member_must_be_its_own_group",
                        group=group["group"])
     return plan
+
+
+def launch_config(plan):
+    """The Worker launch pin as the native CLI takes it.
+
+    `model` is always present because the plan requires it; `effort`/`backendVariant` are returned
+    only when declared. Nothing is defaulted: an option the plan does not name is not silently set
+    to the host's value.
+    """
+    runtime = plan["runtime"]
+    config = {"agent": runtime["agent"]}
+    for field in ("model", "effort", "backendVariant"):
+        if field in runtime:
+            config[field] = runtime[field]
+    return config
 
 
 def group_members(plan, *, code="peer_plan_invalid"):

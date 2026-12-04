@@ -68,7 +68,7 @@ function hostOptions(
           {
             presetId: 'kernel-default',
             label: 'Kernel default',
-            runtime: { cli: 'orca', profile: 'worker/approved' },
+            runtime: { cli: 'orca', agent: 'trae', model: 'gpt-5.4', effort: 'high' },
             peers: { max: 4, suggested: 2 },
             boardSuggested: true,
             durationMinutes: { suggested: 60, max: 240 },
@@ -103,7 +103,7 @@ function legacyProfile(): string {
     plan: {
       trialIdPrefix: 'trial',
       task: { prompt: PROMPT, promptSha256: peerTrialPromptSha256(PROMPT) },
-      runtime: { cli: 'orca', profile: 'worker/approved' },
+      runtime: { cli: 'orca', agent: 'trae', model: 'gpt-5.4', effort: 'high' },
       baseline: { repo: '/srv/repo', baseSha: 'b'.repeat(40), scaffoldSha: 'c'.repeat(40) },
       limits: {
         controllerLimit: 2,

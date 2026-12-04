@@ -67,7 +67,7 @@ done
 const PRESET = {
   presetId: 'e2e-default',
   label: 'E2E default',
-  runtime: { cli: 'orca', profile: 'e2e/stub' },
+  runtime: { cli: 'orca', agent: 'trae', model: 'gpt-5.6-sol' },
   peers: { max: 4, suggested: 2 },
   boardSuggested: true,
   durationMinutes: { suggested: 30, max: 120 },
