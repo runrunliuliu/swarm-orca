@@ -251,6 +251,33 @@ class EvaluatorTest(unittest.TestCase):
             evaluator, "member-b", "request-b1"))
         self.assertEqual(second_member.code, "evaluator_queue_full")
 
+    def test_the_admission_bound_is_persistent_across_clients(self):
+        # A Worker entry is a fresh process per submission, so the bound must be read from the
+        # stored states: a second client on the same store still sees the first admission.
+        evaluator = self.build(
+            name="store-persistent",
+            queue={"maxOutstandingPerMember": 1, "maxQueueDepth": 4})
+        self.submit(evaluator, "member-a", "request-a1")
+        second = Evaluator(self.root / "store-persistent", config=evaluator.config,
+                           adapter=evaluator.adapter, clock=self.clock)
+        limit = self.refusal(lambda: self.submit(second, "member-a", "request-a2"))
+        self.assertEqual(limit.code, "evaluator_member_limit")
+
+    def test_recover_reports_over_bound_admissions_as_already(self):
+        # Stored submissions can outnumber a later, narrower bound (a plan/config change). They must
+        # be surfaced as `already`, never silently dropped, so the drain can record the reason.
+        wide = self.build(name="store-overflow",
+                          queue={"maxOutstandingPerMember": 4, "maxQueueDepth": 8})
+        self.submit(wide, "member-a", "request-a1")
+        self.submit(wide, "member-a", "request-a2")
+        narrow = Evaluator(self.root / "store-overflow",
+                           config=self.config(queue={"maxOutstandingPerMember": 1,
+                                                     "maxQueueDepth": 8}),
+                           adapter=wide.adapter, clock=self.clock)
+        recovered = narrow.recover()
+        self.assertEqual(len(recovered["requeued"]), 1)
+        self.assertEqual(len(recovered["already"]), 1)
+
     def test_round_robin_is_stable_and_does_not_starve(self):
         queue = FairQueue(max_queue_depth=8, max_outstanding_per_member=4)
         for member, token in (("a", "a1"), ("a", "a2"), ("a", "a3"),

@@ -538,7 +538,7 @@ class Evaluator:
         # Bound the admission before the immutable copy; enqueue only after the bytes and the
         # admission record are durable, so a queued submission always has stored bytes to run.
         submission_id = "sub-" + secrets.token_hex(12)
-        self.queue.check(member)
+        self._admission_check(member)
         accepted_at = self._now()
         directory = self.root / "submissions" / submission_id
         try:
@@ -652,6 +652,26 @@ class Evaluator:
             if _SUBMISSION.match(child.name) and target.exists():
                 rows.append(_read_json(target))
         return rows
+
+    def _admission_check(self, member):
+        """Refuse an admission over the queue bounds using the **stored** submission states.
+
+        The Worker entry runs as a fresh process per submission (`peer_evaluator.py`), so the
+        in-process `FairQueue` is always empty there and a bound that read only it would never
+        refuse. The durable states are what every process shares: `queued` + `running` is the
+        member's outstanding work, and `queued` across the trial is the queue depth. This is the
+        same rule `FairQueue.check` states, read from evidence instead of memory.
+        """
+        records = self._submissions()
+        outstanding = sum(1 for record in records
+                          if record.get("memberId") == member
+                          and record.get("state") in ("queued", "running"))
+        depth = sum(1 for record in records if record.get("state") == "queued")
+        if outstanding >= self.queue.max_outstanding_per_member:
+            refuse("evaluator_member_limit", member=member,
+                   limit=self.queue.max_outstanding_per_member, outstanding=outstanding)
+        if depth >= self.queue.max_queue_depth:
+            refuse("evaluator_queue_full", limit=self.queue.max_queue_depth, depth=depth)
 
     def _result(self, submission_id):
         target = self.root / "submissions" / submission_id / "result.json"

@@ -206,7 +206,9 @@ removal of a file not listed as deletable, and new files outside the declared gl
 
 - Per member, `queued + running` is bounded (`maxOutstandingPerMember`); the queue depth is bounded
   globally (`maxQueueDepth`). Both refusals are typed (`evaluator_member_limit`,
-  `evaluator_queue_full`) and happen before the submission is stored.
+  `evaluator_queue_full`) and happen before the submission is stored. The bound is counted from the
+  **stored** submission states, not a process-local queue: the Worker entry is a fresh process per
+  submission, so an in-memory count would always read zero and never refuse.
 - Scheduling is deterministic round-robin over members: each dequeue starts at the member after the
   one just served, so a member with a backlog cannot starve another member's single request.
 - Accepted / queued / started / finished timestamps are recorded server-side. Queue wait is part of

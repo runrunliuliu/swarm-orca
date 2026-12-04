@@ -324,8 +324,20 @@ class Scheduler:
                 recorded = record.get("details") or {}
                 break
         if recorded and recorded.get("path") == str(target) and target.is_dir():
-            current = candidate.manifest_hash(
-                candidate.manifest_of(candidate.tree_files(str(target))))
+            # Re-verifying the recorded copy is a *read* of an input that a restart no longer
+            # controls: a symlink, a special file or an unreadable directory now raises the same
+            # refusal `tree_files` uses. That is one registration gap, not a failure of the run.
+            try:
+                current = candidate.manifest_hash(
+                    candidate.manifest_of(candidate.tree_files(str(target))))
+            except Refusal as refusal:
+                self._evaluator_gap("evaluator_registration_failed", refusal.code)
+                journal.append(state=journal.state(), event="evaluator_registration_failed",
+                               details={"code": refusal.code, "stage": "baseline"})
+                return None
+            except OSError:
+                self._evaluator_gap("evaluator_registration_failed", "baseline_read_failed")
+                return None
             if current == recorded.get("sha256"):
                 return recorded
             self._evaluator_gap("evaluator_registration_failed", "baseline_copy_changed")
@@ -432,6 +444,15 @@ class Scheduler:
         if recovered.get("unknown"):
             self._evaluator_gap("evaluator_evaluation_unknown", "restarted_while_running",
                                 submissions=sorted(recovered["unknown"])[:8])
+        # Admission enforces the bound against the store (`Evaluator._admission_check`), so this
+        # should be empty. It is not silently dropped if it is not: a submission left over the
+        # bound on recovery is named as a gap instead of staying `queued` with no reason.
+        already = list(recovered.get("already") or [])
+        if already:
+            self._evaluator_gap("evaluator_queue_overflow", "recovered_over_bound",
+                                submissions=sorted(already)[:8])
+            journal.append(state=journal.state(), event="evaluator_queue_overflow",
+                           details={"reason": reason, "submissions": sorted(already)[:32]})
         value, gap = capture_module.call_bounded(
             lambda: self.evaluator.drain(reason=reason), budget)
         if gap is not None or value is None:

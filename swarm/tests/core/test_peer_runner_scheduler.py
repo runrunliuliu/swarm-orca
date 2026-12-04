@@ -621,6 +621,44 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(summary["plan"]["limits"]["trialDeadlineAt"],
                          document["limits"]["trialDeadlineAt"])
 
+    def test_a_baseline_copy_that_no_longer_reads_is_a_gap_not_a_failed_run(self):
+        # #170 review: on restart the recorded baseline copy is re-verified. A copy that now
+        # contains a symlink must be one registration gap, not an exception that aborts the trial.
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1,
+                                 evaluator=evaluator_declaration())
+        plan_path = self.work / "plan.json"
+        plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
+        os.chmod(plan_path, 0o600)
+        plan_hash = plan_module.plan_hash(plan_module.validate(document))
+        journal = open_journal(self.state, plan_sha256=plan_hash)
+        journal.append(state="prepared", event="trial_prepared", details={
+            "launchId": "launch-1", "planSha256": plan_hash,
+            "trialId": document["trialId"],
+            "workingDir": str(self.work), "archiveDir": str(self.archive),
+            "controlPlane": {"url": "http://127.0.0.1:9",
+                             "bearer": {"sha256": "f" * 64}},
+            "resolved": plan_module.resolved(plan_module.validate(document)),
+            "slots": [{"slotId": "slot-00", "group": "g00", "members": ["peer-00"]}]})
+        journal.transition("provisioning", event="provisioning_started", details={})
+        provisioner = FakeProvisioner(self.work)
+        binding = provisioner.provision(document["members"], scaffold_sha="b" * 40)
+        journal.transition("running", event="provisioned",
+                           details={"worktrees": binding["worktrees"],
+                                    "manifestSha256": "0" * 64})
+        baseline = self.work / "baseline.v1"
+        baseline.mkdir(mode=0o700)
+        (baseline / "linked").symlink_to("/etc/hostname")
+        journal.append(state="running", event="evaluator_baseline_prepared",
+                       details={"path": str(baseline), "sha256": "0" * 64})
+        evaluator = FakeEvaluator([])
+        result = self.scheduler(document, Farm(finish_after=1),
+                                evaluator=evaluator).run()
+        self.assertEqual(result["state"], "archived")
+        gaps = [gap for gap in result["gaps"] if gap["code"] == "evaluator_registration_failed"]
+        self.assertTrue(gaps)
+        self.assertEqual(gaps[0]["detail"], "evaluator_baseline_unsafe")
+        self.assertEqual(evaluator.registrations, [])
+
     def test_an_unknown_start_with_spare_capacity_is_not_reserved_twice(self):
         # The bug this pins: with spare capacity the scheduler used to pick the unknown slot again,
         # append a second `reservation_requested`, and abort the trial with
@@ -813,6 +851,15 @@ class FakeEvaluator:
         }
 
 
+class OverflowEvaluator(FakeEvaluator):
+    """A store whose recovery finds an admission over a queue bound (#170)."""
+
+    def recover(self):
+        self.recoveries += 1
+        return {"ok": True, "requeued": [], "unknown": [],
+                "already": ["sub-overflow-1"], "queue": {"members": {}}}
+
+
 def evaluator_declaration():
     return {"adapter": "mls-bench", "version": 1, "configSha256": "1" * 64}
 
@@ -878,6 +925,18 @@ class ObservationProjectionTest(SchedulerTest):
         self.assertTrue(any(gap["code"] == "evaluator_unconfigured"
                             for gap in result["gaps"]))
         self.assertFalse((self.state / "evaluation.v1.json").exists())
+
+    def test_an_over_bound_recovered_admission_is_a_recorded_gap(self):
+        # Recovery can hand back admissions over a bound (for example after the bound narrowed).
+        # The drain names them instead of leaving them `queued` with no reason.
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        document["evaluator"] = evaluator_declaration()
+        result = self.scheduler(document, Farm(finish_after=2),
+                                evaluator=OverflowEvaluator([])).run()
+        self.assertEqual(result["state"], "archived")
+        gaps = [gap for gap in result["gaps"] if gap["code"] == "evaluator_queue_overflow"]
+        self.assertEqual(len(gaps), 1)
+        self.assertEqual(gaps[0]["submissions"], ["sub-overflow-1"])
 
     def test_an_unreadable_diff_is_a_gap_and_the_trial_still_archives(self):
         document = plan_document(self.work, 1, max_workers=1, controller_limit=1)

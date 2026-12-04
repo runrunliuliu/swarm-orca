@@ -408,10 +408,12 @@ refusal from this layer's own.
 
 Gaps this layer records rather than refusing (they describe a trial that still ran):
 `evaluator_unconfigured` (a declared evaluator with no handle), `evaluator_registration_failed`
-(with the store's own code and, for a baseline copy, `stage: baseline`), `evaluator_run_unbound`,
-`evaluator_baseline_changed`, `evaluator_cutoff_failed`, `evaluator_recover_failed`,
-`evaluator_drain_failed`, `evaluator_drain_skipped`, `evaluator_evaluation_unknown`,
-`evaluator_capture_failed`, `evaluator_worker_entry_unavailable` and `evaluator_binding_unwritten`
+(with the store's own code and, for a baseline copy, `stage: baseline`; a copy whose content no
+longer hashes to its record is `baseline_copy_changed`), `evaluator_run_unbound`,
+`evaluator_queue_overflow` (an admission recovered over a queue bound), `evaluator_cutoff_failed`,
+`evaluator_recover_failed`, `evaluator_drain_failed`, `evaluator_drain_skipped`,
+`evaluator_evaluation_unknown`, `evaluator_capture_failed`,
+`evaluator_worker_entry_unavailable` and `evaluator_binding_unwritten`
 (folded from the controller's own slot log).
 
 ## 11. Verification status
