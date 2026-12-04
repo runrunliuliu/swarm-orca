@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from delivery_archive import ARCHIVED, NONE, create, declare_none, lookup
 from peer_swarm import archive as archive_module
@@ -136,6 +137,56 @@ class TrialArchiveTest(unittest.TestCase):
         with self.assertRaises(Refusal) as raised:
             self.archive()
         self.assertEqual(raised.exception.code, "archive_manifest_mismatch")
+
+    def test_a_capture_written_during_the_copy_does_not_become_a_manifest_mismatch(self):
+        # #172: the file set and its digests were read from the live capture, and `create` read the
+        # sources again. A writer landing in that window (a Board export finishing) made the
+        # finished archive describe a different file set, and the trial failed as
+        # `archive_manifest_mismatch` with evidence that was in fact fine. The archive is built
+        # from a frozen snapshot, so a write after the freeze is simply not part of it.
+        board = self.capture_dir / "board" / "export.json"
+        board.parent.mkdir()
+        board.write_text('{"posts": [], "final": true}\n', encoding="utf-8")
+        landed = []
+        real_create = archive_module.create
+
+        def racing_create(*args, **kwargs):
+            # The window the old code left open: amend the capture after it was enumerated and
+            # hashed, just before the ordered copy starts.
+            board.write_text('{"posts": [{"id": "p1"}], "final": true}\n', encoding="utf-8")
+            landed.append(True)
+            return real_create(*args, **kwargs)
+
+        with mock.patch.object(archive_module, "create", racing_create):
+            receipt = archive_module.archive_capture(
+                self.archive_root, trial_id="trial-1", title="peer trial trial-1",
+                report="# trial\n", capture_dir=self.capture_dir, members=["peer-1"])
+        self.assertTrue(landed)
+        self.assertEqual(receipt["state"], ARCHIVED)
+        archived = Path(receipt["path"]) / "capture" / "board" / "export.json"
+        self.assertEqual(archived.read_text(encoding="utf-8"),
+                         '{"posts": [], "final": true}\n')
+        self.assertEqual(lookup(self.archive_root, trial="trial-1")["state"], ARCHIVED)
+
+    def test_a_capture_that_never_settles_is_refused_before_a_directory_exists(self):
+        # A capture file still being written is not archived as if it were final, and the refusal
+        # is its own code (`peer_capture_changed`), not a copy that disagrees with its manifest.
+        with tempfile.TemporaryDirectory() as temp:
+            staging = Path(temp).resolve()
+            writes = []
+
+            def unstable(target):
+                writes.append(str(target))
+                return b""
+
+            started_at = time.monotonic()
+            with self.assertRaises(Refusal) as raised:
+                archive_module.freeze_capture(self.capture_dir, staging, read=unstable)
+            self.assertEqual(raised.exception.code, "peer_capture_changed")
+            self.assertEqual(raised.exception.details.get("reason"), "capture_not_settled")
+            self.assertLess(time.monotonic() - started_at, 5)
+            self.assertEqual(len(writes), archive_module.FREEZE_ATTEMPTS)
+        self.assertEqual(list(self.archive_root.glob("trial-*")), [])
 
 
 class SummaryTest(unittest.TestCase):

@@ -156,12 +156,24 @@ reports `worker_done`; the scheduler then:
    export cannot postpone the release request.
 5. **Release** — the scheduler writes the `release` intent; the controller calls `worker-release`
    and retires the Run only when every member was released. `retained`/`release_pending`/unknown is
-   kept as such and blocks retirement.
+   kept as such and blocks retirement. A `worker-start` that answers `state != ready` did create a
+   terminal, so the receipt's `dispatchId` is kept and that Dispatch is released with
+   `worker-release` — never `worker-stop`, because no agent started and no exit could be proven. A
+   start that failed *before* a Dispatch existed (a typed refusal) owns nothing and blocks nothing;
+   an `unknown` start keeps blocking, because it may own a terminal nobody can name. Leaving the
+   first case unreleased is what made a zero-Worker `start_aborted` group answer
+   `strict_coordinator_required` at retirement (a `not_requested` residual) and left the Run
+   unretired (issue #172).
 6. **Reclaim** — `orca terminal close` must report `ptyKilled`; otherwise the controller slot stays
    occupied and the reservation is not released.
-7. **Archive** — copy the capture to the archive root, write the manifest, re-read the copies and
-   recompute every hash. A retry reuses the same capture and the same directory; a changed capture
-   is `archive_manifest_mismatch`, not a second attempt.
+7. **Archive** — freeze the capture into a private snapshot (one listing, one verified read per
+   file), then copy *that* snapshot to the archive root, write the manifest, re-read the copies and
+   recompute every hash. The manifest, the read-back and any retry all describe the snapshot, so a
+   capture file still being written (a Board export finishing, a usage receipt landing) cannot make
+   them disagree: the write lands after the evidence was frozen, not inside it. A file whose
+   identity keeps moving while it is read is `peer_capture_changed` before an archive directory
+   exists. A retry reuses the same capture and the same directory, and a snapshot that differs from
+   the archived files is `archive_manifest_mismatch`, not a second attempt.
 
 `trial-summary.json` is written inside the capture (before archiving) with the archive verdict as
 `pending`; the verdict itself is the journal's `archived` record and the archive index entry.
@@ -263,8 +275,12 @@ reservation; a queued expired grant is skipped; restart does not repeat a contro
 the deadline; a fully reported group ends before its allowance as `completed`, a partial report keeps
 waiting until the remaining member's cutoff (reason `cutoff`), a report landing in the same poll as
 the elapsed allowance is a completion, an unattributed `worker_done` is a gap, and an unreadable
-inbox is recorded once while the cutoff still runs; stop without exit evidence is not released; an
-archive failure is not reported as archived; a retry reuses the same capture; unknown usage is
+inbox is recorded once while the cutoff still runs; stop without exit evidence is not released; a
+failed start that still owns a terminal is released and the Run retires, while a released-but-kept
+(`retained`) one keeps blocking it (issue #172); an archive failure is not reported as archived; an
+archive is built from one frozen snapshot, so a capture written during the copy cannot become
+`archive_manifest_mismatch`, and a capture that never settles is `peer_capture_changed` before an
+archive directory exists; a retry reuses the same capture; unknown usage is
 `null`, not `0`; the member projection publishes one honest row per member and a clean diff is `0`
 while an unreadable one is `null` with a gap; an evaluator projection is absent (not empty) when no
 handle is configured, and a Worker's self-reported claim never reaches it.

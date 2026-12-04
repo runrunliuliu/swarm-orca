@@ -48,6 +48,11 @@ class FakeNative:
         self.events = []
         self.bound_run = None
         self.start_unknown = set()
+        # `member -> dispatchId` for a `worker-start` that answered `state: not_ready`. The CLI
+        # created a terminal for it, so the Dispatch owns a resource no release has reached yet.
+        self.start_not_ready = {}
+        self.unreleased_assets = set()
+        self.start_attempts = []
         self.stop_receipt = None
         self.stop_refusal = None
         self.release_receipt = None
@@ -79,8 +84,15 @@ class FakeNative:
         return {"run": {"id": run, "consumer_generation": 1}}
 
     def worker_start(self, *, prompt, worktree, agent, run, member, title):
+        self.start_attempts.append(member)
         if member in self.start_unknown:
             raise NativeOutcomeUnknown("peer_native_outcome_unknown", member=member)
+        if member in self.start_not_ready:
+            dispatch = self.start_not_ready[member]
+            self.unreleased_assets.add(dispatch)
+            self.events.append("start-not-ready:" + member)
+            return {"runId": run, "taskId": "t-" + member, "dispatchId": dispatch,
+                    "state": "not_ready", "lastError": "agent did not report ready"}
         self.worker_starts.append(member)
         self.worker_worktrees.append(worktree)
         self.events.append("start:" + member)
@@ -118,12 +130,23 @@ class FakeNative:
         self.releases.append(dispatch)
         self.events.append("release:" + dispatch)
         if self.release_receipt is not None:
-            return dict(self.release_receipt)
-        return {"dispatchId": dispatch, "state": "released", "processAction": "none"}
+            receipt = dict(self.release_receipt)
+        else:
+            receipt = {"dispatchId": dispatch, "state": "released", "processAction": "none"}
+        if receipt.get("state") == "released":
+            self.unreleased_assets.discard(dispatch)
+        return receipt
 
     def run_retire_strict(self, *, run, generation, decision, accept_residuals=None):
         if self.retire_refusal is not None:
             raise self.retire_refusal
+        if self.unreleased_assets and accept_residuals is None:
+            # The server refuses a retirement that would leave a terminal behind: an owned resource
+            # row with no release reads as `not_requested`, and the answer is the same
+            # `strict_coordinator_required` the live trial got (issue #144/#172).
+            raise NativeRefusal("strict_coordinator_required", blockers=[
+                {"kind": "resource", "id": sorted(self.unreleased_assets)[0],
+                 "state": "not_requested"}])
         self.retires.append((run, generation))
         self.events.append("retire")
         return {"runId": run}
@@ -294,6 +317,55 @@ class ControllerTest(unittest.TestCase):
         # The member after the unknown one is recorded, not left "still running" forever.
         facts = fold(AppendLog(self.slot_dir / "controller.jsonl").read())
         self.assertEqual(facts["members"]["peer-02"]["state"], "failed")
+
+    def test_a_start_that_failed_before_its_agent_was_ready_is_released_and_retired(self):
+        # #172: `worker-start` returning `state != ready` still created a terminal, so the Dispatch
+        # owns a resource no release ever reached. The controller dropped the receipt's dispatch id
+        # and only released settled stops, so the Run kept a `not_requested` residual and retirement
+        # answered `strict_coordinator_required` — for a group in which zero Workers ever started.
+        native = FakeNative(board=True)
+        native.start_not_ready["peer-00"] = "d-peer-00"
+        controller = self.controller(self.build(board=True), native)
+        self.release_intent()
+        result = controller.run()
+        self.assertEqual(native.start_attempts, ["peer-00"])
+        self.assertEqual(native.worker_starts, [])
+        self.assertEqual(native.releases, ["d-peer-00"])
+        self.assertEqual(native.retires, [("run-1", 1)])
+        self.assertEqual(result["phase"], "released")
+        events = self.events()
+        self.assertIn("worker_start_failed", events)
+        self.assertIn("start_aborted", events)
+        self.assertNotIn("run_retire_blocked", events)
+        # A failed start is released, never stopped: there is no agent whose exit could be proven.
+        self.assertEqual(native.stops, [])
+
+    def test_a_failed_start_whose_release_is_retained_still_blocks_retirement(self):
+        # The other side of the same rule: the controller releases what it owns, and a release the
+        # native side keeps as `retained` is reported as such instead of retiring the Run anyway.
+        native = FakeNative(board=True)
+        native.start_not_ready["peer-00"] = "d-peer-00"
+        native.release_receipt = {"state": "retained", "reason": "user_takeover"}
+        controller = self.controller(self.build(board=True), native)
+        self.release_intent()
+        result = controller.run()
+        self.assertEqual(native.retires, [])
+        self.assertEqual(result["phase"], "unresolved")
+        self.assertIn("run_retire_blocked", self.events())
+        self.assertIn("worker_release_unproven", [gap["code"] for gap in result["gaps"]])
+
+    def test_fold_keeps_the_dispatch_a_failed_start_still_owns(self):
+        facts = fold([
+            {"event": "worker_start_failed",
+             "details": {"memberId": "peer-00", "error": "not_ready",
+                         "dispatchId": "d-peer-00", "taskId": "t-peer-00",
+                         "lastError": "agent did not report ready"}},
+            {"event": "worker_start_skipped",
+             "details": {"memberId": "peer-01", "reason": "not_ready"}},
+        ])
+        self.assertEqual(facts["members"]["peer-00"]["dispatchId"], "d-peer-00")
+        self.assertEqual(facts["members"]["peer-00"]["state"], "failed")
+        self.assertIsNone(facts["members"]["peer-01"]["dispatchId"])
 
     def test_a_stop_without_exit_evidence_is_not_released(self):
         native = FakeNative(board=True)
