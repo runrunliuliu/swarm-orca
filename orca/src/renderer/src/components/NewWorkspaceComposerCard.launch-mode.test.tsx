@@ -5,6 +5,59 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import NewWorkspaceComposerCard from './NewWorkspaceComposerCard'
 import type { NewWorkspaceLaunchMode } from '@/lib/swarm-launch-prompt'
+import type { PeerComposeHook } from '@/hooks/use-peer-compose'
+
+/** The composer's Peer mode, as the modal hands it to the card. */
+function peerCompose(overrides: Partial<PeerComposeHook> = {}): PeerComposeHook {
+  return {
+    status: 'ready',
+    options: null,
+    presets: [],
+    profile: null,
+    gaps: [],
+    issues: [],
+    blockMessage: null,
+    reviewGaps: [],
+    requestSummary: null,
+    draftState: 'unsaved',
+    draftId: null,
+    revision: null,
+    presetId: '',
+    repoId: '',
+    baseRef: 'main',
+    prompt: 'Optimise the parser.',
+    boardEnabled: true,
+    peers: '2',
+    maxWorkers: '2',
+    durationMinutes: '60',
+    deadlineAt: '2999-01-01T00:00',
+    budgetMaxSubmissions: '1',
+    review: null,
+    composition: null,
+    blockers: [],
+    reviewing: false,
+    saving: false,
+    confirming: false,
+    errorMessage: null,
+    launchResult: null,
+    checkOperation: async () => {},
+    setPresetId: () => {},
+    setRepoId: () => {},
+    setBaseRef: () => {},
+    setPrompt: () => {},
+    setBoardEnabled: () => {},
+    setPeers: () => {},
+    setMaxWorkers: () => {},
+    setDurationMinutes: () => {},
+    setDeadlineAt: () => {},
+    setBudgetMaxSubmissions: () => {},
+    reloadProfile: () => {},
+    beginConfirm: async () => {},
+    cancelConfirm: () => {},
+    launch: async () => {},
+    ...overrides
+  }
+}
 
 vi.mock('@/store', () => ({
   useAppStore: Object.assign(
@@ -176,6 +229,27 @@ describe('NewWorkspaceComposerCard launch mode', () => {
     expect(container.querySelector('input[inputmode="numeric"]')).toBeTruthy()
     expect(container.textContent).toContain('Workers ≤ 3')
     expect(container.textContent).toContain('Task source = #123')
+  })
+
+  it('renders the host-resolved Peer panel from the composer, not a launch profile', () => {
+    container = renderCard({
+      launchMode: 'peer',
+      onLaunchModeChange: () => {},
+      peerLaunch: peerCompose()
+    })
+
+    expect(container.querySelector('[data-new-workspace-peer]')).not.toBeNull()
+    // The task is edited in place; there is no JSON document or path field in this surface.
+    expect(container.querySelector('textarea')?.value).toBe('Optimise the parser.')
+    expect(container.textContent).not.toContain('Peer launch is not wired')
+    expect(container.textContent).toContain('resolved by this execution host')
+  })
+
+  it('says the surface is unwired when the composer supplied no Peer state', () => {
+    container = renderCard({ launchMode: 'peer', onLaunchModeChange: () => {} })
+
+    expect(container.querySelector('[data-new-workspace-peer]')).toBeNull()
+    expect(container.textContent).toContain('Peer launch is not wired')
   })
 
   it('reports the picked mode to the composer', () => {
