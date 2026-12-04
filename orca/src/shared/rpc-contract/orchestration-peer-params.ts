@@ -1,6 +1,7 @@
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 import { PEER_TRIAL_SCHEMA_VERSION } from '../peer-trial'
+import { PeerTrialRuntimeSchema } from '../peer-trial-runtime-schema'
 
 /**
  * The `orchestration.peerLaunch` / `peerStatus` / `peerStop` request envelopes (M0 §8.1).
@@ -23,53 +24,6 @@ const AbsolutePath = z
 export const PeerTrialRefSchema = z.object({ path: AbsolutePath, sha256: Sha256Hex }).strict()
 
 const IsoInstant = z.iso.datetime({ offset: true })
-
-/**
- * The launch pin mirrors `swarm/peer_swarm/plan.py`:
- *
- * - `agent` and `model` are required. A Worker without a pinned model runs the host's own agent
- *   configuration, which is default drift rather than the plan the operator approved (#169).
- * - `backendVariant` is Trae's Max/standard switch, so it is refused for any other agent instead of
- *   being sent as a flag that agent does not read. `effort` is refused for Pi, whose thinking ladder
- *   the CLI deliberately does not rewrite into a Trae effort value.
- * - which agent/model/effort/variant combinations exist is the runtime's per-model catalog at
- *   dispatch; that refusal aborts the group and no default is invented for it here.
- */
-const AgentId = z
-  .string()
-  .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/, 'expected an Orca agent id such as trae or codex')
-const ModelId = z
-  .string()
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._:+@/-]{0,127}$/, 'expected a provider model id')
-const EffortId = z
-  .string()
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/, 'expected a reasoning effort')
-
-const PeerTrialRuntimeSchema = z
-  .object({
-    cli: z.string().min(1).max(64),
-    agent: AgentId,
-    model: ModelId,
-    effort: EffortId.optional(),
-    backendVariant: z.enum(['max', 'standard']).optional()
-  })
-  .strict()
-  .superRefine((value, ctx) => {
-    if (value.backendVariant !== undefined && value.agent !== 'trae') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['backendVariant'],
-        message: 'runtime.backendVariant is Trae\'s Max/standard switch, not an option of this agent.'
-      })
-    }
-    if (value.effort !== undefined && value.agent === 'pi') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['effort'],
-        message: 'runtime.effort is not applicable to Pi; its thinking ladder is not a Trae effort.'
-      })
-    }
-  })
 
 export const PeerTrialPlanMemberSchema = z
   .object({

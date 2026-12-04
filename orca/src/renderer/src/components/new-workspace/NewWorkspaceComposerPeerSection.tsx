@@ -1,77 +1,206 @@
 import React from 'react'
-import type { PeerLaunchComposer } from '@/hooks/use-peer-launch-composer'
-import { formatObservedAt } from '@/lib/peer-runs-projection'
+import type { PeerComposeHook } from '@/hooks/use-peer-compose'
 import { translate } from '@/i18n/i18n'
 
 /**
- * The composer's Peer Swarm mode (D6, #141; design §3.5A).
+ * The composer's Peer mode (issue #168, design §6 screens A/B/D).
  *
- * The submit chain is exactly the frozen one: **validate → show the resolved trial, its counts and
- * the authorization it carries → confirm → launch**. Nothing is launched from a field change, and
- * nothing is defaulted into an approval: peers/max_workers/time limit are form values, while the
- * budget, deadline, grants and evaluator come from the host profile named in Settings.
+ * Screen A is this form: the task text, the approved repo, the base ref a human picked, and the
+ * four numbers a human chooses. It has **no** path, hash, grant or JSON field — those are host
+ * facts, and typing them per task is the bug this replaces.
  *
- * The mode is deliberately not a third "global default": a stale global "always Peer" would change
- * what every later workspace create does.
+ * Screen B is the review panel: the resolution the host returned, including directories that are
+ * not created yet. Screen D is the gap list: which check failed (configuration, scaffold, archive,
+ * authorization) and a request summary a human can copy. Copying is not submitting an approval.
+ *
+ * The panel never presents a launch as done: acceptance is read later through the Runs view.
  */
 export function NewWorkspaceComposerPeerSection({
   peer,
   peersMax
 }: {
-  peer: PeerLaunchComposer
-  /** The profile's approved population bound; the field shows it, so a typo is visible as wrong. */
+  peer: PeerComposeHook
+  /** The preset's approved population bound, shown so a typo is visible as wrong. */
   peersMax: number | null
 }): React.JSX.Element {
-  const composition = peer.composition
-  const counts = composition?.summary.counts ?? null
-  const blocked = peer.status !== 'loaded' || peer.blockers.length > 0
+  const review = peer.review
+  const [copied, setCopied] = React.useState(false)
+  const [draftToOpen, setDraftToOpen] = React.useState('')
+  const hostGaps = peer.gaps
+
+  const copyRequest = React.useCallback(() => {
+    const text = peer.requestSummary
+    if (!text) {
+      return
+    }
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    })
+  }, [peer.requestSummary])
 
   return (
-    <div className="space-y-2 pt-2.5" data-new-workspace-peer>
-      <div className="flex items-baseline gap-2">
+    <div className="space-y-2.5 pt-2.5" data-new-workspace-peer>
+      <div className="flex items-baseline justify-between gap-2">
         <span className="text-xs font-medium text-muted-foreground">
-          {translate('components.new.workspace.peer.profile', 'Launch profile')}
+          {translate('components.new.workspace.peer.taskTitle', 'Task')}
         </span>
-        <span className="min-w-0 flex-1 truncate text-[12px]">
-          {peer.profile
-            ? peer.profile.profileId
-            : translate(
-                'components.new.workspace.peer.profileMissing',
-                'not configured in Settings'
-              )}
+        <span className="text-[11.5px] text-muted-foreground" data-peer-draft-state>
+          {peer.draftState === 'saved'
+            ? translate('components.new.workspace.peer.draftSaved', 'Draft saved on the host (revision {{revision}})').replace(
+                '{{revision}}',
+                String(peer.revision ?? 1)
+              )
+            : peer.draftState === 'dirty'
+              ? translate('components.new.workspace.peer.draftDirty', 'Unsaved changes')
+              : peer.draftState === 'conflict'
+                ? translate(
+                    'components.new.workspace.peer.draftConflict',
+                    'Another window saved this draft first. Reload before editing again.'
+                  )
+                : translate('components.new.workspace.peer.draftNew', 'New draft')}
         </span>
-        <button
-          type="button"
-          className="h-6 shrink-0 rounded-md border border-border/60 px-1.5 text-[11.5px] hover:bg-muted/40"
-          onClick={peer.reloadProfile}
-        >
-          {translate('components.new.workspace.peer.reload', 'Reload')}
-        </button>
       </div>
 
-      {peer.status === 'blocked' ? (
-        <div className="space-y-1 rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5">
-          <p className="text-[12px] text-destructive">{peer.blockMessage}</p>
-          {peer.issues.length > 0 ? (
-            <ul className="list-disc space-y-0.5 pl-4 text-[11.5px] text-destructive">
-              {peer.issues.map((issue) => (
-                <li key={`${issue.field}:${issue.message}`}>
-                  <span className="font-medium">{issue.field}</span>: {issue.message}
-                </li>
+      {peer.status === 'ready' && peer.savedDrafts.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5" data-peer-saved-drafts>
+          <label className="text-xs text-muted-foreground">
+            {translate('components.new.workspace.peer.savedDrafts', 'Saved drafts on this host')}
+            <select
+              aria-label={translate(
+                'components.new.workspace.peer.savedDrafts',
+                'Saved drafts on this host'
+              )}
+              value={draftToOpen}
+              onChange={(event) => setDraftToOpen(event.target.value)}
+              className="ml-1 h-6 max-w-[16rem] rounded-md border border-border/60 bg-transparent px-1 text-[11.5px]"
+            >
+              <option value="">
+                {translate('components.new.workspace.peer.savedDraftsPick', 'Choose a draft…')}
+              </option>
+              {peer.savedDrafts.map((draft) => (
+                <option key={draft.draftId} value={draft.draftId}>
+                  {draft.promptExcerpt || draft.draftId} · r{draft.revision}
+                </option>
               ))}
-            </ul>
-          ) : null}
-          <p className="text-[11.5px] text-muted-foreground">
-            {translate(
-              'components.new.workspace.peer.profileHint',
-              'Paste the profile JSON document in Settings → Orchestration. This build never ships a profile, a grant or an archive directory.'
-            )}
-          </p>
+            </select>
+          </label>
+          <button
+            type="button"
+            className="h-6 rounded-md border border-border/60 px-1.5 text-[11.5px] hover:bg-muted/40 disabled:opacity-50"
+            disabled={draftToOpen === ''}
+            onClick={() => void peer.openSavedDraft(draftToOpen)}
+          >
+            {translate('components.new.workspace.peer.openDraft', 'Open')}
+          </button>
         </div>
       ) : null}
 
-      {peer.profile ? (
+      {peer.status !== 'ready' ? (
+        <div className="space-y-1 rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5">
+          <p className="text-[12px] text-destructive" data-peer-host-gap>
+            {peer.status === 'loading'
+              ? translate('components.new.workspace.peer.loading', 'Reading host configuration…')
+              : (hostGaps[0]?.message ??
+                translate(
+                  'components.new.workspace.peer.unavailable',
+                  'This execution host cannot compose a Peer launch.'
+                ))}
+          </p>
+          {hostGaps.length > 1 ? (
+            <ul className="list-disc space-y-0.5 pl-4 text-[11.5px] text-muted-foreground">
+              {hostGaps.slice(1).map((gap) => (
+                <li key={`${gap.code}:${gap.field ?? gap.message}`}>{gap.message}</li>
+              ))}
+            </ul>
+          ) : null}
+          <button
+            type="button"
+            className="h-6 rounded-md border border-border/60 px-1.5 text-[11.5px] hover:bg-muted/40"
+            onClick={peer.reloadProfile}
+          >
+            {translate('components.new.workspace.peer.reload', 'Check again')}
+          </button>
+        </div>
+      ) : (
         <>
+          <label className="block space-y-1">
+            <span className="text-xs text-muted-foreground">
+              {translate('components.new.workspace.peer.taskText', 'Task for every Peer')}
+            </span>
+            <textarea
+              aria-label={translate('components.new.workspace.peer.taskText', 'Task for every Peer')}
+              value={peer.prompt}
+              onChange={(event) => peer.setPrompt(event.target.value)}
+              rows={3}
+              className="w-full resize-y rounded-md border border-border/60 bg-transparent px-2 py-1.5 text-[12.5px]"
+              placeholder={translate(
+                'components.new.workspace.peer.taskPlaceholder',
+                'The objective this trial was approved for. Peer launchers do not invent one.'
+              )}
+            />
+          </label>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="space-y-1">
+              <span className="text-xs text-muted-foreground">
+                {translate('components.new.workspace.peer.preset', 'Preset')}
+              </span>
+              <select
+                aria-label={translate('components.new.workspace.peer.preset', 'Preset')}
+                value={peer.presetId}
+                onChange={(event) => peer.setPresetId(event.target.value)}
+                className="h-7 w-full rounded-md border border-border/60 bg-transparent px-1.5 text-[12px]"
+              >
+                {peer.presets.map((preset) => (
+                  <option key={preset.presetId} value={preset.presetId}>
+                    {preset.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-xs text-muted-foreground">
+                {translate('components.new.workspace.peer.repo', 'Approved repo')}
+              </span>
+              <select
+                aria-label={translate('components.new.workspace.peer.repo', 'Approved repo')}
+                value={peer.repoId}
+                onChange={(event) => peer.setRepoId(event.target.value)}
+                className="h-7 w-full rounded-md border border-border/60 bg-transparent px-1.5 text-[12px]"
+              >
+                {(peer.options?.policy?.repos ?? []).map((repo) => (
+                  <option key={repo.repoId} value={repo.repoId}>
+                    {repo.repoId}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-xs text-muted-foreground">
+                {translate('components.new.workspace.peer.baseRef', 'Base ref')}
+              </span>
+              <input
+                aria-label={translate('components.new.workspace.peer.baseRef', 'Base ref')}
+                value={peer.baseRef}
+                onChange={(event) => peer.setBaseRef(event.target.value)}
+                className="h-7 w-full rounded-md border border-border/60 bg-transparent px-1.5 text-[12px]"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-xs text-muted-foreground">
+                {translate('components.new.workspace.peer.deadline', 'Absolute deadline')}
+              </span>
+              <input
+                aria-label={translate('components.new.workspace.peer.deadline', 'Absolute deadline')}
+                type="datetime-local"
+                value={peer.deadlineAt}
+                onChange={(event) => peer.setDeadlineAt(event.target.value)}
+                className="h-7 w-full rounded-md border border-border/60 bg-transparent px-1.5 text-[12px]"
+              />
+            </label>
+          </div>
+
           <div className="flex flex-wrap items-baseline gap-3">
             <label className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
               {translate('components.new.workspace.peer.peers', 'Peers')}
@@ -79,240 +208,205 @@ export function NewWorkspaceComposerPeerSection({
                 aria-label={translate('components.new.workspace.peer.peers', 'Peers')}
                 value={peer.peers}
                 onChange={(event) => peer.setPeers(event.target.value)}
-                inputMode="numeric"
-                autoComplete="off"
-                className="h-7 w-14 rounded-md border border-input bg-input/30 px-2 text-right text-[13px] tabular-nums outline-none focus:border-ring focus:ring-[3px] focus:ring-ring/50"
+                className="h-6 w-12 rounded-md border border-border/60 bg-transparent px-1 text-[12px]"
               />
+              {peersMax !== null ? (
+                <span className="text-[11px] opacity-70">/ {peersMax}</span>
+              ) : null}
             </label>
-            <span className="text-[11.5px] text-muted-foreground">
-              {translate('components.new.workspace.peer.peersBound', '1–{{value0}} approved', {
-                value0: String(peersMax ?? peer.profile.peers.max)
-              })}
-            </span>
-            <div
-              role="group"
-              aria-label={translate('components.new.workspace.peer.board', 'Shared Board')}
-              className="flex gap-0.5 rounded-md border border-input bg-input/30 p-0.5"
-            >
-              {[true, false].map((enabled) => (
-                <button
-                  key={String(enabled)}
-                  type="button"
-                  aria-pressed={peer.boardEnabled === enabled}
-                  className={`h-6 rounded-[5px] px-2 text-[11.5px] ${
-                    peer.boardEnabled === enabled
-                      ? 'bg-primary font-medium text-primary-foreground'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                  onClick={() => peer.setBoardEnabled(enabled)}
-                >
-                  {enabled
-                    ? translate('components.new.workspace.peer.boardOn', 'Board ON')
-                    : translate('components.new.workspace.peer.boardOff', 'Board OFF')}
-                </button>
-              ))}
-            </div>
             <label className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
               {translate('components.new.workspace.peer.maxWorkers', 'max_workers')}
               <input
                 aria-label={translate('components.new.workspace.peer.maxWorkers', 'max_workers')}
                 value={peer.maxWorkers}
                 onChange={(event) => peer.setMaxWorkers(event.target.value)}
-                inputMode="numeric"
-                autoComplete="off"
-                className="h-7 w-14 rounded-md border border-input bg-input/30 px-2 text-right text-[13px] tabular-nums outline-none focus:border-ring focus:ring-[3px] focus:ring-ring/50"
+                className="h-6 w-12 rounded-md border border-border/60 bg-transparent px-1 text-[12px]"
               />
             </label>
             <label className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
-              {translate('components.new.workspace.peer.duration', 'Time limit')}
+              {translate('components.new.workspace.peer.minutes', 'Minutes / Worker')}
               <input
-                aria-label={translate('components.new.workspace.peer.duration', 'Time limit')}
+                aria-label={translate('components.new.workspace.peer.minutes', 'Minutes / Worker')}
                 value={peer.durationMinutes}
                 onChange={(event) => peer.setDurationMinutes(event.target.value)}
-                inputMode="numeric"
-                autoComplete="off"
-                className="h-7 w-14 rounded-md border border-input bg-input/30 px-2 text-right text-[13px] tabular-nums outline-none focus:border-ring focus:ring-[3px] focus:ring-ring/50"
+                className="h-6 w-12 rounded-md border border-border/60 bg-transparent px-1 text-[12px]"
               />
-              <span>{translate('components.new.workspace.peer.minutes', 'min')}</span>
+            </label>
+            <label className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
+              {translate('components.new.workspace.peer.submissions', 'Submission limit')}
+              <input
+                aria-label={translate('components.new.workspace.peer.submissions', 'Submission limit')}
+                value={peer.budgetMaxSubmissions}
+                onChange={(event) => peer.setBudgetMaxSubmissions(event.target.value)}
+                className="h-6 w-12 rounded-md border border-border/60 bg-transparent px-1 text-[12px]"
+              />
             </label>
           </div>
 
-          <p className="text-[12.5px] leading-relaxed" data-peer-trial-summary="">
-            {counts
-              ? peer.boardEnabled
-                ? translate(
-                    'components.new.workspace.peer.summaryTeam',
-                    '{{value0}} peers · Board ON · {{value1}} Run · {{value2}} worktrees · Workers ≤ {{value3}} · {{value4}} controller(s)',
-                    {
-                      value0: String(counts.peers),
-                      value1: String(counts.runs),
-                      value2: String(counts.worktrees),
-                      value3: String(counts.workerLimit),
-                      value4: String(counts.controllers)
-                    }
-                  )
-                : translate(
-                    'components.new.workspace.peer.summaryIndependent',
-                    '{{value0}} independent peers · Board OFF · {{value1}} Runs · {{value2}} worktrees · Workers ≤ {{value3}} · {{value4}} controller(s) at once',
-                    {
-                      value0: String(counts.peers),
-                      value1: String(counts.runs),
-                      value2: String(counts.worktrees),
-                      value3: String(counts.workerLimit),
-                      value4: String(counts.controllers)
-                    }
-                  )
-              : translate(
-                  'components.new.workspace.peer.summaryPending',
-                  'The resolved trial appears here once the fields are valid.'
-                )}
+          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={peer.boardEnabled}
+              onChange={(event) => peer.setBoardEnabled(event.target.checked)}
+            />
+            {translate('components.new.workspace.peer.board', 'Board ON (one team Run)')}
+          </label>
+
+          <p className="text-[11px] text-muted-foreground">
+            {translate(
+              'components.new.workspace.peer.hostResolved',
+              'Paths, the base commit, the scaffold, the grant and the archive root are resolved by this execution host. The submission limit is a count, not a currency.'
+            )}
           </p>
 
-          <dl className="grid grid-cols-1 gap-x-4 gap-y-0.5 text-[11.5px] text-muted-foreground sm:grid-cols-2">
-            <div className="flex min-w-0 items-baseline gap-2">
-              <dt className="shrink-0 whitespace-nowrap">
-                {translate('components.new.workspace.peer.deadline', 'Absolute stop')}
-              </dt>
-              <dd className="min-w-0 truncate tabular-nums">
-                {formatObservedAt(peer.profile.plan.limits.trialDeadlineAt)}
-              </dd>
-            </div>
-            <div className="flex min-w-0 items-baseline gap-2">
-              <dt className="shrink-0 whitespace-nowrap">
-                {translate('components.new.workspace.peer.grants', 'Grants')}
-              </dt>
-              <dd className="min-w-0 truncate tabular-nums">
-                {counts
-                  ? counts.grants
-                  : translate('components.new.workspace.peer.unknownValue', 'unknown')}
-              </dd>
-            </div>
-            <div className="flex min-w-0 items-baseline gap-2">
-              <dt className="shrink-0 whitespace-nowrap">
-                {translate('components.new.workspace.peer.evaluator', 'Evaluator')}
-              </dt>
-              <dd className="min-w-0 truncate">
-                {composition?.summary.evaluatorLabel ??
-                  translate('components.new.workspace.peer.noEvaluator', 'none configured')}
-              </dd>
-            </div>
-            <div className="flex min-w-0 items-baseline gap-2">
-              <dt className="shrink-0 whitespace-nowrap">
-                {translate('components.new.workspace.peer.authorization', 'Authorization')}
-              </dt>
-              <dd className="min-w-0 truncate tabular-nums">
-                {translate(
-                  'components.new.workspace.peer.authorizationRefs',
-                  '{{value0}} pinned file(s)',
-                  { value0: String(peer.profile.launch.authorization.refs.length) }
-                )}
-              </dd>
-            </div>
-          </dl>
-
-          <details className="text-[11.5px] text-muted-foreground">
-            <summary className="cursor-pointer">
-              {translate('components.new.workspace.peer.refs', 'Pinned authorization files')}
-            </summary>
-            <ul className="mt-1 space-y-0.5 pl-4">
-              {peer.profile.launch.authorization.refs.map((ref) => (
-                <li key={ref.path} className="truncate" title={ref.path}>
-                  {ref.path} · {ref.sha256.slice(0, 12)}…
-                </li>
-              ))}
-            </ul>
-            <p className="mt-1">
-              {translate(
-                'components.new.workspace.peer.refsHint',
-                'The execution host re-reads each file and refuses the launch if its content no longer matches the pin.'
-              )}
-            </p>
-          </details>
-
-          {composition ? (
-            <ul
-              className="space-y-0.5 text-[11.5px] text-muted-foreground"
-              data-peer-trial-notes=""
-            >
-              {composition.summary.notes.map((note) => (
-                <li key={note}>{note}</li>
-              ))}
-            </ul>
-          ) : null}
-
           {peer.blockers.length > 0 ? (
-            <ul
-              className="list-disc space-y-0.5 pl-4 text-[11.5px] text-destructive"
-              data-peer-trial-blockers=""
-            >
+            <ul className="list-disc space-y-0.5 rounded-md border border-border/60 px-4 py-1.5 text-[11.5px] text-muted-foreground" data-peer-blockers>
               {peer.blockers.map((blocker) => (
                 <li key={blocker}>{blocker}</li>
               ))}
             </ul>
           ) : null}
 
-          {peer.launchResult && !peer.launchResult.ok ? (
-            <div
-              className="rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5 text-[12px] text-destructive"
-              data-peer-launch-error=""
+          {peer.draftState === 'conflict' ? (
+            <button
+              type="button"
+              className="h-6 rounded-md border border-border/60 px-1.5 text-[11.5px] hover:bg-muted/40"
+              onClick={peer.reloadProfile}
             >
-              <p>{peer.launchResult.block.message}</p>
-              {peer.launchResult.block.missing?.length ? (
-                <p>
-                  {translate(
-                    'components.new.workspace.peer.missingCapabilities',
-                    'Missing: {{value0}}',
-                    {
-                      value0: peer.launchResult.block.missing.join(', ')
-                    }
-                  )}
-                </p>
+              {translate('components.new.workspace.peer.reloadDraft', 'Reload the saved draft')}
+            </button>
+          ) : null}
+
+          {peer.reviewGaps.length > 0 ? (
+            <div className="space-y-1 rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5" data-peer-review-gaps>
+              <ul className="list-disc space-y-0.5 pl-4 text-[11.5px] text-destructive">
+                {peer.reviewGaps.map((gap) => (
+                  <li key={`${gap.code}:${gap.field ?? gap.message}`}>
+                    <span className="font-medium">{gap.code}</span>: {gap.message}
+                  </li>
+                ))}
+              </ul>
+              {peer.requestSummary ? (
+                <button
+                  type="button"
+                  className="h-6 rounded-md border border-border/60 px-1.5 text-[11.5px] hover:bg-muted/40"
+                  onClick={copyRequest}
+                >
+                  {copied
+                    ? translate('components.new.workspace.peer.copied', 'Copied')
+                    : translate(
+                        'components.new.workspace.peer.copyRequest',
+                        'Copy request summary'
+                      )}
+                </button>
               ) : null}
+              <p className="text-[11px] text-muted-foreground">
+                {translate(
+                  'components.new.workspace.peer.copyHint',
+                  'Copying prepares a request. It does not submit an approval, and no grant was minted.'
+                )}
+              </p>
             </div>
           ) : null}
 
-          {peer.confirming ? (
-            <div
-              className="space-y-2 rounded-md border border-primary/40 bg-primary/5 px-2 py-2"
-              data-peer-launch-confirm=""
-            >
-              <p className="text-[12.5px] font-medium">
-                {translate(
-                  'components.new.workspace.peer.confirmTitle',
-                  'Launch this trial on the execution host?'
-                )}
+          {review !== null ? (
+            <div className="space-y-1.5 rounded-md border border-border/60 px-2 py-1.5" data-peer-review>
+              <p className="text-[12px] font-medium">
+                {translate('components.new.workspace.peer.reviewTitle', 'Ready to review')}
               </p>
-              <p className="text-[12px] text-muted-foreground">
-                {translate(
-                  'components.new.workspace.peer.confirmBody',
-                  'This starts {{value0}} supervised process(es) with the profile above. Duplicate clicks reconcile to the same launch; a second population needs different choices.',
-                  { value0: String(counts ? counts.runs + counts.controllers : 0) }
-                )}
-              </p>
-              <div className="flex gap-2">
+              <dl className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[11.5px] text-muted-foreground">
+                <dt>{translate('components.new.workspace.peer.reviewBase', 'Base commit')}</dt>
+                <dd className="font-mono">{review.repo.baseSha.slice(0, 12)}</dd>
+                <dt>{translate('components.new.workspace.peer.reviewScaffold', 'Scaffold')}</dt>
+                <dd className="font-mono">{review.scaffold.sha.slice(0, 12)}</dd>
+                <dt>{translate('components.new.workspace.peer.reviewRuns', 'Runs / controllers')}</dt>
+                <dd>
+                  {review.population.runs} / {review.population.controllers}
+                </dd>
+                <dt>{translate('components.new.workspace.peer.reviewDeadline', 'Deadline')}</dt>
+                <dd>{new Date(review.deadlineAt).toLocaleString()}</dd>
+                <dt>{translate('components.new.workspace.peer.reviewGrants', 'Grants')}</dt>
+                <dd>{review.grants.length}</dd>
+              </dl>
+              <details className="text-[11.5px] text-muted-foreground">
+                <summary className="cursor-pointer">
+                  {translate('components.new.workspace.peer.technical', 'Directories and policy')}
+                </summary>
+                <p className="mt-1 break-all font-mono text-[11px]">{review.directories.trialDir}</p>
+                <p className="break-all font-mono text-[11px]">
+                  {review.directories.archiveRoot}
+                </p>
+                <p className="mt-1">
+                  {translate('components.new.workspace.peer.policy', 'Policy')}:{' '}
+                  {review.policy.policyId} · {review.preset.label}
+                </p>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                  {review.notes.map((note) => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              </details>
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={peer.launching || blocked}
-                  className="h-7 rounded-md bg-primary px-2.5 text-[12px] font-medium text-primary-foreground disabled:opacity-50"
+                  className="h-7 rounded-md bg-primary px-2 text-[12px] font-medium text-primary-foreground disabled:opacity-50"
+                  disabled={peer.confirming}
                   onClick={() => void peer.launch()}
-                  data-peer-launch-confirm-submit=""
                 >
-                  {peer.launching
-                    ? translate('components.new.workspace.peer.launching', 'Launching…')
-                    : translate('components.new.workspace.peer.confirmLaunch', 'Launch trial')}
+                  {translate('components.new.workspace.peer.confirmLaunch', 'Confirm and start {{peers}} Peer(s)')
+                    .replace('{{peers}}', String(review.population.peers))}
                 </button>
                 <button
                   type="button"
                   className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-muted/40"
                   onClick={peer.cancelConfirm}
                 >
-                  {translate('components.new.workspace.peer.confirmCancel', 'Cancel')}
+                  {translate('components.new.workspace.peer.cancel', 'Back to the draft')}
                 </button>
               </div>
+              <p className="text-[11px] text-muted-foreground">
+                {translate(
+                  'components.new.workspace.peer.notAutomatic',
+                  'This starts the trial only. It does not merge, deploy or approve anything else.'
+                )}
+              </p>
+            </div>
+          ) : null}
+
+          {peer.errorMessage ? (
+            <p className="text-[11.5px] text-destructive" data-peer-error>
+              {peer.errorMessage}
+            </p>
+          ) : null}
+
+          {peer.launchResult ? (
+            <div className="space-y-1" data-peer-launch-result>
+              <p
+                className={
+                  peer.launchResult.state === 'completed'
+                    ? 'text-[11.5px] text-muted-foreground'
+                    : 'text-[11.5px] text-amber-600 dark:text-amber-400'
+                }
+              >
+                {peer.launchResult.message}
+              </p>
+              {peer.launchResult.state !== 'completed' ? (
+                <button
+                  type="button"
+                  className="h-6 rounded-md border border-border/60 px-1.5 text-[11.5px] hover:bg-muted/40 disabled:opacity-50"
+                  disabled={peer.confirming}
+                  onClick={() => void peer.checkOperation()}
+                >
+                  {translate(
+                    'components.new.workspace.peer.checkOperation',
+                    'Check this operation again'
+                  )}
+                </button>
+              ) : null}
             </div>
           ) : null}
         </>
-      ) : null}
+      )}
     </div>
   )
 }

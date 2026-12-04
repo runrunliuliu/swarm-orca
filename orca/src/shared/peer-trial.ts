@@ -23,6 +23,14 @@ export const PEER_TRIAL_PLAN_FILE = 'plan.v1.json'
 export const PEER_TRIAL_JOURNAL_FILE = 'journal.v1.jsonl'
 export const PEER_TRIAL_STOP_FILE = 'stop.v1.json'
 export const PEER_TRIAL_LOG_FILE = 'scheduler.log'
+/**
+ * The versioned handoff (`inputSchema: 2`, issue #168): the bridge states the launch and the two
+ * directories it approved immediately beside the plan, so the Runner can prove the archive root it
+ * uses is the one that was approved instead of trusting an environment variable.
+ */
+export const PEER_TRIAL_LAUNCH_MANIFEST_FILE = 'launch-manifest.v2.json'
+export const PEER_TRIAL_LAUNCH_MANIFEST_VERSION = 2 as const
+export const PEER_TRIAL_ARCHIVE_ROOT_FLAG = '--archive-root' as const
 export const PEER_TRIAL_JOURNAL_SCHEMA_VERSION = 1
 
 /**
@@ -131,6 +139,18 @@ export type PeerTrialLaunchResult = {
 }
 
 export type PeerTrialSchedulerState = 'running' | 'exited' | 'unknown'
+
+/** What the bridge approved for one launch, written before the scheduler exists. */
+export type PeerTrialLaunchManifest = {
+  schemaVersion: typeof PEER_TRIAL_LAUNCH_MANIFEST_VERSION
+  launchId: string
+  planSha256: string
+  /** The trial's working directory; its state directory sits directly inside it. */
+  workingDir: string
+  /** The approved archive root. The Runner's own archive leaf is registered under it. */
+  archiveRoot: string
+  createdAt: string
+}
 
 /** Every projected field names where it came from and when, and a missing one is not a zero. */
 export type PeerTrialStatusResult = {
@@ -327,6 +347,12 @@ export type PeerTrialOverview = {
  */
 export type PeerTrialSchedulerPolicy = {
   schemaVersion: typeof PEER_TRIAL_SCHEMA_VERSION
-  peerTrialScheduler: { command: string; args: string[]; env?: Record<string, string> }
+  peerTrialScheduler: {
+    command: string
+    args: string[]
+    env?: Record<string, string>
+    /** `2` opts into the versioned archive handoff (`--archive-root` + launch manifest, #168). */
+    inputSchema?: 1 | 2
+  }
   controlPlane: { url: string; bearerFile: string }
 }

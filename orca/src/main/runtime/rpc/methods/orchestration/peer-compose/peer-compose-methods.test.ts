@@ -1,0 +1,1310 @@
+import { createHash } from 'node:crypto'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RpcContext } from '../../../core'
+import { OrchestrationDb } from '../../../../orchestration/db'
+import { OrchestrationError } from '../../../../orchestration/orchestration-error'
+import { hashCanonical } from '../../../orchestration-mutation-receipt'
+import {
+  PEER_COMPOSE_HOST_POLICY_ENV,
+  PeerComposeDraftBodySchema,
+  type PeerComposeDraftBody,
+  type PeerComposeGap,
+  type PeerComposeReviewResult
+} from '../../../../../../shared/peer-compose'
+import { peerTrialPromptSha256 } from '../../../../../../shared/peer-trial-plan-hash'
+import { peerTrialPlanSha256ForClient } from '../../../../../../shared/peer-trial-canonical'
+import type { PeerComposeResolveDeps } from './peer-compose-resolve'
+import {
+  runPeerComposeConfirm,
+  runPeerComposeOptions,
+  runPeerComposeResult,
+  runPeerDraftList,
+  runPeerDraftRead,
+  runPeerDraftReview,
+  runPeerDraftSave,
+  type PeerComposeSeams
+} from './peer-compose-methods'
+import { sha256Text } from './peer-compose-policy'
+
+const PROMPT = 'Reduce the p99 latency of the checkout service without changing its API.\n'
+
+type Fixture = {
+  root: string
+  workspaceRoot: string
+  archiveRoot: string
+  repoPath: string
+  policyPath: string
+  schedulerPolicyPath: string
+  grantRecordPath: string
+  grantRecordSha256: string
+  grantId: string
+  policy: Record<string, unknown>
+  cleanup: () => void
+}
+
+function writeJson(path: string, value: unknown): string {
+  const content = `${JSON.stringify(value, null, 2)}\n`
+  writeFileSync(path, content, { mode: 0o600 })
+  return sha256Text(content)
+}
+
+function grantRecord(args: {
+  grantId: string
+  objectiveText: string
+  maxWorkers: number
+  repoId: string
+  deadline?: string
+}): Record<string, unknown> {
+  return {
+    schemaVersion: 1,
+    kind: 'start_grant',
+    grantId: args.grantId,
+    objectiveText: args.objectiveText,
+    objectiveHash: hashCanonical(args.objectiveText),
+    taskSource: { path: '/srv/task.json', sha256: 'd'.repeat(64) },
+    authorizationRefs: [],
+    maxWorkers: args.maxWorkers,
+    repos: [{ repoId: args.repoId, worktreeIds: null }],
+    writableRoots: ['/srv/worktrees'],
+    spend: { kind: 'none' },
+    deadline: args.deadline ?? '2999-01-01T00:00:00+00:00',
+    mintedAt: new Date().toISOString(),
+    executionAuthorized: false
+  }
+}
+
+function preset(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    presetId: 'kernel-default',
+    label: 'Kernel default',
+    runtime: { cli: 'orca', agent: 'trae', model: 'gpt-5.4', effort: 'high' },
+    peers: { max: 4, suggested: 2 },
+    boardSuggested: true,
+    durationMinutes: { suggested: 60, max: 240 },
+    limits: {
+      controllerLimit: 2,
+      launchSkewMs: 30_000,
+      startupTimeoutMs: 120_000,
+      stopGraceMs: 30_000,
+      evaluatorDrainMs: 60_000
+    },
+    budget: { maxSubmissions: 12, maxCostUnits: null },
+    evaluator: null,
+    selection: { direction: 'maximize', tieBreak: ['earliestAccepted', 'candidateSha256'] },
+    ...overrides
+  }
+}
+
+async function waitForPendingOperation(db: OrchestrationDb, operationId: string): Promise<void> {
+  await vi.waitFor(() => {
+    expect(db.readPeerComposeOperation(operationId)?.state).toBe('pending')
+  })
+}
+
+function fixture(options: { inputSchema?: number; scaffold?: boolean } = {}): Fixture {
+  const root = mkdtempSync(join(tmpdir(), 'orca-peer-compose-'))
+  const workspaceRoot = join(root, 'workspace')
+  const archiveRoot = join(root, 'archive')
+  const repoPath = join(root, 'repo')
+  for (const path of [workspaceRoot, archiveRoot, repoPath]) {
+    mkdirSync(path, { recursive: true })
+  }
+  const schedulerPolicyPath = join(root, 'scheduler-policy.json')
+  const bearerFile = join(root, 'bearer')
+  writeFileSync(bearerFile, 'not-a-secret\n', { mode: 0o600 })
+  const schedulerPolicySha = writeJson(schedulerPolicyPath, {
+    schemaVersion: 1,
+    peerTrialScheduler: {
+      command: process.execPath,
+      args: [],
+      inputSchema: options.inputSchema ?? 2
+    },
+    controlPlane: { url: 'http://127.0.0.1:9', bearerFile }
+  })
+  const grantId = '6f0a4e2c-2c4b-4a1f-9d3c-1b2a3c4d5e6f'
+  const grantRecordPath = join(root, 'grant-record.json')
+  const grantRecordSha256 = writeJson(
+    grantRecordPath,
+    grantRecord({ grantId, objectiveText: PROMPT, maxWorkers: 4, repoId: 'repo-a' })
+  )
+  const policy: Record<string, unknown> = {
+    schemaVersion: 1,
+    policyId: 'host-a',
+    archiveRoot,
+    schedulerPolicies: [{ path: schedulerPolicyPath, sha256: schedulerPolicySha }],
+    repos: [
+      {
+        repoId: 'repo-a',
+        repoPath,
+        workspaceRoot,
+        scaffoldSha: (options.scaffold ?? true) ? 'b'.repeat(40) : null
+      }
+    ],
+    presets: [preset()],
+    approvedGrants: [{ grantId, record: { path: grantRecordPath, sha256: grantRecordSha256 } }]
+  }
+  const policyPath = join(root, 'peer-compose-policy.json')
+  writeJson(policyPath, policy)
+  return {
+    root,
+    workspaceRoot,
+    archiveRoot,
+    repoPath,
+    policyPath,
+    schedulerPolicyPath,
+    grantRecordPath,
+    grantRecordSha256,
+    grantId,
+    policy,
+    cleanup: () => rmSync(root, { recursive: true, force: true })
+  }
+}
+
+function deps(_fx: Fixture, overrides: Partial<PeerComposeResolveDeps> = {}): PeerComposeResolveDeps {
+  return {
+    now: () => Date.now(),
+    readFile: (path) => readFileSync(path, 'utf8'),
+    fs: {
+      realpath: (path) => realpathSync(path),
+      exists: (path) => existsSync(path),
+      isDirectory: (path) => {
+        try {
+          return statSync(path).isDirectory()
+        } catch {
+          return false
+        }
+      },
+      isWritable: () => true
+    },
+    resolveBaseSha: async () => 'e'.repeat(40),
+    grantState: () => ({
+      exists: true,
+      revoked: false,
+      boundRunId: null,
+      expiresAt: '2999-01-01T00:00:00+00:00',
+      maxWorkers: 4,
+      repoScopes: { 'repo-a': null }
+    }),
+    ...overrides
+  }
+}
+
+function draft(overrides: Partial<PeerComposeDraftBody> = {}): PeerComposeDraftBody {
+  return {
+    presetId: 'kernel-default',
+    repoId: 'repo-a',
+    baseRef: 'main',
+    prompt: PROMPT,
+    boardEnabled: true,
+    peers: 2,
+    maxWorkers: 2,
+    durationMinutes: 60,
+    deadlineAt: new Date(Date.now() + 8 * 3_600_000).toISOString(),
+    budgetMaxSubmissions: 6,
+    taskRecordId: null,
+    ...overrides
+  }
+}
+
+describe('peer compose', () => {
+  let fx: Fixture
+  let db: OrchestrationDb
+  let launches: Record<string, unknown>[]
+  let seams: PeerComposeSeams
+  let ctx: RpcContext
+
+  beforeEach(() => {
+    fx = fixture()
+    db = new OrchestrationDb(':memory:')
+    launches = []
+    ctx = {
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: these handlers read only the orchestration database from the runtime.
+      runtime: { getOrchestrationDb: () => db }
+    } as unknown as RpcContext
+    seams = {
+      env: { [PEER_COMPOSE_HOST_POLICY_ENV]: fx.policyPath },
+      readFile: (path) => readFileSync(path, 'utf8'),
+      deps: () => deps(fx),
+      launch: async (params: unknown) => {
+        launches.push(params as Record<string, unknown>)
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the fixture returns the frozen bridge's success shape.
+        return {
+          schemaVersion: 1,
+          launchId: 'peertrial_abc123',
+          state: 'accepted',
+          planSha256: (params as { planSha256: string }).planSha256,
+          resolved: {
+            peers: 2,
+            runs: 1,
+            worktrees: 2,
+            workerLimit: 2,
+            controllerLimit: 2,
+            controllerCapacity: 1
+          },
+          launchReceipt: {
+            schemaVersion: 1,
+            launchId: 'peertrial_abc123',
+            planSha256: (params as { planSha256: string }).planSha256,
+            recordedAt: new Date().toISOString(),
+            authorization: { refs: [] },
+            supervision: { kind: 'process-group' }
+          },
+          effectsApplied: true
+        } as unknown as Awaited<ReturnType<NonNullable<PeerComposeSeams['launch']>>>
+      }
+    }
+  })
+
+  afterEach(() => {
+    db.close()
+    fx.cleanup()
+  })
+
+  async function save(body: PeerComposeDraftBody = draft()): Promise<{ draftId: string; revision: number }> {
+    const result = (await runPeerDraftSave(
+      { schemaVersion: 1, draftId: null, expectedRevision: null, draft: body },
+      ctx,
+      seams
+    )) as { draft: { draftId: string; revision: number } }
+    return { draftId: result.draft.draftId, revision: result.draft.revision }
+  }
+
+  function gapsOf(result: { gaps?: PeerComposeGap[] } | PeerComposeReviewResult): string[] {
+    const gaps = 'gaps' in result ? (result.gaps ?? []) : []
+    return gaps.map((gap) => gap.code)
+  }
+
+  async function refusalCode(run: () => Promise<unknown>): Promise<string> {
+    try {
+      await run()
+    } catch (error) {
+      if (error instanceof OrchestrationError) {
+        return error.code
+      }
+      throw error
+    }
+    throw new Error('expected a refusal')
+  }
+
+  it('reports an unconfigured host as a named gap instead of an empty policy', async () => {
+    const result = (await runPeerComposeOptions({ schemaVersion: 1 }, ctx, {
+      env: {}
+    })) as { policy: unknown; gaps: PeerComposeGap[] }
+    expect(result.policy).toBeNull()
+    expect(gapsOf(result)).toContain('policy_unconfigured')
+  })
+
+  it('reads the host policy summary with the handoff capability it actually has', async () => {
+    const result = (await runPeerComposeOptions({ schemaVersion: 1 }, ctx, seams)) as {
+      policy: { policyId: string; schedulerInputSchema: number; presets: { presetId: string }[] }
+      capabilities: { schedulerHandoff: boolean }
+    }
+    expect(result.policy.policyId).toBe('host-a')
+    expect(result.policy.schedulerInputSchema).toBe(2)
+    expect(result.capabilities.schedulerHandoff).toBe(true)
+    expect(result.policy.presets.map((entry) => entry.presetId)).toEqual(['kernel-default'])
+  })
+
+  it('refuses a host whose scheduler still speaks inputSchema 1 instead of degrading', async () => {
+    const legacy = fixture({ inputSchema: 1 })
+    try {
+      const legacySeams: PeerComposeSeams = {
+        ...seams,
+        env: { [PEER_COMPOSE_HOST_POLICY_ENV]: legacy.policyPath },
+        deps: () => deps(legacy)
+      }
+      const saved = await save()
+      const review = (await runPeerDraftReview(
+        { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+        ctx,
+        legacySeams
+      )) as PeerComposeReviewResult
+      expect(review.outcome).toBe('blocked')
+      expect(gapsOf(review)).toContain('scheduler_handoff_unsupported')
+    } finally {
+      legacy.cleanup()
+    }
+  })
+
+  it('bumps a draft revision only for the revision the caller read', async () => {
+    const first = await save()
+    const second = (await runPeerDraftSave(
+      {
+        schemaVersion: 1,
+        draftId: first.draftId,
+        expectedRevision: first.revision,
+        draft: draft({ peers: 3, maxWorkers: 3 })
+      },
+      ctx,
+      seams
+    )) as { draft: { revision: number } }
+    expect(second.draft.revision).toBe(2)
+    expect(
+      await refusalCode(() =>
+        runPeerDraftSave(
+          {
+            schemaVersion: 1,
+            draftId: first.draftId,
+            expectedRevision: 1,
+            draft: draft({ prompt: 'another task' })
+          },
+          ctx,
+          seams
+        )
+      )
+    ).toBe('peer_compose_draft_revision_conflict')
+  })
+
+  it('lists and reads the drafts this host holds, so a saved one can be reopened', async () => {
+    const first = await save()
+    const second = await save(draft({ prompt: 'Second approved task.\n' }))
+
+    const listed = (await runPeerDraftList({ schemaVersion: 1 }, ctx)) as {
+      drafts: { draftId: string; revision: number; promptExcerpt: string; presetId: string }[]
+    }
+    expect(listed.drafts.map((entry) => entry.draftId).sort()).toEqual(
+      [first.draftId, second.draftId].sort()
+    )
+    expect(listed.drafts[0]?.revision).toBe(1)
+    expect(listed.drafts[0]?.presetId).toBe('kernel-default')
+
+    const read = (await runPeerDraftRead(
+      { schemaVersion: 1, draftId: first.draftId },
+      ctx
+    )) as { draft: { draftId: string; revision: number; body: { prompt: string } } }
+    expect(read.draft.draftId).toBe(first.draftId)
+    expect(read.draft.body.prompt).toBe(draft().prompt)
+  })
+
+  it('refuses to read a draft this host does not hold', async () => {
+    expect(
+      await refusalCode(() =>
+        runPeerDraftRead({ schemaVersion: 1, draftId: 'peerdraft_missing' }, ctx)
+      )
+    ).toBe('peer_compose_draft_not_found')
+  })
+
+  it('reviews into a directory under the policy workspace root, with no side effect', async () => {
+    const saved = await save()
+    const review = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    expect(review.outcome).toBe('reviewed')
+    if (review.outcome !== 'reviewed') {
+      return
+    }
+    expect(review.review.directories.trialDir.startsWith(fx.workspaceRoot)).toBe(true)
+    expect(review.review.directories.trialDir).toContain(
+      join('.orca', 'peer', saved.draftId)
+    )
+    expect(review.review.directories.archiveRoot).toBe(fx.archiveRoot)
+    expect(review.review.grants).toEqual([
+      {
+        grantId: fx.grantId,
+        recordPath: fx.grantRecordPath,
+        recordSha256: fx.grantRecordSha256,
+        scope: 'team'
+      }
+    ])
+    expect(review.review.population.runs).toBe(1)
+    expect(review.expiresAt > new Date().toISOString()).toBe(true)
+    // Review created no directory and no launch.
+    expect(launches).toHaveLength(0)
+    expect(() => readFileSync(review.review.directories.trialDir)).toThrow()
+  })
+
+  it('blocks with the specific missing piece and a copyable request summary', async () => {
+    const saved = await save(draft({ prompt: 'A task nobody approved.\n' }))
+    const review = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { requestSummary: string }
+    expect(review.outcome).toBe('blocked')
+    expect(gapsOf(review)).toContain('grant_missing')
+    expect(review.requestSummary).toContain(peerTrialPromptSha256('A task nobody approved.\n'))
+    expect(review.requestSummary).toContain('It is not an approval')
+  })
+
+  it('refuses to guess a scaffold SHA', async () => {
+    const unscaffolded = fixture({ scaffold: false })
+    try {
+      const saved = await save()
+      const review = (await runPeerDraftReview(
+        { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+        ctx,
+        { ...seams, env: { [PEER_COMPOSE_HOST_POLICY_ENV]: unscaffolded.policyPath }, deps: () => deps(unscaffolded) }
+      )) as PeerComposeReviewResult
+      expect(gapsOf(review)).toContain('scaffold_missing')
+    } finally {
+      unscaffolded.cleanup()
+    }
+  })
+
+  it('refuses an archive root that does not exist rather than falling back', async () => {
+    rmSync(fx.archiveRoot, { recursive: true, force: true })
+    const saved = await save()
+    const review = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult
+    expect(gapsOf(review)).toContain('archive_unconfigured')
+  })
+
+  it('refuses a trial directory that escapes the workspace root through a symlink', async () => {
+    const saved = await save()
+    mkdirSync(join(fx.workspaceRoot, '.orca', 'peer'), { recursive: true })
+    // The escape has to be a *live* symlink: a dangling one would be resolved by its existing
+    // parent, which is the honest behaviour — a path that cannot exist yet names its ancestor.
+    mkdirSync(join(fx.root, 'outside'), { recursive: true })
+    symlinkSync(join(fx.root, 'outside'), join(fx.workspaceRoot, '.orca', 'peer', saved.draftId))
+    const review = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult
+    expect(gapsOf(review)).toContain('workspace_root_outside_policy')
+  })
+
+  it('refuses an archive root that contains the working directory', async () => {
+    writeJson(fx.policyPath, { ...fx.policy, archiveRoot: fx.workspaceRoot })
+    const saved = await save()
+    const review = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult
+    expect(gapsOf(review)).toContain('archive_overlaps_working_dir')
+  })
+
+  it('confirms once: a repeated operation and a second operation both replay the first', async () => {
+    const saved = await save()
+    const review = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (review.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    const confirmed = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: review.reviewToken,
+        operationId: 'op-alpha'
+      },
+      ctx,
+      seams
+    )) as { state: string; launch: { launchId: string } | null }
+    expect(confirmed.state).toBe('completed')
+    expect(launches).toHaveLength(1)
+    const plan = launches[0]?.plan as { baseline: { baseSha: string }; members: unknown[] }
+    expect(plan.baseline.baseSha).toBe('e'.repeat(40))
+    expect(plan.members).toHaveLength(2)
+
+    // The acceptance record the Runs view reopens is stored with the operation, so a replay of
+    // `peerComposeResult` still names the trial's counts.
+    const looked = (await runPeerComposeResult(
+      { schemaVersion: 1, operationId: 'op-alpha' },
+      ctx
+    )) as { launch: { receipt: { trialId: string; peers: number; presetId: string } | null } | null }
+    expect(looked.launch?.receipt?.trialId.length).toBeGreaterThan(0)
+    expect(looked.launch?.receipt?.peers).toBe(2)
+    expect(looked.launch?.receipt?.presetId).toBe('kernel-default')
+
+    const replay = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: review.reviewToken,
+        operationId: 'op-alpha'
+      },
+      ctx,
+      seams
+    )) as { state: string }
+    expect(replay.state).toBe('completed')
+
+    const secondWindow = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: review.reviewToken,
+        operationId: 'op-beta'
+      },
+      ctx,
+      seams
+    )) as { state: string; operationId: string }
+    expect(secondWindow.state).toBe('completed')
+    expect(secondWindow.operationId).toBe('op-alpha')
+    expect(launches).toHaveLength(1)
+  })
+
+  it('binds the submission to the plan hash the frozen bridge will recompute', async () => {
+    const saved = await save()
+    const review = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (review.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: review.reviewToken,
+        operationId: 'op-hash'
+      },
+      ctx,
+      seams
+    )
+    const submitted = launches[0] as { plan: unknown; planSha256: string }
+    expect(submitted.planSha256).toBe(peerTrialPlanSha256ForClient(submitted.plan))
+  })
+
+  it('refuses an expired review without starting anything, and allows a new review', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    const later = Date.now() + 6 * 60_000
+    const expired = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-late'
+      },
+      ctx,
+      { ...seams, now: () => later }
+    )) as { state: string; gaps: PeerComposeGap[] }
+    expect(expired.state).toBe('failed')
+    expect(gapsOf(expired)).toContain('review_token_expired')
+    expect(launches).toHaveLength(0)
+    // A new review is a normal action, and it binds a *new* token; the old one is not extended.
+    const again = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    expect(again.outcome).toBe('reviewed')
+    expect(again.reviewToken).not.toBe(reviewed.reviewToken)
+  })
+
+  it('refuses a confirm whose resolution moved after the review instead of applying it', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    const movedArchive = join(fx.root, 'archive-moved')
+    mkdirSync(movedArchive)
+    writeJson(fx.policyPath, { ...fx.policy, archiveRoot: movedArchive })
+    const stale = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-stale'
+      },
+      ctx,
+      seams
+    )) as { state: string; gaps: PeerComposeGap[] }
+    expect(stale.state).toBe('failed')
+    expect(gapsOf(stale)).toContain('review_stale')
+    expect(launches).toHaveLength(0)
+  })
+
+  it('records a bridge refusal by name and keeps the operation for a later lookup', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    const refused = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-refused'
+      },
+      ctx,
+      {
+        ...seams,
+        launch: async () => {
+          throw new OrchestrationError('peer_controller_unsupported', 'no controller role')
+        }
+      }
+    )) as { state: string; gaps: PeerComposeGap[] }
+    expect(refused.state).toBe('failed')
+    expect(refused.gaps[0]?.code).toBe('compose_failed')
+    const looked = (await runPeerComposeResult({ schemaVersion: 1, operationId: 'op-refused' }, ctx)) as {
+      state: string
+      message: string
+    }
+    expect(looked.state).toBe('failed')
+    expect(looked.message).toContain('does not start a second trial')
+  })
+
+  it('refuses a review token that belongs to another draft revision', async () => {
+    const first = await save()
+    const second = (await runPeerDraftSave(
+      {
+        schemaVersion: 1,
+        draftId: first.draftId,
+        expectedRevision: first.revision,
+        draft: draft({ peers: 3, maxWorkers: 3 })
+      },
+      ctx,
+      seams
+    )) as { draft: { revision: number } }
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: first.draftId, revision: second.draft.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    const wrong = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: first.draftId,
+        revision: second.draft.revision,
+        reviewToken: 'peerreview_not_a_real_token',
+        operationId: 'op-wrong-token'
+      },
+      ctx,
+      seams
+    )) as { state: string; gaps: PeerComposeGap[] }
+    expect(wrong.state).toBe('failed')
+    expect(gapsOf(wrong)).toContain('review_token_invalid')
+  })
+
+  it('keeps snapshots immutable once confirmed', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-snapshot'
+      },
+      ctx,
+      seams
+    )
+    expect(() =>
+      db.db.prepare('UPDATE peer_launch_snapshots SET snapshot_sha256 = ?').run('f'.repeat(64))
+    ).toThrow(/peer_launch_snapshot_immutable/)
+  })
+
+  it('recovers an expired review with a new review and a new operation, without a second launch', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    const later = Date.now() + 6 * 60_000
+    const expired = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-expired-1'
+      },
+      ctx,
+      { ...seams, now: () => later }
+    )) as { state: string; operationId: string }
+    expect(expired.state).toBe('failed')
+    // The same operation id is now a recorded failure, not a retry slot…
+    const sameId = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-expired-1'
+      },
+      ctx,
+      seams
+    )) as { state: string; message: string }
+    expect(sameId.state).toBe('failed')
+    expect(sameId.message).toContain('Review the draft again')
+    expect(launches).toHaveLength(0)
+
+    // …but a new review is a normal action, and a new review yields a new operation that may run.
+    const again = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (again.outcome !== 'reviewed') {
+      throw new Error('expected the second review to succeed')
+    }
+    expect(again.reviewToken).not.toBe(reviewed.reviewToken)
+    const recovered = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: again.reviewToken,
+        operationId: 'op-expired-2'
+      },
+      ctx,
+      seams
+    )) as { state: string }
+    expect(recovered.state).toBe('completed')
+    expect(launches).toHaveLength(1)
+    // The old failed attempt is still readable as audit, with its own identity.
+    const audit = (await runPeerComposeResult(
+      { schemaVersion: 1, operationId: 'op-expired-1' },
+      ctx
+    )) as { state: string }
+    expect(audit.state).toBe('failed')
+  })
+
+  it('refuses one operation id used for another draft or payload', async () => {
+    const first = await save()
+    const reviewedFirst = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: first.draftId, revision: first.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewedFirst.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: first.draftId,
+        revision: first.revision,
+        reviewToken: reviewedFirst.reviewToken,
+        operationId: 'op-shared'
+      },
+      ctx,
+      seams
+    )
+
+    // Same id, a different draft at the same revision: a different request, not a replay.
+    // A second task with the same approved objective: the draft identity is what makes it another
+    // request, and reusing the first operation id for it must not look like a replay.
+    const other = await save()
+    const reviewedOther = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: other.draftId, revision: other.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewedOther.outcome !== 'reviewed') {
+      throw new Error('expected the second review to succeed')
+    }
+    expect(
+      await refusalCode(() =>
+        runPeerComposeConfirm(
+          {
+            schemaVersion: 1,
+            draftId: other.draftId,
+            revision: other.revision,
+            reviewToken: reviewedOther.reviewToken,
+            operationId: 'op-shared'
+          },
+          ctx,
+          seams
+        )
+      )
+    ).toBe('peer_compose_operation_conflict')
+
+    // Same draft, same revision, a different token: the payload differs, so it is not that request.
+    expect(
+      await refusalCode(() =>
+        runPeerComposeConfirm(
+          {
+            schemaVersion: 1,
+            draftId: first.draftId,
+            revision: first.revision,
+            reviewToken: `${reviewedFirst.reviewToken}-other`,
+            operationId: 'op-shared'
+          },
+          ctx,
+          seams
+        )
+      )
+    ).toBe('peer_compose_operation_conflict')
+    expect(launches).toHaveLength(1)
+  })
+
+  it('does not start a second launch while the same operation is still in flight', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    // A concurrent attempt holds the revision with a fresh `pending` row.
+    db.claimPeerComposeOperation({
+      operationId: 'op-in-flight',
+      draftId: saved.draftId,
+      revision: saved.revision,
+      payloadSha256: 'a'.repeat(64)
+    })
+    const second = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-second-window'
+      },
+      ctx,
+      seams
+    )) as { state: string; operationId: string; message: string }
+    expect(second.state).toBe('pending')
+    expect(second.operationId).toBe('op-in-flight')
+    expect(second.message).toContain('not taken over on a timer')
+    expect(launches).toHaveLength(0)
+  })
+
+  it('resolves an unresolved attempt from the bridge record, never from elapsed time', async () => {
+    const saved = await save()
+    const first = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (first.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    const gate = { release: null as (() => void) | null }
+    // A handler that reached the bridge and then hung: the bridge row exists, the operation does
+    // not complete. This is the "slow handler", not a dead one.
+    seams = {
+      ...seams,
+      launch: (async (params: unknown) => {
+        const request = params as {
+          plan: unknown
+          planSha256: string
+          workingDir: string
+          archiveDir: string
+          idempotencyKey: string
+        }
+        db.createPeerTrialLaunch({
+          idempotencyKey: request.idempotencyKey,
+          planSha256: request.planSha256,
+          plan: request.plan as never,
+          workingDir: request.workingDir,
+          archiveDir: request.archiveDir,
+          authorizationRefs: []
+        })
+        await new Promise<void>((resolve) => {
+          gate.release = resolve
+        })
+        return {
+          schemaVersion: 1,
+          launchId: 'peertrial_slow001',
+          state: 'accepted',
+          planSha256: request.planSha256,
+          resolved: {
+            peers: 2,
+            runs: 1,
+            worktrees: 2,
+            workerLimit: 2,
+            controllerLimit: 2,
+            controllerCapacity: 1
+          },
+          launchReceipt: {
+            schemaVersion: 1,
+            launchId: 'peertrial_slow001',
+            planSha256: request.planSha256,
+            recordedAt: new Date().toISOString(),
+            authorization: { refs: [] },
+            supervision: { kind: 'process-group' }
+          },
+          effectsApplied: true
+        } as never
+      }) as NonNullable<PeerComposeSeams['launch']>
+    }
+    const inFlight = runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: first.reviewToken,
+        operationId: 'op-slow'
+      },
+      ctx,
+      seams
+    )
+    await waitForPendingOperation(db, 'op-slow')
+
+    // The second window cannot start a second trial, but it can adopt the bridge's own record.
+    const second = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: first.reviewToken,
+        operationId: 'op-second-window'
+      },
+      ctx,
+      seams
+    )) as { state: string; launch: { launchId: string } | null; verification: string }
+    expect(second.state).toBe('completed')
+    expect(second.launch?.launchId).toMatch(/^peertrial_/)
+    expect(second.verification).toBe('launch_recorded')
+    gate.release?.()
+    await inFlight
+  })
+
+  it('does not treat a pending attempt with no bridge record as dead', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    db.claimPeerComposeOperation({
+      operationId: 'op-unresolved',
+      draftId: saved.draftId,
+      revision: saved.revision,
+      payloadSha256: 'a'.repeat(64)
+    })
+    const second = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-unresolved-second'
+      },
+      ctx,
+      seams
+    )) as { state: string; message: string; verification: string }
+    expect(second.state).toBe('pending')
+    expect(second.verification).toBe('no_launch_recorded')
+    expect(second.message).toContain('not taken over on a timer')
+    expect(launches).toHaveLength(0)
+  })
+
+  it('refuses to launch when a snapshot exists without a launch record', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    // An earlier attempt froze a snapshot and then lost its response before the bridge recorded a
+    // launch: the outcome is unknown, so a new confirmation must not start a trial.
+    db.writePeerLaunchSnapshot({
+      draftId: saved.draftId,
+      revision: saved.revision,
+      snapshot: { kind: 'peer_launch_snapshot', partial: true },
+      snapshotSha256: 'c'.repeat(64)
+    })
+    const guarded = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-after-snapshot'
+      },
+      ctx,
+      seams
+    )) as { state: string; gaps: PeerComposeGap[]; verification: string }
+    expect(guarded.state).toBe('failed')
+    expect(gapsOf(guarded)).toContain('launch_state_unknown')
+    expect(guarded.verification).toBe('no_launch_recorded')
+    expect(launches).toHaveLength(0)
+  })
+
+  it('reports a bridge refusal that had already recorded a launch as recorded, not as nothing', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    const refused = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-refused-after-record'
+      },
+      ctx,
+      {
+        ...seams,
+        launch: async (params: unknown) => {
+          const request = params as {
+            plan: unknown
+            planSha256: string
+            workingDir: string
+            archiveDir: string
+            idempotencyKey: string
+          }
+          db.createPeerTrialLaunch({
+            idempotencyKey: request.idempotencyKey,
+            planSha256: request.planSha256,
+            plan: request.plan as never,
+            workingDir: request.workingDir,
+            archiveDir: request.archiveDir,
+            authorizationRefs: []
+          })
+          db.markPeerTrialLaunchFailed(
+            db.findPeerTrialLaunchByKey(request.idempotencyKey)?.launchId ?? 'missing',
+            'scheduler spawn failed'
+          )
+          throw new OrchestrationError('peer_capability_missing', 'scheduler could not start')
+        }
+      }
+    )) as { state: string; verification: string; message: string; gaps: PeerComposeGap[] }
+    expect(refused.state).toBe('failed')
+    expect(refused.verification).toBe('launch_recorded')
+    expect(gapsOf(refused)).toContain('launch_recorded')
+    expect(refused.message).toContain('after recording launch')
+  })
+
+  it('reports a refusal before any bridge record as no launch recorded', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    const refused = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-refused-clean'
+      },
+      ctx,
+      {
+        ...seams,
+        launch: async () => {
+          throw new OrchestrationError('peer_plan_invalid', 'plan refused')
+        }
+      }
+    )) as { state: string; verification: string }
+    expect(refused.verification).toBe('no_launch_recorded')
+  })
+
+  it('writes one snapshot for the same resolution, not one per retry', async () => {
+    const saved = await save()
+    db.writePeerLaunchSnapshot({
+      draftId: saved.draftId,
+      revision: saved.revision,
+      snapshot: { kind: 'peer_launch_snapshot' },
+      snapshotSha256: 'd'.repeat(64)
+    })
+    db.writePeerLaunchSnapshot({
+      draftId: saved.draftId,
+      revision: saved.revision,
+      snapshot: { kind: 'peer_launch_snapshot' },
+      snapshotSha256: 'd'.repeat(64)
+    })
+    const rows = db.db
+      .prepare(
+        'SELECT COUNT(*) AS count FROM peer_launch_snapshots WHERE draft_id = ? AND revision = ?'
+      )
+      .get(saved.draftId, saved.revision) as { count: number }
+    expect(rows.count).toBe(1)
+  })
+
+  it('fences a revision whose failed attempt already recorded a snapshot or launch', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    db.claimPeerComposeOperation({
+      operationId: 'op-partial',
+      draftId: saved.draftId,
+      revision: saved.revision,
+      payloadSha256: 'b'.repeat(64)
+    })
+    db.db
+      .prepare(
+        `UPDATE peer_compose_operations
+            SET state = 'failed', launch_id = ?, snapshot_sha256 = ?
+          WHERE operation_id = ?`
+      )
+      .run('peertrial_partial', 'c'.repeat(64), 'op-partial')
+    const fenced = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-after-partial'
+      },
+      ctx,
+      seams
+    )) as { state: string; message: string }
+    expect(fenced.state).toBe('failed')
+    expect(gapsOf(fenced as unknown as { gaps: PeerComposeGap[] })).toContain('launch_state_unknown')
+    expect(launches).toHaveLength(0)
+  })
+
+  it('prepares the trial directory at confirm, and only then', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    // A review leaves no directory behind: the bridge requires one to exist, but creating it before
+    // the confirmation would be an execution side effect on a read-only screen.
+    expect(existsSync(reviewed.review.directories.trialDir)).toBe(false)
+    await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-directory'
+      },
+      ctx,
+      seams
+    )
+    expect(existsSync(reviewed.review.directories.trialDir)).toBe(true)
+  })
+
+  it('refuses a trial directory that escapes the workspace root at confirm time', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    const blocked = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-escape'
+      },
+      ctx,
+      {
+        ...seams,
+        ensureDirectory: () => ({ ok: false, reason: 'outside_workspace_root' })
+      }
+    )) as { state: string; gaps: PeerComposeGap[] }
+    expect(blocked.state).toBe('failed')
+    expect(gapsOf(blocked)).toContain('workspace_root_outside_policy')
+    expect(launches).toHaveLength(0)
+  })
+
+  it('never echoes a grant record path as an archive leaf it did not register', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    expect(reviewed.review.directories.archiveLeafPattern).toContain('trial-<trialId>-<slug>')
+    expect(reviewed.review.directories.archiveLeafPattern.startsWith('/')).toBe(false)
+  })
+})
+
+describe('peer compose draft body validation', () => {
+  it('refuses a draft that carries its own absolute paths or hashes', () => {
+    // The schema is strict: the create screen cannot introduce a path, a SHA or a grant the host
+    // did not resolve, which is the whole point of moving those out of the task document.
+    const withPath = { ...draft(), workingDir: '/tmp/x' }
+    expect(PeerComposeDraftBodySchema.safeParse(withPath).success).toBe(false)
+    const withSha = { ...draft(), baseSha: 'a'.repeat(40) }
+    expect(PeerComposeDraftBodySchema.safeParse(withSha).success).toBe(false)
+    expect(PeerComposeDraftBodySchema.safeParse(draft()).success).toBe(true)
+  })
+})
+
+describe('peer compose stable digests', () => {
+  it('hashes the prompt in the UTF-8 form the plan pins', () => {
+    expect(peerTrialPromptSha256(PROMPT)).toBe(
+      createHash('sha256').update(PROMPT, 'utf8').digest('hex')
+    )
+  })
+})

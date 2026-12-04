@@ -85,6 +85,8 @@ export async function runPeerLaunch(
       launchId: record.launchId,
       workingDir: dirs.workingDir,
       planPath,
+      planSha256,
+      archiveRoot: dirs.archiveDir,
       policy,
       seams: seams.supervisor
     })

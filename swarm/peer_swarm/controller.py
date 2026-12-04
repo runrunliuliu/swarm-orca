@@ -155,9 +155,13 @@ def fold(records):
                                         "reason": details.get("reason")}
             facts["failed"].append(member)
         elif event == "worker_start_failed" and member:
-            # A failed start still names the Dispatch it may have created and the launch the runtime
-            # reported: dropping them would leave the operator path with nothing to reconcile.
+            # The receipt's dispatch id is kept, not dropped: a `worker-start` that failed before its
+            # agent was ready still owns the terminal it created (the CLI says so in `lastError`),
+            # and `worker-release` — not `worker-stop` — is the verb that gives that terminal back.
+            # The launch receipt is kept too: it is the only evidence of which pin the runtime
+            # applied to a start that may have produced a Worker.
             facts["members"][member] = {"dispatchId": details.get("dispatchId"),
+                                        "taskId": details.get("taskId"),
                                         "state": "failed",
                                         "reason": details.get("error"),
                                         "launch": details.get("launch")}
@@ -451,7 +455,8 @@ class Controller:
                 # runtime applied, and the Dispatch id is what the operator path reconciles.
                 self._record("worker_start_failed", memberId=member_id, error=state or "unknown",
                              lastError=result.get("lastError"),
-                             dispatchId=result.get("dispatchId"), launch=receipt)
+                             dispatchId=result.get("dispatchId"),
+                             taskId=result.get("taskId"), launch=receipt)
                 self._record("start_aborted", reason="not_ready", memberId=member_id)
                 self._abort_remaining(member_id, "not_ready")
                 return
@@ -780,9 +785,15 @@ class Controller:
             if member_id in facts["released"]:
                 continue
             dispatch_id = state.get("dispatchId")
-            if not dispatch_id or state.get("state") != "stopped":
-                # Release needs a settled Dispatch; an unproven stop has nothing to release, and
-                # closing the terminal anyway would claim the exit evidence this runner lacks.
+            if not dispatch_id:
+                # No Dispatch was ever recorded for this member: a refused start, a member skipped
+                # after the group was aborted, or an unknown one. Nothing was dispatched, so there
+                # is no terminal to give back.
+                continue
+            if state.get("state") not in ("stopped", "failed"):
+                # `stopped` is a settled stop and `failed` is a start that failed before its agent
+                # was ready (it still owns the terminal it created). An unproven stop (`started`,
+                # `unverifiable`) is neither: releasing it would claim a settlement nobody proved.
                 continue
             try:
                 receipt = self.native.worker_release(dispatch_id)
@@ -802,7 +813,7 @@ class Controller:
         termination = facts.get("termination") or self._termination_reason(facts)
         unresolved = [member["memberId"] for member in self.assignment["members"]
                       if member["memberId"] not in facts["released"]
-                      and member["memberId"] not in facts["failed"]]
+                      and self._holds_a_dispatch(facts, member["memberId"])]
         if unresolved:
             self._record("run_retire_blocked", reason="unreleased_members",
                          members=unresolved)
@@ -825,6 +836,17 @@ class Controller:
             return self._record("quiescent", phase="unresolved", reason=termination)
         self._record("run_retired", runId=run["runId"], generation=generation)
         self._record("quiescent", phase="released", reason=termination)
+
+    @staticmethod
+    def _holds_a_dispatch(facts, member_id):
+        """Whether anything about this member can still own a terminal.
+
+        A start that failed before it created a Dispatch (a refused start, or a member skipped
+        after the group was aborted) owns nothing, so it cannot block retirement. Everything else
+        — started, unproven, unknown, or a failed start that did get a Dispatch — can.
+        """
+        state = facts["members"].get(member_id) or {}
+        return not (state.get("state") == "failed" and not state.get("dispatchId"))
 
     def _close_board(self, run_id):
         """The whole-Run Board fence. Idempotent on the server: a repeat answers `changed: false`.

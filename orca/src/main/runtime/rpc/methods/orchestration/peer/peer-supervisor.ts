@@ -11,11 +11,15 @@ import { dirname, join } from 'node:path'
 import type { SpawnedProcess } from '../../../../../../shared/child-process/run-process'
 import { PEER_TRIAL_ERROR_CODES as CODES } from '../../../../../../shared/orchestration-peer-codes'
 import {
+  PEER_TRIAL_ARCHIVE_ROOT_FLAG,
   PEER_TRIAL_JOURNAL_FILE,
+  PEER_TRIAL_LAUNCH_MANIFEST_FILE,
+  PEER_TRIAL_LAUNCH_MANIFEST_VERSION,
   PEER_TRIAL_LOG_FILE,
   PEER_TRIAL_PLAN_FILE,
   PEER_TRIAL_STATE_DIR,
   PEER_TRIAL_STOP_FILE,
+  type PeerTrialLaunchManifest,
   type PeerTrialPlan,
   type PeerTrialSchedulerPolicy,
   type PeerTrialSchedulerState,
@@ -41,6 +45,22 @@ const INHERITED_ENV = [
   'TZ',
   'USER',
   'LOGNAME'
+] as const
+
+/**
+ * The non-credential locators a child `orca` CLI needs to find *this* runtime: they are paths to a
+ * data root, never an authority, so the bearer file stays the scheduler's only credential.
+ *
+ * Why they are injected instead of left to the caller's policy: without them a host deployed on a
+ * non-default root (`orca-dev`, a parallel instance, an `ORCA_USER_DATA` root) starts a scheduler
+ * whose every CLI call exits `runtime_unavailable`, and the only workaround was hand-copying them
+ * into a content-pinned policy file.
+ */
+const RUNTIME_LOCATOR_ENV = [
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'ORCA_USER_DATA',
+  'ORCA_USER_DATA_PATH'
 ] as const
 
 export type PeerSchedulerStart = {
@@ -77,10 +97,27 @@ export function readPeerTrialJournalPath(stateDir: string): string {
   return join(stateDir, PEER_TRIAL_JOURNAL_FILE)
 }
 
+/**
+ * Write the versioned handoff before the scheduler exists (`inputSchema: 2`).
+ *
+ * The manifest is the statement of what the bridge approved: one launch id, one plan digest, one
+ * working directory and one archive root. The Runner reads it and refuses when its own resolution
+ * disagrees, so an environment variable cannot quietly redirect evidence to another directory.
+ */
+export function writePeerTrialLaunchManifest(
+  stateDir: string,
+  manifest: PeerTrialLaunchManifest
+): string {
+  return writeDurableJson(join(stateDir, PEER_TRIAL_LAUNCH_MANIFEST_FILE), manifest)
+}
+
 export function launchPeerScheduler(options: {
   launchId: string
   workingDir: string
   planPath: string
+  planSha256: string
+  /** The archive root the launch was approved with; required by the versioned handoff. */
+  archiveRoot: string
   policy: PeerTrialSchedulerPolicy
   seams?: Partial<PeerSupervisorSeams>
 }): PeerSchedulerStart {
@@ -110,6 +147,21 @@ export function launchPeerScheduler(options: {
     '--bearer-file',
     controlPlane.bearerFile
   ]
+  // Why the handoff is additive rather than a rewrite of the frozen argv: a scheduler that speaks
+  // inputSchema 1 keeps exactly the argv it always had, while inputSchema 2 adds the approved
+  // archive root and a manifest the Runner can verify. A silent argv change would break every old
+  // deployment; a silent env fallback would let the environment replace the approved value.
+  if (scheduler.inputSchema === 2) {
+    writePeerTrialLaunchManifest(stateDir, {
+      schemaVersion: PEER_TRIAL_LAUNCH_MANIFEST_VERSION,
+      launchId: options.launchId,
+      planSha256: options.planSha256,
+      workingDir: options.workingDir,
+      archiveRoot: options.archiveRoot,
+      createdAt: seams.now().toISOString()
+    })
+    schedulerArgv.push(PEER_TRIAL_ARCHIVE_ROOT_FLAG, options.archiveRoot)
+  }
   const logFd = openSync(join(stateDir, PEER_TRIAL_LOG_FILE), 'a', 0o600)
   let child: SpawnedProcess
   try {
@@ -117,11 +169,14 @@ export function launchPeerScheduler(options: {
       program: schedulerArgv[0]!,
       args: schedulerArgv.slice(1),
       cwd: stateDir,
-      env: schedulerEnvironment(scheduler.env),
+      env: schedulerEnvironment(scheduler.env, seams.resolveUserDataPath()),
       // Why detached: the scheduler owns a process group, so one signal reaches the scheduler and
       // everything it started, and an Orca restart does not take the trial down with it.
       detached: true,
-      stdio: ['ignore', 'ignore', logFd]
+      // Why both streams and not just stderr: the Runner reports a refusal as one JSON line on
+      // stdout, so discarding stdout left a 0-byte `scheduler.log` and an exit that read as a
+      // silent hang. Both descriptors are `O_APPEND`, so the lines keep their order in one file.
+      stdio: ['ignore', logFd, logFd]
     })
   } finally {
     // The child holds the duplicate descriptor; the bridge must not keep the log open.
@@ -216,13 +271,22 @@ export function signalPeerSchedulerStop(
   return { delivered: true }
 }
 
-function schedulerEnvironment(extra: Record<string, string> | undefined): NodeJS.ProcessEnv {
+function schedulerEnvironment(
+  extra: Record<string, string> | undefined,
+  userDataPath: string | null
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
-  for (const name of INHERITED_ENV) {
+  for (const name of [...INHERITED_ENV, ...RUNTIME_LOCATOR_ENV]) {
     const value = process.env[name]
     if (value !== undefined) {
       env[name] = value
     }
+  }
+  // Why the exact data root and not only the XDG base: the CLI resolves `ORCA_USER_DATA_PATH`
+  // before any platform default, so it is the one name that agrees with a runtime whose data lives
+  // outside `$XDG_CONFIG_HOME/orca`. The policy is spread last: a host that still pins a value wins.
+  if (userDataPath !== null) {
+    env.ORCA_USER_DATA_PATH = userDataPath
   }
   return { ...env, ...extra }
 }

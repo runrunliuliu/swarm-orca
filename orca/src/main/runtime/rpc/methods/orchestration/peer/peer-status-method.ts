@@ -11,6 +11,7 @@ import {
 import { assertPeerEnvelope, parsePeerBody, peerRefusal } from './peer-refusal'
 import { resolvePeerTrial } from './peer-plan'
 import { readPeerTrialJournal, readPeerTrialJournalLines } from './peer-journal'
+import { readPeerSchedulerRefusal } from './peer-log'
 import { readPeerOverview } from './peer-overview-projection'
 import { defaultPeerSupervisorSeams } from './peer-process-identity'
 import { probePeerScheduler } from './peer-supervisor'
@@ -49,6 +50,10 @@ export async function runPeerStatus(
     ...seams.supervisor
   })
   const journal = readPeerTrialJournal(record.stateDir, seams.journal)
+  // Why the scheduler's own log joins the projection: a refusal before the Runner's first journal
+  // line otherwise reads as a trial that is merely "unknown", which is what made a silent exit look
+  // like a hang. It adds a reason; it never changes the state the journal owns.
+  const refusal = readPeerSchedulerRefusal(record.stateDir)
   const overview = readPeerOverview(record.stateDir, {
     evaluatorConfigured: record.plan.evaluator !== null,
     activityLimit: OVERVIEW_ACTIVITY_LIMIT,
@@ -78,6 +83,14 @@ export async function runPeerStatus(
       code: 'scheduler_not_running',
       detail:
         'the supervised scheduler exited; a trial with no journal state is not reported finished'
+    })
+  }
+  if (refusal) {
+    gaps.push({
+      code: 'scheduler_refused',
+      detail: `the supervised scheduler reported ${refusal.code}${
+        refusal.detail ? ` (${refusal.detail})` : ''
+      }`
     })
   }
   if (journal.gap) {
