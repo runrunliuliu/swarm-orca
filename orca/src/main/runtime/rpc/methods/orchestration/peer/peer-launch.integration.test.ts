@@ -10,7 +10,7 @@
  * Linux only: the identity check reads `/proc/<pid>/stat`, and a host without procfs reports
  * `unknown` rather than pretending to know.
  */
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -44,6 +44,19 @@ process.on('SIGTERM', () => {
 setInterval(() => {}, 250)
 `
 
+/**
+ * A stand-in for `peer_runner.py`'s fatal path: one JSON refusal on **stdout**, then exit. The
+ * bridge used to discard that stream, so the log stayed 0 bytes and the exit read as a hang.
+ */
+const REFUSAL_SCRIPT = `
+process.stdout.write(JSON.stringify({
+  ok: false,
+  error: 'peer_plan_invalid',
+  details: { reason: 'integration_refusal' }
+}) + '\\n')
+process.exit(1)
+`
+
 type Harness = {
   db: OrchestrationDb
   dispatcher: RpcDispatcher
@@ -62,14 +75,14 @@ afterEach(() => {
   }
 })
 
-function harness(): Harness {
+function harness(script = SCHEDULER_SCRIPT): Harness {
   const root = mkdtempSync(join(tmpdir(), 'orca-peer-integration-'))
   const workingDir = join(root, 'work')
   const archiveDir = join(root, 'archive')
   mkdirSync(workingDir)
   mkdirSync(archiveDir)
   const schedulerPath = join(root, 'scheduler.js')
-  writeFileSync(schedulerPath, SCHEDULER_SCRIPT)
+  writeFileSync(schedulerPath, script)
   const bearerFile = join(root, 'bearer')
   writeFileSync(bearerFile, 'integration-bearer', { mode: 0o600 })
   const policyPath = join(root, 'policy.json')
@@ -207,6 +220,39 @@ describe('supervised peer trial launch (native)', () => {
       ) as unknown as PeerTrialStopResult
       expect(replayStop.replayed).toBe(true)
       expect(replayStop.acceptedAt).toBe(stopped.acceptedAt)
+    },
+    30_000
+  )
+
+  linuxIt(
+    'keeps the refusal a failing scheduler printed on stdout',
+    async () => {
+      const h = harness(REFUSAL_SCRIPT)
+      const launched = resultOf(
+        await h.dispatcher.dispatch(orchestrationRequest('orchestration.peerLaunch', h.request))
+      ) as unknown as PeerTrialLaunchResult
+      expect(launched.state).toBe('accepted')
+
+      const status = await waitFor(
+        () =>
+          h.dispatcher
+            .dispatch(
+              orchestrationRequest('orchestration.peerStatus', {
+                schemaVersion: 1,
+                launchId: launched.launchId
+              })
+            )
+            .then((response) => resultOf(response) as unknown as PeerTrialStatusResult),
+        (value) => value.gaps.some((gap) => gap.code === 'scheduler_refused')
+      )
+      expect(status.gaps.map((gap) => gap.code)).toContain('scheduler_refused')
+      const refusal = status.gaps.find((gap) => gap.code === 'scheduler_refused')
+      expect(refusal?.detail).toContain('peer_plan_invalid')
+      expect(refusal?.detail).toContain('integration_refusal')
+      // The log is the evidence behind that gap, so it must be readable, not 0 bytes.
+      const log = readFileSync(join(h.stateDir, 'scheduler.log'), 'utf8')
+      expect(log).toContain('integration_refusal')
+      expect(status.state).toBe('unknown')
     },
     30_000
   )

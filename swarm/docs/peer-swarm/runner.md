@@ -46,6 +46,7 @@ Two inputs are **not** in that argv, and this implementation does not guess them
 | working directory | `parent(state-dir)` (the bridge always writes `stateDir = workingDir/.peer-trial`) | — |
 | archive root | `--archive-dir`, else `PEER_TRIAL_ARCHIVE_DIR` from the pinned scheduler policy | refuse `peer_archive_unconfigured` before any effect |
 | usage binding (optional) | `PEER_TRIAL_USAGE_BINDING`, `PEER_TRIAL_USAGE_BINDING_SHA256`, `PEER_TRIAL_RUNTIME_ID`, `PEER_TRIAL_USAGE_PROVIDER` | usage is `unknown` with a gap; never `0` |
+| runtime locators (non-credential) | the bridge injects the host's own: `XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`ORCA_USER_DATA` as the host has them, and `ORCA_USER_DATA_PATH` bound to the host's data root (`app.getPath('userData')`) | — ; a child `orca` call resolves the runtime the launch came from instead of exiting `runtime_unavailable`. Credential-shaped names stay refused by the policy check |
 | evaluator handle (optional, D7) | `PEER_TRIAL_EVALUATOR_ROOT` + `PEER_TRIAL_EVALUATOR_CONFIG`; the adapter is resolved from the plan's `evaluator.adapter`/`version`, and the config must hash to the plan's `evaluator.configSha256` | the trial still runs and `evaluation` is absent with an `evaluator_unconfigured` gap — never a fabricated score |
 | Orca CLI | `plan.runtime.cli` (an executable name on `PATH`, never a path) | refuse `peer_plan_invalid` |
 
@@ -55,6 +56,12 @@ approved with. The deployment pins it in the scheduler policy; a mismatch is rep
 silently resolved. The control-plane URL/bearer are validated (owned, `0600`, non-empty) and only a
 fingerprint is recorded: this implementation's native transport is the version-matched `orca` CLI on
 the execution host, not a direct bearer-authenticated HTTP transport.
+
+Every refusal is printed as one JSON line to **both** stdout and stderr, and the bridge appends both
+of the scheduler's streams to `<stateDir>/scheduler.log`. `orchestration.peerStatus` reads the last
+line back: a refusal that happened before the first journal record becomes a `scheduler_refused`
+gap with its code and details, instead of an `unknown` state that reads as a hang. The log is a
+diagnostic — the trial state stays the journal's answer.
 
 ## 3. The plan and the grant reference
 

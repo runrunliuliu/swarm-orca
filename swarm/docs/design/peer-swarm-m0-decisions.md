@@ -809,7 +809,15 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
   `.peer-trial/journal.v1.jsonl`），每项带 `source`/`observedAt`；journal 缺失是 `unknown` + gap
   （`runner_journal_unavailable`），scheduler 退出不等于试验结束（`scheduler_not_running`），
   已投递 stop 但没有 journal 证据时是 `quiescence_unproven`。
-- 证据等级：D 级（`peer-plan.test.ts`、`peer-supervisor.test.ts`、`peer-methods.test.ts`、
-  `peer-cli.test.ts`）与 I 级（`peer-launch.integration.test.ts`：真实 DB + 真实 dispatcher +
-  真实子进程的启动/状态/停止/重放对账，Linux `/proc` 身份检查）已成立。L 级、真实 Python Runner
-  （D4）与部署/重启均未执行；因此"受监督 scheduler 真的能跑完一次 trial"仍不能作为结论。
+- 子进程输出与运行期定位（issue #171）：scheduler 的 **stdout 与 stderr 都追加**到
+  `<stateDir>/scheduler.log`，`peer_runner.py` 的致命拒绝把同一行 JSON 同时写 stdout 与 stderr，
+  因此拒绝不再留下 0 字节日志。`peerStatus` 读取该日志的有界尾部，最后一行是 `{"ok": false,
+  "error": …}` 时追加 `scheduler_refused` gap（日志只是诊断，试验状态仍只由 journal 决定）。
+  宿主启动 scheduler 时注入非凭据定位变量：`XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`ORCA_USER_DATA` 沿用
+  宿主值，`ORCA_USER_DATA_PATH` 固定为宿主 `app.getPath('userData')`，所以自定义数据根的部署不再需要
+  在私有策略里手工透传这两个变量；凭据形状的 env 名仍被拒绝。
+- 证据等级：D 级（`peer-plan.test.ts`、`peer-supervisor.test.ts`、`peer-log.test.ts`、
+  `peer-methods.test.ts`、`peer-cli.test.ts`）与 I 级（`peer-launch.integration.test.ts`：真实 DB +
+  真实 dispatcher + 真实子进程的启动/状态/停止/重放对账与 stdout 拒绝回读，Linux `/proc` 身份检查）
+  已成立。L 级、真实 Python Runner（D4）与部署/重启均未执行；因此"受监督 scheduler 真的能跑完
+  一次 trial"仍不能作为结论。

@@ -14,7 +14,9 @@ the deployment policy, never from a default:
 
 Exit status: `0` only when the trial reached `archived`; `1` for a recorded failure or unresolved
 resource. The process's stdout is not a status channel (the bridge reads the journal), so the JSON
-line is for the scheduler log.
+line is for the scheduler log. That line is written to both stdout and stderr: the supervisor's log
+is the one place a refusal survives, and a refusal that reached only one of the two streams once
+left a 0-byte `scheduler.log` and an exit that read as a silent hang.
 """
 
 import argparse
@@ -103,6 +105,18 @@ def archive_dir(argument):
     return value
 
 
+def report(payload):
+    """Write one JSON line to stdout and to stderr.
+
+    Both streams are the supervisor's log, but not always the same descriptor: stdout is the bridge's
+    structured channel, and stderr is what a host that only captures stderr still keeps. Printing the
+    refusal once, to stdout, is how a fatal rejection used to leave nothing to read.
+    """
+    line = json.dumps(payload, sort_keys=True)
+    print(line, flush=True)
+    print(line, file=sys.stderr, flush=True)
+
+
 def main(argv=None):
     args = parse(argv)
     try:
@@ -122,15 +136,15 @@ def main(argv=None):
             capture_timeout=args.capture_timeout)
         result = scheduler.run()
     except Refusal as refusal:
-        print(json.dumps(refusal.as_dict(), sort_keys=True))
+        report(refusal.as_dict())
         return 1
     except OSError as error:
         # The plan, state directory or an input document was unreadable. That is a refusal before
         # any effect, not a scheduler crash; the bridge reads the journal, which stayed empty.
-        print(json.dumps({"ok": False, "error": "peer_input_unreadable",
-                          "details": {"detail": str(error)[:500]}}, sort_keys=True))
+        report({"ok": False, "error": "peer_input_unreadable",
+                "details": {"detail": str(error)[:500]}})
         return 1
-    print(json.dumps(result, sort_keys=True))
+    report(result)
     return 0 if result.get("state") == "archived" else 1
 
 

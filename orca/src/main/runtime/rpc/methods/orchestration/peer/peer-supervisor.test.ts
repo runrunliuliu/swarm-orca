@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import { PEER_TRIAL_ERROR_CODES as CODES } from '../../../../../../shared/orchestration-peer-codes'
 import type { PeerTrialSchedulerPolicy } from '../../../../../../shared/peer-trial'
@@ -15,11 +15,17 @@ import {
   writePeerTrialStopMarker
 } from './peer-supervisor'
 import { defaultPeerSupervisorSeams, readProcIdentity } from './peer-process-identity'
-import { PEER_TEST_PID, fakeSupervisor, peerPlanFixture } from './peer-bridge.test-fixture'
+import {
+  PEER_TEST_PID,
+  PEER_TEST_USER_DATA,
+  fakeSupervisor,
+  peerPlanFixture
+} from './peer-bridge.test-fixture'
 
 const roots: string[] = []
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true })
   }
@@ -210,6 +216,74 @@ describe('supervised scheduler launch', () => {
     expect(readFileSync(planPath, 'utf8')).toContain('trial-alpha')
     expect(statSync(stateDir).isDirectory()).toBe(true)
     expect(readPeerTrialJournalPath(stateDir)).toContain('journal.v1.jsonl')
+  })
+
+  it('sends both scheduler streams to the trial log instead of discarding stdout', () => {
+    const root = tempDir()
+    const stateDir = ensurePeerTrialStateDir(root)
+    const planPath = writePeerTrialPlanFile(stateDir, peerPlanFixture())
+    const fake = fakeSupervisor()
+    launchPeerScheduler({
+      launchId: 'peertrial_abc123',
+      workingDir: root,
+      planPath,
+      policy: POLICY,
+      seams: fake.seams
+    })
+    const stdio = fake.spawned[0]!.stdio as (string | number)[]
+    // Why both: the Runner reports a refusal on stdout, so a log that only carries stderr records
+    // the exit and nothing about why — which is what a silent failure looked like.
+    expect(stdio[0]).toBe('ignore')
+    expect(typeof stdio[1]).toBe('number')
+    expect(stdio[2]).toBe(stdio[1])
+    expect(statSync(join(stateDir, 'scheduler.log')).isFile()).toBe(true)
+  })
+
+  it('injects the host runtime locators without copying an unrelated variable', () => {
+    vi.stubEnv('XDG_CONFIG_HOME', '/custom/config')
+    vi.stubEnv('XDG_DATA_HOME', '/custom/data-home')
+    vi.stubEnv('ORCA_USER_DATA', '/custom/data')
+    vi.stubEnv('PEER_UNRELATED_SETTING', 'must-not-reach-the-child')
+    const root = tempDir()
+    const stateDir = ensurePeerTrialStateDir(root)
+    const planPath = writePeerTrialPlanFile(stateDir, peerPlanFixture())
+    const fake = fakeSupervisor()
+    launchPeerScheduler({
+      launchId: 'peertrial_abc123',
+      workingDir: root,
+      planPath,
+      policy: POLICY,
+      seams: fake.seams
+    })
+    const env = fake.spawned[0]!.env ?? {}
+    // Why the exact path: the CLI resolves ORCA_USER_DATA_PATH before any XDG default, so it is the
+    // only name that reaches a runtime whose data root is not `$XDG_CONFIG_HOME/orca`.
+    expect(env.ORCA_USER_DATA_PATH).toBe(PEER_TEST_USER_DATA)
+    expect(env.XDG_CONFIG_HOME).toBe('/custom/config')
+    expect(env.XDG_DATA_HOME).toBe('/custom/data-home')
+    expect(env.ORCA_USER_DATA).toBe('/custom/data')
+    expect(env).not.toHaveProperty('PEER_UNRELATED_SETTING')
+  })
+
+  it('lets the pinned policy override an injected locator', () => {
+    const root = tempDir()
+    const stateDir = ensurePeerTrialStateDir(root)
+    const planPath = writePeerTrialPlanFile(stateDir, peerPlanFixture())
+    const fake = fakeSupervisor()
+    launchPeerScheduler({
+      launchId: 'peertrial_abc123',
+      workingDir: root,
+      planPath,
+      policy: {
+        ...POLICY,
+        peerTrialScheduler: {
+          ...POLICY.peerTrialScheduler,
+          env: { ORCA_USER_DATA_PATH: '/pinned/root' }
+        }
+      },
+      seams: fake.seams
+    })
+    expect(fake.spawned[0]!.env?.ORCA_USER_DATA_PATH).toBe('/pinned/root')
   })
 
   it('refuses a scheduler command that is not executable on this host', () => {

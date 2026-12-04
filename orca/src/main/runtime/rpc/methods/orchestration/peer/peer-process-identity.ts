@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { getAppEnvironment, hasAppEnvironment } from '../../../../../../shared/app-environment'
 import {
   spawnProcess,
   type ProcessSpec,
@@ -23,6 +24,12 @@ export type PeerSupervisorSeams = {
   readProcessIdentity: (pid: number) => PeerProcessObservation
   signalProcessGroup: (pid: number, signal: NodeJS.Signals) => 'sent' | 'gone' | 'failed'
   now: () => Date
+  /**
+   * The data root this host published its runtime metadata in, so the child `orca` CLI resolves the
+   * same runtime. `null` when the host has no app environment to name one (a bare process), and a
+   * launch then inherits only the locator variables the environment already carries.
+   */
+  resolveUserDataPath: () => string | null
 }
 
 /**
@@ -74,5 +81,6 @@ export const defaultPeerSupervisorSeams: PeerSupervisorSeams = {
       return (error as NodeJS.ErrnoException).code === 'ESRCH' ? 'gone' : 'failed'
     }
   },
-  now: () => new Date()
+  now: () => new Date(),
+  resolveUserDataPath: () => (hasAppEnvironment() ? getAppEnvironment().getPath('userData') : null)
 }

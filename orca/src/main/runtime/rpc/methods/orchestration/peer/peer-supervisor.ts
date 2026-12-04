@@ -43,6 +43,22 @@ const INHERITED_ENV = [
   'LOGNAME'
 ] as const
 
+/**
+ * The non-credential locators a child `orca` CLI needs to find *this* runtime: they are paths to a
+ * data root, never an authority, so the bearer file stays the scheduler's only credential.
+ *
+ * Why they are injected instead of left to the caller's policy: without them a host deployed on a
+ * non-default root (`orca-dev`, a parallel instance, an `ORCA_USER_DATA` root) starts a scheduler
+ * whose every CLI call exits `runtime_unavailable`, and the only workaround was hand-copying them
+ * into a content-pinned policy file.
+ */
+const RUNTIME_LOCATOR_ENV = [
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'ORCA_USER_DATA',
+  'ORCA_USER_DATA_PATH'
+] as const
+
 export type PeerSchedulerStart = {
   stateDir: string
   schedulerArgv: string[]
@@ -117,11 +133,14 @@ export function launchPeerScheduler(options: {
       program: schedulerArgv[0]!,
       args: schedulerArgv.slice(1),
       cwd: stateDir,
-      env: schedulerEnvironment(scheduler.env),
+      env: schedulerEnvironment(scheduler.env, seams.resolveUserDataPath()),
       // Why detached: the scheduler owns a process group, so one signal reaches the scheduler and
       // everything it started, and an Orca restart does not take the trial down with it.
       detached: true,
-      stdio: ['ignore', 'ignore', logFd]
+      // Why both streams and not just stderr: the Runner reports a refusal as one JSON line on
+      // stdout, so discarding stdout left a 0-byte `scheduler.log` and an exit that read as a
+      // silent hang. Both descriptors are `O_APPEND`, so the lines keep their order in one file.
+      stdio: ['ignore', logFd, logFd]
     })
   } finally {
     // The child holds the duplicate descriptor; the bridge must not keep the log open.
@@ -216,13 +235,22 @@ export function signalPeerSchedulerStop(
   return { delivered: true }
 }
 
-function schedulerEnvironment(extra: Record<string, string> | undefined): NodeJS.ProcessEnv {
+function schedulerEnvironment(
+  extra: Record<string, string> | undefined,
+  userDataPath: string | null
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
-  for (const name of INHERITED_ENV) {
+  for (const name of [...INHERITED_ENV, ...RUNTIME_LOCATOR_ENV]) {
     const value = process.env[name]
     if (value !== undefined) {
       env[name] = value
     }
+  }
+  // Why the exact data root and not only the XDG base: the CLI resolves `ORCA_USER_DATA_PATH`
+  // before any platform default, so it is the one name that agrees with a runtime whose data lives
+  // outside `$XDG_CONFIG_HOME/orca`. The policy is spread last: a host that still pins a value wins.
+  if (userDataPath !== null) {
+    env.ORCA_USER_DATA_PATH = userDataPath
   }
   return { ...env, ...extra }
 }

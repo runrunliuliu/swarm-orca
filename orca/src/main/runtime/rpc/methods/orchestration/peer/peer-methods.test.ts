@@ -347,6 +347,58 @@ describe('peer status projection', () => {
     )
   })
 
+  it('reports a scheduler refusal that happened before the first journal line', async () => {
+    const launched = await runPeerLaunch(peerLaunchRequestFixture(h.workspace), h.ctx, h.seams)
+    const stateDir = join(h.workspace.workingDir, '.peer-trial')
+    writeFileSync(
+      join(stateDir, 'scheduler.log'),
+      `${JSON.stringify({
+        ok: false,
+        error: 'peer_archive_unconfigured',
+        details: { detail: 'pin PEER_TRIAL_ARCHIVE_DIR' }
+      })}\n`
+    )
+    h.supervisor.setAlive(false)
+    const status = await runPeerStatus(
+      { schemaVersion: 1, launchId: launched.launchId },
+      h.ctx,
+      h.seams
+    )
+    // Why both gaps: the refusal says how the scheduler ended, and the missing journal still says
+    // the trial is unknown rather than finished. Neither fact is allowed to stand in for the other.
+    expect(status.state).toBe('unknown')
+    expect(status.gaps.map((gap) => gap.code)).toEqual(
+      expect.arrayContaining([
+        'scheduler_not_running',
+        'runner_journal_unavailable',
+        'scheduler_refused'
+      ])
+    )
+    const refusal = status.gaps.find((gap) => gap.code === 'scheduler_refused')
+    expect(refusal?.detail).toContain('peer_archive_unconfigured')
+    expect(refusal?.detail).toContain('PEER_TRIAL_ARCHIVE_DIR')
+  })
+
+  it('keeps the Runner journal as the state authority when a refusal is also logged', async () => {
+    const launched = await runPeerLaunch(peerLaunchRequestFixture(h.workspace), h.ctx, h.seams)
+    const stateDir = join(h.workspace.workingDir, '.peer-trial')
+    writeFileSync(
+      join(stateDir, 'journal.v1.jsonl'),
+      `${JSON.stringify({ schemaVersion: 1, state: 'running' })}\n`
+    )
+    writeFileSync(
+      join(stateDir, 'scheduler.log'),
+      `${JSON.stringify({ ok: false, error: 'peer_state_dir_invalid' })}\n`
+    )
+    const status = await runPeerStatus(
+      { schemaVersion: 1, launchId: launched.launchId },
+      h.ctx,
+      h.seams
+    )
+    expect(status.state).toBe('running')
+    expect(status.gaps.map((gap) => gap.code)).toEqual(['scheduler_refused'])
+  })
+
   it('reports a recycled pid as unverifiable, not running or exited', async () => {
     const launched = await runPeerLaunch(peerLaunchRequestFixture(h.workspace), h.ctx, h.seams)
     h.supervisor.setStartTicks('999999')

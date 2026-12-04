@@ -1,7 +1,9 @@
 """The supervised scheduler entry: the frozen argv, and refusals before any effect."""
 
+import io
 import json
 import os
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
@@ -72,6 +74,28 @@ class RunnerEntryTest(unittest.TestCase):
     def test_an_unreadable_plan_is_refused(self):
         code = peer_runner.main(self.argv(plan=str(self.work / "missing.json")))
         self.assertEqual(code, 1)
+
+    def run_capturing(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = peer_runner.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_refusal_reaches_both_streams_as_one_json_line(self):
+        # Why stderr too: the supervisor's log is the only place a refusal survives, and a report
+        # written to stdout alone once left a 0-byte scheduler.log and a silent exit.
+        code, out, err = self.run_capturing(self.argv())
+        self.assertEqual(code, 1)
+        line = out.strip()
+        self.assertEqual(json.loads(line)["error"], "peer_archive_unconfigured")
+        self.assertEqual(err.strip(), line)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+
+    def test_an_unreadable_input_reaches_both_streams(self):
+        code, out, err = self.run_capturing(self.argv(plan=str(self.work / "missing.json")))
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out.strip())["error"], "peer_input_unreadable")
+        self.assertEqual(err.strip(), out.strip())
 
 
 def evaluator_config():
