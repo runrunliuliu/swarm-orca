@@ -1,6 +1,5 @@
 import type { OrchestrationFleetWorker } from '../../../shared/orchestration-fleet-projection'
 import type { PeerTrialStatusResult } from '../../../shared/peer-trial'
-import { translate } from '@/i18n/i18n'
 
 /**
  * Display-only projections for the minimum Runs/Workers/Board view (D6, #141).
@@ -201,51 +200,6 @@ export function perRunStopAvailability(): { enabled: false; reason: string } {
       'A Run is stopped by its own lifecycle owner: stop the trial, or use the audited operator ' +
       'stop from the CLI for a Dispatch whose owner is gone.'
   }
-}
-
-/** Board refusal → the state the panel must show, by the bridge's own code (§5.6). */
-export type BoardPanelFailure =
-  | 'board_disabled'
-  | 'board_snapshot_stale'
-  | 'board_quota_exceeded'
-  | 'board_member_revoked'
-  | 'board_observer_required'
-  | 'forbidden'
-  | 'unavailable'
-  | 'error'
-
-export function boardFailureKind(error: unknown): BoardPanelFailure {
-  const code =
-    typeof error === 'object' && error !== null && typeof Reflect.get(error, 'code') === 'string'
-      ? (Reflect.get(error, 'code') as string)
-      : null
-  switch (code) {
-    case 'board_disabled':
-    case 'board_snapshot_stale':
-    case 'board_quota_exceeded':
-    case 'board_member_revoked':
-    case 'board_observer_required':
-    case 'forbidden':
-      return code
-    default:
-      return code === 'method_not_found' || code === 'capability_missing' ? 'unavailable' : 'error'
-  }
-}
-
-export const BOARD_FAILURE_COPY: Record<BoardPanelFailure, string> = {
-  board_disabled:
-    'This Run has no shared Board. Board OFF means no Board sharing — it is not an empty Board.',
-  board_snapshot_stale: 'That export page belongs to an older snapshot; reload the Board.',
-  board_quota_exceeded:
-    'The Board refused this read because its access budget is exhausted. Nothing was served.',
-  board_member_revoked: 'That member was revoked: membership ends before the process settles.',
-  board_observer_required: 'This caller is an active member, so it may not use the observer view.',
-  forbidden: 'This client is not allowed to read orchestration state on that host.',
-  unavailable: 'This host does not advertise the Native Board capability.',
-  error: translate(
-    'auto.lib.peer.runs.projection.f8a8f0b185',
-    'The Board could not be read. What is shown is the last page that did load.'
-  )
 }
 
 /**

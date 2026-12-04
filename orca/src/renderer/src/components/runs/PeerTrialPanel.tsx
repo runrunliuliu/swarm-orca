@@ -96,10 +96,16 @@ export function PeerTrialPanel({
             : translate('components.runs.trial.unknown', 'Trial state unknown')}
         </span>
         <span className="text-[12px]">{receipt.trialId}</span>
-        <span className="text-[11.5px] opacity-80">
+        <span
+          className="text-[11.5px] opacity-80"
+          title={translate(
+            'components.runs.trial.boardConfiguration',
+            'Recorded launch configuration, not current Board access.'
+          )}
+        >
           {receipt.boardEnabled
-            ? translate('components.runs.trial.boardOn', 'Board ON')
-            : translate('components.runs.trial.boardOff', 'Board OFF')}
+            ? translate('components.runs.trial.boardOn', 'Board configured ON')
+            : translate('components.runs.trial.boardOff', 'Board configured OFF')}
         </span>
         <span className="ml-auto text-[11px] opacity-80">
           {translate('components.runs.trial.launchId', 'launch {{value0}}', {

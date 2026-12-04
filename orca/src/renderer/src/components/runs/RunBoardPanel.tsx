@@ -1,22 +1,32 @@
 import React from 'react'
 import { BOARD_UPDATED_EVENT, boardUpdatedWindowDetail } from '@/lib/board-updated-window-event'
 import {
-  BOARD_FAILURE_COPY,
+  boardCoverage,
   boardFailureKind,
-  formatObservedAt,
-  type BoardPanelFailure
-} from '@/lib/peer-runs-projection'
+  boardPresentation,
+  boardShowsContent,
+  type BoardPanelFailure,
+  type BoardPresentation
+} from '@/lib/board-observation'
 import type { BoardAccessDescriptorWire, BoardInspectWire } from '@/lib/runs-wire-types'
-import { BoardPostBody } from './BoardPostBody'
+import { boardStatusChipClass, boardStatusLabel } from './board-status-label'
+import { RunBoardAudit } from './RunBoardAudit'
+import { RunBoardPosts } from './RunBoardPosts'
+import { RunBoardSummary } from './RunBoardSummary'
 import { translate } from '@/i18n/i18n'
 
 /**
- * The minimum Board tab (D6, #141; design §3.5B).
+ * The selected Run's Board, observed (§2–§3 of `docs/design/runs-page-ui.md`, issue #192).
  *
  * Read-only for humans: `boardInspect` is the observer path, it appends no access row and stores no
  * receipt, so a human reading the Board can never be counted as a Worker read (`§3.4`), nor consume
  * the bounded mutation ledger. Posts are metadata until one is opened; the body is rendered as
  * untrusted text (`BoardPostBody`).
+ *
+ * This module owns the request lifecycle only: one generation token per read, a retained reply that
+ * a failure never zeroes, and separate failure slots for the main read, a post body and the audit.
+ * The three presentation dimensions live in `lib/board-observation`; the summary, the post list and
+ * the audit are presentational siblings so a failed audit page cannot blank the posts.
  *
  * The revision event is a *hint*: it invalidates and the page re-reads. A missed event (or a
  * reconnect) cannot lose posts because nothing here applies a delta.
@@ -33,26 +43,47 @@ export type BoardInspectCall = (args: {
   author?: string
 }) => Promise<BoardInspectWire>
 
+/** The summary the Runs rail and the tab row may show for this selection. */
+export type BoardObservation = {
+  runId: string
+  presentation: BoardPresentation
+  /** Posts in the retained reply, or `null` when this view is not showing one. */
+  postCount: number | null
+  stale: boolean
+  observedAt: string | null
+  closedAt: string | null
+}
+
 const PAGE_LIMIT = 20
 const AUDIT_PAGE_LIMIT = 20
+
+/** One successful `boardInspect` reply, kept so a later failure can be shown as stale, not zero. */
+type BoardReply = {
+  counts: BoardInspectWire['counts']
+  posts: BoardInspectWire['page']['posts']
+  nextSince: number
+  hasMore: boolean
+  /** Client time of this reply. A failed attempt never advances it. */
+  observedAt: string
+}
 
 export function RunBoardPanel({
   runId,
   callInspect,
-  subscribeToRevision
+  subscribeToRevision,
+  onObservation
 }: {
   runId: string
   callInspect: BoardInspectCall
   subscribeToRevision?: (runId: string, listener: () => void) => () => void
+  onObservation?: (observation: BoardObservation) => void
 }): React.JSX.Element {
-  const [counts, setCounts] = React.useState<BoardInspectWire['counts'] | null>(null)
-  const [posts, setPosts] = React.useState<BoardInspectWire['page']['posts']>([])
-  const [nextSince, setNextSince] = React.useState(0)
-  const [hasMore, setHasMore] = React.useState(false)
+  const [reply, setReply] = React.useState<BoardReply | null>(null)
   const [loading, setLoading] = React.useState(false)
   const [loadingMore, setLoadingMore] = React.useState(false)
   const [failure, setFailure] = React.useState<BoardPanelFailure | null>(null)
   const [detail, setDetail] = React.useState<BoardInspectWire['post'] | null>(null)
+  const [detailFailure, setDetailFailure] = React.useState<string | null>(null)
   const [openPostId, setOpenPostId] = React.useState<string | null>(null)
   const [tag, setTag] = React.useState('')
   const [author, setAuthor] = React.useState('')
@@ -60,7 +91,12 @@ export function RunBoardPanel({
   const [accesses, setAccesses] = React.useState<BoardAccessDescriptorWire[]>([])
   const [accessNext, setAccessNext] = React.useState(0)
   const [accessHasMore, setAccessHasMore] = React.useState(false)
-  const [observedAt, setObservedAt] = React.useState<string | null>(null)
+  const [auditLoading, setAuditLoading] = React.useState(false)
+  const [auditFailure, setAuditFailure] = React.useState<string | null>(null)
+
+  // One token per read: a reply that belonged to an older Run/filter/reload is never applied.
+  const generation = React.useRef(0)
+  const openPostRef = React.useRef<string | null>(null)
 
   const filters = React.useMemo(
     () => ({
@@ -69,30 +105,60 @@ export function RunBoardPanel({
     }),
     [author, tag]
   )
+  const filtersActive = Object.keys(filters).length > 0
+
+  const closePost = React.useCallback(() => {
+    openPostRef.current = null
+    setOpenPostId(null)
+    setDetail(null)
+    setDetailFailure(null)
+  }, [])
 
   const loadFirstPage = React.useCallback(async () => {
+    const token = (generation.current += 1)
     setLoading(true)
     try {
       const page = await callInspect({ run: runId, limit: PAGE_LIMIT, ...filters })
-      setCounts(page.counts)
-      setPosts(page.page.posts)
-      setNextSince(page.page.nextSince)
-      setHasMore(page.page.hasMore)
+      if (generation.current !== token) {
+        return
+      }
+      setReply({
+        counts: page.counts,
+        posts: page.page.posts,
+        nextSince: page.page.nextSince,
+        hasMore: page.page.hasMore,
+        observedAt: new Date().toISOString()
+      })
       setFailure(null)
-      setObservedAt(new Date().toISOString())
+      // A reload re-reads the projection, so a body fetched before it may no longer match.
+      closePost()
     } catch (error) {
+      if (generation.current !== token) {
+        return
+      }
+      // Keep the last reply: the panel shows it as stale instead of zeros.
       setFailure(boardFailureKind(error))
     } finally {
-      setLoading(false)
+      if (generation.current === token) {
+        setLoading(false)
+      }
     }
-  }, [callInspect, filters, runId])
+  }, [callInspect, closePost, filters, runId])
 
+  // Switching Run (or re-mounting for another host) is a new subject: drop everything that belonged
+  // to the previous one, and let the generation token refuse its late reply.
   React.useEffect(() => {
-    setDetail(null)
-    setOpenPostId(null)
+    generation.current += 1
+    setReply(null)
+    setFailure(null)
     setAccesses([])
     setAccessNext(0)
     setAccessHasMore(false)
+    setAuditOpen(false)
+    closePost()
+  }, [closePost, runId])
+
+  React.useEffect(() => {
     void loadFirstPage()
   }, [loadFirstPage])
 
@@ -106,103 +172,163 @@ export function RunBoardPanel({
     })
   }, [loadFirstPage, runId, subscribeToRevision])
 
+  const presentation = boardPresentation({
+    loading,
+    failure,
+    hasReply: reply !== null,
+    postCount: reply ? reply.counts.postCount : null
+  })
+  const showsContent = boardShowsContent(presentation)
+
+  const observation: BoardObservation = {
+    runId,
+    presentation,
+    postCount: showsContent && reply ? reply.counts.postCount : null,
+    stale: presentation === 'stale',
+    observedAt: showsContent && reply ? reply.observedAt : null,
+    closedAt: showsContent && reply ? reply.counts.closedAt : null
+  }
+  const observationRef = React.useRef(observation)
+  observationRef.current = observation
+  const onObservationRef = React.useRef(onObservation)
+  onObservationRef.current = onObservation
+
+  React.useEffect(() => {
+    onObservationRef.current?.(observationRef.current)
+  }, [presentation, reply])
+
   const loadMore = React.useCallback(async () => {
+    if (!reply) {
+      return
+    }
+    const token = generation.current
     setLoadingMore(true)
     try {
       const page = await callInspect({
         run: runId,
-        cursor: nextSince,
+        cursor: reply.nextSince,
         limit: PAGE_LIMIT,
         ...filters
       })
-      setPosts((current) => [...current, ...page.page.posts])
-      setNextSince(page.page.nextSince)
-      setHasMore(page.page.hasMore)
+      if (generation.current !== token) {
+        return
+      }
+      setReply((current) =>
+        current
+          ? {
+              ...current,
+              posts: [...current.posts, ...page.page.posts],
+              nextSince: page.page.nextSince,
+              hasMore: page.page.hasMore
+            }
+          : current
+      )
       setFailure(null)
     } catch (error) {
-      setFailure(boardFailureKind(error))
+      if (generation.current === token) {
+        setFailure(boardFailureKind(error))
+      }
     } finally {
-      setLoadingMore(false)
+      if (generation.current === token) {
+        setLoadingMore(false)
+      }
     }
-  }, [callInspect, filters, nextSince, runId])
+  }, [callInspect, filters, reply, runId])
 
   const openPost = React.useCallback(
     async (postId: string) => {
-      if (openPostId === postId) {
-        setOpenPostId(null)
-        setDetail(null)
+      if (openPostRef.current === postId) {
+        closePost()
         return
       }
+      const token = generation.current
+      openPostRef.current = postId
       setOpenPostId(postId)
       setDetail(null)
+      setDetailFailure(null)
       try {
         const page = await callInspect({ run: runId, post: postId })
+        if (generation.current !== token || openPostRef.current !== postId) {
+          return
+        }
         setDetail(page.post ?? null)
       } catch (error) {
-        setFailure(boardFailureKind(error))
-        setOpenPostId(null)
+        if (generation.current !== token || openPostRef.current !== postId) {
+          return
+        }
+        setDetailFailure(error instanceof Error ? error.message : String(error))
       }
     },
-    [callInspect, openPostId, runId]
+    [callInspect, closePost, runId]
   )
 
   const loadAudit = React.useCallback(
     async (cursor: number) => {
+      const token = generation.current
+      setAuditLoading(true)
       try {
         const page = await callInspect({
           run: runId,
           accessCursor: cursor,
           accessLimit: AUDIT_PAGE_LIMIT
         })
+        if (generation.current !== token) {
+          return
+        }
         const next = page.accesses
         if (!next) {
+          setAuditFailure(
+            translate(
+              'components.runs.board.auditNotReported',
+              'this reply carried no audit page'
+            )
+          )
           return
         }
         setAccesses((current) => (cursor === 0 ? next.accesses : [...current, ...next.accesses]))
         setAccessNext(next.nextCursor)
         setAccessHasMore(next.hasMore)
+        setAuditFailure(null)
       } catch (error) {
-        setFailure(boardFailureKind(error))
+        if (generation.current === token) {
+          setAuditFailure(error instanceof Error ? error.message : String(error))
+        }
+      } finally {
+        if (generation.current === token) {
+          setAuditLoading(false)
+        }
       }
     },
     [callInspect, runId]
   )
 
+  const postCoverage = reply
+    ? boardCoverage(reply.posts.length, reply.counts.postCount, reply.hasMore)
+    : boardCoverage(0, null, false)
+
   return (
-    <div className="space-y-3" data-run-board-panel={runId}>
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[12px] text-muted-foreground">
-        <span>
-          {counts
-            ? translate(
-                'components.runs.board.counts',
-                '{{value0}} posts · {{value1}} accesses · revision {{value2}}',
-                {
-                  value0: String(counts.postCount),
-                  value1: String(counts.accessCount),
-                  value2: String(counts.revision)
-                }
-              )
-            : failure
-              ? translate('components.runs.board.countsUnavailable', 'Counters unavailable')
-              : translate('components.runs.board.countsPending', 'Reading Board counters…')}
-        </span>
-        {counts?.closedAt ? (
-          <span>
-            {translate('components.runs.board.closed', 'Board closed at {{value0}}', {
-              value0: formatObservedAt(counts.closedAt)
-            })}
-          </span>
-        ) : null}
-        {observedAt ? (
-          <span className="ml-auto">
-            {translate('components.runs.board.observed', 'observed {{value0}}', {
-              value0: formatObservedAt(observedAt)
-            })}
-          </span>
-        ) : null}
-      </div>
+    <div
+      className="space-y-3"
+      data-run-board-panel={runId}
+      data-run-board-state={presentation}
+      data-run-board-stale={presentation === 'stale' ? '' : undefined}
+    >
+      <RunBoardSummary
+        presentation={presentation}
+        failure={failure}
+        reply={reply}
+        loading={loading}
+      />
 
       <div className="flex flex-wrap items-center gap-2">
+        <span
+          className={`rounded-md border px-1.5 py-0.5 text-[11px] ${
+            boardStatusChipClass(observation)
+          }`}
+          data-run-board-status=""
+        >
+          {boardStatusLabel(observation)}
+        </span>
         <input
           aria-label={translate('components.runs.board.filterTag', 'Filter by tag')}
           value={tag}
@@ -219,15 +345,18 @@ export function RunBoardPanel({
         />
         <button
           type="button"
-          className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-muted/40"
+          disabled={loading}
+          className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-muted/40 disabled:opacity-50"
           onClick={() => void loadFirstPage()}
+          data-run-board-reload=""
         >
           {translate('components.runs.board.reload', 'Reload')}
         </button>
         <button
           type="button"
-          aria-pressed={auditOpen}
-          className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-muted/40"
+          aria-expanded={auditOpen}
+          disabled={!showsContent}
+          className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-muted/40 disabled:opacity-50"
           onClick={() => {
             const next = !auditOpen
             setAuditOpen(next)
@@ -240,130 +369,40 @@ export function RunBoardPanel({
         </button>
       </div>
 
-      {failure ? (
-        <p className="rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5 text-[12px] text-destructive">
-          {BOARD_FAILURE_COPY[failure]}
-        </p>
+      {showsContent && reply ? (
+        <RunBoardPosts
+          posts={reply.posts}
+          coverage={postCoverage}
+          filtersActive={filtersActive}
+          stale={presentation === 'stale'}
+          openPostId={openPostId}
+          detail={detail}
+          detailFailure={detailFailure}
+          hasMore={reply.hasMore}
+          loadingMore={loadingMore}
+          onOpenPost={(postId) => void openPost(postId)}
+          onLoadMore={() => void loadMore()}
+        />
       ) : null}
 
-      {!failure && !loading && posts.length === 0 ? (
-        <p className="text-[12px] text-muted-foreground">
-          {translate(
-            'components.runs.board.empty',
-            'No posts yet. An empty list is not the same as a disabled Board.'
-          )}
-        </p>
+      {auditOpen && showsContent ? (
+        <RunBoardAudit
+          rows={accesses}
+          total={reply ? reply.counts.accessCount : null}
+          hasMore={accessHasMore}
+          loading={auditLoading}
+          failure={auditFailure}
+          onLoadMore={() => void loadAudit(accessNext)}
+          onReload={() => void loadAudit(0)}
+        />
       ) : null}
 
-      <ul className="space-y-1" data-run-board-posts="">
-        {posts.map((post) => (
-          <li key={post.postId} className="rounded-md border border-border/60">
-            <button
-              type="button"
-              className="flex w-full items-baseline gap-2 px-2 py-1.5 text-left"
-              aria-expanded={openPostId === post.postId}
-              onClick={() => void openPost(post.postId)}
-            >
-              <span className="w-10 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">
-                #{post.seq}
-              </span>
-              <span className="min-w-0 flex-1 text-[13px] font-medium">{post.title}</span>
-              {post.tags.map((value) => (
-                <span
-                  key={value}
-                  className="rounded bg-muted px-1.5 py-0.5 text-[10.5px] text-muted-foreground"
-                >
-                  {value}
-                </span>
-              ))}
-              <span className="shrink-0 text-[11px] text-muted-foreground">
-                {post.authorDispatchId}
-              </span>
-              <span className="shrink-0 text-[11px] text-muted-foreground">
-                {formatObservedAt(post.createdAt)}
-              </span>
-            </button>
-            {openPostId === post.postId ? (
-              <div className="border-t border-border/60 px-3 py-2">
-                {detail ? (
-                  <>
-                    <p className="mb-2 text-[11px] text-muted-foreground">
-                      {translate(
-                        'components.runs.board.postMeta',
-                        'post {{value0}} · {{value1}} bytes · {{value2}}',
-                        {
-                          value0: detail.postId,
-                          value1: String(detail.bodyBytes),
-                          value2: detail.authorTerminalId
-                        }
-                      )}
-                    </p>
-                    <BoardPostBody body={detail.body} />
-                  </>
-                ) : (
-                  <p className="text-[12px] text-muted-foreground">
-                    {translate('components.runs.board.postLoading', 'Reading the post…')}
-                  </p>
-                )}
-              </div>
-            ) : null}
-          </li>
-        ))}
-      </ul>
-
-      {hasMore ? (
-        <button
-          type="button"
-          disabled={loadingMore}
-          className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-muted/40 disabled:opacity-50"
-          onClick={() => void loadMore()}
-        >
-          {translate('components.runs.board.loadMore', 'Load more posts')}
-        </button>
-      ) : null}
-
-      {auditOpen ? (
-        <div className="space-y-1" data-run-board-audit="">
-          <p className="text-[11px] font-medium text-muted-foreground">
-            {translate(
-              'components.runs.board.auditHint',
-              'Worker reads only. Opening the Board here never creates one of these rows.'
-            )}
-          </p>
-          {accesses.length === 0 ? (
-            <p className="text-[12px] text-muted-foreground">
-              {translate('components.runs.board.auditEmpty', 'No logged Worker access yet.')}
-            </p>
-          ) : (
-            <ul className="space-y-0.5">
-              {accesses.map((access) => (
-                <li
-                  key={access.accessId}
-                  className="flex gap-2 text-[11.5px] text-muted-foreground"
-                >
-                  <span className="w-10 shrink-0 text-right tabular-nums">#{access.seq}</span>
-                  <span className="w-10 shrink-0">{access.operation}</span>
-                  <span className="min-w-0 flex-1 truncate">
-                    {access.readerDispatchId} · {access.returnedIds.length}{' '}
-                    {translate('auto.components.runs.RunBoardPanel.72b2a1c6a7', 'id(s) ·')}{' '}
-                    {access.responseBytes} B
-                  </span>
-                  <span className="shrink-0">{formatObservedAt(access.createdAt)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {accessHasMore ? (
-            <button
-              type="button"
-              className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-muted/40"
-              onClick={() => void loadAudit(accessNext)}
-            >
-              {translate('components.runs.board.loadMoreAudit', 'Load more audit rows')}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      <p className="text-[11px] text-muted-foreground">
+        {translate(
+          'components.runs.board.readOnly',
+          'This view is read-only: an observer open creates no Worker access row, and an access record shows response preparation, not delivery or understanding.'
+        )}
+      </p>
     </div>
   )
 }
