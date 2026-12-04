@@ -1,5 +1,5 @@
 import React from 'react'
-import type { BoardCoverage } from '@/lib/board-observation'
+import { boardCoverage } from '@/lib/board-observation'
 import { formatObservedAt } from '@/lib/peer-runs-projection'
 import type { BoardInspectWire } from '@/lib/runs-wire-types'
 import { BoardPostBody } from './BoardPostBody'
@@ -15,7 +15,7 @@ import { translate } from '@/i18n/i18n'
  */
 export function RunBoardPosts({
   posts,
-  coverage,
+  postCount,
   filtersActive,
   stale,
   openPostId,
@@ -27,7 +27,8 @@ export function RunBoardPosts({
   onLoadMore
 }: {
   posts: BoardInspectWire['page']['posts']
-  coverage: BoardCoverage
+  /** `counts.postCount` of the same reply: the Board total, not the filtered total. */
+  postCount: number
   filtersActive: boolean
   stale: boolean
   openPostId: string | null
@@ -38,6 +39,7 @@ export function RunBoardPosts({
   onOpenPost: (postId: string) => void
   onLoadMore: () => void
 }): React.JSX.Element {
+  const coverage = boardCoverage(posts.length, postCount, hasMore)
   return (
     <>
       {posts.length > 0 ? (

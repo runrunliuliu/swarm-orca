@@ -392,4 +392,222 @@ describe('RunBoardPanel', () => {
       root.unmount()
     })
   })
+
+  it('hides the loaded Board when a body read is refused', async () => {
+    const container = await renderBoard(async (args) => {
+      if (args.post) {
+        throw Object.assign(new Error('denied'), { code: 'forbidden' })
+      }
+      return page()
+    })
+    expect(container.textContent).toContain('Parsing is O(n^2)')
+
+    const row = container.querySelector('ul[data-run-board-posts] button') as HTMLButtonElement
+    await act(async () => {
+      row.click()
+    })
+    const state = container.querySelector('[data-run-board-state]')?.getAttribute('data-run-board-state')
+    expect(state).toBe('denied')
+    // The metadata that was already served is hidden too, not just the body that was refused.
+    expect(container.textContent).not.toContain('Parsing is O(n^2)')
+    expect(container.querySelector('[data-run-board-cell="posts"] dd')?.textContent).toBe('—')
+    const audit = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Worker access audit'
+    ) as HTMLButtonElement
+    expect(audit.disabled).toBe(true)
+  })
+
+  it('hides the loaded audit when the audit page is refused', async () => {
+    let auditCalls = 0
+    const container = await renderBoard(async (args) => {
+      if (args.accessCursor !== undefined) {
+        auditCalls += 1
+        if (auditCalls === 1) {
+          return page({
+            accesses: {
+              accesses: [
+                {
+                  accessId: 'access-1',
+                  runId: 'run-1',
+                  seq: 1,
+                  readerDispatchId: 'dispatch-2',
+                  readerTerminalId: 'term-2',
+                  operation: 'read',
+                  returnedIds: ['post-1'],
+                  responseBytes: 120,
+                  createdAt: '2026-01-01T00:01:00Z'
+                }
+              ],
+              nextCursor: 1,
+              hasMore: false
+            }
+          })
+        }
+        throw Object.assign(new Error('observer required'), { code: 'board_observer_required' })
+      }
+      return page()
+    })
+    const auditButton = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Worker access audit'
+    ) as HTMLButtonElement
+    await act(async () => {
+      auditButton.click()
+    })
+    expect(container.textContent).toContain('dispatch-2')
+
+    const reloadAudit = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Reload audit'
+    ) as HTMLButtonElement
+    await act(async () => {
+      reloadAudit.click()
+    })
+    const state = container.querySelector('[data-run-board-state]')?.getAttribute('data-run-board-state')
+    expect(state).toBe('denied')
+    // Neither the audit rows nor the posts that were loaded earlier stay on screen.
+    expect(container.querySelector('[data-run-board-audit]')).toBeNull()
+    expect(container.textContent).not.toContain('dispatch-2')
+    expect(container.textContent).not.toContain('Parsing is O(n^2)')
+  })
+
+  it('does not revive hidden content when an older reply lands after a refusal', async () => {
+    const pending: ((value: BoardInspectWire) => void)[] = []
+    const container = await renderBoard(async (args) => {
+      if (args.post) {
+        throw Object.assign(new Error('denied'), { code: 'forbidden' })
+      }
+      if (args.limit !== undefined && args.cursor === undefined) {
+        return new Promise<BoardInspectWire>((resolve) => {
+          pending.push(resolve)
+        })
+      }
+      return page()
+    })
+    await act(async () => {
+      pending.shift()?.(page())
+    })
+    expect(container.textContent).toContain('Parsing is O(n^2)')
+
+    const reload = container.querySelector('[data-run-board-reload]') as HTMLButtonElement
+    await act(async () => {
+      reload.click()
+    })
+    const inFlight = pending.shift()
+    expect(inFlight).toBeTypeOf('function')
+
+    const row = container.querySelector('ul[data-run-board-posts] button') as HTMLButtonElement
+    await act(async () => {
+      row.click()
+    })
+    expect(
+      container.querySelector('[data-run-board-state]')?.getAttribute('data-run-board-state')
+    ).toBe('denied')
+
+    await act(async () => {
+      inFlight?.(page())
+    })
+    expect(
+      container.querySelector('[data-run-board-state]')?.getAttribute('data-run-board-state')
+    ).toBe('denied')
+    expect(container.textContent).not.toContain('Parsing is O(n^2)')
+    expect(container.querySelector('[data-run-board-cell="posts"] dd')?.textContent).toBe('—')
+  })
+
+  it('clears a superseded audit request instead of leaving its buttons loading', async () => {
+    const auditRequests: ((value: BoardInspectWire) => void)[] = []
+    const container = await renderBoard(async (args) => {
+      if (args.accessCursor !== undefined) {
+        return new Promise<BoardInspectWire>((resolve) => {
+          auditRequests.push(resolve)
+        })
+      }
+      return page()
+    })
+    const auditButton = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Worker access audit'
+    ) as HTMLButtonElement
+    await act(async () => {
+      auditButton.click()
+    })
+    expect(auditRequests).toHaveLength(1)
+
+    // A refresh supersedes the pending audit page and must re-read it for the new reply.
+    const reload = container.querySelector('[data-run-board-reload]') as HTMLButtonElement
+    await act(async () => {
+      reload.click()
+    })
+    expect(auditRequests).toHaveLength(2)
+
+    const auditPage = (reader: string): BoardInspectWire =>
+      page({
+        accesses: {
+          accesses: [
+            {
+              accessId: `access-${reader}`,
+              runId: 'run-1',
+              seq: 1,
+              readerDispatchId: reader,
+              readerTerminalId: 'term-x',
+              operation: 'list',
+              returnedIds: ['post-1'],
+              responseBytes: 80,
+              createdAt: '2026-01-01T00:01:00Z'
+            }
+          ],
+          nextCursor: 1,
+          hasMore: false
+        }
+      })
+    await act(async () => {
+      auditRequests[1]?.(auditPage('dispatch-current'))
+    })
+    expect(container.textContent).toContain('dispatch-current')
+    // The superseded page must not be applied on top of the newer one.
+    await act(async () => {
+      auditRequests[0]?.(auditPage('dispatch-superseded'))
+    })
+    expect(container.textContent).toContain('dispatch-current')
+    expect(container.textContent).not.toContain('dispatch-superseded')
+
+    const reloadAudit = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Reload audit'
+    ) as HTMLButtonElement
+    expect(reloadAudit.disabled).toBe(false)
+  })
+
+  it('clears a superseded load-more request instead of leaving its button loading', async () => {
+    const pendingMore: ((value: BoardInspectWire) => void)[] = []
+    const container = await renderBoard(async (args) => {
+      if (args.cursor !== undefined) {
+        return new Promise<BoardInspectWire>((resolve) => {
+          pendingMore.push(resolve)
+        })
+      }
+      // Every first page still has a next page, so the button under test keeps existing.
+      return page({ page: { ...page().page, hasMore: true } })
+    })
+    const more = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Load more posts'
+    ) as HTMLButtonElement
+    await act(async () => {
+      more.click()
+    })
+    expect(pendingMore).toHaveLength(1)
+    expect(more.disabled).toBe(true)
+
+    const reload = container.querySelector('[data-run-board-reload]') as HTMLButtonElement
+    await act(async () => {
+      reload.click()
+    })
+    // The superseded page is dropped, so the first page's own state is what remains...
+    await act(async () => {
+      pendingMore[0]?.(page())
+    })
+    expect(container.querySelectorAll('ul[data-run-board-posts] li')).toHaveLength(1)
+    // ...and its skipped `finally` must not leave either control disabled.
+    const moreAfter = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Load more posts'
+    ) as HTMLButtonElement
+    expect(moreAfter.disabled).toBe(false)
+    expect(reload.disabled).toBe(false)
+  })
 })

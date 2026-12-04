@@ -18804,7 +18804,8 @@
         "stateStale": "Stale observation",
         "stateUnsupported": "Unavailable",
         "unsupportedTitle": "Board capability unavailable",
-        "workerAccesses": "Worker accesses"
+        "workerAccesses": "Worker accesses",
+        "auditStale": "These rows were read before the failed refresh; they may not match the retained reply. Reload the audit to re-read them."
       },
       "catalogue": {
         "empty": "This host has no Runs.",

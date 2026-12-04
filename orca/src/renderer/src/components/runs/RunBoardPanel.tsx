@@ -1,7 +1,6 @@
 import React from 'react'
-import { BOARD_UPDATED_EVENT, boardUpdatedWindowDetail } from '@/lib/board-updated-window-event'
 import {
-  boardCoverage,
+  boardFailureHidesContent,
   boardFailureKind,
   boardPresentation,
   boardShowsContent,
@@ -23,10 +22,15 @@ import { translate } from '@/i18n/i18n'
  * the bounded mutation ledger. Posts are metadata until one is opened; the body is rendered as
  * untrusted text (`BoardPostBody`).
  *
- * This module owns the request lifecycle only: one generation token per read, a retained reply that
- * a failure never zeroes, and separate failure slots for the main read, a post body and the audit.
- * The three presentation dimensions live in `lib/board-observation`; the summary, the post list and
- * the audit are presentational siblings so a failed audit page cannot blank the posts.
+ * This module owns the request lifecycle only: one generation token per read, a retained reply that a
+ * transport failure never zeroes, and separate failure slots for the main read, a post body and the
+ * audit. The three presentation dimensions live in `lib/board-observation`; the summary, the post
+ * list and the audit are presentational siblings so a failed audit page cannot blank the posts.
+ *
+ * One rule is deliberately not local: a **refusal** (configuration off, access denied, capability
+ * missing) hides the whole Board on every path — main page, post body, audit page — because content
+ * served under a permission this caller no longer has must not stay on screen, and a reply still in
+ * flight must not revive it. Only a transport failure is handled where it happens.
  *
  * The revision event is a *hint*: it invalidates and the page re-reads. A missed event (or a
  * reconnect) cannot lose posts because nothing here applies a delta.
@@ -97,6 +101,9 @@ export function RunBoardPanel({
   // One token per read: a reply that belonged to an older Run/filter/reload is never applied.
   const generation = React.useRef(0)
   const openPostRef = React.useRef<string | null>(null)
+  // Read from request callbacks, so opening the audit never re-creates `loadFirstPage`.
+  const auditOpenRef = React.useRef(auditOpen)
+  auditOpenRef.current = auditOpen
 
   const filters = React.useMemo(
     () => ({
@@ -114,9 +121,88 @@ export function RunBoardPanel({
     setDetailFailure(null)
   }, [])
 
+  /**
+   * Record a refusal that hides the whole Board: configuration, access denial, missing capability.
+   *
+   * The retained reply, the audit rows and the open body all go, because they were served under a
+   * permission this caller no longer has. Bumping the generation drops every reply still in flight —
+   * an older *successful* answer must not revive hidden content — and clearing the loading flags here
+   * is what keeps a superseded request's skipped `finally` from leaving a button stuck disabled.
+   */
+  const recordRefusal = React.useCallback(
+    (kind: BoardPanelFailure) => {
+      generation.current += 1
+      setFailure(kind)
+      setReply(null)
+      setLoading(false)
+      setLoadingMore(false)
+      setAccesses([])
+      setAccessNext(0)
+      setAccessHasMore(false)
+      setAuditLoading(false)
+      setAuditFailure(null)
+      closePost()
+    },
+    [closePost]
+  )
+
+  /** A transport failure stays where it happened: a failed body or audit page is not a refusal. */
+  const recordLocalFailure = React.useCallback(
+    (error: unknown, setLocal: (message: string) => void) => {
+      const kind = boardFailureKind(error)
+      if (boardFailureHidesContent(kind)) {
+        recordRefusal(kind)
+        return
+      }
+      setLocal(error instanceof Error ? error.message : String(error))
+    },
+    [recordRefusal]
+  )
+
+  const loadAudit = React.useCallback(
+    async (cursor: number) => {
+      const token = generation.current
+      setAuditLoading(true)
+      try {
+        const page = await callInspect({
+          run: runId,
+          accessCursor: cursor,
+          accessLimit: AUDIT_PAGE_LIMIT
+        })
+        if (generation.current !== token) {
+          return
+        }
+        const next = page.accesses
+        if (!next) {
+          setAuditFailure(
+            translate('components.runs.board.auditNotReported', 'this reply carried no audit page')
+          )
+          return
+        }
+        setAccesses((current) => (cursor === 0 ? next.accesses : [...current, ...next.accesses]))
+        setAccessNext(next.nextCursor)
+        setAccessHasMore(next.hasMore)
+        setAuditFailure(null)
+      } catch (error) {
+        if (generation.current === token) {
+          recordLocalFailure(error, setAuditFailure)
+        }
+      } finally {
+        if (generation.current === token) {
+          setAuditLoading(false)
+        }
+      }
+    },
+    [callInspect, recordLocalFailure, runId]
+  )
+
   const loadFirstPage = React.useCallback(async () => {
     const token = (generation.current += 1)
     setLoading(true)
+    // A refresh supersedes the pages still in flight: their `finally` is skipped by the token, so the
+    // flags have to be cleared here or a "load more" button stays disabled forever.
+    setLoadingMore(false)
+    setAuditLoading(false)
     try {
       const page = await callInspect({ run: runId, limit: PAGE_LIMIT, ...filters })
       if (generation.current !== token) {
@@ -130,20 +216,33 @@ export function RunBoardPanel({
         observedAt: new Date().toISOString()
       })
       setFailure(null)
-      // A reload re-reads the projection, so a body fetched before it may no longer match.
+      // A reload re-reads the projection: a body fetched before it may no longer match, and the audit
+      // rows belonged to the previous reply's counters — never present them as one snapshot.
       closePost()
+      setAccesses([])
+      setAccessNext(0)
+      setAccessHasMore(false)
+      setAuditFailure(null)
+      if (auditOpenRef.current) {
+        void loadAudit(0)
+      }
     } catch (error) {
       if (generation.current !== token) {
         return
       }
-      // Keep the last reply: the panel shows it as stale instead of zeros.
-      setFailure(boardFailureKind(error))
+      const kind = boardFailureKind(error)
+      if (boardFailureHidesContent(kind)) {
+        recordRefusal(kind)
+        return
+      }
+      // A transport failure keeps the last reply: the panel shows it as stale instead of zeros.
+      setFailure(kind)
     } finally {
       if (generation.current === token) {
         setLoading(false)
       }
     }
-  }, [callInspect, closePost, filters, runId])
+  }, [callInspect, closePost, filters, loadAudit, recordRefusal, runId])
 
   // Switching Run (or re-mounting for another host) is a new subject: drop everything that belonged
   // to the previous one, and let the generation token refuse its late reply.
@@ -154,6 +253,7 @@ export function RunBoardPanel({
     setAccesses([])
     setAccessNext(0)
     setAccessHasMore(false)
+    setAuditLoading(false)
     setAuditOpen(false)
     closePost()
   }, [closePost, runId])
@@ -226,14 +326,19 @@ export function RunBoardPanel({
       setFailure(null)
     } catch (error) {
       if (generation.current === token) {
-        setFailure(boardFailureKind(error))
+        const kind = boardFailureKind(error)
+        if (boardFailureHidesContent(kind)) {
+          recordRefusal(kind)
+        } else {
+          setFailure(kind)
+        }
       }
     } finally {
       if (generation.current === token) {
         setLoadingMore(false)
       }
     }
-  }, [callInspect, filters, reply, runId])
+  }, [callInspect, filters, recordRefusal, reply, runId])
 
   const openPost = React.useCallback(
     async (postId: string) => {
@@ -256,55 +361,12 @@ export function RunBoardPanel({
         if (generation.current !== token || openPostRef.current !== postId) {
           return
         }
-        setDetailFailure(error instanceof Error ? error.message : String(error))
+        // A refused body read hides the whole Board; only a transport failure stays local to it.
+        recordLocalFailure(error, setDetailFailure)
       }
     },
-    [callInspect, closePost, runId]
+    [callInspect, closePost, recordLocalFailure, runId]
   )
-
-  const loadAudit = React.useCallback(
-    async (cursor: number) => {
-      const token = generation.current
-      setAuditLoading(true)
-      try {
-        const page = await callInspect({
-          run: runId,
-          accessCursor: cursor,
-          accessLimit: AUDIT_PAGE_LIMIT
-        })
-        if (generation.current !== token) {
-          return
-        }
-        const next = page.accesses
-        if (!next) {
-          setAuditFailure(
-            translate(
-              'components.runs.board.auditNotReported',
-              'this reply carried no audit page'
-            )
-          )
-          return
-        }
-        setAccesses((current) => (cursor === 0 ? next.accesses : [...current, ...next.accesses]))
-        setAccessNext(next.nextCursor)
-        setAccessHasMore(next.hasMore)
-        setAuditFailure(null)
-      } catch (error) {
-        if (generation.current === token) {
-          setAuditFailure(error instanceof Error ? error.message : String(error))
-        }
-      } finally {
-        if (generation.current === token) {
-          setAuditLoading(false)
-        }
-      }
-    },
-    [callInspect, runId]
-  )
-
-  const postCoverage = reply
-    ? boardCoverage(reply.posts.length, reply.counts.postCount, reply.hasMore)
-    : boardCoverage(0, null, false)
 
   return (
     <div
@@ -322,9 +384,7 @@ export function RunBoardPanel({
 
       <div className="flex flex-wrap items-center gap-2">
         <span
-          className={`rounded-md border px-1.5 py-0.5 text-[11px] ${
-            boardStatusChipClass(observation)
-          }`}
+          className={`rounded-md border px-1.5 py-0.5 text-[11px] ${boardStatusChipClass(observation)}`}
           data-run-board-status=""
         >
           {boardStatusLabel(observation)}
@@ -372,7 +432,7 @@ export function RunBoardPanel({
       {showsContent && reply ? (
         <RunBoardPosts
           posts={reply.posts}
-          coverage={postCoverage}
+          postCount={reply.counts.postCount}
           filtersActive={filtersActive}
           stale={presentation === 'stale'}
           openPostId={openPostId}
@@ -391,6 +451,7 @@ export function RunBoardPanel({
           total={reply ? reply.counts.accessCount : null}
           hasMore={accessHasMore}
           loading={auditLoading}
+          stale={presentation === 'stale'}
           failure={auditFailure}
           onLoadMore={() => void loadAudit(accessNext)}
           onReload={() => void loadAudit(0)}
@@ -405,33 +466,4 @@ export function RunBoardPanel({
       </p>
     </div>
   )
-}
-
-/**
- * The renderer-side subscription to the UI-only revision hint. Kept as a function so a test can
- * drive invalidation without dispatching a DOM event and a component never learns the event shape.
- */
-export function createBoardRevisionSubscription(): (
-  runId: string,
-  listener: () => void
-) => () => void {
-  return (runId, listener) => {
-    const handler = (event: Event): void => {
-      const detail = boardUpdatedWindowDetail(event)
-      // A detail without a revision is malformed (`null`), and must not be read as "newer".
-      if (!detail || detail.runId !== runId) {
-        return
-      }
-      listener()
-    }
-    window.addEventListener(BOARD_UPDATED_EVENT, handler)
-    return () => window.removeEventListener(BOARD_UPDATED_EVENT, handler)
-  }
-}
-
-/** Default transport for the Board tab, exposed so the Runs page can pass one seam down. */
-export function createBoardInspectCall(
-  callRpc: <TResult>(method: string, params?: unknown) => Promise<TResult>
-): BoardInspectCall {
-  return async (args) => callRpc<BoardInspectWire>('orchestration.boardInspect', args)
 }

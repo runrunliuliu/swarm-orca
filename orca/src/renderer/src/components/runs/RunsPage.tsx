@@ -17,12 +17,11 @@ import { ORCHESTRATION_RUN_PAGE_LIMIT } from '../../../../shared/orchestration-r
 import type { RunListWire, WorkerListWire } from '@/lib/runs-wire-types'
 import { requestPeerTrialStop } from '@/lib/peer-launch-client'
 import { mergePeerTrialEntries } from '@/lib/peer-trial-entries'
+import type { BoardInspectCall, BoardObservation } from './RunBoardPanel'
 import {
   createBoardInspectCall,
-  createBoardRevisionSubscription,
-  type BoardInspectCall,
-  type BoardObservation
-} from './RunBoardPanel'
+  createBoardRevisionSubscription
+} from './board-inspect-transport'
 import { boardStatusLabel } from './board-status-label'
 import { RunDetailPane, type RunDetailTab } from './RunDetailPane'
 import type { WorkerListCall } from './RunWorkersPanel'

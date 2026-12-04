@@ -3,6 +3,7 @@ import {
   boardCoverage,
   boardFailureCopy,
   boardFailureGroup,
+  boardFailureHidesContent,
   boardFailureKind,
   boardPresentation,
   boardShowsContent,
@@ -25,6 +26,16 @@ describe('board failure states', () => {
     expect(boardFailureKind({ code: 'method_not_found' })).toBe('unavailable')
     expect(boardFailureKind({ code: 'capability_missing' })).toBe('unavailable')
     expect(boardFailureKind(new Error('boom'))).toBe('error')
+  })
+
+  it('hides content for every refusal and only for a refusal', () => {
+    expect(boardFailureHidesContent('board_disabled')).toBe(true)
+    expect(boardFailureHidesContent('forbidden')).toBe(true)
+    expect(boardFailureHidesContent('board_observer_required')).toBe(true)
+    expect(boardFailureHidesContent('unavailable')).toBe(true)
+    expect(boardFailureHidesContent('board_quota_exceeded')).toBe(false)
+    expect(boardFailureHidesContent('board_rate_limited')).toBe(false)
+    expect(boardFailureHidesContent('error')).toBe(false)
   })
 
   it('keeps configuration, denial, capability and transport failure in different groups', () => {

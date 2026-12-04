@@ -75,7 +75,7 @@ export function RunDetailPane({
               aria-controls={`runs-panel-${value}`}
               className={`h-7 rounded-[5px] px-3 text-[12.5px] ${
                 tab === value
-                  ? 'bg-primary font-medium text-primary-foreground'
+                  ? 'bg-muted font-medium text-foreground'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
               onClick={() => onSelectTab(value)}

@@ -66,6 +66,11 @@ export function boardFailureGroup(failure: BoardPanelFailure): BoardFailureGroup
   return BOARD_FAILURE_GROUP[failure]
 }
 
+/** Whether this refusal hides everything already on screen (no local handling, no retention). */
+export function boardFailureHidesContent(failure: BoardPanelFailure): boolean {
+  return boardFailureGroup(failure) !== 'error'
+}
+
 /**
  * The presentation cases of §3.1, kept separate from Board closure (`counts.closedAt`) and from
  * request freshness, which are the other two dimensions the design refuses to collapse.

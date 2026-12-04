@@ -20,6 +20,7 @@ export function RunBoardAudit({
   total,
   hasMore,
   loading,
+  stale,
   failure,
   onLoadMore,
   onReload
@@ -28,6 +29,8 @@ export function RunBoardAudit({
   total: number | null
   hasMore: boolean
   loading: boolean
+  /** The reply these rows belong to is retained after a failed refresh. */
+  stale: boolean
   failure: string | null
   onLoadMore: () => void
   onReload: () => void
@@ -85,6 +88,14 @@ export function RunBoardAudit({
           'Not a unique-reader count, and a record proves response preparation, not understanding or adoption.'
         )}
       </p>
+      {stale ? (
+        <p className="text-[11px] text-status-warning" data-run-board-audit-stale="">
+          {translate(
+            'components.runs.board.auditStale',
+            'These rows were read before the failed refresh; they may not match the retained reply. Reload the audit to re-read them.'
+          )}
+        </p>
+      ) : null}
       {failure ? (
         <p className="rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5 text-[12px] text-destructive">
           {translate(

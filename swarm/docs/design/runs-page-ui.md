@@ -190,6 +190,17 @@ The observation surface of §2 was built from this design, in `orca/src/renderer
 | Audit `list` vs `read`, reader, returned ids, time, paging coverage | `components/runs/RunBoardAudit.tsx` | both operations are labelled and counted separately; partial coverage is stated; no readership ratio |
 | Request isolation across Run/host/filter changes | `RunBoardPanel.tsx` | a late reply from the previous Run is dropped; state is reset per Run |
 
+Two rules the component tests pin because they are easy to get wrong:
+
+- A refusal (`board_disabled`, access denied, missing capability) is Board-wide on **every** inspect
+  path — main page, post body and audit page. Content already served is removed and a reply still in
+  flight is dropped, so an older successful answer cannot revive it. Only a transport failure stays
+  local to the request that failed.
+- A refresh that supersedes an in-flight page clears that page's loading state (otherwise a button
+  stays disabled), and audit rows are re-read for the new reply instead of being presented with the
+  new counters as one snapshot; while a failed refresh is being shown as stale, the audit says its
+  rows predate it.
+
 Not done, and not claimed: no product E2E capture (shared helper, `docs/testing/e2e-evidence.md`), no
 real Agent posted to a Board, no regenerated PNGs (the images above remain design renders of synthetic
 data), no deployment, no Worker-protocol change, and none of the §7 follow-ups. The tests above are
