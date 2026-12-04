@@ -139,7 +139,10 @@ def report(document):
         "- finished: %s" % (document["finishedAt"] or "unknown"),
         "- isolation: %s (cooperative, not a security boundary)" % document["isolationTier"],
         "- termination: %s" % (document.get("termination") or {}).get("reason", "unknown"),
-        "- worker launch pin (plan): %s" % _launch_text(document["plan"]["runtime"]),
+        # A frozen summary need not carry the plan (the archive renders whatever the capture froze);
+        # a missing plan is `unknown`, never a crash or an invented pin.
+        "- worker launch pin (plan): %s" % _launch_text(
+            (document.get("plan") or {}).get("runtime")),
         "",
         "## Members",
         "",
