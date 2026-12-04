@@ -1,7 +1,13 @@
-"""Opt-in checks of the real scanner: GITLEAKS=/path/to/gitleaks (8.24.2+).
+"""Boundary checks for the public-repository scanner.
 
-Synthetic canaries live only in temporary directories. This is not a scan of Git
-history or evidence attachments, and absence of the scanner is a skip, not PASS.
+The scanner regression is opt-in: GITLEAKS=/path/to/gitleaks (8.24.2+). Synthetic canaries live
+only in temporary directories. This is not a scan of Git history or evidence attachments, and
+absence of the scanner is a skip, not PASS.
+
+The committed `.gitleaks.toml` is checked **without** the scanner. That matters because a
+`.gitleaks.toml` diff maps to this module in the blast radius (`blast_radius.PATH_MAP`); a module
+that only skipped would make such a diff select a run that asserts nothing and still reports
+`TARGETED OK`.
 """
 
 import json
@@ -14,6 +20,22 @@ import unittest
 
 SCANNER = os.environ.get("GITLEAKS")
 CONFIG = Path(__file__).resolve().parents[3] / ".gitleaks.toml"
+
+
+class ScannerConfigTest(unittest.TestCase):
+    """The committed config is checked unconditionally, so a config-only diff is never a skip.
+
+    Why: `.gitleaks.toml` is the file this module is mapped to in `blast_radius.PATH_MAP`. If the
+    module ran only the opt-in scanner cases, a `.gitleaks.toml`-only diff would select it, run
+    nothing, and report a pass -- the under-testing hole the path map exists to close.
+    """
+
+    def test_the_config_keeps_the_reviewed_rules_and_allowlist(self):
+        text = CONFIG.read_text(encoding="utf-8")
+        self.assertIn("useDefault = true", text)
+        self.assertIn("[allowlist]", text)
+        self.assertIn('id = "deployment-endpoint-id"', text)
+        self.assertIn('id = "live-runtime-id-in-docs"', text)
 
 
 @unittest.skipUnless(SCANNER, "set GITLEAKS to run the real scanner regression")

@@ -1,0 +1,81 @@
+{
+  "schemaVersion": 1,
+  "trialId": "peer-trial-example-independent",
+  "task": {
+    "prompt": "Synthetic fixture prompt: within the pinned edit surface, improve the pinned module.",
+    "promptSha256": "8967dea5248feeb0ca366b031d1045555084446c029df0f2f0e8f6ba9958687f"
+  },
+  "runtime": {
+    "cli": "orca",
+    "profile": "synthetic-profile-pin"
+  },
+  "baseline": {
+    "repo": "/srv/synthetic/task-repo",
+    "baseSha": "1111111111111111111111111111111111111111",
+    "scaffoldSha": "2222222222222222222222222222222222222222"
+  },
+  "members": [
+    {
+      "memberId": "block-b1-1",
+      "group": "block-b1-1",
+      "order": 0,
+      "grantRef": {
+        "path": "/srv/synthetic/grants/block-b1-1.json",
+        "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+      }
+    },
+    {
+      "memberId": "block-b1-2",
+      "group": "block-b1-2",
+      "order": 0,
+      "grantRef": {
+        "path": "/srv/synthetic/grants/block-b1-2.json",
+        "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+      }
+    },
+    {
+      "memberId": "block-b2-1",
+      "group": "block-b2-1",
+      "order": 0,
+      "grantRef": {
+        "path": "/srv/synthetic/grants/block-b2-1.json",
+        "sha256": "6666666666666666666666666666666666666666666666666666666666666666"
+      }
+    },
+    {
+      "memberId": "block-b2-2",
+      "group": "block-b2-2",
+      "order": 0,
+      "grantRef": {
+        "path": "/srv/synthetic/grants/block-b2-2.json",
+        "sha256": "7777777777777777777777777777777777777777777777777777777777777777"
+      }
+    }
+  ],
+  "limits": {
+    "maxWorkers": 4,
+    "controllerLimit": 2,
+    "launchSkewMs": 30000,
+    "startupTimeoutMs": 120000,
+    "perWorkerDurationMs": 3600000,
+    "trialDeadlineAt": "2999-12-31T00:00:00+00:00",
+    "stopGraceMs": 60000,
+    "evaluatorDrainMs": 120000
+  },
+  "budget": {
+    "maxSubmissions": 4,
+    "maxCostUnits": 1000
+  },
+  "board": {
+    "enabled": false
+  },
+  "evaluator": {
+    "adapter": "mls-bench",
+    "version": 1,
+    "configSha256": "43d67a2c06aca707adf569274d2eff77666b0cedc044d8de49db2c71b744f363"
+  },
+  "selection": {
+    "direction": "maximize",
+    "tieBreak": ["earliestAccepted", "candidateSha256"]
+  }
+}

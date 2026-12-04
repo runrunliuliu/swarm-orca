@@ -23,8 +23,9 @@ SKILL = "swarm/skills/incident-triage/SKILL.md"
 CONTRACT = "swarm/skills/incident-triage/contract.example.json"
 PINNING_MODULE = "core.test_incident_triage_skill"
 GUARD_MODULE = "core.test_search_discipline_docs"
-# Root AGENTS.md is every agent's entry document and is scanned by the document guard.
-ROOT_ENTRY_DOCUMENT = "AGENTS.md"
+# Root-level files mapped by path policy: the entry document every agent loads, and the scanner
+# config the boundary test pins. Closed allowlist, not "any root file may be mapped".
+ROOT_PINNED_FILES = ("AGENTS.md", ".gitleaks.toml")
 
 
 class NestedPackageTests(unittest.TestCase):
@@ -65,11 +66,17 @@ class PathPolicyTests(unittest.TestCase):
         self.assertEqual(self.blast.path_policy_modules(CONTRACT), (PINNING_MODULE, GUARD_MODULE))
         self.assertEqual(self.blast.path_policy_modules("swarm/skills/other/SKILL.md"), ())
 
+    def test_the_scanner_config_maps_to_the_module_that_pins_it(self):
+        # Why: `.gitleaks.toml` lives at the repository root and is read by path, so without a row
+        # a diff that changes only the scanner config selected nothing at all.
+        self.assertEqual(self.blast.path_policy_modules(".gitleaks.toml"),
+                         ("core.test_public_repository_boundary",))
+
     def test_every_mapped_module_is_a_listed_module(self):
         # Why: a renamed test module would leave the mapping selecting nothing, which is the
         # "green while under-testing" hole this policy exists to close.
         for prefix, modules in self.blast.PATH_MAP.items():
-            self.assertTrue(prefix.startswith("swarm/") or prefix == ROOT_ENTRY_DOCUMENT, prefix)
+            self.assertTrue(prefix.startswith("swarm/") or prefix in ROOT_PINNED_FILES, prefix)
             for module in modules:
                 self.assertIn(module, self.radius.available,
                               f"{prefix} -> {module} is not a module --list prints")

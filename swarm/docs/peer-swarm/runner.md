@@ -7,6 +7,12 @@
 > teardown and archive logic; it is not a lifecycle acceptance result. Operational use needs the
 > separate authorization described in [peer-swarm-board.md](../design/peer-swarm-board.md) §6.
 
+The controlled pilot that runs on this Runner (issue #144, alias E1: N-member Board team vs
+best-of-N independent Workers) is pre-registered in
+[experiment-e1-prereg.md](experiment-e1-prereg.md). That record fixes the arms, the statistical
+unit and the analysis rule before any trial, and it authorizes no run either: unfilled
+placeholders, calibration, the isolation tier and the budget/deadline inputs stay blocking.
+
 Scope: `swarm/peer_swarm/` plus the two entries `swarm/peer_runner.py` (scheduler) and
 `swarm/peer_controller.py` (one per Run). The Runner consumes only the frozen native verbs
 (`orchestration.peer.v1` from #147, M0 §3's lifecycle table, N3's audited operator fallback); it adds
