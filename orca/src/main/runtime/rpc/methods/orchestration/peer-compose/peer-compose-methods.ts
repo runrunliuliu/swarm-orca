@@ -33,7 +33,7 @@ import {
   schedulerHandoffGap,
   sha256Text
 } from './peer-compose-policy'
-import { defaultPeerComposeDeps } from './peer-compose-defaults'
+import { defaultPeerComposeDeps, ensurePeerComposeTrialDirectory } from './peer-compose-defaults'
 
 /**
  * The five `orchestration.peer-compose.v1` methods (issue #168).
@@ -61,6 +61,11 @@ export type PeerComposeSeams = {
   deps?: (ctx: RpcContext) => PeerComposeResolveDeps
   /** Lets a test stand in for the frozen bridge instead of spawning a scheduler. */
   launch?: (params: unknown, ctx: RpcContext) => Promise<Awaited<ReturnType<typeof runPeerLaunch>>>
+  /** Directory preparation seam, so a test can refuse it without touching the filesystem. */
+  ensureDirectory?: (args: {
+    workingDir: string
+    workspaceRoot: string
+  }) => { ok: true } | { ok: false; reason: 'outside_workspace_root' | 'not_writable' }
 }
 
 export async function runPeerComposeOptions(
@@ -519,6 +524,31 @@ export async function runPeerComposeConfirm(
     },
     snapshotSha256
   })
+  // The bridge refuses a working directory that does not exist, and a review deliberately creates
+  // none. So the directory is prepared here — after the operation record and the snapshot — and its
+  // real path is checked again against the approved workspace root, because a symlink placed between
+  // review and confirm would otherwise redirect the write.
+  const preparedDirectory =
+    (seams.ensureDirectory ?? ensurePeerComposeTrialDirectory)({
+      workingDir: prepared.prepared.workingDir,
+      workspaceRoot: prepared.prepared.resolution.directories.workspaceRoot
+    })
+  if (!preparedDirectory.ok) {
+    return failOperation(db, operation.operationId, [
+      {
+        code:
+          preparedDirectory.reason === 'outside_workspace_root'
+            ? 'workspace_root_outside_policy'
+            : 'compose_failed',
+        field: 'workingDir',
+        message:
+          preparedDirectory.reason === 'outside_workspace_root'
+            ? 'The trial directory resolved outside the host-approved workspace root, so nothing was created or started.'
+            : 'The trial directory could not be created on this host, so nothing was started.',
+        detail: { reason: preparedDirectory.reason }
+      }
+    ])
+  }
   const launch = seams.launch ?? ((launchParams, launchCtx) => runPeerLaunch(launchParams, launchCtx))
   try {
     const result = await launch(
@@ -563,11 +593,18 @@ export async function runPeerComposeConfirm(
             code: recorded ? 'launch_recorded' : 'compose_failed',
             message: recorded
               ? `The native bridge refused with ${error.code}, and it had already recorded launch ${recorded.launchId} (state ${recorded.state}). That recorded state is what to check next; this operation did not start a second trial.`
-              : `The native bridge refused with ${error.code} before recording a launch. A snapshot for this revision may exist; if it does, treat the outcome as unverified rather than as "nothing happened".`,
+              : `The native bridge refused with ${error.code} before recording a launch.${
+                  nativeIssueSummary(error).length > 0
+                    ? ` It named: ${nativeIssueSummary(error).join('; ')}.`
+                    : ''
+                } A snapshot for this revision may exist; if it does, treat the outcome as unverified rather than as "nothing happened".`,
             detail: {
               nativeCode: error.code,
               recordedLaunchId: recorded?.launchId ?? null,
-              recordedLaunchState: recorded?.state ?? null
+              recordedLaunchState: recorded?.state ?? null,
+              // The bridge names the field it refused; carrying it through makes the panel
+              // actionable instead of repeating a code the user cannot act on.
+              nativeIssues: nativeIssueSummary(error)
             }
           }
         ]
@@ -785,6 +822,30 @@ function replayMessage(operation: PeerComposeOperationRecord): string {
  * What the Runs view needs to reopen this trial: the caller's own request at acceptance time.
  * The counts come from the plan the host froze, never from the caller's form fields.
  */
+/** The bridge's own field-level refusal reasons, bounded and human-readable. */
+function nativeIssueSummary(error: OrchestrationError): string[] {
+  const data = error.data
+  if (!data || typeof data !== 'object') {
+    return []
+  }
+  const issues = (data as { issues?: unknown }).issues
+  if (!Array.isArray(issues)) {
+    return []
+  }
+  return issues
+    .slice(0, 6)
+    .map((issue) => {
+      if (!issue || typeof issue !== 'object') {
+        return ''
+      }
+      const row = issue as { field?: unknown; message?: unknown }
+      return `${typeof row.field === 'string' ? row.field : 'plan'}: ${
+        typeof row.message === 'string' ? row.message : 'invalid'
+      }`
+    })
+    .filter((line) => line.length > 0)
+}
+
 function launchReceiptFields(args: {
   plan: {
     trialId: string

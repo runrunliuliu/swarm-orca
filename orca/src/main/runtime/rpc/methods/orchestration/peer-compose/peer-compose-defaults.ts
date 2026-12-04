@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { gitExecFileAsync } from '../../../../../git/command-runner/git-exec-file'
 import {
   readStartGrant,
@@ -89,4 +89,40 @@ export function defaultPeerComposeDeps(args: {
     resolveBaseSha: resolveGitCommitSha,
     grantState: (grantId) => readGrantState(args.db, grantId)
   }
+}
+
+/**
+ * Prepare the trial directory at confirm time — never at review time.
+ *
+ * The frozen bridge requires `workingDir` to exist before it writes anything, and the design says a
+ * review leaves no directory behind. So the create happens here, after the snapshot and the
+ * operation record, and it is verified again against the approved workspace root: a symlink placed
+ * between review and confirm would otherwise let the write land outside the root the host approved.
+ */
+export function ensurePeerComposeTrialDirectory(args: {
+  workingDir: string
+  workspaceRoot: string
+}): { ok: true } | { ok: false; reason: 'outside_workspace_root' | 'not_writable' } {
+  const fs = defaultPeerComposeFsFacts()
+  try {
+    mkdirSync(args.workingDir, { recursive: true, mode: 0o700 })
+  } catch {
+    return { ok: false, reason: 'not_writable' }
+  }
+  let resolved: string
+  let root: string
+  try {
+    resolved = fs.realpath(args.workingDir)
+    root = fs.realpath(args.workspaceRoot)
+  } catch {
+    return { ok: false, reason: 'not_writable' }
+  }
+  const prefix = root.endsWith('/') ? root : `${root}/`
+  if (resolved !== root && !resolved.startsWith(prefix)) {
+    return { ok: false, reason: 'outside_workspace_root' }
+  }
+  if (!fs.isWritable(resolved)) {
+    return { ok: false, reason: 'not_writable' }
+  }
+  return { ok: true }
 }

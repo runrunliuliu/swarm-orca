@@ -34,6 +34,12 @@ peer_review_tokens      token PK, draft_id, revision, snapshot_sha256, expires_a
 - **为什么在主机 DB**：草稿引用的 repo、workspaceRoot、grant、archiveRoot 都只在执行主机成立；
   桌面 settings 可能是另一台机器。旧 `settings.peerLaunchProfile` 保留为显式导入来源，不再承载
   任务数据。
+- **目录在确认时创建**：review 不建目录；confirm 在落操作记录与快照之后 `mkdir -p` 工作目录，并再次用
+  realpath 校验仍在批准的 workspaceRoot 内（审阅到确认之间被插入符号链接 → `workspace_root_outside_policy`，
+  不创建、不启动）。冻结 bridge 要求 workingDir 已存在，这是确认阶段唯一的目录副作用。
+- **启动回执**：completed 结果在 operation 的 `result_json` 里带 Runs 视图所需回执字段
+  （trialId、人数/Runs/worktrees、workerLimit、Board、evaluator、acceptedAt、preset）；`peerComposeResult`
+  重放时同样可读。composer 成功后用既有 `upsertPeerLaunchReceipt` 写入 settings，Runs 才能重新打开该 trial。
 - **操作幂等与恢复**：`claimPeerComposeOperation` 在一个 `BEGIN IMMEDIATE` 里决定并写行：
   - 同一 `operationId` 的 draft/revision/payload 不同 → `peer_compose_operation_conflict`（不当作回执）；
   - 该 revision 已有 `completed` → 采纳并重放，不再启动；

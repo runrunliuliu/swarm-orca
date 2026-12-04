@@ -1217,6 +1217,62 @@ describe('peer compose', () => {
     expect(launches).toHaveLength(0)
   })
 
+  it('prepares the trial directory at confirm, and only then', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    // A review leaves no directory behind: the bridge requires one to exist, but creating it before
+    // the confirmation would be an execution side effect on a read-only screen.
+    expect(existsSync(reviewed.review.directories.trialDir)).toBe(false)
+    await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-directory'
+      },
+      ctx,
+      seams
+    )
+    expect(existsSync(reviewed.review.directories.trialDir)).toBe(true)
+  })
+
+  it('refuses a trial directory that escapes the workspace root at confirm time', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    const blocked = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-escape'
+      },
+      ctx,
+      {
+        ...seams,
+        ensureDirectory: () => ({ ok: false, reason: 'outside_workspace_root' })
+      }
+    )) as { state: string; gaps: PeerComposeGap[] }
+    expect(blocked.state).toBe('failed')
+    expect(gapsOf(blocked)).toContain('workspace_root_outside_policy')
+    expect(launches).toHaveLength(0)
+  })
+
   it('never echoes a grant record path as an archive leaf it did not register', async () => {
     const saved = await save()
     const reviewed = (await runPeerDraftReview(
