@@ -105,6 +105,16 @@ class ArgvTest(unittest.TestCase):
         self.assertNotIn("--from", argv)
         self.assertEqual(argv[argv.index("--spec") + 1], "task")
 
+    def test_terminal_close_returns_the_stop_receipt_not_the_envelope(self):
+        # The scheduler's reclaim needs `ptyKilled`; reading it off `{close: {...}}` would report
+        # every successful close as an unproven stop and retry the teardown forever.
+        self.client = NativeClient(
+            "orca",
+            runner=lambda argv, timeout: (0, json.dumps({
+                "ok": True, "result": {"close": {"handle": "t-1", "ptyKilled": True}}}), ""))
+        receipt = self.client.terminal_close("t-1")
+        self.assertEqual(receipt, {"handle": "t-1", "ptyKilled": True})
+
     def test_run_create_is_granted_and_strict(self):
         self.client.run_create_granted(objective="o", grant="g-1")
         argv = self.calls[-1]

@@ -142,7 +142,11 @@ class NativeClient:
                           "--title", title, "--worktree", worktree])
 
     def terminal_close(self, terminal):
-        return self.call(["terminal", "close", "--terminal", terminal])
+        result = self.call(["terminal", "close", "--terminal", terminal])
+        # The CLI wraps the stop receipt under `close`; callers reason about the verdict
+        # (`ptyKilled`), so hand them the receipt and not the envelope key.
+        wrapped = (result or {}).get("close")
+        return wrapped if isinstance(wrapped, dict) else result
 
     # -- owner lifecycle (controller only) -------------------------------------------------
 
@@ -151,9 +155,11 @@ class NativeClient:
                           "--strict-coordinator", "--grant", grant])
 
     def worker_start(self, *, prompt, worktree, agent, run, member, title):
+        # `--comment` is a creation flag: the native CLI refuses it for an existing workspace, which is
+        # what a peer trial always targets (the runner provisions the worktree before dispatching).
         return self.call(["orchestration", "worker-start", "--spec", prompt,
                           "--worktree", worktree, "--agent", agent, "--run", run,
-                          "--task-title", title, "--comment", member])
+                          "--task-title", title])
 
     def worker_stop(self, dispatch):
         return self.call(["orchestration", "worker-stop", "--dispatch", dispatch])
