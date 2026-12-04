@@ -7,6 +7,7 @@ import {
 } from '../../../../orchestration/start-grant-policy'
 import type { OrchestrationDb } from '../../../../orchestration/db'
 import type { PeerComposeGrantState, PeerComposeResolveDeps } from './peer-compose-resolve'
+import { isNested, resolveRealPath } from './peer-compose-resolve'
 
 /**
  * The production half of the compose resolver: filesystem facts, one `git rev-parse` and the grant
@@ -104,21 +105,31 @@ export function ensurePeerComposeTrialDirectory(args: {
   workspaceRoot: string
 }): { ok: true } | { ok: false; reason: 'outside_workspace_root' | 'not_writable' } {
   const fs = defaultPeerComposeFsFacts()
+  // Check containment *before* creating anything: a symlink planted between review and confirm
+  // must not cause even an empty directory outside the approved root. `resolveRealPath` resolves
+  // the nearest existing ancestor, so this works while the leaf (and possibly the root) is absent.
+  const root = resolveRealPath(args.workspaceRoot, fs)
+  const projected = resolveRealPath(args.workingDir, fs)
+  if (projected !== root && !isNested(root, projected)) {
+    return { ok: false, reason: 'outside_workspace_root' }
+  }
   try {
     mkdirSync(args.workingDir, { recursive: true, mode: 0o700 })
   } catch {
     return { ok: false, reason: 'not_writable' }
   }
   let resolved: string
-  let root: string
+  let realRoot: string
   try {
     resolved = fs.realpath(args.workingDir)
-    root = fs.realpath(args.workspaceRoot)
+    realRoot = fs.realpath(args.workspaceRoot)
   } catch {
     return { ok: false, reason: 'not_writable' }
   }
-  const prefix = root.endsWith('/') ? root : `${root}/`
-  if (resolved !== root && !resolved.startsWith(prefix)) {
+  // Re-check the real path after creation: the pre-create check resolved a possibly-missing tail,
+  // and a symlink could have appeared in it between the two calls. `isNested` follows the host
+  // separator, so a Windows execution host is not refused as "outside" for using backslashes.
+  if (resolved !== realRoot && !isNested(realRoot, resolved)) {
     return { ok: false, reason: 'outside_workspace_root' }
   }
   if (!fs.isWritable(resolved)) {

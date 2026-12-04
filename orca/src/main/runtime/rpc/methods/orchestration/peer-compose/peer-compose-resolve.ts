@@ -670,7 +670,7 @@ function parseJson(content: string): unknown {
 }
 
 /** `readlink -f` semantics for a path whose tail may not exist yet. */
-function resolveRealPath(value: string, fs: PeerComposeFsFacts): string {
+export function resolveRealPath(value: string, fs: PeerComposeFsFacts): string {
   const absolute = resolve(value)
   let probe = absolute
   const suffix: string[] = []
@@ -689,7 +689,8 @@ function resolveRealPath(value: string, fs: PeerComposeFsFacts): string {
   }
 }
 
-function isNested(parent: string, child: string): boolean {
+/** Containment that follows the host's separator, so a Windows path is not refused as "outside". */
+export function isNested(parent: string, child: string): boolean {
   const prefix = parent.endsWith(sep) ? parent : `${parent}${sep}`
   return child.startsWith(prefix)
 }
