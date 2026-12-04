@@ -287,7 +287,8 @@ describe('composer Peer mode: review screen', () => {
             launchId: 'peertrial_abc123',
             planSha256: 'e'.repeat(64),
             trialDir: resolution.directories.trialDir,
-            archiveRoot: '/srv/archive'
+            archiveRoot: '/srv/archive',
+            receipt: null
           },
           snapshotSha256: 'f'.repeat(64),
           gaps: [],

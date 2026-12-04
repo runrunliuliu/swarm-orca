@@ -284,7 +284,7 @@ describe('usePeerCompose', () => {
     )
     expect(mocks.setActiveView).toHaveBeenCalledWith('runs')
     // The Runs view reopens the trial from this acceptance record, not from a status cache.
-    const saved = mocks.updateSettings.mock.calls[0]?.[0] as {
+    const saved = (mocks.updateSettings.mock.calls[0] as unknown[] | undefined)?.[0] as {
       peerLaunchReceipts?: { launchId: string; trialId: string; peers: number }[]
     }
     expect(saved.peerLaunchReceipts?.[0]).toMatchObject({

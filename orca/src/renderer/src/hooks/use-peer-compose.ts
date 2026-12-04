@@ -237,8 +237,6 @@ export function usePeerCompose(args: {
     () => presets.find((entry) => entry.presetId === presetId) ?? presets[0] ?? null,
     [presetId, presets]
   )
-  const repos = options?.policy?.repos ?? []
-
   const refreshDrafts = React.useCallback(async (): Promise<void> => {
     const startedAt = generation.current
     try {

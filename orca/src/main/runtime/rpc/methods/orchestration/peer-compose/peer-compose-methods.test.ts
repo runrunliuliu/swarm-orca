@@ -173,7 +173,7 @@ function fixture(options: { inputSchema?: number; scaffold?: boolean } = {}): Fi
   }
 }
 
-function deps(fx: Fixture, overrides: Partial<PeerComposeResolveDeps> = {}): PeerComposeResolveDeps {
+function deps(_fx: Fixture, overrides: Partial<PeerComposeResolveDeps> = {}): PeerComposeResolveDeps {
   return {
     now: () => Date.now(),
     readFile: (path) => readFileSync(path, 'utf8'),
@@ -282,8 +282,9 @@ describe('peer compose', () => {
     return { draftId: result.draft.draftId, revision: result.draft.revision }
   }
 
-  function gapsOf(result: { gaps?: PeerComposeGap[] }): string[] {
-    return (result.gaps ?? []).map((gap) => gap.code)
+  function gapsOf(result: { gaps?: PeerComposeGap[] } | PeerComposeReviewResult): string[] {
+    const gaps = 'gaps' in result ? (result.gaps ?? []) : []
+    return gaps.map((gap) => gap.code)
   }
 
   async function refusalCode(run: () => Promise<unknown>): Promise<string> {
@@ -927,7 +928,7 @@ describe('peer compose', () => {
     if (first.outcome !== 'reviewed') {
       throw new Error('expected a reviewed draft')
     }
-    let releaseLaunch: (() => void) | null = null
+    const gate = { release: null as (() => void) | null }
     // A handler that reached the bridge and then hung: the bridge row exists, the operation does
     // not complete. This is the "slow handler", not a dead one.
     seams = {
@@ -949,7 +950,7 @@ describe('peer compose', () => {
           authorizationRefs: []
         })
         await new Promise<void>((resolve) => {
-          releaseLaunch = resolve
+          gate.release = resolve
         })
         return {
           schemaVersion: 1,
@@ -1004,7 +1005,7 @@ describe('peer compose', () => {
     expect(second.state).toBe('completed')
     expect(second.launch?.launchId).toMatch(/^peertrial_/)
     expect(second.verification).toBe('launch_recorded')
-    releaseLaunch?.()
+    gate.release?.()
     await inFlight
   })
 

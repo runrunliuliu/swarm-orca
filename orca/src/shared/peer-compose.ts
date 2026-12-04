@@ -68,6 +68,16 @@ export const PEER_COMPOSE_GAP_CODES = [
   'review_token_expired',
   'review_stale',
   'operation_conflict',
+  /**
+   * A confirmation refused after the bridge had already recorded a launch. The gap says a trial may
+   * exist so the caller checks the recorded row instead of concluding nothing started.
+   */
+  'launch_recorded',
+  /**
+   * An earlier attempt may have launched something, but the host has no row to prove it. It is a
+   * gap rather than "nothing started": the difference is exactly what the caller must not guess.
+   */
+  'launch_state_unknown',
   'compose_failed'
 ] as const
 

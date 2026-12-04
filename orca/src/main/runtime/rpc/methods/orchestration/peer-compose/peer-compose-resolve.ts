@@ -400,7 +400,7 @@ function matchGrants(args: {
   nowMs: number
   deps: PeerComposeResolveDeps
 }): MatchedGrant[] {
-  const { add, body, repo, policy, taskSha256, nowMs, deps } = args
+  const { add, body, repo, policy, nowMs, deps } = args
   const objectiveHash = hashCanonical(body.prompt)
   const rejected: PeerComposeGap[] = []
   const usable: { grantId: string; ref: PeerTrialRef; maxWorkers: number }[] = []

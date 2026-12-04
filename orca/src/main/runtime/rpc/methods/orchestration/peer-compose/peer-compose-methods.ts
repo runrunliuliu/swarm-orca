@@ -21,12 +21,12 @@ import type {
 import type { OrchestrationDb } from '../../../../orchestration/db'
 import { PEER_TRIAL_SCHEMA_VERSION } from '../../../../../../shared/peer-trial'
 import { peerTrialPromptSha256 } from '../../../../../../shared/peer-trial-plan-hash'
-import { assertPeerEnvelope, parsePeerBody, peerRefusal } from '../peer/peer-refusal'
+import { assertPeerEnvelope, parsePeerBody } from '../peer/peer-refusal'
 import { assertPeerControllerRoleAvailable } from '../peer/peer-runtime-support'
 import { PeerBridgeRawParams } from '../../../../../../shared/rpc-contract/orchestration-peer-params'
 import { runPeerLaunch } from '../peer/peer-launch-method'
 import type { PeerComposePrepared, PeerComposeResolveDeps } from './peer-compose-resolve'
-import { preparePeerCompose, reviewDigestOf } from './peer-compose-resolve'
+import { preparePeerCompose } from './peer-compose-resolve'
 import {
   loadPeerComposeHostPolicy,
   peerComposeRefusal,
@@ -70,7 +70,7 @@ export type PeerComposeSeams = {
 
 export async function runPeerComposeOptions(
   params: unknown,
-  ctx: RpcContext,
+  _ctx: RpcContext,
   seams: PeerComposeSeams = {}
 ): Promise<unknown> {
   assertPeerEnvelope(params, OPTIONS_KEYS)
@@ -123,7 +123,7 @@ export async function runPeerComposeOptions(
 export async function runPeerDraftSave(
   params: unknown,
   ctx: RpcContext,
-  seams: PeerComposeSeams = {}
+  _seams: PeerComposeSeams = {}
 ): Promise<unknown> {
   const envelope = assertPeerEnvelope(params, DRAFT_SAVE_KEYS)
   const draft = parsePeerBody(
@@ -139,7 +139,12 @@ export async function runPeerDraftSave(
       field: 'draftId'
     })
   }
-  if (expectedRevision !== null && (!Number.isInteger(expectedRevision) || expectedRevision < 1)) {
+  if (
+    expectedRevision !== null &&
+    (typeof expectedRevision !== 'number' ||
+      !Number.isInteger(expectedRevision) ||
+      expectedRevision < 1)
+  ) {
     peerComposeRefusal(
       'peer_compose_draft_invalid',
       'expectedRevision must be a positive integer or null.',
@@ -312,8 +317,7 @@ export async function runPeerComposeConfirm(
     operationId,
     draftId,
     revision,
-    payloadSha256,
-    now
+    payloadSha256
   })
   switch (claim.kind) {
     case 'conflict':
@@ -971,36 +975,36 @@ export const ORCHESTRATION_PEER_COMPOSE_METHODS = [
   defineMethod({
     name: 'orchestration.peerComposeOptions',
     params: PeerBridgeRawParams,
-    handler: (params: PeerBridgeRawParams, ctx: RpcContext) => runPeerComposeOptions(params, ctx)
+    handler: (params, ctx) => runPeerComposeOptions(params, ctx)
   }),
   defineMethod({
     name: 'orchestration.peerDraftList',
     params: PeerBridgeRawParams,
-    handler: (params: PeerBridgeRawParams, ctx: RpcContext) => runPeerDraftList(params, ctx)
+    handler: (params, ctx) => runPeerDraftList(params, ctx)
   }),
   defineMethod({
     name: 'orchestration.peerDraftRead',
     params: PeerBridgeRawParams,
-    handler: (params: PeerBridgeRawParams, ctx: RpcContext) => runPeerDraftRead(params, ctx)
+    handler: (params, ctx) => runPeerDraftRead(params, ctx)
   }),
   defineMethod({
     name: 'orchestration.peerDraftSave',
     params: PeerBridgeRawParams,
-    handler: (params: PeerBridgeRawParams, ctx: RpcContext) => runPeerDraftSave(params, ctx)
+    handler: (params, ctx) => runPeerDraftSave(params, ctx)
   }),
   defineMethod({
     name: 'orchestration.peerDraftReview',
     params: PeerBridgeRawParams,
-    handler: (params: PeerBridgeRawParams, ctx: RpcContext) => runPeerDraftReview(params, ctx)
+    handler: (params, ctx) => runPeerDraftReview(params, ctx)
   }),
   defineMethod({
     name: 'orchestration.peerComposeConfirm',
     params: PeerBridgeRawParams,
-    handler: (params: PeerBridgeRawParams, ctx: RpcContext) => runPeerComposeConfirm(params, ctx)
+    handler: (params, ctx) => runPeerComposeConfirm(params, ctx)
   }),
   defineMethod({
     name: 'orchestration.peerComposeResult',
     params: PeerBridgeRawParams,
-    handler: (params: PeerBridgeRawParams, ctx: RpcContext) => runPeerComposeResult(params, ctx)
+    handler: (params, ctx) => runPeerComposeResult(params, ctx)
   })
 ]

@@ -4,7 +4,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type * as PeerComposeClient from '@/lib/peer-compose-client'
-import type { PeerComposeOptionsResult } from '../../../../shared/peer-compose'
+import type { PeerComposeOptionsResult } from '../../../shared/peer-compose'
 
 /**
  * The modal's Peer gate (issue #168): the first click must be able to ask for a review, and only a
@@ -349,7 +349,7 @@ describe('modal Peer gate', () => {
   it('can ask for the first review: no review yet does not disable the primary action', async () => {
     arrange()
     const container = render()
-    const { primary, prompt } = await enterPeerMode(container)
+    const { prompt } = await enterPeerMode(container)
     await typePrompt(prompt, 'Optimise the parser.')
     await vi.waitFor(() =>
       expect(container.querySelector('[data-primary]')?.hasAttribute('disabled')).toBe(false)
@@ -370,7 +370,7 @@ describe('modal Peer gate', () => {
   it('does not submit a second review while one is open', async () => {
     arrange()
     const container = render()
-    const { primary, prompt } = await enterPeerMode(container)
+    const { prompt } = await enterPeerMode(container)
     await typePrompt(prompt, 'Optimise the parser.')
     await vi.waitFor(() =>
       expect(container.querySelector('[data-primary]')?.hasAttribute('disabled')).toBe(false)
@@ -414,7 +414,7 @@ describe('modal Peer gate', () => {
       verification: 'launch_recorded'
     })
     const container = render()
-    const { primary, prompt } = await enterPeerMode(container)
+    const { prompt } = await enterPeerMode(container)
     await typePrompt(prompt, 'Optimise the parser.')
     await vi.waitFor(() =>
       expect(container.querySelector('[data-primary]')?.hasAttribute('disabled')).toBe(false)
@@ -443,7 +443,7 @@ describe('modal Peer gate', () => {
       verification: 'no_launch_recorded'
     })
     const container = render()
-    const { primary, prompt } = await enterPeerMode(container)
+    const { prompt } = await enterPeerMode(container)
     await typePrompt(prompt, 'Optimise the parser.')
     await vi.waitFor(() =>
       expect(container.querySelector('[data-primary]')?.hasAttribute('disabled')).toBe(false)
