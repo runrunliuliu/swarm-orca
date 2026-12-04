@@ -242,6 +242,8 @@ function launched(files: Fixture, userDataPath: string | null) {
     launchId: 'peertrial_locator',
     workingDir: join(files.stateDir, '..'),
     planPath: files.planPath,
+    planSha256: 'f'.repeat(64),
+    archiveRoot: join(files.root, 'archive'),
     policy: policy(files, files.driverPath),
     seams: { resolveUserDataPath: () => userDataPath }
   })
