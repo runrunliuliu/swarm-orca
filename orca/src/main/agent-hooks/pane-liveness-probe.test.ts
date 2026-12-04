@@ -28,12 +28,24 @@ describe('resolvePaneLiveness', () => {
 
   // Why not live: the persisted layout is history. It can name a pane the renderer has not
   // reattached yet OR one whose process died while Orca was down, and this issue is precisely that
-  // a self-consistent historical identity can still be a dead pane.
-  it('treats a pane whose tab is only in the session as unknown, never live', () => {
+  // a self-consistent historical identity can still be a dead pane. Accepted, but visibly so.
+  it('reports a session tab with no live PTY as unconfirmed, never live', () => {
     expect(
       resolvePaneLiveness({
         paneKey: PANE,
         getLivePane: () => null,
+        hasPersistedTab: () => true
+      })
+    ).toEqual({ presence: 'unconfirmed', reason: 'tab_without_live_pty' })
+  })
+
+  // Why the startup window and a dead pane must not read the same: with no runtime there is nothing
+  // to ask yet, so the answer is silent doubt instead of a claim about the pane.
+  it('stays silently unknown while this process has no runtime to ask', () => {
+    expect(
+      resolvePaneLiveness({
+        paneKey: PANE,
+        getLivePane: () => undefined,
         hasPersistedTab: () => true
       })
     ).toEqual({ presence: 'unknown' })

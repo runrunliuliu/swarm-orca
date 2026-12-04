@@ -12,6 +12,10 @@ export type AgentHookPaneLiveness =
       worktreeId?: string
     }
   | { presence: 'absent' }
+  /** A tab this Orca has, with no live PTY behind it: restored but not reattached yet, or a pane
+   *  whose process died while Orca was down. Not proof either way, so the event still lands —
+   *  visibly, which is the difference from plain `unknown`. */
+  | { presence: 'unconfirmed'; reason: 'tab_without_live_pty' }
   | { presence: 'unknown' }
 
 export type AgentHookPaneLivenessProbe = (paneKey: string) => AgentHookPaneLiveness
@@ -45,7 +49,7 @@ export function judgeAgentHookPaneIdentity(args: {
   launchToken?: string | null
   worktreeId?: string | null
 }): AgentHookIdentityRejection | null {
-  if (args.liveness.presence === 'unknown') {
+  if (args.liveness.presence === 'unknown' || args.liveness.presence === 'unconfirmed') {
     return null
   }
   const claimedToken = args.launchToken?.trim() ?? ''

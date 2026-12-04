@@ -4,6 +4,7 @@ import {
   type AgentHookPaneLiveness
 } from '../../../shared/agent-hook-pane-identity'
 import { track } from '../../telemetry/client'
+import { UNCONFIRMED_PANE_IDENTITY_WARN_MAX } from './server-constants'
 import { normalizeHookPayload } from '../../../shared/agent-hook-listener'
 import { isAgentHookSource, type AgentHookSource } from '../../../shared/agent-hook-relay'
 import { isOpenCodeSharedServerPost } from '../../../shared/agent-hook-listener/opencode-session-registry'
@@ -92,12 +93,40 @@ export abstract class AgentHookServerIngestNormalization extends AgentHookServer
       launchToken: event.launchToken,
       worktreeId: event.worktreeId
     })
+    if (liveness.presence === 'unconfirmed') {
+      this.reportUnconfirmedPaneIdentity(event.paneKey, source)
+    }
     if (!rejection) {
       return false
     }
     track('agent_hook_identity_rejected', { reason: rejection })
     console.warn(`[agent-hooks] dropped ${source} hook for ${event.paneKey}: ${rejection}`)
     return true
+  }
+
+  /**
+   * Say out loud that a row is backed by a session tab and no live PTY.
+   *
+   * The event is still accepted — the pane may simply not be reattached yet — but a restored tab
+   * whose process is gone used to be indistinguishable from that startup window. One count and one
+   * log line per pane keep the difference visible without a grace-period state machine.
+   */
+  protected reportUnconfirmedPaneIdentity(paneKey: string, source: string): void {
+    track('agent_hook_identity_unconfirmed', { reason: 'tab_without_live_pty' })
+    if (this.unconfirmedPaneIdentityWarned.has(paneKey)) {
+      return
+    }
+    this.unconfirmedPaneIdentityWarned.add(paneKey)
+    while (this.unconfirmedPaneIdentityWarned.size > UNCONFIRMED_PANE_IDENTITY_WARN_MAX) {
+      const oldest = this.unconfirmedPaneIdentityWarned.values().next().value
+      if (oldest === undefined) {
+        break
+      }
+      this.unconfirmedPaneIdentityWarned.delete(oldest)
+    }
+    console.warn(
+      `[agent-hooks] ${source} hook for ${paneKey} has a session tab but no live PTY; row kept unconfirmed`
+    )
   }
 
   // Spool records are durable replay evidence, not a live observation.

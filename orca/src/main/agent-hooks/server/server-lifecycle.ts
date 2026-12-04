@@ -228,6 +228,7 @@ export abstract class AgentHookServerLifecycle extends AgentHookServerRuntimeEnv
     this.closedAgentStatusTabIds.clear()
     this.closedAgentStatusPaneKeys.clear()
     this.restartedStatusLaunchTokenHashByPaneKey.clear()
+    this.unconfirmedPaneIdentityWarned.clear()
     this.retiredPaneFencesByKey.clear()
     this.connectionTimestampWatermarkById.clear()
     this.evidenceObservedAtByPaneKey.clear()

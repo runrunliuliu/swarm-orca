@@ -246,3 +246,9 @@ export const agentHookIdentityRejectedSchema = z
     reason: z.enum(['pane_absent', 'launch_token_mismatch', 'worktree_mismatch'])
   })
   .strict()
+
+// Why (#182): a row accepted for a pane that has a session tab but no live PTY. The pane may simply
+// not be reattached yet, so this is a count, not a claim; reason only, never the pane identity.
+export const agentHookIdentityUnconfirmedSchema = z
+  .object({ reason: z.enum(['tab_without_live_pty']) })
+  .strict()

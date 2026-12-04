@@ -120,6 +120,28 @@ describe('agent hook pane identity guard', () => {
     }
   })
 
+  // Why visible: a session tab with no live PTY is either a pane about to be reattached or one whose
+  // process is gone. The row stays, but the count/log line is what stops it being silent (#182).
+  it('keeps the row and counts it when a session tab has no live PTY', async () => {
+    const server = new AgentHookServer()
+    server.setPaneLivenessProbe(() => ({
+      presence: 'unconfirmed',
+      reason: 'tab_without_live_pty'
+    }))
+    await server.start({ env: 'production' })
+    try {
+      await postHookEvent(server, promptBody(DEAD_PANE, LAUNCH_TOKEN))
+
+      expect(server.getStatusSnapshot()).toEqual([expect.objectContaining({ paneKey: DEAD_PANE })])
+      expect(trackMock).toHaveBeenCalledWith('agent_hook_identity_unconfirmed', {
+        reason: 'tab_without_live_pty'
+      })
+      expect(trackMock).not.toHaveBeenCalledWith('agent_hook_identity_rejected', expect.anything())
+    } finally {
+      server.stop()
+    }
+  })
+
   it('fails open when the runtime cannot answer', async () => {
     const server = new AgentHookServer()
     const probe = vi.fn((): AgentHookPaneLiveness => ({ presence: 'unknown' }))

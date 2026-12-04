@@ -56,6 +56,15 @@ describe('judgeAgentHookPaneIdentity', () => {
     expect(judgeAgentHookPaneIdentity({ liveness: LIVE })).toBeNull()
   })
 
+  it('never rejects an unconfirmed pane: a session tab with no live PTY still gets its row', () => {
+    expect(
+      judgeAgentHookPaneIdentity({
+        liveness: { presence: 'unconfirmed', reason: 'tab_without_live_pty' },
+        launchToken: 'some-token'
+      })
+    ).toBeNull()
+  })
+
   it('never rejects on doubt: an unknown pane or an unpaired token comparison', () => {
     expect(
       judgeAgentHookPaneIdentity({ liveness: UNKNOWN, launchToken: 'frozen-launch-token' })

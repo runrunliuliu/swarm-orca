@@ -128,6 +128,8 @@ export abstract class AgentHookServerState {
   protected hydratedLaunchTokenHashByPaneKey = new Map<string, string>()
   /** Main's live-pane knowledge; absent when this process hosts no pane registry (relay, tests). */
   protected paneLivenessProbe: AgentHookPaneLivenessProbe | null = null
+  /** Panes already reported as unconfirmed, so the log says it once instead of per hook event. */
+  protected unconfirmedPaneIdentityWarned = new Set<string>()
   protected persistedAuthorityCommitmentsByPaneKey = new Map<string, AgentHookAuthorityEvidence>()
   protected revokedHydratedAuthorityCommitments = new WeakSet<AgentHookAuthorityEvidence>()
   protected currentAuthorityObservations = new Map<string, AgentHookAuthorityEvidence>()

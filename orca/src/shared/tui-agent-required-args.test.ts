@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { buildAgentStartupPlan } from './tui-agent-startup'
 import { tokenizeStartupCommand } from './tui-agent-startup-shell'
 import { resolveTuiAgentLaunchArgs } from './tui-agent-launch-defaults'
+import { withRequiredArgsOnDefaultLaunchLine } from './tui-agent-launch-command'
 import type { TuiAgent } from './tui-agent'
 
 function launchTokens(args: {
@@ -56,10 +57,71 @@ describe('Trae launch line keeps its session identity local (#182)', () => {
     ).toEqual(['traecli', '--no-daemon', '--yolo'])
   })
 
+  // Why: after the option terminator the same word is a positional prompt, not a flag. Counting it
+  // as supplied would drop the only thing keeping the shared daemon out of this launch.
+  it('still adds the flag when the terminator makes that word positional', () => {
+    expect(launchTokens({ agent: 'trae', agentDefaultArgs: { trae: '-- --no-daemon' } })).toEqual([
+      'traecli',
+      '--no-daemon',
+      '--',
+      '--no-daemon'
+    ])
+  })
+
   it('leaves an explicit command override untouched', () => {
     expect(
       launchTokens({ agent: 'trae', cmdOverrides: { trae: 'traecli' }, agentArgs: null })
     ).toEqual(['traecli'])
+  })
+
+  // Why the captured line matters: a cold restore can relaunch a command captured before this fix,
+  // so the flag has to be added there too — but only when the line is still Trae's own launch line.
+  it('repairs an older captured default launch line', () => {
+    expect(
+      withRequiredArgsOnDefaultLaunchLine({
+        agent: 'trae',
+        command: 'traecli --yolo',
+        platform: 'linux',
+        shell: 'posix'
+      })
+    ).toBe('traecli --no-daemon --yolo')
+  })
+
+  it('inserts before an option terminator in a captured line', () => {
+    expect(
+      withRequiredArgsOnDefaultLaunchLine({
+        agent: 'trae',
+        command: 'traecli --yolo -- --no-daemon',
+        platform: 'linux',
+        shell: 'posix'
+      })
+    ).toBe('traecli --yolo --no-daemon -- --no-daemon')
+  })
+
+  it('leaves a user wrapper command untouched', () => {
+    expect(
+      withRequiredArgsOnDefaultLaunchLine({
+        agent: 'trae',
+        command: '/opt/bin/trae-wrapper --yolo',
+        platform: 'linux',
+        shell: 'posix'
+      })
+    ).toBe('/opt/bin/trae-wrapper --yolo')
+  })
+
+  // The reachable Trae relaunch path: a sleeping/finished pane is relaunched from this plan, so the
+  // captured launch config has to carry the flag into the next start.
+  it('stores the flag in the launch config a relaunch reuses', () => {
+    const plan = buildAgentStartupPlan({
+      agent: 'trae',
+      prompt: '',
+      cmdOverrides: {},
+      platform: 'linux',
+      allowEmptyPromptLaunch: true,
+      agentArgs: '-yolo'
+    })
+    const captured = tokenizeStartupCommand(plan?.launchConfig.agentCommand ?? '', 'posix')
+    expect(captured.ok && captured.tokens).toEqual(['traecli', '--no-daemon', '-yolo'])
   })
 
   it('does not add arguments to agents that declare none', () => {
