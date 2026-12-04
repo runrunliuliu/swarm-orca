@@ -293,12 +293,17 @@ describe('supervised peer trial launch (native)', () => {
   )
 
   pythonIt(
-    'reports the usage refusal the real Runner entry prints',
+    'reports the usage refusal the real Runner entry prints without echoing its argument',
     async () => {
       expect(existsSync(PEER_RUNNER)).toBe(true)
-      // An argument vector the deployment policy gets wrong: argparse would have exited 2 with plain
-      // stderr text, which is a refusal the bridge can neither classify nor report.
-      const h = harness(SCHEDULER_SCRIPT, [PYTHON!, PEER_RUNNER, '--not-a-flag'])
+      // An argument vector the deployment policy gets wrong, carrying a value that must not travel:
+      // argparse would have exited 2 with plain stderr text quoting it verbatim.
+      const h = harness(SCHEDULER_SCRIPT, [
+        PYTHON!,
+        PEER_RUNNER,
+        '--api-key',
+        'FAKE_DIAGNOSTIC_SECRET'
+      ])
       const launched = resultOf(
         await h.dispatcher.dispatch(orchestrationRequest('orchestration.peerLaunch', h.request))
       ) as unknown as PeerTrialLaunchResult
@@ -318,20 +323,30 @@ describe('supervised peer trial launch (native)', () => {
       )
       const refusal = status.gaps.find((gap) => gap.code === 'scheduler_refused')
       expect(refusal?.detail).toContain('peer_argv_invalid')
-      expect(refusal?.detail).toContain('--not-a-flag')
+      // The enumerated reason crosses over; the offending argument vector does not.
+      expect(refusal?.detail).toContain('reason=unexpected_argument')
+      expect(JSON.stringify(status)).not.toContain('FAKE_DIAGNOSTIC_SECRET')
+      expect(JSON.stringify(status)).not.toContain('--api-key')
       expect(status.state).toBe('unknown')
       // Why the journal gap is still reported: an argv refusal happens before any effect, so the
       // trial stays unknown — the refusal explains the exit, it does not stand in for a state.
       expect(status.gaps.map((gap) => gap.code)).toContain('runner_journal_unavailable')
 
-      // Both streams carried the same single structured line; no bare argparse text ended up in
-      // the log, which is what the reader refuses to treat as an authority.
+      // The local log is the other half of the boundary: both streams carried the same structured
+      // line, and that line still quotes what the parser saw, which is what an operator needs when
+      // the RPC response deliberately does not.
       const lines = readFileSync(join(h.stateDir, 'scheduler.log'), 'utf8')
         .split('\n')
         .filter((line) => line.trim().length > 0)
       expect(lines).toHaveLength(2)
-      expect(JSON.parse(lines[0]!)).toMatchObject({ ok: false, error: 'peer_argv_invalid' })
       expect(lines[1]).toBe(lines[0])
+      const logged = JSON.parse(lines[0]!) as Record<string, unknown>
+      expect(logged).toMatchObject({
+        ok: false,
+        error: 'peer_argv_invalid',
+        details: { reason: 'unexpected_argument' }
+      })
+      expect(String(logged.diagnostic)).toContain('FAKE_DIAGNOSTIC_SECRET')
     },
     30_000
   )

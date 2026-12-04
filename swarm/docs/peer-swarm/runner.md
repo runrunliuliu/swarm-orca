@@ -66,10 +66,18 @@ diagnostic — the trial state stays the journal's answer.
 A refused argument vector is a refusal too: a policy `args` entry the entry does not accept, or a
 missing frozen flag, is reported as `peer_argv_invalid` on both streams with exit status `2` (what
 argparse itself would use) instead of its unclassified usage text. `--help` stays an ordinary exit
-`0` printed to stdout and is never reported as a failure. Because the gap travels over RPC, the
-bridge bounds what it reads back — 300 characters total, 120 per value — drops credential-shaped
-detail fields and replaces absolute host paths with `<path>`; only a code-shaped `error` string
-counts as a refusal, so arbitrary log text is never projected as one.
+`0` printed to stdout and is never reported as a failure. A plan document that is not JSON or not
+UTF-8 is likewise a refusal (`peer_plan_invalid`, `field=planFile`, `reason=not_json`/`not_utf8`)
+rather than a traceback; only those two expected parse failures are converted, so a defect in the
+Runner still crashes instead of being blamed on the input.
+
+The log and the response are different audiences. `scheduler.log` is local (`0600`) and keeps the
+Runner's own message under `diagnostic`, including whatever it quotes; the `scheduler_refused` gap
+across RPC carries only an enumerated code plus the fields `code`, `field`, `reason`, `state`,
+`stage`, `computed`, `memberId`, `slotId`, and only when the value is identifier-shaped (≤64
+characters, no spaces, no path). A bare string `details`, a free-text `reason` and any other field
+project nothing, and only a code-shaped `error` counts as a refusal — so an argument value such as
+`--api-key <value>` is diagnosable locally and never echoed to a `peerStatus` reader.
 
 ## 3. The plan and the grant reference
 

@@ -94,8 +94,41 @@ class RunnerEntryTest(unittest.TestCase):
     def test_an_unreadable_input_reaches_both_streams(self):
         code, out, err = self.run_capturing(self.argv(plan=str(self.work / "missing.json")))
         self.assertEqual(code, 1)
-        self.assertEqual(json.loads(out.strip())["error"], "peer_input_unreadable")
+        payload = json.loads(out.strip())
+        self.assertEqual(payload["error"], "peer_input_unreadable")
+        # The structured half is an enum; the OS message (which names a host path) is local only.
+        self.assertEqual(payload["details"], {"reason": "not_found"})
+        self.assertIn(str(self.work / "missing.json"), payload["diagnostic"])
         self.assertEqual(err.strip(), out.strip())
+
+    def test_a_malformed_plan_document_is_a_structured_refusal(self):
+        # Why: a JSONDecodeError used to escape as a traceback, leaving both structured streams
+        # empty and `peerStatus` at unknown. The input is at fault, so it is a refusal with a code.
+        self.plan.write_bytes(b"{broken")
+        code, out, err = self.run_capturing(self.argv())
+        self.assertEqual(code, 1)
+        payload = json.loads(out.strip())
+        self.assertEqual(payload["error"], "peer_plan_invalid")
+        self.assertEqual(payload["details"], {"field": "planFile", "reason": "not_json"})
+        self.assertEqual(err.strip(), out.strip())
+        self.assertFalse((self.work / ".peer-trial" / "journal.v1.jsonl").exists())
+
+    def test_an_invalid_utf8_plan_document_is_a_structured_refusal(self):
+        self.plan.write_bytes(b"{\"trialId\": \"\xff\xfe\"}")
+        code, out, err = self.run_capturing(self.argv())
+        self.assertEqual(code, 1)
+        payload = json.loads(out.strip())
+        self.assertEqual(payload["error"], "peer_plan_invalid")
+        self.assertEqual(payload["details"], {"field": "planFile", "reason": "not_utf8"})
+        self.assertEqual(err.strip(), out.strip())
+
+    def test_a_programming_error_is_not_swallowed_as_bad_input(self):
+        # Why: only the two expected decode/parse failures are refusals. A defect inside the Runner
+        # must keep crashing instead of being reported as the plan author's mistake.
+        from unittest import mock
+        with mock.patch.object(peer_runner.json, "loads", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                peer_runner.main(self.argv())
 
 
 class UsageRefusalTest(unittest.TestCase):
@@ -120,18 +153,34 @@ class UsageRefusalTest(unittest.TestCase):
         self.assertEqual(code, 2, "a usage error keeps argparse's exit status")
         payload = json.loads(out.strip())
         self.assertEqual(payload["error"], "peer_argv_invalid")
-        self.assertTrue(payload["details"]["reason"])
         self.assertEqual(err.strip(), out.strip())
         self.assertEqual(len(err.strip().splitlines()), 1)
         return payload
 
     def test_missing_required_arguments_are_a_structured_refusal(self):
         payload = self.assert_argv_refusal([])
-        self.assertIn("--launch-id", payload["details"]["reason"])
+        self.assertEqual(payload["details"], {"reason": "missing_required"})
+        self.assertIn("--launch-id", payload["diagnostic"])
 
     def test_an_unknown_argument_is_a_structured_refusal(self):
         payload = self.assert_argv_refusal([*self.REQUIRED, "--not-a-flag"])
-        self.assertIn("--not-a-flag", payload["details"]["reason"])
+        self.assertEqual(payload["details"], {"reason": "unexpected_argument"})
+        self.assertIn("--not-a-flag", payload["diagnostic"])
+
+    def test_an_argument_value_never_reaches_the_structured_half(self):
+        # Why: argparse quotes the whole vector, so echoing `details.reason` would hand an argument
+        # value (here a synthetic credential) to every `peerStatus` reader. The raw text is kept for
+        # the local 0600 log only.
+        payload = self.assert_argv_refusal(
+            [*self.REQUIRED, "--api-key", "FAKE_DIAGNOSTIC_SECRET"])
+        self.assertEqual(payload["details"], {"reason": "unexpected_argument"})
+        self.assertNotIn("FAKE_DIAGNOSTIC_SECRET", json.dumps(payload["details"]))
+        self.assertIn("FAKE_DIAGNOSTIC_SECRET", payload["diagnostic"])
+
+    def test_an_invalid_value_is_its_own_reason(self):
+        payload = self.assert_argv_refusal([*self.REQUIRED, "--poll-seconds", "not-a-number"])
+        self.assertEqual(payload["details"], {"reason": "invalid_value"})
+        self.assertNotIn("not-a-number", json.dumps(payload["details"]))
 
     def test_help_exits_zero_without_a_refusal(self):
         out, err = io.StringIO(), io.StringIO()

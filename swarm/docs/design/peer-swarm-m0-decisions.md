@@ -812,11 +812,15 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 - 子进程输出与运行期定位（issue #171）：scheduler 的 **stdout 与 stderr 都追加**到
   `<stateDir>/scheduler.log`，`peer_runner.py` 的致命拒绝把同一行 JSON 同时写 stdout 与 stderr，
   因此拒绝不再留下 0 字节日志。参数拒绝也是拒绝：策略 `args` 里多出的旗标或缺少的冻结旗标被
-  报为 `peer_argv_invalid`，退出码 `2`（argparse 本来的码），`--help` 仍是普通退出 `0` 且不算失败。
+  报为 `peer_argv_invalid`，退出码 `2`（argparse 本来的码），`--help` 仍是普通退出 `0` 且不算失败；
+  计划文档不是 JSON / 不是 UTF-8 也转成 `peer_plan_invalid`（`field=planFile`，`reason=not_json` /
+  `not_utf8`），只转这两种预期解析失败，Runner 自身的编程错误仍然崩掉而不是归咎于输入。
   `peerStatus` 读取该日志的有界尾部，最后一行是 code 形状的 `{"ok": false, "error": …}` 时
-  追加 `scheduler_refused` gap（日志只是诊断，试验状态仍只由 journal 决定）；写回响应前有界（300
-  字符、单值 120）并脱敏：凭据形状字段整条丢弃，消息内的绝对宿主路径替换为 `<path>`，任意文本
-  永不被当作状态。
+  追加 `scheduler_refused` gap（日志只是诊断，试验状态仍只由 journal 决定）。**日志与响应是两个受众**：
+  本地 `0600` 日志保留 Runner 原文（含它引用的参数值/宿主路径，放在 `diagnostic`），而跨 RPC 的部分只
+  有枚举 code 加白名单字段（`code`/`field`/`reason`/`state`/`stage`/`computed`/`memberId`/`slotId`），
+  且值必须是标识符形状（≤64 字符、无空格、无路径）；字符串 `details`、自由文本 `reason` 与其余字段一律
+  不投影，因此 `--api-key <value>` 这类参数值只可本地诊断，不会回传到 `peerStatus`。
   宿主启动 scheduler 时注入非凭据定位变量：`XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`ORCA_USER_DATA` 沿用
   宿主值，`ORCA_USER_DATA_PATH` 固定为宿主 `app.getPath('userData')`，所以自定义数据根的部署不再需要
   在私有策略里手工透传这两个变量；凭据形状的 env 名仍被拒绝。

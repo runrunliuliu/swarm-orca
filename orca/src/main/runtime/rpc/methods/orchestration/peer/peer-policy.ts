@@ -36,10 +36,9 @@ export const PeerSchedulerPolicyFileSchema = z
 /**
  * A credential-shaped environment name is refused rather than forwarded: the scheduler's authority
  * is the control-plane bearer file, and copying a provider key into it would create the second,
- * unaccounted credential path M0 §8.2 exists to prevent. Exported because the scheduler's own log,
- * read back into a status response, must drop the same shapes.
+ * unaccounted credential path M0 §8.2 exists to prevent.
  */
-export const CREDENTIAL_NAME = /(token|secret|key|password|passwd|bearer|credential|auth)/i
+const CREDENTIAL_NAME = /(token|secret|key|password|passwd|bearer|credential|auth)/i
 
 export type PeerPolicySeams = { readFile: (path: string) => string }
 

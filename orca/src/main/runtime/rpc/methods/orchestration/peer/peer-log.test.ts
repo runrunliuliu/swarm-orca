@@ -30,7 +30,7 @@ describe('scheduler log reading', () => {
     })
   })
 
-  it('folds structured details into one bounded line', () => {
+  it('folds the allowlisted structured details into one bounded line', () => {
     const stateDir = stateDirWithLog(
       `${JSON.stringify({
         ok: false,
@@ -38,19 +38,33 @@ describe('scheduler log reading', () => {
         details: {
           field: 'evaluator.configSha256',
           reason: 'config_changed',
+          // Over-length and over-shaped: it is an allowlisted field, but the value is no token.
           computed: 'a'.repeat(600)
         }
       })}\n`
     )
     const refusal = readPeerSchedulerRefusal(stateDir)
     expect(refusal?.code).toBe('peer_plan_invalid')
-    expect(refusal?.detail).toContain('field=evaluator.configSha256')
-    expect(refusal?.detail).toContain('reason=config_changed')
-    expect(refusal?.detail.length).toBeLessThanOrEqual(301)
-    expect(refusal?.detail.includes('\n')).toBe(false)
+    expect(refusal?.detail).toBe('field=evaluator.configSha256 reason=config_changed')
   })
 
-  it('drops a credential-shaped detail instead of carrying it into a response', () => {
+  it('projects nothing from a bare string details payload', () => {
+    // Why: a string has no field to allowlist, and the Runner's free text is exactly what can quote
+    // an argument value or a path.
+    const stateDir = stateDirWithLog(
+      `${JSON.stringify({
+        ok: false,
+        error: 'peer_argv_invalid',
+        details: 'unrecognized arguments: --api-key FAKE_DIAGNOSTIC_SECRET'
+      })}\n`
+    )
+    expect(readPeerSchedulerRefusal(stateDir)).toEqual({
+      code: 'peer_argv_invalid',
+      detail: ''
+    })
+  })
+
+  it('drops every field outside the safe set, whatever the key is called', () => {
     const stateDir = stateDirWithLog(
       `${JSON.stringify({
         ok: false,
@@ -59,34 +73,31 @@ describe('scheduler log reading', () => {
           reason: 'pin_changed',
           bearerFile: '/srv/private/bearer',
           authToken: 'plain-secret-value',
-          apiKey: 'sk-should-not-travel'
+          apiKey: 'FAKE_DIAGNOSTIC_SECRET',
+          detail: "[Errno 2] No such file or directory: '/srv/work/plan.v1.json'",
+          path: 'relative/but-not-allowlisted',
+          reason2: 'not_json'
         }
       })}\n`
     )
-    const refusal = readPeerSchedulerRefusal(stateDir)
-    expect(refusal?.detail).toBe('reason=pin_changed')
-    expect(refusal?.detail).not.toContain('secret')
+    expect(readPeerSchedulerRefusal(stateDir)?.detail).toBe('reason=pin_changed')
   })
 
-  it('replaces a host path inside a free-form message and keeps the rest', () => {
+  it('keeps a free-text reason out of the projection', () => {
     const stateDir = stateDirWithLog(
       `${JSON.stringify({
         ok: false,
-        error: 'peer_input_unreadable',
-        details: {
-          detail: "[Errno 2] No such file or directory: '/srv/work/.peer-trial/plan.v1.json'",
-          controlPlane: 'http://127.0.0.1:9',
-          slot: 'slots/peer-1/intent.json'
-        }
+        error: 'peer_argv_invalid',
+        details: { reason: 'unrecognized arguments: --api-key FAKE_DIAGNOSTIC_SECRET' },
+        diagnostic: 'unrecognized arguments: --api-key FAKE_DIAGNOSTIC_SECRET'
       })}\n`
     )
-    const detail = readPeerSchedulerRefusal(stateDir)?.detail ?? ''
-    // The host path is the thing a bridge response must not hand back; the URL and the
-    // trial-relative artifact path are not host state and stay readable.
-    expect(detail).toContain('No such file or directory')
-    expect(detail).not.toContain('/srv/work')
-    expect(detail).toContain('controlPlane=http://127.0.0.1:9')
-    expect(detail).toContain('slot=slots/peer-1/intent.json')
+    // `reason` is allowlisted but its value is a sentence; the raw text sits under `diagnostic`,
+    // which the projection does not read at all.
+    expect(readPeerSchedulerRefusal(stateDir)).toEqual({
+      code: 'peer_argv_invalid',
+      detail: ''
+    })
   })
 
   it('does not treat an arbitrary text line as a refusal code', () => {

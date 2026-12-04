@@ -1,7 +1,6 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { join } from 'node:path'
 import { PEER_TRIAL_LOG_FILE } from '../../../../../../shared/peer-trial'
-import { CREDENTIAL_NAME } from './peer-policy'
 
 /**
  * The scheduler's own output, read back for diagnosis only.
@@ -16,20 +15,26 @@ import { CREDENTIAL_NAME } from './peer-policy'
  */
 export const PEER_SCHEDULER_LOG_TAIL_BYTES = 8 * 1024
 /**
- * A refusal reaches an RPC response, so it is bounded twice and stripped of host paths: the log is
- * host state, the gap is not a way to read it back.
+ * The projection boundary. `scheduler.log` is a local, `0600` diagnostic that may quote the argument
+ * vector or an OS error path verbatim; `peerStatus` is a response. So a refusal crosses over as an
+ * enumerated code plus a fixed set of fields whose values look like identifiers — never as the
+ * Runner's message, never as a bare string, and never as a path.
  */
+const SAFE_DETAIL_FIELDS = new Set([
+  'code',
+  'field',
+  'reason',
+  'state',
+  'stage',
+  'computed',
+  'memberId',
+  'slotId'
+])
+/** A token (no spaces, no quotes, no leading `/`), so a sentence or a host path cannot be a value. */
+const SAFE_DETAIL_VALUE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/
 const MAX_REFUSAL_DETAIL_CHARS = 300
-const MAX_REFUSAL_VALUE_CHARS = 120
 /** `peer_async_error` and friends: a code, never a sentence and never an arbitrary log line. */
 const REFUSAL_CODE = /^[a-z][a-z0-9_]{0,63}$/
-/**
- * An absolute host path inside a free-form message (`ENOENT: '/srv/work/plan.v1.json'`). Relative
- * paths name trial artifacts and stay; a URL's `//` cannot match, because a segment needs one
- * non-slash character after each separator.
- */
-const ABSOLUTE_PATH =
-  /(^|[\s("'=:])((?:\/(?:[^\s"'()/]+\/?)+)|(?:[A-Za-z]:[\\/][^\s"'()]+)|(?:~\/[^\s"'()]+))/g
 
 export type PeerSchedulerRefusal = { code: string; detail: string }
 
@@ -75,30 +80,25 @@ export function readPeerSchedulerRefusal(
   return { code, detail: summarise(record.details) }
 }
 
-/** `details` is Runner-owned and flat in practice; anything else is described, not serialised. */
+/** `details` is Runner-owned; only the enumerated fields with identifier-shaped values cross over. */
 function summarise(details: unknown): string {
-  if (typeof details === 'string' || typeof details === 'number' || typeof details === 'boolean') {
-    return clean(String(details))
-  }
   if (typeof details !== 'object' || details === null || Array.isArray(details)) {
+    // Why a bare string is dropped rather than trimmed: the Runner's free text is exactly what can
+    // quote an argument value, and a string has no field to allowlist.
     return ''
   }
   const pairs: string[] = []
   for (const [key, value] of Object.entries(details).sort(([a], [b]) => a.localeCompare(b))) {
-    // Why dropped rather than redacted: a credential-shaped field has no diagnostic value that
-    // justifies carrying its name or its length into a response.
-    if (CREDENTIAL_NAME.test(key)) {
+    if (
+      !SAFE_DETAIL_FIELDS.has(key) ||
+      typeof value !== 'string' ||
+      !SAFE_DETAIL_VALUE.test(value)
+    ) {
       continue
     }
-    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-      pairs.push(`${key}=${clean(String(value))}`)
-    }
+    pairs.push(`${key}=${value}`)
   }
   return truncate(pairs.join(' '), MAX_REFUSAL_DETAIL_CHARS)
-}
-
-function clean(value: string): string {
-  return truncate(value.replace(ABSOLUTE_PATH, '$1<path>'), MAX_REFUSAL_VALUE_CHARS)
 }
 
 function truncate(text: string, limit: number): string {

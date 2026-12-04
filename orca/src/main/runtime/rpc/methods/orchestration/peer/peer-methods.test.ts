@@ -355,7 +355,11 @@ describe('peer status projection', () => {
       `${JSON.stringify({
         ok: false,
         error: 'peer_archive_unconfigured',
-        details: { detail: 'pin PEER_TRIAL_ARCHIVE_DIR' }
+        details: {
+          reason: 'archive_root_not_configured',
+          detail: 'pin PEER_TRIAL_ARCHIVE_DIR, not FAKE_DIAGNOSTIC_SECRET'
+        },
+        diagnostic: 'pin PEER_TRIAL_ARCHIVE_DIR, not FAKE_DIAGNOSTIC_SECRET'
       })}\n`
     )
     h.supervisor.setAlive(false)
@@ -375,8 +379,12 @@ describe('peer status projection', () => {
       ])
     )
     const refusal = status.gaps.find((gap) => gap.code === 'scheduler_refused')
+    // The enumerated half crosses over; the Runner's own sentence (and any value inside it) does
+    // not, even when it is the only thing that explains the refusal locally.
     expect(refusal?.detail).toContain('peer_archive_unconfigured')
-    expect(refusal?.detail).toContain('PEER_TRIAL_ARCHIVE_DIR')
+    expect(refusal?.detail).toContain('reason=archive_root_not_configured')
+    expect(JSON.stringify(status)).not.toContain('FAKE_DIAGNOSTIC_SECRET')
+    expect(JSON.stringify(status)).not.toContain('PEER_TRIAL_ARCHIVE_DIR')
   })
 
   it('keeps the Runner journal as the state authority when a refusal is also logged', async () => {
