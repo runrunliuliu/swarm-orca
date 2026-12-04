@@ -46,6 +46,7 @@ Two inputs are **not** in that argv, and this implementation does not guess them
 | working directory | `parent(state-dir)` (the bridge always writes `stateDir = workingDir/.peer-trial`) | — |
 | archive root | the versioned handoff: `--archive-root` plus `launch-manifest.v2.json` in the state directory (both written by the bridge when the pinned scheduler policy says `inputSchema: 2`); otherwise the legacy `--archive-dir` or `PEER_TRIAL_ARCHIVE_DIR` | refuse `peer_archive_unconfigured` / `peer_archive_manifest_missing` / `peer_archive_mismatch` before any effect |
 | usage binding (optional) | `PEER_TRIAL_USAGE_BINDING`, `PEER_TRIAL_USAGE_BINDING_SHA256`, `PEER_TRIAL_RUNTIME_ID`, `PEER_TRIAL_USAGE_PROVIDER` | usage is `unknown` with a gap; never `0` |
+| runtime locators (non-credential) | the bridge injects the host's own: `XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`ORCA_USER_DATA` as the host has them, and `ORCA_USER_DATA_PATH` bound to the host's data root (`app.getPath('userData')`) | — ; a child `orca` call resolves the runtime the launch came from instead of exiting `runtime_unavailable`. Credential-shaped names stay refused by the policy check |
 | evaluator handle (optional, D7) | `PEER_TRIAL_EVALUATOR_ROOT` + `PEER_TRIAL_EVALUATOR_CONFIG`; the adapter is resolved from the plan's `evaluator.adapter`/`version`, and the config must hash to the plan's `evaluator.configSha256` | the trial still runs and `evaluation` is absent with an `evaluator_unconfigured` gap — never a fabricated score |
 | Orca CLI | `plan.runtime.cli` (an executable name on `PATH`, never a path) | refuse `peer_plan_invalid` |
 
@@ -64,6 +65,28 @@ old argv and the old environment fallback, and the task-level compose entry refu
 `tests/core/test_peer_runner_archive_handoff.py`. The control-plane URL/bearer are validated (owned, `0600`, non-empty) and only a
 fingerprint is recorded: this implementation's native transport is the version-matched `orca` CLI on
 the execution host, not a direct bearer-authenticated HTTP transport.
+
+Every refusal is printed as one JSON line to **both** stdout and stderr, and the bridge appends both
+of the scheduler's streams to `<stateDir>/scheduler.log`. `orchestration.peerStatus` reads the last
+line back: a refusal that happened before the first journal record becomes a `scheduler_refused`
+gap with its code and details, instead of an `unknown` state that reads as a hang. The log is a
+diagnostic — the trial state stays the journal's answer.
+
+A refused argument vector is a refusal too: a policy `args` entry the entry does not accept, or a
+missing frozen flag, is reported as `peer_argv_invalid` on both streams with exit status `2` (what
+argparse itself would use) instead of its unclassified usage text. `--help` stays an ordinary exit
+`0` printed to stdout and is never reported as a failure. A plan document that is not JSON or not
+UTF-8 is likewise a refusal (`peer_plan_invalid`, `field=planFile`, `reason=not_json`/`not_utf8`)
+rather than a traceback; only those two expected parse failures are converted, so a defect in the
+Runner still crashes instead of being blamed on the input.
+
+The log and the response are different audiences. `scheduler.log` is local (`0600`) and keeps the
+Runner's own message under `diagnostic`, including whatever it quotes; the `scheduler_refused` gap
+across RPC carries only an enumerated code plus the fields `code`, `field`, `reason`, `state`,
+`stage`, `computed`, `memberId`, `slotId`, and only when the value is identifier-shaped (≤64
+characters, no spaces, no path). A bare string `details`, a free-text `reason` and any other field
+project nothing, and only a code-shaped `error` counts as a refusal — so an argument value such as
+`--api-key <value>` is diagnosable locally and never echoed to a `peerStatus` reader.
 
 ## 3. The plan and the grant reference
 

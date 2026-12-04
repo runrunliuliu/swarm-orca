@@ -10,9 +10,18 @@
  * Linux only: the identity check reads `/proc/<pid>/stat`, and a host without procfs reports
  * `unknown` rather than pretending to know.
  */
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { OrcaRuntimeService } from '../../../../orca-runtime'
 import { store } from '../../../../orca-runtime-test-fixtures.spec'
@@ -30,6 +39,27 @@ import { peerPlanFixture, sha256Text } from './peer-bridge.test-fixture'
 
 const linuxIt = it.skipIf(process.platform !== 'linux')
 
+/** The real Runner entry, for the case that must prove the refusal crosses the language boundary. */
+const REPO_ROOT = fileURLToPath(new URL('../../../../../../../../', import.meta.url))
+const PEER_RUNNER = join(REPO_ROOT, 'swarm', 'peer_runner.py')
+
+function findPython(): string | null {
+  for (const dir of (process.env.PATH ?? '').split(':')) {
+    const candidate = join(dir, 'python3')
+    try {
+      accessSync(candidate, constants.X_OK)
+      return candidate
+    } catch {
+      continue
+    }
+  }
+  return null
+}
+
+const PYTHON = findPython()
+/** Skipped, never silently passed, on a host that has no `python3` for the real Runner. */
+const pythonIt = it.skipIf(process.platform !== 'linux' || PYTHON === null)
+
 const SCHEDULER_SCRIPT = `
 const { writeFileSync } = require('node:fs')
 const { join } = require('node:path')
@@ -42,6 +72,19 @@ process.on('SIGTERM', () => {
   process.exit(0)
 })
 setInterval(() => {}, 250)
+`
+
+/**
+ * A stand-in for `peer_runner.py`'s fatal path: one JSON refusal on **stdout**, then exit. The
+ * bridge used to discard that stream, so the log stayed 0 bytes and the exit read as a hang.
+ */
+const REFUSAL_SCRIPT = `
+process.stdout.write(JSON.stringify({
+  ok: false,
+  error: 'peer_plan_invalid',
+  details: { reason: 'integration_refusal' }
+}) + '\\n')
+process.exit(1)
 `
 
 type Harness = {
@@ -62,20 +105,25 @@ afterEach(() => {
   }
 })
 
-function harness(): Harness {
+function harness(script = SCHEDULER_SCRIPT, entry?: string[]): Harness {
   const root = mkdtempSync(join(tmpdir(), 'orca-peer-integration-'))
   const workingDir = join(root, 'work')
   const archiveDir = join(root, 'archive')
   mkdirSync(workingDir)
   mkdirSync(archiveDir)
   const schedulerPath = join(root, 'scheduler.js')
-  writeFileSync(schedulerPath, SCHEDULER_SCRIPT)
+  writeFileSync(schedulerPath, script)
   const bearerFile = join(root, 'bearer')
   writeFileSync(bearerFile, 'integration-bearer', { mode: 0o600 })
   const policyPath = join(root, 'policy.json')
+  // Why an override: the real Runner is a python entry, so the policy pins it the way a deployment
+  // would; everything else about the launch stays the same.
+  const scheduler = entry
+    ? { command: entry[0]!, args: entry.slice(1) }
+    : { command: process.execPath, args: [schedulerPath] }
   const policy = `${JSON.stringify({
     schemaVersion: 1,
-    peerTrialScheduler: { command: process.execPath, args: [schedulerPath] },
+    peerTrialScheduler: scheduler,
     controlPlane: { url: 'http://127.0.0.1:9', bearerFile }
   })}\n`
   writeFileSync(policyPath, policy)
@@ -207,6 +255,98 @@ describe('supervised peer trial launch (native)', () => {
       ) as unknown as PeerTrialStopResult
       expect(replayStop.replayed).toBe(true)
       expect(replayStop.acceptedAt).toBe(stopped.acceptedAt)
+    },
+    30_000
+  )
+
+  linuxIt(
+    'keeps the refusal a failing scheduler printed on stdout',
+    async () => {
+      const h = harness(REFUSAL_SCRIPT)
+      const launched = resultOf(
+        await h.dispatcher.dispatch(orchestrationRequest('orchestration.peerLaunch', h.request))
+      ) as unknown as PeerTrialLaunchResult
+      expect(launched.state).toBe('accepted')
+
+      const status = await waitFor(
+        () =>
+          h.dispatcher
+            .dispatch(
+              orchestrationRequest('orchestration.peerStatus', {
+                schemaVersion: 1,
+                launchId: launched.launchId
+              })
+            )
+            .then((response) => resultOf(response) as unknown as PeerTrialStatusResult),
+        (value) => value.gaps.some((gap) => gap.code === 'scheduler_refused')
+      )
+      expect(status.gaps.map((gap) => gap.code)).toContain('scheduler_refused')
+      const refusal = status.gaps.find((gap) => gap.code === 'scheduler_refused')
+      expect(refusal?.detail).toContain('peer_plan_invalid')
+      expect(refusal?.detail).toContain('integration_refusal')
+      // The log is the evidence behind that gap, so it must be readable, not 0 bytes.
+      const log = readFileSync(join(h.stateDir, 'scheduler.log'), 'utf8')
+      expect(log).toContain('integration_refusal')
+      expect(status.state).toBe('unknown')
+    },
+    30_000
+  )
+
+  pythonIt(
+    'reports the usage refusal the real Runner entry prints without echoing its argument',
+    async () => {
+      expect(existsSync(PEER_RUNNER)).toBe(true)
+      // An argument vector the deployment policy gets wrong, carrying a value that must not travel:
+      // argparse would have exited 2 with plain stderr text quoting it verbatim.
+      const h = harness(SCHEDULER_SCRIPT, [
+        PYTHON!,
+        PEER_RUNNER,
+        '--api-key',
+        'FAKE_DIAGNOSTIC_SECRET'
+      ])
+      const launched = resultOf(
+        await h.dispatcher.dispatch(orchestrationRequest('orchestration.peerLaunch', h.request))
+      ) as unknown as PeerTrialLaunchResult
+      expect(launched.state).toBe('accepted')
+
+      const status = await waitFor(
+        () =>
+          h.dispatcher
+            .dispatch(
+              orchestrationRequest('orchestration.peerStatus', {
+                schemaVersion: 1,
+                launchId: launched.launchId
+              })
+            )
+            .then((response) => resultOf(response) as unknown as PeerTrialStatusResult),
+        (value) => value.gaps.some((gap) => gap.code === 'scheduler_refused')
+      )
+      const refusal = status.gaps.find((gap) => gap.code === 'scheduler_refused')
+      expect(refusal?.detail).toContain('peer_argv_invalid')
+      // The enumerated reason crosses over; the offending argument vector does not.
+      expect(refusal?.detail).toContain('reason=unexpected_argument')
+      expect(JSON.stringify(status)).not.toContain('FAKE_DIAGNOSTIC_SECRET')
+      expect(JSON.stringify(status)).not.toContain('--api-key')
+      expect(status.state).toBe('unknown')
+      // Why the journal gap is still reported: an argv refusal happens before any effect, so the
+      // trial stays unknown — the refusal explains the exit, it does not stand in for a state.
+      expect(status.gaps.map((gap) => gap.code)).toContain('runner_journal_unavailable')
+
+      // The local log is the other half of the boundary: both streams carried the same structured
+      // line, and that line still quotes what the parser saw, which is what an operator needs when
+      // the RPC response deliberately does not.
+      const lines = readFileSync(join(h.stateDir, 'scheduler.log'), 'utf8')
+        .split('\n')
+        .filter((line) => line.trim().length > 0)
+      expect(lines).toHaveLength(2)
+      expect(lines[1]).toBe(lines[0])
+      const logged = JSON.parse(lines[0]!) as Record<string, unknown>
+      expect(logged).toMatchObject({
+        ok: false,
+        error: 'peer_argv_invalid',
+        details: { reason: 'unexpected_argument' }
+      })
+      expect(String(logged.diagnostic)).toContain('FAKE_DIAGNOSTIC_SECRET')
     },
     30_000
   )
