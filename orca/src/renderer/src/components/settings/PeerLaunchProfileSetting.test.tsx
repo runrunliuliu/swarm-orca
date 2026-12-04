@@ -1,0 +1,219 @@
+// @vitest-environment happy-dom
+
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type * as PeerComposeClient from '@/lib/peer-compose-client'
+import type { PeerComposeOptionsResult } from '../../../../shared/peer-compose'
+import { peerTrialPromptSha256 } from '../../../../shared/peer-trial-plan-hash'
+
+/**
+ * Settings → Orchestration → Peer: host configuration is read-only, and an old launch document is an
+ * explicit **import** that produces a draft. The tests pin the two things a user could be misled by:
+ * an import that silently drops the repo (it must name the gap), and a host with no policy (the
+ * button must not pretend an import can work).
+ */
+
+const PROMPT = 'Optimise the parser.'
+
+const mocks = vi.hoisted(() => ({
+  loadPeerComposeOptions: vi.fn(),
+  savePeerComposeDraft: vi.fn(),
+  settings: { activeRuntimeEnvironmentId: undefined as string | undefined }
+}))
+
+vi.mock('@/store', () => ({
+  useAppStore: (selector: (state: unknown) => unknown) =>
+    selector({ settings: mocks.settings })
+}))
+
+vi.mock('@/runtime/runtime-client-target', () => ({
+  getActiveRuntimeTarget: () => ({ kind: 'local' })
+}))
+
+vi.mock('@/lib/peer-compose-client', async (importOriginal) => {
+  const actual: typeof PeerComposeClient = await importOriginal()
+  return {
+    ...actual,
+    loadPeerComposeOptions: mocks.loadPeerComposeOptions,
+    savePeerComposeDraft: mocks.savePeerComposeDraft
+  }
+})
+
+import { PeerLaunchProfileSetting } from './PeerLaunchProfileSetting'
+
+function hostOptions(
+  overrides: Partial<NonNullable<PeerComposeOptionsResult['policy']>> = {}
+): { state: 'loaded'; options: PeerComposeOptionsResult; gaps: [] } {
+  return {
+    state: 'loaded',
+    gaps: [],
+    options: {
+      schemaVersion: 1,
+      policy: {
+        policyId: 'host-a',
+        archiveRoot: '/srv/archive',
+        schedulerInputSchema: 2,
+        repos: [
+          {
+            repoId: 'repo-a',
+            repoPath: '/srv/repo',
+            workspaceRoot: '/srv/workspaces',
+            scaffoldConfigured: true
+          }
+        ],
+        presets: [
+          {
+            presetId: 'kernel-default',
+            label: 'Kernel default',
+            runtime: { cli: 'orca', profile: 'worker/approved' },
+            peers: { max: 4, suggested: 2 },
+            boardSuggested: true,
+            durationMinutes: { suggested: 60, max: 240 },
+            limits: {
+              controllerLimit: 2,
+              launchSkewMs: 0,
+              startupTimeoutMs: 60_000,
+              stopGraceMs: 0,
+              evaluatorDrainMs: 0
+            },
+            budget: { maxSubmissions: 4, maxCostUnits: null },
+            evaluator: null,
+            selection: {
+              direction: 'minimize',
+              tieBreak: ['earliestAccepted', 'candidateSha256']
+            }
+          }
+        ],
+        approvedGrants: [{ grantId: 'grant-1' }],
+        ...overrides
+      },
+      capabilities: { peerCompose: true, controllerLaunch: true, schedulerHandoff: true },
+      gaps: []
+    }
+  }
+}
+
+function legacyProfile(): string {
+  return JSON.stringify({
+    schemaVersion: 1,
+    profileId: 'old-document',
+    plan: {
+      trialIdPrefix: 'trial',
+      task: { prompt: PROMPT, promptSha256: peerTrialPromptSha256(PROMPT) },
+      runtime: { cli: 'orca', profile: 'worker/approved' },
+      baseline: { repo: '/srv/repo', baseSha: 'b'.repeat(40), scaffoldSha: 'c'.repeat(40) },
+      limits: {
+        controllerLimit: 2,
+        launchSkewMs: 0,
+        startupTimeoutMs: 60_000,
+        trialDeadlineAt: '2999-01-01T00:00:00Z',
+        stopGraceMs: 0,
+        evaluatorDrainMs: 0
+      },
+      budget: { maxSubmissions: 4 },
+      evaluator: null,
+      selection: { direction: 'minimize', tieBreak: ['earliestAccepted', 'candidateSha256'] },
+      defaultWorkerDurationMs: 3_600_000,
+      maxWorkerDurationMs: 7_200_000
+    },
+    peers: {
+      max: 4,
+      teamGrantRef: { path: '/srv/old-team-grant.json', sha256: 'd'.repeat(64) },
+      independentGrants: []
+    },
+    launch: {
+      workingDir: '/srv/old-working',
+      archiveDir: '/srv/old-archive',
+      authorization: { refs: [{ path: '/srv/old-policy.json', sha256: 'e'.repeat(64) }] }
+    }
+  })
+}
+
+async function renderSetting(value: string): Promise<HTMLDivElement> {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  await act(async () => {
+    createRoot(container).render(<PeerLaunchProfileSetting value={value} onSave={() => {}} />)
+  })
+  return container
+}
+
+afterEach(() => {
+  document.body.innerHTML = ''
+  mocks.loadPeerComposeOptions.mockReset()
+  mocks.savePeerComposeDraft.mockReset()
+})
+
+describe('legacy import in Settings', () => {
+  it('imports the task into a draft and reports where it went', async () => {
+    mocks.loadPeerComposeOptions.mockResolvedValue(hostOptions())
+    mocks.savePeerComposeDraft.mockResolvedValue({
+      schemaVersion: 1,
+      draft: {
+        draftId: 'peerdraft_imported',
+        repoId: 'repo-a',
+        revision: 1,
+        body: {} as never,
+        taskSha256: 'a'.repeat(64),
+        createdAt: '',
+        updatedAt: ''
+      },
+      replaced: false
+    })
+    const container = await renderSetting(legacyProfile())
+    const importButton = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Import as a task draft')
+    )
+    expect(importButton).not.toBeNull()
+    await act(async () => {
+      importButton?.click()
+    })
+    const call = mocks.savePeerComposeDraft.mock.calls[0]?.[0] as {
+      draft: { presetId: string; repoId: string; prompt: string; peers: number }
+    }
+    expect(call.draft).toMatchObject({
+      presetId: 'kernel-default',
+      repoId: 'repo-a',
+      prompt: PROMPT,
+      peers: 4
+    })
+    expect(container.querySelector('[data-peer-import-message]')?.textContent).toContain(
+      'peerdraft_imported'
+    )
+  })
+
+  it('names a repo the host does not approve instead of importing around it', async () => {
+    mocks.loadPeerComposeOptions.mockResolvedValue(hostOptions({ repos: [] }))
+    const container = await renderSetting(legacyProfile())
+    const importButton = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Import as a task draft')
+    )
+    await act(async () => {
+      importButton?.click()
+    })
+    expect(container.querySelector('[data-peer-import-gaps]')?.textContent).toContain(
+      'repo_not_allowed'
+    )
+    expect(mocks.savePeerComposeDraft).not.toHaveBeenCalled()
+  })
+
+  it('will not offer an import against a host with no policy', async () => {
+    mocks.loadPeerComposeOptions.mockResolvedValue({
+      state: 'unsupported',
+      gaps: [
+        {
+          code: 'capability_missing',
+          field: 'orchestration.peer-compose.v1',
+          message: 'This execution host predates task-level Peer launch.'
+        }
+      ]
+    })
+    const container = await renderSetting(legacyProfile())
+    const importButton = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Import as a task draft')
+    ) as HTMLButtonElement | undefined
+    expect(importButton?.disabled).toBe(true)
+    expect(container.textContent).toContain('needs a readable host policy')
+  })
+})

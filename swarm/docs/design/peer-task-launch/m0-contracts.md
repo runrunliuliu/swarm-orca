@@ -180,4 +180,7 @@ peer_review_tokens      token PK, draft_id, revision, snapshot_sha256, expires_a
 - 真机 host policy 与 scaffold 策略由部署提供；本仓库只有合成 fixture。
 - 四屏 UI 的数据层（compose client + hook）已实现并单测；创建页交互与 Settings 的完整视觉/
   无障碍检查仍需在可用依赖树上跑 UI 检查，本记录不把它当验收。
-- 旧 profile 的显式导入只做兼容读取，不把旧绝对路径提升为可信配置。
+- 旧 profile 的显式导入已实现为“生成草稿”的显式动作（`peer-compose-legacy-import.ts` + Settings 按钮）：
+  只带任务意图（文本、人数/Board/时长/提交上限）；repo 必须已在主机 policy 批准，旧绝对路径不提升；
+  base ref 由主机重新解析，旧 baseSha/scaffoldSha 不复制；旧 grant/workingDir/archiveDir 不采用；
+  过期 deadline 原样保留并显示为缺口。未覆盖的部分：导入后仍需人工审阅，且没有任何自动启动。

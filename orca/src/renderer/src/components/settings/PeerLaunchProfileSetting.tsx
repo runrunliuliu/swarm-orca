@@ -6,8 +6,9 @@ import { Textarea } from '../ui/textarea'
 import { translate } from '@/i18n/i18n'
 import { useAppStore } from '@/store'
 import { getActiveRuntimeTarget } from '@/runtime/runtime-client-target'
-import { loadPeerComposeOptions } from '@/lib/peer-compose-client'
-import type { PeerComposeOptionsResult } from '../../../../shared/peer-compose'
+import { loadPeerComposeOptions, savePeerComposeDraft } from '@/lib/peer-compose-client'
+import { draftFromLegacyLaunchProfile } from '@/lib/peer-compose-legacy-import'
+import type { PeerComposeGap, PeerComposeOptionsResult } from '../../../../shared/peer-compose'
 import { parsePeerLaunchProfile } from '../../../../shared/peer-trial-launch-profile'
 
 /**
@@ -38,6 +39,10 @@ export function PeerLaunchProfileSetting({
   const target = getActiveRuntimeTarget(settings)
   const [host, setHost] = useState<PeerComposeOptionsResult | null>(null)
   const [hostGap, setHostGap] = useState<string | null>(null)
+  const [importing, setImporting] = useState(false)
+  const [importMessage, setImportMessage] = useState<string | null>(null)
+  const [importGaps, setImportGaps] = useState<PeerComposeGap[]>([])
+  const [importNotes, setImportNotes] = useState<string[]>([])
 
   useEffect(() => {
     let cancelled = false
@@ -92,6 +97,54 @@ export function PeerLaunchProfileSetting({
           'components.settings.peerLaunchProfile.invalid',
           'Not a usable peer-trial-launch-profile-v1 document.'
         )
+
+  const parsedProfile = parsed?.ok ? parsed.profile : null
+  const hostPolicy = host?.policy ?? null
+
+  const importLegacy = async (): Promise<void> => {
+    if (!parsedProfile || !hostPolicy) {
+      return
+    }
+    setImporting(true)
+    setImportMessage(null)
+    setImportGaps([])
+    setImportNotes([])
+    try {
+      const result = draftFromLegacyLaunchProfile({ profile: parsedProfile, policy: hostPolicy })
+      setImportNotes(result.notes)
+      if (!result.ok) {
+        setImportGaps(result.gaps)
+        return
+      }
+      const saved = await savePeerComposeDraft({
+        target,
+        draftId: null,
+        expectedRevision: null,
+        draft: result.draft
+      })
+      setImportMessage(
+        translate(
+          'components.settings.peerLaunchProfile.imported',
+          'Imported as draft {{draftId}} (revision {{revision}}). Review it in the Peer composer before anything can start.',
+          { draftId: saved.draft.draftId, revision: saved.draft.revision }
+        )
+      )
+    } catch (error) {
+      // A failed import is visible; an old document never becomes a hidden automatic launch.
+      setImportGaps([
+        {
+          code: 'compose_failed',
+          field: 'import',
+          message:
+            error instanceof Error
+              ? `The draft could not be saved on this host: ${error.message}`
+              : 'The draft could not be saved on this host.'
+        }
+      ])
+    } finally {
+      setImporting(false)
+    }
+  }
 
   return (
     <div className="space-y-3">
@@ -173,6 +226,50 @@ export function PeerLaunchProfileSetting({
           'This document is kept only so an old trial can be imported explicitly and re-reviewed. New tasks do not need it: the execution host resolves the repo, base commit, scaffold, grant, archive root and directories. Absolute paths in an old document are not promoted into host configuration.'
         )}
       </p>
+
+      <div className="space-y-1" data-peer-legacy-import>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={!parsedProfile || !hostPolicy || importing}
+          onClick={() => void importLegacy()}
+        >
+          {translate(
+            'components.settings.peerLaunchProfile.import',
+            'Import as a task draft'
+          )}
+        </Button>
+        {!hostPolicy ? (
+          <p className="text-[11px] text-muted-foreground">
+            {translate(
+              'components.settings.peerLaunchProfile.importNeedsHost',
+              'An import needs a readable host policy: the draft can only name a repo and preset the host approves.'
+            )}
+          </p>
+        ) : null}
+        {importMessage ? (
+          <p className="text-[11.5px] text-muted-foreground" data-peer-import-message>
+            {importMessage}
+          </p>
+        ) : null}
+        {importGaps.length > 0 ? (
+          <ul className="list-disc space-y-0.5 pl-4 text-[11.5px] text-destructive" data-peer-import-gaps>
+            {importGaps.map((gap) => (
+              <li key={`${gap.code}:${gap.field ?? gap.message}`}>
+                <span className="font-medium">{gap.code}</span>: {gap.message}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {importNotes.length > 0 ? (
+          <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground" data-peer-import-notes>
+            {importNotes.map((note) => (
+              <li key={note}>{note}</li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
     </div>
   )
 }
