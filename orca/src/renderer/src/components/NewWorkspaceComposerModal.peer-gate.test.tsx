@@ -100,6 +100,8 @@ vi.mock('@/components/NewWorkspaceComposerCard', () => ({
       prompt: string
       setPrompt: (value: string) => void
       review: unknown
+      status?: string
+      blockers?: readonly string[]
       launchResult: { state: string } | null
       errorMessage: string | null
       launch: () => Promise<void>
@@ -125,6 +127,9 @@ vi.mock('@/components/NewWorkspaceComposerCard', () => ({
       <span data-peer-state>{props.peerLaunch?.review ? 'review' : 'create'}</span>
       <span data-launch-state>{props.peerLaunch?.launchResult?.state ?? 'none'}</span>
       <span data-peer-error>{props.peerLaunch?.errorMessage ?? ''}</span>
+      <span data-peer-status>{props.peerLaunch?.status ?? ''}</span>
+      {/* The real card renders these in the section; the probe only needs the gate's own inputs. */}
+      <span data-peer-blockers>{(props.peerLaunch?.blockers ?? []).join(' | ')}</span>
       <button type="button" data-confirm onClick={() => void props.peerLaunch?.launch()}>
         confirm
       </button>
@@ -383,6 +388,44 @@ describe('modal Peer gate', () => {
       ;(container.querySelector('[data-primary]') as HTMLButtonElement).click()
     })
     expect(mocks.reviewPeerComposeDraft).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not ask for a review on a host that answered with no policy, and names the gap', async () => {
+    // Issue #185: this answer is a successful RPC, so the primary action used to look ready and the
+    // only explanation arrived after Review failed.
+    mocks.loadPeerComposeOptions.mockResolvedValue({
+      state: 'loaded',
+      options: {
+        ...options,
+        policy: null,
+        capabilities: { peerCompose: true, controllerLaunch: true, schedulerHandoff: false }
+      },
+      gaps: [
+        {
+          code: 'policy_unconfigured',
+          field: 'PEER_COMPOSE_HOST_POLICY',
+          message:
+            'This execution host has no Peer compose policy. Deployment configures one file and ' +
+            'points PEER_COMPOSE_HOST_POLICY at it; a task cannot supply it.'
+        }
+      ]
+    })
+    mocks.listPeerComposeDrafts.mockResolvedValue({ schemaVersion: 1, drafts: [] })
+    const container = render()
+    const { primary } = await enterPeerMode(container)
+    await vi.waitFor(() =>
+      expect(container.querySelector('[data-peer-status]')?.textContent).toBe('blocked')
+    )
+    expect(primary.hasAttribute('disabled')).toBe(true)
+    // The reason is on screen before anything is typed, and it names both code and field.
+    const blockers = container.querySelector('[data-peer-blockers]')?.textContent ?? ''
+    expect(blockers).toContain('policy_unconfigured')
+    expect(blockers).toContain('PEER_COMPOSE_HOST_POLICY')
+    await act(async () => {
+      primary.click()
+    })
+    expect(mocks.savePeerComposeDraft).not.toHaveBeenCalled()
+    expect(mocks.reviewPeerComposeDraft).not.toHaveBeenCalled()
   })
 
   it('closes only after a completed launch', async () => {

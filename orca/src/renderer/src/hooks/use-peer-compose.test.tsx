@@ -224,6 +224,85 @@ describe('usePeerCompose', () => {
     expect(hook.result.current.blockers[0]).toContain('predates task-level Peer launch')
   })
 
+  it('reports a host that answered with no policy as blocked, with the gap code and field intact', async () => {
+    // Issue #185: this answer is a successful RPC, so it used to install `ready` and the form's
+    // Review click was the first place the missing policy became visible.
+    mocks.loadPeerComposeOptions.mockResolvedValue({
+      state: 'loaded',
+      options: {
+        ...options,
+        policy: null,
+        capabilities: { peerCompose: true, controllerLaunch: true, schedulerHandoff: false }
+      },
+      gaps: [
+        {
+          code: 'policy_unconfigured',
+          field: 'PEER_COMPOSE_HOST_POLICY',
+          message:
+            'This execution host has no Peer compose policy. Deployment configures one file and ' +
+            'points PEER_COMPOSE_HOST_POLICY at it; a task cannot supply it.'
+        }
+      ]
+    })
+    const hook = renderHook(() => usePeerCompose({ active: true, mode: 'peer', onLaunched: () => {} }))
+    await waitFor(() => expect(hook.result.current.status).toBe('blocked'))
+    expect(hook.result.current.presets).toEqual([])
+    expect(hook.result.current.gaps[0]).toMatchObject({
+      code: 'policy_unconfigured',
+      field: 'PEER_COMPOSE_HOST_POLICY'
+    })
+    // The blocker keeps the code and the field, not only the prose: the two repairs differ.
+    expect(hook.result.current.blockers[0]).toContain('policy_unconfigured')
+    expect(hook.result.current.blockers[0]).toContain('PEER_COMPOSE_HOST_POLICY')
+    await act(async () => {
+      await hook.result.current.beginConfirm()
+    })
+    expect(mocks.savePeerComposeDraft).not.toHaveBeenCalled()
+    expect(mocks.reviewPeerComposeDraft).not.toHaveBeenCalled()
+  })
+
+  it('blocks a host whose capability matrix is missing something every draft needs', async () => {
+    mocks.loadPeerComposeOptions.mockResolvedValue({
+      state: 'loaded',
+      options: {
+        ...options,
+        capabilities: { peerCompose: true, controllerLaunch: true, schedulerHandoff: false }
+      },
+      gaps: [
+        {
+          code: 'scheduler_handoff_unsupported',
+          field: 'schedulerPolicies',
+          message: 'This host pins a scheduler policy with inputSchema 1, which cannot receive the approved archive root.'
+        }
+      ]
+    })
+    const hook = renderHook(() => usePeerCompose({ active: true, mode: 'peer', onLaunched: () => {} }))
+    await waitFor(() => expect(hook.result.current.status).toBe('blocked'))
+    expect(hook.result.current.blockers[0]).toContain('scheduler_handoff_unsupported')
+    expect(hook.result.current.blockers[0]).toContain('schedulerPolicies')
+    // The policy itself loaded, so the snapshot of the host is still available for the gap panel.
+    expect(hook.result.current.options?.policy?.policyId).toBe('host-a')
+    await act(async () => {
+      await hook.result.current.beginConfirm()
+    })
+    expect(mocks.reviewPeerComposeDraft).not.toHaveBeenCalled()
+  })
+
+  it('keeps a policy that approves no preset reviewable, and says what is missing', async () => {
+    mocks.loadPeerComposeOptions.mockResolvedValue({
+      state: 'loaded',
+      options: {
+        ...options,
+        policy: { ...options.policy!, presets: [] }
+      },
+      gaps: []
+    })
+    const hook = renderHook(() => usePeerCompose({ active: true, mode: 'peer', onLaunched: () => {} }))
+    await waitFor(() => expect(hook.result.current.status).toBe('ready'))
+    expect(hook.result.current.presets).toEqual([])
+    expect(hook.result.current.blockers.join(' ')).toContain('no Peer preset')
+  })
+
   it('does not consult the host while another launch mode is selected', () => {
     renderHook(() => usePeerCompose({ active: true, mode: 'single', onLaunched: () => {} }))
     expect(mocks.loadPeerComposeOptions).not.toHaveBeenCalled()
