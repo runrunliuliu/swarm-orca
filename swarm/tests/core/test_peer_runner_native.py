@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -134,43 +135,87 @@ class ArgvTest(unittest.TestCase):
         self.assertNotIn("--wait", argv)
 
 
-class WorktreeReadinessTest(unittest.TestCase):
-    """The probe answers "indexed yet?" and never turns another answer into a retry."""
+class WorktreeIdentityTest(unittest.TestCase):
+    """The readiness read answers "indexed yet, and as what?" — never a retry or a false ready."""
 
     def client(self, answer):
         calls = []
 
         def runner(argv, timeout):
-            calls.append(argv)
+            calls.append((argv, timeout))
             return answer
 
-        return NativeClient("orca", runner=runner), calls
+        return NativeClient("orca", runner=runner, timeout=120.0), calls
 
-    def test_it_probes_the_same_selector_a_terminal_will_use(self):
-        client, calls = self.client((0, json.dumps({"ok": True, "result": {"worktree": {}}}), ""))
-        self.assertTrue(client.worktree_ready("path:/w"))
-        self.assertEqual(calls[0],
+    def result(self, **worktree):
+        return 0, json.dumps({"ok": True, "result": {"worktree": worktree}}), ""
+
+    def test_the_remaining_budget_becomes_the_transport_timeout(self):
+        client, calls = self.client(self.result(id="repo::/w", repoId="repo", path="/w"))
+        client.worktree_identity("path:/w", timeout=12.5)
+        self.assertEqual(calls[0][0],
                          ["orca", "worktree", "show", "--worktree", "path:/w", "--json"])
+        # Not the client's 120 s default: a probe may not outlive the caller's remaining budget.
+        self.assertEqual(calls[0][1], 12.5)
+
+    def test_it_returns_the_full_id_selector_it_verified(self):
+        client, _ = self.client(self.result(id="repo::/w", repoId="repo", path="/w"))
+        self.assertEqual(client.worktree_identity("path:/w"),
+                         {"id": "repo::/w", "path": "/w", "selector": "id:repo::/w"})
+
+    def test_absent_or_malformed_results_are_not_readiness(self):
+        answers = [
+            (0, json.dumps({"ok": True, "result": None}), ""),
+            (0, json.dumps({"ok": True, "result": {}}), ""),
+            (0, json.dumps({"ok": True, "result": {"worktree": None}}), ""),
+            (0, json.dumps({"ok": True, "result": {"worktree": {}}}), ""),
+            self.result(id="repo::/w"),                          # no path
+            self.result(path="/w"),                              # no id
+            self.result(id="/w", path="/w"),                    # bare id, no repo
+            self.result(id="repo::/w", path="/elsewhere"),      # id disagrees with path
+            self.result(id="repo::/w", repoId="other", path="/w"),
+        ]
+        for answer in answers:
+            with self.subTest(answer=answer[1]):
+                client, _ = self.client(answer)
+                self.assertIsNone(client.worktree_identity("path:/w"))
+
+    def test_a_result_for_a_different_path_is_not_readiness(self):
+        client, _ = self.client(self.result(id="repo::/other", repoId="repo", path="/other"))
+        self.assertIsNone(client.worktree_identity("path:/w"))
+
+    def test_a_symlinked_spelling_of_the_same_directory_is_the_same_worktree(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        real = root / "wt"
+        real.mkdir()
+        link = root / "link"
+        os.symlink(real, link)
+        client, _ = self.client(self.result(id="repo::%s" % real, repoId="repo",
+                                            path=str(real)))
+        identity = client.worktree_identity("path:%s" % link)
+        self.assertIsNotNone(identity)
+        self.assertEqual(identity["selector"], "id:repo::%s" % real)
 
     def test_not_indexed_yet_is_not_ready_not_an_error(self):
         # Issue #173: the runtime answers `selector_not_found` until its asynchronous scan catches
         # up, so that answer is "not yet" rather than an error.
         client, _ = self.client((1, json.dumps({"ok": False, "error": {
             "code": "selector_not_found", "message": "selector_not_found"}}), ""))
-        self.assertFalse(client.worktree_ready("path:/w"))
+        self.assertIsNone(client.worktree_identity("path:/w"))
 
     def test_another_refusal_is_raised_instead_of_retried(self):
         client, _ = self.client((1, json.dumps({"ok": False, "error": {
             "code": "selector_ambiguous", "message": "selector_ambiguous"}}), ""))
         with self.assertRaises(NativeRefusal) as raised:
-            client.worktree_ready("path:/w")
+            client.worktree_identity("path:/w")
         self.assertEqual(raised.exception.code, "selector_ambiguous")
 
     def test_an_unanswered_read_is_not_evidence_of_readiness(self):
         def runner(_argv, _timeout):
             raise subprocess.TimeoutExpired("orca", 1)
 
-        self.assertFalse(NativeClient("orca", runner=runner).worktree_ready("path:/w"))
+        self.assertIsNone(NativeClient("orca", runner=runner).worktree_identity("path:/w"))
 
 
 class BearerTest(unittest.TestCase):

@@ -115,7 +115,7 @@ def main(argv=None):
         native = NativeClient(cli)
         state_dir = Path(args.state_dir)
         provisioner = GitProvisioner(
-            plan["baseline"]["repo"], state_dir.parent, ready=native.worktree_ready,
+            plan["baseline"]["repo"], state_dir.parent, ready=native.worktree_identity,
             ready_timeout=args.worktree_ready_timeout)
         scheduler = Scheduler(
             plan_path=args.plan, state_dir=state_dir, launch_id=args.launch_id,
