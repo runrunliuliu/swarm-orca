@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import unittest
 
 from peer_swarm import plan as plan_module
@@ -237,6 +238,37 @@ class SchedulerTest(unittest.TestCase):
         # concurrent Runs, so the constructible wave is bounded by the smaller limit.
         self.assertLessEqual(farm.max_workers, 2)
         self.assertLessEqual(farm.max_controllers, 2)
+
+    def test_provisioning_has_its_own_bound_so_a_healthy_readiness_wait_is_not_abandoned(self):
+        # Issue #173: the worktree readiness wait can legitimately outlast the capture timeout, so
+        # provisioning is bounded by its own budget instead of being abandoned before it can end.
+        release = threading.Event()
+        work = self.work
+
+        class BlockingProvisioner(FakeProvisioner):
+            def provision(self, members, *, scaffold_sha):
+                release.wait(5.0)
+                return {"worktrees": [], "manifest": {"sha256": "0" * 64, "entries": 0},
+                        "root": str(work)}
+
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        plan_path = self.work / "plan.json"
+        plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
+        os.chmod(plan_path, 0o600)
+        scheduler = Scheduler(
+            plan_path=plan_path, state_dir=self.state, launch_id="launch-1",
+            control_plane_url="http://127.0.0.1:9", bearer_file=str(self.bearer),
+            archive_dir=self.archive, native=FakeNative(), supervisor=Farm(finish_after=1),
+            provisioner=BlockingProvisioner(self.work), poll_seconds=0,
+            sleep=lambda _seconds: None, provision_timeout=0.05)
+        try:
+            result = scheduler.run()
+        finally:
+            release.set()
+        # The bound fired while the provisioner was still waiting: the trial does not advance, and
+        # the gap names the timeout instead of pretending the worktree is addressable.
+        self.assertEqual(result["state"], "provisioning")
+        self.assertTrue(any(gap["code"] == "provision_failed" for gap in result["gaps"]))
 
     def test_the_summary_names_how_each_run_ended(self):
         # Two independent Runs that ended differently must not collapse into one trial-wide answer.

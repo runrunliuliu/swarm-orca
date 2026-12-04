@@ -63,6 +63,9 @@ class RunnerEntryTest(unittest.TestCase):
         args = peer_runner.parse(self.argv())
         self.assertEqual(args.launch_id, "launch-1")
         self.assertEqual(args.poll_seconds, 5.0)
+        # The bridge argv carries no readiness budget, so the default has to be usable as-is: the
+        # first launch into a fresh working directory depends on it (issue #173).
+        self.assertEqual(args.worktree_ready_timeout, 300.0)
 
     def test_a_missing_archive_root_is_refused_before_any_effect(self):
         code = peer_runner.main(self.argv())

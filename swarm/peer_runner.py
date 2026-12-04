@@ -60,6 +60,9 @@ def parse(argv=None):
     parser.add_argument("--archive-dir", default=None)
     parser.add_argument("--poll-seconds", type=float, default=5.0)
     parser.add_argument("--capture-timeout", type=float, default=60.0)
+    # The first launch into a fresh working directory has to wait for Orca to index the worktrees
+    # this process creates with `git worktree add`; measured 40-200 s on a real host (issue #173).
+    parser.add_argument("--worktree-ready-timeout", type=float, default=300.0)
     return parser.parse_args(argv)
 
 
@@ -111,15 +114,21 @@ def main(argv=None):
         cli = plan["runtime"]["cli"]
         native = NativeClient(cli)
         state_dir = Path(args.state_dir)
+        provisioner = GitProvisioner(
+            plan["baseline"]["repo"], state_dir.parent, ready=native.worktree_ready,
+            ready_timeout=args.worktree_ready_timeout)
         scheduler = Scheduler(
             plan_path=args.plan, state_dir=state_dir, launch_id=args.launch_id,
             control_plane_url=args.control_plane_url, bearer_file=args.bearer_file,
             archive_dir=archive_dir(args.archive_dir), native=native,
             supervisor=TerminalSupervisor(native, state_dir=state_dir),
-            provisioner=GitProvisioner(plan["baseline"]["repo"], state_dir.parent),
+            provisioner=provisioner,
             evaluator=evaluator_for(plan),
             usage_config=usage_config(), poll_seconds=args.poll_seconds,
-            capture_timeout=args.capture_timeout)
+            capture_timeout=args.capture_timeout,
+            # Provisioning owns the readiness budget; the outer bound is that budget plus the same
+            # allowance every other bounded step gets for its own git/subprocess work.
+            provision_timeout=args.capture_timeout + args.worktree_ready_timeout)
         result = scheduler.run()
     except Refusal as refusal:
         print(json.dumps(refusal.as_dict(), sort_keys=True))

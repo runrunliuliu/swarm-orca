@@ -134,6 +134,45 @@ class ArgvTest(unittest.TestCase):
         self.assertNotIn("--wait", argv)
 
 
+class WorktreeReadinessTest(unittest.TestCase):
+    """The probe answers "indexed yet?" and never turns another answer into a retry."""
+
+    def client(self, answer):
+        calls = []
+
+        def runner(argv, timeout):
+            calls.append(argv)
+            return answer
+
+        return NativeClient("orca", runner=runner), calls
+
+    def test_it_probes_the_same_selector_a_terminal_will_use(self):
+        client, calls = self.client((0, json.dumps({"ok": True, "result": {"worktree": {}}}), ""))
+        self.assertTrue(client.worktree_ready("path:/w"))
+        self.assertEqual(calls[0],
+                         ["orca", "worktree", "show", "--worktree", "path:/w", "--json"])
+
+    def test_not_indexed_yet_is_not_ready_not_an_error(self):
+        # Issue #173: the runtime answers `selector_not_found` until its asynchronous scan catches
+        # up, so that answer is "not yet" rather than an error.
+        client, _ = self.client((1, json.dumps({"ok": False, "error": {
+            "code": "selector_not_found", "message": "selector_not_found"}}), ""))
+        self.assertFalse(client.worktree_ready("path:/w"))
+
+    def test_another_refusal_is_raised_instead_of_retried(self):
+        client, _ = self.client((1, json.dumps({"ok": False, "error": {
+            "code": "selector_ambiguous", "message": "selector_ambiguous"}}), ""))
+        with self.assertRaises(NativeRefusal) as raised:
+            client.worktree_ready("path:/w")
+        self.assertEqual(raised.exception.code, "selector_ambiguous")
+
+    def test_an_unanswered_read_is_not_evidence_of_readiness(self):
+        def runner(_argv, _timeout):
+            raise subprocess.TimeoutExpired("orca", 1)
+
+        self.assertFalse(NativeClient("orca", runner=runner).worktree_ready("path:/w"))
+
+
 class BearerTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

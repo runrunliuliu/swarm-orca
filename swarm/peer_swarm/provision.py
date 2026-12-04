@@ -8,13 +8,29 @@ pinned scaffold, otherwise the trial refuses rather than overwriting someone's c
 
 `git` is invoked as an argv list, never through a shell, and every command is read-only except the
 two that create a worktree. Nothing here writes to the source repository's refs.
+
+A created worktree is not yet a worktree the runtime can address: Orca scans Git asynchronously, and
+a terminal created on `path:<dir>` before that scan catches up is refused with `selector_not_found`
+(issue #173). So provisioning ends with a bounded readiness wait that probes the **same selector**
+the controller terminal will use, and refuses `peer_worktree_not_ready` rather than returning a
+binding the next step cannot address. Orca's own `worktree create` is not a substitute: it branches
+from a base ref, while this contract needs a detached worktree at the pinned `scaffoldSha` (M0
+§4.1); what is reproduced here is the readiness part of that native path, not a second creation
+mode.
 """
 
 import hashlib
 import subprocess
+import time
 from pathlib import Path
 
 from .errors import refuse
+
+# How long the runtime may take to index a worktree this process just created. The measured delay on
+# a real host was 40-200 s (issue #173), so a bound short enough to "fail fast" would refuse healthy
+# trials; the point of the bound is that it terminates, not that it is short.
+DEFAULT_READY_TIMEOUT = 300.0
+DEFAULT_READY_POLL = 5.0
 
 
 def _git(git, *args, cwd=None, runner=None):
@@ -35,11 +51,18 @@ def _run(argv, cwd):
 
 
 class GitProvisioner:
-    def __init__(self, repo, working_dir, *, git="git", runner=None):
+    def __init__(self, repo, working_dir, *, git="git", runner=None, ready=None,
+                 ready_timeout=DEFAULT_READY_TIMEOUT, ready_poll=DEFAULT_READY_POLL,
+                 clock=None, sleep=None):
         self.repo = Path(repo)
         self.working_dir = Path(working_dir)
         self.git = git
         self._runner = runner
+        self.ready = ready
+        self.ready_timeout = float(ready_timeout)
+        self.ready_poll = float(ready_poll)
+        self._clock = clock or time.monotonic
+        self._sleep = sleep or time.sleep
 
     def _call(self, *args, cwd=None):
         return _git(self.git, *args, cwd=cwd, runner=self._runner)
@@ -65,6 +88,10 @@ class GitProvisioner:
         Returns the bindings the plan deliberately does not pre-write (M0 §4.1: planned slots are
         logical, actual bindings go to the execution journal).
         """
+        if self.ready is None:
+            # Fail before creating anything: a provisioner that cannot prove the runtime resolves a
+            # selector would return bindings the controller start cannot use, which is issue #173.
+            refuse("peer_provision_unavailable", reason="worktree_readiness_probe_required")
         root = self.working_dir / "worktrees"
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         manifest = self.manifest(scaffold_sha)
@@ -94,5 +121,39 @@ class GitProvisioner:
             bindings.append({"memberId": member["memberId"], "group": member["group"],
                              "path": str(target), "selector": "path:" + str(target),
                              "head": head, "state": state,
-                             "manifestSha256": manifest["sha256"]})
+                             "manifestSha256": manifest["sha256"], "readiness": None})
+        self._await_ready(bindings)
         return {"worktrees": bindings, "manifest": manifest, "root": str(root)}
+
+    def _await_ready(self, bindings):
+        """Wait, bounded, until the runtime resolves every binding's terminal selector.
+
+        One shared deadline covers the whole set: the scan that indexes one worktree indexes the
+        others too, so a per-member budget would multiply the wait instead of bounding it. The
+        probe is `ready(selector)`, returning `False` for "not indexed yet"; any refusal it raises
+        is a real answer (for example `selector_ambiguous`) and is not retried as a timing problem.
+        """
+        started = self._clock()
+        deadline = started + self.ready_timeout
+        probes = {row["memberId"]: 0 for row in bindings}
+        pending = [row for row in bindings]
+        while pending:
+            still = []
+            for row in pending:
+                probes[row["memberId"]] += 1
+                if self.ready(row["selector"]):
+                    row["readiness"] = {
+                        "probes": probes[row["memberId"]],
+                        "waitedMs": int(round((self._clock() - started) * 1000.0))}
+                    continue
+                still.append(row)
+            pending = still
+            if not pending:
+                return
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                refuse("peer_worktree_not_ready",
+                       memberIds=sorted(row["memberId"] for row in pending),
+                       selectors=sorted(row["selector"] for row in pending),
+                       timeoutSeconds=self.ready_timeout, probes=probes)
+            self._sleep(min(self.ready_poll, remaining))

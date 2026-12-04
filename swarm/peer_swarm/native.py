@@ -110,6 +110,27 @@ class NativeClient:
     def status(self):
         return self.call(["status", "--json"])
 
+    def worktree_show(self, worktree):
+        return self.call(["worktree", "show", "--worktree", worktree])
+
+    def worktree_ready(self, worktree):
+        """Whether the runtime can resolve this selector right now.
+
+        `selector_not_found` is the runtime's answer for a worktree its asynchronous scan has not
+        indexed yet (issue #173), so it reads as "not yet" and not as an error; so does an
+        unanswered read, which is not evidence of readiness. Every other refusal is a real answer
+        and is re-raised, so a caller never retries an ambiguity as if it were a timing problem.
+        """
+        try:
+            self.worktree_show(worktree)
+        except NativeRefusal as refusal:
+            if refusal.code != "selector_not_found":
+                raise
+            return False
+        except NativeOutcomeUnknown:
+            return False
+        return True
+
     def grant_show(self, grant):
         return self.call(["orchestration", "start-grant-show", "--grant", grant])
 
