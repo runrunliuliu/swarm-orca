@@ -13,7 +13,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
+from peer_swarm import archive as archive_module
 from peer_swarm import plan as plan_module
 from peer_swarm.errors import Refusal
 from peer_swarm.journal import (RESERVATION_REQUESTED, open_journal)
@@ -350,6 +352,62 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(result["state"], "released")
         self.assertTrue(any(gap["code"] == "archive_failed" for gap in result["gaps"]))
         self.assertEqual(result["archive"]["state"], "failed")
+
+    def test_the_archive_covers_every_capture_file_the_trial_froze(self):
+        # The completeness claim at the real call site: the freeze happens after the last capture
+        # write (the capture tree is identical afterwards), and the manifest it produces names
+        # every one of those files rather than a subset that happened to be readable.
+        farm = Farm(finish_after=1)
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        result = self.scheduler(document, farm).run()
+        self.assertEqual(result["state"], "archived")
+        capture_dir = self.state / "captures"
+        frozen = json.loads((self.state / "freeze.v1" / "freeze.v1.json")
+                            .read_text(encoding="utf-8"))
+        frozen_paths = {row["path"] for row in frozen["files"]}
+        on_disk = {path.relative_to(capture_dir).as_posix()
+                   for path in capture_dir.rglob("*") if path.is_file()}
+        self.assertEqual(frozen_paths, on_disk)
+        manifest = json.loads((Path(result["archive"]["path"]) / "manifest.json")
+                              .read_text(encoding="utf-8"))
+        self.assertEqual({row["path"] for row in manifest["files"]} - {"report.md"},
+                         {"capture/" + relative for relative in frozen_paths})
+        self.assertFalse(any(gap["code"] == "capture_changed_after_freeze"
+                             for gap in result["gaps"]))
+
+    def test_a_retry_reuses_the_frozen_capture_and_names_a_later_change(self):
+        # A first attempt can leave the trial at `released` with the snapshot already sealed (here:
+        # the archive root is briefly unwritable). The retry must archive those bytes again, not
+        # re-read the capture — and a file that lands after the freeze is reported, not absorbed.
+        farm = Farm(finish_after=1)
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        scheduler = self.scheduler(document, farm)
+
+        def failing_create(*args, **kwargs):
+            raise OSError("archive root unavailable")
+
+        with mock.patch.object(archive_module, "create", failing_create):
+            first = scheduler.run()
+        self.assertEqual(first["state"], "released")
+        frozen = json.loads((self.state / "freeze.v1" / "freeze.v1.json")
+                            .read_text(encoding="utf-8"))
+        snapshot_bytes = {row["path"]: row["sha256"] for row in frozen["files"]}
+
+        (self.state / "captures" / "slot-00" / "straggler.txt").write_text(
+            "late\n", encoding="utf-8")
+        second = self.scheduler(document, farm).run()
+        self.assertEqual(second["state"], "archived")
+        gap = [entry for entry in second["gaps"]
+               if entry["code"] == "capture_changed_after_freeze"]
+        self.assertEqual(len(gap), 1)
+        self.assertEqual(gap[0]["paths"], ["slot-00/straggler.txt"])
+        manifest = json.loads((Path(second["archive"]["path"]) / "manifest.json")
+                              .read_text(encoding="utf-8"))
+        recorded = {row["path"]: row["sha256"] for row in manifest["files"]}
+        self.assertNotIn("capture/slot-00/straggler.txt", recorded)
+        for relative, digest_value in snapshot_bytes.items():
+            self.assertEqual(recorded["capture/" + relative], digest_value)
+
 
     def test_restart_does_not_start_a_second_controller_or_reset_the_deadline(self):
         document = plan_document(self.work, 2, max_workers=1, controller_limit=1)

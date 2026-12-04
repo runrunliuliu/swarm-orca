@@ -54,6 +54,9 @@ GAP_EVENTS = {
 }
 
 DEFAULT_POLL_SECONDS = 5.0
+# Where the archive step's frozen capture lives, relative to the trial state directory. It is a
+# durable artifact, not scratch: a retry verifies and reuses it rather than re-reading the capture.
+FREEZE_DIR = "freeze.v1"
 
 
 class Scheduler:
@@ -673,10 +676,26 @@ class Scheduler:
             document = self._summary_document(journal)
             summary_module.write(summary_path, document)
         try:
+            # The freeze is the boundary the archive can be trusted from: it proves the file set
+            # and every digest once, persists them, and every later step — including a retry after
+            # a crash — reads that snapshot instead of the live capture directory.
+            freeze = archive_module.open_freeze(capture_dir, self.state_dir / FREEZE_DIR)
+            changed = freeze["changed"]
+            if changed.get("paths") or changed.get("reason"):
+                # A retry found the live capture no longer matching the frozen bytes. The archive
+                # stays the frozen evidence (that is what an existing archive directory holds), but
+                # the divergence is named instead of being quietly absorbed.
+                self.gaps.append({"code": "capture_changed_after_freeze",
+                                  "paths": changed.get("paths")[:8],
+                                  "reason": changed.get("reason")})
+                journal.append(state="released", event="capture_changed_after_freeze",
+                               details={"state": freeze["state"],
+                                        "paths": changed.get("paths")[:8],
+                                        "reason": changed.get("reason")})
             receipt = archive_module.archive_capture(
                 self.archive_dir, trial_id=self.plan["trialId"],
                 title="peer trial %s" % self.plan["trialId"],
-                report=summary_module.report(document), capture_dir=capture_dir,
+                report=summary_module.report(document), files=freeze["files"],
                 members=[row["memberId"] for row in document["members"]])
         except (ValueError, OSError) as error:  # Refusal, delivery_archive ValueError, disk I/O
             code = getattr(error, "code", None) or str(error)

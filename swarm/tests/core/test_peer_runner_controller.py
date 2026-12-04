@@ -3,6 +3,17 @@
 `FakeNative` returns the receipts the real CLI returns (`worker-stop` settles only with
 `state: stopped` and no `lastError`; release reports `released`/`retained`). The test clock advances on
 sleep, so a bounded wait is an assertion about the wait, not a slow test.
+
+Where the fake is *less* strict than the native server, by design and on purpose: it answers
+`released` for every released member, while the native DB only makes a `succeeded`/`failed` Worker
+releasable (`orca/src/main/runtime/orchestration/worker-terminal-ownership.ts:385`
+`WORKER_RELEASABLE_STATES`, and `worker-terminal-release.ts:107` answers a `stopped`/`abandoned`
+Worker with `retained`/`worker_state_unproven`). A trial whose members were cut off instead of
+reporting `worker_done` therefore cannot retire its Run natively; that is a recorded gap in the
+delivery report for issue #172, and `test_a_native_retained_stop_release_keeps_the_run_unretired`
+pins the controller's behaviour for that native answer. The retirement gate itself is modelled from
+`strict-retirement-residuals.ts:assertStrictRetirementResidualsAccepted`: an owned terminal no
+release reached refuses retirement with `strict_coordinator_required`.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -353,6 +364,22 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(result["phase"], "unresolved")
         self.assertIn("run_retire_blocked", self.events())
         self.assertIn("worker_release_unproven", [gap["code"] for gap in result["gaps"]])
+
+    def test_a_native_retained_stop_release_keeps_the_run_unretired(self):
+        # What the native server actually answers for a member that was *stopped* rather than
+        # reported: `retained` / `worker_state_unproven` (worker-terminal-release.ts:107 — only a
+        # `succeeded`/`failed` Worker is releasable). The controller must not claim that Run as
+        # retired, and the scheduler then records `release_unproven` and keeps the reservation.
+        native = FakeNative(board=True)
+        native.release_receipt = {"state": "retained", "reason": "worker_state_unproven",
+                                  "processAction": "none"}
+        controller = self.controller(self.build(board=True), native)
+        self.release_intent()
+        result = controller.run()
+        self.assertEqual(native.releases, ["d-peer-00", "d-peer-01"])
+        self.assertEqual(native.retires, [])
+        self.assertEqual(result["phase"], "unresolved")
+        self.assertNotIn("run_retired", self.events())
 
     def test_fold_keeps_the_dispatch_a_failed_start_still_owns(self):
         facts = fold([

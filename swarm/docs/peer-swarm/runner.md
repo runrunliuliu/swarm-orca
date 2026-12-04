@@ -91,9 +91,11 @@ file is `peer_plan_invalid/pin_changed`.
 * The trial states are `prepared → provisioning → running → stopping → quiescent → captured →
   released → archived`. A failed step records its reason and does not advance.
 
-Workspace evidence lives beside the journal (`<stateDir>/slots/<slotId>/`, `captures/<slotId>/`);
-the scheduler writes a slot assignment **before** it creates the controller terminal, and a wrapper
-script whose `exec` line names only paths derived from that state directory.
+Workspace evidence lives beside the journal (`<stateDir>/slots/<slotId>/`, `captures/<slotId>/`,
+`captures/trial-summary.json`, and `freeze.v1/` — the frozen copy of the capture the archive step
+is built from, see §6.7); the scheduler writes a slot assignment **before** it creates the
+controller terminal, and a wrapper script whose `exec` line names only paths derived from that state
+directory.
 
 ### 4.1 Observation projections (D7)
 
@@ -153,7 +155,10 @@ reports `worker_done`; the scheduler then:
 4. **Capture** — final HEAD, binary diff, status and permitted untracked hashes per worktree; the
    Board export (when enabled) bound to the snapshot the first page minted; the evaluator's
    `archive_summary`. Each blocking step has a bounded wait (`capture_step_timeout`) so a slow
-   export cannot postpone the release request.
+   export cannot postpone the release request. The only writer of `captures/**` is this scheduler
+   process, holding the journal lock, in one thread: every capture write returns before `_release`
+   and `_archive` run, and a capture that fails leaves the journal at `quiescent`/`captured` (never
+   `released`), so an interrupted capture cannot be archived as if it were whole.
 5. **Release** — the scheduler writes the `release` intent; the controller calls `worker-release`
    and retires the Run only when every member was released. `retained`/`release_pending`/unknown is
    kept as such and blocks retirement. A `worker-start` that answers `state != ready` did create a
@@ -164,16 +169,26 @@ reports `worker_done`; the scheduler then:
    first case unreleased is what made a zero-Worker `start_aborted` group answer
    `strict_coordinator_required` at retirement (a `not_requested` residual) and left the Run
    unretired (issue #172).
+   **Known gap (native rule, not fixed here).** The native server makes only a `succeeded`/`failed`
+   Worker releasable, so a member that was *stopped* (`worker-stop` settles it `stopped`) is
+   answered `retained` / `worker_state_unproven`. A trial whose members were cut off instead of
+   reporting `worker_done` therefore keeps its Run unretired; retiring it needs either a released
+   surface or an explicit `--accept-residuals` decision, which the controller does not take on its
+   own. The D tests keep both answers apart.
 6. **Reclaim** — `orca terminal close` must report `ptyKilled`; otherwise the controller slot stays
    occupied and the reservation is not released.
-7. **Archive** — freeze the capture into a private snapshot (one listing, one verified read per
-   file), then copy *that* snapshot to the archive root, write the manifest, re-read the copies and
-   recompute every hash. The manifest, the read-back and any retry all describe the snapshot, so a
-   capture file still being written (a Board export finishing, a usage receipt landing) cannot make
-   them disagree: the write lands after the evidence was frozen, not inside it. A file whose
-   identity keeps moving while it is read is `peer_capture_changed` before an archive directory
-   exists. A retry reuses the same capture and the same directory, and a snapshot that differs from
-   the archived files is `archive_manifest_mismatch`, not a second attempt.
+7. **Archive** — freeze, then archive the freeze. The freeze (`open_freeze`, `<stateDir>/freeze.v1/`)
+   enumerates the capture, verifies one read per file, enumerates **again** and requires the same set
+   with the same kernel identity per file, cross-checks every bundle's own `capture.json`, and only
+   then seals one snapshot (`freeze.v1.json` + the bytes, renamed into place). A file that landed
+   late, vanished or was rewritten makes that comparison fail and the freeze is retaken (bounded);
+   a capture that never settles is `peer_capture_changed` before any archive directory exists. The
+   archive step then copies **that snapshot** — never the live capture — to the archive root, writes
+   the manifest, re-reads the copies and recomputes every hash. A retry verifies and reuses the
+   same snapshot (so the existing directory describes the same bytes), compares the live capture
+   with it, and records `capture_changed_after_freeze` when they differ instead of absorbing the
+   difference; a snapshot that no longer verifies is `peer_capture_changed`. A different capture of
+   the same trial id is `archive_manifest_mismatch`, never a second directory.
 
 `trial-summary.json` is written inside the capture (before archiving) with the archive verdict as
 `pending`; the verdict itself is the journal's `archived` record and the archive index entry.
@@ -276,11 +291,14 @@ the deadline; a fully reported group ends before its allowance as `completed`, a
 waiting until the remaining member's cutoff (reason `cutoff`), a report landing in the same poll as
 the elapsed allowance is a completion, an unattributed `worker_done` is a gap, and an unreadable
 inbox is recorded once while the cutoff still runs; stop without exit evidence is not released; a
-failed start that still owns a terminal is released and the Run retires, while a released-but-kept
-(`retained`) one keeps blocking it (issue #172); an archive failure is not reported as archived; an
-archive is built from one frozen snapshot, so a capture written during the copy cannot become
-`archive_manifest_mismatch`, and a capture that never settles is `peer_capture_changed` before an
-archive directory exists; a retry reuses the same capture; unknown usage is
+failed start that still owns a terminal is released and the Run retires, while a release the server
+answers `retained` — including the `worker_state_unproven` answer a *stopped* Worker gets — keeps
+blocking it (issue #172); an archive failure is not reported as archived; the archive is built from
+one persisted snapshot, so a file that lands after the enumeration is in the archive, a file
+rewritten during the read is archived at its settled bytes, a capture that keeps changing is
+`peer_capture_changed` with no archive directory or snapshot left behind, a retry reuses the frozen
+snapshot (and a later live change is reported, not absorbed), and a snapshot that no longer verifies
+is refused; a retry reuses the same capture; unknown usage is
 `null`, not `0`; the member projection publishes one honest row per member and a clean diff is `0`
 while an unreadable one is `null` with a gap; an evaluator projection is absent (not empty) when no
 handle is configured, and a Worker's self-reported claim never reaches it.
