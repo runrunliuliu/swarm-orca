@@ -99,6 +99,13 @@ export type TerminalTab = {
    *  hook status overrides this once the agent does anything. Plain terminals
    *  and manually-started agents omit it. */
   launchAgent?: TuiAgent
+  /** Transient host-snapshot navigation hints, never agent status or persisted evidence. */
+  mirroredAgentPanesWithoutStatus?: {
+    leafId: string
+    ptyId: string
+    agent: TuiAgent
+    title: string
+  }[]
   /** Why: when `setActiveWorktree` bumps generation on all-dead tabs to drive a
    *  TerminalPane remount, the fresh PTY that results is caused by navigation,
    *  not by the user doing work. Without this flag the resulting

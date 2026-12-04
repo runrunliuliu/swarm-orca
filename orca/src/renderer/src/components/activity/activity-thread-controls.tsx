@@ -94,7 +94,7 @@ export function ThreadAgentStateIndicator({
     <Tooltip>
       <TooltipTrigger asChild>
         <span className="inline-flex size-4 shrink-0 items-center justify-center">
-          <AgentStateDot state={state} size="md" title={null} />
+          <AgentStateDot state={state} size="md" title={null} ariaLabel={label} />
         </span>
       </TooltipTrigger>
       <TooltipContent side="top" sideOffset={4}>
@@ -146,7 +146,12 @@ export function ActivityStatusGroupHeader({
       />
       {group.state ? (
         <span className="inline-flex size-4 shrink-0 items-center justify-center">
-          <AgentStateDot state={group.state} size="sm" />
+          <AgentStateDot
+            state={group.state}
+            size="sm"
+            ariaLabel={group.label}
+            title={group.label}
+          />
         </span>
       ) : null}
       <span className="min-w-0 flex-1 truncate text-[11px] font-semibold uppercase tracking-[0.05em] text-foreground/80 transition-colors group-hover:text-foreground">

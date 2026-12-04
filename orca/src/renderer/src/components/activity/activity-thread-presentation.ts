@@ -1,5 +1,6 @@
 import type { AgentDotState } from '@/components/AgentStateDot'
 import { formatAgentTypeLabel } from '@/lib/agent-status'
+import { agentNoStatusEvidenceLabel } from '@/lib/agent-row-decay-state'
 import { getAgentRowPrimaryText } from '@/lib/agent-row-primary-text'
 import { showsAgentToolPreview } from '@/lib/agent-row-tool-preview'
 import {
@@ -131,11 +132,14 @@ export function statusPreviewForEntry(
   return resolveActivityThreadStatusPreview(entry, agentState, previousPreview)
 }
 
-export type ActivityThreadStatusId = AgentDotState
+export type ActivityThreadStatusId = AgentDotState | 'no-evidence'
 
 /** Single classifier behind grouping, labels, and clear-completed; the only place the
  *  verdict predicate is spelled. */
 export function activityThreadStatusId(thread: AgentPaneThread): ActivityThreadStatusId {
+  if (thread.noStatusEvidence) {
+    return 'no-evidence'
+  }
   // Why: a failed main agent outranks the subagent work still holding its row live.
   if (thread.currentAgentEntry && agentVerdictDisplayMark(thread.currentAgentEntry) === 'failed') {
     return 'failed'
@@ -171,6 +175,9 @@ function threadCurrentState(
 // Interrupted rows deliberately keep the done glyph (#2569); a failure is a fault and does not.
 export function threadAgentState(thread: AgentPaneThread): AgentDotState {
   const id = activityThreadStatusId(thread)
+  if (id === 'no-evidence') {
+    return 'unverifiable'
+  }
   return id === 'interrupted' ? 'done' : id
 }
 
@@ -178,6 +185,8 @@ export function threadAgentStateLabel(thread: AgentPaneThread): string {
   // Literal keys with literal fallbacks: a dynamic key registers no catalog reference
   // and forces every state string into the boot bundle.
   switch (activityThreadStatusId(thread)) {
+    case 'no-evidence':
+      return agentNoStatusEvidenceLabel()
     case 'working':
       return translate('auto.components.activity.ActivityPrototypePage.state.working', 'Working')
     case 'monitoring':

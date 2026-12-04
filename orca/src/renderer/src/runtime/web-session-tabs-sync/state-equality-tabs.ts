@@ -28,7 +28,25 @@ export function terminalTabEqual(a: TerminalTab, b: TerminalTab): boolean {
     a.generation === b.generation &&
     a.shellOverride === b.shellOverride &&
     a.launchAgent === b.launchAgent &&
+    sameMirroredAgentPanesWithoutStatus(a, b) &&
     a.pendingActivationSpawn === b.pendingActivationSpawn
+  )
+}
+
+function sameMirroredAgentPanesWithoutStatus(a: TerminalTab, b: TerminalTab): boolean {
+  const left = a.mirroredAgentPanesWithoutStatus ?? []
+  const right = b.mirroredAgentPanesWithoutStatus ?? []
+  return (
+    left.length === right.length &&
+    left.every((pane, index) => {
+      const other = right[index]!
+      return (
+        pane.leafId === other.leafId &&
+        pane.ptyId === other.ptyId &&
+        pane.agent === other.agent &&
+        pane.title === other.title
+      )
+    })
   )
 }
 

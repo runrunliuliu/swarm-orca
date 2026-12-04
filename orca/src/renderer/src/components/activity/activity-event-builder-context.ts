@@ -111,7 +111,7 @@ export function buildActivityTabHostIndex(
 
 function resolveActivityExecutionHostId(
   context: ActivityTabContext,
-  entry: AgentStatusEntry,
+  entry: Pick<AgentStatusEntry, 'connectionId'>,
   terminalPtyId: string | null | undefined,
   tabHostIndex: ActivityTabHostIndex
 ): ExecutionHostId | undefined {
@@ -135,7 +135,7 @@ function resolveActivityExecutionHostId(
 export function resolveActivityEventOwner(
   args: BuildActivityEventsArgs,
   context: ActivityTabContext,
-  entry: AgentStatusEntry,
+  entry: Pick<AgentStatusEntry, 'connectionId'>,
   terminalPtyId: string | null | undefined,
   tabHostIndex: ActivityTabHostIndex,
   ownerCache: Map<string, ActivityEventOwner>

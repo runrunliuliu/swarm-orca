@@ -177,6 +177,21 @@ export function buildMirroredTerminalTabs(
         ...(existing?.recovery ? { recovery: existing.recovery } : {}),
         ...(quickCommandLabel ? { quickCommandLabel } : {}),
         ...(startupCwd ? { startupCwd } : {}),
+        mirroredAgentPanesWithoutStatus: surfaces.flatMap((surface) =>
+          surface.status === 'ready' &&
+          surface.launchAgent &&
+          !surface.agentStatus &&
+          layout.ptyIdsByLeafId?.[surface.leafId] === ptyIdForSurface(surface.terminal)
+            ? [
+                {
+                  leafId: surface.leafId,
+                  ptyId: ptyIdForSurface(surface.terminal),
+                  agent: surface.launchAgent,
+                  title: surface.title
+                }
+              ]
+            : []
+        ),
         customTitle: existing?.customTitle ?? null,
         color,
         isPinned,

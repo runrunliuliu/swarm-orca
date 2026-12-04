@@ -11,6 +11,7 @@ import { buildActivityEvents, createActivityEventBuildCache } from './activity-e
 import { projectActivityTabs, type ActivityTabProjection } from './activity-tab-projection'
 import { buildAgentPaneThreads, createAgentPaneThreadReuseCache } from './activity-thread-builder'
 import { collectChildAgentPaneKeys } from './activity-thread-child-agent'
+import { appendActivityNoStatusThreads } from './activity-no-status-threads'
 
 const EMPTY_PANE_KEYS: ReadonlySet<string> = new Set()
 import { filterThreadsByActivityScope, resolveActivityScopeRepoIds } from './activity-scope-filter'
@@ -157,16 +158,24 @@ export function useAgentPaneThreads(args: {
 
   const allThreads = useMemo(
     () =>
-      buildAgentPaneThreads(
+      appendActivityNoStatusThreads(
+        buildAgentPaneThreads(
+          {
+            events: allEvents,
+            liveAgentByPaneKey,
+            paneEntryByPaneKey,
+            generatedTitlesEnabled: storeData.generatedTitlesEnabled
+          },
+          threadReuseCacheRef.current
+        ),
         {
-          events: allEvents,
-          liveAgentByPaneKey,
-          paneEntryByPaneKey,
-          generatedTitlesEnabled: storeData.generatedTitlesEnabled
-        },
-        threadReuseCacheRef.current
+          ...storeData,
+          unifiedTabsByWorktree: storeData.activityTabs,
+          resolveWorktree: storeData.getKnownWorktreeById,
+          now: Date.now()
+        }
       ),
-    [allEvents, liveAgentByPaneKey, paneEntryByPaneKey, storeData.generatedTitlesEnabled]
+    [allEvents, liveAgentByPaneKey, paneEntryByPaneKey, storeData]
   )
 
   const selectedPaneKeyIsLive =

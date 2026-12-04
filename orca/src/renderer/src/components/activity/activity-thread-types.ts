@@ -46,6 +46,8 @@ export type ActivityLiveAgentSnapshot = {
 
 // Why: keyed per agent pane (tab + leaf id), not per workspace, so the list shows one row per agent; paneKey is `${tabId}:${leafId}`.
 export type AgentPaneThread = {
+  /** Navigation only: the host publishes this agent pane but no status evidence. */
+  noStatusEvidence?: true
   paneKey: string
   paneTitle: string
   worktree: Worktree

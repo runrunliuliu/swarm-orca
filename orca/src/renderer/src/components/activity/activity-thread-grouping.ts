@@ -26,8 +26,9 @@ const ACTIVITY_STATUS_GROUP_RANK: Record<ActivityThreadStatusId, number> = {
   working: 5,
   monitoring: 6,
   unverifiable: 7,
-  done: 8,
-  idle: 9
+  'no-evidence': 8,
+  done: 9,
+  idle: 10
 }
 
 function activityStatusRank(thread: AgentPaneThread): number {

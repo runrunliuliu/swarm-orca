@@ -189,6 +189,25 @@ describe('activity thread host routing', () => {
     )
   })
 
+  it('opens the exact remote leaf even when the row has never received status', () => {
+    makeActions().selectThread({
+      ...thread,
+      noStatusEvidence: true,
+      currentAgentState: null,
+      unread: false
+    })
+    expect(mocks.activateAndRevealWorkspace).toHaveBeenCalledWith(thread.worktree.id, {
+      executionHostId: REMOTE_HOST,
+      revealInSidebar: false,
+      clearSidebarFilters: false
+    })
+    expect(mocks.activateTabAndFocusPane).toHaveBeenCalledWith(
+      thread.tab.id,
+      '11111111-1111-4111-8111-111111111111',
+      { flashFocusedPane: true, scrollToBottomIfOutputSinceLastView: true }
+    )
+  })
+
   it('opens a cold-parked remote thread whose tab activation revives', () => {
     // The reported SSH symptom: the tab is not resident because the session was never
     // revived, so a residency probe before activation made the click a silent no-op.
