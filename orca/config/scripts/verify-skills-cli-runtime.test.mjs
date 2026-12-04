@@ -22,16 +22,32 @@ async function writeSkillsCliFixture(outDir, handlerSource) {
   await writeFile(join(handlerDir, 'skills.js'), handlerSource, 'utf8')
 }
 
+// Why: electron-vite empties out/main, and the CLI's tsc step is what writes the
+// main-process modules the CLI requires back into it. Running the CLI first
+// leaves those imports missing from the packaged artifact.
+const CLI_BUILD_CHAINS = [
+  { script: 'build:desktop', electronVite: 'build:electron-vite' },
+  { script: 'build:release', electronVite: 'build:electron-vite' },
+  { script: 'build:release:parallel', electronVite: 'build:electron-vite:parallel' },
+  { script: 'test:repro:skills-cli-runtime', electronVite: 'build:electron-vite' }
+]
+
 describe('skills CLI runtime closure', () => {
-  it('runs after Electron composes the final output', async () => {
+  it('compiles the CLI after Electron empties out/main, then verifies it', async () => {
     const packageJson = JSON.parse(
       await readFile(new URL('../../package.json', import.meta.url), 'utf8')
     )
-    for (const scriptName of ['build:desktop', 'build:release']) {
-      const script = packageJson.scripts[scriptName]
-      expect(script.indexOf('build:electron-vite')).toBeLessThan(
-        script.indexOf('verify:built-skills-cli')
+    for (const { script, electronVite } of CLI_BUILD_CHAINS) {
+      const steps = packageJson.scripts[script].split('&&').map((step) => step.trim())
+      const electronViteStep = steps.indexOf(`pnpm run ${electronVite}`)
+      const cliStep = steps.indexOf('pnpm run build:cli')
+      const verifyStep = steps.indexOf('pnpm run verify:built-skills-cli')
+
+      expect(electronViteStep, `${script} must run ${electronVite}`).toBeGreaterThanOrEqual(0)
+      expect(cliStep, `${script} must run build:cli after ${electronVite}`).toBeGreaterThan(
+        electronViteStep
       )
+      expect(verifyStep, `${script} must verify the CLI after build:cli`).toBeGreaterThan(cliStep)
     }
   })
 
