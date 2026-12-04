@@ -44,6 +44,10 @@ CREATE TABLE IF NOT EXISTS peer_launch_snapshots (
 );
 CREATE INDEX IF NOT EXISTS idx_peer_launch_snapshots_draft
   ON peer_launch_snapshots(draft_id, revision);
+-- Why unique: a retried confirmation may rationally reach the same resolution, and then the same
+-- snapshot is one fact, not two. A duplicate audit row would look like a second approval.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_peer_launch_snapshots_identity
+  ON peer_launch_snapshots(draft_id, revision, snapshot_sha256);
 CREATE TRIGGER IF NOT EXISTS trg_peer_launch_snapshot_update
 BEFORE UPDATE ON peer_launch_snapshots
 BEGIN SELECT RAISE(ABORT, 'peer_launch_snapshot_immutable'); END;

@@ -321,7 +321,8 @@ describe('usePeerCompose', () => {
       launch: null,
       snapshotSha256: null,
       gaps: [{ code: 'review_stale', message: 'The host configuration moved; review again.' }],
-      message: 'Nothing was started.'
+      message: 'Nothing was started.',
+      verification: 'no_launch_recorded'
     })
     await act(async () => {
       await hook.result.current.launch()
@@ -358,7 +359,8 @@ describe('usePeerCompose', () => {
       launch: null,
       snapshotSha256: 'f'.repeat(64),
       gaps: [],
-      message: 'This operation is still being started.'
+      message: 'This operation is still being started.',
+      verification: 'no_launch_recorded'
     }))
     await act(async () => {
       await hook.result.current.launch()
@@ -380,7 +382,8 @@ describe('usePeerCompose', () => {
       },
       snapshotSha256: 'f'.repeat(64),
       gaps: [],
-      message: 'Launch accepted.'
+      message: 'Launch accepted.',
+      verification: 'launch_recorded'
     })
     await act(async () => {
       await hook.result.current.checkOperation()

@@ -37,12 +37,23 @@ peer_review_tokens      token PK, draft_id, revision, snapshot_sha256, expires_a
 - **操作幂等与恢复**：`claimPeerComposeOperation` 在一个 `BEGIN IMMEDIATE` 里决定并写行：
   - 同一 `operationId` 的 draft/revision/payload 不同 → `peer_compose_operation_conflict`（不当作回执）；
   - 该 revision 已有 `completed` → 采纳并重放，不再启动；
-  - 该 revision 有仍在租期内的 `pending` → 返回 `pending`，调用方只能查询，不解析、不启动；
-  - `pending` 超过 120s 租期且无 snapshot/launch → 视为崩溃，重试可接管同一 operation（不新建目录/身份）；
-  - `failed` 且无副作用（无 snapshot、无 launch）→ 允许用户重新审阅后以**新** operationId 重试，
-    旧失败行保留为审计；`failed` 但已有 snapshot/launch → 该 revision 被围栏，不允许盲目重试。
+  - 该 revision 有 `pending` → 返回“未解决”，**不按时间接管**：耗时长短不是进程已死的证据，旧 handler
+    可能正 await bridge，按租期接管会让两个 handler 同时写 snapshot/发起启动。恢复只接受
+    **bridge 自己的可验证回执**：`peer_trial_launches` 里以本次 plan 的 idempotencyKey 找到记录 → 采纳并
+    标记完成（`verification: launch_recorded`）；找不到 → 保持 `pending` 并提示重新审阅，不启动；
+  - `failed` 行里若写着 `launchId`，该 id 只是指针：能在 `peer_trial_launches` 读到 → 采纳；读不到 →
+    `launch_state_unknown`，拒绝启动（“未知/需核对”，不宣称未启动）；
+  - 新 operation 启动前的证据检查顺序：bridge launch（按 idempotencyKey）→ 失败行的 launch 指针 →
+    该 revision 已有 snapshot 而无 launch → `launch_state_unknown`；都没有才允许调用旧桥。
+    旧桥自身以 idempotencyKey 去重，因此“慢 handler 跨过 lease 之后才调用”最多仍是同一次启动。
+  - `failed` 且行内没有完成指针 → 允许重新审阅后以**新** operationId 重试，旧失败行保留为审计。
   - `operationId` 由 review token 派生（同一 review 双击 = 同一 operation；新 review = 新 attempt），
     因此“过期审阅 → 重新审阅 → 确认成功”是一条正常路径，而不是永久失败。
+- **副作用结论必须可证**：`PeerComposeConfirmResult.verification` 三态
+  `no_launch_recorded` / `launch_recorded` / `not_checked`。bridge 拒绝但已写 launch 行时，结果为
+  `failed` + `launch_recorded`（附真实 launchId 与 state），绝不说“什么都没启动”；只有
+  `peer_trial_launches` 无该 plan 时才说 `no_launch_recorded`。
+- 快照按 `(draft_id, revision, snapshot_sha256)` 唯一：同一 resolution 的重试不产生第二份审计。
 - 失败保留记录：`state=failed` + 具名 gap；重试不换 trial/grant，不会二次消费授权。
 
 ## 2. RPC 与 capability

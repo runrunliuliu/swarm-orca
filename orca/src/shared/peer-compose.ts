@@ -307,6 +307,16 @@ export type PeerComposeDraftResult = {
 
 export type PeerComposeOperationState = 'pending' | 'completed' | 'failed'
 
+/**
+ * What a confirmation actually proved about side effects. A refusal is not proof that nothing
+ * exists — the bridge records a launch before it spawns — so "nothing started" is only ever said
+ * when the host's own launch table has no row for this plan.
+ */
+export type PeerComposeVerification =
+  | 'no_launch_recorded'
+  | 'launch_recorded'
+  | 'not_checked'
+
 export type PeerComposeConfirmResult = {
   schemaVersion: typeof PEER_TRIAL_SCHEMA_VERSION
   operationId: string
@@ -321,6 +331,7 @@ export type PeerComposeConfirmResult = {
   snapshotSha256: string | null
   gaps: PeerComposeGap[]
   message: string
+  verification: PeerComposeVerification
 }
 
 /** The environment variable a deployment uses to point the host at its policy document. */

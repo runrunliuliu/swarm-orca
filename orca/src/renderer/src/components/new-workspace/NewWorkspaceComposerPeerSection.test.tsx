@@ -250,7 +250,8 @@ describe('composer Peer mode: review screen', () => {
           },
           snapshotSha256: 'f'.repeat(64),
           gaps: [],
-          message: 'Launch peertrial_abc123 accepted; read it with peerStatus.'
+          message: 'Launch peertrial_abc123 accepted; read it with peerStatus.',
+          verification: 'launch_recorded'
         }
       })
     )

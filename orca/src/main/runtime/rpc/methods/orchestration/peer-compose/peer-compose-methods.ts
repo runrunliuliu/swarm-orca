@@ -3,13 +3,20 @@ import { readFileSync } from 'node:fs'
 import type { RpcContext } from '../../../core'
 import { defineMethod } from '../../../core'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
-import type { PeerComposeDraftBody, PeerComposeGap } from '../../../../../../shared/peer-compose'
+import type {
+  PeerComposeDraftBody,
+  PeerComposeGap,
+  PeerComposeVerification
+} from '../../../../../../shared/peer-compose'
 import {
   PEER_COMPOSE_RUNTIME_CAPABILITY,
   PEER_COMPOSE_REVIEW_TTL_MS,
   PeerComposeDraftBodySchema
 } from '../../../../../../shared/peer-compose'
-import type { PeerComposeOperationRecord } from '../../../../orchestration/db/peer-compose-store'
+import type {
+  PeerComposeDraftRecord,
+  PeerComposeOperationRecord
+} from '../../../../orchestration/db/peer-compose-store'
 import type { OrchestrationDb } from '../../../../orchestration/db'
 import { PEER_TRIAL_SCHEMA_VERSION } from '../../../../../../shared/peer-trial'
 import { peerTrialPromptSha256 } from '../../../../../../shared/peer-trial-plan-hash'
@@ -275,19 +282,22 @@ export async function runPeerComposeConfirm(
           : `Another confirmation (operation ${claim.operation.operationId}) already launched this draft revision, so this one adopts that launch instead of starting a second population.`
       )
     case 'inFlight':
-      return operationResult(
-        claim.operation,
-        'This confirmation is already in progress. Query the same operation instead of confirming again; nothing was started twice.'
-      )
+      return resolveUnresolvedAttempt(db, claim.operation, {
+        draftId,
+        revision,
+        draft,
+        seams,
+        now,
+        ctx
+      })
     case 'failed':
       return operationResult(
         claim.operation,
         claim.retryable
-          ? 'That attempt failed before it had any effect, so it started nothing. Review the draft again, then confirm with a new operation id; the failed attempt stays on record.'
-          : 'That attempt recorded effects (a snapshot or a launch) and cannot be retried blind: whether the trial exists must be established first. Nothing was started again.'
+          ? 'That attempt did not record a launch on its operation row. Review the draft again and confirm with a new operation id: the host will adopt any launch it already recorded for this plan instead of starting a second trial, and will refuse if a snapshot exists without one.'
+          : 'That attempt recorded a launch or a snapshot. Reviewing again is allowed, but the host will adopt a recorded launch or refuse on an unverifiable snapshot rather than start a second trial.'
       )
     case 'created':
-    case 'takenOver':
       break
   }
   const operation = claim.operation
@@ -348,6 +358,92 @@ export async function runPeerComposeConfirm(
       }
     ])
   }
+  const existingLaunch = db.findPeerTrialLaunchByKey(prepared.prepared.idempotencyKey)
+  if (existingLaunch) {
+    // An earlier attempt reached the bridge; its durable row is the receipt. Adopt it rather than
+    // asking the bridge a second time, and record this operation against that launch.
+    db.consumePeerReviewToken(reviewToken)
+    const adopted = db.markPeerComposeOperationCompleted(operation.operationId, {
+      launchId: existingLaunch.launchId,
+      planSha256: existingLaunch.planSha256,
+      trialDir: prepared.prepared.workingDir,
+      archiveRoot: prepared.prepared.archiveRoot,
+      snapshotSha256: db.readPeerLaunchSnapshot(draftId, revision)?.snapshotSha256 ?? '',
+      result: {
+        schemaVersion: PEER_TRIAL_SCHEMA_VERSION,
+        launchId: existingLaunch.launchId,
+        planSha256: existingLaunch.planSha256,
+        adoptedFrom: 'peer_trial_launches',
+        launchState: existingLaunch.state
+      }
+    })
+    return operationResult(
+      adopted,
+      `The host already recorded launch ${existingLaunch.launchId} for this exact plan (state ${existingLaunch.state}). It was adopted, not started again; read it with peerStatus.`,
+      'launch_recorded'
+    )
+  }
+  // A failed row that names a launch is a pointer to verify, not a verdict: an attempt may have
+  // recorded the id before it crashed. Only the bridge's row can prove that launch exists.
+  const earlierPointers = db
+    .listPeerComposeOperationsForRevision(draftId, revision)
+    .filter((row) => row.operationId !== operation.operationId && row.state === 'failed')
+    .filter((row) => row.launchId !== null)
+  for (const earlier of earlierPointers) {
+    const recordedById = earlier.launchId ? db.readPeerTrialLaunch(earlier.launchId) : null
+    if (recordedById) {
+      db.consumePeerReviewToken(reviewToken)
+      const adopted = db.markPeerComposeOperationCompleted(operation.operationId, {
+        launchId: recordedById.launchId,
+        planSha256: recordedById.planSha256,
+        trialDir: prepared.prepared.workingDir,
+        archiveRoot: prepared.prepared.archiveRoot,
+        snapshotSha256: db.readPeerLaunchSnapshot(draftId, revision)?.snapshotSha256 ?? '',
+        result: {
+          schemaVersion: PEER_TRIAL_SCHEMA_VERSION,
+          launchId: recordedById.launchId,
+          planSha256: recordedById.planSha256,
+          adoptedFrom: 'peer_trial_launches',
+          launchState: recordedById.state
+        }
+      })
+      return operationResult(
+        adopted,
+        `An earlier attempt had recorded launch ${recordedById.launchId} (state ${recordedById.state}). It was verified against the host's launch row and adopted; no second trial was started.`,
+        'launch_recorded'
+      )
+    }
+    return failOperation(
+      db,
+      operation.operationId,
+      [
+        {
+          code: 'launch_state_unknown',
+          field: 'operationId',
+          message: `An earlier attempt recorded launch ${earlier.launchId}, but this host has no such launch row. Whether that trial exists is unknown, so this confirmation starts nothing.`
+        }
+      ],
+      'no_launch_recorded'
+    )
+  }
+  const earlierSnapshot = db.readPeerLaunchSnapshot(draftId, revision)
+  if (earlierSnapshot) {
+    // A snapshot without a launch is the ambiguous case: an earlier attempt prepared and started
+    // calling the bridge, and its outcome is not bound to a launch row. Do not guess either way.
+    return failOperation(
+      db,
+      operation.operationId,
+      [
+        {
+          code: 'launch_state_unknown',
+          field: 'operationId',
+          message:
+            'A previous attempt froze a snapshot for this revision but the host has no launch record for that plan. Whether a trial exists is unknown, so this confirmation starts nothing: check the host, then start a new trial if needed.'
+        }
+      ],
+      'no_launch_recorded'
+    )
+  }
   const snapshotSha256 = snapshotDigestOf(prepared.prepared)
   db.writePeerLaunchSnapshot({
     draftId,
@@ -391,11 +487,33 @@ export async function runPeerComposeConfirm(
     return operationResult(completed, completedMessage(completed))
   } catch (error) {
     if (error instanceof OrchestrationError) {
+      // A refusal is not proof that nothing exists: the bridge records the launch before it spawns,
+      // so a failure after that point leaves a verifiable row. Read it instead of asserting "no
+      // trial could run", which would be wrong exactly when the scheduler failed to start.
+      const recorded = db.findPeerTrialLaunchByKey(prepared.prepared.idempotencyKey)
       const failed = db.markPeerComposeOperationFailed(operation.operationId, {
         reason: `${error.code}: ${error.message}`,
-        gaps: [{ code: 'compose_failed', message: error.message, detail: { nativeCode: error.code } }]
+        gaps: [
+          {
+            code: recorded ? 'launch_recorded' : 'compose_failed',
+            message: recorded
+              ? `The native bridge refused with ${error.code}, and it had already recorded launch ${recorded.launchId} (state ${recorded.state}). That recorded state is what to check next; this operation did not start a second trial.`
+              : `The native bridge refused with ${error.code} before recording a launch. A snapshot for this revision may exist; if it does, treat the outcome as unverified rather than as "nothing happened".`,
+            detail: {
+              nativeCode: error.code,
+              recordedLaunchId: recorded?.launchId ?? null,
+              recordedLaunchState: recorded?.state ?? null
+            }
+          }
+        ]
       })
-      return operationResult(failed, 'The launch was refused before any trial could run.')
+      return operationResult(
+        failed,
+        recorded
+          ? `The bridge refused (${error.code}) after recording launch ${recorded.launchId}; check that launch rather than assuming nothing started.`
+          : `The bridge refused (${error.code}) before recording a launch.`,
+        recorded ? 'launch_recorded' : 'no_launch_recorded'
+      )
     }
     throw error
   }
@@ -465,17 +583,100 @@ function blockedReview(
 function failOperation(
   db: OrchestrationDb,
   operationId: string,
-  gaps: PeerComposeGap[]
+  gaps: PeerComposeGap[],
+  verification: PeerComposeVerification = 'not_checked'
 ): unknown {
   const first = gaps[0]
   const failed = db.markPeerComposeOperationFailed(operationId, {
     reason: first ? `${first.code}: ${first.message}` : 'compose_failed',
     gaps
   })
-  return operationResult(failed, 'Nothing was started: the confirmation could not be completed.')
+  return operationResult(
+    failed,
+    'This confirmation did not start a trial; the gap states what the host proved and what it did not.',
+    verification
+  )
 }
 
-function operationResult(operation: PeerComposeOperationRecord, message: string): unknown {
+/**
+ * Resolve a `pending` attempt for the same draft revision.
+ *
+ * The elapsed time is deliberately not used: a handler awaiting the bridge is not a dead handler,
+ * and a takeover on a timer would let the old one keep writing after the new one started. Instead,
+ * the only evidence accepted is the bridge's own launch row for this plan's idempotency key — the
+ * receipt the frozen bridge already writes before it spawns anything.
+ */
+async function resolveUnresolvedAttempt(
+  db: OrchestrationDb,
+  pending: PeerComposeOperationRecord,
+  args: {
+    draftId: string
+    revision: number
+    draft: PeerComposeDraftRecord
+    seams: PeerComposeSeams
+    now: number
+    ctx: RpcContext
+  }
+): Promise<unknown> {
+  const loaded = loadPeerComposeHostPolicy({ env: args.seams.env, readFile: args.seams.readFile })
+  if (!loaded.ok) {
+    return operationResult(
+      pending,
+      'An earlier attempt for this revision is unresolved, and this host cannot currently resolve the draft to check its receipt. Nothing new was started.',
+      'not_checked'
+    )
+  }
+  const prepared = await preparePeerCompose({
+    draft: { draftId: args.draftId, revision: args.revision },
+    body: args.draft.body,
+    taskSha256: args.draft.taskSha256,
+    policy: loaded.policy,
+    policyDigest: loaded.digest,
+    scheduler: loaded.scheduler,
+    deps: resolveDeps(args.ctx, args.seams, args.now)
+  })
+  if (!prepared.ok) {
+    return operationResult(
+      pending,
+      'An earlier attempt for this revision is unresolved and the draft no longer resolves, so its receipt cannot be checked. Nothing new was started; fix the gaps, then review again.',
+      'not_checked'
+    )
+  }
+  const recorded = db.findPeerTrialLaunchByKey(prepared.prepared.idempotencyKey)
+  if (recorded) {
+    const completed = db.markPeerComposeOperationCompleted(pending.operationId, {
+      launchId: recorded.launchId,
+      planSha256: recorded.planSha256,
+      trialDir: prepared.prepared.workingDir,
+      archiveRoot: prepared.prepared.archiveRoot,
+      snapshotSha256:
+        db.readPeerLaunchSnapshot(args.draftId, args.revision)?.snapshotSha256 ?? '',
+      result: {
+        schemaVersion: PEER_TRIAL_SCHEMA_VERSION,
+        launchId: recorded.launchId,
+        planSha256: recorded.planSha256,
+        adoptedFrom: 'peer_trial_launches',
+        launchState: recorded.state
+      }
+    })
+    return operationResult(
+      completed,
+      `That earlier attempt had already recorded launch ${recorded.launchId} (state ${recorded.state}). It was adopted from the host's own record, not started again.`,
+      'launch_recorded'
+    )
+  }
+  return operationResult(
+    pending,
+    'An earlier attempt for this revision is unresolved and the host has no launch record for this plan. Review the draft and confirm with a new operation id: the host will adopt any launch it recorded in the meantime and will refuse if it finds a snapshot without one. This attempt is not taken over on a timer.',
+    'no_launch_recorded'
+  )
+}
+
+function operationResult(
+  operation: PeerComposeOperationRecord,
+  message: string,
+  verification: PeerComposeVerification = 'not_checked'
+): unknown {
   return {
     schemaVersion: PEER_TRIAL_SCHEMA_VERSION,
     operationId: operation.operationId,
@@ -491,7 +692,10 @@ function operationResult(operation: PeerComposeOperationRecord, message: string)
         : null,
     snapshotSha256: operation.snapshotSha256,
     gaps: operation.gaps,
-    message
+    message,
+    // What was actually proven about side effects. `not_checked` is honest for a replay whose
+    // record was written by an attempt whose receipts this call did not inspect.
+    verification
   }
 }
 

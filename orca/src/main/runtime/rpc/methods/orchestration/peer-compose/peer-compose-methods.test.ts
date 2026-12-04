@@ -12,7 +12,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RpcContext } from '../../../core'
 import { OrchestrationDb } from '../../../../orchestration/db'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
@@ -104,6 +104,12 @@ function preset(overrides: Record<string, unknown> = {}): Record<string, unknown
     selection: { direction: 'maximize', tieBreak: ['earliestAccepted', 'candidateSha256'] },
     ...overrides
   }
+}
+
+async function waitForPendingOperation(db: OrchestrationDb, operationId: string): Promise<void> {
+  await vi.waitFor(() => {
+    expect(db.readPeerComposeOperation(operationId)?.state).toBe('pending')
+  })
 }
 
 function fixture(options: { inputSchema?: number; scaffold?: boolean } = {}): Fixture {
@@ -733,7 +739,7 @@ describe('peer compose', () => {
       seams
     )) as { state: string; message: string }
     expect(sameId.state).toBe('failed')
-    expect(sameId.message).toContain('stays on record')
+    expect(sameId.message).toContain('Review the draft again')
     expect(launches).toHaveLength(0)
 
     // …but a new review is a normal action, and a new review yields a new operation that may run.
@@ -866,11 +872,102 @@ describe('peer compose', () => {
     )) as { state: string; operationId: string; message: string }
     expect(second.state).toBe('pending')
     expect(second.operationId).toBe('op-in-flight')
-    expect(second.message).toContain('already in progress')
+    expect(second.message).toContain('not taken over on a timer')
     expect(launches).toHaveLength(0)
   })
 
-  it('takes over a stale pending attempt after a crash instead of leaving the revision stuck', async () => {
+  it('resolves an unresolved attempt from the bridge record, never from elapsed time', async () => {
+    const saved = await save()
+    const first = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (first.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    let releaseLaunch: (() => void) | null = null
+    // A handler that reached the bridge and then hung: the bridge row exists, the operation does
+    // not complete. This is the "slow handler", not a dead one.
+    seams = {
+      ...seams,
+      launch: (async (params: unknown) => {
+        const request = params as {
+          plan: unknown
+          planSha256: string
+          workingDir: string
+          archiveDir: string
+          idempotencyKey: string
+        }
+        db.createPeerTrialLaunch({
+          idempotencyKey: request.idempotencyKey,
+          planSha256: request.planSha256,
+          plan: request.plan as never,
+          workingDir: request.workingDir,
+          archiveDir: request.archiveDir,
+          authorizationRefs: []
+        })
+        await new Promise<void>((resolve) => {
+          releaseLaunch = resolve
+        })
+        return {
+          schemaVersion: 1,
+          launchId: 'peertrial_slow001',
+          state: 'accepted',
+          planSha256: request.planSha256,
+          resolved: {
+            peers: 2,
+            runs: 1,
+            worktrees: 2,
+            workerLimit: 2,
+            controllerLimit: 2,
+            controllerCapacity: 1
+          },
+          launchReceipt: {
+            schemaVersion: 1,
+            launchId: 'peertrial_slow001',
+            planSha256: request.planSha256,
+            recordedAt: new Date().toISOString(),
+            authorization: { refs: [] },
+            supervision: { kind: 'process-group' }
+          },
+          effectsApplied: true
+        } as never
+      }) as NonNullable<PeerComposeSeams['launch']>
+    }
+    const inFlight = runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: first.reviewToken,
+        operationId: 'op-slow'
+      },
+      ctx,
+      seams
+    )
+    await waitForPendingOperation(db, 'op-slow')
+
+    // The second window cannot start a second trial, but it can adopt the bridge's own record.
+    const second = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: first.reviewToken,
+        operationId: 'op-second-window'
+      },
+      ctx,
+      seams
+    )) as { state: string; launch: { launchId: string } | null; verification: string }
+    expect(second.state).toBe('completed')
+    expect(second.launch?.launchId).toMatch(/^peertrial_/)
+    expect(second.verification).toBe('launch_recorded')
+    releaseLaunch?.()
+    await inFlight
+  })
+
+  it('does not treat a pending attempt with no bridge record as dead', async () => {
     const saved = await save()
     const reviewed = (await runPeerDraftReview(
       { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
@@ -881,25 +978,163 @@ describe('peer compose', () => {
       throw new Error('expected a reviewed draft')
     }
     db.claimPeerComposeOperation({
-      operationId: 'op-crashed',
+      operationId: 'op-unresolved',
       draftId: saved.draftId,
       revision: saved.revision,
-      payloadSha256: sha256Text(`${saved.draftId}\n${saved.revision}\n${reviewed.reviewToken}`),
-      now: Date.now() - 10 * 60_000
+      payloadSha256: 'a'.repeat(64)
     })
-    const recovered = (await runPeerComposeConfirm(
+    const second = (await runPeerComposeConfirm(
       {
         schemaVersion: 1,
         draftId: saved.draftId,
         revision: saved.revision,
         reviewToken: reviewed.reviewToken,
-        operationId: 'op-crashed'
+        operationId: 'op-unresolved-second'
       },
       ctx,
       seams
-    )) as { state: string }
-    expect(recovered.state).toBe('completed')
-    expect(launches).toHaveLength(1)
+    )) as { state: string; message: string; verification: string }
+    expect(second.state).toBe('pending')
+    expect(second.verification).toBe('no_launch_recorded')
+    expect(second.message).toContain('not taken over on a timer')
+    expect(launches).toHaveLength(0)
+  })
+
+  it('refuses to launch when a snapshot exists without a launch record', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    // An earlier attempt froze a snapshot and then lost its response before the bridge recorded a
+    // launch: the outcome is unknown, so a new confirmation must not start a trial.
+    db.writePeerLaunchSnapshot({
+      draftId: saved.draftId,
+      revision: saved.revision,
+      snapshot: { kind: 'peer_launch_snapshot', partial: true },
+      snapshotSha256: 'c'.repeat(64)
+    })
+    const guarded = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-after-snapshot'
+      },
+      ctx,
+      seams
+    )) as { state: string; gaps: PeerComposeGap[]; verification: string }
+    expect(guarded.state).toBe('failed')
+    expect(gapsOf(guarded)).toContain('launch_state_unknown')
+    expect(guarded.verification).toBe('no_launch_recorded')
+    expect(launches).toHaveLength(0)
+  })
+
+  it('reports a bridge refusal that had already recorded a launch as recorded, not as nothing', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    const refused = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-refused-after-record'
+      },
+      ctx,
+      {
+        ...seams,
+        launch: async (params: unknown) => {
+          const request = params as {
+            plan: unknown
+            planSha256: string
+            workingDir: string
+            archiveDir: string
+            idempotencyKey: string
+          }
+          db.createPeerTrialLaunch({
+            idempotencyKey: request.idempotencyKey,
+            planSha256: request.planSha256,
+            plan: request.plan as never,
+            workingDir: request.workingDir,
+            archiveDir: request.archiveDir,
+            authorizationRefs: []
+          })
+          db.markPeerTrialLaunchFailed(
+            db.findPeerTrialLaunchByKey(request.idempotencyKey)?.launchId ?? 'missing',
+            'scheduler spawn failed'
+          )
+          throw new OrchestrationError('peer_capability_missing', 'scheduler could not start')
+        }
+      }
+    )) as { state: string; verification: string; message: string; gaps: PeerComposeGap[] }
+    expect(refused.state).toBe('failed')
+    expect(refused.verification).toBe('launch_recorded')
+    expect(gapsOf(refused)).toContain('launch_recorded')
+    expect(refused.message).toContain('after recording launch')
+  })
+
+  it('reports a refusal before any bridge record as no launch recorded', async () => {
+    const saved = await save()
+    const reviewed = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (reviewed.outcome !== 'reviewed') {
+      throw new Error('expected a reviewed draft')
+    }
+    const refused = (await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: reviewed.reviewToken,
+        operationId: 'op-refused-clean'
+      },
+      ctx,
+      {
+        ...seams,
+        launch: async () => {
+          throw new OrchestrationError('peer_plan_invalid', 'plan refused')
+        }
+      }
+    )) as { state: string; verification: string }
+    expect(refused.verification).toBe('no_launch_recorded')
+  })
+
+  it('writes one snapshot for the same resolution, not one per retry', async () => {
+    const saved = await save()
+    db.writePeerLaunchSnapshot({
+      draftId: saved.draftId,
+      revision: saved.revision,
+      snapshot: { kind: 'peer_launch_snapshot' },
+      snapshotSha256: 'd'.repeat(64)
+    })
+    db.writePeerLaunchSnapshot({
+      draftId: saved.draftId,
+      revision: saved.revision,
+      snapshot: { kind: 'peer_launch_snapshot' },
+      snapshotSha256: 'd'.repeat(64)
+    })
+    const rows = db.db
+      .prepare(
+        'SELECT COUNT(*) AS count FROM peer_launch_snapshots WHERE draft_id = ? AND revision = ?'
+      )
+      .get(saved.draftId, saved.revision) as { count: number }
+    expect(rows.count).toBe(1)
   })
 
   it('fences a revision whose failed attempt already recorded a snapshot or launch', async () => {
@@ -937,7 +1172,7 @@ describe('peer compose', () => {
       seams
     )) as { state: string; message: string }
     expect(fenced.state).toBe('failed')
-    expect(fenced.message).toContain('cannot be retried blind')
+    expect(gapsOf(fenced as unknown as { gaps: PeerComposeGap[] })).toContain('launch_state_unknown')
     expect(launches).toHaveLength(0)
   })
 

@@ -231,10 +231,11 @@ export function writePeerLaunchSnapshot(
   input: PeerLaunchSnapshotInput
 ): { snapshotId: string } {
   const snapshotId = generateId('peersnapshot')
-  this.db
+  const inserted = this.db
     .prepare(
       `INSERT INTO peer_launch_snapshots (snapshot_id, draft_id, revision, snapshot_json, snapshot_sha256, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT DO NOTHING`
     )
     .run(
       snapshotId,
@@ -244,7 +245,37 @@ export function writePeerLaunchSnapshot(
       input.snapshotSha256,
       new Date().toISOString()
     )
+  if (inserted.changes === 0) {
+    // The same resolution confirmed twice is one snapshot; a second audit row would read as a
+    // second approval.
+    const existing = this.db
+      .prepare(
+        `SELECT snapshot_id FROM peer_launch_snapshots
+          WHERE draft_id = ? AND revision = ? AND snapshot_sha256 = ?`
+      )
+      .get(input.draftId, input.revision, input.snapshotSha256) as { snapshot_id?: string } | undefined
+    return { snapshotId: existing?.snapshot_id ?? snapshotId }
+  }
   return { snapshotId }
+}
+
+/** The newest frozen snapshot for a draft revision, or `null` when the attempt never got that far. */
+export function readPeerLaunchSnapshot(
+  this: OrchestrationDb,
+  draftId: string,
+  revision: number
+): { snapshotId: string; snapshotSha256: string } | null {
+  const row = this.db
+    .prepare(
+      `SELECT snapshot_id, snapshot_sha256 FROM peer_launch_snapshots
+        WHERE draft_id = ? AND revision = ?
+        ORDER BY created_at DESC, rowid DESC LIMIT 1`
+    )
+    .get(draftId, revision) as { snapshot_id?: string; snapshot_sha256?: string } | undefined
+  if (!row?.snapshot_id || !row.snapshot_sha256) {
+    return null
+  }
+  return { snapshotId: row.snapshot_id, snapshotSha256: row.snapshot_sha256 }
 }
 
 export type PeerComposeOperationInput = {
@@ -255,11 +286,13 @@ export type PeerComposeOperationInput = {
 }
 
 /**
- * What a confirm may do next. `created`/`takenOver` are the only kinds that may proceed; every
- * other kind is an outcome the caller must report instead of starting anything.
+ * What a confirm may do next. `created` is the only kind that may launch, and only after the
+ * handler verifies the bridge has no launch for this revision; every other kind is an outcome the
+ * caller reports instead of starting anything.
  *
  * - `completed` — this revision has a launch; replay it (same or different operation id).
- * - `inFlight` — another attempt holds the revision and has not gone stale; query it later.
+ * - `inFlight` — a `pending` attempt exists for this revision. It is unresolved, not dead: the
+ *   handler may only adopt a launch the bridge already recorded, never start a second one.
  * - `failed` — that attempt failed. `retryable` says whether a *new* operation may be opened:
  *   a failure that recorded no snapshot and no launch is side-effect free (e.g. an expired review
  *   token), so a fresh review may retry it; one that did record effects keeps the revision fenced.
@@ -267,7 +300,6 @@ export type PeerComposeOperationInput = {
  */
 export type PeerComposeOperationClaim =
   | { kind: 'created'; operation: PeerComposeOperationRecord }
-  | { kind: 'takenOver'; operation: PeerComposeOperationRecord }
   | { kind: 'completed'; operation: PeerComposeOperationRecord; sameOperation: boolean }
   | { kind: 'inFlight'; operation: PeerComposeOperationRecord }
   | {
@@ -277,35 +309,36 @@ export type PeerComposeOperationClaim =
     }
   | { kind: 'conflict'; operation: PeerComposeOperationRecord }
 
-/** How long a `pending` row may sit untouched before a retry may take it over as crashed. */
-export const PEER_COMPOSE_OPERATION_LEASE_MS = 120_000
-
-function hasRecordedEffects(operation: PeerComposeOperationRecord): boolean {
+function hasRecordedOperationPointers(operation: PeerComposeOperationRecord): boolean {
+  // These two columns are only filled when the attempt completed. They are *not* evidence that
+  // nothing happened earlier — the authoritative effect record is the bridge's `peer_trial_launches`
+  // row plus the snapshot table, and the handler checks those before it retries (issue #168 review).
   return operation.snapshotSha256 !== null || operation.launchId !== null
 }
 
 /**
- * The one place a confirm may acquire the right to act.
+ * The one place a confirm may acquire an operation row.
  *
  * It runs in one `BEGIN IMMEDIATE` transaction because the decision and the row are the same fact:
- * two windows, a double click, or a crash followed by a retry must all resolve to at most one
- * launch per draft revision, and a read-then-insert would let two of them both see "nothing yet".
+ * two windows, a double click, or a lost response must all resolve to at most one launch per draft
+ * revision.
  *
- * Recovery rules (issue #168 review):
- * - a `pending` row older than the lease, with no snapshot and no launch, is a crash; a retry takes
- *   it over under the same operation id rather than leaving the revision stuck forever;
- * - a `failed` row that recorded no effects may be followed by a *new* operation (a new review is a
- *   normal user action); the failed row is kept as audit and its identity is never rewritten;
- * - a `failed` row that recorded a snapshot or a launch keeps the revision fenced: retrying would
- *   have to guess whether the trial exists.
+ * What this deliberately does **not** do is take over a `pending` row on a timer. A pending row is
+ * not proof that its handler died: the handler may be awaiting the bridge, and an elapsed duration
+ * proves nothing about a process. Recovery is decided by evidence later, in the handler:
+ *
+ * - a `pending` row for this revision means "an attempt is unresolved"; the handler may only adopt a
+ *   launch the *bridge* already recorded for the same idempotency key, never start a second one;
+ * - a `failed` row may be followed by a new operation, and the handler then verifies receipts
+ *   (`peer_trial_launches` by plan key, `peer_launch_snapshots` by draft revision) before it
+ *   launches anything;
+ * - reusing an operation id for another draft/revision/payload is a conflict, never a replay.
  */
 export function claimPeerComposeOperation(
   this: OrchestrationDb,
-  input: PeerComposeOperationInput & { now?: number; leaseMs?: number }
+  input: PeerComposeOperationInput
 ): PeerComposeOperationClaim {
-  const nowMs = input.now ?? Date.now()
-  const now = new Date(nowMs).toISOString()
-  const leaseMs = input.leaseMs ?? PEER_COMPOSE_OPERATION_LEASE_MS
+  const now = new Date().toISOString()
   this.db.exec('BEGIN IMMEDIATE')
   try {
     const sameId = this.readPeerComposeOperation(input.operationId)
@@ -318,32 +351,13 @@ export function claimPeerComposeOperation(
         this.db.exec('COMMIT')
         return { kind: 'conflict', operation: sameId }
       }
+      this.db.exec('COMMIT')
       if (sameId.state === 'completed') {
-        this.db.exec('COMMIT')
         return { kind: 'completed', operation: sameId, sameOperation: true }
       }
       if (sameId.state === 'failed') {
-        this.db.exec('COMMIT')
-        return { kind: 'failed', operation: sameId, retryable: !hasRecordedEffects(sameId) }
+        return { kind: 'failed', operation: sameId, retryable: !hasRecordedOperationPointers(sameId) }
       }
-      const ageMs = nowMs - Date.parse(sameId.updatedAt)
-      if (!hasRecordedEffects(sameId) && ageMs >= leaseMs) {
-        const claimed = this.db
-          .prepare(
-            `UPDATE peer_compose_operations SET updated_at = ?
-              WHERE operation_id = ? AND state = 'pending' AND updated_at = ?`
-          )
-          .run(now, input.operationId, sameId.updatedAt)
-        if (claimed.changes === 1) {
-          const adopted = this.readPeerComposeOperation(input.operationId)
-          if (!adopted) {
-            throw new Error('peer_compose_operation_missing')
-          }
-          this.db.exec('COMMIT')
-          return { kind: 'takenOver', operation: adopted }
-        }
-      }
-      this.db.exec('COMMIT')
       return { kind: 'inFlight', operation: sameId }
     }
 
@@ -360,37 +374,10 @@ export function claimPeerComposeOperation(
       this.db.exec('COMMIT')
       return { kind: 'completed', operation: completed, sameOperation: false }
     }
-    const partial = revisionRows.find(
-      (row) => row.state === 'failed' && hasRecordedEffects(row)
-    )
-    if (partial) {
-      this.db.exec('COMMIT')
-      return { kind: 'failed', operation: partial, retryable: false }
-    }
     const inFlight = revisionRows.find((row) => row.state === 'pending')
-    if (
-      inFlight &&
-      nowMs - Date.parse(inFlight.updatedAt) < leaseMs
-    ) {
+    if (inFlight) {
       this.db.exec('COMMIT')
       return { kind: 'inFlight', operation: inFlight }
-    }
-    if (inFlight) {
-      const claimed = this.db
-        .prepare(
-          `UPDATE peer_compose_operations SET updated_at = ?
-            WHERE operation_id = ? AND state = 'pending' AND updated_at = ?`
-        )
-        .run(now, inFlight.operationId, inFlight.updatedAt)
-      if (claimed.changes !== 1) {
-        const current = this.readPeerComposeOperation(inFlight.operationId)
-        this.db.exec('COMMIT')
-        return current
-          ? { kind: 'inFlight', operation: current }
-          : { kind: 'failed', operation: inFlight, retryable: true }
-      }
-      this.db.exec('COMMIT')
-      return { kind: 'takenOver', operation: inFlight }
     }
     this.db
       .prepare(
@@ -409,6 +396,22 @@ export function claimPeerComposeOperation(
     this.db.exec('ROLLBACK')
     throw error
   }
+}
+
+/** Every attempt recorded for one draft revision, oldest first. */
+export function listPeerComposeOperationsForRevision(
+  this: OrchestrationDb,
+  draftId: string,
+  revision: number
+): PeerComposeOperationRecord[] {
+  return this.db
+    .prepare(
+      `SELECT * FROM peer_compose_operations
+        WHERE draft_id = ? AND revision = ?
+        ORDER BY created_at ASC, rowid ASC`
+    )
+    .all(draftId, revision)
+    .map(toOperation)
 }
 
 export function readPeerComposeOperation(
@@ -531,8 +534,10 @@ export type PeerComposeStoreMethods = {
   readPeerComposeDraft: typeof readPeerComposeDraft
   listPeerComposeDrafts: typeof listPeerComposeDrafts
   writePeerLaunchSnapshot: typeof writePeerLaunchSnapshot
+  readPeerLaunchSnapshot: typeof readPeerLaunchSnapshot
   claimPeerComposeOperation: typeof claimPeerComposeOperation
   readPeerComposeOperation: typeof readPeerComposeOperation
+  listPeerComposeOperationsForRevision: typeof listPeerComposeOperationsForRevision
   markPeerComposeOperationCompleted: typeof markPeerComposeOperationCompleted
   markPeerComposeOperationFailed: typeof markPeerComposeOperationFailed
   recordPeerReviewToken: typeof recordPeerReviewToken
@@ -546,8 +551,10 @@ export function attachPeerComposeStore(ctor: { prototype: object }): void {
     readPeerComposeDraft,
     listPeerComposeDrafts,
     writePeerLaunchSnapshot,
+    readPeerLaunchSnapshot,
     claimPeerComposeOperation,
     readPeerComposeOperation,
+    listPeerComposeOperationsForRevision,
     markPeerComposeOperationCompleted,
     markPeerComposeOperationFailed,
     recordPeerReviewToken,
