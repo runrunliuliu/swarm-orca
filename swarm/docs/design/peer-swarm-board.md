@@ -4,6 +4,10 @@
 
 ## 1. Motivation and Scope
 
+Follow-up proposal (not implemented): [task-scoped launch and automatic directories](peer-task-launch/README.md)
+separates reusable host configuration from each task's draft and frozen launch snapshot, with four UI
+design screens. It does not change the current launch/profile contract or authorize execution.
+
 Peer Swarm is **decentralized parallel exploration**: peers independently attempt the same optimization, debugging, or research problem and each produces complete candidates. There is **no Coordinator LLM** assigning subproblems, steering research, reviewing intermediate ideas, or synthesizing a solution.
 
 A deterministic controller handles lifecycle, concurrency, deadlines, accounting and evidence. Optional sharing uses a **pull-only, Run-scoped Board**: Workers browse titles, read selected posts and publish findings. Board events never wake Workers or inject terminal input. Existing mailbox semantics remain for lifecycle messages, not as a second peer-sharing channel.
