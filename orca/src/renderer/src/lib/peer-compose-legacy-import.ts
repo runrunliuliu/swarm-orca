@@ -50,8 +50,19 @@ export function draftFromLegacyLaunchProfile(args: {
     )
   }
 
-  const repo = args.policy.repos.find((entry) => entry.repoPath === args.profile.plan.baseline.repo)
+  // A policy may now omit `repoPath` (issue #188): the host derives it at review time, so an old
+  // document's absolute path cannot be matched against it here. Matching stays a convenience on a
+  // path the policy actually names; the draft always carries `repoId`.
+  const repo = args.policy.repos.find(
+    (entry) => entry.repoPath !== null && entry.repoPath === args.profile.plan.baseline.repo
+  )
   if (!repo) {
+    const pathless = args.policy.repos.some((entry) => entry.repoPath === null)
+    if (pathless) {
+      notes.push(
+        'This host does not record repo paths in its policy: it derives them from its own repo registry at review time, so the imported document\'s path could not be matched. Pick the approved repo instead.'
+      )
+    }
     gaps.push({
       code: 'repo_not_allowed',
       field: 'repoId',

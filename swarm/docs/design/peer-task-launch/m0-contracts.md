@@ -13,11 +13,11 @@
 | --- | --- | --- |
 | 草稿/快照/操作存哪 | 执行主机 orchestration SQLite，新增 4 张表；草稿 CAS，快照 append-only，操作按 `(draft, revision)` 唯一 | `orca/src/main/runtime/orchestration/db/schema/peer-compose-schema.ts`、`db/peer-compose-store.ts` |
 | RPC/capability | 新 capability `orchestration.peer-compose.v1` + 5 个方法；不动 `orchestration.peer.v1` 与 `peer-trial-v1` | `shared/peer-compose.ts`、`rpc/methods/orchestration/peer-compose/`、`shared/protocol-version.ts` |
-| 主机可信配置 | 一个部署文件（`peer-compose-host-v1`），路径经 `PEER_COMPOSE_HOST_POLICY` 指定；含 repos/workspaceRoot/scaffold/archiveRoot/scheduler 引脚/预设/已批准 grant | `peer-compose-policy.ts` |
+| 主机可信配置 | 一个部署文件（`peer-compose-host-v1`），路径经 `PEER_COMPOSE_HOST_POLICY` 指定；含 repos（`repoId` + `scaffoldSha`，两个路径可省略）/scaffold/archiveRoot/scheduler 引脚/预设/已批准 grant | `peer-compose-policy.ts` |
 | 授权 | 只解析不 mint：按任务文本 objectiveHash 匹配主机已批准 grant 记录，再核对撤销/已用/期限/Worker 上限/repo 范围 | `peer-compose-resolve.ts` |
 | review token | 服务器端不透明 token，绑定 (draft revision, 解析摘要)；TTL 5 分钟且不超过任务/grant 期限；不可续期；失败不换 token；重新审阅产生新 token | `peer-compose-methods.ts` |
 | 归档交接 | scheduler policy `inputSchema: 2` → 冻结 argv 追加 `--archive-root` + `launch-manifest.v2.json`；Runner 读回比对，环境变量不得替换批准值；`inputSchema: 1` 保持旧行为，新入口要求 2 | `peer-supervisor.ts`、`swarm/peer_runner.py` |
-| 目录 | `<workspaceRoot>/.orca/peer/<draftKey>/<trialKey>/`，`workspaceRoot` 由主机 policy 记录（等价于原生 `computeWorkspaceRoot`）；`trialKey` 由 (draft, revision, prompt) 决定，重试复用 | `peer-compose-resolve.ts` |
+| 目录 | `<workspaceRoot>/.orca/peer/<draftKey>/<trialKey>/`，`workspaceRoot` 由主机在工作区注册表上按 `computeWorkspaceRoot` 推导（policy 可显式给出，见 §3）；`trialKey` 由 (draft, revision, prompt) 决定，重试复用 | `peer-compose-resolve.ts` |
 | 最低能力矩阵 | `orchestration.peer-compose.v1` + `orchestration.controller-launch.v1` + scheduler `inputSchema 2`；缺一即拒绝，不降级 | `peerComposeOptions.capabilities` |
 
 ## 1. 存储与并发
@@ -33,7 +33,7 @@ peer_review_tokens      token PK, draft_id, revision, snapshot_sha256, expires_a
   （草稿不存在才是 `not_found`）。两个窗口不会静默互相覆盖，重启后草稿仍在（主机 DB）。
 - **为什么在主机 DB**：草稿引用的 repo、workspaceRoot、grant、archiveRoot 都只在执行主机成立；
   桌面 settings 可能是另一台机器。旧 `settings.peerLaunchProfile` 保留为显式导入来源，不再承载
-  任务数据。
+  任务数据。repo 的两个路径属于主机事实：policy 可以省略它们，由主机仓库注册表在 review 时推导（§3）。
 - **目录在确认时创建**：review 不建目录；confirm 在落操作记录与快照之后 `mkdir -p` 工作目录，并再次用
   realpath 校验仍在批准的 workspaceRoot 内（审阅到确认之间被插入符号链接 → `workspace_root_outside_policy`，
   不创建、不启动）。冻结 bridge 要求 workingDir 已存在，这是确认阶段唯一的目录副作用。
@@ -90,7 +90,9 @@ peer_review_tokens      token PK, draft_id, revision, snapshot_sha256, expires_a
   "archiveRoot": "/abs/persistent/archive",
   "schedulerPolicies": [{ "path": "/abs/scheduler-policy.json", "sha256": "<64 hex>" }],
   "repos": [{
-    "repoId": "repo-a", "repoPath": "/abs/repo", "workspaceRoot": "/abs/workspaces",
+    "repoId": "repo-a",
+    "repoPath": "/abs/repo",          // 可省略；省略时由主机仓库注册表推导
+    "workspaceRoot": "/abs/workspaces", // 可省略；同上（= computeWorkspaceRoot(repoPath, workspaceDir)）
     "scaffoldSha": "<40 hex>" | null
   }],
   "presets": [{
@@ -110,8 +112,19 @@ peer_review_tokens      token PK, draft_id, revision, snapshot_sha256, expires_a
 
 - 文件本身按字节 sha256 进入 review 摘要；scheduler 引脚文件按引脚重新哈希。
 - `scaffoldSha: null` = 主机没有批准的 scaffold 策略 → `scaffold_missing`，**不猜** `= baseSha`。
-- `workspaceRoot` 是主机为该 repo 记录的工作区根（等价于原生 `computeWorkspaceRoot` 的结果）。
-  真实主机由部署工具生成；本仓库不内置任何真实路径。
+- `repoPath` / `workspaceRoot` **可选**（issue #188）：`repoId` 已经指向主机仓库注册表里的一条 repo，
+  注册表知道这两个值；`workspaceRoot` 按定义就是该主机 `computeWorkspaceRoot(repoPath, workspaceDir)`
+  的结果。在 policy 里手抄它们只会与注册表和路径设置漂移。
+  - 推导来源与规则：`getWorktreePathSettings` + `computeWorkspaceRoot`（与 worktree 创建同一套 placement），
+    即 `runtime-host-repo-facts.readHostRepoFacts`；主进程专有，不进 paired-client 设置投影。
+  - 推导不出（未注册、注册表不可读、答案不是绝对路径）→ `repo_registry_unavailable`，**不猜路径**；
+    两者都缺且注册表查不到时同样给这个码，不是 `repo_not_allowed`（后者是白名单语义）。
+  - **来源进快照**：resolution 写 `repo.repoPathSource` 与 `directories.workspaceRootSource`
+    （`policy` \| `host_registry`），快照里同时保留实际值与来源，读者能分辨“被批准写下的”和
+    “review 时推导出来的”。
+  - 文件同时给出两个值时以**文件值**为准（既有部署行为不变）；与推导值不一致时在 `resolution.notes`
+    里逐项报告，不静默采纳任一侧，也不因不一致而拒绝启动。
+  - `repos[]` 出现与否仍是白名单本身；grant 的 repo scope 是第二道闸，不是替代。
 - preset 只含可复用偏好：没有 prompt、SHA、grant、绝对 deadline（这是 #168 要消除的混层）。
 - preset 的 `runtime` 就是冻结计划的 Worker launch pin（`agent` + `model` 必有，`effort`/`backendVariant` 可选；#169）。它被逐字复制进 plan，因此不能保留已被替换的 `profile` 字段——否则 compose 成功、launch 才被拒。
 
@@ -137,6 +150,7 @@ peer_review_tokens      token PK, draft_id, revision, snapshot_sha256, expires_a
 
 - `trialKey = sha256(draftId + revision + prompt)[:12]`：审阅、确认、崩溃重试得到同一目录。
 - 不变量：`workingDir` realpath 必须仍在 `workspaceRoot` 内（符号链接逃逸 → `workspace_root_outside_policy`）；
+  该不变量对推导出的 root 同样成立（来源不改变校验）；
   `archiveRoot` 必须存在、可写、与 `workingDir` 不相等且不互相包含（`archive_unconfigured` /
   `archive_overlaps_working_dir`）；未配置持久归档根即阻断，不回退临时目录或 Worker checkout。
 - **root/leaf 语义**：`archiveRoot` 是部署配置一次的持久根；leaf 由 Runner 用

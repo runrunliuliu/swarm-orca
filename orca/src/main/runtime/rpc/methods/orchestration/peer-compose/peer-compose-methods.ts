@@ -104,8 +104,10 @@ export async function runPeerComposeOptions(
       schedulerInputSchema: loaded.scheduler.inputSchema,
       repos: loaded.policy.repos.map((repo) => ({
         repoId: repo.repoId,
-        repoPath: repo.repoPath,
-        workspaceRoot: repo.workspaceRoot,
+        // `null` is not a gap: it says this entry omits a value the host derives at review, and only
+        // a review can tell whether the registry has it. The composer picks by `repoId` alone.
+        repoPath: repo.repoPath ?? null,
+        workspaceRoot: repo.workspaceRoot ?? null,
         scaffoldConfigured: repo.scaffoldSha !== null
       })),
       presets: loaded.policy.presets,
@@ -650,7 +652,10 @@ function resolveDeps(ctx: RpcContext, seams: PeerComposeSeams, now: number): Pee
   return defaultPeerComposeDeps({
     db: ctx.runtime.getOrchestrationDb(),
     now: () => now,
-    readFile
+    readFile,
+    // Issue #188: an omitted `repos[].repoPath` / `workspaceRoot` is derived from the host's own
+    // repo registry and worktree placement, never from the policy file's neighbours or the cwd.
+    hostRepoFacts: (repoId) => ctx.runtime.getHostRepoFacts(repoId)
   })
 }
 

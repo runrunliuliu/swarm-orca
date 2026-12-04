@@ -3,6 +3,8 @@ import type {
   PeerComposeDraftBody,
   PeerComposeGap,
   PeerComposeHostPolicy,
+  PeerComposeHostRepoFacts,
+  PeerComposePathSource,
   PeerComposePreset,
   PeerComposeResolution
 } from '../../../../../../shared/peer-compose'
@@ -50,6 +52,15 @@ export type PeerComposeResolveDeps = {
   /** `rev-parse --verify <ref>^{commit}` on the execution host; `null` when it does not resolve. */
   resolveBaseSha: (repoPath: string, ref: string) => Promise<string | null>
   grantState: (grantId: string) => PeerComposeGrantState
+  /**
+   * This host's registered repo and the workspace root its worktrees are allocated under (issue
+   * #188): the value `computeWorkspaceRoot` produces here. `null` when the host has no such repo —
+   * never a guessed path, and never an empty string read as one.
+   *
+   * Async because the host resolves the root through the same placement rules worktree creation
+   * uses, and that probe is allowed to await (it may need a WSL distro's home).
+   */
+  hostRepoFacts: (repoId: string) => Promise<PeerComposeHostRepoFacts | null>
 }
 
 export type PeerComposePrepared = {
@@ -114,6 +125,13 @@ export async function preparePeerCompose(args: {
   if (!preset || !repo) {
     return { ok: false, gaps, requestSummary: requestSummary(body, preset ?? null, taskSha256) }
   }
+  // Issue #188: the policy may name only the repo. Presence in `repos[]` is the whitelist; the
+  // *paths* are host facts, so an omitted one is derived from the host's own registry and the
+  // provenance of the value that is used is recorded either way.
+  const resolved = await resolveRepoPlacement({ gap: add, repo, deps })
+  if (!resolved) {
+    return { ok: false, gaps, requestSummary: requestSummary(body, preset, taskSha256) }
+  }
   if (gaps.length === 0) {
     validateSelection(body, preset, nowMs, add)
   }
@@ -126,20 +144,27 @@ export async function preparePeerCompose(args: {
       code: 'scaffold_missing',
       field: 'repoId',
       message:
-        `The host has no approved scaffold commit for ${repo.repoPath}. Compose does not guess ` +
+        `The host has no approved scaffold commit for ${resolved.repoPath}. Compose does not guess ` +
         '`scaffoldSha = baseSha`: the two are different facts and only the first is approved.',
       detail: { repoId: repo.repoId }
     })
   }
 
-  const directories = resolveDirectories({ gap: add, body, draft: args.draft, repo, policy, deps })
-  const baseSha = await deps.resolveBaseSha(repo.repoPath, body.baseRef)
+  const directories = resolveDirectories({
+    gap: add,
+    body,
+    draft: args.draft,
+    repo: resolved,
+    policy,
+    deps
+  })
+  const baseSha = await deps.resolveBaseSha(resolved.repoPath, body.baseRef)
   if (baseSha === null) {
     add({
       code: 'baseline_unresolvable',
       field: 'baseRef',
-      message: `"${body.baseRef}" does not resolve to a commit in ${repo.repoPath}; pick a ref this host can read. A launch pins the full SHA, never "whatever the ref means later".`,
-      detail: { repoPath: repo.repoPath, baseRef: body.baseRef }
+      message: `"${body.baseRef}" does not resolve to a commit in ${resolved.repoPath}; pick a ref this host can read. A launch pins the full SHA, never "whatever the ref means later".`,
+      detail: { repoPath: resolved.repoPath, baseRef: body.baseRef }
     })
   }
 
@@ -154,7 +179,7 @@ export async function preparePeerCompose(args: {
     trialId: trialIdFor(args.draft.draftId, body, taskSha256),
     task: { prompt: body.prompt, promptSha256: peerTrialPromptSha256(body.prompt) },
     runtime: preset.runtime,
-    baseline: { repo: repo.repoPath, baseSha, scaffoldSha: repo.scaffoldSha },
+    baseline: { repo: resolved.repoPath, baseSha, scaffoldSha: repo.scaffoldSha },
     members,
     limits: {
       maxWorkers: body.maxWorkers,
@@ -185,7 +210,8 @@ export async function preparePeerCompose(args: {
     preset: { presetId: preset.presetId, label: preset.label },
     repo: {
       repoId: repo.repoId,
-      repoPath: repo.repoPath,
+      repoPath: resolved.repoPath,
+      repoPathSource: resolved.repoPathSource,
       baseRef: body.baseRef,
       baseSha
     },
@@ -217,6 +243,7 @@ export async function preparePeerCompose(args: {
     directories: {
       trialDir: directories.workingDir,
       workspaceRoot: directories.workspaceRoot,
+      workspaceRootSource: resolved.workspaceRootSource,
       archiveRoot: directories.archiveRoot,
       // The Runner owns the slug and registers the leaf; predicting one here would be a second,
       // possibly disagreeing naming rule.
@@ -224,7 +251,15 @@ export async function preparePeerCompose(args: {
     },
     scheduler: { policyRefs: args.scheduler.refs, inputSchema: 2 },
     policy: { policyId: policy.policyId },
-    notes: composeNotes(body, preset, plan, directories.archiveRoot)
+    notes: composeNotes({
+      body,
+      preset,
+      plan,
+      archiveRoot: directories.archiveRoot,
+      repoPathSource: resolved.repoPathSource,
+      workspaceRootSource: resolved.workspaceRootSource,
+      mismatches: resolved.mismatches
+    })
   }
   return {
     ok: true,
@@ -309,13 +344,126 @@ function validateSelection(
   }
 }
 
+type ResolvedRepoPlacement = {
+  repoId: string
+  repoPath: string
+  repoPathSource: PeerComposePathSource
+  workspaceRoot: string
+  workspaceRootSource: PeerComposePathSource
+  /** Paths the document names that disagree with the ones this host derives. Reported, never used. */
+  mismatches: string[]
+}
+
+/**
+ * Decide which checkout and which workspace root this launch will use (issue #188).
+ *
+ * The policy may name both, one or neither. A named value always wins — an existing deployment's
+ * file is not re-interpreted by an upgrade — and a value the document omits is derived from this
+ * host's own repo registry. Neither being available is a named gap, not an exception and not an
+ * empty string: the review cannot launch from a path it does not have.
+ *
+ * When both exist and disagree, the file value is used *and* the disagreement is returned for the
+ * resolution notes. Silently preferring one would make the frozen snapshot claim a path the policy
+ * never approved, or ignore the deployment's explicit choice; refusing would turn a drift warning
+ * into a launch block nobody asked for. Reporting is the only option that keeps both facts visible.
+ */
+async function resolveRepoPlacement(args: {
+  gap: (gap: PeerComposeGap) => void
+  repo: { repoId: string; repoPath?: string; workspaceRoot?: string }
+  deps: PeerComposeResolveDeps
+}): Promise<ResolvedRepoPlacement | null> {
+  const { gap, repo, deps } = args
+  let facts: PeerComposeHostRepoFacts | null = null
+  let registryError: string | null = null
+  try {
+    facts = await deps.hostRepoFacts(repo.repoId)
+  } catch (error) {
+    // A host that throws when asked is a host that cannot answer. The gap below names the registry,
+    // so the caller is not handed an exception it would have to decode into a field.
+    registryError = error instanceof Error ? error.message : String(error)
+  }
+  const repoPath = repo.repoPath ?? facts?.repoPath ?? null
+  const workspaceRoot = repo.workspaceRoot ?? facts?.workspaceRoot ?? null
+  // A registry answer about a *different* repo is not an answer for this one: using it would bind
+  // the launch to a checkout and root nobody reviewed.
+  const foreignId = facts !== null && facts.repoId !== repo.repoId
+  if (repoPath === null || workspaceRoot === null || foreignId) {
+    // Only an omitted value can be missing: a named one was validated as an absolute path by the
+    // policy schema, so the gap names exactly the field the host has to supply.
+    const missing = [
+      repoPath === null ? 'repoPath' : null,
+      workspaceRoot === null ? 'workspaceRoot' : null
+    ].filter((field): field is string => field !== null)
+    gap({
+      code: 'repo_registry_unavailable',
+      // A single missing field is named so the gap points at one knob; two (or a foreign registry
+      // answer) are an entry-level fact.
+      field: !foreignId && missing.length === 1 ? `repos.${missing[0]}` : 'repos',
+      message:
+        foreignId
+          ? `This host's registry answered for repo "${facts?.repoId}" when asked about ` +
+            `"${repo.repoId}". Compose does not launch from a checkout nobody named.`
+          : `The policy names no ${missing.join(' and no ')} for repo "${repo.repoId}", and this ` +
+            "execution host's repo registry cannot supply it. Compose will not guess a path: " +
+            'register the repo on this host, or name the path in the policy.',
+      detail: {
+        repoId: repo.repoId,
+        ...(missing.length === 0 ? {} : { missing }),
+        ...(foreignId ? { reportedRepoId: facts?.repoId ?? null } : {}),
+        ...(registryError === null ? {} : { registryError })
+      }
+    })
+    return null
+  }
+  // A registry that answers with a relative or empty path has not answered: both values are used to
+  // allocate a directory, so an unresolved one must not become a path alias.
+  const unusable = [
+    isAbsolute(repoPath) ? null : `repoPath "${repoPath}"`,
+    isAbsolute(workspaceRoot) ? null : `workspaceRoot "${workspaceRoot}"`
+  ].filter((value): value is string => value !== null)
+  if (unusable.length > 0) {
+    gap({
+      code: 'repo_registry_unavailable',
+      field: 'repos',
+      message:
+        `This host's registry answered for repo "${repo.repoId}" with a value that is not an ` +
+        `absolute path (${unusable.join(', ')}). Compose does not resolve it against the current ` +
+        'directory: the trial directory has to land under a root the host can name.',
+      detail: { repoId: repo.repoId, unusable }
+    })
+    return null
+  }
+  const mismatches: string[] = []
+  if (repo.repoPath !== undefined && facts && repo.repoPath !== facts.repoPath) {
+    mismatches.push(
+      `The policy's repoPath for ${repo.repoId} is ${repo.repoPath}, but this host has that repo at ` +
+        `${facts.repoPath}. The policy value is used; the difference is reported, not applied.`
+    )
+  }
+  if (repo.workspaceRoot !== undefined && facts && repo.workspaceRoot !== facts.workspaceRoot) {
+    mismatches.push(
+      `The policy's workspaceRoot for ${repo.repoId} is ${repo.workspaceRoot}, but this host's ` +
+        `placement rules produce ${facts.workspaceRoot}. The policy value is used; the difference ` +
+        'is reported, not applied.'
+    )
+  }
+  return {
+    repoId: repo.repoId,
+    repoPath,
+    repoPathSource: repo.repoPath === undefined ? 'host_registry' : 'policy',
+    workspaceRoot,
+    workspaceRootSource: repo.workspaceRoot === undefined ? 'host_registry' : 'policy',
+    mismatches
+  }
+}
+
 type ResolvedDirectories = { workingDir: string; workspaceRoot: string; archiveRoot: string }
 
 function resolveDirectories(args: {
   gap: (gap: PeerComposeGap) => void
   body: PeerComposeDraftBody
   draft: { draftId: string; revision: number }
-  repo: { repoId: string; repoPath: string; workspaceRoot: string }
+  repo: ResolvedRepoPlacement
   policy: PeerComposeHostPolicy
   deps: PeerComposeResolveDeps
 }): ResolvedDirectories | null {
@@ -583,12 +731,16 @@ function trialIdFor(draftId: string, body: PeerComposeDraftBody, taskSha256: str
   return id.length <= 128 ? id : id.slice(0, 128)
 }
 
-function composeNotes(
-  body: PeerComposeDraftBody,
-  preset: PeerComposePreset,
-  plan: PeerTrialPlan,
+function composeNotes(args: {
+  body: PeerComposeDraftBody
+  preset: PeerComposePreset
+  plan: PeerTrialPlan
   archiveRoot: string
-): string[] {
+  repoPathSource: PeerComposePathSource
+  workspaceRootSource: PeerComposePathSource
+  mismatches: string[]
+}): string[] {
+  const { body, preset, plan, archiveRoot, repoPathSource, workspaceRootSource } = args
   const notes: string[] = []
   notes.push(
     plan.board.enabled
@@ -623,6 +775,24 @@ function composeNotes(
       ? `Submission limit: ${body.budgetMaxSubmissions}. This is a count, not a currency.`
       : 'Submission limit: 0'
   )
+  // Issue #188: a reader of the review has to be able to tell an approved path from a derived one,
+  // and a disagreement between the two is a fact about this host, not a reason to refuse. The
+  // snapshot keeps the resolved value together with the source that supplied it.
+  if (repoPathSource === 'host_registry' || workspaceRootSource === 'host_registry') {
+    const derived = [
+      repoPathSource === 'host_registry' ? 'the repo path' : null,
+      workspaceRootSource === 'host_registry' ? 'the workspace root' : null
+    ]
+      .filter((value): value is string => value !== null)
+      .join(' and ')
+    notes.push(
+      `This host derived ${derived} from its own repo registry, not from the policy file; the ` +
+        'review and the snapshot record that source next to the value.'
+    )
+  }
+  for (const mismatch of args.mismatches) {
+    notes.push(mismatch)
+  }
   return notes
 }
 
@@ -632,6 +802,12 @@ export function reviewDigestOf(input: {
   policyDigest: string
   workspaceRoot: string
 }): string {
+  // This digest hashes the whole resolution, so any field added to it (issue #188 added
+  // `repo.repoPathSource` and `directories.workspaceRootSource`) changes the value a review token
+  // names. That is safe by construction: the token lives five minutes in this host's own database
+  // and is minted and checked by the same build, so an older token simply stops matching and the
+  // confirm reports `review_stale` instead of applying a different resolution. The frozen plan —
+  // and therefore `planSha256` — does not include this object and is unaffected.
   return sha256Text(
     JSON.stringify({
       resolution: input.resolution,
