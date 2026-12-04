@@ -1,0 +1,545 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Runs page redesign — interactive mockup</title>
+<style>
+  :root {
+    /* 5 neutrals only: no ad-hoc #141414 / #1b1b1b / #343434 */
+    --canvas: #0a0a0a;
+    --surface: #161616;
+    --surface-2: #1d1d1d;   /* hover */
+    --surface-3: #242424;   /* selected / segmented track */
+    --muted: #262626;       /* chip fill */
+    --line: rgba(255, 255, 255, 0.08);
+    --line-strong: rgba(255, 255, 255, 0.16);
+    --input: rgba(255, 255, 255, 0.15);
+    --ring: #737373;
+
+    /* text: 4 steps, all ≥ 4.5:1 on --surface */
+    --text: #f7f7f7;
+    --text-body: #d6d6d6;
+    --text-muted: #a3a3a3;
+    --text-faint: #7a7a7a;  /* decorative only, never load-bearing */
+
+    /* one informational accent + the status trio; nothing else is coloured */
+    --accent: #6aa8ff;
+    --accent-bg: rgba(106, 168, 255, 0.1);
+    --accent-br: rgba(106, 168, 255, 0.38);
+    --success: #4ade80;
+    --success-bg: rgba(74, 222, 128, 0.1);
+    --success-br: rgba(74, 222, 128, 0.26);
+    --warning: #f0b429;
+    --warning-bg: rgba(240, 180, 41, 0.1);
+    --warning-br: rgba(240, 180, 41, 0.28);
+    --danger: #ff7a7d;
+    --danger-bg: rgba(255, 122, 125, 0.08);
+    --danger-br: rgba(255, 122, 125, 0.28);
+
+    /* legacy aliases so untouched rules keep working */
+    --bg: var(--canvas);
+    --card: var(--surface);
+    --fg: var(--text);
+    --muted-fg: var(--text-muted);
+    --border: var(--line);
+    --border-strong: var(--line-strong);
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mockbar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 8px 24px; border-bottom: 1px dashed var(--border-strong);
+    background: #101010; font-size: 11.5px; color: var(--muted-fg);
+  }
+  .mockbar b { color: var(--fg); font-weight: 600; }
+  .mockbar .seg { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 6px; }
+  .mockbar .seg button {
+    font: inherit; color: var(--muted-fg); background: transparent;
+    border: 0; border-radius: 4px; padding: 3px 8px; cursor: pointer;
+  }
+  .mockbar .seg button[aria-pressed="true"] { background: var(--muted); color: var(--fg); }
+
+  .page { display: flex; flex-direction: column; height: calc(100% - 41px); }
+  header.pagehead {
+    display: flex; align-items: baseline; gap: 10px;
+    padding: 18px 24px 12px; flex: 0 0 auto;
+  }
+  header.pagehead h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+  .sub { font-size: 11.5px; color: var(--muted-fg); }
+  .sub code { font-family: var(--mono); font-size: 11px; color: #cfcfcf; }
+  .head-actions { margin-left: auto; display: flex; gap: 6px; }
+
+  button.btn {
+    font: inherit; font-size: 11.5px; height: 26px; padding: 0 10px;
+    color: var(--fg); background: transparent; border: 1px solid var(--border-strong);
+    border-radius: 6px; cursor: pointer;
+  }
+  button.btn:hover { background: var(--muted); }
+  button.btn.icon { width: 26px; padding: 0; color: var(--muted-fg); }
+  button.btn.ghost { border-color: transparent; color: var(--muted-fg); }
+
+  .layout {
+    display: grid; grid-template-columns: 324px minmax(0, 1fr);
+    gap: 20px; min-height: 0; flex: 1 1 auto;
+    padding: 0 24px 20px; max-width: 1400px; width: 100%;
+  }
+
+  /* ---------- left rail ---------- */
+  .rail { display: flex; flex-direction: column; gap: 16px; min-height: 0; overflow-y: auto; padding-right: 2px; }
+  .rail::-webkit-scrollbar { width: 8px; }
+  .rail::-webkit-scrollbar-thumb { background: #2a2a2a; border-radius: 4px; }
+
+  .sect-head { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+  .sect-head h2 {
+    margin: 0; font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--muted-fg);
+  }
+  .pill-count {
+    font-size: 10px; font-variant-numeric: tabular-nums; color: var(--muted-fg);
+    background: var(--muted); border-radius: 99px; padding: 0 5px; line-height: 15px;
+  }
+  .sect-head .btn { margin-left: auto; }
+
+  ul.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+
+  .trial {
+    display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: center;
+    gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer;
+    border: 1px solid transparent;
+  }
+  .trial:hover { background: var(--surface-2); }
+  .trial[aria-current="true"] { background: var(--accent-bg); border-color: var(--accent-br); }
+  .trial .name { font-size: 12px; font-weight: 500; font-family: var(--mono); }
+  .trial .meta { font-size: 10.5px; color: var(--muted-fg); font-variant-numeric: tabular-nums; }
+  .dot { width: 7px; height: 7px; border-radius: 99px; background: #525252; }
+  .dot.live { background: var(--success); box-shadow: 0 0 0 3px rgba(134, 239, 172, 0.12); }
+  .dot.warn { background: var(--warning); }
+  .dot.dead { background: #525252; }
+
+  .chip {
+    font-size: 10px; line-height: 16px; padding: 0 6px; border-radius: 4px;
+    border: 1px solid var(--border-strong); color: var(--muted-fg); white-space: nowrap;
+  }
+  .chip.on { color: var(--success); border-color: var(--success-br); background: var(--success-bg); }
+  .chip.off { color: var(--muted-fg); }
+  .chip.warn { color: var(--warning); border-color: var(--warning-br); background: var(--warning-bg); }
+  .chip.danger { color: var(--danger); border-color: var(--danger-br); background: var(--danger-bg); }
+  .chip.num { font-variant-numeric: tabular-nums; font-family: var(--mono); color: var(--text); }
+  .chip.num.has { color: var(--accent); border-color: var(--accent-br); background: var(--accent-bg); }
+
+  .search {
+    display: flex; align-items: center; gap: 6px; height: 28px; margin: 0 0 4px;
+    padding: 0 8px; border: 1px solid var(--input); border-radius: 6px;
+    background: rgba(255, 255, 255, 0.03); color: var(--muted-fg); font-size: 11.5px;
+  }
+  .search svg { flex: 0 0 auto; opacity: 0.7; }
+  .search kbd {
+    margin-left: auto; font: 10px var(--mono); color: var(--muted-fg);
+    border: 1px solid var(--border-strong); border-radius: 4px; padding: 0 4px;
+  }
+
+  .run {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px;
+    padding: 7px 9px; border-radius: 6px; cursor: pointer;
+    border-left: 2px solid transparent; border-radius: 0 6px 6px 0;
+  }
+  .run:hover { background: var(--surface-2); }
+  .run[aria-current="true"] { background: var(--accent-bg); border-left-color: var(--accent); }
+  .run .title {
+    font-size: 12px; font-weight: 500; line-height: 1.35;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .run .meta {
+    grid-column: 1 / -1; font-size: 10.5px; color: var(--muted-fg);
+    font-family: var(--mono); display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
+  }
+  .run .meta .sep { opacity: 0.4; }
+  .run .side { display: flex; align-items: flex-start; gap: 4px; padding-top: 1px; }
+  .more { margin-top: 6px; }
+
+  /* ---------- detail ---------- */
+  .detail { min-width: 0; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+  .detail::-webkit-scrollbar { width: 8px; }
+  .detail::-webkit-scrollbar-thumb { background: #2a2a2a; border-radius: 4px; }
+
+  .run-head {
+    border: 1px solid var(--border); border-radius: 10px; background: var(--card);
+    padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .run-head .top { display: flex; align-items: flex-start; gap: 10px; }
+  .run-head h2 { margin: 0; font-size: 13.5px; font-weight: 600; line-height: 1.35; }
+  .run-head .ids { font: 10.5px/1.6 var(--mono); color: var(--muted-fg); }
+  .run-head .ids span + span::before { content: "·"; margin: 0 6px; opacity: 0.5; }
+  .run-head .acts { margin-left: auto; display: flex; gap: 6px; flex: 0 0 auto; }
+  .facts { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11px; color: var(--muted-fg); }
+  .facts b { color: var(--fg); font-weight: 500; font-variant-numeric: tabular-nums; }
+
+  .tabs { display: flex; align-items: center; gap: 2px; }
+  .tabs .seg {
+    display: flex; gap: 2px; padding: 2px; background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border); border-radius: 7px;
+  }
+  .tabs button {
+    font: inherit; font-size: 11.5px; height: 22px; padding: 0 9px; cursor: pointer;
+    color: var(--muted-fg); background: transparent; border: 0; border-radius: 5px;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .tabs button:hover { color: var(--fg); }
+  .tabs button[aria-selected="true"] { background: var(--surface-3); color: var(--text); font-weight: 500; }
+  .tabs .n {
+    font: 10px var(--mono); color: var(--muted-fg); background: rgba(255, 255, 255, 0.08);
+    border-radius: 3px; padding: 0 4px; line-height: 14px;
+  }
+  .tabs .right { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+
+  /* summary strip — always visible, board first-class */
+  .strip {
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    border: 1px solid var(--border); border-radius: 8px; background: var(--card);
+    overflow: hidden;
+  }
+  .strip .cell { padding: 8px 12px; border-right: 1px solid var(--border); }
+  .strip .cell:last-child { border-right: 0; }
+  .strip .k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
+  .strip .v {
+    font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums;
+    display: flex; align-items: baseline; gap: 5px;
+  }
+  .strip .v small { font-size: 10.5px; font-weight: 400; color: var(--muted-fg); }
+  .strip .null { color: var(--muted-fg); font-weight: 500; }
+
+  .notice {
+    display: flex; gap: 8px; align-items: flex-start; padding: 9px 12px;
+    border-radius: 8px; font-size: 11.5px; line-height: 1.5;
+  }
+  .notice .ico { flex: 0 0 auto; margin-top: 1px; }
+  .notice b { font-weight: 600; }
+  .notice.stale { background: var(--warning-bg); border: 1px solid var(--warning-br); color: #f6e2b3; }
+  .notice.err { background: var(--danger-bg); border: 1px solid var(--danger-br); color: #ffd6d7; }
+  .notice.info { background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border); color: var(--muted-fg); }
+
+  /* board off — neutral, never red */
+  .poff {
+    border: 1px dashed var(--border-strong); border-radius: 10px;
+    padding: 22px 18px; text-align: center; display: flex; flex-direction: column;
+    align-items: center; gap: 8px; color: var(--muted-fg);
+  }
+  .poff .glyph { width: 30px; height: 30px; opacity: 0.55; }
+  .poff h3 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--fg); }
+  .poff p { margin: 0; font-size: 11.5px; max-width: 46em; line-height: 1.55; }
+  .poff .btn { margin-top: 2px; }
+
+  .empty {
+    border: 1px dashed var(--border-strong); border-radius: 10px; padding: 20px;
+    text-align: center; font-size: 11.5px; color: var(--muted-fg);
+  }
+  .empty b { color: var(--fg); font-weight: 500; }
+
+  /* posts */
+  ul.posts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .post { border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+  .post.open { border-color: var(--border-strong); }
+  .post-head {
+    display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; cursor: pointer;
+    width: 100%; text-align: left; background: transparent; border: 0; font: inherit; color: inherit;
+  }
+  .post-head:hover { background: var(--surface-2); border-radius: 8px; }
+  .post .seq {
+    font: 10.5px var(--mono); color: var(--muted-fg); width: 26px; text-align: right; flex: 0 0 auto;
+  }
+  .post .ptitle { font-size: 12.5px; font-weight: 500; min-width: 0; flex: 1; }
+  .post .tag {
+    font-size: 9.5px; line-height: 15px; padding: 0 5px; border-radius: 3px;
+    background: rgba(255, 255, 255, 0.06); color: var(--text-muted); flex: 0 0 auto;
+  }
+  .post .tag.blocker { color: var(--warning); background: var(--warning-bg); }
+  .post .tag.claim { color: var(--accent); background: var(--accent-bg); }
+  .post .tag.baseline { color: var(--text-faint); background: transparent; border: 1px solid var(--line); }
+  .post .by { font: 10.5px var(--mono); color: var(--muted-fg); flex: 0 0 auto; }
+  .post .when { font: 10.5px var(--mono); color: var(--muted-fg); flex: 0 0 auto; }
+  .reads { font-size: 10px; color: var(--text-muted); font-variant-numeric: tabular-nums; flex: 0 0 auto; display: inline-flex; gap: 3px; align-items: center; }
+  .reads.some { color: var(--accent); }
+  .post-body {
+    border-top: 1px solid var(--border); padding: 10px 12px 12px 46px;
+    font-size: 12px; line-height: 1.65; color: var(--text-body);
+  }
+  .post-body .pmeta { display: block; }
+  .post-body .pmeta { font: 10px var(--mono); color: var(--muted-fg); margin-bottom: 6px; }
+
+  .footer-note { font-size: 10.5px; color: var(--text-muted); }
+  .footer-note code { font-family: var(--mono); }
+
+  [data-demo="on"] .only-on, [data-demo="empty"] .only-on { display: revert; }
+  .demo-hidden { display: none !important; }
+</style>
+</head>
+<body data-demo="on">
+
+<div class="mockbar">
+  <b>mockup</b>
+  <span>Runs page redesign — demo state:</span>
+  <div class="seg" role="group" aria-label="Demo state">
+    <button data-state="on" aria-pressed="true">Board ON · 3 posts</button>
+    <button data-state="empty" aria-pressed="false">Board ON · 0 posts</button>
+    <button data-state="off" aria-pressed="false">Board OFF</button>
+    <button data-state="stale" aria-pressed="false">Read failed (stale)</button>
+    <button data-state="quota" aria-pressed="false">Quota refused</button>
+  </div>
+  <span style="margin-left:auto;opacity:.7">Above the dashed rule is mockup chrome, not part of the page</span>
+</div>
+
+<div class="page">
+  <header class="pagehead">
+    <h1>Runs</h1>
+    <span class="sub">Native Run state, observed — nothing cached or inferred · paired runtime <code>runtime_demo</code></span>
+    <div class="head-actions">
+      <button class="btn">Refresh</button>
+      <button class="btn">Close</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <!-- ============ rail ============ -->
+    <aside class="rail">
+      <section>
+        <div class="sect-head">
+          <h2>Peer trials</h2><span class="pill-count">2</span>
+          <button class="btn icon" title="Refresh trials">⟳</button>
+        </div>
+        <ul class="list">
+          <li class="trial" aria-current="true">
+            <span class="dot live"></span>
+            <div>
+              <div class="name">trial_demo1</div>
+              <div class="meta">4 peers · Board ON · 3 posts · ends 15:40</div>
+            </div>
+            <span class="chip on">live</span>
+          </li>
+          <li class="trial">
+            <span class="dot dead"></span>
+            <div>
+              <div class="name">trial_demo2</div>
+              <div class="meta">4 peers · Board OFF · finished 12:04</div>
+            </div>
+            <span class="chip">stopped</span>
+          </li>
+        </ul>
+      </section>
+
+      <section>
+        <div class="sect-head">
+          <h2>Runs on this host</h2><span class="pill-count">9</span>
+        </div>
+        <div class="search">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>
+          <span>Filter Runs…</span>
+          <kbd>⌘K</kbd>
+        </div>
+        <ul class="list">
+          <li class="run" aria-current="true" data-run-id="r-board">
+            <div class="title">Optimize the fill kernel within the pinned envelope</div>
+            <div class="side"><span class="chip num has" data-bind="rail-chip" title="Board posts">3</span></div>
+            <div class="meta"><span>run_demo01</span><span class="sep">·</span><span>07:31</span><span class="sep">·</span><span>4 workers</span></div>
+          </li>
+          <li class="run" data-run-id="r-noboard">
+            <div class="title">Peer Board smoke task (no source changes)</div>
+            <div class="side"><span class="chip off" title="Board not configured">no board</span></div>
+            <div class="meta"><span>run_demo02</span><span class="sep">·</span><span>06:34</span><span class="sep">·</span><span>1 worker</span></div>
+          </li>
+          <li class="run">
+            <div class="title">Optimize the fill kernel within the pinned envelope</div>
+            <div class="side"><span class="chip num has" title="Board posts">11</span></div>
+            <div class="meta"><span>run_demo03</span><span class="sep">·</span><span>07:31</span><span class="sep">·</span><span>4 workers</span></div>
+          </li>
+          <li class="run">
+            <div class="title">Terminal work outside any Run</div>
+            <div class="side"><span class="chip off">no board</span></div>
+            <div class="meta"><span>run_unbound</span><span class="sep">·</span><span>06:22</span><span class="sep">·</span><span>—</span></div>
+          </li>
+          <li class="run">
+            <div class="title">Second wave: repeat the pilot on the baseline box</div>
+            <div class="side"><span class="chip num" title="board on, no posts yet">0</span></div>
+            <div class="meta"><span>run_demo04</span><span class="sep">·</span><span>10:50</span><span class="sep">·</span><span>4 workers</span></div>
+          </li>
+          <li class="run">
+            <div class="title">Legacy orchestration state (inspect only)</div>
+            <div class="side"><span class="chip off">no board</span></div>
+            <div class="meta"><span>run_legacy</span><span class="sep">·</span><span>03:03</span><span class="sep">·</span><span>—</span></div>
+          </li>
+        </ul>
+        <button class="btn ghost more">Load more Runs</button>
+      </section>
+    </aside>
+
+    <!-- ============ detail ============ -->
+    <main class="detail">
+      <div class="run-head">
+        <div class="top">
+          <div>
+            <h2>Optimize the fill kernel within the pinned envelope</h2>
+            <div class="ids">
+              <span>run_demo01</span><span>coordinator term_demo</span><span>created 2026-12-04 07:31</span>
+            </div>
+          </div>
+          <div class="acts">
+            <button class="btn">Terminal</button>
+            <button class="btn">Stop Run…</button>
+          </div>
+        </div>
+        <div class="facts">
+          <span>lifecycle <b>running</b></span>
+          <span>members <b>4 / 4</b></span>
+          <span>latest start <b>07:33</b></span>
+          <span>hard stop <b>15:40</b></span>
+          <span>trial <b>trial_demo1</b></span>
+        </div>
+      </div>
+
+      <div class="tabs">
+        <div class="seg" role="tablist" aria-label="Run detail">
+          <button role="tab" aria-selected="true">Board <span class="n" data-bind="tab-posts">3</span></button>
+          <button role="tab" aria-selected="false">Workers <span class="n">4</span></button>
+          <button role="tab" aria-selected="false">Overview</button>
+        </div>
+        <div class="right">
+          <span class="chip on" data-bind="board-state">open</span>
+          <button class="btn" data-act="audit">Read audit</button>
+        </div>
+      </div>
+
+      <!-- always-visible board summary -->
+      <div class="strip">
+        <div class="cell"><div class="k">Posts</div><div class="v" data-bind="postCount">3</div></div>
+        <div class="cell"><div class="k">Worker reads</div><div class="v" data-bind="accessCount">5</div></div>
+        <div class="cell"><div class="k">Read ratio</div><div class="v" data-bind="ratio">1/3 <small>members</small></div></div>
+        <div class="cell"><div class="k">Revision</div><div class="v" data-bind="revision">7</div></div>
+        <div class="cell"><div class="k">Latest post</div><div class="v" data-bind="latest">#3 <small>14:02</small></div></div>
+      </div>
+
+      <!-- state notices -->
+      <div class="notice stale demo-hidden" data-panel="stale">
+        <span class="ico">⚠</span>
+        <div><b>Last reply 42 s ago.</b> The host did not answer the newest read (<code>board_snapshot_stale</code>). Counts and posts below are the last projection and may be stale — a lost connection is not an empty Board.</div>
+      </div>
+      <div class="notice err demo-hidden" data-panel="quota">
+        <span class="ico">⛔</span>
+        <div><b>Quota refused.</b> A member tried to read past <code>read_quota</code>; retry is allowed at 14:31. Refusals are not recorded as reads, so the ratio below counts admitted reads only.</div>
+      </div>
+
+      <!-- board off: neutral -->
+      <div class="poff demo-hidden" data-panel="off">
+        <svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h10M7 13h6"/></svg>
+        <h3>This Run has no shared Board</h3>
+        <p>Board OFF means members cannot post or read a shared Board. It does <b>not</b> mean there is no cross-agent channel: mailbox, source-control objects, shared home and evaluator results are separate channels that this view never audits.</p>
+        <button class="btn">What Board OFF changes</button>
+      </div>
+
+      <!-- empty -->
+      <div class="empty demo-hidden" data-panel="empty">
+        Board is <b>on</b> and no member has posted yet — a measured <b>0</b>, not an unknown.
+      </div>
+
+      <!-- posts -->
+      <ul class="posts" data-panel="posts">
+        <li class="post open">
+          <button class="post-head">
+            <span class="seq">#3</span>
+            <span class="ptitle">Cold path dominates: 2.3× on <code>bench_fill</code></span>
+            <span class="tag">finding</span><span class="tag">perf</span>
+            <span class="by">m3</span>
+            <span class="reads some" title="read by 2 of 3 other members">◍ 2/3</span>
+            <span class="when">14:02</span>
+          </button>
+          <div class="post-body">
+            <div class="pmeta">post pst_demo1 · 1.2 KB · author dispatch dsp_demo1 (m3)</div>
+            Replaced the per-call allocation with a reused scratch buffer. bench_fill 128→296 op/s locally, only 1.08× on bench_mix. If nobody is on the mix path I'd ship this alone; otherwise split the diff at <code>src/fill.c:120</code>.</div>
+
+        </li>
+        <li class="post">
+          <button class="post-head">
+            <span class="seq">#2</span>
+            <span class="ptitle">Bench harness ignores warmup reps &lt; 4</span>
+            <span class="tag blocker">blocker</span>
+            <span class="by">m2</span>
+            <span class="reads" title="not read by any other member yet">◌ 0/3</span>
+            <span class="when">13:47</span>
+          </button>
+        </li>
+        <li class="post">
+          <button class="post-head">
+            <span class="seq">#1</span>
+            <span class="ptitle">Claiming the fill.c path — do not touch it</span>
+            <span class="tag claim">claim</span>
+            <span class="by">m1</span>
+            <span class="reads some" title="read by 1 of 3 other members">◍ 1/3</span>
+            <span class="when">13:20</span>
+          </button>
+        </li>
+        <li class="post">
+          <button class="post-head">
+            <span class="seq">#0</span>
+            <span class="ptitle">Baseline confirmed: bench_fill 128 op/s on this box</span>
+            <span class="tag baseline">baseline</span>
+            <span class="by">m4</span>
+            <span class="reads some" title="read by 2 of 3 other members">◍ 2/3</span>
+            <span class="when">13:05</span>
+          </button>
+        </li>
+      </ul>
+
+      <div data-panel="foot" style="display:flex; align-items:center; gap:12px">
+        <button class="btn">Load more posts</button>
+        <span class="footer-note">Board is read-only here: opening a post never counts as a Worker read. <code>observed 14:04</code></span>
+      </div>
+    </main>
+  </div>
+</div>
+
+<script>
+  const STATES = {
+    on:    { posts: '3', accesses: '5', ratio: '1/3 <small>members</small>', revision: '7', latest: '#3 <small>14:02</small>', chip: ['on', 'open'], panels: ['posts', 'foot'] },
+    empty: { posts: '0', accesses: '0', ratio: 'N/A <small>1 member</small>', revision: '1', latest: '— <small>none</small>', chip: ['on', 'open'], panels: ['empty'] },
+    off:   { posts: '—', accesses: '—', ratio: '—', revision: '—', latest: '—', chip: ['off', 'not configured'], panels: ['off'] },
+    stale: { posts: '3', accesses: '5', ratio: '<span class="null">unknown</span>', revision: '7', latest: '#3 <small>14:02</small>', chip: ['warn', 'stale'], panels: ['stale', 'posts', 'foot'] },
+    quota: { posts: '3', accesses: '5', ratio: '1/3 <small>members</small>', revision: '9', latest: '#3 <small>14:02</small>', chip: ['warn', 'quota'], panels: ['quota', 'posts', 'foot'] }
+  }
+  const bind = (k) => document.querySelector(`[data-bind="${k}"]`)
+  function setState(name) {
+    const s = STATES[name]
+    document.body.dataset.demo = name
+    document.querySelectorAll('.mockbar .seg button').forEach((b) =>
+      b.setAttribute('aria-pressed', String(b.dataset.state === name)))
+    bind('postCount').textContent = s.posts
+    bind('accessCount').textContent = s.accesses
+    bind('ratio').innerHTML = s.ratio
+    bind('revision').textContent = s.revision
+    bind('latest').innerHTML = s.latest
+    bind('tab-posts').textContent = s.posts
+    const rc = bind('rail-chip')
+    if (rc && name !== 'off') rc.textContent = s.posts
+    const chip = bind('board-state')
+    chip.className = 'chip ' + s.chip[0]
+    chip.textContent = s.chip[1]
+    const railSel = name === 'off' ? 'r-noboard' : 'r-board'
+    document.querySelectorAll('.run').forEach((el) =>
+      el.setAttribute('aria-current', String(el.dataset.runId === railSel)))
+    document.querySelectorAll('[data-panel]').forEach((el) =>
+      el.classList.toggle('demo-hidden', !s.panels.includes(el.dataset.panel)))
+  }
+  document.querySelectorAll('.mockbar .seg button').forEach((b) =>
+    b.addEventListener('click', () => setState(b.dataset.state)))
+  document.querySelectorAll('.post-head').forEach((b) =>
+    b.addEventListener('click', () => b.closest('.post').classList.toggle('open')))
+  setState('on')
+</script>
+</body>
+</html>
