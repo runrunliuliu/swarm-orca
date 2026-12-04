@@ -4,89 +4,130 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
 import { NewWorkspaceComposerPeerSection } from './NewWorkspaceComposerPeerSection'
-import { peerSelectionDefaults, type PeerLaunchComposer } from '@/hooks/use-peer-launch-composer'
-import { composePeerTrial } from '../../../../shared/peer-trial-compose'
-import { parsePeerLaunchProfile } from '../../../../shared/peer-trial-launch-profile'
-import { peerTrialPromptSha256 } from '../../../../shared/peer-trial-plan-hash'
+import type { PeerComposeHook } from '@/hooks/use-peer-compose'
+import type { PeerComposePreset, PeerComposeResolution } from '../../../../shared/peer-compose'
 
-const PROMPT = 'Optimise the parser.'
-
-function profile() {
-  const parsed = parsePeerLaunchProfile({
-    schemaVersion: 1,
-    profileId: 'public-fixture',
-    plan: {
-      trialIdPrefix: 'trial',
-      task: { prompt: PROMPT, promptSha256: peerTrialPromptSha256(PROMPT) },
-      runtime: { cli: 'orca', profile: 'worker/approved' },
-      baseline: { repo: '/srv/repo', baseSha: 'a'.repeat(40), scaffoldSha: 'b'.repeat(40) },
-      limits: {
-        controllerLimit: 2,
-        launchSkewMs: 0,
-        startupTimeoutMs: 60_000,
-        trialDeadlineAt: '2999-01-01T00:00:00Z',
-        stopGraceMs: 0,
-        evaluatorDrainMs: 0
-      },
-      budget: { maxSubmissions: 4 },
-      evaluator: { adapter: 'fixture-eval', version: 1, configSha256: 'c'.repeat(64) },
-      selection: { direction: 'minimize', tieBreak: ['earliestAccepted', 'candidateSha256'] },
-      defaultWorkerDurationMs: 3_600_000,
-      maxWorkerDurationMs: 7_200_000
-    },
-    peers: {
-      max: 4,
-      teamGrantRef: { path: '/srv/grants/team.json', sha256: 'd'.repeat(64) },
-      independentGrants: [
-        { memberId: 'alpha', grantRef: { path: '/srv/grants/a.json', sha256: '1'.repeat(64) } },
-        { memberId: 'beta', grantRef: { path: '/srv/grants/b.json', sha256: '2'.repeat(64) } }
-      ]
-    },
-    launch: {
-      workingDir: '/srv/trial',
-      archiveDir: '/srv/trial-archive',
-      authorization: { refs: [{ path: '/srv/policy.json', sha256: 'e'.repeat(64) }] }
-    }
-  })
-  if (!parsed.ok) {
-    throw new Error(JSON.stringify(parsed.issues))
-  }
-  return parsed.profile
+const preset: PeerComposePreset = {
+  presetId: 'kernel-default',
+  label: 'Kernel default',
+  runtime: { cli: 'orca', profile: 'worker/approved' },
+  peers: { max: 4, suggested: 2 },
+  boardSuggested: true,
+  durationMinutes: { suggested: 60, max: 240 },
+  limits: {
+    controllerLimit: 2,
+    launchSkewMs: 30_000,
+    startupTimeoutMs: 120_000,
+    stopGraceMs: 30_000,
+    evaluatorDrainMs: 60_000
+  },
+  budget: { maxSubmissions: 4, maxCostUnits: null },
+  evaluator: null,
+  selection: { direction: 'minimize', tieBreak: ['earliestAccepted', 'candidateSha256'] }
 }
 
-function peerState(overrides: Partial<PeerLaunchComposer> = {}): PeerLaunchComposer {
-  const value = profile()
-  const composed = composePeerTrial({
-    profile: value,
-    selection: { peers: 2, boardEnabled: true, maxWorkers: 2, durationMinutes: 60 }
-  })
-  return {
-    status: 'loaded',
-    profile: value,
-    blockMessage: null,
-    issues: [],
-    peers: '2',
+const resolution: PeerComposeResolution = {
+  draftId: 'peerdraft_abc123',
+  revision: 1,
+  taskSha256: 'a'.repeat(64),
+  preset: { presetId: 'kernel-default', label: 'Kernel default' },
+  repo: { repoId: 'repo-a', repoPath: '/srv/repo', baseRef: 'main', baseSha: 'b'.repeat(40) },
+  scaffold: { sha: 'c'.repeat(40), source: 'host_policy' },
+  population: {
+    peers: 2,
     boardEnabled: true,
+    maxWorkers: 2,
+    durationMinutes: 60,
+    runs: 1,
+    controllers: 1
+  },
+  budget: { maxSubmissions: 2, maxCostUnits: null },
+  deadlineAt: '2999-01-01T00:00:00.000Z',
+  grants: [
+    { grantId: 'grant-1', recordPath: '/srv/grant.json', recordSha256: 'd'.repeat(64), scope: 'team' }
+  ],
+  directories: {
+    trialDir: '/srv/workspaces/.orca/peer/peerdraft_abc123/trial-1234567890ab',
+    workspaceRoot: '/srv/workspaces',
+    archiveRoot: '/srv/archive',
+    archiveLeafPattern: 'trial-<trialId>-<slug> under the archive root'
+  },
+  scheduler: { policyRefs: [], inputSchema: 2 },
+  policy: { policyId: 'host-a' },
+  notes: ['Board ON: one team Run, one grant, one controller; the team is admitted as a whole.']
+}
+
+function peerState(overrides: Partial<PeerComposeHook> = {}): PeerComposeHook {
+  return {
+    status: 'ready',
+    options: {
+      schemaVersion: 1,
+      policy: {
+        policyId: 'host-a',
+        archiveRoot: '/srv/archive',
+        schedulerInputSchema: 2,
+        repos: [
+          {
+            repoId: 'repo-a',
+            repoPath: '/srv/repo',
+            workspaceRoot: '/srv/workspaces',
+            scaffoldConfigured: true
+          }
+        ],
+        presets: [preset],
+        approvedGrants: [{ grantId: 'grant-1' }]
+      },
+      capabilities: { peerCompose: true, controllerLaunch: true, schedulerHandoff: true },
+      gaps: []
+    },
+    presets: [preset],
+    profile: { peers: { max: 4 } },
+    gaps: [],
+    issues: [],
+    blockMessage: null,
+    reviewGaps: [],
+    requestSummary: null,
+    draftState: 'unsaved',
+    draftId: null,
+    revision: null,
+    presetId: 'kernel-default',
+    repoId: 'repo-a',
+    baseRef: 'main',
+    prompt: 'Optimise the parser.',
+    boardEnabled: true,
+    peers: '2',
     maxWorkers: '2',
     durationMinutes: '60',
-    composition: composed.ok ? composed.composition : null,
+    deadlineAt: '2999-01-01T00:00',
+    budgetMaxSubmissions: '2',
+    review: null,
+    composition: null,
     blockers: [],
+    reviewing: false,
+    saving: false,
     confirming: false,
-    launching: false,
+    errorMessage: null,
     launchResult: null,
-    setPeers: () => {},
+    checkOperation: async () => {},
+    setPresetId: () => {},
+    setRepoId: () => {},
+    setBaseRef: () => {},
+    setPrompt: () => {},
     setBoardEnabled: () => {},
+    setPeers: () => {},
     setMaxWorkers: () => {},
     setDurationMinutes: () => {},
+    setDeadlineAt: () => {},
+    setBudgetMaxSubmissions: () => {},
     reloadProfile: () => {},
-    beginConfirm: () => {},
+    beginConfirm: async () => {},
     cancelConfirm: () => {},
     launch: async () => {},
     ...overrides
   }
 }
 
-function render(peer: PeerLaunchComposer): HTMLDivElement {
+function render(peer: PeerComposeHook): HTMLDivElement {
   const container = document.createElement('div')
   document.body.appendChild(container)
   act(() => {
@@ -95,7 +136,7 @@ function render(peer: PeerLaunchComposer): HTMLDivElement {
   return container
 }
 
-describe('composer Peer mode', () => {
+describe('composer Peer mode: create screen', () => {
   let container: HTMLDivElement | null = null
 
   afterEach(() => {
@@ -103,101 +144,118 @@ describe('composer Peer mode', () => {
     container = null
   })
 
-  it('shows the profile, the resolved team counts and the absolute stop deadline', () => {
+  it('edits the task, not a launch document: no path, hash, grant or JSON field exists', () => {
     container = render(peerState())
-    expect(container.textContent).toContain('public-fixture')
-    expect(container.querySelector('[data-peer-trial-summary]')?.textContent).toBe(
-      '2 peers · Board ON · 1 Run · 2 worktrees · Workers ≤ 2 · 1 controller(s)'
-    )
-    expect(container.textContent).toContain('2999-01-01 00:00:00Z')
-    expect(container.textContent).toContain('fixture-eval')
-    expect(container.textContent).toContain('1 pinned file(s)')
+    expect(container.querySelector('textarea')?.value).toBe('Optimise the parser.')
+    const labels = Array.from(container.querySelectorAll('input, select, textarea'))
+      .map((field) => field.getAttribute('aria-label') ?? '')
+      .join('|')
+    expect(labels).toContain('Preset')
+    expect(labels).toContain('Base ref')
+    expect(labels).not.toContain('workingDir')
+    expect(labels).not.toContain('sha256')
+    expect(labels).not.toContain('grant')
+    expect(container.textContent).toContain('resolved by this execution host')
   })
 
-  it('shows the Board OFF population as separate Runs and controllers', () => {
-    const value = profile()
-    const composed = composePeerTrial({
-      profile: value,
-      selection: { peers: 2, boardEnabled: false, maxWorkers: 2, durationMinutes: 60 }
-    })
+  it('shows the host draft state so an unsaved or conflicting edit is visible', () => {
+    container = render(peerState({ draftState: 'saved', revision: 3 }))
+    expect(container.querySelector('[data-peer-draft-state]')?.textContent).toContain('revision 3')
+    container.remove()
+    container = render(peerState({ draftState: 'conflict' }))
+    expect(container.textContent).toContain('Another window saved this draft first')
+    expect(container.textContent).toContain('Reload the saved draft')
+  })
+
+  it('names a host that cannot compose instead of showing an empty form', () => {
     container = render(
       peerState({
-        boardEnabled: false,
-        composition: composed.ok ? composed.composition : null
-      })
-    )
-    expect(container.querySelector('[data-peer-trial-summary]')?.textContent).toContain(
-      '2 independent peers · Board OFF · 2 Runs'
-    )
-  })
-
-  it('renders the two-step confirm surface instead of launching on render', () => {
-    container = render(peerState({ confirming: true }))
-    const confirm = container.querySelector('[data-peer-launch-confirm]')
-    expect(confirm).not.toBeNull()
-    expect(confirm?.textContent).toContain('Launch trial')
-    expect(container.querySelector('[data-peer-launch-confirm-submit]')).not.toBeNull()
-  })
-
-  it('explains a blocked launch and refuses to show a confirm surface', () => {
-    container = render(
-      peerState({
-        status: 'blocked',
-        profile: null,
-        composition: null,
-        blockMessage: 'No Peer launch profile is configured.'
-      })
-    )
-    expect(container.textContent).toContain('No Peer launch profile is configured.')
-    expect(container.querySelector('[data-peer-launch-confirm]')).toBeNull()
-  })
-
-  it('renders validation issues from an unusable profile', () => {
-    container = render(
-      peerState({
-        status: 'blocked',
-        profile: null,
-        composition: null,
-        blockMessage: 'The profile at /srv/profile.json is not usable as written.',
-        issues: [{ field: 'peers.max', message: 'peers.max must be an integer from 1 to 32.' }]
-      })
-    )
-    expect(container.textContent).toContain('peers.max')
-    expect(container.textContent).toContain('must be an integer from 1 to 32')
-  })
-
-  it('carries the plan notes, including that a form default is not a cost authorization', () => {
-    container = render(peerState())
-    const notes = container.querySelector('[data-peer-trial-notes]')?.textContent ?? ''
-    expect(notes).toContain('not a cost authorization')
-    expect(notes).toContain('absolute trial deadline')
-  })
-
-  it('shows why a native refusal stopped the launch, with the missing capability names', () => {
-    container = render(
-      peerState({
-        launchResult: {
-          ok: false,
-          block: {
+        status: 'unsupported',
+        options: null,
+        gaps: [
+          {
             code: 'capability_missing',
-            message: 'The execution host does not advertise what a Peer trial needs.',
-            missing: ['orchestration.peer.v1']
+            field: 'orchestration.peer-compose.v1',
+            message: 'This execution host predates task-level Peer launch.'
           }
-        }
+        ]
       })
     )
-    const error = container.querySelector('[data-peer-launch-error]')
-    expect(error?.textContent).toContain('orchestration.peer.v1')
+    expect(container.querySelector('[data-peer-host-gap]')?.textContent).toContain(
+      'predates task-level Peer launch'
+    )
+    expect(container.querySelector('textarea')).toBeNull()
+  })
+
+  it('keeps the draft on screen when the review says it cannot launch', () => {
+    container = render(
+      peerState({
+        blockers: ['Peers must be a whole number from 1 to 4.'],
+        reviewGaps: [
+          { code: 'grant_missing', field: 'prompt', message: 'No approved grant names this task.' }
+        ],
+        requestSummary: 'Peer launch request (draft peerdraft_abc123)'
+      })
+    )
+    expect(container.querySelector('[data-peer-blockers]')?.textContent).toContain(
+      'whole number from 1 to 4'
+    )
+    expect(container.querySelector('[data-peer-review-gaps]')?.textContent).toContain('grant_missing')
+    expect(container.textContent).toContain('Copy request summary')
+    expect(container.textContent).toContain('no grant was minted')
+    // A blocked draft is still editable and never becomes a confirm surface.
+    expect(container.querySelector('textarea')).not.toBeNull()
+    expect(container.querySelector('[data-peer-review]')).toBeNull()
   })
 })
 
-describe('peer selection defaults', () => {
-  it('offers the profile bound, its default allowance, and Board ON only when a team grant exists', () => {
-    expect(peerSelectionDefaults(profile())).toEqual({
-      peers: 4,
-      boardEnabled: true,
-      maxWorkers: 4,
-      durationMinutes: 60
-    })
+describe('composer Peer mode: review screen', () => {
+  let container: HTMLDivElement | null = null
+
+  afterEach(() => {
+    container?.remove()
+    container = null
+  })
+
+  it('shows the resolved commit, scaffold, counts and deadline before anything starts', () => {
+    container = render(peerState({ review: resolution, composition: { summary: { counts: resolution.population } } }))
+    const panel = container.querySelector('[data-peer-review]')
+    expect(panel).not.toBeNull()
+    expect(panel?.textContent).toContain('bbbbbbbbbbbb')
+    expect(panel?.textContent).toContain('cccccccccccc')
+    expect(panel?.textContent).toContain('1 / 1')
+    expect(panel?.textContent).toContain('Confirm and start 2 Peer(s)')
+  })
+
+  it('exposes the directories only on request and says what confirmation does not do', () => {
+    container = render(peerState({ review: resolution }))
+    const details = container.querySelector('details')
+    expect(details?.textContent).toContain('Directories and policy')
+    expect(details?.textContent).toContain('trial-1234567890ab')
+    expect(container.textContent).toContain('does not merge, deploy or approve')
+  })
+
+  it('shows the bridge result as acceptance, not as a running trial', () => {
+    container = render(
+      peerState({
+        launchResult: {
+          schemaVersion: 1,
+          operationId: 'peercompose_peerdraft_abc123_r1',
+          state: 'completed',
+          launch: {
+            launchId: 'peertrial_abc123',
+            planSha256: 'e'.repeat(64),
+            trialDir: resolution.directories.trialDir,
+            archiveRoot: '/srv/archive'
+          },
+          snapshotSha256: 'f'.repeat(64),
+          gaps: [],
+          message: 'Launch peertrial_abc123 accepted; read it with peerStatus.'
+        }
+      })
+    )
+    expect(container.querySelector('[data-peer-launch-result]')?.textContent).toContain(
+      'read it with peerStatus'
+    )
   })
 })

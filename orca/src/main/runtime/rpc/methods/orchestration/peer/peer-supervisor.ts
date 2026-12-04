@@ -11,11 +11,15 @@ import { dirname, join } from 'node:path'
 import type { SpawnedProcess } from '../../../../../../shared/child-process/run-process'
 import { PEER_TRIAL_ERROR_CODES as CODES } from '../../../../../../shared/orchestration-peer-codes'
 import {
+  PEER_TRIAL_ARCHIVE_ROOT_FLAG,
   PEER_TRIAL_JOURNAL_FILE,
+  PEER_TRIAL_LAUNCH_MANIFEST_FILE,
+  PEER_TRIAL_LAUNCH_MANIFEST_VERSION,
   PEER_TRIAL_LOG_FILE,
   PEER_TRIAL_PLAN_FILE,
   PEER_TRIAL_STATE_DIR,
   PEER_TRIAL_STOP_FILE,
+  type PeerTrialLaunchManifest,
   type PeerTrialPlan,
   type PeerTrialSchedulerPolicy,
   type PeerTrialSchedulerState,
@@ -77,10 +81,27 @@ export function readPeerTrialJournalPath(stateDir: string): string {
   return join(stateDir, PEER_TRIAL_JOURNAL_FILE)
 }
 
+/**
+ * Write the versioned handoff before the scheduler exists (`inputSchema: 2`).
+ *
+ * The manifest is the statement of what the bridge approved: one launch id, one plan digest, one
+ * working directory and one archive root. The Runner reads it and refuses when its own resolution
+ * disagrees, so an environment variable cannot quietly redirect evidence to another directory.
+ */
+export function writePeerTrialLaunchManifest(
+  stateDir: string,
+  manifest: PeerTrialLaunchManifest
+): string {
+  return writeDurableJson(join(stateDir, PEER_TRIAL_LAUNCH_MANIFEST_FILE), manifest)
+}
+
 export function launchPeerScheduler(options: {
   launchId: string
   workingDir: string
   planPath: string
+  planSha256: string
+  /** The archive root the launch was approved with; required by the versioned handoff. */
+  archiveRoot: string
   policy: PeerTrialSchedulerPolicy
   seams?: Partial<PeerSupervisorSeams>
 }): PeerSchedulerStart {
@@ -110,6 +131,21 @@ export function launchPeerScheduler(options: {
     '--bearer-file',
     controlPlane.bearerFile
   ]
+  // Why the handoff is additive rather than a rewrite of the frozen argv: a scheduler that speaks
+  // inputSchema 1 keeps exactly the argv it always had, while inputSchema 2 adds the approved
+  // archive root and a manifest the Runner can verify. A silent argv change would break every old
+  // deployment; a silent env fallback would let the environment replace the approved value.
+  if (scheduler.inputSchema === 2) {
+    writePeerTrialLaunchManifest(stateDir, {
+      schemaVersion: PEER_TRIAL_LAUNCH_MANIFEST_VERSION,
+      launchId: options.launchId,
+      planSha256: options.planSha256,
+      workingDir: options.workingDir,
+      archiveRoot: options.archiveRoot,
+      createdAt: seams.now().toISOString()
+    })
+    schedulerArgv.push(PEER_TRIAL_ARCHIVE_ROOT_FLAG, options.archiveRoot)
+  }
   const logFd = openSync(join(stateDir, PEER_TRIAL_LOG_FILE), 'a', 0o600)
   let child: SpawnedProcess
   try {

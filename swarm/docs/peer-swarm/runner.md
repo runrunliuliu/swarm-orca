@@ -38,15 +38,24 @@ Two inputs are **not** in that argv, and this implementation does not guess them
 | Input | Where it comes from | Behaviour when absent |
 | --- | --- | --- |
 | working directory | `parent(state-dir)` (the bridge always writes `stateDir = workingDir/.peer-trial`) | — |
-| archive root | `--archive-dir`, else `PEER_TRIAL_ARCHIVE_DIR` from the pinned scheduler policy | refuse `peer_archive_unconfigured` before any effect |
+| archive root | the versioned handoff: `--archive-root` plus `launch-manifest.v2.json` in the state directory (both written by the bridge when the pinned scheduler policy says `inputSchema: 2`); otherwise the legacy `--archive-dir` or `PEER_TRIAL_ARCHIVE_DIR` | refuse `peer_archive_unconfigured` / `peer_archive_manifest_missing` / `peer_archive_mismatch` before any effect |
 | usage binding (optional) | `PEER_TRIAL_USAGE_BINDING`, `PEER_TRIAL_USAGE_BINDING_SHA256`, `PEER_TRIAL_RUNTIME_ID`, `PEER_TRIAL_USAGE_PROVIDER` | usage is `unknown` with a gap; never `0` |
 | evaluator handle (optional, D7) | `PEER_TRIAL_EVALUATOR_ROOT` + `PEER_TRIAL_EVALUATOR_CONFIG`; the adapter is resolved from the plan's `evaluator.adapter`/`version`, and the config must hash to the plan's `evaluator.configSha256` | the trial still runs and `evaluation` is absent with an `evaluator_unconfigured` gap — never a fabricated score |
 | Orca CLI | `plan.runtime.cli` (an executable name on `PATH`, never a path) | refuse `peer_plan_invalid` |
 
-**Known gap:** the frozen `peerLaunch` request carries `archiveDir`, but the frozen scheduler argv
-does not pass it, so the Runner cannot prove that its archive root is the directory the launch was
-approved with. The deployment pins it in the scheduler policy; a mismatch is reported here, not
-silently resolved. The control-plane URL/bearer are validated (owned, `0600`, non-empty) and only a
+**Archive handoff (resolved for `inputSchema: 2`, #168).** The frozen `peerLaunch` request carries
+`archiveDir`, and the frozen `peer-trial-v1` argv does not pass it. Rather than change that argv for
+every deployment, the pinned scheduler policy may declare `peerTrialScheduler.inputSchema: 2`; the
+bridge then writes `launch-manifest.v2.json` next to the plan (launch id, plan hash, working
+directory, archive root) and appends `--archive-root <approved>`. The Runner requires the manifest,
+recomputes the plan hash, and refuses when the manifest, the flag and `PEER_TRIAL_ARCHIVE_DIR` do
+not all name the same directory — the environment may never replace the approved value. The verified
+handoff is recorded in the journal and the summary as `archiveHandoff`. `inputSchema: 1` keeps the
+old argv and the old environment fallback, and the task-level compose entry refuses it
+(`scheduler_handoff_unsupported`) instead of launching through it. The M0 record is
+[`peer-task-launch/m0-contracts.md`](../design/peer-task-launch/m0-contracts.md) §6; the tests are
+`orca/src/main/runtime/rpc/methods/orchestration/peer/peer-supervisor-handoff.test.ts` and
+`tests/core/test_peer_runner_archive_handoff.py`. The control-plane URL/bearer are validated (owned, `0600`, non-empty) and only a
 fingerprint is recorded: this implementation's native transport is the version-matched `orca` CLI on
 the execution host, not a direct bearer-authenticated HTTP transport.
 

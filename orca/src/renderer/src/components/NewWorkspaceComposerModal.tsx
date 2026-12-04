@@ -35,7 +35,7 @@ import {
   type NewWorkspaceLaunchMode
 } from '@/lib/swarm-launch-prompt'
 import { resolveSwarmLaunchAuthorizationTerms } from '../../../shared/swarm-launch-terms'
-import { usePeerLaunchComposer } from '@/hooks/use-peer-launch-composer'
+import { usePeerCompose } from '@/hooks/use-peer-compose'
 
 // Why: match App-level AddRepoDialog loading — the add flow is off the hot
 // path for the composer, so keep its clone/SSH machinery out of the entry render.
@@ -229,7 +229,7 @@ function QuickTabBody({
   const launchModeForCreate: NewWorkspaceLaunchMode = isFolderWorkspaceTarget
     ? 'single'
     : launchMode
-  const peerLaunch = usePeerLaunchComposer({
+  const peerLaunch = usePeerCompose({
     active,
     mode: launchModeForCreate,
     onLaunched: onClose
@@ -238,7 +238,10 @@ function QuickTabBody({
   // worktree, so a missing workspace name or project says nothing about whether it can launch.
   const createDisabled =
     launchModeForCreate === 'peer'
-      ? peerLaunch.blockers.length > 0 || peerLaunch.composition === null || peerLaunch.launching
+      ? peerLaunch.blockers.length > 0 ||
+        peerLaunch.composition === null ||
+        peerLaunch.reviewing ||
+        peerLaunch.confirming
       : composerCreateDisabled ||
         launchModeBlocksCreate(launchModeForCreate, maxWorkers, quickAgent !== null)
   // Why the same resolver the launch uses: the confirm surface must show what will be sent, not
@@ -249,7 +252,7 @@ function QuickTabBody({
     if (launchModeForCreate === 'peer') {
       // Why two steps: a Peer launch starts processes on the execution host, so the confirm surface
       // shows the resolved trial and the authorization it carries before the adapter is called.
-      peerLaunch.beginConfirm()
+      void peerLaunch.beginConfirm()
       return
     }
     await submitQuick(quickAgent, { mode: launchModeForCreate, maxWorkers: parsedMaxWorkers })

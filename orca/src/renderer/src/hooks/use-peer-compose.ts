@@ -1,0 +1,559 @@
+import React from 'react'
+import { useAppStore } from '@/store'
+import { getActiveRuntimeTarget } from '@/runtime/runtime-client-target'
+import type {
+  PeerComposeConfirmResult,
+  PeerComposeDraftBody,
+  PeerComposeGap,
+  PeerComposeOptionsResult,
+  PeerComposePreset,
+  PeerComposeResolution
+} from '../../../shared/peer-compose'
+import {
+  confirmPeerCompose,
+  loadPeerComposeOptions,
+  peerComposeOperationId,
+  readPeerComposeOperation,
+  reviewPeerComposeDraft,
+  savePeerComposeDraft
+} from '@/lib/peer-compose-client'
+
+/**
+ * The composer's Peer mode, backed by `orchestration.peer-compose.v1` (issue #168).
+ *
+ * Four states, matching the four screens:
+ *
+ * 1. **create** — the task is edited here (prompt, repo, base ref, population, allowance, deadline,
+ *    submission limit). Paths, SHAs, grants and the archive root are *not* fields; the host resolves
+ *    them.
+ * 2. **review** — `beginConfirm()` saves the draft and asks the host to resolve it read-only. The
+ *    confirm surface shows what came back; nothing has started yet.
+ * 3. **settings / host** — a host with no policy, no scaffold, no archive root or no handoff reports
+ *    the specific gap from `options`/review. The button stays disabled and the draft is kept.
+ * 4. **authorization** — a review that matched no approved grant returns a copyable request summary;
+ *    this hook never mints one.
+ *
+ * The draft is host state: `draftId`/`revision` come back from the host, and a stale revision is
+ * surfaced as a conflict instead of overwriting another window's edit.
+ */
+
+export type PeerComposeStatus = 'idle' | 'loading' | 'unsupported' | 'unreachable' | 'ready'
+
+export type PeerComposeDraftState = 'unsaved' | 'dirty' | 'saved' | 'conflict'
+
+export type PeerComposeHook = {
+  status: PeerComposeStatus
+  /** Policy summary the host offered; `null` while loading or when it has none. */
+  options: PeerComposeOptionsResult | null
+  presets: PeerComposePreset[]
+  /** Shown by the launch-mode section: the chosen preset's population bound. */
+  profile: { peers: { max: number } } | null
+  gaps: PeerComposeGap[]
+  issues: { field: string; message: string }[]
+  blockMessage: string | null
+  /** Named gaps the review returned; empty when the last review was launchable. */
+  reviewGaps: PeerComposeGap[]
+  /** What a blocked review lets a human copy to request approval; never an approval itself. */
+  requestSummary: string | null
+  draftState: PeerComposeDraftState
+  draftId: string | null
+  revision: number | null
+  presetId: string
+  repoId: string
+  baseRef: string
+  prompt: string
+  boardEnabled: boolean
+  peers: string
+  maxWorkers: string
+  durationMinutes: string
+  deadlineAt: string
+  budgetMaxSubmissions: string
+  /** The host's read-only resolution of the saved draft; `null` until a review succeeds. */
+  review: PeerComposeResolution | null
+  /** Kept for the composer's existing "can create" gate; mirrors `review !== null`. */
+  composition: { summary: { counts: PeerComposeResolution['population'] } } | null
+  blockers: string[]
+  reviewing: boolean
+  saving: boolean
+  confirming: boolean
+  /** A transport or host error that is not a review gap; shown instead of being swallowed. */
+  errorMessage: string | null
+  launchResult: PeerComposeConfirmResult | null
+  /** Re-read the operation this dialog submitted, for a lost response or a pending start. */
+  checkOperation: () => Promise<void>
+  setPresetId: (next: string) => void
+  setRepoId: (next: string) => void
+  setBaseRef: (next: string) => void
+  setPrompt: (next: string) => void
+  setBoardEnabled: (next: boolean) => void
+  setPeers: (next: string) => void
+  setMaxWorkers: (next: string) => void
+  setDurationMinutes: (next: string) => void
+  setDeadlineAt: (next: string) => void
+  setBudgetMaxSubmissions: (next: string) => void
+  reloadProfile: () => void
+  /** Save, then resolve read-only. Returns true when the host reviewed the draft. */
+  beginConfirm: () => Promise<void>
+  cancelConfirm: () => void
+  launch: () => Promise<void>
+}
+
+function parseField(value: string, max: number): number | null {
+  const trimmed = value.trim()
+  if (!/^[0-9]+$/.test(trimmed)) {
+    return null
+  }
+  const parsed = Number(trimmed)
+  return Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= max ? parsed : null
+}
+
+/** Local field checks only; every host rule is re-applied by the review. */
+function localIssues(args: {
+  preset: PeerComposePreset | null
+  prompt: string
+  peers: string
+  maxWorkers: string
+  durationMinutes: string
+  budgetMaxSubmissions: string
+  deadlineAt: string
+}): string[] {
+  const messages: string[] = []
+  if (args.prompt.trim().length === 0) {
+    messages.push('The task text is empty; a Peer trial needs the objective it was approved for.')
+  }
+  if (!args.preset) {
+    messages.push('This host offers no Peer preset, so there is nothing to widen or pick.')
+    return messages
+  }
+  if (parseField(args.peers, args.preset.peers.max) === null) {
+    messages.push(`Peers must be a whole number from 1 to ${args.preset.peers.max}.`)
+  }
+  if (parseField(args.maxWorkers, 64) === null) {
+    messages.push('max_workers must be a positive whole number.')
+  }
+  if (parseField(args.durationMinutes, args.preset.durationMinutes.max) === null) {
+    messages.push(
+      `The per-Worker allowance must be a whole number of minutes from 1 to ${args.preset.durationMinutes.max}.`
+    )
+  }
+  if (parseField(args.budgetMaxSubmissions, args.preset.budget.maxSubmissions) === null) {
+    messages.push(
+      `The submission limit must be a whole number from 1 to ${args.preset.budget.maxSubmissions}.`
+    )
+  }
+  if (!Number.isFinite(Date.parse(args.deadlineAt))) {
+    messages.push('The absolute deadline must be a date and time with an explicit time zone.')
+  }
+  return messages
+}
+
+export function usePeerCompose(args: {
+  active: boolean
+  mode: 'single' | 'swarm' | 'peer'
+  onLaunched: () => void
+}): PeerComposeHook {
+  const settings = useAppStore((state) => state.settings)
+  const setActiveView = useAppStore((state) => state.setActiveView)
+  const fetchSettings = useAppStore((state) => state.fetchSettings)
+  const target = React.useMemo(() => getActiveRuntimeTarget(settings), [settings])
+
+  const [status, setStatus] = React.useState<PeerComposeStatus>('idle')
+  const [options, setOptions] = React.useState<PeerComposeOptionsResult | null>(null)
+  const [gaps, setGaps] = React.useState<PeerComposeGap[]>([])
+  const [reviewGaps, setReviewGaps] = React.useState<PeerComposeGap[]>([])
+  const [requestSummary, setRequestSummary] = React.useState<string | null>(null)
+  const [draftState, setDraftState] = React.useState<PeerComposeDraftState>('unsaved')
+  const [draftId, setDraftId] = React.useState<string | null>(null)
+  const [revision, setRevision] = React.useState<number | null>(null)
+  const [presetId, setPresetIdField] = React.useState('')
+  const [repoId, setRepoIdField] = React.useState('')
+  const [baseRef, setBaseRefField] = React.useState('main')
+  const [prompt, setPromptField] = React.useState('')
+  const [boardEnabled, setBoardEnabledField] = React.useState(true)
+  const [peers, setPeersField] = React.useState('2')
+  const [maxWorkers, setMaxWorkersField] = React.useState('2')
+  const [durationMinutes, setDurationMinutesField] = React.useState('60')
+  const [deadlineAt, setDeadlineAtField] = React.useState('')
+  const [budgetMaxSubmissions, setBudgetField] = React.useState('1')
+  const [review, setReview] = React.useState<PeerComposeResolution | null>(null)
+  // The token is the host's binding between this review and the confirm; it is not an authorization
+  // and it is never persisted, only carried from the reviewed result to the confirm call.
+  const [reviewToken, setReviewToken] = React.useState<string | null>(null)
+  const [reviewing, setReviewing] = React.useState(false)
+  const [saving, setSaving] = React.useState(false)
+  const [confirming, setConfirming] = React.useState(false)
+  const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
+  const [lastOperationId, setLastOperationId] = React.useState<string | null>(null)
+  const [launchResult, setLaunchResult] = React.useState<PeerComposeConfirmResult | null>(null)
+  // Every edit, reload or host switch invalidates in-flight work: a slow answer from the old form
+  // (or the old host) must never install a review the user can then confirm.
+  const generation = React.useRef(0)
+
+  const presets = options?.policy?.presets ?? []
+  const preset = React.useMemo(
+    () => presets.find((entry) => entry.presetId === presetId) ?? presets[0] ?? null,
+    [presetId, presets]
+  )
+  const repos = options?.policy?.repos ?? []
+
+  const load = React.useCallback(async () => {
+    generation.current += 1
+    setStatus('loading')
+    const result = await loadPeerComposeOptions({ target })
+    if (result.state === 'loaded') {
+      setOptions(result.options)
+      setGaps(result.gaps)
+      setStatus('ready')
+      const firstPreset = result.options.policy?.presets[0]
+      const firstRepo = result.options.policy?.repos[0]
+      setPresetIdField((current) => current || (firstPreset?.presetId ?? ''))
+      setRepoIdField((current) => current || (firstRepo?.repoId ?? ''))
+      setBoardEnabledField((current) => (result.options.policy ? current : current))
+      setPeersField((current) => String(firstPreset?.peers.suggested ?? current))
+      setMaxWorkersField((current) => String(firstPreset?.peers.suggested ?? current))
+      setDurationMinutesField((current) => String(firstPreset?.durationMinutes.suggested ?? current))
+      setBudgetField((current) => String(firstPreset?.budget.maxSubmissions ?? current))
+      setDeadlineAtField((current) => current || defaultDeadline())
+      return
+    }
+    setOptions(null)
+    setGaps(result.gaps)
+    setStatus(result.state)
+  }, [target])
+
+  React.useEffect(() => {
+    if (!args.active || args.mode !== 'peer') {
+      return
+    }
+    void load()
+  }, [args.active, args.mode, load])
+
+  // Switching the execution host is not "the same draft somewhere else": draft ids, revisions,
+  // tokens and operations belong to one host DB, so the form starts over instead of carrying a
+  // review that would be confirmed against the wrong host.
+  React.useEffect(() => {
+    generation.current += 1
+    setDraftId(null)
+    setRevision(null)
+    setReview(null)
+    setReviewToken(null)
+    setReviewGaps([])
+    setRequestSummary(null)
+    setLaunchResult(null)
+    setLastOperationId(null)
+    setErrorMessage(null)
+    setDraftState('unsaved')
+  }, [target])
+
+  React.useEffect(() => {
+    if (preset) {
+      setMaxWorkersField((current) => (current === '' ? String(preset.peers.suggested) : current))
+    }
+  }, [preset])
+
+  const draftBody = React.useMemo((): PeerComposeDraftBody | null => {
+    if (!preset) {
+      return null
+    }
+    const parsedPeers = parseField(peers, preset.peers.max)
+    const parsedWorkers = parseField(maxWorkers, 64)
+    const parsedDuration = parseField(durationMinutes, preset.durationMinutes.max)
+    const parsedBudget = parseField(budgetMaxSubmissions, preset.budget.maxSubmissions)
+    if (
+      parsedPeers === null ||
+      parsedWorkers === null ||
+      parsedDuration === null ||
+      parsedBudget === null ||
+      prompt.trim().length === 0 ||
+      !Number.isFinite(Date.parse(deadlineAt))
+    ) {
+      return null
+    }
+    return {
+      presetId: preset.presetId,
+      repoId,
+      baseRef: baseRef.trim(),
+      prompt,
+      boardEnabled,
+      peers: parsedPeers,
+      maxWorkers: parsedWorkers,
+      durationMinutes: parsedDuration,
+      deadlineAt: new Date(deadlineAt).toISOString(),
+      budgetMaxSubmissions: parsedBudget,
+      taskRecordId: null
+    }
+  }, [
+    baseRef,
+    boardEnabled,
+    budgetMaxSubmissions,
+    deadlineAt,
+    durationMinutes,
+    maxWorkers,
+    peers,
+    preset,
+    prompt,
+    repoId
+  ])
+
+  const issues = React.useMemo(
+    () =>
+      localIssues({
+        preset,
+        prompt,
+        peers,
+        maxWorkers,
+        durationMinutes,
+        budgetMaxSubmissions,
+        deadlineAt
+      }).map((message) => ({ field: 'form', message })),
+    [budgetMaxSubmissions, deadlineAt, durationMinutes, maxWorkers, peers, preset, prompt]
+  )
+
+  const blockers = React.useMemo(() => {
+    if (status !== 'ready') {
+      return gaps.map((gap) => gap.message)
+    }
+    const messages = issues.map((issue) => issue.message)
+    if (messages.length === 0 && reviewGaps.length > 0) {
+      messages.push(...reviewGaps.map((gap) => gap.message))
+    }
+    return messages
+  }, [gaps, issues, reviewGaps, status])
+
+  const markDirty = React.useCallback(() => {
+    generation.current += 1
+    setReview(null)
+    setReviewGaps([])
+    setLaunchResult(null)
+    setErrorMessage(null)
+    setDraftState((current) => {
+      if (current === 'saved') {
+        return 'dirty'
+      }
+      return current === 'conflict' ? 'conflict' : 'dirty'
+    })
+  }, [])
+
+  const setter = React.useCallback(
+    <T,>(set: React.Dispatch<React.SetStateAction<T>>) =>
+      (next: T): void => {
+        set(next)
+        markDirty()
+      },
+    [markDirty]
+  )
+
+  const save = React.useCallback(async (): Promise<{ draftId: string; revision: number } | null> => {
+    if (!draftBody) {
+      return null
+    }
+    setSaving(true)
+    try {
+      const saved = await savePeerComposeDraft({
+        target,
+        draftId,
+        expectedRevision: revision,
+        draft: draftBody
+      })
+      setDraftId(saved.draft.draftId)
+      setRevision(saved.draft.revision)
+      setDraftState('saved')
+      setGaps((current) => current.filter((gap) => gap.code !== 'draft_revision_conflict'))
+      return { draftId: saved.draft.draftId, revision: saved.draft.revision }
+    } catch (error) {
+      if (isRevisionConflict(error)) {
+        setDraftState('conflict')
+        setErrorMessage(
+          'Another window saved this draft first. Reload it before applying your edit; nothing was overwritten.'
+        )
+      } else {
+        // A failed save is visible: silently returning null would read as "nothing happened" while
+        // the user's text looks saved on screen.
+        setErrorMessage(describeError(error, 'The draft could not be saved on the host.'))
+      }
+      return null
+    } finally {
+      setSaving(false)
+    }
+  }, [draftBody, draftId, revision, target])
+
+  const beginConfirm = React.useCallback(async (): Promise<void> => {
+    if (blockers.length > 0 || !draftBody || reviewing) {
+      return
+    }
+    const startedAt = generation.current
+    setErrorMessage(null)
+    setReviewing(true)
+    try {
+      const saved = await save()
+      if (!saved) {
+        return
+      }
+      const reviewed = await reviewPeerComposeDraft({
+        target,
+        draftId: saved.draftId,
+        revision: saved.revision
+      })
+      if (generation.current !== startedAt) {
+        // The form, the host or the draft changed while the host was resolving: this answer names a
+        // resolution the user is no longer looking at.
+        return
+      }
+      if (reviewed.outcome === 'reviewed') {
+        setReview(reviewed.review)
+        setReviewToken(reviewed.reviewToken)
+        setReviewGaps([])
+        setRequestSummary(null)
+        return
+      }
+      setReview(null)
+      setReviewToken(null)
+      setReviewGaps(reviewed.gaps)
+      setRequestSummary(reviewed.requestSummary)
+    } catch (error) {
+      if (generation.current === startedAt) {
+        setErrorMessage(describeError(error, 'The review could not be completed.'))
+      }
+    } finally {
+      setReviewing(false)
+    }
+  }, [blockers.length, draftBody, reviewing, save, target])
+
+  const cancelConfirm = React.useCallback(() => {
+    setReview(null)
+    setReviewToken(null)
+    setReviewGaps([])
+  }, [])
+
+  const applyOutcome = React.useCallback(
+    (result: PeerComposeConfirmResult): void => {
+      setLaunchResult(result)
+      setLastOperationId(result.operationId)
+      if (result.state === 'completed') {
+        // Only a recorded launch closes the dialog: acceptance is read later through the Runs view.
+        setReview(null)
+        setReviewToken(null)
+        setReviewGaps([])
+        setActiveView('runs')
+        args.onLaunched()
+        return
+      }
+      // `pending` and `failed` stay here with the draft, the gaps and the operation id, so the user
+      // can query the operation or review again instead of losing the failure with the dialog.
+      setReviewGaps(result.gaps)
+    },
+    [args, setActiveView]
+  )
+
+  const launch = React.useCallback(async (): Promise<void> => {
+    if (!review || reviewToken === null || !draftId || revision === null || confirming) {
+      return
+    }
+    const operationId = peerComposeOperationId(draftId, revision, reviewToken)
+    setConfirming(true)
+    setErrorMessage(null)
+    try {
+      const result = await confirmPeerCompose({
+        target,
+        draftId,
+        revision,
+        reviewToken,
+        operationId
+      })
+      applyOutcome(result)
+    } catch (error) {
+      // A transport failure is not a failed launch and must not look like one: whether the trial
+      // started is unknown until the operation is read back by the same id.
+      setErrorMessage(describeError(error, 'The confirmation did not return a result.'))
+      setLastOperationId(operationId)
+    } finally {
+      setConfirming(false)
+    }
+  }, [applyOutcome, confirming, draftId, review, reviewToken, revision, target])
+
+  const checkOperation = React.useCallback(async (): Promise<void> => {
+    if (lastOperationId === null) {
+      return
+    }
+    setConfirming(true)
+    setErrorMessage(null)
+    try {
+      const result = await readPeerComposeOperation({ target, operationId: lastOperationId })
+      applyOutcome(result)
+    } catch (error) {
+      setErrorMessage(describeError(error, 'The operation could not be read back.'))
+    } finally {
+      setConfirming(false)
+    }
+  }, [applyOutcome, lastOperationId, target])
+
+  return {
+    status,
+    options,
+    presets,
+    profile: preset ? { peers: { max: preset.peers.max } } : null,
+    gaps,
+    issues,
+    blockMessage: blockers[0] ?? null,
+    reviewGaps,
+    requestSummary,
+    draftState,
+    draftId,
+    revision,
+    presetId: preset?.presetId ?? '',
+    repoId,
+    baseRef,
+    prompt,
+    boardEnabled,
+    peers,
+    maxWorkers,
+    durationMinutes,
+    deadlineAt,
+    budgetMaxSubmissions,
+    review,
+    composition: review ? { summary: { counts: review.population } } : null,
+    blockers,
+    reviewing,
+    saving,
+    confirming,
+    errorMessage,
+    launchResult,
+    checkOperation,
+    setPresetId: setter(setPresetIdField),
+    setRepoId: setter(setRepoIdField),
+    setBaseRef: setter(setBaseRefField),
+    setPrompt: setter(setPromptField),
+    setBoardEnabled: setter(setBoardEnabledField),
+    setPeers: setter(setPeersField),
+    setMaxWorkers: setter(setMaxWorkersField),
+    setDurationMinutes: setter(setDurationMinutesField),
+    setDeadlineAt: setter(setDeadlineAtField),
+    setBudgetMaxSubmissions: setter(setBudgetField),
+    reloadProfile: () => {
+      void fetchSettings()
+      void load()
+    },
+    beginConfirm,
+    cancelConfirm,
+    launch
+  }
+}
+
+function defaultDeadline(): string {
+  // Eight hours out, formatted for a `datetime-local` input; the host stores the absolute instant.
+  const target = new Date(Date.now() + 8 * 3_600_000)
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}T${pad(
+    target.getHours()
+  )}:${pad(target.getMinutes())}`
+}
+
+function describeError(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message : ''
+  return message.length > 0 ? `${fallback} ${message}` : fallback
+}
+
+function isRevisionConflict(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.includes('peer_compose_draft_revision_conflict')
+}

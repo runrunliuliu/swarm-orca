@@ -1,0 +1,503 @@
+// @vitest-environment happy-dom
+
+import { act, renderHook, waitFor } from '@testing-library/react'
+import type * as PeerComposeClient from '@/lib/peer-compose-client'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type {
+  PeerComposeOptionsResult,
+  PeerComposeResolution
+} from '../../../shared/peer-compose'
+
+/**
+ * The Peer composer's host loop: options → save → review → confirm.
+ *
+ * What this pins is what a user can get wrong: editing a draft never starts anything, a host without
+ * the capability is reported as such rather than as an empty form, a lost save race surfaces as a
+ * conflict instead of overwriting another window, and `launch()` sends exactly the token the review
+ * returned (never a synthesized one).
+ */
+
+const mocks = vi.hoisted(() => ({
+  loadPeerComposeOptions: vi.fn(),
+  savePeerComposeDraft: vi.fn(),
+  reviewPeerComposeDraft: vi.fn(),
+  confirmPeerCompose: vi.fn(),
+  readPeerComposeOperation: vi.fn(),
+  targetEnv: null as string | null,
+  settings: {
+    peerLaunchProfile: '',
+    peerLaunchReceipts: [],
+    activeRuntimeEnvironmentId: undefined as string | undefined
+  },
+  setActiveView: vi.fn(),
+  fetchSettings: vi.fn(async () => {})
+}))
+
+vi.mock('@/store', () => ({
+  useAppStore: Object.assign(
+    (selector: (state: unknown) => unknown) => {
+      const state = {
+        settings: mocks.settings,
+        updateSettings: vi.fn(async () => {}),
+        setActiveView: mocks.setActiveView,
+        fetchSettings: mocks.fetchSettings
+      }
+      return selector(state)
+    },
+    {
+      getState: () => ({
+        settings: mocks.settings,
+        setActiveView: mocks.setActiveView,
+        fetchSettings: mocks.fetchSettings
+      })
+    }
+  )
+}))
+
+vi.mock('@/lib/peer-compose-client', async (importOriginal) => {
+  const actual: typeof PeerComposeClient = await importOriginal()
+  return {
+    ...actual,
+    loadPeerComposeOptions: mocks.loadPeerComposeOptions,
+    savePeerComposeDraft: mocks.savePeerComposeDraft,
+    reviewPeerComposeDraft: mocks.reviewPeerComposeDraft,
+    confirmPeerCompose: mocks.confirmPeerCompose,
+    readPeerComposeOperation: mocks.readPeerComposeOperation
+  }
+})
+
+vi.mock('@/runtime/runtime-client-target', () => ({
+  getActiveRuntimeTarget: () => ({ kind: 'local', environmentId: mocks.targetEnv })
+}))
+
+import { usePeerCompose } from './use-peer-compose'
+
+function operationIdOfFirstConfirmCall(): string {
+  const calls = mocks.confirmPeerCompose.mock.calls
+  const first = calls[0]?.[0] as { operationId?: string } | undefined
+  return first?.operationId ?? ''
+}
+
+const options: PeerComposeOptionsResult = {
+  schemaVersion: 1,
+  policy: {
+    policyId: 'host-a',
+    archiveRoot: '/srv/archive',
+    schedulerInputSchema: 2,
+    repos: [
+      {
+        repoId: 'repo-a',
+        repoPath: '/srv/repo',
+        workspaceRoot: '/srv/workspaces',
+        scaffoldConfigured: true
+      }
+    ],
+    presets: [
+      {
+        presetId: 'kernel-default',
+        label: 'Kernel default',
+        runtime: { cli: 'orca', profile: 'worker/approved' },
+        peers: { max: 4, suggested: 2 },
+        boardSuggested: true,
+        durationMinutes: { suggested: 60, max: 240 },
+        limits: {
+          controllerLimit: 2,
+          launchSkewMs: 0,
+          startupTimeoutMs: 60_000,
+          stopGraceMs: 0,
+          evaluatorDrainMs: 0
+        },
+        budget: { maxSubmissions: 4, maxCostUnits: null },
+        evaluator: null,
+        selection: { direction: 'minimize', tieBreak: ['earliestAccepted', 'candidateSha256'] }
+      }
+    ],
+    approvedGrants: [{ grantId: 'grant-1' }]
+  },
+  capabilities: { peerCompose: true, controllerLaunch: true, schedulerHandoff: true },
+  gaps: []
+}
+
+const resolution: PeerComposeResolution = {
+  draftId: 'peerdraft_abc123',
+  revision: 1,
+  taskSha256: 'a'.repeat(64),
+  preset: { presetId: 'kernel-default', label: 'Kernel default' },
+  repo: { repoId: 'repo-a', repoPath: '/srv/repo', baseRef: 'main', baseSha: 'b'.repeat(40) },
+  scaffold: { sha: 'c'.repeat(40), source: 'host_policy' },
+  population: {
+    peers: 2,
+    boardEnabled: true,
+    maxWorkers: 2,
+    durationMinutes: 60,
+    runs: 1,
+    controllers: 1
+  },
+  budget: { maxSubmissions: 1, maxCostUnits: null },
+  deadlineAt: '2999-01-01T00:00:00.000Z',
+  grants: [
+    {
+      grantId: 'grant-1',
+      recordPath: '/srv/grant.json',
+      recordSha256: 'd'.repeat(64),
+      scope: 'team'
+    }
+  ],
+  directories: {
+    trialDir: '/srv/workspaces/.orca/peer/peerdraft_abc123/trial-1234567890ab',
+    workspaceRoot: '/srv/workspaces',
+    archiveRoot: '/srv/archive',
+    archiveLeafPattern: 'trial-<trialId>-<slug> under the archive root'
+  },
+  scheduler: { policyRefs: [], inputSchema: 2 },
+  policy: { policyId: 'host-a' },
+  notes: []
+}
+
+beforeEach(() => {
+  mocks.loadPeerComposeOptions.mockReset()
+  mocks.savePeerComposeDraft.mockReset()
+  mocks.reviewPeerComposeDraft.mockReset()
+  mocks.confirmPeerCompose.mockReset()
+  mocks.readPeerComposeOperation.mockReset()
+  mocks.setActiveView.mockReset()
+  mocks.targetEnv = null
+  mocks.loadPeerComposeOptions.mockResolvedValue({ state: 'loaded', options, gaps: [] })
+  mocks.savePeerComposeDraft.mockResolvedValue({
+    schemaVersion: 1,
+    draft: {
+      draftId: 'peerdraft_abc123',
+      repoId: 'repo-a',
+      revision: 1,
+      body: {} as never,
+      taskSha256: 'a'.repeat(64),
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z'
+    },
+    replaced: false
+  })
+})
+
+describe('usePeerCompose', () => {
+  async function ready() {
+    const hook = renderHook(() => usePeerCompose({ active: true, mode: 'peer', onLaunched: () => {} }))
+    await waitFor(() => expect(hook.result.current.status).toBe('ready'))
+    return hook
+  }
+
+  it('reads the host policy once and seeds the form from its preset', async () => {
+    const hook = await ready()
+    expect(hook.result.current.presets.map((preset) => preset.presetId)).toEqual(['kernel-default'])
+    expect(hook.result.current.repoId).toBe('repo-a')
+    expect(hook.result.current.peers).toBe('2')
+    expect(hook.result.current.maxWorkers).toBe('2')
+    expect(hook.result.current.review).toBeNull()
+    expect(mocks.loadPeerComposeOptions).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports an unsupported host as a named gap instead of an empty draft', async () => {
+    mocks.loadPeerComposeOptions.mockResolvedValue({
+      state: 'unsupported',
+      gaps: [
+        {
+          code: 'capability_missing',
+          field: 'orchestration.peer-compose.v1',
+          message: 'This execution host predates task-level Peer launch.'
+        }
+      ]
+    })
+    const hook = renderHook(() => usePeerCompose({ active: true, mode: 'peer', onLaunched: () => {} }))
+    await waitFor(() => expect(hook.result.current.status).toBe('unsupported'))
+    expect(hook.result.current.blockers[0]).toContain('predates task-level Peer launch')
+  })
+
+  it('does not consult the host while another launch mode is selected', () => {
+    renderHook(() => usePeerCompose({ active: true, mode: 'single', onLaunched: () => {} }))
+    expect(mocks.loadPeerComposeOptions).not.toHaveBeenCalled()
+  })
+
+  it('saves, reviews and passes the returned token to confirm; nothing starts before launch', async () => {
+    const hook = await ready()
+    act(() => hook.result.current.setPrompt('Optimise the parser.'))
+    mocks.reviewPeerComposeDraft.mockResolvedValue({
+      schemaVersion: 1,
+      outcome: 'reviewed',
+      review: resolution,
+      reviewToken: 'peerreview_abc',
+      reviewTokenSha256: 'e'.repeat(64),
+      expiresAt: '2999-01-01T00:00:00.000Z'
+    })
+    await act(async () => {
+      await hook.result.current.beginConfirm()
+    })
+    expect(mocks.savePeerComposeDraft).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.review?.population.peers).toBe(2)
+    expect(mocks.confirmPeerCompose).not.toHaveBeenCalled()
+
+    mocks.confirmPeerCompose.mockResolvedValue({
+      schemaVersion: 1,
+      operationId: 'peercompose_peerdraft_abc123_r1',
+      state: 'completed',
+      launch: {
+        launchId: 'peertrial_abc123',
+        planSha256: 'f'.repeat(64),
+        trialDir: resolution.directories.trialDir,
+        archiveRoot: '/srv/archive'
+      },
+      snapshotSha256: 'g'.repeat(64),
+      gaps: [],
+      message: 'Launch peertrial_abc123 accepted.'
+    })
+    await act(async () => {
+      await hook.result.current.launch()
+    })
+    expect(mocks.confirmPeerCompose).toHaveBeenCalledWith(
+      expect.objectContaining({
+        draftId: 'peerdraft_abc123',
+        revision: 1,
+        reviewToken: 'peerreview_abc'
+      })
+    )
+    expect(mocks.setActiveView).toHaveBeenCalledWith('runs')
+  })
+
+  it('never confirms with an empty token when the review was blocked', async () => {
+    const hook = await ready()
+    act(() => hook.result.current.setPrompt('A task nobody approved.'))
+    mocks.reviewPeerComposeDraft.mockResolvedValue({
+      schemaVersion: 1,
+      outcome: 'blocked',
+      draftId: 'peerdraft_abc123',
+      revision: 1,
+      gaps: [{ code: 'grant_missing', message: 'No approved grant names this task.' }],
+      requestSummary: 'Peer launch request (draft peerdraft_abc123)'
+    })
+    await act(async () => {
+      await hook.result.current.beginConfirm()
+    })
+    expect(hook.result.current.review).toBeNull()
+    expect(hook.result.current.reviewGaps[0]?.code).toBe('grant_missing')
+    expect(hook.result.current.requestSummary).toContain('Peer launch request')
+    await act(async () => {
+      await hook.result.current.launch()
+    })
+    expect(mocks.confirmPeerCompose).not.toHaveBeenCalled()
+  })
+
+  it('surfaces a lost save race as a conflict and keeps the edit', async () => {
+    const hook = await ready()
+    act(() => hook.result.current.setPrompt('A newer task.'))
+    mocks.savePeerComposeDraft.mockRejectedValue(
+      new Error('peer_compose_draft_revision_conflict: another window saved first')
+    )
+    await act(async () => {
+      await hook.result.current.beginConfirm()
+    })
+    expect(hook.result.current.draftState).toBe('conflict')
+    expect(hook.result.current.prompt).toBe('A newer task.')
+    expect(mocks.reviewPeerComposeDraft).not.toHaveBeenCalled()
+  })
+
+  it('shows a failed confirmation in the dialog and never reports it as launched', async () => {
+    const onLaunched = vi.fn()
+    const hook = renderHook(() => usePeerCompose({ active: true, mode: 'peer', onLaunched }))
+    await waitFor(() => expect(hook.result.current.status).toBe('ready'))
+    act(() => hook.result.current.setPrompt('Optimise the parser.'))
+    mocks.reviewPeerComposeDraft.mockResolvedValue({
+      schemaVersion: 1,
+      outcome: 'reviewed',
+      review: resolution,
+      reviewToken: 'peerreview_abc',
+      reviewTokenSha256: 'e'.repeat(64),
+      expiresAt: '2999-01-01T00:00:00.000Z'
+    })
+    await act(async () => {
+      await hook.result.current.beginConfirm()
+    })
+    mocks.confirmPeerCompose.mockResolvedValue({
+      schemaVersion: 1,
+      operationId: 'peercompose_peerdraft_abc123_r1_1',
+      state: 'failed',
+      launch: null,
+      snapshotSha256: null,
+      gaps: [{ code: 'review_stale', message: 'The host configuration moved; review again.' }],
+      message: 'Nothing was started.'
+    })
+    await act(async () => {
+      await hook.result.current.launch()
+    })
+    expect(hook.result.current.launchResult?.state).toBe('failed')
+    expect(hook.result.current.reviewGaps[0]?.code).toBe('review_stale')
+    // Failed means the draft stays open for a legitimate retry, not a closed dialog.
+    expect(hook.result.current.review).not.toBeNull()
+    expect(onLaunched).not.toHaveBeenCalled()
+    expect(mocks.setActiveView).not.toHaveBeenCalled()
+  })
+
+  it('keeps a pending confirmation open and re-reads it by the same operation id', async () => {
+    const onLaunched = vi.fn()
+    const hook = renderHook(() => usePeerCompose({ active: true, mode: 'peer', onLaunched }))
+    await waitFor(() => expect(hook.result.current.status).toBe('ready'))
+    act(() => hook.result.current.setPrompt('Optimise the parser.'))
+    mocks.reviewPeerComposeDraft.mockResolvedValue({
+      schemaVersion: 1,
+      outcome: 'reviewed',
+      review: resolution,
+      reviewToken: 'peerreview_abc',
+      reviewTokenSha256: 'e'.repeat(64),
+      expiresAt: '2999-01-01T00:00:00.000Z'
+    })
+    await act(async () => {
+      await hook.result.current.beginConfirm()
+    })
+    // The id is derived from the review token, so echo whatever the hook sent instead of guessing it.
+    mocks.confirmPeerCompose.mockImplementation(async (args: { operationId: string }) => ({
+      schemaVersion: 1,
+      operationId: args.operationId,
+      state: 'pending',
+      launch: null,
+      snapshotSha256: 'f'.repeat(64),
+      gaps: [],
+      message: 'This operation is still being started.'
+    }))
+    await act(async () => {
+      await hook.result.current.launch()
+    })
+    const operationId = operationIdOfFirstConfirmCall()
+    expect(operationId.startsWith('peercompose_peerdraft_abc123_r1_')).toBe(true)
+    expect(onLaunched).not.toHaveBeenCalled()
+    expect(mocks.setActiveView).not.toHaveBeenCalled()
+
+    mocks.readPeerComposeOperation.mockResolvedValue({
+      schemaVersion: 1,
+      operationId,
+      state: 'completed',
+      launch: {
+        launchId: 'peertrial_abc123',
+        planSha256: 'f'.repeat(64),
+        trialDir: resolution.directories.trialDir,
+        archiveRoot: '/srv/archive'
+      },
+      snapshotSha256: 'f'.repeat(64),
+      gaps: [],
+      message: 'Launch accepted.'
+    })
+    await act(async () => {
+      await hook.result.current.checkOperation()
+    })
+    expect(mocks.readPeerComposeOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ operationId })
+    )
+    expect(onLaunched).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a transport failure instead of pretending the launch happened', async () => {
+    const onLaunched = vi.fn()
+    const hook = renderHook(() => usePeerCompose({ active: true, mode: 'peer', onLaunched }))
+    await waitFor(() => expect(hook.result.current.status).toBe('ready'))
+    act(() => hook.result.current.setPrompt('Optimise the parser.'))
+    mocks.reviewPeerComposeDraft.mockResolvedValue({
+      schemaVersion: 1,
+      outcome: 'reviewed',
+      review: resolution,
+      reviewToken: 'peerreview_abc',
+      reviewTokenSha256: 'e'.repeat(64),
+      expiresAt: '2999-01-01T00:00:00.000Z'
+    })
+    await act(async () => {
+      await hook.result.current.beginConfirm()
+    })
+    mocks.confirmPeerCompose.mockRejectedValue(new Error('socket closed'))
+    await act(async () => {
+      await hook.result.current.launch()
+    })
+    expect(hook.result.current.errorMessage).toContain('socket closed')
+    expect(onLaunched).not.toHaveBeenCalled()
+  })
+
+  it('discards a review that resolves after the form changed', async () => {
+    const hook = await ready()
+    act(() => hook.result.current.setPrompt('Optimise the parser.'))
+    let resolveReview: (value: unknown) => void = () => {}
+    mocks.reviewPeerComposeDraft.mockImplementation(
+      () => new Promise((resolve) => {
+        resolveReview = resolve
+      })
+    )
+    let pending: Promise<void> = Promise.resolve()
+    act(() => {
+      pending = hook.result.current.beginConfirm()
+    })
+    await waitFor(() => expect(mocks.reviewPeerComposeDraft).toHaveBeenCalledTimes(1))
+    // The user keeps typing while the host is resolving.
+    act(() => hook.result.current.setPrompt('A different objective.'))
+    await act(async () => {
+      resolveReview({
+        schemaVersion: 1,
+        outcome: 'reviewed',
+        review: resolution,
+        reviewToken: 'peerreview_stale',
+        reviewTokenSha256: 'e'.repeat(64),
+        expiresAt: '2999-01-01T00:00:00.000Z'
+      })
+      await pending
+    })
+    expect(hook.result.current.review).toBeNull()
+    await act(async () => {
+      await hook.result.current.launch()
+    })
+    expect(mocks.confirmPeerCompose).not.toHaveBeenCalled()
+  })
+
+  it('starts over when the execution host changes, so an old host review cannot be confirmed', async () => {
+    const hook = await ready()
+    act(() => hook.result.current.setPrompt('Optimise the parser.'))
+    mocks.reviewPeerComposeDraft.mockResolvedValue({
+      schemaVersion: 1,
+      outcome: 'reviewed',
+      review: resolution,
+      reviewToken: 'peerreview_host_a',
+      reviewTokenSha256: 'e'.repeat(64),
+      expiresAt: '2999-01-01T00:00:00.000Z'
+    })
+    await act(async () => {
+      await hook.result.current.beginConfirm()
+    })
+    expect(hook.result.current.review).not.toBeNull()
+    expect(hook.result.current.draftId).not.toBeNull()
+
+    mocks.targetEnv = 'env-beta'
+    act(() => {
+      mocks.settings = { ...mocks.settings }
+      hook.rerender()
+    })
+    await waitFor(() => expect(mocks.loadPeerComposeOptions).toHaveBeenCalledTimes(2))
+    expect(hook.result.current.review).toBeNull()
+    expect(hook.result.current.draftId).toBeNull()
+    expect(hook.result.current.revision).toBeNull()
+    await act(async () => {
+      await hook.result.current.launch()
+    })
+    expect(mocks.confirmPeerCompose).not.toHaveBeenCalled()
+  })
+
+  it('clears a previous review when a field changes', async () => {
+    const hook = await ready()
+    act(() => hook.result.current.setPrompt('Optimise the parser.'))
+    mocks.reviewPeerComposeDraft.mockResolvedValue({
+      schemaVersion: 1,
+      outcome: 'reviewed',
+      review: resolution,
+      reviewToken: 'peerreview_abc',
+      reviewTokenSha256: 'e'.repeat(64),
+      expiresAt: '2999-01-01T00:00:00.000Z'
+    })
+    await act(async () => {
+      await hook.result.current.beginConfirm()
+    })
+    expect(hook.result.current.review).not.toBeNull()
+    act(() => hook.result.current.setPeers('3'))
+    expect(hook.result.current.review).toBeNull()
+    expect(hook.result.current.draftState).toBe('dirty')
+  })
+})

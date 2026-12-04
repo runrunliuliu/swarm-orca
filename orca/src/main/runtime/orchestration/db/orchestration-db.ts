@@ -18,6 +18,7 @@ import { BOARD_SCHEMA_SQL, applyBoardTriggers } from './schema/board-schema'
 import { START_GRANT_SCHEMA_SQL } from './schema/start-grant-schema'
 import { STRICT_OPERATOR_RECOVERY_SCHEMA_SQL } from './schema/strict-operator-recovery-schema'
 import { PEER_TRIAL_SCHEMA_SQL } from './schema/peer-trial-schema'
+import { PEER_COMPOSE_SCHEMA_SQL } from './schema/peer-compose-schema'
 import { backfillStructuredWorkerOrcaSessionIds } from './schema/structured-worker-orca-session-backfill'
 import { assertStrictContinuityDatabaseWritable } from '../strict-continuity-admission'
 import { hasStrictContinuityResume } from '../strict-continuity-resume'
@@ -81,6 +82,9 @@ class OrchestrationDbCore {
     // Why not a schema-version bump: these are new tables rather than an altered row shape, and
     // CREATE TABLE IF NOT EXISTS lands them on both a fresh and an existing database.
     this.db.exec(PEER_TRIAL_SCHEMA_SQL)
+    // Same reasoning as the peer trial tables: new tables, not an altered row shape, so
+    // `CREATE TABLE IF NOT EXISTS` lands them on both a fresh and an existing database (#168).
+    this.db.exec(PEER_COMPOSE_SCHEMA_SQL)
     if (this.db.prepare('SELECT 1 FROM administrative_history_permits LIMIT 1').get()) {
       this.db.close()
       throw new Error('administrative_history_unfinished_permit')
