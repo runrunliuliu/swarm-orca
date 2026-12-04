@@ -108,8 +108,8 @@ export abstract class AgentHookServerIngestNormalization extends AgentHookServer
    * Say out loud that a row is backed by a session tab and no live PTY.
    *
    * The event is still accepted — the pane may simply not be reattached yet — but a restored tab
-   * whose process is gone used to be indistinguishable from that startup window. One count and one
-   * log line per pane keep the difference visible without a grace-period state machine.
+   * whose process is gone used to be indistinguishable from that startup window. A per-event count
+   * and one log line per pane keep the difference visible without a grace-period state machine.
    */
   protected reportUnconfirmedPaneIdentity(paneKey: string, source: string): void {
     track('agent_hook_identity_unconfirmed', { reason: 'tab_without_live_pty' })

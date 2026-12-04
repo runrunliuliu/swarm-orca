@@ -125,10 +125,10 @@ describe('buildAgentStartupPlan', () => {
       })
     ).toEqual({
       agent: 'trae',
-      launchCommand: "traecli -- 'Summarize the failing tests'",
+      launchCommand: "traecli --no-daemon -- 'Summarize the failing tests'",
       expectedProcess: 'traecli',
       followupPrompt: null,
-      launchConfig: emptyLaunchConfig('traecli')
+      launchConfig: emptyLaunchConfig('traecli --no-daemon')
     })
   })
 
@@ -141,7 +141,7 @@ describe('buildAgentStartupPlan', () => {
         cmdOverrides: {},
         platform: 'linux'
       })?.launchCommand
-    ).toBe("traecli -- 'help me name this config'")
+    ).toBe("traecli --no-daemon -- 'help me name this config'")
   })
 
   it('delivers the Muse prompt after its composer is ready', () => {
