@@ -93,6 +93,9 @@ DOC_ONLY_TESTS: dict[str, str] = {
         "pins the Worker brief handoff contract in skills/swarm-orchestration/SKILL.md by path",
     "core.test_peer_swarm_m0_docs":
         "pins the D1 M0 decision record and its parent design (peer-swarm-board.md) by path",
+    "core.test_public_repository_boundary":
+        "pins the repository's .gitleaks.toml scanner config by path; the scanner is opt-in "
+        "(GITLEAKS=), so the module has no importable subject and asserts nothing without it",
 }
 
 # Modules under `tests/` that are code rather than fixtures. They are sources for the same reason
@@ -118,8 +121,12 @@ RUNNER_PATHS: dict[str, tuple[str, ...]] = {
 #
 # Test fixtures are in here too: a fixture is a file a test reads by path, so without a row a diff
 # that changes only the fixture would select nothing (the launch-command wrappers are fixtures).
+# Root-level files are mapped only when a module under `swarm/tests/` reads them by path: the entry
+# document every agent loads, and the scanner config the boundary test pins. `test_blast_radius`
+# keeps this a closed allowlist rather than "any root file may be mapped".
 PATH_MAP: dict[str, tuple[str, ...]] = {
     "AGENTS.md": ("core.test_search_discipline_docs", "core.test_delivery_archive_docs"),
+    ".gitleaks.toml": ("core.test_public_repository_boundary",),
     "swarm/AGENTS.md": ("core.test_search_discipline_docs", "core.test_delivery_archive_docs"),
     "swarm/docs/entry-paths.md": ("core.test_search_discipline_docs",),
     "swarm/docs/design/search-discipline.md": ("core.test_search_discipline_docs",),
@@ -140,6 +147,10 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     "swarm/docs/peer-swarm/": ("core.test_peer_evaluator_docs", "core.test_peer_evaluator",
                               "core.test_peer_evaluator_candidate",
                               "core.test_peer_evaluator_adapter"),
+    "swarm/docs/peer-swarm/experiment-e1-prereg.md": ("core.test_peer_experiment_prereg_docs",),
+    "swarm/docs/peer-swarm/plan-skeleton.md": ("core.test_peer_trial_plan_example",),
+    "swarm/examples/peer-trial-plan-team.example.json": ("core.test_peer_trial_plan_example",),
+    "swarm/examples/peer-trial-plan-independent.example.json": ("core.test_peer_trial_plan_example",),
     "swarm/examples/peer-evaluator-config.example.json": ("core.test_peer_evaluator_docs",),
     "swarm/tests/fixtures/peer-evaluator/": ("core.test_peer_evaluator",
                                              "core.test_peer_evaluator_candidate",

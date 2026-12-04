@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "trialId": "peer-trial-example-team",
+  "task": {
+    "prompt": "Synthetic fixture prompt: within the pinned edit surface, improve the pinned module.",
+    "promptSha256": "8967dea5248feeb0ca366b031d1045555084446c029df0f2f0e8f6ba9958687f"
+  },
+  "runtime": {
+    "cli": "orca",
+    "profile": "synthetic-profile-pin"
+  },
+  "baseline": {
+    "repo": "/srv/synthetic/task-repo",
+    "baseSha": "1111111111111111111111111111111111111111",
+    "scaffoldSha": "2222222222222222222222222222222222222222"
+  },
+  "members": [
+    {
+      "memberId": "team-a-1",
+      "group": "team-a",
+      "order": 0,
+      "grantRef": {
+        "path": "/srv/synthetic/grants/team-a.json",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+      }
+    },
+    {
+      "memberId": "team-a-2",
+      "group": "team-a",
+      "order": 1,
+      "grantRef": {
+        "path": "/srv/synthetic/grants/team-a.json",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+      }
+    }
+  ],
+  "limits": {
+    "maxWorkers": 2,
+    "controllerLimit": 2,
+    "launchSkewMs": 30000,
+    "startupTimeoutMs": 120000,
+    "perWorkerDurationMs": 3600000,
+    "trialDeadlineAt": "2999-12-31T00:00:00+00:00",
+    "stopGraceMs": 60000,
+    "evaluatorDrainMs": 120000
+  },
+  "budget": {
+    "maxSubmissions": 4,
+    "maxCostUnits": 1000
+  },
+  "board": {
+    "enabled": true
+  },
+  "evaluator": {
+    "adapter": "mls-bench",
+    "version": 1,
+    "configSha256": "43d67a2c06aca707adf569274d2eff77666b0cedc044d8de49db2c71b744f363"
+  },
+  "selection": {
+    "direction": "maximize",
+    "tieBreak": ["earliestAccepted", "candidateSha256"]
+  }
+}
