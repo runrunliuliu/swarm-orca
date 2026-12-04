@@ -473,6 +473,149 @@ describe('usePeerCompose', () => {
     expect(mocks.readPeerComposeOperation).not.toHaveBeenCalled()
   })
 
+  it('frees the new host after a confirmation was in flight when the host changed', async () => {
+    const onLaunched = vi.fn()
+    const hook = renderHook(() => usePeerCompose({ active: true, mode: 'peer', onLaunched }))
+    await waitFor(() => expect(hook.result.current.status).toBe('ready'))
+    act(() => hook.result.current.setPrompt('Optimise the parser.'))
+    mocks.reviewPeerComposeDraft.mockResolvedValue({
+      schemaVersion: 1,
+      outcome: 'reviewed',
+      review: resolution,
+      reviewToken: 'peerreview_host_a',
+      reviewTokenSha256: 'e'.repeat(64),
+      expiresAt: '2999-01-01T00:00:00.000Z'
+    })
+    await act(async () => {
+      await hook.result.current.beginConfirm()
+    })
+    mocks.confirmPeerCompose.mockImplementation(
+      () => new Promise(() => {})
+    )
+    act(() => {
+      void hook.result.current.launch()
+    })
+    await waitFor(() => expect(hook.result.current.confirming).toBe(true))
+
+    // The user switches host while the first confirmation is still unanswered.
+    mocks.targetEnv = 'env-beta'
+    act(() => {
+      mocks.settings = { ...mocks.settings }
+      hook.rerender()
+    })
+    // The new host must not inherit the old request's busy flag, or Peer stays disabled forever.
+    await waitFor(() => expect(hook.result.current.confirming).toBe(false))
+
+    // …and it must actually be usable: review the draft here, then confirm it here.
+    await act(async () => {
+      await hook.result.current.beginConfirm()
+    })
+    await waitFor(() => expect(hook.result.current.review).not.toBeNull())
+    mocks.confirmPeerCompose.mockResolvedValue({
+      schemaVersion: 1,
+      operationId: 'peercompose_host_b',
+      state: 'completed',
+      launch: {
+        launchId: 'peertrial_host_b',
+        planSha256: 'f'.repeat(64),
+        trialDir: '/srv/workspaces/.orca/peer/peerdraft_abc123/trial-2',
+        archiveRoot: '/srv/archive'
+      },
+      snapshotSha256: 'g'.repeat(64),
+      gaps: [],
+      message: 'Launch accepted.',
+      verification: 'launch_recorded'
+    })
+    await act(async () => {
+      await hook.result.current.launch()
+    })
+    expect(onLaunched).toHaveBeenCalledTimes(1)
+    expect(mocks.setActiveView).toHaveBeenCalledWith('runs')
+  })
+
+  it('frees the review flag when an edit outlives the review it invalidated', async () => {
+    const hook = await ready()
+    act(() => hook.result.current.setPrompt('Optimise the parser.'))
+    let resolveReview: (value: unknown) => void = () => {}
+    mocks.reviewPeerComposeDraft.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveReview = resolve
+        })
+    )
+    let pending: Promise<void> = Promise.resolve()
+    act(() => {
+      pending = hook.result.current.beginConfirm()
+    })
+    await waitFor(() => expect(mocks.reviewPeerComposeDraft).toHaveBeenCalledTimes(1))
+    expect(hook.result.current.reviewing).toBe(true)
+    // The user keeps typing: the answer becomes stale, but the request still owns its busy flag.
+    act(() => hook.result.current.setPrompt('A different objective.'))
+    await act(async () => {
+      resolveReview({
+        schemaVersion: 1,
+        outcome: 'reviewed',
+        review: resolution,
+        reviewToken: 'peerreview_stale',
+        reviewTokenSha256: 'e'.repeat(64),
+        expiresAt: '2999-01-01T00:00:00.000Z'
+      })
+      await pending
+    })
+    expect(hook.result.current.review).toBeNull()
+    expect(hook.result.current.reviewing).toBe(false)
+  })
+
+  it('frees the confirmation flag when another draft is opened mid-flight', async () => {
+    const hook = await ready()
+    act(() => hook.result.current.setPrompt('Optimise the parser.'))
+    mocks.reviewPeerComposeDraft.mockResolvedValue({
+      schemaVersion: 1,
+      outcome: 'reviewed',
+      review: resolution,
+      reviewToken: 'peerreview_host_a',
+      reviewTokenSha256: 'e'.repeat(64),
+      expiresAt: '2999-01-01T00:00:00.000Z'
+    })
+    await act(async () => {
+      await hook.result.current.beginConfirm()
+    })
+    mocks.confirmPeerCompose.mockImplementation(() => new Promise(() => {}))
+    act(() => {
+      void hook.result.current.launch()
+    })
+    await waitFor(() => expect(hook.result.current.confirming).toBe(true))
+    mocks.readPeerComposeDraft.mockResolvedValue({
+      schemaVersion: 1,
+      draft: {
+        draftId: 'peerdraft_other',
+        repoId: 'repo-a',
+        revision: 4,
+        body: {
+          presetId: 'kernel-default',
+          repoId: 'repo-a',
+          baseRef: 'main',
+          prompt: 'Another task.',
+          boardEnabled: true,
+          peers: 2,
+          maxWorkers: 2,
+          durationMinutes: 30,
+          deadlineAt: '2999-01-01T00:00:00.000Z',
+          budgetMaxSubmissions: 1,
+          taskRecordId: null
+        },
+        taskSha256: 'b'.repeat(64),
+        createdAt: '',
+        updatedAt: ''
+      }
+    })
+    await act(async () => {
+      await hook.result.current.openSavedDraft('peerdraft_other')
+    })
+    expect(hook.result.current.confirming).toBe(false)
+    expect(hook.result.current.draftId).toBe('peerdraft_other')
+  })
+
   it('does not consume a draft handoff when the load finished after a host switch', async () => {
     let resolveList: (value: unknown) => void = () => {}
     mocks.listPeerComposeDrafts.mockImplementationOnce(

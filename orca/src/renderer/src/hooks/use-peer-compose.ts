@@ -198,6 +198,34 @@ export function usePeerCompose(args: {
   // Every edit, reload or host switch invalidates in-flight work: a slow answer from the old form
   // (or the old host) must never install a review the user can then confirm.
   const generation = React.useRef(0)
+  /**
+   * Busy ownership, per kind.
+   *
+   * Why not the generation: editing a field bumps the generation (the answer is stale) but the
+   * request still owns its own busy flag, so that `finally` must clear it. And a host switch or a
+   * different draft must free the new surface immediately, while the old handler must not clear a
+   * request the user has started since. A monotonically increasing per-kind attempt id gives both:
+   * a late handler clears nothing (its id is stale) and a lifecycle change frees the flag itself.
+   */
+  const attemptSeq = React.useRef({ saving: 0, reviewing: 0, confirming: 0 })
+  const beginAttempt = React.useCallback((kind: keyof typeof attemptSeq.current): number => {
+    attemptSeq.current[kind] += 1
+    return attemptSeq.current[kind]
+  }, [])
+  const ownsAttempt = React.useCallback(
+    (kind: keyof typeof attemptSeq.current, attempt: number): boolean =>
+      attemptSeq.current[kind] === attempt,
+    []
+  )
+  /** Invalidate every in-flight request and free the surface it held. */
+  const invalidateAttempts = React.useCallback((): void => {
+    attemptSeq.current.saving += 1
+    attemptSeq.current.reviewing += 1
+    attemptSeq.current.confirming += 1
+    setSaving(false)
+    setReviewing(false)
+    setConfirming(false)
+  }, [])
 
   const presets = options?.policy?.presets ?? []
   const preset = React.useMemo(
@@ -231,6 +259,9 @@ export function usePeerCompose(args: {
       // answer that was still on its way from the host.
       generation.current += 1
       const startedAt = generation.current
+      // A draft opened while a save/review/confirm was running must not inherit its busy state, and
+      // the old handler must not clear the new surface's flags later.
+      invalidateAttempts()
       setReview(null)
       setReviewToken(null)
       setReviewGaps([])
@@ -263,7 +294,7 @@ export function usePeerCompose(args: {
         }
       }
     },
-    [target]
+    [invalidateAttempts, target]
   )
 
   const load = React.useCallback(async () => {
@@ -323,6 +354,8 @@ export function usePeerCompose(args: {
       return
     }
     generation.current += 1
+    // The new host starts idle: busy flags belong to requests that ran against the previous host.
+    invalidateAttempts()
     setDraftId(null)
     setRevision(null)
     setReview(null)
@@ -333,7 +366,7 @@ export function usePeerCompose(args: {
     setLastOperationId(null)
     setErrorMessage(null)
     setDraftState('unsaved')
-  }, [target])
+  }, [invalidateAttempts, target])
 
   React.useEffect(() => {
     if (!args.active || args.mode !== 'peer') {
@@ -446,6 +479,7 @@ export function usePeerCompose(args: {
       return null
     }
     const startedAt = generation.current
+    const attempt = beginAttempt('saving')
     setSaving(true)
     try {
       const saved = await savePeerComposeDraft({
@@ -482,15 +516,19 @@ export function usePeerCompose(args: {
       }
       return null
     } finally {
-      setSaving(false)
+      // The request that owns the flag clears it — not the one that merely outlived it.
+      if (ownsAttempt('saving', attempt)) {
+        setSaving(false)
+      }
     }
-  }, [draftBody, draftId, revision, target])
+  }, [beginAttempt, draftBody, draftId, ownsAttempt, revision, target])
 
   const beginConfirm = React.useCallback(async (): Promise<void> => {
     if (blockers.length > 0 || !draftBody || reviewing) {
       return
     }
     const startedAt = generation.current
+    const attempt = beginAttempt('reviewing')
     setErrorMessage(null)
     setReviewing(true)
     try {
@@ -524,9 +562,11 @@ export function usePeerCompose(args: {
         setErrorMessage(describeError(error, 'The review could not be completed.'))
       }
     } finally {
-      setReviewing(false)
+      if (ownsAttempt('reviewing', attempt)) {
+        setReviewing(false)
+      }
     }
-  }, [blockers.length, draftBody, reviewing, save, target])
+  }, [beginAttempt, blockers.length, draftBody, ownsAttempt, reviewing, save, target])
 
   const cancelConfirm = React.useCallback(() => {
     setReview(null)
@@ -565,6 +605,7 @@ export function usePeerCompose(args: {
       return
     }
     const startedAt = generation.current
+    const attempt = beginAttempt('confirming')
     const operationId = peerComposeOperationId(draftId, revision, reviewToken)
     setConfirming(true)
     setErrorMessage(null)
@@ -602,17 +643,28 @@ export function usePeerCompose(args: {
     } finally {
       // Only the attempt that owns the visible state may clear its busy flag; a late handler from
       // another host must not unlock a confirmation the user started since.
-      if (generation.current === startedAt) {
+      if (ownsAttempt('confirming', attempt)) {
         setConfirming(false)
       }
     }
-  }, [applyOutcome, confirming, draftId, review, reviewToken, revision, target])
+  }, [
+    applyOutcome,
+    beginAttempt,
+    confirming,
+    draftId,
+    ownsAttempt,
+    review,
+    reviewToken,
+    revision,
+    target
+  ])
 
   const checkOperation = React.useCallback(async (): Promise<void> => {
     if (lastOperationId === null) {
       return
     }
     const startedAt = generation.current
+    const attempt = beginAttempt('confirming')
     setConfirming(true)
     setErrorMessage(null)
     try {
@@ -630,11 +682,11 @@ export function usePeerCompose(args: {
       }
       setErrorMessage(describeError(error, 'The operation could not be read back.'))
     } finally {
-      if (generation.current === startedAt) {
+      if (ownsAttempt('confirming', attempt)) {
         setConfirming(false)
       }
     }
-  }, [applyOutcome, lastOperationId, target])
+  }, [applyOutcome, beginAttempt, lastOperationId, ownsAttempt, target])
 
   return {
     status,
