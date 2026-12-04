@@ -339,6 +339,18 @@ export type PeerComposeVerification =
   | 'launch_recorded'
   | 'not_checked'
 
+export type PeerComposeLaunchReceipt = {
+  trialId: string
+  peers: number
+  runs: number
+  worktrees: number
+  workerLimit: number
+  boardEnabled: boolean
+  evaluator: string | null
+  acceptedAt: string
+  presetId: string
+}
+
 export type PeerComposeConfirmResult = {
   schemaVersion: typeof PEER_TRIAL_SCHEMA_VERSION
   operationId: string
@@ -349,6 +361,7 @@ export type PeerComposeConfirmResult = {
     planSha256: string
     trialDir: string
     archiveRoot: string
+    receipt: PeerComposeLaunchReceipt | null
   } | null
   snapshotSha256: string | null
   gaps: PeerComposeGap[]

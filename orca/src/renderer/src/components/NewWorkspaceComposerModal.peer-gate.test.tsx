@@ -395,7 +395,18 @@ describe('modal Peer gate', () => {
         launchId: 'peertrial_abc123',
         planSha256: 'f'.repeat(64),
         trialDir: '/srv/workspaces/.orca/peer/peerdraft_abc123/trial-1',
-        archiveRoot: '/srv/archive'
+        archiveRoot: '/srv/archive',
+        receipt: {
+          trialId: 'peer-team2-w2-abcd1234',
+          peers: 2,
+          runs: 1,
+          worktrees: 2,
+          workerLimit: 2,
+          boardEnabled: true,
+          evaluator: null,
+          acceptedAt: '2026-01-01T00:00:00.000Z',
+          presetId: 'kernel-default'
+        }
       },
       snapshotSha256: 'g'.repeat(64),
       gaps: [],

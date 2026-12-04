@@ -519,6 +519,16 @@ describe('peer compose', () => {
     expect(plan.baseline.baseSha).toBe('e'.repeat(40))
     expect(plan.members).toHaveLength(2)
 
+    // The acceptance record the Runs view reopens is stored with the operation, so a replay of
+    // `peerComposeResult` still names the trial's counts.
+    const looked = (await runPeerComposeResult(
+      { schemaVersion: 1, operationId: 'op-alpha' },
+      ctx
+    )) as { launch: { receipt: { trialId: string; peers: number; presetId: string } | null } | null }
+    expect(looked.launch?.receipt?.trialId.length).toBeGreaterThan(0)
+    expect(looked.launch?.receipt?.peers).toBe(2)
+    expect(looked.launch?.receipt?.presetId).toBe('kernel-default')
+
     const replay = (await runPeerComposeConfirm(
       {
         schemaVersion: 1,

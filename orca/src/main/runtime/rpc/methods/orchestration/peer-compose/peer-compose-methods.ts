@@ -6,6 +6,7 @@ import { OrchestrationError } from '../../../../orchestration/orchestration-erro
 import type {
   PeerComposeDraftBody,
   PeerComposeGap,
+  PeerComposeLaunchReceipt,
   PeerComposeVerification
 } from '../../../../../../shared/peer-compose'
 import {
@@ -421,7 +422,12 @@ export async function runPeerComposeConfirm(
         launchId: existingLaunch.launchId,
         planSha256: existingLaunch.planSha256,
         adoptedFrom: 'peer_trial_launches',
-        launchState: existingLaunch.state
+        launchState: existingLaunch.state,
+        receipt: launchReceiptFields({
+          plan: prepared.prepared.plan,
+          resolution: prepared.prepared.resolution,
+          acceptedAt: new Date(now).toISOString()
+        })
       }
     })
     return operationResult(
@@ -451,7 +457,12 @@ export async function runPeerComposeConfirm(
           launchId: recordedById.launchId,
           planSha256: recordedById.planSha256,
           adoptedFrom: 'peer_trial_launches',
-          launchState: recordedById.state
+          launchState: recordedById.state,
+          receipt: launchReceiptFields({
+            plan: prepared.prepared.plan,
+            resolution: prepared.prepared.resolution,
+            acceptedAt: new Date(now).toISOString()
+          })
         }
       })
       return operationResult(
@@ -529,7 +540,14 @@ export async function runPeerComposeConfirm(
       trialDir: prepared.prepared.workingDir,
       archiveRoot: prepared.prepared.archiveRoot,
       snapshotSha256,
-      result
+      result: {
+        ...(result as unknown as Record<string, unknown>),
+        receipt: launchReceiptFields({
+          plan: prepared.prepared.plan,
+          resolution: prepared.prepared.resolution,
+          acceptedAt: new Date(now).toISOString()
+        })
+      }
     })
     return operationResult(completed, completedMessage(completed))
   } catch (error) {
@@ -703,7 +721,12 @@ async function resolveUnresolvedAttempt(
         launchId: recorded.launchId,
         planSha256: recorded.planSha256,
         adoptedFrom: 'peer_trial_launches',
-        launchState: recorded.state
+        launchState: recorded.state,
+        receipt: launchReceiptFields({
+          plan: prepared.prepared.plan,
+          resolution: prepared.prepared.resolution,
+          acceptedAt: new Date(args.now).toISOString()
+        })
       }
     })
     return operationResult(
@@ -734,7 +757,9 @@ function operationResult(
             launchId: operation.launchId,
             planSha256: operation.planSha256,
             trialDir: operation.trialDir ?? '',
-            archiveRoot: operation.archiveRoot ?? ''
+            archiveRoot: operation.archiveRoot ?? '',
+            receipt:
+              (operation.result?.receipt as PeerComposeLaunchReceipt | undefined) ?? null
           }
         : null,
     snapshotSha256: operation.snapshotSha256,
@@ -754,6 +779,34 @@ function replayMessage(operation: PeerComposeOperationRecord): string {
     return `This operation failed and keeps its record (${operation.failureReason ?? 'unknown reason'}); retrying the same operation does not start a second trial.`
   }
   return 'This operation already completed; the launch below is the one it started.'
+}
+
+/**
+ * What the Runs view needs to reopen this trial: the caller's own request at acceptance time.
+ * The counts come from the plan the host froze, never from the caller's form fields.
+ */
+function launchReceiptFields(args: {
+  plan: {
+    trialId: string
+    board: { enabled: boolean }
+    evaluator: { adapter: string } | null
+    members: unknown[]
+  }
+  resolution: { population: { runs: number; maxWorkers: number }; preset: { presetId: string } }
+  acceptedAt: string
+}): PeerComposeLaunchReceipt {
+  const peers = args.plan.members.length
+  return {
+    trialId: args.plan.trialId,
+    peers,
+    runs: args.resolution.population.runs,
+    worktrees: peers,
+    workerLimit: args.resolution.population.maxWorkers,
+    boardEnabled: args.plan.board.enabled,
+    evaluator: args.plan.evaluator?.adapter ?? null,
+    acceptedAt: args.acceptedAt,
+    presetId: args.resolution.preset.presetId
+  }
 }
 
 function completedMessage(operation: PeerComposeOperationRecord): string {

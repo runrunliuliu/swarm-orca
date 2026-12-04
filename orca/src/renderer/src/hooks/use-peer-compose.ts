@@ -1,5 +1,9 @@
 import React from 'react'
 import { useAppStore } from '@/store'
+import {
+  readPeerLaunchReceipts,
+  upsertPeerLaunchReceipt
+} from '../../../shared/peer-launch-receipts'
 import { getActiveRuntimeTarget } from '@/runtime/runtime-client-target'
 import type {
   PeerComposeConfirmResult,
@@ -164,6 +168,7 @@ export function usePeerCompose(args: {
   const settings = useAppStore((state) => state.settings)
   const setActiveView = useAppStore((state) => state.setActiveView)
   const fetchSettings = useAppStore((state) => state.fetchSettings)
+  const updateSettings = useAppStore((state) => state.updateSettings)
   const target = React.useMemo(() => getActiveRuntimeTarget(settings), [settings])
 
   const [status, setStatus] = React.useState<PeerComposeStatus>('idle')
@@ -583,6 +588,31 @@ export function usePeerCompose(args: {
         setReview(null)
         setReviewToken(null)
         setReviewGaps([])
+        // The Runs view reopens a trial from the caller's own acceptance record, exactly as the
+        // old `peerLaunch` path did; live state still comes from `peerStatus`.
+        const receipt = result.launch?.receipt ?? null
+        if (receipt) {
+          void updateSettings({
+            peerLaunchReceipts: upsertPeerLaunchReceipt(
+              readPeerLaunchReceipts(settings?.peerLaunchReceipts),
+              {
+                launchId: result.launch?.launchId ?? '',
+                planSha256: result.launch?.planSha256 ?? '',
+                trialId: receipt.trialId,
+                workingDir: result.launch?.trialDir ?? '',
+                archiveDir: result.launch?.archiveRoot ?? '',
+                peers: receipt.peers,
+                runs: receipt.runs,
+                worktrees: receipt.worktrees,
+                workerLimit: receipt.workerLimit,
+                boardEnabled: receipt.boardEnabled,
+                evaluator: receipt.evaluator,
+                acceptedAt: receipt.acceptedAt,
+                profileId: receipt.presetId
+              }
+            )
+          })
+        }
         setActiveView('runs')
         args.onLaunched()
         return
@@ -597,7 +627,7 @@ export function usePeerCompose(args: {
         setReviewToken(null)
       }
     },
-    [args, setActiveView]
+    [args, setActiveView, settings?.peerLaunchReceipts, updateSettings]
   )
 
   const launch = React.useCallback(async (): Promise<void> => {

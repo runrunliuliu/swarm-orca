@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
     activeRuntimeEnvironmentId: undefined as string | undefined
   },
   setActiveView: vi.fn(),
+  updateSettings: vi.fn(async () => {}),
   fetchSettings: vi.fn(async () => {})
 }))
 
@@ -40,7 +41,7 @@ vi.mock('@/store', () => ({
     (selector: (state: unknown) => unknown) => {
       const state = {
         settings: mocks.settings,
-        updateSettings: vi.fn(async () => {}),
+        updateSettings: mocks.updateSettings,
         setActiveView: mocks.setActiveView,
         fetchSettings: mocks.fetchSettings
       }
@@ -172,6 +173,7 @@ beforeEach(() => {
   mocks.readPeerComposeDraft.mockReset()
   mocks.listPeerComposeDrafts.mockResolvedValue({ schemaVersion: 1, drafts: [] })
   mocks.setActiveView.mockReset()
+  mocks.updateSettings.mockReset()
   mocks.targetEnv = null
   mocks.loadPeerComposeOptions.mockResolvedValue({ state: 'loaded', options, gaps: [] })
   mocks.savePeerComposeDraft.mockResolvedValue({
@@ -253,7 +255,18 @@ describe('usePeerCompose', () => {
         launchId: 'peertrial_abc123',
         planSha256: 'f'.repeat(64),
         trialDir: resolution.directories.trialDir,
-        archiveRoot: '/srv/archive'
+        archiveRoot: '/srv/archive',
+        receipt: {
+          trialId: 'peer-team2-w2-abcd1234',
+          peers: 2,
+          runs: 1,
+          worktrees: 2,
+          workerLimit: 2,
+          boardEnabled: true,
+          evaluator: null,
+          acceptedAt: '2026-01-01T00:00:00.000Z',
+          presetId: 'kernel-default'
+        }
       },
       snapshotSha256: 'g'.repeat(64),
       gaps: [],
@@ -270,6 +283,15 @@ describe('usePeerCompose', () => {
       })
     )
     expect(mocks.setActiveView).toHaveBeenCalledWith('runs')
+    // The Runs view reopens the trial from this acceptance record, not from a status cache.
+    const saved = mocks.updateSettings.mock.calls[0]?.[0] as {
+      peerLaunchReceipts?: { launchId: string; trialId: string; peers: number }[]
+    }
+    expect(saved.peerLaunchReceipts?.[0]).toMatchObject({
+      launchId: 'peertrial_abc123',
+      trialId: 'peer-team2-w2-abcd1234',
+      peers: 2
+    })
   })
 
   it('never confirms with an empty token when the review was blocked', async () => {

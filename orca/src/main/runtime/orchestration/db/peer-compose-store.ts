@@ -37,6 +37,7 @@ const operationRowSchema = z.object({
   snapshot_sha256: z.string().nullable(),
   failure_reason: z.string().nullable(),
   gaps_json: z.string().nullable(),
+  result_json: z.string().nullable(),
   created_at: z.string(),
   updated_at: z.string()
 })
@@ -74,6 +75,8 @@ export type PeerComposeOperationRecord = {
   snapshotSha256: string | null
   failureReason: string | null
   gaps: PeerComposeGap[]
+  /** The launch result recorded at completion (or adoption), read back for replays. */
+  result: Record<string, unknown> | null
   createdAt: string
   updatedAt: string
 }
@@ -116,6 +119,9 @@ function toOperation(row: unknown): PeerComposeOperationRecord {
     snapshotSha256: parsed.snapshot_sha256,
     failureReason: parsed.failure_reason,
     gaps: parsed.gaps_json ? (JSON.parse(parsed.gaps_json) as PeerComposeGap[]) : [],
+    result: parsed.result_json
+      ? (JSON.parse(parsed.result_json) as Record<string, unknown>)
+      : null,
     createdAt: parsed.created_at,
     updatedAt: parsed.updated_at
   }
