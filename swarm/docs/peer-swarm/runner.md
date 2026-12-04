@@ -63,6 +63,14 @@ line back: a refusal that happened before the first journal record becomes a `sc
 gap with its code and details, instead of an `unknown` state that reads as a hang. The log is a
 diagnostic — the trial state stays the journal's answer.
 
+A refused argument vector is a refusal too: a policy `args` entry the entry does not accept, or a
+missing frozen flag, is reported as `peer_argv_invalid` on both streams with exit status `2` (what
+argparse itself would use) instead of its unclassified usage text. `--help` stays an ordinary exit
+`0` printed to stdout and is never reported as a failure. Because the gap travels over RPC, the
+bridge bounds what it reads back — 300 characters total, 120 per value — drops credential-shaped
+detail fields and replaces absolute host paths with `<path>`; only a code-shaped `error` string
+counts as a refusal, so arbitrary log text is never projected as one.
+
 ## 3. The plan and the grant reference
 
 `plan.py` re-validates the `peer-trial-v1` document (closed schema, prompt hash, unique member ids

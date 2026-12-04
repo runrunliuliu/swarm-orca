@@ -46,8 +46,54 @@ describe('scheduler log reading', () => {
     expect(refusal?.code).toBe('peer_plan_invalid')
     expect(refusal?.detail).toContain('field=evaluator.configSha256')
     expect(refusal?.detail).toContain('reason=config_changed')
-    expect(refusal?.detail.length).toBeLessThanOrEqual(401)
+    expect(refusal?.detail.length).toBeLessThanOrEqual(301)
     expect(refusal?.detail.includes('\n')).toBe(false)
+  })
+
+  it('drops a credential-shaped detail instead of carrying it into a response', () => {
+    const stateDir = stateDirWithLog(
+      `${JSON.stringify({
+        ok: false,
+        error: 'peer_plan_invalid',
+        details: {
+          reason: 'pin_changed',
+          bearerFile: '/srv/private/bearer',
+          authToken: 'plain-secret-value',
+          apiKey: 'sk-should-not-travel'
+        }
+      })}\n`
+    )
+    const refusal = readPeerSchedulerRefusal(stateDir)
+    expect(refusal?.detail).toBe('reason=pin_changed')
+    expect(refusal?.detail).not.toContain('secret')
+  })
+
+  it('replaces a host path inside a free-form message and keeps the rest', () => {
+    const stateDir = stateDirWithLog(
+      `${JSON.stringify({
+        ok: false,
+        error: 'peer_input_unreadable',
+        details: {
+          detail: "[Errno 2] No such file or directory: '/srv/work/.peer-trial/plan.v1.json'",
+          controlPlane: 'http://127.0.0.1:9',
+          slot: 'slots/peer-1/intent.json'
+        }
+      })}\n`
+    )
+    const detail = readPeerSchedulerRefusal(stateDir)?.detail ?? ''
+    // The host path is the thing a bridge response must not hand back; the URL and the
+    // trial-relative artifact path are not host state and stay readable.
+    expect(detail).toContain('No such file or directory')
+    expect(detail).not.toContain('/srv/work')
+    expect(detail).toContain('controlPlane=http://127.0.0.1:9')
+    expect(detail).toContain('slot=slots/peer-1/intent.json')
+  })
+
+  it('does not treat an arbitrary text line as a refusal code', () => {
+    const stateDir = stateDirWithLog(
+      `${JSON.stringify({ ok: false, error: 'Traceback (most recent call last):' })}\n`
+    )
+    expect(readPeerSchedulerRefusal(stateDir)).toBeNull()
   })
 
   it('reads only the last record, so a recovered refusal is not this one', () => {

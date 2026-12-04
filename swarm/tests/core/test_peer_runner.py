@@ -98,6 +98,52 @@ class RunnerEntryTest(unittest.TestCase):
         self.assertEqual(err.strip(), out.strip())
 
 
+class UsageRefusalTest(unittest.TestCase):
+    """A refused argv is a refusal, not argparse's unclassified exit.
+
+    Why this is its own class: it needs no plan, state directory or bearer — argparse refuses before
+    the first effect — and keeping it out of `RunnerEntryTest` stops the inherited evaluator class
+    from running the same cases a second time.
+    """
+
+    REQUIRED = ["--launch-id", "x", "--plan", "p", "--state-dir", "s",
+                "--control-plane-url", "u", "--bearer-file", "b"]
+
+    def run_capturing(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = peer_runner.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def assert_argv_refusal(self, argv):
+        code, out, err = self.run_capturing(argv)
+        self.assertEqual(code, 2, "a usage error keeps argparse's exit status")
+        payload = json.loads(out.strip())
+        self.assertEqual(payload["error"], "peer_argv_invalid")
+        self.assertTrue(payload["details"]["reason"])
+        self.assertEqual(err.strip(), out.strip())
+        self.assertEqual(len(err.strip().splitlines()), 1)
+        return payload
+
+    def test_missing_required_arguments_are_a_structured_refusal(self):
+        payload = self.assert_argv_refusal([])
+        self.assertIn("--launch-id", payload["details"]["reason"])
+
+    def test_an_unknown_argument_is_a_structured_refusal(self):
+        payload = self.assert_argv_refusal([*self.REQUIRED, "--not-a-flag"])
+        self.assertIn("--not-a-flag", payload["details"]["reason"])
+
+    def test_help_exits_zero_without_a_refusal(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            with self.assertRaises(SystemExit) as raised:
+                peer_runner.main(["--help"])
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn("usage: peer_runner.py", out.getvalue())
+        self.assertEqual(err.getvalue(), "")
+        self.assertNotIn("peer_argv_invalid", out.getvalue())
+
+
 def evaluator_config():
     return {
         "schemaVersion": 1,

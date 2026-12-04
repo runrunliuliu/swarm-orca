@@ -10,9 +10,18 @@
  * Linux only: the identity check reads `/proc/<pid>/stat`, and a host without procfs reports
  * `unknown` rather than pretending to know.
  */
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { OrcaRuntimeService } from '../../../../orca-runtime'
 import { store } from '../../../../orca-runtime-test-fixtures.spec'
@@ -29,6 +38,27 @@ import { peerTrialPlanSha256 } from '../../../../../../shared/peer-trial-plan-ha
 import { peerPlanFixture, sha256Text } from './peer-bridge.test-fixture'
 
 const linuxIt = it.skipIf(process.platform !== 'linux')
+
+/** The real Runner entry, for the case that must prove the refusal crosses the language boundary. */
+const REPO_ROOT = fileURLToPath(new URL('../../../../../../../../', import.meta.url))
+const PEER_RUNNER = join(REPO_ROOT, 'swarm', 'peer_runner.py')
+
+function findPython(): string | null {
+  for (const dir of (process.env.PATH ?? '').split(':')) {
+    const candidate = join(dir, 'python3')
+    try {
+      accessSync(candidate, constants.X_OK)
+      return candidate
+    } catch {
+      continue
+    }
+  }
+  return null
+}
+
+const PYTHON = findPython()
+/** Skipped, never silently passed, on a host that has no `python3` for the real Runner. */
+const pythonIt = it.skipIf(process.platform !== 'linux' || PYTHON === null)
 
 const SCHEDULER_SCRIPT = `
 const { writeFileSync } = require('node:fs')
@@ -75,7 +105,7 @@ afterEach(() => {
   }
 })
 
-function harness(script = SCHEDULER_SCRIPT): Harness {
+function harness(script = SCHEDULER_SCRIPT, entry?: string[]): Harness {
   const root = mkdtempSync(join(tmpdir(), 'orca-peer-integration-'))
   const workingDir = join(root, 'work')
   const archiveDir = join(root, 'archive')
@@ -86,9 +116,14 @@ function harness(script = SCHEDULER_SCRIPT): Harness {
   const bearerFile = join(root, 'bearer')
   writeFileSync(bearerFile, 'integration-bearer', { mode: 0o600 })
   const policyPath = join(root, 'policy.json')
+  // Why an override: the real Runner is a python entry, so the policy pins it the way a deployment
+  // would; everything else about the launch stays the same.
+  const scheduler = entry
+    ? { command: entry[0]!, args: entry.slice(1) }
+    : { command: process.execPath, args: [schedulerPath] }
   const policy = `${JSON.stringify({
     schemaVersion: 1,
-    peerTrialScheduler: { command: process.execPath, args: [schedulerPath] },
+    peerTrialScheduler: scheduler,
     controlPlane: { url: 'http://127.0.0.1:9', bearerFile }
   })}\n`
   writeFileSync(policyPath, policy)
@@ -253,6 +288,50 @@ describe('supervised peer trial launch (native)', () => {
       const log = readFileSync(join(h.stateDir, 'scheduler.log'), 'utf8')
       expect(log).toContain('integration_refusal')
       expect(status.state).toBe('unknown')
+    },
+    30_000
+  )
+
+  pythonIt(
+    'reports the usage refusal the real Runner entry prints',
+    async () => {
+      expect(existsSync(PEER_RUNNER)).toBe(true)
+      // An argument vector the deployment policy gets wrong: argparse would have exited 2 with plain
+      // stderr text, which is a refusal the bridge can neither classify nor report.
+      const h = harness(SCHEDULER_SCRIPT, [PYTHON!, PEER_RUNNER, '--not-a-flag'])
+      const launched = resultOf(
+        await h.dispatcher.dispatch(orchestrationRequest('orchestration.peerLaunch', h.request))
+      ) as unknown as PeerTrialLaunchResult
+      expect(launched.state).toBe('accepted')
+
+      const status = await waitFor(
+        () =>
+          h.dispatcher
+            .dispatch(
+              orchestrationRequest('orchestration.peerStatus', {
+                schemaVersion: 1,
+                launchId: launched.launchId
+              })
+            )
+            .then((response) => resultOf(response) as unknown as PeerTrialStatusResult),
+        (value) => value.gaps.some((gap) => gap.code === 'scheduler_refused')
+      )
+      const refusal = status.gaps.find((gap) => gap.code === 'scheduler_refused')
+      expect(refusal?.detail).toContain('peer_argv_invalid')
+      expect(refusal?.detail).toContain('--not-a-flag')
+      expect(status.state).toBe('unknown')
+      // Why the journal gap is still reported: an argv refusal happens before any effect, so the
+      // trial stays unknown — the refusal explains the exit, it does not stand in for a state.
+      expect(status.gaps.map((gap) => gap.code)).toContain('runner_journal_unavailable')
+
+      // Both streams carried the same single structured line; no bare argparse text ended up in
+      // the log, which is what the reader refuses to treat as an authority.
+      const lines = readFileSync(join(h.stateDir, 'scheduler.log'), 'utf8')
+        .split('\n')
+        .filter((line) => line.trim().length > 0)
+      expect(lines).toHaveLength(2)
+      expect(JSON.parse(lines[0]!)).toMatchObject({ ok: false, error: 'peer_argv_invalid' })
+      expect(lines[1]).toBe(lines[0])
     },
     30_000
   )

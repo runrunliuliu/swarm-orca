@@ -13,10 +13,12 @@ the deployment policy, never from a default:
   `unknown` with a gap — never `0`.
 
 Exit status: `0` only when the trial reached `archived`; `1` for a recorded failure or unresolved
-resource. The process's stdout is not a status channel (the bridge reads the journal), so the JSON
-line is for the scheduler log. That line is written to both stdout and stderr: the supervisor's log
-is the one place a refusal survives, and a refusal that reached only one of the two streams once
-left a 0-byte `scheduler.log` and an exit that read as a silent hang.
+resource; `2` for a refused argument vector, matching argparse's own usage-error status. The
+process's stdout is not a status channel (the bridge reads the journal), so the JSON line is for the
+scheduler log. That line is written to both stdout and stderr: the supervisor's log is the one place
+a refusal survives, and a refusal that reached only one of the two streams once left a 0-byte
+`scheduler.log` and an exit that read as a silent hang. `--help` stays an ordinary exit 0 and prints
+through stdout; it is not a refusal.
 """
 
 import argparse
@@ -52,8 +54,29 @@ EVALUATOR_ENV = {
 }
 
 
+class UsageRefusal(Exception):
+    """A refused argument vector; carries the parser's message instead of a bare `SystemExit`."""
+
+    def __init__(self, message):
+        super().__init__(message)
+        self.message = message
+
+
+class UsageParser(argparse.ArgumentParser):
+    """Turn a usage error into a refusal the caller can report.
+
+    Why not argparse's own `exit(2)`: it writes plain text to stderr and leaves stdout empty, so a
+    supervised scheduler would end with an unclassified message and no JSON line — the same kind of
+    silent exit this entry exists to prevent. `--help`/`--version` still call `exit(0)` and pass
+    through, because those are not errors.
+    """
+
+    def error(self, message):
+        raise UsageRefusal(message)
+
+
 def parse(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = UsageParser(description=__doc__, prog="peer_runner.py")
     parser.add_argument("--launch-id", required=True)
     parser.add_argument("--plan", required=True)
     parser.add_argument("--state-dir", required=True)
@@ -118,7 +141,14 @@ def report(payload):
 
 
 def main(argv=None):
-    args = parse(argv)
+    try:
+        args = parse(argv)
+    except UsageRefusal as refusal:
+        # A refused argv is still a refusal the bridge must be able to read, so it takes the same
+        # structured line; only the exit status differs (2, as argparse would have used).
+        report({"ok": False, "error": "peer_argv_invalid",
+                "details": {"reason": refusal.message[:500]}})
+        return 2
     try:
         document = json.loads(Path(args.plan).read_bytes().decode("utf-8"))
         plan = plan_module.validate(document, require_future_deadline=False)
