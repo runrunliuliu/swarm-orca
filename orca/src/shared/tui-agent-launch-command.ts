@@ -46,7 +46,9 @@ function withRequiredLaunchArgs(
   }
   const present = new Set([
     ...optionPositionTokens(commandTokens.tokens),
-    ...(argTokens?.ok ? optionPositionTokens(argTokens.tokens) : [])
+    ...(argTokens?.ok && !commandTokens.tokens.includes('--')
+      ? optionPositionTokens(argTokens.tokens)
+      : [])
   ])
   // Why: a resumed/captured launch line may already carry the flag; repeating a bool flag would
   // make the "already has it" case visible in argv for a reason nobody can act on.
@@ -66,7 +68,7 @@ function withRequiredLaunchArgs(
 }
 
 /**
- * Add the config's mandatory args to a captured launch line, only when it still is this agent's own
+ * Add the config's mandatory args to a captured or prepared line, only when it is this agent's own
  * launch line.
  *
  * Why the first-token gate: a captured `agentCommand` is normally Orca-authored, but it can also be
@@ -78,6 +80,7 @@ export function withRequiredArgsOnDefaultLaunchLine(args: {
   command: string
   platform: NodeJS.Platform
   shell: AgentStartupShell
+  agentArgs?: string | null
 }): string {
   if (!TUI_AGENT_CONFIG[args.agent].requiredArgs?.trim()) {
     return args.command
@@ -90,10 +93,14 @@ export function withRequiredArgsOnDefaultLaunchLine(args: {
   if (!defaultTokens.ok || !commandTokens.ok) {
     return args.command
   }
+  // Shell chains/expansions are opaque: an option terminator may belong to another command.
+  if (commandTokens.spans.some((span) => span.divergesFromShell)) {
+    return args.command
+  }
   if (commandTokens.tokens[0] !== defaultTokens.tokens[0]) {
     return args.command
   }
-  return withRequiredLaunchArgs(args.agent, args.command, args.shell, null)
+  return withRequiredLaunchArgs(args.agent, args.command, args.shell, args.agentArgs)
 }
 
 export function resolveAgentLaunchCommand(args: {
@@ -112,10 +119,15 @@ export function resolveAgentLaunchCommand(args: {
     getTuiAgentLaunchCommand(TUI_AGENT_CONFIG[args.agent], args.platform, {
       isRemote: args.isRemote
     })
-  // Why not for an override: an override is the user's own launch line (often a wrapper that does
-  // not accept Orca's flags), and `launchCmd` is replaced by it too rather than merged.
+  // Wrappers own their flags; an override of the default executable still needs pane isolation.
   const command = override
-    ? baseCommand
+    ? withRequiredArgsOnDefaultLaunchLine({
+        agent: args.agent,
+        command: baseCommand,
+        platform: args.platform,
+        shell: args.shell,
+        agentArgs: args.agentArgs
+      })
     : withRequiredLaunchArgs(args.agent, baseCommand, args.shell, args.agentArgs)
   const suffix = planAgentCliArgsSuffix(args.agentArgs, args.shell)
   if (!suffix.ok) {

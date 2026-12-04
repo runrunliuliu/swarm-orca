@@ -137,6 +137,25 @@ describe('launchAgentInNewTab paired web runtime', () => {
     expect(mocks.createTab).not.toHaveBeenCalled()
   })
 
+  it('keeps Trae isolated when a manual new tab uses a default-executable override', async () => {
+    store.settings.agentCmdOverrides = { trae: 'traecli' }
+    store.settings.agentDefaultArgs = { trae: '--yolo' }
+    const { launchAgentInNewTab } = await import('./launch-agent-in-new-tab')
+
+    const result = launchAgentInNewTab({ agent: 'trae', worktreeId: 'wt-1' })
+
+    expect(result?.surface.kind).toBe('host-published')
+    expect(mocks.createWebRuntimeSessionTerminal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        launchAgent: 'trae',
+        preparedAgentCommand: true,
+        command: "traecli --no-daemon '--yolo'",
+        launchConfig: expect.objectContaining({ agentCommand: "traecli --no-daemon '--yolo'" })
+      })
+    )
+    expect(mocks.createTab).not.toHaveBeenCalled()
+  })
+
   it('forwards prompt launch env and captured config to the host runtime', async () => {
     store.settings.agentDefaultArgs = { codex: '--model gpt-5 --reasoning-effort high' }
     store.settings.agentDefaultEnv = { codex: { CODEX_PROFILE: 'captured' } }

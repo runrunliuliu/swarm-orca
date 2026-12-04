@@ -7,6 +7,10 @@ import type { SleepingAgentLaunchConfig } from '../../shared/agent-session-resum
 import { isTuiAgentEnabled } from '../../shared/tui-agent-selection'
 import { buildAgentStartupPlan } from '../../shared/tui-agent-startup'
 import { resolveAgentStartupPlanInputs } from '../../shared/agent-startup-plan-inputs'
+import { withRequiredArgsOnDefaultLaunchLine } from '../../shared/tui-agent-launch-command'
+import { TUI_AGENT_CONFIG } from '../../shared/tui-agent-config'
+import { resolveStartupShell } from '../../shared/tui-agent-startup-shell'
+import { resolveLocalWindowsAgentStartupShell } from '../../shared/windows-terminal-shell'
 
 export class OrcaRuntimeWithResolveMobileSessionTerminalCommand extends OrcaRuntimeWithRunCreateMobileSessionTerminal {
   protected async resolveMobileSessionTerminalCommand(
@@ -30,12 +34,38 @@ export class OrcaRuntimeWithResolveMobileSessionTerminalCommand extends OrcaRunt
     launchAgent?: TuiAgent
   }> {
     if (opts.command || !opts.agent) {
+      const launchAgent = opts.launchAgent ?? opts.agent
+      let command = opts.command
+      let launchConfig = opts.launchConfig
+      // Prepared paired launches bypass the planner, including commands built by older clients.
+      if (command && launchAgent && TUI_AGENT_CONFIG[launchAgent].requiredArgs) {
+        const platform = this.getAgentLaunchPlatformForWorkspace(workspace)
+        const shell = resolveStartupShell(
+          platform,
+          resolveLocalWindowsAgentStartupShell({
+            platform,
+            isRemote: Boolean(workspace.connectionId),
+            terminalWindowsShell: this.store?.getSettings().terminalWindowsShell
+          })
+        )
+        const normalize = (value: string): string =>
+          withRequiredArgsOnDefaultLaunchLine({
+            agent: launchAgent,
+            command: value,
+            platform,
+            shell
+          })
+        command = normalize(command)
+        if (launchConfig?.agentCommand) {
+          launchConfig = { ...launchConfig, agentCommand: normalize(launchConfig.agentCommand) }
+        }
+      }
       return {
-        command: opts.command,
+        command,
         env: opts.env,
         envToDelete: opts.envToDelete,
-        launchConfig: opts.launchConfig,
-        launchAgent: opts.launchAgent,
+        launchConfig,
+        launchAgent,
         startupCommandDelivery: opts.startupCommandDelivery
       }
     }

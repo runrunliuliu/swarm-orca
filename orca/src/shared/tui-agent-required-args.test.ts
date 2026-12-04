@@ -68,10 +68,55 @@ describe('Trae launch line keeps its session identity local (#182)', () => {
     ])
   })
 
-  it('leaves an explicit command override untouched', () => {
+  it('keeps required arguments when an override still uses the default executable', () => {
     expect(
       launchTokens({ agent: 'trae', cmdOverrides: { trae: 'traecli' }, agentArgs: null })
-    ).toEqual(['traecli'])
+    ).toEqual(['traecli', '--no-daemon'])
+  })
+
+  it('does not duplicate required arguments supplied after a default-executable override', () => {
+    expect(
+      launchTokens({
+        agent: 'trae',
+        cmdOverrides: { trae: 'traecli' },
+        agentArgs: '--no-daemon --yolo'
+      })
+    ).toEqual(['traecli', '--no-daemon', '--yolo'])
+  })
+
+  it('preserves wrapper-owned arguments without injecting native CLI flags', () => {
+    expect(
+      launchTokens({
+        agent: 'trae',
+        cmdOverrides: { trae: 'sh -c \'exec traecli --no-daemon "$@"\' wrapper-dispatch' },
+        agentArgs: '--yolo'
+      })
+    ).toEqual(['sh', '-c', 'exec traecli --no-daemon "$@"', 'wrapper-dispatch', '--yolo'])
+  })
+
+  it('preserves opaque shell chains instead of injecting into a later command', () => {
+    const command = 'traecli --yolo && echo -- done'
+    expect(
+      withRequiredArgsOnDefaultLaunchLine({
+        agent: 'trae',
+        command,
+        platform: 'linux',
+        shell: 'posix'
+      })
+    ).toBe(command)
+    expect(
+      launchTokens({ agent: 'trae', cmdOverrides: { trae: command }, agentArgs: null })
+    ).toEqual(['traecli', '--yolo', '&&', 'echo', '--', 'done'])
+  })
+
+  it('does not count suffix arguments after an override option terminator as flags', () => {
+    expect(
+      launchTokens({
+        agent: 'trae',
+        cmdOverrides: { trae: 'traecli --' },
+        agentArgs: '--no-daemon --yolo'
+      })
+    ).toEqual(['traecli', '--no-daemon', '--', '--no-daemon', '--yolo'])
   })
 
   // Why the captured line matters: a cold restore can relaunch a command captured before this fix,
