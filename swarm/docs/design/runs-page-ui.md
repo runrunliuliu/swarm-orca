@@ -1,6 +1,7 @@
 # Design: Runs page as a Board-first surface
 
-**Status: proposal for review.** No renderer, RPC or runner change is implemented by this document,
+**Status: proposal for review**, tracked as [issue #192](https://github.com/runrunliuliu/swarm-orca/issues/192).
+No renderer, RPC or runner change is implemented by this document,
 and nothing here authorizes a launch, a deployment, a restart or a migration. It describes a target
 layout for the `Runs` view so the Board (the Peer Swarm message board) stops being the last thing a
 reader can reach. The minimum surface it replaces is specified in
