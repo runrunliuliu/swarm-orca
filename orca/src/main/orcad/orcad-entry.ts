@@ -127,6 +127,7 @@ async function startOrcadRuntime(
   // Why importable here: the singleton's module tree never reaches Electron, and orcad supplies
   // its persistence and endpoint paths explicitly below.
   const { agentHookServer } = await import('../agent-hooks/server')
+  const { installPaneLivenessProbe } = await import('../agent-hooks/pane-liveness-probe-install')
   const { isAgentStatusHooksEnabled } = await import('../agent-hooks/managed-agent-hook-controls')
   const { installHookStatusSessionTabsRepublish } =
     await import('../agent-hooks/hook-status-session-tabs-republish')
@@ -210,6 +211,9 @@ async function startOrcadRuntime(
     hookServer: agentHookServer,
     store: profileStore
   })
+  // Why a holder: the listener binds before the runtime exists, so the probe reads it late (#182).
+  let paneRuntime: InstanceType<typeof OrcaRuntimeService> | null = null
+  installPaneLivenessProbe({ getRuntime: () => paneRuntime, getStore: () => profileStore })
   if (isAgentStatusHooksEnabled(profileStore.getSettings())) {
     await agentHookServer.start({ env: 'production', userDataPath: runtimeUserDataPath })
   }
@@ -282,6 +286,7 @@ async function startOrcadRuntime(
   })
 
   recordRuntime(runtime)
+  paneRuntime = runtime
   const releaseStartup = successor ? fencePlannedRestartStartup(runtime) : undefined
   if (successor) {
     runtime.setOrchestrationDb(successor.db, { deferStartupEffects: true })

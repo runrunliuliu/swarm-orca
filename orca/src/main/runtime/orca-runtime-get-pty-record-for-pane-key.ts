@@ -54,6 +54,22 @@ export class OrcaRuntimeWithGetPtyRecordForPaneKey extends OrcaRuntimeWithPruneM
     return leafPty ?? newestMatch
   }
 
+  /**
+   * The identity of the live PTY that owns a pane, or null when none does.
+   *
+   * Read-only and side-effect free, unlike `getTerminalHandleForPaneKey`: the agent-hook ingest path
+   * asks this for every hook event and must not mint handles or schedule mailbox repoints.
+   */
+  getLivePaneAgentIdentity(
+    paneKey: string
+  ): { launchToken: string | null; worktreeId: string } | null {
+    const pty = this.getPtyRecordForPaneKey(paneKey)
+    if (!pty?.connected) {
+      return null
+    }
+    return { launchToken: pty.launchToken ?? null, worktreeId: pty.worktreeId }
+  }
+
   protected getPaneKeyForTerminalHandle(handle: string): string | null {
     const livePty = this.getLivePtyForHandle(handle)
     if (livePty?.pty.paneKey) {

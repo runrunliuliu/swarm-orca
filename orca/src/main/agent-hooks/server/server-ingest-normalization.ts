@@ -1,4 +1,9 @@
 import { buildSpoolHookBody, type SpoolRecord } from '../../../shared/agent-hook-spool'
+import {
+  judgeAgentHookPaneIdentity,
+  type AgentHookPaneLiveness
+} from '../../../shared/agent-hook-pane-identity'
+import { track } from '../../telemetry/client'
 import { normalizeHookPayload } from '../../../shared/agent-hook-listener'
 import { isAgentHookSource, type AgentHookSource } from '../../../shared/agent-hook-relay'
 import { isOpenCodeSharedServerPost } from '../../../shared/agent-hook-listener/opencode-session-registry'
@@ -57,6 +62,44 @@ export abstract class AgentHookServerIngestNormalization extends AgentHookServer
     }
   }
 
+  /**
+   * Drop an event whose claimed pane identity this runtime can prove wrong.
+   *
+   * The claim is the pane key plus the launch token minted into that pane's environment. A shared
+   * provider daemon replays the *first* pane's claim from every later session's hook children, so
+   * the write would land on another workspace's dead pane with nothing looking wrong (#182).
+   * Rejection is visible: one telemetry count and one log line per drop, never a silent no-op.
+   */
+  protected shouldRejectHookPaneIdentity(
+    event: { paneKey: string; launchToken?: string; worktreeId?: string },
+    source: string
+  ): boolean {
+    const probe = this.paneLivenessProbe
+    if (!probe) {
+      return false
+    }
+    let liveness: AgentHookPaneLiveness
+    try {
+      liveness = probe(this.resolvePaneKeyAlias(event.paneKey))
+    } catch (error) {
+      // Why: the probe reads live runtime state; a probe failure is doubt, and doubt must not
+      // retire a pane's status.
+      console.warn('[agent-hooks] pane liveness probe failed', error)
+      return false
+    }
+    const rejection = judgeAgentHookPaneIdentity({
+      liveness,
+      launchToken: event.launchToken,
+      worktreeId: event.worktreeId
+    })
+    if (!rejection) {
+      return false
+    }
+    track('agent_hook_identity_rejected', { reason: rejection })
+    console.warn(`[agent-hooks] dropped ${source} hook for ${event.paneKey}: ${rejection}`)
+    return true
+  }
+
   // Spool records are durable replay evidence, not a live observation.
   protected ingestSpoolRecord(record: SpoolRecord): void {
     if (!isAgentHookSource(record.source)) {
@@ -65,6 +108,9 @@ export abstract class AgentHookServerIngestNormalization extends AgentHookServer
     const body = this.normalizeHookBodyPaneKeyAlias(buildSpoolHookBody(record))
     const normalized = this.normalizeLocalHookPayload(record.source, body)
     if (!normalized.event) {
+      return
+    }
+    if (this.shouldRejectHookPaneIdentity(normalized.event, record.source)) {
       return
     }
     const replay = { ...normalized.event, isReplay: true as const }

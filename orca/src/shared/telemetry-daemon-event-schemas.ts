@@ -237,3 +237,12 @@ export const agentHookUnattributedSchema = z
 export const agentHookTransportBlockedSchema = z
   .object({ count: z.number().int().nonnegative() })
   .strict()
+
+// Why (#182): a hook whose claimed pane/token this runtime can prove wrong is dropped instead of
+// written onto another workspace's dead pane. Reason only: the pane key, worktree and token are
+// identity credentials, so nothing derived from them may cross the wire.
+export const agentHookIdentityRejectedSchema = z
+  .object({
+    reason: z.enum(['pane_absent', 'launch_token_mismatch', 'worktree_mismatch'])
+  })
+  .strict()

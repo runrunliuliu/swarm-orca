@@ -96,6 +96,13 @@ export abstract class AgentHookServerLifecycle extends AgentHookServerRuntimeEnv
         trackEmptyPaneKeyHook(hookBody)
         const aliasedBody = this.normalizeHookBodyPaneKeyAlias(hookBody)
         const normalized = this.normalizeLocalHookPayload(source, aliasedBody)
+        // Why before the disposition gate: an event this runtime cannot attribute must not consume
+        // a restart/retirement transition either, or a stale identity could revive a live pane's row.
+        if (normalized.event && this.shouldRejectHookPaneIdentity(normalized.event, source)) {
+          res.writeHead(204)
+          res.end()
+          return
+        }
         const statusDisposition = normalized.event
           ? this.getAgentStatusDisposition(normalized.event.paneKey, {
               source,

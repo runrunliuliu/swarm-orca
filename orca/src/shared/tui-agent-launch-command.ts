@@ -21,6 +21,37 @@ export type ResolvedAgentLaunchCommand =
     }
   | { ok: false; error: string }
 
+/** Add the config's mandatory args to a default launch line, once. */
+function withRequiredLaunchArgs(
+  agent: TuiAgent,
+  command: string,
+  shell: AgentStartupShell,
+  agentArgs: string | null | undefined
+): string {
+  const required = TUI_AGENT_CONFIG[agent].requiredArgs?.trim()
+  if (!required) {
+    return command
+  }
+  const requiredTokens = tokenizeStartupCommand(required, shell)
+  const commandTokens = tokenizeStartupCommand(command, shell)
+  const argTokens = agentArgs?.trim() ? tokenizeStartupCommand(agentArgs.trim(), shell) : null
+  if (!commandTokens.ok || !requiredTokens.ok || requiredTokens.tokens.length === 0) {
+    return command
+  }
+  const present = new Set(commandTokens.tokens)
+  if (argTokens?.ok) {
+    for (const token of argTokens.tokens) {
+      present.add(token)
+    }
+  }
+  // Why: a resumed/captured launch line may already carry the flag; repeating a bool flag would
+  // make the "already has it" case visible in argv for a reason nobody can act on.
+  if (requiredTokens.tokens.every((token) => present.has(token))) {
+    return command
+  }
+  return `${command} ${required}`
+}
+
 export function resolveAgentLaunchCommand(args: {
   agent: TuiAgent
   cmdOverrides: Partial<Record<TuiAgent, string>>
@@ -32,11 +63,16 @@ export function resolveAgentLaunchCommand(args: {
   isRemote?: boolean
 }): ResolvedAgentLaunchCommand {
   const override = args.cmdOverrides[args.agent]
-  const command =
+  const baseCommand =
     override ||
     getTuiAgentLaunchCommand(TUI_AGENT_CONFIG[args.agent], args.platform, {
       isRemote: args.isRemote
     })
+  // Why not for an override: an override is the user's own launch line (often a wrapper that does
+  // not accept Orca's flags), and `launchCmd` is replaced by it too rather than merged.
+  const command = override
+    ? baseCommand
+    : withRequiredLaunchArgs(args.agent, baseCommand, args.shell, args.agentArgs)
   const suffix = planAgentCliArgsSuffix(args.agentArgs, args.shell)
   if (!suffix.ok) {
     return suffix

@@ -20,6 +20,7 @@ import { toAgentStatusIpcPayload } from './server-status-identity'
 import { AgentHookServerState } from './server-state'
 import { serializeAgentStatusSubject } from '../../../shared/agent-status-subject'
 import { structuredStatusLegacyEvent } from './server-structured-status-row'
+import type { AgentHookPaneLivenessProbe } from '../../../shared/agent-hook-pane-identity'
 
 // Why: the listing counter starts at 1, so an unassigned row must sort last — never above every ordered row.
 const UNORDERED_STATUS_ROW = Number.MAX_SAFE_INTEGER
@@ -91,6 +92,11 @@ export abstract class AgentHookServerListeners extends AgentHookServerState {
     listener: ((report: HookTransportInterferenceReport) => void) | null
   ): void {
     this.onTransportInterference = listener
+  }
+
+  /** Install this runtime's live-pane knowledge, so a hook that names a pane it cannot own is rejected. */
+  setPaneLivenessProbe(probe: AgentHookPaneLivenessProbe | null): void {
+    this.paneLivenessProbe = probe
   }
 
   setListener(listener: ((payload: EnrichedAgentHookEventPayload) => void) | null): void {
