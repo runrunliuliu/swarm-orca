@@ -27,3 +27,6 @@ export const CLOSED_AGENT_STATUS_TAB_IDS_MAX = 1024
 export const CLOSED_AGENT_STATUS_PANE_KEYS_MAX = 1024
 export const PANE_KEY_ALIASES_MAX = 1024
 export const RETIRED_PANE_FENCES_MAX = 1024
+// Why: the unconfirmed-row warning is per pane and only needs to stay quiet, so keep it as bounded
+// as the caches it sits beside rather than one string per pane for the process lifetime.
+export const UNCONFIRMED_PANE_IDENTITY_WARN_MAX = 256

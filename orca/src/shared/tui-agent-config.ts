@@ -98,6 +98,11 @@ const TUI_AGENT_CONFIG_SOURCE: Record<TuiAgent, TuiAgentConfigSource> = {
     // `exec`s that path makes the kernel report `traex` as comm — expecting only `traecli`
     // refused delivery to a healthy Trae session (#82).
     expectedProcessAliases: ['traex'],
+    // Why: Trae 0.219 auto-starts a shared `app-server` daemon inside the first pane that asks for
+    // one, freezing that pane's `ORCA_*` identity for every later session's hook children — status
+    // then lands on another workspace's dead pane (#182). The supervised worker path already refuses
+    // the shared daemon; do the same for every pane Orca launches.
+    requiredArgs: '--no-daemon',
     // Why: only fresh launches opt into Trae pre-trust at the spawn boundary; reattaches and restores ask.
     preflightTrust: 'trae',
     // Why: `traecli [prompt]` takes the task as a positional argv, same as Claude/Codex.

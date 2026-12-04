@@ -25,6 +25,11 @@ export type TuiAgentConfig = {
   /** Detection runtimes where this launch mode is not available as a detected agent. */
   detectUnsupportedRuntimes?: readonly TuiAgentDetectionRuntime[]
   launchCmd: string
+  /**
+   * Arguments every Orca launch of this agent must carry, appended to the default launch line.
+   * A user command override replaces the whole line and is not extended, matching `launchCmd`.
+   */
+  requiredArgs?: string
   /** Platform-specific launch command when the public binary name differs. */
   launchCmdByPlatform?: Partial<Record<NodeJS.Platform, string>>
   expectedProcess: string

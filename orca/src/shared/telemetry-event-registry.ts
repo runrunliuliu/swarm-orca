@@ -14,6 +14,8 @@ import {
   agentHookInstallFailedSchema,
   agentHookTransportBlockedSchema,
   agentHookUnattributedSchema,
+  agentHookIdentityRejectedSchema,
+  agentHookIdentityUnconfirmedSchema,
   codexTrustGrantSchema,
   daemonAdoptedSchema,
   daemonAuditEligibilitySchema,
@@ -123,6 +125,8 @@ export const eventSchemas = {
   agent_error: agentErrorSchema,
   agent_hook_install_failed: agentHookInstallFailedSchema,
   agent_hook_unattributed: agentHookUnattributedSchema,
+  agent_hook_identity_rejected: agentHookIdentityRejectedSchema,
+  agent_hook_identity_unconfirmed: agentHookIdentityUnconfirmedSchema,
   agent_hook_transport_blocked: agentHookTransportBlockedSchema,
 
   daemon_start_failed: daemonStartFailedSchema,

@@ -5,7 +5,10 @@ import {
 } from './agent-session-resume'
 import type { SessionOptionValue } from './native-chat-session-options'
 import { buildSleepingAgentLaunchConfig } from './sleeping-agent-launch-config'
-import { resolveAgentLaunchCommand } from './tui-agent-launch-command'
+import {
+  resolveAgentLaunchCommand,
+  withRequiredArgsOnDefaultLaunchLine
+} from './tui-agent-launch-command'
 import type { AgentStartupPlan } from './tui-agent-startup'
 import { resolveStartupShell, type AgentStartupShell } from './tui-agent-startup-shell'
 import { TUI_AGENT_CONFIG } from './tui-agent-config'
@@ -33,11 +36,21 @@ export function buildAgentResumeStartupPlan(args: {
   }
   const shell = resolveStartupShell(args.platform, args.shell)
   const resolvedAgentCommand = args.agentCommand?.trim()
-  const baseCommand = resolvedAgentCommand
+  // Why here too: a captured command bypasses resolveAgentLaunchCommand, so an older captured
+  // `traecli --yolo` would relaunch without the flag that keeps the shared daemon out (#182).
+  const capturedCommand = resolvedAgentCommand
+    ? withRequiredArgsOnDefaultLaunchLine({
+        agent: args.agent,
+        command: resolvedAgentCommand,
+        platform: args.platform,
+        shell
+      })
+    : null
+  const baseCommand = capturedCommand
     ? ({
         ok: true,
-        command: resolvedAgentCommand,
-        commandWithoutSessionOptions: resolvedAgentCommand,
+        command: capturedCommand,
+        commandWithoutSessionOptions: capturedCommand,
         appliedSessionOptions: {}
       } as const)
     : resolveAgentLaunchCommand({

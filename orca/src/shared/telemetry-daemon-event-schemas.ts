@@ -237,3 +237,18 @@ export const agentHookUnattributedSchema = z
 export const agentHookTransportBlockedSchema = z
   .object({ count: z.number().int().nonnegative() })
   .strict()
+
+// Why (#182): a hook whose claimed pane/token this runtime can prove wrong is dropped instead of
+// written onto another workspace's dead pane. Reason only: the pane key, worktree and token are
+// identity credentials, so nothing derived from them may cross the wire.
+export const agentHookIdentityRejectedSchema = z
+  .object({
+    reason: z.enum(['pane_absent', 'launch_token_mismatch', 'worktree_mismatch'])
+  })
+  .strict()
+
+// Why (#182): a row accepted for a pane that has a session tab but no live PTY. The pane may simply
+// not be reattached yet, so this is a count, not a claim; reason only, never the pane identity.
+export const agentHookIdentityUnconfirmedSchema = z
+  .object({ reason: z.enum(['tab_without_live_pty']) })
+  .strict()

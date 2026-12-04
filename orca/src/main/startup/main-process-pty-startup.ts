@@ -22,6 +22,7 @@ import {
   isAgentStatusHooksEnabledForAgent
 } from '../agent-hooks/managed-agent-hook-controls'
 import { agentHookServer } from '../agent-hooks/server'
+import { installPaneLivenessProbe } from '../agent-hooks/pane-liveness-probe-install'
 import {
   indexPersistedPaneKeyPtyIds,
   isLocalExecutionHost,
@@ -168,6 +169,13 @@ export function startTerminalRuntimeStartupServices(): WindowsDesktopStartupServ
         return
       }
       logStartupMilestone('startup-service-start', { service: 'agent-hook-server' })
+      // Why (#182): a shared provider daemon replays another pane's identity, so ingest must be able
+      // to answer "does this pane belong to this Orca at all". Read through `state` so a runtime that
+      // comes up after this service still answers; absent runtime/store means unknown, never absent.
+      installPaneLivenessProbe({
+        getRuntime: () => state.runtime,
+        getStore: () => state.store
+      })
       // Why (#11217): the hook listener fails open on every request error, so an IDS resetting
       // loopback POSTs mid-body stops agent status for every runtime with no symptom but staleness.
       // Log + telemetry (the daemon_start_failed pattern) so it is diagnosable without a packet capture.
