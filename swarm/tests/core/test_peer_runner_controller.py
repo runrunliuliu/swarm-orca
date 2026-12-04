@@ -39,6 +39,7 @@ class FakeNative:
         self.members = members
         self.run_creates = 0
         self.worker_starts = []
+        self.worker_worktrees = []
         self.stops = []
         self.releases = []
         self.retires = []
@@ -52,6 +53,8 @@ class FakeNative:
         self.release_receipt = None
         self.release_refusal = None
         self.retire_refusal = None
+        self.close_refusal = None
+        self.closed_runs = set()
 
     def grant_show(self, grant):
         return {"state": {"valid": True},
@@ -75,6 +78,7 @@ class FakeNative:
         if member in self.start_unknown:
             raise NativeOutcomeUnknown("peer_native_outcome_unknown", member=member)
         self.worker_starts.append(member)
+        self.worker_worktrees.append(worktree)
         self.events.append("start:" + member)
         return {"runId": run, "taskId": "t-" + member, "dispatchId": "d-" + member,
                 "state": "ready"}
@@ -111,9 +115,16 @@ class FakeNative:
         return {"changed": True}
 
     def board_close(self, run):
+        if self.close_refusal is not None:
+            raise self.close_refusal
         self.closes.append(run)
         self.events.append("close")
-        return {"changed": True}
+        # The server answers `changed: false` on a repeat; the fake does the same so a test can tell
+        # "closed again" from "already closed".
+        receipt = {"changed": run not in self.closed_runs, "revision": 1,
+                   "closedAt": "2026-01-01T00:00:00+00:00"}
+        self.closed_runs.add(run)
+        return receipt
 
 
 class ControllerTest(unittest.TestCase):
@@ -208,6 +219,17 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(len(native.releases), 2)
         self.assertEqual(native.retires, [("run-1", 1)])
 
+    def test_dispatch_addresses_the_worktree_by_its_selector(self):
+        # A plain path is `selector_ambiguous` whenever more than one registration scans the
+        # baseline repo's `.git`; the assignment's `path:` selector is the addressable form.
+        native = FakeNative(board=True)
+        controller = self.controller(self.build(board=True), native)
+        self.release_intent()
+        controller.run()
+        self.assertEqual(native.worker_worktrees,
+                         ["path:" + str(self.work / "wt-peer-00"),
+                          "path:" + str(self.work / "wt-peer-01")])
+
     def test_a_restart_adopts_the_run_and_does_not_dispatch_twice(self):
         native = FakeNative(board=True)
         assignment = self.build(board=True)
@@ -275,6 +297,66 @@ class ControllerTest(unittest.TestCase):
         self.assertTrue(revoke_positions and stop_positions)
         self.assertLess(revoke_positions[0], stop_positions[0])
         self.assertIn("close", native.events)
+
+    def test_a_normal_completion_closes_the_board_before_retiring(self):
+        # Round 16 of the #143 acceptance: both members finished and were released, the Run was
+        # retired, and `board-inspect` still reported `closedAt: null` because only a trial stop
+        # closed the Board. The whole-Run fence belongs to every finished Run, not just a stopped one.
+        native = FakeNative(board=True)
+        controller = self.controller(self.build(board=True), native)
+        self.release_intent()
+        result = controller.run()
+        self.assertEqual(result["phase"], "released")
+        self.assertEqual(native.closes, ["run-1"])
+        self.assertLess(native.events.index("close"), native.events.index("retire"))
+        records = AppendLog(self.slot_dir / "controller.jsonl").read()
+        closed = [record for record in records if record["event"] == "board_closed"]
+        self.assertEqual(len(closed), 1)
+        self.assertIs(closed[0]["details"]["closed"]["changed"], True)
+
+    def test_the_stop_path_close_is_not_repeated_at_release(self):
+        native = FakeNative(board=True)
+        controller = self.controller(self.build(board=True), native)
+        stop = self.state / "stop.v1.json"
+        stop.parent.mkdir(mode=0o700, exist_ok=True)
+        stop.write_text(json.dumps({"reason": "operator",
+                                    "requestedAt": self.clock.now.isoformat()}),
+                        encoding="utf-8")
+        self.release_intent()
+        controller.run()
+        # One close, already made by the stop path; the release path reads `boardClosed` and skips.
+        self.assertEqual(native.closes, ["run-1"])
+
+    def test_a_board_that_cannot_be_closed_still_releases_and_retires(self):
+        native = FakeNative(board=True)
+        native.close_refusal = NativeRefusal("board_owner_required")
+        controller = self.controller(self.build(board=True), native)
+        self.release_intent()
+        result = controller.run()
+        self.assertEqual(result["phase"], "released")
+        self.assertEqual(len(native.releases), 2)
+        self.assertEqual(native.retires, [("run-1", 1)])
+        records = AppendLog(self.slot_dir / "controller.jsonl").read()
+        events = [record["event"] for record in records]
+        self.assertIn("board_fence_failed", events)
+        self.assertNotIn("board_closed", events)
+
+    def test_a_board_disabled_run_never_calls_close(self):
+        # Board OFF means one Run per peer, so the single-member plan is the valid shape here.
+        native = FakeNative(board=False, members=1)
+        controller = self.controller(self.build(board=False, members=1), native)
+        self.release_intent()
+        controller.run()
+        self.assertEqual(native.closes, [])
+
+    def test_a_retained_release_does_not_close_the_board(self):
+        native = FakeNative(board=True)
+        native.release_receipt = {"state": "retained", "reason": "user_requested"}
+        controller = self.controller(self.build(board=True), native)
+        self.release_intent()
+        controller.run()
+        # The trial is unresolved, so the fence is not final: no close while a resource is retained.
+        self.assertEqual(native.closes, [])
 
     def test_a_retained_release_blocks_retirement(self):
         native = FakeNative(board=True)

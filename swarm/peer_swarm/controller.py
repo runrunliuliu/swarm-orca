@@ -302,8 +302,12 @@ class Controller:
             if member_id in facts["members"]:
                 continue
             try:
+                # Dispatch on the assignment's selector, not the bare path: a peer trial's worktrees
+                # are worktrees of the baseline repo, so several registrations scan the same path and
+                # a plain path is `selector_ambiguous` while `path:` resolves to the owning worktree.
                 result = self.native.worker_start(
-                    prompt=prompt, worktree=member["worktree"], agent=agent,
+                    prompt=prompt, worktree=member.get("selector") or member["worktree"],
+                    agent=agent,
                     run=run["runId"], member=member_id,
                     title="%s/%s" % (self.plan["trialId"], member_id))
             except NativeOutcomeUnknown as unknown:
@@ -428,11 +432,7 @@ class Controller:
                 continue
             if stop is not None and board and not facts.get("boardClosed"):
                 # The whole-Run fence: one close at trial stop, after every member was revoked.
-                try:
-                    closed = self.native.board_close(run["runId"])
-                    self._record("board_closed", closed=closed)
-                except Refusal as refusal:
-                    self._record("board_fence_failed", scope="run", code=refusal.code)
+                self._close_board(run["runId"])
             if release:
                 self._release(grant, run)
                 return
@@ -537,6 +537,12 @@ class Controller:
         if generation is None:
             shown = self.native.run_show(run["runId"])
             generation = (shown.get("run") or {}).get("consumer_generation")
+        if self.plan["board"]["enabled"] and not facts.get("boardClosed"):
+            # Close before retiring, not only on a trial stop: a normally finished Run is retired too,
+            # and a Board left open on a retired Run reports `closedAt: null` for evidence that can
+            # never be written again. Close is one-way and idempotent, so a stop-path close above is
+            # simply not repeated here.
+            self._close_board(run["runId"])
         try:
             self.native.run_retire_strict(run=run["runId"], generation=generation,
                                           decision="peer-trial-released")
@@ -545,6 +551,21 @@ class Controller:
             return self._record("quiescent", phase="unresolved")
         self._record("run_retired", runId=run["runId"], generation=generation)
         self._record("quiescent", phase="released")
+
+    def _close_board(self, run_id):
+        """The whole-Run Board fence. Idempotent on the server: a repeat answers `changed: false`.
+
+        A refusal is recorded as a gap and does not stop the release: the member revocations already
+        removed access, and a Run that cannot be retired is a worse claim than a Board whose close is
+        unproven.
+        """
+        try:
+            closed = self.native.board_close(run_id)
+        except Refusal as refusal:
+            self._record("board_fence_failed", scope="run", code=refusal.code)
+            return False
+        self._record("board_closed", closed=closed)
+        return True
 
     def _finish(self, phase):
         facts = self.facts()

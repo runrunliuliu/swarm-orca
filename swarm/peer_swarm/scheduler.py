@@ -471,11 +471,14 @@ class Scheduler:
             lambda: self.supervisor.reclaim(slot["slotId"], terminal=terminal),
             self.capture_timeout)
         if gap is not None or reclaim is None:
-            self.gaps.append(dict(gap or {"code": "controller_reclaim_failed"},
-                                  slotId=slot["slotId"]))
+            gap = dict(gap or {"code": "controller_reclaim_failed"})
+            self.gaps.append(dict(gap, slotId=slot["slotId"]))
+            # Name the native verdict: a generic "unproven" hides whether the terminal was live,
+            # unverifiable or never addressed, and the loop below retries on that same answer.
             journal.append(state="running", event="release_incomplete",
                            details={"slotId": slot["slotId"],
-                                    "reason": "controller_reclaim_unproven"})
+                                    "reason": gap.get("code") or "controller_reclaim_unproven",
+                                    "detail": gap.get("detail") or gap.get("verdict")})
             return
         journal.append(state="running", event=CONTROLLER_RECLAIMED,
                        details={"reservationId": slot["slotId"], "evidence": reclaim})
