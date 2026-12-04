@@ -298,6 +298,28 @@ export type PeerComposeOptionsResult = {
   gaps: PeerComposeGap[]
 }
 
+/** A saved draft as the composer lists it: enough to pick one, never the whole document. */
+export type PeerComposeDraftSummary = {
+  draftId: string
+  revision: number
+  repoId: string
+  presetId: string
+  /** A short, non-secret excerpt so a human can recognise the task; no hash here. */
+  promptExcerpt: string
+  taskSha256: string
+  updatedAt: string
+}
+
+export type PeerComposeDraftListResult = {
+  schemaVersion: typeof PEER_TRIAL_SCHEMA_VERSION
+  drafts: PeerComposeDraftSummary[]
+}
+
+export type PeerComposeDraftReadResult = {
+  schemaVersion: typeof PEER_TRIAL_SCHEMA_VERSION
+  draft: PeerComposeDraft
+}
+
 export type PeerComposeDraftResult = {
   schemaVersion: typeof PEER_TRIAL_SCHEMA_VERSION
   draft: PeerComposeDraft

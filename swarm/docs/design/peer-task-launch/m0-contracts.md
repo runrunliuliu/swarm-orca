@@ -61,6 +61,8 @@ peer_review_tokens      token PK, draft_id, revision, snapshot_sha256, expires_a
 | 方法 | 输入 | 语义 |
 | --- | --- | --- |
 | `orchestration.peerComposeOptions` | 无 | 主机 policy 摘要（不含凭据/记录内容）、能力矩阵、缺项 gaps |
+| `orchestration.peerDraftList` | 无 | 主机持有的草稿摘要（id、revision、repo/preset、任务摘要、updatedAt）；重开窗口后据此继续 |
+| `orchestration.peerDraftRead` | `draftId` | 读取草稿正文与当前 revision；不存在的 id 以 `peer_compose_draft_not_found` 拒绝 |
 | `orchestration.peerDraftSave` | `draftId\|null`, `expectedRevision\|null`, `draft` | 创建/交换保存，返回新 revision |
 | `orchestration.peerDraftReview` | `draftId`, `revision` | 只读解析；返回 `reviewed`（含 token）或 `blocked`（含 gaps + 请求摘要）。不建目录/终端/Run，不 mint |
 | `orchestration.peerComposeConfirm` | `draftId`, `revision`, `reviewToken`, `operationId` | 幂等；先落操作再解析比对，再调既有 `peerLaunch` |
@@ -180,6 +182,12 @@ peer_review_tokens      token PK, draft_id, revision, snapshot_sha256, expires_a
 - 真机 host policy 与 scaffold 策略由部署提供；本仓库只有合成 fixture。
 - 四屏 UI 的数据层（compose client + hook）已实现并单测；创建页交互与 Settings 的完整视觉/
   无障碍检查仍需在可用依赖树上跑 UI 检查，本记录不把它当验收。
+- 草稿可重新打开：composer 打开时经 `peerDraftList` 列出主机草稿，选择后经 `peerDraftRead` 回填
+  draftId/revision/字段；Settings 导入成功后设置**绑定 runtime target** 的一次性交接
+  （`{targetKey, draftId, revision}`）并以 `initialLaunchMode: 'peer'` 打开 composer，composer 消费后
+  仍从主机回读正文。切 host 时交接被丢弃，迟到响应也按 generation 丢弃。
+- 入口门禁抽成纯函数 `peerGatePrimaryDisabled`（`peer-compose-gate.ts`）：无 review 时可点（发起审阅）、
+  有 review 时交给确认面板、blocker/忙碌时禁用；modal 直接使用该函数，并有 modal 级回归测试。
 - 旧 profile 的显式导入已实现为“生成草稿”的显式动作（`peer-compose-legacy-import.ts` + Settings 按钮）：
   只带任务意图（文本、人数/Board/时长/提交上限）；repo 必须已在主机 policy 批准，旧绝对路径不提升；
   base ref 由主机重新解析，旧 baseSha/scaffoldSha 不复制；旧 grant/workingDir/archiveDir 不采用；

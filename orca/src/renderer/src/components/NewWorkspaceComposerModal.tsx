@@ -36,6 +36,7 @@ import {
 } from '@/lib/swarm-launch-prompt'
 import { resolveSwarmLaunchAuthorizationTerms } from '../../../shared/swarm-launch-terms'
 import { usePeerCompose } from '@/hooks/use-peer-compose'
+import { peerGatePrimaryDisabled } from '@/lib/peer-compose-gate'
 
 // Why: match App-level AddRepoDialog loading — the add flow is off the hot
 // path for the composer, so keep its clone/SSH machinery out of the entry render.
@@ -61,6 +62,8 @@ type ComposerModalData = {
   telemetrySource?: WorkspaceCreateTelemetrySource
   contextualTourSource?: string
   setupGuideTourRequestId?: string
+  /** Why: Settings opens the composer on a specific task-level path (an imported Peer draft). */
+  initialLaunchMode?: NewWorkspaceLaunchMode
 }
 
 export default function NewWorkspaceComposerModal(): React.JSX.Element | null {
@@ -223,7 +226,9 @@ function QuickTabBody({
 
   // Why local state, not a setting: the start mode belongs to this one workspace,
   // and a stale global "always swarm" would silently change every later create.
-  const [launchMode, setLaunchMode] = useState<NewWorkspaceLaunchMode>('single')
+  const [launchMode, setLaunchMode] = useState<NewWorkspaceLaunchMode>(
+    modalData.initialLaunchMode ?? 'single'
+  )
   const [maxWorkers, setMaxWorkers] = useState<string>(String(DEFAULT_SWARM_MAX_WORKERS))
   const parsedMaxWorkers = parseSwarmMaxWorkers(maxWorkers)
   const launchModeForCreate: NewWorkspaceLaunchMode = isFolderWorkspaceTarget
@@ -238,10 +243,9 @@ function QuickTabBody({
   // worktree, so a missing workspace name or project says nothing about whether it can launch.
   const createDisabled =
     launchModeForCreate === 'peer'
-      ? peerLaunch.blockers.length > 0 ||
-        peerLaunch.composition === null ||
-        peerLaunch.reviewing ||
-        peerLaunch.confirming
+      ? // The gate is one rule in `peerGatePrimaryDisabled`: no review yet means "ask for one", a
+        // review means the confirm panel owns the action, and blockers/busy states stay disabled.
+        peerGatePrimaryDisabled(peerLaunch)
       : composerCreateDisabled ||
         launchModeBlocksCreate(launchModeForCreate, maxWorkers, quickAgent !== null)
   // Why the same resolver the launch uses: the confirm surface must show what will be sent, not
@@ -252,6 +256,9 @@ function QuickTabBody({
     if (launchModeForCreate === 'peer') {
       // Why two steps: a Peer launch starts processes on the execution host, so the confirm surface
       // shows the resolved trial and the authorization it carries before the adapter is called.
+      if (peerLaunch.review !== null) {
+        return
+      }
       void peerLaunch.beginConfirm()
       return
     }

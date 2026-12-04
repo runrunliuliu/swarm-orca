@@ -1,12 +1,17 @@
 import type React from 'react'
-import { useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Button } from '../ui/button'
 import { Label } from '../ui/label'
 import { Textarea } from '../ui/textarea'
 import { translate } from '@/i18n/i18n'
 import { useAppStore } from '@/store'
 import { getActiveRuntimeTarget } from '@/runtime/runtime-client-target'
-import { loadPeerComposeOptions, savePeerComposeDraft } from '@/lib/peer-compose-client'
+import {
+  loadPeerComposeOptions,
+  runtimeTargetKey,
+  savePeerComposeDraft,
+  setPeerComposeDraftHandoff
+} from '@/lib/peer-compose-client'
 import { draftFromLegacyLaunchProfile } from '@/lib/peer-compose-legacy-import'
 import type { PeerComposeGap, PeerComposeOptionsResult } from '../../../../shared/peer-compose'
 import { parsePeerLaunchProfile } from '../../../../shared/peer-trial-launch-profile'
@@ -36,7 +41,14 @@ export function PeerLaunchProfileSetting({
   const [draft, setDraft] = useState(value)
   const [lastSaved, setLastSaved] = useState(value)
   const settings = useAppStore((state) => state.settings)
-  const target = getActiveRuntimeTarget(settings)
+  const openModal = useAppStore((state) => state.openModal)
+  // Why memoized: `getActiveRuntimeTarget` builds a fresh object. Without this, `checkHost` would
+  // change identity every render and its effect would loop, re-reading the host forever.
+  const target = useMemo(() => getActiveRuntimeTarget(settings), [settings])
+  // Why a ref as well as the memo: an import can finish after the user switched hosts, and the
+  // handoff must then be dropped rather than point at the previous host's database.
+  const targetRef = useRef(target)
+  targetRef.current = target
   const [host, setHost] = useState<PeerComposeOptionsResult | null>(null)
   const [hostGap, setHostGap] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
@@ -44,24 +56,28 @@ export function PeerLaunchProfileSetting({
   const [importGaps, setImportGaps] = useState<PeerComposeGap[]>([])
   const [importNotes, setImportNotes] = useState<string[]>([])
 
-  useEffect(() => {
-    let cancelled = false
-    void loadPeerComposeOptions({ target }).then((result) => {
-      if (cancelled) {
-        return
-      }
-      if (result.state === 'loaded') {
-        setHost(result.options)
-        setHostGap(result.gaps[0]?.message ?? null)
-        return
-      }
-      setHost(null)
-      setHostGap(result.gaps[0]?.message ?? null)
-    })
-    return () => {
-      cancelled = true
+  // A generation guard, because "check again" can race a slow first answer: a stale host summary
+  // must not replace a newer one the user just asked for.
+  const hostGeneration = useRef(0)
+  const checkHost = useCallback(async (): Promise<void> => {
+    const generation = hostGeneration.current + 1
+    hostGeneration.current = generation
+    const result = await loadPeerComposeOptions({ target })
+    if (hostGeneration.current !== generation) {
+      return
     }
+    if (result.state === 'loaded') {
+      setHost(result.options)
+      setHostGap(result.gaps[0]?.message ?? null)
+      return
+    }
+    setHost(null)
+    setHostGap(result.gaps[0]?.message ?? null)
   }, [target])
+
+  useEffect(() => {
+    void checkHost()
+  }, [checkHost])
 
   if (value !== lastSaved) {
     setLastSaved(value)
@@ -102,7 +118,7 @@ export function PeerLaunchProfileSetting({
   const hostPolicy = host?.policy ?? null
 
   const importLegacy = async (): Promise<void> => {
-    if (!parsedProfile || !hostPolicy) {
+    if (!parsedProfile || !hostPolicy || !openModal) {
       return
     }
     setImporting(true)
@@ -122,13 +138,36 @@ export function PeerLaunchProfileSetting({
         expectedRevision: null,
         draft: result.draft
       })
+      if (runtimeTargetKey(targetRef.current) !== runtimeTargetKey(target)) {
+        // The import belongs to the host that was selected when it started. Do not hand the user a
+        // pointer into another host's draft table, and do not pretend it opened.
+        setImportMessage(
+          translate(
+            'components.settings.peerLaunchProfile.importHostChanged',
+            'Imported as draft {{draftId}} on the host that was selected then (revision {{revision}}). The execution host changed, so it was not opened here; switch back to find it in that host\'s saved drafts.',
+            { draftId: saved.draft.draftId, revision: saved.draft.revision }
+          )
+        )
+        return
+      }
+      // Hand the draft to the composer on this same host: writing a row nobody can reopen would
+      // not be an import. The composer reads it back through `peerDraftRead`, so what it shows is
+      // the host's copy, not this screen's.
+      setPeerComposeDraftHandoff({
+        target,
+        draftId: saved.draft.draftId,
+        revision: saved.draft.revision
+      })
       setImportMessage(
         translate(
           'components.settings.peerLaunchProfile.imported',
-          'Imported as draft {{draftId}} (revision {{revision}}). Review it in the Peer composer before anything can start.',
+          'Imported as draft {{draftId}} (revision {{revision}}); the composer was opened on it. Review it before anything can start.',
           { draftId: saved.draft.draftId, revision: saved.draft.revision }
         )
       )
+      // Why the launch mode is passed: opening the plain composer leaves it on single-agent, where
+      // the imported draft is not visible at all — that would make the handoff unreachable.
+      openModal('new-workspace-composer', { initialLaunchMode: 'peer' })
     } catch (error) {
       // A failed import is visible; an old document never becomes a hidden automatic launch.
       setImportGaps([
@@ -180,6 +219,9 @@ export function PeerLaunchProfileSetting({
             'Deployment owns this file; it is shown here so a blocked task can name what is missing. A task cannot supply it.'
           )}
         </p>
+        <Button type="button" size="sm" variant="outline" onClick={() => void checkHost()}>
+          {translate('components.settings.peerLaunchProfile.hostRecheck', 'Check again')}
+        </Button>
       </div>
 
       <Label htmlFor={inputId}>

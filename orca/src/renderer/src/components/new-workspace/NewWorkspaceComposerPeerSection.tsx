@@ -25,6 +25,7 @@ export function NewWorkspaceComposerPeerSection({
 }): React.JSX.Element {
   const review = peer.review
   const [copied, setCopied] = React.useState(false)
+  const [draftToOpen, setDraftToOpen] = React.useState('')
   const hostGaps = peer.gaps
 
   const copyRequest = React.useCallback(() => {
@@ -60,6 +61,40 @@ export function NewWorkspaceComposerPeerSection({
                 : translate('components.new.workspace.peer.draftNew', 'New draft')}
         </span>
       </div>
+
+      {peer.status === 'ready' && peer.savedDrafts.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5" data-peer-saved-drafts>
+          <label className="text-xs text-muted-foreground">
+            {translate('components.new.workspace.peer.savedDrafts', 'Saved drafts on this host')}
+            <select
+              aria-label={translate(
+                'components.new.workspace.peer.savedDrafts',
+                'Saved drafts on this host'
+              )}
+              value={draftToOpen}
+              onChange={(event) => setDraftToOpen(event.target.value)}
+              className="ml-1 h-6 max-w-[16rem] rounded-md border border-border/60 bg-transparent px-1 text-[11.5px]"
+            >
+              <option value="">
+                {translate('components.new.workspace.peer.savedDraftsPick', 'Choose a draft…')}
+              </option>
+              {peer.savedDrafts.map((draft) => (
+                <option key={draft.draftId} value={draft.draftId}>
+                  {draft.promptExcerpt || draft.draftId} · r{draft.revision}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            className="h-6 rounded-md border border-border/60 px-1.5 text-[11.5px] hover:bg-muted/40 disabled:opacity-50"
+            disabled={draftToOpen === ''}
+            onClick={() => void peer.openSavedDraft(draftToOpen)}
+          >
+            {translate('components.new.workspace.peer.openDraft', 'Open')}
+          </button>
+        </div>
+      ) : null}
 
       {peer.status !== 'ready' ? (
         <div className="space-y-1 rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5">

@@ -11,11 +11,15 @@ import type {
 } from '../../../shared/peer-compose'
 import {
   confirmPeerCompose,
+  listPeerComposeDrafts,
   loadPeerComposeOptions,
   peerComposeOperationId,
+  readPeerComposeDraft,
+  runtimeTargetKey,
   readPeerComposeOperation,
   reviewPeerComposeDraft,
-  savePeerComposeDraft
+  savePeerComposeDraft,
+  takePeerComposeDraftHandoff
 } from '@/lib/peer-compose-client'
 
 /**
@@ -55,6 +59,10 @@ export type PeerComposeHook = {
   reviewGaps: PeerComposeGap[]
   /** What a blocked review lets a human copy to request approval; never an approval itself. */
   requestSummary: string | null
+  /** Drafts saved on this execution host, so an import or a restart can be reopened. */
+  savedDrafts: PeerComposeDraftSummary[]
+  /** Open one of `savedDrafts` by id; a foreign id resolves against the host, not a local cache. */
+  openSavedDraft: (draftId: string) => Promise<void>
   draftState: PeerComposeDraftState
   draftId: string | null
   revision: number | null
@@ -162,6 +170,7 @@ export function usePeerCompose(args: {
   const [gaps, setGaps] = React.useState<PeerComposeGap[]>([])
   const [reviewGaps, setReviewGaps] = React.useState<PeerComposeGap[]>([])
   const [requestSummary, setRequestSummary] = React.useState<string | null>(null)
+  const [savedDrafts, setSavedDrafts] = React.useState<PeerComposeDraftSummary[]>([])
   const [draftState, setDraftState] = React.useState<PeerComposeDraftState>('unsaved')
   const [draftId, setDraftId] = React.useState<string | null>(null)
   const [revision, setRevision] = React.useState<number | null>(null)
@@ -196,10 +205,75 @@ export function usePeerCompose(args: {
   )
   const repos = options?.policy?.repos ?? []
 
+  const refreshDrafts = React.useCallback(async (): Promise<void> => {
+    const startedAt = generation.current
+    try {
+      const result = await listPeerComposeDrafts({ target })
+      // A late list from a previous host (or a previous edit) must not replace the current one.
+      if (generation.current !== startedAt) {
+        return
+      }
+      setSavedDrafts(result.drafts)
+    } catch {
+      if (generation.current === startedAt) {
+        // A host that cannot list drafts still composes; the list is a convenience, and the error
+        // surfaces through `options`/`save` rather than as a second, competing message here.
+        setSavedDrafts([])
+      }
+    }
+  }, [target])
+
+  const openDraft = React.useCallback(
+    async (draftId: string): Promise<void> => {
+      // Opening another draft invalidates everything the previous one owned: its review, its
+      // pending operation and its launch result. Bumping the generation also discards any slower
+      // answer that was still on its way from the host.
+      generation.current += 1
+      const startedAt = generation.current
+      setReview(null)
+      setReviewToken(null)
+      setReviewGaps([])
+      setRequestSummary(null)
+      setLaunchResult(null)
+      setLastOperationId(null)
+      try {
+        const result = await readPeerComposeDraft({ target, draftId })
+        if (generation.current !== startedAt) {
+          return
+        }
+        const body = result.draft.body
+        setDraftId(result.draft.draftId)
+        setRevision(result.draft.revision)
+        setPresetIdField(body.presetId)
+        setRepoIdField(body.repoId)
+        setBaseRefField(body.baseRef)
+        setPromptField(body.prompt)
+        setBoardEnabledField(body.boardEnabled)
+        setPeersField(String(body.peers))
+        setMaxWorkersField(String(body.maxWorkers))
+        setDurationMinutesField(String(body.durationMinutes))
+        setDeadlineAtField(toDateTimeLocal(body.deadlineAt))
+        setBudgetField(String(body.budgetMaxSubmissions))
+        setDraftState('saved')
+        setErrorMessage(null)
+      } catch (error) {
+        if (generation.current === startedAt) {
+          setErrorMessage(describeError(error, 'The saved draft could not be opened on this host.'))
+        }
+      }
+    },
+    [target]
+  )
+
   const load = React.useCallback(async () => {
     generation.current += 1
+    const startedAt = generation.current
     setStatus('loading')
     const result = await loadPeerComposeOptions({ target })
+    if (generation.current !== startedAt) {
+      // The user switched host or changed mode while the host was answering.
+      return
+    }
     if (result.state === 'loaded') {
       setOptions(result.options)
       setGaps(result.gaps)
@@ -214,24 +288,34 @@ export function usePeerCompose(args: {
       setDurationMinutesField((current) => String(firstPreset?.durationMinutes.suggested ?? current))
       setBudgetField((current) => String(firstPreset?.budget.maxSubmissions ?? current))
       setDeadlineAtField((current) => current || defaultDeadline())
+      // Listed before the handoff opens a draft, so the list is not invalidated by that open's
+      // generation bump: the user should see both the draft they were handed and the others.
+      await refreshDrafts()
+      // A handoff from Settings is one click, not a persisted preference: it is bound to this host,
+      // consumed once, and the draft is read back from the host so the form shows the host's copy.
+      const handoff = takePeerComposeDraftHandoff(target)
+      if (handoff) {
+        await openDraft(handoff.draftId)
+      }
       return
     }
     setOptions(null)
     setGaps(result.gaps)
     setStatus(result.state)
-  }, [target])
-
-  React.useEffect(() => {
-    if (!args.active || args.mode !== 'peer') {
-      return
-    }
-    void load()
-  }, [args.active, args.mode, load])
+  }, [openDraft, refreshDrafts, target])
 
   // Switching the execution host is not "the same draft somewhere else": draft ids, revisions,
   // tokens and operations belong to one host DB, so the form starts over instead of carrying a
-  // review that would be confirmed against the wrong host.
+  // review that would be confirmed against the wrong host. The first observed host is not a switch
+  // — `load` owns that mount — so only a *changed* key invalidates in-flight work.
+  const lastTargetKey = React.useRef<string | null>(null)
   React.useEffect(() => {
+    const key = runtimeTargetKey(target)
+    const previous = lastTargetKey.current
+    lastTargetKey.current = key
+    if (previous === null || previous === key) {
+      return
+    }
     generation.current += 1
     setDraftId(null)
     setRevision(null)
@@ -244,6 +328,13 @@ export function usePeerCompose(args: {
     setErrorMessage(null)
     setDraftState('unsaved')
   }, [target])
+
+  React.useEffect(() => {
+    if (!args.active || args.mode !== 'peer') {
+      return
+    }
+    void load()
+  }, [args.active, args.mode, load])
 
   React.useEffect(() => {
     if (preset) {
@@ -309,16 +400,17 @@ export function usePeerCompose(args: {
     [budgetMaxSubmissions, deadlineAt, durationMinutes, maxWorkers, peers, preset, prompt]
   )
 
+  /**
+   * What blocks *asking the host for a review*. A review's own gaps are deliberately not here: they
+   * are the host's answer about a draft that was already submitted, and folding them in would
+   * disable the very button that starts a fresh review after a failure.
+   */
   const blockers = React.useMemo(() => {
     if (status !== 'ready') {
       return gaps.map((gap) => gap.message)
     }
-    const messages = issues.map((issue) => issue.message)
-    if (messages.length === 0 && reviewGaps.length > 0) {
-      messages.push(...reviewGaps.map((gap) => gap.message))
-    }
-    return messages
-  }, [gaps, issues, reviewGaps, status])
+    return issues.map((issue) => issue.message)
+  }, [gaps, issues, status])
 
   const markDirty = React.useCallback(() => {
     generation.current += 1
@@ -347,6 +439,7 @@ export function usePeerCompose(args: {
     if (!draftBody) {
       return null
     }
+    const startedAt = generation.current
     setSaving(true)
     try {
       const saved = await savePeerComposeDraft({
@@ -355,12 +448,22 @@ export function usePeerCompose(args: {
         expectedRevision: revision,
         draft: draftBody
       })
+      if (generation.current !== startedAt) {
+        // The host wrote a revision for the body that was submitted, but the user has edited (or
+        // switched host) since. Installing that revision would let the next save CAS against text
+        // the screen no longer shows, so the draft is left as unsaved changes instead.
+        setDraftState('dirty')
+        return null
+      }
       setDraftId(saved.draft.draftId)
       setRevision(saved.draft.revision)
       setDraftState('saved')
       setGaps((current) => current.filter((gap) => gap.code !== 'draft_revision_conflict'))
       return { draftId: saved.draft.draftId, revision: saved.draft.revision }
     } catch (error) {
+      if (generation.current !== startedAt) {
+        return null
+      }
       if (isRevisionConflict(error)) {
         setDraftState('conflict')
         setErrorMessage(
@@ -440,7 +543,13 @@ export function usePeerCompose(args: {
       }
       // `pending` and `failed` stay here with the draft, the gaps and the operation id, so the user
       // can query the operation or review again instead of losing the failure with the dialog.
+      // A failure also drops the review token: confirming it again would replay the same refused
+      // attempt, while a new review is what actually re-resolves the host state.
       setReviewGaps(result.gaps)
+      if (result.state === 'failed') {
+        setReview(null)
+        setReviewToken(null)
+      }
     },
     [args, setActiveView]
   )
@@ -449,6 +558,7 @@ export function usePeerCompose(args: {
     if (!review || reviewToken === null || !draftId || revision === null || confirming) {
       return
     }
+    const startedAt = generation.current
     const operationId = peerComposeOperationId(draftId, revision, reviewToken)
     setConfirming(true)
     setErrorMessage(null)
@@ -460,6 +570,16 @@ export function usePeerCompose(args: {
         reviewToken,
         operationId
       })
+      if (generation.current !== startedAt) {
+        // The draft or host changed while this confirmation was in flight. Its outcome belongs to
+        // the attempt the user started, not to the state now on screen: keep it queryable and say
+        // so, instead of attaching it to a draft it does not describe.
+        setLastOperationId(operationId)
+        setErrorMessage(
+          'The previous confirmation finished after this draft changed. It is not applied to what you see now; query it by its operation id before starting a new trial.'
+        )
+        return
+      }
       applyOutcome(result)
     } catch (error) {
       // A transport failure is not a failed launch and must not look like one: whether the trial
@@ -475,10 +595,17 @@ export function usePeerCompose(args: {
     if (lastOperationId === null) {
       return
     }
+    const startedAt = generation.current
     setConfirming(true)
     setErrorMessage(null)
     try {
       const result = await readPeerComposeOperation({ target, operationId: lastOperationId })
+      if (generation.current !== startedAt) {
+        setErrorMessage(
+          'The operation read back after this draft changed. Reopen it from the saved drafts list to see it against the draft it belongs to.'
+        )
+        return
+      }
       applyOutcome(result)
     } catch (error) {
       setErrorMessage(describeError(error, 'The operation could not be read back.'))
@@ -497,6 +624,8 @@ export function usePeerCompose(args: {
     blockMessage: blockers[0] ?? null,
     reviewGaps,
     requestSummary,
+    savedDrafts,
+    openSavedDraft: openDraft,
     draftState,
     draftId,
     revision,
@@ -537,6 +666,18 @@ export function usePeerCompose(args: {
     cancelConfirm,
     launch
   }
+}
+
+/** An absolute ISO instant as the `datetime-local` value the form edits. */
+function toDateTimeLocal(iso: string): string {
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) {
+    return defaultDeadline()
+  }
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(
+    parsed.getHours()
+  )}:${pad(parsed.getMinutes())}`
 }
 
 function defaultDeadline(): string {

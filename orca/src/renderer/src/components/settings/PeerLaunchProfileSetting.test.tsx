@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { act } from 'react'
+import { waitFor } from '@testing-library/react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type * as PeerComposeClient from '@/lib/peer-compose-client'
@@ -19,12 +20,13 @@ const PROMPT = 'Optimise the parser.'
 const mocks = vi.hoisted(() => ({
   loadPeerComposeOptions: vi.fn(),
   savePeerComposeDraft: vi.fn(),
+  openModal: vi.fn(),
   settings: { activeRuntimeEnvironmentId: undefined as string | undefined }
 }))
 
 vi.mock('@/store', () => ({
   useAppStore: (selector: (state: unknown) => unknown) =>
-    selector({ settings: mocks.settings })
+    selector({ settings: mocks.settings, openModal: mocks.openModal })
 }))
 
 vi.mock('@/runtime/runtime-client-target', () => ({
@@ -143,6 +145,7 @@ afterEach(() => {
   document.body.innerHTML = ''
   mocks.loadPeerComposeOptions.mockReset()
   mocks.savePeerComposeDraft.mockReset()
+  mocks.openModal.mockReset()
 })
 
 describe('legacy import in Settings', () => {
@@ -181,6 +184,10 @@ describe('legacy import in Settings', () => {
     expect(container.querySelector('[data-peer-import-message]')?.textContent).toContain(
       'peerdraft_imported'
     )
+    // Writing a row nobody can reopen is not an import: the composer is opened on that draft.
+    expect(mocks.openModal).toHaveBeenCalledWith('new-workspace-composer', {
+      initialLaunchMode: 'peer'
+    })
   })
 
   it('names a repo the host does not approve instead of importing around it', async () => {
@@ -196,6 +203,39 @@ describe('legacy import in Settings', () => {
       'repo_not_allowed'
     )
     expect(mocks.savePeerComposeDraft).not.toHaveBeenCalled()
+    expect(mocks.openModal).not.toHaveBeenCalled()
+  })
+
+  it('re-reads the host policy when the user asks it to', async () => {
+    let calls = 0
+    mocks.loadPeerComposeOptions.mockImplementation(async () => {
+      calls += 1
+      if (calls === 1) {
+        return {
+          state: 'unsupported',
+          gaps: [
+            {
+              code: 'capability_missing',
+              field: 'orchestration.peer-compose.v1',
+              message: 'This execution host predates task-level Peer launch.'
+            }
+          ]
+        }
+      }
+      return hostOptions()
+    })
+    const container = await renderSetting(legacyProfile())
+    await waitFor(() =>
+      expect(container.querySelector('[data-peer-host-gap]')?.textContent).toContain('predates')
+    )
+    const recheck = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Check again')
+    )
+    await act(async () => {
+      recheck?.click()
+    })
+    await waitFor(() => expect(container.textContent).toContain('host-a'))
+    expect(container.querySelector('[data-peer-host-gap]')).toBeNull()
   })
 
   it('will not offer an import against a host with no policy', async () => {

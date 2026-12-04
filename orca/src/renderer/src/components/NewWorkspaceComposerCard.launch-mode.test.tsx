@@ -19,6 +19,8 @@ function peerCompose(overrides: Partial<PeerComposeHook> = {}): PeerComposeHook 
     blockMessage: null,
     reviewGaps: [],
     requestSummary: null,
+    savedDrafts: [],
+    openSavedDraft: async () => {},
     draftState: 'unsaved',
     draftId: null,
     revision: null,

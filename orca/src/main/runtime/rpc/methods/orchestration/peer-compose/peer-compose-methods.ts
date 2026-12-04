@@ -49,6 +49,8 @@ const DRAFT_SAVE_KEYS = ['schemaVersion', 'draftId', 'expectedRevision', 'draft'
 const DRAFT_REVIEW_KEYS = ['schemaVersion', 'draftId', 'revision'] as const
 const CONFIRM_KEYS = ['schemaVersion', 'draftId', 'revision', 'reviewToken', 'operationId'] as const
 const RESULT_KEYS = ['schemaVersion', 'operationId'] as const
+const DRAFT_LIST_KEYS = ['schemaVersion'] as const
+const DRAFT_READ_KEYS = ['schemaVersion', 'draftId'] as const
 
 /** Test seams: the offline suite injects a resolver that never touches a real repository. */
 export type PeerComposeSeams = {
@@ -155,6 +157,51 @@ export async function runPeerDraftSave(
     }
     throw error
   }
+}
+
+/**
+ * List the drafts this execution host holds.
+ *
+ * Why the host and not the desktop: a draft names a repo, a preset and an approval the host
+ * resolved. Reopening one after a restart (or on another window paired to the same host) is the
+ * difference between a draft and a row nobody can return to.
+ */
+export async function runPeerDraftList(
+  params: unknown,
+  ctx: RpcContext
+): Promise<unknown> {
+  assertPeerEnvelope(params, DRAFT_LIST_KEYS)
+  const drafts = ctx.runtime
+    .getOrchestrationDb()
+    .listPeerComposeDrafts()
+    .map((draft) => ({
+      draftId: draft.draftId,
+      revision: draft.revision,
+      repoId: draft.repoId,
+      presetId: draft.body.presetId,
+      promptExcerpt: draft.body.prompt.replace(/\s+/g, ' ').slice(0, 120),
+      taskSha256: draft.taskSha256,
+      updatedAt: draft.updatedAt
+    }))
+  return { schemaVersion: PEER_TRIAL_SCHEMA_VERSION, drafts }
+}
+
+/** Read one draft with its body and current revision, so a CAS update can name what it read. */
+export async function runPeerDraftRead(
+  params: unknown,
+  ctx: RpcContext
+): Promise<unknown> {
+  const envelope = assertPeerEnvelope(params, DRAFT_READ_KEYS)
+  const draftId = requireString(envelope.draftId, 'draftId')
+  const draft = ctx.runtime.getOrchestrationDb().readPeerComposeDraft(draftId)
+  if (!draft) {
+    peerComposeRefusal(
+      'peer_compose_draft_not_found',
+      `No draft ${draftId} exists on this execution host; drafts are host state, so another host's draft is not readable.`,
+      { draftId }
+    )
+  }
+  return { schemaVersion: PEER_TRIAL_SCHEMA_VERSION, draft }
 }
 
 export async function runPeerDraftReview(
@@ -794,6 +841,8 @@ function draftWriteMessage(code: string): string {
 
 export const PEER_COMPOSE_METHOD_NAMES = [
   'orchestration.peerComposeOptions',
+  'orchestration.peerDraftList',
+  'orchestration.peerDraftRead',
   'orchestration.peerDraftSave',
   'orchestration.peerDraftReview',
   'orchestration.peerComposeConfirm',
@@ -809,6 +858,16 @@ export const ORCHESTRATION_PEER_COMPOSE_METHODS = [
     name: 'orchestration.peerComposeOptions',
     params: PeerBridgeRawParams,
     handler: (params: PeerBridgeRawParams, ctx: RpcContext) => runPeerComposeOptions(params, ctx)
+  }),
+  defineMethod({
+    name: 'orchestration.peerDraftList',
+    params: PeerBridgeRawParams,
+    handler: (params: PeerBridgeRawParams, ctx: RpcContext) => runPeerDraftList(params, ctx)
+  }),
+  defineMethod({
+    name: 'orchestration.peerDraftRead',
+    params: PeerBridgeRawParams,
+    handler: (params: PeerBridgeRawParams, ctx: RpcContext) => runPeerDraftRead(params, ctx)
   }),
   defineMethod({
     name: 'orchestration.peerDraftSave',

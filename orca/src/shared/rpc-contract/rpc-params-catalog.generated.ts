@@ -1045,6 +1045,8 @@ export const RPC_PARAMS_BY_METHOD = {
   'orchestration.peerComposeConfirm': PeerBridgeRawParams,
   'orchestration.peerComposeOptions': PeerBridgeRawParams,
   'orchestration.peerComposeResult': PeerBridgeRawParams,
+  'orchestration.peerDraftList': PeerBridgeRawParams,
+  'orchestration.peerDraftRead': PeerBridgeRawParams,
   'orchestration.peerDraftReview': PeerBridgeRawParams,
   'orchestration.peerDraftSave': PeerBridgeRawParams,
   'orchestration.peerLaunch': PeerBridgeRawParams,

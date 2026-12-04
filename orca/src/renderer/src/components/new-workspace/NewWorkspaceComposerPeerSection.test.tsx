@@ -87,6 +87,8 @@ function peerState(overrides: Partial<PeerComposeHook> = {}): PeerComposeHook {
     blockMessage: null,
     reviewGaps: [],
     requestSummary: null,
+    savedDrafts: [],
+    openSavedDraft: async () => {},
     draftState: 'unsaved',
     draftId: null,
     revision: null,
@@ -165,6 +167,45 @@ describe('composer Peer mode: create screen', () => {
     container = render(peerState({ draftState: 'conflict' }))
     expect(container.textContent).toContain('Another window saved this draft first')
     expect(container.textContent).toContain('Reload the saved draft')
+  })
+
+  it('lists drafts saved on the host and opens the chosen one', async () => {
+    const opened: string[] = []
+    container = render(
+      peerState({
+        savedDrafts: [
+          {
+            draftId: 'peerdraft_imported',
+            revision: 2,
+            repoId: 'repo-a',
+            presetId: 'kernel-default',
+            promptExcerpt: 'Optimise the parser.',
+            taskSha256: 'a'.repeat(64),
+            updatedAt: '2026-01-01T00:00:00.000Z'
+          }
+        ],
+        openSavedDraft: async (draftId) => {
+          opened.push(draftId)
+        }
+      })
+    )
+    const select = container.querySelector(
+      '[data-peer-saved-drafts] select'
+    ) as HTMLSelectElement | null
+    expect(select).not.toBeNull()
+    await act(async () => {
+      if (select) {
+        select.value = 'peerdraft_imported'
+        select.dispatchEvent(new window.Event('change', { bubbles: true }))
+      }
+    })
+    const open = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Open')
+    )
+    await act(async () => {
+      open?.click()
+    })
+    expect(opened).toEqual(['peerdraft_imported'])
   })
 
   it('names a host that cannot compose instead of showing an empty form', () => {

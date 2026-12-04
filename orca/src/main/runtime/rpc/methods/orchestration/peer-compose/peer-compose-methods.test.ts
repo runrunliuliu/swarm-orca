@@ -31,6 +31,8 @@ import {
   runPeerComposeConfirm,
   runPeerComposeOptions,
   runPeerComposeResult,
+  runPeerDraftList,
+  runPeerDraftRead,
   runPeerDraftReview,
   runPeerDraftSave,
   type PeerComposeSeams
@@ -363,6 +365,35 @@ describe('peer compose', () => {
         )
       )
     ).toBe('peer_compose_draft_revision_conflict')
+  })
+
+  it('lists and reads the drafts this host holds, so a saved one can be reopened', async () => {
+    const first = await save()
+    const second = await save(draft({ prompt: 'Second approved task.\n' }))
+
+    const listed = (await runPeerDraftList({ schemaVersion: 1 }, ctx)) as {
+      drafts: { draftId: string; revision: number; promptExcerpt: string; presetId: string }[]
+    }
+    expect(listed.drafts.map((entry) => entry.draftId).sort()).toEqual(
+      [first.draftId, second.draftId].sort()
+    )
+    expect(listed.drafts[0]?.revision).toBe(1)
+    expect(listed.drafts[0]?.presetId).toBe('kernel-default')
+
+    const read = (await runPeerDraftRead(
+      { schemaVersion: 1, draftId: first.draftId },
+      ctx
+    )) as { draft: { draftId: string; revision: number; body: { prompt: string } } }
+    expect(read.draft.draftId).toBe(first.draftId)
+    expect(read.draft.body.prompt).toBe(draft().prompt)
+  })
+
+  it('refuses to read a draft this host does not hold', async () => {
+    expect(
+      await refusalCode(() =>
+        runPeerDraftRead({ schemaVersion: 1, draftId: 'peerdraft_missing' }, ctx)
+      )
+    ).toBe('peer_compose_draft_not_found')
   })
 
   it('reviews into a directory under the policy workspace root, with no side effect', async () => {

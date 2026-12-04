@@ -5,6 +5,8 @@ import {
   PEER_COMPOSE_RUNTIME_CAPABILITY,
   type PeerComposeConfirmResult,
   type PeerComposeDraftBody,
+  type PeerComposeDraftListResult,
+  type PeerComposeDraftReadResult,
   type PeerComposeDraftResult,
   type PeerComposeGap,
   type PeerComposeOptionsResult,
@@ -130,6 +132,75 @@ function capabilityMessage(capability: string): string {
     return 'This execution host has no controller launch role, so a Peer controller could not keep its Run authority after a restart.'
   }
   return `This execution host does not advertise ${capability}, which a Peer trial needs.`
+}
+
+/**
+ * A stable identity for the host a value belongs to. Two hosts may hold drafts with the same shape,
+ * so a handoff without this could be consumed by the wrong one after a host switch.
+ */
+export function runtimeTargetKey(target: RuntimeClientTarget): string {
+  return target.kind === 'environment' ? `environment:${target.environmentId}` : 'local'
+}
+
+/**
+ * The window-local "open this draft" handoff, written by Settings after an import and consumed by
+ * the composer. It is deliberately not persisted: the *draft* is host state and is listed by
+ * `peerDraftList` after a restart, while this value only carries one click from one screen to the
+ * next. It is bound to the host it was created for, so switching hosts cannot consume a pointer to
+ * the other host's database.
+ */
+let pendingDraftHandoff: { targetKey: string; draftId: string; revision: number } | null = null
+
+export function setPeerComposeDraftHandoff(args: {
+  target: RuntimeClientTarget
+  draftId: string
+  revision: number
+}): void {
+  pendingDraftHandoff = {
+    targetKey: runtimeTargetKey(args.target),
+    draftId: args.draftId,
+    revision: args.revision
+  }
+}
+
+/**
+ * Take the handoff if it belongs to `target`; otherwise drop it.
+ *
+ * Dropping a foreign handoff is deliberate: it names a row in another host's database, and keeping
+ * it would let a later switch back silently reopen a draft the user has moved past.
+ */
+export function takePeerComposeDraftHandoff(
+  target: RuntimeClientTarget
+): { draftId: string; revision: number } | null {
+  const value = pendingDraftHandoff
+  pendingDraftHandoff = null
+  if (!value || value.targetKey !== runtimeTargetKey(target)) {
+    return null
+  }
+  return { draftId: value.draftId, revision: value.revision }
+}
+
+/** Drafts the execution host holds, newest first — how a saved or imported draft is reopened. */
+export async function listPeerComposeDrafts(args: {
+  target: RuntimeClientTarget
+  callRpc?: PeerComposeCallRpc
+}): Promise<PeerComposeDraftListResult> {
+  const callRpc = args.callRpc ?? defaultCallRpc
+  return callRpc<PeerComposeDraftListResult>(args.target, 'orchestration.peerDraftList', {
+    schemaVersion: 1
+  })
+}
+
+export async function readPeerComposeDraft(args: {
+  target: RuntimeClientTarget
+  draftId: string
+  callRpc?: PeerComposeCallRpc
+}): Promise<PeerComposeDraftReadResult> {
+  const callRpc = args.callRpc ?? defaultCallRpc
+  return callRpc<PeerComposeDraftReadResult>(args.target, 'orchestration.peerDraftRead', {
+    schemaVersion: 1,
+    draftId: args.draftId
+  })
 }
 
 export async function savePeerComposeDraft(args: {
