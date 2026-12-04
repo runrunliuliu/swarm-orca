@@ -15,6 +15,7 @@ import tempfile
 import unittest
 
 from peer_swarm import plan as plan_module
+from peer_swarm import summary as summary_module
 from peer_swarm.errors import Refusal
 from peer_swarm.journal import (RESERVATION_REQUESTED, open_journal)
 from peer_swarm.native import NativeOutcomeUnknown
@@ -51,7 +52,7 @@ def plan_document(root, peers, *, max_workers=4, controller_limit=2, board=False
         "schemaVersion": 1,
         "trialId": "trial-16",
         "task": {"prompt": prompt, "promptSha256": sha(prompt)},
-        "runtime": {"cli": "orca", "profile": "trae"},
+        "runtime": {"cli": "orca", "agent": "trae", "model": "gpt-5.6-sol"},
         "baseline": {"repo": str(root / "scaffold"), "baseSha": "a" * 40,
                      "scaffoldSha": "b" * 40},
         "members": members,
@@ -109,6 +110,8 @@ class Farm:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self.unknown = set()
         self.terminations = {}
+        # Per-member launch receipt the real controller journal would carry; absent means unproven.
+        self.launches = {}
 
     def start(self, *, assignment, assignment_path, worktree_selector, title):
         slot = assignment["slotId"]
@@ -135,7 +138,8 @@ class Farm:
         released = ({member: {"state": "released"} for member in self.members.get(slot, [])}
                     if phase in ("released", "unresolved") else {})
         return {"phase": phase, "runId": "run-" + slot,
-                "members": {member: {"dispatchId": "d-" + member, "state": "stopped"}
+                "members": {member: {"dispatchId": "d-" + member, "state": "stopped",
+                                      "launch": self.launches.get(member)}
                             for member in self.members.get(slot, [])},
                 "released": released, "gaps": [],
                 "termination": self.terminations.get(slot, "unknown")}
@@ -227,6 +231,38 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(summary["state"], "released")
         self.assertEqual(summary["archive"]["state"], "pending")
         self.assertEqual(result["archive"]["state"], "archived")
+
+    def test_the_capture_and_summary_record_the_worker_launch(self):
+        # #169: the effective launch was known only inside the controller journal, which the archive
+        # does not copy. It has to reach the capture and the summary, or the archive cannot show it.
+        farm = Farm(finish_after=1)
+        farm.launches["peer-00"] = {
+            "requested": {"agent": "trae", "model": "gpt-5.4", "effort": "high"},
+            "effective": {"agent": "trae", "model": "gpt-5.4", "effort": None}}
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        document["runtime"] = {"cli": "orca", "agent": "trae", "model": "gpt-5.4",
+                               "effort": "high"}
+        result = self.scheduler(document, farm).run()
+        self.assertEqual(result["state"], "archived")
+        capture = json.loads((self.state / "captures" / "slot-00" / "capture-row.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(capture["members"][0]["launch"]["effective"]["model"], "gpt-5.4")
+        summary = json.loads((self.state / "captures" / "trial-summary.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(summary["plan"]["runtime"]["model"], "gpt-5.4")
+        self.assertEqual(summary["members"][0]["launch"]["requested"]["effort"], "high")
+        report = summary_module.report(summary)
+        self.assertIn("worker launch pin (plan): agent=trae, model=gpt-5.4, effort=high", report)
+        self.assertIn("| peer-00 | agent=trae, model=gpt-5.4 |", report)
+
+    def test_a_worker_without_a_launch_receipt_is_reported_as_unproven(self):
+        farm = Farm(finish_after=1)
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        self.scheduler(document, farm).run()
+        summary = json.loads((self.state / "captures" / "trial-summary.json")
+                             .read_text(encoding="utf-8"))
+        self.assertIsNone(summary["members"][0]["launch"])
+        self.assertIn("| peer-00 | unproven |", summary_module.report(summary))
 
     def test_controller_capacity_bounds_a_wider_worker_limit(self):
         farm = Farm(finish_after=5)

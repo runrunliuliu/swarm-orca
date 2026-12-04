@@ -564,6 +564,7 @@ class Scheduler:
             members.append({"memberId": member_id, "runId": observation.get("runId"),
                             "dispatchId": dispatch.get("dispatchId"),
                             "dispatchState": dispatch.get("state"),
+                            "launch": dispatch.get("launch"),
                             "worktree": member["worktree"], "evidence": evidence})
         board = None
         if self.plan["board"]["enabled"] and observation.get("runId"):
@@ -748,6 +749,7 @@ class Scheduler:
         started = self._started_slots(journal)
         rows = []
         usage_by_member = {}
+        controller_gaps = []
         for slot in self._slots(journal):
             if started.get(slot["slotId"]) in (None, "skipped"):
                 for member_id in slot["members"]:
@@ -763,6 +765,10 @@ class Scheduler:
                 continue
             capture_row = self._captures.get(slot["slotId"]) or {}
             observation = self.supervisor.observe(slot["slotId"])
+            # A gap the controller recorded (an unproven launch or stop, an unreadable mailbox) is a
+            # fact about this trial; the summary and the archive report must name it instead of
+            # leaving it only in the slot log.
+            controller_gaps.extend(observation.get("gaps") or [])
             for member in capture_row.get("members", []):
                 member_id = member["memberId"]
                 usage = (capture_row.get("usage") or {}).get(member_id) or {}
@@ -774,13 +780,14 @@ class Scheduler:
                     controller_terminal=self._terminal_handles.get(slot["slotId"]),
                     dispatch={"dispatchId": member.get("dispatchId"),
                               "state": member.get("dispatchState")},
+                    launch=member.get("launch"),
                     usage=usage,
                     release=(observation.get("released") or {}).get(member_id)
                     or {"state": "unknown"},
                     evidence=member.get("evidence"), gaps=[]))
         book = ReservationBook(records)
         peak, peak_controllers = peak_workers(records)
-        gaps = list(self.gaps) + self._journal_gaps(records)
+        gaps = list(self.gaps) + self._journal_gaps(records) + controller_gaps
         return summary_module.build(
             plan=self.plan, plan_sha256=self.plan_sha256, launch_id=self.launch_id,
             state=journal.state(), resolved=self.resolved,

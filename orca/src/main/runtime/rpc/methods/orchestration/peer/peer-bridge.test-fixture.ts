@@ -27,7 +27,7 @@ export function peerPlanFixture(overrides: Partial<PeerTrialPlan> = {}): PeerTri
     schemaVersion: 1,
     trialId: 'trial-alpha',
     task: { prompt, promptSha256: peerTrialPromptSha256(prompt) },
-    runtime: { cli: 'orca', profile: 'peer-default' },
+    runtime: { cli: 'orca', agent: 'codex', model: 'gpt-5.3-codex' },
     baseline: {
       repo: '/srv/scaffold',
       baseSha: 'a'.repeat(40),

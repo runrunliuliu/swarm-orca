@@ -60,6 +60,7 @@ function status(overrides: Partial<PeerTrialStatusResult> = {}): PeerTrialStatus
           runId: 'run-1',
           dispatchId: 'dispatch-1',
           dispatchState: 'started',
+          launch: null,
           controllerTerminal: 'term-controller',
           controllerPhase: 'running',
           worktree: '/srv/worktrees/peer-1',

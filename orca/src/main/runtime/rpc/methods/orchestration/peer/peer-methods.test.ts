@@ -419,6 +419,10 @@ describe('peer overview projection', () => {
           runId: 'run-1',
           dispatchId: 'dispatch-1',
           dispatchState: 'started',
+          launch: {
+            requested: { agent: 'trae', model: 'gpt-5.4' },
+            effective: { agent: 'trae', model: 'gpt-5.4' }
+          },
           controllerTerminal: 'term-1',
           controllerPhase: 'running',
           worktree: '/srv/worktrees/peer-1',
@@ -584,6 +588,11 @@ describe('peer overview projection', () => {
       controllerTerminal: 'term-1',
       worktree: '/srv/worktrees/peer-1'
     })
+    // The launch receipt must survive the projection: a stripped field would read as "no receipt".
+    expect(first?.launch).toEqual({
+      requested: { agent: 'trae', model: 'gpt-5.4' },
+      effective: { agent: 'trae', model: 'gpt-5.4' }
+    })
     expect(first?.diff).toMatchObject({ filesChanged: 2, insertions: 12, deletions: 3 })
     expect(first?.usage).toMatchObject({ coverage: 'unknown', tokens: null, final: false })
     // A member the Runner has not reached keeps nulls instead of zeros.
@@ -591,6 +600,7 @@ describe('peer overview projection', () => {
       memberId: 'peer-2',
       runId: null,
       dispatchId: null,
+      launch: null,
       diff: null,
       usage: null
     })

@@ -15,7 +15,7 @@ function rawProfile(overrides: Record<string, unknown> = {}): Record<string, unk
     plan: {
       trialIdPrefix: 'trial',
       task: { prompt: PROMPT, promptSha256: peerTrialPromptSha256(PROMPT) },
-      runtime: { cli: 'orca', profile: 'worker/approved' },
+      runtime: { cli: 'orca', agent: 'trae', model: 'gpt-5.4', effort: 'high' },
       baseline: {
         repo: '/srv/repo',
         baseSha: 'a'.repeat(40),
@@ -84,6 +84,73 @@ describe('peer-trial-launch-profile-v1', () => {
     expect(parsed.ok === false && parsed.issues.map((issue) => issue.field)).toContain(
       'plan.maxCostUnits'
     )
+  })
+
+  it('names the launch pin instead of accepting an ambiguous runtime.profile', () => {
+    // #169: `profile` was one string passed as --agent, so a plan could not pin an agent and a
+    // model together. The replacement is named here rather than reported as an unknown key.
+    const raw = rawProfile()
+    ;(raw.plan as Record<string, unknown>).runtime = { cli: 'orca', profile: 'trae' }
+    const parsed = parsePeerLaunchProfile(raw)
+    expect(parsed.ok).toBe(false)
+    expect(parsed.ok === false && parsed.issues.map((issue) => issue.field)).toContain(
+      'plan.runtime.profile'
+    )
+    expect(parsed.ok === false && parsed.issues.map((issue) => issue.field)).toContain(
+      'plan.runtime.agent'
+    )
+  })
+
+  it('accepts a minimal agent+model pin and every option the CLI takes', () => {
+    const minimal = rawProfile()
+    ;(minimal.plan as Record<string, unknown>).runtime = {
+      cli: 'orca',
+      agent: 'codex',
+      model: 'gpt-5.3-codex'
+    }
+    expect(parsePeerLaunchProfile(minimal).ok).toBe(true)
+
+    const full = rawProfile()
+    ;(full.plan as Record<string, unknown>).runtime = {
+      cli: 'orca',
+      agent: 'trae',
+      model: 'gpt-5.6-sol',
+      effort: 'xhigh',
+      backendVariant: 'max'
+    }
+    expect(parsePeerLaunchProfile(full).ok).toBe(true)
+  })
+
+  it('requires a model, so a Worker cannot silently run the host configuration', () => {
+    const raw = rawProfile()
+    ;(raw.plan as Record<string, unknown>).runtime = { cli: 'orca', agent: 'trae' }
+    const parsed = parsePeerLaunchProfile(raw)
+    expect(parsed.ok).toBe(false)
+    expect(parsed.ok === false && parsed.issues.map((issue) => issue.field)).toContain(
+      'plan.runtime.model'
+    )
+  })
+
+  it('refuses options the selected agent cannot carry', () => {
+    const fieldsFor = (runtime: Record<string, unknown>): string[] => {
+      const raw = rawProfile()
+      ;(raw.plan as Record<string, unknown>).runtime = { cli: 'orca', ...runtime }
+      const parsed = parsePeerLaunchProfile(raw)
+      return parsed.ok ? [] : parsed.issues.map((issue) => issue.field)
+    }
+    // `backendVariant` is Trae's Max/standard switch, not another agent's option.
+    expect(fieldsFor({ agent: 'codex', model: 'gpt-5.3-codex', backendVariant: 'max' })).toContain(
+      'plan.runtime.backendVariant'
+    )
+    expect(fieldsFor({ agent: 'trae', model: 'gpt-5.4', backendVariant: 'Max' })).toContain(
+      'plan.runtime.backendVariant'
+    )
+    // Pi's thinking ladder is not a Trae effort value; the CLI refuses it, so the profile does too.
+    expect(fieldsFor({ agent: 'pi', model: 'provider/model', effort: 'high' })).toContain(
+      'plan.runtime.effort'
+    )
+    expect(fieldsFor({ agent: 'Trae', model: 'gpt-5.4' })).toContain('plan.runtime.agent')
+    expect(fieldsFor({ agent: 'trae', model: 'gpt 5.4' })).toContain('plan.runtime.model')
   })
 
   it('requires an absolute working directory and a different archive directory', () => {

@@ -29,6 +29,10 @@ const MEMBER: PeerTrialMemberRow = {
   runId: 'run-1',
   dispatchId: 'dispatch-1',
   dispatchState: 'started',
+  launch: {
+    requested: { agent: 'trae', model: 'gpt-5.4' },
+    effective: { agent: 'trae', model: 'gpt-5.4' }
+  },
   controllerTerminal: 'term-controller',
   controllerPhase: 'running',
   worktree: '/srv/worktrees/peer-1',

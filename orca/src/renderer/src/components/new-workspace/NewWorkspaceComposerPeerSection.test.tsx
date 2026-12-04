@@ -18,7 +18,7 @@ function profile() {
     plan: {
       trialIdPrefix: 'trial',
       task: { prompt: PROMPT, promptSha256: peerTrialPromptSha256(PROMPT) },
-      runtime: { cli: 'orca', profile: 'worker/approved' },
+      runtime: { cli: 'orca', agent: 'trae', model: 'gpt-5.4', effort: 'high' },
       baseline: { repo: '/srv/repo', baseSha: 'a'.repeat(40), scaffoldSha: 'b'.repeat(40) },
       limits: {
         controllerLimit: 2,

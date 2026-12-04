@@ -166,12 +166,24 @@ class NativeClient:
         return self.call(["orchestration", "run-create", "--objective", objective,
                           "--strict-coordinator", "--grant", grant])
 
-    def worker_start(self, *, prompt, worktree, agent, run, member, title):
+    def worker_start(self, *, prompt, worktree, agent, run, member, title, model=None,
+                     effort=None, backend_variant=None):
         # `--comment` is a creation flag: the native CLI refuses it for an existing workspace, which is
         # what a peer trial always targets (the runner provisions the worktree before dispatching).
-        return self.call(["orchestration", "worker-start", "--spec", prompt,
-                          "--worktree", worktree, "--agent", agent, "--run", run,
-                          "--task-title", title])
+        # The launch pin is forwarded verbatim: a plan that pins a model but reaches the CLI without
+        # `--model` would start the host default and report a launch the plan did not authorize.
+        if (effort or backend_variant) and not model:
+            refuse("peer_plan_invalid", field="runtime.model", reason="model_required")
+        argv = ["orchestration", "worker-start", "--spec", prompt,
+                "--worktree", worktree, "--agent", agent, "--run", run,
+                "--task-title", title]
+        if model:
+            argv += ["--model", model]
+        if effort:
+            argv += ["--effort", effort]
+        if backend_variant:
+            argv += ["--backend-variant", backend_variant]
+        return self.call(argv)
 
     def worker_stop(self, dispatch):
         return self.call(["orchestration", "worker-stop", "--dispatch", dispatch])

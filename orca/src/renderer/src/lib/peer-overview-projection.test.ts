@@ -35,6 +35,7 @@ const EMPTY_MEMBER: PeerTrialMemberRow = {
   runId: null,
   dispatchId: null,
   dispatchState: null,
+  launch: null,
   controllerTerminal: null,
   controllerPhase: null,
   worktree: null,
