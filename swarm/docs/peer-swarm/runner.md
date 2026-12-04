@@ -120,13 +120,25 @@ carries its final observation even when the UI never opened.
 * A stop marker (`stop.v1.json`, written by `peerStop` only after the signal was delivered) or the
   absolute `trialDeadlineAt` stops new admissions, requests cutoff intents, and keeps the trial's
   original deadlines. Nothing is recomputed from "now".
+* Each poll, the controller also consumes its Run's FIFO lifecycle inbox (`orchestration check` +
+  `--ack`; M0 §3). A settled `worker_done` names the exact Dispatch and its outcome. When **every**
+  planned member has reported one, the Run finishes before the per-member allowance; a partial set
+  of reports never ends it early, and the allowance still ends the Run at its own deadline. The
+  inbox is read before the poll's clock decision, so a report landing in the same poll as the
+  elapsed allowance is a completion, not a cutoff. A worker_done that names no Dispatch of this Run
+  is a `worker_done_unattributed` gap, not a completion, and a message the deterministic controller
+  cannot answer (a `question`/`escalation`) is consumed and recorded as
+  `peer_mailbox_message_unhandled` rather than blocking the FIFO. An unreadable inbox is
+  `completion_unobserved` and does not stop the cutoff from being enforced.
 
 ## 6. Termination and evidence order
 
-For each group, the controller stops its Workers; the scheduler then:
+For each group, the controller stops its Workers, either at a member's cutoff or once that member
+reports `worker_done`; the scheduler then:
 
-1. **Cutoff/stop** — per-member deadline or the stop intent; the controller revokes each member
-   (`board-revoke-member`) before waiting, and closes the Board on a whole-Run stop.
+1. **Cutoff/stop** — per-member deadline, the stop intent, or the member's own `worker_done`; the
+   controller revokes each member (`board-revoke-member`) before waiting, and closes the Board on a
+   whole-Run stop, or before retiring a Run that had no stop close.
 2. **Quiesce** — the controller's `worker-stop` must return a settled receipt (`stopped` /
    `succeeded` / `failed` and no `lastError`); anything else is `worker_stop_unknown` and is not
    released.
@@ -147,6 +159,23 @@ For each group, the controller stops its Workers; the scheduler then:
 
 `trial-summary.json` is written inside the capture (before archiving) with the archive verdict as
 `pending`; the verdict itself is the journal's `archived` record and the archive index entry.
+
+### 6.1 Termination reason
+
+The controller's own slot log distinguishes the two ways a Run can end: `completion` (that member's
+`worker_done` ended it) and `cutoff` (a deadline/watchdog/stop ended it), plus one
+`run_termination` record. `fold` exposes `completed` per member and `termination`;
+`trial-summary.json.termination` carries the trial rollup:
+
+* `completed` — every planned member reported `worker_done` before its allowance;
+* `cutoff` — at least one member was ended by a per-member allowance, watchdog or whole-trial
+  deadline;
+* `mixed` — a multi-Run trial whose slots ended differently;
+* any other single value is the stop marker's own reason (for example `operator`);
+* `unknown` — nothing could classify the end (for example a group whose start failed).
+
+The per-slot map is kept alongside the rollup, so a Board-OFF trial with independent Runs does not
+lose each Run's own answer.
 
 ## 7. Usage and missing data
 
@@ -178,7 +207,7 @@ Frozen by M0 §6.3–§6.4; this implementation does not widen it.
 
 | Fault | This Runner | Not claimed |
 | --- | --- | --- |
-| scheduler dies, controller alive | the controller enforces its own per-member cutoff/stop from the plan and the stop marker; the next scheduler reconciles from the journal | archive/release: without the scheduler's capture, the controller records `awaiting_release` and exits after a bounded wait |
+| scheduler dies, controller alive | the controller enforces its own per-member cutoff/stop from the plan and the stop marker, and still consumes `worker_done` from the Run's inbox, so a fully reported group becomes `awaiting_release` without a scheduler; the next scheduler reconciles from the journal | archive/release: without the scheduler's capture, the controller records `awaiting_release` and exits after a bounded wait |
 | scheduler + controller die | nothing can prove the owner role; the Run is fenced | no automatic stop/release/retire; the audited `operator-stop`/`operator-release` (N3) path is the only recovery |
 | Orca runtime restarts, daemon alive | PTYs survive; the controller journal is reconciled on the next run; the controller identity is recoverable per N1 | "restart means resumed" is not claimed: unverifiable resources are reported |
 | terminal daemon dies | scope cleanup is process-group SIGTERM/SIGKILL | not a trial-semantic stop, no usage/capture |
@@ -225,11 +254,14 @@ refusal from this layer's own.
 What the D tests do assert: a 16-peer `max_workers=4` fixture creates at most four controllers and
 never 16; controller capacity can bound a wider worker limit; an unknown controller start keeps its
 reservation; a queued expired grant is skipped; restart does not repeat a controller start or change
-the deadline; stop without exit evidence is not released; an archive failure is not reported as
-archived; a retry reuses the same capture; unknown usage is `null`, not `0`; the member projection publishes one
-honest row per member and a clean diff is `0` while an unreadable one is `null` with a gap; an evaluator
-projection is absent (not empty) when no handle is configured, and a Worker's self-reported claim never
-reaches it.
+the deadline; a fully reported group ends before its allowance as `completed`, a partial report keeps
+waiting until the remaining member's cutoff (reason `cutoff`), a report landing in the same poll as
+the elapsed allowance is a completion, an unattributed `worker_done` is a gap, and an unreadable
+inbox is recorded once while the cutoff still runs; stop without exit evidence is not released; an
+archive failure is not reported as archived; a retry reuses the same capture; unknown usage is
+`null`, not `0`; the member projection publishes one honest row per member and a clean diff is `0`
+while an unreadable one is `null` with a gap; an evaluator projection is absent (not empty) when no
+handle is configured, and a Worker's self-reported claim never reaches it.
 
 ## 12. Public boundary
 

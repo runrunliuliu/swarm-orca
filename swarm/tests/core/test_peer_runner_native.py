@@ -121,6 +121,18 @@ class ArgvTest(unittest.TestCase):
         self.assertIn("--strict-coordinator", argv)
         self.assertEqual(argv[argv.index("--grant") + 1], "g-1")
 
+    def test_check_reads_the_run_inbox_and_can_ack_the_prior_batch(self):
+        self.client.check_run("run-1")
+        self.assertEqual(self.calls[-1],
+                         ["orca", "orchestration", "check", "--run", "run-1", "--json"])
+        self.client.check_run("run-1", ack="del-1")
+        argv = self.calls[-1]
+        self.assertIn("--ack", argv)
+        self.assertEqual(argv[argv.index("--ack") + 1], "del-1")
+        # No `--wait`: this is the controller's bounded poll, not a blocking wait that would
+        # postpone its own cutoff enforcement.
+        self.assertNotIn("--wait", argv)
+
 
 class BearerTest(unittest.TestCase):
     def setUp(self):

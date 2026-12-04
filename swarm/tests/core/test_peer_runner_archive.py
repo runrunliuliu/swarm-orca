@@ -149,6 +149,7 @@ class SummaryTest(unittest.TestCase):
                                              "coverage": "unknown"}}},
             "archive": {"state": "pending"},
             "isolationTier": "tier1-cooperative",
+            "termination": {"reason": "unknown", "slots": {}},
         }
         document.update(overrides)
         return document
@@ -185,6 +186,14 @@ class SummaryTest(unittest.TestCase):
             summary_module.validate(document)
         self.assertEqual(raised.exception.details.get("reason"),
                          "one_row_per_planned_member")
+
+    def test_a_summary_without_a_termination_reason_is_refused(self):
+        document = self.document()
+        del document["termination"]
+        with self.assertRaises(Refusal) as raised:
+            summary_module.validate(document)
+        self.assertEqual(raised.exception.details.get("reason"),
+                         "termination_reason_required")
 
 
 class GuardianTest(unittest.TestCase):

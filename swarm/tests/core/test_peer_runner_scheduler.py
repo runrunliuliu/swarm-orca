@@ -108,6 +108,7 @@ class Farm:
         self.max_controllers = 0
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self.unknown = set()
+        self.terminations = {}
 
     def start(self, *, assignment, assignment_path, worktree_selector, title):
         slot = assignment["slotId"]
@@ -136,7 +137,8 @@ class Farm:
         return {"phase": phase, "runId": "run-" + slot,
                 "members": {member: {"dispatchId": "d-" + member, "state": "stopped"}
                             for member in self.members.get(slot, [])},
-                "released": released, "gaps": []}
+                "released": released, "gaps": [],
+                "termination": self.terminations.get(slot, "unknown")}
 
     def request_cutoff(self, slot, *, reason, member_id=None):
         self.cutoffs.append((slot, reason))
@@ -235,6 +237,19 @@ class SchedulerTest(unittest.TestCase):
         # concurrent Runs, so the constructible wave is bounded by the smaller limit.
         self.assertLessEqual(farm.max_workers, 2)
         self.assertLessEqual(farm.max_controllers, 2)
+
+    def test_the_summary_names_how_each_run_ended(self):
+        # Two independent Runs that ended differently must not collapse into one trial-wide answer.
+        farm = Farm(finish_after=1)
+        farm.terminations.update({"slot-00": "completed", "slot-01": "cutoff"})
+        document = plan_document(self.work, 2, max_workers=2, controller_limit=2)
+        result = self.scheduler(document, farm).run()
+        self.assertEqual(result["state"], "archived")
+        summary = json.loads((self.state / "captures" / "trial-summary.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(summary["termination"], {
+            "reason": "mixed",
+            "slots": {"slot-00": "completed", "slot-01": "cutoff"}})
 
     def test_an_unknown_controller_start_keeps_the_slot_and_capacity(self):
         farm = Farm(finish_after=1)

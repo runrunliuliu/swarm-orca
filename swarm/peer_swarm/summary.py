@@ -35,7 +35,7 @@ def member_row(*, member, binding, run_id, controller_terminal, dispatch, usage,
 
 def build(*, plan, plan_sha256, launch_id, state, resolved, started_at, finished_at,
           working_dir, archive_dir, control_plane, members, reservations, usage, evaluator,
-          board, gaps, archive, selection):
+          board, gaps, archive, selection, termination=None):
     document = {
         "schemaVersion": SUMMARY_SCHEMA_VERSION,
         "kind": "peer_trial_summary",
@@ -56,6 +56,7 @@ def build(*, plan, plan_sha256, launch_id, state, resolved, started_at, finished
         "evaluator": evaluator,
         "board": board,
         "selection": selection,
+        "termination": termination or {"reason": "unknown", "slots": {}},
         "isolationTier": "tier1-cooperative",
         "gaps": list(gaps),
         "archive": archive,
@@ -94,6 +95,12 @@ def validate(document):
         # An issue number is never invented for a trial that has none.
         if not isinstance(archive["issue"], int) or archive["issue"] <= 0:
             refuse("peer_summary_invalid", field="archive.issue")
+    termination = document.get("termination")
+    if not isinstance(termination, dict) or not isinstance(termination.get("reason"), str):
+        refuse("peer_summary_invalid", field="termination",
+               reason="termination_reason_required")
+    if not isinstance(termination.get("slots"), dict):
+        refuse("peer_summary_invalid", field="termination.slots")
     return document
 
 
@@ -118,6 +125,7 @@ def report(document):
         "- started: %s" % document["startedAt"],
         "- finished: %s" % (document["finishedAt"] or "unknown"),
         "- isolation: %s (cooperative, not a security boundary)" % document["isolationTier"],
+        "- termination: %s" % (document.get("termination") or {}).get("reason", "unknown"),
         "",
         "## Members",
         "",
