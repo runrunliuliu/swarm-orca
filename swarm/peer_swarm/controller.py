@@ -69,6 +69,49 @@ class ControllerOwnerLost(Refusal):
     """The controller can no longer prove the identity its owner actions require."""
 
 
+LAUNCH_CONFIRMED = "confirmed"
+LAUNCH_UNPROVEN = "unproven"
+
+
+def launch_receipt(requested, result):
+    """What the plan pinned, what the runtime reports it launched, and whether they agree.
+
+    A `ready` answer is not proof that the pinned launch was applied: the receipt (`launch` in the
+    `worker-start` result) is the only thing that says so. A missing, malformed or disagreeing
+    receipt is `verdict: unproven`, never a success filled in from `requested` — a launch nobody
+    confirmed may be running the host's own model.
+
+    Only the fields the plan pins are compared. An option the plan does not name is the agent's own
+    configuration, which is why `model` is required by the plan: that is the one value default
+    drift would otherwise decide.
+    """
+    record = {"requested": dict(requested), "effective": None,
+              "verdict": LAUNCH_UNPROVEN, "detail": "receipt_absent"}
+    receipt = result.get("launch") if isinstance(result, dict) else None
+    if not isinstance(receipt, dict):
+        return record
+    effective = receipt.get("effective")
+    if not isinstance(effective, dict):
+        record["detail"] = "effective_absent"
+        return record
+    record["effective"] = effective
+    echo = receipt.get("requested")
+    if echo is not None and not isinstance(echo, dict):
+        record["detail"] = "requested_malformed"
+        return record
+    for field, value in requested.items():
+        if echo is not None and echo.get(field) != value:
+            # The runtime received something other than what this controller sent.
+            record["detail"] = "runtime_requested_mismatch"
+            return record
+        if effective.get(field) != value:
+            record["detail"] = "runtime_effective_mismatch"
+            return record
+    record["verdict"] = LAUNCH_CONFIRMED
+    record["detail"] = None
+    return record
+
+
 def fold(records):
     """Fold a slot log into the facts the scheduler needs, in file order."""
     facts = {"runId": None, "generation": None, "members": {}, "cutoff": {},
@@ -100,19 +143,32 @@ def fold(records):
             facts["members"][member] = {
                 "dispatchId": details.get("dispatchId"), "taskId": details.get("taskId"),
                 "state": "started", "startedAt": record.get("observedAt"),
+                "launch": details.get("launch"),
             }
         elif event == "worker_start_unknown" and member:
             facts["members"][member] = {"dispatchId": None, "state": "unknown",
-                                        "reason": details.get("reason")}
+                                        "reason": details.get("reason"),
+                                        "launch": details.get("launch")}
             facts["unknown"].append(member)
         elif event == "worker_start_skipped" and member:
             facts["members"][member] = {"dispatchId": None, "state": "failed",
                                         "reason": details.get("reason")}
             facts["failed"].append(member)
         elif event == "worker_start_failed" and member:
-            facts["members"][member] = {"dispatchId": None, "state": "failed",
-                                        "reason": details.get("error")}
+            # The receipt's dispatch id is kept, not dropped: a `worker-start` that failed before its
+            # agent was ready still owns the terminal it created (the CLI says so in `lastError`),
+            # and `worker-release` — not `worker-stop` — is the verb that gives that terminal back.
+            # The launch receipt is kept too: it is the only evidence of which pin the runtime
+            # applied to a start that may have produced a Worker.
+            facts["members"][member] = {"dispatchId": details.get("dispatchId"),
+                                        "taskId": details.get("taskId"),
+                                        "state": "failed",
+                                        "reason": details.get("error"),
+                                        "launch": details.get("launch")}
             facts["failed"].append(member)
+        elif event == "launch_unproven" and member:
+            facts["gaps"].append({"code": "worker_launch_unproven", "memberId": member,
+                                  "detail": details.get("detail")})
         elif event == "cutoff":
             key = member or "*"
             facts["cutoff"].setdefault(key, record.get("observedAt"))
@@ -358,7 +414,7 @@ class Controller:
     def _dispatch(self, grant, run):
         facts = self.facts()
         prompt = self.plan["task"]["prompt"]
-        agent = self.plan["runtime"]["profile"]
+        launch = plan_module.launch_config(self.plan)
         started = []
         for member in self.assignment["members"]:
             member_id = member["memberId"]
@@ -370,12 +426,14 @@ class Controller:
                 # a plain path is `selector_ambiguous` while `path:` resolves to the owning worktree.
                 result = self.native.worker_start(
                     prompt=prompt, worktree=member.get("selector") or member["worktree"],
-                    agent=agent,
+                    agent=launch["agent"], model=launch.get("model"),
+                    effort=launch.get("effort"),
+                    backend_variant=launch.get("backendVariant"),
                     run=run["runId"], member=member_id,
                     title="%s/%s" % (self.plan["trialId"], member_id))
             except NativeOutcomeUnknown as unknown:
                 self._record("worker_start_unknown", memberId=member_id, reason=unknown.code,
-                             details=unknown.details)
+                             details=unknown.details, launch=launch_receipt(launch, None))
                 # No replacement and no second attempt: the unknown start keeps its slot until a
                 # positive reconcile says otherwise.
                 self._record("start_aborted", reason="unknown_start", memberId=member_id)
@@ -385,21 +443,41 @@ class Controller:
                 if refusal.code in OWNER_LOSS_CODES:
                     raise ControllerOwnerLost(refusal.code, **refusal.details)
                 self._record("worker_start_failed", memberId=member_id, error=refusal.code,
-                             details=refusal.details)
+                             details=refusal.details,
+                             launch=launch_receipt(launch, None))
                 self._record("start_aborted", reason="explicit_failure", memberId=member_id)
                 self._abort_remaining(member_id, "explicit_failure")
                 return
+            receipt = launch_receipt(launch, result)
             state = result.get("state")
             if state != "ready":
+                # The receipt travels even here: a non-ready answer can still say which launch the
+                # runtime applied, and the Dispatch id is what the operator path reconciles.
                 self._record("worker_start_failed", memberId=member_id, error=state or "unknown",
                              lastError=result.get("lastError"),
-                             dispatchId=result.get("dispatchId"))
+                             dispatchId=result.get("dispatchId"),
+                             taskId=result.get("taskId"), launch=receipt)
                 self._record("start_aborted", reason="not_ready", memberId=member_id)
                 self._abort_remaining(member_id, "not_ready")
                 return
             self._record("worker_started", memberId=member_id,
                          dispatchId=result.get("dispatchId"),
-                         taskId=result.get("taskId"))
+                         taskId=result.get("taskId"), launch=receipt)
+            if receipt["verdict"] != LAUNCH_CONFIRMED:
+                # The Worker exists (`ready`), so the dispatch is kept and settled through the normal
+                # cutoff → stop → release path. What is refused is the *claim* that the plan's pin
+                # was applied: the group stops rather than continuing on an unproven launch.
+                self._record("launch_unproven", memberId=member_id, detail=receipt["detail"],
+                             dispatchId=result.get("dispatchId"),
+                             effective=receipt["effective"])
+                # Cut this member off now through the normal cutoff path (revoke → stop → release).
+                # Recording the `cutoff` fact here instead would make `_watch` skip the member it
+                # believes is already being stopped.
+                self.intents.append({"intent": "cutoff", "reason": "launch_unproven",
+                                     "memberId": member_id, "schemaVersion": 1})
+                self._record("start_aborted", reason="launch_unproven", memberId=member_id)
+                self._abort_remaining(member_id, "launch_unproven")
+                return
             started.append((member_id, result.get("dispatchId")))
         if len(started) > 1:
             observed = [datetime.fromisoformat(record["observedAt"])
@@ -707,9 +785,15 @@ class Controller:
             if member_id in facts["released"]:
                 continue
             dispatch_id = state.get("dispatchId")
-            if not dispatch_id or state.get("state") != "stopped":
-                # Release needs a settled Dispatch; an unproven stop has nothing to release, and
-                # closing the terminal anyway would claim the exit evidence this runner lacks.
+            if not dispatch_id:
+                # No Dispatch was ever recorded for this member: a refused start, a member skipped
+                # after the group was aborted, or an unknown one. Nothing was dispatched, so there
+                # is no terminal to give back.
+                continue
+            if state.get("state") not in ("stopped", "failed"):
+                # `stopped` is a settled stop and `failed` is a start that failed before its agent
+                # was ready (it still owns the terminal it created). An unproven stop (`started`,
+                # `unverifiable`) is neither: releasing it would claim a settlement nobody proved.
                 continue
             try:
                 receipt = self.native.worker_release(dispatch_id)
@@ -729,7 +813,7 @@ class Controller:
         termination = facts.get("termination") or self._termination_reason(facts)
         unresolved = [member["memberId"] for member in self.assignment["members"]
                       if member["memberId"] not in facts["released"]
-                      and member["memberId"] not in facts["failed"]]
+                      and self._holds_a_dispatch(facts, member["memberId"])]
         if unresolved:
             self._record("run_retire_blocked", reason="unreleased_members",
                          members=unresolved)
@@ -752,6 +836,17 @@ class Controller:
             return self._record("quiescent", phase="unresolved", reason=termination)
         self._record("run_retired", runId=run["runId"], generation=generation)
         self._record("quiescent", phase="released", reason=termination)
+
+    @staticmethod
+    def _holds_a_dispatch(facts, member_id):
+        """Whether anything about this member can still own a terminal.
+
+        A start that failed before it created a Dispatch (a refused start, or a member skipped
+        after the group was aborted) owns nothing, so it cannot block retirement. Everything else
+        — started, unproven, unknown, or a failed start that did get a Dispatch — can.
+        """
+        state = facts["members"].get(member_id) or {}
+        return not (state.get("state") == "failed" and not state.get("dispatchId"))
 
     def _close_board(self, run_id):
         """The whole-Run Board fence. Idempotent on the server: a repeat answers `changed: false`.

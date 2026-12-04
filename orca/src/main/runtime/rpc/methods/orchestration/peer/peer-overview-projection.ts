@@ -61,6 +61,11 @@ const usageSchema = z.object({
   gaps: z.array(z.string())
 })
 
+const launchSchema = z.object({
+  requested: z.record(z.string(), z.unknown()),
+  effective: z.record(z.string(), z.unknown()).nullish()
+})
+
 const memberSchema = z.object({
   memberId: z.string().min(1),
   group: z.string().min(1),
@@ -69,6 +74,7 @@ const memberSchema = z.object({
   runId: z.string().nullish(),
   dispatchId: z.string().nullish(),
   dispatchState: z.string().nullish(),
+  launch: launchSchema.nullish(),
   controllerTerminal: z.string().nullish(),
   controllerPhase: z.string().nullish(),
   worktree: z.string().nullish(),
@@ -183,6 +189,9 @@ function normalizeMember(row: z.infer<typeof memberSchema>): PeerTrialMemberRow 
     runId: row.runId ?? null,
     dispatchId: row.dispatchId ?? null,
     dispatchState: row.dispatchState ?? null,
+    launch: row.launch
+      ? { requested: row.launch.requested, effective: row.launch.effective ?? null }
+      : null,
     controllerTerminal: row.controllerTerminal ?? null,
     controllerPhase: row.controllerPhase ?? null,
     worktree: row.worktree ?? null,

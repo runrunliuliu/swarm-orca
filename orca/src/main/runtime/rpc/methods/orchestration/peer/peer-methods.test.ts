@@ -347,6 +347,66 @@ describe('peer status projection', () => {
     )
   })
 
+  it('reports a scheduler refusal that happened before the first journal line', async () => {
+    const launched = await runPeerLaunch(peerLaunchRequestFixture(h.workspace), h.ctx, h.seams)
+    const stateDir = join(h.workspace.workingDir, '.peer-trial')
+    writeFileSync(
+      join(stateDir, 'scheduler.log'),
+      `${JSON.stringify({
+        ok: false,
+        error: 'peer_archive_unconfigured',
+        details: {
+          reason: 'archive_root_not_configured',
+          detail: 'pin PEER_TRIAL_ARCHIVE_DIR, not FAKE_DIAGNOSTIC_SECRET'
+        },
+        diagnostic: 'pin PEER_TRIAL_ARCHIVE_DIR, not FAKE_DIAGNOSTIC_SECRET'
+      })}\n`
+    )
+    h.supervisor.setAlive(false)
+    const status = await runPeerStatus(
+      { schemaVersion: 1, launchId: launched.launchId },
+      h.ctx,
+      h.seams
+    )
+    // Why both gaps: the refusal says how the scheduler ended, and the missing journal still says
+    // the trial is unknown rather than finished. Neither fact is allowed to stand in for the other.
+    expect(status.state).toBe('unknown')
+    expect(status.gaps.map((gap) => gap.code)).toEqual(
+      expect.arrayContaining([
+        'scheduler_not_running',
+        'runner_journal_unavailable',
+        'scheduler_refused'
+      ])
+    )
+    const refusal = status.gaps.find((gap) => gap.code === 'scheduler_refused')
+    // The enumerated half crosses over; the Runner's own sentence (and any value inside it) does
+    // not, even when it is the only thing that explains the refusal locally.
+    expect(refusal?.detail).toContain('peer_archive_unconfigured')
+    expect(refusal?.detail).toContain('reason=archive_root_not_configured')
+    expect(JSON.stringify(status)).not.toContain('FAKE_DIAGNOSTIC_SECRET')
+    expect(JSON.stringify(status)).not.toContain('PEER_TRIAL_ARCHIVE_DIR')
+  })
+
+  it('keeps the Runner journal as the state authority when a refusal is also logged', async () => {
+    const launched = await runPeerLaunch(peerLaunchRequestFixture(h.workspace), h.ctx, h.seams)
+    const stateDir = join(h.workspace.workingDir, '.peer-trial')
+    writeFileSync(
+      join(stateDir, 'journal.v1.jsonl'),
+      `${JSON.stringify({ schemaVersion: 1, state: 'running' })}\n`
+    )
+    writeFileSync(
+      join(stateDir, 'scheduler.log'),
+      `${JSON.stringify({ ok: false, error: 'peer_state_dir_invalid' })}\n`
+    )
+    const status = await runPeerStatus(
+      { schemaVersion: 1, launchId: launched.launchId },
+      h.ctx,
+      h.seams
+    )
+    expect(status.state).toBe('running')
+    expect(status.gaps.map((gap) => gap.code)).toEqual(['scheduler_refused'])
+  })
+
   it('reports a recycled pid as unverifiable, not running or exited', async () => {
     const launched = await runPeerLaunch(peerLaunchRequestFixture(h.workspace), h.ctx, h.seams)
     h.supervisor.setStartTicks('999999')
@@ -419,6 +479,10 @@ describe('peer overview projection', () => {
           runId: 'run-1',
           dispatchId: 'dispatch-1',
           dispatchState: 'started',
+          launch: {
+            requested: { agent: 'trae', model: 'gpt-5.4' },
+            effective: { agent: 'trae', model: 'gpt-5.4' }
+          },
           controllerTerminal: 'term-1',
           controllerPhase: 'running',
           worktree: '/srv/worktrees/peer-1',
@@ -584,6 +648,11 @@ describe('peer overview projection', () => {
       controllerTerminal: 'term-1',
       worktree: '/srv/worktrees/peer-1'
     })
+    // The launch receipt must survive the projection: a stripped field would read as "no receipt".
+    expect(first?.launch).toEqual({
+      requested: { agent: 'trae', model: 'gpt-5.4' },
+      effective: { agent: 'trae', model: 'gpt-5.4' }
+    })
     expect(first?.diff).toMatchObject({ filesChanged: 2, insertions: 12, deletions: 3 })
     expect(first?.usage).toMatchObject({ coverage: 'unknown', tokens: null, final: false })
     // A member the Runner has not reached keeps nulls instead of zeros.
@@ -591,6 +660,7 @@ describe('peer overview projection', () => {
       memberId: 'peer-2',
       runId: null,
       dispatchId: null,
+      launch: null,
       diff: null,
       usage: null
     })

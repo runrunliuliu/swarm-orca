@@ -66,6 +66,55 @@ describe('peer trial plan validation', () => {
     expect(refusal(() => readPeerTrialPlan(plan)).code).toBe(CODES.planInvalid)
   })
 
+  it('refuses the replaced runtime.profile instead of guessing which field it meant', () => {
+    // #169: `profile` was passed as --agent, so it could never also pin a model. The schema is
+    // closed, so the old shape is refused before any worktree or terminal exists.
+    const plan = { ...peerPlanFixture(), runtime: { cli: 'orca', profile: 'trae' } }
+    expect(refusal(() => readPeerTrialPlan(plan)).code).toBe(CODES.planInvalid)
+  })
+
+  it('accepts a pinned agent, model, effort and backend variant', () => {
+    const plan = {
+      ...peerPlanFixture(),
+      runtime: {
+        cli: 'orca',
+        agent: 'trae',
+        model: 'gpt-5.6-sol',
+        effort: 'high',
+        backendVariant: 'max' as const
+      }
+    }
+    expect(readPeerTrialPlan(plan).runtime).toEqual(plan.runtime)
+  })
+
+  it('requires a model, so a Worker cannot run the host configuration unpinned', () => {
+    for (const runtime of [
+      { cli: 'orca', agent: 'trae' },
+      { cli: 'orca', agent: 'trae', effort: 'high' }
+    ]) {
+      expect(refusal(() => readPeerTrialPlan({ ...peerPlanFixture(), runtime })).code).toBe(
+        CODES.planInvalid
+      )
+    }
+  })
+
+  it('refuses an option the selected agent cannot carry', () => {
+    const cases = [
+      { cli: 'orca', agent: 'codex', model: 'gpt-5.3-codex', backendVariant: 'max' },
+      { cli: 'orca', agent: 'pi', model: 'provider/model', effort: 'high' }
+    ]
+    for (const runtime of cases) {
+      expect(refusal(() => readPeerTrialPlan({ ...peerPlanFixture(), runtime })).code).toBe(
+        CODES.planInvalid
+      )
+    }
+  })
+
+  it('refuses a runtime whose agent is not an agent id', () => {
+    const plan = { ...peerPlanFixture(), runtime: { cli: 'orca', agent: 'node /bin/agent' } }
+    expect(refusal(() => readPeerTrialPlan(plan)).code).toBe(CODES.planInvalid)
+  })
+
   it('refuses a prompt the plan does not pin', () => {
     const base = peerPlanFixture()
     const plan = { ...base, task: { ...base.task, prompt: 'a different task' } }

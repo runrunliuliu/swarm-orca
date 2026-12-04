@@ -1,6 +1,7 @@
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 import { PEER_TRIAL_SCHEMA_VERSION } from '../peer-trial'
+import { PeerTrialRuntimeSchema } from '../peer-trial-runtime-schema'
 
 /**
  * The `orchestration.peerLaunch` / `peerStatus` / `peerStop` request envelopes (M0 §8.1).
@@ -43,9 +44,7 @@ export const PeerTrialPlanSchema = z
     schemaVersion: z.literal(PEER_TRIAL_SCHEMA_VERSION),
     trialId: z.string().min(1).max(128),
     task: z.object({ prompt: z.string().min(1).max(65_536), promptSha256: Sha256Hex }).strict(),
-    runtime: z
-      .object({ cli: z.string().min(1).max(64), profile: z.string().min(1).max(256) })
-      .strict(),
+    runtime: PeerTrialRuntimeSchema,
     baseline: z.object({ repo: AbsolutePath, baseSha: GitSha, scaffoldSha: GitSha }).strict(),
     members: z.array(PeerTrialPlanMemberSchema).min(1).max(64),
     limits: z

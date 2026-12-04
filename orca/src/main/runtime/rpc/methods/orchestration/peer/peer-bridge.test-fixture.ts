@@ -15,6 +15,8 @@ import type { PeerSupervisorSeams } from './peer-process-identity'
 
 export const PEER_BEARER_SECRET = 'bearer-secret-that-must-never-be-echoed'
 export const PEER_TEST_PID = 424_242
+/** The data root the fake host published its runtime metadata in. */
+export const PEER_TEST_USER_DATA = '/data/orca-test-user-data'
 
 export function sha256Text(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex')
@@ -27,7 +29,7 @@ export function peerPlanFixture(overrides: Partial<PeerTrialPlan> = {}): PeerTri
     schemaVersion: 1,
     trialId: 'trial-alpha',
     task: { prompt, promptSha256: peerTrialPromptSha256(prompt) },
-    runtime: { cli: 'orca', profile: 'peer-default' },
+    runtime: { cli: 'orca', agent: 'codex', model: 'gpt-5.3-codex' },
     baseline: {
       repo: '/srv/scaffold',
       baseSha: 'a'.repeat(40),
@@ -169,7 +171,8 @@ export function fakeSupervisor(): FakeSupervisor {
       }
       return signalResult
     },
-    now: () => new Date('2026-01-01T00:00:00.000Z')
+    now: () => new Date('2026-01-01T00:00:00.000Z'),
+    resolveUserDataPath: () => PEER_TEST_USER_DATA
   }
   return {
     seams,

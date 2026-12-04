@@ -186,6 +186,9 @@ def member_rows(*, plan, plan_sha256, bindings, slots, slot_logs, terminal_handl
             "runId": facts.get("runId") or captured.get("runId"),
             "dispatchId": live.get("dispatchId") or captured.get("dispatchId"),
             "dispatchState": live.get("state") or captured.get("dispatchState"),
+            # The pin the controller asked for and the launch the runtime reported; null when no
+            # receipt reached the journal, which is unproven and never the host default.
+            "launch": live.get("launch") or captured.get("launch"),
             "controllerTerminal": terminal_handles.get(slot_id),
             "controllerPhase": facts.get("phase") if slot_id else None,
             "worktree": worktree,

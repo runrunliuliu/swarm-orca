@@ -3,6 +3,17 @@
 `FakeNative` returns the receipts the real CLI returns (`worker-stop` settles only with
 `state: stopped` and no `lastError`; release reports `released`/`retained`). The test clock advances on
 sleep, so a bounded wait is an assertion about the wait, not a slow test.
+
+Where the fake is *less* strict than the native server, by design and on purpose: it answers
+`released` for every released member, while the native DB only makes a `succeeded`/`failed` Worker
+releasable (`orca/src/main/runtime/orchestration/worker-terminal-ownership.ts:385`
+`WORKER_RELEASABLE_STATES`, and `worker-terminal-release.ts:107` answers a `stopped`/`abandoned`
+Worker with `retained`/`worker_state_unproven`). A trial whose members were cut off instead of
+reporting `worker_done` therefore cannot retire its Run natively; that is a recorded gap in the
+delivery report for issue #172, and `test_a_native_retained_stop_release_keeps_the_run_unretired`
+pins the controller's behaviour for that native answer. The retirement gate itself is modelled from
+`strict-retirement-residuals.ts:assertStrictRetirementResidualsAccepted`: an owned terminal no
+release reached refuses retirement with `strict_coordinator_required`.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -40,6 +51,7 @@ class FakeNative:
         self.run_creates = 0
         self.worker_starts = []
         self.worker_worktrees = []
+        self.worker_launches = []
         self.stops = []
         self.releases = []
         self.retires = []
@@ -48,6 +60,11 @@ class FakeNative:
         self.events = []
         self.bound_run = None
         self.start_unknown = set()
+        # `member -> dispatchId` for a `worker-start` that answered `state: not_ready`. The CLI
+        # created a terminal for it, so the Dispatch owns a resource no release has reached yet.
+        self.start_not_ready = {}
+        self.unreleased_assets = set()
+        self.start_attempts = []
         self.stop_receipt = None
         self.stop_refusal = None
         self.release_receipt = None
@@ -56,6 +73,9 @@ class FakeNative:
         self.close_refusal = None
         self.closed_runs = set()
         self.mail = []
+        # How `worker-start` reports the launch: `echo` is the real resolver's answer (effective ==
+        # requested), the others model a receipt that does not prove the plan's pin.
+        self.launch_receipt = "echo"
         self.check_calls = []
         self.acked = []
         self.check_failure = None
@@ -78,14 +98,39 @@ class FakeNative:
     def run_show(self, run):
         return {"run": {"id": run, "consumer_generation": 1}}
 
-    def worker_start(self, *, prompt, worktree, agent, run, member, title):
+    def worker_start(self, *, prompt, worktree, agent, run, member, title, model=None,
+                     effort=None, backend_variant=None):
+        self.start_attempts.append(member)
         if member in self.start_unknown:
             raise NativeOutcomeUnknown("peer_native_outcome_unknown", member=member)
+        if member in self.start_not_ready:
+            dispatch = self.start_not_ready[member]
+            self.unreleased_assets.add(dispatch)
+            self.events.append("start-not-ready:" + member)
+            return {"runId": run, "taskId": "t-" + member, "dispatchId": dispatch,
+                    "state": "not_ready", "lastError": "agent did not report ready"}
         self.worker_starts.append(member)
         self.worker_worktrees.append(worktree)
+        self.worker_launches.append({"agent": agent, "model": model, "effort": effort,
+                                     "backendVariant": backend_variant})
         self.events.append("start:" + member)
-        return {"runId": run, "taskId": "t-" + member, "dispatchId": "d-" + member,
-                "state": "ready"}
+        result = {"runId": run, "taskId": "t-" + member, "dispatchId": "d-" + member,
+                  "state": "ready"}
+        # The native receipt carries the launch it actually applied; the controller must record and
+        # verify it. `requested` never stands in for `effective`.
+        selection = {"agent": agent, "model": model, "effort": effort}
+        if backend_variant:
+            selection["backendVariant"] = backend_variant
+        if self.launch_receipt == "absent":
+            return result
+        if self.launch_receipt == "effective_absent":
+            return dict(result, launch={"requested": selection, "effective": None})
+        if self.launch_receipt == "mismatch":
+            wrong = dict(selection, model="host-default-model")
+            return dict(result, launch={"requested": selection, "effective": wrong})
+        if self.launch_receipt == "malformed":
+            return dict(result, launch={"requested": selection, "effective": "gpt-5.4"})
+        return dict(result, launch={"requested": selection, "effective": dict(selection)})
 
     def worker_stop(self, dispatch):
         if self.stop_refusal is not None:
@@ -118,12 +163,23 @@ class FakeNative:
         self.releases.append(dispatch)
         self.events.append("release:" + dispatch)
         if self.release_receipt is not None:
-            return dict(self.release_receipt)
-        return {"dispatchId": dispatch, "state": "released", "processAction": "none"}
+            receipt = dict(self.release_receipt)
+        else:
+            receipt = {"dispatchId": dispatch, "state": "released", "processAction": "none"}
+        if receipt.get("state") == "released":
+            self.unreleased_assets.discard(dispatch)
+        return receipt
 
     def run_retire_strict(self, *, run, generation, decision, accept_residuals=None):
         if self.retire_refusal is not None:
             raise self.retire_refusal
+        if self.unreleased_assets and accept_residuals is None:
+            # The server refuses a retirement that would leave a terminal behind: an owned resource
+            # row with no release reads as `not_requested`, and the answer is the same
+            # `strict_coordinator_required` the live trial got (issue #144/#172).
+            raise NativeRefusal("strict_coordinator_required", blockers=[
+                {"kind": "resource", "id": sorted(self.unreleased_assets)[0],
+                 "state": "not_requested"}])
         self.retires.append((run, generation))
         self.events.append("retire")
         return {"runId": run}
@@ -148,6 +204,10 @@ class FakeNative:
 
 class ControllerTest(unittest.TestCase):
     def setUp(self):
+        self.reset()
+
+    def reset(self):
+        """A fresh trial root; one test may need several when it compares receipt modes."""
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
@@ -183,7 +243,8 @@ class ControllerTest(unittest.TestCase):
             "schemaVersion": 1,
             "trialId": "trial-1",
             "task": {"prompt": messages[0], "promptSha256": sha(messages[0])},
-            "runtime": {"cli": "orca", "profile": "trae"},
+            "runtime": {"cli": "orca", "agent": "trae", "model": "gpt-5.4",
+                        "effort": "high", "backendVariant": "standard"},
             "baseline": {"repo": str(self.work), "baseSha": "a" * 40,
                          "scaffoldSha": "b" * 40},
             "members": members_rows,
@@ -269,6 +330,58 @@ class ControllerTest(unittest.TestCase):
                          ["path:" + str(self.work / "wt-peer-00"),
                           "path:" + str(self.work / "wt-peer-01")])
 
+    def test_dispatch_forwards_the_plan_launch_pin_and_records_the_effective_one(self):
+        native = FakeNative(board=True)
+        controller = self.controller(self.build(board=True), native)
+        self.release_intent()
+        controller.run()
+        pin = {"agent": "trae", "model": "gpt-5.4", "effort": "high",
+               "backendVariant": "standard"}
+        self.assertEqual(native.worker_launches[0], pin)
+        records = AppendLog(self.slot_dir / "controller.jsonl").read()
+        started = [record for record in records if record["event"] == "worker_started"]
+        self.assertEqual(len(started), 2)
+        for record in started:
+            launch = record["details"]["launch"]
+            self.assertEqual(launch["requested"], pin)
+            self.assertEqual(launch["effective"], pin)
+            self.assertEqual(launch["verdict"], "confirmed")
+        # `fold` is what the scheduler reads; a launch recorded but not folded would be lost
+        # before it reaches the capture and the archive.
+        facts = fold(records)
+        self.assertEqual(facts["members"]["peer-00"]["launch"]["effective"]["model"],
+                         "gpt-5.4")
+        self.assertEqual(facts["members"]["peer-00"]["launch"]["verdict"], "confirmed")
+
+    def test_an_unproven_launch_receipt_is_not_a_proven_start(self):
+        # `ready` only says a Worker exists. Without a receipt that names this pin, the group is
+        # stopped through the normal cutoff -> stop -> release path; the Dispatch is kept, never
+        # dropped as a no-effect refusal and never replaced by a second start.
+        for mode in ("absent", "effective_absent", "mismatch", "malformed"):
+            with self.subTest(mode=mode):
+                self.reset()
+                native = FakeNative(board=True)
+                native.launch_receipt = mode
+                controller = self.controller(self.build(board=True), native)
+                self.release_intent()
+                result = controller.run()
+                records = AppendLog(self.slot_dir / "controller.jsonl").read()
+                events = [record["event"] for record in records]
+                facts = fold(records)
+                self.assertEqual(native.worker_starts, ["peer-00"])
+                self.assertIn("start_aborted", events)
+                self.assertIn("worker_start_skipped", events)
+                self.assertIn("launch_unproven", events)
+                self.assertEqual(facts["termination"], "launch_unproven")
+                self.assertEqual(facts["members"]["peer-00"]["dispatchId"], "d-peer-00")
+                self.assertEqual(facts["members"]["peer-00"]["launch"]["verdict"], "unproven")
+                self.assertIn("worker_launch_unproven",
+                              [gap["code"] for gap in facts["gaps"]])
+                # The Worker that may be running is stopped and released, not abandoned.
+                self.assertEqual(native.stops, ["d-peer-00"])
+                self.assertEqual(native.releases, ["d-peer-00"])
+                self.assertEqual(result["phase"], "released")
+
     def test_a_restart_adopts_the_run_and_does_not_dispatch_twice(self):
         native = FakeNative(board=True)
         assignment = self.build(board=True)
@@ -294,6 +407,71 @@ class ControllerTest(unittest.TestCase):
         # The member after the unknown one is recorded, not left "still running" forever.
         facts = fold(AppendLog(self.slot_dir / "controller.jsonl").read())
         self.assertEqual(facts["members"]["peer-02"]["state"], "failed")
+
+    def test_a_start_that_failed_before_its_agent_was_ready_is_released_and_retired(self):
+        # #172: `worker-start` returning `state != ready` still created a terminal, so the Dispatch
+        # owns a resource no release ever reached. The controller dropped the receipt's dispatch id
+        # and only released settled stops, so the Run kept a `not_requested` residual and retirement
+        # answered `strict_coordinator_required` — for a group in which zero Workers ever started.
+        native = FakeNative(board=True)
+        native.start_not_ready["peer-00"] = "d-peer-00"
+        controller = self.controller(self.build(board=True), native)
+        self.release_intent()
+        result = controller.run()
+        self.assertEqual(native.start_attempts, ["peer-00"])
+        self.assertEqual(native.worker_starts, [])
+        self.assertEqual(native.releases, ["d-peer-00"])
+        self.assertEqual(native.retires, [("run-1", 1)])
+        self.assertEqual(result["phase"], "released")
+        events = self.events()
+        self.assertIn("worker_start_failed", events)
+        self.assertIn("start_aborted", events)
+        self.assertNotIn("run_retire_blocked", events)
+        # A failed start is released, never stopped: there is no agent whose exit could be proven.
+        self.assertEqual(native.stops, [])
+
+    def test_a_failed_start_whose_release_is_retained_still_blocks_retirement(self):
+        # The other side of the same rule: the controller releases what it owns, and a release the
+        # native side keeps as `retained` is reported as such instead of retiring the Run anyway.
+        native = FakeNative(board=True)
+        native.start_not_ready["peer-00"] = "d-peer-00"
+        native.release_receipt = {"state": "retained", "reason": "user_takeover"}
+        controller = self.controller(self.build(board=True), native)
+        self.release_intent()
+        result = controller.run()
+        self.assertEqual(native.retires, [])
+        self.assertEqual(result["phase"], "unresolved")
+        self.assertIn("run_retire_blocked", self.events())
+        self.assertIn("worker_release_unproven", [gap["code"] for gap in result["gaps"]])
+
+    def test_a_native_retained_stop_release_keeps_the_run_unretired(self):
+        # What the native server actually answers for a member that was *stopped* rather than
+        # reported: `retained` / `worker_state_unproven` (worker-terminal-release.ts:107 — only a
+        # `succeeded`/`failed` Worker is releasable). The controller must not claim that Run as
+        # retired, and the scheduler then records `release_unproven` and keeps the reservation.
+        native = FakeNative(board=True)
+        native.release_receipt = {"state": "retained", "reason": "worker_state_unproven",
+                                  "processAction": "none"}
+        controller = self.controller(self.build(board=True), native)
+        self.release_intent()
+        result = controller.run()
+        self.assertEqual(native.releases, ["d-peer-00", "d-peer-01"])
+        self.assertEqual(native.retires, [])
+        self.assertEqual(result["phase"], "unresolved")
+        self.assertNotIn("run_retired", self.events())
+
+    def test_fold_keeps_the_dispatch_a_failed_start_still_owns(self):
+        facts = fold([
+            {"event": "worker_start_failed",
+             "details": {"memberId": "peer-00", "error": "not_ready",
+                         "dispatchId": "d-peer-00", "taskId": "t-peer-00",
+                         "lastError": "agent did not report ready"}},
+            {"event": "worker_start_skipped",
+             "details": {"memberId": "peer-01", "reason": "not_ready"}},
+        ])
+        self.assertEqual(facts["members"]["peer-00"]["dispatchId"], "d-peer-00")
+        self.assertEqual(facts["members"]["peer-00"]["state"], "failed")
+        self.assertIsNone(facts["members"]["peer-01"]["dispatchId"])
 
     def test_a_stop_without_exit_evidence_is_not_released(self):
         native = FakeNative(board=True)

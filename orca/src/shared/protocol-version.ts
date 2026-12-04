@@ -85,6 +85,10 @@ export const ORCHESTRATION_CONTRACT_RUNTIME_CAPABILITY = 'orchestration.contract
 // replay receipts (M0 §5). A host without it answers method_not_found, which a client cannot tell from
 // "this Run has no Board", so D3/D6 negotiate it before offering Board commands or views.
 export const ORCHESTRATION_BOARD_RUNTIME_CAPABILITY = 'orchestration.board.v1' as const
+// Why: the task-scoped Peer compose entry (#168) is a set of new methods plus a host policy
+// document. A host without it answers method_not_found, which a client cannot tell from "this
+// draft is missing", so the entry is negotiated before the four screens offer it.
+export const PEER_COMPOSE_RUNTIME_CAPABILITY = 'orchestration.peer-compose.v1' as const
 export const FOLDER_WORKSPACE_PATH_STATUS_RUNTIME_CAPABILITY =
   'folder-workspace.path-status.v1' as const
 export const LINEAR_ISSUE_ATTRIBUTE_FILTER_RUNTIME_CAPABILITY =
@@ -382,6 +386,7 @@ export const RUNTIME_CAPABILITIES = [
   ORCHESTRATION_FEDERATION_RELEASE_ARCHIVE_RUNTIME_CAPABILITY,
   ORCHESTRATION_CONTRACT_RUNTIME_CAPABILITY,
   ORCHESTRATION_BOARD_RUNTIME_CAPABILITY,
+  PEER_COMPOSE_RUNTIME_CAPABILITY,
   BROWSER_SCREENCAST_RUNTIME_CAPABILITY,
   BROWSER_TAB_CREATE_KNOWN_ID_RUNTIME_CAPABILITY,
   BROWSER_CLIENT_HOST_RUNTIME_CAPABILITY,

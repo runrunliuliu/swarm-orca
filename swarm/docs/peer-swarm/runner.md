@@ -44,15 +44,25 @@ Two inputs are **not** in that argv, and this implementation does not guess them
 | Input | Where it comes from | Behaviour when absent |
 | --- | --- | --- |
 | working directory | `parent(state-dir)` (the bridge always writes `stateDir = workingDir/.peer-trial`) | — |
-| archive root | `--archive-dir`, else `PEER_TRIAL_ARCHIVE_DIR` from the pinned scheduler policy | refuse `peer_archive_unconfigured` before any effect |
+| archive root | the versioned handoff: `--archive-root` plus `launch-manifest.v2.json` in the state directory (both written by the bridge when the pinned scheduler policy says `inputSchema: 2`); otherwise the legacy `--archive-dir` or `PEER_TRIAL_ARCHIVE_DIR` | refuse `peer_archive_unconfigured` / `peer_archive_manifest_missing` / `peer_archive_mismatch` before any effect |
 | usage binding (optional) | `PEER_TRIAL_USAGE_BINDING`, `PEER_TRIAL_USAGE_BINDING_SHA256`, `PEER_TRIAL_RUNTIME_ID`, `PEER_TRIAL_USAGE_PROVIDER` | usage is `unknown` with a gap; never `0` |
+| runtime locators (non-credential) | the bridge injects the host's own: `XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`ORCA_USER_DATA` as the host has them, and `ORCA_USER_DATA_PATH` bound to the host's data root (`app.getPath('userData')`) | — ; a child `orca` call resolves the runtime the launch came from instead of exiting `runtime_unavailable`. Credential-shaped names stay refused by the policy check |
 | evaluator handle (optional, D7) | `PEER_TRIAL_EVALUATOR_ROOT` + `PEER_TRIAL_EVALUATOR_CONFIG`; the adapter is resolved from the plan's `evaluator.adapter`/`version`, and the config must hash to the plan's `evaluator.configSha256` | the trial still runs and `evaluation` is absent with an `evaluator_unconfigured` gap — never a fabricated score |
 | Orca CLI | `plan.runtime.cli` (an executable name on `PATH`, never a path) | refuse `peer_plan_invalid` |
 
-**Known gap:** the frozen `peerLaunch` request carries `archiveDir`, but the frozen scheduler argv
-does not pass it, so the Runner cannot prove that its archive root is the directory the launch was
-approved with. The deployment pins it in the scheduler policy; a mismatch is reported here, not
-silently resolved. The control-plane URL/bearer are validated (owned, `0600`, non-empty) and only a
+**Archive handoff (resolved for `inputSchema: 2`, #168).** The frozen `peerLaunch` request carries
+`archiveDir`, and the frozen `peer-trial-v1` argv does not pass it. Rather than change that argv for
+every deployment, the pinned scheduler policy may declare `peerTrialScheduler.inputSchema: 2`; the
+bridge then writes `launch-manifest.v2.json` next to the plan (launch id, plan hash, working
+directory, archive root) and appends `--archive-root <approved>`. The Runner requires the manifest,
+recomputes the plan hash, and refuses when the manifest, the flag and `PEER_TRIAL_ARCHIVE_DIR` do
+not all name the same directory — the environment may never replace the approved value. The verified
+handoff is recorded in the journal and the summary as `archiveHandoff`. `inputSchema: 1` keeps the
+old argv and the old environment fallback, and the task-level compose entry refuses it
+(`scheduler_handoff_unsupported`) instead of launching through it. The M0 record is
+[`peer-task-launch/m0-contracts.md`](../design/peer-task-launch/m0-contracts.md) §6; the tests are
+`orca/src/main/runtime/rpc/methods/orchestration/peer/peer-supervisor-handoff.test.ts` and
+`tests/core/test_peer_runner_archive_handoff.py`. The control-plane URL/bearer are validated (owned, `0600`, non-empty) and only a
 fingerprint is recorded: this implementation's native transport is the version-matched `orca` CLI on
 the execution host, not a direct bearer-authenticated HTTP transport.
 
@@ -62,6 +72,28 @@ bounded by that budget plus `--capture-timeout`; bounding it by the capture time
 abandon a healthy readiness wait (issue #173). Both budgets must be finite and positive — a NaN or
 infinite timeout would never expire — and invalid values are refused as
 `peer_provision_unavailable` instead of becoming a silent loop.
+
+Every refusal is printed as one JSON line to **both** stdout and stderr, and the bridge appends both
+of the scheduler's streams to `<stateDir>/scheduler.log`. `orchestration.peerStatus` reads the last
+line back: a refusal that happened before the first journal record becomes a `scheduler_refused`
+gap with its code and details, instead of an `unknown` state that reads as a hang. The log is a
+diagnostic — the trial state stays the journal's answer.
+
+A refused argument vector is a refusal too: a policy `args` entry the entry does not accept, or a
+missing frozen flag, is reported as `peer_argv_invalid` on both streams with exit status `2` (what
+argparse itself would use) instead of its unclassified usage text. `--help` stays an ordinary exit
+`0` printed to stdout and is never reported as a failure. A plan document that is not JSON or not
+UTF-8 is likewise a refusal (`peer_plan_invalid`, `field=planFile`, `reason=not_json`/`not_utf8`)
+rather than a traceback; only those two expected parse failures are converted, so a defect in the
+Runner still crashes instead of being blamed on the input.
+
+The log and the response are different audiences. `scheduler.log` is local (`0600`) and keeps the
+Runner's own message under `diagnostic`, including whatever it quotes; the `scheduler_refused` gap
+across RPC carries only an enumerated code plus the fields `code`, `field`, `reason`, `state`,
+`stage`, `computed`, `memberId`, `slotId`, and only when the value is identifier-shaped (≤64
+characters, no spaces, no path). A bare string `details`, a free-text `reason` and any other field
+project nothing, and only a code-shaped `error` counts as a refusal — so an argument value such as
+`--api-key <value>` is diagnosable locally and never echoed to a `peerStatus` reader.
 
 ## 3. The plan and the grant reference
 
@@ -77,6 +109,30 @@ and seats, deadline in the future, `maxWorkers`), and adds two Python-side rules
 
 Member ids are additionally required to be safe path components (no `/`, `\`, NUL, or `.`/`..`),
 because the Runner uses each id as a directory name under the state directory.
+
+`runtime` is the **Worker launch pin** (#169). `agent` and `model` are both **required** and become
+`--agent` / `--model`: a Worker started without a pinned model runs the host's own agent
+configuration, which is default drift rather than the plan the operator approved. A plan that keeps
+the old single `runtime.profile` is refused by name (`runtime.profile` / `profile_replaced`), because
+that one string was passed as `--agent` and so could never pin a model as well.
+
+The two optional options are capability-bound rather than agent-blind: `backendVariant` (Trae's
+Max/standard switch) is refused for any other agent (`backend_variant_agent_not_applicable`, values
+`max`/`standard` only), and `effort` is refused for `pi` (`effort_agent_not_applicable`), whose
+thinking ladder the CLI deliberately does not rewrite. Which agent/model/effort/variant
+*combinations* exist — Trae `gpt-5.4` requiring an explicit `standard`, a model with no Max option, an
+agent with no launch-time model selection — is the runtime's per-model catalog, checked at dispatch.
+That refusal arrives as `worker_start_failed` and aborts the group; no default is invented here.
+
+`ready` is not by itself proof of the pin. The controller compares the receipt's `requested` and
+`effective` selections with the plan for every field the plan pins, and records
+`{requested, effective, verdict, detail}` in its journal. A missing, malformed or disagreeing receipt
+is `verdict: unproven`: the `worker_started` Dispatch is kept, the group is cut off through the
+normal cutoff → stop → release path, and the fact is recorded as `launch_unproven` /
+`worker_launch_unproven`. A failed or unknown start records the same launch evidence, so the
+operator path still sees what was asked. The scheduler carries the record into the capture row,
+`members.v1.json` and `trial-summary.json`; the archived report states the plan's pin and each
+member's effective launch (`unproven` when there is no receipt).
 
 `grantRef` points at a pinned `start_grant` submission record — the same document
 `start-grant-mint --record-file` accepts. The Runner reads `grantId` and `objectiveText` from it after
@@ -98,9 +154,11 @@ file is `peer_plan_invalid/pin_changed`.
 * The trial states are `prepared → provisioning → running → stopping → quiescent → captured →
   released → archived`. A failed step records its reason and does not advance.
 
-Workspace evidence lives beside the journal (`<stateDir>/slots/<slotId>/`, `captures/<slotId>/`);
-the scheduler writes a slot assignment **before** it creates the controller terminal, and a wrapper
-script whose `exec` line names only paths derived from that state directory.
+Workspace evidence lives beside the journal (`<stateDir>/slots/<slotId>/`, `captures/<slotId>/`,
+`captures/trial-summary.json`, and `freeze.v1/` — the frozen copy of the capture the archive step
+is built from, see §6.7); the scheduler writes a slot assignment **before** it creates the
+controller terminal, and a wrapper script whose `exec` line names only paths derived from that state
+directory.
 
 ### 4.1 Observation projections (D7)
 
@@ -174,15 +232,54 @@ reports `worker_done`; the scheduler then:
 4. **Capture** — final HEAD, binary diff, status and permitted untracked hashes per worktree; the
    Board export (when enabled) bound to the snapshot the first page minted; the evaluator's
    `archive_summary`. Each blocking step has a bounded wait (`capture_step_timeout`) so a slow
-   export cannot postpone the release request.
+   export cannot postpone the release request. The only writer of `captures/**` is this scheduler
+   process, holding the journal lock, in one thread: every capture write returns before `_release`
+   and `_archive` run, and a capture that fails leaves the journal at `quiescent`/`captured` (never
+   `released`), so an interrupted capture cannot be archived as if it were whole.
 5. **Release** — the scheduler writes the `release` intent; the controller calls `worker-release`
    and retires the Run only when every member was released. `retained`/`release_pending`/unknown is
-   kept as such and blocks retirement.
+   kept as such and blocks retirement. A `worker-start` that answers `state != ready` did create a
+   terminal, so the receipt's `dispatchId` is kept and that Dispatch is released with
+   `worker-release` — never `worker-stop`, because no agent started and no exit could be proven. A
+   start that failed *before* a Dispatch existed (a typed refusal) owns nothing and blocks nothing;
+   an `unknown` start keeps blocking, because it may own a terminal nobody can name. Leaving the
+   first case unreleased is what made a zero-Worker `start_aborted` group answer
+   `strict_coordinator_required` at retirement (a `not_requested` residual) and left the Run
+   unretired (issue #172).
+   **Known gap (native rule, not fixed here).** The native server makes only a `succeeded`/`failed`
+   Worker releasable, so a member that was *stopped* (`worker-stop` settles it `stopped`) is
+   answered `retained` / `worker_state_unproven`. A trial whose members were cut off instead of
+   reporting `worker_done` therefore keeps its Run unretired; retiring it needs either a released
+   surface or an explicit `--accept-residuals` decision, which the controller does not take on its
+   own. The D tests keep both answers apart.
 6. **Reclaim** — `orca terminal close` must report `ptyKilled`; otherwise the controller slot stays
    occupied and the reservation is not released.
-7. **Archive** — copy the capture to the archive root, write the manifest, re-read the copies and
-   recompute every hash. A retry reuses the same capture and the same directory; a changed capture
-   is `archive_manifest_mismatch`, not a second attempt.
+7. **Archive** — freeze, then archive the freeze. The freeze (`open_freeze`, `<stateDir>/freeze.v1/`)
+   enumerates the capture, verifies one read per file, enumerates **again** and requires the same set
+   with the same kernel identity per file, cross-checks every bundle's own `capture.json`, and only
+   then seals one snapshot (`freeze.v1.json` + the bytes, renamed into place). A file that landed
+   late, vanished or was rewritten makes that comparison fail and the freeze is retaken (bounded);
+   a capture that never settles is `peer_capture_changed` before any archive directory exists. The
+   archive step then copies **that snapshot** — never the live capture — to the archive root, writes
+   the manifest, re-reads the copies and recomputes every hash. A retry verifies and reuses the
+   same snapshot (so the existing directory describes the same bytes), compares the live capture
+   with it, and records `capture_changed_after_freeze` when they differ instead of absorbing the
+   difference; a snapshot that no longer verifies is `peer_capture_changed`. A different capture of
+   the same trial id is `archive_manifest_mismatch`, never a second directory.
+
+   Everything the archive derives comes from that snapshot, including what is not a copied file:
+   `report.md` and the index entry's `members` are rendered from the **frozen**
+   `capture/trial-summary.json`, never from the live one (review finding, issue #172: a report
+   rendered from the live file contradicted the summary archived beside it). A frozen summary that
+   is missing or does not parse is `peer_capture_invalid` / `peer_summary_invalid` — the retry
+   refuses instead of rendering prose the evidence does not support, and it never re-freezes.
+
+   Durability of the published snapshot is what the code does, no more: each frozen file is created
+   with `write_new` (write, `fsync` the file, `fsync` its directory), the snapshot directory is
+   fsynced, `os.rename` publishes it, and the parent directory is fsynced after the rename. No global
+   `sync` is placed anywhere in that path. That is an fsync-ordered rename on the filesystem holding
+   the state directory — the same boundary `delivery_archive` relies on — and **not** a claim about
+   power loss, a filesystem that ignores `fsync`, or an NFS server losing acknowledged writes.
 
 `trial-summary.json` is written inside the capture (before archiving) with the archive verdict as
 `pending`; the verdict itself is the journal's `archived` record and the archive index entry.
@@ -292,9 +389,20 @@ its reservation; a queued expired grant is skipped; restart does not repeat a co
 the deadline; a fully reported group ends before its allowance as `completed`, a partial report keeps
 waiting until the remaining member's cutoff (reason `cutoff`), a report landing in the same poll as
 the elapsed allowance is a completion, an unattributed `worker_done` is a gap, and an unreadable
-inbox is recorded once while the cutoff still runs; stop without exit evidence is not released; an
-archive failure is not reported as archived; a retry reuses the same capture; unknown usage is
-`null`, not `0`; the member projection publishes one honest row per member and a clean diff is `0`
+inbox is recorded once while the cutoff still runs; stop without exit evidence is not released; a
+failed start that still owns a terminal is released and the Run retires, while a release the server
+answers `retained` — including the `worker_state_unproven` answer a *stopped* Worker gets — keeps
+blocking it (issue #172); an archive failure is not reported as archived; the archive is built from
+one persisted snapshot, so a file that lands after the enumeration is in the archive, a file
+rewritten during the read is archived at its settled bytes, a capture that keeps changing is
+`peer_capture_changed` with no archive directory or snapshot left behind, a retry reuses the frozen
+snapshot (and a later live change is reported, not absorbed), and a snapshot that no longer verifies
+is refused; a retry reuses the same capture; unknown usage is
+`null`, not `0`; the archive's report and member list are rendered from the frozen summary (an
+edited live summary after the freeze shows up only as `capture_changed_after_freeze`), a frozen
+summary that does not parse is refused rather than replaced, a crash before the publish rename leaves
+no snapshot behind, and the published one is created through `write_new` with its directory fsynced;
+the member projection publishes one honest row per member and a clean diff is `0`
 while an unreadable one is `null` with a gap; an evaluator projection is absent (not empty) when no
 handle is configured, and a Worker's self-reported claim never reaches it.
 

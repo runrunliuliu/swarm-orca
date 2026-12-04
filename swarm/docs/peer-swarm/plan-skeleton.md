@@ -64,7 +64,7 @@ recomputes that hash instead of trusting the literal.
 | --- | --- | --- |
 | `trialId` | the pre-registered experiment/batch id | string, ≤128 |
 | `task.prompt` / `promptSha256` | the frozen prompt | hash match |
-| `runtime.cli` / `runtime.profile` | approved pin; `cli` is an executable **name** on `PATH` | shape only |
+| `runtime.cli` / `runtime.agent` / `runtime.model` / `runtime.effort` / `runtime.backendVariant` | approved pin; `cli` is an executable **name** on `PATH`, `agent` and `model` are **required**, `backendVariant` is Trae-only and `effort` is not applicable to Pi | fail-closed checks (`profile_replaced`, `identifier_required`, `backend_variant_unsupported`, `backend_variant_agent_not_applicable`, `effort_agent_not_applicable`); the per-model option ladder is the runtime's check at dispatch |
 | `baseline.repo` / `baseSha` / `scaffoldSha` | resolved on the execution host | absolute path, 40-hex |
 | `members[].memberId` / `group` / `order` | the arm structure of §1 | unique ids and seats |
 | `members[].grantRef.path` / `.sha256` | one `start_grant` record **per group** | absolute path, 64-hex; the file is read and re-hashed at launch |

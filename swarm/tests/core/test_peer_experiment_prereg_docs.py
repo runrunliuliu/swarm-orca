@@ -50,7 +50,7 @@ class PreregistrationDocTest(unittest.TestCase):
         # The rules named above are the ones `plan.validate` really applies to a Board ON/OFF plan.
         base = {"schemaVersion": 1, "trialId": "t",
                 "task": {"prompt": "p", "promptSha256": plan.prompt_hash("p")},
-                "runtime": {"cli": "orca", "profile": "p"},
+                "runtime": {"cli": "orca", "agent": "trae", "model": "gpt-5.6-sol"},
                 "baseline": {"repo": "/r", "baseSha": "0" * 40, "scaffoldSha": "1" * 40},
                 "limits": {"maxWorkers": 2, "controllerLimit": 2, "launchSkewMs": 0,
                            "startupTimeoutMs": 1000, "perWorkerDurationMs": 1000,

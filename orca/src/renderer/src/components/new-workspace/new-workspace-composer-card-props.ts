@@ -1,4 +1,4 @@
-import type { PeerLaunchComposer } from '@/hooks/use-peer-launch-composer'
+import type { PeerComposeHook } from '@/hooks/use-peer-compose'
 import type RepoCombobox from '@/components/repo/RepoCombobox'
 import type { NewWorkspaceProjectOption } from '@/lib/new-workspace-project-options'
 import type {
@@ -110,7 +110,7 @@ export type NewWorkspaceComposerCardProps = {
    */
   launchTermsSummary?: string | null
   /** Peer mode state/handlers; absent on surfaces that do not wire Peer launches. */
-  peerLaunch?: PeerLaunchComposer
+  peerLaunch?: PeerComposeHook
   projectError: string | null
   creating: boolean
   onCreate: () => void

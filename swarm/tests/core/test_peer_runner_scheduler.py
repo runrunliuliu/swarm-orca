@@ -15,8 +15,11 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
+from peer_swarm import archive as archive_module
 from peer_swarm import plan as plan_module
+from peer_swarm import summary as summary_module
 from peer_swarm.errors import Refusal
 from peer_swarm.journal import (RESERVATION_REQUESTED, open_journal)
 from peer_swarm.native import NativeOutcomeUnknown
@@ -53,7 +56,7 @@ def plan_document(root, peers, *, max_workers=4, controller_limit=2, board=False
         "schemaVersion": 1,
         "trialId": "trial-16",
         "task": {"prompt": prompt, "promptSha256": sha(prompt)},
-        "runtime": {"cli": "orca", "profile": "trae"},
+        "runtime": {"cli": "orca", "agent": "trae", "model": "gpt-5.6-sol"},
         "baseline": {"repo": str(root / "scaffold"), "baseSha": "a" * 40,
                      "scaffoldSha": "b" * 40},
         "members": members,
@@ -111,6 +114,8 @@ class Farm:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self.unknown = set()
         self.terminations = {}
+        # Per-member launch receipt the real controller journal would carry; absent means unproven.
+        self.launches = {}
 
     def start(self, *, assignment, assignment_path, worktree_selector, title):
         slot = assignment["slotId"]
@@ -137,7 +142,8 @@ class Farm:
         released = ({member: {"state": "released"} for member in self.members.get(slot, [])}
                     if phase in ("released", "unresolved") else {})
         return {"phase": phase, "runId": "run-" + slot,
-                "members": {member: {"dispatchId": "d-" + member, "state": "stopped"}
+                "members": {member: {"dispatchId": "d-" + member, "state": "stopped",
+                                      "launch": self.launches.get(member)}
                             for member in self.members.get(slot, [])},
                 "released": released, "gaps": [],
                 "termination": self.terminations.get(slot, "unknown")}
@@ -229,6 +235,38 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(summary["state"], "released")
         self.assertEqual(summary["archive"]["state"], "pending")
         self.assertEqual(result["archive"]["state"], "archived")
+
+    def test_the_capture_and_summary_record_the_worker_launch(self):
+        # #169: the effective launch was known only inside the controller journal, which the archive
+        # does not copy. It has to reach the capture and the summary, or the archive cannot show it.
+        farm = Farm(finish_after=1)
+        farm.launches["peer-00"] = {
+            "requested": {"agent": "trae", "model": "gpt-5.4", "effort": "high"},
+            "effective": {"agent": "trae", "model": "gpt-5.4", "effort": None}}
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        document["runtime"] = {"cli": "orca", "agent": "trae", "model": "gpt-5.4",
+                               "effort": "high"}
+        result = self.scheduler(document, farm).run()
+        self.assertEqual(result["state"], "archived")
+        capture = json.loads((self.state / "captures" / "slot-00" / "capture-row.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(capture["members"][0]["launch"]["effective"]["model"], "gpt-5.4")
+        summary = json.loads((self.state / "captures" / "trial-summary.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(summary["plan"]["runtime"]["model"], "gpt-5.4")
+        self.assertEqual(summary["members"][0]["launch"]["requested"]["effort"], "high")
+        report = summary_module.report(summary)
+        self.assertIn("worker launch pin (plan): agent=trae, model=gpt-5.4, effort=high", report)
+        self.assertIn("| peer-00 | agent=trae, model=gpt-5.4 |", report)
+
+    def test_a_worker_without_a_launch_receipt_is_reported_as_unproven(self):
+        farm = Farm(finish_after=1)
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        self.scheduler(document, farm).run()
+        summary = json.loads((self.state / "captures" / "trial-summary.json")
+                             .read_text(encoding="utf-8"))
+        self.assertIsNone(summary["members"][0]["launch"])
+        self.assertIn("| peer-00 | unproven |", summary_module.report(summary))
 
     def test_controller_capacity_bounds_a_wider_worker_limit(self):
         farm = Farm(finish_after=5)
@@ -413,6 +451,99 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(result["state"], "released")
         self.assertTrue(any(gap["code"] == "archive_failed" for gap in result["gaps"]))
         self.assertEqual(result["archive"]["state"], "failed")
+
+    def test_the_archive_covers_every_capture_file_the_trial_froze(self):
+        # The completeness claim at the real call site: the freeze happens after the last capture
+        # write (the capture tree is identical afterwards), and the manifest it produces names
+        # every one of those files rather than a subset that happened to be readable.
+        farm = Farm(finish_after=1)
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        result = self.scheduler(document, farm).run()
+        self.assertEqual(result["state"], "archived")
+        capture_dir = self.state / "captures"
+        frozen = json.loads((self.state / "freeze.v1" / "freeze.v1.json")
+                            .read_text(encoding="utf-8"))
+        frozen_paths = {row["path"] for row in frozen["files"]}
+        on_disk = {path.relative_to(capture_dir).as_posix()
+                   for path in capture_dir.rglob("*") if path.is_file()}
+        self.assertEqual(frozen_paths, on_disk)
+        manifest = json.loads((Path(result["archive"]["path"]) / "manifest.json")
+                              .read_text(encoding="utf-8"))
+        self.assertEqual({row["path"] for row in manifest["files"]} - {"report.md"},
+                         {"capture/" + relative for relative in frozen_paths})
+        self.assertFalse(any(gap["code"] == "capture_changed_after_freeze"
+                             for gap in result["gaps"]))
+
+    def test_a_retry_renders_the_report_from_the_frozen_summary(self):
+        # Review finding (#172): the archive's `files` came from the freeze but `report.md` and the
+        # index `members` came from the live `captures/trial-summary.json`. Editing that file after
+        # the freeze produced an archive whose report contradicted the summary archived beside it.
+        # This is that scenario end to end: a first attempt that leaves the snapshot sealed, then a
+        # retry over a summarised-but-edited capture.
+        farm = Farm(finish_after=1)
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        scheduler = self.scheduler(document, farm)
+
+        def failing_create(*args, **kwargs):
+            raise OSError("archive root unavailable")
+
+        with mock.patch.object(archive_module, "create", failing_create):
+            first = scheduler.run()
+        self.assertEqual(first["state"], "released")
+        self.assertTrue(archive_module.has_freeze(self.state / "freeze.v1"))
+        summary_path = self.state / "captures" / "trial-summary.json"
+        frozen_reason = json.loads(summary_path.read_text(encoding="utf-8"))["termination"]["reason"]
+        edited = json.loads(summary_path.read_text(encoding="utf-8"))
+        edited["termination"]["reason"] = "DIAGNOSTIC_CHANGED_AFTER_FREEZE"
+        summary_module.write(summary_path, edited)
+
+        second = self.scheduler(document, farm).run()
+        self.assertEqual(second["state"], "archived")
+        archived = Path(second["archive"]["path"])
+        report = (archived / "report.md").read_text(encoding="utf-8")
+        recorded = json.loads((archived / "capture" / "trial-summary.json")
+                              .read_text(encoding="utf-8"))
+        self.assertEqual(recorded["termination"]["reason"], frozen_reason)
+        self.assertIn("termination: %s" % frozen_reason, report)
+        self.assertNotIn("DIAGNOSTIC_CHANGED_AFTER_FREEZE", report)
+        gap = [entry for entry in second["gaps"]
+               if entry["code"] == "capture_changed_after_freeze"]
+        self.assertEqual(len(gap), 1)
+        self.assertEqual(gap[0]["paths"], ["trial-summary.json"])
+
+    def test_a_retry_reuses_the_frozen_capture_and_names_a_later_change(self):
+        # A first attempt can leave the trial at `released` with the snapshot already sealed (here:
+        # the archive root is briefly unwritable). The retry must archive those bytes again, not
+        # re-read the capture — and a file that lands after the freeze is reported, not absorbed.
+        farm = Farm(finish_after=1)
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        scheduler = self.scheduler(document, farm)
+
+        def failing_create(*args, **kwargs):
+            raise OSError("archive root unavailable")
+
+        with mock.patch.object(archive_module, "create", failing_create):
+            first = scheduler.run()
+        self.assertEqual(first["state"], "released")
+        frozen = json.loads((self.state / "freeze.v1" / "freeze.v1.json")
+                            .read_text(encoding="utf-8"))
+        snapshot_bytes = {row["path"]: row["sha256"] for row in frozen["files"]}
+
+        (self.state / "captures" / "slot-00" / "straggler.txt").write_text(
+            "late\n", encoding="utf-8")
+        second = self.scheduler(document, farm).run()
+        self.assertEqual(second["state"], "archived")
+        gap = [entry for entry in second["gaps"]
+               if entry["code"] == "capture_changed_after_freeze"]
+        self.assertEqual(len(gap), 1)
+        self.assertEqual(gap[0]["paths"], ["slot-00/straggler.txt"])
+        manifest = json.loads((Path(second["archive"]["path"]) / "manifest.json")
+                              .read_text(encoding="utf-8"))
+        recorded = {row["path"]: row["sha256"] for row in manifest["files"]}
+        self.assertNotIn("capture/slot-00/straggler.txt", recorded)
+        for relative, digest_value in snapshot_bytes.items():
+            self.assertEqual(recorded["capture/" + relative], digest_value)
+
 
     def test_restart_does_not_start_a_second_controller_or_reset_the_deadline(self):
         document = plan_document(self.work, 2, max_workers=1, controller_limit=1)

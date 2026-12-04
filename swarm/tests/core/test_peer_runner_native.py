@@ -106,6 +106,36 @@ class ArgvTest(unittest.TestCase):
         self.assertNotIn("--from", argv)
         self.assertEqual(argv[argv.index("--spec") + 1], "task")
 
+    def test_worker_start_forwards_the_pinned_launch_options(self):
+        # #169: the CLI accepts `--model`/`--effort`/`--backend-variant`, so a plan that pins them
+        # must reach it. Dropping one here starts the host default under a plan that said otherwise.
+        self.client.worker_start(prompt="task", worktree="path:/w", agent="trae",
+                                 run="run-1", member="peer-1", title="t/peer-1",
+                                 model="gpt-5.6-sol", effort="high",
+                                 backend_variant="max")
+        argv = self.calls[-1]
+        self.assertEqual(argv[argv.index("--model") + 1], "gpt-5.6-sol")
+        self.assertEqual(argv[argv.index("--effort") + 1], "high")
+        self.assertEqual(argv[argv.index("--backend-variant") + 1], "max")
+        self.assertEqual(argv[argv.index("--agent") + 1], "trae")
+
+    def test_worker_start_omits_an_option_the_plan_did_not_pin(self):
+        self.client.worker_start(prompt="task", worktree="path:/w", agent="codex",
+                                 run="run-1", member="peer-1", title="t/peer-1")
+        argv = self.calls[-1]
+        for flag in ("--model", "--effort", "--backend-variant"):
+            self.assertNotIn(flag, argv)
+
+    def test_worker_start_refuses_effort_or_backend_without_a_model(self):
+        for extra in ({"effort": "high"}, {"backend_variant": "max"}):
+            with self.assertRaises(Refusal) as raised:
+                self.client.worker_start(prompt="task", worktree="path:/w", agent="trae",
+                                         run="run-1", member="peer-1", title="t/peer-1",
+                                         **extra)
+            self.assertEqual(raised.exception.details.get("reason"), "model_required")
+        # Refused before the CLI is spawned: nothing was asked of the runtime.
+        self.assertEqual(self.calls, [])
+
     def test_terminal_close_returns_the_stop_receipt_not_the_envelope(self):
         # The scheduler's reclaim needs `ptyKilled`; reading it off `{close: {...}}` would report
         # every successful close as an unproven stop and retry the teardown forever.

@@ -54,11 +54,15 @@ GAP_EVENTS = {
 }
 
 DEFAULT_POLL_SECONDS = 5.0
+# Where the archive step's frozen capture lives, relative to the trial state directory. It is a
+# durable artifact, not scratch: a retry verifies and reuses it rather than re-reading the capture.
+FREEZE_DIR = "freeze.v1"
 
 
 class Scheduler:
     def __init__(self, *, plan_path, state_dir, launch_id, control_plane_url, bearer_file,
                  archive_dir, native, supervisor, provisioner=None, evaluator=None,
+                 archive_handoff=None,
                  usage_config=None, clock=None, sleep=None, poll_seconds=None,
                  capture_timeout=capture_module.DEFAULT_TIMEOUT, provision_timeout=None,
                  diff_stat=None):
@@ -68,6 +72,10 @@ class Scheduler:
         self.control_plane_url = control_plane_url
         self.bearer_file = bearer_file
         self.archive_dir = Path(archive_dir)
+        # The versioned handoff the Runner verified (#168), or None for a legacy start. It is
+        # recorded in the journal so "which archive root did this trial use, and on what evidence"
+        # is an observation, not a memory of the argv.
+        self.archive_handoff = archive_handoff
         self.native = native
         self.supervisor = supervisor
         self.provisioner = provisioner
@@ -163,6 +171,7 @@ class Scheduler:
             "trialId": self.plan["trialId"],
             "workingDir": str(self.working_dir),
             "archiveDir": str(self.archive_dir),
+            "archiveHandoff": self.archive_handoff,
             "slots": [{"slotId": self._slot_id(index), "group": group["group"],
                        "members": [member["memberId"] for member in group["members"]]}
                       for index, group in enumerate(self.groups)],
@@ -570,6 +579,7 @@ class Scheduler:
             members.append({"memberId": member_id, "runId": observation.get("runId"),
                             "dispatchId": dispatch.get("dispatchId"),
                             "dispatchState": dispatch.get("state"),
+                            "launch": dispatch.get("launch"),
                             "worktree": member["worktree"], "evidence": evidence})
         board = None
         if self.plan["board"]["enabled"] and observation.get("runId"):
@@ -670,20 +680,36 @@ class Scheduler:
             # Copying evidence is fine, but calling the trial archived while a controller or its
             # Workers may still exist would be a completion claim this Runner cannot make.
             self.gaps.append({"code": "unreleased_reservation", "slots": active})
-        summary_path = capture_dir / "trial-summary.json"
-        if summary_path.is_file():
-            # A retry archives the capture it already took; regenerating the summary would change
-            # the bytes and turn the retry into a different archive.
-            document = json.loads(summary_path.read_text(encoding="utf-8"))
-        else:
-            document = self._summary_document(journal)
-            summary_module.write(summary_path, document)
+        frozen_dir = self.state_dir / FREEZE_DIR
+        if not archive_module.has_freeze(frozen_dir):
+            # Only the *first* attempt writes the summary into the capture. A summary left by an
+            # earlier process is kept byte for byte: those bytes are evidence, and regenerating it
+            # would turn "archive the attempt that ran" into "archive a document written later".
+            summary_path = capture_dir / "trial-summary.json"
+            if not summary_path.is_file():
+                summary_module.write(summary_path, self._summary_document(journal))
         try:
+            # The freeze is the boundary the archive can be trusted from: it proves the file set
+            # and every digest once, persists them, and every later step — including a retry after
+            # a crash — reads that snapshot instead of the live capture directory. The report and
+            # the member list are rendered *from the frozen summary* by `archive_capture`, so the
+            # archived prose cannot describe a summary other than the one beside it.
+            freeze = archive_module.open_freeze(capture_dir, frozen_dir)
+            changed = freeze["changed"]
+            if changed.get("paths") or changed.get("reason"):
+                # A retry found the live capture no longer matching the frozen bytes. The archive
+                # stays the frozen evidence (that is what an existing archive directory holds), but
+                # the divergence is named instead of being quietly absorbed.
+                self.gaps.append({"code": "capture_changed_after_freeze",
+                                  "paths": changed.get("paths")[:8],
+                                  "reason": changed.get("reason")})
+                journal.append(state="released", event="capture_changed_after_freeze",
+                               details={"state": freeze["state"],
+                                        "paths": changed.get("paths")[:8],
+                                        "reason": changed.get("reason")})
             receipt = archive_module.archive_capture(
                 self.archive_dir, trial_id=self.plan["trialId"],
-                title="peer trial %s" % self.plan["trialId"],
-                report=summary_module.report(document), capture_dir=capture_dir,
-                members=[row["memberId"] for row in document["members"]])
+                title="peer trial %s" % self.plan["trialId"], files=freeze["files"])
         except (ValueError, OSError) as error:  # Refusal, delivery_archive ValueError, disk I/O
             code = getattr(error, "code", None) or str(error)
             self._last_archive = {"state": "failed", "detail": code}
@@ -754,6 +780,7 @@ class Scheduler:
         started = self._started_slots(journal)
         rows = []
         usage_by_member = {}
+        controller_gaps = []
         for slot in self._slots(journal):
             if started.get(slot["slotId"]) in (None, "skipped"):
                 for member_id in slot["members"]:
@@ -769,6 +796,10 @@ class Scheduler:
                 continue
             capture_row = self._captures.get(slot["slotId"]) or {}
             observation = self.supervisor.observe(slot["slotId"])
+            # A gap the controller recorded (an unproven launch or stop, an unreadable mailbox) is a
+            # fact about this trial; the summary and the archive report must name it instead of
+            # leaving it only in the slot log.
+            controller_gaps.extend(observation.get("gaps") or [])
             for member in capture_row.get("members", []):
                 member_id = member["memberId"]
                 usage = (capture_row.get("usage") or {}).get(member_id) or {}
@@ -780,13 +811,14 @@ class Scheduler:
                     controller_terminal=self._terminal_handles.get(slot["slotId"]),
                     dispatch={"dispatchId": member.get("dispatchId"),
                               "state": member.get("dispatchState")},
+                    launch=member.get("launch"),
                     usage=usage,
                     release=(observation.get("released") or {}).get(member_id)
                     or {"state": "unknown"},
                     evidence=member.get("evidence"), gaps=[]))
         book = ReservationBook(records)
         peak, peak_controllers = peak_workers(records)
-        gaps = list(self.gaps) + self._journal_gaps(records)
+        gaps = list(self.gaps) + self._journal_gaps(records) + controller_gaps
         return summary_module.build(
             plan=self.plan, plan_sha256=self.plan_sha256, launch_id=self.launch_id,
             state=journal.state(), resolved=self.resolved,

@@ -23,6 +23,14 @@ export const PEER_TRIAL_PLAN_FILE = 'plan.v1.json'
 export const PEER_TRIAL_JOURNAL_FILE = 'journal.v1.jsonl'
 export const PEER_TRIAL_STOP_FILE = 'stop.v1.json'
 export const PEER_TRIAL_LOG_FILE = 'scheduler.log'
+/**
+ * The versioned handoff (`inputSchema: 2`, issue #168): the bridge states the launch and the two
+ * directories it approved immediately beside the plan, so the Runner can prove the archive root it
+ * uses is the one that was approved instead of trusting an environment variable.
+ */
+export const PEER_TRIAL_LAUNCH_MANIFEST_FILE = 'launch-manifest.v2.json'
+export const PEER_TRIAL_LAUNCH_MANIFEST_VERSION = 2 as const
+export const PEER_TRIAL_ARCHIVE_ROOT_FLAG = '--archive-root' as const
 export const PEER_TRIAL_JOURNAL_SCHEMA_VERSION = 1
 
 /**
@@ -44,6 +52,23 @@ export type PeerTrialPlanMember = {
 }
 
 /**
+ * The Worker launch pin: exactly the options `orca orchestration worker-start` takes.
+ *
+ * It used to be one string (`profile`) that was passed as `--agent`, so a plan could name an agent
+ * or a model but never both (#169). `agent` and `model` are required: a Worker without a pinned
+ * model runs the host's own agent configuration, which is default drift, not an approved plan.
+ * `effort`/`backendVariant` are optional and capability-bound — `backendVariant` is Trae's switch,
+ * and Pi does not take an effort; the runtime's per-model catalog decides the rest at dispatch.
+ */
+export type PeerTrialRuntime = {
+  cli: string
+  agent: string
+  model: string
+  effort?: string
+  backendVariant?: 'max' | 'standard'
+}
+
+/**
  * The fixed trial plan (`peer-trial-v1`). Everything here is inside the plan hash, so a plan cannot
  * be edited after launch without becoming a different plan that the same idempotency key refuses.
  */
@@ -51,7 +76,7 @@ export type PeerTrialPlan = {
   schemaVersion: typeof PEER_TRIAL_SCHEMA_VERSION
   trialId: string
   task: { prompt: string; promptSha256: string }
-  runtime: { cli: string; profile: string }
+  runtime: PeerTrialRuntime
   baseline: { repo: string; baseSha: string; scaffoldSha: string }
   members: PeerTrialPlanMember[]
   limits: {
@@ -114,6 +139,18 @@ export type PeerTrialLaunchResult = {
 }
 
 export type PeerTrialSchedulerState = 'running' | 'exited' | 'unknown'
+
+/** What the bridge approved for one launch, written before the scheduler exists. */
+export type PeerTrialLaunchManifest = {
+  schemaVersion: typeof PEER_TRIAL_LAUNCH_MANIFEST_VERSION
+  launchId: string
+  planSha256: string
+  /** The trial's working directory; its state directory sits directly inside it. */
+  workingDir: string
+  /** The approved archive root. The Runner's own archive leaf is registered under it. */
+  archiveRoot: string
+  createdAt: string
+}
 
 /** Every projected field names where it came from and when, and a missing one is not a zero. */
 export type PeerTrialStatusResult = {
@@ -200,6 +237,12 @@ export type PeerTrialUsage = {
 
 export type PeerTrialOverviewGap = { code: string; detail?: string | null; memberId?: string }
 
+/** What the plan pinned and what the runtime reported it launched (`effective: null` = unproven). */
+export type PeerTrialLaunchRecord = {
+  requested: Record<string, unknown>
+  effective: Record<string, unknown> | null
+}
+
 /** One planned member, with the Run/dispatch its controller reported and nothing inferred. */
 export type PeerTrialMemberRow = {
   memberId: string
@@ -209,6 +252,7 @@ export type PeerTrialMemberRow = {
   runId: string | null
   dispatchId: string | null
   dispatchState: string | null
+  launch: PeerTrialLaunchRecord | null
   controllerTerminal: string | null
   controllerPhase: string | null
   worktree: string | null
@@ -303,6 +347,12 @@ export type PeerTrialOverview = {
  */
 export type PeerTrialSchedulerPolicy = {
   schemaVersion: typeof PEER_TRIAL_SCHEMA_VERSION
-  peerTrialScheduler: { command: string; args: string[]; env?: Record<string, string> }
+  peerTrialScheduler: {
+    command: string
+    args: string[]
+    env?: Record<string, string>
+    /** `2` opts into the versioned archive handoff (`--archive-root` + launch manifest, #168). */
+    inputSchema?: 1 | 2
+  }
   controlPlane: { url: string; bearerFile: string }
 }
