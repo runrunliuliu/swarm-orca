@@ -21,11 +21,18 @@ here is the readiness part of that native path, not a second creation mode.
 """
 
 import hashlib
+import io
 import math
+import os
+import shutil
 import subprocess
+import tarfile
 import time
 from pathlib import Path
 
+from coordinator_io import fsync_dir
+
+from . import candidate
 from .errors import refuse
 
 # How long the runtime may take to index a worktree this process just created. The measured delay on
@@ -33,6 +40,10 @@ from .errors import refuse
 # trials; the point of the bound is that it terminates, not that it is short.
 DEFAULT_READY_TIMEOUT = 300.0
 DEFAULT_READY_POLL = 5.0
+# Where the pinned scaffold is materialized for the evaluator, relative to the working directory.
+# Provisioning itself does not write it: a trial without an evaluator needs no baseline copy, and
+# the evaluator's file/byte bounds are not worktree-provisioning requirements.
+BASELINE_DIR = "baseline.v1"
 
 
 def _git(git, *args, cwd=None, runner=None):
@@ -50,6 +61,99 @@ def _run(argv, cwd):
                                check=False)
     return completed.returncode, completed.stdout.decode("utf-8", "replace"), \
         completed.stderr.decode("utf-8", "replace")
+
+
+def _run_bytes(argv, cwd):
+    completed = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               check=False)
+    return completed.returncode, completed.stdout, \
+        completed.stderr.decode("utf-8", "replace")
+
+
+def _scaffold_path(name):
+    """One tar member's path, reduced to a plain relative POSIX path (or `.` for the root).
+
+    `git archive` emits clean relative names, but the bytes are still an input: a member named
+    `../x`, an absolute path or a backslash-separated one is refused by name instead of being
+    written outside the copy.
+    """
+    if not isinstance(name, str) or not name:
+        refuse("peer_provision_failed", reason="scaffold_path_invalid", path=repr(name))
+    value = name[:-1] if name.endswith("/") else name
+    if value in ("", "."):
+        return "."
+    if value.startswith("/") or "\\" in value or "\x00" in value:
+        refuse("peer_provision_failed", reason="scaffold_path_invalid", path=value)
+    parts = value.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        refuse("peer_provision_failed", reason="scaffold_path_invalid", path=value)
+    return "/".join(parts)
+
+
+def materialize_scaffold(repo, sha, target, *, git="git"):
+    """Write the pinned scaffold tree at `sha` into `target` as an ordinary directory.
+
+    Why a copy and not a worktree of a member: the evaluator pins its baseline by reading that
+    directory at **registration** and re-reads it on every replay, so the directory must not be the
+    Worker's own editable worktree (a Worker that edited it would turn the next replay into
+    `evaluator_trial_conflict`). Why `git archive` and not `cp -r`: the copy must be exactly the
+    pinned commit — no `.git` link file, no untracked leftovers, no checkout hooks.
+
+    The bound is the evaluator's own baseline bound (`candidate.MAX_FILES`/`MAX_TOTAL_BYTES`), so a
+    scaffold that registration would refuse fails here, before any worktree is created.
+    """
+    archive_argv = [git, "-C", str(repo), "archive", "--format=tar", sha]
+    code, raw, stderr = _run_bytes(archive_argv, None)
+    if code != 0:
+        refuse("peer_provision_failed", git="archive", exitCode=code,
+               stderr=(stderr or "")[:2000])
+    destination = Path(target)
+    staging = destination.parent / (destination.name + ".staging")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(mode=0o700, parents=True)
+    files = total = 0
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+        for member in archive:
+            relative = _scaffold_path(member.name)
+            if relative == ".":
+                continue
+            if member.isdir():
+                (staging / relative).mkdir(mode=0o700, parents=True, exist_ok=True)
+                continue
+            if member.issym() or member.islnk():
+                refuse("peer_provision_failed", reason="scaffold_symlink", path=relative)
+            if not member.isfile():
+                refuse("peer_provision_failed", reason="scaffold_special", path=relative)
+            if member.size > candidate.MAX_FILE_BYTES:
+                refuse("peer_provision_failed", reason="scaffold_file_too_large",
+                       path=relative)
+            files += 1
+            total += member.size
+            if files > candidate.MAX_FILES or total > candidate.MAX_TOTAL_BYTES:
+                refuse("peer_provision_failed", reason="scaffold_too_large")
+            payload = archive.extractfile(member)
+            raw_bytes = payload.read() if payload is not None else b""
+            if len(raw_bytes) != member.size:
+                refuse("peer_provision_failed", reason="scaffold_truncated", path=relative)
+            target_file = staging / relative
+            target_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(target_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                view = memoryview(raw_bytes)
+                while view:
+                    view = view[os.write(fd, view):]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    if not files:
+        refuse("peer_provision_failed", reason="scaffold_empty", sha=sha)
+    shutil.rmtree(destination, ignore_errors=True)
+    os.replace(staging, destination)
+    fsync_dir(destination.parent)
+    manifest = candidate.manifest_of(candidate.tree_files(str(destination)))
+    return {"path": str(destination), "files": files, "bytes": total,
+            "sha256": candidate.manifest_hash(manifest)}
 
 
 def _positive_seconds(field, value):

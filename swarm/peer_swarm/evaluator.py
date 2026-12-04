@@ -9,7 +9,8 @@ process (`peer_swarm.runner`).
 Store layout (one private root, mode 0700):
 
 ```
-trial.json                              registered run, members, cutoff, baseline hash, roots
+trial.json                              registered roster, cutoff, baseline hash, roots
+bindings.json                           run -> members (one trial, one Run per group)
 baseline.json, baseline/<path>          pinned clean scaffold, read back and re-hashed
 requests/<member>/<request>.json         idempotency: request -> submission + manifest hash
 submissions/<id>/submission.json          immutable admission record
@@ -115,8 +116,12 @@ def public_reason(result):
 
 
 class Evaluator:
-    def __init__(self, root, *, config, adapter, clock=time.time):
+    def __init__(self, root, *, config, adapter, clock=time.time, config_path=None):
         self.root = _private_root(root)
+        # The config file path is recorded, never read again here: a Worker-facing client needs a
+        # *file* to construct the same adapter, and inventing one from the pinned config document
+        # would be a different act of trust.
+        self.config_path = None if config_path is None else str(Path(config_path).resolve())
         self.config = config_module.validate(config)
         if self.config["cpuAffinity"] is not None:
             unavailable = sorted(set(self.config["cpuAffinity"]) - set(os.sched_getaffinity(0)))
@@ -150,10 +155,19 @@ class Evaluator:
 
     # -- trial registration ---------------------------------------------------------------
 
-    def register_trial(self, *, trial_id, run_id, members, cutoff_at, baseline_root,
-                       candidate_roots):
+    def register_trial(self, *, trial_id, members, cutoff_at, baseline_root, candidate_roots,
+                       run_id=None):
+        """Pin the trial, and optionally the single Run it is registered with.
+
+        A trial is one plan but not necessarily one Run: with Board OFF every member is its own
+        group, so the Run owners create their Runs *after* the trial starts. Registration therefore
+        pins what exists before any Worker does — roster, cutoff, pinned baseline, candidate roots —
+        and `bind_run` records each Run as its controller reports it. `run_id` is the single-Run
+        spelling for a Board-ON trial; it binds that Run at registration.
+        """
         trial_id = _identifier(trial_id, "evaluator_trial_invalid", "trialId")
-        run_id = _identifier(run_id, "evaluator_trial_invalid", "runId")
+        if run_id is not None:
+            run_id = _identifier(run_id, "evaluator_trial_invalid", "runId")
         if not isinstance(members, list) or not members:
             refuse("evaluator_trial_invalid", field="members")
         members = [_identifier(member, "evaluator_trial_invalid", "memberId")
@@ -186,12 +200,20 @@ class Evaluator:
                 refuse("evaluator_trial_conflict", trialId=trial_id,
                        reason="second_registration_differs")
             self._baseline_cache = None
-            return {"ok": True, "replayed": True, "trial": self.trial_public(record)}
+            result = {"ok": True, "replayed": True, "bound": False,
+                      "trial": self.trial_public(record)}
+            if run_id is not None:
+                binding = self._bind(record, run_id, members, source="register_trial")
+                result["bound"] = not binding["replayed"]
+                result["runs"] = binding["runs"]
+            return result
 
         baseline = self._pin_baseline(baseline_root)
         record = {
             "schemaVersion": PROTOCOL_VERSION,
             "trialId": trial_id,
+            # The Run named at registration, kept for the single-Run contract; `bindings.json` is
+            # what membership is actually checked against.
             "runId": run_id,
             "members": sorted(members),
             "cutoffAt": cutoff_at,
@@ -205,9 +227,90 @@ class Evaluator:
         self.adapter.edit_surface(baseline["manifest"])
         _write_once(self.root / "trial.json", record)
         self._baseline_cache = None
+        result = {"ok": True, "replayed": False, "bound": False,
+                  "trial": self.trial_public(record)}
+        if run_id is not None:
+            binding = self._bind(record, run_id, members, source="register_trial")
+            result["bound"] = True
+            result["runs"] = binding["runs"]
         self._event("trial_registered", trialId=trial_id, runId=run_id,
                     baselineHash=baseline["hash"], cutoffAt=cutoff_at)
-        return {"ok": True, "replayed": False, "trial": self.trial_public(record)}
+        return result
+
+    def bind_run(self, *, trial_id, run_id, members):
+        """Record that one Run owns part of the registered roster; idempotent, append-only.
+
+        Board OFF is one Run per peer, so the trial's Runs appear one at a time. A Run may only be
+        bound once, and a member belongs to exactly one Run in a trial: rebinding either side is
+        `evaluator_trial_conflict` instead of silently moving a submission's attribution.
+        """
+        trial = self._trial()
+        _identifier(trial_id, "evaluator_trial_unknown", "trialId")
+        if trial_id != trial["trialId"]:
+            refuse("evaluator_trial_unknown", trialId=trial_id)
+        return self._bind(trial, run_id, members, source="bind_run")
+
+    def _bind(self, trial, run_id, members, *, source):
+        run_id = _identifier(run_id, "evaluator_trial_invalid", "runId")
+        if not isinstance(members, list) or not members:
+            refuse("evaluator_trial_invalid", field="members")
+        members = [_identifier(member, "evaluator_trial_invalid", "memberId")
+                   for member in members]
+        if len(set(members)) != len(members):
+            refuse("evaluator_trial_invalid", reason="duplicate_member")
+        unknown = sorted(set(members) - set(trial["members"]))
+        if unknown:
+            refuse("evaluator_trial_invalid", field="members",
+                   reason="member_not_registered", members=unknown)
+        current = self._bindings(trial)["runs"]
+        recorded = current.get(run_id)
+        target = self.root / "bindings.json"
+        if recorded is not None:
+            if recorded != sorted(members):
+                refuse("evaluator_trial_conflict", runId=run_id, reason="run_rebound")
+            if target.exists():
+                return {"ok": True, "replayed": True, "runId": run_id, "members": recorded,
+                        "runs": current}
+            # The implicit single-Run binding of a store written before `bindings.json`: write it
+            # down so a second Run can be bound beside it.
+            return {"ok": True, "replayed": True, "runId": run_id, "members": recorded,
+                    "runs": self._write_bindings(trial, current, trace=False)}
+        owner = {member: run for run, bound in current.items() for member in bound}
+        for member in members:
+            if member in owner:
+                refuse("evaluator_trial_conflict", memberId=member,
+                       reason="member_already_bound", runId=owner[member])
+        current[run_id] = sorted(members)
+        runs = self._write_bindings(trial, current, trace=True, run_id=run_id, source=source)
+        return {"ok": True, "replayed": False, "runId": run_id, "members": sorted(members),
+                "runs": runs}
+
+    def _write_bindings(self, trial, runs, *, trace, run_id=None, source=None):
+        """Persist the Run -> members map; one writer, sorted, atomically replaced."""
+        record = {"schemaVersion": PROTOCOL_VERSION, "trialId": trial["trialId"],
+                  "runs": dict(sorted(runs.items())), "updatedAt": self._now()}
+        replace_json(self.root / "bindings.json", record)
+        if trace:
+            self._event("run_bound", runId=run_id, members=record["runs"][run_id],
+                        source=source)
+        return record["runs"]
+
+    def _bindings(self, trial):
+        """The trial's Run -> members map.
+
+        A store written before `bindings.json` existed has exactly the single Run named at
+        registration, so it reads with that implicit binding instead of needing a migration.
+        """
+        target = self.root / "bindings.json"
+        if target.exists():
+            record = _read_json(target)
+            runs = record.get("runs")
+            if record.get("trialId") != trial["trialId"] or not isinstance(runs, dict):
+                refuse("evaluator_store_corrupt", reason="bindings_invalid")
+            return {"runs": {run: list(members) for run, members in runs.items()}}
+        if trial.get("runId"):
+            return {"runs": {trial["runId"]: list(trial["members"])}}
+        return {"runs": {}}
 
     def _pin_baseline(self, baseline_root):
         captures = candidate.tree_files(str(baseline_root))
@@ -225,10 +328,13 @@ class Evaluator:
         self._baseline_cache = stored
         return {"manifest": manifest, "hash": manifest_hash}
 
-    @staticmethod
-    def trial_public(record):
+    def trial_public(self, record):
+        runs = self._bindings(record)["runs"]
         return {"schemaVersion": PROTOCOL_VERSION, "trialId": record["trialId"],
-                "runId": record["runId"], "members": list(record["members"]),
+                # `runId` is the single-Run spelling (`null` for a trial registered before its
+                # Runs exist); `runs` is the binding the membership check actually uses.
+                "runId": record.get("runId"), "runs": runs,
+                "members": list(record["members"]),
                 "cutoffAt": record["cutoffAt"], "baselineHash": record["baselineHash"],
                 "adapter": record["adapter"], "configHash": record["configHash"],
                 "registeredAt": record["registeredAt"]}
@@ -303,13 +409,25 @@ class Evaluator:
 
     # -- membership / cutoff --------------------------------------------------------------
 
-    @staticmethod
-    def _member(trial, run_id, member_id):
-        if run_id != trial["runId"] or member_id not in trial["members"]:
-            # Deliberately identical for "wrong run", "unknown member" and "another group's
-            # member": existence of a member or submission is not disclosed.
+    def _member(self, trial, run_id, member_id):
+        bound = self._bindings(trial)["runs"].get(run_id, ())
+        if member_id not in trial["members"] or member_id not in bound:
+            # Deliberately identical for "wrong run", "unknown member", "another group's member"
+            # and "this member belongs to a different Run": existence of a member or submission is
+            # not disclosed.
             refuse("evaluator_member_mismatch", reason="not_a_member_of_this_run")
         return member_id
+
+    def _member_run(self, trial, member_id):
+        """The Run that owns this member; a member of a trial belongs to exactly one Run.
+
+        A controller-side cutoff names the member, not the Run, so it must resolve the binding
+        instead of assuming the trial's registration-time Run.
+        """
+        for run_id, members in self._bindings(trial)["runs"].items():
+            if member_id in members:
+                return run_id
+        refuse("evaluator_member_mismatch", reason="not_a_member_of_this_run")
 
     def _cutoffs(self):
         target = self.root / "cutoff.json"
@@ -332,7 +450,7 @@ class Evaluator:
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
             refuse("evaluator_request_invalid", field="reason")
         if member_id is not None:
-            self._member(trial, trial["runId"], member_id)
+            self._member_run(trial, member_id)
         record = self._cutoffs()
         if member_id is None:
             if record["trial"]:
@@ -375,6 +493,11 @@ class Evaluator:
         trial_id = _identifier(request["trialId"], "evaluator_trial_unknown", "trialId")
         if trial_id != trial["trialId"]:
             refuse("evaluator_trial_unknown", trialId=trial_id)
+        if self.config_hash != trial["configHash"]:
+            # The admission check uses this client's adapter edit surface, so a client built from a
+            # different config would admit bytes the trial's own rule does not allow.
+            refuse("evaluator_config_mismatch", computed=self.config_hash,
+                   registered=trial["configHash"])
         run_id = _identifier(request["runId"], "evaluator_member_mismatch", "runId")
         member = _identifier(request["memberId"], "evaluator_member_mismatch", "memberId")
         self._member(trial, run_id, member)
@@ -645,6 +768,11 @@ class Evaluator:
             submitted = self._read_manifest_tree(
                 self.root / "submissions" / submission_id / "files", record["manifest"])
             merged = dict(baseline) | submitted
+            # Re-check the edit surface from the stored bytes: admission already refused an
+            # out-of-surface candidate, and this makes it impossible for a stored submission
+            # admitted under a different (or edited) client config to be scored.
+            candidate.verify_edit_surface(
+                baseline, merged, self.adapter.edit_surface(self._trial()["baselineManifest"]))
             self._materialize(sandbox / "repo", merged)
             rebuilt = candidate.tree_files(str(sandbox / "repo"))
             expected = candidate.manifest_hash(
@@ -930,6 +1058,7 @@ class Evaluator:
         selection = self.root / "selection.json"
         hidden = self.root / "hidden.json"
         return {"schemaVersion": PROTOCOL_VERSION, "trial": self.trial_public(trial),
+                "runs": self._bindings(trial)["runs"],
                 "rule": self.select(trial_id=trial_id)["rule"],
                 "submissions": rows,
                 "selection": _read_json(selection) if selection.exists() else None,

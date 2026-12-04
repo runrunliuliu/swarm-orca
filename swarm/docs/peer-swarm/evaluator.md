@@ -19,21 +19,79 @@ isolation declarations, cutoff and selection identically for every adapter.
 | Protocol version | `1` (submit/status/result/cutoff/selection documents carry `schemaVersion`) |
 | Unknown version | refused `evaluator_schema_unsupported` |
 | Identifiers | `trialId`, `runId`, `memberId`, `requestId`: 1–128 chars, `[A-Za-z0-9][A-Za-z0-9._:-]*` |
+| Worker entry | `swarm/peer_evaluator.py` (`submit` / `status` / `result`), bound per worktree (§2.0) |
 | Submission id | server-minted `sub-<24 hex>`; never derived from a Worker value |
 | Timestamps | server clock, UTC ISO-8601; the caller owns no timestamp used for eligibility |
 | Config hash | `sha256` of the canonical, schema-validated config document |
 
-A trial registration fixes `runId`, the member roster, the cutoff, the pinned baseline hash, each
-member's candidate root, the adapter identity (`name` + `version`), and the config hash. Registering
-the same values again is a replay; any difference is `evaluator_trial_conflict` (the Run is not
-silently rebound).
+A trial registration fixes the roster, the cutoff, the pinned baseline hash, each member's
+candidate root, the adapter identity (`name` + `version`), and the config hash. Registering the same
+values again is a replay; any difference is `evaluator_trial_conflict` (the trial is not silently
+rebound).
+
+**Runs are bound separately.** One trial is one plan but not necessarily one Run: with Board OFF
+every member is its own group, so the Run owners create their Runs after the trial starts. The
+trial-level registration (`trial.json`) is therefore written once, before any Worker exists, and
+`bindings.json` records `runId -> [memberId]` as each controller reports the Run it created:
+
+* a Run is bound once — rebinding it to different members is `evaluator_trial_conflict`
+  (`run_rebound`);
+* a member of a trial belongs to exactly one Run — binding it to a second Run is
+  `evaluator_trial_conflict` (`member_already_bound`);
+* `trial_public` reports the map as `runs`, plus `runId` as the single-Run spelling (`null` for a
+trial registered before its Runs exist).
+
+Membership is checked against that map: a submission naming a Run this member is not bound to is
+`evaluator_member_mismatch`, exactly like a wrong Run id. A store written before `bindings.json`
+existed reads as the single Run named at registration, so no migration is needed.
+
+Offline (D-level) this contract is exercised by `swarm/tests/core/test_peer_evaluator.py`
+(`test_a_trial_registered_before_its_runs_binds_each_run_once`) and, through the scheduler, by
+`test_peer_evaluator_wiring.py`. No deployment registers a trial by itself.
 
 ## 2. Operations
 
 All mutations return a document with `ok`, and refusals raise/return a typed error code. A Worker
 only ever calls the member-scoped operations (`submit`, `status`, `result`); `cutoff`,
-`select`, `freeze_selection`, `record_hidden`, `drain`, `recover` and `archive_summary` belong to
-the trusted controller running on the execution host.
+`select`, `freeze_selection`, `record_hidden`, `drain`, `recover`, `bind_run` and `archive_summary`
+belong to the trusted controller running on the execution host.
+
+### 2.0 The Worker entry (`swarm/peer_evaluator.py`)
+
+A Worker submits from inside its own worktree:
+
+```bash
+python3 <swarm>/peer_evaluator.py submit --request-id r1 --file src/kernel.py
+python3 <swarm>/peer_evaluator.py status
+python3 <swarm>/peer_evaluator.py result --submission sub-<24 hex>
+```
+
+* **The identity is bound, not chosen.** The Run owner writes one binding document
+  (`schemaVersion`, `trialId`, `runId`, `memberId`, `evaluatorRoot`, `evaluatorConfig`, `entry`) into
+  that member's own worktree Git directory (`git rev-parse --absolute-git-dir`), before the Worker
+  starts. The entry reads it there (or from `--binding`/`--worktree`); explicit
+  `--trial/--run/--member` may only *agree* with it — a disagreement is
+  `evaluator_identity_conflict`, never a preference. What the entry does **not** decide is *whether*
+  to submit: that is the deployment's task prompt (a plan field, pinned by
+  `task.promptSha256`), which must name this entry; the binding then supplies where and as whom.
+* **Only the member verbs exist.** `cutoff`, `drain`, `select`, `freeze_selection`, `record_hidden`
+  and `archive_summary` are not subcommands of this entry; a Worker cannot extend its own time or
+  read controller material through it.
+* **The answer is projected.** The entry returns an allowlist of public fields, so harness output,
+  process evidence, another member's row and hidden scores cannot leak by being added to the store.
+  A harness-reported `invalid` reason is the fixed `harness_reported_invalid` label. `--file` paths
+  are relative to the member's **worktree root** (the registered candidate root), which is not
+  necessarily the shell's cwd.
+* **Exit status:** `0` accepted, `1` refusal (the JSON line carries the code), `2` refused argument
+  vector.
+* **Not an isolation boundary.** The entry runs with the Worker's own UID; Tier 1 is cooperative, so
+  a same-UID candidate can still read sibling worktrees, the store and the binding file directly.
+  What is enforced is the protocol's answer, not filesystem separation.
+
+What the gate does *not* claim: the binding file is not a credential. A same-UID Worker can read
+another member's binding, and a Worker that guesses a teammate's `(run, member)` inside a shared
+Board-ON Run can submit as that member; that is the declared Tier 1 non-claim, and it is why
+cross-member isolation is a Tier 2 requirement rather than a property of this entry.
 
 ### 2.1 `submit(request)`
 
@@ -49,8 +107,10 @@ the trusted controller running on the execution host.
 
 Rules, in order:
 
-1. Schema version, identifier shape and the full member tuple `(trial, run, member)` are checked.
-   A worker from another group receives `evaluator_member_mismatch`; no other member's ids are
+1. Schema version, identifier shape, the full member tuple `(trial, run, member)` and the client's
+   config hash are checked. A client built from a different config (for example an edited adapter
+   edit surface) is `evaluator_config_mismatch`, because admission is where the surface is judged. A
+   worker from another group receives `evaluator_member_mismatch`; no other member's ids are
    returned.
 2. The member's effective cutoff must not have passed (`evaluator_cutoff_reached`).
 3. A repeated `(member, requestId)` is a replay: the same bytes return the same submission; changed
@@ -111,9 +171,11 @@ The evaluator never writes a shared leaderboard and never reads an upstream benc
 
 `drain` evaluates queued submissions until the queue is empty or `max_items` is reached. Each
 evaluation rebuilds the candidate from the pinned baseline plus the stored submission bytes,
-re-hashes the rebuilt tree, and only then runs the adapter harness. The result record contains the
-outcome, score, adapter/config identity, isolation declaration, captured process evidence and
-timestamps.
+re-hashes the rebuilt tree, **re-checks the edit surface**, and only then runs the adapter harness.
+The result record contains the outcome, score, adapter/config identity, isolation declaration,
+captured process evidence and timestamps. The re-check is what keeps a stored admission from being
+scored against a wider surface than the one the scoring process declares, and its refusal is a
+recorded `outcome: error` rather than a score.
 
 `recover` re-enqueues admissions still marked `queued`. An admission marked `running` has no
 verifiable child after a restart, so it becomes `outcome: unknown`, `score: null`, reason
@@ -227,7 +289,10 @@ noise threshold was measured. That evidence is `NOT_RUN`, not "configured".
 | `evaluator_schema_unsupported` | unknown protocol `schemaVersion` |
 | `evaluator_request_invalid` | missing/unknown field, bad identifier or oversized claim |
 | `evaluator_config_invalid` / `evaluator_config_missing_field` / `evaluator_config_unknown_field` | bad, absent or unknown evaluator config field (including an unavailable `cpuAffinity`) |
-| `evaluator_trial_unknown` / `evaluator_trial_invalid` / `evaluator_trial_conflict` | no such trial / bad registration / different re-registration |
+| `evaluator_trial_unknown` / `evaluator_trial_invalid` / `evaluator_trial_conflict` | no such trial / bad registration or Run binding / different re-registration, `run_rebound`, `member_already_bound` |
+| `evaluator_config_mismatch` | the client's config hash is not the trial's registered pin |
+| `evaluator_binding_missing` / `evaluator_binding_invalid` / `evaluator_binding_unavailable` / `evaluator_binding_conflict` | no Worker binding for this worktree / malformed binding / unreadable worktree or binding / a second binding disagrees with the first |
+| `evaluator_identity_conflict` | explicit `--trial/--run/--member` contradict the binding |
 | `evaluator_member_mismatch` | wrong run, unknown member, or another member's submission id |
 | `evaluator_submission_unknown` / `evaluator_submission_conflict` | unknown id / same request with different bytes |
 | `evaluator_candidate_hash_mismatch` | declared digest differs from the bytes read |
@@ -266,7 +331,7 @@ leaderboard copy.
 
 | Layer | Status |
 | --- | --- |
-| D (deterministic, offline) | Implemented: `swarm/tests/core/test_peer_evaluator.py`, `..._candidate.py`, `..._adapter.py`, `..._docs.py` (plus the blast-radius mapping test). See the delivery report for the exact command and module selection. |
+| D (deterministic, offline) | Implemented: `swarm/tests/core/test_peer_evaluator.py`, `..._candidate.py`, `..._adapter.py`, `..._docs.py`, `..._entry.py` (the Worker entry as a subprocess) and `..._wiring.py` (the scheduler registering, binding, draining and archiving through this store); plus the blast-radius mapping test. See the delivery report for the exact command and module selection. |
 | I (isolated native integration) | `NOT_RUN`: no evaluator service was deployed and no native runtime was exercised. |
 | L (real Agent / real benchmark) | `NOT_RUN`: no model, benchmark, dataset or calibration was executed; separately authorized. |
 

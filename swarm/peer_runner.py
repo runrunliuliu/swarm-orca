@@ -165,7 +165,10 @@ def evaluator_for(plan, *, environ=None):
         raise Refusal("peer_plan_invalid", field="evaluator.configSha256",
                       reason="config_changed", computed=pinned)
     adapter = adapters_module.for_evaluator(declared, config["adapterConfig"])
-    return evaluator_module.Evaluator(root, config=config, adapter=adapter)
+    # The Worker-facing entry needs a *file* to build the same adapter, so the resolved path is
+    # carried on the handle the scheduler hands to each controller.
+    return evaluator_module.Evaluator(root, config=config, adapter=adapter,
+                                      config_path=config_path)
 
 
 LAUNCH_MANIFEST_FILE = "launch-manifest.v2.json"

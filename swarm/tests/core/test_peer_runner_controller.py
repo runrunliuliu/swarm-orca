@@ -23,7 +23,11 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import subprocess
+import sys
+
 from peer_swarm import plan as plan_module
+from peer_swarm import worker as worker_module
 from peer_swarm.controller import Controller, fold
 from peer_swarm.journal import AppendLog
 from peer_swarm.native import NativeOutcomeUnknown, NativeRefusal
@@ -219,7 +223,7 @@ class ControllerTest(unittest.TestCase):
         self.slot_dir = self.state / "slots" / "slot-00"
         self.clock = Clock()
 
-    def build(self, *, board=True, members=2, per_worker_ms=1000):
+    def build(self, *, board=True, members=2, per_worker_ms=1000, evaluator=None):
         messages = ["Optimise the kernel."] * members
         members_rows = []
         for index in range(members):
@@ -272,6 +276,7 @@ class ControllerTest(unittest.TestCase):
             "workingDir": str(self.work), "archiveDir": str(self.archive),
             "stateDir": str(self.state), "slotDir": str(self.slot_dir),
             "board": {"enabled": board},
+            "evaluator": evaluator,
             "createdAt": self.clock.now.isoformat(),
         }
         assignment_path = self.slot_dir / "assignment.v1.json"
@@ -742,6 +747,59 @@ class ControllerTest(unittest.TestCase):
         ]
         self.assertEqual(fold(records)["phase"], "owner_unavailable")
 
+
+    def gitify(self, members=2):
+        """Turn the member directories into real worktrees so a binding has a Git directory."""
+        env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@e", "PATH": os.environ.get("PATH", "")}
+        for index in range(members):
+            path = self.work / ("wt-peer-%02d" % index)
+            subprocess.run(["git", "init", "-q"], cwd=path, check=True, env=env)
+            subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "scaffold"],
+                           cwd=path, check=True, env=env)
+
+    def evaluator_block(self):
+        return {"trialId": "trial-1", "root": str(self.root / "store"),
+                "config": str(self.root / "evaluator-config.json"),
+                "entry": str(self.root / "peer_evaluator.py"), "python": sys.executable}
+
+    def test_a_member_gets_its_evaluator_binding_before_dispatch(self):
+        # The Worker entry cannot be told its own id in a prompt: the Run owner writes the binding
+        # into that member's own worktree Git directory before the Dispatch exists.
+        native = FakeNative(board=True)
+        assignment = self.build(board=True, evaluator=self.evaluator_block())
+        self.gitify()
+        controller = self.controller(assignment, native)
+        self.release_intent()
+        controller.run()
+        records = AppendLog(self.slot_dir / "controller.jsonl").read()
+        written = [record for record in records if record["event"] == "evaluator_binding_written"]
+        self.assertEqual(sorted(row["details"]["memberId"] for row in written),
+                         ["peer-00", "peer-01"])
+        self.assertTrue(all(row["details"]["runId"] == "run-1" for row in written))
+        binding = json.loads((worker_module.binding_path(self.work / "wt-peer-00")
+                              ).read_text(encoding="utf-8"))
+        self.assertEqual(binding["trialId"], "trial-1")
+        self.assertEqual(binding["runId"], "run-1")
+        self.assertEqual(binding["memberId"], "peer-00")
+        # The binding is written before the Dispatch, so a Worker cannot start without it.
+        order = [record["event"] for record in records
+                 if record["event"] in ("evaluator_binding_written", "worker_started")]
+        self.assertEqual(order[0], "evaluator_binding_written")
+        self.assertNotIn("evaluator_binding_failed", self.events())
+
+    def test_an_unwritable_binding_is_a_gap_not_an_aborted_group(self):
+        # The member directories here are plain directories, so there is no Git directory to write
+        # into. The group still runs; the missing submit channel is recorded, not hidden.
+        native = FakeNative(board=True)
+        controller = self.controller(self.build(board=True, evaluator=self.evaluator_block()),
+                                     native)
+        self.release_intent()
+        controller.run()
+        self.assertEqual(sorted(native.worker_starts), ["peer-00", "peer-01"])
+        facts = fold(AppendLog(self.slot_dir / "controller.jsonl").read())
+        self.assertEqual(sorted(gap["code"] for gap in facts["gaps"]),
+                         ["evaluator_binding_unwritten", "evaluator_binding_unwritten"])
 
 if __name__ == "__main__":
     unittest.main()

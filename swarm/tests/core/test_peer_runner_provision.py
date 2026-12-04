@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 from peer_swarm.errors import Refusal
-from peer_swarm.provision import GitProvisioner
+from peer_swarm.provision import GitProvisioner, materialize_scaffold
 
 
 def git(path, *args):
@@ -256,6 +256,63 @@ class ProvisionTest(unittest.TestCase):
             self.provisioner(ready).provision(self.members(1), scaffold_sha=self.scaffold)
         self.assertEqual(raised.exception.code, "peer_worktree_dirty")
         self.assertEqual(asked, [])
+
+
+class ScaffoldCopyTest(unittest.TestCase):
+    """The evaluator's pinned baseline: exactly the committed scaffold, as a plain directory.
+
+    A member's worktree is the wrong source (the Worker edits it, and every registration replay
+    re-reads the baseline), so the scheduler copies the pinned commit once. These assertions are about
+    that copy: the pinned content, no `.git` link file, no untracked leftovers, and a refusal for
+    anything the evaluator would refuse later.
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.repo = self.root / "scaffold"
+        init_repo(self.repo)
+        (self.repo / "src").mkdir()
+        (self.repo / "src" / "kernel.py").write_text("work = 1\n", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "scaffold")
+        self.scaffold = git(self.repo, "rev-parse", "HEAD")
+
+    def test_the_copy_holds_the_pinned_files_and_no_git_link(self):
+        target = self.root / "baseline.v1"
+        prepared = materialize_scaffold(self.repo, self.scaffold, target)
+        self.assertEqual(prepared["path"], str(target))
+        self.assertEqual(prepared["files"], 1)
+        self.assertEqual((target / "src" / "kernel.py").read_text(encoding="utf-8"), "work = 1\n")
+        self.assertFalse((target / ".git").exists())
+        self.assertRegex(prepared["sha256"], r"^[0-9a-f]{64}$")
+        # Re-preparing the same commit is idempotent: one file, same digest.
+        again = materialize_scaffold(self.repo, self.scaffold, target)
+        self.assertEqual(again["sha256"], prepared["sha256"])
+
+    def test_uncommitted_files_are_not_part_of_the_copy(self):
+        (self.repo / "scratch.txt").write_text("x", encoding="utf-8")
+        target = self.root / "baseline.v1"
+        materialize_scaffold(self.repo, self.scaffold, target)
+        self.assertFalse((target / "scratch.txt").exists())
+
+    def test_an_unpinnable_scaffold_is_refused_by_name(self):
+        with self.assertRaises(Refusal) as raised:
+            materialize_scaffold(self.repo, "0" * 40, self.root / "baseline.v1")
+        self.assertEqual(raised.exception.code, "peer_provision_failed")
+
+    def test_a_symlink_in_the_scaffold_is_refused(self):
+        (self.repo / "link.py").symlink_to(self.repo / "src" / "kernel.py")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "link")
+        pinned = git(self.repo, "rev-parse", "HEAD")
+        with self.assertRaises(Refusal) as raised:
+            materialize_scaffold(self.repo, pinned, self.root / "baseline.v1")
+        self.assertEqual(raised.exception.code, "peer_provision_failed")
+        self.assertEqual(raised.exception.details.get("reason"), "scaffold_symlink")
+        self.assertFalse((self.root / "baseline.v1").exists())
+
 
 
 if __name__ == "__main__":
