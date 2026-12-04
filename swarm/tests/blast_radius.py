@@ -146,6 +146,10 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     "swarm/skills/auto-evolve/": ("core.test_auto_evolve", "core.test_launch_delivery",
                                 "core.test_search_discipline_docs"),
     "swarm/tests/fixtures/launch-command/": ("core.test_launch_delivery",),
+    # The launch-pin integration test loads these two by path in a Node subprocess, so no AST
+    # import reaches them; a fixture-only diff must still run the module that reads them.
+    "swarm/tests/fixtures/resolve-worker-launch.mjs": ("core.test_peer_launch_pin_integration",),
+    "swarm/tests/fixtures/ts-extension-hooks.mjs": ("core.test_peer_launch_pin_integration",),
     "swarm/docs/peer-swarm/": ("core.test_peer_evaluator_docs", "core.test_peer_evaluator",
                               "core.test_peer_evaluator_candidate",
                               "core.test_peer_evaluator_adapter"),

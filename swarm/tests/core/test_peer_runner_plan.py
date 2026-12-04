@@ -200,7 +200,10 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(raised.exception.details.get("reason"),
                          "effort_agent_not_applicable")
 
-    def test_supported_pin_combinations_are_accepted(self):
+    def test_plan_accepts_every_well_formed_pin_shape(self):
+        # The plan checks shape only; whether a combination is offered is the runtime catalog's
+        # answer at dispatch (see test_peer_launch_pin_integration), so "accepted here" is not
+        # "supported by every agent".
         combinations = [
             {"agent": "trae", "model": "gpt-5.6-sol", "effort": "high", "backendVariant": "max"},
             {"agent": "trae", "model": "gpt-5.4", "backendVariant": "standard"},
