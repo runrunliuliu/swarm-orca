@@ -163,6 +163,14 @@ export function readPeerTrialLaunch(
 }
 
 /**
+ * The row parser the paged catalogue reuses. It stays the single place a stored row becomes a
+ * record, so the list cannot drift from `peerStatus` about what a launch record is.
+ */
+export function decodePeerTrialLaunchRow(row: unknown): PeerTrialLaunchRecord {
+  return toRecord(row)
+}
+
+/**
  * A launch that has not been stopped and has not failed still covers this plan. That is what makes
  * a second `peerLaunch` for the same plan a `peer_launch_exists` rather than a second population.
  */

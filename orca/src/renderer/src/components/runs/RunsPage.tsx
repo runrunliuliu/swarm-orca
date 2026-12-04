@@ -2,7 +2,13 @@ import React from 'react'
 import { useAppStore } from '@/store'
 import { callRuntimeRpc } from '@/runtime/runtime-rpc-client'
 import { getActiveRuntimeTarget } from '@/runtime/runtime-client-target'
-import type { PeerTrialStatusResult } from '../../../../shared/peer-trial'
+import {
+  PEER_TRIAL_LIST_DEFAULT_LIMIT,
+  PEER_TRIAL_SCHEMA_VERSION,
+  type PeerTrialListResult,
+  type PeerTrialStatusResult,
+  type PeerTrialSummary
+} from '../../../../shared/peer-trial'
 import {
   readPeerLaunchReceipts,
   type PeerLaunchReceiptRecord
@@ -10,6 +16,7 @@ import {
 import { ORCHESTRATION_RUN_PAGE_LIMIT } from '../../../../shared/orchestration-run-pagination'
 import type { RunListWire, WorkerListWire } from '@/lib/runs-wire-types'
 import { requestPeerTrialStop } from '@/lib/peer-launch-client'
+import { mergePeerTrialEntries } from '@/lib/peer-trial-entries'
 import {
   createBoardInspectCall,
   createBoardRevisionSubscription,
@@ -17,8 +24,8 @@ import {
   type BoardInspectCall
 } from './RunBoardPanel'
 import { RunWorkersPanel, type WorkerListCall } from './RunWorkersPanel'
-import { PeerTrialPanel, type PeerTrialStopCall } from './PeerTrialPanel'
-import { PeerOverviewPanel } from './PeerOverviewPanel'
+import type { PeerTrialStopCall } from './PeerTrialPanel'
+import { PeerTrialsSection } from './PeerTrialsSection'
 import { usePeerTrialStatus, type PeerTrialStatusCall } from '@/hooks/use-peer-trial-status'
 import { translate } from '@/i18n/i18n'
 
@@ -28,7 +35,8 @@ import { translate } from '@/i18n/i18n'
  *
  * Two separate authorities are shown, deliberately not fused:
  *
- * - a **trial header** per recorded launch, read from `peerStatus` (the bridge/Runner projection);
+ * - the **trials this host recorded**, read from `orchestration.peerList` and merged with this
+ *   device's own receipts, each row's projection read from `peerStatus`;
  * - a **Run catalogue** read from `runList`, with per-Run Workers and Board tabs.
  *
  * The bridge projects trial counts, not the Run ids a trial created, and `runList` carries no trial
@@ -48,6 +56,7 @@ export type RunsPageDeps = {
   callWorkerList: WorkerListCall
   callBoardInspect: BoardInspectCall
   callPeerStatus: PeerTrialStatusCall
+  callPeerList: (args: { limit: number; cursor?: string }) => Promise<PeerTrialListResult>
   callPeerStop: PeerTrialStopCall
   subscribeBoardRevision: (runId: string, listener: () => void) => () => void
   openTerminal: (handle: string) => void
@@ -56,15 +65,20 @@ export type RunsPageDeps = {
 
 type RunTab = 'workers' | 'board'
 
+/** The catalogue is a convenience list, not the trial's authority: 15 s is a hint to re-read. */
+const TRIAL_LIST_REFRESH_MS = 15_000
+
 export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
   const [runs, setRuns] = React.useState<RunListWire['runs']>([])
   const [nextCursor, setNextCursor] = React.useState<string | null>(null)
   const [loadingRuns, setLoadingRuns] = React.useState(false)
   const [runsError, setRunsError] = React.useState<string | null>(null)
   const [selectedRunId, setSelectedRunId] = React.useState<string | null>(null)
-  const [selectedLaunchId, setSelectedLaunchId] = React.useState<string | null>(
-    deps.receipts[0]?.launchId ?? null
-  )
+  const [hostTrials, setHostTrials] = React.useState<PeerTrialSummary[]>([])
+  const [nextTrialCursor, setNextTrialCursor] = React.useState<string | null>(null)
+  const [loadingTrials, setLoadingTrials] = React.useState(false)
+  const [trialsError, setTrialsError] = React.useState<string | null>(null)
+  const [selectedLaunchId, setSelectedLaunchId] = React.useState<string | null>(null)
   const [tab, setTab] = React.useState<RunTab>('workers')
 
   const loadRuns = React.useCallback(
@@ -87,14 +101,59 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
     [deps]
   )
 
+  const loadTrials = React.useCallback(
+    async (cursor?: string) => {
+      setLoadingTrials(true)
+      try {
+        const page = await deps.callPeerList({
+          limit: PEER_TRIAL_LIST_DEFAULT_LIMIT,
+          ...(cursor ? { cursor } : {})
+        })
+        setHostTrials((current) => (cursor ? [...current, ...page.launches] : page.launches))
+        setNextTrialCursor(page.nextCursor ?? null)
+        setTrialsError(null)
+      } catch (error) {
+        // Keep the local receipts and the last host page: a lost read is not an empty catalogue.
+        setTrialsError(error instanceof Error ? error.message : String(error))
+      } finally {
+        setLoadingTrials(false)
+      }
+    },
+    [deps]
+  )
+
   React.useEffect(() => {
     void loadRuns()
   }, [loadRuns])
 
-  const selectedReceipt =
-    deps.receipts.find((receipt) => receipt.launchId === selectedLaunchId) ?? null
+  React.useEffect(() => {
+    void loadTrials()
+    const timer = window.setInterval(() => void loadTrials(), TRIAL_LIST_REFRESH_MS)
+    return () => window.clearInterval(timer)
+  }, [loadTrials])
+
+  const entries = React.useMemo(
+    () => mergePeerTrialEntries(deps.receipts, hostTrials),
+    [deps.receipts, hostTrials]
+  )
+
+  // Select a trial once there is one, and replace a selection that this refresh no longer lists.
+  React.useEffect(() => {
+    if (entries.length === 0) {
+      if (selectedLaunchId !== null) {
+        setSelectedLaunchId(null)
+      }
+      return
+    }
+    if (!entries.some((entry) => entry.launchId === selectedLaunchId)) {
+      setSelectedLaunchId(entries[0].launchId)
+    }
+  }, [entries, selectedLaunchId])
+
+  const selectedEntry =
+    entries.find((entry) => entry.launchId === selectedLaunchId) ?? null
   const selectedRun = runs.find((run) => run.id === selectedRunId) ?? null
-  const trial = usePeerTrialStatus(selectedReceipt?.launchId ?? '', deps.callPeerStatus)
+  const trial = usePeerTrialStatus(selectedEntry?.launchId ?? '', deps.callPeerStatus)
 
   return (
     <main className="relative flex h-full min-h-0 flex-1 flex-col bg-background pt-5 text-foreground md:pt-6">
@@ -122,55 +181,29 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 pb-4 md:px-5 scrollbar-sleek">
-        <section className="space-y-2">
-          <h2 className="text-[12px] font-semibold uppercase tracking-wide text-muted-foreground">
-            {translate('components.runs.trials.title', 'Peer trials launched here')}
-          </h2>
-          {deps.receipts.length === 0 ? (
-            <p className="text-[12px] text-muted-foreground" data-runs-empty-trials="">
-              {translate(
-                'components.runs.trials.empty',
-                'No Peer trial has been launched from this device yet. Start one from the workspace composer with the Peer Swarm mode; it is never derived from an existing Run.'
-              )}
-            </p>
-          ) : (
-            <div className="flex flex-wrap gap-1">
-              {deps.receipts.map((receipt) => (
-                <button
-                  key={receipt.launchId}
-                  type="button"
-                  aria-pressed={receipt.launchId === selectedLaunchId}
-                  className={`h-7 rounded-md border px-2 text-[12px] ${
-                    receipt.launchId === selectedLaunchId
-                      ? 'border-primary/60 bg-primary/10 font-medium'
-                      : 'border-border/60 hover:bg-muted/40'
-                  }`}
-                  onClick={() => setSelectedLaunchId(receipt.launchId)}
-                >
-                  {receipt.trialId || receipt.launchId}
-                </button>
-              ))}
-            </div>
-          )}
-          {selectedReceipt ? (
-            <div className="space-y-2" key={selectedReceipt.launchId}>
-              <PeerTrialPanel
-                receipt={selectedReceipt}
-                status={trial.status}
-                failure={trial.failure}
-                reload={trial.reload}
-                callStop={deps.callPeerStop}
-              />
-              <PeerOverviewPanel
-                launchId={selectedReceipt.launchId}
-                overview={trial.status?.overview ?? null}
-                statusFailure={trial.failure}
-                callWorkerList={deps.callWorkerList}
-                openTerminal={deps.openTerminal}
-              />
-            </div>
-          ) : null}
-        </section>
+        <PeerTrialsSection
+          entries={entries}
+          selectedLaunchId={selectedLaunchId}
+          onSelect={setSelectedLaunchId}
+          loading={loadingTrials}
+          error={trialsError}
+          nextCursor={nextTrialCursor}
+          onRefresh={() => void loadTrials()}
+          onLoadMore={() => {
+            if (nextTrialCursor) {
+              void loadTrials(nextTrialCursor)
+            }
+          }}
+          selectedEntry={selectedEntry}
+          status={trial.status}
+          failure={trial.failure}
+          reload={async () => {
+            await Promise.all([trial.reload(), loadTrials()])
+          }}
+          callStop={deps.callPeerStop}
+          callWorkerList={deps.callWorkerList}
+          openTerminal={deps.openTerminal}
+        />
 
         <section className="flex min-h-0 flex-1 flex-col gap-2">
           <h2 className="text-[12px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -323,8 +356,17 @@ export default function RunsPage(): React.JSX.Element {
   const callPeerStatus = React.useCallback(
     async (launchId: string) =>
       call<PeerTrialStatusResult>('orchestration.peerStatus', {
-        schemaVersion: 1,
+        schemaVersion: PEER_TRIAL_SCHEMA_VERSION,
         launchId
+      }),
+    [call]
+  )
+  const callPeerList = React.useCallback(
+    (args: { limit: number; cursor?: string }) =>
+      call<PeerTrialListResult>('orchestration.peerList', {
+        schemaVersion: PEER_TRIAL_SCHEMA_VERSION,
+        limit: args.limit,
+        ...(args.cursor ? { cursor: args.cursor } : {})
       }),
     [call]
   )
@@ -356,6 +398,7 @@ export default function RunsPage(): React.JSX.Element {
       callWorkerList={callWorkerList}
       callBoardInspect={callBoardInspect}
       callPeerStatus={callPeerStatus}
+      callPeerList={callPeerList}
       callPeerStop={callPeerStop}
       subscribeBoardRevision={subscribeBoardRevision}
       openTerminal={openTerminal}

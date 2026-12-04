@@ -13,6 +13,13 @@ export const PEER_TRIAL_RUNTIME_CAPABILITY = 'orchestration.peer.v1'
 export const PEER_TRIAL_SCHEMA_VERSION = 1
 
 /**
+ * Bounds for `orchestration.peerList`. The list is a host-side catalogue, so a page is small and a
+ * caller continues with `nextCursor`; an absent `limit` is this default, not an unbounded read.
+ */
+export const PEER_TRIAL_LIST_DEFAULT_LIMIT = 20
+export const PEER_TRIAL_LIST_MAX_LIMIT = 200
+
+/**
  * Trial state directory inside the working directory the caller named. The plan handed to the
  * scheduler, its log, the bridge's stop marker and the Runner's journal all live under it, so a
  * trial's own evidence travels with the working directory it was launched from.
@@ -136,6 +143,36 @@ export type PeerTrialLaunchResult = {
   launchReceipt: PeerTrialLaunchReceipt
   /** False only for a replay: the first call applied the effects it reports. */
   effectsApplied: boolean
+}
+
+/**
+ * One row of `orchestration.peerList`: a launch the host recorded, with no credential and no host
+ * path. `state` is the bridge's own launch record, not a live trial state — live facts are
+ * `peerStatus`'s projection.
+ */
+export type PeerTrialSummary = {
+  launchId: string
+  planSha256: string
+  trialId: string
+  /** `launching` is the durable record's own window before the scheduler was observed. */
+  state: PeerTrialLaunchState | 'launching'
+  /** What the frozen plan pinned; the live projection is still `peerStatus`'s. */
+  counts: PeerTrialResolved
+  boardEnabled: boolean
+  /** The configured evaluator adapter, or `null` when the plan approved none. */
+  evaluator: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+/**
+ * `orchestration.peerList` answers a page of launch summaries, newest first. `nextCursor` is the
+ * only way to continue; a client must not invent one from a timestamp.
+ */
+export type PeerTrialListResult = {
+  schemaVersion: typeof PEER_TRIAL_SCHEMA_VERSION
+  launches: PeerTrialSummary[]
+  nextCursor: string | null
 }
 
 export type PeerTrialSchedulerState = 'running' | 'exited' | 'unknown'

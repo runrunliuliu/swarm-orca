@@ -119,6 +119,57 @@ describe('orchestration peer CLI', () => {
     expect(callMock).not.toHaveBeenCalled()
   })
 
+  it('passes Peer list pagination to the runtime and reports the rows', async () => {
+    callMock.mockResolvedValue({
+      result: {
+        schemaVersion: 1,
+        launches: [
+          {
+            launchId: 'peertrial_list01',
+            planSha256: 'a'.repeat(64),
+            trialId: 'trial-alpha',
+            state: 'accepted',
+            counts: {
+              peers: 3,
+              runs: 2,
+              worktrees: 3,
+              workerLimit: 2,
+              controllerLimit: 1,
+              controllerCapacity: 1
+            },
+            boardEnabled: false,
+            evaluator: null,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z'
+          }
+        ],
+        nextCursor: 'next-page'
+      }
+    })
+    await invoke(
+      'orchestration peer-list',
+      new Map<string, string | boolean>([
+        ['limit', '2'],
+        ['cursor', 'previous-page']
+      ])
+    )
+    expect(callMock).toHaveBeenCalledWith('orchestration.peerList', {
+      schemaVersion: 1,
+      limit: 2,
+      cursor: 'previous-page'
+    })
+    expect(printResult).toHaveBeenCalled()
+  })
+
+  it('asks for the bounded default page when no limit is given', async () => {
+    callMock.mockResolvedValue({ result: { schemaVersion: 1, launches: [], nextCursor: null } })
+    await invoke('orchestration peer-list', new Map())
+    expect(callMock).toHaveBeenCalledWith('orchestration.peerList', {
+      schemaVersion: 1,
+      limit: 20
+    })
+  })
+
   it('sends the launch id for status and the reason plus key for stop', async () => {
     callMock.mockResolvedValue({
       result: {
@@ -182,9 +233,10 @@ describe('peer command specs', () => {
   const specFor = (path: string) =>
     ORCHESTRATION_COMMAND_SPECS.find((spec) => spec.path.join(' ') === path)
 
-  it('declares the three verbs and the capability each needs', () => {
+  it('declares the four verbs and the capability each needs', () => {
     for (const path of [
       'orchestration peer-launch',
+      'orchestration peer-list',
       'orchestration peer-status',
       'orchestration peer-stop'
     ]) {
@@ -200,5 +252,13 @@ describe('peer command specs', () => {
       expect.arrayContaining(['launch', 'reason', 'idempotency-key'])
     )
     expect(spec?.notes?.join('\n')).toContain('acceptance, not quiescence')
+  })
+
+  it('offers list pagination and says a launch state is not the trial state', () => {
+    const spec = specFor('orchestration peer-list')
+    expect(spec?.allowedFlags).toEqual(expect.arrayContaining(['limit', 'cursor']))
+    const notes = spec?.notes?.join('\n')
+    expect(notes).toContain('Read-only')
+    expect(notes).toContain('not the trial state')
   })
 })

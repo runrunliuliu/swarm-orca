@@ -337,8 +337,9 @@ These are **planned gates, none executed for this design**. Use the D/I/L distin
 **M3 status (D-level plus one I-level wiring run):** the **renderer half** — the composer's Peer
 mode (peer count, Board ON/OFF, trial `max_workers`, per-Worker time limit, the configured evaluator
 and the profile's authorization summary), the two-step validate/confirm/launch chain against
-`orchestration.peerLaunch`, the durable launch receipts, and the minimum Runs view (trial projection
-from `peerStatus`, `runList` catalogue, `workerList` with the canonical status vocabulary,
+`orchestration.peerLaunch`, the durable launch receipts, and the minimum Runs view (the host's
+`peerList` launch catalogue merged with this device's receipts, the trial projection from
+`peerStatus`, `runList` catalogue, `workerList` with the canonical status vocabulary,
 `boardInspect` with sanitized bodies and on-demand audit, and `peerStop`) — is implemented in
 `orca/src/renderer/src/components/runs/`, `components/new-workspace/NewWorkspaceComposerPeerSection.tsx`
 and `orca/src/shared/peer-trial-compose.ts`, with its operation reference and evidence table in
@@ -346,9 +347,9 @@ and `orca/src/shared/peer-trial-compose.ts`, with its operation reference and ev
 **D** (component/unit tests) plus one **I** run: a real headless renderer, IPC, runtime, orchestration
 database, a real `peerLaunch`, a supervised **stub** scheduler and a real `peerStop`. There was no
 Worker, Run, controller terminal, model call or evaluator, so **L stays NOT_RUN**, and the Board
-capture is the `board_disabled` state. Known gaps are listed in that reference: no launch-listing RPC
-(only this device's receipts), no trial→Run attribution in the catalogue, no usage display (added by D7/M5, below),
-per-Run stop intentionally absent, and the profile stored as a settings document rather than a path.
+capture is the `board_disabled` state. Known gaps are listed in that reference: no trial→Run
+attribution in the catalogue, no usage display (added by D7/M5, below), per-Run stop intentionally
+absent, and the profile stored as a settings document rather than a path.
 
 **M5/D7 status (D-level plus the same I-level wiring run):** the **Overview** — worker cards (member,
 group/order, run/dispatch ids, worktree, bounded diff summary, usage coverage, per-member gaps, a

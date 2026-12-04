@@ -1050,6 +1050,7 @@ export const RPC_PARAMS_BY_METHOD = {
   'orchestration.peerDraftReview': PeerBridgeRawParams,
   'orchestration.peerDraftSave': PeerBridgeRawParams,
   'orchestration.peerLaunch': PeerBridgeRawParams,
+  'orchestration.peerList': PeerBridgeRawParams,
   'orchestration.peerStatus': PeerBridgeRawParams,
   'orchestration.peerStop': PeerBridgeRawParams,
   'orchestration.plannedRestart': PlannedRestartParams,

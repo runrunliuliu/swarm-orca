@@ -276,12 +276,14 @@ holding a credential or a terminal handle.
 
 ```text
 orca orchestration peer-launch --request <file> --json
+orca orchestration peer-list [--limit <n>] [--cursor <cursor>] --json
 orca orchestration peer-status --launch <launch-id> --json
 orca orchestration peer-stop --launch <launch-id> --reason <text> --idempotency-key <key> --json
 ```
 
-RPC: `orchestration.peerLaunch` / `orchestration.peerStatus` / `orchestration.peerStop`; capability
-`orchestration.peer.v1`, advertised by the same runtime service the desktop IPC and `orcad` share.
+RPC: `orchestration.peerLaunch` / `orchestration.peerList` / `orchestration.peerStatus` /
+`orchestration.peerStop`; capability `orchestration.peer.v1`, advertised by the same runtime service
+the desktop IPC and `orcad` share.
 It is separate from `orchestration.board.v1` and `orchestration.controller-launch.v1`, and a host
 that does not advertise it is refused by name rather than given a plausible-looking answer.
 
@@ -307,6 +309,13 @@ member is `peer_schema_unsupported` rather than a silently stripped field.
   group; the bridge records the pid with its `/proc/<pid>/stat` start time and process group, and
   signals the group only after re-identifying it. A pid it cannot prove is `peer_stop_unavailable`
   and nothing is recorded as stopped. A zombie counts as already gone.
+- **The host, not a client, owns the launch list.** `peerList` reads the host's
+  `peer_trial_launches` rows, newest first, as a bounded page continued by `nextCursor`. A summary
+  carries the launch id, plan hash, trial id, launch record state, the frozen plan counts and the
+  Board/evaluator configuration — never a working/archive/state directory, scheduler argv or
+  authorization ref. Its `state` is the launch record, not the trial's live state, which stays
+  `peerStatus`'s projection. Because it is a host fact, a launch started by the CLI or another
+  client is visible without a local receipt.
 - **Status projects three authorities.** The launch record, the observed scheduler process and the
   Runner journal (`.peer-trial/journal.v1.jsonl`) each carry `source` and `observedAt`. A missing
   journal leaves the trial `unknown` with a gap, a dead scheduler is `exited` and not "finished",

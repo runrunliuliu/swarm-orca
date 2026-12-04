@@ -23,6 +23,19 @@ export const ORCHESTRATION_PEER_COMMAND_SPECS: CommandSpec[] = [
     ]
   },
   {
+    path: ['orchestration', 'peer-list'],
+    summary: 'List the Peer launch records this host kept (read-only)',
+    usage: 'orca orchestration peer-list [--limit <n>] [--cursor <cursor>] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'limit', 'cursor'],
+    notes: [
+      'Capability orchestration.peer.v1. Read-only: it starts, stops and rewrites nothing.',
+      'A host that advertises peer.v1 but predates this verb answers method_not_found; the Runs view then keeps this device\u2019s receipts and says the host list could not be read. Nothing is inferred from that failure.',
+      'Newest first, bounded page. Continue with --cursor; an absent --limit is a small default page, never an unbounded read.',
+      'A row is the host launch record: launchId, trialId, launch state and the frozen plan counts. It carries no credential and no host path, so it is safe to read from another client.',
+      'The launch state is not the trial state. Read live facts with peer-status; a listed launch with no journal is still unknown.'
+    ]
+  },
+  {
     path: ['orchestration', 'peer-status'],
     summary: 'Read one Peer trial launch projection (read-only)',
     usage: 'orca orchestration peer-status --launch <launch_id> [--json]',

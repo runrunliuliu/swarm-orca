@@ -425,8 +425,8 @@ export const RUNTIME_CAPABILITIES = [
   // where both the desktop and the headless runtime mint, persist and recover the controller role.
   'orchestration.controller-launch.v1',
   // Why: a separate capability, not implied by board or controller launch. Advertised only where
-  // peerLaunch/peerStatus/peerStop exist on the runtime both the desktop and the headless server
-  // share; a renderer needs neither a credential nor a terminal handle to use them (issue #147).
+  // peerLaunch/peerList/peerStatus/peerStop exist on the runtime both the desktop and the headless
+  // server share; a renderer needs neither a credential nor a terminal handle to use them (#147).
   'orchestration.peer.v1',
   ORCHESTRATION_OPERATOR_RECOVERY_RUNTIME_CAPABILITY,
   SESSION_TAB_CLOSE_INTENT_RUNTIME_CAPABILITY,

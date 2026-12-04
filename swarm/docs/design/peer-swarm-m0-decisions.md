@@ -415,8 +415,8 @@ D4 负责实现与单测；M0 只冻结键/命名/拒绝。
 | 项 | 冻结值 |
 | --- | --- |
 | capability | `orchestration.peer.v1`（与 `orchestration.board.v1`、`orchestration.controller-launch.v1` 分开广告） |
-| RPC | `orchestration.peerLaunch` / `orchestration.peerStatus` / `orchestration.peerStop` |
-| CLI | `orca orchestration peer-launch` / `peer-status` / `peer-stop` |
+| RPC | `orchestration.peerLaunch` / `orchestration.peerList` / `orchestration.peerStatus` / `orchestration.peerStop` |
+| CLI | `orca orchestration peer-launch` / `peer-list` / `peer-status` / `peer-stop` |
 | 传输 | desktop（renderer → 主进程 → runtime）与 headless（orcad RPC）都实现；缺一侧不广告能力 |
 | 版本 | 请求/响应都带 `schemaVersion: 1`；未知版本或未知字段 → `peer_capability_missing` / `peer_schema_unsupported` |
 
@@ -437,6 +437,12 @@ controllerLimit, controllerCapacity }, planSha256, launchReceipt, effectsApplied
 
 `peerStop`：`{launchId, reason, idempotencyKey}` → `{state:"stop_requested", acceptedAt}`；真正的
 quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
+
+`peerList`（#174 只读扩展）：`{schemaVersion, limit?, cursor?}` → `{schemaVersion, launches,
+nextCursor}`，按 `createdAt` 倒序分页。每行只含 launchId、planSha256、trialId、launch 记录状态、
+计划计数、Board/evaluator 配置与两个时间，**不含** working/archive/state 目录、scheduler argv 或
+authorization ref。行的 `state` 只是 launch 记录，不是 trial 活状态；后者仍由 `peerStatus` 投影。
+它不改变 `peerLaunch`/`peerStatus`/`peerStop` 的任何 envelope。
 
 ### 8.2 credential 边界（冻结）
 
@@ -784,12 +790,14 @@ quiescence 只能从 `peerStatus` 得到，不得把"已接受"当"已停"。
 ## 17. N2 实施状态（离线，issue #147）
 
 §8 的冻结契约已在 `orca/` 中实现（离线验证；原生 live 核验与 D4 的 Runner 语义仍 **BLOCKED**）。
-本条只记录 N2 落在哪些文件、哪一层的证据成立，不改动 §8 的任何契约内容。
+本条只记录 N2 落在哪些文件、哪一层的证据成立；#174 另加只读 `peerList`，不改动
+`peerLaunch`/`peerStatus`/`peerStop` 的契约内容。
 
 - 能力与接口：`orchestration.peer.v1` 作为独立 capability 广告（desktop 与 headless `orcad` 共用同一
   runtime 实现，因此不存在只广告一侧的路径）；RPC 为 `orchestration.peerLaunch` /
-  `orchestration.peerStatus` / `orchestration.peerStop`，CLI 为 `orca orchestration peer-launch
-  --request <file>` / `peer-status --launch` / `peer-stop --launch --reason --idempotency-key`。
+  `orchestration.peerStatus` / `orchestration.peerStop`（#174 再加只读 `peerList`），CLI 为 `orca
+  orchestration peer-launch --request <file>` / `peer-list` / `peer-status --launch` / `peer-stop
+  --launch --reason --idempotency-key`。
   三个方法都用 `z.unknown()` 接原始参数并自行校验 envelope，因此未知 `schemaVersion` 与未知成员都返回
   `peer_schema_unsupported`（契约点名的码），而不是 dispatcher 的通用解析错误。
 - 计划与哈希：`peer-trial-v1` 计划 schema 闭合（未知字段拒绝），`planSha256` 覆盖规范化后的计划，
