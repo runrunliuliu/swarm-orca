@@ -4,6 +4,7 @@ import { getActiveRuntimeTarget } from '@/runtime/runtime-client-target'
 import type {
   PeerComposeConfirmResult,
   PeerComposeDraftBody,
+  PeerComposeDraftSummary,
   PeerComposeGap,
   PeerComposeOptionsResult,
   PeerComposePreset,
@@ -291,6 +292,11 @@ export function usePeerCompose(args: {
       // Listed before the handoff opens a draft, so the list is not invalidated by that open's
       // generation bump: the user should see both the draft they were handed and the others.
       await refreshDrafts()
+      if (generation.current !== startedAt) {
+        // The user switched host while this load was listing drafts. Consuming the handoff now
+        // would read a draft from the host they left and install it over the new host's state.
+        return
+      }
       // A handoff from Settings is one click, not a persisted preference: it is bound to this host,
       // consumed once, and the draft is read back from the host so the form shows the host's copy.
       const handoff = takePeerComposeDraftHandoff(target)
@@ -572,22 +578,33 @@ export function usePeerCompose(args: {
       })
       if (generation.current !== startedAt) {
         // The draft or host changed while this confirmation was in flight. Its outcome belongs to
-        // the attempt the user started, not to the state now on screen: keep it queryable and say
-        // so, instead of attaching it to a draft it does not describe.
-        setLastOperationId(operationId)
+        // the attempt the user started, on the host that ran it — not to what is on screen now. Do
+        // not install an operation pointer here: `checkOperation` would resolve it against the new
+        // host and report the wrong trial, and the new draft must not inherit this state. The id is
+        // named in the message so a human can look it up on the original host.
         setErrorMessage(
-          'The previous confirmation finished after this draft changed. It is not applied to what you see now; query it by its operation id before starting a new trial.'
+          `The previous confirmation finished after this draft or host changed. It was not applied here. To recover it, query operation ${operationId} on the execution host that ran it.`
         )
         return
       }
       applyOutcome(result)
     } catch (error) {
       // A transport failure is not a failed launch and must not look like one: whether the trial
-      // started is unknown until the operation is read back by the same id.
+      // started is unknown until the operation is read back by the same id on the same host.
+      if (generation.current !== startedAt) {
+        setErrorMessage(
+          `The previous confirmation failed to answer after this draft or host changed. It was not applied here. To recover it, query operation ${operationId} on the execution host that ran it.`
+        )
+        return
+      }
       setErrorMessage(describeError(error, 'The confirmation did not return a result.'))
       setLastOperationId(operationId)
     } finally {
-      setConfirming(false)
+      // Only the attempt that owns the visible state may clear its busy flag; a late handler from
+      // another host must not unlock a confirmation the user started since.
+      if (generation.current === startedAt) {
+        setConfirming(false)
+      }
     }
   }, [applyOutcome, confirming, draftId, review, reviewToken, revision, target])
 
@@ -602,15 +619,20 @@ export function usePeerCompose(args: {
       const result = await readPeerComposeOperation({ target, operationId: lastOperationId })
       if (generation.current !== startedAt) {
         setErrorMessage(
-          'The operation read back after this draft changed. Reopen it from the saved drafts list to see it against the draft it belongs to.'
+          'The operation read back after this draft or host changed. Reopen it from the saved drafts list on the host that ran it.'
         )
         return
       }
       applyOutcome(result)
     } catch (error) {
+      if (generation.current !== startedAt) {
+        return
+      }
       setErrorMessage(describeError(error, 'The operation could not be read back.'))
     } finally {
-      setConfirming(false)
+      if (generation.current === startedAt) {
+        setConfirming(false)
+      }
     }
   }, [applyOutcome, lastOperationId, target])
 

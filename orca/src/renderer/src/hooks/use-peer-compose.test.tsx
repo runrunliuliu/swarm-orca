@@ -402,6 +402,105 @@ describe('usePeerCompose', () => {
     expect(hook.result.current.draftState).toBe('saved')
   })
 
+  it('does not attach a confirmation that returns after the host changed', async () => {
+    const onLaunched = vi.fn()
+    const hook = renderHook(() => usePeerCompose({ active: true, mode: 'peer', onLaunched }))
+    await waitFor(() => expect(hook.result.current.status).toBe('ready'))
+    act(() => hook.result.current.setPrompt('Optimise the parser.'))
+    mocks.reviewPeerComposeDraft.mockResolvedValue({
+      schemaVersion: 1,
+      outcome: 'reviewed',
+      review: resolution,
+      reviewToken: 'peerreview_host_a',
+      reviewTokenSha256: 'e'.repeat(64),
+      expiresAt: '2999-01-01T00:00:00.000Z'
+    })
+    await act(async () => {
+      await hook.result.current.beginConfirm()
+    })
+    let resolveConfirm: (value: unknown) => void = () => {}
+    mocks.confirmPeerCompose.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveConfirm = resolve
+        })
+    )
+    let pending: Promise<void> = Promise.resolve()
+    act(() => {
+      pending = hook.result.current.launch()
+    })
+    await waitFor(() => expect(mocks.confirmPeerCompose).toHaveBeenCalledTimes(1))
+    const operationId = (
+      mocks.confirmPeerCompose.mock.calls[0]?.[0] as { operationId: string }
+    ).operationId
+
+    // The user switches host while the first host is still confirming.
+    mocks.targetEnv = 'env-beta'
+    act(() => {
+      mocks.settings = { ...mocks.settings }
+      hook.rerender()
+    })
+    await act(async () => {
+      resolveConfirm({
+        schemaVersion: 1,
+        operationId,
+        state: 'completed',
+        launch: {
+          launchId: 'peertrial_host_a',
+          planSha256: 'f'.repeat(64),
+          trialDir: '/srv/workspaces/.orca/peer/peerdraft_abc123/trial-1',
+          archiveRoot: '/srv/archive'
+        },
+        snapshotSha256: 'g'.repeat(64),
+        gaps: [],
+        message: 'Launch accepted.',
+        verification: 'launch_recorded'
+      })
+      await pending
+    })
+
+    // Nothing from the old host is installed on the new one.
+    expect(onLaunched).not.toHaveBeenCalled()
+    expect(mocks.setActiveView).not.toHaveBeenCalled()
+    expect(hook.result.current.launchResult).toBeNull()
+    // The message names the operation so a human can look it up on the host that ran it…
+    expect(hook.result.current.errorMessage).toContain(operationId)
+    expect(hook.result.current.errorMessage).toContain('execution host that ran it')
+    // …and the UI offers no pointer that would query it against the new host.
+    await act(async () => {
+      await hook.result.current.checkOperation()
+    })
+    expect(mocks.readPeerComposeOperation).not.toHaveBeenCalled()
+  })
+
+  it('does not consume a draft handoff when the load finished after a host switch', async () => {
+    let resolveList: (value: unknown) => void = () => {}
+    mocks.listPeerComposeDrafts.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveList = resolve
+        })
+    )
+    setPeerComposeDraftHandoff({
+      target: { kind: 'local' },
+      draftId: 'peerdraft_from_old_host',
+      revision: 1
+    })
+    const hook = renderHook(() => usePeerCompose({ active: true, mode: 'peer', onLaunched: () => {} }))
+    await waitFor(() => expect(mocks.listPeerComposeDrafts).toHaveBeenCalledTimes(1))
+    mocks.targetEnv = 'env-beta'
+    act(() => {
+      mocks.settings = { ...mocks.settings }
+      hook.rerender()
+    })
+    await waitFor(() => expect(mocks.listPeerComposeDrafts).toHaveBeenCalledTimes(2))
+    await act(async () => {
+      resolveList({ schemaVersion: 1, drafts: [] })
+    })
+    // The old host's load must not open a draft on the new host.
+    expect(mocks.readPeerComposeDraft).not.toHaveBeenCalled()
+  })
+
   it('shows a failed confirmation in the dialog and never reports it as launched', async () => {
     const onLaunched = vi.fn()
     const hook = renderHook(() => usePeerCompose({ active: true, mode: 'peer', onLaunched }))
