@@ -26,6 +26,7 @@ import {
   savePeerComposeDraft,
   takePeerComposeDraftHandoff
 } from '@/lib/peer-compose-client'
+import { describeHostGapBlocker, hostComposeBlocked } from '@/lib/peer-compose-host-gaps'
 
 /**
  * The composer's Peer mode, backed by `orchestration.peer-compose.v1` (issue #168).
@@ -46,7 +47,19 @@ import {
  * surfaced as a conflict instead of overwriting another window's edit.
  */
 
-export type PeerComposeStatus = 'idle' | 'loading' | 'unsupported' | 'unreachable' | 'ready'
+/**
+ * `blocked` is a host that answered but cannot compose: `policy` is null, or the capability matrix
+ * it reported is missing something every draft needs. It is distinct from `ready` because nothing
+ * on the create screen can make such a host launchable, so offering the form would be the bug this
+ * status exists to prevent (issue #185: the gaps used to be dropped while the status said `ready`).
+ */
+export type PeerComposeStatus =
+  | 'idle'
+  | 'loading'
+  | 'unsupported'
+  | 'unreachable'
+  | 'blocked'
+  | 'ready'
 
 export type PeerComposeDraftState = 'unsaved' | 'dirty' | 'saved' | 'conflict'
 
@@ -123,6 +136,7 @@ function parseField(value: string, max: number): number | null {
 /** Local field checks only; every host rule is re-applied by the review. */
 function localIssues(args: {
   preset: PeerComposePreset | null
+  repoId: string
   prompt: string
   peers: string
   maxWorkers: string
@@ -137,6 +151,13 @@ function localIssues(args: {
   if (!args.preset) {
     messages.push('This host offers no Peer preset, so there is nothing to widen or pick.')
     return messages
+  }
+  if (args.repoId.trim().length === 0) {
+    // The section states the empty list in place of a repo field; this keeps the primary action
+    // blocked with a reason, instead of sending a draft that review can only refuse.
+    messages.push(
+      "This host's policy approves no repo, so a draft has no repository to launch in."
+    )
   }
   if (parseField(args.peers, args.preset.peers.max) === null) {
     messages.push(`Peers must be a whole number from 1 to ${args.preset.peers.max}.`)
@@ -312,7 +333,10 @@ export function usePeerCompose(args: {
     if (result.state === 'loaded') {
       setOptions(result.options)
       setGaps(result.gaps)
-      setStatus('ready')
+      // Issue #185: an answer that carries gaps about the host itself is not a usable host. The
+      // gaps stay in `gaps` and the status stops claiming `ready`, so the existing gap surface
+      // renders them instead of a form whose Review button could only fail.
+      setStatus(hostComposeBlocked(result.options) ? 'blocked' : 'ready')
       const firstPreset = result.options.policy?.presets[0]
       const firstRepo = result.options.policy?.repos[0]
       setPresetIdField((current) => current || (firstPreset?.presetId ?? ''))
@@ -432,6 +456,7 @@ export function usePeerCompose(args: {
     () =>
       localIssues({
         preset,
+        repoId,
         prompt,
         peers,
         maxWorkers,
@@ -439,7 +464,7 @@ export function usePeerCompose(args: {
         budgetMaxSubmissions,
         deadlineAt
       }).map((message) => ({ field: 'form', message })),
-    [budgetMaxSubmissions, deadlineAt, durationMinutes, maxWorkers, peers, preset, prompt]
+    [budgetMaxSubmissions, deadlineAt, durationMinutes, maxWorkers, peers, preset, prompt, repoId]
   )
 
   /**
@@ -449,7 +474,7 @@ export function usePeerCompose(args: {
    */
   const blockers = React.useMemo(() => {
     if (status !== 'ready') {
-      return gaps.map((gap) => gap.message)
+      return gaps.map(describeHostGapBlocker)
     }
     return issues.map((issue) => issue.message)
   }, [gaps, issues, status])

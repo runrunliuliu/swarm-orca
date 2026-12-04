@@ -1,6 +1,8 @@
 import React from 'react'
 import type { PeerComposeHook } from '@/hooks/use-peer-compose'
 import { translate } from '@/i18n/i18n'
+import { NewWorkspaceComposerPeerHostGapPanel } from './NewWorkspaceComposerPeerHostGapPanel'
+import { NewWorkspaceComposerPeerTargetFields } from './NewWorkspaceComposerPeerTargetFields'
 
 /**
  * The composer's Peer mode (issue #168, design §6 screens A/B/D).
@@ -27,6 +29,11 @@ export function NewWorkspaceComposerPeerSection({
   const [copied, setCopied] = React.useState(false)
   const [draftToOpen, setDraftToOpen] = React.useState('')
   const hostGaps = peer.gaps
+  // Issue #185: what the host says about *itself* is not the answer to "may this draft launch"
+  // (that is `reviewGaps`, returned by a review). It gets its own panel, and it is shown before the
+  // form as well, so an unusable host cannot look like a form that is merely incomplete.
+  const hostBlocked = peer.status !== 'ready'
+  const presetKnown = peer.profile !== null
 
   const copyRequest = React.useCallback(() => {
     const text = peer.requestSummary
@@ -96,34 +103,15 @@ export function NewWorkspaceComposerPeerSection({
         </div>
       ) : null}
 
-      {peer.status !== 'ready' ? (
-        <div className="space-y-1 rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5">
-          <p className="text-[12px] text-destructive" data-peer-host-gap>
-            {peer.status === 'loading'
-              ? translate('components.new.workspace.peer.loading', 'Reading host configuration…')
-              : (hostGaps[0]?.message ??
-                translate(
-                  'components.new.workspace.peer.unavailable',
-                  'This execution host cannot compose a Peer launch.'
-                ))}
-          </p>
-          {hostGaps.length > 1 ? (
-            <ul className="list-disc space-y-0.5 pl-4 text-[11.5px] text-muted-foreground">
-              {hostGaps.slice(1).map((gap) => (
-                <li key={`${gap.code}:${gap.field ?? gap.message}`}>{gap.message}</li>
-              ))}
-            </ul>
-          ) : null}
-          <button
-            type="button"
-            className="h-6 rounded-md border border-border/60 px-1.5 text-[11.5px] hover:bg-muted/40"
-            onClick={peer.reloadProfile}
-          >
-            {translate('components.new.workspace.peer.reload', 'Check again')}
-          </button>
-        </div>
+      {hostBlocked ? (
+        <NewWorkspaceComposerPeerHostGapPanel peer={peer} loading={peer.status === 'loading'} />
       ) : (
         <>
+          {/* A host can answer with a usable policy and still report a gap; it is stated before the
+              form rather than after Review, because Review is not where a host fact gets fixed. */}
+          {hostGaps.length > 0 ? (
+            <NewWorkspaceComposerPeerHostGapPanel peer={peer} loading={false} />
+          ) : null}
           <label className="block space-y-1">
             <span className="text-xs text-muted-foreground">
               {translate('components.new.workspace.peer.taskText', 'Task for every Peer')}
@@ -142,40 +130,7 @@ export function NewWorkspaceComposerPeerSection({
           </label>
 
           <div className="grid grid-cols-2 gap-2">
-            <label className="space-y-1">
-              <span className="text-xs text-muted-foreground">
-                {translate('components.new.workspace.peer.preset', 'Preset')}
-              </span>
-              <select
-                aria-label={translate('components.new.workspace.peer.preset', 'Preset')}
-                value={peer.presetId}
-                onChange={(event) => peer.setPresetId(event.target.value)}
-                className="h-7 w-full rounded-md border border-border/60 bg-transparent px-1.5 text-[12px]"
-              >
-                {peer.presets.map((preset) => (
-                  <option key={preset.presetId} value={preset.presetId}>
-                    {preset.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-xs text-muted-foreground">
-                {translate('components.new.workspace.peer.repo', 'Approved repo')}
-              </span>
-              <select
-                aria-label={translate('components.new.workspace.peer.repo', 'Approved repo')}
-                value={peer.repoId}
-                onChange={(event) => peer.setRepoId(event.target.value)}
-                className="h-7 w-full rounded-md border border-border/60 bg-transparent px-1.5 text-[12px]"
-              >
-                {(peer.options?.policy?.repos ?? []).map((repo) => (
-                  <option key={repo.repoId} value={repo.repoId}>
-                    {repo.repoId}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <NewWorkspaceComposerPeerTargetFields peer={peer} />
             <label className="space-y-1">
               <span className="text-xs text-muted-foreground">
                 {translate('components.new.workspace.peer.baseRef', 'Base ref')}
@@ -201,47 +156,51 @@ export function NewWorkspaceComposerPeerSection({
             </label>
           </div>
 
-          <div className="flex flex-wrap items-baseline gap-3">
-            <label className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
-              {translate('components.new.workspace.peer.peers', 'Peers')}
-              <input
-                aria-label={translate('components.new.workspace.peer.peers', 'Peers')}
-                value={peer.peers}
-                onChange={(event) => peer.setPeers(event.target.value)}
-                className="h-6 w-12 rounded-md border border-border/60 bg-transparent px-1 text-[12px]"
-              />
-              {peersMax !== null ? (
-                <span className="text-[11px] opacity-70">/ {peersMax}</span>
-              ) : null}
-            </label>
-            <label className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
-              {translate('components.new.workspace.peer.maxWorkers', 'max_workers')}
-              <input
-                aria-label={translate('components.new.workspace.peer.maxWorkers', 'max_workers')}
-                value={peer.maxWorkers}
-                onChange={(event) => peer.setMaxWorkers(event.target.value)}
-                className="h-6 w-12 rounded-md border border-border/60 bg-transparent px-1 text-[12px]"
-              />
-            </label>
-            <label className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
-              {translate('components.new.workspace.peer.minutes', 'Minutes / Worker')}
-              <input
-                aria-label={translate('components.new.workspace.peer.minutes', 'Minutes / Worker')}
-                value={peer.durationMinutes}
-                onChange={(event) => peer.setDurationMinutes(event.target.value)}
-                className="h-6 w-12 rounded-md border border-border/60 bg-transparent px-1 text-[12px]"
-              />
-            </label>
-            <label className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
-              {translate('components.new.workspace.peer.submissions', 'Submission limit')}
-              <input
-                aria-label={translate('components.new.workspace.peer.submissions', 'Submission limit')}
-                value={peer.budgetMaxSubmissions}
-                onChange={(event) => peer.setBudgetMaxSubmissions(event.target.value)}
-                className="h-6 w-12 rounded-md border border-border/60 bg-transparent px-1 text-[12px]"
-              />
-            </label>
-          </div>
+          {/* Issue #185: without a preset these bounds have no source, so showing the form defaults
+              would present an invented approval (peers 2, 60 minutes, one submission) as the host's. */}
+          {presetKnown ? (
+            <div className="flex flex-wrap items-baseline gap-3">
+              <label className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
+                {translate('components.new.workspace.peer.peers', 'Peers')}
+                <input
+                  aria-label={translate('components.new.workspace.peer.peers', 'Peers')}
+                  value={peer.peers}
+                  onChange={(event) => peer.setPeers(event.target.value)}
+                  className="h-6 w-12 rounded-md border border-border/60 bg-transparent px-1 text-[12px]"
+                />
+                {peersMax !== null ? (
+                  <span className="text-[11px] opacity-70">/ {peersMax}</span>
+                ) : null}
+              </label>
+              <label className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
+                {translate('components.new.workspace.peer.maxWorkers', 'max_workers')}
+                <input
+                  aria-label={translate('components.new.workspace.peer.maxWorkers', 'max_workers')}
+                  value={peer.maxWorkers}
+                  onChange={(event) => peer.setMaxWorkers(event.target.value)}
+                  className="h-6 w-12 rounded-md border border-border/60 bg-transparent px-1 text-[12px]"
+                />
+              </label>
+              <label className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
+                {translate('components.new.workspace.peer.minutes', 'Minutes / Worker')}
+                <input
+                  aria-label={translate('components.new.workspace.peer.minutes', 'Minutes / Worker')}
+                  value={peer.durationMinutes}
+                  onChange={(event) => peer.setDurationMinutes(event.target.value)}
+                  className="h-6 w-12 rounded-md border border-border/60 bg-transparent px-1 text-[12px]"
+                />
+              </label>
+              <label className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
+                {translate('components.new.workspace.peer.submissions', 'Submission limit')}
+                <input
+                  aria-label={translate('components.new.workspace.peer.submissions', 'Submission limit')}
+                  value={peer.budgetMaxSubmissions}
+                  onChange={(event) => peer.setBudgetMaxSubmissions(event.target.value)}
+                  className="h-6 w-12 rounded-md border border-border/60 bg-transparent px-1 text-[12px]"
+                />
+              </label>
+            </div>
+          ) : null}
 
           <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <input
@@ -279,6 +238,12 @@ export function NewWorkspaceComposerPeerSection({
 
           {peer.reviewGaps.length > 0 ? (
             <div className="space-y-1 rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5" data-peer-review-gaps>
+              <p className="text-[12px] font-medium text-destructive">
+                {translate(
+                  'components.new.workspace.peer.reviewGapsTitle',
+                  'The host blocked this draft at review:'
+                )}
+              </p>
               <ul className="list-disc space-y-0.5 pl-4 text-[11.5px] text-destructive">
                 {peer.reviewGaps.map((gap) => (
                   <li key={`${gap.code}:${gap.field ?? gap.message}`}>

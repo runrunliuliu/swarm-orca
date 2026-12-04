@@ -5,7 +5,12 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
 import { NewWorkspaceComposerPeerSection } from './NewWorkspaceComposerPeerSection'
 import type { PeerComposeHook } from '@/hooks/use-peer-compose'
-import type { PeerComposePreset, PeerComposeResolution } from '../../../../shared/peer-compose'
+import type {
+  PeerComposeGap,
+  PeerComposeOptionsResult,
+  PeerComposePreset,
+  PeerComposeResolution
+} from '../../../../shared/peer-compose'
 
 const preset: PeerComposePreset = {
   presetId: 'kernel-default',
@@ -138,6 +143,18 @@ function render(peer: PeerComposeHook): HTMLDivElement {
   return container
 }
 
+/** The same host summary with a different policy, so a test changes one host fact at a time. */
+function withPolicy(
+  policy: PeerComposeOptionsResult['policy'],
+  gaps: PeerComposeGap[] = []
+): PeerComposeOptionsResult {
+  const base = peerState().options
+  if (!base) {
+    throw new Error('the fixture always carries options')
+  }
+  return { ...base, policy, gaps }
+}
+
 describe('composer Peer mode: create screen', () => {
   let container: HTMLDivElement | null = null
 
@@ -226,6 +243,71 @@ describe('composer Peer mode: create screen', () => {
       'predates task-level Peer launch'
     )
     expect(container.querySelector('textarea')).toBeNull()
+  })
+
+  it('shows the gaps the host reported about itself even when the status is ready', () => {
+    // Issue #185: these gaps are the host's answer about the host, not about a reviewed draft, so
+    // they are stated above the form and never only after Review failed.
+    container = render(
+      peerState({
+        gaps: [
+          {
+            code: 'scheduler_handoff_unsupported',
+            field: 'schedulerPolicies',
+            message:
+              'This host pins a scheduler policy with inputSchema 1, which cannot receive the approved archive root.'
+          }
+        ]
+      })
+    )
+    const panel = container.querySelector('[data-peer-host-gap]')
+    expect(panel?.textContent).toContain('scheduler_handoff_unsupported')
+    expect(panel?.textContent).toContain('schedulerPolicies')
+    expect(panel?.textContent).toContain('inputSchema 1')
+    // The form stays editable, and the review gap surface stays empty: two different answers.
+    expect(container.querySelector('textarea')).not.toBeNull()
+    expect(container.querySelector('[data-peer-review-gaps]')).toBeNull()
+  })
+
+  it('states an empty approved list instead of rendering a select with nothing to pick', () => {
+    container = render(
+      peerState({
+        options: withPolicy({
+          policyId: 'host-a',
+          archiveRoot: '/srv/archive',
+          schedulerInputSchema: 2,
+          repos: [],
+          presets: [],
+          approvedGrants: []
+        }),
+        presets: [],
+        profile: null,
+        presetId: '',
+        repoId: '',
+        blockers: ["This host's policy approves no repo, so a draft has no repository to launch in."]
+      })
+    )
+    expect(container.querySelector('select[aria-label="Preset"]')).toBeNull()
+    expect(container.querySelector('[data-peer-no-presets]')?.textContent).toContain(
+      'approves no presets'
+    )
+    expect(container.querySelector('select[aria-label="Approved repo"]')).toBeNull()
+    expect(container.querySelector('[data-peer-no-repos]')?.textContent).toContain(
+      'approves no repositories'
+    )
+    // Without a preset the bounds have no source, so the form's own defaults must not appear as if
+    // the host had approved them.
+    expect(container.querySelector('input[aria-label="Peers"]')).toBeNull()
+    expect(container.querySelector('input[aria-label="Minutes / Worker"]')).toBeNull()
+    expect(container.querySelector('input[aria-label="Submission limit"]')).toBeNull()
+  })
+
+  it('does not ask a human to pick again when the policy approves exactly one repo', () => {
+    container = render(peerState())
+    expect(container.querySelector('select[aria-label="Approved repo"]')).toBeNull()
+    expect(container.querySelector('[data-peer-single-repo]')?.textContent).toContain('repo-a')
+    // A preset is still a choice between presets, so the default fixture keeps its select.
+    expect(container.querySelector('select[aria-label="Preset"]')).not.toBeNull()
   })
 
   it('keeps the draft on screen when the review says it cannot launch', () => {

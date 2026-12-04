@@ -78,6 +78,31 @@ A native refusal is passed through by its own code (`peer_plan_hash_mismatch`,
 `peer_controller_unsupported`, `peer_launch_exists`, …); the composer never rewrites one refusal into
 another.
 
+### Host states before the form (task-scoped compose)
+
+The Peer mode asks the execution host for `orchestration.peerComposeOptions` first. The host's own
+configuration is reported there, and it is shown **before** the form, not only when Review fails:
+
+| Host answer | Gap code | Shown as |
+| --- | --- | --- |
+| No policy configured | `policy_unconfigured` | The environment variable a deployment must set (`PEER_COMPOSE_HOST_POLICY`), or the configured path that cannot be read |
+| The file's bytes are not JSON | `policy_invalid` | The path whose bytes are not JSON |
+| The file fails the schema | `policy_invalid`, one per rejected entry | Each field path the schema refused |
+| The pinned scheduler still speaks `inputSchema: 1` | `scheduler_handoff_unsupported` | The pinned schema and the `2` the task-level launch needs; compose never falls back to an environment variable |
+| The host has no controller-launch role | `capability_missing` | The missing capability |
+
+A host with no policy, or without the capability matrix every draft needs, is `blocked`: no draft of
+any shape could launch there, so the host-gap panel replaces the form instead of the form rendering
+two empty selects. A usable policy that still reports a gap keeps the form and shows the same panel
+above it, so the gap is not something a human discovers by filling the form in.
+
+Host gaps and review gaps are separate surfaces: the first answers "is this host configured", the
+second answers "may this reviewed draft launch". Empty and single-entry approved lists are stated as
+such — a policy that approves no preset or no repo renders words instead of a select with no options,
+and a single approved repo is shown as its id rather than a one-option picker. Without a preset the
+numeric bounds are not rendered at all, because the form's own defaults would otherwise read as
+numbers the host had approved.
+
 ### Duplicate clicks
 
 The idempotency key is derived from the plan hash plus both directories, so the same choices always
