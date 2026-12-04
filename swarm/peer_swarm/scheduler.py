@@ -59,6 +59,7 @@ DEFAULT_POLL_SECONDS = 5.0
 class Scheduler:
     def __init__(self, *, plan_path, state_dir, launch_id, control_plane_url, bearer_file,
                  archive_dir, native, supervisor, provisioner=None, evaluator=None,
+                 archive_handoff=None,
                  usage_config=None, clock=None, sleep=None, poll_seconds=None,
                  capture_timeout=capture_module.DEFAULT_TIMEOUT, diff_stat=None):
         self.plan_path = Path(plan_path)
@@ -67,6 +68,10 @@ class Scheduler:
         self.control_plane_url = control_plane_url
         self.bearer_file = bearer_file
         self.archive_dir = Path(archive_dir)
+        # The versioned handoff the Runner verified (#168), or None for a legacy start. It is
+        # recorded in the journal so "which archive root did this trial use, and on what evidence"
+        # is an observation, not a memory of the argv.
+        self.archive_handoff = archive_handoff
         self.native = native
         self.supervisor = supervisor
         self.provisioner = provisioner
@@ -157,6 +162,7 @@ class Scheduler:
             "trialId": self.plan["trialId"],
             "workingDir": str(self.working_dir),
             "archiveDir": str(self.archive_dir),
+            "archiveHandoff": self.archive_handoff,
             "slots": [{"slotId": self._slot_id(index), "group": group["group"],
                        "members": [member["memberId"] for member in group["members"]]}
                       for index, group in enumerate(self.groups)],

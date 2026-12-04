@@ -1,6 +1,7 @@
 import type { AttemptObservationStoreMethods } from './attempt-observation-store'
 import type { ControllerLaunchRegistrationMethods } from './controller-launch-registration'
 import type { PeerTrialStoreMethods } from './peer-trial-store'
+import type { PeerComposeStoreMethods } from './peer-compose-store'
 import type { CoordinatorRunStoreMethods } from './coordinator-runs/coordinator-run-store'
 import type { DecisionGateStoreMethods } from './decision-gates/decision-gate-store'
 import type { DispatchCompletionMethods } from './dispatch-context/dispatch-completion'
@@ -138,4 +139,5 @@ export type OrchestrationDbMethods = AttemptObservationStoreMethods &
   CoordinatorRunStoreMethods &
   StrictOperatorRecoveryAuditMethods &
   PeerTrialStoreMethods &
+  PeerComposeStoreMethods &
   OrchestrationResetMethods

@@ -6,9 +6,11 @@ control-plane URL and bearer file path — and this module resolves the rest fro
 the deployment policy, never from a default:
 
 * `runtime.cli` names the version-matched `orca` executable used for native calls;
-* the archive root comes from `--archive-dir`, else `PEER_TRIAL_ARCHIVE_DIR`; the bridge's frozen
-  scheduler argv does not carry the launch request's archive directory, so the deployment pins it
-  in the scheduler policy and a mismatch is reported as a gap rather than guessed;
+* the archive root comes from the versioned handoff (`--archive-root` plus `launch-manifest.v2.json`
+  written by the bridge, #168). The old spelling `--archive-dir`, or `PEER_TRIAL_ARCHIVE_DIR` when
+  nothing else is present, is still accepted for a scheduler started by the frozen `peer-trial-v1`
+  argv; every disagreement between those sources is refused instead of silently preferred, because
+  the archive root is evidence about what was approved, not a convenience default;
 * the optional usage binding comes from the `PEER_TRIAL_USAGE_*` names below. Without it usage is
   `unknown` with a gap — never `0`.
 
@@ -57,6 +59,9 @@ def parse(argv=None):
     parser.add_argument("--state-dir", required=True)
     parser.add_argument("--control-plane-url", required=True)
     parser.add_argument("--bearer-file", required=True)
+    # `--archive-root` is the versioned handoff (#168); `--archive-dir` is the older spelling the
+    # frozen argv never carried. Both are read, and a disagreement is a refusal.
+    parser.add_argument("--archive-root", default=None)
     parser.add_argument("--archive-dir", default=None)
     parser.add_argument("--poll-seconds", type=float, default=5.0)
     parser.add_argument("--capture-timeout", type=float, default=60.0)
@@ -94,13 +99,106 @@ def evaluator_for(plan, *, environ=None):
     return evaluator_module.Evaluator(root, config=config, adapter=adapter)
 
 
-def archive_dir(argument):
-    value = argument or os.environ.get("PEER_TRIAL_ARCHIVE_DIR")
-    if not value:
+LAUNCH_MANIFEST_FILE = "launch-manifest.v2.json"
+LAUNCH_MANIFEST_VERSION = 2
+ARCHIVE_ROOT_FLAG = "--archive-root"
+
+
+def _resolve_existing(path, *, what):
+    resolved = Path(path).resolve()
+    if not resolved.is_dir():
+        raise Refusal("peer_archive_unconfigured", detail="%s is not a directory" % what,
+                      path=str(resolved))
+    return resolved
+
+
+def archive_root(argument, *, state_dir, launch_id, plan, legacy_argument=None, environ=None):
+    """The approved archive root, or a refusal naming every source that disagreed.
+
+    Four sources can name it, and only two combinations are legal:
+
+    * the versioned handoff — `--archive-root` plus the manifest the bridge wrote — where the
+      manifest must name this launch, this working directory and this plan hash;
+    * the legacy path — neither of those present — where the old `--archive-dir` or
+      `PEER_TRIAL_ARCHIVE_DIR` is all there is.
+
+    A partial handoff (`--archive-root` without a manifest), a manifest that disagrees with the
+    plan, or an environment variable that names a different directory is refused by name: choosing
+    one of them would let the environment replace an approved evidence location.
+    """
+    environ = os.environ if environ is None else environ
+    state = Path(state_dir)
+    manifest_path = state / LAUNCH_MANIFEST_FILE
+    manifest = None
+    if manifest_path.exists():
+        try:
+            manifest = json.loads(manifest_path.read_bytes().decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise Refusal("peer_archive_manifest_invalid", path=str(manifest_path),
+                          reason="not_json")
+        if not isinstance(manifest, dict) or manifest.get("schemaVersion") != LAUNCH_MANIFEST_VERSION:
+            raise Refusal("peer_archive_manifest_invalid", path=str(manifest_path),
+                          reason="unsupported_manifest_version")
+        if manifest.get("launchId") != launch_id:
+            raise Refusal("peer_archive_manifest_invalid", path=str(manifest_path),
+                          reason="launch_id_mismatch",
+                          expected=launch_id, recorded=manifest.get("launchId"))
+        expected_working = str(state.resolve().parent)
+        recorded_working = str(Path(str(manifest.get("workingDir", ""))).resolve())
+        if recorded_working != expected_working:
+            raise Refusal("peer_archive_manifest_invalid", path=str(manifest_path),
+                          reason="working_dir_mismatch",
+                          expected=expected_working, recorded=recorded_working)
+        recorded_plan = manifest.get("planSha256")
+        computed_plan = plan_module.plan_hash(plan)
+        if recorded_plan != computed_plan:
+            raise Refusal("peer_archive_manifest_invalid", path=str(manifest_path),
+                          reason="plan_hash_mismatch",
+                          expected=computed_plan, recorded=recorded_plan)
+
+    candidates = []
+    if argument:
+        candidates.append((ARCHIVE_ROOT_FLAG, argument))
+    if legacy_argument:
+        candidates.append(("--archive-dir", legacy_argument))
+    if manifest is not None:
+        root = manifest.get("archiveRoot")
+        if not isinstance(root, str) or not root:
+            raise Refusal("peer_archive_manifest_invalid", path=str(manifest_path),
+                          reason="archive_root_missing")
+        candidates.append((LAUNCH_MANIFEST_FILE, root))
+    env_value = environ.get("PEER_TRIAL_ARCHIVE_DIR")
+    if env_value:
+        candidates.append(("PEER_TRIAL_ARCHIVE_DIR", env_value))
+
+    if argument and manifest is None:
+        raise Refusal("peer_archive_manifest_missing",
+                      detail="--archive-root was passed without %s; a versioned handoff needs "
+                             "both, and the environment may not stand in for the missing half"
+                             % LAUNCH_MANIFEST_FILE)
+    if not candidates:
         raise Refusal("peer_archive_unconfigured",
-                      detail="pass --archive-dir or pin PEER_TRIAL_ARCHIVE_DIR in the "
-                             "scheduler policy; the frozen bridge argv carries no archive path")
-    return value
+                      detail="no %s manifest, no %s and no PEER_TRIAL_ARCHIVE_DIR: the archive "
+                             "root of this trial is unknown" % (LAUNCH_MANIFEST_FILE,
+                                                                ARCHIVE_ROOT_FLAG))
+    resolved = [(name, _resolve_existing(value, what=name)) for name, value in candidates]
+    first_name, first = resolved[0]
+    for name, value in resolved[1:]:
+        if value != first:
+            raise Refusal("peer_archive_mismatch",
+                          detail="sources name different archive roots",
+                          sources=[name for name, _ in resolved],
+                          resolved={name: str(path) for name, path in resolved})
+    handoff = None
+    if manifest is not None:
+        handoff = {
+            "schemaVersion": LAUNCH_MANIFEST_VERSION,
+            "launchId": launch_id,
+            "planSha256": computed_plan,
+            "archiveRoot": str(first),
+            "source": LAUNCH_MANIFEST_FILE,
+        }
+    return str(first), handoff
 
 
 def main(argv=None):
@@ -111,10 +209,13 @@ def main(argv=None):
         cli = plan["runtime"]["cli"]
         native = NativeClient(cli)
         state_dir = Path(args.state_dir)
+        root, handoff = archive_root(
+            args.archive_root, state_dir=state_dir, launch_id=args.launch_id, plan=plan,
+            legacy_argument=args.archive_dir)
         scheduler = Scheduler(
             plan_path=args.plan, state_dir=state_dir, launch_id=args.launch_id,
             control_plane_url=args.control_plane_url, bearer_file=args.bearer_file,
-            archive_dir=archive_dir(args.archive_dir), native=native,
+            archive_dir=root, archive_handoff=handoff, native=native,
             supervisor=TerminalSupervisor(native, state_dir=state_dir),
             provisioner=GitProvisioner(plan["baseline"]["repo"], state_dir.parent),
             evaluator=evaluator_for(plan),
