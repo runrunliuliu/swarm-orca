@@ -31,6 +31,7 @@ APPLY=0
 PROVISION=0
 ALLOW_DIRTY=0
 ALLOW_UNPINNED=0
+SOURCE_SUPERPROJECT="auto"
 SKIP_SKILLS=0
 FORCE_LINKS=0
 WORK=""
@@ -44,7 +45,8 @@ usage() {
 Usage: install-control-plane.sh --source-root <dir> [--artifact-root <dir>] [--pointer <path>]
                                 [--skills-dir <dir>] [--host-override <path>]
                                 [--apply] [--check] [--provision] [--allow-dirty]
-                                [--allow-unpinned-source] [--skip-skills] [--force-links] [--help]
+                                [--allow-unpinned-source] [--source-superproject <auto|none>]
+                                [--skip-skills] [--force-links] [--help]
 
   --source-root <dir>      checkout holding swarm-orca/, swarm/ and skills/ (required)
   --artifact-root <dir>    where artifacts live (default /opt/swarm)
@@ -56,6 +58,11 @@ Usage: install-control-plane.sh --source-root <dir> [--artifact-root <dir>] [--p
   --provision              create <artifact-root> with sudo when it is missing
   --allow-dirty            publish a modified source (the artifact is then not a pin source)
   --allow-unpinned-source  publish when git cannot describe the source tree
+  --source-superproject <auto|none>
+                           auto (default): the source root must be a git checkout.
+                           none: the source root is a plain directory, so only swarm-orca is
+                           commit-pinned and the private inputs are pinned by content digest;
+                           swarm-orca must still be a describable, clean checkout.
   --skip-skills            do not manage the four skill links
   --force-links            replace skill symlinks that this installer does not manage
 USAGE
@@ -79,6 +86,10 @@ while [ $# -gt 0 ]; do
     --provision) PROVISION=1; shift ;;
     --allow-dirty) ALLOW_DIRTY=1; shift ;;
     --allow-unpinned-source) ALLOW_UNPINNED=1; shift ;;
+    --source-superproject)
+      require_value "$1" "${2:-}"; SOURCE_SUPERPROJECT="$2"
+      case "$SOURCE_SUPERPROJECT" in auto|none) ;; *) fail "--source-superproject must be auto or none" ;; esac
+      shift 2 ;;
     --skip-skills) SKIP_SKILLS=1; shift ;;
     --force-links) FORCE_LINKS=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -152,14 +163,16 @@ trap rollback EXIT
 # ---------------------------------------------------------------- plan
 
 step "plan"
-plan_json="$(publisher plan --source-root "$SOURCE_ROOT" --json)" || fail "publisher plan failed"
-read -r build_id dirty unpinned < <(printf '%s' "$plan_json" | python3 -c '
+plan_json="$(publisher plan --source-root "$SOURCE_ROOT" --source-superproject "$SOURCE_SUPERPROJECT" --json)" \
+  || fail "publisher plan failed"
+read -r build_id dirty unpinned superproject < <(printf '%s' "$plan_json" | python3 -c '
 import json, sys
 report = json.load(sys.stdin)
 source = report["source"]
-print(report["buildId"], source.get("dirty"), bool(source.get("unpinned")))')
+print(report["buildId"], source.get("dirty"), bool(source.get("unpinned")),
+      source.get("superproject") or "commit")')
 note "buildId:   $build_id"
-note "source:    dirty=$dirty unpinned=$unpinned"
+note "source:    superproject=$superproject dirty=$dirty unpinned=$unpinned"
 note "artifact:  $ARTIFACT_ROOT/swarm-control-plane-$build_id"
 note "pointer:   $POINTER"
 note "override:  $HOST_OVERRIDE"
@@ -295,7 +308,8 @@ if [ "$PROVISION" = 1 ] && [ ! -d "$ARTIFACT_ROOT" ]; then
 fi
 
 if [ "$needs_publish" = 1 ]; then
-  publish_args=(publish --source-root "$SOURCE_ROOT" --artifact-root "$ARTIFACT_ROOT")
+  publish_args=(publish --source-root "$SOURCE_ROOT" --artifact-root "$ARTIFACT_ROOT"
+                --source-superproject "$SOURCE_SUPERPROJECT")
   [ "$ALLOW_DIRTY" = 1 ] && publish_args+=(--allow-dirty)
   [ "$ALLOW_UNPINNED" = 1 ] && publish_args+=(--allow-unpinned-source)
   publisher "${publish_args[@]}" || fail "publish failed"

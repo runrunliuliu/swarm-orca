@@ -53,6 +53,10 @@ checkout 推导。具体路径属于部署或私有政策，不写进本文件�
 - `deploy/install.sh` 是新主机唯一该记的命令：默认只读，`3` 表示有待执行的变更，`--apply` 才发布并切指针。
   发布、切指针、重连技能、部署与重启服务各自是单独授权动作。
 - `deploy/publish_control_plane.py` 只复制、哈希、记录，从不启动 Agent、Run、monitor 或服务。
+- 源根不一定必须是 git 检出：主机把 workspace 当普通目录时，显式传 `--source-superproject none`。
+  此时公共代码仍按 `swarm-orca` 的 commit 钉，私有输入按内容摘要钉，产物仍是 pin 来源；`auto` 下
+  无法描述的源根仍是 `source-unpinned` 拒绝（“仓库坏了”和“本来就没有仓库”必须分开）。
+  对可描述的源根声明 `none` 会被拒（`source-superproject-present`）。
 - 本目录的文档按**产物布局**书写。发布时会检查产物里就地阅读的文档（`code/**` 与产物根文件）：
   相对链接必须能落到产物内的路径，不能落空的包括指向 `swarm/` 这类只在源码检出才有的目录；
   指向刻意不随产物发布的 `tests/`、`orca/` 的开发者引用除外（`source-layout-link`）。所以别写

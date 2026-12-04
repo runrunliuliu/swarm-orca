@@ -128,7 +128,7 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
     "dirty": false,
     "dirtyPaths": []
   },
-  "copyRuleVersion": 5,
+  "copyRuleVersion": 6,
   "included": ["..."],
   "excluded": ["..."],
   "host": "<host>",
@@ -137,13 +137,40 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
 }
 ```
 
+当源根本身就是一个普通目录（不是 git 检出）时，`source` 显式记录这一点，且不为它编造 commit：
+
+```json
+{
+  "source": {
+    "orcaSrcCommit": null,
+    "orcaSrcBranch": null,
+    "swarmOrcaCommit": "<40/64 hex>",
+    "dirty": false,
+    "unpinned": false,
+    "superproject": "none",
+    "superprojectNote": "root-.git-undescribable",
+    "privateInputs": "content-digest"
+  }
+}
+```
+
+`superproject: none` 的含义是：公共代码仍由 `swarm-orca` 的 commit 钉住，私有输入（`private/`、
+`overlay/`、`workspace/`）由**内容摘要**钉住——`buildId` 本来就对暂存区的全部字节计算，`MANIFEST.sha256`
+让任何一方都能复核。此时 `dirty` 只覆盖公共检出：私有文件没有可用基线，改动只能通过内容摘要体现，
+“哪些字节被发布”仍是可证的，“相对上一版改了什么”需要自己保存上一份产物来比对。
+`superprojectNote` 区分两种现场：`no-root-.git`（根目录从未有 `.git`）与
+`root-.git-undescribable`（根目录留着 `.git` 但不可描述，例如只剩子模块对象库）。后者被记录而不是
+当作“从来不是仓库”，也不允许它静默升级成 commit pin。
+
 规则：
 
 - `buildId` 由**暂存区实际写入的字节 + 来源摘要**派生并进入目录名，因此“路径即身份”不是口号：
   `verify` 会从清单与 `source` 复算 `buildId`，并要求它既等于身份字段、又等于目录名。
 - 来源摘要参与身份：`orcaSrcCommit`、`swarmOrcaCommit`、`dirty`、`unpinned`、`copyRuleVersion`。
   没有这一条，`dirty: true` 就能被改写成 `false` 而 `verify` 照旧通过；而“内容相同、来源从脏变净”
-  会与旧产物同名，导致无法重发。
+  会与旧产物同名，导致无法重发。声明 `--source-superproject none` 时摘要额外带
+  `superproject`/`superprojectNote`/`privateInputs`（见 §3.1 第二段）；**带 commit 的源根不带这三个键**，
+  因此本次规则新增前后，历史产物的 `buildId` 仍能逐字节复算。
 - 身份文件本身不在清单覆盖内（否则清单会自引用），所以它可复算的字段全部被复算：`buildId`、
   目录名、`included` 与清单路径集合、`installDir` 与实际路径，以及作为 `buildId` 输入的来源摘要。
   `deployedAt`/`host`/`deployUser`/`platform` 不参与身份，它们是发布声明，不是可验证事实；
@@ -153,7 +180,9 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
 - `copyRuleVersion` 记录白名单与身份规则的版本：`2` 起把 `orca-cli`/`orchestration` 两个发现桩放进
   `code/skills/`；`3` 起来源摘要参与 `buildId`；`4` 起入口文档按目标布局书写（`code/AGENTS.md` 来自
   `swarm/AGENTS.md`，产物根 `README.md` 来自 `swarm-orca/ARTIFACT.md`）并新增 `source-layout-link` 拒绝（§2.3）；
-  `5` 起把 `LICENSE`/`LICENSE-orca` 随产物发布，使 MIT 许可与版权声明跟随 `code/` 和两个 Orca 发现桩。
+  `5` 起把 `LICENSE`/`LICENSE-orca` 随产物发布，使 MIT 许可与版权声明跟随 `code/` 和两个 Orca 发现桩；
+  `6` 起来源可声明为普通目录（`superproject: none`），身份按公共代码 commit + 私有输入内容摘要绑定，
+  且 `verify` 对旧产物保持原有复算口径（见上一条）。
   `1`/`2` 的旧产物按**内容寻址**核对，`verify` 通过但
   报告 `identityKind: legacy-content-only`，readiness 在 `--require-pin` 下以
   `control-plane-legacy-identity` 拒绝把它们当作 pin 来源。
@@ -167,7 +196,8 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
 ## 4. 发布流程
 
 ```text
-1. 校验源：读 commit、branch、子模块 commit；工作树非空脏文件时要求 --allow-dirty
+1. 校验源：读 commit、branch、子模块 commit；源根为普通目录时要求显式 `--source-superproject none`；
+   工作树非空脏文件时要求 `--allow-dirty`
 2. 复制白名单到 <产物根>.new/（先不触碰 current）
 3. 在 <产物根>.new/ 内生成 .swarm-build.json 与 MANIFEST.sha256
 4. 自检：清单可复算、入口可导入、指针身份与实际路径一致
@@ -199,6 +229,7 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
 | --- | --- |
 | `--allow-dirty` | 允许发布含未提交修改的源；产物在身份文件里保留脏路径，只可作本地试验 |
 | `--allow-unpinned-source` | 允许 git 无法描述源（非仓库/不可读）时发布；身份记为 `unpinned` |
+| `--source-superproject <auto\|none>` | `auto`（默认）要求源根是可描述的 git 检出；`none` 声明源根是普通目录：只为 `swarm-orca` 取 commit，私有输入按内容摘要绑定。对可描述的源根声明 `none` 即拒绝（`source-superproject-present`），声明本身不能丢掉可用的 pin |
 | `--switch-pointer <symlink>` | 发布成功后用 `os.replace` 原子切换指针；父目录缺失或指针不是符号链接即拒绝 |
 | `--json` | 输出机器可读报告 |
 
@@ -246,6 +277,10 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
 
 - 源脏 → 拒绝（`--allow-dirty` 才继续，且产物被标记为非 pin 来源；此时自检自动降级、不再要求 pin，
   并打印原因）；源无法被 git 描述 → 需要 `--allow-unpinned-source`。
+- 源根是普通目录 → 需要显式 `--source-superproject none`。此时产物**仍是 pin 来源**（公共代码按 commit、
+  私有输入按内容摘要），所以 A/B 两段的 pin 探针照常执行；`swarm-orca` 仍必须可描述且干净，否则依旧
+  报 `source-unpinned` / `source-dirty`。把普通目录当 `auto` 会得到 `source-unpinned` 拒绝——这是有意的：
+  “仓库坏了”和“本来就没有仓库”必须分开。
 - 本机值文件缺失 → 打印模板并以 `78` 退出，**不猜路径**。
 - 技能项：非符号链接 → 拒绝（`78`）；符号链接但指向**本安装器不管理的位置**（不在 `--artifact-root`
   下）→ 拒绝，需显式 `--force-links`。
@@ -271,7 +306,8 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
 
 只读入口：`control_plane_readiness.py`，对任意项目输出五块：
 
-1. **控制平面**：指针状态、`buildId`、两个 commit、配置逐文件 hash；
+1. **控制平面**：指针状态、`buildId`、两个 commit、配置逐文件 hash；另报 `superproject`
+   （`commit` / `none`）与 `privateInputs`（`commit` / `content-digest`），让读者知道这份 pin 到底绑了什么；
 2. **私有政策入口**（`overlay`）：必需入口 `orca-cli`、`orchestration` 的 `overlay/<name>/SKILL.md`
    解析路径、当前 `buildId`、frontmatter 名称、已解析引用数与断链清单。正文必须属于当前产物（路径
    出现在身份清单里），`references/` 必须按**产物布局**解析：overlay 文档里的相对链接要在产物里

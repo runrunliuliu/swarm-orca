@@ -36,8 +36,13 @@ from pathlib import Path
 
 ARTIFACT = "swarm-control-plane"
 SCHEMA_VERSION = 1
-COPY_RULE_VERSION = 5
+COPY_RULE_VERSION = 6
 PROVENANCE_RULE_VERSION = 3
+# How the source root is pinned. `auto` requires a describable git checkout at the root (today's
+# behaviour). `none` is an explicit operator declaration that the root is a plain directory: the
+# public checkout under `swarm-orca/` is still pinned by its commit, and the private deploy inputs
+# are pinned by content, because there is no commit that names them.
+SUPERPROJECT_MODES = ("auto", "none")
 IDENTITY = ".swarm-build.json"
 MANIFEST = "MANIFEST.sha256"
 EXIT_PRECONDITION = 78
@@ -236,14 +241,23 @@ def provenance(state, copy_rule_version=COPY_RULE_VERSION):
     Content alone cannot distinguish a clean publication from one built out of a modified
     checkout, so the identity would let `dirty: true` be rewritten to `false`. Binding these
     fields makes that edit change the buildId, and therefore the directory name.
+
+    The three `superproject` fields appear only for a declared plain source root. Artifacts
+    published with a commit-pinned root therefore keep exactly the provenance shape they had
+    before this rule existed, so `verify` recomputes their historical buildId unchanged.
     """
-    return {
+    source = {
         "orcaSrcCommit": state.get("orcaSrcCommit"),
         "swarmOrcaCommit": state.get("swarmOrcaCommit"),
         "dirty": state.get("dirty"),
         "unpinned": bool(state.get("unpinned")),
         "copyRuleVersion": copy_rule_version,
     }
+    if state.get("superproject") == "none":
+        source["superproject"] = "none"
+        source["superprojectNote"] = state.get("superprojectNote")
+        source["privateInputs"] = state.get("privateInputs") or "content-digest"
+    return source
 
 
 def build_id(entries, source=None):
@@ -273,20 +287,43 @@ def git(source_root, relative, *args):
     return result.stdout.decode("utf-8", "replace").strip()
 
 
-def source_state(source_root):
-    """Describe the source checkout; `unpinned` when git cannot answer."""
+def source_state(source_root, superproject="auto"):
+    """Describe the source checkout; `unpinned` when git cannot answer.
+
+    `superproject="none"` records that the root is deliberately a plain directory: no commit is
+    invented for it (`orcaSrcCommit: null`), the public checkout is still pinned by its commit,
+    and the private inputs are pinned by the content digest that already derives the buildId.
+    Declaring `none` on a root that git *can* describe is refused — a flag must not discard a
+    pin that is available. A root that carries an undescribable `.git` (for example a leftover
+    submodule object store) is accepted and the fact is recorded, so the artifact never claims
+    the directory was never a checkout.
+    """
+    if superproject not in SUPERPROJECT_MODES:
+        raise Failure("source-superproject-invalid: %r" % (superproject,))
     state = {
         "sourceRoot": str(source_root),
         "orcaSrcCommit": git(source_root, ".", "rev-parse", "HEAD"),
-        "orcaSrcBranch": git(source_root, ".", "rev-parse", "--abbrev-ref", "HEAD"),
+        "orcaSrcBranch": None,
         "swarmOrcaCommit": git(source_root, "swarm-orca", "rev-parse", "HEAD"),
         "swarmOrcaBranch": git(source_root, "swarm-orca", "rev-parse", "--abbrev-ref", "HEAD"),
         "dirty": None,
         "dirtyPaths": [],
         "unpinned": False,
     }
+    relatives = (".", "swarm-orca")
+    if superproject == "none":
+        if state["orcaSrcCommit"]:
+            raise Failure("source-superproject-present: --source-superproject none but %s is a git "
+                          "checkout at %s" % (source_root, state["orcaSrcCommit"]))
+        state["superproject"] = "none"
+        state["superprojectNote"] = ("root-.git-undescribable"
+                                     if (Path(source_root) / ".git").exists() else "no-root-.git")
+        state["privateInputs"] = "content-digest"
+        relatives = ("swarm-orca",)
+    else:
+        state["orcaSrcBranch"] = git(source_root, ".", "rev-parse", "--abbrev-ref", "HEAD")
     statuses = []
-    for relative in (".", "swarm-orca"):
+    for relative in relatives:
         status = git(source_root, relative, "status", "--porcelain", "--ignore-submodules=dirty")
         if status is None:
             state["unpinned"] = True
@@ -300,7 +337,9 @@ def source_state(source_root):
 
 def require_publishable(state, allow_dirty, allow_unpinned):
     if state["unpinned"] and not allow_unpinned:
-        raise Failure("source-unpinned: git could not describe the source tree")
+        raise Failure("source-unpinned: git could not describe the source tree"
+                      + (" (swarm-orca must still be a describable checkout)"
+                         if state.get("superproject") == "none" else ""))
     if state["dirty"] and not allow_dirty:
         raise Failure("source-dirty: %d path(s) modified; pass --allow-dirty" % len(state["dirtyPaths"]))
 
@@ -309,7 +348,7 @@ def plan(args):
     source_root = Path(args.source_root).resolve()
     copies, excluded = collect(source_root, {})
     entries = [(destination, sha256_file(path)) for destination, path in copies]
-    state = source_state(source_root)
+    state = source_state(source_root, superproject(args))
     return {
         "mode": "plan",
         "source": state,
@@ -371,9 +410,14 @@ def apply_modes(staging, copies):
             parent = parent.parent
 
 
+def superproject(args):
+    """The declared superproject mode; `verify` never needs one."""
+    return getattr(args, "source_superproject", "auto") or "auto"
+
+
 def publish(args):
     source_root = Path(args.source_root).resolve()
-    state = source_state(source_root)
+    state = source_state(source_root, superproject(args))
     require_publishable(state, args.allow_dirty, args.allow_unpinned_source)
     artifact_root = Path(args.artifact_root).resolve()
     if not artifact_root.is_dir():
@@ -528,6 +572,10 @@ def main(argv=None):
                         help="publish a modified source; the artifact is then not a pin source")
     parser.add_argument("--allow-unpinned-source", action="store_true",
                         help="publish when git cannot describe the source tree")
+    parser.add_argument("--source-superproject", default="auto", choices=SUPERPROJECT_MODES,
+                        help="auto (default): the source root must be a git checkout; none: the "
+                             "root is a plain directory, so only swarm-orca is commit-pinned and "
+                             "the private inputs are pinned by content digest")
     parser.add_argument("--switch-pointer", default=None,
                         help="symlink to repoint at the new artifact, atomically, after publish")
     parser.add_argument("--json", action="store_true", help="emit the report as JSON")
@@ -554,9 +602,10 @@ def main(argv=None):
         if "fileCount" in report:
             print("  files: %d" % report["fileCount"])
         source = report.get("source") or {}
-        print("  source: %s @ %s dirty=%s unpinned=%s"
+        print("  source: %s @ %s dirty=%s unpinned=%s superproject=%s"
               % (source.get("orcaSrcCommit"), source.get("swarmOrcaCommit"),
-                 source.get("dirty"), source.get("unpinned")))
+                 source.get("dirty"), source.get("unpinned"),
+                 source.get("superproject") or "commit"))
         if report.get("pointer"):
             print("  pointer: %s -> %s" % (report["pointer"]["path"], report["pointer"]["target"]))
     return 0

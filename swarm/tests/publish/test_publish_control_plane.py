@@ -186,6 +186,141 @@ class PlanTests(Fixture):
         self.assertNotEqual(first, self.plan_report(source)["buildId"])
 
 
+class SuperprojectDeclarationTests(Fixture):
+    """A source root that is deliberately a plain directory must still publish as a pin.
+
+    The public checkout keeps a commit; the private deploy inputs are bound by the content
+    digest that already derives the buildId. Declaring `none` therefore changes what the pin
+    names, it does not remove the pin.
+    """
+
+    COMMIT = "b" * 40
+
+    def public_checkout(self, commit=COMMIT, status=""):
+        def run(root, relative, *args):
+            if relative != "swarm-orca":
+                return None
+            if args == ("rev-parse", "HEAD"):
+                return commit
+            if args == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return "main"
+            if args and args[0] == "status":
+                return status
+            return None
+        return run
+
+    def test_auto_mode_reports_a_plain_directory_as_unpinned(self):
+        with mock.patch.object(publisher, "git", return_value=None):
+            state = publisher.source_state(Path("/plain-root"), "auto")
+        self.assertTrue(state["unpinned"])
+        self.assertIsNone(state["dirty"])
+        self.assertNotIn("superproject", state)
+
+    def test_none_mode_pins_swarm_orca_and_records_no_commit_for_the_root(self):
+        with mock.patch.object(publisher, "git", side_effect=self.public_checkout()):
+            state = publisher.source_state(Path("/plain-root"), "none")
+        self.assertFalse(state["unpinned"])
+        self.assertFalse(state["dirty"])
+        self.assertIsNone(state["orcaSrcCommit"])
+        self.assertIsNone(state["orcaSrcBranch"])
+        self.assertEqual(state["swarmOrcaCommit"], self.COMMIT)
+        self.assertEqual(state["superproject"], "none")
+        self.assertEqual(state["superprojectNote"], "no-root-.git")
+        self.assertEqual(state["privateInputs"], "content-digest")
+
+    def test_none_mode_queries_the_root_only_to_prove_it_is_not_a_checkout(self):
+        asked = []
+
+        def run(root, relative, *args):
+            asked.append((relative, args))
+            if args == ("rev-parse", "HEAD"):
+                return self.COMMIT if relative == "swarm-orca" else None
+            return ""
+
+        with mock.patch.object(publisher, "git", side_effect=run):
+            publisher.source_state(Path("/plain-root"), "none")
+        root_calls = [args for relative, args in asked if relative == "."]
+        # One probe, and only the guard: no branch read, no status — the root is not described.
+        self.assertEqual(root_calls, [("rev-parse", "HEAD")])
+        self.assertIn("swarm-orca", {relative for relative, _ in asked})
+
+    def test_none_mode_is_refused_on_a_root_that_can_be_described(self):
+        with mock.patch.object(publisher, "git", return_value="a" * 40):
+            with self.assertRaises(publisher.Failure) as caught:
+                publisher.source_state(Path("/pinned-root"), "none")
+        self.assertIn("source-superproject-present", str(caught.exception))
+
+    def test_none_mode_still_reports_a_public_checkout_git_cannot_describe(self):
+        with mock.patch.object(publisher, "git", return_value=None):
+            state = publisher.source_state(Path("/plain-root"), "none")
+        self.assertTrue(state["unpinned"])
+
+    def test_none_mode_still_sees_a_dirty_public_checkout(self):
+        def run(root, relative, *args):
+            if args == ("rev-parse", "HEAD"):
+                return None if relative == "." else self.COMMIT
+            if args and args[0] == "status":
+                return " M swarm/skills/swarm-orchestration/SKILL.md" if relative == "swarm-orca" \
+                    else None
+            return None
+
+        with mock.patch.object(publisher, "git", side_effect=run):
+            state = publisher.source_state(Path("/plain-root"), "none")
+        self.assertTrue(state["dirty"])
+        self.assertEqual(state["dirtyPaths"], [" M swarm/skills/swarm-orchestration/SKILL.md"])
+        with self.assertRaises(publisher.Failure) as caught:
+            publisher.require_publishable(state, allow_dirty=False, allow_unpinned=False)
+        self.assertIn("source-dirty", str(caught.exception))
+
+    def test_a_surviving_git_directory_is_recorded_not_hidden(self):
+        root = self.temporary()
+        (root / ".git").mkdir()
+        with mock.patch.object(publisher, "git", return_value=None):
+            state = publisher.source_state(root, "none")
+        self.assertEqual(state["superprojectNote"], "root-.git-undescribable")
+
+    def test_the_commit_shaped_provenance_is_unchanged(self):
+        # Artifacts published before this rule must keep recomputing to their historical buildId,
+        # so the legacy provenance shape is pinned here, not only in the docs.
+        legacy = {"orcaSrcCommit": "a", "swarmOrcaCommit": "b", "dirty": False,
+                  "unpinned": False}
+        self.assertEqual(publisher.provenance(legacy),
+                         {"orcaSrcCommit": "a", "swarmOrcaCommit": "b", "dirty": False,
+                          "unpinned": False, "copyRuleVersion": publisher.COPY_RULE_VERSION})
+
+    def test_none_mode_provenance_carries_how_the_pin_is_bound(self):
+        with mock.patch.object(publisher, "git", side_effect=self.public_checkout()):
+            state = publisher.source_state(Path("/plain-root"), "none")
+        source = publisher.provenance(state)
+        self.assertEqual(source["superproject"], "none")
+        self.assertEqual(source["privateInputs"], "content-digest")
+        self.assertIsNone(source["orcaSrcCommit"])
+
+    def test_none_mode_publishes_an_artifact_that_verifies_as_a_pin(self):
+        artifacts = self.temporary()
+        source = self.source()
+        with mock.patch.object(publisher, "git", side_effect=self.public_checkout()):
+            self.assertEqual(publisher.main(["publish", "--source-root", str(source),
+                                             "--artifact-root", str(artifacts),
+                                             "--source-superproject", "none"]), 0)
+        artifact = next(path for path in artifacts.iterdir()
+                        if path.is_dir() and not path.is_symlink())
+        identity = json.loads((artifact / publisher.IDENTITY).read_text(encoding="utf-8"))
+        self.assertFalse(identity["source"]["unpinned"])
+        self.assertFalse(identity["source"]["dirty"])
+        self.assertIsNone(identity["source"]["orcaSrcCommit"])
+        self.assertEqual(identity["source"]["superproject"], "none")
+        self.assertEqual(identity["source"]["swarmOrcaCommit"], self.COMMIT)
+        self.assertEqual(publisher.main(["verify", "--artifact", str(artifact)]), 0)
+        self.assertEqual(publisher.inspect_artifact(artifact)["identityKind"], "provenance")
+
+    def test_the_flag_needs_a_known_mode(self):
+        with self.assertRaises(SystemExit) as caught:
+            publisher.main(["plan", "--source-root", str(self.source()),
+                            "--source-superproject", "sometimes"])
+        self.assertEqual(caught.exception.code, 2)
+
+
 class PublishTests(Fixture):
     def setUp(self):
         super().setUp()
@@ -228,7 +363,7 @@ class PublishTests(Fixture):
         self.assertEqual(identity["artifact"], publisher.ARTIFACT)
         self.assertEqual(identity["installDir"], str(artifact.resolve()))
         self.assertTrue(identity["source"]["unpinned"])
-        self.assertEqual(identity["copyRuleVersion"], 5)
+        self.assertEqual(identity["copyRuleVersion"], 6)
         self.assertEqual(len((artifact / publisher.MANIFEST).read_text().splitlines()), 16)
         self.assertFalse((artifact / "code" / "tests").exists())
         self.assertEqual(pointer.resolve(), artifact.resolve())

@@ -131,9 +131,15 @@ def control_plane(*, pointer=None, directory=None):
 
 
 def released(root, report, source):
+    tree = report.get("source")
     return {"state": "ok", "path": str(root), "buildId": report.get("buildId"),
             "identityKind": report.get("identityKind"), "source": source,
-            "sourceTree": report.get("source"), "reason": None}
+            "sourceTree": tree, "reason": None,
+            # What the recorded pin actually binds. `commit` is the historical shape: one commit
+            # for the whole source root. `none` means the root is a plain directory, so the pin is
+            # the swarm-orca commit plus the content digest that names these exact bytes.
+            "superproject": (tree or {}).get("superproject") or "commit",
+            "privateInputs": (tree or {}).get("privateInputs") or "commit"}
 
 
 def dev_checkout(root, source):

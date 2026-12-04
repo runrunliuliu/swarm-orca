@@ -313,6 +313,42 @@ class ReadinessTests(Fixture):
         self.assertIn("control-plane-unpinned: published without a pinned source",
                       result["blocking"])
 
+    def test_require_pin_accepts_a_plain_directory_pin_and_says_how_it_is_bound(self):
+        # A source root that is a plain directory has no commit to name, so the pin is the
+        # swarm-orca commit plus the content digest. It must still pass `--require-pin`, and the
+        # report must say which of the two shapes it is.
+        state = {"sourceRoot": "s", "orcaSrcCommit": None, "orcaSrcBranch": None,
+                 "swarmOrcaCommit": "b" * 40, "swarmOrcaBranch": "main",
+                 "dirty": False, "dirtyPaths": [], "unpinned": False,
+                 "superproject": "none", "superprojectNote": "no-root-.git",
+                 "privateInputs": "content-digest"}
+        artifacts = self.temporary()
+        with mock.patch.object(publisher, "source_state", return_value=state):
+            self.assertEqual(publisher.main(["publish", "--source-root", str(self.source()),
+                                             "--artifact-root", str(artifacts)]), 0)
+        artifact = next(path for path in artifacts.iterdir()
+                        if path.is_dir() and not path.is_symlink())
+        result = self.report(control_plane=str(artifact), require_pin=True)
+        self.assertTrue(result["ready"], result["blocking"])
+        self.assertEqual(result["controlPlane"]["superproject"], "none")
+        self.assertEqual(result["controlPlane"]["privateInputs"], "content-digest")
+        self.assertIsNone(result["controlPlane"]["sourceTree"]["orcaSrcCommit"])
+
+    def test_a_commit_pinned_artifact_still_reports_the_commit_shape(self):
+        clean = {"sourceRoot": "s", "orcaSrcCommit": "a", "orcaSrcBranch": "b",
+                 "swarmOrcaCommit": "c", "swarmOrcaBranch": "d",
+                 "dirty": False, "dirtyPaths": [], "unpinned": False}
+        artifacts = self.temporary()
+        with mock.patch.object(publisher, "source_state", return_value=clean):
+            self.assertEqual(publisher.main(["publish", "--source-root", str(self.source()),
+                                             "--artifact-root", str(artifacts)]), 0)
+        artifact = next(path for path in artifacts.iterdir()
+                        if path.is_dir() and not path.is_symlink())
+        result = self.report(control_plane=str(artifact), require_pin=True)
+        self.assertTrue(result["ready"], result["blocking"])
+        self.assertEqual(result["controlPlane"]["superproject"], "commit")
+        self.assertEqual(result["controlPlane"]["privateInputs"], "commit")
+
     def test_a_legacy_identity_artifact_is_not_a_pin_source(self):
         artifact = self.artifact()
         manifest = publisher.read_manifest(artifact)

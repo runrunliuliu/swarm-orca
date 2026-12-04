@@ -198,6 +198,55 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 78)
         self.assertIn("--allow-unpinned-source", result.stderr)
 
+    def git_checkout(self):
+        """A real clean checkout at swarm-orca: the `none` mode still asks git about it."""
+        repo = self.source / "swarm-orca"
+        for command in (["init", "-q", "-b", "main"], ["add", "-A"],
+                        ["-c", "commit.gpgsign=false", "-c", "user.email=t@example.com",
+                         "-c", "user.name=t", "commit", "-qm", "fixture"]):
+            subprocess.run(["git", "-C", str(repo)] + command, check=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return repo
+
+    def test_a_plain_source_root_is_a_pin_source_through_the_superproject_flag(self):
+        # orca_src is a plain directory on this host: no commit names it, so the pin is the
+        # swarm-orca commit plus the content digest. The installer must take the pin probe (it is
+        # not a dirty or unpinned artifact) and record which shape the pin has.
+        self.git_checkout()
+        result = subprocess.run(
+            ["bash", str(SCRIPT), "--source-root", str(self.source),
+             "--artifact-root", str(self.artifacts), "--pointer", str(self.pointer),
+             "--skills-dir", str(self.skills), "--host-override", str(self.override),
+             "--source-superproject", "none", "--apply"],
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("superproject=none", result.stdout)
+        self.assertNotIn("pin check skipped", result.stdout)
+        identity = json.loads((self.pointer.resolve() / ".swarm-build.json").read_text(
+            encoding="utf-8"))
+        self.assertEqual(identity["source"]["superproject"], "none")
+        self.assertEqual(identity["source"]["privateInputs"], "content-digest")
+        self.assertIsNone(identity["source"]["orcaSrcCommit"])
+        self.assertFalse(identity["source"]["unpinned"])
+        self.assertEqual(len(identity["source"]["swarmOrcaCommit"]), 40)
+
+    def test_the_superproject_flag_refuses_a_root_that_can_be_described(self):
+        self.git_checkout()
+        for command in (["init", "-q", "-b", "main"],
+                        ["-c", "commit.gpgsign=false", "-c", "user.email=t@example.com",
+                         "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "root"]):
+            subprocess.run(["git", "-C", str(self.source)] + command, check=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        result = subprocess.run(
+            ["bash", str(SCRIPT), "--source-root", str(self.source),
+             "--artifact-root", str(self.artifacts), "--pointer", str(self.pointer),
+             "--skills-dir", str(self.skills), "--host-override", str(self.override),
+             "--source-superproject", "none"],
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 78)
+        self.assertIn("source-superproject-present", result.stderr)
+        self.assertEqual(self.artifact_names(), [])
+
     def test_a_missing_option_value_is_a_usage_error_not_a_hang(self):
         result = subprocess.run(["bash", str(SCRIPT), "--source-root"],
                                 capture_output=True, text=True, timeout=15)

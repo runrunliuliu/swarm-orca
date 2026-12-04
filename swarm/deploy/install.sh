@@ -41,6 +41,7 @@ Usage: install.sh [--source-root <dir>] [installer flags...]
   Installer flags are passed through unchanged:
     --artifact-root <dir> --pointer <path> --skills-dir <dir> --host-override <path>
     --apply --check --provision --allow-dirty --allow-unpinned-source
+    --source-superproject <auto|none>
     --skip-skills --force-links
 USAGE
       exit 0 ;;
