@@ -30,6 +30,18 @@ archive described a different file set than the one that had been verified and t
    snapshot and reuses it instead of re-reading the live capture; a difference in the live capture
    is *reported* to the caller, never folded into the archive.
 
+Every archive-derived artifact comes from that snapshot, including the ones that are not files
+copied from it: `report.md` and the index's `members` are rendered from the frozen
+`trial-summary.json` (`frozen_summary`). Reading the live summary for the report while archiving the
+frozen one produced a report whose own termination reason contradicted the evidence beside it (issue
+#172 review); there is no code path left that can do that.
+
+Durability of the published snapshot is stated where it is made: each frozen file goes through
+`write_new` (create, write, `fsync`, `fsync` its directory), the snapshot directory is fsynced,
+`os.rename` publishes it and its parent is fsynced again. No global `sync` is used. That is the same
+boundary `delivery_archive` relies on — an fsync-ordered rename on the filesystem holding the state
+directory — not a claim about a server-side or power-loss guarantee beyond it.
+
 Completeness after the freeze rests on one lifecycle fact, stated in the Runner document as well:
 the only writer of `<stateDir>/captures/**` is the scheduler process holding the journal lock, and
 its capture writes all return before `_release`/`_archive` run in that same thread. The re-enumerate
@@ -44,11 +56,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from coordinator_io import digest, read_bytes as verified_read
+from coordinator_io import digest, fsync_dir, read_bytes as verified_read, write_new
 from delivery_archive import (
     ARCHIVED, MANIFEST, create, declare_none as _declare_none, lookup as _lookup,
     name_for as delivery_name_for, name_for_trial)
 
+from . import summary as summary_module
 from .errors import Refusal, refuse
 
 MAX_CAPTURE_FILES = 4096
@@ -161,7 +174,7 @@ def _freeze_once(root, staging, read):
         payload = _settled(source, read)
         target = Path(staging) / relative
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        target.write_bytes(payload)
+        write_new(target, payload)
         digests[relative] = digest(payload)
         identities[relative] = _identity(source)
     # The second enumeration is the completeness step: a file that appeared after the first listing
@@ -187,9 +200,15 @@ def _persist(snapshot, staging, digests):
         "files": [{"path": relative, "sha256": digest_value}
                   for relative, digest_value in sorted(digests.items())],
     }
-    (Path(staging) / FREEZE_MANIFEST).write_bytes(
-        (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    write_new(Path(staging) / FREEZE_MANIFEST,
+              (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    # `write_new` fsyncs each file and the directory holding it; the staging root itself must be
+    # fsynced too, because a file under a new subdirectory only proves that subdirectory's entry.
+    fsync_dir(staging)
     os.rename(staging, snapshot)
+    # The rename is the publish step: without this the snapshot can come back absent after a crash
+    # even though every file in it was durable, and a retry would freeze a second time.
+    fsync_dir(Path(snapshot).parent)
 
 
 def _verified_snapshot(snapshot):
@@ -284,6 +303,34 @@ def _rows(snapshot, digests):
             for relative in sorted(digests)]
 
 
+SUMMARY_TARGET = "capture/trial-summary.json"
+
+
+def has_freeze(snapshot_dir):
+    """Whether this trial's capture was already frozen (and therefore must not be re-frozen)."""
+    return (Path(snapshot_dir) / FREEZE_MANIFEST).is_file()
+
+
+def frozen_summary(files):
+    """The trial summary the archive's own report and member list are rendered from.
+
+    `files` is the frozen row set, so this reads the bytes the snapshot verified — never the live
+    `captures/trial-summary.json`, which a later attempt must not consult (its difference is
+    reported separately, and folding it in would make `report.md` disagree with the evidence it
+    describes). A missing or unreadable frozen summary is a named refusal: there is nothing
+    trustworthy to render, and re-freezing would replace evidence rather than report the problem.
+    """
+    for item in files:
+        if item["target"] == SUMMARY_TARGET:
+            try:
+                document = json.loads(Path(item["source"]).read_bytes().decode("utf-8"))
+            except (OSError, UnicodeDecodeError, ValueError):
+                refuse("peer_summary_invalid", field="frozen.trial-summary.json",
+                       reason="not_json")
+            return summary_module.validate(document)
+    refuse("peer_capture_invalid", reason="frozen_summary_missing", target=SUMMARY_TARGET)
+
+
 def _expected(report, files):
     """`target -> sha256` for exactly what a fresh archive of these frozen files would contain."""
     rows = {"report.md": digest(report.encode("utf-8") if isinstance(report, str) else report)}
@@ -308,14 +355,17 @@ def _readback(destination, expected):
                    reason="readback_hash_mismatch")
 
 
-def archive_capture(root, *, trial_id, title, report, files, members,
-                    issue=None, worktree=None):
+def archive_capture(root, *, trial_id, title, files, issue=None, worktree=None):
     """Create or verify one trial archive from an already frozen capture.
 
-    `files` is `open_freeze(...)["files"]`; this function never reads the live capture directory,
-    so a capture that keeps changing cannot make the manifest, the read-back and the retry describe
-    three different file sets.
+    `files` is `open_freeze(...)["files"]`. Nothing here reads the live capture directory: the file
+    set, the report and the member list all come from the frozen snapshot, so a capture that keeps
+    changing cannot make the manifest, the read-back and the retry describe three different file
+    sets — and cannot make the report describe a summary other than the one archived beside it.
     """
+    document = frozen_summary(files)
+    report = summary_module.report(document)
+    members = [row["memberId"] for row in document["members"]]
     expected = _expected(report, files)
     name = (delivery_name_for(issue, title) if issue is not None
             else name_for_trial(trial_id, title))

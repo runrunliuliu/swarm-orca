@@ -17,6 +17,7 @@ from unittest import mock
 
 from peer_swarm import archive as archive_module
 from peer_swarm import plan as plan_module
+from peer_swarm import summary as summary_module
 from peer_swarm.errors import Refusal
 from peer_swarm.journal import (RESERVATION_REQUESTED, open_journal)
 from peer_swarm.native import NativeOutcomeUnknown
@@ -374,6 +375,43 @@ class SchedulerTest(unittest.TestCase):
                          {"capture/" + relative for relative in frozen_paths})
         self.assertFalse(any(gap["code"] == "capture_changed_after_freeze"
                              for gap in result["gaps"]))
+
+    def test_a_retry_renders_the_report_from_the_frozen_summary(self):
+        # Review finding (#172): the archive's `files` came from the freeze but `report.md` and the
+        # index `members` came from the live `captures/trial-summary.json`. Editing that file after
+        # the freeze produced an archive whose report contradicted the summary archived beside it.
+        # This is that scenario end to end: a first attempt that leaves the snapshot sealed, then a
+        # retry over a summarised-but-edited capture.
+        farm = Farm(finish_after=1)
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        scheduler = self.scheduler(document, farm)
+
+        def failing_create(*args, **kwargs):
+            raise OSError("archive root unavailable")
+
+        with mock.patch.object(archive_module, "create", failing_create):
+            first = scheduler.run()
+        self.assertEqual(first["state"], "released")
+        self.assertTrue(archive_module.has_freeze(self.state / "freeze.v1"))
+        summary_path = self.state / "captures" / "trial-summary.json"
+        frozen_reason = json.loads(summary_path.read_text(encoding="utf-8"))["termination"]["reason"]
+        edited = json.loads(summary_path.read_text(encoding="utf-8"))
+        edited["termination"]["reason"] = "DIAGNOSTIC_CHANGED_AFTER_FREEZE"
+        summary_module.write(summary_path, edited)
+
+        second = self.scheduler(document, farm).run()
+        self.assertEqual(second["state"], "archived")
+        archived = Path(second["archive"]["path"])
+        report = (archived / "report.md").read_text(encoding="utf-8")
+        recorded = json.loads((archived / "capture" / "trial-summary.json")
+                              .read_text(encoding="utf-8"))
+        self.assertEqual(recorded["termination"]["reason"], frozen_reason)
+        self.assertIn("termination: %s" % frozen_reason, report)
+        self.assertNotIn("DIAGNOSTIC_CHANGED_AFTER_FREEZE", report)
+        gap = [entry for entry in second["gaps"]
+               if entry["code"] == "capture_changed_after_freeze"]
+        self.assertEqual(len(gap), 1)
+        self.assertEqual(gap[0]["paths"], ["trial-summary.json"])
 
     def test_a_retry_reuses_the_frozen_capture_and_names_a_later_change(self):
         # A first attempt can leave the trial at `released` with the snapshot already sealed (here:

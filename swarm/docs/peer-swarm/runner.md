@@ -190,6 +190,20 @@ reports `worker_done`; the scheduler then:
    difference; a snapshot that no longer verifies is `peer_capture_changed`. A different capture of
    the same trial id is `archive_manifest_mismatch`, never a second directory.
 
+   Everything the archive derives comes from that snapshot, including what is not a copied file:
+   `report.md` and the index entry's `members` are rendered from the **frozen**
+   `capture/trial-summary.json`, never from the live one (review finding, issue #172: a report
+   rendered from the live file contradicted the summary archived beside it). A frozen summary that
+   is missing or does not parse is `peer_capture_invalid` / `peer_summary_invalid` — the retry
+   refuses instead of rendering prose the evidence does not support, and it never re-freezes.
+
+   Durability of the published snapshot is what the code does, no more: each frozen file is created
+   with `write_new` (write, `fsync` the file, `fsync` its directory), the snapshot directory is
+   fsynced, `os.rename` publishes it, and the parent directory is fsynced after the rename. No global
+   `sync` is placed anywhere in that path. That is an fsync-ordered rename on the filesystem holding
+   the state directory — the same boundary `delivery_archive` relies on — and **not** a claim about
+   power loss, a filesystem that ignores `fsync`, or an NFS server losing acknowledged writes.
+
 `trial-summary.json` is written inside the capture (before archiving) with the archive verdict as
 `pending`; the verdict itself is the journal's `archived` record and the archive index entry.
 
@@ -299,7 +313,11 @@ rewritten during the read is archived at its settled bytes, a capture that keeps
 `peer_capture_changed` with no archive directory or snapshot left behind, a retry reuses the frozen
 snapshot (and a later live change is reported, not absorbed), and a snapshot that no longer verifies
 is refused; a retry reuses the same capture; unknown usage is
-`null`, not `0`; the member projection publishes one honest row per member and a clean diff is `0`
+`null`, not `0`; the archive's report and member list are rendered from the frozen summary (an
+edited live summary after the freeze shows up only as `capture_changed_after_freeze`), a frozen
+summary that does not parse is refused rather than replaced, a crash before the publish rename leaves
+no snapshot behind, and the published one is created through `write_new` with its directory fsynced;
+the member projection publishes one honest row per member and a clean diff is `0`
 while an unreadable one is `null` with a gap; an evaluator projection is absent (not empty) when no
 handle is configured, and a Worker's self-reported claim never reaches it.
 

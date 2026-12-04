@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 from delivery_archive import ARCHIVED, NONE, create, declare_none, lookup
-from coordinator_io import read_bytes as coordinator_read
+from coordinator_io import digest, read_bytes as coordinator_read
 from peer_swarm import archive as archive_module
 from peer_swarm import capture as capture_module
 from peer_swarm import guardian
@@ -76,6 +76,34 @@ class GitEvidenceTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, "peer_capture_changed")
 
 
+def summary_document(**overrides):
+    """A complete, valid `trial-summary.json`: the archive derives its report from exactly this."""
+    document = {
+        "schemaVersion": 1,
+        "kind": "peer_trial_summary",
+        "trialId": "trial-1",
+        "launchId": "launch-1",
+        "planSha256": "f" * 64,
+        "state": "released",
+        "resolved": {"peers": 1, "runs": 1, "worktrees": 1, "workerLimit": 1,
+                     "controllerLimit": 1},
+        "startedAt": "2026-01-01T00:00:00+00:00",
+        "finishedAt": "2026-01-01T00:01:00+00:00",
+        "isolationTier": "tier1-cooperative",
+        "members": [{"memberId": "peer-1", "runId": "run-1", "dispatchId": "d-1",
+                     "dispatchState": "stopped", "usage": {"coverage": "unknown"},
+                     "release": {"state": "released"}}],
+        "termination": {"reason": "unknown", "slots": {}},
+        "gaps": [],
+        "usage": {"final": False,
+                  "members": {"peer-1": {"tokens": None, "receipt": None,
+                                         "coverage": "unknown"}}},
+        "archive": {"state": "pending"},
+    }
+    document.update(overrides)
+    return document
+
+
 class TrialArchiveTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -85,6 +113,8 @@ class TrialArchiveTest(unittest.TestCase):
         self.archive_root.mkdir(mode=0o700)
         self.capture_dir = self.root / "capture"
         capture_module.write_bundle(self.capture_dir, {"git/head.txt": "a" * 40 + "\n"})
+        self.summary_path = self.capture_dir / "trial-summary.json"
+        summary_module.write(self.summary_path, summary_document())
         # The state directory's own location: a retry verifies this and never re-takes it.
         self.state = self.root / "state"
         self.snapshot = self.state / "freeze.v1"
@@ -93,16 +123,19 @@ class TrialArchiveTest(unittest.TestCase):
         return archive_module.open_freeze(self.capture_dir, snapshot or self.snapshot,
                                           read=read)
 
-    def archive(self, report="# trial\n", *, read=None, snapshot=None):
+    def archive(self, *, read=None, snapshot=None):
         frozen = self.freeze(read=read, snapshot=snapshot)
         return archive_module.archive_capture(
             self.archive_root, trial_id="trial-1", title="peer trial trial-1",
-            report=report, files=frozen["files"], members=["peer-1"])
+            files=frozen["files"])
 
     def manifest(self, receipt):
         path = Path(receipt["path"]) / "manifest.json"
         return {row["path"]: row["sha256"]
                 for row in json.loads(path.read_text(encoding="utf-8"))["files"]}
+
+    def archived(self, receipt, relative):
+        return (Path(receipt["path"]) / relative).read_text(encoding="utf-8")
 
     # -- the trial-key archive contract ------------------------------------------------
 
@@ -115,6 +148,7 @@ class TrialArchiveTest(unittest.TestCase):
                 (self.archive_root / "index.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual(rows[-1]["trial"], "trial-1")
         self.assertIsNone(rows[-1]["issue"])
+        self.assertEqual(rows[-1]["members"], ["peer-1"])
         self.assertEqual(lookup(self.archive_root, trial="trial-1")["state"], ARCHIVED)
 
     def test_a_retry_uses_the_same_snapshot_and_directory(self):
@@ -130,9 +164,6 @@ class TrialArchiveTest(unittest.TestCase):
         # against bytes it never produced: that is the "same trial, two attempts" case the frozen
         # snapshot now makes decidable instead of a race.
         self.archive()
-        # A second capture of the same trial id: different bytes, so it must not be verified against
-        # the first snapshot's directory. `write_bundle` refuses to rewrite a bundle manifest, so the
-        # extra file is written beside it — an undeclared file is still part of the capture.
         (self.capture_dir / "extra.txt").write_text("more", encoding="utf-8")
         with self.assertRaises(Refusal) as raised:
             self.archive(snapshot=self.root / "state2" / "freeze.v1")
@@ -160,7 +191,72 @@ class TrialArchiveTest(unittest.TestCase):
             self.archive()
         self.assertEqual(raised.exception.code, "archive_manifest_mismatch")
 
-    # -- the freeze boundary (issue #172) ----------------------------------------------
+    # -- the report is rendered from the frozen summary, never the live one ---------------
+
+    def test_the_report_is_rendered_from_the_frozen_summary_not_the_live_one(self):
+        # Review finding: `files` came from the freeze but `report.md` and the index's `members`
+        # came from the live `captures/trial-summary.json`. Editing that file after the freeze
+        # produced an archive whose report contradicted the summary archived beside it. Both are
+        # now rendered from the same frozen bytes.
+        frozen = self.freeze()
+        summary_module.write(self.summary_path, summary_document(
+            termination={"reason": "DIAGNOSTIC_CHANGED_AFTER_FREEZE", "slots": {}}))
+        receipt = archive_module.archive_capture(
+            self.archive_root, trial_id="trial-1", title="peer trial trial-1",
+            files=frozen["files"])
+        report = self.archived(receipt, "report.md")
+        archived_summary = json.loads(self.archived(receipt, "capture/trial-summary.json"))
+        self.assertEqual(archived_summary["termination"]["reason"], "unknown")
+        self.assertIn("termination: unknown", report)
+        self.assertNotIn("DIAGNOSTIC_CHANGED_AFTER_FREEZE", report)
+        rows = [json.loads(line) for line in
+                (self.archive_root / "index.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(rows[-1]["members"], ["peer-1"])
+
+    def test_a_missing_live_summary_does_not_change_the_archive(self):
+        frozen = self.freeze()
+        self.summary_path.unlink()
+        self.assertEqual(self.freeze()["changed"]["paths"], ["trial-summary.json"])
+        receipt = archive_module.archive_capture(
+            self.archive_root, trial_id="trial-1", title="peer trial trial-1",
+            files=frozen["files"])
+        self.assertEqual(receipt["state"], ARCHIVED)
+        self.assertIn("termination: unknown", self.archived(receipt, "report.md"))
+        self.assertIn("capture/trial-summary.json", self.manifest(receipt))
+
+    def test_a_corrupt_live_summary_does_not_change_the_archive(self):
+        frozen = self.freeze()
+        self.summary_path.write_bytes(b"{not json")
+        self.assertEqual(self.freeze()["changed"]["paths"], ["trial-summary.json"])
+        receipt = archive_module.archive_capture(
+            self.archive_root, trial_id="trial-1", title="peer trial trial-1",
+            files=frozen["files"])
+        self.assertEqual(receipt["state"], ARCHIVED)
+        self.assertIn("termination: unknown", self.archived(receipt, "report.md"))
+
+    def test_a_corrupt_frozen_summary_is_refused_instead_of_rendered_from_the_live_one(self):
+        # The snapshot is what the archive trusts. A snapshot whose own summary no longer parses is
+        # a named refusal: falling back to the live file would archive a report the evidence beside
+        # it does not support, and re-freezing would replace the first attempt's evidence.
+        self.freeze()
+        target = self.snapshot / "trial-summary.json"
+        target.write_bytes(b"{not json")
+        manifest_path = self.snapshot / archive_module.FREEZE_MANIFEST
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for row in manifest["files"]:
+            if row["path"] == "trial-summary.json":
+                row["sha256"] = digest(target.read_bytes())
+        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+                                 encoding="utf-8")
+        with self.assertRaises(Refusal) as raised:
+            self.archive()
+        self.assertEqual(raised.exception.code, "peer_summary_invalid")
+        self.assertEqual(raised.exception.details.get("field"), "frozen.trial-summary.json")
+        self.assertEqual(list(self.archive_root.glob("trial-*")), [])
+        # The first evidence is untouched: the retry refused, it did not re-freeze.
+        self.assertEqual(target.read_bytes(), b"{not json")
+
+    # -- the freeze boundary -------------------------------------------------------------
 
     def test_a_file_landing_after_the_enumeration_is_in_the_frozen_archive(self):
         # The reported gap: enumeration happened, `board/export.json` landed afterwards, and the
@@ -179,11 +275,9 @@ class TrialArchiveTest(unittest.TestCase):
 
         receipt = self.archive(read=read)
         self.assertTrue(late)
-        recorded = self.manifest(receipt)
-        self.assertIn("capture/board/export.json", recorded)
-        self.assertEqual(
-            (Path(receipt["path"]) / "capture" / "board" / "export.json").read_text(
-                encoding="utf-8"), '{"posts": [], "final": true}\n')
+        self.assertIn("capture/board/export.json", self.manifest(receipt))
+        self.assertEqual(self.archived(receipt, "capture/board/export.json"),
+                         '{"posts": [], "final": true}\n')
         self.assertEqual(lookup(self.archive_root, trial="trial-1")["state"], ARCHIVED)
 
     def test_a_file_rewritten_while_it_is_read_is_frozen_at_its_settled_bytes(self):
@@ -203,13 +297,11 @@ class TrialArchiveTest(unittest.TestCase):
 
         receipt = self.archive(read=read)
         self.assertTrue(rewrites)
-        archived = Path(receipt["path"]) / "capture" / "board" / "export.json"
-        self.assertEqual(archived.read_text(encoding="utf-8"), '{"v": 2, "more": true}\n')
+        self.assertEqual(self.archived(receipt, "capture/board/export.json"),
+                         '{"v": 2, "more": true}\n')
         self.assertEqual(self.freeze()["state"], "reused")
 
     def test_a_capture_that_keeps_changing_is_refused_instead_of_archived(self):
-        # Not "eventually consistent": a capture that never settles is a named refusal, with no
-        # archive directory and no snapshot left behind for a later attempt to trust.
         counter = []
 
         def read(target):
@@ -234,9 +326,6 @@ class TrialArchiveTest(unittest.TestCase):
         self.assertFalse(self.snapshot.exists())
 
     def test_a_retry_reuses_the_frozen_snapshot_and_reports_a_later_change(self):
-        # The other half of #172: the snapshot used to die with the call, so a retry re-read the
-        # live capture and could archive a *different* file set under the same name. Now the
-        # snapshot is durable and reused, and a later live change is reported beside it.
         first = self.archive()
         (self.capture_dir / "git" / "head.txt").write_text("c" * 40 + "\n", encoding="utf-8")
         (self.capture_dir / "late.txt").write_text("late\n", encoding="utf-8")
@@ -246,9 +335,22 @@ class TrialArchiveTest(unittest.TestCase):
         second = self.archive()
         self.assertTrue(second["retry"])
         self.assertEqual(self.manifest(second), self.manifest(first))
-        self.assertEqual(
-            (Path(second["path"]) / "capture" / "git" / "head.txt").read_text(encoding="utf-8"),
-            "a" * 40 + "\n")
+        self.assertEqual(self.archived(second, "capture/git/head.txt"), "a" * 40 + "\n")
+
+    def test_a_retry_never_rewrites_the_first_evidence(self):
+        # "Do not re-freeze or overwrite the first attempt to hide a difference": the sealed
+        # snapshot is byte-for-byte and mtime-for-mtime the same after a retry that saw a change.
+        self.archive()
+        before = {path.relative_to(self.snapshot).as_posix(): (path.read_bytes(),
+                                                               path.stat().st_mtime_ns)
+                  for path in self.snapshot.rglob("*") if path.is_file()}
+        summary_module.write(self.summary_path, summary_document(
+            termination={"reason": "LATER", "slots": {}}))
+        self.archive()
+        after = {path.relative_to(self.snapshot).as_posix(): (path.read_bytes(),
+                                                              path.stat().st_mtime_ns)
+                 for path in self.snapshot.rglob("*") if path.is_file()}
+        self.assertEqual(before, after)
 
     def test_a_snapshot_that_no_longer_verifies_is_refused_by_name(self):
         self.freeze()
@@ -260,8 +362,6 @@ class TrialArchiveTest(unittest.TestCase):
         self.assertEqual(raised.exception.details.get("reason"), "frozen_capture_changed")
 
     def test_a_bundle_manifest_that_declares_a_missing_file_refuses_the_freeze(self):
-        # Each bundle's own `capture.json` is the capture's statement of what it wrote: a file the
-        # capture declared but no longer holds is an incomplete capture, not a smaller archive.
         (self.capture_dir / "git" / "head.txt").unlink()
         with self.assertRaises(Refusal) as raised:
             self.freeze()
@@ -271,8 +371,6 @@ class TrialArchiveTest(unittest.TestCase):
         self.assertFalse(self.snapshot.exists())
 
     def test_a_write_during_the_copy_cannot_reach_the_archive(self):
-        # The archive now copies the frozen sources, so a writer landing at copy time changes
-        # nothing: the manifest still describes the capture that was frozen.
         board = self.capture_dir / "board" / "export.json"
         board.parent.mkdir(parents=True, exist_ok=True)
         board.write_text('{"posts": [], "final": true}\n', encoding="utf-8")
@@ -288,13 +386,11 @@ class TrialArchiveTest(unittest.TestCase):
         with mock.patch.object(archive_module, "create", racing_create):
             receipt = archive_module.archive_capture(
                 self.archive_root, trial_id="trial-1", title="peer trial trial-1",
-                report="# trial\n", files=frozen["files"], members=["peer-1"])
+                files=frozen["files"])
         self.assertTrue(landed)
         self.assertEqual(receipt["state"], ARCHIVED)
-        self.assertEqual(
-            (Path(receipt["path"]) / "capture" / "board" / "export.json").read_text(
-                encoding="utf-8"), '{"posts": [], "final": true}\n')
-        self.assertEqual(lookup(self.archive_root, trial="trial-1")["state"], ARCHIVED)
+        self.assertEqual(self.archived(receipt, "capture/board/export.json"),
+                         '{"posts": [], "final": true}\n')
 
     def test_a_file_that_never_settles_inside_its_own_read_is_refused(self):
         writes = []
@@ -310,22 +406,76 @@ class TrialArchiveTest(unittest.TestCase):
         self.assertEqual(len(writes), archive_module.FREEZE_ATTEMPTS)
         self.assertFalse(self.snapshot.exists())
 
+    # -- durability of the published snapshot --------------------------------------------
+
+    def test_a_crash_while_sealing_leaves_no_snapshot_to_trust(self):
+        # The publish step is "all files, then the manifest, then one rename". A failure anywhere
+        # before the rename leaves nothing a retry could mistake for evidence — only the next
+        # attempt's own staging directory, which is removed.
+        real_write_new = archive_module.write_new
+        calls = []
+
+        def failing_write_new(target, value):
+            calls.append(str(target))
+            if len(calls) == 2:
+                raise OSError("disk full")
+            return real_write_new(target, value)
+
+        with mock.patch.object(archive_module, "write_new", failing_write_new):
+            with self.assertRaises(OSError):
+                self.freeze()
+        self.assertFalse(archive_module.has_freeze(self.snapshot))
+        self.assertFalse(self.snapshot.exists())
+        self.assertEqual(list(self.state.glob(".freeze-*")), [])
+        # The retry is a first freeze again, and it produces a complete, verifiable snapshot.
+        frozen = self.freeze()
+        self.assertEqual(frozen["state"], "created")
+        self.assertEqual(archive_module.open_freeze(
+            self.capture_dir, self.snapshot)["state"], "reused")
+
+    def test_the_snapshot_is_fsynced_through_the_repository_primitive(self):
+        # The durability the docstring claims, made checkable: every frozen file (manifest
+        # included) is created through `write_new`, which fsyncs the file and its directory, and
+        # the rename's parent directory is fsynced so the published name survives a crash.
+        real_write_new = archive_module.write_new
+        written, synced = [], []
+
+        def recording_write_new(target, value):
+            written.append(Path(target))
+            return real_write_new(target, value)
+
+        real_fsync_dir = archive_module.fsync_dir
+
+        def recording_fsync_dir(directory):
+            synced.append(Path(directory))
+            return real_fsync_dir(directory)
+
+        with mock.patch.object(archive_module, "write_new", recording_write_new), \
+                mock.patch.object(archive_module, "fsync_dir", recording_fsync_dir):
+            frozen = self.freeze()
+        names = {path.name for path in written}
+        self.assertIn(archive_module.FREEZE_MANIFEST, names)
+        self.assertIn("trial-summary.json", names)
+        # Everything was written inside one staging directory (nothing appeared beside it), which
+        # is what the single rename then publishes.
+        def staging_root(path):
+            cut = next(index for index, part in enumerate(path.parts)
+                       if part.startswith(".freeze-"))
+            return Path(*path.parts[:cut + 1])
+
+        self.assertEqual({staging_root(path) for path in written}, {staging_root(written[0])})
+        self.assertEqual(staging_root(written[0]).parent, self.state)
+        self.assertEqual({path.relative_to(staging_root(path)) for path in written},
+                         {Path(archive_module.FREEZE_MANIFEST),
+                          Path("trial-summary.json"), Path("git/head.txt"),
+                          Path("capture.json")})
+        self.assertIn(self.state, synced)
+        self.assertTrue(frozen["files"])
+
 
 class SummaryTest(unittest.TestCase):
     def document(self, **overrides):
-        document = {
-            "schemaVersion": 1,
-            "resolved": {"peers": 1},
-            "members": [{"memberId": "peer-1"}],
-            "usage": {"final": False,
-                      "members": {"peer-1": {"tokens": None, "receipt": None,
-                                             "coverage": "unknown"}}},
-            "archive": {"state": "pending"},
-            "isolationTier": "tier1-cooperative",
-            "termination": {"reason": "unknown", "slots": {}},
-        }
-        document.update(overrides)
-        return document
+        return summary_document(**overrides)
 
     def test_unknown_usage_is_null_and_accepted(self):
         summary_module.validate(self.document())

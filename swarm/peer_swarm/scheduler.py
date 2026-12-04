@@ -667,19 +667,21 @@ class Scheduler:
             # Copying evidence is fine, but calling the trial archived while a controller or its
             # Workers may still exist would be a completion claim this Runner cannot make.
             self.gaps.append({"code": "unreleased_reservation", "slots": active})
-        summary_path = capture_dir / "trial-summary.json"
-        if summary_path.is_file():
-            # A retry archives the capture it already took; regenerating the summary would change
-            # the bytes and turn the retry into a different archive.
-            document = json.loads(summary_path.read_text(encoding="utf-8"))
-        else:
-            document = self._summary_document(journal)
-            summary_module.write(summary_path, document)
+        frozen_dir = self.state_dir / FREEZE_DIR
+        if not archive_module.has_freeze(frozen_dir):
+            # Only the *first* attempt writes the summary into the capture. A summary left by an
+            # earlier process is kept byte for byte: those bytes are evidence, and regenerating it
+            # would turn "archive the attempt that ran" into "archive a document written later".
+            summary_path = capture_dir / "trial-summary.json"
+            if not summary_path.is_file():
+                summary_module.write(summary_path, self._summary_document(journal))
         try:
             # The freeze is the boundary the archive can be trusted from: it proves the file set
             # and every digest once, persists them, and every later step — including a retry after
-            # a crash — reads that snapshot instead of the live capture directory.
-            freeze = archive_module.open_freeze(capture_dir, self.state_dir / FREEZE_DIR)
+            # a crash — reads that snapshot instead of the live capture directory. The report and
+            # the member list are rendered *from the frozen summary* by `archive_capture`, so the
+            # archived prose cannot describe a summary other than the one beside it.
+            freeze = archive_module.open_freeze(capture_dir, frozen_dir)
             changed = freeze["changed"]
             if changed.get("paths") or changed.get("reason"):
                 # A retry found the live capture no longer matching the frozen bytes. The archive
@@ -694,9 +696,7 @@ class Scheduler:
                                         "reason": changed.get("reason")})
             receipt = archive_module.archive_capture(
                 self.archive_dir, trial_id=self.plan["trialId"],
-                title="peer trial %s" % self.plan["trialId"],
-                report=summary_module.report(document), files=freeze["files"],
-                members=[row["memberId"] for row in document["members"]])
+                title="peer trial %s" % self.plan["trialId"], files=freeze["files"])
         except (ValueError, OSError) as error:  # Refusal, delivery_archive ValueError, disk I/O
             code = getattr(error, "code", None) or str(error)
             self._last_archive = {"state": "failed", "detail": code}
