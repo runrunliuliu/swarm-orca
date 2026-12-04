@@ -18868,6 +18868,7 @@
       "title": "Runs",
       "trial": {
         "archiveDir": "archive {{value0}}",
+        "archiveDirHostList": "archive directory not reported by a host listing",
         "boardOff": "Board OFF",
         "boardOn": "Board ON",
         "controllerLimit": "Controller limit",
@@ -18891,12 +18892,16 @@
         "unknownValue": "unknown",
         "workerLimit": "Workers ≤",
         "workingDir": "working {{value0}}",
+        "workingDirHostList": "working directory not reported by a host listing",
         "worktrees": "Worktrees",
         "notOnThisHost": "this launch is not recorded on the selected execution host"
       },
       "trials": {
-        "empty": "No Peer trial has been launched from this device yet. Start one from the workspace composer with the Peer Swarm mode; it is never derived from an existing Run.",
-        "title": "Peer trials launched here"
+        "empty": "No Peer trial is recorded on this execution host or this device yet. Start one from the workspace composer, or with orchestration peer-launch; a trial is never derived from an existing Run.",
+        "failed": "Could not read this host’s Peer trials: {{value0}}. What is shown below may be stale.",
+        "loadMore": "Load more trials",
+        "refresh": "Refresh",
+        "title": "Peer trials on this host"
       },
       "workers": {
         "empty": "No Worker Dispatch has been reported for this Run yet.",

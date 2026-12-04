@@ -140,6 +140,7 @@ export const HANDLER_GROUPS: readonly HandlerGroup[] = [
       'orchestration operator-stop',
       'orchestration operator-release',
       'orchestration peer-launch',
+      'orchestration peer-list',
       'orchestration peer-status',
       'orchestration peer-stop',
       'orchestration dispatch',

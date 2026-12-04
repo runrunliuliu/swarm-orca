@@ -1,10 +1,13 @@
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
-import { PEER_TRIAL_SCHEMA_VERSION } from '../peer-trial'
+import {
+  PEER_TRIAL_LIST_MAX_LIMIT,
+  PEER_TRIAL_SCHEMA_VERSION
+} from '../peer-trial'
 import { PeerTrialRuntimeSchema } from '../peer-trial-runtime-schema'
 
 /**
- * The `orchestration.peerLaunch` / `peerStatus` / `peerStop` request envelopes (M0 §8.1).
+ * The `orchestration.peerLaunch` / `peerList` / `peerStatus` / `peerStop` request envelopes (M0 §8.1).
  *
  * Both objects are strict: an unknown member is not stripped and ignored, because a caller that
  * sent `token` or a terminal handle must learn that the bridge has no such field rather than have it
@@ -110,6 +113,14 @@ export const PeerStatusParams = z
   })
   .strict()
 
+export const PeerListParams = z
+  .object({
+    schemaVersion: z.literal(PEER_TRIAL_SCHEMA_VERSION),
+    limit: z.number().int().min(1).max(PEER_TRIAL_LIST_MAX_LIMIT).optional(),
+    cursor: z.string().min(1).max(512).optional()
+  })
+  .strict()
+
 export const PeerStopParams = z
   .object({
     schemaVersion: z.literal(PEER_TRIAL_SCHEMA_VERSION),
@@ -130,5 +141,7 @@ export const PEER_LAUNCH_KEYS = [
 ] as const
 
 export const PEER_STATUS_KEYS = ['schemaVersion', 'launchId'] as const
+
+export const PEER_LIST_KEYS = ['schemaVersion', 'limit', 'cursor'] as const
 
 export const PEER_STOP_KEYS = ['schemaVersion', 'launchId', 'reason', 'idempotencyKey'] as const

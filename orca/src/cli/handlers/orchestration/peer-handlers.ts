@@ -1,12 +1,19 @@
 import { readFileSync } from 'node:fs'
 import type { CommandHandler } from '../../dispatch'
 import { printResult } from '../../format'
-import { getRequiredStringFlag } from '../../flags'
+import {
+  getOptionalPositiveIntegerFlag,
+  getOptionalStringFlag,
+  getRequiredStringFlag
+} from '../../flags'
 import { RuntimeClientError } from '../../runtime/types'
 import { PEER_TRIAL_ERROR_CODES } from '../../../shared/orchestration-peer-codes'
 import {
+  PEER_TRIAL_LIST_DEFAULT_LIMIT,
   PEER_TRIAL_RUNTIME_CAPABILITY,
+  PEER_TRIAL_SCHEMA_VERSION,
   type PeerTrialLaunchResult,
+  type PeerTrialListResult,
   type PeerTrialStatusResult,
   type PeerTrialStopResult
 } from '../../../shared/peer-trial'
@@ -75,6 +82,34 @@ export const ORCHESTRATION_PEER_HANDLERS: Record<string, CommandHandler> = {
         `controllerCapacity=${resolved.controllerCapacity}\n` +
         'Launch acceptance is not a running trial: read it with orchestration peer-status.'
       )
+    })
+  },
+
+  'orchestration peer-list': async ({ flags, client, json }) => {
+    await requirePeerCapability(client)
+    const cursor = getOptionalStringFlag(flags, 'cursor')
+    const result = await client.call<PeerTrialListResult>('orchestration.peerList', {
+      schemaVersion: PEER_TRIAL_SCHEMA_VERSION,
+      limit: getOptionalPositiveIntegerFlag(flags, 'limit') ?? PEER_TRIAL_LIST_DEFAULT_LIMIT,
+      ...(cursor ? { cursor } : {})
+    })
+    printResult(result, json, (value) => {
+      const rows =
+        value.launches.length === 0
+          ? 'No Peer trial launches are recorded on this host.'
+          : value.launches
+              .map((launch) => {
+                const counts = launch.counts
+                return (
+                  `${launch.launchId} ${launch.trialId} ${launch.state} ` +
+                  `peers=${counts.peers} runs=${counts.runs} worktrees=${counts.worktrees} ` +
+                  `workerLimit=${counts.workerLimit} board=${launch.boardEnabled ? 'on' : 'off'}`
+                )
+              })
+              .join('\n')
+      return value.nextCursor
+        ? `${rows}\nMore Peer trial launches: --cursor ${value.nextCursor}`
+        : rows
     })
   },
 

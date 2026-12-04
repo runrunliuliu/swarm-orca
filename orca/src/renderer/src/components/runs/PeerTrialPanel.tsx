@@ -1,6 +1,6 @@
 import React from 'react'
 import type { PeerTrialStatusResult } from '../../../../shared/peer-trial'
-import type { PeerLaunchReceiptRecord } from '../../../../shared/peer-launch-receipts'
+import type { PeerTrialEntry } from '@/lib/peer-trial-entries'
 import {
   formatObservedAt,
   peerTrialHeadline,
@@ -43,7 +43,7 @@ export function PeerTrialPanel({
   reload,
   callStop
 }: {
-  receipt: PeerLaunchReceiptRecord
+  receipt: PeerTrialEntry
   status: PeerTrialStatusResult | null
   failure: string | null
   reload: () => Promise<void>
@@ -171,15 +171,25 @@ export function PeerTrialPanel({
               receipt.evaluator ?? translate('components.runs.trial.noEvaluator', 'none configured')
           })}
         </span>
-        <span className="truncate" title={receipt.workingDir}>
-          {translate('components.runs.trial.workingDir', 'working {{value0}}', {
-            value0: receipt.workingDir
-          })}
+        <span className="truncate" title={receipt.workingDir ?? undefined}>
+          {receipt.workingDir
+            ? translate('components.runs.trial.workingDir', 'working {{value0}}', {
+                value0: receipt.workingDir
+              })
+            : translate(
+                'components.runs.trial.workingDirHostList',
+                'working directory not reported by a host listing'
+              )}
         </span>
-        <span className="truncate" title={receipt.archiveDir}>
-          {translate('components.runs.trial.archiveDir', 'archive {{value0}}', {
-            value0: receipt.archiveDir
-          })}
+        <span className="truncate" title={receipt.archiveDir ?? undefined}>
+          {receipt.archiveDir
+            ? translate('components.runs.trial.archiveDir', 'archive {{value0}}', {
+                value0: receipt.archiveDir
+              })
+            : translate(
+                'components.runs.trial.archiveDirHostList',
+                'archive directory not reported by a host listing'
+              )}
         </span>
       </div>
 

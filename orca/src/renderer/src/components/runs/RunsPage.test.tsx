@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 
 import { act } from 'react'
-import { createRoot } from 'react-dom/client'
+import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { RunsPageView, type RunsPageDeps } from './RunsPage'
-import type { PeerTrialStatusResult } from '../../../../shared/peer-trial'
+import type { PeerTrialStatusResult, PeerTrialSummary } from '../../../../shared/peer-trial'
 import type { PeerLaunchReceiptRecord } from '../../../../shared/peer-launch-receipts'
 import type { WorkerListRowWire } from '@/lib/runs-wire-types'
 
@@ -109,6 +109,28 @@ function status(overrides: Partial<PeerTrialStatusResult> = {}): PeerTrialStatus
   }
 }
 
+function hostSummary(overrides: Partial<PeerTrialSummary> = {}): PeerTrialSummary {
+  return {
+    launchId: 'launch-host',
+    planSha256: 'b'.repeat(64),
+    trialId: 'trial-host',
+    state: 'accepted',
+    counts: {
+      peers: 3,
+      runs: 1,
+      worktrees: 3,
+      workerLimit: 2,
+      controllerLimit: 1,
+      controllerCapacity: 1
+    },
+    boardEnabled: false,
+    evaluator: null,
+    createdAt: '2026-01-02T00:00:00Z',
+    updatedAt: '2026-01-02T00:00:00Z',
+    ...overrides
+  }
+}
+
 function workerRow(): WorkerListRowWire {
   return {
     dispatchId: 'dispatch-1',
@@ -160,6 +182,7 @@ function deps(overrides: Partial<RunsPageDeps> = {}): RunsPageDeps {
       page: { posts: [], nextSince: 0, hasMore: false, highWater: 0 }
     }),
     callPeerStatus: async () => status(),
+    callPeerList: async () => ({ schemaVersion: 1, launches: [], nextCursor: null }),
     callPeerStop: async () => ({ ok: true }),
     subscribeBoardRevision: () => () => {},
     openTerminal: () => {},
@@ -168,11 +191,14 @@ function deps(overrides: Partial<RunsPageDeps> = {}): RunsPageDeps {
   }
 }
 
+let root: Root | null = null
+
 async function renderPage(pageDeps: RunsPageDeps): Promise<HTMLDivElement> {
   const container = document.createElement('div')
   document.body.appendChild(container)
+  root = createRoot(container)
   await act(async () => {
-    createRoot(container).render(
+    root?.render(
       <TooltipProvider>
         <RunsPageView {...pageDeps} />
       </TooltipProvider>
@@ -182,6 +208,10 @@ async function renderPage(pageDeps: RunsPageDeps): Promise<HTMLDivElement> {
 }
 
 afterEach(() => {
+  act(() => {
+    root?.unmount()
+  })
+  root = null
   document.body.innerHTML = ''
 })
 
@@ -204,9 +234,163 @@ describe('RunsPageView', () => {
   it('says there is no trial yet instead of showing an empty projection', async () => {
     const container = await renderPage(deps({ receipts: [] }))
     expect(container.querySelector('[data-runs-empty-trials]')?.textContent).toContain(
-      'No Peer trial has been launched from this device yet'
+      'No Peer trial is recorded on this execution host or this device yet'
     )
     expect(container.querySelector('[data-peer-trial-panel]')).toBeNull()
+  })
+
+  it('shows a host-listed trial that has no local receipt', async () => {
+    const summary = hostSummary({ launchId: 'launch-cli', trialId: 'trial-from-cli' })
+    const stopped: string[] = []
+    const container = await renderPage(
+      deps({
+        receipts: [],
+        callPeerStatus: async (launchId) => status({ launchId }),
+        callPeerList: async () => ({ schemaVersion: 1, launches: [summary], nextCursor: null }),
+        callPeerStop: async (launchId) => {
+          stopped.push(launchId)
+          return { ok: true }
+        }
+      })
+    )
+    expect(container.querySelector('[data-peer-trial-source="host_list"]')).not.toBeNull()
+    const panel = container.querySelector('[data-peer-trial-panel="launch-cli"]')
+    expect(panel?.textContent).toContain('trial-from-cli')
+    expect(container.querySelector('[data-peer-overview="launch-cli"]')).not.toBeNull()
+    // The server list carries no host path, so the panel says so instead of showing one.
+    expect(panel?.textContent).toContain('working directory not reported by a host listing')
+
+    // Stop routing only: the host-listed launch id reaches the stop call. The call is injected so
+    // this test never addresses a scheduler or a real trial.
+    const stop = panel?.querySelector('[data-peer-trial-stop="request"]') as HTMLButtonElement
+    await act(async () => {
+      stop.click()
+    })
+    const input = container.querySelector(
+      'input[aria-label="Reason for stopping this trial"]'
+    ) as HTMLInputElement
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(input, 'verification only')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const confirm = container.querySelector(
+      '[data-peer-trial-stop="confirm"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      confirm.click()
+    })
+    expect(stopped).toEqual(['launch-cli'])
+  })
+
+  it('refreshes the host list and discovers a trial recorded after mount', async () => {
+    // The transport is injected here; the real registered peerList boundary is covered by
+    // peer-list.integration.test.ts. This test proves the mount/refresh UI consumes a page and
+    // discovers a launch that was recorded after the first read.
+    const first = hostSummary({ launchId: 'launch-a', trialId: 'trial-a' })
+    const second = hostSummary({
+      launchId: 'launch-b',
+      trialId: 'trial-b',
+      createdAt: '2026-01-03T00:00:00Z'
+    })
+    let calls = 0
+    const container = await renderPage(
+      deps({
+        receipts: [],
+        callPeerList: async () => {
+          calls += 1
+          return calls === 1
+            ? { schemaVersion: 1, launches: [first], nextCursor: null }
+            : { schemaVersion: 1, launches: [second, first], nextCursor: null }
+        }
+      })
+    )
+    expect(container.textContent).toContain('trial-a')
+    expect(container.textContent).not.toContain('trial-b')
+
+    const refresh = container.querySelector('[data-runs-trials-refresh]') as HTMLButtonElement
+    await act(async () => {
+      refresh.click()
+    })
+    expect(calls).toBe(2)
+    expect(container.textContent).toContain('trial-b')
+    expect(container.textContent).toContain('trial-a')
+  })
+
+  it('deduplicates a local receipt against the same host launch', async () => {
+    const summary = hostSummary({
+      launchId: 'launch-1',
+      trialId: 'trial-team4-w4',
+      counts: {
+        peers: 4,
+        runs: 1,
+        worktrees: 4,
+        workerLimit: 4,
+        controllerLimit: 2,
+        controllerCapacity: 1
+      },
+      boardEnabled: true
+    })
+    const container = await renderPage(
+      deps({
+        callPeerList: async () => ({ schemaVersion: 1, launches: [summary], nextCursor: null })
+      })
+    )
+    expect(container.querySelectorAll('[data-peer-trial-source]')).toHaveLength(1)
+    expect(container.querySelector('[data-peer-trial-source="local_receipt"]')).not.toBeNull()
+    // The local receipt is the duplicate that keeps this device's approved directories.
+    expect(
+      container.querySelector('[data-peer-trial-panel="launch-1"]')?.textContent
+    ).toContain('working /srv/trial')
+  })
+
+  it('continues the trial list with the cursor the host returned', async () => {
+    const calls: { limit: number; cursor?: string }[] = []
+    const first = hostSummary({ launchId: 'launch-a', trialId: 'trial-a' })
+    const second = hostSummary({
+      launchId: 'launch-b',
+      trialId: 'trial-b',
+      createdAt: '2026-01-01T00:00:00Z'
+    })
+    const container = await renderPage(
+      deps({
+        receipts: [],
+        callPeerList: async (args) => {
+          calls.push(args)
+          return args.cursor
+            ? { schemaVersion: 1, launches: [second], nextCursor: null }
+            : { schemaVersion: 1, launches: [first], nextCursor: 'cursor-1' }
+        }
+      })
+    )
+    const more = container.querySelector('[data-runs-trials-more]') as HTMLButtonElement
+    expect(more).not.toBeNull()
+    await act(async () => {
+      more.click()
+    })
+    expect(calls).toEqual([{ limit: 20 }, { limit: 20, cursor: 'cursor-1' }])
+    expect(container.querySelectorAll('[data-peer-trial-source="host_list"]')).toHaveLength(2)
+    expect(container.textContent).toContain('trial-b')
+  })
+
+  it('keeps local receipts when the host cannot list its own trials', async () => {
+    const container = await renderPage(
+      deps({
+        callPeerList: async () => {
+          throw new Error('host unreachable')
+        }
+      })
+    )
+    expect(container.querySelector('[data-runs-trials-failed]')?.textContent).toContain(
+      'host unreachable'
+    )
+    expect(container.querySelector('[data-peer-trial-panel="launch-1"]')).not.toBeNull()
+  })
+
+  it('does not let an empty host list replace a local receipt', async () => {
+    const container = await renderPage(deps({ receipts: [RECEIPT] }))
+    expect(container.querySelector('[data-runs-empty-trials]')).toBeNull()
+    expect(container.querySelector('[data-peer-trial-source="local_receipt"]')).not.toBeNull()
   })
 
   it('renders the Workers tab from the fleet projection and its terminal link', async () => {
