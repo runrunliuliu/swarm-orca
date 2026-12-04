@@ -185,6 +185,8 @@ describe('supervised scheduler launch', () => {
       launchId: 'peertrial_abc123',
       workingDir: root,
       planPath,
+      planSha256: 'f'.repeat(64),
+      archiveRoot: join(root, 'archive'),
       policy: POLICY,
       seams: fake.seams
     })
@@ -296,6 +298,8 @@ describe('supervised scheduler launch', () => {
         launchId: 'peertrial_abc123',
         workingDir: root,
         planPath,
+        planSha256: 'f'.repeat(64),
+        archiveRoot: join(root, 'archive'),
         policy: { ...POLICY, peerTrialScheduler: { command: join(root, 'absent'), args: [] } },
         seams: fakeSupervisor().seams
       })

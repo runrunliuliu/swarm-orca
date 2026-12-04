@@ -24,7 +24,16 @@ export const PeerSchedulerPolicyFileSchema = z
       .object({
         command: AbsolutePath,
         args: z.array(z.string().max(4096)).max(64),
-        env: z.record(z.string(), z.string()).optional()
+        env: z.record(z.string(), z.string()).optional(),
+        /**
+         * Which handoff the scheduler understands (issue #168). `1` (or absent) is the frozen argv
+         * of `orchestration.peer.v1`: no archive root travels beside the plan. `2` is the versioned
+         * handoff: the bridge appends `--archive-root` and writes `launch-manifest.v2.json`, and the
+         * Runner refuses unless both agree. The new compose entry requires `2`; it never treats `1`
+         * as a safe fallback, because then the approved archive root could be replaced by the
+         * deployment's environment.
+         */
+        inputSchema: z.union([z.literal(1), z.literal(2)]).optional()
       })
       .strict(),
     // The scheduler reads its bearer from this file itself; the path is not a secret, and the

@@ -608,6 +608,89 @@ describe('strict Run retirement follows settlement, not process liveness', () =>
     expect(JSON.stringify(receipt)).not.toMatch(/never_released|"unrecorded"/)
   })
 
+  /** What a `worker-start` leaves when the agent never became ready (issue #172).
+   *
+   * The terminal custody row is written at creation, the Worker row names that handle, and then the
+   * real settlement runs: dispatch/worker/task all become `failed`, and `recordFailedStartDispatchIdentity`
+   * copies the pane identity onto the Dispatch context so a release can still match it.
+   */
+  function failStart(dispatch: string) {
+    insertWorker(dispatch, 'starting')
+    h.db.db
+      .prepare('UPDATE worker_dispatches SET agent_terminal_handle = ? WHERE dispatch_id = ?')
+      .run(WORKER, dispatch)
+    insertResource(dispatch, { release_state: 'not_requested', ownership_state: 'owned' })
+    h.db.failWorkerStart(dispatch, 'agent_readiness', 'Agent did not become ready (idle).')
+  }
+
+  it('refuses a Run whose failed Worker start still owns its terminal, and retires it after worker-release', async () => {
+    // Issue #172 (peer-swarm): a `worker-start` that answers `state != ready` still created a
+    // terminal, and the native design deliberately leaves that cleanup to `worker-release`
+    // (`failed-worker-start-teardown.ts`). Both halves matter to the peer controller: settlement
+    // alone does not clear the residual, and a release is what makes the Run retirable without
+    // accepting anything.
+    const run = await h.create()
+    const dispatch = await h.dispatch(run)
+    failStart(dispatch)
+    stubReleaseHost()
+    processLiveness('exited')
+
+    // Settlement is not the blocker — dispatch, worker and task are all `failed` after the start
+    // failed — so the refusal names exactly one thing: the owned, never-released terminal.
+    expect(h.db.getDispatchContextById(dispatch)?.status).toBe('failed')
+    expect(h.db.getWorkerDispatch(dispatch)?.state).toBe('failed')
+    expect(h.db.getTask(h.db.getDispatchContextById(dispatch)!.task_id!)?.status).toBe('failed')
+    const blocked = errorOf(await retire(run))
+    expect(blocked.code).toBe('strict_coordinator_required')
+    expect(blocked.data.blockers).toEqual([
+      expect.objectContaining({ kind: 'resource', id: dispatch, state: 'not_requested' })
+    ])
+    expect(blocked.data.nextSteps?.some((step) => step.includes('worker-release'))).toBe(true)
+
+    expect(
+      resultOf(await h.call('orchestration.workerRelease', { dispatch }, COORD))
+    ).toMatchObject({ dispatchId: dispatch, state: 'released' })
+
+    const receipt = receiptOf(await retire(run))
+    expect(receipt).toMatchObject({
+      runId: run,
+      coordinatorState: 'retired',
+      residualTerminals: [],
+      residualTerminalsSummary: { total: 0, retained: 0, neverReleased: 0 },
+      residualAcceptance: null
+    })
+  })
+
+  it('keeps a Run with a never-released failed start blocked, and treats acceptance as the caller is decision', async () => {
+    // The other half of #172: a controller that cannot release the surface must leave the Run
+    // unretired. Acceptance is possible natively, but it is an explicit decision the caller records
+    // — the peer controller deliberately does not take it on the Run's behalf, so this pins that
+    // the refusal (not a silent acceptance) is what a caller without one gets.
+    const run = await h.create()
+    const dispatch = await h.dispatch(run)
+    failStart(dispatch)
+    processLiveness('exited')
+
+    const blocked = errorOf(await retire(run))
+    expect(blocked.code).toBe('strict_coordinator_required')
+    expect(blocked.data.blockers).toEqual([
+      expect.objectContaining({ kind: 'resource', id: dispatch, state: 'not_requested' })
+    ])
+
+    const accepted = receiptOf(await retire(run, COORD, 1, 'accepted for the test'))
+    expect(accepted.residualAcceptance).toEqual({
+      reason: 'accepted for the test',
+      acceptedResidualTerminals: 1
+    })
+    // Even accepted, the receipt counts the surface as never released: acceptance records the gap,
+    // it does not become a release.
+    expect(accepted.residualTerminalsSummary).toEqual({
+      total: 1,
+      retained: 0,
+      neverReleased: 1
+    })
+  })
+
   it('refuses a surface whose release never ran, counts it once, and records the accepted gap as neverReleased', async () => {
     // The reverse of the case above: an unreleased resource row is a real gap, and the Worker row
     // that also names its handle must not turn it into two entries (or into `unrecorded`).

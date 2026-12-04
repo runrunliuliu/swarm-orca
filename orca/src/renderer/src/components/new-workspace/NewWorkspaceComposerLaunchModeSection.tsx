@@ -2,7 +2,7 @@ import React from 'react'
 import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
 import { parseSwarmMaxWorkers, type NewWorkspaceLaunchMode } from '@/lib/swarm-launch-prompt'
-import type { PeerLaunchComposer } from '@/hooks/use-peer-launch-composer'
+import type { PeerComposeHook } from '@/hooks/use-peer-compose'
 import { NewWorkspaceComposerPeerSection } from './NewWorkspaceComposerPeerSection'
 
 type NewWorkspaceComposerLaunchModeSectionProps = {
@@ -24,7 +24,7 @@ type NewWorkspaceComposerLaunchModeSectionProps = {
    * Peer mode state. Absent means the caller has not wired Peer launches, so the segment is offered
    * but its block says so instead of pretending to be a launch surface.
    */
-  peer?: PeerLaunchComposer
+  peer?: PeerComposeHook
 }
 
 const SEGMENT_CLASS =
