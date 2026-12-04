@@ -23,17 +23,20 @@ released → archived. A failure records its reason and stays in the current sta
 """
 
 import json
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from coordinator_io import digest, replace_json
+from coordinator_io import digest, replace_json, write_new
 
 from . import archive as archive_module
+from . import candidate
 from . import capture as capture_module
 from . import controller as controller_module
 from . import overview as overview_module
 from . import plan as plan_module
+from . import provision as provision_module
 from . import summary as summary_module
 from . import usage as usage_module
 from .errors import Refusal, refuse
@@ -57,6 +60,23 @@ DEFAULT_POLL_SECONDS = 5.0
 # Where the archive step's frozen capture lives, relative to the trial state directory. It is a
 # durable artifact, not scratch: a retry verifies and reuses it rather than re-reading the capture.
 FREEZE_DIR = "freeze.v1"
+# The evaluator's own evidence bundle, captured once after quiescence (not per wave: a per-wave
+# read freezes a partial view of a trial whose submissions are still arriving).
+EVALUATOR_SUMMARY = "evaluator-summary.json"
+# The Worker-facing submit entry the controller hands to each member (#170).
+WORKER_ENTRY = Path(__file__).resolve().parent.parent / "peer_evaluator.py"
+
+
+def _cutoff_reason(reason):
+    """The evaluator's own cutoff vocabulary is a short, non-empty string; the scheduler's is not.
+
+    A stop marker carries whatever text the operator's stop recorded, and the store refuses a
+    reason over 200 characters. The stored record is append-only evidence, so it is truncated here
+    rather than refused: the trial's stop already happened.
+    """
+    text = reason if isinstance(reason, str) else ""
+    text = " ".join(text.split())
+    return text[:200] or "cutoff"
 
 
 class Scheduler:
@@ -96,6 +116,15 @@ class Scheduler:
         self._captures = {}
         self._last_archive = {"state": "not_run"}
         self._slot_grace = {}
+        # Evaluator wiring (issue #170): registration happens once per trial, Run bindings as each
+        # controller reports one, and cutoff/drain once per reason. `_evaluator_registered` is the
+        # single switch the capture and projection steps consult, so a registration that failed is
+        # reported once as a gap instead of turning every later read into `trial_unknown`.
+        self._evaluator_registered = False
+        self._evaluator_runs = set()
+        self._evaluator_cutoffs = set()
+        self._evaluator_drains = set()
+        self._evaluator_binding_gap = False
 
     # -- entry -----------------------------------------------------------------------------
 
@@ -128,6 +157,7 @@ class Scheduler:
             return self._write_summary(journal.state())
         self.bindings = getattr(self, "bindings", {}) or self._read_bindings(journal)
         self._load_captures(journal)
+        self._register_evaluator(journal)
         if journal.state() == "running":
             self._schedule(journal)
         self._quiesce(journal)
@@ -218,6 +248,283 @@ class Scheduler:
         # is never echoed, copied into an environment or written to the journal.
         return {"url": self.control_plane_url, "bearer": read_bearer(self.bearer_file)}
 
+    # -- evaluator wiring (issue #170) -----------------------------------------------------
+
+    def _evaluator_active(self):
+        return bool(self.plan.get("evaluator")) and self.evaluator is not None
+
+    def _evaluator_ready(self):
+        """Whether the store holds this trial, so a read is evidence instead of `trial_unknown`."""
+        return self._evaluator_active() and self._evaluator_registered
+
+    def _evaluator_gap(self, code, detail, **extra):
+        row = {"code": code, "detail": detail}
+        row.update(extra)
+        if any(gap.get("code") == code and gap.get("detail") == detail for gap in self.gaps):
+            return
+        self.gaps.append(row)
+
+    def _register_evaluator(self, journal):
+        """Pin this trial in the evaluator store before any Worker can submit.
+
+        Without this call the store has no trial, so every Worker submission is refused
+        `evaluator_trial_unknown` and the closing `archive_summary` refuses for the same reason —
+        which is exactly the live failure in issue #170. Registration is replayable: the same
+        members, cutoff, pinned baseline and candidate roots re-verify the record instead of
+        registering a second trial, so a restart may reach this step again safely.
+
+        A registration that cannot be made is one recorded gap, not a trial failure: the trial still
+        runs, but `evaluation` stays absent ("not observed") rather than being reported as zero.
+        """
+        if not self._evaluator_active() or self._evaluator_registered:
+            return
+        baseline = self._evaluator_baseline(journal)
+        if baseline is None:
+            return
+        members = [member["memberId"] for member in self.plan["members"]]
+        roots = {}
+        for member_id in members:
+            path = (self.bindings.get(member_id) or {}).get("path")
+            if not path:
+                self._evaluator_gap("evaluator_registration_failed",
+                                    "candidate_root_unavailable", memberId=member_id)
+                return
+            roots[member_id] = path
+        try:
+            result = self.evaluator.register_trial(
+                trial_id=self.plan["trialId"], members=members,
+                cutoff_at=self.plan["limits"]["trialDeadlineAt"],
+                baseline_root=baseline["path"], candidate_roots=roots)
+        except Refusal as refusal:
+            self._evaluator_gap("evaluator_registration_failed", refusal.code)
+            journal.append(state=journal.state(), event="evaluator_registration_failed",
+                           details={"code": refusal.code})
+            return
+        self._evaluator_registered = True
+        journal.append(state=journal.state(), event="evaluator_trial_registered",
+                       details={"trialId": self.plan["trialId"],
+                                "replayed": result.get("replayed") is True,
+                                "baselineHash": (result.get("trial") or {}).get("baselineHash"),
+                                "members": members})
+
+    def _evaluator_baseline(self, journal):
+        """The pinned scaffold as an ordinary directory the evaluator can pin and re-read.
+
+        A member's provisioned worktree is the wrong source: the Worker edits it, and registration
+        replay re-reads the baseline, so the next wave would see a changed scaffold and refuse
+        `evaluator_trial_conflict`. The copy is made once (`git archive`, so exactly the pinned
+        commit and no `.git` link file) and reused on a restart only while its content still hashes
+        to what was recorded. Provisioning does not create it: a trial without an evaluator needs no
+        baseline copy at all.
+        """
+        target = self.working_dir / provision_module.BASELINE_DIR
+        recorded = None
+        for record in reversed(journal.records()):
+            if record.get("event") == "evaluator_baseline_prepared":
+                recorded = record.get("details") or {}
+                break
+        if recorded and recorded.get("path") == str(target) and target.is_dir():
+            # Re-verifying the recorded copy is a *read* of an input that a restart no longer
+            # controls: a symlink, a special file or an unreadable directory now raises the same
+            # refusal `tree_files` uses. That is one registration gap, not a failure of the run.
+            try:
+                current = candidate.manifest_hash(
+                    candidate.manifest_of(candidate.tree_files(str(target))))
+            except Refusal as refusal:
+                self._evaluator_gap("evaluator_registration_failed", refusal.code)
+                journal.append(state=journal.state(), event="evaluator_registration_failed",
+                               details={"code": refusal.code, "stage": "baseline"})
+                return None
+            except OSError:
+                self._evaluator_gap("evaluator_registration_failed", "baseline_read_failed")
+                return None
+            if current == recorded.get("sha256"):
+                return recorded
+            self._evaluator_gap("evaluator_registration_failed", "baseline_copy_changed")
+            return None
+        try:
+            prepared = provision_module.materialize_scaffold(
+                self.plan["baseline"]["repo"], self.plan["baseline"]["scaffoldSha"], target)
+        except Refusal as refusal:
+            self._evaluator_gap("evaluator_registration_failed", refusal.code)
+            journal.append(state=journal.state(), event="evaluator_registration_failed",
+                           details={"code": refusal.code, "stage": "baseline"})
+            return None
+        except OSError:
+            # A missing `git` is an environment failure, not a bad scaffold; no path is echoed.
+            self._evaluator_gap("evaluator_registration_failed", "scaffold_copy_failed")
+            return None
+        journal.append(state=journal.state(), event="evaluator_baseline_prepared",
+                       details=prepared)
+        return prepared
+
+    def _bind_evaluator_run(self, journal, slot, observation):
+        """Record the Run this slot's controller created, so its members may submit.
+
+        A trial is one plan but many Runs (Board OFF is one Run per peer), and the Run id exists
+        only after the controller creates it. The binding is what turns "this member of this Run"
+        into a membership the store can check.
+        """
+        if not self._evaluator_ready():
+            return
+        run_id = (observation or {}).get("runId") if isinstance(observation, dict) else None
+        if not isinstance(run_id, str) or not run_id:
+            return
+        key = (slot["slotId"], run_id)
+        if key in self._evaluator_runs:
+            return
+        self._evaluator_runs.add(key)
+        try:
+            result = self.evaluator.bind_run(trial_id=self.plan["trialId"], run_id=run_id,
+                                             members=list(slot["members"]))
+        except Refusal as refusal:
+            self._evaluator_gap("evaluator_run_unbound", refusal.code, slotId=slot["slotId"])
+            journal.append(state=journal.state(), event="evaluator_run_bind_failed",
+                           details={"slotId": slot["slotId"], "runId": run_id,
+                                    "code": refusal.code})
+            return
+        journal.append(state=journal.state(), event="evaluator_run_bound",
+                       details={"slotId": slot["slotId"], "runId": run_id,
+                                "members": list(result["members"]),
+                                "replayed": result.get("replayed") is True})
+
+    def _record_evaluator_cutoff(self, journal, reason, *, members=None):
+        """Fence the store at the same cutoff the controllers were given.
+
+        A trial-wide cutoff (deadline or stop marker) fences every member; a per-slot watchdog
+        fences that slot's members only, because the trial keeps admitting other slots.
+        """
+        if not self._evaluator_ready():
+            return
+        reason = _cutoff_reason(reason)
+        for member in ([None] if members is None else list(members)):
+            key = ("trial", None) if member is None else ("member", member)
+            if key in self._evaluator_cutoffs:
+                continue
+            self._evaluator_cutoffs.add(key)
+            try:
+                result = self.evaluator.cutoff(trial_id=self.plan["trialId"], reason=reason,
+                                               member_id=member)
+            except Refusal as refusal:
+                self._evaluator_gap("evaluator_cutoff_failed", refusal.code, memberId=member)
+                continue
+            journal.append(state=journal.state(), event="evaluator_cutoff_recorded",
+                           details={"scope": result.get("scope"), "memberId": member,
+                                    "reason": reason})
+
+    def _drain_evaluator(self, journal, reason):
+        """Evaluate admitted submissions once the cutoff has stopped acceptance.
+
+        The admission queue is not shared memory: a Worker submits through its own entry process,
+        so the trusted side rebuilds the queue from the store (`recover`) before draining instead of
+        assuming this process admitted those submissions. `recover` never re-runs a `running`
+        evaluation; such a record becomes `unknown` evidence.
+
+        Bounded by the plan's `evaluatorDrainMs`: draining never extends research time, and a drain
+        that cannot finish inside its budget is a recorded gap, not an unbounded wait.
+        """
+        if not self._evaluator_ready() or reason in self._evaluator_drains:
+            return
+        self._evaluator_drains.add(reason)
+        budget_ms = self.plan["limits"]["evaluatorDrainMs"]
+        budget = float(budget_ms) / 1000.0
+        if budget <= 0:
+            self._evaluator_gap("evaluator_drain_skipped", "zero_budget", reason=reason)
+            journal.append(state=journal.state(), event="evaluator_drain_skipped",
+                           details={"reason": reason, "budgetMs": budget_ms})
+            return
+        recovered, gap = capture_module.call_bounded(self.evaluator.recover, budget)
+        if gap is not None or recovered is None:
+            code = (gap or {}).get("code") or "no_result"
+            self._evaluator_gap("evaluator_recover_failed", code)
+            journal.append(state=journal.state(), event="evaluator_recover_failed",
+                           details={"reason": reason, "code": code})
+            return
+        requeued = list(recovered.get("requeued") or [])
+        if recovered.get("unknown"):
+            self._evaluator_gap("evaluator_evaluation_unknown", "restarted_while_running",
+                                submissions=sorted(recovered["unknown"])[:8])
+        # Admission enforces the bound against the store (`Evaluator._admission_check`), so this
+        # should be empty. It is not silently dropped if it is not: a submission left over the
+        # bound on recovery is named as a gap instead of staying `queued` with no reason.
+        already = list(recovered.get("already") or [])
+        if already:
+            self._evaluator_gap("evaluator_queue_overflow", "recovered_over_bound",
+                                submissions=sorted(already)[:8])
+            journal.append(state=journal.state(), event="evaluator_queue_overflow",
+                           details={"reason": reason, "submissions": sorted(already)[:32]})
+        value, gap = capture_module.call_bounded(
+            lambda: self.evaluator.drain(reason=reason), budget)
+        if gap is not None or value is None:
+            code = (gap or {}).get("code") or "no_result"
+            self._evaluator_gap("evaluator_drain_failed", code, reason=reason)
+            journal.append(state=journal.state(), event="evaluator_drain_failed",
+                           details={"reason": reason, "code": code})
+            return
+        journal.append(state=journal.state(), event="evaluator_drained",
+                       details={"reason": reason, "requeued": len(requeued),
+                                "processed": len(value.get("processed") or [])})
+
+    def _capture_evaluator(self, journal):
+        """Freeze the evaluator's own bundle into the capture, once, after quiescence.
+
+        Reading it per wave (the previous shape) froze the first wave's partial view into every
+        later archive: submissions from the remaining waves were still arriving, so the archived
+        `evaluation` looked empty in a trial that had evaluated them. One read at the state level
+        describes the trial the archive is about.
+        """
+        if not self._evaluator_ready():
+            return
+        # Draining belongs to the step that archives the evaluation, not only to the state
+        # transition: a process that restarts at `quiescent` after a crash still has to drain
+        # before it reads, and `_evaluator_drains` makes the repeat a no-op.
+        self._drain_evaluator(journal, "quiesce")
+        summary, gap = capture_module.call_bounded(
+            lambda: self.evaluator.archive_summary(trial_id=self.plan["trialId"]),
+            self.capture_timeout)
+        if gap is not None or summary is None:
+            code = (gap or {}).get("code") or "no_summary"
+            self._evaluator_gap("evaluator_capture_failed", code)
+            journal.append(state=journal.state(), event="evaluator_capture_failed",
+                           details={"code": code})
+            return
+        directory = self.state_dir / "captures"
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target = directory / EVALUATOR_SUMMARY
+        if not target.exists():
+            write_new(target, capture_module.json_bytes(summary))
+        journal.append(state=journal.state(), event="evaluator_summary_captured",
+                       details={"submissions": len(summary.get("submissions") or [])})
+
+    def _captured_evaluator(self):
+        target = self.state_dir / "captures" / EVALUATOR_SUMMARY
+        if not target.is_file():
+            return None
+        try:
+            return json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    def _evaluator_assignment(self):
+        """The binding a controller writes into each member's worktree before dispatching it.
+
+        A Worker cannot invent its own member id or Run id, and the evaluator root/config are
+        deployment inputs rather than plan fields, so the Run owner hands them over. What is
+        handed over is identity and locators only: no score, no cutoff decision, no hidden path.
+        """
+        if not self._evaluator_ready():
+            return None
+        config_path = getattr(self.evaluator, "config_path", None)
+        if not config_path:
+            if not self._evaluator_binding_gap:
+                self._evaluator_binding_gap = True
+                self._evaluator_gap("evaluator_worker_entry_unavailable",
+                                    "config_path_unrecorded")
+            return None
+        return {"trialId": self.plan["trialId"], "root": str(self.evaluator.root),
+                "config": str(config_path), "entry": str(WORKER_ENTRY),
+                "python": sys.executable}
+
     # -- scheduling and per-wave teardown --------------------------------------------------
 
     @staticmethod
@@ -258,6 +565,9 @@ class Scheduler:
                 if marker in (None, "skipped") or slot["slotId"] in torn:
                     continue
                 observation = self.supervisor.observe(slot["slotId"])
+                # The controller creates its Run; the store may only accept that Run's members
+                # once this binding exists, so it is recorded as soon as the Run is observable.
+                self._bind_evaluator_run(journal, slot, observation)
                 if observation.get("phase") in TERMINAL_PHASES:
                     self._teardown_slot(journal, slot, observation)
             started = self._started_slots(journal)
@@ -308,6 +618,9 @@ class Scheduler:
                 self.supervisor.request_cutoff(slot["slotId"], reason=reason)
                 journal.append(state="running", event="cutoff_requested",
                                details={"slotId": slot["slotId"], "reason": reason})
+        # The same instant fences the evaluator store: a submission accepted after this point would
+        # be ineligible anyway, so the store refuses it instead of queueing work nobody will score.
+        self._record_evaluator_cutoff(journal, reason)
 
     def _expire_watchdogs(self, journal, started, torn, now):
         """Bound a controller that stopped reporting without a stop request.
@@ -331,6 +644,9 @@ class Scheduler:
                 self.supervisor.request_cutoff(slot["slotId"], reason="watchdog")
                 journal.append(state="running", event="cutoff_requested",
                                details={"slotId": slot["slotId"], "reason": "watchdog"})
+            # A slot-specific expiry fences only that slot's members; the trial keeps admitting
+            # the other slots, so this must not become a trial-wide cutoff.
+            self._record_evaluator_cutoff(journal, "watchdog", members=slot["members"])
             grace = self._slot_grace.setdefault(slot["slotId"], now + self._grace_window())
             if now > grace:
                 self.gaps.append({"code": "group_watchdog_expired",
@@ -429,6 +745,7 @@ class Scheduler:
             "stateDir": str(self.state_dir),
             "slotDir": str(self.state_dir / "slots" / slot["slotId"]),
             "board": {"enabled": bool(self.plan["board"]["enabled"])},
+            "evaluator": self._evaluator_assignment(),
             "createdAt": self._clock().isoformat(),
         }
 
@@ -588,17 +905,11 @@ class Scheduler:
             files["board/export.json"] = capture_module.json_bytes(board)
             for gap in board["gaps"]:
                 self.gaps.append(dict(gap, slotId=slot["slotId"]))
-        evaluator, gap = capture_module.evaluator_summary(
-            self.evaluator, self.plan["trialId"], timeout=self.capture_timeout)
-        if gap is not None:
-            self.gaps.append(dict(gap, code="evaluator_capture_failed"))
-        elif evaluator is not None:
-            files["evaluator/summary.json"] = capture_module.json_bytes(evaluator)
         manifest = capture_module.write_bundle(directory, files)
         row = {"slot": slot, "manifest": manifest,
                "manifestSha256": digest(capture_module.json_bytes(manifest)),
                "members": members, "usage": usage_rows, "board": board,
-               "evaluator": evaluator, "directory": str(directory)}
+               "directory": str(directory)}
         replace_json(row_path, row)
         self._captures[slot["slotId"]] = row
         return row
@@ -611,6 +922,7 @@ class Scheduler:
                 continue
             if slot["slotId"] not in self._captures:
                 self._capture_slot(journal, slot)
+        self._capture_evaluator(journal)
         journal.transition("captured", event="capture_complete",
                            details={"captures": {slot: row["manifestSha256"]
                                                  for slot, row in self._captures.items()}})
@@ -628,6 +940,10 @@ class Scheduler:
                 self.gaps.append({"code": "quiescence_unproven", "slots": sorted(unresolved)})
                 journal.append(state="stopping", event="quiescence_unproven",
                                details={"slots": sorted(unresolved)})
+            # Acceptance is over (every slot that could submit has been stopped and released), so
+            # this is the point where the queue is drained: bounded by `evaluatorDrainMs`, and
+            # before the capture that archives the results.
+            self._drain_evaluator(journal, "quiesce")
             journal.transition("quiescent", event="quiescent",
                                details={"gapCount": len(self.gaps)})
 
@@ -744,7 +1060,7 @@ class Scheduler:
             self._note_observation_gap("members_projection_failed", error)
 
     def _write_evaluation(self):
-        if not self.plan.get("evaluator") or self.evaluator is None:
+        if not self._evaluator_ready():
             return
         summary, gap = capture_module.call_bounded(
             lambda: self.evaluator.archive_summary(trial_id=self.plan["trialId"]),
@@ -833,8 +1149,7 @@ class Scheduler:
                           "controllerSlotsUsed": book.controller_slots_used(),
                           "active": sorted(book.active())},
             usage=usage_module.summary(usage_by_member),
-            evaluator=next((row.get("evaluator") for row in self._captures.values()
-                            if row.get("evaluator") is not None), None),
+            evaluator=self._captured_evaluator(),
             board={"enabled": bool(self.plan["board"]["enabled"]),
                    "export": next((row.get("board") for row in self._captures.values()
                                    if row.get("board")), None)},

@@ -32,6 +32,7 @@ from pathlib import Path
 from coordinator_io import canonical, digest, directory_lock, LockBusy
 
 from . import plan as plan_module
+from . import worker as worker_module
 from .errors import Refusal, refuse
 from .journal import AppendLog
 from .native import NativeOutcomeUnknown, OWNER_LOSS_CODES
@@ -169,6 +170,11 @@ def fold(records):
         elif event == "launch_unproven" and member:
             facts["gaps"].append({"code": "worker_launch_unproven", "memberId": member,
                                   "detail": details.get("detail")})
+        elif event == "evaluator_binding_failed" and member:
+            # The Worker runs without a submit binding: its candidate cannot be evaluated, which the
+            # summary must name instead of reporting "no submissions" as if nothing was tried.
+            facts["gaps"].append({"code": "evaluator_binding_unwritten", "memberId": member,
+                                  "detail": details.get("code")})
         elif event == "cutoff":
             key = member or "*"
             facts["cutoff"].setdefault(key, record.get("observedAt"))
@@ -420,6 +426,7 @@ class Controller:
             member_id = member["memberId"]
             if member_id in facts["members"]:
                 continue
+            self._write_evaluator_binding(member, run)
             try:
                 # Dispatch on the assignment's selector, not the bare path: a peer trial's worktrees
                 # are worktrees of the baseline repo, so several registrations scan the same path and
@@ -489,6 +496,28 @@ class Controller:
                 self._record("launch_skew_exceeded", skewMs=round(skew, 3), limitMs=limit)
                 # The predeclared rule aborts the group; it does not silently shrink the team.
                 self._record("start_aborted", reason="launch_skew", skewMs=round(skew, 3))
+
+    def _write_evaluator_binding(self, member, run):
+        """Hand this member its submit identity, in its own worktree, before it starts.
+
+        Best-effort by design: the binding is how a candidate reaches the evaluator, not a
+        precondition for doing the research work. A failure is recorded (and reaches the summary as
+        `evaluator_binding_unwritten`) instead of aborting a group that is otherwise fine.
+        """
+        evaluator = self.assignment.get("evaluator") or None
+        if not evaluator:
+            return
+        member_id = member["memberId"]
+        try:
+            worker_module.write_binding(
+                member.get("worktree") or member["worktree"],
+                trial_id=self.plan["trialId"], run_id=run["runId"], member_id=member_id,
+                root=evaluator["root"], config=evaluator["config"],
+                entry=evaluator.get("entry"))
+        except Refusal as refusal:
+            self._record("evaluator_binding_failed", memberId=member_id, code=refusal.code)
+            return
+        self._record("evaluator_binding_written", memberId=member_id, runId=run["runId"])
 
     def _abort_remaining(self, failed_member, reason):
         """Record the members after an aborted start, so none of them is "still running".

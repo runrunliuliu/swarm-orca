@@ -13,8 +13,9 @@ best-of-N independent Workers) is pre-registered in
 unit and the analysis rule before any trial, and it authorizes no run either: unfilled
 placeholders, calibration, the isolation tier and the budget/deadline inputs stay blocking.
 
-Scope: `swarm/peer_swarm/` plus the two entries `swarm/peer_runner.py` (scheduler) and
-`swarm/peer_controller.py` (one per Run). The Runner consumes only the frozen native verbs
+Scope: `swarm/peer_swarm/` plus the three entries `swarm/peer_runner.py` (scheduler),
+`swarm/peer_controller.py` (one per Run) and `swarm/peer_evaluator.py` (the Worker-facing submit
+entry, [evaluator §2.0](evaluator.md)). The Runner consumes only the frozen native verbs
 (`orchestration.peer.v1` from #147, M0 §3's lifecycle table, N3's audited operator fallback); it adds
 no TypeScript authority, no second identity and no Board implementation.
 
@@ -25,7 +26,8 @@ no TypeScript authority, no second identity and no Board implementation.
 | `orchestration.peerLaunch` (native bridge) | control plane | validate the plan, write `plan.v1.json`, start the supervised scheduler, record launches/stops | schedule waves, own a Run, touch Board state |
 | scheduler (`peer_runner.py`) | none | reserve whole teams, create a controller terminal, write slot assignments/intents, read native objects, export the Board, capture evidence, archive | create a Run, dispatch/stop/release a Worker, revoke/close a Board, retire a Run |
 | controller (`peer_controller.py`, one per Run) | the pinned coordinator proof in its own controller terminal | the M0 §3 table: `run-create --grant`, `worker-start`, `check`, `worker-stop`, `worker-release`, `board-revoke-member`/`board-close`, `run-retire-strict` | any scheduling decision, research choice, posting to the Board, model call, a second Run |
-| evaluator (optional, D5) | trusted service | `cutoff`, `drain`, `freeze_selection`, `archive_summary` | choose candidates from hidden scores or extend research time |
+| evaluator (optional, D5) | trusted service | `cutoff`, `drain`, `select`, `freeze_selection`, `record_hidden`, `archive_summary`, `register_trial`/`bind_run` (driven by the scheduler) | choose candidates from hidden scores or extend research time |
+| Worker (`peer_evaluator.py`, optional) | the member's own UID | `submit`, `status`, `result` for itself, through the binding its Run owner wrote | any controller verb, another member's submission, a cutoff decision |
 
 The scheduler never "borrows" the controller's credential: the controller program is started by
 `orca terminal create --controller`, which mints the identity into that PTY only.
@@ -161,7 +163,6 @@ controller terminal, and a wrapper script whose `exec` line names only paths der
 directory.
 
 ### 4.1 Observation projections (D7)
-
 The scheduler publishes two read-only projections inside the state directory; `orchestration.peerStatus`
 reads them back and adds only `configured`/`source`/gaps. They are not a second state store — the journal
 stays the only authority on the trial state.
@@ -178,6 +179,40 @@ carries its final observation even when the UI never opened.
 
 ## 5. Scheduling
 
+* **The evaluator trial is registered before any Worker exists (#170).** When the plan declares an
+evaluator and a handle was resolved, the scheduler first copies the pinned scaffold to
+`<workingDir>/baseline.v1` (`git archive`, so exactly the pinned commit, no `.git` link, bounded by
+the evaluator's own file/byte limits) and calls `register_trial` with the full roster, the plan's
+`trialDeadlineAt` as the trial cutoff, that baseline and every member's candidate root. Without this
+call the store has no trial, so every Worker `submit` and the closing `archive_summary` are refused
+`evaluator_trial_unknown` — the live failure in that issue. Registration is replayable, so a restart
+re-runs it against the recorded baseline copy (a copy whose content no longer hashes to the journal
+record is a named gap, not a second registration). A registration that cannot be made is one gap
+(`evaluator_registration_failed` with the refusal's code) and `evaluation` stays absent; the trial
+still runs.
+* **Each Run is bound when its controller reports it.** One trial may own several Runs (Board OFF is
+one Run per peer), so `bind_run(runId, members)` is recorded per wave from the controller's own
+observations. Members submit under their own Run; a member bound to another Run gets
+`evaluator_member_mismatch`. The same wave-start path puts the evaluator locators into the slot
+assignment, and the controller writes each member's binding document into that worktree's Git
+directory before dispatching it, so a Worker's `submit` (see [evaluator §2.0](evaluator.md)) never
+needs to be told its own id in a prompt. A binding the controller cannot write is recorded as an
+`evaluator_binding_unwritten` gap and does not abort the group.
+* **The cutoff is recorded where the scheduler actually stops admitting.** A trial-wide stop marker
+or the absolute deadline records a trial-scoped cutoff; a slot watchdog records a member-scoped one
+(that slot's members only, because the trial keeps admitting the others). The reason is the
+scheduler's own (`operator`, `trial_deadline`, `watchdog`), truncated to the store's 200-character
+vocabulary — a truncated record is better evidence than a refused one, because the stop already
+happened. A cutoff that cannot be recorded is `evaluator_cutoff_failed`, never silence.
+* **One bounded drain at quiescence.** Submissions are admitted by the Worker entry in another
+process, so the trusted side rebuilds the admission queue from the store (`recover`) and then
+`drain`s it, bounded by the plan's `evaluatorDrainMs`. A drain that exceeds that budget is
+`evaluator_drain_failed`; a plan that declares `0` gets `evaluator_drain_skipped` and queued
+submissions that are archived as `queued`, not as scores. Draining never extends research time, and
+an admission marked `running` when the scheduler restarted becomes `unknown` evidence
+(`evaluator_evaluation_unknown`), never a retry and never a zero. **Known limitation:** draining
+once at the end means a long trial fills each member's queue bound and then refuses more
+submissions (`evaluator_member_limit`); continuous draining is not implemented.
 * Provisioning ends with a bounded readiness wait. `git worktree add` creates the directory, but the
   runtime indexes worktrees asynchronously, so `terminal create --worktree path:<new>` issued too
   early is refused with `selector_not_found` (measured 40-200 s of index lag, issue #173). Each
@@ -230,9 +265,12 @@ reports `worker_done`; the scheduler then:
 3. **Usage** — `worker_usage_preserve.py` is called before release. The receipt is always
    `final: false`; an unconfigured or unsupported provider is `coverage: unknown`.
 4. **Capture** — final HEAD, binary diff, status and permitted untracked hashes per worktree; the
-   Board export (when enabled) bound to the snapshot the first page minted; the evaluator's
-   `archive_summary`. Each blocking step has a bounded wait (`capture_step_timeout`) so a slow
-   export cannot postpone the release request. The only writer of `captures/**` is this scheduler
+   Board export (when enabled) bound to the snapshot the first page minted. Each blocking step has a
+   bounded wait (`capture_step_timeout`) so a slow export cannot postpone the release request. The
+   evaluator's own bundle is captured **once, at the state level**
+   (`captures/evaluator-summary.json`), after the drain; a per-wave read (the previous shape) froze
+   the first wave's partial view, so a multi-wave trial archived an `evaluation` with none of the
+   later submissions in it. The only writer of `captures/**` is this scheduler
    process, holding the journal lock, in one thread: every capture write returns before `_release`
    and `_archive` run, and a capture that fails leaves the journal at `quiescent`/`captured` (never
    `released`), so an interrupted capture cannot be archived as if it were whole.
@@ -368,11 +406,21 @@ bridge), `peer_state_dir_invalid`, `peer_scheduler_exists`, `peer_journal_invali
 `start_grant_worker_limit`, `board_observer_required`), so a caller can distinguish a contract
 refusal from this layer's own.
 
+Gaps this layer records rather than refusing (they describe a trial that still ran):
+`evaluator_unconfigured` (a declared evaluator with no handle), `evaluator_registration_failed`
+(with the store's own code and, for a baseline copy, `stage: baseline`; a copy whose content no
+longer hashes to its record is `baseline_copy_changed`), `evaluator_run_unbound`,
+`evaluator_queue_overflow` (an admission recovered over a queue bound), `evaluator_cutoff_failed`,
+`evaluator_recover_failed`, `evaluator_drain_failed`, `evaluator_drain_skipped`,
+`evaluator_evaluation_unknown`, `evaluator_capture_failed`,
+`evaluator_worker_entry_unavailable` and `evaluator_binding_unwritten`
+(folded from the controller's own slot log).
+
 ## 11. Verification status
 
 | Layer | Status |
 | --- | --- |
-| D (deterministic, offline) | Implemented: `swarm/tests/core/test_peer_runner_plan.py`, `..._journal.py`, `..._native.py`, `..._provision.py`, `..._scheduler.py`, `..._controller.py`, `..._archive.py`, `..._docs.py`, and `..._overview.py` (D7 observation projections and the adapter registry). See the delivery report for the exact command, mode and job count. |
+| D (deterministic, offline) | Implemented: `swarm/tests/core/test_peer_runner_plan.py`, `..._journal.py`, `..._native.py`, `..._provision.py`, `..._scheduler.py`, `..._controller.py`, `..._archive.py`, `..._docs.py`, `..._overview.py` (D7 observation projections and the adapter registry), and `..._evaluator_wiring.py` (scheduler ↔ evaluator end-to-end). See the delivery report for the exact command, mode and job count. |
 | I (isolated native integration) | **NOT_RUN** in this delivery: no controller terminal, Run, dispatch, stop, release or retire was executed against a native runtime. The fake-native success in the D tests does not substitute. |
 | L (real Agent / real benchmark) | **NOT_RUN**: no model, Agent, benchmark or calibration was executed; separately authorized. |
 
@@ -405,6 +453,18 @@ no snapshot behind, and the published one is created through `write_new` with it
 the member projection publishes one honest row per member and a clean diff is `0`
 while an unreadable one is `null` with a gap; an evaluator projection is absent (not empty) when no
 handle is configured, and a Worker's self-reported claim never reaches it.
+
+For the evaluator wiring specifically (`test_peer_evaluator_wiring.py`, D level, real store and
+fixture harness): a trial that declares an evaluator registers it before any controller starts,
+records the pinned baseline copy in the journal, binds the Run its controller reports and archives a
+submission the Worker admitted through its own binding — scored by the harness from the submitted
+bytes, eligible, and with no raw harness text or process evidence in the Worker-facing projection; a
+trial that ends on a stop marker records the trial cutoff (reason from the marker) with no Run bound;
+a slot watchdog records a member-scoped cutoff and leaves the trial scope unset; a Board-OFF trial
+binds two Runs and archives both members' submissions; a scaffold that cannot be copied is one
+`evaluator_registration_failed` gap with the store never registered and `evaluation` absent; and a
+declared evaluator with no handle stays the older `evaluator_unconfigured` gap with no registration
+event.
 
 ## 12. Public boundary
 

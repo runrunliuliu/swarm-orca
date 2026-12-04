@@ -84,6 +84,8 @@ the execution host can answer:
 | the grant file exists and still hashes to its pin | `peer_plan_invalid` / `pin_changed` |
 | the archive root is configured | `peer_archive_unconfigured` |
 | the evaluator root/config are unset | `evaluation` absent + `evaluator_unconfigured` gap (the trial still runs) |
+| the pinned scaffold cannot be copied (bad `scaffoldSha`, over the evaluator's file/byte bounds, a symlink) or the store refuses registration | `evaluation` absent + `evaluator_registration_failed` gap with the store's own code (the trial still runs; a Worker `submit` then reports `evaluator_trial_unknown`) |
+| a Worker has no binding in its own worktree | its `submit` is `evaluator_binding_missing`; the trial's other members are unaffected |
 | the evaluator root/config are set but unreadable, or the config no longer matches the plan pin | `peer_input_unreadable`, or `peer_plan_invalid` / `config_changed`; no trial starts |
 | `runtime.cli` resolves and the control plane answers | native refusal through the `peer_*` codes |
 | a clean worktree can be provisioned from the pinned scaffold, and the runtime resolves its terminal selector | `peer_worktree_conflict`, `peer_worktree_dirty`, `peer_worktree_not_ready`, `peer_provision_*` |

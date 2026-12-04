@@ -6,9 +6,11 @@ Three facts are kept apart on purpose:
 * a Board export taken after cutoff and quiescence is final material, while a live one is interim;
 * a step that could not finish in its bound records a gap and does not quietly become success.
 
-Every bounded call here (git, Board export, evaluator summary) runs behind `call_bounded`: a slow
-export or a wedged git process must not postpone the stop/release request. A timed-out call leaves
-its gap in the capture manifest and the Runner keeps going.
+Every bounded call here (git and Board export) runs behind `call_bounded`: a slow export or a
+wedged git process must not postpone the stop/release request. A timed-out call leaves its gap in
+the capture manifest and the Runner keeps going. The evaluator's own bundle is bounded by the call
+that takes it (`scheduler._capture_evaluator`), because it is one trial-level read rather than a
+per-wave one.
 """
 
 import json
@@ -150,13 +152,6 @@ def board_export(native, run_id, *, timeout=DEFAULT_TIMEOUT, page_limit=200, max
     return {"pages": pages, "gaps": gaps,
             "snapshot": (pages["posts"][0].get("snapshot") if pages["posts"] else None),
             "final": True}
-
-
-def evaluator_summary(evaluator, trial_id, *, timeout=DEFAULT_TIMEOUT):
-    """Freeze/return the evaluator's own evidence bundle; never derive scores from terminal text."""
-    if evaluator is None:
-        return None, None
-    return call_bounded(lambda: evaluator.archive_summary(trial_id=trial_id), timeout)
 
 
 def refuse_outside(path, root, *, code="peer_capture_invalid"):

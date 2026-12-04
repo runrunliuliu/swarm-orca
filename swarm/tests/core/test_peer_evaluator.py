@@ -251,6 +251,33 @@ class EvaluatorTest(unittest.TestCase):
             evaluator, "member-b", "request-b1"))
         self.assertEqual(second_member.code, "evaluator_queue_full")
 
+    def test_the_admission_bound_is_persistent_across_clients(self):
+        # A Worker entry is a fresh process per submission, so the bound must be read from the
+        # stored states: a second client on the same store still sees the first admission.
+        evaluator = self.build(
+            name="store-persistent",
+            queue={"maxOutstandingPerMember": 1, "maxQueueDepth": 4})
+        self.submit(evaluator, "member-a", "request-a1")
+        second = Evaluator(self.root / "store-persistent", config=evaluator.config,
+                           adapter=evaluator.adapter, clock=self.clock)
+        limit = self.refusal(lambda: self.submit(second, "member-a", "request-a2"))
+        self.assertEqual(limit.code, "evaluator_member_limit")
+
+    def test_recover_reports_over_bound_admissions_as_already(self):
+        # Stored submissions can outnumber a later, narrower bound (a plan/config change). They must
+        # be surfaced as `already`, never silently dropped, so the drain can record the reason.
+        wide = self.build(name="store-overflow",
+                          queue={"maxOutstandingPerMember": 4, "maxQueueDepth": 8})
+        self.submit(wide, "member-a", "request-a1")
+        self.submit(wide, "member-a", "request-a2")
+        narrow = Evaluator(self.root / "store-overflow",
+                           config=self.config(queue={"maxOutstandingPerMember": 1,
+                                                     "maxQueueDepth": 8}),
+                           adapter=wide.adapter, clock=self.clock)
+        recovered = narrow.recover()
+        self.assertEqual(len(recovered["requeued"]), 1)
+        self.assertEqual(len(recovered["already"]), 1)
+
     def test_round_robin_is_stable_and_does_not_starve(self):
         queue = FairQueue(max_queue_depth=8, max_outstanding_per_member=4)
         for member, token in (("a", "a1"), ("a", "a2"), ("a", "a3"),
@@ -584,6 +611,113 @@ class EvaluatorTest(unittest.TestCase):
             Evaluator(store, config=config,
                       adapter=MlsBenchAdapter(config["adapterConfig"]), clock=self.clock)
         self.assertEqual(caught.exception.code, "evaluator_config_invalid")
+
+
+    # -- run bindings (one trial, one Run per group) ---------------------------------------
+
+    def trial_without_run(self, name="store-bindings"):
+        store = self.root / name
+        store.mkdir(mode=0o700)
+        config = self.config()
+        evaluator = Evaluator(store, config=config,
+                              adapter=MlsBenchAdapter(config["adapterConfig"]), clock=self.clock)
+        evaluator.register_trial(
+            trial_id=self.trial, members=list(self.members),
+            cutoff_at=stamp(self.now[0] + 3600), baseline_root=str(self.baseline),
+            candidate_roots={member: str(self.worktrees[member]) for member in self.members})
+        return evaluator
+
+    def test_a_trial_registered_before_its_runs_binds_each_run_once(self):
+        evaluator = self.trial_without_run()
+        trial = evaluator.trial_public(evaluator._trial())
+        self.assertIsNone(trial["runId"])
+        self.assertEqual(trial["runs"], {})
+        # No Run bound yet: a submit cannot name a membership that does not exist.
+        self.write_worktree("member-a")
+        self.assertEqual(self.refusal(lambda: evaluator.submit(
+            self.request("member-a", "request-1"))).code, "evaluator_member_mismatch")
+
+        first = evaluator.bind_run(trial_id=self.trial, run_id="run-1", members=["member-a"])
+        self.assertFalse(first["replayed"])
+        replay = evaluator.bind_run(trial_id=self.trial, run_id="run-1", members=["member-a"])
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(self.refusal(lambda: evaluator.bind_run(
+            trial_id=self.trial, run_id="run-1", members=["member-b"])).code,
+            "evaluator_trial_conflict")
+        self.assertEqual(self.refusal(lambda: evaluator.bind_run(
+            trial_id=self.trial, run_id="run-2", members=["member-a"])).code,
+            "evaluator_trial_conflict")
+        self.assertEqual(self.refusal(lambda: evaluator.bind_run(
+            trial_id=self.trial, run_id="run-3", members=["member-x"])).code,
+            "evaluator_trial_invalid")
+
+        evaluator.bind_run(trial_id=self.trial, run_id="run-2", members=["member-b"])
+        self.submit(evaluator, "member-a", "request-a")
+        wrong_run = self.request("member-a", "request-b")
+        wrong_run["runId"] = "run-2"
+        self.assertEqual(self.refusal(lambda: evaluator.submit(wrong_run)).code,
+                         "evaluator_member_mismatch")
+        second = self.request("member-b", "request-b")
+        second["runId"] = "run-2"
+        self.write_worktree("member-b")
+        evaluator.submit(second)
+
+        trial = evaluator.trial_public(evaluator._trial())
+        self.assertEqual(trial["runs"], {"run-1": ["member-a"], "run-2": ["member-b"]})
+        summary = evaluator.archive_summary(trial_id=self.trial)
+        self.assertEqual(summary["runs"], {"run-1": ["member-a"], "run-2": ["member-b"]})
+        self.assertEqual(sorted(row["memberId"] for row in summary["submissions"]),
+                         ["member-a", "member-b"])
+
+    def test_a_member_cutoff_resolves_the_bound_run(self):
+        evaluator = self.trial_without_run(name="store-cutoff")
+        evaluator.bind_run(trial_id=self.trial, run_id="run-1", members=["member-a"])
+        evaluator.bind_run(trial_id=self.trial, run_id="run-2", members=["member-b"])
+        recorded = evaluator.cutoff(trial_id=self.trial, reason="member done",
+                                    member_id="member-b")
+        self.assertEqual(recorded["scope"], "member")
+        self.write_worktree("member-b")
+        request = self.request("member-b", "request-b")
+        request["runId"] = "run-2"
+        self.assertEqual(self.refusal(lambda: evaluator.submit(request)).code,
+                         "evaluator_cutoff_reached")
+        self.assertEqual(self.refusal(lambda: evaluator.cutoff(
+            trial_id=self.trial, reason="unknown", member_id="member-c")).code,
+            "evaluator_member_mismatch")
+
+    def test_a_store_written_before_bindings_existed_reads_its_registered_run(self):
+        evaluator = self.build(name="store-legacy")
+        (evaluator.root / "bindings.json").unlink()
+        self.submit(evaluator, "member-a", "request-a")
+        status = evaluator.status(trial_id=self.trial, run_id=self.run, member_id="member-a")
+        self.assertEqual(len(status["submissions"]), 1)
+
+    def test_a_client_with_a_different_config_cannot_admit_a_candidate(self):
+        evaluator = self.build(name="store-config")
+        other = self.config()
+        other["queue"] = {"maxOutstandingPerMember": 2, "maxQueueDepth": 8}
+        client = Evaluator(evaluator.root, config=other,
+                           adapter=MlsBenchAdapter(other["adapterConfig"]), clock=self.clock)
+        self.write_worktree("member-a")
+        self.assertEqual(self.refusal(lambda: client.submit(
+            self.request("member-a", "request-1"))).code, "evaluator_config_mismatch")
+
+    def test_evaluation_rechecks_the_edit_surface_from_the_stored_bytes(self):
+        evaluator = self.build(name="store-surface")
+        # Admitted under the trial's own rules...
+        admitted = self.submit(evaluator, "member-a", "request-1")
+        self.assertEqual(admitted["state"], "queued")
+        # ...and evaluated by a store handle whose surface is narrower: the stored bytes are judged
+        # against the surface of the process that scores them, not trusted from admission.
+        narrow = self.config()
+        narrow["adapterConfig"]["editSurface"] = {"allowedLineRanges": {"src/kernel.py": [[1, 1]]},
+                                                  "allowedNewFiles": []}
+        strict = Evaluator(evaluator.root, config=narrow,
+                           adapter=MlsBenchAdapter(narrow["adapterConfig"]), clock=self.clock)
+        strict.recover()
+        result = strict.drain()["processed"][0]
+        self.assertEqual(result["outcome"], "error")
+        self.assertEqual(result["reason"], "evaluator_edit_outside_surface")
 
 
 if __name__ == "__main__":
