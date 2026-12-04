@@ -803,11 +803,40 @@ class Scheduler:
             gaps=gaps,
             selection={"direction": self.plan["selection"]["direction"],
                        "tieBreak": list(self.plan["selection"]["tieBreak"])},
+            termination=self._termination(journal),
             # The summary is captured *into* the archive, so it cannot contain the archive's own
             # verdict without a second write that would change the captured bytes. The verdict is
             # the journal's `archived` record and the delivery index entry.
             archive={"state": "pending",
                      "note": "archive verdict is in the trial journal and the archive index"})
+
+    def _termination(self, journal):
+        """How each slot ended, and the trial's rollup, taken from the controllers' own logs.
+
+        `completed` means every planned member reported `worker_done` before its allowance;
+        `cutoff` means a member deadline/watchdog ended the Run; a whole-trial stop keeps its own
+        reason. A multi-Run trial can differ per slot, so the rollup says `mixed` instead of
+        picking one Run's answer for all of them.
+        """
+        started = self._started_slots(journal)
+        slots = {}
+        for slot in self._slots(journal):
+            if started.get(slot["slotId"]) in (None, "skipped"):
+                continue
+            observation = self.supervisor.observe(slot["slotId"]) or {}
+            slots[slot["slotId"]] = observation.get("termination") or "unknown"
+        values = list(slots.values())
+        if not values or all(value == "unknown" for value in values):
+            reason = "unknown"
+        elif all(value == "completed" for value in values):
+            reason = "completed"
+        elif all(value == "cutoff" for value in values):
+            reason = "cutoff"
+        elif len(set(values)) == 1:
+            reason = values[0]
+        else:
+            reason = "mixed"
+        return {"reason": reason, "slots": slots}
 
     def _journal_gaps(self, records):
         gaps = []

@@ -16,6 +16,12 @@ gone records `awaiting_release` and exits after a bounded wait, leaving the audi
 Assignment: the scheduler writes `<stateDir>/slots/<slotId>.json` before it creates the terminal,
 because the frozen controller CLI takes a **program path**, not arguments. The wrapper script the
 scheduler writes embeds this slot id.
+
+The controller also consumes its Run's FIFO lifecycle inbox (`check` + `ack`, M0 §3). A settled
+`worker_done` is evidence a member is terminal, so when every planned member has reported one the
+Run is finished before the per-member allowance: the same stop → quiescence → usage-before-release
+→ retire path runs, but the journal names the reason `completed` instead of `cutoff`. Idle output
+is still not completion, and a partial set of reports never ends the Run early.
 """
 
 import json
@@ -38,6 +44,26 @@ _SETTLED_STOP = ("stopped", "succeeded", "failed")
 _RELEASED = ("released", "already_released")
 _STOP_PENDING = ("running", "starting", "queued", "dispatched", "pending")
 
+# Lifecycle messages a deterministic controller cannot act on. They are still consumed (the FIFO
+# would otherwise block the completions behind them) but recorded as a gap, never as silence.
+# `status` and `heartbeat` are routine and only appear in the delivery record.
+_UNHANDLED_TYPES = frozenset({"question", "escalation", "decision_gate", "handoff",
+                              "dispatch", "merge_ready"})
+
+
+def message_payload(message):
+    """The structured payload of one mailbox row, or `{}` when it is absent or not an object."""
+    raw = message.get("payload") if isinstance(message, dict) else None
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            return {}
+        return value if isinstance(value, dict) else {}
+    return {}
+
 
 class ControllerOwnerLost(Refusal):
     """The controller can no longer prove the identity its owner actions require."""
@@ -46,6 +72,8 @@ class ControllerOwnerLost(Refusal):
 def fold(records):
     """Fold a slot log into the facts the scheduler needs, in file order."""
     facts = {"runId": None, "generation": None, "members": {}, "cutoff": {},
+             "cutoffReasons": {}, "completed": {}, "messages": {}, "deliveries": {},
+             "termination": None,
              "usage": {}, "released": {}, "unknown": [], "failed": [], "phase": "prepared",
              "retired": False, "board": {}, "gaps": []}
     for record in records:
@@ -88,6 +116,41 @@ def fold(records):
         elif event == "cutoff":
             key = member or "*"
             facts["cutoff"].setdefault(key, record.get("observedAt"))
+            if details.get("reason"):
+                facts["cutoffReasons"].setdefault(key, details["reason"])
+        elif event == "mailbox_delivery":
+            # One record per consumed FIFO batch; the message ids let a replayed, unacknowledged
+            # batch be recognised instead of journalled twice.
+            if details.get("deliveryId"):
+                facts["deliveries"].setdefault(details["deliveryId"],
+                                               record.get("observedAt"))
+            for row in details.get("messages") or []:
+                if isinstance(row, dict) and row.get("id"):
+                    facts["messages"].setdefault(row["id"], row.get("type"))
+        elif event == "worker_done" and member:
+            # A report, not inferred idleness: it names the exact Dispatch the worker settled.
+            facts["completed"][member] = {
+                "dispatchId": details.get("dispatchId"), "taskId": details.get("taskId"),
+                "outcome": details.get("outcome"), "messageId": details.get("messageId"),
+                "observedAt": record.get("observedAt"),
+            }
+        elif event == "worker_done_unattributed":
+            facts["gaps"].append({"code": "worker_done_unattributed",
+                                  "dispatchId": details.get("dispatchId"),
+                                  "messageId": details.get("messageId")})
+        elif event == "mailbox_unhandled":
+            facts["gaps"].append({"code": "peer_mailbox_message_unhandled",
+                                  "memberId": member,
+                                  "messageType": details.get("messageType"),
+                                  "messageId": details.get("messageId")})
+        elif event == "mailbox_check_failed":
+            facts["mailboxError"] = details.get("code")
+            facts["gaps"].append({"code": "completion_unobserved",
+                                  "codeDetail": details.get("code")})
+        elif event == "mailbox_check_recovered":
+            facts["mailboxError"] = None
+        elif event == "run_termination":
+            facts["termination"] = details.get("reason")
         elif event == "worker_stopped" and member:
             facts["members"].setdefault(member, {})["state"] = "stopped"
             facts["members"][member]["stopSettled"] = bool(details.get("settled"))
@@ -400,20 +463,31 @@ class Controller:
             stop = self._stop_requested()
             intents = self._pending_intents()
             release = any(record.get("intent") == "release" for record in intents)
+            # Read the Run's lifecycle inbox before deciding anything from the clock. A settled
+            # `worker_done` is evidence a member is terminal; an elapsed allowance is not.
+            self._consume_mail(run)
+            facts = self.facts()
             now = self._clock()
             for member in self.assignment["members"]:
                 member_id = member["memberId"]
                 state = facts["members"].get(member_id, {})
                 if member_id in facts["cutoff"] or state.get("state") != "started":
                     continue
-                intent = next((record for record in intents
-                               if record.get("intent") == "cutoff"
-                               and record.get("memberId") in (None, member_id)), None)
-                cutoff_at = self._member_cutoff(member_id)
-                if stop is None and intent is None and (cutoff_at is None or now < cutoff_at):
-                    continue
-                reason = (intent or {}).get("reason") or (stop or {}).get("reason") \
-                    or "deadline"
+                completion = facts["completed"].get(member_id)
+                if completion is not None:
+                    # The worker reported before its allowance ended: this member's stop is a
+                    # finished turn, not a truncated one, whatever the other members are doing.
+                    reason = "completed"
+                else:
+                    intent = next((record for record in intents
+                                   if record.get("intent") == "cutoff"
+                                   and record.get("memberId") in (None, member_id)), None)
+                    cutoff_at = self._member_cutoff(member_id)
+                    if stop is None and intent is None \
+                            and (cutoff_at is None or now < cutoff_at):
+                        continue
+                    reason = (intent or {}).get("reason") or (stop or {}).get("reason") \
+                        or "deadline"
                 fence = None
                 if board:
                     # Revoke before waiting for quiescence: the fence must not depend on settlement.
@@ -424,12 +498,20 @@ class Controller:
                         fence = {"error": refusal.code}
                         self._record("board_fence_failed", memberId=member_id,
                                      code=refusal.code)
-                self._record("cutoff", memberId=member_id, reason=reason, fence=fence)
+                if completion is not None:
+                    self._record("completion", memberId=member_id, reason=reason,
+                                 outcome=completion.get("outcome"),
+                                 dispatchId=completion.get("dispatchId"), fence=fence)
+                else:
+                    self._record("cutoff", memberId=member_id, reason=reason, fence=fence)
                 self._stop_member(member_id, state["dispatchId"], reason)
             facts = self.facts()
             if not self._all_finished():
                 self._sleep(self._poll_seconds())
                 continue
+            termination = facts.get("termination") or self._termination_reason(facts)
+            if not facts.get("termination"):
+                self._record("run_termination", reason=termination)
             if stop is not None and board and not facts.get("boardClosed"):
                 # The whole-Run fence: one close at trial stop, after every member was revoked.
                 self._close_board(run["runId"])
@@ -437,9 +519,127 @@ class Controller:
                 self._release(grant, run)
                 return
             if not facts.get("quiescentRecorded"):
-                self._record("quiescent", phase="awaiting_release")
+                self._record("quiescent", phase="awaiting_release", reason=termination)
             self._await_release(grant, run)
             return
+
+    # -- completion consumption ------------------------------------------------------------
+
+    def _consume_mail(self, run):
+        """Drain the Run's FIFO lifecycle inbox once, journaling what each delivery carried.
+
+        The Run owner is the only party that may consume this mailbox (M0 §3 consume/ACK).
+        `check` without `--wait` hands over the outstanding batch; the next call carries
+        `--ack <deliveryId>`, so a crash before that call replays the batch instead of losing it.
+        An unreadable mailbox is recorded once and never ends the Run: the per-member cutoff
+        stays enforced without it.
+        """
+        ack = None
+        seen = set(self.facts().get("messages") or {})
+        while True:
+            try:
+                receipt = self.native.check_run(run["runId"], ack=ack)
+            except NativeOutcomeUnknown as unknown:
+                self._note_mailbox_failure(unknown.code)
+                return
+            except Refusal as refusal:
+                if refusal.code in OWNER_LOSS_CODES:
+                    raise ControllerOwnerLost(refusal.code, **refusal.details)
+                self._note_mailbox_failure(refusal.code)
+                return
+            if not isinstance(receipt, dict):
+                self._note_mailbox_failure("unexpected_receipt")
+                return
+            self._note_mailbox_recovery()
+            delivery = receipt.get("deliveryId")
+            messages = [message for message in (receipt.get("messages") or [])
+                        if isinstance(message, dict)]
+            if messages:
+                if not delivery:
+                    # Messages without a delivery id cannot be acknowledged; journal the shape
+                    # instead of claiming a consumption that never advanced the FIFO.
+                    self._record("mailbox_delivery", deliveryId=None, unacknowledgeable=True,
+                                 messages=[{"id": message.get("id"),
+                                            "type": message.get("type")}
+                                           for message in messages])
+                    return
+                if delivery != ack and delivery not in self.facts()["deliveries"]:
+                    # Journal the rows before the delivery record: the delivery record is the
+                    # dedupe key, so writing it first would make this same batch look replayed.
+                    for message in messages:
+                        self._record_message(message, seen)
+                    self._record("mailbox_delivery", deliveryId=delivery,
+                                 messages=[{"id": message.get("id"),
+                                            "type": message.get("type")}
+                                           for message in messages])
+            if not delivery or delivery == ack:
+                # Nothing outstanding, or a server that replayed an already-acknowledged batch
+                # without answering the ack: stop rather than spin on the same rows.
+                return
+            ack = delivery
+
+    def _note_mailbox_failure(self, code):
+        if self.facts().get("mailboxError") == code:
+            return
+        self._record("mailbox_check_failed", code=code)
+
+    def _note_mailbox_recovery(self):
+        if self.facts().get("mailboxError"):
+            self._record("mailbox_check_recovered")
+
+    def _record_message(self, message, seen):
+        message_id = message.get("id")
+        if message_id and message_id in seen:
+            # At-least-once delivery: an unacknowledged batch replays, so journalling is keyed on
+            # the message id rather than on how many times the batch was handed over.
+            return
+        if message_id:
+            seen.add(message_id)
+        payload = message_payload(message)
+        if message.get("type") != "worker_done":
+            if message.get("type") in _UNHANDLED_TYPES:
+                self._record("mailbox_unhandled", messageId=message_id,
+                             messageType=message.get("type"))
+            return
+        member_id = self._member_for_completion(payload)
+        if member_id is None:
+            self._record("worker_done_unattributed", messageId=message_id,
+                         dispatchId=payload.get("dispatchId"),
+                         taskId=payload.get("taskId"))
+            return
+        self._record("worker_done", memberId=member_id, messageId=message_id,
+                     dispatchId=payload.get("dispatchId"), taskId=payload.get("taskId"),
+                     outcome=payload.get("outcome"))
+
+    def _member_for_completion(self, payload):
+        facts = self.facts()
+        dispatch = payload.get("dispatchId")
+        task = payload.get("taskId")
+        for member in self.assignment["members"]:
+            state = facts["members"].get(member["memberId"]) or {}
+            if dispatch and state.get("dispatchId") == dispatch:
+                return member["memberId"]
+            if not dispatch and task and state.get("taskId") == task:
+                return member["memberId"]
+        return None
+
+    def _termination_reason(self, facts):
+        """Why this Run ended: every member reported done, or the allowance/cutoff did.
+
+        A Run is `completed` only when every planned member has a `worker_done`; one member's
+        early report never speaks for the rest. Per-member deadlines and watchdog requests are
+        the `cutoff` class; any other stop reason keeps its own name.
+        """
+        planned = [member["memberId"] for member in self.assignment["members"]]
+        if planned and all(member_id in facts["completed"] for member_id in planned):
+            return "completed"
+        reasons = sorted({reason for reason in facts.get("cutoffReasons", {}).values()
+                          if reason})
+        if not reasons:
+            return "unknown"
+        if set(reasons) <= {"deadline", "trial_deadline", "watchdog"}:
+            return "cutoff"
+        return reasons[0] if len(reasons) == 1 else "mixed"
 
     def _all_finished(self):
         """No member is still running *and* every member has a recorded outcome.
@@ -526,13 +726,14 @@ class Controller:
                              dispatchId=dispatch_id, reason=state_name,
                              detail=receipt.get("reason") or receipt.get("lastError"))
         facts = self.facts()
+        termination = facts.get("termination") or self._termination_reason(facts)
         unresolved = [member["memberId"] for member in self.assignment["members"]
                       if member["memberId"] not in facts["released"]
                       and member["memberId"] not in facts["failed"]]
         if unresolved:
             self._record("run_retire_blocked", reason="unreleased_members",
                          members=unresolved)
-            return self._record("quiescent", phase="unresolved")
+            return self._record("quiescent", phase="unresolved", reason=termination)
         generation = facts.get("generation")
         if generation is None:
             shown = self.native.run_show(run["runId"])
@@ -548,9 +749,9 @@ class Controller:
                                           decision="peer-trial-released")
         except (NativeOutcomeUnknown, Refusal) as error:
             self._record("run_retire_blocked", reason=getattr(error, "code", "error"))
-            return self._record("quiescent", phase="unresolved")
+            return self._record("quiescent", phase="unresolved", reason=termination)
         self._record("run_retired", runId=run["runId"], generation=generation)
-        self._record("quiescent", phase="released")
+        self._record("quiescent", phase="released", reason=termination)
 
     def _close_board(self, run_id):
         """The whole-Run Board fence. Idempotent on the server: a repeat answers `changed: false`.
@@ -572,6 +773,7 @@ class Controller:
         self._record("controller_final", phase=phase)
         return {"slotId": self.assignment["slotId"], "phase": phase,
                 "runId": facts.get("runId"), "members": facts["members"],
+                "completed": facts["completed"], "termination": facts.get("termination"),
                 "released": facts["released"], "retired": facts["retired"],
                 "gaps": facts["gaps"]}
 

@@ -55,6 +55,10 @@ class FakeNative:
         self.retire_refusal = None
         self.close_refusal = None
         self.closed_runs = set()
+        self.mail = []
+        self.check_calls = []
+        self.acked = []
+        self.check_failure = None
 
     def grant_show(self, grant):
         return {"state": {"valid": True},
@@ -92,6 +96,21 @@ class FakeNative:
             return dict(self.stop_receipt)
         return {"dispatchId": dispatch, "state": "stopped", "alreadySettled": False,
                 "processAction": "closed_agent_terminal"}
+
+    def check_run(self, run, *, ack=None):
+        """One scripted FIFO delivery at a time; `ack` drops the batch it names."""
+        self.check_calls.append((run, ack))
+        if self.check_failure is not None:
+            raise self.check_failure
+        if ack:
+            self.acked.append(ack)
+            self.mail = [row for row in self.mail if row["deliveryId"] != ack]
+        if not self.mail:
+            return {"runId": run, "deliveryId": None, "messages": [], "count": 0}
+        delivery = self.mail[0]
+        return {"runId": run, "deliveryId": delivery["deliveryId"],
+                "messages": [dict(message) for message in delivery["messages"]],
+                "count": len(delivery["messages"])}
 
     def worker_release(self, dispatch):
         if self.release_refusal is not None:
@@ -205,6 +224,26 @@ class ControllerTest(unittest.TestCase):
 
     def release_intent(self):
         AppendLog(self.slot_dir / "intents.jsonl").append({"intent": "release"})
+
+    def deliver(self, native, *messages, delivery_id="del-1"):
+        native.mail.append({"deliveryId": delivery_id, "messages": list(messages)})
+
+    @staticmethod
+    def worker_done(member_id, *, outcome="succeeded", dispatch=None, message_id=None):
+        return {"id": message_id or ("msg-" + member_id), "type": "worker_done",
+                "from_handle": "handle-" + member_id,
+                "payload": json.dumps({"dispatchId": dispatch or ("d-" + member_id),
+                                       "taskId": "t-" + member_id,
+                                       "outcome": outcome})}
+
+    def events(self):
+        return [record["event"] for record in
+                AppendLog(self.slot_dir / "controller.jsonl").read()]
+
+    def termination(self):
+        records = AppendLog(self.slot_dir / "controller.jsonl").read()
+        return [record["details"].get("reason") for record in records
+                if record["event"] == "run_termination"]
 
     def test_happy_path_creates_one_run_dispatches_and_retires(self):
         native = FakeNative(board=True)
@@ -368,6 +407,138 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(result["phase"], "unresolved")
         self.assertIn("run_retire_blocked", [record["event"] for record in
                                              AppendLog(self.slot_dir / "controller.jsonl").read()])
+
+    def test_all_workers_reporting_done_end_the_run_before_the_allowance(self):
+        # #162: the group used to idle until each member's per-worker allowance elapsed even when
+        # every Worker had already reported worker_done. The allowance here is ten minutes, so the
+        # clock proves the Run ended without spending it.
+        native = FakeNative(board=True)
+        controller = self.controller(self.build(board=True, per_worker_ms=600_000), native)
+        self.deliver(native, self.worker_done("peer-00"), self.worker_done("peer-01"))
+        self.release_intent()
+        result = controller.run()
+        self.assertEqual(result["phase"], "released")
+        self.assertEqual(native.acked, ["del-1"])
+        events = self.events()
+        self.assertEqual(events.count("completion"), 2)
+        self.assertNotIn("cutoff", events)
+        self.assertEqual(self.termination(), ["completed"])
+        self.assertEqual(native.retires, [("run-1", 1)])
+        self.assertEqual(native.closes, ["run-1"])
+        self.assertEqual(len(native.revokes), 2)
+        self.assertEqual(self.clock.now, datetime(2026, 1, 1, tzinfo=timezone.utc))
+
+    def test_one_report_does_not_end_a_group_that_still_has_a_running_peer(self):
+        native = FakeNative(board=True)
+        controller = self.controller(self.build(board=True, per_worker_ms=2000), native)
+        self.deliver(native, self.worker_done("peer-00"))
+        self.release_intent()
+        result = controller.run()
+        events = self.events()
+        self.assertEqual(events.count("completion"), 1)
+        self.assertEqual(events.count("cutoff"), 1)
+        # A partial set of reports is not the Run's answer: the member that never reported was
+        # still cut off by its own allowance, so the trial's reason is `cutoff`, not `completed`.
+        self.assertEqual(self.termination(), ["cutoff"])
+        self.assertEqual(len(native.releases), 2)
+        self.assertEqual(result["phase"], "released")
+        self.assertGreaterEqual(self.clock.now, datetime(2026, 1, 1, 0, 0, 2,
+                                                          tzinfo=timezone.utc))
+
+    def test_a_report_arriving_at_the_cutoff_boundary_is_a_completion(self):
+        # The inbox is read before the clock decides: a worker_done that lands in the same poll as
+        # the elapsed allowance must not be recorded as a truncated member.
+        class LateMail(FakeNative):
+            def __init__(self):
+                super().__init__(board=False, members=1)
+                self.calls = 0
+
+            def check_run(self, run, *, ack=None):
+                self.calls += 1
+                if self.calls >= 2 and not self.mail:
+                    self.mail.append({"deliveryId": "del-1", "messages": [
+                        ControllerTest.worker_done("peer-00")]})
+                return super().check_run(run, ack=ack)
+
+        native = LateMail()
+        controller = self.controller(
+            self.build(board=False, members=1, per_worker_ms=1000), native)
+        self.release_intent()
+        result = controller.run()
+        events = self.events()
+        self.assertEqual(events.count("completion"), 1)
+        self.assertNotIn("cutoff", events)
+        self.assertEqual(self.termination(), ["completed"])
+        self.assertEqual(result["phase"], "released")
+        self.assertEqual(self.clock.now, datetime(2026, 1, 1, 0, 0, 1,
+                                                  tzinfo=timezone.utc))
+
+    def test_a_worker_done_for_another_dispatch_is_a_gap_not_a_completion(self):
+        native = FakeNative(board=False, members=1)
+        controller = self.controller(
+            self.build(board=False, members=1, per_worker_ms=1000), native)
+        self.deliver(native, self.worker_done("peer-00", dispatch="d-other"))
+        self.release_intent()
+        result = controller.run()
+        events = self.events()
+        self.assertEqual(events.count("completion"), 0)
+        self.assertEqual(events.count("cutoff"), 1)
+        self.assertEqual(self.termination(), ["cutoff"])
+        self.assertIn("worker_done_unattributed", [gap["code"] for gap in result["gaps"]])
+
+    def test_an_unreadable_inbox_keeps_enforcing_the_cutoff_and_is_recorded_once(self):
+        from peer_swarm.native import NativeRefusal
+
+        native = FakeNative(board=False, members=1)
+        native.check_failure = NativeRefusal("orchestration_unavailable")
+        controller = self.controller(
+            self.build(board=False, members=1, per_worker_ms=1000), native)
+        self.release_intent()
+        result = controller.run()
+        events = self.events()
+        self.assertEqual(events.count("cutoff"), 1)
+        self.assertEqual(events.count("mailbox_check_failed"), 1)
+        self.assertEqual(self.termination(), ["cutoff"])
+        self.assertIn("completion_unobserved", [gap["code"] for gap in result["gaps"]])
+
+    def test_a_question_in_the_fifo_is_acked_and_reported_as_unhandled(self):
+        # The controller is the Run's only consumer, so the FIFO must advance; a message it cannot
+        # answer is a recorded gap, never silence and never a completion.
+        native = FakeNative(board=False, members=1)
+        question = {"id": "msg-q", "type": "question", "from_handle": "handle-peer-00",
+                    "payload": json.dumps({"dispatchId": "d-peer-00", "taskId": "t-peer-00"})}
+        self.deliver(native, question, self.worker_done("peer-00"))
+        self.release_intent()
+        controller = self.controller(
+            self.build(board=False, members=1, per_worker_ms=600_000), native)
+        result = controller.run()
+        self.assertEqual(native.acked, ["del-1"])
+        self.assertIn("peer_mailbox_message_unhandled",
+                      [gap["code"] for gap in result["gaps"]])
+        self.assertEqual(self.termination(), ["completed"])
+
+    def test_a_trial_deadline_intent_is_classified_as_cutoff(self):
+        # The scheduler/guardian name the whole-trial deadline `trial_deadline`; it belongs to the
+        # cut-off class, not to a third experimental outcome.
+        native = FakeNative(board=False, members=1)
+        controller = self.controller(
+            self.build(board=False, members=1, per_worker_ms=600_000), native)
+        AppendLog(self.slot_dir / "intents.jsonl").append(
+            {"intent": "cutoff", "reason": "trial_deadline"})
+        self.release_intent()
+        controller.run()
+        self.assertEqual(self.termination(), ["cutoff"])
+
+    def test_fold_maps_a_reported_completion_and_the_run_termination(self):
+        facts = fold([
+            {"event": "worker_done", "details": {"memberId": "peer-00",
+                                                  "dispatchId": "d-peer-00",
+                                                  "outcome": "succeeded",
+                                                  "messageId": "m-1"}},
+            {"event": "run_termination", "details": {"reason": "completed"}},
+        ])
+        self.assertEqual(facts["completed"]["peer-00"]["outcome"], "succeeded")
+        self.assertEqual(facts["termination"], "completed")
 
     def test_fold_maps_an_early_controller_failure_to_a_terminal_phase(self):
         # Without this the scheduler never sees a terminal phase, never tears the slot down, and the

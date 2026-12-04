@@ -122,6 +122,18 @@ class NativeClient:
     def worker_list(self, run):
         return self.call(["orchestration", "worker-list", "--run", run])
 
+    def check_run(self, run, *, ack=None):
+        """One non-waiting read of the Run's FIFO delivery, acknowledging the prior batch.
+
+        No `--types`: without `--wait` a type filter does not narrow a consuming check, and the
+        returned Delivery is always the whole FIFO batch. The CLI resolves the caller from this
+        controller terminal's own identity, which is the Run-owner proof the read requires.
+        """
+        argv = ["orchestration", "check", "--run", run]
+        if ack:
+            argv += ["--ack", ack]
+        return self.call(argv)
+
     def board_inspect(self, run):
         return self.call(["orchestration", "board-inspect", "--run", run])
 
