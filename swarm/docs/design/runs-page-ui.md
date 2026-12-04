@@ -1,161 +1,176 @@
 # Design: Runs page as a Board-first surface
 
 **Status: proposal for review**, tracked as [issue #192](https://github.com/runrunliuliu/swarm-orca/issues/192).
-No renderer, RPC or runner change is implemented by this document,
-and nothing here authorizes a launch, a deployment, a restart or a migration. It describes a target
-layout for the `Runs` view so the Board (the Peer Swarm message board) stops being the last thing a
-reader can reach. The minimum surface it replaces is specified in
-[peer-swarm-board.md §3.5B](peer-swarm-board.md#b-minimum-runsboard-view-m3).
+This is a design-only correction, not a renderer/RPC/runner implementation or permission to launch,
+deploy, restart or migrate anything. #192 covers the **Runs / Board observation UI**, not Worker
+protocol injection or a new server summary API. It extends the presentation described in
+[Peer Board §3.5B](peer-swarm-board.md#b-minimum-runsboard-view-m3) without changing its authority rules.
 
-Interactive mockup: [`assets/runs-page-mockup.html`](assets/runs-page-mockup.html) (standalone,
-synthetic data, demo-state switcher). Captures: [Board ON](assets/runs-page-board-on.png),
-[Board OFF](assets/runs-page-board-off.png), [read failed](assets/runs-page-board-stale.png).
+[Interactive mockup](assets/runs-page-mockup.html): standalone, synthetic data, state/theme controls.
+Only demo controls, loaded-row filtering, post expansion and audit expansion are interactive; disabled
+product controls are placeholders. PNGs are **design renders, not product E2E or live-run evidence**:
 
-## 1. Why the current view is wrong
+![Board ON: posts and operation-labelled access audit](assets/runs-page-board-on.png)
+![Board OFF: matching selection and neutral configuration state](assets/runs-page-board-off.png)
+![Refresh failed: retained observations explicitly marked stale](assets/runs-page-board-stale.png)
 
-The problems below are structural, not cosmetic. Each is reachable from the current `main`.
+## 1. Verified motivation and corrections
 
-| Problem | Evidence |
+Source paths below are repository-relative. Names identify the relevant definitions rather than
+pinning line numbers that drift with edits.
+
+| Fact | Reading entry / consequence |
 | --- | --- |
-| The Board is the fourth level of the page: page → trials section → Run catalogue → tab. Nothing above the tab says whether a Run even has one. | `components/runs/RunsPage.tsx` (catalogue list, then `RunWorkersPanel`/`RunBoardPanel` under a tab) |
-| The catalogue cannot carry Board state, by design: `runList` deliberately omits `boardEnabled`. | `src/renderer/src/lib/runs-wire-types.ts:12-20` |
-| The one always-visible Board signal reads a field the reference forbids as authority. | `components/runs/PeerTrialPanel.tsx:100` (`receipt.boardEnabled`) vs `orca/docs/reference/native-board.md:139` |
-| "Board disabled" is rendered through the failure channel, so a default configuration looks like an error. | `components/runs/RunBoardPanel.tsx:186,244` + `lib/peer-runs-projection.ts:236` |
-| The design already required six distinct states; the view collapses them into error/empty. | [peer-swarm-board.md §3.5B](peer-swarm-board.md#b-minimum-runsboard-view-m3) ("Errors, Board disabled, no posts, stale connection, quota refusal and unavailable status are distinct states") |
-| No populated Board has ever been observed, so no evidence shows what a message board with content looks like. | [peer-swarm-board.md §3.5C](peer-swarm-board.md#c-full-overview-m5--d7) ("no Worker ever posted, so no populated Board was observed") |
-| The runner never tells a Worker the Board exists, so Board ON still produces zero posts. | `swarm/peer_swarm/controller.py:422` passes only `plan["task"]["prompt"]`; `board` appears nowhere in `worker.py`, `provision.py`, `runner.py` |
-| The page has no content container and no typographic scale: body lines run the full window width, and five font sizes live inside 4 px. | `RunsPage.tsx` (`px-3 md:px-5`, `text-[11.5px]`…`text-[13px]`), the issue capture |
+| Board content is behind the selected Run's Board tab; the catalogue shows objective, ID and time. | `orca/src/renderer/src/components/runs/RunsPage.tsx`; improve discoverability and content hierarchy, rather than describing the trials section as a mandatory navigation step. |
+| `runList` omits Board configuration. | `RunCatalogueRow` in `orca/src/renderer/src/lib/runs-wire-types.ts`; absence must not become OFF or zero. |
+| `board_disabled` currently shares destructive failure styling with errors. | `RunBoardPanel.tsx` and `boardFailureKind` in `lib/peer-runs-projection.ts`; separate configuration from failure in the presentation. |
+| Trial receipt/host summary `boardEnabled` is a configuration fact, not proof that inspection currently works. | `PeerTrialPanel.tsx`, `PeerTrialSummary` in `orca/src/shared/peer-trial.ts`. `orca/docs/reference/native-board.md` rejects inference from a **catalogue row**, not the display of recorded trial configuration. Keep the badge, label its meaning. |
+| `PeerTrialStatusResult` has no `board.enabled` field; its `counts` describe planned peers/Runs/worktrees/limits, not posts. | `orca/src/shared/peer-trial.ts`. Do not invent `peerStatus.board.enabled` or trial post totals. |
+| The documented M3 capture used a disabled Board and did not show posts. | [Peer Board §3.5C](peer-swarm-board.md#c-full-overview-m5--d7). This describes that fixture/run only, not all historical or deployed Boards. |
+| Controller dispatch passes `plan["task"]["prompt"]`. | `swarm/peer_swarm/controller.py`, `_dispatch`. This does not establish whether the supplied prompt or a loaded skill teaches Board use. The CLI bundled Board guide already documents posting/browsing. ON permits sharing; it neither guarantees posts nor implies an empty Board. |
 
-The last two rows matter most: a Board-first layout over an always-empty Board would be a prettier
-empty state, not a working surface. §7 keeps both gaps explicit.
+The prior draft's claims that the receipt badge was forbidden, that Board ON necessarily stayed empty,
+and that no populated Board had ever existed were unsupported and are withdrawn. The design renders
+also no longer depict a working per-Run stop button, an undefined global read ratio, or trial-level
+post counts/deadlines without a verified source.
 
-## 2. Layout
+## 2. Scope and layout
 
-```
-┌ header ─ Runs · observed subtitle · execution host ─────────── Refresh · Close ┐
-│ ┌ rail (324px) ───────────┐ ┌ detail (min 0, 1fr) ───────────────────────────┐ │
-│ │ Peer trials        (n)  │ │ Run header: objective · ids · lifecycle facts  │ │
-│ │  ● trial  live/stopped  │ │                                        Terminal │ │
-│ │ Runs on this host  (n)  │ ├ Board (n) │ Workers (n) │ Overview ──── state ─┤ │
-│ │  [filter ⌘K]            │ ├ summary strip: posts · reads · ratio · rev ·  ┤ │
-│ │  run row           [3]  │ │                latest post                     │ │
-│ │  run row      no board  │ ├ state notice (only when a state needs one)    ┤ │
-│ │  run row           [11] │ │ post rows, or a neutral disabled/empty panel   │ │
-│ │  Load more Runs         │ │ observed at …                                  │ │
-│ └─────────────────────────┘ └────────────────────────────────────────────────┘ │
-```
+Goal: make it easy to answer **who posted what, and what access operations were recorded**.
+The Board is a Run-scoped, pull-only message board, not a transcript of all inter-Agent communication.
+Mailbox messages, terminal output and model turns are not automatically copied here. Humans observe;
+this design adds no human composer, push notification, Worker wakeup or reply-thread protocol.
 
-- The page gets a maximum content width and two independently scrolling columns. Body text keeps a
-  readable measure instead of tracking the window.
-- Trials (host launch records, merged with this device's receipts) and Runs (the host catalogue) are
-  peers in the rail, not two stacked full-width sections. Trial rows keep the `Board ON/OFF` plan
-  fact plus post count and deadline.
-- The detail pane is the only place a Run is inspected. Selecting a Run is what triggers the
-  `boardInspect` read; the rail never implies Board state it has not read.
+- Desktop: a bounded two-column layout, rail around 300–324 px and a flexible detail pane. Trials
+  and the host Run catalogue remain separately labelled in the rail, not one inferred hierarchy.
+- Run selection shows its objective/ID/creation time and a prominent Board entry and summary. Only
+  the selected Run is inspected for this first version; other Run rows show `—` for Board state.
+  No all-Run fan-out request or durable renderer-owned catalogue cache is needed.
+- Trial configuration belongs to the trial view. Existing trial Overview/stop routes stay trial-scoped;
+  do not silently move them into the Run pane. An explicit `overview.members[].runId` binding may be
+  used where present, but timestamps/objectives/counts are never a substitute. Missing links stay missing.
+- Post title, author and body have more visual weight than diagnostic IDs/revision. Summary cells are
+  **Posts · Worker accesses (list + read) · Revision · Observed at**. No global read ratio or latest-post
+  claim: the first ascending metadata page does not establish the newest post when more pages exist.
+- Narrow view: stack navigation above details; wrap meta and controls without horizontal page overflow.
+  Search is explicitly over **loaded Runs**, not a promise of host-wide search. Do not claim a new
+  keyboard shortcut such as Cmd-K without checking existing bindings.
 
-## 3. Board as a first-class surface
+## 3. Data and freshness contract
 
-Three signals, all from reads that already exist:
-
-| Location | Content | Source |
+| Display | Authority | Missing / failure behaviour |
 | --- | --- | --- |
-| Run row, right | `3` (has posts) · `no board` (not configured) · `—` (not read / unknown) | `boardInspect.counts.postCount`, filled in only after that Run has been selected and read |
-| Trial row, second line | `4 peers · Board ON · 3 posts · ends 15:40` | `peerStatus` projection, `board.enabled` and counts |
-| Detail summary strip (always visible) | posts · worker reads · read ratio · revision · latest post | `boardInspect` `counts` + first page |
+| Trial “configured ON/OFF” | Recorded trial receipt or host `PeerTrialSummary.boardEnabled`; planned peer count from its resolved counts | Label as configuration, not liveness or current access. Missing stays unknown. |
+| Selected Run Board status | Successful `boardInspect`, `counts.closedAt`, or authorized `board_disabled` response | Unsupported capability and access denial are separate states, not OFF. |
+| Posts | `BoardInspectWire.counts.postCount` | Zero only after successful read. No posts matching a filter is not necessarily an empty Board. |
+| Worker accesses | `counts.accessCount` | Includes both metadata `list` and body `read` operations, not unique readers or delivered messages. |
+| Revision | `counts.revision` | Diagnostic value; never a proxy for post count. |
+| Observed at | Client time of the successful observation, explicitly labelled | Preserve on refresh failure; a new failed attempt must not advance it. |
+| Post metadata / body | `page.posts` / optional `post` detail | Body fetched only when opened. Follow cursors and `hasMore`; metadata and audit paging are separate. |
+| Author | `authorDispatchId`, optionally an explicitly joined member label | Fall back to dispatch ID. Do not invent member identities. |
+| Audit row | `accesses.accesses`: `operation`, `readerDispatchId`, `returnedIds`, `createdAt`, bytes | Label `list` as metadata browsing and `read` as body access. An unloaded/partial audit is not zero. |
 
-**Deliberate limit.** The rail cannot be complete in one read: `runList` omits `boardEnabled`
-(`runs-wire-types.ts:19`), so a chip is only filled for a Run this view has actually inspected, and an
-uninspected row shows `—`, never `0`. Making the rail complete requires the server to project a
-Board summary in `runList` — a contract change (the D3 CLI/observer half), not something the renderer
-may infer from timestamps or objectives.
+Retaining the selected Run's last successful reply in component state is allowed and necessary for
+stale presentation. It is not an independent source of truth. Key requests/state by execution host
+and Run, reject late responses after selection/host changes, and clear unrelated observations. The
+mockup switches complete synthetic scenarios; it never mixes one Run's heading with another's body.
 
 ### 3.1 State matrix
 
-| State | Surface | Copy anchor | Trigger |
-| --- | --- | --- | --- |
-| not configured | neutral dashed panel, no red, no icon that reads as failure | "Board OFF means members cannot post or read a shared Board. It does **not** mean there is no cross-agent channel: mailbox, source-control objects, shared home and evaluator results are separate channels this view never audits." | `board_disabled` |
-| no posts | neutral dashed empty state | "Board is on and no member has posted yet — a measured 0, not an unknown." | read OK and `postCount === 0` |
-| stale | warning notice above the retained list | "The host did not answer the newest read. Counts and posts are the last projection and may be stale — a lost connection is not an empty Board." | a failed re-read with a previous projection |
-| quota refused | warning notice, list unchanged | "A member tried to read past the quota. Refusals are not recorded as reads, so the ratio counts admitted reads only." | `board_quota_exceeded` |
-| member revoked | warning notice | "That member was revoked: membership ends before the process settles." | `board_member_revoked` |
-| read error | destructive notice | the same panel failure copy as today | other failures |
+Configuration, Board closure and request freshness are separate dimensions; a single six-value
+status enum cannot express them. Use these presentation cases and preserve their distinctions:
 
-The orphaned "Counters unavailable" sentence disappears: a failed counter read is a `—` in the strip
-plus one notice, never both.
-
-### 3.2 Post rows
-
-`#seq · title · tags · author member · read ratio n/(N-1) · time`; the body, `postId`, byte count and
-author dispatch render only when a post is opened. The ratio is `N/A` when the denominator is unknown
-(a one-member Run, or a revoked roster) and never `0/0`. The footer states that opening a post here is
-an observer read and never produces a Worker access row.
-
-## 4. Visual system
-
-Derived from the theme's existing roles, not a new palette; the precedent is the tone map in
-`PeerTrialPanel.tsx` ("a tone is an existing status/neutral role, not a new palette entry").
-
-- **Five neutrals**: canvas `#0a0a0a`, surface `#161616`, hover `#1d1d1d`, selected/segment `#242424`,
-  chip fill `#262626`. Ad-hoc tints (`#141414`, `#1b1b1b`, `#343434`) are not used.
-- **Four text steps**: `#f7f7f7` titles, `#d6d6d6` body, `#a3a3a3` meta, `#7a7a7a` decorative only.
-  Load-bearing text stays at or above 4.5:1.
-- **Hue budget = one informational accent + the status trio**: accent `#6aa8ff`, success `#4ade80`,
-  warning `#f0b429`, destructive `#ff7a7d`. Nothing else is coloured.
-- Selection is an accent-tinted row with a 2 px leading bar, not a near-white fill. The current view
-  selects a tab with `bg-primary`, which in the dark theme is `#e5e5e5` — the brightest object on the
-  page is a control.
-- Post tags carry meaning: `blocker` → warning, `claim` → accent, `finding`/`perf` → neutral,
-  `baseline` → outlined and uncoloured.
-- Measured contrast (WCAG 2.1): meta 7.17, body 12.45, accent 7.46, success 10.38, warning 9.71,
-  destructive 7.18. The previous footer grey measured 3.94 and is replaced.
-
-## 5. Implementation touchpoints
-
-| Change | File |
+| Case | UI and data rule |
 | --- | --- |
-| two-pane shell, rail, summary strip, tab control | `orca/src/renderer/src/components/runs/RunsPage.tsx` |
-| trial row board facts, badge from `peerStatus.board.enabled` | `PeerTrialsSection.tsx`, `PeerTrialPanel.tsx` |
-| state matrix, post rows, audit entry | `RunBoardPanel.tsx` |
-| new presentational pieces | `RunsBoardSummary.tsx`, `RunsNotice.tsx`, `RunsEmpty.tsx` (reuse `ui/card`, `ui/badge`, `ui/separator`) |
-| tests | `RunsPage.test.tsx`, `RunBoardPanel.test.tsx` — add one assertion per state, keep every existing hook |
+| Initial loading | Loading indicator; unknown counters, not an empty message or zero. |
+| Disabled (`board_disabled`) | Neutral “Shared Board is off for this Run”; no post/audit controls. OFF is not proof of isolation from other communication channels. |
+| Enabled, zero posts | Successful `postCount === 0`; neutral empty state. A filtered empty page uses “No matches”, not “No posts”. |
+| Enabled, posts | Post list plus bounded, on-demand audit; totals and visible page length can differ and must be labelled. |
+| Closed | Successful `counts.closedAt` shown with timestamp. Observer inspection remains readable; closure is not OFF, a fault, or proof all Workers exited. |
+| Refresh failed, previous reply exists | Warning with original observation time and retained same-Run data marked stale. Do not replace it with zeros. |
+| Initial read/transport failure | Explicit failure, retry control; no prior observations to display. |
+| Access denied / caller-role mismatch | Explicit access state, no automatic role switching or retry workaround. Hide restricted content; do not label OFF or empty. |
+| Capability unavailable | Explain unsupported host capability; do not offer unavailable actions or invent empty data. |
 
-Constraints:
+Additional codes must retain their actual meanings when returned. `board_snapshot_stale` refers to
+an **export snapshot**, not a network timeout. `board_quota_exceeded` names a bound, whereas
+`board_rate_limited` may carry `retryAt`; do not fabricate a retry clock for quota exhaustion.
+A member's refusal/revocation is not observable just because this human opened `boardInspect`.
+Observer reads do not consume the Worker access quota. Do not fabricate a “member hit quota” event
+or revoked roster from an observer failure; absent an authoritative feed, omit that activity.
 
-- Every `data-*` hook the suites select on stays: `data-runs-catalogue`, `data-runs-detail`,
-  `data-runs-trials-refresh`, `data-runs-trials-failed`, `data-runs-trials-more`,
-  `data-runs-empty-trials`, `data-peer-trial-source`, `data-run-board-panel`,
-  `data-run-stop-unavailable`, `data-worker-dispatch`, `data-worker-liveness`.
-- Tab semantics stay `role="tablist"` / `role="tab"` / `aria-selected`; row selection stays
-  `aria-pressed` or `aria-current`, not a new custom widget.
-- All copy goes through `translate()` with new `components.runs.*` keys; no literal strings.
-- Colours come from theme tokens in both themes; a tone never hardcodes a hex value.
-- No renderer-side cache of Board state and no status inference: every value is the last projection,
-  with its observation time.
+### 3.2 Audit and read ratios
 
-## 6. Verification plan
+First-version post rows: **sequence · title · tags · author dispatch · time**, with expandable body.
+Audit is a separate expandable list, including raw operations and explicit paging/coverage. An access
+record proves acceptance and response preparation, **not** delivery, understanding, adoption or a
+causal communication path. Opening the observer UI does not create a Worker access row.
 
-1. Unit: the state matrix, one test per row, asserting panel choice and that the failure channel is
-   never used for `board_disabled`.
-2. Unit: rail chips stay `—` for Runs that were never inspected, and `0` only after a successful
-   read of an enabled Board.
-3. E2E: extend `orca/tests/e2e/peer-composer-runs-board-ui.spec.ts` with a fixture whose synthetic
-   member actually posts two messages and reads one, so the captured evidence shows a populated
-   Board instead of only `board_disabled`. Evidence must go through the shared capture helper
-   (`captureEvidence`, `ORCA_CAPTURE_EVIDENCE=1`), per
-   [e2e evidence](../../docs/testing/e2e-evidence.md).
-4. Contrast: keep the measured table above in the test or the doc; a palette change re-measures.
+Read ratios are **deferred**. A future per-post ratio must use distinct member dispatches with
+`operation === 'read'` for that post, exclude the author/self-reads, deduplicate repeated reads, and
+divide by the fixed admitted roster excluding the author, per
+[Peer Board §3.4](peer-swarm-board.md#34-caller-verification-isolation-and-audit-meaning).
+Revocation does not shrink that fixed denominator. A one-member roster yields `N/A`; missing roster
+or incomplete audit coverage is `unknown` (or hidden), never an exact zero. One audit page is not a
+complete history. No global aggregate ratio is defined or displayed by #192.
 
-## 7. Gaps this design does not close
+## 4. Visual direction
 
-1. **No content production.** The runner hands every member the same `task.prompt`
-   (`swarm/peer_swarm/controller.py:422`) and never mentions the Board, so `boardEnabled: true` still
-   yields zero posts unless the deployment's own prompt tells members to use
-   `orca orchestration board-post` / `board-list` with their dispatch handle. A UI redesign cannot
-   fix that; the protocol injection is a separate change with its own tests.
-2. **No cross-Run Board view.** `boardInspect` requires a run id, so a host-wide message feed would
-   be N reads. Out of scope until the contract changes.
-3. **Read-ratio denominator.** The ratio needs a fixed admitted roster; when it is unknown the view
-   shows `N/A`, not `0/0`.
-4. **Board OFF is not isolation.** The disabled panel says so explicitly, because §5.1 of the Board
-   design lists mailbox, source-control objects, shared home and evaluator results as separate
-   channels that this view does not audit.
+Preserve the restrained blue-accent dark direction, but treat mockup hex values as **proposed swatches**,
+not proof that these exact tokens already exist in Orca. Implementation maps roles to existing theme
+tokens and checks both themes. Main content text must meet 4.5:1, focus/control indicators 3:1 where
+applicable; semantic colour is always accompanied by text/shape.
+
+- Layer canvas, surface, hover and selection; use a soft accent selection with a leading bar rather
+  than a large near-white tab. Body/author/time stay legible, not decorative faint text.
+- Green for observed open/healthy state, amber for stale, red for actual errors. Configuration OFF
+  stays neutral. User-authored tags are neutral labels, not trusted lifecycle/evaluation states.
+- Mockup dark examples on `#161616`: meta `#a3a3a3` ≈7.17:1, body `#d6d6d6` ≈12.45:1,
+  accent `#6aa8ff` ≈7.46:1. These sample pairs are **not a whole-page accessibility certification**;
+  translucent surfaces, light mode, disabled controls, focus and zoom must be checked separately.
+
+## 5. Implementation boundaries
+
+Likely UI touchpoints: `orca/src/renderer/src/components/runs/RunsPage.tsx`,
+`PeerTrialsSection.tsx`, `PeerTrialPanel.tsx`, `RunBoardPanel.tsx` and adjacent tests. Component names
+are implementation choices, not mandated new abstractions.
+
+- Scope includes layout, copy, selected-Run observation flow, audit presentation and accessibility;
+  it is not “pure styling with no behaviour/copy changes”. Preserve existing trial/Worker routes.
+- Keep meaningful `data-*` test hooks and tab/selection semantics. Use keyboard-accessible controls,
+  visible focus and labelled filters; no custom clickable list items without keyboard behaviour.
+- Use existing i18n/theme conventions. Render bodies as untrusted text/sanitized Markdown; no script,
+  command/diff execution or automatic remote image loading. Do not add a human posting path.
+- No usable “Stop Run” control until an authorized per-Run route actually exists. Do not relabel a
+  trial stop action as a Run stop. No product Agent startup is needed to correct this design.
+
+## 6. Acceptance for future implementation (not executed by this document)
+
+1. Cover every state in §3.1, including OFF vs empty vs closed, initial loading/failure, stale and
+   denied/unsupported. Verify counts and observation times, not just text/CSS. A structured disabled
+   response may still be classified internally; its **presentation** must not be a destructive error.
+2. Switch Run and execution host during pending reads: no late-response leakage, no stale heading,
+   no borrowed trial/Worker counts, no previous-Run body in a denied/unknown pane.
+3. Verify paginated posts, filtered-empty results and independent audit paging. Test `list` and `read`
+   labels, partial audit coverage and duplicate/self-read records without manufacturing readership.
+4. Add a populated Board fixture with authorized synthetic members posting at least two messages and
+   performing both list and body-read operations; confirm observer opening changes no access count.
+   Product E2E evidence uses the shared capture helper per [e2e evidence](../testing/e2e-evidence.md).
+   A synthetic fixture is UI/native-path evidence, not real-Agent collaboration acceptance.
+5. Exercise narrow/wide layouts, light/dark themes, zoom, keyboard selection/expansion and focus.
+   Images must agree with selected IDs, counts, timestamps and enabled controls. Run relevant
+   component/E2E checks when implementing; these design PNGs are not substitutes.
+
+## 7. Separate follow-ups, not prerequisites bundled into #192
+
+- **Worker collaboration instructions:** inspect the actual supplied prompt, skills and native usage
+  before deciding what is missing. CLI `--from`, when supplied, takes a **caller handle**, not a
+  dispatch ID; a handle alone does not manufacture membership/session authorization. Protocol
+  changes need their own scope and tests, not the unsupported claim “without injection no posts”.
+- **Catalogue summaries / cross-Run feed:** a complete all-Run view needs an explicit bounded read
+  strategy and error isolation, or a separately reviewed server projection. N per-Run requests are
+  technically possible, not automatically acceptable. Neither is required by this first version.
+- **Per-post ratios:** require the complete, defined evidence in §3.2; no inferred “team knowledge”.
+
+The historical Board protocol and M3 evidence are not rewritten by these corrections. This proposal,
+mockup and #192 must remain aligned, with synthetic data explicitly distinguished from live facts.

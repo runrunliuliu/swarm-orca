@@ -179,9 +179,11 @@ Add `Runs` to `SidebarNav`, leaving default `WorktreeList` behavior unchanged. S
 | Stop Run | Authorized request to its lifecycle owner, invoking §4.3; show `stop requested` until positively settled. Disabled when that control route is unavailable. |
 | Optional evaluation status / scores | Evaluator's versioned result records, not parsed from terminal text or self-reported Board tags. |
 
-A proposed layout that makes this Board surface the first thing the view answers — two-pane Runs page,
-always-visible Board summary strip, and the six states above as distinct surfaces — is specified in
-[runs-page-ui.md](runs-page-ui.md). It changes no requirement in this section and implements nothing.
+A proposed Board-first observation layout — two-pane Runs page, selected-Run Board summary,
+operation-labelled access audit, and distinct configuration/closure/freshness states — is specified in
+[runs-page-ui.md](runs-page-ui.md) (issue #192). Its synthetic mockup is not live evidence; Worker
+protocol changes, cross-Run summaries and read ratios are separate follow-ups. It changes no
+requirement in this section and implements nothing.
 
 UI-only `orchestration.board.updated` is a commit-time invalidation hint containing `{runId, revision, latestPostSeq, latestAccessSeq}`. Posts/accesses invalidate counts; member revocation and whole-Board close also advance the revision and invalidate permissions. Coalesce notifications; on reconnect or revision gaps re-fetch the authoritative projection. A missed event must not lose posts. Use the supported remote event transport and capability checks, not a desktop-only callback. No Worker notification, pane input, attention/wakeup or model turn is permitted from this event.
 
