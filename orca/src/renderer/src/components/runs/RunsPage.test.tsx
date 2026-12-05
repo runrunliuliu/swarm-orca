@@ -400,6 +400,13 @@ describe('RunsPageView', () => {
     await act(async () => {
       run.click()
     })
+    // The Run detail opens on the Board (design §2); Workers stays an explicit tab.
+    const workersTab = [...container.querySelectorAll('[role="tab"]')].find(
+      (tab) => tab.textContent === 'Workers'
+    ) as HTMLButtonElement
+    await act(async () => {
+      workersTab.click()
+    })
     expect(container.querySelector('[data-worker-dispatch="dispatch-1"]')).not.toBeNull()
     expect(container.querySelector('[data-worker-liveness="live"]')).not.toBeNull()
     expect(container.querySelector('[data-run-stop-unavailable]')?.textContent).toContain(
@@ -414,7 +421,7 @@ describe('RunsPageView', () => {
     expect(opened).toEqual(['term-1'])
   })
 
-  it('switches to the Board tab and says Board OFF would not be an empty Board', async () => {
+  it('opens the selected Run on its Board and is explicit that OFF is not an empty Board', async () => {
     const container = await renderPage(
       deps({
         callBoardInspect: async () => {
@@ -426,15 +433,115 @@ describe('RunsPageView', () => {
     await act(async () => {
       run.click()
     })
-    const boardTab = [...container.querySelectorAll('[role="tab"]')].find(
-      (tab) => tab.textContent === 'Board'
-    ) as HTMLButtonElement
-    await act(async () => {
-      boardTab.click()
-    })
+    expect(container.querySelector('[data-runs-tabpanel="board"]')).not.toBeNull()
     expect(container.querySelector('[data-run-board-panel="run-1"]')?.textContent).toContain(
       'no shared Board'
     )
+    // Configuration is a state, not trial data borrowed for a Run, and never a destructive error.
+    expect(
+      container.querySelector('[data-run-board-state]')?.getAttribute('data-run-board-state')
+    ).toBe('disabled')
+    expect(container.querySelector('[data-run-board-empty]')).toBeNull()
+    expect(
+      container.querySelector('[data-runs-run-board-state]')?.getAttribute('data-runs-run-board-state')
+    ).toBe('disabled')
+  })
+
+  it('shows — for a Run whose Board was not observed instead of a zero or OFF', async () => {
+    const container = await renderPage(
+      deps({
+        callRunList: async () => ({
+          runs: [
+            { id: 'run-1', objective: 'Optimise the parser.', created_at: '2026-01-01T00:00:00Z' },
+            { id: 'run-2', objective: 'Unobserved Run.', created_at: '2026-01-02T00:00:00Z' }
+          ]
+        })
+      })
+    )
+    const rows = [...container.querySelectorAll('[data-runs-run]')] as HTMLButtonElement[]
+    expect(rows).toHaveLength(2)
+    const chipOf = (id: string): string | undefined =>
+      rows
+        .find((row) => row.getAttribute('data-runs-run') === id)
+        ?.querySelector('[data-runs-run-state]')?.getAttribute('data-runs-run-state') ?? undefined
+    expect(chipOf('run-2')).toBe('—')
+    await act(async () => {
+      rows[0].click()
+    })
+    expect(chipOf('run-2')).toBe('—')
+    expect(chipOf('run-1')).toBe('Open · no posts')
+  })
+
+  it('does not replace a selected Run with a trial when the trial list refreshes', async () => {
+    let listings = 0
+    const container = await renderPage(
+      deps({
+        callPeerList: async () => {
+          listings += 1
+          return {
+            schemaVersion: 1,
+            launches: [hostSummary({ launchId: `launch-${listings}`, trialId: `trial-${listings}` })],
+            nextCursor: null
+          }
+        }
+      })
+    )
+    const run = container.querySelector('[data-runs-catalogue] button') as HTMLButtonElement
+    await act(async () => {
+      run.click()
+    })
+    expect(container.querySelector('[data-runs-detail="run-1"]')).not.toBeNull()
+    const refresh = container.querySelector('[data-runs-trials-refresh]') as HTMLButtonElement
+    await act(async () => {
+      refresh.click()
+    })
+    expect(container.querySelector('[data-runs-detail="run-1"]')).not.toBeNull()
+    expect(container.querySelector('[data-peer-trial-panel]')).toBeNull()
+    // A trial is still selectable from the rail and then owns the pane, with trial controls.
+    const trialRow = container.querySelector(
+      '[data-peer-trial-entry="launch-2"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      trialRow.click()
+    })
+    expect(container.querySelector('[data-peer-trial-panel="launch-2"]')).not.toBeNull()
+    expect(container.querySelector('[data-runs-detail]')?.getAttribute('data-runs-detail')).not.toBe('run-1')
+  })
+
+  it('clears the previous host’s catalogue and Board observation when the host changes', async () => {
+    const hostA = deps({
+      hostLabel: 'host A',
+      callRunList: async () => ({
+        runs: [{ id: 'run-a', objective: 'A run', created_at: '2026-01-01T00:00:00Z' }]
+      })
+    })
+    const hostB = deps({
+      hostLabel: 'host B',
+      receipts: [],
+      callPeerList: async () => ({ schemaVersion: 1, launches: [], nextCursor: null }),
+      callRunList: async () => ({
+        runs: [{ id: 'run-b', objective: 'B run', created_at: '2026-01-02T00:00:00Z' }]
+      })
+    })
+    const container = await renderPage(hostA)
+    const run = container.querySelector('[data-runs-catalogue] button') as HTMLButtonElement
+    await act(async () => {
+      run.click()
+    })
+    expect(container.querySelector('[data-runs-detail="run-a"]')).not.toBeNull()
+    expect(container.querySelector('[data-run-board-panel="run-a"]')).not.toBeNull()
+
+    await act(async () => {
+      root?.render(
+        <TooltipProvider>
+          <RunsPageView {...hostB} />
+        </TooltipProvider>
+      )
+    })
+    expect(container.textContent).toContain('B run')
+    expect(container.textContent).not.toContain('A run')
+    expect(container.querySelector('[data-runs-detail="run-a"]')).toBeNull()
+    expect(container.querySelector('[data-run-board-panel="run-a"]')).toBeNull()
   })
 
   it('reports a catalogue read failure without inventing Runs', async () => {

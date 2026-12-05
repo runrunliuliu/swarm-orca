@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { PeerTrialStatusResult } from '../../../shared/peer-trial'
 import {
-  BOARD_FAILURE_COPY,
-  boardFailureKind,
   formatObservedAt,
+  formatObservedAtClock,
   peerTrialHeadline,
   peerTrialPhase,
   peerTrialTone,
@@ -178,23 +177,10 @@ describe('stop and counters', () => {
     expect(formatObservedAt(null)).toBe('not reported')
     expect(formatObservedAt('2026-01-01T00:00:00.000Z')).toBe('2026-01-01 00:00:00Z')
   })
-})
 
-describe('board failure states', () => {
-  it('distinguishes a disabled Board from an empty one', () => {
-    expect(boardFailureKind({ code: 'board_disabled' })).toBe('board_disabled')
-    expect(BOARD_FAILURE_COPY.board_disabled).toContain('not an empty Board')
-  })
-
-  it('distinguishes a stale snapshot, quota and revocation by the bridge code', () => {
-    expect(boardFailureKind({ code: 'board_snapshot_stale' })).toBe('board_snapshot_stale')
-    expect(boardFailureKind({ code: 'board_quota_exceeded' })).toBe('board_quota_exceeded')
-    expect(boardFailureKind({ code: 'board_member_revoked' })).toBe('board_member_revoked')
-  })
-
-  it('reads a missing capability as unavailable, not as an error with data', () => {
-    expect(boardFailureKind({ code: 'method_not_found' })).toBe('unavailable')
-    expect(boardFailureKind({ code: 'capability_missing' })).toBe('unavailable')
-    expect(boardFailureKind(new Error('boom'))).toBe('error')
+  it('offers a clock view for a narrow cell without inventing a value', () => {
+    expect(formatObservedAtClock('2026-01-01T00:00:00.000Z')).toBe('00:00:00Z')
+    expect(formatObservedAtClock('not-a-date')).toBe('not-a-date')
+    expect(formatObservedAtClock(null)).toBe('not reported')
   })
 })

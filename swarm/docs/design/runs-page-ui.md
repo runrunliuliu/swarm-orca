@@ -1,9 +1,11 @@
 # Design: Runs page as a Board-first surface
 
-**Status: proposal for review**, tracked as [issue #192](https://github.com/runrunliuliu/swarm-orca/issues/192).
-This is a design-only correction, not a renderer/RPC/runner implementation or permission to launch,
-deploy, restart or migrate anything. #192 covers the **Runs / Board observation UI**, not Worker
-protocol injection or a new server summary API. It extends the presentation described in
+**Status: the observation UI of §2–§5 is implemented** (§8), tracked as
+[issue #192](https://github.com/runrunliuliu/swarm-orca/issues/192). The implementation is renderer
+component work plus its unit tests: it adds no RPC, server projection, runner or Worker-protocol
+change, and it authorizes no launch, deployment, restart or migration. #192 covers the
+**Runs / Board observation UI**, not Worker protocol injection or a new server summary API. It extends
+the presentation described in
 [Peer Board §3.5B](peer-swarm-board.md#b-minimum-runsboard-view-m3) without changing its authority rules.
 
 [Interactive mockup](assets/runs-page-mockup.html): standalone, synthetic data, state/theme controls.
@@ -174,3 +176,37 @@ are implementation choices, not mandated new abstractions.
 
 The historical Board protocol and M3 evidence are not rewritten by these corrections. This proposal,
 mockup and #192 must remain aligned, with synthetic data explicitly distinguished from live facts.
+
+## 8. Implementation status
+
+The observation surface of §2 was built from this design, in `orca/src/renderer/src`:
+
+| §2–§5 requirement | Where it lives | What the component tests pin |
+| --- | --- | --- |
+| Two-column layout: rail (trials + host catalogue, separately labelled) and detail pane; narrow screens stack | `components/runs/RunsPage.tsx` | trial and Run selection are exclusive; a trial refresh never replaces a selected Run; copying the rail filter covers loaded rows only |
+| Selected Run summary `Posts · Worker accesses (list + read) · Revision · Observed at`, `—` when unobserved | `components/runs/RunBoardSummary.tsx`, `RunsCatalogue.tsx` | counters are `—` before the reply and after a hiding refusal; an uninspected Run row stays `—` |
+| §3.1 state matrix (loading, OFF, empty, posts, closed, stale, initial failure, denied, unsupported) | `lib/board-observation.ts` | presentation matrix, refusal groups and coverage are unit-tested; OFF is neutral, denied/unsupported hide content, a failed refresh keeps the reply and its observation time |
+| Posts as metadata, body only when opened, untrusted rendering | `components/runs/RunBoardPosts.tsx`, `BoardPostBody.tsx` | body fetch is on demand; remote images stay placeholders |
+| Audit `list` vs `read`, reader, returned ids, time, paging coverage | `components/runs/RunBoardAudit.tsx` | both operations are labelled and counted separately; partial coverage is stated; no readership ratio |
+| Request isolation across Run/host/filter changes | `RunBoardPanel.tsx` | a late reply from the previous Run is dropped; state is reset per Run |
+
+Two rules the component tests pin because they are easy to get wrong:
+
+- A refusal (`board_disabled`, access denied, missing capability) is Board-wide on **every** inspect
+  path — main page, post body and audit page. Content already served is removed and a reply still in
+  flight is dropped, so an older successful answer cannot revive it. Only a transport failure stays
+  local to the request that failed.
+- A refresh that supersedes an in-flight page clears that page's loading state (otherwise a button
+  stays disabled), and audit rows are re-read for the new reply instead of being presented with the
+  new counters as one snapshot; while a failed refresh is being shown as stale, the audit says its
+  rows predate it.
+
+Narrow-width evidence has one shell constraint worth recording: at a 600 px window the workspace
+sidebar does not collapse by itself, so the page keeps only ~110 px. The captured narrow state uses
+the product's own sidebar toggle first — that is a supported control, not a new behaviour added for
+the screenshot — and the page header wraps so the `Runs` heading keeps a non-zero width.
+
+Not done, and not claimed: no product E2E capture (shared helper, `docs/testing/e2e-evidence.md`), no
+real Agent posted to a Board, no regenerated PNGs (the images above remain design renders of synthetic
+data), no deployment, no Worker-protocol change, and none of the §7 follow-ups. The tests above are
+component/unit evidence, not live collaboration acceptance.
