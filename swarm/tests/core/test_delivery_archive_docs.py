@@ -35,6 +35,8 @@ DELIVERY_MARKERS = (
     "archived: <absolute dir> at <timestamp>",
     "archived: none (<why>)",
     "--worktree <repoId>::<path>",
+    # The trial key is a query key too: it was supported by the library and missing from the CLI.
+    "--trial <trial id>",
     "`unverified`",
     "`unknown`",
 )

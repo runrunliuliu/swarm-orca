@@ -24,8 +24,9 @@ So the contract is mechanical, not a prompt convention:
     pointer the caller writes from that value. The index survives a removed worktree, which is
     the case the comment alone loses; a comment the caller never writes is caught by the delivery
     step, not by this module.
-  * **how to look up** — `lookup(root, issue=...)` / `lookup(root, worktree=...)` reads the index.
-    Names are never parsed to answer it.
+  * **how to look up** — `lookup(root, issue=...)` / `lookup(root, worktree=...)` /
+    `lookup(root, trial=...)` reads the index, and the CLI `lookup` exposes the same three keys
+    (`--issue` / `--worktree` / `--trial`, exactly one). Names are never parsed to answer it.
   * **"no evidence archive" is a value, not a default** — `declare_none` appends an explicit
     `kind: "none"` line with a reason and returns `archived: none (<reason>)` for the comment.
     A missing directory therefore reads as `none` only when someone declared it.
@@ -475,11 +476,13 @@ def main(argv=None):
     declared.add_argument("--worktree", required=True)
     declared.add_argument("--reason", required=True)
 
-    query = sub.add_parser("lookup", help="find the archive directory of an issue or worktree")
+    query = sub.add_parser("lookup",
+                           help="find the archive directory of an issue, worktree or trial")
     query.add_argument("--root", required=True)
     key = query.add_mutually_exclusive_group(required=True)
-    key.add_argument("--issue", type=int)
-    key.add_argument("--worktree")
+    key.add_argument("--issue", type=int, help="issue number of an issue-backed delivery")
+    key.add_argument("--worktree", help="<repoId>::<path> of a worktree-selector archive")
+    key.add_argument("--trial", help="trial id of a Peer trial archive")
 
     args = parser.parse_args(argv)
     try:
@@ -497,7 +500,8 @@ def main(argv=None):
             result = declare_none(args.root, issue=args.issue, worktree=args.worktree,
                                   reason=args.reason)
         else:
-            result = lookup(args.root, issue=args.issue, worktree=args.worktree)
+            result = lookup(args.root, issue=args.issue, worktree=args.worktree,
+                            trial=args.trial)
     except (ValueError, OSError) as error:
         print(canonical({"ok": False, "error": str(error)}).decode(), file=sys.stderr)
         return 2

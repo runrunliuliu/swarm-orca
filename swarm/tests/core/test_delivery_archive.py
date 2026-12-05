@@ -7,11 +7,13 @@ to collapse into one: `unknown` (nothing declared) versus `none` (declared absen
 `unverified` (declared, no longer matching).
 """
 
+import io
 import json
 import os
 import shutil
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -229,6 +231,103 @@ class DeliveryArchiveTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "archive_none_reason_invalid"):
                     declare_none(str(self.root), issue=1, worktree=WORKTREE, reason=reason)
         self.assertFalse((self.root / INDEX).exists())
+
+
+class LookupCliTests(unittest.TestCase):
+    """The CLI exposes the same three query keys the library already supports (issue #189).
+
+    The gap these pin: `lookup(root, trial=...)` worked while `lookup --trial` did not exist, so an
+    operator holding only a trial id had no supported reverse lookup — and the workaround (a member
+    worktree selector) answers `unknown`, which is not "this trial has no archive".
+    """
+
+    TRIAL = "plan-7c2a9f41"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.root = self.base / "archive-root"
+        self.root.mkdir(mode=0o700)
+
+    def run_lookup(self, *keys):
+        """Run the real CLI, returning its exit code and the JSON value it printed."""
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = main(["lookup", "--root", str(self.root), *keys])
+        return code, json.loads(output.getvalue())
+
+    def create_trial(self, trial=None):
+        # A trial archive stores no issue number; `create` is not part of this issue's CLI work,
+        # so the fixture is built through the library the CLI is expected to agree with.
+        return create(str(self.root), trial=trial or self.TRIAL,
+                      title=f"peer trial {trial or self.TRIAL}", report="# trial report\n")
+
+    def test_the_cli_reports_the_four_trial_states_with_the_library_exit_codes(self):
+        code, result = self.run_lookup("--trial", self.TRIAL)
+        self.assertEqual((code, result["state"], result["ok"]), (4, UNKNOWN, False))
+
+        receipt = self.create_trial()
+        code, result = self.run_lookup("--trial", self.TRIAL)
+        self.assertEqual((code, result["state"]), (0, ARCHIVED))
+        self.assertEqual(result["archived"][0]["path"], receipt["path"])
+        # The printed state is the library's, not a second opinion computed by the CLI.
+        self.assertEqual(result, lookup(str(self.root), trial=self.TRIAL))
+
+        declare_none(str(self.root), trial="plan-none", reason="no evidence files")
+        code, result = self.run_lookup("--trial", "plan-none")
+        self.assertEqual((code, result["state"]), (0, NONE))
+        self.assertEqual(result["none"][0]["reason"], "no evidence files")
+
+        broken = self.create_trial("plan-broken")
+        shutil.rmtree(broken["path"])
+        code, result = self.run_lookup("--trial", "plan-broken")
+        self.assertEqual((code, result["state"]), (3, UNVERIFIED))
+        self.assertEqual(result["unverified"][0]["reason"], "directory_missing")
+
+    def test_exactly_one_query_key_is_accepted(self):
+        for keys in ((), ("--issue", "109", "--trial", self.TRIAL),
+                     ("--worktree", WORKTREE, "--trial", self.TRIAL),
+                     ("--issue", "109", "--worktree", WORKTREE)):
+            with self.subTest(keys=keys):
+                with redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as raised:
+                        main(["lookup", "--root", str(self.root), *keys])
+                self.assertEqual(raised.exception.code, 2)
+        # A rejected argument list never becomes a query: nothing is printed as a state.
+        self.assertFalse((self.root / INDEX).exists())
+
+    def test_a_member_worktree_does_not_answer_for_its_trial(self):
+        # The reported failure mode: a trial archive carries `issue: null` and no worktree, so a
+        # member selector reads as "nothing declared" while the trial archive exists.
+        receipt = self.create_trial()
+        code, result = self.run_lookup("--worktree", WORKTREE)
+        self.assertEqual((code, result["state"]), (4, UNKNOWN))
+        self.assertEqual(self.run_lookup("--trial", self.TRIAL),
+                         (0, lookup(str(self.root), trial=self.TRIAL)))
+        self.assertTrue(Path(receipt["path"]).is_dir())
+
+    def test_the_trial_is_never_derived_from_the_directory_name(self):
+        # A directory that looks exactly like a trial archive but was never registered stays
+        # unanswerable: the index is the lookup, the name is not.
+        unregistered = self.root / f"trial-{self.TRIAL}-peer-trial"
+        unregistered.mkdir(mode=0o700)
+        (unregistered / MANIFEST).write_text("{}\n")
+        code, result = self.run_lookup("--trial", self.TRIAL)
+        self.assertEqual((code, result["state"], result["ok"]), (4, UNKNOWN, False))
+        self.assertEqual(result["archived"], [])
+
+    def test_a_trial_key_never_cross_matches_an_issue_or_worktree_row(self):
+        self.create_trial()
+        self.assertEqual(create(str(self.root), issue=109, title="delivery",
+                                worktree=WORKTREE, report="# delivery\n")["state"], ARCHIVED)
+        for keys in (("--issue", "109"), ("--worktree", WORKTREE)):
+            code, result = self.run_lookup(*keys)
+            self.assertEqual((code, result["state"]), (0, ARCHIVED))
+            self.assertEqual([Path(item["path"]).name for item in result["archived"]],
+                             ["issue-109-delivery"])
+        code, result = self.run_lookup("--trial", "109")
+        self.assertEqual((code, result["state"]), (4, UNKNOWN))
 
 
 class CommentHelperTests(unittest.TestCase):

@@ -155,7 +155,8 @@ create the directory at all (issue #109). Which case applies is a decision this 
   declaration.
 - **Reverse lookup is by index, never by directory name**:
   `python3 <swarm>/delivery_archive.py lookup --root <archive root> --issue <n>` (or
-  `--worktree <repoId>::<path>`) returns one of four states. `archived` — the directory, its
+  `--worktree <repoId>::<path>`, or `--trial <trial id>`; exactly one of the three) returns one of
+  four states. `archived` — the directory, its
   manifest and the manifest digest verify. `none` — declared absent, with its reason. `unverified`
   — registered, but the directory/manifest no longer matches, or the index tail is a crash
   fragment. `unknown` — nothing was ever declared. `unverified` is not `none`, and `unknown` is
