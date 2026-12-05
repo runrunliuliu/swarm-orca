@@ -356,7 +356,9 @@ One append-only index, a new `trial` key (M0 §7.1):
 * `issue` is `null` for an issue-less trial — no number is fabricated; an issue-backed trial passes
   the real issue and worktree instead;
 * `manifest.json` keeps per-file sha256, and `lookup(root, trial=...)` returns
-  `archived`/`unverified`/`none`/`unknown` exactly like the issue form;
+  `archived`/`unverified`/`none`/`unknown` exactly like the issue form — on the CLI too:
+  `delivery_archive.py lookup --root <root> --trial <trial id>` (`--issue` / `--worktree` /
+  `--trial`, exactly one);
 * `declare_none(root, trial=...)` returns `archived: none (<reason>)`;
 * the issue-keyed behaviour is unchanged (existing `delivery_archive` tests still pass).
 
