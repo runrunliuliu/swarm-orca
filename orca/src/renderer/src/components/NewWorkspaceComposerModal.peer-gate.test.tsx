@@ -168,7 +168,8 @@ const options: PeerComposeOptionsResult = {
         repoId: 'repo-a',
         repoPath: '/srv/repo',
         workspaceRoot: '/srv/workspaces',
-        scaffoldConfigured: true
+        scaffoldConfigured: true,
+        scaffolds: [{ scaffoldId: 'default', label: 'default', sha: 'b'.repeat(40), default: true }]
       }
     ],
     presets: [
@@ -209,7 +210,7 @@ const reviewed = {
     taskSha256: 'a'.repeat(64),
     preset: { presetId: 'kernel-default', label: 'Kernel default' },
     repo: { repoId: 'repo-a', repoPath: '/srv/repo', baseRef: 'main', baseSha: 'b'.repeat(40) },
-    scaffold: { sha: 'c'.repeat(40), source: 'host_policy' },
+    scaffold: { scaffoldId: 's-clean', sha: 'c'.repeat(40), source: 'host_policy' },
     population: {
       peers: 2,
       boardEnabled: true,

@@ -283,7 +283,9 @@ export function NewWorkspaceComposerPeerSection({
                 <dt>{translate('components.new.workspace.peer.reviewBase', 'Base commit')}</dt>
                 <dd className="font-mono">{review.repo.baseSha.slice(0, 12)}</dd>
                 <dt>{translate('components.new.workspace.peer.reviewScaffold', 'Scaffold')}</dt>
-                <dd className="font-mono">{review.scaffold.sha.slice(0, 12)}</dd>
+                <dd className="font-mono">
+                  {review.scaffold.scaffoldId} · {review.scaffold.sha.slice(0, 12)}
+                </dd>
                 <dt>{translate('components.new.workspace.peer.reviewRuns', 'Runs / controllers')}</dt>
                 <dd>
                   {review.population.runs} / {review.population.controllers}

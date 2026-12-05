@@ -6,8 +6,10 @@ import type {
   PeerComposeHostRepoFacts,
   PeerComposePathSource,
   PeerComposePreset,
-  PeerComposeResolution
+  PeerComposeResolution,
+  PeerComposeScaffold
 } from '../../../../../../shared/peer-compose'
+import { peerComposeRepoScaffolds } from '../../../../../../shared/peer-compose'
 import type { PeerTrialPlan, PeerTrialPlanMember, PeerTrialRef } from '../../../../../../shared/peer-trial'
 import { PEER_TRIAL_SCHEMA_VERSION } from '../../../../../../shared/peer-trial'
 import { peerTrialIdempotencyKey } from '../../../../../../shared/peer-trial-compose'
@@ -51,6 +53,12 @@ export type PeerComposeResolveDeps = {
   fs: PeerComposeFsFacts
   /** `rev-parse --verify <ref>^{commit}` on the execution host; `null` when it does not resolve. */
   resolveBaseSha: (repoPath: string, ref: string) => Promise<string | null>
+  /**
+   * Whether `sha` is a commit reachable from this checkout (issue #190). A registered scaffold whose
+   * object does not exist, or exists only as a dangling object, cannot start a trial; the review
+   * reports `scaffold_unreachable` instead of letting provision fail as `peer_provision_failed`.
+   */
+  scaffoldReachable: (repoPath: string, sha: string) => Promise<boolean>
   grantState: (grantId: string) => PeerComposeGrantState
   /**
    * This host's registered repo and the workspace root its worktrees are allocated under (issue
@@ -139,15 +147,30 @@ export async function preparePeerCompose(args: {
   if (handoff) {
     add(handoff)
   }
-  if (repo.scaffoldSha === null) {
-    add({
-      code: 'scaffold_missing',
-      field: 'repoId',
-      message:
-        `The host has no approved scaffold commit for ${resolved.repoPath}. Compose does not guess ` +
-        '`scaffoldSha = baseSha`: the two are different facts and only the first is approved.',
-      detail: { repoId: repo.repoId }
-    })
+
+  // Issue #190: the policy may register several prepared starting commits and the draft names one
+  // (or none, which means the registered default). One trial has exactly one scaffold: this resolver
+  // returns one candidate and the plan carries one `baseline.scaffoldSha`, so a per-peer choice can
+  // never be threaded in later without failing the guard below.
+  const scaffold = resolveScaffold({ repo, body, gap: add })
+  let scaffoldReachable = false
+  if (scaffold !== null) {
+    scaffoldReachable = await deps.scaffoldReachable(resolved.repoPath, scaffold.sha)
+    if (!scaffoldReachable) {
+      add({
+        code: 'scaffold_unreachable',
+        field: 'scaffoldId',
+        message:
+          `The selected scaffold "${scaffold.scaffoldId}" (${scaffold.sha}) is not a commit ` +
+          `reachable from ${resolved.repoPath}, so provision could not check it out. Register a ` +
+          'commit this checkout actually contains, or pick another candidate.',
+        detail: {
+          repoId: repo.repoId,
+          scaffoldId: scaffold.scaffoldId,
+          sha: scaffold.sha
+        }
+      })
+    }
   }
 
   const directories = resolveDirectories({
@@ -169,17 +192,31 @@ export async function preparePeerCompose(args: {
   }
 
   const grants = matchGrants({ add, body, preset, repo, policy, taskSha256, nowMs, deps })
-  if (gaps.length > 0 || !directories || baseSha === null || repo.scaffoldSha === null) {
+  if (
+    gaps.length > 0 ||
+    !directories ||
+    baseSha === null ||
+    scaffold === null ||
+    !scaffoldReachable
+  ) {
     return { ok: false, gaps, requestSummary: requestSummary(body, preset, taskSha256) }
   }
 
   const members = buildMembers(body, grants)
+  // Guard, not a preference: a member-level scaffold is a bug. The schema has no such field, and
+  // this re-check makes a future edit that adds one fail here instead of producing a trial whose
+  // peers start from different commits.
+  const inconsistent = scaffoldConsistencyGap(members, scaffold.sha)
+  if (inconsistent) {
+    add(inconsistent)
+    return { ok: false, gaps, requestSummary: requestSummary(body, preset, taskSha256) }
+  }
   const plan: PeerTrialPlan = {
     schemaVersion: PEER_TRIAL_SCHEMA_VERSION,
     trialId: trialIdFor(args.draft.draftId, body, taskSha256),
     task: { prompt: body.prompt, promptSha256: peerTrialPromptSha256(body.prompt) },
     runtime: preset.runtime,
-    baseline: { repo: resolved.repoPath, baseSha, scaffoldSha: repo.scaffoldSha },
+    baseline: { repo: resolved.repoPath, baseSha, scaffoldSha: scaffold.sha },
     members,
     limits: {
       maxWorkers: body.maxWorkers,
@@ -203,6 +240,10 @@ export async function preparePeerCompose(args: {
     selection: preset.selection
   }
   const planSha256 = peerTrialPlanSha256ForClient(plan)
+  // Issue #190: `baseline.scaffoldSha` is part of the plan, so switching scaffolds changes
+  // `planSha256` and therefore the idempotency key. A confirmation already bound to the old
+  // scaffold is not the same request as one for the new scaffold; treating this as a bug and
+  // forcing the old hash would launch the wrong commit.
   const resolution: PeerComposeResolution = {
     draftId: args.draft.draftId,
     revision: args.draft.revision,
@@ -215,7 +256,12 @@ export async function preparePeerCompose(args: {
       baseRef: body.baseRef,
       baseSha
     },
-    scaffold: { sha: repo.scaffoldSha, source: 'host_policy' },
+    scaffold: {
+      scaffoldId: scaffold.scaffoldId,
+      sha: scaffold.sha,
+      ...(scaffold.sourceBaseSha === undefined ? {} : { sourceBaseSha: scaffold.sourceBaseSha }),
+      source: 'host_policy'
+    },
     population: {
       peers: members.length,
       boardEnabled: body.boardEnabled,
@@ -454,6 +500,88 @@ async function resolveRepoPlacement(args: {
     workspaceRoot,
     workspaceRootSource: repo.workspaceRoot === undefined ? 'host_registry' : 'policy',
     mismatches
+  }
+}
+
+/**
+ * Choose the one starting commit this trial will use (issue #190).
+ *
+ * Precedence: an explicit draft `scaffoldId` must match a registered candidate (`scaffold_unknown`
+ * otherwise); an omitted id takes the candidate marked `default`. No candidates is `scaffold_missing`,
+ * which is a different repair: register one, rather than pick a different one.
+ *
+ * Reachability is checked by the caller against the repo this review actually resolved, because a
+ * candidate can be registered while its commit is not in *this* checkout (a shallow clone, a moved
+ * repo, a deleted branch). The draft cannot bypass this by naming an id: the candidate it selects is
+ * always the one probed.
+ */
+function resolveScaffold(args: {
+  repo: { repoId: string; scaffoldSha?: string | null; scaffolds?: PeerComposeScaffold[] }
+  body: PeerComposeDraftBody
+  gap: (gap: PeerComposeGap) => void
+}): PeerComposeScaffold | null {
+  const { repo, body, gap } = args
+  const candidates = peerComposeRepoScaffolds(repo)
+  if (candidates.length === 0) {
+    gap({
+      code: 'scaffold_missing',
+      field: 'repoId',
+      message:
+        `The host has no approved scaffold commit for repo "${repo.repoId}". Compose does not guess ` +
+        '`scaffoldSha = baseSha`: the two are different facts and only the first is approved.',
+      detail: { repoId: repo.repoId }
+    })
+    return null
+  }
+  if (body.scaffoldId !== undefined) {
+    const chosen = candidates.find((candidate) => candidate.scaffoldId === body.scaffoldId)
+    if (!chosen) {
+      gap({
+        code: 'scaffold_unknown',
+        field: 'scaffoldId',
+        message:
+          `The draft names scaffold "${body.scaffoldId}", which repo "${repo.repoId}" does not ` +
+          `register. This repo offers: ${candidates.map((candidate) => candidate.scaffoldId).join(', ')}.`,
+        detail: {
+          repoId: repo.repoId,
+          scaffoldId: body.scaffoldId,
+          available: candidates.map((candidate) => candidate.scaffoldId)
+        }
+      })
+      return null
+    }
+    return chosen
+  }
+  // The schema guarantees exactly one default for the `scaffolds` spelling; the legacy one-candidate
+  // spelling is synthesized with `default: true`, so the fallback only covers a future shape that
+  // bypasses the schema (an internal caller) and still avoids picking a random candidate.
+  const chosen = candidates.find((candidate) => candidate.default === true) ?? candidates[0]
+  return chosen ?? null
+}
+
+/**
+ * One trial, one scaffold (issue #190). The plan's baseline carries a single `scaffoldSha`, and a
+ * member has no scaffold field of its own. This is the guard that keeps it that way: it is called
+ * from `preparePeerCompose` and exported so a test can prove a per-member choice would be refused
+ * rather than silently ignored.
+ */
+export function scaffoldConsistencyGap(
+  members: PeerTrialPlanMember[],
+  scaffoldSha: string
+): PeerComposeGap | null {
+  const carriers = members.filter(
+    (member) => 'scaffoldSha' in member || 'scaffoldId' in member
+  )
+  if (carriers.length === 0) {
+    return null
+  }
+  return {
+    code: 'scaffold_inconsistent',
+    field: 'scaffoldId',
+    message:
+      `A trial has one scaffold (${scaffoldSha}), so a member-level scaffold choice is refused. ` +
+      'Every peer in this trial starts from the same cleaned commit.',
+    detail: { scaffoldSha, members: carriers.length }
   }
 }
 
@@ -720,7 +848,14 @@ function buildMembers(body: PeerComposeDraftBody, grants: MatchedGrant[]): PeerT
   }))
 }
 
-/** Deterministic so review, confirm and a retry after a crash name the same directory. */
+/**
+ * Deterministic so review, confirm and a retry after a crash name the same directory.
+ *
+ * Issue #190: the selected scaffold lives in the draft body, so changing it forces a draft save,
+ * which increments `revision`. Because the revision is part of this key, a trial that starts from a
+ * different scaffold gets a different directory instead of reusing the previous population's. That
+ * is deliberate: repurposing a directory a previous trial already wrote would mix two baselines.
+ */
 export function trialKeyFor(draftId: string, revision: number, body: PeerComposeDraftBody): string {
   return `trial-${sha256Text(`${draftId}\n${revision}\n${body.prompt}`).slice(0, 12)}`
 }

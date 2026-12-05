@@ -43,7 +43,7 @@ const resolution: PeerComposeResolution = {
     baseRef: 'main',
     baseSha: 'b'.repeat(40)
   },
-  scaffold: { sha: 'c'.repeat(40), source: 'host_policy' },
+  scaffold: { scaffoldId: 's-clean', sha: 'c'.repeat(40), source: 'host_policy' },
   population: {
     peers: 2,
     boardEnabled: true,
@@ -83,7 +83,8 @@ function peerState(overrides: Partial<PeerComposeHook> = {}): PeerComposeHook {
             repoId: 'repo-a',
             repoPath: '/srv/repo',
             workspaceRoot: '/srv/workspaces',
-            scaffoldConfigured: true
+            scaffoldConfigured: true,
+            scaffolds: [{ scaffoldId: 'default', label: 'default', sha: 'b'.repeat(40), default: true }]
           }
         ],
         presets: [preset],
@@ -106,6 +107,10 @@ function peerState(overrides: Partial<PeerComposeHook> = {}): PeerComposeHook {
     revision: null,
     presetId: 'kernel-default',
     repoId: 'repo-a',
+    scaffolds: [
+      { scaffoldId: 'default', label: 'default', sha: 'b'.repeat(40), default: true }
+    ],
+    scaffoldId: 'default',
     baseRef: 'main',
     prompt: 'Optimise the parser.',
     boardEnabled: true,
@@ -125,6 +130,7 @@ function peerState(overrides: Partial<PeerComposeHook> = {}): PeerComposeHook {
     checkOperation: async () => {},
     setPresetId: () => {},
     setRepoId: () => {},
+    setScaffoldId: () => {},
     setBaseRef: () => {},
     setPrompt: () => {},
     setBoardEnabled: () => {},
@@ -317,6 +323,82 @@ describe('composer Peer mode: create screen', () => {
     expect(container.querySelector('select[aria-label="Preset"]')).not.toBeNull()
   })
 
+  // ── issue #190: exactly one prepared starting commit, or several, or none ─────────────────────
+
+  it('states an empty scaffold list instead of rendering a select with nothing to pick', () => {
+    container = render(
+      peerState({
+        scaffolds: [],
+        scaffoldId: '',
+        options: withPolicy({
+          policyId: 'host-a',
+          archiveRoot: '/srv/archive',
+          schedulerInputSchema: 2,
+          repos: [
+            {
+              repoId: 'repo-a',
+              repoPath: '/srv/repo',
+              workspaceRoot: '/srv/workspaces',
+              scaffoldConfigured: false,
+              scaffolds: []
+            }
+          ],
+          presets: [preset],
+          approvedGrants: [{ grantId: 'grant-1' }]
+        })
+      })
+    )
+    expect(container.querySelector('select[aria-label="Scaffold"]')).toBeNull()
+    const empty = container.querySelector('[data-peer-no-scaffolds]')?.textContent
+    expect(empty).toContain('registers no approved starting commit')
+    // The rule from #185: no fallback to the base commit is implied anywhere in the copy.
+    expect(empty).toContain('will not fall back')
+  })
+
+  it('shows the single candidate as a value, not as a one-option select', () => {
+    container = render(peerState())
+    expect(container.querySelector('select[aria-label="Scaffold"]')).toBeNull()
+    expect(container.querySelector('[data-peer-single-scaffold]')?.textContent).toContain(
+      'bbbbbbbbbbbb'
+    )
+    expect(container.querySelector('[data-peer-single-scaffold]')?.textContent).toContain(
+      'default'
+    )
+  })
+
+  it('offers several candidates and preselects the registered default', () => {
+    container = render(
+      peerState({
+        scaffolds: [
+          {
+            scaffoldId: 's-clean-2026-11',
+            label: 'clean · 2026-11',
+            sha: 'c'.repeat(40),
+            sourceBaseSha: 'd'.repeat(40)
+          },
+          {
+            scaffoldId: 's-clean-2026-12',
+            label: 'clean · 2026-12',
+            sha: 'b'.repeat(40),
+            sourceBaseSha: 'e'.repeat(40),
+            default: true
+          }
+        ],
+        scaffoldId: 's-clean-2026-12'
+      })
+    )
+    const select = container.querySelector(
+      'select[aria-label="Scaffold"]'
+    ) as HTMLSelectElement | null
+    expect(select).not.toBeNull()
+    expect(select?.value).toBe('s-clean-2026-12')
+    const options = Array.from(select?.options ?? []).map((option) => option.textContent ?? '')
+    expect(options[1]).toContain('clean · 2026-12')
+    expect(options[1]).toContain('bbbbbbbbbbbb')
+    expect(options[1]).toContain('from eeeeeeeeeeee')
+    expect(options[0]).toContain('cccccccccccc')
+  })
+
   it('keeps the draft on screen when the review says it cannot launch', () => {
     container = render(
       peerState({
@@ -353,6 +435,9 @@ describe('composer Peer mode: review screen', () => {
     expect(panel).not.toBeNull()
     expect(panel?.textContent).toContain('bbbbbbbbbbbb')
     expect(panel?.textContent).toContain('cccccccccccc')
+    // The review always names which registered candidate was used, not only its SHA: two scaffolds
+    // can share a prefix in a screenshot and a reviewer has to be able to tell them apart.
+    expect(panel?.textContent).toContain('s-clean')
     expect(panel?.textContent).toContain('1 / 1')
     expect(panel?.textContent).toContain('Confirm and start 2 Peer(s)')
   })
