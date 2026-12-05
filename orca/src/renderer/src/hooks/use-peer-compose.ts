@@ -12,7 +12,8 @@ import type {
   PeerComposeGap,
   PeerComposeOptionsResult,
   PeerComposePreset,
-  PeerComposeResolution
+  PeerComposeResolution,
+  PeerComposeScaffold
 } from '../../../shared/peer-compose'
 import {
   confirmPeerCompose,
@@ -87,6 +88,14 @@ export type PeerComposeHook = {
   presetId: string
   repoId: string
   baseRef: string
+  /**
+   * Registered starting commits for the currently selected repo (issue #190). Always the normalized
+   * list: a legacy single `scaffoldSha` appears here as one candidate with id `default`, so the
+   * screen has one shape for the 0 / 1 / many states.
+   */
+  scaffolds: PeerComposeScaffold[]
+  /** The candidate the draft will name: the explicit choice, else the repo's `default`. */
+  scaffoldId: string
   prompt: string
   boardEnabled: boolean
   peers: string
@@ -109,6 +118,7 @@ export type PeerComposeHook = {
   checkOperation: () => Promise<void>
   setPresetId: (next: string) => void
   setRepoId: (next: string) => void
+  setScaffoldId: (next: string) => void
   setBaseRef: (next: string) => void
   setPrompt: (next: string) => void
   setBoardEnabled: (next: boolean) => void
@@ -203,6 +213,9 @@ export function usePeerCompose(args: {
   const [revision, setRevision] = React.useState<number | null>(null)
   const [presetId, setPresetIdField] = React.useState('')
   const [repoId, setRepoIdField] = React.useState('')
+  // Empty means "this repo's registered default": the host applies the same rule, so an untouched
+  // form and a saved draft spelling no id resolve to the same scaffold (issue #190).
+  const [scaffoldId, setScaffoldIdField] = React.useState('')
   const [baseRef, setBaseRefField] = React.useState('main')
   const [prompt, setPromptField] = React.useState('')
   const [boardEnabled, setBoardEnabledField] = React.useState(true)
@@ -254,6 +267,20 @@ export function usePeerCompose(args: {
   }, [])
 
   const presets = options?.policy?.presets ?? []
+  const repoOptions = options?.policy?.repos ?? []
+  const currentRepo =
+    repoOptions.find((entry) => entry.repoId === repoId) ?? repoOptions[0] ?? null
+  const scaffolds = currentRepo?.scaffolds ?? []
+  // The effective choice, not the raw field: a draft opened with a stale id (or a repo switch) falls
+  // back to the current repo's registered default exactly as the host would. The value shown by the
+  // picker is the value the draft carries, so the screen never displays a candidate the review would
+  // have to refuse with `scaffold_unknown`.
+  const selectedScaffold =
+    scaffolds.find((entry) => entry.scaffoldId === scaffoldId) ??
+    scaffolds.find((entry) => entry.default === true) ??
+    scaffolds[0] ??
+    null
+  const effectiveScaffoldId = selectedScaffold?.scaffoldId ?? ''
   const preset = React.useMemo(
     () => presets.find((entry) => entry.presetId === presetId) ?? presets[0] ?? null,
     [presetId, presets]
@@ -302,6 +329,7 @@ export function usePeerCompose(args: {
         setRevision(result.draft.revision)
         setPresetIdField(body.presetId)
         setRepoIdField(body.repoId)
+        setScaffoldIdField(body.scaffoldId ?? '')
         setBaseRefField(body.baseRef)
         setPromptField(body.prompt)
         setBoardEnabledField(body.boardEnabled)
@@ -385,6 +413,9 @@ export function usePeerCompose(args: {
     invalidateAttempts()
     setDraftId(null)
     setRevision(null)
+    // A scaffold id belongs to one host's policy; carrying it across a host switch would either
+    // resolve to a coincidentally named candidate or be refused as unknown.
+    setScaffoldIdField('')
     setReview(null)
     setReviewToken(null)
     setReviewGaps([])
@@ -437,7 +468,8 @@ export function usePeerCompose(args: {
       durationMinutes: parsedDuration,
       deadlineAt: new Date(deadlineAt).toISOString(),
       budgetMaxSubmissions: parsedBudget,
-      taskRecordId: null
+      taskRecordId: null,
+      ...(effectiveScaffoldId === '' ? {} : { scaffoldId: effectiveScaffoldId })
     }
   }, [
     baseRef,
@@ -445,6 +477,7 @@ export function usePeerCompose(args: {
     budgetMaxSubmissions,
     deadlineAt,
     durationMinutes,
+    effectiveScaffoldId,
     maxWorkers,
     peers,
     preset,
@@ -758,6 +791,8 @@ export function usePeerCompose(args: {
     revision,
     presetId: preset?.presetId ?? '',
     repoId,
+    scaffolds,
+    scaffoldId: effectiveScaffoldId,
     baseRef,
     prompt,
     boardEnabled,
@@ -777,6 +812,7 @@ export function usePeerCompose(args: {
     checkOperation,
     setPresetId: setter(setPresetIdField),
     setRepoId: setter(setRepoIdField),
+    setScaffoldId: setter(setScaffoldIdField),
     setBaseRef: setter(setBaseRefField),
     setPrompt: setter(setPromptField),
     setBoardEnabled: setter(setBoardEnabledField),

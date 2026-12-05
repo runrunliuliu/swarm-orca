@@ -61,7 +61,8 @@ function hostOptions(
             repoId: 'repo-a',
             repoPath: '/srv/repo',
             workspaceRoot: '/srv/workspaces',
-            scaffoldConfigured: true
+            scaffoldConfigured: true,
+            scaffolds: [{ scaffoldId: 'default', label: 'default', sha: 'b'.repeat(40), default: true }]
           }
         ],
         presets: [

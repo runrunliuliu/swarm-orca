@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   PEER_COMPOSE_HOST_POLICY_ENV,
-  PeerComposeHostPolicySchema
+  PeerComposeHostPolicySchema,
+  peerComposeRepoScaffolds
 } from '../../../../../../shared/peer-compose'
 import { loadPeerComposeHostPolicy } from './peer-compose-policy'
 
@@ -173,5 +174,134 @@ describe('Peer compose repo policy path optionality', () => {
       return
     }
     expect(parsed.error.issues[0]?.path.join('.')).toBe('repos.0.workspaceRoot')
+  })
+})
+
+/**
+ * Issue #190: a repo may register several prepared starting commits.
+ *
+ * The schema is the first place a broken registration is refused: an empty list, a missing or
+ * duplicated default, a duplicate id, or both spellings present. Keeping these at the schema means
+ * the composer cannot offer a list that `preparePeerCompose` would have to reinterpret, and a
+ * deployment learns at load time instead of at review time.
+ */
+describe('Peer compose scaffold registration', () => {
+  const schedulerPolicy = { path: '/abs/scheduler-policy.json', sha256: 'a'.repeat(64) }
+
+  function policy(repos: unknown[]): Record<string, unknown> {
+    return {
+      schemaVersion: 1,
+      policyId: 'host-a',
+      archiveRoot: '/abs/archive',
+      schedulerPolicies: [schedulerPolicy],
+      repos,
+      presets: [],
+      approvedGrants: []
+    }
+  }
+
+  function candidate(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      scaffoldId: 's-clean-2026-12',
+      label: 'clean · 2026-12',
+      sha: 'b'.repeat(40),
+      default: true,
+      ...overrides
+    }
+  }
+
+  function parseRepo(repo: Record<string, unknown>) {
+    return PeerComposeHostPolicySchema.safeParse(policy([{ repoId: 'repo-a', ...repo }]))
+  }
+
+  it('accepts several candidates and keeps sourceBaseSha as provenance', () => {
+    const parsed = parseRepo({
+      scaffolds: [
+        candidate({ sourceBaseSha: 'c'.repeat(40) }),
+        candidate({ scaffoldId: 's-clean-2026-11', label: 'clean · 2026-11', sha: 'd'.repeat(40), default: false })
+      ]
+    })
+    expect(parsed.success).toBe(true)
+    if (!parsed.success) {
+      return
+    }
+    const repo = parsed.data.repos[0]
+    expect(repo?.scaffolds?.map((entry) => entry.scaffoldId)).toEqual([
+      's-clean-2026-12',
+      's-clean-2026-11'
+    ])
+    expect(repo?.scaffolds?.[0]?.sourceBaseSha).toBe('c'.repeat(40))
+  })
+
+  it('refuses an empty scaffolds list', () => {
+    const parsed = parseRepo({ scaffolds: [] })
+    expect(parsed.success).toBe(false)
+    if (parsed.success) {
+      return
+    }
+    expect(parsed.error.issues.map((issue) => issue.path.join('.'))).toContain('repos.0.scaffolds')
+  })
+
+  it('refuses zero default candidates', () => {
+    const parsed = parseRepo({
+      scaffolds: [
+        candidate({ default: false }),
+        candidate({ scaffoldId: 's-other', sha: 'd'.repeat(40), default: false })
+      ]
+    })
+    expect(parsed.success).toBe(false)
+    if (parsed.success) {
+      return
+    }
+    expect(parsed.error.issues.map((issue) => issue.message).join(' ')).toContain(
+      'exactly one scaffold'
+    )
+  })
+
+  it('refuses more than one default candidate', () => {
+    const parsed = parseRepo({
+      scaffolds: [
+        candidate({ default: true }),
+        candidate({ scaffoldId: 's-other', sha: 'd'.repeat(40), default: true })
+      ]
+    })
+    expect(parsed.success).toBe(false)
+    if (parsed.success) {
+      return
+    }
+    expect(parsed.error.issues.map((issue) => issue.message).join(' ')).toContain(
+      'exactly one scaffold'
+    )
+  })
+
+  it('refuses scaffoldSha and scaffolds together instead of picking one', () => {
+    const parsed = parseRepo({ scaffoldSha: 'b'.repeat(40), scaffolds: [candidate()] })
+    expect(parsed.success).toBe(false)
+    if (parsed.success) {
+      return
+    }
+    expect(parsed.error.issues.map((issue) => issue.path.join('.'))).toContain('repos.0.scaffolds')
+    expect(parsed.error.issues.map((issue) => issue.message).join(' ')).toContain(
+      'cannot both be present'
+    )
+  })
+
+  it('refuses duplicate scaffold ids', () => {
+    const parsed = parseRepo({
+      scaffolds: [candidate({ default: true }), candidate({ sha: 'd'.repeat(40), default: false })]
+    })
+    expect(parsed.success).toBe(false)
+    if (parsed.success) {
+      return
+    }
+    expect(parsed.error.issues.map((issue) => issue.message).join(' ')).toContain('more than once')
+  })
+
+  it('normalizes the legacy single scaffoldSha to one default candidate', () => {
+    expect(peerComposeRepoScaffolds({ scaffoldSha: 'b'.repeat(40) })).toEqual([
+      { scaffoldId: 'default', label: 'default', sha: 'b'.repeat(40), default: true }
+    ])
+    // `null` still means "nothing approved", never "use the base commit".
+    expect(peerComposeRepoScaffolds({ scaffoldSha: null })).toEqual([])
   })
 })

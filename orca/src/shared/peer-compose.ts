@@ -51,7 +51,25 @@ export const PEER_COMPOSE_GAP_CODES = [
    */
   'repo_registry_unavailable',
   'baseline_unresolvable',
+  /** The policy registers no approved starting commit for this repo (neither `scaffoldSha` nor `scaffolds`). */
   'scaffold_missing',
+  /**
+   * The draft names a `scaffoldId` this repo's policy does not register. It is not `scaffold_missing`:
+   * the repo has candidates, and the human chose one that does not exist (issue #190).
+   */
+  'scaffold_unknown',
+  /**
+   * A registered candidate is not a commit reachable from this checkout at review time. A cleaned
+   * starting commit whose object is absent (or dangling) cannot start a trial; the review says so
+   * by name instead of letting provision fail later as `peer_provision_failed` (issue #190).
+   */
+  'scaffold_unreachable',
+  /**
+   * An internal guard: one trial has one scaffold, so a member-level scaffold choice is a bug, not a
+   * preference. This code should be unreachable from the draft schema; it exists so a future edit
+   * cannot quietly turn one baseline into several.
+   */
+  'scaffold_inconsistent',
   'workspace_root_outside_policy',
   'archive_unconfigured',
   'archive_not_persistent',
@@ -176,6 +194,62 @@ export const PeerComposePresetSchema = z
   })
 
 /**
+ * One registered starting commit for a repo (issue #190).
+ *
+ * A scaffold is a *prepared* cleaned commit, never a commit discovered by scanning the repo: a
+ * `git log` of a working checkout also contains the commits that carry the scorer or hidden data,
+ * so candidates must be produced and registered deliberately. `label` is what a human reads,
+ * `label` never participates in the plan, and `sourceBaseSha` records which base the scaffold was
+ * cleaned from: it is provenance for a reviewer, not a value the plan uses.
+ *
+ * `default` marks the one candidate a draft gets when it names none. The repo schema enforces
+ * "exactly one" only when `scaffolds` is used, because the legacy single-candidate spelling has no
+ * field to mark.
+ */
+export const PeerComposeScaffoldSchema = z
+  .object({
+    scaffoldId: SafeId,
+    label: z.string().min(1).max(120),
+    sha: GitSha,
+    sourceBaseSha: GitSha.optional(),
+    default: z.boolean().optional()
+  })
+  .strict()
+
+export type PeerComposeScaffold = z.infer<typeof PeerComposeScaffoldSchema>
+
+/** The id the legacy `scaffoldSha` spelling resolves to, so both forms have one vocabulary. */
+export const PEER_COMPOSE_LEGACY_SCAFFOLD_ID = 'default'
+
+/**
+ * Normalize a repo policy to its candidate list, whichever spelling the deployment used.
+ *
+ * `scaffoldSha` (issue #168) is kept as a one-candidate form with id `default`, so a pre-#190
+ * deployment file keeps resolving exactly as before and a draft never has to know which spelling
+ * the host chose. `scaffoldSha: null` is "no approved scaffold" and yields no candidate: compose
+ * still refuses rather than assuming `scaffoldSha = baseSha`.
+ */
+export function peerComposeRepoScaffolds(repo: {
+  scaffoldSha?: string | null
+  scaffolds?: PeerComposeScaffold[]
+}): PeerComposeScaffold[] {
+  if (repo.scaffolds) {
+    return repo.scaffolds
+  }
+  if (typeof repo.scaffoldSha === 'string') {
+    return [
+      {
+        scaffoldId: PEER_COMPOSE_LEGACY_SCAFFOLD_ID,
+        label: PEER_COMPOSE_LEGACY_SCAFFOLD_ID,
+        sha: repo.scaffoldSha,
+        default: true
+      }
+    ]
+  }
+  return []
+}
+
+/**
  * One approved repo. `workspaceRoot` is the host's allocation root for that repo's worktrees (the
  * value `computeWorkspaceRoot` produces there); the Peer management directory is always placed under
  * it, so no per-task absolute path is typed by a human.
@@ -189,8 +263,9 @@ export const PeerComposePresetSchema = z
  *
  * What is *not* derived:
  *
- * - `scaffoldSha` stays required (nullable): it is an approval, and the code refuses to assume
- *   `scaffoldSha = baseSha`.
+ * - The approved starting commit(s) stay required: they are an approval, and the code refuses to
+ *   assume `scaffoldSha = baseSha`. A repo names either the legacy `scaffoldSha` (nullable) or a
+ *   non-empty `scaffolds` list; naming both is `policy_invalid` rather than a silent pick.
  * - Presence in `repos[]` is still the whitelist. A repo the document does not list is refused even
  *   when the host has it registered, because the grant's repo scope is a second gate, not a
  *   substitute for host approval.
@@ -203,10 +278,58 @@ export const PeerComposeRepoPolicySchema = z
     repoId: z.string().min(1).max(128),
     repoPath: AbsolutePath.optional(),
     workspaceRoot: AbsolutePath.optional(),
-    /** `null` means the host has no approved scaffold strategy: compose refuses rather than guess. */
-    scaffoldSha: GitSha.nullable()
+    /**
+     * `null` means the host has no approved scaffold strategy: compose refuses rather than guess.
+     * Kept for deployments written before issue #190; it is a one-candidate list.
+     */
+    scaffoldSha: GitSha.nullable().optional(),
+    /** Issue #190: several prepared starting commits a draft may choose between. */
+    scaffolds: z.array(PeerComposeScaffoldSchema).min(1).max(64).optional()
   })
   .strict()
+  .superRefine((repo, ctx) => {
+    if (repo.scaffolds !== undefined && repo.scaffoldSha !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['scaffolds'],
+        message:
+          'scaffoldSha and scaffolds cannot both be present; the two spellings name the same ' +
+          'approval and compose does not silently pick one.'
+      })
+      return
+    }
+    if (repo.scaffolds === undefined && repo.scaffoldSha === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['scaffolds'],
+        message:
+          'a repo must name either scaffoldSha (the legacy single candidate) or scaffolds; omit ' +
+          'neither, because compose does not assume scaffoldSha = baseSha.'
+      })
+      return
+    }
+    if (repo.scaffolds !== undefined) {
+      const ids = new Set<string>()
+      for (const scaffold of repo.scaffolds) {
+        if (ids.has(scaffold.scaffoldId)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['scaffolds'],
+            message: `scaffoldId "${scaffold.scaffoldId}" appears more than once; a draft could not name it unambiguously.`
+          })
+        }
+        ids.add(scaffold.scaffoldId)
+      }
+      const defaults = repo.scaffolds.filter((scaffold) => scaffold.default === true).length
+      if (defaults !== 1) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['scaffolds'],
+          message: `exactly one scaffold must be marked default: true; this repo marks ${defaults}.`
+        })
+      }
+    }
+  })
 
 /**
  * What the execution host's own repo registry says about one approved repo (issue #188).
@@ -273,7 +396,13 @@ export const PeerComposeDraftBodySchema = z
     deadlineAt: z.iso.datetime({ offset: true }),
     budgetMaxSubmissions: z.number().int().min(1).max(100_000),
     /** Stable reference only. A draft is a launch draft, not a new product-wide Task. */
-    taskRecordId: z.string().min(1).max(128).nullable()
+    taskRecordId: z.string().min(1).max(128).nullable(),
+    /**
+     * Which prepared starting commit to use (issue #190). Optional: omitted means the repo's
+     * `default` candidate, so an imported pre-#190 draft keeps resolving. The choice lives in the
+     * draft (not in a per-member field) because one trial runs every peer on the same scaffold.
+     */
+    scaffoldId: SafeId.optional()
   })
   .strict()
 
@@ -312,7 +441,17 @@ export type PeerComposeResolution = {
     baseRef: string
     baseSha: string
   }
-  scaffold: { sha: string; source: 'host_policy' }
+  /**
+   * The one starting commit this whole trial uses (issue #190). The plan still carries a single
+   * `baseline.scaffoldSha`, so `scaffoldId`/`sourceBaseSha` are evidence for a reviewer, not a
+   * second plan input. `sourceBaseSha` is provenance only and never participates in the plan.
+   */
+  scaffold: {
+    scaffoldId: string
+    sha: string
+    sourceBaseSha?: string
+    source: 'host_policy'
+  }
   population: {
     peers: number
     boardEnabled: boolean
@@ -376,7 +515,10 @@ export type PeerComposeOptionsResult = {
       repoId: string
       repoPath: string | null
       workspaceRoot: string | null
+      /** Kept for the pre-#190 import path: true when this repo has at least one candidate. */
       scaffoldConfigured: boolean
+      /** The registered starting commits, in policy order, with the default marked. */
+      scaffolds: PeerComposeScaffold[]
     }[]
     presets: PeerComposePreset[]
     approvedGrants: { grantId: string }[]

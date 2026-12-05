@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | 草稿/快照/操作存哪 | 执行主机 orchestration SQLite，新增 4 张表；草稿 CAS，快照 append-only，操作按 `(draft, revision)` 唯一 | `orca/src/main/runtime/orchestration/db/schema/peer-compose-schema.ts`、`db/peer-compose-store.ts` |
 | RPC/capability | 新 capability `orchestration.peer-compose.v1` + 5 个方法；不动 `orchestration.peer.v1` 与 `peer-trial-v1` | `shared/peer-compose.ts`、`rpc/methods/orchestration/peer-compose/`、`shared/protocol-version.ts` |
-| 主机可信配置 | 一个部署文件（`peer-compose-host-v1`），路径经 `PEER_COMPOSE_HOST_POLICY` 指定；含 repos（`repoId` + `scaffoldSha`，两个路径可省略）/scaffold/archiveRoot/scheduler 引脚/预设/已批准 grant | `peer-compose-policy.ts` |
+| 主机可信配置 | 一个部署文件（`peer-compose-host-v1`），路径经 `PEER_COMPOSE_HOST_POLICY` 指定；含 repos（`repoId` + `scaffolds[]`（或旧的单值 `scaffoldSha`），两个路径可省略）/archiveRoot/scheduler 引脚/预设/已批准 grant | `peer-compose-policy.ts` |
 | 授权 | 只解析不 mint：按任务文本 objectiveHash 匹配主机已批准 grant 记录，再核对撤销/已用/期限/Worker 上限/repo 范围 | `peer-compose-resolve.ts` |
 | review token | 服务器端不透明 token，绑定 (draft revision, 解析摘要)；TTL 5 分钟且不超过任务/grant 期限；不可续期；失败不换 token；重新审阅产生新 token | `peer-compose-methods.ts` |
 | 归档交接 | scheduler policy `inputSchema: 2` → 冻结 argv 追加 `--archive-root` + `launch-manifest.v2.json`；Runner 读回比对，环境变量不得替换批准值；`inputSchema: 1` 保持旧行为，新入口要求 2 | `peer-supervisor.ts`、`swarm/peer_runner.py` |
@@ -93,7 +93,15 @@ peer_review_tokens      token PK, draft_id, revision, snapshot_sha256, expires_a
     "repoId": "repo-a",
     "repoPath": "/abs/repo",          // 可省略；省略时由主机仓库注册表推导
     "workspaceRoot": "/abs/workspaces", // 可省略；同上（= computeWorkspaceRoot(repoPath, workspaceDir)）
-    "scaffoldSha": "<40 hex>" | null
+    // 两种写法二选一，同时出现是 policy_invalid（不静默择一）。
+    "scaffoldSha": "<40 hex>" | null,   // 旧写法：等价于一个 label/id 为 default 的候选
+    "scaffolds": [{                      // 新写法（issue #190）：非空，恰好一个 default: true
+      "scaffoldId": "s-clean-2026-12",
+      "label": "clean · 2026-12",
+      "sha": "<40 hex>",                // 必须是该 repo 内可达的 commit（review 时校验）
+      "sourceBaseSha": "<40 hex>",        // 仅溯源，不参与 plan
+      "default": true
+    }]
   }],
   "presets": [{
     "presetId": "kernel-default", "label": "…",
@@ -112,6 +120,19 @@ peer_review_tokens      token PK, draft_id, revision, snapshot_sha256, expires_a
 
 - 文件本身按字节 sha256 进入 review 摘要；scheduler 引脚文件按引脚重新哈希。
 - `scaffoldSha: null` = 主机没有批准的 scaffold 策略 → `scaffold_missing`，**不猜** `= baseSha`。
+- `scaffolds`（issue #190）非空、id 不重复、且**恰好一个** `default: true`；违反任一条都是
+  `policy_invalid`。`scaffoldSha` 与 `scaffolds` 同时出现也同样是 `policy_invalid`。
+  - 候选必须"预先造好并登记"：UI 现场扫 git 只会列出未清洗的 commit（评分器、隐藏数据也在历史里）。
+  - `sha` 在 review 时按该 repo 校验可达性（`cat-file` + `refs --contains`，detached HEAD 单独确认）；
+    不可达给 `scaffold_unreachable`，不拖到 provision 才变成 `peer_provision_failed`。
+  - `sourceBaseSha` 只记录这份脚手架从哪个 base 洗出来，**不参与 plan**，仅供审阅。
+  - draft 可选 `scaffoldId`；省略取该 repo 的 default，未知 id → `scaffold_unknown`（与
+    `scaffold_missing` 区分：一个是"没有候选"，一个是"选了不存在的"）。
+  - 一次 trial 只有一个 scaffold：`plan.baseline.scaffoldSha` 仍是单个 SHA，`peer-trial-v1` 形状不变；
+    resolution/snapshot 记录 `{ scaffoldId, sha, sourceBaseSha?, source: 'host_policy' }`。
+  - 选择随 draft 保存，因此换 scaffold 会递增 revision，`trialKey = sha256(draftId + revision + prompt)[:12]`
+    随之变化，旧目录不复用；`baseline.scaffoldSha` 在 plan 内，所以 `planSha256` 与 confirm 幂等键也变化。
+    这是**正确行为**，不是 bug。
 - `repoPath` / `workspaceRoot` **可选**（issue #188）：`repoId` 已经指向主机仓库注册表里的一条 repo，
   注册表知道这两个值；`workspaceRoot` 按定义就是该主机 `computeWorkspaceRoot(repoPath, workspaceDir)`
   的结果。在 policy 里手抄它们只会与注册表和路径设置漂移。

@@ -28,6 +28,7 @@ import {
 import { peerTrialPromptSha256 } from '../../../../../../shared/peer-trial-plan-hash'
 import { peerTrialPlanSha256ForClient } from '../../../../../../shared/peer-trial-canonical'
 import type { PeerComposeResolveDeps } from './peer-compose-resolve'
+import { scaffoldConsistencyGap } from './peer-compose-resolve'
 import {
   runPeerComposeConfirm,
   runPeerComposeOptions,
@@ -195,6 +196,7 @@ function deps(_fx: Fixture, overrides: Partial<PeerComposeResolveDeps> = {}): Pe
       isWritable: () => true
     },
     resolveBaseSha: async () => 'e'.repeat(40),
+    scaffoldReachable: async () => true,
     grantState: () => ({
       exists: true,
       revoked: false,
@@ -459,6 +461,224 @@ describe('peer compose', () => {
     } finally {
       unscaffolded.cleanup()
     }
+  })
+
+  // ── issue #190: a repo registers several prepared starting commits ─────────────────────────────
+
+  /** Rewrite the fixture policy with the new multi-candidate spelling for repo-a. */
+  function scaffoldPolicy(
+    scaffolds: Record<string, unknown>[],
+    extra: Record<string, unknown> = {}
+  ): void {
+    writeJson(fx.policyPath, {
+      ...fx.policy,
+      repos: [
+        { repoId: 'repo-a', repoPath: fx.repoPath, workspaceRoot: fx.workspaceRoot, scaffolds, ...extra }
+      ]
+    })
+  }
+
+  async function reviewWith(
+    body: PeerComposeDraftBody,
+    reviewSeams: PeerComposeSeams = seams
+  ): Promise<{ saved: { draftId: string; revision: number }; review: PeerComposeReviewResult & { reviewToken: string } }> {
+    const saved = await save(body)
+    const review = (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      reviewSeams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    return { saved, review }
+  }
+
+  it('takes the registered default when the draft names no scaffold, and freezes its provenance', async () => {
+    scaffoldPolicy([
+      {
+        scaffoldId: 's-clean-2026-11',
+        label: 'clean · 2026-11',
+        sha: 'c'.repeat(40),
+        sourceBaseSha: 'd'.repeat(40)
+      },
+      {
+        scaffoldId: 's-clean-2026-12',
+        label: 'clean · 2026-12',
+        sha: 'b'.repeat(40),
+        sourceBaseSha: 'e'.repeat(40),
+        default: true
+      }
+    ])
+    const { saved, review } = await reviewWith(draft())
+    expect(review.outcome).toBe('reviewed')
+    if (review.outcome !== 'reviewed') {
+      return
+    }
+    expect(review.review.scaffold).toEqual({
+      scaffoldId: 's-clean-2026-12',
+      sha: 'b'.repeat(40),
+      sourceBaseSha: 'e'.repeat(40),
+      source: 'host_policy'
+    })
+    await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: review.reviewToken,
+        operationId: 'op-default-scaffold'
+      },
+      ctx,
+      seams
+    )
+    // The plan keeps the frozen single-SHA shape: the id and provenance are review evidence, not
+    // additional plan inputs.
+    const plan = launches[0]?.plan as {
+      baseline: { scaffoldSha: string }
+      members: Record<string, unknown>[]
+    }
+    expect(plan.baseline.scaffoldSha).toBe('b'.repeat(40))
+    expect(Object.keys(plan.baseline).sort()).toEqual(['baseSha', 'repo', 'scaffoldSha'])
+    // One trial, one scaffold: no member can carry its own choice.
+    for (const member of plan.members) {
+      expect(member).not.toHaveProperty('scaffoldSha')
+      expect(member).not.toHaveProperty('scaffoldId')
+    }
+    const snapshot = frozenSnapshot(saved.draftId, saved.revision) as unknown as {
+      resolution: { scaffold: { scaffoldId: string; sha: string; sourceBaseSha?: string } }
+    }
+    expect(snapshot.resolution.scaffold).toEqual({
+      scaffoldId: 's-clean-2026-12',
+      sha: 'b'.repeat(40),
+      sourceBaseSha: 'e'.repeat(40),
+      source: 'host_policy'
+    })
+  })
+
+  it('refuses a scaffoldId the repo does not register, distinctly from having none', async () => {
+    scaffoldPolicy([
+      { scaffoldId: 's-clean', label: 'clean', sha: 'b'.repeat(40), default: true }
+    ])
+    const { review } = await reviewWith(draft({ scaffoldId: 's-missing' }))
+    expect(review.outcome).toBe('blocked')
+    const gaps = (review as { gaps: PeerComposeGap[] }).gaps
+    expect(gaps.map((gap) => gap.code)).toContain('scaffold_unknown')
+    expect(gaps.map((gap) => gap.code)).not.toContain('scaffold_missing')
+    const gap = gaps.find((entry) => entry.code === 'scaffold_unknown')
+    expect(gap?.detail?.scaffoldId).toBe('s-missing')
+    expect(gap?.detail?.available).toEqual(['s-clean'])
+    expect(launches).toHaveLength(0)
+  })
+
+  it('refuses a registered scaffold whose commit is not reachable, by name', async () => {
+    scaffoldPolicy([
+      { scaffoldId: 's-dangling', label: 'dangling', sha: 'b'.repeat(40), default: true }
+    ])
+    const { review } = await reviewWith(draft(), {
+      ...seams,
+      deps: () =>
+        deps(fx, {
+          scaffoldReachable: async (_repoPath, sha) => sha !== 'b'.repeat(40)
+        })
+    })
+    expect(review.outcome).toBe('blocked')
+    const gap = (review as { gaps: PeerComposeGap[] }).gaps.find(
+      (entry) => entry.code === 'scaffold_unreachable'
+    )
+    expect(gap?.detail).toMatchObject({ scaffoldId: 's-dangling', sha: 'b'.repeat(40) })
+    expect(launches).toHaveLength(0)
+  })
+
+  it('changes planSha256, trialKey and the directory when the draft switches scaffold', async () => {
+    scaffoldPolicy([
+      { scaffoldId: 's-a', label: 'A', sha: 'b'.repeat(40), default: true },
+      { scaffoldId: 's-b', label: 'B', sha: 'c'.repeat(40) }
+    ])
+    const first = await reviewWith(draft())
+    if (first.review.outcome !== 'reviewed') {
+      throw new Error('expected the first review to resolve')
+    }
+    await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: first.saved.draftId,
+        revision: first.saved.revision,
+        reviewToken: first.review.reviewToken,
+        operationId: 'op-scaffold-a'
+      },
+      ctx,
+      seams
+    )
+    // Switching the choice is a draft edit, so it bumps the revision: the same trial key must not
+    // be reused for a population that starts from a different commit.
+    const bumped = (await runPeerDraftSave(
+      {
+        schemaVersion: 1,
+        draftId: first.saved.draftId,
+        expectedRevision: first.saved.revision,
+        draft: draft({ scaffoldId: 's-b' })
+      },
+      ctx,
+      seams
+    )) as { draft: { revision: number } }
+    const secondReview = (await runPeerDraftReview(
+      {
+        schemaVersion: 1,
+        draftId: first.saved.draftId,
+        revision: bumped.draft.revision
+      },
+      ctx,
+      seams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+    if (secondReview.outcome !== 'reviewed') {
+      throw new Error('expected the second review to resolve')
+    }
+    await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: first.saved.draftId,
+        revision: bumped.draft.revision,
+        reviewToken: secondReview.reviewToken,
+        operationId: 'op-scaffold-b'
+      },
+      ctx,
+      seams
+    )
+    const firstPlan = launches[0] as { plan: { baseline: { scaffoldSha: string } }; planSha256: string }
+    const secondPlan = launches[1] as { plan: { baseline: { scaffoldSha: string } }; planSha256: string }
+    expect(firstPlan.plan.baseline.scaffoldSha).toBe('b'.repeat(40))
+    expect(secondPlan.plan.baseline.scaffoldSha).toBe('c'.repeat(40))
+    expect(firstPlan.planSha256).not.toBe(secondPlan.planSha256)
+    // The old directory is not reused: a different revision derives a different trial key.
+    expect(first.review.review.directories.trialDir).not.toBe(
+      secondReview.review.directories.trialDir
+    )
+    expect(existsSync(first.review.review.directories.trialDir)).toBe(true)
+    expect(existsSync(secondReview.review.directories.trialDir)).toBe(true)
+  })
+
+  it('refuses a member-level scaffold instead of letting peers start from different commits', () => {
+    const member = { memberId: 'peer-1', group: 'team', order: 0, grantRef: { path: '/g', sha256: 'a'.repeat(64) } }
+    expect(scaffoldConsistencyGap([member], 'b'.repeat(40))).toBeNull()
+    const gap = scaffoldConsistencyGap(
+      [{ ...member, scaffoldSha: 'c'.repeat(40) } as typeof member],
+      'b'.repeat(40)
+    )
+    expect(gap?.code).toBe('scaffold_inconsistent')
+    expect(gap?.detail?.members).toBe(1)
+  })
+
+  it('keeps a legacy single scaffoldSha resolving as one default candidate', async () => {
+    // The pre-#190 spelling is not a different feature: a draft that names nothing gets the one
+    // approved commit, and the review records the synthesized id so the vocabulary is uniform.
+    const { review } = await reviewWith(draft())
+    expect(review.outcome).toBe('reviewed')
+    if (review.outcome !== 'reviewed') {
+      return
+    }
+    expect(review.review.scaffold).toEqual({
+      scaffoldId: 'default',
+      sha: 'b'.repeat(40),
+      source: 'host_policy'
+    })
   })
 
   it('refuses an archive root that does not exist rather than falling back', async () => {
@@ -1520,6 +1740,15 @@ describe('peer compose draft body validation', () => {
     expect(PeerComposeDraftBodySchema.safeParse(withPath).success).toBe(false)
     const withSha = { ...draft(), baseSha: 'a'.repeat(40) }
     expect(PeerComposeDraftBodySchema.safeParse(withSha).success).toBe(false)
+    expect(PeerComposeDraftBodySchema.safeParse(draft()).success).toBe(true)
+  })
+
+  it('accepts an optional scaffoldId, because the approved candidate is chosen per draft', () => {
+    expect(PeerComposeDraftBodySchema.safeParse(draft({ scaffoldId: 's-clean' })).success).toBe(
+      true
+    )
+    // Omitted stays legal: the host applies the repo's registered default, which keeps imported
+    // pre-#190 drafts resolving instead of forcing them to name a candidate they never knew.
     expect(PeerComposeDraftBodySchema.safeParse(draft()).success).toBe(true)
   })
 })

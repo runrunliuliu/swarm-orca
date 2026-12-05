@@ -50,6 +50,47 @@ export async function resolveGitCommitSha(repoPath: string, ref: string): Promis
   }
 }
 
+/**
+ * Is `sha` a commit reachable from a ref in this checkout (issue #190)?
+ *
+ * `cat-file -e` alone would accept a dangling object left by a rebase or a fetch of an unmerged
+ * branch, which is exactly the "registered but not actually here" case the review must refuse.
+ * `for-each-ref --contains` answers reachability from any local branch/tag/remote-tracking ref in
+ * one command; a detached HEAD is not a ref, so it is checked explicitly. A commit that is merely
+ * contained in another *worktree's* detached HEAD is not reachable from this checkout's refs, and
+ * treating it as available would promise a checkout the host cannot reproduce.
+ */
+export async function isGitCommitReachable(repoPath: string, sha: string): Promise<boolean> {
+  if (!/^[0-9a-f]{40}$/.test(sha)) {
+    return false
+  }
+  try {
+    await gitExecFileAsync(['cat-file', '-e', `${sha}^{commit}`], {
+      cwd: repoPath,
+      timeout: 15_000
+    })
+    const { stdout } = await gitExecFileAsync(
+      ['for-each-ref', `--contains=${sha}`, '--count=1', '--format=%(objectname)'],
+      { cwd: repoPath, timeout: 15_000 }
+    )
+    if (stdout.trim().length > 0) {
+      return true
+    }
+    const head = await gitExecFileAsync(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], {
+      cwd: repoPath,
+      timeout: 15_000
+    })
+    if (head.stdout.trim() !== sha) {
+      return false
+    }
+    // `for-each-ref` did not see it, so it is only the (detached) HEAD commit. Confirming via
+    // merge-base would be redundant; HEAD is this checkout's own commit.
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function readGrantState(db: OrchestrationDb, grantId: string): PeerComposeGrantState {
   const grant = readStartGrant(db, grantId)
   if (!grant) {
@@ -94,6 +135,7 @@ export function defaultPeerComposeDeps(args: {
     readFile: args.readFile,
     fs: defaultPeerComposeFsFacts(),
     resolveBaseSha: resolveGitCommitSha,
+    scaffoldReachable: isGitCommitReachable,
     grantState: (grantId) => readGrantState(args.db, grantId),
     hostRepoFacts: args.hostRepoFacts
   }

@@ -98,7 +98,8 @@ const options: PeerComposeOptionsResult = {
         repoId: 'repo-a',
         repoPath: '/srv/repo',
         workspaceRoot: '/srv/workspaces',
-        scaffoldConfigured: true
+        scaffoldConfigured: true,
+        scaffolds: [{ scaffoldId: 'default', label: 'default', sha: 'b'.repeat(40), default: true }]
       }
     ],
     presets: [
@@ -139,7 +140,7 @@ const resolution: PeerComposeResolution = {
     baseRef: 'main',
     baseSha: 'b'.repeat(40)
   },
-  scaffold: { sha: 'c'.repeat(40), source: 'host_policy' },
+  scaffold: { scaffoldId: 's-clean', sha: 'c'.repeat(40), source: 'host_policy' },
   population: {
     peers: 2,
     boardEnabled: true,
@@ -209,6 +210,10 @@ describe('usePeerCompose', () => {
     const hook = await ready()
     expect(hook.result.current.presets.map((preset) => preset.presetId)).toEqual(['kernel-default'])
     expect(hook.result.current.repoId).toBe('repo-a')
+    // Issue #190: one registered candidate is still normalized to a selectable value, and the
+    // default is what the draft will carry.
+    expect(hook.result.current.scaffolds.map((entry) => entry.scaffoldId)).toEqual(['default'])
+    expect(hook.result.current.scaffoldId).toBe('default')
     expect(hook.result.current.peers).toBe('2')
     expect(hook.result.current.maxWorkers).toBe('2')
     expect(hook.result.current.review).toBeNull()
@@ -310,6 +315,51 @@ describe('usePeerCompose', () => {
     expect(hook.result.current.blockers.join(' ')).toContain('no Peer preset')
   })
 
+  it('carries the selected scaffoldId into the saved draft, so the revision and trial key move', async () => {
+    mocks.loadPeerComposeOptions.mockResolvedValue({
+      state: 'loaded',
+      gaps: [],
+      options: {
+        ...options,
+        policy: {
+          ...options.policy!,
+          repos: [
+            {
+              repoId: 'repo-a',
+              repoPath: '/srv/repo',
+              workspaceRoot: '/srv/workspaces',
+              scaffoldConfigured: true,
+              scaffolds: [
+                { scaffoldId: 's-a', label: 'A', sha: 'b'.repeat(40), default: true },
+                { scaffoldId: 's-b', label: 'B', sha: 'c'.repeat(40) }
+              ]
+            }
+          ]
+        }
+      }
+    })
+    mocks.reviewPeerComposeDraft.mockResolvedValue({
+      schemaVersion: 1,
+      outcome: 'reviewed',
+      review: resolution,
+      reviewToken: 'peerreview_abc',
+      reviewTokenSha256: 'e'.repeat(64),
+      expiresAt: '2999-01-01T00:00:00.000Z'
+    })
+    const hook = await ready()
+    expect(hook.result.current.scaffoldId).toBe('s-a')
+    act(() => hook.result.current.setScaffoldId('s-b'))
+    expect(hook.result.current.draftState).toBe('dirty')
+    act(() => hook.result.current.setPrompt('Optimise the parser.'))
+    await act(async () => {
+      await hook.result.current.beginConfirm()
+    })
+    const savedBody = mocks.savePeerComposeDraft.mock.calls[0]?.[0] as {
+      draft: { scaffoldId?: string }
+    }
+    expect(savedBody.draft.scaffoldId).toBe('s-b')
+  })
+
   it('does not consult the host while another launch mode is selected', () => {
     renderHook(() => usePeerCompose({ active: true, mode: 'single', onLaunched: () => {} }))
     expect(mocks.loadPeerComposeOptions).not.toHaveBeenCalled()
@@ -330,6 +380,12 @@ describe('usePeerCompose', () => {
       await hook.result.current.beginConfirm()
     })
     expect(mocks.savePeerComposeDraft).toHaveBeenCalledTimes(1)
+    const savedBody = mocks.savePeerComposeDraft.mock.calls[0]?.[0] as {
+      draft: { scaffoldId?: string }
+    }
+    // The choice travels with the draft, so changing it bumps the revision and therefore the
+    // trial key; it is never a UI-only preference applied at confirm.
+    expect(savedBody.draft.scaffoldId).toBe('default')
     expect(hook.result.current.review?.population.peers).toBe(2)
     expect(mocks.confirmPeerCompose).not.toHaveBeenCalled()
 

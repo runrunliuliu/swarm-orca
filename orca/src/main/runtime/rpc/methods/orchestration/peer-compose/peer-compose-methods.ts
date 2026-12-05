@@ -12,7 +12,8 @@ import type {
 import {
   PEER_COMPOSE_RUNTIME_CAPABILITY,
   PEER_COMPOSE_REVIEW_TTL_MS,
-  PeerComposeDraftBodySchema
+  PeerComposeDraftBodySchema,
+  peerComposeRepoScaffolds
 } from '../../../../../../shared/peer-compose'
 import type {
   PeerComposeDraftRecord,
@@ -102,14 +103,20 @@ export async function runPeerComposeOptions(
       policyId: loaded.policy.policyId,
       archiveRoot: loaded.policy.archiveRoot,
       schedulerInputSchema: loaded.scheduler.inputSchema,
-      repos: loaded.policy.repos.map((repo) => ({
-        repoId: repo.repoId,
-        // `null` is not a gap: it says this entry omits a value the host derives at review, and only
-        // a review can tell whether the registry has it. The composer picks by `repoId` alone.
-        repoPath: repo.repoPath ?? null,
-        workspaceRoot: repo.workspaceRoot ?? null,
-        scaffoldConfigured: repo.scaffoldSha !== null
-      })),
+      repos: loaded.policy.repos.map((repo) => {
+        // Issue #190: the create screen needs the candidates to offer a choice, and the legacy
+        // `scaffoldSha` comes back as a one-candidate list so the renderer has one shape to read.
+        const scaffolds = peerComposeRepoScaffolds(repo)
+        return {
+          repoId: repo.repoId,
+          // `null` is not a gap: it says this entry omits a value the host derives at review, and only
+          // a review can tell whether the registry has it. The composer picks by `repoId` alone.
+          repoPath: repo.repoPath ?? null,
+          workspaceRoot: repo.workspaceRoot ?? null,
+          scaffoldConfigured: scaffolds.length > 0,
+          scaffolds
+        }
+      }),
       presets: loaded.policy.presets,
       approvedGrants: loaded.policy.approvedGrants.map((entry) => ({ grantId: entry.grantId }))
     },

@@ -20,6 +20,7 @@ export function NewWorkspaceComposerPeerTargetFields({
 }): React.JSX.Element {
   const presetMissing = peer.presets.length === 0
   const repoOptions = peer.options?.policy?.repos ?? []
+  const scaffolds = peer.scaffolds
   return (
     <>
       {presetMissing ? (
@@ -98,6 +99,64 @@ export function NewWorkspaceComposerPeerTargetFields({
             {repoOptions.map((repo) => (
               <option key={repo.repoId} value={repo.repoId}>
                 {repo.repoId}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {/*
+        Issue #190: the starting commit is the host's prepared (cleaned) candidate, never a commit
+        discovered by scanning the repo. The three states follow the same rule as the repo field:
+        nothing to pick is stated in words, one candidate is shown as the value it already is, and
+        only several candidates become a select. The default candidate is preselected, matching the
+        host's own rule for a draft that names no id.
+      */}
+      {scaffolds.length === 0 ? (
+        <div className="space-y-1" data-peer-no-scaffolds>
+          <span className="text-xs text-muted-foreground">
+            {translate('components.new.workspace.peer.scaffold', 'Scaffold')}
+          </span>
+          <p className="text-[11.5px] text-muted-foreground">
+            {translate(
+              'components.new.workspace.peer.noScaffolds',
+              "This host's policy registers no approved starting commit for this repo, so there is nothing clean to start from. Compose will not fall back to the base commit or to a commit found in the checkout: add a prepared scaffold to the host policy, then check again."
+            )}
+          </p>
+        </div>
+      ) : scaffolds.length === 1 ? (
+        <div className="space-y-1" data-peer-single-scaffold>
+          <span className="text-xs text-muted-foreground">
+            {translate('components.new.workspace.peer.scaffold', 'Scaffold')}
+          </span>
+          <p className="h-7 rounded-md border border-border/60 px-1.5 text-[12px] leading-7">
+            <span className="font-mono">{scaffolds[0]?.sha.slice(0, 12)}</span>
+            <span className="ml-1.5 text-[11px] text-muted-foreground">
+              {scaffolds[0]?.label}
+            </span>
+          </p>
+          <span className="block text-[11px] text-muted-foreground">
+            {translate(
+              'components.new.workspace.peer.onlyApprovedScaffold',
+              'This repo registers exactly one prepared starting commit, so there is nothing to pick here.'
+            )}
+          </span>
+        </div>
+      ) : (
+        <label className="space-y-1" data-peer-scaffold-select>
+          <span className="text-xs text-muted-foreground">
+            {translate('components.new.workspace.peer.scaffold', 'Scaffold')}
+          </span>
+          <select
+            aria-label={translate('components.new.workspace.peer.scaffold', 'Scaffold')}
+            value={peer.scaffoldId}
+            onChange={(event) => peer.setScaffoldId(event.target.value)}
+            className="h-7 w-full rounded-md border border-border/60 bg-transparent px-1.5 text-[12px]"
+          >
+            {scaffolds.map((scaffold) => (
+              <option key={scaffold.scaffoldId} value={scaffold.scaffoldId}>
+                {`${scaffold.label} · ${scaffold.sha.slice(0, 12)}${
+                  scaffold.sourceBaseSha ? ` · from ${scaffold.sourceBaseSha.slice(0, 12)}` : ''
+                }`}
               </option>
             ))}
           </select>

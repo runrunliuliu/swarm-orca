@@ -56,7 +56,7 @@
 | `task.prompt` | 本次任务编辑器；可从明确选中的 issue 导入 | 是；不因相似标题自动合并任务 |
 | `promptSha256` | 后端按 UTF-8 原文计算 | 否；高级详情可复制 |
 | `runtime` | 主机批准的 Worker 配置目录 | 选择，不手写路径/CLI |
-| `baseline.repo/baseSha/scaffoldSha` | 已选仓库、用户确认的 base ref、项目 scaffold 策略 | repo/ref 可选；SHA 自动解析并固定；没有 scaffold 策略就明确报缺口，不猜等于 baseSha |
+| `baseline.repo/baseSha/scaffoldSha` | 已选仓库、用户确认的 base ref、项目登记的一个或多个起始提交（#190） | repo/ref 可选；SHA 自动解析并固定；多候选时选择随 draft 保存；没有候选就明确报缺口，不猜等于 baseSha |
 | `peers.max` / grant refs | 主机上限与本任务有效授权共同约束 | 选人数；不手填 grant 文件或哈希 |
 | `budget` | 用户本次申请 ∩ policy ∩ grant | 额度可调低或申请变更；没有批准不执行 |
 | `trialDeadlineAt` | 用户选择的本次绝对截止时间 ∩ 授权期限 | 显示时区；相对建议在审阅时解析为绝对时间，确认时不能悄悄顺延 |
