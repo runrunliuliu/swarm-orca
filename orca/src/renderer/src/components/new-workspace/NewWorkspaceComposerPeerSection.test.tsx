@@ -36,7 +36,13 @@ const resolution: PeerComposeResolution = {
   revision: 1,
   taskSha256: 'a'.repeat(64),
   preset: { presetId: 'kernel-default', label: 'Kernel default' },
-  repo: { repoId: 'repo-a', repoPath: '/srv/repo', baseRef: 'main', baseSha: 'b'.repeat(40) },
+  repo: {
+    repoId: 'repo-a',
+    repoPath: '/srv/repo',
+    repoPathSource: 'policy',
+    baseRef: 'main',
+    baseSha: 'b'.repeat(40)
+  },
   scaffold: { sha: 'c'.repeat(40), source: 'host_policy' },
   population: {
     peers: 2,
@@ -54,6 +60,7 @@ const resolution: PeerComposeResolution = {
   directories: {
     trialDir: '/srv/workspaces/.orca/peer/peerdraft_abc123/trial-1234567890ab',
     workspaceRoot: '/srv/workspaces',
+    workspaceRootSource: 'policy',
     archiveRoot: '/srv/archive',
     archiveLeafPattern: 'trial-<trialId>-<slug> under the archive root'
   },

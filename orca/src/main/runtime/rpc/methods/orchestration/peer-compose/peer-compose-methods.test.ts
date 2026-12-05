@@ -22,6 +22,7 @@ import {
   PeerComposeDraftBodySchema,
   type PeerComposeDraftBody,
   type PeerComposeGap,
+  type PeerComposeHostRepoFacts,
   type PeerComposeReviewResult
 } from '../../../../../../shared/peer-compose'
 import { peerTrialPromptSha256 } from '../../../../../../shared/peer-trial-plan-hash'
@@ -177,6 +178,10 @@ function deps(_fx: Fixture, overrides: Partial<PeerComposeResolveDeps> = {}): Pe
   return {
     now: () => Date.now(),
     readFile: (path) => readFileSync(path, 'utf8'),
+    // Default: this host's registry has no answer. Every existing case keeps exactly the behaviour
+    // it had before issue #188, because a four-field policy never consults the registry for a value
+    // it already has, and a derivation is only ever attempted for an omitted one.
+    hostRepoFacts: async () => null,
     fs: {
       realpath: (path) => realpathSync(path),
       exists: (path) => existsSync(path),
@@ -1286,6 +1291,224 @@ describe('peer compose', () => {
     }
     expect(reviewed.review.directories.archiveLeafPattern).toContain('trial-<trialId>-<slug>')
     expect(reviewed.review.directories.archiveLeafPattern.startsWith('/')).toBe(false)
+  })
+
+  // ── issue #188: the policy may name only the repo; the host knows the paths ──────────────────
+
+  /**
+   * The frozen snapshot body. The store exposes ids and digests (the caller never edits a snapshot),
+   * so reading the column directly is how a test can check the evidence a confirm froze.
+   */
+  function frozenSnapshot(draftId: string, revision: number): {
+    resolution: {
+      repo: { repoPath: string; repoPathSource: string }
+      directories: { workspaceRoot: string; workspaceRootSource: string }
+    }
+  } {
+    const row = db.db
+      .prepare(
+        `SELECT snapshot_json FROM peer_launch_snapshots
+          WHERE draft_id = ? AND revision = ?
+          ORDER BY created_at DESC, rowid DESC LIMIT 1`
+      )
+      .get(draftId, revision) as { snapshot_json?: string } | undefined
+    if (!row?.snapshot_json) {
+      throw new Error('expected a frozen snapshot')
+    }
+    return JSON.parse(row.snapshot_json) as {
+      resolution: {
+        repo: { repoPath: string; repoPathSource: string }
+        directories: { workspaceRoot: string; workspaceRootSource: string }
+      }
+    }
+  }
+
+  /** A policy that approves the repo by id and leaves both paths to the host. */
+  function pathlessPolicy(): Record<string, unknown> {
+    return { ...fx.policy, repos: [{ repoId: 'repo-a', scaffoldSha: 'b'.repeat(40) }] }
+  }
+
+  function registryFacts(
+    overrides: Partial<PeerComposeHostRepoFacts> = {}
+  ): PeerComposeHostRepoFacts {
+    return {
+      repoId: 'repo-a',
+      repoPath: fx.repoPath,
+      workspaceRoot: fx.workspaceRoot,
+      source: 'host_registry',
+      ...overrides
+    }
+  }
+
+  function seamsWithRegistry(facts: PeerComposeHostRepoFacts | null): PeerComposeSeams {
+    return { ...seams, deps: () => deps(fx, { hostRepoFacts: async () => facts }) }
+  }
+
+  async function reviewSaved(
+    saved: { draftId: string; revision: number },
+    reviewSeams: PeerComposeSeams
+  ): Promise<PeerComposeReviewResult & { reviewToken: string }> {
+    return (await runPeerDraftReview(
+      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
+      ctx,
+      reviewSeams
+    )) as PeerComposeReviewResult & { reviewToken: string }
+  }
+
+  it('derives both paths from the host repo registry when the policy names only the repo', async () => {
+    writeJson(fx.policyPath, pathlessPolicy())
+    const saved = await save()
+    const review = await reviewSaved(saved, seamsWithRegistry(registryFacts()))
+    expect(review.outcome).toBe('reviewed')
+    if (review.outcome !== 'reviewed') {
+      return
+    }
+    expect(review.review.repo.repoPath).toBe(fx.repoPath)
+    expect(review.review.repo.repoPathSource).toBe('host_registry')
+    expect(review.review.directories.workspaceRoot).toBe(fx.workspaceRoot)
+    expect(review.review.directories.workspaceRootSource).toBe('host_registry')
+    expect(review.review.directories.trialDir.startsWith(fx.workspaceRoot)).toBe(true)
+    // Derived is stated as derived: a reader must not have to assume where the value came from.
+    expect(review.review.notes.some((note) => note.includes('own repo registry'))).toBe(true)
+
+    await runPeerComposeConfirm(
+      {
+        schemaVersion: 1,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        reviewToken: review.reviewToken,
+        operationId: 'op-derived'
+      },
+      ctx,
+      seamsWithRegistry(registryFacts())
+    )
+    // The launch plan and the frozen snapshot both carry the derived value and its provenance.
+    const plan = launches[0]?.plan as { baseline: { repo: string } }
+    expect(plan.baseline.repo).toBe(fx.repoPath)
+    const snapshot = frozenSnapshot(saved.draftId, saved.revision)
+    expect(snapshot.resolution.repo).toMatchObject({
+      repoPath: fx.repoPath,
+      repoPathSource: 'host_registry'
+    })
+    expect(snapshot.resolution.directories).toMatchObject({
+      workspaceRoot: fx.workspaceRoot,
+      workspaceRootSource: 'host_registry'
+    })
+  })
+
+  it('names the registry gap instead of guessing a path the policy omits', async () => {
+    writeJson(fx.policyPath, pathlessPolicy())
+    const saved = await save()
+    // The default deps answer `null`: this host has no such repo registered.
+    const review = await reviewSaved(saved, seams)
+    expect(review.outcome).toBe('blocked')
+    const gaps = (review as { gaps: PeerComposeGap[] }).gaps
+    const gap = gaps.find((entry) => entry.code === 'repo_registry_unavailable')
+    expect(gap).toBeDefined()
+    expect(gap?.field).toBe('repos')
+    expect(gap?.detail?.missing).toEqual(['repoPath', 'workspaceRoot'])
+    expect(gap?.message).toContain('repo-a')
+    expect(launches).toHaveLength(0)
+  })
+
+  it('reports a registry that fails as a named gap, not as an exception', async () => {
+    writeJson(fx.policyPath, pathlessPolicy())
+    const saved = await save()
+    const review = await reviewSaved(saved, {
+      ...seams,
+      deps: () =>
+        deps(fx, {
+          hostRepoFacts: async () => {
+            throw new Error('registry unavailable')
+          }
+        })
+    })
+    expect(review.outcome).toBe('blocked')
+    const gap = (review as { gaps: PeerComposeGap[] }).gaps.find(
+      (entry) => entry.code === 'repo_registry_unavailable'
+    )
+    expect(gap?.detail?.registryError).toBe('registry unavailable')
+  })
+
+  it('refuses a registry answer about a different repo than the one approved', async () => {
+    writeJson(fx.policyPath, pathlessPolicy())
+    const saved = await save()
+    const review = await reviewSaved(saved, seamsWithRegistry(registryFacts({ repoId: 'repo-b' })))
+    expect(review.outcome).toBe('blocked')
+    const gap = (review as { gaps: PeerComposeGap[] }).gaps.find(
+      (entry) => entry.code === 'repo_registry_unavailable'
+    )
+    expect(gap?.detail?.reportedRepoId).toBe('repo-b')
+  })
+
+  it('refuses a registry answer that is not an absolute path', async () => {
+    writeJson(fx.policyPath, pathlessPolicy())
+    const saved = await save()
+    const review = await reviewSaved(
+      saved,
+      seamsWithRegistry(registryFacts({ repoPath: 'relative/repo' }))
+    )
+    expect(review.outcome).toBe('blocked')
+    const gap = (review as { gaps: PeerComposeGap[] }).gaps.find(
+      (entry) => entry.code === 'repo_registry_unavailable'
+    )
+    expect(gap?.field).toBe('repos')
+    expect(JSON.stringify(gap?.detail)).toContain('relative/repo')
+  })
+
+  it('keeps a derived workspace root under the same containment invariant', async () => {
+    writeJson(fx.policyPath, pathlessPolicy())
+    const saved = await save()
+    mkdirSync(join(fx.workspaceRoot, '.orca', 'peer'), { recursive: true })
+    mkdirSync(join(fx.root, 'derived-outside'), { recursive: true })
+    symlinkSync(
+      join(fx.root, 'derived-outside'),
+      join(fx.workspaceRoot, '.orca', 'peer', saved.draftId)
+    )
+    const review = await reviewSaved(saved, seamsWithRegistry(registryFacts()))
+    expect(review.outcome).toBe('blocked')
+    expect(gapsOf(review)).toContain('workspace_root_outside_policy')
+  })
+
+  it('uses the file value and reports where the derived one disagrees', async () => {
+    const otherRepo = join(fx.root, 'repo-elsewhere')
+    const otherWorkspace = join(fx.root, 'workspace-elsewhere')
+    mkdirSync(otherRepo, { recursive: true })
+    mkdirSync(otherWorkspace, { recursive: true })
+    const saved = await save()
+    const review = await reviewSaved(
+      saved,
+      seamsWithRegistry(
+        registryFacts({ repoPath: otherRepo, workspaceRoot: otherWorkspace })
+      )
+    )
+    expect(review.outcome).toBe('reviewed')
+    if (review.outcome !== 'reviewed') {
+      return
+    }
+    // The document a deployment wrote wins; the drift is reported, and the review does not block.
+    expect(review.review.repo.repoPath).toBe(fx.repoPath)
+    expect(review.review.repo.repoPathSource).toBe('policy')
+    expect(review.review.directories.workspaceRoot).toBe(fx.workspaceRoot)
+    expect(review.review.directories.workspaceRootSource).toBe('policy')
+    expect(review.review.notes.some((note) => note.includes(otherRepo))).toBe(true)
+    expect(review.review.notes.some((note) => note.includes(otherWorkspace))).toBe(true)
+    expect(review.review.notes.every((note) => !note.includes('own repo registry'))).toBe(true)
+  })
+
+  it('leaves a four-field policy resolving exactly as before', async () => {
+    const saved = await save()
+    const withoutRegistry = await reviewSaved(saved, seams)
+    // A registry that agrees changes nothing: no extra note, no different source, same resolution.
+    const withAgreeingRegistry = await reviewSaved(saved, seamsWithRegistry(registryFacts()))
+    expect(withoutRegistry.outcome).toBe('reviewed')
+    expect(withAgreeingRegistry.outcome).toBe('reviewed')
+    if (withoutRegistry.outcome !== 'reviewed' || withAgreeingRegistry.outcome !== 'reviewed') {
+      return
+    }
+    expect(withAgreeingRegistry.review).toEqual(withoutRegistry.review)
+    expect(withoutRegistry.review.repo.repoPathSource).toBe('policy')
+    expect(withoutRegistry.review.directories.workspaceRootSource).toBe('policy')
   })
 })
 

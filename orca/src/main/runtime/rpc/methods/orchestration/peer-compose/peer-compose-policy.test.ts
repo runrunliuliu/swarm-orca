@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { PEER_COMPOSE_HOST_POLICY_ENV } from '../../../../../../shared/peer-compose'
+import {
+  PEER_COMPOSE_HOST_POLICY_ENV,
+  PeerComposeHostPolicySchema
+} from '../../../../../../shared/peer-compose'
 import { loadPeerComposeHostPolicy } from './peer-compose-policy'
 
 /**
@@ -91,5 +94,84 @@ describe('Peer compose host policy gaps', () => {
     })
     expect(loaded.ok).toBe(false)
     expect(reads).toEqual([POLICY_PATH])
+  })
+})
+
+/**
+ * Issue #188: an approved repo may name only its `repoId`.
+ *
+ * The two paths are host facts — the registry holds the first, and the second is what
+ * `computeWorkspaceRoot` produces there — so a policy that restates them can only drift. What the
+ * schema must keep refusing is a *named* value that is not an absolute path: silently treating
+ * `"repo"` as relative would put the trial directory at an address nobody approved.
+ */
+describe('Peer compose repo policy path optionality', () => {
+  const schedulerPolicy = { path: '/abs/scheduler-policy.json', sha256: 'a'.repeat(64) }
+
+  function policy(repos: unknown[]): Record<string, unknown> {
+    return {
+      schemaVersion: 1,
+      policyId: 'host-a',
+      archiveRoot: '/abs/archive',
+      schedulerPolicies: [schedulerPolicy],
+      repos,
+      presets: [],
+      approvedGrants: []
+    }
+  }
+
+  it('accepts an approved repo that names only the repoId', () => {
+    const parsed = PeerComposeHostPolicySchema.safeParse(
+      policy([{ repoId: 'repo-a', scaffoldSha: 'b'.repeat(40) }])
+    )
+    expect(parsed.success).toBe(true)
+    if (!parsed.success) {
+      return
+    }
+    return expect(parsed.data.repos[0]).toEqual({
+      repoId: 'repo-a',
+      scaffoldSha: 'b'.repeat(40)
+    })
+  })
+
+  it('still keeps scaffoldSha required, because it is an approval and not a derived fact', () => {
+    const parsed = PeerComposeHostPolicySchema.safeParse(policy([{ repoId: 'repo-a' }]))
+    expect(parsed.success).toBe(false)
+  })
+
+  it('still accepts both paths being named, so an existing deployment file keeps parsing', () => {
+    const parsed = PeerComposeHostPolicySchema.safeParse(
+      policy([
+        {
+          repoId: 'repo-a',
+          repoPath: '/abs/repo',
+          workspaceRoot: '/abs/workspaces',
+          scaffoldSha: null
+        }
+      ])
+    )
+    expect(parsed.success).toBe(true)
+  })
+
+  it('refuses a named repoPath that is not absolute', () => {
+    const parsed = PeerComposeHostPolicySchema.safeParse(
+      policy([{ repoId: 'repo-a', repoPath: 'repo', scaffoldSha: 'b'.repeat(40) }])
+    )
+    expect(parsed.success).toBe(false)
+    if (parsed.success) {
+      return
+    }
+    expect(parsed.error.issues[0]?.path.join('.')).toBe('repos.0.repoPath')
+  })
+
+  it('refuses a named workspaceRoot that is not absolute', () => {
+    const parsed = PeerComposeHostPolicySchema.safeParse(
+      policy([{ repoId: 'repo-a', workspaceRoot: './workspaces', scaffoldSha: null }])
+    )
+    expect(parsed.success).toBe(false)
+    if (parsed.success) {
+      return
+    }
+    expect(parsed.error.issues[0]?.path.join('.')).toBe('repos.0.workspaceRoot')
   })
 })

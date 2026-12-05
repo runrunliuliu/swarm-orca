@@ -1,5 +1,6 @@
 import { installRuntimeLinearCommandSurface } from './runtime-linear-command-surface'
 import { OrcaRuntimeWithResolveWaiter } from './orca-runtime-resolve-waiter'
+import { readHostRepoFacts, type HostRepoFacts } from './runtime-host-repo-facts'
 import type { RuntimeCommandSurfaceHost } from './orca-runtime-core'
 import { registerWorktreeChangeInvalidator } from '../ipc/worktree-change-invalidators'
 import { registerDetectedWorktreeScanInvalidation } from '../ipc/worktrees/listing/register-detected-worktree-scan-invalidation'
@@ -12,6 +13,18 @@ class OrcaRuntimeService extends OrcaRuntimeWithResolveWaiter {
     // module registers the generation bump at load; a headless host never loads it.
     registerDetectedWorktreeScanInvalidation()
     registerWorktreeChangeInvalidator((repoId) => this.invalidateWorktreeCatalog(repoId))
+  }
+
+  /**
+   * This host's own repo registration and the workspace root its worktrees are allocated under
+   * (issue #188). A compose review derives an omitted `repos[].repoPath` / `workspaceRoot` from it.
+   *
+   * Main-process only, and deliberately not an RPC method: the answer contains this host's absolute
+   * paths, which the paired-client settings projection keeps out of mobile payloads. `null` means
+   * "this host has no such repo", never an empty path a caller might use.
+   */
+  getHostRepoFacts(repoId: string): Promise<HostRepoFacts | null> {
+    return readHostRepoFacts({ store: this.store, repoId })
   }
 }
 type OrcaRuntimeServiceExport = RuntimeCommandSurfaceHost<OrcaRuntimeService>

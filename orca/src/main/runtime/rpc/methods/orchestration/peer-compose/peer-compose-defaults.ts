@@ -82,13 +82,20 @@ export function defaultPeerComposeDeps(args: {
   db: OrchestrationDb
   now: () => number
   readFile: (path: string) => string
+  /**
+   * The host's own repo registry (issue #188), already wired to the worktree placement rules in
+   * `runtime-host-repo-facts.ts`. Injected rather than read here so this module stays free of the
+   * runtime's store and a test can answer for one repo without a host.
+   */
+  hostRepoFacts: PeerComposeResolveDeps['hostRepoFacts']
 }): PeerComposeResolveDeps {
   return {
     now: args.now,
     readFile: args.readFile,
     fs: defaultPeerComposeFsFacts(),
     resolveBaseSha: resolveGitCommitSha,
-    grantState: (grantId) => readGrantState(args.db, grantId)
+    grantState: (grantId) => readGrantState(args.db, grantId),
+    hostRepoFacts: args.hostRepoFacts
   }
 }
 

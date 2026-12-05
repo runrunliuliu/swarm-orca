@@ -43,6 +43,13 @@ export const PEER_COMPOSE_GAP_CODES = [
   'policy_invalid',
   'capability_missing',
   'repo_not_allowed',
+  /**
+   * The policy approves this repo but names no path for it, and the execution host's own repo
+   * registry has no such repo (or cannot be read). Nothing is guessed: a compose review cannot
+   * invent a checkout path. The repair is on the host (register the repo) or in the policy (name
+   * the two paths explicitly).
+   */
+  'repo_registry_unavailable',
   'baseline_unresolvable',
   'scaffold_missing',
   'workspace_root_outside_policy',
@@ -172,16 +179,57 @@ export const PeerComposePresetSchema = z
  * One approved repo. `workspaceRoot` is the host's allocation root for that repo's worktrees (the
  * value `computeWorkspaceRoot` produces there); the Peer management directory is always placed under
  * it, so no per-task absolute path is typed by a human.
+ *
+ * `repoPath` and `workspaceRoot` are **optional** (issue #188). `repoId` already names a repo the
+ * host registry holds, and the registry knows both paths: restating them in the policy was a hand
+ * copy that could only drift, and `workspaceRoot` was by definition the value
+ * `computeWorkspaceRoot(repoPath, workspaceDir)` produces on that host. A review derives what the
+ * document omits from the host registry and records which of the two it used (see
+ * `PeerComposeResolution.repo.repoPathSource`).
+ *
+ * What is *not* derived:
+ *
+ * - `scaffoldSha` stays required (nullable): it is an approval, and the code refuses to assume
+ *   `scaffoldSha = baseSha`.
+ * - Presence in `repos[]` is still the whitelist. A repo the document does not list is refused even
+ *   when the host has it registered, because the grant's repo scope is a second gate, not a
+ *   substitute for host approval.
+ *
+ * Omitting both is legal only where the registry can answer. When it cannot, the review reports
+ * `repo_registry_unavailable` instead of reading an empty string as a path.
  */
 export const PeerComposeRepoPolicySchema = z
   .object({
     repoId: z.string().min(1).max(128),
-    repoPath: AbsolutePath,
-    workspaceRoot: AbsolutePath,
+    repoPath: AbsolutePath.optional(),
+    workspaceRoot: AbsolutePath.optional(),
     /** `null` means the host has no approved scaffold strategy: compose refuses rather than guess. */
     scaffoldSha: GitSha.nullable()
   })
   .strict()
+
+/**
+ * What the execution host's own repo registry says about one approved repo (issue #188).
+ *
+ * It is the seam a compose review derives omitted paths from; the shape is deliberately plain (no
+ * `Repo`, no settings) so the resolver depends on the three facts it needs and nothing else.
+ * `source` travels into the snapshot, so a reader of the frozen record can tell a path the policy
+ * approved from one the host derived at review time.
+ */
+export type PeerComposeHostRepoFacts = {
+  repoId: string
+  repoPath: string
+  workspaceRoot: string
+  source: 'host_registry'
+}
+
+/**
+ * Where a resolved path came from. `policy` is a value a human approved in the deployment document;
+ * `host_registry` is a value this host derived at review time from its registered repo plus its own
+ * worktree placement rules. The snapshot keeps the resolved value *and* this tag, because "approved"
+ * and "derived" are different evidence even when the string is identical.
+ */
+export type PeerComposePathSource = 'policy' | 'host_registry'
 
 /** A grant record pinned by content. Compose matches it; it never mints or edits one. */
 export const PeerComposeApprovedGrantSchema = z
@@ -247,7 +295,23 @@ export type PeerComposeResolution = {
   revision: number
   taskSha256: string
   preset: { presetId: string; label: string }
-  repo: { repoId: string; repoPath: string; baseRef: string; baseSha: string }
+  /**
+   * `repoPath` is always the value the launch will use, never a half-answer; `repoPathSource` says
+   * whether the policy document supplied it or the host registry did.
+   *
+   * Adding a field here changes `reviewDigestOf` (it hashes this whole object), and therefore which
+   * `snapshotSha256` a review token names. That is intended and safe: the token is short-lived host
+   * state written by the same build that reads it, and a token minted by an older build simply no
+   * longer matches — the confirm reports `review_stale` and the human reviews again. The frozen plan
+   * and `planSha256` are untouched: this type is not part of the plan.
+   */
+  repo: {
+    repoId: string
+    repoPath: string
+    repoPathSource: PeerComposePathSource
+    baseRef: string
+    baseSha: string
+  }
   scaffold: { sha: string; source: 'host_policy' }
   population: {
     peers: number
@@ -265,6 +329,8 @@ export type PeerComposeResolution = {
     /** `<workspaceRoot>/.orca/peer/<draftKey>/<trialKey>` on the execution host. */
     trialDir: string
     workspaceRoot: string
+    /** Whether the policy named this root or the host derived it from its own placement rules. */
+    workspaceRootSource: PeerComposePathSource
     archiveRoot: string
     /** `null` when no leaf can be predicted honestly: the Runner registers the real one. */
     archiveLeafPattern: string
@@ -301,7 +367,17 @@ export type PeerComposeOptionsResult = {
     policyId: string
     archiveRoot: string
     schedulerInputSchema: number | null
-    repos: { repoId: string; repoPath: string; workspaceRoot: string; scaffoldConfigured: boolean }[]
+    /**
+     * `null` paths are not a gap by themselves: they mean this entry omits a value the host derives
+     * at review time (`repoPathSource` / `directories.workspaceRootSource` then say so). Only a
+     * review can tell whether the registry actually has it, so the options answer does not guess.
+     */
+    repos: {
+      repoId: string
+      repoPath: string | null
+      workspaceRoot: string | null
+      scaffoldConfigured: boolean
+    }[]
     presets: PeerComposePreset[]
     approvedGrants: { grantId: string }[]
   } | null
