@@ -216,13 +216,13 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
   return (
     <main className="relative flex h-full min-h-0 flex-1 flex-col bg-background pt-5 text-foreground md:pt-6">
       <header
-        className="flex shrink-0 items-center gap-2 px-3 pb-3 md:px-5"
+        className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 pb-3 md:px-5"
         style={{ paddingRight: 'max(0.75rem, var(--window-controls-width, 0px))' }}
       >
-        <h1 className="truncate text-base font-semibold leading-8">
+        <h1 className="shrink-0 text-base font-semibold leading-8">
           {translate('components.runs.title', 'Runs')}
         </h1>
-        <span className="truncate text-[11.5px] text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate text-[11.5px] text-muted-foreground">
           {translate(
             'components.runs.subtitle',
             'Native Run state, observed — nothing here is cached or inferred'
@@ -231,7 +231,7 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
         </span>
         <button
           type="button"
-          className="ml-auto h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-muted/40"
+          className="ml-auto h-7 shrink-0 rounded-md border border-border/60 px-2 text-[12px] hover:bg-muted/40"
           onClick={deps.closePage}
         >
           {translate('components.runs.close', 'Close')}

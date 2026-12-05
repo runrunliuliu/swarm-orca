@@ -107,7 +107,9 @@ export function RunBoardPosts({
               <span className="w-10 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">
                 #{post.seq}
               </span>
-              <span className="min-w-0 flex-1 text-[13px] font-medium">{post.title}</span>
+              <span className="min-w-0 shrink grow basis-56 text-[13px] font-medium">
+                {post.title}
+              </span>
               {post.tags.map((value) => (
                 <span
                   key={value}

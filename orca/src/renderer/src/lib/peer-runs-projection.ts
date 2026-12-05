@@ -217,6 +217,23 @@ export function plannedCount(
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
+/**
+ * Clock view of a host-reported timestamp, for a narrow summary cell.
+ *
+ * The instant is not re-derived, only rendered at second precision; callers keep the full value as
+ * the element's `title` so nothing is lost.
+ */
+export function formatObservedAtClock(value: string | null | undefined): string {
+  if (!value) {
+    return 'not reported'
+  }
+  const parsed = Date.parse(value)
+  if (!Number.isFinite(parsed)) {
+    return value
+  }
+  return `${new Date(parsed).toISOString().slice(11, 19)}Z`
+}
+
 /** Display helper: never re-derives a timestamp, only formats the one the host reported. */
 export function formatObservedAt(value: string | null | undefined): string {
   if (!value) {

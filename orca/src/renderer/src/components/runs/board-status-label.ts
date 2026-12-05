@@ -34,7 +34,10 @@ export function boardStatusLabel(observation: BoardObservation): string {
     case 'failed':
       return translate('components.runs.board.stateFailed', 'Read failed')
     case 'empty':
-      return translate('components.runs.board.stateEmpty', 'Open · no posts')
+      // Closure is a separate dimension: a closed Board with no posts is still closed.
+      return observation.closedAt
+        ? translate('components.runs.board.stateClosed', 'Closed')
+        : translate('components.runs.board.stateEmpty', 'Open · no posts')
     case 'posts':
       return observation.closedAt
         ? translate('components.runs.board.stateClosed', 'Closed')

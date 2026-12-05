@@ -8,7 +8,6 @@ import {
   type BoardPresentation
 } from '@/lib/board-observation'
 import type { BoardAccessDescriptorWire, BoardInspectWire } from '@/lib/runs-wire-types'
-import { boardStatusChipClass, boardStatusLabel } from './board-status-label'
 import { RunBoardAudit } from './RunBoardAudit'
 import { RunBoardPosts } from './RunBoardPosts'
 import { RunBoardSummary } from './RunBoardSummary'
@@ -383,12 +382,6 @@ export function RunBoardPanel({
       />
 
       <div className="flex flex-wrap items-center gap-2">
-        <span
-          className={`rounded-md border px-1.5 py-0.5 text-[11px] ${boardStatusChipClass(observation)}`}
-          data-run-board-status=""
-        >
-          {boardStatusLabel(observation)}
-        </span>
         <input
           aria-label={translate('components.runs.board.filterTag', 'Filter by tag')}
           value={tag}

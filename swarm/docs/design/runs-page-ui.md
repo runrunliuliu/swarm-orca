@@ -201,6 +201,11 @@ Two rules the component tests pin because they are easy to get wrong:
   new counters as one snapshot; while a failed refresh is being shown as stale, the audit says its
   rows predate it.
 
+Narrow-width evidence has one shell constraint worth recording: at a 600 px window the workspace
+sidebar does not collapse by itself, so the page keeps only ~110 px. The captured narrow state uses
+the product's own sidebar toggle first — that is a supported control, not a new behaviour added for
+the screenshot — and the page header wraps so the `Runs` heading keeps a non-zero width.
+
 Not done, and not claimed: no product E2E capture (shared helper, `docs/testing/e2e-evidence.md`), no
 real Agent posted to a Board, no regenerated PNGs (the images above remain design renders of synthetic
 data), no deployment, no Worker-protocol change, and none of the §7 follow-ups. The tests above are

@@ -5,7 +5,7 @@ import {
   type BoardPanelFailure,
   type BoardPresentation
 } from '@/lib/board-observation'
-import { formatObservedAt } from '@/lib/peer-runs-projection'
+import { formatObservedAt, formatObservedAtClock } from '@/lib/peer-runs-projection'
 import type { BoardInspectWire } from '@/lib/runs-wire-types'
 import { translate } from '@/i18n/i18n'
 
@@ -46,25 +46,29 @@ export function RunBoardSummary({
       key: 'posts',
       label: translate('components.runs.board.posts', 'Posts'),
       value: shown ? String(shown.counts.postCount) : '—',
-      hint: null
+      hint: null,
+      title: undefined
     },
     {
       key: 'accesses',
       label: translate('components.runs.board.workerAccesses', 'Worker accesses'),
       value: shown ? String(shown.counts.accessCount) : '—',
-      hint: translate('components.runs.board.accessHint', 'list + read operations')
+      hint: translate('components.runs.board.accessHint', 'list + read operations'),
+      title: undefined
     },
     {
       key: 'revision',
       label: translate('components.runs.board.revision', 'Revision'),
       value: shown ? String(shown.counts.revision) : '—',
-      hint: null
+      hint: null,
+      title: undefined
     },
     {
       key: 'observed',
       label: translate('components.runs.board.observedAt', 'Observed at'),
-      value: shown ? formatObservedAt(shown.observedAt) : '—',
-      hint: observedHint
+      value: shown ? formatObservedAtClock(shown.observedAt) : '—',
+      hint: observedHint,
+      title: shown ? formatObservedAt(shown.observedAt) : undefined
     }
   ]
 
@@ -76,7 +80,9 @@ export function RunBoardSummary({
             <dt className="text-[10.5px] uppercase tracking-wide text-muted-foreground">
               {cell.label}
             </dt>
-            <dd className="text-[15px] font-semibold tabular-nums">{cell.value}</dd>
+            <dd className="text-[15px] font-semibold tabular-nums" title={cell.title}>
+              {cell.value}
+            </dd>
             {cell.hint ? <dd className="text-[10.5px] text-muted-foreground">{cell.hint}</dd> : null}
           </div>
         ))}

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { PeerTrialStatusResult } from '../../../shared/peer-trial'
 import {
   formatObservedAt,
+  formatObservedAtClock,
   peerTrialHeadline,
   peerTrialPhase,
   peerTrialTone,
@@ -175,5 +176,11 @@ describe('stop and counters', () => {
   it('formats only timestamps the host reported', () => {
     expect(formatObservedAt(null)).toBe('not reported')
     expect(formatObservedAt('2026-01-01T00:00:00.000Z')).toBe('2026-01-01 00:00:00Z')
+  })
+
+  it('offers a clock view for a narrow cell without inventing a value', () => {
+    expect(formatObservedAtClock('2026-01-01T00:00:00.000Z')).toBe('00:00:00Z')
+    expect(formatObservedAtClock('not-a-date')).toBe('not-a-date')
+    expect(formatObservedAtClock(null)).toBe('not reported')
   })
 })

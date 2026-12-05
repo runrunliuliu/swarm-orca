@@ -119,17 +119,20 @@ export function RunBoardAudit({
           {rows.map((access) => (
             <li
               key={access.accessId}
-              className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 border-t border-border/40 pt-0.5 text-[11.5px] text-muted-foreground"
+              className="space-y-0.5 border-t border-border/40 pt-1 text-[11.5px] text-muted-foreground"
               data-board-access-operation={access.operation}
             >
-              <span className="w-8 shrink-0 text-right tabular-nums">#{access.seq}</span>
-              <span className="w-24 shrink-0 text-foreground/80">
-                {access.operation === 'read'
-                  ? translate('components.runs.board.auditOperationRead', 'read · body')
-                  : translate('components.runs.board.auditOperationList', 'list · metadata')}
-              </span>
-              <span className="min-w-0 flex-1 truncate">{access.readerDispatchId}</span>
-              <span className="min-w-0 max-w-[45%] truncate">
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <span className="w-8 shrink-0 text-right tabular-nums">#{access.seq}</span>
+                <span className="shrink-0 text-foreground/80">
+                  {access.operation === 'read'
+                    ? translate('components.runs.board.auditOperationRead', 'read · body')
+                    : translate('components.runs.board.auditOperationList', 'list · metadata')}
+                </span>
+                <span className="min-w-0 break-all">{access.readerDispatchId}</span>
+                <span className="ml-auto shrink-0">{formatObservedAt(access.createdAt)}</span>
+              </div>
+              <div className="break-all pl-10">
                 {access.returnedIds.length === 0
                   ? translate('components.runs.board.auditNoIds', '→ no ids returned')
                   : translate('components.runs.board.auditReturned', '→ {{value0}}', {
@@ -137,8 +140,7 @@ export function RunBoardAudit({
                     })}
                 {' · '}
                 {access.responseBytes} B
-              </span>
-              <span className="shrink-0">{formatObservedAt(access.createdAt)}</span>
+              </div>
             </li>
           ))}
         </ul>
