@@ -5,6 +5,7 @@
 | `install.sh` | **First command on a new host.** Detects the workspace root, checks the environment, then hands off to `install-control-plane.sh` with the flags you passed. Read-only unless `--apply`. |
 | `install-control-plane.sh` | The mechanism: publish, switch the pointer, manage the four skill links, verify. Two phases, rollback on failure. |
 | `publish_control_plane.py` | Builds a verifiable artifact from a workspace root (`plan` / `publish` / `verify`). |
+| `peer_compose_policy_init.py` | Generates or checks a `peer-compose-host-v1` policy: computes the three content hashes and the two host paths from this host, and refuses placeholders, relative paths and unreachable commits. It never deploys, mints a grant, or sets `PEER_COMPOSE_HOST_POLICY`. |
 | `orca-server/` | runit definition and the safe restart helper for a headless Orca server. Not part of the control plane. |
 
 Contract: [control-plane publish](../docs/deploy/control-plane-publish.md). The control plane is the
