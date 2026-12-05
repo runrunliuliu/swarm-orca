@@ -435,6 +435,36 @@ class CheckTest(Fixture):
         self.assertEqual(code, tool.EXIT_STRUCTURE, out + err)
         self.assertIn("archiveRoot: required field is missing", out)
 
+    def test_rejects_a_null_required_array(self):
+        # A present null is not an omission: the host schema requires these four arrays.
+        for name in ("schedulerPolicies", "repos", "presets", "approvedGrants"):
+            document = self.policy(**{name: None})
+            code, out, err = self.check(document)
+            self.assertEqual(code, tool.EXIT_STRUCTURE, name + out + err)
+            self.assertIn(f"{name}: must be an array", out)
+
+    def test_rejects_a_null_required_scalar(self):
+        for name in ("schemaVersion", "policyId", "archiveRoot"):
+            document = self.policy(**{name: None})
+            code, out, err = self.check(document)
+            self.assertEqual(code, tool.EXIT_STRUCTURE, name + out + err)
+            self.assertIn(name, out)
+
+    def test_rejects_a_null_repo_path(self):
+        # repoPath/workspaceRoot are optional but not nullable: omit them to derive (#188).
+        document = self.policy()
+        document["repos"][0]["repoPath"] = None
+        code, out, err = self.check(document)
+        self.assertEqual(code, tool.EXIT_STRUCTURE, out + err)
+        self.assertIn("repos[0].repoPath", out)
+
+    def test_rejects_a_non_utf8_document_without_a_traceback(self):
+        path = self.root / "policy.json"
+        path.write_bytes(b'{"policyId": "\xff\xfe"}')
+        code, out, err = run("--check", path)
+        self.assertEqual(code, tool.EXIT_STRUCTURE, out + err)
+        self.assertIn("not UTF-8", out)
+
     def test_rejects_a_non_json_document_without_placeholders(self):
         path = self.root / "policy.json"
         path.write_text(json.dumps(self.policy()).replace('"schemaVersion": 1', '"schemaVersion": 1, // note', 1),

@@ -278,6 +278,11 @@ def _check_path(report: Report, field: str, value: object, what: str, *,
 def _read_json(report: Report, field: str, path: Path, what: str) -> object | None:
     try:
         raw = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        report.problem(STRUCTURE, field,
+                       f"{what} {path} is not UTF-8 text ({exc.reason} at byte {exc.start})",
+                       "the host parses this file with JSON.parse; write it as UTF-8")
+        return None
     except OSError as exc:
         report.problem(PATH, field, f"{what} {path} cannot be read: {exc.strerror or exc}",
                        "make the file readable by this account")
@@ -324,7 +329,11 @@ def _check_repo(report: Report, index: int, entry: object, workspace_dir: str | 
 
     repo_path = entry.get("repoPath")
     repo_ok = False
-    if repo_path is not None:
+    if "repoPath" in entry and repo_path is None:
+        report.problem(STRUCTURE, f"{field}.repoPath",
+                       "must be an absolute path, not null",
+                       "omit repoPath to let the host derive it (#188), or write the path")
+    elif repo_path is not None:
         repo_ok = _check_path(report, f"{field}.repoPath", repo_path, "repoPath", directory=True)
     # Generation knows which checkout it was pointed at even when the document omits repoPath
     # (#188), so reachability can still be answered here instead of waiting for a review.
@@ -332,7 +341,11 @@ def _check_repo(report: Report, index: int, entry: object, workspace_dir: str | 
         (repo_dirs or {}).get(str(repo_id)))
 
     workspace_root = entry.get("workspaceRoot")
-    if workspace_root is not None:
+    if "workspaceRoot" in entry and workspace_root is None:
+        report.problem(STRUCTURE, f"{field}.workspaceRoot",
+                       "must be an absolute path, not null",
+                       "omit workspaceRoot to let the host derive it (#188), or write the path")
+    elif workspace_root is not None:
         _check_path(report, f"{field}.workspaceRoot", workspace_root, "workspaceRoot",
                     directory=True, must_exist=False)
     elif repo_ok and isinstance(repo_path, str):
@@ -807,14 +820,16 @@ def validate_policy(document: object, *, workspace_dir: str | None = None,
             report.problem(STRUCTURE, key, "required field is missing",
                            "add it; the host reports policy_invalid for a missing required field")
 
+    # Presence is checked above; these values are required and non-null in the host schema, so a
+    # present `null` must fail rather than read as "omitted" (a review would return policy_invalid).
     version = document.get("schemaVersion")
-    if version is not None and version != SCHEMA_VERSION:
+    if "schemaVersion" in document and version != SCHEMA_VERSION:
         report.problem(STRUCTURE, "schemaVersion",
                        f"is {version!r}; this tool and the host understand {SCHEMA_VERSION}",
                        "write 1; an unknown policy version is refused, never partly understood")
 
     policy_id = document.get("policyId")
-    if policy_id is not None:
+    if "policyId" in document:
         if not _is_text(policy_id):
             report.problem(STRUCTURE, "policyId", "must be a non-empty string",
                            "give this deployment a stable id")
@@ -823,7 +838,7 @@ def validate_policy(document: object, *, workspace_dir: str | None = None,
                            "give this deployment a shorter id")
 
     archive_root = document.get("archiveRoot")
-    if archive_root is not None:
+    if "archiveRoot" in document:
         _check_path(report, "archiveRoot", archive_root, "archiveRoot",
                     directory=True, writable=True)
         report.note("archiveRoot persistence (archive_not_persistent) is judged by the host; this "
@@ -831,7 +846,10 @@ def validate_policy(document: object, *, workspace_dir: str | None = None,
 
     schedulers = document.get("schedulerPolicies")
     declaring = 0
-    if isinstance(schedulers, list):
+    if "schedulerPolicies" in document and not isinstance(schedulers, list):
+        report.problem(STRUCTURE, "schedulerPolicies", "must be an array",
+                       "write a JSON array of pinned scheduler references")
+    elif isinstance(schedulers, list):
         if not schedulers:
             report.problem(STRUCTURE, "schedulerPolicies", "must pin at least one scheduler policy",
                            "pass --scheduler-policy; compose refuses a host without one")
@@ -853,7 +871,10 @@ def validate_policy(document: object, *, workspace_dir: str | None = None,
                            "pin exactly one; one launch has one execution host")
 
     repos = document.get("repos")
-    if isinstance(repos, list):
+    if "repos" in document and not isinstance(repos, list):
+        report.problem(STRUCTURE, "repos", "must be an array",
+                       "write a JSON array of approved repos")
+    elif isinstance(repos, list):
         if not repos:
             report.problem(STRUCTURE, "repos", "must approve at least one repo",
                            "pass --repo; presence in repos[] is the whitelist")
@@ -898,7 +919,10 @@ def validate_policy(document: object, *, workspace_dir: str | None = None,
                                    "reports archive_overlaps_working_dir")
 
     presets = document.get("presets")
-    if isinstance(presets, list):
+    if "presets" in document and not isinstance(presets, list):
+        report.problem(STRUCTURE, "presets", "must be an array",
+                       "write a JSON array of presets, or [] when there are none")
+    elif isinstance(presets, list):
         if len(presets) > MAX_PRESETS:
             report.problem(STRUCTURE, "presets",
                            f"declares {len(presets)} presets; the host accepts at most "
@@ -919,7 +943,10 @@ def validate_policy(document: object, *, workspace_dir: str | None = None,
                         "reports preset_unknown. Pass --preset to pin one.")
 
     grants = document.get("approvedGrants")
-    if isinstance(grants, list):
+    if "approvedGrants" in document and not isinstance(grants, list):
+        report.problem(STRUCTURE, "approvedGrants", "must be an array",
+                       "write a JSON array of pinned grant records, or [] when there are none")
+    elif isinstance(grants, list):
         if len(grants) > MAX_GRANTS:
             report.problem(STRUCTURE, "approvedGrants",
                            f"pins {len(grants)} grants; the host accepts at most {MAX_GRANTS}",
@@ -992,6 +1019,11 @@ def check_policy_file(path: Path, *, workspace_dir: str | None = None,
     report = Report()
     try:
         raw = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        report.problem(STRUCTURE, "policy",
+                       f"{path} is not UTF-8 text ({exc.reason} at byte {exc.start})",
+                       "the host parses the file with JSON.parse; write it as UTF-8")
+        return report
     except OSError as exc:
         report.problem(PATH, "policy", f"{path} cannot be read: {exc.strerror or exc}",
                        "pass the path of the policy document on this host")
