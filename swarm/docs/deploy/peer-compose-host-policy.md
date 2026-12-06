@@ -192,7 +192,8 @@
 
 ## 5. 操作主线：以生成器为准
 
-工具：`swarm/deploy/peer_compose_policy_init.py`（简介见 [`deploy/README.md`](../../deploy/README.md)）。
+工具：`deploy/peer_compose_policy_init.py`（产物 `code/` 内；源码检出里是 `swarm/deploy/`。简介见
+[`deploy/README.md`](../../deploy/README.md)）。
 三种模式，**顺序就是它希望你走的顺序**：
 
 | 模式 | 命令 | 作用 | 退出码 |
@@ -209,8 +210,8 @@
 （`<40 hex>`、`PLACEHOLDER`、`TODO`、字符串里的 `...` 都会以退出码 `11` 拒绝）。
 
 ```bash
-# 位置：仓库里的代码目录；生成器只读输入、只写 --output，不需要部署权限
-cd <swarm-orca>/swarm
+# 位置：代码根目录（产物 code/，源码检出 swarm-orca/swarm）；生成器只读输入、只写 --output，不需要部署权限
+cd <code-root>
 
 # 1) dry run：先看它准备写什么。stdout 是文档，stderr 是 notes/问题
 python3 -B deploy/peer_compose_policy_init.py \
@@ -223,7 +224,8 @@ python3 -B deploy/peer_compose_policy_init.py \
   --grant <uuid>=/abs/grants/<uuid>.json \
   > /abs/candidate-policy.json
 
-# 2) 只读校验这份候选文件（也可以用它校验别人的文件；--check 不接受生成参数）
+# 2) 只读校验这份候选文件（也可以用它校验别人的文件；--check 不接受会重建文档的生成参数，
+#    但 --workspace-dir / --evaluator-config 仍可用）
 python3 -B deploy/peer_compose_policy_init.py --check /abs/candidate-policy.json
 
 # 3) 与在用的文件比对（生成模式是"从参数重建整份文档"，不是增量编辑）
@@ -274,9 +276,11 @@ python3 -B deploy/peer_compose_policy_init.py \
 
 按顺序做，每一步只回答一个问题。任何一步给出的 gap 都在 §7 里有对应修法。
 
-1. **确认主机能力**：运行时应答 `orchestration.peer-compose.v1`、
-   `orchestration.controller-launch.v1` 与 `orchestration.peer-trial.v1` 三项能力。缺任何一项是
-   `capability_missing`，**不是文件问题**——先解决运行时版本 / 选错主机。
+1. **确认主机能力**：执行主机必须提供 `orchestration.peer-compose.v1` 这组方法（否则调用直接
+   `method_not_found`，不是 gap），并在 `orchestration.peerComposeOptions` 的能力矩阵里报告
+   `controllerLaunch`（依赖 `orchestration.controller-launch.v1`）与 `schedulerHandoff`。
+   缺 controller-launch 报 `capability_missing`；scheduler 交接不支持报
+   `scheduler_handoff_unsupported`。这些都是运行时版本 / 主机选择问题，**不是文件问题**（§7.2）。
 2. **定下这台主机批准什么**：哪些 repo 允许跑（`repoId`）、每个 repo 用哪个清洗后的 commit 起步、
    scheduler 策略是哪份文件、预设的 runtime pin 与各项上限、哪些任务授权已经铸好。这一步是本页
    唯一"不可自动化"的部分，也是 §3.1 那张表。
@@ -323,8 +327,9 @@ python3 -B deploy/peer_compose_policy_init.py \
 
 ### 7.2 `gaps[]` 里的 code → 该改哪
 
-`PEER_COMPOSE_GAP_CODES`（`orca/src/shared/peer-compose.ts`）是 code 的唯一清单；本表只覆盖部署者
-会遇到的那些。"谁的问题"一列决定你该动文件、动主机、还是动 draft。
+`PEER_COMPOSE_GAP_CODES`（`orca/src/shared/peer-compose.ts`）是 code 的唯一清单；本表覆盖部署者
+会遇到的那些，并在末尾点名"清单里有、当前基线不产出"的 code。"谁的问题"一列决定你该动文件、
+动主机、还是动 draft。
 
 **文件本身**
 
@@ -332,7 +337,7 @@ python3 -B deploy/peer_compose_policy_init.py \
 | --- | --- | --- |
 | `policy_unconfigured` | 运行时环境 | `PEER_COMPOSE_HOST_POLICY` 没设、为空，或它指向的文件读不到。设变量并确认该账户可读；改变量需要重启运行时。`field` 就是变量名。 |
 | `policy_invalid` | 文件 | `field` 已经指到具体位置。常见：不是 JSON（注释、`"<40 hex>" \| null` 类型语法）、顶层键缺失或多余（schema 是 strict）、类型/范围不符、`scaffoldSha` 与 `scaffolds` 并存、两者都缺、`default: true` 不是恰好一个、`scaffoldId` 重复、`archiveRoot`/`workspaceRoot` 非绝对路径、scheduler 引脚文件读不到或 sha256 已漂移、没有任何（或不止一个）scheduler 文件声明 `peerTrialScheduler`。改完重新 `--check`。 |
-| `capability_missing` | 主机/版本 | 这台运行时没注册 Peer compose / controller-launch / peer-trial 能力。**不要改文件**：升级运行时、或换一台执行主机。`field` 是能力名。 |
+| `capability_missing` | 主机/版本 | 能力矩阵里的 `controllerLaunch` 为 false：这台运行时没提供 `orchestration.controller-launch.v1`。**不要改文件**：升级运行时、或换一台执行主机。`field` 是能力名（`controllerLaunch`）。 |
 | `scheduler_handoff_unsupported` | scheduler 引脚 | 被 pin 的 scheduler 策略声明的是 `inputSchema: 1`，无法接收批准的归档根。换成 `inputSchema: 2` 的策略文件并用 `--scheduler-policy` 重算 sha256；不降级、也不靠环境变量顶替。 |
 
 **repo 与路径**
@@ -342,7 +347,7 @@ python3 -B deploy/peer_compose_policy_init.py \
 | `repo_not_allowed` | 文件（白名单） | draft 的 `repoId` 不在 `repos[]`。要让它能跑就加进 `repos[]`（并且必须同时给 scaffold）；不跑就是 draft 选错了。主机注册了也不等于被批准——两道闸都要过。 |
 | `repo_registry_unavailable` | 主机或文件 | 文件省略了 `repoPath`/`workspaceRoot`（或只省略了一个），而主机的仓库注册表答不出来：未注册、注册表不可读、答案不是绝对路径、或答的是另一个 `repoId`。两条修法：在这台主机上注册该 repo（与新建 worktree 同一套注册），或显式写出缺的那一个。`detail` 里有 `missing` / `registryError`。**不要用另一台主机的路径凑。** |
 | `workspace_root_outside_policy` | 主机布局 | 分配出的 trial 目录其 realpath 逃出了 `workspaceRoot`（符号链接或路径别名）。修符号链接/布局，或修正 `workspaceRoot`。这是确认阶段的安全不变式，不受"来源是 policy 还是 host_registry"影响。 |
-| `archive_unconfigured` | 主机 | `archiveRoot` 不存在、不是目录、不可写，或不是绝对路径。创建它并给写权限，且必须落在**持久**存储上（不能是随主机消失的本地临时目录或 Worker checkout）。 |
+| `archive_unconfigured` | 主机 | `archiveRoot` 不存在、不是目录或不可写（非绝对路径属于 `policy_invalid`）。创建它并给写权限，且必须落在**持久**存储上（不能是随主机消失的本地临时目录或 Worker checkout）。 |
 | `archive_overlaps_working_dir` | 文件 | `archiveRoot` 与 trial 工作目录相等或互相包含。换一个在 `workspaceRoot` 之外的归档根：一个随主机消失，一个必须留下来。 |
 | `baseline_unresolvable` | draft / checkout | draft 的 `baseRef` 在该 checkout 里解不成 commit。改 `baseRef`，或修这份 checkout（fetch/权限）。它与 scaffold 是两件事。 |
 
@@ -380,9 +385,21 @@ python3 -B deploy/peer_compose_policy_init.py \
 | `review_token_expired` | 时间 | review token 只有 5 分钟且不可续期。重新 review。 |
 | `review_stale` | 时间 / 变更 | 审阅之后文件、基线、grant 或目录变了（文件字节摘要参与 review 绑定）。重新 review；confirm 不会把批准值套到另一次解析上。 |
 
-`archive_not_persistent` 同样声明在 code 清单里但当前基线不由 resolver 产出：归档根是否持久由
-主机判断（生成器也只检查"存在且可写"），所以看到它同样说明运行时更新。持久性是部署者的责任，
-不是工具能证明的事。
+**confirm / launch 运行期**
+
+| code | 谁的问题 | 处理动作 |
+| --- | --- | --- |
+| `review_token_invalid` | 时间 / 变更 | confirm 带的 token 不属于当前 draft revision，或已被另一次 confirm 用过。重新 review 拿新 token；不要复用旧 token。 |
+| `launch_recorded` | 已发生 | 主机已为这份计划记录过 launch（含 native bridge 拒绝前已落行的情况），本次没有另起一个 trial。按返回的 `launchId` 用 `peerStatus` 查它，**不要**当成"什么都没启动"。 |
+| `launch_state_unknown` | 未知状态 | 早先一次尝试留下过 launch 指针或 snapshot，但主机没有对应的 launch 行：无法判断 trial 是否存在，本次确认不启动任何东西。先查主机，再决定是否重新发起。 |
+| `compose_failed` | 主机 / 运行时 | trial 目录创建失败，或 native bridge 在记录 launch **之前**就拒绝。看 gap 里的 `message` / `detail`；这表示本次没有可核对的 launch，按报错修主机或运行时后重新 review。 |
+
+`archive_not_persistent`、`grant_objective_mismatch`、`draft_not_found`、`draft_revision_conflict`、
+`operation_conflict` 同样声明在 code 清单里，但当前基线不产出这些裸 gap code：归档根是否持久由
+主机判断（生成器也只检查"存在且可写"）；方法层对 draft/operation 用的是带前缀的错误码
+（`peer_compose_draft_not_found` / `peer_compose_draft_revision_conflict` /
+`peer_compose_operation_conflict`）。看到这些裸 code 同样说明运行时比本页新。持久性是部署者的
+责任，不是工具能证明的事。
 
 ## 8. 明确不做
 
