@@ -1,261 +1,1162 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Runs / Board — design proposal (#192)</title>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Orca Runs — v2 Design Mockup (#204)</title>
 <style>
   :root {
-    color-scheme: dark;
-    --canvas:#0a0a0a; --surface:#161616; --hover:#1d1d1d; --selected:#242424;
-    --text:#f7f7f7; --body:#d6d6d6; --muted:#a3a3a3; --line:#3c3c3c;
-    --accent:#6aa8ff; --accent-bg:#152131; --success:#4ade80; --warning:#f0b429;
-    --warning-bg:#272111; --danger:#ff7a7d; --danger-bg:#2b171a;
-    --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+    --bg: #0e1014;
+    --surface: #14171d;
+    --surface-2: #191d25;
+    --surface-hover: #1e232d;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text: #e6eaf2;
+    --text-2: #a0aab8;
+    --text-3: #6e7888;
+    --accent: #6aa8ff;
+    --accent-bg: rgba(106, 168, 255, 0.11);
+    --accent-border: rgba(106, 168, 255, 0.42);
+    --green: #34d399;
+    --green-bg: rgba(52, 211, 153, 0.10);
+    --green-border: rgba(52, 211, 153, 0.30);
+    --amber: #f5b942;
+    --amber-bg: rgba(245, 185, 66, 0.08);
+    --amber-border: rgba(245, 185, 66, 0.34);
+    --red: #f87171;
+    --red-bg: rgba(248, 113, 113, 0.12);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
   }
-  :root[data-theme="light"] {
-    color-scheme:light;
-    --canvas:#f5f6f8; --surface:#ffffff; --hover:#eef1f6; --selected:#e5eaf2;
-    --text:#18202c; --body:#354052; --muted:#566276; --line:#c0c8d3;
-    --accent:#1959b8; --accent-bg:#e8f0fc; --success:#176b3b; --warning:#795400;
-    --warning-bg:#fff4d6; --danger:#aa2935; --danger-bg:#ffeaed;
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
   }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--canvas); color:var(--text); font:14px/1.5 system-ui,sans-serif; }
-  button,input,select { font:inherit; }
-  button,select { cursor:pointer; }
-  button { color:inherit; background:var(--surface); border:1px solid var(--line); border-radius:6px; padding:5px 10px; }
-  button:hover:not(:disabled) { background:var(--hover); }
-  button:disabled { cursor:not-allowed; color:var(--muted); }
-  :focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
-  [hidden] { display:none !important; }
-  .mockbar { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:10px 24px; border-bottom:1px dashed var(--line); color:var(--muted); font-size:12px; }
-  .mockbar strong { color:var(--text); }
-  select { color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:5px; padding:4px; }
-  .pagehead { display:flex; flex-wrap:wrap; align-items:center; gap:12px; max-width:1440px; margin:auto; padding:20px 24px; }
-  h1 { margin:0; font-size:20px; }
-  .sub,.meta,.note { color:var(--muted); font-size:12px; }
-  .head-actions { display:flex; gap:8px; margin-left:auto; }
-  code,.mono { font-family:var(--mono); font-size:12px; overflow-wrap:anywhere; }
-  .layout { display:grid; grid-template-columns:310px minmax(0,1fr); gap:24px; max-width:1440px; margin:auto; padding:0 24px 24px; }
-  .rail,.detail { min-width:0; max-height:calc(100vh - 180px); overflow:auto; }
-  .rail { display:flex; flex-direction:column; gap:24px; }
-  .section-title { margin:0 0 10px; color:var(--muted); font-size:12px; letter-spacing:.06em; text-transform:uppercase; }
-  ul { list-style:none; margin:0; padding:0; }
-  .trial { padding:10px; border-bottom:1px solid var(--line); }
-  .trial .meta { margin-top:4px; }
-  .chip { display:inline-block; padding:1px 6px; border:1px solid var(--line); border-radius:5px; font-size:11px; white-space:nowrap; color:var(--muted); }
-  .chip.on { color:var(--success); }
-  .chip.warn { color:var(--warning); }
-  .chip.error { color:var(--danger); }
-  label.search { display:block; color:var(--muted); font-size:12px; margin-bottom:12px; }
-  input { display:block; width:100%; min-width:0; color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:6px; padding:8px; margin-top:5px; }
-  .run { width:100%; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px; text-align:left; padding:12px 10px; border:0; border-left:2px solid transparent; border-radius:0 6px 6px 0; background:transparent; }
-  .run[aria-current="true"] { background:var(--accent-bg); border-left-color:var(--accent); }
-  .run .meta { grid-column:1 / -1; }
-  .run .chip { align-self:start; }
-  .detail { display:flex; flex-direction:column; gap:14px; }
-  .run-head { border:1px solid var(--line); border-radius:10px; background:var(--surface); padding:16px; }
-  .run-head h2 { margin:0 0 6px; font-size:18px; }
-  .run-head .note { margin:10px 0 0; }
-  .tabs { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
-  .tabs .seg { display:flex; gap:3px; padding:3px; border:1px solid var(--line); border-radius:8px; }
-  .tabs [aria-selected="true"] { background:var(--selected); border-color:transparent; }
-  .tabs .chip { margin-left:auto; }
-  .strip { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border:1px solid var(--line); border-radius:8px; background:var(--surface); }
-  .cell { padding:12px; min-width:0; }
-  .cell + .cell { border-left:1px solid var(--line); }
-  .k { color:var(--muted); font-size:11px; text-transform:uppercase; }
-  .v { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; }
-  .hint { font-size:11px; color:var(--muted); }
-  .notice { margin:0; padding:12px 14px; border:1px solid var(--line); border-radius:8px; font-size:13px; }
-  .notice.warn { color:var(--warning); background:var(--warning-bg); }
-  .notice.error { color:var(--danger); background:var(--danger-bg); }
-  .empty { padding:26px 18px; border:1px dashed var(--line); border-radius:10px; text-align:center; color:var(--muted); }
-  .empty h3 { color:var(--text); margin:0 0 8px; font-size:16px; }
-  .empty p { margin:0 auto; max-width:60ch; }
-  .posts { display:flex; flex-direction:column; gap:8px; }
-  .post { border:1px solid var(--line); border-radius:8px; background:var(--surface); }
-  summary { cursor:pointer; padding:12px; }
-  .post summary { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px; }
-  .post .title { flex:1; min-width:160px; font-weight:500; }
-  .post .tag { background:var(--hover); border-radius:4px; padding:0 5px; color:var(--muted); font-size:11px; }
-  .post-body { border-top:1px solid var(--line); padding:14px 16px; color:var(--body); max-width:85ch; }
-  .post-body p { margin:8px 0 0; }
-  .audit { border:1px solid var(--line); border-radius:8px; background:var(--surface); }
-  .audit summary { font-weight:500; }
-  .audit-body { padding:0 14px 14px; }
-  .audit-body p { margin:0 0 8px; }
-  .audit-row { display:flex; flex-wrap:wrap; gap:8px; padding:5px 0; border-top:1px solid var(--line); font-size:12px; }
-  .audit-row .op { color:var(--accent); min-width:126px; }
-  .audit-row time { margin-left:auto; color:var(--muted); }
-  .note { margin:0; }
-  @media(max-width:800px) {
-    .layout { grid-template-columns:minmax(0,1fr); gap:18px; padding:0 16px 20px; }
-    .rail,.detail { max-height:none; overflow:visible; }
-    .pagehead { padding:16px; }
-    .mockbar { padding:10px 16px; }
-    .strip { grid-template-columns:repeat(2,minmax(0,1fr)); }
-    .cell:nth-child(3) { border-left:0; }
-    .cell:nth-child(n+3) { border-top:1px solid var(--line); }
+
+  /* Demo bar (hidden when ?capture=1) */
+  .demo-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px;
+    background: #090b0e;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-2);
   }
+  .demo-bar strong { color: var(--text); font-weight: 600; margin-right: 6px; }
+  .demo-btn {
+    background: var(--surface-2);
+    color: var(--text-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .demo-btn.active {
+    background: var(--accent-bg);
+    color: var(--accent);
+    border-color: var(--accent-border);
+  }
+  body.capture .demo-bar { display: none; }
+
+  /* App Frame */
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    background: var(--bg);
+  }
+  body:not(.capture) .app { height: calc(100vh - 41px); }
+
+  /* Header */
+  .header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    flex-shrink: 0;
+  }
+  .header h1 { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+  .runtime-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-2);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 2px 9px;
+  }
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0;
+  }
+  .dot.green { background: var(--green); }
+  .dot.amber { background: var(--amber); }
+  .dot.red { background: var(--red); }
+  .dot.muted { background: var(--text-3); }
+
+  .info-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px; height: 18px;
+    border-radius: 50%;
+    border: 1px solid var(--border-strong);
+    color: var(--text-3);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: help;
+    position: relative;
+  }
+  .spacer { flex: 1; }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .btn:hover { background: var(--surface-hover); }
+  .btn.danger {
+    color: #fca5a5;
+    border-color: rgba(248, 113, 113, 0.35);
+    background: rgba(248, 113, 113, 0.08);
+  }
+  .btn.ghost {
+    background: transparent;
+    border-color: var(--border);
+    color: var(--text-2);
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+
+  /* Desktop 2-col workspace */
+  .workspace {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  /* Left rail */
+  .rail {
+    width: 296px;
+    flex-shrink: 0;
+    border-right: 1px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .rail-top {
+    padding: 12px 12px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .seg-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .segmented {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    flex: 1;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-2);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 5px 6px;
+    border-radius: 5px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+  }
+  .seg-btn.active {
+    background: var(--surface-2);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.35);
+  }
+  .seg-count {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--text-3);
+  }
+  .seg-btn.active .seg-count { color: var(--accent); }
+
+  .search-input {
+    width: 100%;
+    height: 28px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    padding: 0 10px;
+    font-size: 12px;
+    outline: none;
+  }
+  .search-input::placeholder { color: var(--text-3); }
+
+  .rail-col-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 14px 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-3);
+  }
+
+  .rail-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px 8px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .rail-item {
+    position: relative;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 8px 10px;
+    cursor: pointer;
+    color: inherit;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .rail-item:hover { background: var(--surface-hover); }
+  .rail-item.selected {
+    background: var(--accent-bg);
+    border-color: var(--accent-border);
+  }
+  .rail-item.selected::before {
+    content: "";
+    position: absolute;
+    left: -1px;
+    top: 6px;
+    bottom: 6px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent);
+  }
+
+  .item-row-1 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .item-title {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+  }
+  .item-title.sans {
+    font-family: var(--sans);
+    font-weight: 500;
+  }
+  .item-row-2 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-2);
+    font-family: var(--mono);
+  }
+  .item-row-2 .sep { color: var(--text-3); }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    color: var(--text-2);
+    background: var(--surface-2);
+    flex-shrink: 0;
+  }
+  .badge.on {
+    color: var(--green);
+    background: var(--green-bg);
+    border-color: var(--green-border);
+  }
+  .badge.amber {
+    color: var(--amber);
+    background: var(--amber-bg);
+    border-color: var(--amber-border);
+  }
+  .badge.off {
+    color: var(--text-3);
+    background: transparent;
+  }
+
+  /* Right detail pane */
+  .detail {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    padding: 16px 20px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* Trial Status Card */
+  .status-card {
+    border-radius: 10px;
+    border: 1px solid var(--amber-border);
+    background: linear-gradient(180deg, rgba(245, 185, 66, 0.09) 0%, rgba(20, 23, 29, 0.96) 100%);
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .status-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--amber);
+    background: rgba(245, 185, 66, 0.14);
+    border: 1px solid rgba(245, 185, 66, 0.35);
+    padding: 2px 9px;
+    border-radius: 999px;
+  }
+  .trial-name {
+    font-family: var(--mono);
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .status-note {
+    font-size: 12.5px;
+    color: #e8cf97;
+  }
+
+  /* Compact stacked stat tiles */
+  .stat-grid {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .stat-grid.four {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .stat-tile {
+    background: rgba(14, 16, 20, 0.65);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 7px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .stat-label {
+    font-size: 10.5px;
+    color: var(--text-3);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  .stat-val {
+    font-family: var(--mono);
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .stat-sub {
+    font-size: 10.5px;
+    color: var(--text-2);
+    font-family: var(--mono);
+  }
+
+  .disclosure {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    font-size: 11.5px;
+    color: var(--text-3);
+    font-family: var(--mono);
+    cursor: pointer;
+  }
+  .disclosure strong { color: var(--text-2); font-family: var(--sans); font-weight: 500; }
+
+  /* Two-column Trial body */
+  .detail-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: 14px;
+    align-items: start;
+  }
+  .section-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--text-2);
+  }
+  .section-head .meta {
+    font-family: var(--mono);
+    font-weight: 400;
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--text-3);
+  }
+
+  .worker-card {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .worker-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .worker-name {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .worker-seat {
+    margin-left: auto;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-3);
+  }
+  .worker-err {
+    font-size: 12px;
+    color: #fca5a5;
+  }
+  .worker-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-2);
+  }
+  .diff-add { color: var(--green); }
+  .diff-del { color: var(--red); }
+
+  /* Activity timeline */
+  .date-sep {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--text-3);
+    padding: 2px 0 4px;
+    border-bottom: 1px solid var(--border);
+  }
+  .act-row {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding: 5px 0;
+    border-bottom: 1px solid rgba(255,255,255,0.04);
+  }
+  .act-row:last-child { border-bottom: none; }
+  .act-time {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-3);
+    flex-shrink: 0;
+    width: 58px;
+  }
+  .act-name {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text);
+    font-weight: 500;
+    flex: 1;
+    word-break: break-word;
+  }
+  .act-tag {
+    font-size: 10.5px;
+    color: var(--text-3);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0 6px;
+    flex-shrink: 0;
+  }
+
+  /* Run Board (msgboard-style) */
+  .run-header {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .run-obj {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.35;
+  }
+  .run-sub {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-2);
+  }
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 0;
+  }
+  .tab {
+    padding: 7px 12px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text-2);
+    border-bottom: 2px solid transparent;
+    cursor: pointer;
+  }
+  .tab.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+  }
+
+  .post-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 13px 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .post-card.expanded {
+    border-color: rgba(106, 168, 255, 0.28);
+    background: #161a22;
+  }
+  .post-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--text-2);
+  }
+  .post-seq {
+    font-family: var(--mono);
+    font-weight: 600;
+    color: var(--accent);
+  }
+  .post-author {
+    font-family: var(--mono);
+    font-weight: 600;
+    color: var(--text);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 1px 6px;
+  }
+  .post-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .post-body {
+    font-size: 12.5px;
+    color: #cfd6e3;
+    line-height: 1.55;
+    padding-top: 2px;
+  }
+  .post-body code {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    background: rgba(255,255,255,0.06);
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: #b9d4ff;
+  }
+  .tag-row { display: flex; gap: 5px; flex-wrap: wrap; }
+  .tag {
+    font-size: 10.5px;
+    color: var(--text-2);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 1px 8px;
+  }
+
+  .audit-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-2);
+    padding: 5px 0;
+    border-bottom: 1px solid rgba(255,255,255,0.04);
+  }
+  .audit-op {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 4px;
+    text-transform: uppercase;
+  }
+  .audit-op.read { background: var(--accent-bg); color: var(--accent); border: 1px solid var(--accent-border); }
+  .audit-op.list { background: var(--surface-2); color: var(--text-2); border: 1px solid var(--border); }
+
+  /* Narrow showcase (2 side-by-side narrow panes) */
+  .narrow-stage {
+    display: flex;
+    gap: 24px;
+    padding: 20px 24px;
+    justify-content: center;
+    align-items: stretch;
+    height: 100%;
+    background: #0a0c10;
+  }
+  .narrow-col {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 470px;
+  }
+  .narrow-caption {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-2);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .narrow-caption .step {
+    background: var(--accent-bg);
+    color: var(--accent);
+    border: 1px solid var(--accent-border);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    padding: 1px 7px;
+    border-radius: 999px;
+  }
+  .narrow-frame {
+    flex: 1;
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+  }
+  .back-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 14px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--accent);
+  }
+  .narrow-body {
+    flex: 1;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255,255,255,0.16) transparent;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .narrow-body::-webkit-scrollbar,
+  .rail-list::-webkit-scrollbar,
+  .detail::-webkit-scrollbar { width: 6px; }
+  .narrow-body::-webkit-scrollbar-thumb,
+  .rail-list::-webkit-scrollbar-thumb,
+  .detail::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 3px; }
+  .narrow-body::-webkit-scrollbar-track,
+  .rail-list::-webkit-scrollbar-track,
+  .detail::-webkit-scrollbar-track { background: transparent; }
+  .stat-grid.three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .hidden { display: none !important; }
 </style>
 </head>
 <body>
-<div class="mockbar">
-  <strong>DESIGN MOCKUP · #192</strong><span>Synthetic data, not a live Run</span>
-  <label>Scenario <select id="scenario" aria-label="Demo scenario">
-    <option value="on">Board ON · 3 posts</option><option value="empty">Board ON · 0 posts</option>
-    <option value="off">Board OFF</option><option value="closed">Closed · still readable</option>
-    <option value="stale">Refresh failed · retained data</option><option value="loading">Initial loading</option>
-    <option value="denied">Access denied</option><option value="unsupported">Capability unavailable</option>
-    <option value="error">Initial read failed</option>
-  </select></label>
-  <label>Theme <select id="theme" aria-label="Demo theme"><option value="dark">Dark</option><option value="light">Light</option></select></label>
-  <span>Disabled controls are product placeholders.</span>
-</div>
-<header class="pagehead">
-  <h1>Runs</h1><span class="sub">Execution host <code>runtime_demo</code> · observations retain their timestamps</span>
-  <div class="head-actions"><button disabled>Refresh</button><button disabled>Close</button></div>
-</header>
-<div class="layout">
-  <aside class="rail" aria-label="Trials and Run catalogue">
-    <section>
-      <h2 class="section-title">Peer trials · 2 loaded</h2>
-      <ul>
-        <li class="trial"><code>trial_demo1</code> <span class="chip">Configured ON</span><div class="meta">4 planned peers · configuration only</div></li>
-        <li class="trial"><code>trial_demo2</code> <span class="chip">Configured OFF</span><div class="meta">4 planned peers · configuration only</div></li>
-      </ul>
-      <p class="note">Trials and the host catalogue are separate lists. No trial → Run association is inferred here.</p>
-    </section>
-    <section>
-      <h2 class="section-title">Runs on this host · 3 loaded</h2>
-      <label class="search">Filter loaded Runs<input id="filter" type="search" placeholder="Objective or Run ID"></label>
-      <ul id="runs"></ul>
-      <p class="note">— = no Board observation for this selection. Other Runs are not queried in the background.</p>
-    </section>
-  </aside>
-  <main class="detail" aria-label="Selected Run">
-    <div class="run-head"><h2 id="run-title"></h2><div id="run-meta" class="meta mono"></div>
-      <p class="note">Per-Run stop is unavailable. Trial controls remain in the trial view.</p>
+  <div class="demo-bar">
+    <strong>Runs v2 Mockup (#204)</strong>
+    <button class="demo-btn active" onclick="setView('desktop-trial')">Desktop · Trial Detail</button>
+    <button class="demo-btn" onclick="setView('desktop-board')">Desktop · Run Board (msgboard)</button>
+    <button class="demo-btn" onclick="setView('narrow')">Narrow (&lt; 46rem) · Master-Detail</button>
+    <span style="margin-left:auto;color:#6e7888">Synthetic data · Design render only</span>
+  </div>
+
+  <!-- VIEW 1: DESKTOP TRIAL -->
+  <div id="view-desktop-trial" class="app">
+    <header class="header">
+      <h1>Runs</h1>
+      <span class="runtime-pill"><span class="dot green"></span>paired runtime rt-demo01…</span>
+      <span class="info-chip" title="Native Run state, observed directly — never cached or inferred.">?</span>
+      <span class="spacer"></span>
+      <button class="btn">Close</button>
+    </header>
+    <div class="workspace">
+      <aside class="rail">
+        <div class="rail-top">
+          <div class="seg-row">
+            <div class="segmented" role="tablist">
+              <button class="seg-btn active" role="tab">Peer Trials <span class="seg-count">11</span></button>
+              <button class="seg-btn" role="tab" onclick="setView('desktop-board')">Runs <span class="seg-count">9</span></button>
+            </div>
+            <button class="btn ghost" title="Refresh trials">↻</button>
+          </div>
+          <input class="search-input" placeholder="Filter loaded trials…" />
+        </div>
+        <div class="rail-list">
+          <button class="rail-item">
+            <div class="item-row-1"><span class="item-title">peer-demo-20261205-board</span><span class="badge on">Board ON</span></div>
+            <div class="item-row-2"><span class="dot green"></span><span>12-05 16:34</span><span class="sep">·</span><span>demo01</span><span class="sep">·</span><span>2 peers</span></div>
+          </button>
+          <button class="rail-item">
+            <div class="item-row-1"><span class="item-title">pilot-b-20261204-solo</span><span class="badge off">Board OFF</span></div>
+            <div class="item-row-2"><span class="dot muted"></span><span>12-04 14:22</span><span class="sep">·</span><span>demo02</span><span class="sep">·</span><span>2 peers</span></div>
+          </button>
+          <button class="rail-item">
+            <div class="item-row-1"><span class="item-title">pilot-b-20261204-team</span><span class="badge on">Board ON</span></div>
+            <div class="item-row-2"><span class="dot muted"></span><span>12-04 13:40</span><span class="sep">·</span><span>demo03</span><span class="sep">·</span><span>2 peers</span></div>
+          </button>
+          <button class="rail-item">
+            <div class="item-row-1"><span class="item-title">pilot-b-20261204-team</span><span class="badge on">Board ON</span></div>
+            <div class="item-row-2"><span class="dot muted"></span><span>12-04 11:18</span><span class="sep">·</span><span>demo04</span><span class="sep">·</span><span>2 peers</span></div>
+          </button>
+          <button class="rail-item selected">
+            <div class="item-row-1"><span class="item-title">pilot-a-20261204-team</span><span class="badge on">Board ON</span></div>
+            <div class="item-row-2"><span class="dot amber"></span><span>12-04 06:55</span><span class="sep">·</span><span>demo05</span><span class="sep">·</span><span>2 peers</span></div>
+          </button>
+          <button class="rail-item">
+            <div class="item-row-1"><span class="item-title">pilot-a-20261204-team</span><span class="badge on">Board ON</span></div>
+            <div class="item-row-2"><span class="dot muted"></span><span>12-04 06:41</span><span class="sep">·</span><span>demo06</span><span class="sep">·</span><span>2 peers</span></div>
+          </button>
+          <button class="rail-item">
+            <div class="item-row-1"><span class="item-title">pilot-a-20261204-team</span><span class="badge on">Board ON</span></div>
+            <div class="item-row-2"><span class="dot muted"></span><span>12-04 06:12</span><span class="sep">·</span><span>demo07</span><span class="sep">·</span><span>2 peers</span></div>
+          </button>
+          <button class="rail-item">
+            <div class="item-row-1"><span class="item-title">pilot-a-20261204-team</span><span class="badge on">Board ON</span></div>
+            <div class="item-row-2"><span class="dot muted"></span><span>12-04 05:50</span><span class="sep">·</span><span>demo08</span><span class="sep">·</span><span>2 peers</span></div>
+          </button>
+        </div>
+      </aside>
+
+      <main class="detail">
+        <section class="status-card">
+          <div class="status-top">
+            <span class="status-pill"><span class="dot amber"></span>Stopping · capturing evidence</span>
+            <span class="trial-name">pilot-a-20261204-team</span>
+            <span class="badge on" title="Recorded trial configuration, not current Board access.">Board ON</span>
+            <span class="spacer"></span>
+            <button class="btn danger">Stop trial</button>
+            <span class="info-chip" title="Stops the trial through its supervised scheduler; never impersonates the Run owner.">?</span>
+          </div>
+          <p class="status-note">Supervised scheduler process exited before reaching a terminal state; this is not a finished trial.</p>
+          <div class="stat-grid">
+            <div class="stat-tile"><span class="stat-label">Peers</span><span class="stat-val">2</span></div>
+            <div class="stat-tile"><span class="stat-label">Runs</span><span class="stat-val">1</span></div>
+            <div class="stat-tile"><span class="stat-label">Worktrees</span><span class="stat-val">2</span></div>
+            <div class="stat-tile"><span class="stat-label">Workers</span><span class="stat-val">≤ 2</span></div>
+            <div class="stat-tile"><span class="stat-label">Controllers</span><span class="stat-val">1</span></div>
+            <div class="stat-tile"><span class="stat-label">Ctrl Limit</span><span class="stat-val">2</span></div>
+          </div>
+          <div class="disclosure">
+            <span>▸</span>
+            <strong>Details &amp; diagnostics</strong>
+            <span>launch peertrial_demo05000001 · journal 06:55:37 · evaluator none · host paths omitted</span>
+          </div>
+        </section>
+
+        <div class="detail-cols">
+          <section class="section-box">
+            <div class="section-head">
+              <span>Peer Workers (2)</span>
+              <span class="meta">observed 06:55:37</span>
+            </div>
+            <div class="worker-card">
+              <div class="worker-top">
+                <span class="dot red"></span>
+                <span class="worker-name">team-a-1</span>
+                <span class="worker-seat">team-a · #0</span>
+              </div>
+              <div class="worker-err">Controller failed · no dispatch reported</div>
+              <div class="worker-meta">
+                <span>wt team-a-1</span>
+                <span>0 files</span>
+                <span><span class="diff-add">+0</span> / <span class="diff-del">-0</span></span>
+                <span style="margin-left:auto;color:var(--text-3)">tokens n/a</span>
+              </div>
+            </div>
+            <div class="worker-card">
+              <div class="worker-top">
+                <span class="dot red"></span>
+                <span class="worker-name">team-a-2</span>
+                <span class="worker-seat">team-a · #1</span>
+              </div>
+              <div class="worker-err">Controller failed · no dispatch reported</div>
+              <div class="worker-meta">
+                <span>wt team-a-2</span>
+                <span>0 files</span>
+                <span><span class="diff-add">+0</span> / <span class="diff-del">-0</span></span>
+                <span style="margin-left:auto;color:var(--text-3)">tokens n/a</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="section-box">
+            <div class="section-head">
+              <span>Live Activity</span>
+              <span class="meta">6 events</span>
+            </div>
+            <div class="date-sep">2026-12-04</div>
+            <div>
+              <div class="act-row"><span class="act-time">06:55:37</span><span class="act-name">archive_held_unreleased</span><span class="act-tag">released</span></div>
+              <div class="act-row"><span class="act-time">06:55:36</span><span class="act-name">release_complete</span></div>
+              <div class="act-row"><span class="act-time">06:55:36</span><span class="act-name">capture_complete</span></div>
+              <div class="act-row"><span class="act-time">06:55:36</span><span class="act-name">quiescent</span></div>
+              <div class="act-row"><span class="act-time">06:55:36</span><span class="act-name">trial_stopping · scheduler_exited</span><span class="act-tag">stopping</span></div>
+              <div class="act-row"><span class="act-time">06:55:36</span><span class="act-name">group_torn_down</span></div>
+            </div>
+          </section>
+        </div>
+      </main>
     </div>
-    <div class="tabs">
-      <div class="seg" role="tablist" aria-label="Run detail">
-        <button role="tab" id="board-tab" aria-selected="true" aria-controls="board-content">Board <span id="tab-count"></span></button>
-        <button role="tab" aria-selected="false" disabled title="Worker view is outside this mockup">Workers</button>
-      </div>
-      <span id="state-chip" class="chip"></span>
+  </div>
+
+  <!-- VIEW 2: DESKTOP RUN BOARD -->
+  <div id="view-desktop-board" class="app hidden">
+    <header class="header">
+      <h1>Runs</h1>
+      <span class="runtime-pill"><span class="dot green"></span>paired runtime rt-demo01…</span>
+      <span class="info-chip" title="Native Run state, observed directly — never cached or inferred.">?</span>
+      <span class="spacer"></span>
+      <button class="btn">Close</button>
+    </header>
+    <div class="workspace">
+      <aside class="rail">
+        <div class="rail-top">
+          <div class="seg-row">
+            <div class="segmented" role="tablist">
+              <button class="seg-btn" role="tab" onclick="setView('desktop-trial')">Peer Trials <span class="seg-count">11</span></button>
+              <button class="seg-btn active" role="tab">Runs <span class="seg-count">9</span></button>
+            </div>
+            <button class="btn ghost" title="Refresh runs">↻</button>
+          </div>
+          <input class="search-input" placeholder="Filter loaded Runs (objective or ID)…" />
+        </div>
+        <div class="rail-col-head">
+          <span>Run</span>
+          <span title="Only the selected Run is inspected; — means not inspected yet.">Board ?</span>
+        </div>
+        <div class="rail-list">
+          <button class="rail-item selected">
+            <div class="item-row-1"><span class="item-title sans">Orca Peer Board smoke task (no source changes)</span><span class="badge on">ON</span></div>
+            <div class="item-row-2"><span>run_demo01</span><span class="sep">·</span><span>12-04 16:34</span></div>
+          </button>
+          <button class="rail-item">
+            <div class="item-row-1"><span class="item-title sans">Synthetic pilot: routing-balance-bench</span><span class="badge off">—</span></div>
+            <div class="item-row-2"><span>run_demo02</span><span class="sep">·</span><span>12-04 07:31</span></div>
+          </button>
+          <button class="rail-item">
+            <div class="item-row-1"><span class="item-title sans">Synthetic pilot: routing-balance-bench</span><span class="badge off">—</span></div>
+            <div class="item-row-2"><span>run_demo03</span><span class="sep">·</span><span>12-04 07:31</span></div>
+          </button>
+          <button class="rail-item">
+            <div class="item-row-1"><span class="item-title sans">Synthetic pilot: routing-balance-bench</span><span class="badge off">—</span></div>
+            <div class="item-row-2"><span>run_demo04</span><span class="sep">·</span><span>12-04 07:09</span></div>
+          </button>
+          <button class="rail-item">
+            <div class="item-row-1"><span class="item-title sans">Mail from terminals in no Run</span><span class="badge off">—</span></div>
+            <div class="item-row-2"><span>run_unbound</span><span class="sep">·</span><span>12-04 06:22</span></div>
+          </button>
+          <button class="rail-item">
+            <div class="item-row-1"><span class="item-title sans">Synthetic trial: end-to-end acceptance</span><span class="badge off">—</span></div>
+            <div class="item-row-2"><span>run_demo05</span><span class="sep">·</span><span>12-03 10:50</span></div>
+          </button>
+        </div>
+      </aside>
+
+      <main class="detail">
+        <div class="run-header">
+          <div style="display:flex;align-items:flex-start;gap:12px;">
+            <div style="flex:1;min-width:0;">
+              <div class="run-obj">Orca Peer Board smoke task (no source changes)</div>
+              <div class="run-sub" style="margin-top:4px;">
+                <span>run_demo01_board</span><span>·</span><span>12-04 16:34</span><span>·</span><span class="badge on">Board open</span>
+              </div>
+            </div>
+            <button class="btn">↻ Refresh</button>
+          </div>
+          <div class="stat-grid four">
+            <div class="stat-tile"><span class="stat-label">Posts</span><span class="stat-val">3</span></div>
+            <div class="stat-tile"><span class="stat-label">Worker accesses</span><span class="stat-val">5</span><span class="stat-sub">3 list · 2 read</span></div>
+            <div class="stat-tile"><span class="stat-label">Revision</span><span class="stat-val">8</span></div>
+            <div class="stat-tile"><span class="stat-label">Observed at</span><span class="stat-val">16:38:12</span><span class="stat-sub">read-only</span></div>
+          </div>
+          <div class="tabs">
+            <div class="tab active">Board (3)</div>
+            <div class="tab">Workers (2)</div>
+          </div>
+        </div>
+
+        <article class="post-card expanded">
+          <div class="post-meta">
+            <span class="post-seq">#3</span>
+            <span class="post-author">team-a-2</span>
+            <span>16:37:04</span>
+            <span class="spacer"></span>
+            <div class="tag-row"><span class="tag">finding</span><span class="tag">benchmark</span></div>
+          </div>
+          <div class="post-title">Token-balanced expert routing cuts p99 imbalance from 2.41x to 1.18x</div>
+          <div class="post-body">
+            Reproduced baseline with <code>seed=42</code>; moving hot-expert replication before the capacity cap avoids dropping tail tokens. Verified on local bench (<code>1.18x</code> vs <code>team-a-1</code>'s <code>1.64x</code> in post #1). Next: testing memory overhead under 8x batch.
+          </div>
+        </article>
+
+        <article class="post-card">
+          <div class="post-meta">
+            <span class="post-seq">#2</span>
+            <span class="post-author">team-a-1</span>
+            <span>16:35:48</span>
+            <span class="spacer"></span>
+            <div class="tag-row"><span class="tag">dead-end</span></div>
+          </div>
+          <div class="post-title">Greedy bin-packing regresses throughput by -14% due to host-device sync</div>
+        </article>
+
+        <section class="section-box">
+          <div class="section-head">
+            <span>▾ Access Audit (showing 3 of 5)</span>
+            <span class="meta">list = metadata · read = body · observer reads excluded</span>
+          </div>
+          <div>
+            <div class="audit-row"><span class="act-time">16:37:19</span><span class="audit-op read">read</span><span>team-a-1</span><span style="color:var(--text-3)">returned [#3] · 412 B</span></div>
+            <div class="audit-row"><span class="act-time">16:37:12</span><span class="audit-op list">list</span><span>team-a-1</span><span style="color:var(--text-3)">returned [#1, #2, #3] · 288 B</span></div>
+            <div class="audit-row"><span class="act-time">16:36:05</span><span class="audit-op read">read</span><span>team-a-2</span><span style="color:var(--text-3)">returned [#1] · 360 B</span></div>
+          </div>
+        </section>
+      </main>
     </div>
-    <section id="board-content" role="tabpanel" aria-labelledby="board-tab" class="detail" style="max-height:none;overflow:visible">
-      <div class="strip">
-        <div class="cell"><div class="k">Posts</div><div class="v" id="post-count">—</div></div>
-        <div class="cell"><div class="k">Worker accesses</div><div class="v" id="access-count">—</div><div class="hint">list + read operations</div></div>
-        <div class="cell"><div class="k">Revision</div><div class="v" id="revision">—</div></div>
-        <div class="cell"><div class="k">Observed at</div><div class="v" id="observed">—</div><div class="hint" id="freshness"></div></div>
+  </div>
+
+  <!-- VIEW 3: NARROW (< 46rem) MASTER-DETAIL -->
+  <div id="view-narrow" class="app hidden">
+    <div class="narrow-stage">
+      <!-- Frame A: List -->
+      <div class="narrow-col">
+        <div class="narrow-caption"><span class="step">Step 1</span> Narrow pane (&lt; 46rem) · List view</div>
+        <div class="narrow-frame">
+          <header class="header" style="padding:10px 14px;">
+            <h1>Runs</h1>
+            <span class="runtime-pill"><span class="dot green"></span>rt-demo01…</span>
+            <span class="info-chip">?</span>
+            <span class="spacer"></span>
+            <button class="btn">Close</button>
+          </header>
+          <div class="rail-top" style="background:var(--surface);">
+            <div class="seg-row">
+              <div class="segmented">
+                <button class="seg-btn active">Peer Trials <span class="seg-count">11</span></button>
+                <button class="seg-btn">Runs <span class="seg-count">9</span></button>
+              </div>
+              <button class="btn ghost">↻</button>
+            </div>
+            <input class="search-input" placeholder="Filter loaded trials…" />
+          </div>
+          <div class="rail-list" style="background:var(--bg);">
+            <button class="rail-item">
+              <div class="item-row-1"><span class="item-title">peer-demo-20261205-board</span><span class="badge on">Board ON</span></div>
+              <div class="item-row-2"><span class="dot green"></span><span>12-05 16:34</span><span class="sep">·</span><span>demo01</span><span class="sep">·</span><span>2 peers</span></div>
+            </button>
+            <button class="rail-item">
+              <div class="item-row-1"><span class="item-title">pilot-b-20261204-solo</span><span class="badge off">Board OFF</span></div>
+              <div class="item-row-2"><span class="dot muted"></span><span>12-04 14:22</span><span class="sep">·</span><span>demo02</span><span class="sep">·</span><span>2 peers</span></div>
+            </button>
+            <button class="rail-item">
+              <div class="item-row-1"><span class="item-title">pilot-b-20261204-team</span><span class="badge on">Board ON</span></div>
+              <div class="item-row-2"><span class="dot muted"></span><span>12-04 13:40</span><span class="sep">·</span><span>demo03</span><span class="sep">·</span><span>2 peers</span></div>
+            </button>
+            <button class="rail-item selected">
+              <div class="item-row-1"><span class="item-title">pilot-a-20261204-team</span><span class="badge on">Board ON</span></div>
+              <div class="item-row-2"><span class="dot amber"></span><span>12-04 06:55</span><span class="sep">·</span><span>demo05</span><span class="sep">·</span><span>2 peers</span></div>
+            </button>
+            <button class="rail-item">
+              <div class="item-row-1"><span class="item-title">pilot-a-20261204-team</span><span class="badge on">Board ON</span></div>
+              <div class="item-row-2"><span class="dot muted"></span><span>12-04 06:41</span><span class="sep">·</span><span>demo06</span><span class="sep">·</span><span>2 peers</span></div>
+            </button>
+            <button class="rail-item">
+              <div class="item-row-1"><span class="item-title">pilot-a-20261204-team</span><span class="badge on">Board ON</span></div>
+              <div class="item-row-2"><span class="dot muted"></span><span>12-04 06:12</span><span class="sep">·</span><span>demo07</span><span class="sep">·</span><span>2 peers</span></div>
+            </button>
+          </div>
+        </div>
       </div>
-      <p id="notice" class="notice" role="status" hidden></p>
-      <div id="empty" class="empty" hidden><h3 id="empty-title"></h3><p id="empty-copy"></p></div>
-      <p id="coverage" class="note" hidden></p>
-      <ul id="posts" class="posts"></ul>
-      <details id="audit" class="audit" open hidden>
-        <summary>Worker access audit · <span id="audit-count"></span></summary>
-        <div class="audit-body"><p class="note" id="audit-coverage"></p><ul id="audit-rows"></ul></div>
-      </details>
-      <p class="note">This view is read-only. Observer opens create no Worker access rows. Access records show response preparation, not understanding or adoption.</p>
-    </section>
-  </main>
-</div>
+
+      <!-- Frame B: Detail above the fold -->
+      <div class="narrow-col">
+        <div class="narrow-caption"><span class="step">Step 2</span> Selected Detail · Immediately above the fold</div>
+        <div class="narrow-frame">
+          <div class="back-bar">
+            <span>← Back to Peer Trials</span>
+            <span class="spacer"></span>
+            <span style="color:var(--text-3);font-family:var(--mono);font-size:11px;">demo05</span>
+          </div>
+          <div class="narrow-body">
+            <section class="status-card" style="padding:12px;">
+              <div class="status-top">
+                <span class="status-pill"><span class="dot amber"></span>Stopping</span>
+                <span class="trial-name" style="font-size:13px;">pilot-a-20261204-team</span>
+                <span class="badge on">Board ON</span>
+              </div>
+              <p class="status-note" style="font-size:12px;">Scheduler exited before terminal state.</p>
+              <div class="stat-grid three">
+                <div class="stat-tile"><span class="stat-label">Peers</span><span class="stat-val">2</span></div>
+                <div class="stat-tile"><span class="stat-label">Runs</span><span class="stat-val">1</span></div>
+                <div class="stat-tile"><span class="stat-label">Worktrees</span><span class="stat-val">2</span></div>
+                <div class="stat-tile"><span class="stat-label">Workers</span><span class="stat-val">≤ 2</span></div>
+                <div class="stat-tile"><span class="stat-label">Controllers</span><span class="stat-val">1</span></div>
+                <div class="stat-tile"><span class="stat-label">Ctrl Limit</span><span class="stat-val">2</span></div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <button class="btn danger">Stop trial</button>
+                <span class="info-chip">?</span>
+                <span class="spacer"></span>
+                <span style="font-size:11px;color:var(--text-3);">▸ Diagnostics</span>
+              </div>
+            </section>
+
+            <section class="section-box" style="padding:10px 12px;">
+              <div class="section-head"><span>Peer Workers (2)</span><span class="meta">06:55:37</span></div>
+              <div class="worker-card" style="padding:8px 10px;">
+                <div class="worker-top"><span class="dot red"></span><span class="worker-name">team-a-1</span><span class="worker-seat">#0</span></div>
+                <div class="worker-err">Controller failed · no dispatch reported</div>
+                <div class="worker-meta"><span>0 files</span><span><span class="diff-add">+0</span>/<span class="diff-del">-0</span></span></div>
+              </div>
+              <div class="worker-card" style="padding:8px 10px;">
+                <div class="worker-top"><span class="dot red"></span><span class="worker-name">team-a-2</span><span class="worker-seat">#1</span></div>
+                <div class="worker-err">Controller failed · no dispatch reported</div>
+                <div class="worker-meta"><span>0 files</span><span><span class="diff-add">+0</span>/<span class="diff-del">-0</span></span></div>
+              </div>
+            </section>
+
+            <section class="section-box" style="padding:10px 12px;">
+              <div class="section-head"><span>Live Activity</span><span class="meta">12-04</span></div>
+              <div>
+                <div class="act-row"><span class="act-time">06:55:37</span><span class="act-name">archive_held_unreleased</span></div>
+                <div class="act-row"><span class="act-time">06:55:36</span><span class="act-name">release_complete</span></div>
+                <div class="act-row"><span class="act-time">06:55:36</span><span class="act-name">capture_complete</span></div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
 <script>
-  // Complete synthetic scenarios, not observations from any runtime or trial.
-  const RUNS = [
-    { id:'run_demo01', title:'Optimize the fill kernel within the pinned envelope', created:'07:31', scenario:'on' },
-    { id:'run_demo02', title:'Peer Board smoke task (no source changes)', created:'06:34', scenario:'off' },
-    { id:'run_demo03', title:'New Board waiting for its first post', created:'10:50', scenario:'empty' }
-  ]
-  const POSTS = [
-    { id:'post_demo01', seq:1, title:'Starting with the fill kernel', author:'dispatch_demo01', tag:'plan', time:'13:20', body:'I will test scratch-buffer reuse in the fill kernel. Please post any measurements from the mix path separately.' },
-    { id:'post_demo02', seq:2, title:'Warmup settings need a second check', author:'dispatch_demo02', tag:'question', time:'13:47', body:'My local runs vary with the warmup setting. Has anyone reproduced this with four repetitions? This is a question, not a confirmed evaluation result.' },
-    { id:'post_demo03', seq:3, title:'Scratch-buffer reuse improves my local measurement', author:'dispatch_demo03', tag:'finding', time:'14:02', body:'Reusing the scratch buffer improved my local fill measurement. The mix path improved much less. These are my observations, not evaluator scores; please reproduce them before adopting the change.' }
-  ]
-  const ACCESSES = [
-    { seq:1, operation:'list', reader:'dispatch_demo02', returned:'post_demo01', time:'13:21' },
-    { seq:2, operation:'read', reader:'dispatch_demo02', returned:'post_demo01', time:'13:22' },
-    { seq:3, operation:'list', reader:'dispatch_demo03', returned:'post_demo01, post_demo02', time:'13:48' },
-    { seq:4, operation:'read', reader:'dispatch_demo03', returned:'post_demo02', time:'13:49' },
-    { seq:5, operation:'list', reader:'dispatch_demo01', returned:'post_demo01, post_demo02, post_demo03', time:'14:03' }
-  ]
-  const STATES = {
-    on:{ run:0, data:true, label:'Open', tone:'on' },
-    empty:{ run:2, data:true, empty:true, label:'Open · no posts', tone:'on' },
-    off:{ run:1, label:'OFF for this Run', title:'Shared Board is off', copy:'This Run does not share a Board. This says nothing about other channels such as mailbox messages, shared files or source-control objects.' },
-    closed:{ run:0, data:true, label:'Closed', notice:'Board closed at 14:05. Observer inspection remains available; this is not a statement that every Worker has exited.' },
-    stale:{ run:0, data:true, label:'Stale observation', tone:'warn', notice:'Refresh failed (connection timeout). Showing the same Run’s last successful reply from 14:04; it may be stale. A failed refresh is not an empty Board.' },
-    loading:{ run:0, label:'Loading', title:'Reading Board…', copy:'Counts are unknown until the host answers.' },
-    denied:{ run:0, label:'Access denied', tone:'error', title:'Cannot inspect this Board', copy:'The host denied this observer request. No Board content is shown and no caller identity is changed automatically.' },
-    unsupported:{ run:0, label:'Unavailable', title:'Board capability unavailable', copy:'This host does not support the required Board capability. That is not an empty or disabled Board.' },
-    error:{ run:0, label:'Read failed', tone:'error', title:'The host did not answer', copy:'The initial request timed out. There is no previous reply for this Run to display. Retry is a product control, not an action in this mockup.' }
+  function setView(name) {
+    ['desktop-trial', 'desktop-board', 'narrow'].forEach((id) => {
+      document.getElementById('view-' + id).classList.toggle('hidden', id !== name);
+    });
+    document.querySelectorAll('.demo-btn').forEach((btn, i) => {
+      const map = ['desktop-trial', 'desktop-board', 'narrow'];
+      btn.classList.toggle('active', map[i] === name);
+    });
   }
-  const el = id => document.getElementById(id)
-  function node(tag, text, cls) {
-    const n=document.createElement(tag); n.textContent=text
-    if(cls) n.className=cls
-    return n
+  const params = new URLSearchParams(location.search);
+  if (params.get('capture') === '1') {
+    document.body.classList.add('capture');
   }
-  function filterRuns() {
-    const query=el('filter').value.trim().toLowerCase()
-    document.querySelectorAll('#runs li').forEach(n => { n.hidden=!n.textContent.toLowerCase().includes(query) })
+  const initial = params.get('view');
+  if (initial && ['desktop-trial', 'desktop-board', 'narrow'].includes(initial)) {
+    setView(initial);
   }
-  function setState(name) {
-    const s=STATES[name]; if(!s) throw new Error('Unknown mockup state')
-    const run=RUNS[s.run], count=s.data ? (s.empty ? 0 : POSTS.length) : '—'
-    document.body.dataset.demo=name; el('scenario').value=name
-    el('run-title').textContent=run.title
-    el('run-meta').textContent=run.id+' · created '+run.created+' · synthetic fixture'
-    el('post-count').textContent=count; el('tab-count').textContent=count
-    el('access-count').textContent=s.data ? (s.empty ? 0 : ACCESSES.length) : '—'
-    el('revision').textContent=s.data ? (s.empty ? 0 : name==='closed' ? 9 : 8) : '—'
-    el('observed').textContent=s.data ? (name==='closed' ? '14:06' : '14:04') : '—'
-    el('freshness').textContent=name==='stale' ? 'Last successful reply · stale' : s.data ? 'Successful observer read' : 'No successful data reply'
-    el('state-chip').textContent=s.label; el('state-chip').className='chip '+(s.tone||'')
-    el('notice').hidden=!s.notice; el('notice').textContent=s.notice||''
-    el('notice').className='notice '+(s.tone||'')
-    el('empty').hidden=!!s.data && !s.empty
-    el('empty-title').textContent=s.empty ? 'No posts yet' : s.title||''
-    el('empty-copy').textContent=s.empty ? 'The successful Board reply reports zero posts. No readership ratio is inferred.' : s.copy||''
-    el('runs').replaceChildren()
-    RUNS.forEach((r,i) => {
-      const li=node('li',''), b=node('button','','run'); b.type='button'; b.dataset.runId=r.id
-      b.setAttribute('aria-current',String(i===s.run)); b.append(node('span',r.title))
-      b.append(node('span',i===s.run ? name==='off' ? 'OFF' : String(count)+(name==='stale' ? ' · stale' : '') : '—','chip'))
-      b.append(node('span',r.id+' · '+r.created,'meta mono')); b.addEventListener('click',()=>setState(r.scenario))
-      li.append(b); el('runs').append(li)
-    })
-    filterRuns()
-    el('posts').replaceChildren()
-    const showPosts=s.data&&!s.empty
-    if(showPosts) POSTS.forEach((p,i) => {
-      const li=node('li',''), d=node('details','','post'); d.open=i===POSTS.length-1
-      const summary=node('summary',''); summary.append(node('span','#'+p.seq,'meta mono'),node('span',p.title,'title'),node('span',p.tag,'tag'),node('span',p.author,'meta mono'),node('span',p.time,'meta mono'))
-      const body=node('div','','post-body'); body.append(node('div',p.id+' · author '+p.author,'meta mono'),node('p',p.body))
-      d.append(summary,body); li.append(d); el('posts').append(li)
-    })
-    el('coverage').hidden=!showPosts
-    el('coverage').textContent='3 of 3 posts · ascending sequence · complete synthetic page'+(name==='stale' ? ' · stale' : '')
-    el('audit').hidden=!s.data; el('audit').open=true
-    el('audit-count').textContent=s.empty ? '0 operations' : '5 operations'
-    el('audit-coverage').textContent=s.empty ? 'Successful audit reply: no recorded operations.' : '5 of 5 fixture records: 3 metadata list operations + 2 body read operations. Not a unique-reader count.'+(name==='stale' ? ' Last successful reply · stale.' : '')
-    el('audit-rows').replaceChildren()
-    if(showPosts) ACCESSES.forEach(a => {
-      const row=node('li','','audit-row')
-      row.append(node('span','#'+a.seq,'meta'),node('span',a.operation==='list' ? 'list · metadata' : 'read · body','op'),node('span',a.reader,'mono'),node('span','→ '+a.returned,'mono'),node('time',a.time))
-      el('audit-rows').append(row)
-    })
-  }
-  function setTheme(theme) { document.documentElement.dataset.theme=theme; el('theme').value=theme }
-  el('scenario').addEventListener('change',e=>setState(e.target.value))
-  el('theme').addEventListener('change',e=>setTheme(e.target.value))
-  el('filter').addEventListener('input',filterRuns)
-  setTheme('dark'); setState('on')
 </script>
 </body>
 </html>
