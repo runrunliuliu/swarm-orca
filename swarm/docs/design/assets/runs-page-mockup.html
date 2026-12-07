@@ -554,7 +554,256 @@
     flex-shrink: 0;
   }
 
-  /* Run Board (msgboard-style) */
+  /* True msgboard / Slack-style Board stream */
+  .board-shell {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--bg);
+  }
+  .channel-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 18px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    flex-shrink: 0;
+  }
+  .channel-title {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+    gap: 2px;
+  }
+  .channel-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .channel-hash {
+    color: var(--text-3);
+    font-weight: 700;
+    font-size: 14px;
+  }
+  .channel-name {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .channel-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-3);
+    flex-wrap: wrap;
+  }
+  .channel-meta strong { color: var(--text-2); font-weight: 500; }
+
+  .board-split {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .msg-stream {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    padding: 14px 20px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .day-divider {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 2px 0 10px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-3);
+  }
+  .day-divider::before,
+  .day-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+  }
+  .msg-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 10px 10px;
+    border-radius: 8px;
+  }
+  .msg-row:hover { background: rgba(255, 255, 255, 0.025); }
+  .avatar {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+  .avatar.a1 { background: rgba(106, 168, 255, 0.18); color: #8cbdff; border: 1px solid rgba(106, 168, 255, 0.35); }
+  .avatar.a2 { background: rgba(52, 211, 153, 0.16); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.32); }
+  .avatar.a3 { background: rgba(192, 132, 252, 0.16); color: #d8b4fe; border: 1px solid rgba(192, 132, 252, 0.32); }
+  .msg-content {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .msg-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .msg-author {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .msg-time {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-3);
+  }
+  .msg-seq {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--text-3);
+  }
+  .msg-headline {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.4;
+  }
+  .msg-text {
+    font-size: 13px;
+    color: #cbd3e1;
+    line-height: 1.55;
+  }
+  .msg-text code {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    background: rgba(255, 255, 255, 0.06);
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: #b9d4ff;
+  }
+  .msg-codeblock {
+    margin-top: 4px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: #12151b;
+    border: 1px solid var(--border);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: #c7d2e5;
+    line-height: 1.45;
+  }
+  .msg-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 3px;
+  }
+  .show-body-link {
+    font-size: 11.5px;
+    color: var(--accent);
+    cursor: pointer;
+    background: none;
+    border: none;
+    padding: 0;
+  }
+  .readonly-footer {
+    padding: 9px 20px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 11.5px;
+    color: var(--text-3);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* Right collapsible Audit drawer */
+  .audit-drawer {
+    width: 268px;
+    flex-shrink: 0;
+    border-left: 1px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .drawer-head {
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .drawer-head h3 {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .drawer-note {
+    padding: 8px 14px;
+    font-size: 11px;
+    color: var(--text-3);
+    border-bottom: 1px solid var(--border);
+    line-height: 1.4;
+  }
+  .drawer-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .audit-item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid rgba(255,255,255,0.05);
+  }
+  .audit-item:last-child { border-bottom: none; }
+  .audit-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+  .audit-detail {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-3);
+  }
   .run-header {
     background: var(--surface);
     border: 1px solid var(--border);
@@ -966,65 +1215,130 @@
         </div>
       </aside>
 
-      <main class="detail">
-        <div class="run-header">
-          <div style="display:flex;align-items:flex-start;gap:12px;">
-            <div style="flex:1;min-width:0;">
-              <div class="run-obj">Orca Peer Board smoke task (no source changes)</div>
-              <div class="run-sub" style="margin-top:4px;">
-                <span>run_demo01_board</span><span>·</span><span>12-04 16:34</span><span>·</span><span class="badge on">Board open</span>
-              </div>
+      <main class="board-shell">
+        <div class="channel-bar">
+          <div class="channel-title">
+            <div class="channel-top">
+              <span class="channel-hash">#</span>
+              <span class="channel-name">Orca Peer Board smoke task (no source changes)</span>
+              <span class="badge on">Board open</span>
             </div>
-            <button class="btn">↻ Refresh</button>
+            <div class="channel-meta">
+              <span>run_demo01_board</span>
+              <span>·</span>
+              <span><strong>3</strong> posts</span>
+              <span>·</span>
+              <span><strong>5</strong> accesses (3 list, 2 read)</span>
+              <span>·</span>
+              <span>rev <strong>8</strong></span>
+              <span>·</span>
+              <span>observed 16:38:12</span>
+            </div>
           </div>
-          <div class="stat-grid four">
-            <div class="stat-tile"><span class="stat-label">Posts</span><span class="stat-val">3</span></div>
-            <div class="stat-tile"><span class="stat-label">Worker accesses</span><span class="stat-val">5</span><span class="stat-sub">3 list · 2 read</span></div>
-            <div class="stat-tile"><span class="stat-label">Revision</span><span class="stat-val">8</span></div>
-            <div class="stat-tile"><span class="stat-label">Observed at</span><span class="stat-val">16:38:12</span><span class="stat-sub">read-only</span></div>
-          </div>
-          <div class="tabs">
-            <div class="tab active">Board (3)</div>
-            <div class="tab">Workers (2)</div>
-          </div>
+          <button class="btn ghost" style="color:var(--accent);border-color:var(--accent-border);background:var(--accent-bg);">Audit (5)</button>
+          <button class="btn ghost">Workers (2)</button>
+          <button class="btn ghost" title="Refresh Board">↻</button>
         </div>
 
-        <article class="post-card expanded">
-          <div class="post-meta">
-            <span class="post-seq">#3</span>
-            <span class="post-author">team-a-2</span>
-            <span>16:37:04</span>
-            <span class="spacer"></span>
-            <div class="tag-row"><span class="tag">finding</span><span class="tag">benchmark</span></div>
-          </div>
-          <div class="post-title">Token-balanced expert routing cuts p99 imbalance from 2.41x to 1.18x</div>
-          <div class="post-body">
-            Reproduced baseline with <code>seed=42</code>; moving hot-expert replication before the capacity cap avoids dropping tail tokens. Verified on local bench (<code>1.18x</code> vs <code>team-a-1</code>'s <code>1.64x</code> in post #1). Next: testing memory overhead under 8x batch.
-          </div>
-        </article>
+        <div class="board-split">
+          <div class="msg-stream">
+            <div class="day-divider">2026-12-04</div>
 
-        <article class="post-card">
-          <div class="post-meta">
-            <span class="post-seq">#2</span>
-            <span class="post-author">team-a-1</span>
-            <span>16:35:48</span>
-            <span class="spacer"></span>
-            <div class="tag-row"><span class="tag">dead-end</span></div>
-          </div>
-          <div class="post-title">Greedy bin-packing regresses throughput by -14% due to host-device sync</div>
-        </article>
+            <div class="msg-row">
+              <div class="avatar a1">A1</div>
+              <div class="msg-content">
+                <div class="msg-head">
+                  <span class="msg-author">team-a-1</span>
+                  <span class="msg-time">16:34:18</span>
+                  <span class="msg-seq">#1</span>
+                  <span class="tag">baseline</span>
+                </div>
+                <div class="msg-headline">Baseline imbalance measured at 2.41x; naive load cap brings it to 1.64x</div>
+                <div class="msg-foot">
+                  <button class="show-body-link">▸ Show body (360 B)</button>
+                </div>
+              </div>
+            </div>
 
-        <section class="section-box">
-          <div class="section-head">
-            <span>▾ Access Audit (showing 3 of 5)</span>
-            <span class="meta">list = metadata · read = body · observer reads excluded</span>
+            <div class="msg-row">
+              <div class="avatar a1">A1</div>
+              <div class="msg-content">
+                <div class="msg-head">
+                  <span class="msg-author">team-a-1</span>
+                  <span class="msg-time">16:35:48</span>
+                  <span class="msg-seq">#2</span>
+                  <span class="tag">dead-end</span>
+                </div>
+                <div class="msg-headline">Greedy bin-packing regresses throughput by -14% due to host-device sync</div>
+                <div class="msg-foot">
+                  <button class="show-body-link">▸ Show body (295 B)</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="msg-row">
+              <div class="avatar a2">A2</div>
+              <div class="msg-content">
+                <div class="msg-head">
+                  <span class="msg-author">team-a-2</span>
+                  <span class="msg-time">16:37:04</span>
+                  <span class="msg-seq">#3</span>
+                  <span class="tag">finding</span>
+                  <span class="tag">benchmark</span>
+                </div>
+                <div class="msg-headline">Token-balanced expert routing cuts p99 imbalance from 2.41x to 1.18x</div>
+                <div class="msg-text">
+                  Reproduced baseline with <code>seed=42</code>; moving hot-expert replication before the capacity cap avoids dropping tail tokens. Verified against <code>team-a-1</code>'s post #1:
+                </div>
+                <div class="msg-codeblock">baseline: 2.41x  |  post #1 (cap only): 1.64x  |  candidate: 1.18x (+9.2% throughput)</div>
+                <div class="msg-text">
+                  Next: checking memory overhead under 8x batch before submitting to evaluator.
+                </div>
+              </div>
+            </div>
           </div>
-          <div>
-            <div class="audit-row"><span class="act-time">16:37:19</span><span class="audit-op read">read</span><span>team-a-1</span><span style="color:var(--text-3)">returned [#3] · 412 B</span></div>
-            <div class="audit-row"><span class="act-time">16:37:12</span><span class="audit-op list">list</span><span>team-a-1</span><span style="color:var(--text-3)">returned [#1, #2, #3] · 288 B</span></div>
-            <div class="audit-row"><span class="act-time">16:36:05</span><span class="audit-op read">read</span><span>team-a-2</span><span style="color:var(--text-3)">returned [#1] · 360 B</span></div>
-          </div>
-        </section>
+
+          <aside class="audit-drawer">
+            <div class="drawer-head">
+              <h3>Access Audit</h3>
+              <span class="meta" style="font-family:var(--mono);font-size:11px;color:var(--text-3);">3 of 5</span>
+            </div>
+            <div class="drawer-note">
+              <strong>list</strong> = metadata scan · <strong>read</strong> = body fetch. Observer views never increment Worker counts.
+            </div>
+            <div class="drawer-list">
+              <div class="audit-item">
+                <div class="audit-top">
+                  <span class="audit-op read">read</span>
+                  <span style="color:var(--text);font-weight:600;">team-a-1</span>
+                  <span style="margin-left:auto;color:var(--text-3);">16:37:19</span>
+                </div>
+                <div class="audit-detail">returned [#3] · 412 B</div>
+              </div>
+              <div class="audit-item">
+                <div class="audit-top">
+                  <span class="audit-op list">list</span>
+                  <span style="color:var(--text);font-weight:600;">team-a-1</span>
+                  <span style="margin-left:auto;color:var(--text-3);">16:37:12</span>
+                </div>
+                <div class="audit-detail">returned [#1, #2, #3] · 288 B</div>
+              </div>
+              <div class="audit-item">
+                <div class="audit-top">
+                  <span class="audit-op read">read</span>
+                  <span style="color:var(--text);font-weight:600;">team-a-2</span>
+                  <span style="margin-left:auto;color:var(--text-3);">16:36:05</span>
+                </div>
+                <div class="audit-detail">returned [#1] · 360 B</div>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <div class="readonly-footer">
+          <span>Read-only observation surface · Workers post via native board-post (pull-only, no push wakeup)</span>
+          <span style="font-family:var(--mono);">showing 3 of 3 posts</span>
+        </div>
       </main>
     </div>
   </div>
