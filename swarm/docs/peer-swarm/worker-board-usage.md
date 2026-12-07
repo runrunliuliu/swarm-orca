@@ -5,8 +5,10 @@ Peer Worker's use of the Run-scoped Native Board. It is the audit behind
 [worker-board-block.md](worker-board-block.md), which is the only artefact this change adds to the
 prompt path.
 
-Status: documentation and tests only. No `peer_swarm/` code, no `orca/` source, no schema, no UI and
-no deployment changed. **The real-Agent layer is NOT RUN** (§6).
+Status: documentation, tests, and one explicit Orca composer entry. No `peer_swarm/` runtime code, no
+plan schema, no RPC contract and no deployment changed; the only `orca/` change is the composer
+guidance described below, which writes the block into the visible task text through the existing
+`setPrompt` and adds no hash path. **The real-Agent layer is NOT RUN** (§6).
 
 ## 1. What was read
 
@@ -122,6 +124,10 @@ without an evaluator, and not a Board discovery path.
 
 - [worker-board-block.md](worker-board-block.md): the fixed block, its composition rule, the read-back
   command, and the Board-OFF arm rule.
+- `orca/src/shared/board-usage-prompt.ts`, `NewWorkspaceComposerPeerBoardGuidance.tsx` and the
+  `NewWorkspaceComposerPeerSection.tsx` wiring: the explicit "Add Board usage instructions" action
+  (§3 item 3). It writes `BOARD_USAGE_PROMPT_BLOCK` into the visible prompt through `setPrompt`,
+  never appends on its own, and changes no hash path, RPC or schema.
 - A pointer from [plan-skeleton.md](plan-skeleton.md) §5 (copy rules),
   [experiment-e1-prereg.md](experiment-e1-prereg.md) §4 (the factor now names a file), design §4.1 and
   [entry-paths.md](../entry-paths.md) (the peer-swarm routing row), so an operator writing a team plan

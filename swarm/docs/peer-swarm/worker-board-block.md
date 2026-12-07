@@ -1,8 +1,9 @@
 # The fixed short Board usage block (team prompt delta)
 
 Status: **text and composition rule only.** Adding this block to a plan's `task.prompt` is what the
-team arm of a Peer trial carries (issue #193). Nothing here launches, authorizes or deploys a trial,
-and no code composes the block for you — see [§3](#3-how-the-block-reaches-a-worker).
+team arm of a Peer trial carries (issue #193). Nothing here launches, authorizes or deploys a trial.
+The composer offers the block as one explicit click (Board ON); nothing appends it on its own, and the
+plan-author rule is in [§3](#3-how-the-block-reaches-a-worker).
 
 Why the name: [peer-swarm-board.md](../design/peer-swarm-board.md) §4.1 requires that "team prompts add
 only the fixed short Board usage block", and [experiment-e1-prereg.md](experiment-e1-prereg.md) §4

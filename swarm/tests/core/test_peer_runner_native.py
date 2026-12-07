@@ -14,7 +14,6 @@ from peer_swarm.native import (NativeClient, NativeOutcomeUnknown, NativeRefusal
 from peer_swarm.supervisor import TerminalSupervisor
 
 
-
 class EnvelopeTest(unittest.TestCase):
     def client(self, **answers):
         calls = []
