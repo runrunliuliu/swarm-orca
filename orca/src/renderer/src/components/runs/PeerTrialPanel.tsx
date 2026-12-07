@@ -128,35 +128,39 @@ export function PeerTrialPanel({
         </p>
       ) : null}
 
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11.5px] md:grid-cols-4">
-        {[
-          [translate('components.runs.trial.peers', 'Peers'), plannedCount(counts, 'peers')],
-          [translate('components.runs.trial.runs', 'Runs'), plannedCount(counts, 'runs')],
-          [
-            translate('components.runs.trial.worktrees', 'Worktrees'),
-            plannedCount(counts, 'worktrees')
-          ],
-          [
-            translate('components.runs.trial.workerLimit', 'Workers ≤'),
-            plannedCount(counts, 'workerLimit')
-          ],
-          [
-            translate('components.runs.trial.controllers', 'Controllers'),
-            plannedCount(counts, 'controllerCapacity')
-          ],
-          [
-            translate('components.runs.trial.controllerLimit', 'Controller limit'),
-            plannedCount(counts, 'controllerLimit')
-          ]
-        ].map(([label, value]) => (
-          <div key={String(label)} className="flex items-baseline justify-between gap-2">
-            <dt className="opacity-75">{label}</dt>
-            <dd className="tabular-nums">
-              {value === null ? translate('components.runs.trial.unknownValue', 'unknown') : value}
-            </dd>
-          </div>
-        ))}
-      </dl>
+      {/* The counts grid wraps against the panel's own width, not the viewport's: this header is
+          drawn in the Runs detail pane, which is routinely narrower than `md`. */}
+      <div className="@container/peer-counts min-w-0">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11.5px] @[32rem]/peer-counts:grid-cols-4">
+          {[
+            [translate('components.runs.trial.peers', 'Peers'), plannedCount(counts, 'peers')],
+            [translate('components.runs.trial.runs', 'Runs'), plannedCount(counts, 'runs')],
+            [
+              translate('components.runs.trial.worktrees', 'Worktrees'),
+              plannedCount(counts, 'worktrees')
+            ],
+            [
+              translate('components.runs.trial.workerLimit', 'Workers ≤'),
+              plannedCount(counts, 'workerLimit')
+            ],
+            [
+              translate('components.runs.trial.controllers', 'Controllers'),
+              plannedCount(counts, 'controllerCapacity')
+            ],
+            [
+              translate('components.runs.trial.controllerLimit', 'Controller limit'),
+              plannedCount(counts, 'controllerLimit')
+            ]
+          ].map(([label, value]) => (
+            <div key={String(label)} className="flex min-w-0 items-baseline justify-between gap-2">
+              <dt className="min-w-0 opacity-75">{label}</dt>
+              <dd className="shrink-0 tabular-nums">
+                {value === null ? translate('components.runs.trial.unknownValue', 'unknown') : value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </div>
 
       <div className="flex flex-wrap items-baseline gap-x-3 text-[11px] opacity-80">
         <span>

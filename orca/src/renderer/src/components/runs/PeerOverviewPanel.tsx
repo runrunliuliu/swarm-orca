@@ -190,7 +190,7 @@ export function PeerOverviewPanel({
   const evaluation = overview?.evaluation ?? null
 
   return (
-    <section className="space-y-3" data-peer-overview={launchId}>
+    <section className="@container/peer-overview space-y-3" data-peer-overview={launchId}>
       {statusFailure ? (
         <p className="rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5 text-[12px] text-destructive">
           {translate(
@@ -201,7 +201,10 @@ export function PeerOverviewPanel({
         </p>
       ) : null}
 
-      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_17rem]">
+      {/* Container queries, not viewport ones: the second track is a fixed 17rem, so under a
+          viewport rule a narrow detail pane resolves `1fr` to 0 and the activity rail paints over
+          the members column instead of moving below it. */}
+      <div className="grid gap-3 @[34rem]/peer-overview:grid-cols-[minmax(0,1fr)_17rem]">
         <div className="space-y-3">
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <h3 className="text-[12px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -242,15 +245,17 @@ export function PeerOverviewPanel({
               )}
             </p>
           ) : (
-            <div className="grid gap-2 md:grid-cols-2">
-              {members.map((member) => (
-                <MemberCard
-                  key={member.memberId}
-                  member={member}
-                  worker={workerForMember(member, workers)}
-                  onOpenTerminal={openTerminal}
-                />
-              ))}
+            <div className="@container/peer-members min-w-0">
+              <div className="grid gap-2 @[30rem]/peer-members:grid-cols-2">
+                {members.map((member) => (
+                  <MemberCard
+                    key={member.memberId}
+                    member={member}
+                    worker={workerForMember(member, workers)}
+                    onOpenTerminal={openTerminal}
+                  />
+                ))}
+              </div>
             </div>
           )}
 
@@ -289,7 +294,7 @@ function MemberCard({
   return (
     <article
       className={cn(
-        'space-y-1.5 rounded-md border px-2 py-1.5 text-[12px]',
+        'min-w-0 space-y-1.5 rounded-md border px-2 py-1.5 text-[12px]',
         MEMBER_TONE_CLASS[state.tone]
       )}
       data-peer-member={member.memberId}
@@ -343,7 +348,7 @@ function MemberCard({
         </p>
       ) : null}
 
-      <p className="text-[11.5px]" data-peer-member-diff="">
+      <p className="text-[11.5px] break-words" data-peer-member-diff="">
         {member.diff
           ? diffTotals(member.diff)
           : translate(
@@ -363,7 +368,7 @@ function MemberCard({
         ) : null}
       </p>
 
-      <p className="text-[11px] text-muted-foreground" data-peer-member-usage="">
+      <p className="text-[11px] break-words text-muted-foreground" data-peer-member-usage="">
         {usageLabel(member.usage)}
       </p>
 

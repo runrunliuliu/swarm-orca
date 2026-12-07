@@ -213,8 +213,11 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
       ? observation
       : null
 
+  // The page is its own container: this view is mounted beside the worktree sidebar, so its width
+  // is much smaller than the viewport's and a viewport breakpoint would keep the rail and the detail
+  // pane side by side long after the pane stopped having room.
   return (
-    <main className="relative flex h-full min-h-0 flex-1 flex-col bg-background pt-5 text-foreground md:pt-6">
+    <main className="@container/runs-page relative flex h-full min-h-0 flex-1 flex-col bg-background pt-5 text-foreground md:pt-6">
       <header
         className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 pb-3 md:px-5"
         style={{ paddingRight: 'max(0.75rem, var(--window-controls-width, 0px))' }}
@@ -238,9 +241,9 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
         </button>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 pb-4 scrollbar-sleek md:flex-row md:overflow-hidden md:px-5">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 pb-4 scrollbar-sleek @[46rem]/runs-page:flex-row @[46rem]/runs-page:overflow-hidden md:px-5">
         <aside
-          className="flex w-full shrink-0 flex-col gap-4 md:w-[310px] md:overflow-y-auto md:pr-1 scrollbar-sleek"
+          className="flex w-full shrink-0 flex-col gap-4 @[46rem]/runs-page:w-[310px] @[46rem]/runs-page:overflow-y-auto @[46rem]/runs-page:pr-1 scrollbar-sleek"
           aria-label={translate(
             'components.runs.rail',
             'Trials and the Run catalogue on this host'
@@ -285,7 +288,7 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
         </aside>
 
         <section
-          className="min-w-0 flex-1 pb-1 md:overflow-y-auto md:pl-1 scrollbar-sleek"
+          className="min-w-0 flex-1 pb-1 @[46rem]/runs-page:overflow-y-auto @[46rem]/runs-page:pl-1 scrollbar-sleek"
           aria-label={translate('components.runs.detail.pane', 'Selected trial or Run')}
           data-runs-detail-pane=""
         >

@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { createHash } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
-import type { Page } from '@stablyai/playwright-test'
+import type { ElectronApplication, Locator, Page } from '@stablyai/playwright-test'
 import { expect, test } from './helpers/orca-app'
 import { startScenarioEvidence } from './helpers/evidence-capture'
 import { openSidebarWorkspaceComposer } from './helpers/sidebar-project-dialog'
@@ -197,6 +197,62 @@ async function setPeerProfile(page: Page, profileJson: string): Promise<void> {
   }, profileJson)
 }
 
+/**
+ * #202: the Overview lays itself out against the detail pane's width, not the window's. These are
+ * measured boxes from the real renderer — jsdom has no layout, so a class assertion would not prove
+ * that the activity rail moved below the members instead of painting on top of them.
+ */
+async function resizeWindowWidth(app: ElectronApplication, width: number): Promise<void> {
+  await app.evaluate(
+    ({ BrowserWindow }, next) => {
+      const window = BrowserWindow.getAllWindows()[0]
+      if (!window) {
+        throw new Error('No Electron window')
+      }
+      // Window minimums otherwise mask the narrow-pane state on some runners.
+      window.setMinimumSize(0, 0)
+      window.setSize(Math.round(next), 900)
+    },
+    width
+  )
+}
+
+/** Resize until the Overview's own box is about `target` CSS px wide; returns what was measured. */
+async function fitDetailPane(
+  app: ElectronApplication,
+  page: Page,
+  target: number
+): Promise<number> {
+  const overview = page.locator('[data-peer-overview]')
+  const measured = (): Promise<number> =>
+    overview.evaluate((node) => Math.round(node.getBoundingClientRect().width))
+  let width = await measured()
+  for (let attempt = 0; attempt < 8 && Math.abs(width - target) > 40; attempt += 1) {
+    const innerWidth: number = await page.evaluate(() => window.innerWidth)
+    await resizeWindowWidth(app, Math.min(1900, Math.max(720, innerWidth + (target - width))))
+    await expect.poll(measured, { timeout: 10_000 }).toBeGreaterThan(0)
+    width = await measured()
+  }
+  return width
+}
+
+async function measuredBox(
+  locator: Locator
+): Promise<{ x: number; y: number; width: number; height: number }> {
+  const box = await locator.boundingBox()
+  if (!box) {
+    throw new Error('element has no box')
+  }
+  return box
+}
+
+/** Every cell keeps its content inside itself: no value painting over the neighbouring column. */
+async function countCellsOverflowing(page: Page): Promise<number> {
+  return page
+    .locator('[data-peer-trial-panel] dl > div')
+    .evaluateAll((cells) => cells.filter((cell) => cell.scrollWidth > cell.clientWidth + 1).length)
+}
+
 test('Peer composer launches a supervised trial, observes it, and stops it for real', async ({
   electronApp,
   orcaPage
@@ -292,6 +348,69 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
       '05-scenario-overview.png',
       'Overview: worker cards from the member projection, the Runner-journal activity rail, and the evaluator records with the declared rule and a public score series.'
     )
+
+    // #202: the same Overview in a detail pane narrower than `lg`. Members and the activity rail
+    // have to stack, the member cards have to keep a real width, the counts have to stay inside
+    // their own cells, and the trial control has to stay hit-testable.
+    const startingBounds = await electronApp.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0]
+      return window ? window.getBounds() : null
+    })
+    const narrowWidth = await fitDetailPane(electronApp, orcaPage, 300)
+    await orcaPage.locator('[data-peer-member="peer-1"]').scrollIntoViewIfNeeded()
+    const narrowCard = await measuredBox(orcaPage.locator('[data-peer-member="peer-1"]'))
+    const narrowSecondCard = await measuredBox(orcaPage.locator('[data-peer-member="peer-2"]'))
+    const narrowRail = await measuredBox(orcaPage.locator('[data-peer-activity-rail]'))
+    const narrowWorkersHeading = await measuredBox(overview.locator('h3').first())
+    const narrowActivityHeading = await measuredBox(
+      orcaPage.locator('[data-peer-activity-rail] h3')
+    )
+    // The reported bug was a zero-width first track: the card kept its border and shrank to nothing.
+    expect(narrowCard.width).toBeGreaterThan(150)
+    // One card per row at this width, so the activity rail moves under the members instead of over.
+    expect(narrowSecondCard.y).toBeGreaterThan(narrowCard.y + narrowCard.height - 2)
+    expect(narrowRail.y).toBeGreaterThanOrEqual(narrowCard.y + narrowCard.height)
+    expect(narrowActivityHeading.y).toBeGreaterThan(
+      narrowWorkersHeading.y + narrowWorkersHeading.height
+    )
+    expect(await countCellsOverflowing(orcaPage)).toBe(0)
+    const stopButton = orcaPage.locator('[data-peer-trial-stop="request"]')
+    await stopButton.scrollIntoViewIfNeeded()
+    const stopBox = await measuredBox(stopButton)
+    expect(stopBox.width).toBeGreaterThan(40)
+    const hitStop = await orcaPage.evaluate(
+      ({ x, y }) =>
+        document
+          .elementFromPoint(x, y)
+          ?.closest('[data-peer-trial-stop]')
+          ?.getAttribute('data-peer-trial-stop') ?? null,
+      { x: stopBox.x + stopBox.width / 2, y: stopBox.y + stopBox.height / 2 }
+    )
+    expect(hitStop).toBe('request')
+    await evidence.capture(
+      '06-narrow-overview.png',
+      'Overview in a ~300px detail pane: members and activity stack, cards keep a real width, counts stay in their cells.'
+    )
+
+    // Wide again: the two regions sit side by side and the member cards pair up, driven by their
+    // own containers rather than by the window.
+    const wideWidth = await fitDetailPane(electronApp, orcaPage, 900)
+    const wideCard = await measuredBox(orcaPage.locator('[data-peer-member="peer-1"]'))
+    const wideSecondCard = await measuredBox(orcaPage.locator('[data-peer-member="peer-2"]'))
+    const wideRail = await measuredBox(orcaPage.locator('[data-peer-activity-rail]'))
+    expect(wideWidth).toBeGreaterThan(narrowWidth)
+    expect(wideRail.x).toBeGreaterThanOrEqual(wideCard.x + wideCard.width)
+    expect(wideRail.y).toBeLessThan(wideCard.y + wideCard.height)
+    expect(Math.abs(wideSecondCard.y - wideCard.y)).toBeLessThan(2)
+    expect(wideSecondCard.x).toBeGreaterThan(wideCard.x + wideCard.width - 2)
+    expect(await countCellsOverflowing(orcaPage)).toBe(0)
+    await evidence.capture(
+      '07-wide-overview.png',
+      'Overview in a ~900px detail pane: members and activity side by side, member cards two-up.'
+    )
+    if (startingBounds) {
+      await resizeWindowWidth(electronApp, startingBounds.width)
+    }
 
     // The catalogue is the host's own Runs, not a filtered view of this trial: the trial reports
     // counts, not Run ids, and this stub schedules none. The database's legacy inspect-only Run is
