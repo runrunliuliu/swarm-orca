@@ -1,5 +1,3 @@
-import { existsSync, readFileSync } from 'node:fs'
-import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RpcContext } from '../../../core'
 import { createOrchestrationRpcHarness } from '../rpc-test-harness'
@@ -7,27 +5,7 @@ import type { OrchestrationDb } from '../../../../orchestration/db'
 import type { OrcaRuntimeService } from '../../../../orca-runtime'
 import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../../../shared/constants'
 import { dispatchPreambleSendOptions } from '../../../../orchestration/preamble'
-
-// Fixed path from this file's own location: `orca/` is a sibling of `swarm/` in this checkout. A
-// missing document or an unexpected number of fences FAILS — no walk-up, no same-named file from a
-// parent workspace, and no skip: a test that cannot find the object it protects must not be green.
-function canonicalBoardBlock(): string {
-  // Eight levels up: worker -> orchestration -> methods -> rpc -> runtime -> main -> src -> orca ->
-  // the checkout root that holds both `orca/` and `swarm/`.
-  const root = path.resolve(import.meta.dirname, ...Array<string>(8).fill('..'))
-  if (!existsSync(path.join(root, 'orca', 'AGENTS.md'))) {
-    throw new Error(`resolved repository root is not this checkout: ${root}`)
-  }
-  const doc = path.join(root, 'swarm', 'docs', 'peer-swarm', 'worker-board-block.md')
-  if (!existsSync(doc)) {
-    throw new Error(`the canonical Board block document is missing: ${doc}`)
-  }
-  const fences = [...readFileSync(doc, 'utf8').matchAll(/```text\n([\s\S]*?)\n```/g)]
-  if (fences.length !== 1) {
-    throw new Error(`expected exactly one fenced block in ${doc}, found ${fences.length}`)
-  }
-  return fences[0]![1]!
-}
+import { BOARD_USAGE_PROMPT_BLOCK } from '../../../../../../shared/board-usage-prompt'
 
 describe('orchestration RPC methods', () => {
   const h = createOrchestrationRpcHarness()
@@ -194,7 +172,7 @@ describe('orchestration RPC methods', () => {
       mockCurrentWorkerStart()
       // A packaged execution host is not a bare `orca`; the preamble must use the prefix it reports.
       vi.mocked(runtime.getTerminalOrchestrationCliCommand).mockReturnValue('orca-ide')
-      const block = canonicalBoardBlock()
+      const block = BOARD_USAGE_PROMPT_BLOCK
       const spec = `Optimise the kernel in this worktree.\n\n${block}`
 
       const result = (await call('orchestration.workerStart', {

@@ -51,7 +51,7 @@ second specification to drift.
 
 ## 3. How a Peer Worker actually learns about the Board today
 
-Three separate facts, each verified in the baseline:
+Four separate facts, each verified in the baseline:
 
 1. **The dispatch path carries no Board text.** `Controller._dispatch` sets
    `prompt = self.plan["task"]["prompt"]` and passes it straight to
@@ -64,7 +64,14 @@ Three separate facts, each verified in the baseline:
    coordinator handle, Task ID, the `send`/`ask`/`check` recipes, the post-completion rule, an
    optional drift section and an optional sub-dispatch section, then `=== TASK ===` + the spec. It
    contains no Board verb, no pointer to `orca skills get orchestration`, and no Run ID.
-3. **The guide is reachable, not pushed.** `orca skills get orchestration` has a
+3. **The composer now offers the block as an explicit action.** With Board ON,
+   `NewWorkspaceComposerPeerBoardGuidance` ("Add Board usage instructions") writes
+   `BOARD_USAGE_PROMPT_BLOCK` from `orca/src/shared/board-usage-prompt.ts` into the visible prompt
+   through the composer's own `setPrompt`; the draft then saves that prompt verbatim, so the existing
+   `taskSha256`, review and plan pin cover it with no new hash path. It never appends on its own, does
+   not duplicate an existing block, is disabled for an empty task, and when Board is switched OFF it
+   offers removal instead of rewriting the text.
+4. **The guide is reachable, not pushed.** `orca skills get orchestration` has a
    "Native Board (pull-only, optional)" section listing all seven verbs and pointing at
    `references/board.md`; `orca skills get orchestration --reference board` resolves that reference
    (8.9 KB, with the refusal table above). A Worker that runs either command gets correct guidance —

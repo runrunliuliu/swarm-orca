@@ -14,7 +14,12 @@ from pathlib import Path
 import re
 
 SWARM = Path(__file__).resolve().parents[1]
+ROOT = SWARM.parent
 BLOCK_DOC = SWARM / "docs" / "peer-swarm" / "worker-board-block.md"
+# The text a packaged desktop actually inserts. It cannot read this repository at runtime, so the
+# string ships in the app bundle and this file pins the readable copy to it.
+SHIPPED_BLOCK = ROOT / "orca" / "src" / "shared" / "board-usage-prompt.ts"
+SHIPPED_BLOCK_START = "export const BOARD_USAGE_PROMPT_BLOCK = `"
 
 # The markdown fence that holds the copyable block, and the line that must open it.
 FENCE = re.compile(r"```text\n(?P<body>.*?)\n```", re.S)
@@ -31,3 +36,16 @@ def block_text():
     if not body.startswith(MARKER):
         raise AssertionError("the fenced block must start with %r" % MARKER)
     return body
+
+
+def shipped_block_text():
+    """The block as the app ships it: the template literal in `board-usage-prompt.ts`, unescaped.
+
+    Only the two escapes a template literal needs are undone, and the literal must be the last
+    declaration in the file, so a second copy in the same module cannot be picked up silently.
+    """
+    source = SHIPPED_BLOCK.read_text(encoding="utf-8")
+    start = source.index(SHIPPED_BLOCK_START) + len(SHIPPED_BLOCK_START)
+    end = source.index("`\n", start)
+    literal = source[start:end]
+    return literal.replace("\\`", "`").replace("\\\\", "\\")

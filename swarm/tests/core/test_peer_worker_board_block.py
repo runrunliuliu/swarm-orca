@@ -41,6 +41,12 @@ def read(path):
 
 
 class BoardUsageBlockTest(unittest.TestCase):
+    def test_the_document_and_the_text_the_app_ships_are_the_same_block(self):
+        # The packaged desktop cannot read this repository, so `orca/src/shared/board-usage-prompt.ts`
+        # carries the string and this file is the readable copy. One text, two representations: a doc
+        # edit without the constant (or the reverse) is a drift this test refuses.
+        self.assertEqual(block_text(), block_fixture.shipped_block_text())
+
     def test_the_block_is_the_documents_only_copyable_text_and_stays_short(self):
         body = block_text()
         self.assertLessEqual(len(body.encode("utf-8")), BLOCK_MAX_BYTES)

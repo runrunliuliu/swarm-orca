@@ -1,6 +1,7 @@
 import React from 'react'
 import type { PeerComposeHook } from '@/hooks/use-peer-compose'
 import { translate } from '@/i18n/i18n'
+import { NewWorkspaceComposerPeerBoardGuidance } from './NewWorkspaceComposerPeerBoardGuidance'
 import { NewWorkspaceComposerPeerHostGapPanel } from './NewWorkspaceComposerPeerHostGapPanel'
 import { NewWorkspaceComposerPeerTargetFields } from './NewWorkspaceComposerPeerTargetFields'
 
@@ -210,6 +211,15 @@ export function NewWorkspaceComposerPeerSection({
             />
             {translate('components.new.workspace.peer.board', 'Board ON (one team Run)')}
           </label>
+
+          {/* Issue #193: Board ON shares a Board but tells a Worker nothing. This writes the fixed block
+              into the task text the user can see, so the existing draft/plan hash covers it. Explicit
+              only: ON never edits the prompt, OFF neither strips nor re-adds it. */}
+          <NewWorkspaceComposerPeerBoardGuidance
+            boardEnabled={peer.boardEnabled}
+            prompt={peer.prompt}
+            setPrompt={peer.setPrompt}
+          />
 
           <p className="text-[11px] text-muted-foreground">
             {translate(

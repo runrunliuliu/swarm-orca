@@ -12,6 +12,13 @@ pre-registration asks to record could not be reproduced.
 
 ## 1. The block
 
+The text a **packaged desktop actually inserts** is `BOARD_USAGE_PROMPT_BLOCK` in
+`orca/src/shared/board-usage-prompt.ts` (version `board-usage-v1`): the app cannot read this repository
+at runtime, so the string ships in its bundle. This file is the readable copy, and
+`swarm/tests/core/test_peer_worker_board_block.py` fails when the two diverge — edit both together. The
+Block ON composer offers it as an explicit action ("Add Board usage instructions"), so the panel here is
+not itself a source of truth for the app.
+
 Copy everything inside this fence verbatim. Do not paraphrase, extend, translate, or reorder it: an
 edited block is a different prompt delta and must be recorded as a deviation.
 
