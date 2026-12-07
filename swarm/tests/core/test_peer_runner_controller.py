@@ -30,7 +30,10 @@ from peer_swarm import plan as plan_module
 from peer_swarm import worker as worker_module
 from peer_swarm.controller import Controller, fold
 from peer_swarm.journal import AppendLog
-from peer_swarm.native import NativeOutcomeUnknown, NativeRefusal
+from peer_swarm.errors import Refusal
+from peer_swarm.native import NativeClient, NativeOutcomeUnknown, NativeRefusal
+
+import peer_board_block_fixture as block_fixture
 
 
 class Clock:
@@ -54,6 +57,7 @@ class FakeNative:
         self.members = members
         self.run_creates = 0
         self.worker_starts = []
+        self.worker_prompts = []
         self.worker_worktrees = []
         self.worker_launches = []
         self.stops = []
@@ -114,6 +118,7 @@ class FakeNative:
             return {"runId": run, "taskId": "t-" + member, "dispatchId": dispatch,
                     "state": "not_ready", "lastError": "agent did not report ready"}
         self.worker_starts.append(member)
+        self.worker_prompts.append(prompt)
         self.worker_worktrees.append(worktree)
         self.worker_launches.append({"agent": agent, "model": model, "effort": effort,
                                      "backendVariant": backend_variant})
@@ -206,6 +211,36 @@ class FakeNative:
         return receipt
 
 
+class RecordingNative(FakeNative):
+    """`FakeNative` whose `worker_start` also runs the **real** native adapter.
+
+    Why: the prompt a test composes is only interesting if it survives the seam that actually encodes
+    it. The controller hands `prompt=` to `NativeClient.worker_start`, which writes the `--spec` argv;
+    faking that method would leave the last hop untested. Here every `worker-start` is encoded twice —
+    once by the real `NativeClient` (captured argv, no process) and once by the fake receipt — so a test
+    can assert the argv a Worker would be started with while the rest of the lifecycle stays scripted.
+    """
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.argv = []
+        self._client = NativeClient("orca", runner=self._runner)
+
+    def _runner(self, argv, timeout):
+        self.argv.append(list(argv))
+        return 0, json.dumps({"ok": True, "result": {"dispatchId": "d-probe",
+                                                       "state": "ready"}}), ""
+
+    def worker_start(self, **kwargs):
+        self._client.worker_start(prompt=kwargs["prompt"], worktree=kwargs["worktree"],
+                                  agent=kwargs["agent"], run=kwargs["run"],
+                                  member=kwargs["member"], title=kwargs["title"],
+                                  model=kwargs.get("model"),
+                                  effort=kwargs.get("effort"),
+                                  backend_variant=kwargs.get("backend_variant"))
+        return super().worker_start(**kwargs)
+
+
 class ControllerTest(unittest.TestCase):
     def setUp(self):
         self.reset()
@@ -223,8 +258,13 @@ class ControllerTest(unittest.TestCase):
         self.slot_dir = self.state / "slots" / "slot-00"
         self.clock = Clock()
 
-    def build(self, *, board=True, members=2, per_worker_ms=1000, evaluator=None):
+    def build(self, *, board=True, members=2, per_worker_ms=1000, evaluator=None, prompt=None,
+              plan_prompt=None):
         messages = ["Optimise the kernel."] * members
+        # `prompt` is what the plan hands the controller; `plan_prompt` is what `promptSha256` was
+        # computed over, so a test can pin a stale hash without editing the document afterwards.
+        prompt = messages[0] if prompt is None else prompt
+        plan_prompt = prompt if plan_prompt is None else plan_prompt
         members_rows = []
         for index in range(members):
             member_id = "peer-%02d" % index
@@ -246,7 +286,7 @@ class ControllerTest(unittest.TestCase):
         plan = {
             "schemaVersion": 1,
             "trialId": "trial-1",
-            "task": {"prompt": messages[0], "promptSha256": sha(messages[0])},
+            "task": {"prompt": prompt, "promptSha256": sha(plan_prompt)},
             "runtime": {"cli": "orca", "agent": "trae", "model": "gpt-5.4",
                         "effort": "high", "backendVariant": "standard"},
             "baseline": {"repo": str(self.work), "baseSha": "a" * 40,
@@ -357,6 +397,67 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(facts["members"]["peer-00"]["launch"]["effective"]["model"],
                          "gpt-5.4")
         self.assertEqual(facts["members"]["peer-00"]["launch"]["verdict"], "confirmed")
+
+    def test_board_team_prompt_reaches_worker_start_as_raw_plus_the_canonical_block(self):
+        # The documented team-prompt delta (worker-board-block.md §3): the controller composes nothing,
+        # so what a Worker receives is exactly what the plan pinned. This asserts the delivered argv,
+        # not that a prompt contains a keyword.
+        raw = "Optimise the kernel in this worktree."
+        composed = raw + "\n\n" + block_fixture.block_text()
+        native = FakeNative(board=True)
+        controller = self.controller(self.build(board=True, prompt=composed), native)
+        self.release_intent()
+        controller.run()
+        self.assertEqual(native.worker_prompts, [composed, composed])
+        for prompt in native.worker_prompts:
+            self.assertTrue(prompt.startswith(raw + "\n\n" + block_fixture.MARKER))
+            self.assertEqual(prompt.count(block_fixture.block_text()), 1)
+            self.assertEqual(prompt[:prompt.index(block_fixture.MARKER)], raw + "\n\n")
+
+    def test_the_canonical_block_survives_the_real_native_adapter_argv(self):
+        # End of the chain the doc describes: the same canonical text a plan author pastes, through the
+        # real Controller._dispatch and the real NativeClient encoding, to the argv a Worker is started
+        # with. The fake still answers the receipt; only the last hop is real.
+        raw = "Optimise the kernel in this worktree."
+        block = block_fixture.block_text()
+        composed = raw + "\n\n" + block
+        native = RecordingNative(board=True)
+        controller = self.controller(self.build(board=True, prompt=composed), native)
+        self.release_intent()
+        controller.run()
+
+        specs = [argv[argv.index("--spec") + 1] for argv in native.argv]
+        self.assertEqual(specs, [composed, composed])
+        for argv, spec in zip(native.argv, specs):
+            self.assertEqual(argv[:3], ["orca", "orchestration", "worker-start"])
+            self.assertEqual(spec.count(block), 1)
+            self.assertTrue(spec.startswith(raw + "\n\n" + block_fixture.MARKER))
+            # The block's own command lines reach the argv untouched: no shell quoting, no trimming.
+            self.assertIn("CLI orchestration worker-show --dispatch YOUR_DISPATCH_ID --json", spec)
+
+    def test_board_off_prompt_is_the_raw_prompt_and_the_runner_adds_no_block(self):
+        # Board OFF is a separate plan document; the Runner must not inject guidance on its own, so the
+        # block's absence here is the assertion that there is no hidden composition step.
+        raw = "Optimise the kernel in this worktree."
+        native = FakeNative(board=False, members=1)
+        controller = self.controller(self.build(board=False, members=1, prompt=raw), native)
+        self.release_intent()
+        controller.run()
+        self.assertEqual(native.worker_prompts, [raw])
+        self.assertNotIn(block_fixture.MARKER, native.worker_prompts[0])
+
+    def test_a_composed_prompt_with_a_stale_pin_never_reaches_a_dispatch(self):
+        # The block travels inside the hashed prompt, so an edited composed prompt with a stale
+        # `promptSha256` is the plan-level refusal at load time, not a silently different launch.
+        raw = "Optimise the kernel in this worktree."
+        composed = raw + "\n\n" + block_fixture.block_text()
+        native = FakeNative(board=True)
+        with self.assertRaises(Refusal) as raised:
+            self.controller(self.build(board=True, prompt=composed, plan_prompt=raw), native)
+        self.assertEqual(raised.exception.code, "peer_plan_invalid")
+        self.assertEqual(raised.exception.details.get("reason"), "prompt_hash_mismatch")
+        self.assertEqual(native.worker_prompts, [])
+        self.assertEqual(native.run_creates, 0)
 
     def test_an_unproven_launch_receipt_is_not_a_proven_start(self):
         # `ready` only says a Worker exists. Without a receipt that names this pin, the group is

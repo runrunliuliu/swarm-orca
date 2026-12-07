@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs'
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RpcContext } from '../../../core'
 import { createOrchestrationRpcHarness } from '../rpc-test-harness'
@@ -5,6 +7,27 @@ import type { OrchestrationDb } from '../../../../orchestration/db'
 import type { OrcaRuntimeService } from '../../../../orca-runtime'
 import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../../../shared/constants'
 import { dispatchPreambleSendOptions } from '../../../../orchestration/preamble'
+
+// Fixed path from this file's own location: `orca/` is a sibling of `swarm/` in this checkout. A
+// missing document or an unexpected number of fences FAILS — no walk-up, no same-named file from a
+// parent workspace, and no skip: a test that cannot find the object it protects must not be green.
+function canonicalBoardBlock(): string {
+  // Eight levels up: worker -> orchestration -> methods -> rpc -> runtime -> main -> src -> orca ->
+  // the checkout root that holds both `orca/` and `swarm/`.
+  const root = path.resolve(import.meta.dirname, ...Array<string>(8).fill('..'))
+  if (!existsSync(path.join(root, 'orca', 'AGENTS.md'))) {
+    throw new Error(`resolved repository root is not this checkout: ${root}`)
+  }
+  const doc = path.join(root, 'swarm', 'docs', 'peer-swarm', 'worker-board-block.md')
+  if (!existsSync(doc)) {
+    throw new Error(`the canonical Board block document is missing: ${doc}`)
+  }
+  const fences = [...readFileSync(doc, 'utf8').matchAll(/```text\n([\s\S]*?)\n```/g)]
+  if (fences.length !== 1) {
+    throw new Error(`expected exactly one fenced block in ${doc}, found ${fences.length}`)
+  }
+  return fences[0]![1]!
+}
 
 describe('orchestration RPC methods', () => {
   const h = createOrchestrationRpcHarness()
@@ -164,6 +187,33 @@ describe('orchestration RPC methods', () => {
         expect.any(String),
         expect.objectContaining(dispatchPreambleSendOptions(expect.any(String)))
       )
+    })
+
+    it('persists the composed Team prompt and sends it once through the host CLI prefix', async () => {
+      setup()
+      mockCurrentWorkerStart()
+      // A packaged execution host is not a bare `orca`; the preamble must use the prefix it reports.
+      vi.mocked(runtime.getTerminalOrchestrationCliCommand).mockReturnValue('orca-ide')
+      const block = canonicalBoardBlock()
+      const spec = `Optimise the kernel in this worktree.\n\n${block}`
+
+      const result = (await call('orchestration.workerStart', {
+        spec,
+        from: 'term_coord',
+        agent: 'codex'
+      })) as { state: string; taskId: string }
+
+      expect(result.state).toBe('ready')
+      // Half one: the Task row a later `dispatch-show` or a retry would read.
+      expect(db.getTask(result.taskId)?.spec).toBe(spec)
+      // Half two: the bytes the send path accepted for this Dispatch.
+      const sentText = vi.mocked(runtime.sendTerminalAgentPrompt).mock.calls[0]![1]
+      expect(sentText.slice(sentText.indexOf('=== TASK ==='))).toBe(`=== TASK ===\n${spec}`)
+      expect(sentText.split(block)).toHaveLength(2)
+      expect(sentText).toContain('=== SHARED BOARD')
+      expect(sentText).toContain('CLI orchestration worker-show --dispatch YOUR_DISPATCH_ID')
+      expect(sentText).toContain('orca-ide orchestration send')
+      expect(sentText).not.toMatch(/(^|\s)orca orchestration/m)
     })
 
     it('applies and reports opaque per-invocation model preferences', async () => {

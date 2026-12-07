@@ -73,9 +73,19 @@ Three separate facts, each verified in the baseline:
 A correlated fact worth recording rather than fixing: the Run ID is **not** in the preamble, and
 `run-current` resolves a *coordinator* binding (`getCurrentRunForCoordinator`), so it is the wrong verb
 for a Worker. The supported answer already exists — `worker-show --dispatch <id>` returns
-`dispatch.runId`, and the dispatch ID is in the preamble it must copy anyway. What was missing is any
-document telling a Worker that; `worker-board-block.md` supplies it, and
-`board-worker-chain.test.ts` pins it.
+`dispatch.runId` (over `--json`: `result.dispatch.runId`), and the dispatch ID is in the preamble it
+must copy anyway. What was missing is any document telling a Worker that; `worker-board-block.md`
+supplies it, and `board-worker-chain.test.ts` pins it (with the member's own caller context, then
+`run-show` for `result.run.boardEnabled`).
+
+One corollary for every later claim in this document: `dispatch-show --task … --preamble` is a
+**derived preview** of the Task's current `spec` (`dispatch: null` / `ctx_preview` before any
+Dispatch), not a record of what was sent. What the call that started the Worker reports is a ladder, not
+a receipt for content: `injected` says a send was attempted, `prompt.stages` containing `input_accepted`
+says the terminal took the bytes, and `turn_started` says a provider turn was observed for that request.
+None of those is "read", "understood" or "adopted"; the transcript covers what appeared, and adoption
+is not provable here at all. The block document carries the five-row table; this file does not upgrade
+any of those into a delivered claim.
 
 Inside this repository, `swarm/skills/**` mentions the Board nowhere (`git grep -i board` over that
 tree exits 1), and Peer Workers get no brief document at all: `peer_swarm/` writes only the evaluator
@@ -109,17 +119,37 @@ without an evaluator, and not a Board discovery path.
   [experiment-e1-prereg.md](experiment-e1-prereg.md) §4 (the factor now names a file), design §4.1 and
   [entry-paths.md](../entry-paths.md) (the peer-swarm routing row), so an operator writing a team plan
   finds the block without searching.
-- `swarm/tests/core/test_peer_worker_board_block.py`: pins the block's required content, its byte
-  bound, that it claims no push/wake/fallback, and that the four documents above actually reference it.
+- `swarm/tests/core/test_peer_worker_board_block.py`: pins the canonical block's required content, its
+  byte bound, the `CLI`-prefix rule (no bare `orca`, no angle-bracket placeholders), the quota/rate and
+  empty-page wording, that it claims no push/wake/fallback, and that the operating documents reference
+  it. It also pins the read-back correction in the block document itself.
+- `swarm/tests/peer_board_block_fixture.py`: the one reader of the canonical fenced block and of the
+  documented composition rule (`raw` + one blank line + block), so no test copies the text.
+- `swarm/tests/core/test_peer_runner_controller.py`: the same canonical text through
+  `Controller._dispatch` → the **real** `NativeClient.worker_start` (captured `--spec` argv) → the fake
+  receipt; plus the Board-OFF arm (raw prompt only, no runner-side injection) and the stale-pin refusal
+  at load time.
+- `swarm/tests/core/test_peer_runner_native.py`: the adapter encodes that prompt as one `--spec`
+  argument, byte for byte, with no second `--spec` and no `--spec=` form.
+- `swarm/tests/core/test_peer_runner_plan.py`: the pin covers the composed prompt (a hash over the raw
+  prompt with the block appended is refused), and a Board-on prompt without the block still validates —
+  the block is a documented operator step, not a new gate.
+- `orca/src/main/runtime/rpc/methods/orchestration/runs/tasks-dispatch.test.ts`: the preview/dispatch
+  split for the generic dispatch path (`ctx_preview` before a Dispatch; editing the spec changes the
+  preview while the already-sent text does not), and a non-default CLI prefix in an injected preamble.
+- `orca/src/main/runtime/rpc/methods/orchestration/worker/composed-workers.test.ts`: the regression on
+  the **Peer entrance itself** — `orchestration.workerStart` with a real canonical spec. It asserts both
+  halves of that handler: `db.getTask(...).spec` is the composed prompt, and the mocked
+  `sendTerminalAgentPrompt` received a preamble whose `=== TASK ===` suffix is that same text with the
+  block exactly once, under a non-default execution-host prefix (`orca-ide`, not a bare `orca`).
 - `orca/src/main/runtime/rpc/methods/orchestration/board/board-worker-chain.test.ts`: the synthetic
-  native chain of §6 (A posts → B lists metadata → B reads body → observer inspects), including the
-  audit rows' `operation`/reader/returned ids, `accessCount` invariance across an observer read,
-  a two-page traversal, a replay, and the OFF / closed / revoked states on that same chain.
+  chain of §6 (A posts → B lists metadata → B reads body → observer inspects), the audit rows'
+  `operation`/reader/returned ids, `accessCount` invariance across an observer read, a two-page
+  traversal, a replay, and the OFF / closed / revoked states on that same chain.
 - `orca/src/cli/orchestration-guide-board-reference.test.ts`: pins the cross-layer dependency the block
   introduces — `orca skills get orchestration` keeps a Board section, `--reference board` still
-  resolves, and that reference still carries the refusal codes and the pull-only / data-not-instructions
-  statements the block defers to. Without it a reference rename would leave the delivered prompt
-  pointing at nothing while every test stayed green.
+  resolves, and that reference still carries the refusal codes and the pull-only /
+  data-not-instructions statements the block defers to.
 
 None of this alters a Runner behaviour, a plan schema, an RPC contract or a pin.
 
@@ -127,12 +157,33 @@ None of this alters a Runner behaviour, a plan schema, an RPC contract or a pin.
 
 | Layer | Status |
 | --- | --- |
-| Static / deterministic | `test_peer_worker_board_block.py` plus the existing peer doc tests; the orca chain test runs in vitest against the in-memory orchestration DB (no model, no network) |
-| Native synthetic chain | Covered by `board-worker-chain.test.ts`: two synthetic member Dispatches on one Board-enabled Run, one observer; the access audit is read back from `orchestration_board_accesses` |
-| Real Agent (`L`) | **NOT RUN.** No Agent, trial, Run, terminal or model call was created for this change, and the issue requires separate authorization and a bounded budget. No fixture, mockup or screenshot is offered as a substitute, and "collaboration works" is **not** claimed. |
+| D — static / deterministic | The swarm doc test, the dispatch-path tests (controller → real `NativeClient` argv, adapter, plan pin) and the orca chain/preview/guide tests below. Mocks, an in-memory SQLite database, synthetic Dispatch rows and a mocked authority context are allowed at this layer. |
+| I — native integration with a real runtime/CLI | **NOT RUN.** No `orca` binary was driven, no terminal, Run or Worker existed, and no real provider turn was observed. The prompt-encoding slice in this change stops at the argv string a subprocess would receive; it does not prove `worker-start` accepted it. |
+| L — real Agent loop | **NOT RUN.** No Agent, trial, Run, terminal or model call was created for this change, and the issue requires separate authorization and a bounded budget. No fixture, mockup or screenshot is offered as a substitute, and "collaboration works" is **not** claimed. |
 
-What the audit can and cannot say: a synthetic chain proves the server path, the audit rows and the
-refusal states. It cannot prove that a real Worker read the block, chose to post, or that a teammate
-adopted a finding. Those stay unproven until an authorized trial produces a Board export and an
-access audit, and even then an access row means "the server accepted the operation and prepared a
-response".
+What the D chain covers, precisely: two synthetic member Dispatches on one Board-enabled Run plus one
+observer, driven through the production RPC handlers, the store, the audit writer and the quota/refusal
+paths, with the audit read back from `orchestration_board_accesses`. What it does **not** cover: a real
+CLI round trip, a real runtime identity, a real terminal sending or receiving the preamble, or any model
+behaviour. The delivery path is covered in slices, and each slice stops where it says it stops:
+
+| Claim | Slice that covers it | Stops at |
+| --- | --- | --- |
+| The block is the canonical text | `test_peer_worker_board_block` (one fenced block, <4 KiB, required content) | the document |
+| The pinned prompt is the composed one | `test_peer_runner_plan` (stale hash refused; block not required) | plan validation |
+| The controller hands the plan prompt over unchanged | `test_peer_runner_controller` (fake native boundary) | the prompt argument |
+| The real adapter encodes it into `--spec` | `test_peer_runner_controller` (`RecordingNative`) and `test_peer_runner_native` | the argv string |
+| `workerStart` persists the spec and sends it once | `composed-workers.test.ts` (real handler, mocked runtime send) | the `sendTerminalAgentPrompt` argument |
+| What `dispatch-show` returns is a preview, not a send record | `tasks-dispatch.test.ts` (`ctx_preview`, spec edit) | the mocked send boundary |
+| A preview is not an injection record; `input_accepted` is not a turn and neither is understanding | the block document's four-row table, pinned by `test_peer_worker_board_block` | documentation |
+
+**Not covered by any of them** — stated rather than implied: the real CLI's flag parsing of `--spec`
+(`orca orchestration worker-start --spec …` → the `orchestration.workerStart` RPC), the actual PTY
+acceptance of the preamble, and any provider turning it into a model turn. The D tests start at the RPC
+boundary and stop at a mocked send, so "the composed prompt reaches a Worker's terminal" is a claim
+about the code path, not an observation of one.
+
+So: it is accurate to say the D-level chain shows the server path, the audit rows and the refusal
+states, and that the delivery text is preserved from the plan document to the RPC send call. It is not
+accurate to say the guidance was delivered to a Worker, that a Worker read it, or that any collaboration
+happened.

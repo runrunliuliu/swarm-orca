@@ -6,7 +6,10 @@ import {
   strictCoordinatorHarness
 } from '../../../strict-coordinator-test-fixture'
 import { resultOf } from '../../../orchestration-session-caller-test-fixture'
-import { insertBoardDispatch } from '../../../../orchestration/db/board/board-test-fixture'
+import {
+  insertBoardDispatch,
+  createBoardOffTestRun
+} from '../../../../orchestration/db/board/board-test-fixture'
 import { authorityOf, createBoardRun, type BoardRpcHarness } from './board-rpc-test-fixture'
 
 /**
@@ -56,8 +59,11 @@ const accessRows = (h: BoardRpcHarness, run: string): AccessRow[] =>
     .all(run) as AccessRow[]
 
 describe('Board chain between two member Workers and an observer', () => {
-  let chain: Chain
-  afterEach(() => chain?.h.close())
+  let chain: Chain | undefined
+  afterEach(() => {
+    chain?.h.close()
+    chain = undefined
+  })
 
   it('reconciles two posts, their metadata, one body and the audit rows', async () => {
     chain = buildChain()
@@ -237,15 +243,62 @@ describe('Board chain between two member Workers and an observer', () => {
     expect(accessRows(h, run)).toHaveLength(1)
   })
 
-  it('finds the Run from the Dispatch id a preamble already carries', async () => {
+  it('finds the Run from the Dispatch id a preamble already carries, then reads it back', async () => {
     chain = buildChain()
     const { h, run, bob } = chain
     // The injected preamble prints the Task and Dispatch ids but never the Run id, and
-    // `run-current` resolves a coordinator binding only. This is the supported answer.
-    const shown = resultOf(await h.call('orchestration.workerShow', { dispatch: bob })) as {
+    // `run-current` resolves a coordinator binding only. This is the supported answer, asked with the
+    // member's own caller context (no owner or observer evidence involved).
+    const shown = resultOf(await h.call('orchestration.workerShow', { dispatch: bob }, OTHER)) as {
       dispatch: { id: string; runId: string }
     }
     expect(shown.dispatch).toMatchObject({ id: bob, runId: run })
+
+    // The second half of the block's instruction: the Run receipt is what says whether a Board is
+    // usable, and `boardEnabled: true` here is a measured field, not an assumption.
+    const receipt = resultOf(
+      await h.call('orchestration.runShow', { id: shown.dispatch.runId })
+    ) as {
+      run: { id: string; boardEnabled: boolean }
+    }
+    expect(receipt.run).toMatchObject({ id: run, boardEnabled: true })
+  })
+
+  it('reports boardEnabled: false for a Board-off Run instead of a missing field', async () => {
+    const h = strictCoordinatorHarness(false)
+    const offRun = createBoardOffTestRun(h.db)
+    const workerAuthority = authorityOf(h, WORKER)
+    insertBoardDispatch(h.db, {
+      runId: offRun,
+      handle: WORKER,
+      paneKey: workerAuthority.paneKey ?? '',
+      launchTokenHash: workerAuthority.launchTokenHash ?? '',
+      processIncarnation: workerAuthority.processIncarnation ?? '',
+      hostScope: { kind: 'local', hostId: 'local' }
+    })
+
+    // A configured Board-off Peer Run (the OFF arm's shape) reports `false`, which is a decision, not
+    // the missing field the block tells a Worker to report rather than read as OFF.
+    const receipt = resultOf(await h.call('orchestration.runShow', { id: offRun })) as {
+      run: { boardEnabled: boolean; boardConfigHash: string | null }
+    }
+    expect(receipt.run.boardEnabled).toBe(false)
+    expect(receipt.run.boardConfigHash).toEqual(expect.any(String))
+
+    // On that same Run the member verbs answer `board_disabled`, never an empty page.
+    expect(
+      await h.call(
+        'orchestration.boardPost',
+        { run: offRun, from: WORKER, title: 't', body: 'b' },
+        WORKER
+      )
+    ).toMatchObject({ ok: false, error: { code: 'board_disabled' } })
+    expect(
+      await h.call('orchestration.boardList', { run: offRun, from: WORKER }, WORKER)
+    ).toMatchObject({ ok: false, error: { code: 'board_disabled' } })
+    expect(accessRows(h, offRun)).toHaveLength(0)
+    // Hand the same harness to the shared teardown so it is closed exactly once.
+    chain = { h, run: offRun, alice: '', bob: '' }
   })
 
   it('keeps the states apart: closed refuses writes, revocation fences the reader', async () => {
