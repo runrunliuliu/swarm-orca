@@ -92,14 +92,15 @@ semantics:
 | Peer Trial row (`PeerTrialsSection.tsx`) | **Line 1:** `trialId` (bold mono) + compact `Board ON` / `OFF` badge. **Line 2:** short time (`MM-DD HH:mm`, full ISO on hover) · short `launchId` (`peertrial_demo01`) · `<N> peers` | Badge tooltip: `"Recorded trial configuration, not current Board access."` Remove repeated `"configuration only"` from every row. |
 | Run row (`RunsCatalogue.tsx`) | **Line 1:** objective (1-line clamp) + Board observation chip (`Board ON`, `OFF`, `Closed`, or `—`). **Line 2:** short `runId` · short time (`MM-DD HH:mm`) | Column/chip tooltip explains `—` (`"Not inspected yet; only the selected Run is queried."`). Remove permanent footer legend. |
 | Trial detail header (`PeerTrialPanel.tsx`) | Compact status banner (`Stopping · capturing evidence` + `trialId` + `Board ON`), **inline metric strip** (`2 peers · 1 run · 2 worktrees · ≤2 workers · 1 controller`) or compact stacked metric cells, and `Stop trial` button + `?` tooltip | `Stop trial` `?` tooltip: `"Stops the trial via its supervised scheduler; never impersonates the Run owner."` Host-omitted paths (`workingDir`/`archiveDir`), full `launchId`, `planSha256`, and journal metadata live in a collapsed-by-default `Details / Diagnostics` disclosure. |
-| Trial body (`PeerOverviewPanel.tsx`) | Clean 2-column or tabbed layout: `Peer Workers (N)` cards (name, status dot, concise failure/activity line, diff `+0/-0`, compact token state) + `Live activity` stream with **`HH:mm:ss` timestamps** (full ISO on hover; date divider only when day changes), untruncated event labels, and no duplicate sub-state line when identical to the event name | Full ISO timestamps and raw journal fields in row tooltips / `Details`. |
+| Trial body (`PeerOverviewPanel.tsx`) | Sub-tabs **`Overview` \| `Board`**: `Overview` shows `Peer Workers (N)` cards (name, status dot, concise failure/activity line, diff `+0/-0`, compact token state) + `Live activity` stream (`HH:mm:ss` timestamps, full ISO on hover, date divider only when day changes, untruncated event labels, no duplicate sub-state). `Board` reuses `RunBoardPanel` for the trial's **explicitly reported** `overview.members[].runId`s (with a Group/Run selector when a trial spans multiple Runs, or a neutral "No Run created yet" notice when `runIds` is empty) | Full ISO timestamps and raw journal fields in row tooltips / `Details`. Never infer a `runId` when `overview.members[].runId` is null/absent. |
 | Run detail (`RunDetailPane.tsx`, `RunBoardPanel.tsx`) | Compact Run header (objective, `runId`, creation time) + prominent `Board` / `Workers` tabs; compact summary strip (**Posts · Worker accesses · Revision · Observed at**); msgboard-style post cards where title, author, time, and body lead visually, with expandable on-demand `Access audit` | `list` vs `read` definitions and partial-coverage notes stay inline only inside the expanded audit panel. |
 
 ### 2.3 Preserved authority rules
 
 - Trial configuration belongs to the trial view. Existing trial Overview and `Stop trial` routes
   stay trial-scoped; never move `Stop trial` into the Run pane or relabel it as a Run stop.
-- An explicit `overview.members[].runId` binding may be linked where present, but timestamps,
+- An explicit `overview.members[].runId` binding (already read by `PeerOverviewPanel` for
+  `workerList`) is used to embed `RunBoardPanel` inside the Trial detail's `Board` tab; timestamps,
   objectives, or counts are never used to infer a trial → Run association.
 - Only the selected Run is inspected via `boardInspect`; unselected Run rows stay `—` with no
   background fan-out requests or durable renderer-owned catalogue cache.
@@ -198,9 +199,12 @@ Primary UI touchpoints: `orca/src/renderer/src/components/runs/RunsPage.tsx`,
 3. **Progressive disclosure without contract loss:** Static disclaimers move to `?` tooltips and a
    collapsed `Details / Diagnostics` disclosure while preserving every §3.1 state (OFF neutral,
    stale retains original observation time, denied/unsupported hide content, no background fan-out).
-4. **Compact detail & readable activity:** `PeerTrialPanel` metrics wrap cleanly without wide dead
-   gaps; `LIVE ACTIVITY` shows `HH:mm:ss` timestamps (full ISO on hover), readable event names
-   without mid-word clipping, and no redundant duplicate sub-state line.
+4. **Compact detail, Trial Board tab & readable activity:** `PeerTrialPanel` metrics wrap cleanly
+   without wide dead gaps; Trial detail provides `Overview` \| `Board` tabs where `Board` inspects
+   only the explicitly reported `overview.members[].runId`s (with Group/Run switcher for multi-Run
+   trials and neutral empty state when no `runId` exists); `LIVE ACTIVITY` shows `HH:mm:ss`
+   timestamps (full ISO on hover), readable event names without mid-word clipping, and no redundant
+   duplicate sub-state line.
 5. **Request isolation & Board audit:** Switching Run/host during pending reads drops late replies;
    paginated posts, filtered-empty states, and independent `list`/`read` audit paging remain tested.
 6. **Tests & quality gates:** Component tests (`RunsPage.test.tsx` and adjacent tests), `oxlint`,
