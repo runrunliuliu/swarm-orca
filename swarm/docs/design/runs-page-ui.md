@@ -210,3 +210,66 @@ Not done, and not claimed: no product E2E capture (shared helper, `docs/testing/
 real Agent posted to a Board, no regenerated PNGs (the images above remain design renders of synthetic
 data), no deployment, no Worker-protocol change, and none of the §7 follow-ups. The tests above are
 component/unit evidence, not live collaboration acceptance.
+
+## 9. Readability and information-architecture refinement (post-#192)
+
+**Status: proposed design refinement (not yet implemented).** Pure renderer layout and presentation
+work under `orca/src/renderer/src/components/runs/`; adds no RPC, server projection, runner, or
+Worker-protocol change, and preserves every authority and freshness invariant in §2–§5.
+
+### 9.1 Observed readability gaps in the #192 implementation
+
+Real-world inspection of the implemented `Runs` page with ~10 Peer trials and ~10 host Runs surfaced
+five structural readability issues:
+
+1. **Unbounded vertical stacking below `46rem`:** `RunsPage.tsx` switches to a side-by-side layout
+   only at `@[46rem]/runs-page:flex-row`. In narrower panes, both full lists (`PeerTrialsList` and
+   `RunsCatalogue`) stack with no height bound above `PeerTrialDetail` / `RunDetailPane`, pushing
+   the selected item's detail two screens below the fold.
+2. **Indistinguishable repeated Trial rows:** `PeerTrialsSection.tsx` renders `entry.trialId` and
+   `"<N> planned peers · configuration only"` while omitting `entry.recordedAt` and a short
+   `entry.launchId`. Repeated runs of the same `trialId` appear identical in the list.
+3. **Contract disclaimers dominate primary content:** boundary explanations (`"nothing here is cached
+   or inferred"`, `"configuration only"` repeated on every row, `"Trials and the host catalogue are
+   separate lists…"`, `"— = no Board observation…"`, `"working/archive directory not reported…"`,
+   `"This stops the trial through its supervised scheduler…"`) occupy primary body space instead of
+   secondary disclosure, lowering signal-to-noise ratio.
+4. **Two competing full lists in one rail:** showing both lists expanded simultaneously splits focus
+   and consumes vertical space; in `RunsCatalogue`, the trailing `—` column has no header, so its
+   meaning is unclear until the footer note at the bottom of the list.
+5. **Uneven detail-card density and truncated activity feed:** in `PeerTrialPanel.tsx`, the 2/4-column
+   `dl` stretches labels and counts across wide gaps and wraps unevenly; in `PeerOverviewPanel.tsx`,
+   `LIVE ACTIVITY` repeats the full `YYYY-MM-DD HH:MM:SS.mmmZ` ISO string on every row, crowding out
+   event names (`archive_held_unrel…`, `trial_stopping · sc…`) while repeating the same state word
+   underneath.
+
+### 9.2 Design direction (borrowing `huggingface/msgboard`'s workspace clarity)
+
+Adopt the high-signal workspace skeleton of a minimalist Slack/msgboard observation view **without**
+importing its bidirectional chat semantics:
+
+- **Adopt:** a clean, narrow navigation rail with scannable 2-line rows; dominant detail/content
+  area visible above the fold; compact summary header + tabbed content views (`Board` / `Workers` /
+  `Activity`); progressive disclosure (`?` tooltips and collapsible `Diagnostics`) for static
+  protocol explanations.
+- **Do not adopt:** no human composer, no DMs, no `@` push notifications or Worker wakeups, no
+  inferred trial → Run hierarchy, and no fabricated live state from a host listing.
+
+### 9.3 Concrete UI changes
+
+| Area | Current (`#192`) | Refined design |
+| --- | --- | --- |
+| Rail lists (`RunsPage.tsx`) | `PeerTrialsList` and `RunsCatalogue` stacked open together | Segmented tab switch in the rail: `Peer Trials (N)` \| `Runs (N)` (each keeps its own refresh/filter/pagination and separate authority, without an inline disclaimer between them) |
+| Narrow pane (`< 46rem`) | Full rail stacked unboundedly above detail | Master-detail switch (selecting an item shows detail immediately with a `← Back` bar) or a bounded collapsible list sheet, so detail is always visible above the fold |
+| Trial row (`PeerTrialsSection.tsx`) | `trialId` + `Board configured ON` / `2 planned peers · configuration only` | Line 1: `trialId` + compact `Board ON` / `OFF` badge (tooltip states recorded config only) + launch state pill when known. Line 2: short timestamp (`MM-DD HH:mm`, full ISO on hover) · short `launchId` · `<N> peers` |
+| Run row (`RunsCatalogue.tsx`) | Unlabelled trailing `—` + footer legend | Explicit subtle column/header label or tooltip on the Board status badge; keep `—` for uninspected rows without a permanent multi-line footer |
+| Contract disclaimers | Inline body text across header, rows, detail card, and stop button | Move static protocol explanations to `?` info tooltips (header, `Stop trial` button, `Board ON/OFF` badge) and a collapsed-by-default `Details / Diagnostics` disclosure (host-omitted paths, raw `launchId`, `planSha256`, scheduler provenance) |
+| Trial header & counts (`PeerTrialPanel.tsx`) | Stretched `dl` grid with wide label-to-value gaps | Compact stacked metric cells (label above value) or inline summary strip (`2 peers · 1 run · 2 worktrees · ≤2 workers`) aligned cleanly with the `Stop trial` action |
+| Live activity (`PeerOverviewPanel.tsx`) | Full ISO timestamp per row + truncated event names + redundant sub-state line | Short time (`HH:mm:ss`, full ISO on hover; date separator only when day changes), full readable event name without mid-word clipping, and omit the secondary status line when it duplicates the event label |
+
+### 9.4 Preserved invariants
+
+- All §2–§5 rules remain unchanged: no inferred trial → Run link, no background fan-out `boardInspect`
+  across unselected Runs, no human posting path, `board_disabled` stays neutral, stale data retains
+  its original observation timestamp, and all interactive controls keep keyboard navigation, visible
+  focus, and meaningful `data-*` test hooks.
