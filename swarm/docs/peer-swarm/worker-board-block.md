@@ -144,8 +144,7 @@ mechanism, and this section is the claim about how it arrives.
 returns `dispatch: null` and renders a `ctx_preview` placeholder id, and after a Dispatch exists it
 still renders whatever the spec says *now*. Editing the Task after dispatch therefore changes the
 preview while the text that was actually sent stays what it was — the two are different facts, and
-keeping them apart is what `orca/src/main/runtime/rpc/methods/orchestration/runs/tasks-dispatch.test.ts`
-("dispatch-show is a preview") pins.
+only the second one is delivery.
 
 So:
 

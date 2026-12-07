@@ -9,8 +9,6 @@ import unittest
 from peer_swarm import plan as plan_module
 from peer_swarm.errors import Refusal
 
-import peer_board_block_fixture as block_fixture
-
 
 def member(member_id, group, order=0, ref=None):
     return {"memberId": member_id, "group": group, "order": order,
@@ -98,30 +96,6 @@ class PlanTest(unittest.TestCase):
         with self.assertRaises(Refusal) as raised:
             plan_module.validate(document)
         self.assertEqual(raised.exception.code, "peer_schema_unsupported")
-
-    def test_the_pinned_prompt_is_the_composed_team_prompt_not_the_raw_one(self):
-        # The documented team-prompt rule (worker-board-block.md §3) is a plan-document rule: the block
-        # lives *inside* `task.prompt`, so the hash either covers it or the plan is refused. Nothing in
-        # the Runner adds the block at launch; that absence is pinned in the controller and native tests.
-        raw = "Summarise the repository."
-        composed = raw + "\n\n" + block_fixture.block_text()
-        pinned_to_raw = plan_document([member("peer-1", "team-a")], board=True)
-        pinned_to_raw["task"] = {"prompt": composed,
-                                 "promptSha256": plan_module.prompt_hash(raw)}
-        with self.assertRaises(Refusal) as raised:
-            plan_module.validate(pinned_to_raw)
-        self.assertEqual(raised.exception.details.get("reason"), "prompt_hash_mismatch")
-
-        composed_document = plan_document([member("peer-1", "team-a")], board=True)
-        composed_document["task"] = {"prompt": composed,
-                                     "promptSha256": plan_module.prompt_hash(composed)}
-        validated = plan_module.validate(composed_document)
-        self.assertEqual(validated["task"]["prompt"], composed)
-        # The block is not required: a Board-on plan whose prompt has no block is still valid, which is
-        # why the delivery is a documented operator step rather than a new gate.
-        self.assertEqual(plan_module.validate(
-            plan_document([member("peer-1", "team-a")], board=True))["task"]["prompt"],
-            "Summarise the repository.")
 
     def test_prompt_hash_and_deadline_are_checked(self):
         document = plan_document([member("peer-1", "team-a")])

@@ -129,14 +129,9 @@ without an evaluator, and not a Board discovery path.
   `Controller._dispatch` → the **real** `NativeClient.worker_start` (captured `--spec` argv) → the fake
   receipt; plus the Board-OFF arm (raw prompt only, no runner-side injection) and the stale-pin refusal
   at load time.
-- `swarm/tests/core/test_peer_runner_native.py`: the adapter encodes that prompt as one `--spec`
-  argument, byte for byte, with no second `--spec` and no `--spec=` form.
-- `swarm/tests/core/test_peer_runner_plan.py`: the pin covers the composed prompt (a hash over the raw
-  prompt with the block appended is refused), and a Board-on prompt without the block still validates —
-  the block is a documented operator step, not a new gate.
-- `orca/src/main/runtime/rpc/methods/orchestration/runs/tasks-dispatch.test.ts`: the preview/dispatch
-  split for the generic dispatch path (`ctx_preview` before a Dispatch; editing the spec changes the
-  preview while the already-sent text does not), and a non-default CLI prefix in an injected preamble.
+- `swarm/tests/core/test_peer_runner_native.py` and `..._runner_plan.py`: the existing adapter and
+  plan-pin tests already cover the `--spec` argv and a stale `promptSha256`; this change adds no
+  duplicate for the block.
 - `orca/src/main/runtime/rpc/methods/orchestration/worker/composed-workers.test.ts`: the regression on
   the **Peer entrance itself** — `orchestration.workerStart` with a real canonical spec. It asserts both
   halves of that handler: `db.getTask(...).spec` is the composed prompt, and the mocked
@@ -157,7 +152,7 @@ None of this alters a Runner behaviour, a plan schema, an RPC contract or a pin.
 
 | Layer | Status |
 | --- | --- |
-| D — static / deterministic | The swarm doc test, the dispatch-path tests (controller → real `NativeClient` argv, adapter, plan pin) and the orca chain/preview/guide tests below. Mocks, an in-memory SQLite database, synthetic Dispatch rows and a mocked authority context are allowed at this layer. |
+| D — static / deterministic | The swarm doc test, one controller→real-`NativeClient` argv test, the orca `workerStart` delivery test, the Board chain and the guide-reference pin. Mocks, an in-memory SQLite database, synthetic Dispatch rows and a mocked authority context are allowed at this layer. |
 | I — native integration with a real runtime/CLI | **NOT RUN.** No `orca` binary was driven, no terminal, Run or Worker existed, and no real provider turn was observed. The prompt-encoding slice in this change stops at the argv string a subprocess would receive; it does not prove `worker-start` accepted it. |
 | L — real Agent loop | **NOT RUN.** No Agent, trial, Run, terminal or model call was created for this change, and the issue requires separate authorization and a bounded budget. No fixture, mockup or screenshot is offered as a substitute, and "collaboration works" is **not** claimed. |
 
@@ -170,11 +165,10 @@ behaviour. The delivery path is covered in slices, and each slice stops where it
 | Claim | Slice that covers it | Stops at |
 | --- | --- | --- |
 | The block is the canonical text | `test_peer_worker_board_block` (one fenced block, <4 KiB, required content) | the document |
-| The pinned prompt is the composed one | `test_peer_runner_plan` (stale hash refused; block not required) | plan validation |
+| A stale pin is refused (existing test, not added here) | `test_peer_runner_plan` (`prompt_hash_mismatch`) | plan validation |
 | The controller hands the plan prompt over unchanged | `test_peer_runner_controller` (fake native boundary) | the prompt argument |
 | The real adapter encodes it into `--spec` | `test_peer_runner_controller` (`RecordingNative`) and `test_peer_runner_native` | the argv string |
 | `workerStart` persists the spec and sends it once | `composed-workers.test.ts` (real handler, mocked runtime send) | the `sendTerminalAgentPrompt` argument |
-| What `dispatch-show` returns is a preview, not a send record | `tasks-dispatch.test.ts` (`ctx_preview`, spec edit) | the mocked send boundary |
 | A preview is not an injection record; `input_accepted` is not a turn and neither is understanding | the block document's evidence table, pinned by `test_peer_worker_board_block` | documentation |
 
 **Not covered by any of them** — stated rather than implied: the real CLI's flag parsing of `--spec`

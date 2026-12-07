@@ -13,7 +13,6 @@ from peer_swarm.native import (NativeClient, NativeOutcomeUnknown, NativeRefusal
                                read_bearer)
 from peer_swarm.supervisor import TerminalSupervisor
 
-import peer_board_block_fixture as block_fixture
 
 
 class EnvelopeTest(unittest.TestCase):
@@ -107,18 +106,6 @@ class ArgvTest(unittest.TestCase):
         self.assertIn("--run", argv)
         self.assertNotIn("--from", argv)
         self.assertEqual(argv[argv.index("--spec") + 1], "task")
-
-    def test_worker_start_carries_the_canonical_board_block_byte_for_byte(self):
-        # The last hop of the documented delivery path: the exact block a plan author pastes must reach
-        # the CLI as one `--spec` argument, with no trimming, re-wrapping or shell quoting. The plan
-        # hash proves which text was pinned; this proves the adapter does not alter it.
-        prompt = "Summarise the repository.\n\n" + block_fixture.block_text()
-        self.client.worker_start(prompt=prompt, worktree="path:/w", agent="trae",
-                                 run="run-1", member="peer-1", title="t/peer-1")
-        argv = self.calls[-1]
-        self.assertEqual(argv[argv.index("--spec") + 1], prompt)
-        self.assertEqual(argv.count("--spec"), 1)
-        self.assertFalse(any(arg.startswith("--spec=") for arg in argv))
 
     def test_worker_start_forwards_the_pinned_launch_options(self):
         # #169: the CLI accepts `--model`/`--effort`/`--backend-variant`, so a plan that pins them

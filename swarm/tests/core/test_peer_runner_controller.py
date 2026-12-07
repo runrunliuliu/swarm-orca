@@ -398,22 +398,6 @@ class ControllerTest(unittest.TestCase):
                          "gpt-5.4")
         self.assertEqual(facts["members"]["peer-00"]["launch"]["verdict"], "confirmed")
 
-    def test_board_team_prompt_reaches_worker_start_as_raw_plus_the_canonical_block(self):
-        # The documented team-prompt delta (worker-board-block.md §3): the controller composes nothing,
-        # so what a Worker receives is exactly what the plan pinned. This asserts the delivered argv,
-        # not that a prompt contains a keyword.
-        raw = "Optimise the kernel in this worktree."
-        composed = raw + "\n\n" + block_fixture.block_text()
-        native = FakeNative(board=True)
-        controller = self.controller(self.build(board=True, prompt=composed), native)
-        self.release_intent()
-        controller.run()
-        self.assertEqual(native.worker_prompts, [composed, composed])
-        for prompt in native.worker_prompts:
-            self.assertTrue(prompt.startswith(raw + "\n\n" + block_fixture.MARKER))
-            self.assertEqual(prompt.count(block_fixture.block_text()), 1)
-            self.assertEqual(prompt[:prompt.index(block_fixture.MARKER)], raw + "\n\n")
-
     def test_the_canonical_block_survives_the_real_native_adapter_argv(self):
         # End of the chain the doc describes: the same canonical text a plan author pastes, through the
         # real Controller._dispatch and the real NativeClient encoding, to the argv a Worker is started
