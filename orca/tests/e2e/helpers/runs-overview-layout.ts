@@ -40,18 +40,25 @@ export async function fitDetailPane(
   const overview = page.locator('[data-peer-overview]')
   const measured = (): Promise<number> =>
     overview.evaluate((node) => Math.round(node.getBoundingClientRect().width))
-  let width = await measured()
-  for (let attempt = 0; attempt < 8 && Math.abs(width - target) > 40; attempt += 1) {
-    const innerWidth: number = await page.evaluate(() => window.innerWidth)
-    await resizeWindowWidth(
-      app,
-      Math.min(1900, Math.max(720, innerWidth + (target - width))),
-      height
-    )
-    await expect.poll(measured, { timeout: 10_000 }).toBeGreaterThan(0)
-    width = await measured()
+  const innerWidth = (): Promise<number> => page.evaluate(() => window.innerWidth)
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const width = await measured()
+    if (Math.abs(width - target) <= 40) {
+      return width
+    }
+    const current = await innerWidth()
+    const next = Math.min(1900, Math.max(720, current + (target - width)))
+    if (next === current) {
+      // Already at a window bound; the pane cannot get closer to `target`.
+      return width
+    }
+    await resizeWindowWidth(app, next, height)
+    // `window.setSize` is applied asynchronously. Waiting for the viewport to change is what
+    // makes the next measurement read the post-resize box; polling the box alone returns the old
+    // value immediately and left this fixture passing only when a screenshot happened to settle it.
+    await expect.poll(innerWidth, { timeout: 10_000 }).not.toBe(current)
   }
-  return width
+  return measured()
 }
 
 export async function measuredBox(locator: Locator): Promise<Box> {

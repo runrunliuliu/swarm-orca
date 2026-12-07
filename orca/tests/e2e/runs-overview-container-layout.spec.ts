@@ -249,7 +249,8 @@ test('Overview lays out in a narrow and a wide detail pane (#202)', async ({
   orcaPage
 }) => {
   test.setTimeout(180_000)
-  // No seeded repo: this fixture never opens a workspace, it only needs the renderer's store.
+  // The default fixture seeds a repo and opens a workspace; that shell (its sidebars) is what makes
+  // the detail pane narrower than the viewport, so it is part of the condition under test.
   await waitForSessionReady(orcaPage)
   await expect
     .poll(async () => orcaPage.evaluate(() => Boolean(window.__store)), { timeout: 30_000 })
@@ -269,26 +270,47 @@ test('Overview lays out in a narrow and a wide detail pane (#202)', async ({
   await expect(orcaPage.locator('[data-peer-activity-seq]').first()).toBeVisible()
   await expect(orcaPage.locator('[data-peer-evaluation-best]')).toContainText('sub-layout-2')
 
-  // Narrow: members and activity stack, the cards keep a real width, counts stay in their cells.
-  // The window is tall (2200px) so the page screenshot holds the members *and* the activity rail
-  // below them; only the height changes, the pane width is the 300px under test.
+  // Case 1 — the bug's own shape: the *viewport* is still >= `lg` (1024) while the detail pane is
+  // narrower than the 17rem rail plus a usable members column. The old `lg:` rule would still fire
+  // here and put the rail beside a collapsed first track; the container query must move it below.
+  // The window is tall (2200px) so the screenshot holds the members *and* the rail below them.
   const TALL_WINDOW = 2200
+  const lgPaneWidth = await fitDetailPane(electronApp, orcaPage, 400, TALL_WINDOW)
+  const lgViewportWidth = await orcaPage.evaluate(() => window.innerWidth)
+  console.log(`[#202] lg-active pane=${lgPaneWidth} viewport=${lgViewportWidth}`)
+  // This is the condition that makes the check meaningful: a viewport-only rule would have fired.
+  expect(lgViewportWidth).toBeGreaterThanOrEqual(1024)
+  await orcaPage.locator('[data-peer-member="peer-1"]').scrollIntoViewIfNeeded()
+  const lgCard = await measuredBox(orcaPage.locator('[data-peer-member="peer-1"]'))
+  const lgSecondCard = await measuredBox(orcaPage.locator('[data-peer-member="peer-2"]'))
+  const lgRail = await measuredBox(orcaPage.locator('[data-peer-activity-rail]'))
+  const lgWorkersHeading = await measuredBox(overview.locator('h3').first())
+  const lgActivityHeading = await measuredBox(orcaPage.locator('[data-peer-activity-rail] h3'))
+  expect(lgCard.width).toBeGreaterThan(150)
+  // One card per row (members area < 30rem) — the old `md:grid-cols-2` would have paired them.
+  expect(lgSecondCard.y).toBeGreaterThan(lgCard.y + lgCard.height - 2)
+  // The rail is below the members, not beside a zero-width first track.
+  expect(lgRail.y).toBeGreaterThanOrEqual(lgCard.y + lgCard.height)
+  expect(lgActivityHeading.y).toBeGreaterThan(lgWorkersHeading.y + lgWorkersHeading.height)
+  expect(await orcaPage.locator('[data-peer-trial-panel] dl > div').count()).toBeGreaterThan(0)
+  expect(await countCellsOverflowing(orcaPage)).toBe(0)
+  const lgCapture = await captureEvidence({
+    page: orcaPage,
+    name: '01-lg-active-narrow-overview.png'
+  })
+
+  // Case 2 — the very narrow pane the second commit fixed: at ~300px the five-column evaluation
+  // table's min-content (306px) used to widen the implicit `auto` track, so the card overflowed by
+  // ~6px. The card must now stay inside the pane and the table scroll inside its own wrapper.
   const narrowWidth = await fitDetailPane(electronApp, orcaPage, 300, TALL_WINDOW)
   await orcaPage.locator('[data-peer-member="peer-1"]').scrollIntoViewIfNeeded()
   const narrowOverviewBox = await measuredBox(overview)
-  const narrowMembersArea = await measuredBox(
-    orcaPage.locator('[data-peer-member="peer-1"]').locator('xpath=../..')
-  )
   const narrowCard = await measuredBox(orcaPage.locator('[data-peer-member="peer-1"]'))
   const narrowSecondCard = await measuredBox(orcaPage.locator('[data-peer-member="peer-2"]'))
   const narrowRail = await measuredBox(orcaPage.locator('[data-peer-activity-rail]'))
-  const narrowWorkersHeading = await measuredBox(overview.locator('h3').first())
-  const narrowActivityHeading = await measuredBox(orcaPage.locator('[data-peer-activity-rail] h3'))
-
   console.log(
-    `[#202] narrow boxes overview=${JSON.stringify(narrowOverviewBox)} ` +
-      `membersArea=${JSON.stringify(narrowMembersArea)} card=${JSON.stringify(narrowCard)} ` +
-      `rail=${JSON.stringify(narrowRail)}`
+    `[#202] very-narrow pane=${narrowWidth} overview=${JSON.stringify(narrowOverviewBox)} ` +
+      `card=${JSON.stringify(narrowCard)} rail=${JSON.stringify(narrowRail)}`
   )
   expect(narrowCard.width).toBeGreaterThan(150)
   // The card stays inside the pane: an overflowing card is the same defect the issue reported.
@@ -297,9 +319,6 @@ test('Overview lays out in a narrow and a wide detail pane (#202)', async ({
   )
   expect(narrowSecondCard.y).toBeGreaterThan(narrowCard.y + narrowCard.height - 2)
   expect(narrowRail.y).toBeGreaterThanOrEqual(narrowCard.y + narrowCard.height)
-  expect(narrowActivityHeading.y).toBeGreaterThan(
-    narrowWorkersHeading.y + narrowWorkersHeading.height
-  )
   expect(await countCellsOverflowing(orcaPage)).toBe(0)
 
   const stopButton = orcaPage.locator('[data-peer-trial-stop="request"]')
@@ -322,16 +341,16 @@ test('Overview lays out in a narrow and a wide detail pane (#202)', async ({
   )
   const narrowViewportHeight = await orcaPage.evaluate(() => window.innerHeight)
   console.log(
-    `[#202] narrow railBottom=${Math.round(narrowRailBottom)} viewport=${narrowViewportHeight}`
+    `[#202] very-narrow railBottom=${Math.round(narrowRailBottom)} viewport=${narrowViewportHeight}`
   )
   expect(narrowRailBottom).toBeLessThanOrEqual(narrowViewportHeight)
 
   const narrowCapture = await captureEvidence({
     page: orcaPage,
-    name: '01-scenario-narrow-overview.png'
+    name: '02-very-narrow-overview.png'
   })
 
-  // Wide: the two regions sit side by side and the member cards pair up.
+  // Case 3 — wide: the two regions sit side by side and the member cards pair up.
   // The side-by-side content is short, so the wide frame stays a normal window height.
   const wideWidth = await fitDetailPane(electronApp, orcaPage, 900, 1000)
   const wideCard = await measuredBox(orcaPage.locator('[data-peer-member="peer-1"]'))
@@ -347,7 +366,7 @@ test('Overview lays out in a narrow and a wide detail pane (#202)', async ({
 
   const wideCapture = await captureEvidence({
     page: orcaPage,
-    name: '02-scenario-wide-overview.png'
+    name: '03-wide-overview.png'
   })
 
   if (startingBounds) {
@@ -358,12 +377,20 @@ test('Overview lays out in a narrow and a wide detail pane (#202)', async ({
   test
     .info()
     .annotations.push(
-      { type: 'measured', description: `narrow pane ${narrowWidth}px, wide pane ${wideWidth}px` },
+      {
+        type: 'measured',
+        description:
+          `lg-active pane ${lgPaneWidth}px at viewport ${lgViewportWidth}px, ` +
+          `very-narrow pane ${narrowWidth}px, wide pane ${wideWidth}px`
+      },
+      { type: 'capture', description: lgCapture.screenshotPath ?? 'lg-active capture skipped' },
       { type: 'capture', description: narrowCapture.screenshotPath ?? 'narrow capture skipped' },
       { type: 'capture', description: wideCapture.screenshotPath ?? 'wide capture skipped' }
     )
   console.log(
-    `[#202] narrow=${narrowWidth}px card=${Math.round(narrowCard.width)}px wide=${wideWidth}px ` +
-      `captures=${narrowCapture.screenshotPath ?? 'none'},${wideCapture.screenshotPath ?? 'none'}`
+    `[#202] lgActive=${lgPaneWidth}px@${lgViewportWidth} narrow=${narrowWidth}px ` +
+      `card=${Math.round(narrowCard.width)}px wide=${wideWidth}px ` +
+      `captures=${lgCapture.screenshotPath ?? 'none'},` +
+      `${narrowCapture.screenshotPath ?? 'none'},${wideCapture.screenshotPath ?? 'none'}`
   )
 })
