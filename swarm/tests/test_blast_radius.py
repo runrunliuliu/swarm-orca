@@ -117,6 +117,41 @@ class PathPolicyTests(unittest.TestCase):
         self.assertEqual(selection, {fixture: {"core.test_launch_delivery": "path"}})
         self.assertEqual((skipped, removed, unmapped), ([], [], []))
 
+    def test_a_board_block_document_diff_selects_the_modules_that_read_it(self):
+        # Why an exact row: the canonical block is read by path in the document test and in the three
+        # behaviour suites that run it through the plan pin, the controller and the native adapter.
+        # The `swarm/docs/peer-swarm/` prefix alone selected only documentation modules, so a
+        # block-only edit ran no behaviour regression at all.
+        block = "swarm/docs/peer-swarm/worker-board-block.md"
+        with patch.object(self.blast, "changed_paths", return_value=[block]):
+            selection, skipped, removed, unmapped = self.blast.select("HEAD")
+        self.assertEqual(
+            selection,
+            {block: {"core.test_peer_runner_controller": "path",
+                     "core.test_peer_runner_native": "path",
+                     "core.test_peer_runner_plan": "path",
+                     "core.test_peer_worker_board_block": "path"}}
+        )
+        self.assertEqual(len(selection[block]), 4)
+        self.assertEqual((skipped, removed, unmapped), ([], [], []))
+
+    def test_a_board_block_fixture_diff_selects_its_importers(self):
+        # The shared reader is neither a source nor a test module, so the helper rule is the only
+        # thing that keeps a fixture-only change from selecting nothing. Same four modules: the
+        # fixture exists so those four cannot each hold their own copy of the block.
+        fixture = "swarm/tests/peer_board_block_fixture.py"
+        with patch.object(self.blast, "changed_paths", return_value=[fixture]):
+            selection, skipped, removed, unmapped = self.blast.select("HEAD")
+        self.assertEqual(
+            selection,
+            {fixture: {"core.test_peer_runner_controller": "helper",
+                       "core.test_peer_runner_native": "helper",
+                       "core.test_peer_runner_plan": "helper",
+                       "core.test_peer_worker_board_block": "helper"}}
+        )
+        self.assertEqual(len(selection[fixture]), 4)
+        self.assertEqual((skipped, removed, unmapped), ([], [], []))
+
     def test_a_stale_python_path_mapping_also_fails_closed(self):
         script = "swarm/skills/auto-evolve/scripts/rpc.py"
         with patch.object(self.blast, "PATH_MAP",
