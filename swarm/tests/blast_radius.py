@@ -93,6 +93,10 @@ DOC_ONLY_TESTS: dict[str, str] = {
         "pins the Worker brief handoff contract in skills/swarm-orchestration/SKILL.md by path",
     "core.test_peer_swarm_m0_docs":
         "pins the D1 M0 decision record and its parent design (peer-swarm-board.md) by path",
+    "core.test_peer_worker_board_block":
+        "pins the fixed Board usage block and the documents that must point at it "
+        "(worker-board-block.md, worker-board-usage.md, plan-skeleton.md, the E1 prereg and the "
+        "design) by path; the subject is prompt text a Worker reads, not a module",
     "core.test_public_repository_boundary":
         "pins the repository's .gitleaks.toml scanner config by path; its reviewed rules and "
         "allowlist are asserted without the opt-in GITLEAKS scanner, so the module has no "
@@ -130,12 +134,14 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     ".gitleaks.toml": ("core.test_public_repository_boundary",),
     "swarm/AGENTS.md": ("core.test_search_discipline_docs", "core.test_delivery_archive_docs"),
     "swarm/docs/entry-paths.md": ("core.test_search_discipline_docs",
-                                  "core.test_peer_experiment_prereg_docs"),
+                                  "core.test_peer_experiment_prereg_docs",
+                                  "core.test_peer_worker_board_block"),
     "swarm/docs/design/search-discipline.md": ("core.test_search_discipline_docs",),
     "swarm/docs/design/issue-retrospective.md": ("core.test_delivery_archive_docs",
                                                  "core.test_retrospective_index",
                                                  "core.test_retrospective_automation"),
-    "swarm/docs/design/peer-swarm-board.md": ("core.test_peer_swarm_m0_docs",),
+    "swarm/docs/design/peer-swarm-board.md": ("core.test_peer_swarm_m0_docs",
+                                              "core.test_peer_worker_board_block"),
     "swarm/docs/design/peer-swarm-m0-decisions.md": ("core.test_peer_swarm_m0_docs",),
     "swarm/skills/swarm-orchestration/": ("core.test_search_discipline_docs",
                                            "core.test_worker_brief_docs"),
@@ -152,7 +158,8 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     "swarm/tests/fixtures/ts-extension-hooks.mjs": ("core.test_peer_launch_pin_integration",),
     "swarm/docs/peer-swarm/": ("core.test_peer_evaluator_docs", "core.test_peer_evaluator",
                               "core.test_peer_evaluator_candidate",
-                              "core.test_peer_evaluator_adapter"),
+                              "core.test_peer_evaluator_adapter",
+                              "core.test_peer_worker_board_block"),
     # runner.md is read by name in `core.test_peer_runner_docs` and `core.test_peer_experiment_prereg_docs`;
     # the evaluator modules are kept from the directory prefix so a runner-only diff does not narrow.
     "swarm/docs/peer-swarm/runner.md": ("core.test_peer_runner_docs",
@@ -160,8 +167,14 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
                                         "core.test_peer_evaluator_docs", "core.test_peer_evaluator",
                                         "core.test_peer_evaluator_candidate",
                                         "core.test_peer_evaluator_adapter"),
-    "swarm/docs/peer-swarm/experiment-e1-prereg.md": ("core.test_peer_experiment_prereg_docs",),
-    "swarm/docs/peer-swarm/plan-skeleton.md": ("core.test_peer_trial_plan_example",),
+    "swarm/docs/peer-swarm/experiment-e1-prereg.md": ("core.test_peer_experiment_prereg_docs",
+                                                     "core.test_peer_worker_board_block"),
+    "swarm/docs/peer-swarm/plan-skeleton.md": ("core.test_peer_trial_plan_example",
+                                               "core.test_peer_worker_board_block"),
+    # The block itself is read by path in its document test (and there only): the behaviour suites
+    # take the text through the plan prompt, not through a file read. The exact entry wins over the
+    # directory prefix, which selects the evaluator-docs modules that do not read this file.
+    "swarm/docs/peer-swarm/worker-board-block.md": ("core.test_peer_worker_board_block",),
     "swarm/examples/peer-trial-plan-team.example.json": ("core.test_peer_trial_plan_example",),
     "swarm/examples/peer-trial-plan-independent.example.json": ("core.test_peer_trial_plan_example",),
     # The example plans pin this config's hash, so a config-only diff must also run the module that

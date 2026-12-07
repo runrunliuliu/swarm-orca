@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
 import { NewWorkspaceComposerPeerSection } from './NewWorkspaceComposerPeerSection'
+import { BOARD_USAGE_PROMPT_BLOCK } from '../../../../shared/board-usage-prompt'
 import type { PeerComposeHook } from '@/hooks/use-peer-compose'
 import type {
   PeerComposeGap,
@@ -475,4 +476,68 @@ describe('composer Peer mode: review screen', () => {
       'read it with peerStatus'
     )
   })
+
+describe('composer Peer mode: Board usage instructions (issue #193)', () => {
+  let container: HTMLDivElement | null = null
+
+  afterEach(() => {
+    container?.remove()
+    container = null
+  })
+
+  const task = 'Optimise the parser.'
+  const withBlock = `${task}\n\n${BOARD_USAGE_PROMPT_BLOCK}`
+
+  it('offers one explicit action that writes the whole block into the visible task text', () => {
+    const written: string[] = []
+    container = render(
+      peerState({ prompt: task, boardEnabled: true, setPrompt: (next) => written.push(next) })
+    )
+    const button = container.querySelector('[data-peer-board-guidance] button')
+    expect(button?.textContent).toBe('Add Board usage instructions')
+    act(() => {
+      ;(button as HTMLButtonElement).click()
+    })
+    // The composer's `prompt` state is what the draft body carries, so this is the text that is
+    // hashed; nothing else appends to it.
+    expect(written).toEqual([withBlock])
+    container.remove()
+    container = render(peerState({ prompt: withBlock, boardEnabled: true }))
+    expect(container.querySelector('textarea')?.value).toBe(withBlock)
+  })
+
+  it('never appends a duplicate, and disables the action once the block is present', () => {
+    container = render(peerState({ prompt: withBlock, boardEnabled: true }))
+    const button = container.querySelector('[data-peer-board-guidance] button') as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    expect(container.textContent).toContain('already contains the Board instructions')
+  })
+
+  it('keeps an empty task empty, and changes nothing when Board is off', () => {
+    const written: string[] = []
+    container = render(
+      peerState({ prompt: '   ', boardEnabled: true, setPrompt: (next) => written.push(next) })
+    )
+    const button = container.querySelector('[data-peer-board-guidance] button') as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+
+    container.remove()
+    container = render(
+      peerState({ prompt: task, boardEnabled: false, setPrompt: (next) => written.push(next) })
+    )
+    expect(container.querySelector('[data-peer-board-guidance]')).toBeNull()
+    expect(container.querySelector('[data-peer-board-guidance-off]')).toBeNull()
+
+    container.remove()
+    container = render(
+      peerState({ prompt: withBlock, boardEnabled: false, setPrompt: (next) => written.push(next) })
+    )
+    expect(container.querySelector('[data-peer-board-guidance]')).toBeNull()
+    expect(container.querySelector('[data-peer-board-guidance-off]')?.textContent).toContain(
+      'still contains the Board instructions'
+    )
+    // Switching OFF is not a rewrite: the removal is offered, never performed, and nothing rendered.
+    expect(written).toEqual([])
+  })
+})
 })

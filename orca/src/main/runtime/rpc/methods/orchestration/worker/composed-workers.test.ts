@@ -5,6 +5,7 @@ import type { OrchestrationDb } from '../../../../orchestration/db'
 import type { OrcaRuntimeService } from '../../../../orca-runtime'
 import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../../../shared/constants'
 import { dispatchPreambleSendOptions } from '../../../../orchestration/preamble'
+import { BOARD_USAGE_PROMPT_BLOCK } from '../../../../../../shared/board-usage-prompt'
 
 describe('orchestration RPC methods', () => {
   const h = createOrchestrationRpcHarness()
@@ -164,6 +165,35 @@ describe('orchestration RPC methods', () => {
         expect.any(String),
         expect.objectContaining(dispatchPreambleSendOptions(expect.any(String)))
       )
+    })
+
+    it('persists the composed Team prompt and sends it once through the host CLI prefix', async () => {
+      setup()
+      mockCurrentWorkerStart()
+      // A packaged execution host is not a bare `orca`; the preamble must use the prefix it reports.
+      vi.mocked(runtime.getTerminalOrchestrationCliCommand).mockReturnValue('orca-ide')
+      const block = BOARD_USAGE_PROMPT_BLOCK
+      const spec = `Optimise the kernel in this worktree.\n\n${block}`
+
+      const result = (await call('orchestration.workerStart', {
+        spec,
+        from: 'term_coord',
+        agent: 'codex'
+      })) as { state: string; taskId: string }
+
+      expect(result.state).toBe('ready')
+      // Half one: the Task row a later `dispatch-show` or a retry would read.
+      expect(db.getTask(result.taskId)?.spec).toBe(spec)
+      // Half two: the bytes the send path accepted for this Dispatch — sent once, not per line.
+      const send = vi.mocked(runtime.sendTerminalAgentPrompt)
+      expect(send).toHaveBeenCalledTimes(1)
+      const sentText = send.mock.calls[0]![1]
+      expect(sentText.slice(sentText.indexOf('=== TASK ==='))).toBe(`=== TASK ===\n${spec}`)
+      expect(sentText.split(block)).toHaveLength(2)
+      expect(sentText).toContain('=== SHARED BOARD')
+      expect(sentText).toContain('CLI orchestration worker-show --dispatch YOUR_DISPATCH_ID')
+      expect(sentText).toContain('orca-ide orchestration send')
+      expect(sentText).not.toMatch(/(^|\s)orca orchestration/m)
     })
 
     it('applies and reports opaque per-invocation model preferences', async () => {

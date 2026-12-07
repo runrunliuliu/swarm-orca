@@ -99,7 +99,7 @@ deviation (§13) instead of being described as a controlled variable.
 | Factor | Value | Enforced by |
 | --- | --- | --- |
 | Raw task prompt (`task.prompt` + `promptSha256`) | `<prompt ref + hash>` | plan validation refuses a prompt/hash mismatch |
-| Team prompt delta | `<the fixed short Board usage block, and nothing else>` | recorded; all other prompt differences listed |
+| Team prompt delta | [the fixed short Board usage block](worker-board-block.md) verbatim, and nothing else | recorded; all other prompt differences listed |
 | Baseline repo, `baseSha`, `scaffoldSha` | `<pins>` | plan validation (`git_sha_required`) |
 | Worker launch pin (`runtime.agent` and `runtime.model`, both required; optional `runtime.effort`, Trae-only `runtime.backendVariant`, `runtime.cli`) | `<approved pin>` | plan refuses a missing agent or model, a profile, a Trae variant on another agent, Pi effort, or an invalid value; `runtime.cli` is an executable name on `PATH`; the per-model option ladder is refused by the runtime at dispatch |
 | Per-member duration (`limits.perWorkerDurationMs`) | `<ms>` | plan + controller cutoff |

@@ -98,6 +98,10 @@ run". A launch needs the separate authorization listed in
 ## 5. Copy rules
 
 * Replace `task.prompt` **and** `task.promptSha256` together.
+* **Team arm (Board ON):** `task.prompt` is the raw task prompt followed by
+  [the fixed short Board usage block](worker-board-block.md) verbatim, and `promptSha256` is recomputed
+  over that concatenation. **Board-OFF arm:** the raw prompt only. The block is the sole prompt delta
+  the pre-registration allows, so anything else added for one arm is a recorded deviation.
 * One grant per group: a team shares one `grantRef`; every independent member needs its own.
 * Keep the two arms in two documents. Changing `board.enabled` alone is refused in the Board-OFF
   direction (`board_off_member_must_be_its_own_group`) — the members have to be re-grouped too.
