@@ -204,7 +204,7 @@ export function PeerOverviewPanel({
       {/* Container queries, not viewport ones: the second track is a fixed 17rem, so under a
           viewport rule a narrow detail pane resolves `1fr` to 0 and the activity rail paints over
           the members column instead of moving below it. */}
-      <div className="grid gap-3 @[34rem]/peer-overview:grid-cols-[minmax(0,1fr)_17rem]">
+      <div className="grid grid-cols-1 gap-3 @[34rem]/peer-overview:grid-cols-[minmax(0,1fr)_17rem]">
         <div className="space-y-3">
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <h3 className="text-[12px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -516,53 +516,58 @@ function EvaluationSection({ evaluation }: { evaluation: PeerTrialEvaluation }):
       )}
 
       {evaluation.submissions.length > 0 ? (
-        <table className="w-full border-collapse text-[11.5px]" data-peer-submissions="">
-          <thead>
-            <tr className="text-left text-muted-foreground">
-              <th className="py-0.5 pr-2 font-medium">
-                {translate('components.runs.overview.member', 'Member')}
-              </th>
-              <th className="py-0.5 pr-2 font-medium">
-                {translate('components.runs.overview.submission', 'Submission')}
-              </th>
-              <th className="py-0.5 pr-2 font-medium">
-                {translate('components.runs.overview.outcome', 'Outcome')}
-              </th>
-              <th className="py-0.5 pr-2 text-right font-medium">
-                {translate('components.runs.overview.score', 'Score')}
-              </th>
-              <th className="py-0.5 pr-2 text-right font-medium">
-                {translate('components.runs.overview.finished', 'Finished')}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {evaluation.submissions.map((row) => (
-              <tr
-                key={row.submissionId}
-                className="border-t border-border/40"
-                data-peer-submission={row.submissionId}
-                data-peer-submission-eligible={row.eligible ? 'yes' : 'no'}
-              >
-                <td className="py-0.5 pr-2">
-                  {row.memberId}
-                  {bestPerMember.get(row.memberId)?.submissionId === row.submissionId ? (
-                    <span className="text-muted-foreground">
-                      {' '}
-                      · {translate('components.runs.overview.memberBest', 'member best')}
-                    </span>
-                  ) : null}
-                </td>
-                <td className="py-0.5 pr-2 tabular-nums">{row.submissionId}</td>
-                <td className="py-0.5 pr-2">{submissionOutcomeLabel(row)}</td>
-                <td className="py-0.5 pr-2 text-right tabular-nums">{formatScore(row.score)}</td>
-                <td className="py-0.5 pr-2 text-right tabular-nums text-muted-foreground">
-                  {formatObservedAt(row.finishedAt)}
-                </td>
+        // Why a scroll container: the five-column table's min-content is wider than a narrow
+        // pane, and in the single-column grid that min-content becomes the column width, so the
+        // pane overflows sideways instead of the table scrolling inside it.
+        <div className="min-w-0 overflow-x-auto scrollbar-sleek">
+          <table className="w-full border-collapse text-[11.5px]" data-peer-submissions="">
+            <thead>
+              <tr className="text-left text-muted-foreground">
+                <th className="py-0.5 pr-2 font-medium">
+                  {translate('components.runs.overview.member', 'Member')}
+                </th>
+                <th className="py-0.5 pr-2 font-medium">
+                  {translate('components.runs.overview.submission', 'Submission')}
+                </th>
+                <th className="py-0.5 pr-2 font-medium">
+                  {translate('components.runs.overview.outcome', 'Outcome')}
+                </th>
+                <th className="py-0.5 pr-2 text-right font-medium">
+                  {translate('components.runs.overview.score', 'Score')}
+                </th>
+                <th className="py-0.5 pr-2 text-right font-medium">
+                  {translate('components.runs.overview.finished', 'Finished')}
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {evaluation.submissions.map((row) => (
+                <tr
+                  key={row.submissionId}
+                  className="border-t border-border/40"
+                  data-peer-submission={row.submissionId}
+                  data-peer-submission-eligible={row.eligible ? 'yes' : 'no'}
+                >
+                  <td className="py-0.5 pr-2">
+                    {row.memberId}
+                    {bestPerMember.get(row.memberId)?.submissionId === row.submissionId ? (
+                      <span className="text-muted-foreground">
+                        {' '}
+                        · {translate('components.runs.overview.memberBest', 'member best')}
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className="py-0.5 pr-2 tabular-nums">{row.submissionId}</td>
+                  <td className="py-0.5 pr-2">{submissionOutcomeLabel(row)}</td>
+                  <td className="py-0.5 pr-2 text-right tabular-nums">{formatScore(row.score)}</td>
+                  <td className="py-0.5 pr-2 text-right tabular-nums text-muted-foreground">
+                    {formatObservedAt(row.finishedAt)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : null}
     </section>
   )
