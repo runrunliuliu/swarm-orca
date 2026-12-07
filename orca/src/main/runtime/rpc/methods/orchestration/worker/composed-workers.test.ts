@@ -206,8 +206,10 @@ describe('orchestration RPC methods', () => {
       expect(result.state).toBe('ready')
       // Half one: the Task row a later `dispatch-show` or a retry would read.
       expect(db.getTask(result.taskId)?.spec).toBe(spec)
-      // Half two: the bytes the send path accepted for this Dispatch.
-      const sentText = vi.mocked(runtime.sendTerminalAgentPrompt).mock.calls[0]![1]
+      // Half two: the bytes the send path accepted for this Dispatch — sent once, not per line.
+      const send = vi.mocked(runtime.sendTerminalAgentPrompt)
+      expect(send).toHaveBeenCalledTimes(1)
+      const sentText = send.mock.calls[0]![1]
       expect(sentText.slice(sentText.indexOf('=== TASK ==='))).toBe(`=== TASK ===\n${spec}`)
       expect(sentText.split(block)).toHaveLength(2)
       expect(sentText).toContain('=== SHARED BOARD')

@@ -257,7 +257,7 @@ describe('Board chain between two member Workers and an observer', () => {
     // The second half of the block's instruction: the Run receipt is what says whether a Board is
     // usable, and `boardEnabled: true` here is a measured field, not an assumption.
     const receipt = resultOf(
-      await h.call('orchestration.runShow', { id: shown.dispatch.runId })
+      await h.call('orchestration.runShow', { id: shown.dispatch.runId }, OTHER)
     ) as {
       run: { id: string; boardEnabled: boolean }
     }
@@ -267,6 +267,8 @@ describe('Board chain between two member Workers and an observer', () => {
   it('reports boardEnabled: false for a Board-off Run instead of a missing field', async () => {
     const h = strictCoordinatorHarness(false)
     const offRun = createBoardOffTestRun(h.db)
+    // Register the harness for teardown immediately: a failed assertion below must still close the DB.
+    chain = { h, run: offRun, alice: '', bob: '' }
     const workerAuthority = authorityOf(h, WORKER)
     insertBoardDispatch(h.db, {
       runId: offRun,
@@ -279,7 +281,7 @@ describe('Board chain between two member Workers and an observer', () => {
 
     // A configured Board-off Peer Run (the OFF arm's shape) reports `false`, which is a decision, not
     // the missing field the block tells a Worker to report rather than read as OFF.
-    const receipt = resultOf(await h.call('orchestration.runShow', { id: offRun })) as {
+    const receipt = resultOf(await h.call('orchestration.runShow', { id: offRun }, WORKER)) as {
       run: { boardEnabled: boolean; boardConfigHash: string | null }
     }
     expect(receipt.run.boardEnabled).toBe(false)
@@ -296,9 +298,15 @@ describe('Board chain between two member Workers and an observer', () => {
     expect(
       await h.call('orchestration.boardList', { run: offRun, from: WORKER }, WORKER)
     ).toMatchObject({ ok: false, error: { code: 'board_disabled' } })
+    // The audited body read is a third member path: OFF must refuse it too, not just the writes.
+    expect(
+      await h.call(
+        'orchestration.boardRead',
+        { run: offRun, from: WORKER, post: 'bpost_unknown' },
+        WORKER
+      )
+    ).toMatchObject({ ok: false, error: { code: 'board_disabled' } })
     expect(accessRows(h, offRun)).toHaveLength(0)
-    // Hand the same harness to the shared teardown so it is closed exactly once.
-    chain = { h, run: offRun, alice: '', bob: '' }
   })
 
   it('keeps the states apart: closed refuses writes, revocation fences the reader', async () => {

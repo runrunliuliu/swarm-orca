@@ -171,6 +171,14 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
                                                      "core.test_peer_worker_board_block"),
     "swarm/docs/peer-swarm/plan-skeleton.md": ("core.test_peer_trial_plan_example",
                                                "core.test_peer_worker_board_block"),
+    # The block itself is read by path in four modules: the document test, and the three behaviour
+    # suites that run the canonical text through the plan pin, the controller, and the native adapter.
+    # An exact entry wins over the directory prefix, so a block-only edit runs exactly those — the
+    # evaluator-docs modules that pin the other peer documents do not read this file.
+    "swarm/docs/peer-swarm/worker-board-block.md": ("core.test_peer_worker_board_block",
+                                                    "core.test_peer_runner_controller",
+                                                    "core.test_peer_runner_native",
+                                                    "core.test_peer_runner_plan"),
     "swarm/examples/peer-trial-plan-team.example.json": ("core.test_peer_trial_plan_example",),
     "swarm/examples/peer-trial-plan-independent.example.json": ("core.test_peer_trial_plan_example",),
     # The example plans pin this config's hash, so a config-only diff must also run the module that

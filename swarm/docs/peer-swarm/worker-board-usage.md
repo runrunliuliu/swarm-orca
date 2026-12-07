@@ -84,7 +84,7 @@ Dispatch), not a record of what was sent. What the call that started the Worker 
 a receipt for content: `injected` says a send was attempted, `prompt.stages` containing `input_accepted`
 says the terminal took the bytes, and `turn_started` says a provider turn was observed for that request.
 None of those is "read", "understood" or "adopted"; the transcript covers what appeared, and adoption
-is not provable here at all. The block document carries the five-row table; this file does not upgrade
+is not provable here at all. The block document's evidence table carries that ladder; this file does not upgrade
 any of those into a delivered claim.
 
 Inside this repository, `swarm/skills/**` mentions the Board nowhere (`git grep -i board` over that
@@ -123,8 +123,8 @@ without an evaluator, and not a Board discovery path.
   byte bound, the `CLI`-prefix rule (no bare `orca`, no angle-bracket placeholders), the quota/rate and
   empty-page wording, that it claims no push/wake/fallback, and that the operating documents reference
   it. It also pins the read-back correction in the block document itself.
-- `swarm/tests/peer_board_block_fixture.py`: the one reader of the canonical fenced block and of the
-  documented composition rule (`raw` + one blank line + block), so no test copies the text.
+- `swarm/tests/peer_board_block_fixture.py`: the one reader of the canonical fenced block (it does not
+  compose or normalise a prompt), so no test copies the text.
 - `swarm/tests/core/test_peer_runner_controller.py`: the same canonical text through
   `Controller._dispatch` → the **real** `NativeClient.worker_start` (captured `--spec` argv) → the fake
   receipt; plus the Board-OFF arm (raw prompt only, no runner-side injection) and the stale-pin refusal
@@ -175,7 +175,7 @@ behaviour. The delivery path is covered in slices, and each slice stops where it
 | The real adapter encodes it into `--spec` | `test_peer_runner_controller` (`RecordingNative`) and `test_peer_runner_native` | the argv string |
 | `workerStart` persists the spec and sends it once | `composed-workers.test.ts` (real handler, mocked runtime send) | the `sendTerminalAgentPrompt` argument |
 | What `dispatch-show` returns is a preview, not a send record | `tasks-dispatch.test.ts` (`ctx_preview`, spec edit) | the mocked send boundary |
-| A preview is not an injection record; `input_accepted` is not a turn and neither is understanding | the block document's four-row table, pinned by `test_peer_worker_board_block` | documentation |
+| A preview is not an injection record; `input_accepted` is not a turn and neither is understanding | the block document's evidence table, pinned by `test_peer_worker_board_block` | documentation |
 
 **Not covered by any of them** — stated rather than implied: the real CLI's flag parsing of `--spec`
 (`orca orchestration worker-start --spec …` → the `orchestration.workerStart` RPC), the actual PTY
