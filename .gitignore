@@ -1,3 +1,7 @@
 # WorkBuddy's project data: memory, session transcripts, tool caches.
 # It is local working state, not part of the repository.
 .workbuddy-ai/
+
+# Per-Run evidence archive when it lives inside a worktree
+# (swarm/skills/swarm-orchestration/SKILL.md: <worktree>/.swarm-run/issue-<n>/).
+.swarm-run/
