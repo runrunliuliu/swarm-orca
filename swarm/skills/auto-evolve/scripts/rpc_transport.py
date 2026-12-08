@@ -6,9 +6,14 @@ This is not a remote pairing client or an authorization service.
 import json
 import os
 import socket
+import sys
 import time
 import uuid
 from pathlib import Path
+
+# A caller may forget `python3 -B`; a runtime run must never write bytecode into the skill
+# artifact it is shipped in (issue #201).
+sys.dont_write_bytecode = True
 
 MAX_FRAME = 16 * 1024 * 1024
 

@@ -14,7 +14,7 @@
 `PRIVATE_DIR` 是已批准的持久私有目录，不是公共 checkout。`params.json` 是 JSON object。
 
 ```bash
-python3 "$SKILL_DIR/scripts/rpc.py" \
+python3 -B "$SKILL_DIR/scripts/rpc.py" \
   --metadata "$METADATA_PATH" --runtime-id "$RUNTIME_ID" \
   --method github.listWorkItems --params-file "$PRIVATE_DIR/list-params.json"
 ```
@@ -119,7 +119,7 @@ python3 "$SKILL_DIR/scripts/rpc.py" \
 启动形态由 `scripts/launch_mode.py` 判定；它是只读脚本，不发 RPC、不写文件，只打印 JSON：
 
 ```bash
-python3 "$SKILL_DIR/scripts/launch_mode.py" \
+python3 -B "$SKILL_DIR/scripts/launch_mode.py" \
   --facts-file "$PRIVATE_DIR/launch-facts.json" \
   --authorization-file "$PRIVATE_DIR/launch-authorization.json"
 ```
@@ -161,13 +161,13 @@ swarm **不新增** `worktree.create` 字段：`startupAgent` 仍用已批准的
 
 ```bash
 # 不连接 runtime、不建目录、不生成 intent、不启动 Agent；只验证和显示请求
-python3 "$SKILL_DIR/scripts/rpc.py" \
+python3 -B "$SKILL_DIR/scripts/rpc.py" \
   --metadata "$METADATA_PATH" --runtime-id "$RUNTIME_ID" \
   --method worktree.create --params-file "$PRIVATE_DIR/create-params.json"
 
 # 仅在 skill 的授权、能力、去重与政策门检查完毕后
 # create 必须显式写 --timeout 600：不写就退回默认 60s，比大仓库 checkout 短得多
-python3 "$SKILL_DIR/scripts/rpc.py" \
+python3 -B "$SKILL_DIR/scripts/rpc.py" \
   --metadata "$METADATA_PATH" --runtime-id "$RUNTIME_ID" \
   --method worktree.create --params-file "$PRIVATE_DIR/create-params.json" \
   --execute --state-dir "$PRIVATE_DIR/launch-intents" --timeout 600
@@ -269,7 +269,7 @@ CLI 等价命令（`orca worktree create --issue ...`）会丢掉 `linkedWorkIte
 ```
 
 ```bash
-python3 "$SKILL_DIR/scripts/rpc.py" \
+python3 -B "$SKILL_DIR/scripts/rpc.py" \
   --metadata "$METADATA_PATH" --runtime-id "$RUNTIME_ID" \
   --method worktree.show --params-file "$PRIVATE_DIR/show-params.json"
 ```

@@ -143,11 +143,30 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def skipped(rel, excluded_prefixes):
+def runtime_byproduct(rel):
+    """True when `rel` is a run-time byproduct rather than published content.
+
+    This is the *single* rule the copy side and `inspect_artifact` share, deliberately: a path
+    skipped while copying must not be demanded back by verification, or "someone ran a script
+    inside the artifact" reads as "the artifact was edited in place" (issue #201). What is
+    ignored is the verifier's yardstick, not the artifact's byte set: nothing here enters
+    `MANIFEST.sha256`, `included` or the `buildId` inputs, which is why this is not a
+    `copyRuleVersion` bump.
+    """
     parts = rel.split("/")
     if any(part in SKIP_COMPONENTS for part in parts):
         return True
-    if parts[-1] in SKIP_NAMES or parts[-1].endswith(SKIP_SUFFIXES):
+    return parts[-1] in SKIP_NAMES or parts[-1].endswith(SKIP_SUFFIXES)
+
+
+def skipped(rel, excluded_prefixes):
+    """Copy-side rule: run-time byproducts, plus this staging rule's own excluded prefixes.
+
+    `excluded_prefixes` is per staging rule and has no counterpart on the verify side, so it
+    stays out of `runtime_byproduct`; that is why the two sides share a function rather than
+    become one.
+    """
+    if runtime_byproduct(rel):
         return True
     return any(rel == prefix or rel.startswith(prefix + "/") for prefix in excluded_prefixes)
 
@@ -603,6 +622,11 @@ def inspect_artifact(root, expected_install_dir=None):
     The identity file is not covered by the manifest, so everything it claims that can be
     recomputed is recomputed: the buildId against the manifest, the directory name against
     the buildId, and `included` against the manifest's path set.
+
+    Run-time byproducts (`runtime_byproduct`) are left out of `actual` entirely: they are not
+    required, not refused, and not part of any comparison. Nothing else is relaxed — a manifest
+    entry that is gone is still `missing`, changed bytes are still `changed`, and an extra file
+    that is not a byproduct is still `extra`.
     """
     root = Path(root).resolve()
     identity_path = root / IDENTITY
@@ -638,11 +662,19 @@ def inspect_artifact(root, expected_install_dir=None):
         raise Failure("included-mismatch: identity and manifest disagree")
     actual = []
     for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        # The run-time byproduct rule is judged first, with the same function the copy side
+        # uses. Order matters and is chosen deliberately: a path the publisher refuses to copy
+        # takes no part in the artifact's identity, so a `__pycache__` entry — including a
+        # symbolic link inside one — cannot be worth failing the whole artifact over. Every
+        # other symbolic link is still a hard refusal: that safety rule covers published bytes,
+        # and this does not narrow it.
+        if runtime_byproduct(rel):
+            continue
         if path.is_symlink():
-            raise Failure("symlink-in-artifact: %s" % path.relative_to(root).as_posix())
+            raise Failure("symlink-in-artifact: %s" % rel)
         if not path.is_file():
             continue
-        rel = path.relative_to(root).as_posix()
         if rel in (IDENTITY, MANIFEST):
             continue
         actual.append((rel, sha256_file(path)))

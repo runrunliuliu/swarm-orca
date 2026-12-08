@@ -188,12 +188,28 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
   `1`/`2` 的旧产物按**内容寻址**核对，`verify` 通过但
   报告 `identityKind: legacy-content-only`，readiness 在 `--require-pin` 下以
   `control-plane-legacy-identity` 拒绝把它们当作 pin 来源。
+  issue #201 的核对口径放宽（运行期副产物不再判 `manifest-mismatch`，见 §3.2）**不**提升本字段，保持 `7`：
+  产物的字节集合与 `buildId` 输入都没有变，变的只是核对方怎么读产物，历史产物的 `buildId` 仍逐字节复算通过；
+  这条取舍由维护者在 issue #201 确认。
 - 不持久化任何一次性的回执字段；`MANIFEST.sha256` 是文件级事实，身份文件是发布级事实。
 
 ### 3.2 `MANIFEST.sha256`
 
 逐文件摘要，格式与 `sha256sum` 兼容，路径相对产物根。任何校验方都应能仅凭产物与清单证明
 “这份产物没有被就地改过”。
+
+核对口径（`verify` 与拷贝侧共用）：
+
+- 运行期副产物由同一个判定函数识别，拷贝侧与核对侧不是两套近似规则：`__pycache__`、`*.pyc`/`*.pyo`、
+  `.pytest_cache`、`.mypy_cache`、`.ruff_cache`、`.DS_Store`（以及 `.gitignore`）既不要求出现在清单里，
+  也不因出现在产物里而被判 `manifest-mismatch`。issue #201 的现场是一次裸 `python3` 调用在
+  `code/skills/auto-evolve/scripts/` 旁写下两个 `.pyc`，于是“有人跑过一次脚本”被读成“产物被就地改过”。
+- 放宽只覆盖这一条命名规则，不是普遍容忍：清单里**声明过**的文件缺失仍报 `missing`，内容变化仍报
+  `changed`，非副产物的多余文件仍报 `extra`，`included` 与清单路径集合的比对保持严格。
+- 判定次序是显式的：先判运行期副产物，再判 `symlink-in-artifact`——被忽略的路径不参与身份，
+  `__pycache__` 里的一个链接不值得让整个产物失败；产物其余位置的符号链接仍一律拒绝。
+- 这里忽略的是**核对口径**，不是产物的字节集合：这些路径本来就不进 `MANIFEST.sha256`、`included`
+  与 `buildId` 输入，所以本次没有提升 `copyRuleVersion`（§3.1）。
 
 ## 4. 发布流程
 

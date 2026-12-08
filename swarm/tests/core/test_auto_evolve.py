@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import io
 import json
+import re
 import socket
 import sys
 import tempfile
@@ -278,6 +279,86 @@ class AutoEvolvePolicyTests(unittest.TestCase):
                 self.assertFalse(thread.is_alive())
             self.assertCountEqual(outcomes, ['sent', 'blocked'])
             send.assert_called_once()
+
+
+SKILL_DIR = SCRIPTS.parent
+
+
+class AutoEvolveBytecodeHygieneTests(unittest.TestCase):
+    """A runtime run must not leave bytes inside the skill artifact (issue #201).
+
+    `swarm/deploy/publish_control_plane.py` copies this skill without `__pycache__`, so a
+    `.pyc` written by a run is reported as an artifact change nobody made. Two guards are
+    pinned here, because either one alone can be bypassed: every documented invocation
+    passes `-B`, and each script entry disables bytecode writing before it can import a
+    sibling module, so a caller that forgets `-B` cannot write there either.
+    """
+
+    # Script entries plus the sibling modules a third party may import directly.
+    SCRIPTS_WITH_GUARD = ('rpc.py', 'launch_mode.py', 'launch_delivery.py', 'rpc_transport.py')
+
+    # One command segment: optional `VAR=value` prefixes, then the interpreter, then the
+    # rest of the segment. Prose that merely mentions the interpreter does not match.
+    COMMAND = re.compile(r'^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*python3(?=\s|$)(.*)$')
+    # A segment that starts with one of these after `python3` is being read as a command;
+    # anything else (e.g. CJK prose starting with the word python3) is not.
+    COMMAND_START = frozenset('-\'"$/.;~@*')
+
+    SIBLING_IMPORT = re.compile(
+        r'^[ \t]*(?:from[ \t]+([A-Za-z_][\w.]*)[ \t]+import\b'
+        r'|import[ \t]+([A-Za-z_][\w.]*(?:[ \t]*,[ \t]*[A-Za-z_][\w.]*)*))',
+        re.M)
+
+    @staticmethod
+    def _command_segments(line):
+        # Split shell separators and markdown inline-code delimiters out of the line so an
+        # invocation embedded in prose (`...` or `a | python3 ...`) is still inspected.
+        return [segment.strip() for segment in re.split(r'[`|;]+', line)]
+
+    def test_documented_invocations_pass_dash_b(self):
+        offenders = []
+        for document in sorted(SKILL_DIR.rglob('*.md')):
+            lines = document.read_text(encoding='utf-8').splitlines()
+            for number, line in enumerate(lines, 1):
+                for segment in self._command_segments(line):
+                    match = self.COMMAND.match(segment)
+                    if not match:
+                        continue
+                    rest = match.group(1).strip()
+                    if rest and not rest[0].isascii() and rest[0] not in self.COMMAND_START:
+                        continue
+                    if re.search(r'(?:^|\s)-B(?:\s|$)', rest):
+                        continue
+                    offenders.append('%s:%d: documented python3 invocation without -B: %s'
+                                     % (document, number, line.strip()))
+        self.assertEqual([], offenders, 'issue #201: a run must not write bytecode into the '
+                                       'artifact; documented calls need -B\n'
+                                       + '\n'.join(offenders))
+
+    def test_entries_disable_bytecode_before_sibling_imports(self):
+        siblings = {path.stem for path in SCRIPTS.glob('*.py')}
+        for name in self.SCRIPTS_WITH_GUARD:
+            with self.subTest(script=name):
+                text = (SCRIPTS / name).read_text(encoding='utf-8')
+                sys_import = re.search(r'(?m)^import sys$', text)
+                self.assertIsNotNone(sys_import, '%s: importing sys is required for the guard' % name)
+                guard = re.search(r'(?m)^sys\.dont_write_bytecode = True$', text)
+                self.assertIsNotNone(
+                    guard, '%s: set sys.dont_write_bytecode = True at module top level '
+                           '(issue #201)' % name)
+                self.assertLess(sys_import.start(), guard.start(),
+                                '%s: import sys before the guard' % name)
+                for match in self.SIBLING_IMPORT.finditer(text):
+                    from_module, plain_modules = match.group(1), match.group(2)
+                    modules = [from_module] if from_module else [
+                        item.strip() for item in plain_modules.split(',')]
+                    for module in modules:
+                        if module.split('.')[0] not in siblings - {Path(name).stem}:
+                            continue
+                        self.assertLess(
+                            guard.start(), match.start(),
+                            '%s: the sibling import of %s must come after '
+                            'sys.dont_write_bytecode = True' % (name, module))
 
 
 class AutoEvolveAgentReceiptTests(unittest.TestCase):

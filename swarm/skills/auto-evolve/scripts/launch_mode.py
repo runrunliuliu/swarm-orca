@@ -7,8 +7,13 @@ final report must quote, so two operators reading the same inputs get the same a
 """
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
+
+# A caller may forget `python3 -B`; a runtime run must never write bytecode into the skill
+# artifact it is shipped in (issue #201).
+sys.dont_write_bytecode = True
 
 MODE_SINGLE = 'single'
 MODE_SWARM = 'swarm'

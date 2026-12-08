@@ -17,6 +17,10 @@ import sys
 import time
 from pathlib import Path
 
+# A caller may forget `python3 -B`; a runtime run must never write bytecode into the skill
+# artifact it is shipped in (issue #201). This has to stay above the sibling imports.
+sys.dont_write_bytecode = True
+
 import launch_delivery
 from rpc_transport import RpcError, call
 
