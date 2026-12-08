@@ -1,0 +1,3 @@
+# WorkBuddy's project data: memory, session transcripts, tool caches.
+# It is local working state, not part of the repository.
+.workbuddy-ai/
