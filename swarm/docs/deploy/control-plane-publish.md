@@ -201,13 +201,14 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
 核对口径（`verify` 与拷贝侧共用）：
 
 - 运行期副产物由同一个判定函数识别，拷贝侧与核对侧不是两套近似规则：`__pycache__`、`*.pyc`/`*.pyo`、
-  `.pytest_cache`、`.mypy_cache`、`.ruff_cache`、`.DS_Store`（以及 `.gitignore`）既不要求出现在清单里，
-  也不因出现在产物里而被判 `manifest-mismatch`。issue #201 的现场是一次裸 `python3` 调用在
+  `.pytest_cache`、`.mypy_cache`、`.ruff_cache`、`.DS_Store` 既不要求出现在清单里，
+  也不因出现在产物里而被判 `manifest-mismatch`。版本控制元数据（`.git`、`.gitignore`）只在拷贝侧排除，
+  **不**纳入核对期忽略。issue #201 的现场是一次裸 `python3` 调用在
   `code/skills/auto-evolve/scripts/` 旁写下两个 `.pyc`，于是“有人跑过一次脚本”被读成“产物被就地改过”。
 - 放宽只覆盖这一条命名规则，不是普遍容忍：清单里**声明过**的文件缺失仍报 `missing`，内容变化仍报
-  `changed`，非副产物的多余文件仍报 `extra`，`included` 与清单路径集合的比对保持严格。
-- 判定次序是显式的：先判运行期副产物，再判 `symlink-in-artifact`——被忽略的路径不参与身份，
-  `__pycache__` 里的一个链接不值得让整个产物失败；产物其余位置的符号链接仍一律拒绝。
+  `changed`，非副产物的多余文件（包括落进产物里的 `.git` / `.gitignore`）仍报 `extra`，`included` 与清单路径集合的比对保持严格。
+- 判定次序是显式的：先判运行期副产物，再判 `symlink-in-artifact`——命中 `runtime_byproduct` 的路径不参与身份，
+  这类副产物路径下的符号链接不值得让整个产物失败；产物其余位置（含 `.git`）的符号链接仍一律拒绝。
 - 这里忽略的是**核对口径**，不是产物的字节集合：这些路径本来就不进 `MANIFEST.sha256`、`included`
   与 `buildId` 输入，所以本次没有提升 `copyRuleVersion`（§3.1）。
 

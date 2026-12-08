@@ -233,6 +233,16 @@ class ReadinessTests(Fixture):
         self.assertFalse(result["ready"])
         self.assertTrue(any(item.startswith("control-plane-invalid") for item in result["blocking"]))
 
+    def test_run_time_byproducts_inside_a_released_artifact_do_not_block(self):
+        # Issue #201 acceptance: a `.pyc` written under `__pycache__` inside an installed
+        # artifact must not flip readiness from green to `control-plane-invalid`.
+        artifact = self.artifact()
+        write(artifact / "code" / "skills" / "auto-evolve" / "scripts" / "__pycache__"
+              / "launch_delivery.cpython-311.pyc", "bytecode\n")
+        result = self.report(control_plane=str(artifact))
+        self.assertTrue(result["ready"], result["blocking"])
+        self.assertEqual(result["blocking"], [])
+
     def test_a_relocated_artifact_blocks(self):
         moved = self.temporary() / "elsewhere"
         shutil.copytree(self.artifact(), moved)

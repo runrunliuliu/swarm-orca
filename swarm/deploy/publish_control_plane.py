@@ -103,9 +103,15 @@ STANDALONE_FILE_RULES = (
 )
 
 # Path components and suffixes that never enter an artifact.
-SKIP_COMPONENTS = frozenset({".git", "__pycache__", ".pytest_cache", ".mypy_cache",
-                            ".ruff_cache", ".DS_Store"})
-SKIP_SUFFIXES = (".pyc", ".pyo")
+# Run-time byproducts are shared by the copy side and `inspect_artifact` (issue #201); VCS
+# metadata (`.git`, `.gitignore`) stays copy-side only because running code inside an installed
+# artifact never creates it, and verification must not silently ignore a `.git/` tree dropped
+# there.
+BYPRODUCT_COMPONENTS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache",
+                                  ".ruff_cache", ".DS_Store"})
+BYPRODUCT_SUFFIXES = (".pyc", ".pyo")
+SKIP_COMPONENTS = frozenset({".git"}) | BYPRODUCT_COMPONENTS
+SKIP_SUFFIXES = BYPRODUCT_SUFFIXES
 SKIP_NAMES = frozenset({".gitignore"})
 
 # Documents whose relative links are resolved against THIS artifact: everything under `code/`
@@ -148,25 +154,29 @@ def runtime_byproduct(rel):
 
     This is the *single* rule the copy side and `inspect_artifact` share, deliberately: a path
     skipped while copying must not be demanded back by verification, or "someone ran a script
-    inside the artifact" reads as "the artifact was edited in place" (issue #201). What is
+    inside the artifact" reads as "the artifact was edited in place" (issue #201). VCS metadata
+    (`.git`, `.gitignore`) stays out of this function because it is copy-side only. What is
     ignored is the verifier's yardstick, not the artifact's byte set: nothing here enters
     `MANIFEST.sha256`, `included` or the `buildId` inputs, which is why this is not a
     `copyRuleVersion` bump.
     """
     parts = rel.split("/")
-    if any(part in SKIP_COMPONENTS for part in parts):
+    if any(part in BYPRODUCT_COMPONENTS for part in parts):
         return True
-    return parts[-1] in SKIP_NAMES or parts[-1].endswith(SKIP_SUFFIXES)
+    return parts[-1].endswith(BYPRODUCT_SUFFIXES)
 
 
 def skipped(rel, excluded_prefixes):
-    """Copy-side rule: run-time byproducts, plus this staging rule's own excluded prefixes.
+    """Copy-side rule: run-time byproducts, VCS metadata, plus this staging rule's excluded prefixes.
 
-    `excluded_prefixes` is per staging rule and has no counterpart on the verify side, so it
-    stays out of `runtime_byproduct`; that is why the two sides share a function rather than
-    become one.
+    VCS metadata (`.git`, `.gitignore`) and per-rule `excluded_prefixes` have no counterpart on the
+    verify side, so they stay out of `runtime_byproduct`; that is why the two sides share a
+    function rather than become one.
     """
     if runtime_byproduct(rel):
+        return True
+    parts = rel.split("/")
+    if any(part in SKIP_COMPONENTS for part in parts) or parts[-1] in SKIP_NAMES:
         return True
     return any(rel == prefix or rel.startswith(prefix + "/") for prefix in excluded_prefixes)
 
@@ -664,11 +674,11 @@ def inspect_artifact(root, expected_install_dir=None):
     for path in sorted(root.rglob("*")):
         rel = path.relative_to(root).as_posix()
         # The run-time byproduct rule is judged first, with the same function the copy side
-        # uses. Order matters and is chosen deliberately: a path the publisher refuses to copy
-        # takes no part in the artifact's identity, so a `__pycache__` entry — including a
-        # symbolic link inside one — cannot be worth failing the whole artifact over. Every
-        # other symbolic link is still a hard refusal: that safety rule covers published bytes,
-        # and this does not narrow it.
+        # uses. Order matters and is chosen deliberately: any path matched by `runtime_byproduct`
+        # takes no part in the artifact's identity, so a byproduct entry — including a symbolic
+        # link matching that rule — cannot be worth failing the whole artifact over. Every other
+        # symbolic link (including under `.git/`) is still a hard refusal: that safety rule covers
+        # published bytes, and this does not narrow it.
         if runtime_byproduct(rel):
             continue
         if path.is_symlink():

@@ -3,8 +3,12 @@ import copy
 import importlib.util
 import io
 import json
+import os
 import re
+import shlex
+import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -294,15 +298,14 @@ class AutoEvolveBytecodeHygieneTests(unittest.TestCase):
     sibling module, so a caller that forgets `-B` cannot write there either.
     """
 
-    # Script entries plus the sibling modules a third party may import directly.
-    SCRIPTS_WITH_GUARD = ('rpc.py', 'launch_mode.py', 'launch_delivery.py', 'rpc_transport.py')
-
-    # One command segment: optional `VAR=value` prefixes, then the interpreter, then the
-    # rest of the segment. Prose that merely mentions the interpreter does not match.
-    COMMAND = re.compile(r'^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*python3(?=\s|$)(.*)$')
-    # A segment that starts with one of these after `python3` is being read as a command;
-    # anything else (e.g. CJK prose starting with the word python3) is not.
-    COMMAND_START = frozenset('-\'"$/.;~@*')
+    # One command segment: optional `env ...` wrapper and `VAR=value` prefixes, then `python3`,
+    # then the rest of the segment.
+    COMMAND = re.compile(
+        r'^(?:env(?:\s+(?:-[a-zA-Z]+(?:\s+\S+)?|[A-Za-z_][A-Za-z0-9_]*=\S*))*\s+)?'
+        r'(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*python3(?=\s|$)(.*)$')
+    # First non-space token after `python3` looks like a CLI flag or script/path argument, not
+    # prose (e.g. `python3 is required`) or bare inline `` `python3` ``.
+    ARG_TOKEN = re.compile(r'^(?:[-\'"$/.;~@*]|\S*[/\\]\S*|\S+\.py(?:\b|$))')
 
     SIBLING_IMPORT = re.compile(
         r'^[ \t]*(?:from[ \t]+([A-Za-z_][\w.]*)[ \t]+import\b'
@@ -311,35 +314,88 @@ class AutoEvolveBytecodeHygieneTests(unittest.TestCase):
 
     @staticmethod
     def _command_segments(line):
-        # Split shell separators and markdown inline-code delimiters out of the line so an
-        # invocation embedded in prose (`...` or `a | python3 ...`) is still inspected.
-        return [segment.strip() for segment in re.split(r'[`|;]+', line)]
+        # Split shell separators (`&&`, `||`, `|`, `;`) and markdown inline-code delimiters out
+        # of the line so invocations embedded in prose or compound commands are still inspected.
+        return [segment.strip() for segment in re.split(r'(?:&&|\|\||[`|;]+)', line)]
+
+    @staticmethod
+    def _has_interpreter_dash_b(rest):
+        # `-B` only disables bytecode when passed as an interpreter option before the script
+        # path, `-m`, `-c`, or `--`.
+        try:
+            tokens = shlex.split(rest)
+        except ValueError:
+            tokens = rest.split()
+        index = 0
+        while index < len(tokens):
+            token = tokens[index]
+            if token == '--' or not token.startswith('-') or token == '-':
+                return False
+            if token in ('-c', '-m'):
+                return False
+            if token in ('-W', '-X', '--check-hash-based-pycs'):
+                index += 2
+                continue
+            if not token.startswith('--'):
+                flags = token[1:]
+                stop = min([pos for pos in (flags.find('c'), flags.find('m')) if pos != -1]
+                           or [len(flags)])
+                if 'B' in flags[:stop]:
+                    return True
+                if stop < len(flags):
+                    return False
+            index += 1
+        return False
+
+    def _line_offenders(self, document, lines):
+        offenders = []
+        for number, line in enumerate(lines, 1):
+            for segment in self._command_segments(line):
+                match = self.COMMAND.match(segment)
+                if not match:
+                    continue
+                rest = match.group(1).strip()
+                if not rest or not self.ARG_TOKEN.match(rest):
+                    continue
+                if self._has_interpreter_dash_b(rest):
+                    continue
+                offenders.append('%s:%d: documented python3 invocation without -B: %s'
+                                 % (document, number, line.strip()))
+        return offenders
+
+    def test_invocation_scanner_catches_bypasses_and_ignores_prose(self):
+        self.assertEqual([], self._line_offenders('doc.md', [
+            'Use `python3` or `python3 is required` in prose.',
+            'python3 -B "$SKILL_DIR/scripts/rpc.py" --help',
+            'PYTHONPATH=.:tests python3 -B -m unittest core.test_auto_evolve',
+            'env -u FOO python3 -uB scripts/rpc.py',
+        ]))
+        for bad in (
+            'python3 "$SKILL_DIR/scripts/rpc.py" --arg -B',
+            'cd "$SKILL_DIR" && python3 scripts/rpc.py',
+            'env -u FOO python3 scripts/rpc.py',
+            'python3 -m unittest -B',
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(1, len(self._line_offenders('doc.md', [bad])))
 
     def test_documented_invocations_pass_dash_b(self):
         offenders = []
         for document in sorted(SKILL_DIR.rglob('*.md')):
             lines = document.read_text(encoding='utf-8').splitlines()
-            for number, line in enumerate(lines, 1):
-                for segment in self._command_segments(line):
-                    match = self.COMMAND.match(segment)
-                    if not match:
-                        continue
-                    rest = match.group(1).strip()
-                    if rest and not rest[0].isascii() and rest[0] not in self.COMMAND_START:
-                        continue
-                    if re.search(r'(?:^|\s)-B(?:\s|$)', rest):
-                        continue
-                    offenders.append('%s:%d: documented python3 invocation without -B: %s'
-                                     % (document, number, line.strip()))
+            offenders.extend(self._line_offenders(document, lines))
         self.assertEqual([], offenders, 'issue #201: a run must not write bytecode into the '
                                        'artifact; documented calls need -B\n'
                                        + '\n'.join(offenders))
 
     def test_entries_disable_bytecode_before_sibling_imports(self):
-        siblings = {path.stem for path in SCRIPTS.glob('*.py')}
-        for name in self.SCRIPTS_WITH_GUARD:
+        script_paths = sorted(SCRIPTS.glob('*.py'))
+        self.assertTrue(script_paths, 'expected scripts under %s' % SCRIPTS)
+        siblings = {path.stem for path in script_paths}
+        for path in script_paths:
+            name = path.name
             with self.subTest(script=name):
-                text = (SCRIPTS / name).read_text(encoding='utf-8')
+                text = path.read_text(encoding='utf-8')
                 sys_import = re.search(r'(?m)^import sys$', text)
                 self.assertIsNotNone(sys_import, '%s: importing sys is required for the guard' % name)
                 guard = re.search(r'(?m)^sys\.dont_write_bytecode = True$', text)
@@ -353,12 +409,28 @@ class AutoEvolveBytecodeHygieneTests(unittest.TestCase):
                     modules = [from_module] if from_module else [
                         item.strip() for item in plain_modules.split(',')]
                     for module in modules:
-                        if module.split('.')[0] not in siblings - {Path(name).stem}:
+                        if module.split('.')[0] not in siblings - {path.stem}:
                             continue
                         self.assertLess(
                             guard.start(), match.start(),
                             '%s: the sibling import of %s must come after '
                             'sys.dont_write_bytecode = True' % (name, module))
+
+    def test_scripts_write_no_bytecode_when_invoked_without_dash_b(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copied = Path(tmp) / 'scripts'
+            shutil.copytree(SCRIPTS, copied, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+            env = {k: v for k, v in os.environ.items() if k != 'PYTHONDONTWRITEBYTECODE'}
+            for entry in ('rpc.py', 'launch_mode.py'):
+                with self.subTest(entry=entry):
+                    finished = subprocess.run(
+                        [sys.executable, str(copied / entry), '--help'],
+                        capture_output=True, text=True, check=False, env=env)
+                    self.assertEqual(finished.returncode, 0, finished.stderr)
+            byproducts = sorted(p.relative_to(copied).as_posix()
+                                for p in list(copied.rglob('__pycache__'))
+                                + list(copied.rglob('*.pyc')))
+            self.assertEqual([], byproducts)
 
 
 class AutoEvolveAgentReceiptTests(unittest.TestCase):

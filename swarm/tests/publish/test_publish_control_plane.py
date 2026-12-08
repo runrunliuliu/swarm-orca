@@ -89,14 +89,21 @@ class PlanTests(Fixture):
             self.plan_report(self.source(stubs=False))
 
     def test_the_byproduct_rule_is_shared_by_the_copy_side_and_the_verifier(self):
-        # One function, two callers: everything the publisher refuses to copy is also what
-        # verification must not demand back. Keeping this list explicit is the regression guard
-        # for issue #201 — a new skip rule must be added here, not in one side only.
+        # One function, two callers: every run-time byproduct the publisher refuses to copy is
+        # also what verification must not demand back. Keeping this list explicit is the
+        # regression guard for issue #201 — a new byproduct rule must be added here, not in one
+        # side only.
         for relative in ("code/skills/auto-evolve/scripts/__pycache__/x.cpython-311.pyc",
                          "code/x.pyc", "code/x.pyo", "code/.pytest_cache/CACHEDIR.TAG",
                          "code/.mypy_cache/3.11/thing.json", "code/.ruff_cache/entry",
-                         "code/.DS_Store", "code/.gitignore", "code/__pycache__/y.pyc"):
+                         "code/.DS_Store", "code/__pycache__/y.pyc"):
             self.assertTrue(publisher.runtime_byproduct(relative), relative)
+            self.assertTrue(publisher.skipped(relative, ()), relative)
+        # VCS metadata stays copy-side only: running code inside an installed artifact never
+        # creates `.git` or `.gitignore`, so verification must not silently ignore them.
+        for relative in ("code/.git/HEAD", ".git/config", "code/.gitignore"):
+            self.assertTrue(publisher.skipped(relative, ()), relative)
+            self.assertFalse(publisher.runtime_byproduct(relative), relative)
         for relative in ("code/coordinator_launch.py", "code/extra.txt",
                          "private/trials/trial.md", "README.md"):
             self.assertFalse(publisher.runtime_byproduct(relative), relative)
@@ -601,6 +608,23 @@ class VerifyTests(Fixture):
         code, output = self.verify_output()
         self.assertEqual(code, publisher.EXIT_PRECONDITION)
         self.assertIn("missing=[] extra=['code/extra.txt'] changed=[]", output)
+
+    def test_vcs_metadata_dropped_into_an_artifact_is_still_refused(self):
+        # `.git` and `.gitignore` are copy-side exclusions, not run-time byproducts.
+        write(self.artifact / "code" / ".git" / "HEAD", "ref: refs/heads/main\n")
+        write(self.artifact / "code" / ".gitignore", "*.pyc\n")
+        code, output = self.verify_output()
+        self.assertEqual(code, publisher.EXIT_PRECONDITION)
+        self.assertIn("manifest-mismatch: missing=[] extra=['code/.git/HEAD', 'code/.gitignore']",
+                      output)
+
+    def test_a_symbolic_link_inside_dot_git_is_still_refused(self):
+        link = self.artifact / "code" / ".git" / "linked"
+        link.parent.mkdir(parents=True)
+        link.symlink_to("/etc/hostname")
+        code, output = self.verify_output()
+        self.assertEqual(code, publisher.EXIT_PRECONDITION)
+        self.assertIn("symlink-in-artifact: code/.git/linked", output)
 
     def test_verify_rejects_a_renamed_artifact_directory(self):
         renamed = self.artifacts / "renamed"
