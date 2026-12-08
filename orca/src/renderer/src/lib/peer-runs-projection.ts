@@ -234,6 +234,60 @@ export function formatObservedAtClock(value: string | null | undefined): string 
   return `${new Date(parsed).toISOString().slice(11, 19)}Z`
 }
 
+/**
+ * Row-sized stamp for a rail item: `MM-DD HH:mm`, in the same UTC frame the full value uses.
+ *
+ * Truncating a display value is fine — the caller keeps the untruncated instant as the element's
+ * `title`, and the detail pane still shows the full one. An unparsable value is shown as reported
+ * rather than replaced with a fabricated time.
+ */
+export function formatShortStamp(value: string | null | undefined): string {
+  if (!value) {
+    return '—'
+  }
+  const parsed = Date.parse(value)
+  if (!Number.isFinite(parsed)) {
+    return value
+  }
+  const iso = new Date(parsed).toISOString()
+  return `${iso.slice(5, 10)} ${iso.slice(11, 16)}`
+}
+
+/** `HH:mm:ss` for the activity tail; the full ISO instant stays in the row title. */
+export function formatClockSeconds(value: string | null | undefined): string {
+  if (!value) {
+    return '—'
+  }
+  const parsed = Date.parse(value)
+  if (!Number.isFinite(parsed)) {
+    return value
+  }
+  return new Date(parsed).toISOString().slice(11, 19)
+}
+
+/** The calendar day of a host-reported instant, used only to separate activity rows by day. */
+export function formatActivityDay(value: string | null | undefined): string {
+  if (!value) {
+    return '—'
+  }
+  const parsed = Date.parse(value)
+  if (!Number.isFinite(parsed)) {
+    return value
+  }
+  return new Date(parsed).toISOString().slice(0, 10)
+}
+
+/**
+ * A launch/Run id shortened for a rail row, keeping the tail (the part that differs run to run).
+ * Only a display value: the full id stays in the row's `title` and in the detail pane.
+ */
+export function compactTraceId(value: string, limit = 18): string {
+  if (value.length <= limit) {
+    return value
+  }
+  return `…${value.slice(-(limit - 1))}`
+}
+
 /** Display helper: never re-derives a timestamp, only formats the one the host reported. */
 export function formatObservedAt(value: string | null | undefined): string {
   if (!value) {

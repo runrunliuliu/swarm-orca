@@ -7,8 +7,7 @@
  * it is a real OS process in its own process group, which is what the supervision contract is about.
  * Deterministic refusal coverage lives in `peer-methods.test.ts`.
  *
- * Linux only: the identity check reads `/proc/<pid>/stat`, and a host without procfs reports
- * `unknown` rather than pretending to know.
+ * The native process-group tests run on Linux and macOS.
  */
 import {
   accessSync,
@@ -37,7 +36,7 @@ import type {
 import { peerTrialPlanSha256 } from '../../../../../../shared/peer-trial-plan-hash'
 import { peerPlanFixture, sha256Text } from './peer-bridge.test-fixture'
 
-const linuxIt = it.skipIf(process.platform !== 'linux')
+const processGroupIt = it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')
 
 /** The real Runner entry, for the case that must prove the refusal crosses the language boundary. */
 const REPO_ROOT = fileURLToPath(new URL('../../../../../../../../', import.meta.url))
@@ -186,7 +185,7 @@ async function waitFor<T>(
 }
 
 describe('supervised peer trial launch (native)', () => {
-  linuxIt(
+  processGroupIt(
     'starts, observes, stops and reconciles one launch',
     async () => {
       const h = harness()
@@ -259,7 +258,7 @@ describe('supervised peer trial launch (native)', () => {
     30_000
   )
 
-  linuxIt(
+  processGroupIt(
     'keeps the refusal a failing scheduler printed on stdout',
     async () => {
       const h = harness(REFUSAL_SCRIPT)
@@ -351,7 +350,7 @@ describe('supervised peer trial launch (native)', () => {
     30_000
   )
 
-  linuxIt(
+  processGroupIt(
     'refuses a stop for a launch whose scheduler already exited',
     async () => {
       const h = harness()

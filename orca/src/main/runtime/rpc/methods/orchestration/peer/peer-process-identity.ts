@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { getAppEnvironment, hasAppEnvironment } from '../../../../../../shared/app-environment'
 import {
+  runProcessSync,
   spawnProcess,
   type ProcessSpec,
   type SpawnedProcess
@@ -21,7 +22,7 @@ export type PeerProcessObservation =
 
 export type PeerSupervisorSeams = {
   spawn: (spec: ProcessSpec) => SpawnedProcess
-  readProcessIdentity: (pid: number) => PeerProcessObservation
+  readProcessIdentity: (pid: number, expectedLaunchId?: string) => PeerProcessObservation
   signalProcessGroup: (pid: number, signal: NodeJS.Signals) => 'sent' | 'gone' | 'failed'
   now: () => Date
   /**
@@ -33,9 +34,8 @@ export type PeerSupervisorSeams = {
 }
 
 /**
- * `/proc/<pid>/stat`, because it is the only interface that carries the process start time and the
- * process group without trusting a name. The `comm` field may contain spaces and parentheses, so
- * every field is read after its closing parenthesis.
+ * Linux exposes kernel start ticks and the process group in `/proc/<pid>/stat`.
+ * The `comm` field may contain spaces and parentheses.
  */
 export function readProcIdentity(pid: number, procRoot = '/proc'): PeerProcessObservation {
   if (!Number.isSafeInteger(pid) || pid <= 0) {
@@ -51,8 +51,6 @@ export function readProcIdentity(pid: number, procRoot = '/proc'): PeerProcessOb
     return { state: 'unreadable' }
   }
   const close = stat.lastIndexOf(')')
-  // Why: on a host with no procfs (macOS) the read succeeds only for an unrelated path; a line
-  // without the field layout is not evidence about a process.
   if (close === -1) {
     return { state: 'unreadable' }
   }
@@ -69,10 +67,59 @@ export function readProcIdentity(pid: number, procRoot = '/proc'): PeerProcessOb
   return { state: 'present', identity: { state, processGroup, startTicks } }
 }
 
+function readDarwinIdentity(pid: number, expectedLaunchId?: string): PeerProcessObservation {
+  if (!Number.isSafeInteger(pid) || pid <= 0) {
+    return { state: 'absent' }
+  }
+  try {
+    const result = runProcessSync({
+      program: '/bin/ps',
+      args: ['-ww', '-p', String(pid), '-o', 'pgid=', '-o', 'stat=', '-o', 'lstart=', '-o', 'command='],
+      env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+      timeoutMs: 1_000
+    })
+    if (result.code === 0) {
+      const row = /^\s*(\d+)\s+(\S+)\s+(.{24})\s+(.+)$/.exec(result.stdout.trim())
+      if (!row) {
+        return { state: 'unreadable' }
+      }
+      const [, group, status, startedAt, command] = row
+      const state = status.charAt(0)
+      const processGroup = Number(group)
+      if (state === 'Z') {
+        return { state: 'present', identity: { state, processGroup, startTicks: null } }
+      }
+      // ps rounds start times to seconds, so also require the unique launch ID passed to the scheduler.
+      const launchId = /(?:^|\s)--launch-id\s+(\S+)(?=\s|$)/.exec(command)?.[1]
+      if (!launchId || (expectedLaunchId !== undefined && launchId !== expectedLaunchId)) {
+        return { state: 'unreadable' }
+      }
+      return {
+        state: 'present',
+        identity: { state, processGroup, startTicks: `darwin:${startedAt}:${launchId}` }
+      }
+    }
+    // A failed ps lookup alone does not prove exit.
+    process.kill(pid, 0)
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ESRCH') {
+      return { state: 'absent' }
+    }
+  }
+  return { state: 'unreadable' }
+}
+
 export const defaultPeerSupervisorSeams: PeerSupervisorSeams = {
   spawn: spawnProcess,
-  readProcessIdentity: (pid) =>
-    process.platform === 'linux' ? readProcIdentity(pid) : { state: 'unreadable' },
+  readProcessIdentity: (pid, expectedLaunchId) => {
+    if (process.platform === 'linux') {
+      return readProcIdentity(pid)
+    }
+    if (process.platform === 'darwin') {
+      return readDarwinIdentity(pid, expectedLaunchId)
+    }
+    return { state: 'unreadable' }
+  },
   signalProcessGroup: (pid, signal) => {
     try {
       process.kill(-pid, signal)

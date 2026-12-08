@@ -626,4 +626,160 @@ describe('RunsPageView', () => {
     })
     expect(done).not.toHaveBeenCalled()
   })
+  it('keeps the open trial when a refresh lists a newer launch first', async () => {
+    // Newest-first is the list's order, not a statement that the operator changed subject: an
+    // auto-selected trial must not be replaced under a reading operator when another launch is
+    // recorded. Reading the trial in the detail pane is what pins it.
+    const newer = hostSummary({
+      launchId: 'launch-new',
+      trialId: 'trial-new',
+      createdAt: '2026-02-01T00:00:00Z'
+    })
+    let listCalls = 0
+    const container = await renderPage(
+      deps({
+        callPeerList: async () => {
+          listCalls += 1
+          return {
+            schemaVersion: 1,
+            launches: listCalls === 1 ? [] : [newer],
+            nextCursor: null
+          }
+        }
+      })
+    )
+    expect(container.querySelector('[data-peer-trial-selected="launch-1"]')).not.toBeNull()
+
+    const refresh = container.querySelector('[data-runs-trials-refresh]') as HTMLButtonElement
+    await act(async () => {
+      refresh.click()
+    })
+    // The newer launch is listed, and the open detail is still the trial the operator was reading.
+    expect(container.querySelector('[data-peer-trial-entry="launch-new"]')).not.toBeNull()
+    expect(container.querySelector('[data-peer-trial-selected="launch-1"]')).not.toBeNull()
+  })
+
+  it('switches the rail between Peer Trials and Runs without mapping one selection onto the other', async () => {
+    const container = await renderPage(deps())
+    // The trial authority is the default view; both lists stay mounted so neither remounts on a
+    // tab switch and each keeps its own refresh, filter and pagination state.
+    expect(
+      container.querySelector('[data-runs-rail-tab="trials"]')?.getAttribute('aria-selected')
+    ).toBe('true')
+    expect(container.querySelector('[data-peer-trial-panel="launch-1"]')).not.toBeNull()
+
+    const runRow = container.querySelector('[data-runs-run="run-1"]') as HTMLButtonElement
+    await act(async () => {
+      runRow.click()
+    })
+    expect(
+      container.querySelector('[data-runs-rail-tab="runs"]')?.getAttribute('aria-selected')
+    ).toBe('true')
+    expect(container.querySelector('[data-runs-detail="run-1"]')).not.toBeNull()
+    expect(container.querySelector('[data-peer-trial-panel]')).toBeNull()
+
+    const trialsTab = container.querySelector('[data-runs-rail-tab="trials"]') as HTMLButtonElement
+    await act(async () => {
+      trialsTab.focus()
+    })
+    expect(container.querySelector('[data-peer-trial-panel="launch-1"]')).not.toBeNull()
+    expect(container.querySelector('[data-runs-detail]')).toBeNull()
+
+    // Each tab remembers its own subject: returning to Runs restores the Run, never a trial.
+    const runsTab = container.querySelector('[data-runs-rail-tab="runs"]') as HTMLButtonElement
+    await act(async () => {
+      runsTab.focus()
+    })
+    expect(container.querySelector('[data-runs-detail="run-1"]')).not.toBeNull()
+  })
+
+  it('opens the selected detail above the fold on a narrow pane and returns to the list', async () => {
+    const container = await renderPage(deps())
+    const aside = container.querySelector('aside') as HTMLElement
+    const detail = container.querySelector('[data-runs-detail-pane]') as HTMLElement
+    // Narrow master-detail starts on the list; the detail pane is not shown yet.
+    expect(detail.className).toContain('hidden')
+
+    const row = container.querySelector('[data-peer-trial-entry="launch-1"]') as HTMLButtonElement
+    await act(async () => {
+      row.click()
+    })
+    expect(aside.className).toContain('hidden')
+    expect(detail.className).not.toContain('hidden')
+    // Each pane scrolls itself, so the list keeps its position while the detail is shown.
+    expect(aside.className).toContain('overflow-y-auto')
+    expect(detail.className).toContain('overflow-y-auto')
+
+    const back = container.querySelector('[data-runs-back]') as HTMLButtonElement
+    expect(back.textContent).toContain('Back to Peer Trials')
+    await act(async () => {
+      back.click()
+    })
+    expect(aside.className).not.toContain('hidden')
+    expect(detail.className).toContain('hidden')
+  })
+
+  it('opens the trial Board for only the Run ids the projection reported', async () => {
+    const inspected: string[] = []
+    const container = await renderPage(
+      deps({
+        callBoardInspect: async (args) => {
+          inspected.push(args.run)
+          return {
+            counts: {
+              postCount: 0,
+              bodyBytesTotal: 0,
+              accessCount: 0,
+              accessBytesTotal: 0,
+              revision: 1,
+              closedAt: null
+            },
+            page: { posts: [], nextSince: 0, hasMore: false, highWater: 0 }
+          }
+        }
+      })
+    )
+    const boardTab = container.querySelector(
+      '[data-peer-trial-tab="board"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      // Radix activates on focus (automatic activation) — this is the keyboard path.
+      boardTab.focus()
+    })
+    expect(container.querySelector('[data-peer-trial-board-run="run-1"]')).toBeNull()
+    expect(container.querySelector('[data-run-board-panel="run-1"]')).not.toBeNull()
+    expect(inspected).toEqual(['run-1'])
+  })
+
+  it('does not guess a Run for a trial whose members report none', async () => {
+    const inspected: string[] = []
+    const base = status()
+    const container = await renderPage(
+      deps({
+        callPeerStatus: async () =>
+          status({
+            overview: {
+              ...base.overview!,
+              members: (base.overview?.members ?? []).map((member) => ({
+                ...member,
+                runId: null
+              }))
+            }
+          }),
+        callBoardInspect: async (args) => {
+          inspected.push(args.run)
+          throw new Error('nothing to inspect')
+        }
+      })
+    )
+    const boardTab = container.querySelector(
+      '[data-peer-trial-tab="board"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      boardTab.focus()
+    })
+    expect(container.querySelector('[data-peer-trial-board-empty]')).not.toBeNull()
+    expect(container.querySelector('[data-run-board-panel]')).toBeNull()
+    expect(inspected).toEqual([])
+  })
 })

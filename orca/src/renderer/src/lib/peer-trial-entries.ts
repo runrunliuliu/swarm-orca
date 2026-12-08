@@ -21,6 +21,11 @@ export type PeerTrialEntry = {
   worktrees: number
   workerLimit: number
   boardEnabled: boolean
+  /**
+   * The launch record's own state, when an authority reported one. The local receipt does not carry
+   * it, and it is not live trial state — `peerStatus` remains the only live projection.
+   */
+  recordedState: string | null
   evaluator: string | null
   /** The launch record's time; live facts still come from `peerStatus`. */
   recordedAt: string
@@ -40,6 +45,7 @@ export function entryFromSummary(summary: PeerTrialSummary): PeerTrialEntry {
     worktrees: summary.counts.worktrees,
     workerLimit: summary.counts.workerLimit,
     boardEnabled: summary.boardEnabled,
+    recordedState: summary.state,
     evaluator: summary.evaluator,
     recordedAt: summary.createdAt,
     workingDir: null,
@@ -58,6 +64,8 @@ export function entryFromReceipt(receipt: PeerLaunchReceiptRecord): PeerTrialEnt
     worktrees: receipt.worktrees,
     workerLimit: receipt.workerLimit,
     boardEnabled: receipt.boardEnabled,
+    // The receipt only knows what this device asked for; it says nothing about launch state.
+    recordedState: null,
     evaluator: receipt.evaluator,
     recordedAt: receipt.acceptedAt,
     workingDir: receipt.workingDir,
@@ -87,7 +95,13 @@ export function mergePeerTrialEntries(
     }
   }
   for (const receipt of receipts) {
-    byLaunchId.set(receipt.launchId, entryFromReceipt(receipt))
+    const hostEntry = byLaunchId.get(receipt.launchId)
+    byLaunchId.set(receipt.launchId, {
+      ...entryFromReceipt(receipt),
+      // The receipt wins the directories it knows, but it must not erase a state the host reported:
+      // replacing it would turn a known recorded state back into "unknown".
+      recordedState: hostEntry?.recordedState ?? null
+    })
   }
   return [...byLaunchId.values()].sort(
     (left, right) =>

@@ -7,6 +7,7 @@ import {
   plannedCount,
   type PeerTrialTone
 } from '@/lib/peer-runs-projection'
+import { InfoHint } from './InfoHint'
 import { translate } from '@/i18n/i18n'
 
 /**
@@ -18,8 +19,10 @@ import { translate } from '@/i18n/i18n'
  * `peerStop`, which only *accepts*: the label stays `stop requested` until `peerStatus` reports
  * quiescence, and a missing journal is `unknown`, never `stopped`.
  *
- * Since D7 the projection is polled once by the page and handed to this header *and* the Overview, so
- * the two panels cannot disagree about the same trial.
+ * The header keeps only live state and the plan's counts. The identifiers, host paths and the
+ * scheduler/journal/evaluator observations are diagnostics: they live in the collapsed
+ * `Details & diagnostics` disclosure, and the static note about what `Stop trial` does is a tooltip
+ * on the control (#204, design §2.2).
  */
 
 export type PeerTrialStopCall = (
@@ -57,6 +60,7 @@ export function PeerTrialPanel({
   const headline = status ? peerTrialHeadline(status) : null
   const toneClass = headline ? TONE_CLASS[headline.tone] : TONE_CLASS.unknown
   const counts = status?.counts ?? null
+  const unknown = translate('components.runs.trial.unknownValue', 'unknown')
 
   const submitStop = React.useCallback(async () => {
     if (stopping) {
@@ -83,35 +87,55 @@ export function PeerTrialPanel({
     }
   }, [callStop, reload, reason, receipt.launchId, stopping])
 
+  // Label over value, so the numbers scan as a column block instead of stretching across the pane
+  // with dead space between each label and its figure.
+  const countText = (key: keyof NonNullable<PeerTrialStatusResult['counts']>): string => {
+    const value = plannedCount(counts, key)
+    return value === null ? unknown : String(value)
+  }
+  const cells: [string, string][] = [
+    [translate('components.runs.trial.peers', 'Peers'), countText('peers')],
+    [translate('components.runs.trial.runs', 'Runs'), countText('runs')],
+    [translate('components.runs.trial.worktrees', 'Worktrees'), countText('worktrees')],
+    [translate('components.runs.trial.workers', 'Workers'), `≤ ${countText('workerLimit')}`],
+    [translate('components.runs.trial.controllers', 'Controllers'), countText('controllerCapacity')],
+    [
+      translate('components.runs.trial.controllerLimit', 'Controller limit'),
+      countText('controllerLimit')
+    ]
+  ]
+
   return (
     <section
       className={`space-y-2 rounded-md border px-3 py-2 ${toneClass}`}
       data-peer-trial-panel={receipt.launchId}
       data-peer-trial-tone={headline?.tone ?? 'unknown'}
     >
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="text-[13px] font-semibold">
           {headline
             ? headline.label
             : translate('components.runs.trial.unknown', 'Trial state unknown')}
         </span>
-        <span className="text-[12px]">{receipt.trialId}</span>
+        <span className="min-w-0 truncate text-[12px]">{receipt.trialId}</span>
         <span
-          className="text-[11.5px] opacity-80"
+          className="shrink-0 rounded border border-border/60 px-1 text-[10.5px]"
           title={translate(
             'components.runs.trial.boardConfiguration',
             'Recorded launch configuration, not current Board access.'
           )}
         >
           {receipt.boardEnabled
-            ? translate('components.runs.trial.boardOn', 'Board configured ON')
-            : translate('components.runs.trial.boardOff', 'Board configured OFF')}
+            ? translate('components.runs.trial.boardOn', 'Board ON')
+            : translate('components.runs.trial.boardOff', 'Board OFF')}
         </span>
-        <span className="ml-auto text-[11px] opacity-80">
-          {translate('components.runs.trial.launchId', 'launch {{value0}}', {
-            value0: receipt.launchId
-          })}
-        </span>
+        <InfoHint
+          label={translate('components.runs.trial.boardConfigurationAbout', 'About the Board badge')}
+          text={translate(
+            'components.runs.trial.boardConfiguration',
+            'Recorded launch configuration, not current Board access.'
+          )}
+        />
       </div>
 
       <p className="text-[12px] text-foreground/80" data-peer-trial-detail="">
@@ -128,80 +152,96 @@ export function PeerTrialPanel({
         </p>
       ) : null}
 
-      {/* The counts grid wraps against the panel's own width, not the viewport's: this header is
-          drawn in the Runs detail pane, which is routinely narrower than `md`. */}
+      {/* The tiles wrap against the panel's own width, not the viewport's: this header is drawn in
+          the Runs detail pane, which is routinely narrower than `md`. */}
       <div className="@container/peer-counts min-w-0">
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11.5px] @[32rem]/peer-counts:grid-cols-4">
-          {[
-            [translate('components.runs.trial.peers', 'Peers'), plannedCount(counts, 'peers')],
-            [translate('components.runs.trial.runs', 'Runs'), plannedCount(counts, 'runs')],
-            [
-              translate('components.runs.trial.worktrees', 'Worktrees'),
-              plannedCount(counts, 'worktrees')
-            ],
-            [
-              translate('components.runs.trial.workerLimit', 'Workers ≤'),
-              plannedCount(counts, 'workerLimit')
-            ],
-            [
-              translate('components.runs.trial.controllers', 'Controllers'),
-              plannedCount(counts, 'controllerCapacity')
-            ],
-            [
-              translate('components.runs.trial.controllerLimit', 'Controller limit'),
-              plannedCount(counts, 'controllerLimit')
-            ]
-          ].map(([label, value]) => (
-            <div key={String(label)} className="flex min-w-0 items-baseline justify-between gap-2">
-              <dt className="min-w-0 opacity-75">{label}</dt>
-              <dd className="shrink-0 tabular-nums">
-                {value === null ? translate('components.runs.trial.unknownValue', 'unknown') : value}
-              </dd>
+        <dl
+          className="grid grid-cols-3 gap-1.5 @[34rem]/peer-counts:grid-cols-6"
+          data-peer-trial-counts=""
+        >
+          {cells.map(([label, value]) => (
+            <div
+              key={label}
+              className="min-w-0 rounded-md border border-border/50 bg-background/40 px-1.5 py-1"
+            >
+              <dt className="truncate text-[10px] uppercase tracking-wide opacity-70">{label}</dt>
+              <dd className="text-[12px] tabular-nums">{value}</dd>
             </div>
           ))}
         </dl>
       </div>
 
-      <div className="flex flex-wrap items-baseline gap-x-3 text-[11px] opacity-80">
-        <span>
-          {translate('components.runs.trial.scheduler', 'scheduler {{value0}}', {
-            value0: status?.projection.scheduler.state ?? 'unknown'
-          })}{' '}
-          · {formatObservedAt(status?.projection.scheduler.observedAt)}
-        </span>
-        <span>
-          {translate('components.runs.trial.journal', 'journal {{value0}}', {
-            value0: status?.projection.trial.source ?? 'unknown'
-          })}{' '}
-          · {formatObservedAt(status?.projection.trial.observedAt)}
-        </span>
-        <span>
-          {translate('components.runs.trial.evaluator', 'evaluator {{value0}}', {
-            value0:
-              receipt.evaluator ?? translate('components.runs.trial.noEvaluator', 'none configured')
-          })}
-        </span>
-        <span className="truncate" title={receipt.workingDir ?? undefined}>
-          {receipt.workingDir
-            ? translate('components.runs.trial.workingDir', 'working {{value0}}', {
-                value0: receipt.workingDir
-              })
-            : translate(
-                'components.runs.trial.workingDirHostList',
-                'working directory not reported by a host listing'
-              )}
-        </span>
-        <span className="truncate" title={receipt.archiveDir ?? undefined}>
-          {receipt.archiveDir
-            ? translate('components.runs.trial.archiveDir', 'archive {{value0}}', {
-                value0: receipt.archiveDir
-              })
-            : translate(
-                'components.runs.trial.archiveDirHostList',
-                'archive directory not reported by a host listing'
-              )}
-        </span>
-      </div>
+      <details
+        className="rounded-md border border-border/50 bg-background/40 px-2 py-1 text-[11px]"
+        data-peer-trial-details=""
+      >
+        <summary className="cursor-pointer select-none opacity-80">
+          {translate('components.runs.trial.details', 'Details & diagnostics')}
+        </summary>
+        <dl className="mt-1 grid gap-x-4 gap-y-0.5 @[34rem]/peer-counts:grid-cols-2">
+          <div className="flex min-w-0 gap-1">
+            <dt className="shrink-0 opacity-70">
+              {translate('components.runs.trial.launchLabel', 'launch')}
+            </dt>
+            <dd className="min-w-0 break-all font-mono">{receipt.launchId}</dd>
+          </div>
+          <div className="flex min-w-0 gap-1">
+            <dt className="shrink-0 opacity-70">
+              {translate('components.runs.trial.planShaLabel', 'plan')}
+            </dt>
+            <dd className="min-w-0 break-all font-mono">{receipt.planSha256}</dd>
+          </div>
+          <div className="min-w-0">
+            <dd className="break-words">
+              {translate('components.runs.trial.scheduler', 'scheduler {{value0}}', {
+                value0: status?.projection.scheduler.state ?? 'unknown'
+              })}{' '}
+              · {formatObservedAt(status?.projection.scheduler.observedAt)}
+            </dd>
+          </div>
+          <div className="min-w-0">
+            <dd className="break-words">
+              {translate('components.runs.trial.journal', 'journal {{value0}}', {
+                value0: status?.projection.trial.source ?? 'unknown'
+              })}{' '}
+              · {formatObservedAt(status?.projection.trial.observedAt)}
+            </dd>
+          </div>
+          <div className="min-w-0">
+            <dd className="break-words">
+              {translate('components.runs.trial.evaluator', 'evaluator {{value0}}', {
+                value0:
+                  receipt.evaluator ??
+                  translate('components.runs.trial.noEvaluator', 'none configured')
+              })}
+            </dd>
+          </div>
+          <div className="min-w-0">
+            <dd className="break-words" title={receipt.workingDir ?? undefined}>
+              {receipt.workingDir
+                ? translate('components.runs.trial.workingDir', 'working {{value0}}', {
+                    value0: receipt.workingDir
+                  })
+                : translate(
+                    'components.runs.trial.workingDirHostList',
+                    'working directory not reported by a host listing'
+                  )}
+            </dd>
+          </div>
+          <div className="min-w-0">
+            <dd className="break-words" title={receipt.archiveDir ?? undefined}>
+              {receipt.archiveDir
+                ? translate('components.runs.trial.archiveDir', 'archive {{value0}}', {
+                    value0: receipt.archiveDir
+                  })
+                : translate(
+                    'components.runs.trial.archiveDirHostList',
+                    'archive directory not reported by a host listing'
+                  )}
+            </dd>
+          </div>
+        </dl>
+      </details>
 
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {!asking ? (
@@ -249,12 +289,13 @@ export function PeerTrialPanel({
             </button>
           </>
         )}
-        <span className="text-[11px] opacity-80">
-          {translate(
+        <InfoHint
+          label={translate('components.runs.trial.stopAbout', 'About stopping this trial')}
+          text={translate(
             'components.runs.trial.stopScope',
             'This stops the trial through its supervised scheduler. It never impersonates the Run owner.'
           )}
-        </span>
+        />
       </div>
       {stopMessage ? (
         <p className="text-[12px]" data-peer-trial-stop-message="">

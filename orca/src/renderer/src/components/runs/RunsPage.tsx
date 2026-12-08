@@ -1,39 +1,28 @@
 import React from 'react'
-import { useAppStore } from '@/store'
-import { callRuntimeRpc } from '@/runtime/runtime-rpc-client'
-import { getActiveRuntimeTarget } from '@/runtime/runtime-client-target'
 import {
   PEER_TRIAL_LIST_DEFAULT_LIMIT,
-  PEER_TRIAL_SCHEMA_VERSION,
   type PeerTrialListResult,
-  type PeerTrialStatusResult,
   type PeerTrialSummary
 } from '../../../../shared/peer-trial'
-import {
-  readPeerLaunchReceipts,
-  type PeerLaunchReceiptRecord
-} from '../../../../shared/peer-launch-receipts'
 import { ORCHESTRATION_RUN_PAGE_LIMIT } from '../../../../shared/orchestration-run-pagination'
-import type { RunListWire, WorkerListWire } from '@/lib/runs-wire-types'
-import { requestPeerTrialStop } from '@/lib/peer-launch-client'
+import type { RunListWire } from '@/lib/runs-wire-types'
+import type { PeerLaunchReceiptRecord } from '../../../../shared/peer-launch-receipts'
 import { mergePeerTrialEntries } from '@/lib/peer-trial-entries'
 import type { BoardInspectCall, BoardObservation } from './RunBoardPanel'
-import {
-  createBoardInspectCall,
-  createBoardRevisionSubscription
-} from './board-inspect-transport'
 import { boardStatusLabel } from './board-status-label'
 import { RunDetailPane, type RunDetailTab } from './RunDetailPane'
 import type { WorkerListCall } from './RunWorkersPanel'
 import type { PeerTrialStopCall } from './PeerTrialPanel'
 import { PeerTrialDetail, PeerTrialsList } from './PeerTrialsSection'
 import { RunsCatalogue } from './RunsCatalogue'
+import { InfoHint } from './InfoHint'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { usePeerTrialStatus, type PeerTrialStatusCall } from '@/hooks/use-peer-trial-status'
 import { translate } from '@/i18n/i18n'
 
 /**
- * The Runs view: a Board-first observation surface (§2–§3 of `docs/design/runs-page-ui.md`, #192)
- * over the minimum surfaces D6 (#141) and the full Overview D7/M5.
+ * The Runs view: a Board-first observation surface (§2–§3 of `docs/design/runs-page-ui.md`, #192,
+ * refined by #204).
  *
  * Two separate authorities are shown, deliberately not fused:
  *
@@ -45,6 +34,12 @@ import { translate } from '@/i18n/i18n'
  * attribution or Board configuration. So the catalogue is the host's Runs, not a per-trial filter,
  * and a row that was never inspected shows `—` rather than OFF or zero — inventing the mapping from
  * timestamps or objectives would be exactly the renderer-side inference §3.5B forbids.
+ *
+ * **Rail (#204):** the left column is a segmented `Peer Trials (N)` | `Runs (N)` switch. Each tab
+ * keeps its own selection, refresh, filter and pagination; switching tabs never translates one
+ * authority's selection into the other. Below `46rem` the pane becomes master-detail: selecting a
+ * row shows its detail with a `← Back` bar, and the list stays mounted (hidden) so returning keeps
+ * its filter and scroll position.
  *
  * Selection is exclusive: the detail pane shows the selected trial's trial-scoped panels (the stop
  * route stays a trial route) or the selected Run's Board/Workers, never a mixed heading. Only the
@@ -71,13 +66,21 @@ export type RunsPageDeps = {
   closePage: () => void
 }
 
-/** A trial and a Run are two different subjects: the pane shows one of them, never both fused. */
-type Selection = { kind: 'trial'; launchId: string } | { kind: 'run'; runId: string } | null
+/** Which authority the rail is showing. The two are never combined into one list. */
+type RailTab = 'trials' | 'runs'
 
 /** The catalogue is a convenience list, not the trial's authority: 15 s is a hint to re-read. */
 const TRIAL_LIST_REFRESH_MS = 15_000
 
 export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
+  // A different execution host is a different component instance: every list, selection, saved
+  // scroll position and Board observation is discarded with it. Keying by host is what makes the
+  // first render after a host switch already host-correct — an effect would run too late, leaving
+  // one frame where the old selection could be paired with the new host's RPC calls.
+  return <RunsPageForHost key={deps.hostLabel} deps={deps} />
+}
+
+function RunsPageForHost({ deps }: { deps: RunsPageDeps }): React.JSX.Element {
   const [runs, setRuns] = React.useState<RunListWire['runs']>([])
   const [nextCursor, setNextCursor] = React.useState<string | null>(null)
   const [loadingRuns, setLoadingRuns] = React.useState(false)
@@ -86,10 +89,38 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
   const [nextTrialCursor, setNextTrialCursor] = React.useState<string | null>(null)
   const [loadingTrials, setLoadingTrials] = React.useState(false)
   const [trialsError, setTrialsError] = React.useState<string | null>(null)
-  const [selection, setSelection] = React.useState<Selection>(null)
+  const [railTab, setRailTab] = React.useState<RailTab>('trials')
+  /** Each tab remembers its own subject; one tab's selection is never mapped onto the other. */
+  const [trialSelection, setTrialSelection] = React.useState<string | null>(null)
+  const [runSelection, setRunSelection] = React.useState<string | null>(null)
+  /** Narrow panes are master-detail: false = list, true = selected detail above the fold. */
+  const [narrowDetail, setNarrowDetail] = React.useState(false)
   const [tab, setTab] = React.useState<RunDetailTab>('board')
   const [runFilter, setRunFilter] = React.useState('')
   const [observation, setObservation] = React.useState<BoardObservation | null>(null)
+
+  // Below `46rem` the list and the detail are two bounded panes, each scrolling itself: hiding one
+  // cannot clamp the other's `scrollTop` or leave the detail at the list's old offset. Positions are
+  // restored explicitly — per rail tab for the list, top-of-pane for a newly opened subject.
+  const listRef = React.useRef<HTMLElement | null>(null)
+  const detailRef = React.useRef<HTMLElement | null>(null)
+  const listScroll = React.useRef<Record<RailTab, number>>({ trials: 0, runs: 0 })
+  const detailScroll = React.useRef(0)
+
+  const saveListScroll = (): void => {
+    // Only while the list is the visible pane: a hidden pane reports `scrollTop === 0`, and saving
+    // that would erase the position the operator is about to return to.
+    if (!narrowDetail && listRef.current) {
+      listScroll.current[railTab] = listRef.current.scrollTop
+    }
+  }
+
+  React.useLayoutEffect(() => {
+    const scroller = narrowDetail ? detailRef.current : listRef.current
+    if (scroller) {
+      scroller.scrollTop = narrowDetail ? detailScroll.current : listScroll.current[railTab]
+    }
+  }, [narrowDetail, railTab])
 
   const loadRuns = React.useCallback(
     async (cursor?: string) => {
@@ -142,57 +173,44 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
     return () => window.clearInterval(timer)
   }, [loadTrials])
 
-  // A different execution host is a different catalogue: no observation crosses over. The ref
-  // compares hosts, so a re-render that only re-creates the injected deps is not a host switch.
-  const hostLabel = deps.hostLabel
-  const lastHostRef = React.useRef(hostLabel)
-  React.useEffect(() => {
-    if (lastHostRef.current === hostLabel) {
-      return
-    }
-    lastHostRef.current = hostLabel
-    setRuns([])
-    setNextCursor(null)
-    setRunsError(null)
-    setHostTrials([])
-    setNextTrialCursor(null)
-    setTrialsError(null)
-    setSelection(null)
-    setObservation(null)
-    setRunFilter('')
-    void loadRuns()
-    void loadTrials()
-  }, [hostLabel, loadRuns, loadTrials])
-
   const entries = React.useMemo(
     () => mergePeerTrialEntries(deps.receipts, hostTrials),
     [deps.receipts, hostTrials]
   )
 
-  // Select a trial once there is one; drop a selection these reads no longer list. A selected Run
-  // is never replaced by a trial refresh — the detail pane would jump away from what was opened.
+  // The fallback is *committed* once, not re-derived on every refresh: a derived `entries[0]` would
+  // move the open detail to whatever sorts first the moment a newer launch is recorded, taking the
+  // operator's Overview (or a pending Stop form) with it — the newest-first order is the list's, not
+  // a statement that the subject changed. A pinned subject is replaced only when the list no longer
+  // reports it, which is the same rule the single-selection model used.
   React.useEffect(() => {
-    setSelection((current) => {
-      if (current?.kind === 'run') {
-        return runs.some((run) => run.id === current.runId) ? current : null
-      }
-      if (current?.kind === 'trial') {
-        return entries.some((entry) => entry.launchId === current.launchId)
-          ? current
-          : entries.length > 0
-            ? { kind: 'trial', launchId: entries[0].launchId }
-            : null
-      }
-      return entries.length > 0 ? { kind: 'trial', launchId: entries[0].launchId } : null
-    })
-  }, [entries, runs])
+    if (railTab !== 'trials') {
+      return
+    }
+    setTrialSelection((current) =>
+      current !== null && entries.some((entry) => entry.launchId === current)
+        ? current
+        : (entries[0]?.launchId ?? null)
+    )
+  }, [entries, railTab])
 
-  const selectedLaunchId = selection?.kind === 'trial' ? selection.launchId : null
-  const selectedRunId = selection?.kind === 'run' ? selection.runId : null
+  // Same rule for the catalogue, whose authority is separate: a trial refresh never touches this.
+  React.useEffect(() => {
+    if (railTab !== 'runs') {
+      return
+    }
+    setRunSelection((current) =>
+      current !== null && runs.some((run) => run.id === current) ? current : (runs[0]?.id ?? null)
+    )
+  }, [railTab, runs])
+
   const selectedEntry =
-    entries.find((entry) => entry.launchId === selectedLaunchId) ?? null
-  const selectedRun = runs.find((run) => run.id === selectedRunId) ?? null
-  const trial = usePeerTrialStatus(selectedLaunchId ?? '', deps.callPeerStatus)
+    railTab === 'trials'
+      ? entries.find((entry) => entry.launchId === trialSelection) ?? entries[0] ?? null
+      : null
+  const selectedRun =
+    railTab === 'runs' ? runs.find((run) => run.id === runSelection) ?? runs[0] ?? null : null
+  const trial = usePeerTrialStatus(selectedEntry?.launchId ?? '', deps.callPeerStatus)
 
   const visibleRuns = React.useMemo(() => {
     const query = runFilter.trim().toLowerCase()
@@ -209,9 +227,29 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
   }, [])
 
   const selectedRunObservation =
-    observation && selectedRunId !== null && observation.runId === selectedRunId
+    observation && selectedRun !== null && observation.runId === selectedRun.id
       ? observation
       : null
+
+  const selectRailTab = (next: RailTab): void => {
+    saveListScroll()
+    setRailTab(next)
+    setNarrowDetail(false)
+  }
+
+  /** Open the selected subject above the fold on a narrow pane; a new subject starts at its top. */
+  const openDetail = (): void => {
+    saveListScroll()
+    detailScroll.current = 0
+    setNarrowDetail(true)
+  }
+
+  const closeDetail = (): void => {
+    if (detailRef.current) {
+      detailScroll.current = detailRef.current.scrollTop
+    }
+    setNarrowDetail(false)
+  }
 
   // The page is its own container: this view is mounted beside the worktree sidebar, so its width
   // is much smaller than the viewport's and a viewport breakpoint would keep the rail and the detail
@@ -226,74 +264,149 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
           {translate('components.runs.title', 'Runs')}
         </h1>
         <span className="min-w-0 flex-1 truncate text-[11.5px] text-muted-foreground">
-          {translate(
-            'components.runs.subtitle',
-            'Native Run state, observed — nothing here is cached or inferred'
-          )}{' '}
-          · {deps.hostLabel}
+          {deps.hostLabel}
         </span>
+        <InfoHint
+          label={translate('components.runs.subtitleAbout', 'About this view')}
+          text={translate(
+            'components.runs.subtitleInfo',
+            'Native Run state, observed directly — never cached or inferred.'
+          )}
+        />
         <button
           type="button"
-          className="ml-auto h-7 shrink-0 rounded-md border border-border/60 px-2 text-[12px] hover:bg-muted/40"
+          className="h-7 shrink-0 rounded-md border border-border/60 px-2 text-[12px] hover:bg-muted/40"
           onClick={deps.closePage}
         >
           {translate('components.runs.close', 'Close')}
         </button>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 pb-4 scrollbar-sleek @[46rem]/runs-page:flex-row @[46rem]/runs-page:overflow-hidden md:px-5">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden px-3 pb-4 @[46rem]/runs-page:flex-row md:px-5">
+        {/* Narrow panes hide the list once a detail is open; `hidden` is overridden back to `flex`
+            at the two-column width. The list stays mounted either way, so its filter and scroll
+            survive a trip to the detail and back. */}
         <aside
-          className="flex w-full shrink-0 flex-col gap-4 @[46rem]/runs-page:w-[310px] @[46rem]/runs-page:overflow-y-auto @[46rem]/runs-page:pr-1 scrollbar-sleek"
+          ref={listRef}
+          className={`${
+            narrowDetail ? 'hidden' : 'flex'
+          } min-h-0 w-full flex-1 flex-col gap-3 overflow-y-auto pr-1 scrollbar-sleek @[46rem]/runs-page:flex @[46rem]/runs-page:w-[310px] @[46rem]/runs-page:flex-none`}
           aria-label={translate(
             'components.runs.rail',
             'Trials and the Run catalogue on this host'
           )}
         >
-          <PeerTrialsList
-            entries={entries}
-            selectedLaunchId={selectedLaunchId}
-            onSelect={(launchId) => setSelection({ kind: 'trial', launchId })}
-            loading={loadingTrials}
-            error={trialsError}
-            nextCursor={nextTrialCursor}
-            onRefresh={() => void loadTrials()}
-            onLoadMore={() => {
-              if (nextTrialCursor) {
-                void loadTrials(nextTrialCursor)
-              }
-            }}
-          />
-          <RunsCatalogue
-            runs={visibleRuns}
-            loadedCount={runs.length}
-            selectedRunId={selectedRunId}
-            selectedRunChip={
-              selectedRunObservation ? boardStatusLabel(selectedRunObservation) : null
-            }
-            onSelect={(runId) => {
-              setSelection({ kind: 'run', runId })
-              setTab('board')
-            }}
-            loading={loadingRuns}
-            error={runsError}
-            nextCursor={nextCursor}
-            onLoadMore={() => {
-              if (nextCursor) {
-                void loadRuns(nextCursor)
-              }
-            }}
-            filter={runFilter}
-            onFilterChange={setRunFilter}
-          />
+          <Tabs
+            value={railTab}
+            onValueChange={(value) => selectRailTab(value as RailTab)}
+            className="gap-3"
+          >
+            <TabsList
+              aria-label={translate('components.runs.railTabs', 'Trials and Runs on this host')}
+              className="grid w-full grid-cols-2 gap-0.5 rounded-md border border-input bg-input/30 p-0.5"
+              data-runs-rail-tabs=""
+            >
+              <TabsTrigger
+                value="trials"
+                className="h-7 text-[12px]"
+                data-runs-rail-tab="trials"
+              >
+                {translate('components.runs.railTrials', 'Peer Trials')}{' '}
+                <span className="tabular-nums opacity-70">({entries.length})</span>
+              </TabsTrigger>
+              <TabsTrigger value="runs" className="h-7 text-[12px]" data-runs-rail-tab="runs">
+                {translate('components.runs.railRuns', 'Runs')}{' '}
+                <span className="tabular-nums opacity-70">({runs.length})</span>
+              </TabsTrigger>
+            </TabsList>
+
+            {/* forceMount keeps both lists alive so each tab keeps its filter, pagination and
+                scroll position; the inactive one is only hidden, never unmounted. */}
+            <TabsContent
+              value="trials"
+              forceMount
+              className={railTab === 'trials' ? 'flex flex-col' : 'hidden'}
+            >
+              <PeerTrialsList
+                entries={entries}
+                selectedLaunchId={selectedEntry?.launchId ?? null}
+                onSelect={(launchId) => {
+                  setTrialSelection(launchId)
+                  setRailTab('trials')
+                  openDetail()
+                }}
+                loading={loadingTrials}
+                error={trialsError}
+                nextCursor={nextTrialCursor}
+                onRefresh={() => void loadTrials()}
+                onLoadMore={() => {
+                  if (nextTrialCursor) {
+                    void loadTrials(nextTrialCursor)
+                  }
+                }}
+              />
+            </TabsContent>
+            <TabsContent
+              value="runs"
+              forceMount
+              className={railTab === 'runs' ? 'flex flex-col' : 'hidden'}
+            >
+              <RunsCatalogue
+                runs={visibleRuns}
+                loadedCount={runs.length}
+                selectedRunId={selectedRun?.id ?? null}
+                selectedRunChip={
+                  selectedRunObservation ? boardStatusLabel(selectedRunObservation) : null
+                }
+                onSelect={(runId) => {
+                  setRunSelection(runId)
+                  setRailTab('runs')
+                  setTab('board')
+                  openDetail()
+                }}
+                loading={loadingRuns}
+                error={runsError}
+                nextCursor={nextCursor}
+                onRefresh={() => void loadRuns()}
+                onLoadMore={() => {
+                  if (nextCursor) {
+                    void loadRuns(nextCursor)
+                  }
+                }}
+                filter={runFilter}
+                onFilterChange={setRunFilter}
+              />
+            </TabsContent>
+          </Tabs>
         </aside>
 
         <section
-          className="min-w-0 flex-1 pb-1 @[46rem]/runs-page:overflow-y-auto @[46rem]/runs-page:pl-1 scrollbar-sleek"
+          ref={detailRef}
+          className={`${
+            narrowDetail ? 'block' : 'hidden'
+          } min-h-0 min-w-0 flex-1 overflow-y-auto pb-1 scrollbar-sleek @[46rem]/runs-page:block @[46rem]/runs-page:pl-1`}
           aria-label={translate('components.runs.detail.pane', 'Selected trial or Run')}
           data-runs-detail-pane=""
         >
+          <div className="sticky top-0 z-10 mb-2 flex items-center gap-2 border-b border-border/60 bg-background/95 py-1.5 backdrop-blur @[46rem]/runs-page:hidden">
+            <button
+              type="button"
+              className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-muted/40"
+              onClick={closeDetail}
+              data-runs-back=""
+            >
+              {railTab === 'trials'
+                ? translate('components.runs.backTrials', '← Back to Peer Trials')
+                : translate('components.runs.backRuns', '← Back to Runs')}
+            </button>
+            <span className="ml-auto min-w-0 truncate font-mono text-[10.5px] text-muted-foreground">
+              {selectedRun?.id ?? selectedEntry?.launchId ?? ''}
+            </span>
+          </div>
+
           {selectedRun ? (
             <RunDetailPane
+              key={`${deps.hostLabel}:${selectedRun.id}`}
               run={selectedRun}
               hostLabel={deps.hostLabel}
               tab={tab}
@@ -307,6 +420,10 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
             />
           ) : selectedEntry ? (
             <PeerTrialDetail
+              // The inner key on the panel's own root element does not reset this component's
+              // `tab`/`pickedRunId`; the call-site key does. A different trial or host must start
+              // on Overview with no remembered Board subject.
+              key={`${deps.hostLabel}:${selectedEntry.launchId}`}
               entry={selectedEntry}
               status={trial.status}
               failure={trial.failure}
@@ -315,6 +432,10 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
               }}
               callStop={deps.callPeerStop}
               callWorkerList={deps.callWorkerList}
+              callBoardInspect={deps.callBoardInspect}
+              subscribeBoardRevision={deps.subscribeBoardRevision}
+              hostLabel={deps.hostLabel}
+              onObservation={recordObservation}
               openTerminal={deps.openTerminal}
             />
           ) : (
@@ -328,89 +449,5 @@ export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
         </section>
       </div>
     </main>
-  )
-}
-
-/** Store + runtime wiring. Everything observable is injected in `RunsPageView` for tests. */
-export default function RunsPage(): React.JSX.Element {
-  const settings = useAppStore((state) => state.settings)
-  const closePage = useAppStore((state) => state.closeRunsPage)
-  const setActiveView = useAppStore((state) => state.setActiveView)
-  const target = React.useMemo(() => getActiveRuntimeTarget(settings), [settings])
-  const receipts = React.useMemo(
-    () => readPeerLaunchReceipts(settings?.peerLaunchReceipts),
-    [settings?.peerLaunchReceipts]
-  )
-  const call = React.useCallback(
-    <TResult,>(method: string, params?: unknown): Promise<TResult> =>
-      callRuntimeRpc<TResult>(target, method, params, { timeoutMs: 20_000 }),
-    [target]
-  )
-  const callRunList = React.useCallback(
-    (args: { limit: number; cursor?: string }) => call<RunListWire>('orchestration.runList', args),
-    [call]
-  )
-  const callWorkerList = React.useCallback(
-    (args: { run: string; cursor?: string; limit?: number }) =>
-      call<WorkerListWire>('orchestration.workerList', {
-        run: args.run,
-        paginate: true,
-        ...(args.cursor ? { cursor: args.cursor } : {}),
-        ...(args.limit ? { limit: args.limit } : {})
-      }),
-    [call]
-  )
-  const callBoardInspect = React.useMemo(() => createBoardInspectCall(call), [call])
-  const callPeerStatus = React.useCallback(
-    async (launchId: string) =>
-      call<PeerTrialStatusResult>('orchestration.peerStatus', {
-        schemaVersion: PEER_TRIAL_SCHEMA_VERSION,
-        launchId
-      }),
-    [call]
-  )
-  const callPeerList = React.useCallback(
-    (args: { limit: number; cursor?: string }) =>
-      call<PeerTrialListResult>('orchestration.peerList', {
-        schemaVersion: PEER_TRIAL_SCHEMA_VERSION,
-        limit: args.limit,
-        ...(args.cursor ? { cursor: args.cursor } : {})
-      }),
-    [call]
-  )
-  const callPeerStop = React.useCallback(
-    async (launchId: string, reason: string) => requestPeerTrialStop({ target, launchId, reason }),
-    [target]
-  )
-  const subscribeBoardRevision = React.useMemo(() => createBoardRevisionSubscription(), [])
-  const openTerminal = React.useCallback(
-    (handle: string) => {
-      void call('terminal.focus', { terminal: handle, navigation: 'host' })
-        .catch(() => undefined)
-        .then(() => setActiveView('terminal'))
-    },
-    [call, setActiveView]
-  )
-
-  return (
-    <RunsPageView
-      hostLabel={
-        target.kind === 'local'
-          ? translate('components.runs.hostLocal', 'local execution host')
-          : translate('components.runs.hostPaired', 'paired runtime {{value0}}', {
-              value0: target.environmentId
-            })
-      }
-      receipts={receipts}
-      callRunList={callRunList}
-      callWorkerList={callWorkerList}
-      callBoardInspect={callBoardInspect}
-      callPeerStatus={callPeerStatus}
-      callPeerList={callPeerList}
-      callPeerStop={callPeerStop}
-      subscribeBoardRevision={subscribeBoardRevision}
-      openTerminal={openTerminal}
-      closePage={closePage}
-    />
   )
 }

@@ -3,6 +3,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { RunBoardPanel, type BoardInspectCall } from './RunBoardPanel'
 import type { BoardInspectWire } from '@/lib/runs-wire-types'
 
@@ -46,11 +47,13 @@ async function renderBoard(
   document.body.appendChild(container)
   await act(async () => {
     createRoot(container).render(
-      <RunBoardPanel
-        runId="run-1"
-        callInspect={callInspect}
-        subscribeToRevision={subscribeToRevision}
-      />
+      <TooltipProvider>
+        <RunBoardPanel
+          runId="run-1"
+          callInspect={callInspect}
+          subscribeToRevision={subscribeToRevision}
+        />
+      </TooltipProvider>
     )
   })
   return container
@@ -377,7 +380,11 @@ describe('RunBoardPanel', () => {
     const root = createRoot(host)
     const render = async (runId: string): Promise<void> => {
       await act(async () => {
-        root.render(<RunBoardPanel runId={runId} callInspect={callInspect} />)
+        root.render(
+          <TooltipProvider>
+            <RunBoardPanel runId={runId} callInspect={callInspect} />
+          </TooltipProvider>
+        )
       })
     }
     await render('run-1')
