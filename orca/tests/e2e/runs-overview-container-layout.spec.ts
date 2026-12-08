@@ -309,11 +309,26 @@ test('Overview lays out in a narrow and a wide detail pane (#202)', async ({
     name: '01-lg-active-narrow-overview.png'
   })
 
-  // Case 2 — the very narrow pane the second commit fixed: at ~300px the five-column evaluation
+  // Case 2 — the narrow pane the second commit fixed: at ~300px the five-column evaluation
   // table's min-content (306px) used to widen the implicit `auto` track, so the card overflowed by
   // ~6px. The card must now stay inside the pane and the table scroll inside its own wrapper.
-  const narrowWidth = await fitDetailPane(electronApp, orcaPage, 300, TALL_WINDOW)
+  //
+  // #204 makes the pane width non-monotonic in the window width (the master-detail switch hands the
+  // whole page to the detail below `46rem`), so `fitDetailPane`'s target-seeking loop can settle on
+  // the side-by-side layout above `34rem` and then assert the wrong arrangement. Fix the window
+  // width instead, and assert the narrow-pane precondition before asserting the layout.
+  const NARROW_WINDOW = 1000
+  const measurePane = (): Promise<number> =>
+    overview.evaluate((node) => Math.round(node.getBoundingClientRect().width))
+  await resizeWindowWidth(electronApp, NARROW_WINDOW, TALL_WINDOW)
+  await expect
+    .poll(() => orcaPage.evaluate(() => window.innerWidth), { timeout: 10_000 })
+    .toBe(NARROW_WINDOW)
   await ensureTrialDetail()
+  // The rail only belongs below the members when the detail pane itself is under `34rem`.
+  await expect.poll(measurePane, { timeout: 10_000 }).toBeLessThan(544)
+  const narrowWidth = await measurePane()
+  expect(narrowWidth).toBeLessThan(544)
   await orcaPage.locator('[data-peer-member="peer-1"]').scrollIntoViewIfNeeded()
   const narrowOverviewBox = await measuredBox(overview)
   const narrowCard = await measuredBox(orcaPage.locator('[data-peer-member="peer-1"]'))

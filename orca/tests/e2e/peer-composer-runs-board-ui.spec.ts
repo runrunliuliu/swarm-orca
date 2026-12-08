@@ -280,13 +280,14 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
     await dialog.getByRole('button', { name: /Peer Swarm/ }).click()
     await expect(dialog.locator('[data-new-workspace-peer]')).toBeVisible()
 
-    // The resolved trial is shown before anything starts: counts, deadline, and the profile name.
-    const summary = dialog.locator('[data-peer-trial-summary]')
-    await expect(summary).toContainText('2 peers · Board ON · 1 Run · 2 worktrees')
-    await expect(dialog.locator('[data-new-workspace-peer]')).toContainText('e2e-stub')
-    await expect(dialog.locator('[data-new-workspace-peer]')).toContainText(
-      'not a cost authorization'
-    )
+    // The resolved trial is shown before anything starts. The single-line
+    // `[data-peer-trial-summary]` this used to assert went away with the legacy launch profile
+    // (#168), so assert the current form's own facts through the mode block that is still stable.
+    const peerSection = dialog.locator('[data-new-workspace-peer]')
+    await expect(peerSection.getByLabel('Task for every Peer')).toBeVisible()
+    await expect(peerSection.getByLabel('Peers', { exact: true })).toHaveValue('2')
+    await expect(peerSection.getByRole('checkbox')).toBeChecked()
+    await expect(peerSection).toContainText('resolved by this execution host')
 
     // Two deliberate actions: review, then launch.
     const review = dialog.getByRole('button', { name: /Review Peer trial/ })
