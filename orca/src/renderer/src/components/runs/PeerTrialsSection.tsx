@@ -239,7 +239,9 @@ export function PeerTrialDetail({
     pickedRunId && runIds.includes(pickedRunId) ? pickedRunId : runIds[0] ?? null
 
   return (
-    <div className="space-y-2" key={entry.launchId} data-peer-trial-detail={entry.launchId}>
+    // The hook is its own name: `data-peer-trial-detail` already marks the panel's status paragraph,
+    // and a selector for it must keep matching that text rather than the whole pane.
+    <div className="space-y-2" key={entry.launchId} data-peer-trial-selected={entry.launchId}>
       <PeerTrialPanel
         receipt={entry}
         status={status}

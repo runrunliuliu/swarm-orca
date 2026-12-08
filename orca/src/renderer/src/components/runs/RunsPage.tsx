@@ -178,8 +178,32 @@ function RunsPageForHost({ deps }: { deps: RunsPageDeps }): React.JSX.Element {
     [deps.receipts, hostTrials]
   )
 
-  // Derived, not stored: a selection that a refresh no longer lists falls back to the first item of
-  // its own authority (or nothing), and a Run selection is never touched by a trial refresh.
+  // The fallback is *committed* once, not re-derived on every refresh: a derived `entries[0]` would
+  // move the open detail to whatever sorts first the moment a newer launch is recorded, taking the
+  // operator's Overview (or a pending Stop form) with it — the newest-first order is the list's, not
+  // a statement that the subject changed. A pinned subject is replaced only when the list no longer
+  // reports it, which is the same rule the single-selection model used.
+  React.useEffect(() => {
+    if (railTab !== 'trials') {
+      return
+    }
+    setTrialSelection((current) =>
+      current !== null && entries.some((entry) => entry.launchId === current)
+        ? current
+        : (entries[0]?.launchId ?? null)
+    )
+  }, [entries, railTab])
+
+  // Same rule for the catalogue, whose authority is separate: a trial refresh never touches this.
+  React.useEffect(() => {
+    if (railTab !== 'runs') {
+      return
+    }
+    setRunSelection((current) =>
+      current !== null && runs.some((run) => run.id === current) ? current : (runs[0]?.id ?? null)
+    )
+  }, [railTab, runs])
+
   const selectedEntry =
     railTab === 'trials'
       ? entries.find((entry) => entry.launchId === trialSelection) ?? entries[0] ?? null

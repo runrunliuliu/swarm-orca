@@ -56,17 +56,25 @@ export function usePeerTrialStatus(
   const [entry, setEntry] = React.useState<StatusEntry | null>(null)
   // One token per subject: a reply that belonged to a previous launch/host is never applied.
   const generation = React.useRef(0)
+  // The subject this hook instance is currently rendered for. A callback retained by an older render
+  // (a `reload` handed to a Stop flow, for instance) can be invoked *after* the switch; it must not
+  // take the new subject's token and then write the old subject's answer over it.
+  const subject = React.useRef<{ launchId: string; callStatus: PeerTrialStatusCall } | null>(null)
 
   const load = React.useCallback(async () => {
     const token = generation.current
+    const stillMine = (): boolean =>
+      generation.current === token &&
+      subject.current?.launchId === launchId &&
+      subject.current?.callStatus === callStatus
     try {
       const next = await callStatus(launchId)
-      if (generation.current !== token) {
+      if (!stillMine()) {
         return
       }
       setEntry({ launchId, callStatus, status: next, failure: null })
     } catch (error) {
-      if (generation.current !== token) {
+      if (!stillMine()) {
         return
       }
       const failure = readFailureText(error)
@@ -82,6 +90,7 @@ export function usePeerTrialStatus(
 
   React.useEffect(() => {
     generation.current += 1
+    subject.current = { launchId, callStatus }
     setEntry({ launchId, callStatus, status: null, failure: null })
     if (!launchId) {
       return

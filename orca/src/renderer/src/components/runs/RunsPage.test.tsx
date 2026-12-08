@@ -626,6 +626,39 @@ describe('RunsPageView', () => {
     })
     expect(done).not.toHaveBeenCalled()
   })
+  it('keeps the open trial when a refresh lists a newer launch first', async () => {
+    // Newest-first is the list's order, not a statement that the operator changed subject: an
+    // auto-selected trial must not be replaced under a reading operator when another launch is
+    // recorded. Reading the trial in the detail pane is what pins it.
+    const newer = hostSummary({
+      launchId: 'launch-new',
+      trialId: 'trial-new',
+      createdAt: '2026-02-01T00:00:00Z'
+    })
+    let listCalls = 0
+    const container = await renderPage(
+      deps({
+        callPeerList: async () => {
+          listCalls += 1
+          return {
+            schemaVersion: 1,
+            launches: listCalls === 1 ? [] : [newer],
+            nextCursor: null
+          }
+        }
+      })
+    )
+    expect(container.querySelector('[data-peer-trial-selected="launch-1"]')).not.toBeNull()
+
+    const refresh = container.querySelector('[data-runs-trials-refresh]') as HTMLButtonElement
+    await act(async () => {
+      refresh.click()
+    })
+    // The newer launch is listed, and the open detail is still the trial the operator was reading.
+    expect(container.querySelector('[data-peer-trial-entry="launch-new"]')).not.toBeNull()
+    expect(container.querySelector('[data-peer-trial-selected="launch-1"]')).not.toBeNull()
+  })
+
   it('switches the rail between Peer Trials and Runs without mapping one selection onto the other', async () => {
     const container = await renderPage(deps())
     // The trial authority is the default view; both lists stay mounted so neither remounts on a

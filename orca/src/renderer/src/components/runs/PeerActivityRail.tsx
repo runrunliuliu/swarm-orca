@@ -91,4 +91,3 @@ export function ActivityRail({
     </div>
   )
 }
-

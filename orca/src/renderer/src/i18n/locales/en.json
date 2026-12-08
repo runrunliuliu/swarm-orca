@@ -18820,6 +18820,7 @@
         "loaded": "{{value0}} loaded",
         "loadMore": "Load more Runs",
         "noMatch": "No loaded Run matches this filter. Clear it to see the other {{value0}} loaded Runs.",
+        "refresh": "Refresh",
         "title": "Runs on this host",
         "unobserved": "— = no Board observation for this selection. Other Runs are not queried in the background."
       },
@@ -18937,6 +18938,7 @@
         "boardOff": "Board OFF",
         "boardOn": "Board ON",
         "boardReading": "Reading the trial projection…",
+        "boardRunLabel": "Run",
         "boardRuns": "Runs of this trial",
         "boardTabAbout": "About this Board tab",
         "boardTabHint": "Inspects only the Run ids this trial reported in overview.members[].runId. Nothing is inferred from time, objective or counts, and other Runs are not queried.",
@@ -18983,6 +18985,7 @@
         "loaded": "{{value0}} loaded",
         "loadMore": "Load more trials",
         "peerCount": "{{value0}} peers",
+        "recordedStateNote": "Recorded launch state from the host listing, not live trial state.",
         "refresh": "Refresh",
         "separateLists": "Trials and the host catalogue are separate lists. No trial → Run association is inferred here.",
         "title": "Peer trials"
