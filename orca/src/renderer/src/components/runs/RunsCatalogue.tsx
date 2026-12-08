@@ -1,5 +1,7 @@
 import React from 'react'
 import type { RunCatalogueRow } from '@/lib/runs-wire-types'
+import { compactTraceId, formatShortStamp } from '@/lib/peer-runs-projection'
+import { InfoHint } from './InfoHint'
 import { translate } from '@/i18n/i18n'
 
 /**
@@ -8,6 +10,10 @@ import { translate } from '@/i18n/i18n'
  * `runList` carries no Board configuration, so a row that has never been inspected shows `—`, never
  * `0` and never OFF. Only the selected Run is inspected; this list never fans out one request per
  * row. The filter covers **loaded** rows and says so — it is not a host-wide search.
+ *
+ * Rows are two lines: the objective and its observation chip, then the Run id and a row-sized
+ * timestamp. The `—` legend is a tooltip on the column header rather than a footer paragraph, so the
+ * list itself carries only data.
  */
 export function RunsCatalogue({
   runs,
@@ -18,6 +24,7 @@ export function RunsCatalogue({
   loading,
   error,
   nextCursor,
+  onRefresh,
   onLoadMore,
   filter,
   onFilterChange
@@ -32,13 +39,15 @@ export function RunsCatalogue({
   loading: boolean
   error: string | null
   nextCursor: string | null
+  /** Re-read the catalogue from its own authority; independent of the trial list's refresh. */
+  onRefresh: () => void
   onLoadMore: () => void
   filter: string
   onFilterChange: (value: string) => void
 }): React.JSX.Element {
   return (
     <section className="space-y-2" aria-label={translate('components.runs.catalogue.title', 'Runs on this host')}>
-      <div className="flex flex-wrap items-baseline gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-[12px] font-semibold uppercase tracking-wide text-muted-foreground">
           {translate('components.runs.catalogue.title', 'Runs on this host')}
         </h2>
@@ -47,6 +56,25 @@ export function RunsCatalogue({
             value0: String(loadedCount)
           })}
         </span>
+        <span className="ml-auto flex items-center gap-1 text-[10.5px] uppercase tracking-wide text-muted-foreground">
+          {translate('components.runs.catalogue.boardColumn', 'Board')}
+          <InfoHint
+            label={translate('components.runs.catalogue.boardColumnAbout', 'About the Board column')}
+            text={translate(
+              'components.runs.catalogue.unobserved',
+              '— = no Board observation for this selection. Other Runs are not queried in the background.'
+            )}
+          />
+        </span>
+        <button
+          type="button"
+          disabled={loading}
+          className="h-6 rounded-md border border-border/60 px-1.5 text-[11.5px] hover:bg-muted/40 disabled:opacity-50"
+          onClick={onRefresh}
+          data-runs-catalogue-refresh=""
+        >
+          {translate('components.runs.catalogue.refresh', 'Refresh')}
+        </button>
       </div>
       {error ? (
         <p
@@ -75,12 +103,13 @@ export function RunsCatalogue({
       <ul className="space-y-1" data-runs-catalogue="">
         {runs.map((run) => {
           const selected = run.id === selectedRunId
+          const chip = selected && selectedRunChip ? selectedRunChip : '—'
           return (
             <li key={run.id}>
               <button
                 type="button"
                 aria-current={selected ? 'true' : undefined}
-                className={`grid w-full grid-cols-[minmax(0,1fr)_auto] gap-x-1.5 rounded-md border border-l-2 px-2 py-1.5 text-left ${
+                className={`w-full rounded-md border border-l-2 px-2 py-1.5 text-left ${
                   selected
                     ? 'border-primary/60 border-l-primary bg-primary/10'
                     : 'border-transparent border-l-transparent hover:bg-muted/40'
@@ -88,17 +117,29 @@ export function RunsCatalogue({
                 onClick={() => onSelect(run.id)}
                 data-runs-run={run.id}
               >
-                <span className="min-w-0 truncate text-[12.5px] font-medium">
-                  {run.objective?.trim() || run.id}
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">
+                    {run.objective?.trim() || run.id}
+                  </span>
+                  <span
+                    className="shrink-0 rounded border border-border/60 px-1 text-[10.5px] text-muted-foreground"
+                    data-runs-run-state={chip}
+                    title={translate(
+                      'components.runs.catalogue.boardColumnHint',
+                      'Board observation of this Run. — means it has not been inspected.'
+                    )}
+                  >
+                    {chip}
+                  </span>
                 </span>
-                <span
-                  className="shrink-0 rounded border border-border/60 px-1 text-[10.5px] text-muted-foreground"
-                  data-runs-run-state={selected && selectedRunChip ? selectedRunChip : '—'}
-                >
-                  {selected && selectedRunChip ? selectedRunChip : '—'}
-                </span>
-                <span className="col-span-2 truncate font-mono text-[10.5px] text-muted-foreground">
-                  {run.id} · {run.created_at ?? '—'}
+                <span className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 font-mono text-[10.5px] text-muted-foreground">
+                  <span className="min-w-0 break-all" title={run.id}>
+                    {compactTraceId(run.id, 10)}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="shrink-0 tabular-nums" title={run.created_at ?? undefined}>
+                    {formatShortStamp(run.created_at)}
+                  </span>
                 </span>
               </button>
             </li>
@@ -126,12 +167,6 @@ export function RunsCatalogue({
           {translate('components.runs.catalogue.loadMore', 'Load more Runs')}
         </button>
       ) : null}
-      <p className="text-[11px] text-muted-foreground">
-        {translate(
-          'components.runs.catalogue.unobserved',
-          '— = no Board observation for this selection. Other Runs are not queried in the background.'
-        )}
-      </p>
     </section>
   )
 }

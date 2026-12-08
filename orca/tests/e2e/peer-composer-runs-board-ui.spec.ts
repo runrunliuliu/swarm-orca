@@ -357,6 +357,10 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
       return window ? window.getBounds() : null
     })
     const narrowWidth = await fitDetailPane(electronApp, orcaPage, 300)
+    // #204: a pane below 46rem is master-detail; reopen the trial detail before measuring it.
+    if (!(await orcaPage.locator('[data-runs-detail-pane]').isVisible())) {
+      await orcaPage.locator('[data-peer-trial-entry]').first().click()
+    }
     await orcaPage.locator('[data-peer-member="peer-1"]').scrollIntoViewIfNeeded()
     const narrowCard = await measuredBox(orcaPage.locator('[data-peer-member="peer-1"]'))
     const narrowSecondCard = await measuredBox(orcaPage.locator('[data-peer-member="peer-2"]'))
@@ -415,6 +419,8 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
     // The catalogue is the host's own Runs, not a filtered view of this trial: the trial reports
     // counts, not Run ids, and this stub schedules none. The database's legacy inspect-only Run is
     // what a fresh profile actually holds, so assert that instead of inventing an empty host.
+    // #204: the rail is a segmented switch; the Run catalogue is the second tab.
+    await orcaPage.getByRole('tab', { name: /^Runs/ }).click()
     const catalogue = orcaPage.locator('[data-runs-catalogue]')
     await expect(catalogue).toContainText('run_legacy_local')
     await expect(orcaPage.locator('[data-runs-detail]')).toHaveCount(0)
@@ -429,6 +435,8 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
       'Board tab for the legacy Run: `board_disabled` is shown as "no shared Board", not an empty Board.'
     )
 
+    // Stop belongs to the trial authority, so return to that rail tab first.
+    await orcaPage.getByRole('tab', { name: /^Peer Trials/ }).click()
     // Stop: an explicit reason, then the accepted request. Quiescence is a separately observed fact.
     await orcaPage.locator('[data-peer-trial-stop="request"]').click()
     await orcaPage

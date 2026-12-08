@@ -3,6 +3,7 @@ import type { RunCatalogueRow } from '@/lib/runs-wire-types'
 import { RunBoardPanel, type BoardInspectCall, type BoardObservation } from './RunBoardPanel'
 import { boardStatusChipClass, boardStatusLabel } from './board-status-label'
 import { RunWorkersPanel, type WorkerListCall } from './RunWorkersPanel'
+import { InfoHint } from './InfoHint'
 import { translate } from '@/i18n/i18n'
 
 /**
@@ -51,11 +52,17 @@ export function RunDetailPane({
             value0: run.created_at ?? '—'
           })}
         </p>
-        <p className="mt-1 text-[11px] text-muted-foreground">
-          {translate(
-            'components.runs.detail.stopNote',
-            'Per-Run stop is unavailable: a Run is stopped by its lifecycle owner. Trial controls remain in the trial view.'
-          )}
+        <p className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground">
+          <span data-run-stop-unavailable="">
+            {translate('components.runs.detail.stopUnavailableShort', 'Per-Run stop is unavailable.')}
+          </span>
+          <InfoHint
+            label={translate('components.runs.detail.stopAbout', 'About stopping a Run')}
+            text={translate(
+              'components.runs.detail.stopNote',
+              'Per-Run stop is unavailable: a Run is stopped by its lifecycle owner. Trial controls remain in the trial view.'
+            )}
+          />
         </p>
       </div>
 

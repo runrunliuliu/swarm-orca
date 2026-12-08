@@ -11,6 +11,7 @@ import type { BoardAccessDescriptorWire, BoardInspectWire } from '@/lib/runs-wir
 import { RunBoardAudit } from './RunBoardAudit'
 import { RunBoardPosts } from './RunBoardPosts'
 import { RunBoardSummary } from './RunBoardSummary'
+import { InfoHint } from './InfoHint'
 import { translate } from '@/i18n/i18n'
 
 /**
@@ -451,12 +452,16 @@ export function RunBoardPanel({
         />
       ) : null}
 
-      <p className="text-[11px] text-muted-foreground">
-        {translate(
-          'components.runs.board.readOnly',
-          'This view is read-only: an observer open creates no Worker access row, and an access record shows response preparation, not delivery or understanding.'
-        )}
-      </p>
+      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+        <span>{translate('components.runs.board.readOnlyShort', 'Read-only observation')}</span>
+        <InfoHint
+          label={translate('components.runs.board.readOnlyAbout', 'About this Board view')}
+          text={translate(
+            'components.runs.board.readOnly',
+            'This view is read-only: an observer open creates no Worker access row, and an access record shows response preparation, not delivery or understanding.'
+          )}
+        />
+      </div>
     </div>
   )
 }
