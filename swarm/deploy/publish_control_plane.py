@@ -103,9 +103,15 @@ STANDALONE_FILE_RULES = (
 )
 
 # Path components and suffixes that never enter an artifact.
-SKIP_COMPONENTS = frozenset({".git", "__pycache__", ".pytest_cache", ".mypy_cache",
-                            ".ruff_cache", ".DS_Store"})
-SKIP_SUFFIXES = (".pyc", ".pyo")
+# Run-time byproducts are shared by the copy side and `inspect_artifact` (issue #201); VCS
+# metadata (`.git`, `.gitignore`) stays copy-side only because running code inside an installed
+# artifact never creates it, and verification must not silently ignore a `.git/` tree dropped
+# there.
+BYPRODUCT_COMPONENTS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache",
+                                  ".ruff_cache", ".DS_Store"})
+BYPRODUCT_SUFFIXES = (".pyc", ".pyo")
+SKIP_COMPONENTS = frozenset({".git"}) | BYPRODUCT_COMPONENTS
+SKIP_SUFFIXES = BYPRODUCT_SUFFIXES
 SKIP_NAMES = frozenset({".gitignore"})
 
 # Documents whose relative links are resolved against THIS artifact: everything under `code/`
@@ -143,11 +149,34 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def skipped(rel, excluded_prefixes):
+def runtime_byproduct(rel):
+    """True when `rel` is a run-time byproduct rather than published content.
+
+    This is the *single* rule the copy side and `inspect_artifact` share, deliberately: a path
+    skipped while copying must not be demanded back by verification, or "someone ran a script
+    inside the artifact" reads as "the artifact was edited in place" (issue #201). VCS metadata
+    (`.git`, `.gitignore`) stays out of this function because it is copy-side only. What is
+    ignored is the verifier's yardstick, not the artifact's byte set: nothing here enters
+    `MANIFEST.sha256`, `included` or the `buildId` inputs, which is why this is not a
+    `copyRuleVersion` bump.
+    """
     parts = rel.split("/")
-    if any(part in SKIP_COMPONENTS for part in parts):
+    if any(part in BYPRODUCT_COMPONENTS for part in parts):
         return True
-    if parts[-1] in SKIP_NAMES or parts[-1].endswith(SKIP_SUFFIXES):
+    return parts[-1].endswith(BYPRODUCT_SUFFIXES)
+
+
+def skipped(rel, excluded_prefixes):
+    """Copy-side rule: run-time byproducts, VCS metadata, plus this staging rule's excluded prefixes.
+
+    VCS metadata (`.git`, `.gitignore`) and per-rule `excluded_prefixes` have no counterpart on the
+    verify side, so they stay out of `runtime_byproduct`; that is why the two sides share a
+    function rather than become one.
+    """
+    if runtime_byproduct(rel):
+        return True
+    parts = rel.split("/")
+    if any(part in SKIP_COMPONENTS for part in parts) or parts[-1] in SKIP_NAMES:
         return True
     return any(rel == prefix or rel.startswith(prefix + "/") for prefix in excluded_prefixes)
 
@@ -603,6 +632,11 @@ def inspect_artifact(root, expected_install_dir=None):
     The identity file is not covered by the manifest, so everything it claims that can be
     recomputed is recomputed: the buildId against the manifest, the directory name against
     the buildId, and `included` against the manifest's path set.
+
+    Run-time byproducts (`runtime_byproduct`) are left out of `actual` entirely: they are not
+    required, not refused, and not part of any comparison. Nothing else is relaxed — a manifest
+    entry that is gone is still `missing`, changed bytes are still `changed`, and an extra file
+    that is not a byproduct is still `extra`.
     """
     root = Path(root).resolve()
     identity_path = root / IDENTITY
@@ -638,11 +672,19 @@ def inspect_artifact(root, expected_install_dir=None):
         raise Failure("included-mismatch: identity and manifest disagree")
     actual = []
     for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        # The run-time byproduct rule is judged first, with the same function the copy side
+        # uses. Order matters and is chosen deliberately: any path matched by `runtime_byproduct`
+        # takes no part in the artifact's identity, so a byproduct entry — including a symbolic
+        # link matching that rule — cannot be worth failing the whole artifact over. Every other
+        # symbolic link (including under `.git/`) is still a hard refusal: that safety rule covers
+        # published bytes, and this does not narrow it.
+        if runtime_byproduct(rel):
+            continue
         if path.is_symlink():
-            raise Failure("symlink-in-artifact: %s" % path.relative_to(root).as_posix())
+            raise Failure("symlink-in-artifact: %s" % rel)
         if not path.is_file():
             continue
-        rel = path.relative_to(root).as_posix()
         if rel in (IDENTITY, MANIFEST):
             continue
         actual.append((rel, sha256_file(path)))

@@ -21,7 +21,12 @@ authorizes nothing. The caller keeps the intent and the native receipt either wa
 """
 
 import re
+import sys
 import time
+
+# A caller may forget `python3 -B`; a runtime run must never write bytecode into the skill
+# artifact it is shipped in (issue #201).
+sys.dont_write_bytecode = True
 
 STARTED = 'development_started'
 UNCONFIRMED = 'launch_unconfirmed'

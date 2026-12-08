@@ -1,7 +1,9 @@
+import io
 import json
 import shutil
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -85,6 +87,31 @@ class PlanTests(Fixture):
     def test_a_missing_stub_directory_is_refused(self):
         with self.assertRaises(publisher.Failure):
             self.plan_report(self.source(stubs=False))
+
+    def test_the_byproduct_rule_is_shared_by_the_copy_side_and_the_verifier(self):
+        # One function, two callers: every run-time byproduct the publisher refuses to copy is
+        # also what verification must not demand back. Keeping this list explicit is the
+        # regression guard for issue #201 — a new byproduct rule must be added here, not in one
+        # side only.
+        for relative in ("code/skills/auto-evolve/scripts/__pycache__/x.cpython-311.pyc",
+                         "code/x.pyc", "code/x.pyo", "code/.pytest_cache/CACHEDIR.TAG",
+                         "code/.mypy_cache/3.11/thing.json", "code/.ruff_cache/entry",
+                         "code/.DS_Store", "code/__pycache__/y.pyc"):
+            self.assertTrue(publisher.runtime_byproduct(relative), relative)
+            self.assertTrue(publisher.skipped(relative, ()), relative)
+        # VCS metadata stays copy-side only: running code inside an installed artifact never
+        # creates `.git` or `.gitignore`, so verification must not silently ignore them.
+        for relative in ("code/.git/HEAD", ".git/config", "code/.gitignore"):
+            self.assertTrue(publisher.skipped(relative, ()), relative)
+            self.assertFalse(publisher.runtime_byproduct(relative), relative)
+        for relative in ("code/coordinator_launch.py", "code/extra.txt",
+                         "private/trials/trial.md", "README.md"):
+            self.assertFalse(publisher.runtime_byproduct(relative), relative)
+        # The per-staging-rule excluded prefixes stay copy-side: the verifier has no such table,
+        # and it must not start ignoring published documents because of one.
+        self.assertTrue(publisher.skipped("private/docs/validation/report.md",
+                                          ("private/docs/validation",)))
+        self.assertFalse(publisher.runtime_byproduct("private/docs/validation/report.md"))
 
     def test_plan_is_read_only(self):
         source = self.source()
@@ -490,6 +517,13 @@ class VerifyTests(Fixture):
     def verify(self, artifact=None):
         return publisher.main(["verify", "--artifact", str(artifact or self.artifact)])
 
+    def verify_output(self, artifact=None):
+        """(exit code, stderr) for one verify run, so a refusal reason can be asserted."""
+        stream = io.StringIO()
+        with redirect_stderr(stream):
+            code = self.verify(artifact)
+        return code, stream.getvalue()
+
     def test_verify_accepts_a_freshly_published_artifact(self):
         self.assertEqual(self.verify(), 0)
 
@@ -522,6 +556,75 @@ class VerifyTests(Fixture):
     def test_verify_rejects_a_symbolic_link_inside_the_artifact(self):
         (self.artifact / "code" / "linked.py").symlink_to("/etc/hostname")
         self.assertEqual(self.verify(), publisher.EXIT_PRECONDITION)
+
+    def test_verify_ignores_run_time_byproducts_that_land_inside_the_artifact(self):
+        # Exactly what issue #201 reports: an agent ran `python3 <artifact>/.../rpc.py` without
+        # `-B`, so CPython wrote a `.pyc` next to the script. The artifact's own bytes did not
+        # change, and neither may its identity.
+        before = publisher.inspect_artifact(self.artifact)
+        write(self.artifact / "code" / "skills" / "auto-evolve" / "scripts" / "__pycache__"
+              / "launch_delivery.cpython-311.pyc", "bytecode\n")
+        write(self.artifact / "code" / "foo.pyc", "bytecode\n")
+        write(self.artifact / "code" / "foo.pyo", "bytecode\n")
+        write(self.artifact / "private" / ".pytest_cache" / "CACHEDIR.TAG",
+              "Signature: 8a477f597d28d172789f06886806bc55\n")
+        write(self.artifact / ".mypy_cache" / "3.11" / "thing.json", "{}\n")
+        write(self.artifact / ".ruff_cache" / "entry", "x\n")
+        write(self.artifact / "code" / ".DS_Store", "byproduct\n")
+        after = publisher.inspect_artifact(self.artifact)
+        self.assertEqual(after["buildId"], before["buildId"])
+        self.assertEqual(after["fileCount"], before["fileCount"])
+        self.assertEqual(self.verify(), 0)
+
+    def test_a_symbolic_link_inside_a_run_time_byproduct_is_not_the_artifact_identity(self):
+        # The byproduct rule is judged before `symlink-in-artifact`, deliberately: a path the
+        # publisher would never copy takes no part in identity. A `.pyc` directory is not worth
+        # failing the whole artifact over — the refusal below is unchanged for everything else.
+        link = self.artifact / "code" / "__pycache__" / "linked.pyc"
+        link.parent.mkdir(parents=True)
+        link.symlink_to("/etc/hostname")
+        self.assertEqual(self.verify(), 0)
+
+    def test_a_byproduct_does_not_mask_a_missing_manifest_entry(self):
+        write(self.artifact / "code" / "foo.pyc", "bytecode\n")
+        (self.artifact / "private" / "coordinator-model.json").unlink()
+        code, output = self.verify_output()
+        self.assertEqual(code, publisher.EXIT_PRECONDITION)
+        self.assertIn("manifest-mismatch: missing=", output)
+        self.assertIn("private/coordinator-model.json", output)
+
+    def test_a_byproduct_does_not_mask_a_changed_manifest_entry(self):
+        write(self.artifact / "code" / "foo.pyc", "bytecode\n")
+        write(self.artifact / "code" / "coordinator_launch.py", "tampered\n")
+        code, output = self.verify_output()
+        self.assertEqual(code, publisher.EXIT_PRECONDITION)
+        self.assertIn("changed=['code/coordinator_launch.py']", output)
+
+    def test_an_extra_file_that_is_not_a_byproduct_is_still_refused(self):
+        # The relaxation is a named byproduct rule, not general tolerance: `code/extra.txt` is
+        # reported even with a `.pyc` beside it, so the ignore cannot swallow real additions.
+        write(self.artifact / "code" / "extra.txt", "x\n")
+        write(self.artifact / "code" / "foo.pyc", "bytecode\n")
+        code, output = self.verify_output()
+        self.assertEqual(code, publisher.EXIT_PRECONDITION)
+        self.assertIn("missing=[] extra=['code/extra.txt'] changed=[]", output)
+
+    def test_vcs_metadata_dropped_into_an_artifact_is_still_refused(self):
+        # `.git` and `.gitignore` are copy-side exclusions, not run-time byproducts.
+        write(self.artifact / "code" / ".git" / "HEAD", "ref: refs/heads/main\n")
+        write(self.artifact / "code" / ".gitignore", "*.pyc\n")
+        code, output = self.verify_output()
+        self.assertEqual(code, publisher.EXIT_PRECONDITION)
+        self.assertIn("manifest-mismatch: missing=[] extra=['code/.git/HEAD', 'code/.gitignore']",
+                      output)
+
+    def test_a_symbolic_link_inside_dot_git_is_still_refused(self):
+        link = self.artifact / "code" / ".git" / "linked"
+        link.parent.mkdir(parents=True)
+        link.symlink_to("/etc/hostname")
+        code, output = self.verify_output()
+        self.assertEqual(code, publisher.EXIT_PRECONDITION)
+        self.assertIn("symlink-in-artifact: code/.git/linked", output)
 
     def test_verify_rejects_a_renamed_artifact_directory(self):
         renamed = self.artifacts / "renamed"
