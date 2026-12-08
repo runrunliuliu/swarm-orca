@@ -29,9 +29,32 @@ swarm/deploy/install.sh --source-root /path/to/workspace --apply
 swarm/deploy/install.sh --source-root /path/to/workspace      # exit 0, "converged"
 ```
 
-`sudo` is needed once for `/opt/swarm` when it does not exist yet (`--provision`). Nothing in this
-repository runs any of this automatically: installing the repository changes no host state, which is
-why `install.sh` exists as the single discoverable entry point.
+`sudo` is needed only when `--artifact-root` lives under a system-owned directory such as `/opt/swarm`
+(`--provision` uses `mkdir -p` for user-writable roots and `sudo` otherwise, and also creates a
+missing `--skills-dir`). Nothing in this repository runs any of this automatically: installing the
+repository changes no host state, which is why `install.sh` exists as the single discoverable entry
+point.
+
+## Standalone / personal dev host (Linux or macOS, no private workspace)
+
+When you only have a standalone `swarm-orca` checkout (and want a user-level install without `sudo`),
+opt into `--layout standalone`:
+
+```bash
+export SWARM_ARTIFACT_ROOT="$HOME/.local/share/swarm"
+
+# 1. Dry run (exit 3 means changes pending; pass --config-dir <dir> to bind local model configs).
+swarm/deploy/install.sh --layout standalone --provision
+
+# 2. Apply, then confirm it is idempotent.
+swarm/deploy/install.sh --layout standalone --provision --apply
+swarm/deploy/install.sh --layout standalone --provision        # exit 0, "converged"
+```
+
+`install.sh`, `install-control-plane.sh` and `control_plane_readiness.py` all share
+`SWARM_ARTIFACT_ROOT`, `SWARM_POINTER`, `SWARM_HOST_OVERRIDE_DIR` and `SWARM_SKILLS_DIR`
+(explicit flags always take precedence). Host overrides are optional in `standalone` layout unless
+passed via `--host-override` or already present on disk.
 
 ## Read-only checks worth knowing
 

@@ -70,8 +70,28 @@ class InstallEntryTests(unittest.TestCase):
                               text=True, env=environment, timeout=timeout)
 
     def test_it_detects_the_workspace_root_one_level_above_the_checkout(self):
+        import json
+        import socket
         script = self.checkout()
-        result = self.run_entry(script, "--allow-unpinned-source")
+        artifacts = self.temporary()
+        skills = self.temporary()
+        cli = write(self.temporary() / "orca-server-cli", "#!/bin/sh\n")
+        cli.chmod(0o755)
+        override = write(artifacts / "hosts" / ("%s.json" % socket.gethostname()), json.dumps({
+            "schemaVersion": 1,
+            "label": "test",
+            "hostnames": [socket.gethostname()],
+            "verifiedOn": "2026-12-08",
+            "paths": {"worktreeBase": str(self.temporary()), "artifactRoot": str(artifacts),
+                      "serverCli": str(cli)},
+            "runtime": {"default": "local"},
+            "projectSetups": {},
+        }))
+        result = self.run_entry(script,
+                                "--artifact-root", str(artifacts),
+                                "--skills-dir", str(skills),
+                                "--host-override", str(override),
+                                "--allow-unpinned-source")
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertIn("detected workspace root", result.stdout)
         self.assertIn("Nothing was written", result.stdout)
@@ -82,6 +102,43 @@ class InstallEntryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 78)
         self.assertIn("cannot find the workspace root", result.stderr)
         self.assertIn("--source-root", result.stderr)
+        self.assertIn("--layout standalone", result.stderr)
+
+    def test_standalone_flag_uses_checkout_itself_and_applies(self):
+        root = self.temporary() / "swarm-orca"
+        write(root / "AGENTS.md")
+        write(root / "NOTICE.md")
+        write(root / "MIGRATION_STATUS.md")
+        write(root / "ARTIFACT.md")
+        write(root / "LICENSE")
+        write(root / "orca" / "LICENSE")
+        write(root / "swarm" / "AGENTS.md")
+        write(root / "swarm" / "coordinator_launch.py")
+        write(root / "swarm" / "coordinator-model.json", "{}\n")
+        write(root / "swarm" / "worker-model-profiles.json", "{}\n")
+        for stub in ("orca-cli", "orchestration"):
+            write(root / "orca" / "skills" / stub / "SKILL.md", "---\nname: %s\n---\n" % stub)
+        for skill in ("swarm-orchestration", "worktree-delivery"):
+            write(root / "swarm" / "skills" / skill / "SKILL.md", "---\nname: %s\n---\n" % skill)
+        shutil.copyfile(REPO_SWARM / "control_plane_readiness.py",
+                        root / "swarm" / "control_plane_readiness.py")
+        deploy = root / "swarm" / "deploy"
+        deploy.mkdir(parents=True)
+        write(deploy / "__init__.py", "")
+        for name in ("install.sh", "install-control-plane.sh", "publish_control_plane.py"):
+            shutil.copyfile(REPO_SWARM / "deploy" / name, deploy / name)
+        (deploy / "install.sh").chmod(0o755)
+        (deploy / "install-control-plane.sh").chmod(0o755)
+        artifacts = self.temporary() / "user-swarm"
+        skills = self.temporary() / "user-skills"
+        result = self.run_entry(deploy / "install.sh", "--layout", "standalone",
+                                "--artifact-root", str(artifacts),
+                                "--skills-dir", str(skills),
+                                "--provision", "--allow-unpinned-source", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("using standalone checkout", result.stdout)
+        self.assertTrue((artifacts / "current").is_symlink())
+        self.assertEqual(len(list(skills.iterdir())), 4)
 
     def test_an_explicit_source_root_must_be_a_workspace(self):
         script = self.checkout(workspace=False)

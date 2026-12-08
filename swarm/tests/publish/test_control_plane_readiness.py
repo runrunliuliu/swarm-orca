@@ -38,7 +38,7 @@ class Fixture(unittest.TestCase):
     def temporary(self):
         directory = tempfile.mkdtemp()
         self.directories.append(directory)
-        return Path(directory)
+        return Path(directory).resolve()
 
     def source(self, code=True, model=True, profiles=True):
         root = self.temporary() / "orca_src"
@@ -538,6 +538,117 @@ class ReadinessTests(Fixture):
                                          "--control-plane", str(artifact),
                                          "--skills-dir", str(skills)]),
                          readiness.EXIT_BLOCKED)
+
+    def standalone_source(self):
+        root = self.temporary() / "swarm-orca"
+        write(root / "orca" / "skills" / "orca-cli" / "SKILL.md", "---\nname: orca-cli\n---\n")
+        write(root / "orca" / "skills" / "orchestration" / "SKILL.md", "---\nname: orchestration\n---\n")
+        write(root / "LICENSE")
+        write(root / "orca" / "LICENSE")
+        write(root / "NOTICE.md")
+        write(root / "MIGRATION_STATUS.md")
+        write(root / "ARTIFACT.md")
+        write(root / "swarm" / "AGENTS.md")
+        write(root / "swarm" / "coordinator_launch.py")
+        write(root / "swarm" / "coordinator-model.json", "{}\n")
+        write(root / "swarm" / "worker-model-profiles.json", "{}\n")
+        return root
+
+    def test_standalone_artifact_public_baseline_is_ready_and_pin_capable(self):
+        source = self.standalone_source()
+        artifacts = self.temporary()
+        clean = {"sourceRoot": str(source), "layout": "standalone",
+                 "configSource": "public-baseline",
+                 "orcaSrcCommit": None, "orcaSrcBranch": None,
+                 "swarmOrcaCommit": "e" * 40, "swarmOrcaBranch": "main",
+                 "dirty": False, "dirtyPaths": [], "unpinned": False}
+        with mock.patch.object(publisher, "source_state", return_value=clean):
+            self.assertEqual(
+                publisher.main(["publish", "--layout", "standalone",
+                                "--source-root", str(source),
+                                "--artifact-root", str(artifacts)]),
+                0,
+            )
+        artifact = next(p for p in artifacts.iterdir() if p.is_dir() and not p.is_symlink())
+        result = self.report(control_plane=str(artifact), require_pin=True)
+        self.assertTrue(result["ready"], result["blocking"])
+        self.assertEqual(result["controlPlane"]["layout"], "standalone")
+        self.assertEqual(result["controlPlane"]["configSource"], "public-baseline")
+        self.assertEqual(result["overlay"]["state"], "not-applicable")
+        self.assertEqual(result["config"]["configSource"], "public-baseline")
+        self.assertTrue(result["plan"]["argv"][4].endswith("/code/coordinator-model.json"))
+
+    def test_standalone_artifact_with_config_dir_never_falls_back_to_public_baseline(self):
+        source = self.standalone_source()
+        cfg = self.temporary() / "cfg"
+        write(cfg / "coordinator-model.json", '{"local": true}\n')
+        # Deliberately omit worker-model-profiles.json from config-dir.
+        artifacts = self.temporary()
+        self.assertEqual(
+            publisher.main(["publish", "--layout", "standalone",
+                            "--source-root", str(source),
+                            "--config-dir", str(cfg),
+                            "--artifact-root", str(artifacts),
+                            "--allow-unpinned-source"]),
+            0,
+        )
+        artifact = next(p for p in artifacts.iterdir() if p.is_dir() and not p.is_symlink())
+        result = self.report(control_plane=str(artifact))
+        self.assertFalse(result["ready"])
+        self.assertEqual(result["config"]["configSource"], "config-dir")
+        self.assertIn("config-missing: worker-model-profiles.json", result["blocking"])
+
+    def test_standalone_dev_checkout_is_usable_for_trials_and_refused_for_pin(self):
+        source = self.standalone_source()
+        trial = self.report(control_plane=str(source))
+        self.assertTrue(trial["ready"], trial["blocking"])
+        self.assertEqual(trial["controlPlane"]["state"], "dev-checkout")
+        self.assertEqual(trial["controlPlane"]["layout"], "standalone")
+        pinned = self.report(control_plane=str(source), require_pin=True)
+        self.assertFalse(pinned["ready"])
+        self.assertTrue(any(item.startswith("control-plane-dev-checkout")
+                            for item in pinned["blocking"]))
+
+    def test_env_defaults_unify_artifact_root_pointer_override_and_skills_dir(self):
+        artifact_root = self.temporary() / "user-swarm"
+        artifact_root.mkdir()
+        source = self.standalone_source()
+        pointer = artifact_root / "current"
+        self.assertEqual(
+            publisher.main(["publish", "--layout", "standalone",
+                            "--source-root", str(source),
+                            "--artifact-root", str(artifact_root),
+                            "--allow-unpinned-source",
+                            "--switch-pointer", str(pointer)]),
+            0,
+        )
+        skills = self.skills(*readiness.REQUIRED_SKILLS)
+        override_dir = artifact_root / "hosts"
+        override_dir.mkdir()
+        shutil.copyfile(self.override(), override_dir / ("%s.json" % socket_gethostname()))
+        env = {
+            "SWARM_ARTIFACT_ROOT": str(artifact_root),
+            "SWARM_SKILLS_DIR": str(skills),
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            os.environ.pop("SWARM_POINTER", None)
+            os.environ.pop("SWARM_HOST_OVERRIDE_DIR", None)
+            result = readiness.report(SimpleNamespace(
+                project=str(self.project()),
+                expect_config=[],
+                host_override=None,
+                require_host_override=True,
+                pointer=None,
+                control_plane=None,
+                agent="agents",
+                skills_dir=None,
+                artifacts=None,
+                require_pin=False,
+            ))
+        self.assertTrue(result["ready"], result["blocking"])
+        self.assertEqual(result["controlPlane"]["state"], "ok")
+        self.assertEqual(result["hostOverride"]["state"], "ok")
+        self.assertEqual(result["skills"]["directory"], str(skills))
 
 
 if __name__ == "__main__":

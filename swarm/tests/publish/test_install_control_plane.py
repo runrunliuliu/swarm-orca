@@ -335,6 +335,117 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.link_targets(), {})
         self.assertEqual(len(self.artifact_names()), 1)
 
+    def standalone_checkout(self, git_init=True):
+        root = self.temporary() / "swarm-orca"
+        write(root / "AGENTS.md")
+        write(root / "NOTICE.md")
+        write(root / "MIGRATION_STATUS.md")
+        write(root / "ARTIFACT.md")
+        write(root / "LICENSE")
+        write(root / "orca" / "LICENSE")
+        write(root / "swarm" / "AGENTS.md")
+        write(root / "swarm" / "coordinator_launch.py")
+        write(root / "swarm" / "coordinator-model.json", "{}\n")
+        write(root / "swarm" / "worker-model-profiles.json", "{}\n")
+        for skill in ("swarm-orchestration", "worktree-delivery"):
+            write(root / "swarm" / "skills" / skill / "SKILL.md", "---\nname: %s\n---\n" % skill)
+        repo_swarm = Path(__file__).resolve().parents[2]
+        shutil.copyfile(repo_swarm / "control_plane_readiness.py",
+                        root / "swarm" / "control_plane_readiness.py")
+        write(root / "swarm" / "deploy" / "__init__.py", "")
+        shutil.copyfile(repo_swarm / "deploy" / "publish_control_plane.py",
+                        root / "swarm" / "deploy" / "publish_control_plane.py")
+        for stub in ("orca-cli", "orchestration"):
+            write(root / "orca" / "skills" / stub / "SKILL.md", "---\nname: %s\n---\n" % stub)
+        if git_init:
+            for command in (["init", "-q", "-b", "main"], ["add", "-A"],
+                            ["-c", "commit.gpgsign=false", "-c", "user.email=t@example.com",
+                             "-c", "user.name=t", "commit", "-qm", "standalone"]):
+                subprocess.run(["git", "-C", str(root)] + command, check=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return root
+
+    def test_provision_creates_user_writable_artifact_root_and_skills_dir_without_sudo(self):
+        artifacts = self.root / "fresh-user-swarm"
+        skills = self.root / "fresh-skills"
+        pointer = artifacts / "current"
+        override = self.write_override()
+        dry = subprocess.run(
+            ["bash", str(SCRIPT), "--source-root", str(self.source),
+             "--artifact-root", str(artifacts), "--pointer", str(pointer),
+             "--skills-dir", str(skills), "--host-override", str(override),
+             "--provision", "--allow-unpinned-source"],
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(dry.returncode, 3, dry.stdout + dry.stderr)
+        self.assertFalse(artifacts.exists())
+        self.assertFalse(skills.exists())
+        applied = subprocess.run(
+            ["bash", str(SCRIPT), "--source-root", str(self.source),
+             "--artifact-root", str(artifacts), "--pointer", str(pointer),
+             "--skills-dir", str(skills), "--host-override", str(override),
+             "--provision", "--allow-unpinned-source", "--apply"],
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertTrue(artifacts.is_dir())
+        self.assertTrue(skills.is_dir())
+        self.assertEqual(len(list(skills.iterdir())), 4)
+
+    def test_standalone_layout_installs_without_host_override_and_converges(self):
+        standalone = self.standalone_checkout(git_init=True)
+        artifacts = self.root / "standalone-swarm"
+        skills = self.root / "standalone-skills"
+        env = dict(os.environ)
+        env["SWARM_ARTIFACT_ROOT"] = str(artifacts)
+        env["SWARM_SKILLS_DIR"] = str(skills)
+        env.pop("SWARM_POINTER", None)
+        env.pop("SWARM_HOST_OVERRIDE_DIR", None)
+        applied = subprocess.run(
+            ["bash", str(SCRIPT), "--source-root", str(standalone),
+             "--layout", "standalone", "--provision", "--apply"],
+            capture_output=True, text=True, env=env, timeout=120,
+        )
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertIn("layout=standalone", applied.stdout)
+        self.assertIn("overlay: not-applicable", applied.stdout)
+        self.assertNotIn("pin check skipped", applied.stdout)
+        converged = subprocess.run(
+            ["bash", str(SCRIPT), "--source-root", str(standalone),
+             "--layout", "standalone", "--provision"],
+            capture_output=True, text=True, env=env, timeout=120,
+        )
+        self.assertEqual(converged.returncode, 0, converged.stdout + converged.stderr)
+        self.assertIn("converged", converged.stdout)
+
+    def test_standalone_with_config_dir_and_explicit_missing_override_blocks(self):
+        standalone = self.standalone_checkout(git_init=True)
+        cfg = self.root / "local-cfg"
+        write(cfg / "coordinator-model.json", '{"local": true}\n')
+        write(cfg / "worker-model-profiles.json", '{"profiles": {}}\n')
+        artifacts = self.root / "standalone-cfg-swarm"
+        skills = self.root / "standalone-cfg-skills"
+        blocked = subprocess.run(
+            ["bash", str(SCRIPT), "--source-root", str(standalone),
+             "--layout", "standalone", "--config-dir", str(cfg),
+             "--artifact-root", str(artifacts), "--skills-dir", str(skills),
+             "--host-override", str(self.root / "absent-override.json"),
+             "--provision", "--apply"],
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(blocked.returncode, 78)
+        self.assertIn("host override missing", blocked.stderr)
+        applied = subprocess.run(
+            ["bash", str(SCRIPT), "--source-root", str(standalone),
+             "--layout", "standalone", "--config-dir", str(cfg),
+             "--artifact-root", str(artifacts), "--skills-dir", str(skills),
+             "--provision", "--apply"],
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertIn("config=config-dir", applied.stdout)
+        self.assertTrue(((artifacts / "current").resolve() / "config" / "coordinator-model.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

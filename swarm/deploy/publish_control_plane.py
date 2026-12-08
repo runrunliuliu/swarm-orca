@@ -36,8 +36,15 @@ from pathlib import Path
 
 ARTIFACT = "swarm-control-plane"
 SCHEMA_VERSION = 1
-COPY_RULE_VERSION = 6
+COPY_RULE_VERSION = 7
 PROVENANCE_RULE_VERSION = 3
+# Deployment layouts:
+#   `workspace` (default): three-directory workspace holding `swarm-orca/`, private `swarm/`,
+#                          private `skills/`, and workspace root policy files.
+#   `standalone`: a self-contained `swarm-orca` checkout with no private parent workspace; optional
+#                 local configs may be supplied via `--config-dir`, otherwise the public baseline
+#                 inside `code/` is explicitly recorded as `configSource: "public-baseline"`.
+LAYOUT_MODES = ("workspace", "standalone")
 # How the source root is pinned. `auto` requires a describable git checkout at the root (today's
 # behaviour). `none` is an explicit operator declaration that the root is a plain directory: the
 # public checkout under `swarm-orca/` is still pinned by its commit, and the private deploy inputs
@@ -57,6 +64,12 @@ DIR_RULES = (
     ("code/skills/orchestration", "swarm-orca/orca/skills/orchestration", ("__pycache__",)),
     ("private", "swarm", ("tests", "__pycache__", "docs/validation", "trials")),
     ("overlay", "skills", ("__pycache__",)),
+)
+
+STANDALONE_DIR_RULES = (
+    ("code", "swarm", ("tests", "__pycache__")),
+    ("code/skills/orca-cli", "orca/skills/orca-cli", ("__pycache__",)),
+    ("code/skills/orchestration", "orca/skills/orchestration", ("__pycache__",)),
 )
 
 # File copies: (destination, source relative to --source-root).
@@ -81,6 +94,14 @@ FILE_RULES = (
     ("workspace/workspace-directory-policy.md", "workspace-directory-policy.md"),
 )
 
+STANDALONE_FILE_RULES = (
+    ("LICENSE", "LICENSE"),
+    ("LICENSE-orca", "orca/LICENSE"),
+    ("NOTICE.md", "NOTICE.md"),
+    ("MIGRATION_STATUS.md", "MIGRATION_STATUS.md"),
+    ("README.md", "ARTIFACT.md"),
+)
+
 # Path components and suffixes that never enter an artifact.
 SKIP_COMPONENTS = frozenset({".git", "__pycache__", ".pytest_cache", ".mypy_cache",
                             ".ruff_cache", ".DS_Store"})
@@ -93,7 +114,7 @@ SKIP_NAMES = frozenset({".gitignore"})
 # installed skill directory, `workspace/` in a project workspace — so their `../` targets live there
 # and are deliberately absent here. Judging them here would report links that resolve for the reader
 # who actually opens them.
-STAGED_TREES = frozenset({"private", "overlay", "workspace"})
+STAGED_TREES = frozenset({"private", "overlay", "workspace", "config"})
 
 # Paths the artifact excludes on purpose. Developer documents point into them (the test suite, the
 # upstream snapshot) and say so; the reader who follows such a link is in the source checkout. This
@@ -192,16 +213,22 @@ def source_layout_links(destination, path, destinations):
     return sorted(set(found))
 
 
-def collect(source_root, exclusions):
+def collect(source_root, exclusions, layout="workspace", config_dir=None):
     """Return (destination-relative paths, source paths, excluded prefixes) for the rules.
 
     Read-only: resolve everything before the caller writes anything. Symbolic links are
     refused rather than followed: a link inside the source would otherwise be read from
     outside the tree and stored as a regular file.
     """
+    if layout not in LAYOUT_MODES:
+        raise Failure("layout-invalid: %r" % (layout,))
+    if config_dir is not None and layout != "standalone":
+        raise Failure("config-dir-requires-standalone: --config-dir is only valid with --layout standalone")
+    dir_rules = STANDALONE_DIR_RULES if layout == "standalone" else DIR_RULES
+    file_rules = STANDALONE_FILE_RULES if layout == "standalone" else FILE_RULES
     copies = []
     excluded = []
-    for destination, source, prefixes in DIR_RULES:
+    for destination, source, prefixes in dir_rules:
         base = source_root / source
         if base.is_symlink():
             raise Failure("source-symlink: %s" % source)
@@ -215,13 +242,28 @@ def collect(source_root, exclusions):
             if not path.is_file() or skipped(rel, prefixes):
                 continue
             copies.append(("%s/%s" % (destination, rel), path))
-    for destination, source in FILE_RULES:
+    for destination, source in file_rules:
         path = source_root / source
         if path.is_symlink():
             raise Failure("source-symlink: %s" % source)
         if not path.is_file():
             raise Failure("source-file-missing: %s" % source)
         copies.append((destination, path))
+    if config_dir is not None:
+        cfg_base = Path(config_dir).expanduser()
+        if cfg_base.is_symlink():
+            raise Failure("config-dir-symlink: %s" % config_dir)
+        if not cfg_base.is_dir():
+            raise Failure("config-dir-missing: %s" % config_dir)
+        cfg_prefixes = ("__pycache__",)
+        excluded.append("config/__pycache__")
+        for path in sorted(cfg_base.rglob("*")):
+            rel = path.relative_to(cfg_base).as_posix()
+            if path.is_symlink():
+                raise Failure("config-symlink: %s" % rel)
+            if not path.is_file() or skipped(rel, cfg_prefixes):
+                continue
+            copies.append(("config/%s" % rel, path))
     destinations = [destination for destination, _ in copies]
     duplicates = sorted({name for name in destinations if destinations.count(name) > 1})
     if duplicates:
@@ -242,9 +284,10 @@ def provenance(state, copy_rule_version=COPY_RULE_VERSION):
     checkout, so the identity would let `dirty: true` be rewritten to `false`. Binding these
     fields makes that edit change the buildId, and therefore the directory name.
 
-    The three `superproject` fields appear only for a declared plain source root. Artifacts
-    published with a commit-pinned root therefore keep exactly the provenance shape they had
-    before this rule existed, so `verify` recomputes their historical buildId unchanged.
+    The three `superproject` fields appear only for a declared plain source root, and `layout`
+    fields appear only for a declared `standalone` checkout. Artifacts published with the classic
+    commit-pinned workspace layout therefore keep exactly the provenance shape they had before
+    these rules existed, so `verify` recomputes their historical buildId unchanged.
     """
     source = {
         "orcaSrcCommit": state.get("orcaSrcCommit"),
@@ -257,6 +300,9 @@ def provenance(state, copy_rule_version=COPY_RULE_VERSION):
         source["superproject"] = "none"
         source["superprojectNote"] = state.get("superprojectNote")
         source["privateInputs"] = state.get("privateInputs") or "content-digest"
+    if state.get("layout") == "standalone":
+        source["layout"] = "standalone"
+        source["configSource"] = state.get("configSource") or "public-baseline"
     return source
 
 
@@ -287,7 +333,7 @@ def git(source_root, relative, *args):
     return result.stdout.decode("utf-8", "replace").strip()
 
 
-def source_state(source_root, superproject="auto"):
+def source_state(source_root, superproject="auto", layout="workspace", config_dir=None):
     """Describe the source checkout; `unpinned` when git cannot answer.
 
     `superproject="none"` records that the root is deliberately a plain directory: no commit is
@@ -297,9 +343,40 @@ def source_state(source_root, superproject="auto"):
     pin that is available. A root that carries an undescribable `.git` (for example a leftover
     submodule object store) is accepted and the fact is recorded, so the artifact never claims
     the directory was never a checkout.
+
+    `layout="standalone"` describes a self-contained `swarm-orca` checkout with no parent
+    workspace: `source_root` itself is pinned by its git commit and optional local configs are
+    bound by content digest.
     """
+    if layout not in LAYOUT_MODES:
+        raise Failure("layout-invalid: %r" % (layout,))
     if superproject not in SUPERPROJECT_MODES:
         raise Failure("source-superproject-invalid: %r" % (superproject,))
+    if layout == "standalone":
+        if superproject != "auto":
+            raise Failure("standalone-superproject-invalid: --source-superproject is not used with --layout standalone")
+        commit = git(source_root, ".", "rev-parse", "HEAD")
+        state = {
+            "sourceRoot": str(source_root),
+            "layout": "standalone",
+            "configSource": "config-dir" if config_dir is not None else "public-baseline",
+            "orcaSrcCommit": None,
+            "orcaSrcBranch": None,
+            "swarmOrcaCommit": commit,
+            "swarmOrcaBranch": git(source_root, ".", "rev-parse", "--abbrev-ref", "HEAD"),
+            "dirty": None,
+            "dirtyPaths": [],
+            "unpinned": False,
+        }
+        status = git(source_root, ".", "status", "--porcelain", "--ignore-submodules=dirty")
+        if commit is None or status is None:
+            state["unpinned"] = True
+            state["dirty"] = None
+            return state
+        statuses = [line for line in status.splitlines() if line.strip()]
+        state["dirty"] = bool(statuses)
+        state["dirtyPaths"] = statuses
+        return state
     state = {
         "sourceRoot": str(source_root),
         "orcaSrcCommit": git(source_root, ".", "rev-parse", "HEAD"),
@@ -346,9 +423,11 @@ def require_publishable(state, allow_dirty, allow_unpinned):
 
 def plan(args):
     source_root = Path(args.source_root).resolve()
-    copies, excluded = collect(source_root, {})
+    layout = layout_mode(args)
+    cfg_dir = config_dir_arg(args)
+    copies, excluded = collect(source_root, {}, layout=layout, config_dir=cfg_dir)
+    state = source_state(source_root, superproject(args), layout=layout, config_dir=cfg_dir)
     entries = [(destination, sha256_file(path)) for destination, path in copies]
-    state = source_state(source_root, superproject(args))
     return {
         "mode": "plan",
         "source": state,
@@ -380,13 +459,18 @@ def read_manifest(root):
     return entries
 
 
-PRIVATE_PREFIX = "private"
+PRIVATE_PREFIXES = ("private", "config")
 PUBLIC_FILE_MODE = 0o644
 PRIVATE_FILE_MODE = 0o640
 PUBLIC_EXEC_MODE = 0o755
 PRIVATE_EXEC_MODE = 0o750
 PUBLIC_DIR_MODE = 0o755
 PRIVATE_DIR_MODE = 0o750
+
+
+def is_restricted(relative):
+    top = relative.split("/")[0]
+    return top in PRIVATE_PREFIXES
 
 
 def apply_modes(staging, copies):
@@ -397,7 +481,7 @@ def apply_modes(staging, copies):
     """
     os.chmod(staging, PUBLIC_DIR_MODE)
     for destination, source in copies:
-        private = destination == PRIVATE_PREFIX or destination.startswith(PRIVATE_PREFIX + "/")
+        private = is_restricted(destination)
         if os.access(source, os.X_OK):
             mode = PRIVATE_EXEC_MODE if private else PUBLIC_EXEC_MODE
         else:
@@ -405,8 +489,8 @@ def apply_modes(staging, copies):
         os.chmod(staging / destination, mode)
         parent = (staging / destination).parent
         while parent != staging:
-            os.chmod(parent, PRIVATE_DIR_MODE if parent.relative_to(staging).as_posix().split("/")[0]
-                     == PRIVATE_PREFIX else PUBLIC_DIR_MODE)
+            os.chmod(parent, PRIVATE_DIR_MODE if is_restricted(parent.relative_to(staging).as_posix())
+                     else PUBLIC_DIR_MODE)
             parent = parent.parent
 
 
@@ -415,15 +499,27 @@ def superproject(args):
     return getattr(args, "source_superproject", "auto") or "auto"
 
 
+def layout_mode(args):
+    """The declared layout mode; defaults to `workspace` for callers that omit it."""
+    return getattr(args, "layout", "workspace") or "workspace"
+
+
+def config_dir_arg(args):
+    """Optional standalone local config directory."""
+    return getattr(args, "config_dir", None)
+
+
 def publish(args):
     source_root = Path(args.source_root).resolve()
-    state = source_state(source_root, superproject(args))
+    layout = layout_mode(args)
+    cfg_dir = config_dir_arg(args)
+    state = source_state(source_root, superproject(args), layout=layout, config_dir=cfg_dir)
     require_publishable(state, args.allow_dirty, args.allow_unpinned_source)
     artifact_root = Path(args.artifact_root).resolve()
     if not artifact_root.is_dir():
         raise Failure("artifact-root-missing: %s" % artifact_root)
 
-    copies, excluded = collect(source_root, {})
+    copies, excluded = collect(source_root, {}, layout=layout, config_dir=cfg_dir)
     staging = Path(tempfile.mkdtemp(prefix=".%s-staging-" % ARTIFACT, dir=str(artifact_root)))
     try:
         for destination, path in copies:
@@ -485,13 +581,20 @@ def preflight_pointer(pointer):
 
 
 def switch_pointer(pointer, target):
-    """Atomic switch: create a sibling symlink, then rename it over the pointer."""
-    temporary = pointer.with_name(".%s.new-%d" % (pointer.name, os.getpid()))
+    """Atomic switch: create a sibling symlink, then rename it over the pointer.
+
+    Resolve both `pointer.parent` and `target` before computing `relpath` so symlinked parent
+    prefixes (for example `/var` -> `/private/var` on macOS) cannot produce a broken relative link.
+    """
+    parent_real = pointer.parent.resolve()
+    target_real = Path(target).resolve()
+    final_pointer = parent_real / pointer.name
+    temporary = parent_real / (".%s.new-%d" % (pointer.name, os.getpid()))
     if temporary.exists() or temporary.is_symlink():
         temporary.unlink()
-    os.symlink(os.path.relpath(target, pointer.parent), temporary)
-    os.replace(temporary, pointer)
-    return {"path": str(pointer), "target": os.readlink(pointer)}
+    os.symlink(os.path.relpath(target_real, parent_real), temporary)
+    os.replace(temporary, final_pointer)
+    return {"path": str(pointer), "target": os.readlink(final_pointer)}
 
 
 def inspect_artifact(root, expected_install_dir=None):
@@ -564,7 +667,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("mode", nargs="?", default="plan", choices=("plan", "publish", "verify"))
     parser.add_argument("--source-root", default=None,
-                        help="checkout holding swarm-orca/, swarm/ and skills/ (plan, publish)")
+                        help="workspace root (workspace layout) or swarm-orca checkout "
+                             "(standalone layout) for plan/publish")
+    parser.add_argument("--layout", default="workspace", choices=LAYOUT_MODES,
+                        help="workspace (default): three-directory workspace with private inputs; "
+                             "standalone: self-contained swarm-orca checkout without a parent workspace")
+    parser.add_argument("--config-dir", default=None,
+                        help="optional local config directory copied to config/ "
+                             "(only valid with --layout standalone)")
     parser.add_argument("--artifact-root", default=None,
                         help="directory that holds immutable artifacts (plan, publish)")
     parser.add_argument("--artifact", default=None, help="artifact directory to verify")

@@ -128,7 +128,7 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
     "dirty": false,
     "dirtyPaths": []
   },
-  "copyRuleVersion": 6,
+  "copyRuleVersion": 7,
   "included": ["..."],
   "excluded": ["..."],
   "host": "<host>",
@@ -182,7 +182,9 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
   `swarm/AGENTS.md`，产物根 `README.md` 来自 `swarm-orca/ARTIFACT.md`）并新增 `source-layout-link` 拒绝（§2.3）；
   `5` 起把 `LICENSE`/`LICENSE-orca` 随产物发布，使 MIT 许可与版权声明跟随 `code/` 和两个 Orca 发现桩；
   `6` 起来源可声明为普通目录（`superproject: none`），身份按公共代码 commit + 私有输入内容摘要绑定，
-  且 `verify` 对旧产物保持原有复算口径（见上一条）。
+  且 `verify` 对旧产物保持原有复算口径（见上一条）；
+  `7` 起支持显式 `--layout standalone` 独立公开仓库发布（及可选 `--config-dir` 本地配置目录），
+  仅在 `standalone` 产物来源摘要里追加 `layout`/`configSource`，传统 `workspace` 产物复算口径保持不变。
   `1`/`2` 的旧产物按**内容寻址**核对，`verify` 通过但
   报告 `identityKind: legacy-content-only`，readiness 在 `--require-pin` 下以
   `control-plane-legacy-identity` 拒绝把它们当作 pin 来源。
@@ -229,7 +231,9 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
 | --- | --- |
 | `--allow-dirty` | 允许发布含未提交修改的源；产物在身份文件里保留脏路径，只可作本地试验 |
 | `--allow-unpinned-source` | 允许 git 无法描述源（非仓库/不可读）时发布；身份记为 `unpinned` |
-| `--source-superproject <auto\|none>` | `auto`（默认）要求源根是可描述的 git 检出；`none` 声明源根是普通目录：只为 `swarm-orca` 取 commit，私有输入按内容摘要绑定。对可描述的源根声明 `none` 即拒绝（`source-superproject-present`），声明本身不能丢掉可用的 pin |
+| `--layout <workspace\|standalone>` | `workspace`（默认）：要求含 `swarm-orca/`、`swarm/`、`skills/` 与工作区根策略文件的完整私有工作区；`standalone`：直接从自包含的 `swarm-orca` 检出发布（不要求私有父工作区），并在来源摘要中显式记录 `layout: "standalone"` 与 `configSource` |
+| `--config-dir <dir>` | 可选本地配置目录，仅允许与 `--layout standalone` 同用；复制到产物 `config/`（`0750/0640` 权限）并按内容摘要绑定（`configSource: "config-dir"`），缺省时显式标记 `configSource: "public-baseline"` |
+| `--source-superproject <auto\|none>` | `auto`（默认）要求源根是可描述的 git 检出；`none` 声明源根是普通目录：只为 `swarm-orca` 取 commit，私有输入按内容摘要绑定。对可描述的源根声明 `none` 即拒绝（`source-superproject-present`），声明本身不能丢掉可用的 pin；`standalone` 布局下不适用 |
 | `--switch-pointer <symlink>` | 发布成功后用 `os.replace` 原子切换指针；父目录缺失或指针不是符号链接即拒绝 |
 | `--json` | 输出机器可读报告 |
 
@@ -263,7 +267,7 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
 | --- | --- | --- |
 | 默认 / `--check` | 只读，打印同一份计划：buildId、是否已发布、四个技能链接现状、将做的变更 | `0` 已收敛 / `3` 有变更待执行 / `78` 前置失败 |
 | `--apply` | 执行变更；已收敛时仍退出 `0` 且不写 | 同上 |
-| `--provision` | 产物根缺失时用 `sudo install -d` 创建（单独动作） | — |
+| `--provision` | 缺失 `--artifact-root`（或 `--skills-dir`）时自动创建：父目录当前用户可写时直接 `mkdir -p`（无需 `sudo`），仅对 `/opt/swarm` 这类系统目录调用 `sudo install -d` | — |
 
 执行分两段，坏产物不会成为 `current`：
 
@@ -281,10 +285,13 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
   私有输入按内容摘要），所以 A/B 两段的 pin 探针照常执行；`swarm-orca` 仍必须可描述且干净，否则依旧
   报 `source-unpinned` / `source-dirty`。把普通目录当 `auto` 会得到 `source-unpinned` 拒绝——这是有意的：
   “仓库坏了”和“本来就没有仓库”必须分开。
-- 本机值文件缺失 → 打印模板并以 `78` 退出，**不猜路径**。
+- 本机值文件缺失 → `workspace` 布局下打印模板并以 `78` 退出，**不猜路径**；`standalone` 布局下若未显式传 `--host-override` 则视为可选并记录为 `absent`，显式给出或文件已存在时仍按 fail-closed 校验。
 - 技能项：非符号链接 → 拒绝（`78`）；符号链接但指向**本安装器不管理的位置**（不在 `--artifact-root`
   下）→ 拒绝，需显式 `--force-links`。
-- 链接与指针都用唯一临时目录 + `ln -s`（不用 `ln -f`）+ `mv -T` 原子替换，临时目录在失败时清理。
+- 链接与指针都用唯一临时目录 + `ln -s`（不用 `ln -f`）+ Python `os.replace` 原子替换（跨 Linux 与 macOS/BSD，不依赖 GNU `mv -T`），临时目录在失败时清理。
+- 环境变量贯通：`install.sh`、`install-control-plane.sh` 与 `control_plane_readiness.py` 共享
+  `SWARM_ARTIFACT_ROOT`（默认 `/opt/swarm`）、`SWARM_POINTER`（默认 `<artifact-root>/current`）、
+  `SWARM_HOST_OVERRIDE_DIR`（默认 `<artifact-root>/hosts`）与 `SWARM_SKILLS_DIR`（默认 `~/.agents/skills`）；显式 CLI 参数始终优先。
 - 缺值选项（如裸 `--source-root`）立即报 `78`，不进入死循环。
 
 ## 5. 指针语义
@@ -334,11 +341,11 @@ readiness 不创建 worktree、不建 Run、不启动 Agent、不写任何状态
 | --- | --- |
 | `--project <dir>`（必需） | 报告对象；不搜索父目录，不根据 cwd 猜测 |
 | `--control-plane <dir>` | 显式产物目录或开发源根；给定时跳过指针 |
-| `--pointer <path>` | 指针路径，默认 `/opt/swarm/current` |
-| `--agent <agents\|pi\|claude\|codex\|trae>` | 报告哪个 agent 的技能安装（默认 `agents`） |
+| `--pointer <path>` | 指针路径，默认 `$SWARM_POINTER` 或 `$SWARM_ARTIFACT_ROOT/current`（未设时 `/opt/swarm/current`） |
+| `--agent <agents\|pi\|claude\|codex\|trae>` | 报告哪个 agent 的技能安装（默认 `agents`；`agents`/`pi` 在未传 `--skills-dir` 时读取 `SWARM_SKILLS_DIR`） |
 | `--skills-dir <dir>` | 覆盖技能目录，用于审计与测试 |
 | `--artifacts <dir>` | 产物/证据根必须先存在，否则阻断；优先于 host override |
-| `--host-override <path>` | 本机值文件；显式给出则缺失/非法即阻断 |
+| `--host-override <path>` | 本机值文件；默认 `$SWARM_HOST_OVERRIDE_DIR/<host>.json` 或 `$SWARM_ARTIFACT_ROOT/hosts/<host>.json`；显式给出则缺失/非法即阻断 |
 | `--require-host-override` | 要求本机值存在且有效，否则阻断 |
 | `--expect-config NAME=SHA256` | 要求该配置文件的实际哈希等于给定值；可重复；不符或未出现即阻断 |
 | `--require-pin` | 要求已发布、可核验且源未被修改的控制平面；`dev-checkout`、`dirty`、`unpinned` 均阻断 |
@@ -356,6 +363,7 @@ readiness 不创建 worktree、不建 Run、不启动 Agent、不写任何状态
 
 - 私有配置放进 `private/`，并在身份文件里记录逐文件 hash；
 - readiness 必须显式给出私有路径与 hash，优先级高于环境变量，且两者不一致即 fail-closed；
+- 独立公开仓库部署必须显式声明 `--layout standalone`：若提供 `--config-dir`，产物把配置放进 `config/` 并标记 `configSource: "config-dir"`（缺必需文件时照常阻断，不回落公开基线）；未提供时显式标记 `configSource: "public-baseline"`、`overlay: not-applicable`，与 `workspace` 产物身份严格隔离；
 - 不依赖外层 shell `export` 自动传递到新 Agent 或远端。
 
 ### 7.1 宿主值解析（per-host override）

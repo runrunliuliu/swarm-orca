@@ -60,9 +60,28 @@ def frontmatter_name(path):
     return None
 
 
+def default_artifact_root():
+    """Machine- or user-level artifact root; respects SWARM_ARTIFACT_ROOT when set."""
+    return os.environ.get("SWARM_ARTIFACT_ROOT") or "/opt/swarm"
+
+
+def default_pointer_path():
+    """Default control-plane pointer symlink; explicit --pointer always wins."""
+    explicit = os.environ.get("SWARM_POINTER")
+    if explicit:
+        return explicit
+    return str(Path(default_artifact_root()).expanduser() / "current")
+
+
 def skill_block(agent, override=None):
-    candidates = [Path(override).expanduser()] if override else \
-        [Path(item).expanduser() for item in AGENT_SKILL_DIRS.get(agent, AGENT_SKILL_DIRS["agents"])]
+    env_skills = os.environ.get("SWARM_SKILLS_DIR") if agent in ("agents", "pi") else None
+    if override:
+        candidates = [Path(override).expanduser()]
+    elif env_skills:
+        candidates = [Path(env_skills).expanduser()]
+    else:
+        candidates = [Path(item).expanduser()
+                      for item in AGENT_SKILL_DIRS.get(agent, AGENT_SKILL_DIRS["agents"])]
     directory = next((path for path in candidates if path.is_dir()), None)
     block = {"agent": agent, "directory": str(directory) if directory else None,
              "required": {}, "missing": [], "mismatched": []}
@@ -110,7 +129,7 @@ def control_plane(*, pointer=None, directory=None):
         except Failure as error:
             return {"state": "invalid", "path": str(root), "reason": str(error), "source": source}
         return released(root, report, source)
-    root = Path(pointer or "/opt/swarm/current").expanduser()
+    root = Path(pointer or default_pointer_path()).expanduser()
     if not root.is_symlink():
         state = "missing" if not root.exists() else "invalid"
         reason = "pointer-missing" if state == "missing" else "pointer-not-a-symlink"
@@ -131,25 +150,43 @@ def control_plane(*, pointer=None, directory=None):
 
 
 def released(root, report, source):
-    tree = report.get("source")
+    tree = report.get("source") or {}
+    layout = tree.get("layout") or "workspace"
+    if layout == "standalone":
+        config_source = tree.get("configSource") or "public-baseline"
+        return {"state": "ok", "path": str(root), "buildId": report.get("buildId"),
+                "identityKind": report.get("identityKind"), "source": source,
+                "sourceTree": tree, "reason": None,
+                "layout": "standalone",
+                "configSource": config_source,
+                "superproject": "standalone",
+                "privateInputs": "config-dir" if config_source == "config-dir" else "none"}
     return {"state": "ok", "path": str(root), "buildId": report.get("buildId"),
             "identityKind": report.get("identityKind"), "source": source,
-            "sourceTree": tree, "reason": None,
+            "sourceTree": report.get("source"), "reason": None,
+            "layout": "workspace",
             # What the recorded pin actually binds. `commit` is the historical shape: one commit
             # for the whole source root. `none` means the root is a plain directory, so the pin is
             # the swarm-orca commit plus the content digest that names these exact bytes.
-            "superproject": (tree or {}).get("superproject") or "commit",
-            "privateInputs": (tree or {}).get("privateInputs") or "commit"}
+            "superproject": tree.get("superproject") or "commit",
+            "privateInputs": tree.get("privateInputs") or "commit"}
 
 
 def dev_checkout(root, source):
-    layout = (root / "swarm-orca" / "swarm").is_dir() or (root / "swarm").is_dir()
-    if not layout:
+    if (root / "swarm-orca" / "swarm").is_dir():
+        layout = "workspace"
+    elif (root / "swarm").is_dir():
+        layout = "standalone"
+    else:
         return {"state": "invalid", "path": str(root), "reason": "not-a-control-plane-or-source-root",
                 "source": source}
-    return {"state": "dev-checkout", "path": str(root), "buildId": None, "source": source,
-            "sourceTree": None,
-            "reason": "variable source checkout: usable for local trials, never as a pin source"}
+    result = {"state": "dev-checkout", "path": str(root), "buildId": None, "source": source,
+              "layout": layout,
+              "sourceTree": None,
+              "reason": "variable source checkout: usable for local trials, never as a pin source"}
+    if layout == "standalone":
+        result["configSource"] = "public-baseline"
+    return result
 
 
 def artifact_included(root):
@@ -204,6 +241,10 @@ def overlay_block(plane):
     if plane.get("state") != "ok":
         block["reason"] = "not-a-released-artifact"
         return block
+    if plane.get("layout") == "standalone":
+        block.update(state="not-applicable", buildId=plane.get("buildId"),
+                     reason="standalone-layout-no-private-overlay")
+        return block
     root = Path(plane["path"])
     overlay = root / "overlay"
     block.update(path=str(overlay), buildId=plane.get("buildId"))
@@ -242,11 +283,21 @@ def overlay_block(plane):
 def config_inputs(plane):
     """Report the inputs the launch plan would use; missing required files block."""
     root = Path(plane["path"])
+    layout = plane.get("layout") or "workspace"
     if plane["state"] == "dev-checkout":
-        code, config_dir = root / "swarm-orca" / "swarm", root / "swarm"
+        if layout == "standalone":
+            code, config_dir, config_source = root / "swarm", root / "swarm", "public-baseline"
+        else:
+            code, config_dir, config_source = root / "swarm-orca" / "swarm", root / "swarm", "workspace-private"
+    elif layout == "standalone":
+        if plane.get("configSource") == "config-dir":
+            code, config_dir, config_source = root / "code", root / "config", "config-dir"
+        else:
+            code, config_dir, config_source = root / "code", root / "code", "public-baseline"
     else:
-        code, config_dir = root / "code", root / "private"
+        code, config_dir, config_source = root / "code", root / "private", "artifact-private"
     block = {"codeRoot": str(code), "configDir": str(config_dir),
+             "configSource": config_source,
              "launcher": ((code / "coordinator_launch.py").is_file()
                           and not (code / "coordinator_launch.py").is_symlink()),
              "codeSymlink": code.is_symlink(),
@@ -337,8 +388,9 @@ OVERRIDE_PATH_KEYS = ("worktreeBase", "artifactRoot", "serverCli")
 
 def default_override_path():
     """Where the host-local values live; a host that installs elsewhere sets the directory."""
-    directory = os.environ.get("SWARM_HOST_OVERRIDE_DIR", "/opt/swarm/hosts")
-    return Path(directory) / ("%s.json" % socket.gethostname())
+    directory = (os.environ.get("SWARM_HOST_OVERRIDE_DIR")
+                 or str(Path(default_artifact_root()).expanduser() / "hosts"))
+    return Path(directory).expanduser() / ("%s.json" % socket.gethostname())
 
 
 def host_override(path):
@@ -476,7 +528,9 @@ def resolve_path(explicit, override, key):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--project", required=True, help="project directory to report on")
-    parser.add_argument("--pointer", default=None, help="control-plane symlink (default /opt/swarm/current)")
+    parser.add_argument("--pointer", default=None,
+                        help="control-plane symlink (default $SWARM_POINTER or "
+                             "$SWARM_ARTIFACT_ROOT/current or /opt/swarm/current)")
     parser.add_argument("--control-plane", default=None,
                         help="explicit artifact directory or dev source root; skips the pointer")
     parser.add_argument("--agent", default="agents", choices=sorted(AGENT_SKILL_DIRS),
@@ -484,7 +538,8 @@ def main(argv=None):
     parser.add_argument("--skills-dir", default=None, help="override the skill directory (tests, audits)")
     parser.add_argument("--artifacts", default=None, help="artifact/evidence root that must exist")
     parser.add_argument("--host-override", default=None, metavar="PATH",
-                        help="host-local values file (default /opt/swarm/hosts/<hostname>.json)")
+                        help="host-local values file (default $SWARM_HOST_OVERRIDE_DIR/<host>.json "
+                             "or $SWARM_ARTIFACT_ROOT/hosts/<host>.json)")
     parser.add_argument("--require-host-override", action="store_true",
                         help="block when the host-local values are absent or invalid")
     parser.add_argument("--expect-config", action="append", default=[], metavar="NAME=SHA256",
@@ -504,7 +559,10 @@ def main(argv=None):
     else:
         plane = result["controlPlane"]
         print("ready: %s" % ("yes" if result["ready"] else "no"))
-        print("control plane: %s %s" % (plane["state"], plane.get("path")))
+        extra = ""
+        if plane.get("layout") == "standalone":
+            extra = " layout=standalone config=%s" % plane.get("configSource", "public-baseline")
+        print("control plane: %s %s%s" % (plane["state"], plane.get("path"), extra))
         overlay = result["overlay"]
         print("overlay: %s %s buildId=%s entries=%d references=%d broken=%d"
               % (overlay["state"], overlay["path"], overlay["buildId"],

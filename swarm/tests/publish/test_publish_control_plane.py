@@ -363,7 +363,7 @@ class PublishTests(Fixture):
         self.assertEqual(identity["artifact"], publisher.ARTIFACT)
         self.assertEqual(identity["installDir"], str(artifact.resolve()))
         self.assertTrue(identity["source"]["unpinned"])
-        self.assertEqual(identity["copyRuleVersion"], 6)
+        self.assertEqual(identity["copyRuleVersion"], 7)
         self.assertEqual(len((artifact / publisher.MANIFEST).read_text().splitlines()), 16)
         self.assertFalse((artifact / "code" / "tests").exists())
         self.assertEqual(pointer.resolve(), artifact.resolve())
@@ -532,6 +532,155 @@ class VerifyTests(Fixture):
         moved = self.temporary() / "elsewhere"
         shutil.copytree(self.artifact, moved)
         self.assertEqual(self.verify(moved), publisher.EXIT_PRECONDITION)
+
+
+class StandaloneAndPortabilityTests(Fixture):
+    COMMIT = "d" * 40
+
+    def standalone_source(self):
+        root = self.temporary() / "swarm-orca"
+        write(root / "orca" / "skills" / "orca-cli" / "SKILL.md", "---\nname: orca-cli\n---\n")
+        write(root / "orca" / "skills" / "orchestration" / "SKILL.md", "---\nname: orchestration\n---\n")
+        write(root / "LICENSE", "MIT License\n")
+        write(root / "orca" / "LICENSE", "MIT License\n")
+        write(root / "NOTICE.md")
+        write(root / "MIGRATION_STATUS.md")
+        write(root / "ARTIFACT.md", "# artifact\n")
+        write(root / "swarm" / "AGENTS.md", "# code layer\n")
+        write(root / "swarm" / "coordinator_launch.py")
+        write(root / "swarm" / "coordinator-model.json", "{}\n")
+        write(root / "swarm" / "worker-model-profiles.json", "{}\n")
+        write(root / "swarm" / "tests" / "test_launch.py")
+        write(root / "swarm" / "__pycache__" / "launch.pyc")
+        return root
+
+    def clean_git(self, commit=COMMIT):
+        def run(root, relative, *args):
+            if args == ("rev-parse", "HEAD"):
+                return commit
+            if args == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return "main"
+            if args and args[0] == "status":
+                return ""
+            return None
+        return run
+
+    def test_standalone_plan_and_publish_without_private_workspace(self):
+        source = self.standalone_source()
+        artifacts = self.temporary()
+        with mock.patch.object(publisher, "git", side_effect=self.clean_git()):
+            self.assertEqual(
+                publisher.main(["publish", "--layout", "standalone",
+                                "--source-root", str(source),
+                                "--artifact-root", str(artifacts)]),
+                0,
+            )
+        artifact = next(p for p in artifacts.iterdir() if p.is_dir() and not p.is_symlink())
+        identity = json.loads((artifact / publisher.IDENTITY).read_text(encoding="utf-8"))
+        self.assertEqual(identity["source"]["layout"], "standalone")
+        self.assertEqual(identity["source"]["configSource"], "public-baseline")
+        self.assertIsNone(identity["source"]["orcaSrcCommit"])
+        self.assertEqual(identity["source"]["swarmOrcaCommit"], self.COMMIT)
+        self.assertFalse(identity["source"]["unpinned"])
+        self.assertFalse(identity["source"]["dirty"])
+        self.assertFalse((artifact / "private").exists())
+        self.assertFalse((artifact / "overlay").exists())
+        self.assertEqual(publisher.main(["verify", "--artifact", str(artifact)]), 0)
+        self.assertEqual(publisher.inspect_artifact(artifact)["identityKind"], "provenance")
+
+    def test_standalone_with_config_dir_ships_config_with_restricted_modes(self):
+        source = self.standalone_source()
+        cfg = self.temporary() / "local-config"
+        write(cfg / "coordinator-model.json", '{"model": "local"}\n')
+        write(cfg / "worker-model-profiles.json", '{"profiles": {}}\n')
+        artifacts = self.temporary()
+        with mock.patch.object(publisher, "git", side_effect=self.clean_git()):
+            self.assertEqual(
+                publisher.main(["publish", "--layout", "standalone",
+                                "--source-root", str(source),
+                                "--config-dir", str(cfg),
+                                "--artifact-root", str(artifacts)]),
+                0,
+            )
+        artifact = next(p for p in artifacts.iterdir() if p.is_dir() and not p.is_symlink())
+        identity = json.loads((artifact / publisher.IDENTITY).read_text(encoding="utf-8"))
+        self.assertEqual(identity["source"]["configSource"], "config-dir")
+        self.assertIn("config/coordinator-model.json", identity["included"])
+        self.assertEqual((artifact / "config").stat().st_mode & 0o777, 0o750)
+        self.assertEqual((artifact / "config" / "coordinator-model.json").stat().st_mode & 0o777,
+                         0o640)
+        self.assertEqual(publisher.main(["verify", "--artifact", str(artifact)]), 0)
+
+    def test_config_dir_is_refused_in_workspace_layout(self):
+        cfg = self.temporary() / "cfg"
+        cfg.mkdir()
+        self.assertEqual(
+            publisher.main(["plan", "--source-root", str(self.source()),
+                            "--config-dir", str(cfg)]),
+            publisher.EXIT_PRECONDITION,
+        )
+
+    def test_standalone_refuses_source_superproject_none(self):
+        self.assertEqual(
+            publisher.main(["plan", "--layout", "standalone",
+                            "--source-root", str(self.standalone_source()),
+                            "--source-superproject", "none"]),
+            publisher.EXIT_PRECONDITION,
+        )
+
+    def test_tampering_layout_in_identity_is_detected(self):
+        source = self.standalone_source()
+        artifacts = self.temporary()
+        with mock.patch.object(publisher, "git", side_effect=self.clean_git()):
+            self.assertEqual(
+                publisher.main(["publish", "--layout", "standalone",
+                                "--source-root", str(source),
+                                "--artifact-root", str(artifacts)]),
+                0,
+            )
+        artifact = next(p for p in artifacts.iterdir() if p.is_dir() and not p.is_symlink())
+        identity_path = artifact / publisher.IDENTITY
+        identity = json.loads(identity_path.read_text(encoding="utf-8"))
+        del identity["source"]["layout"]
+        identity_path.write_text(json.dumps(identity), encoding="utf-8")
+        self.assertEqual(publisher.main(["verify", "--artifact", str(artifact)]),
+                         publisher.EXIT_PRECONDITION)
+
+    def test_switch_pointer_through_symlinked_parent_produces_valid_relative_link(self):
+        real_root = self.temporary() / "real-artifacts"
+        real_root.mkdir()
+        alias_root = self.temporary() / "alias-artifacts"
+        alias_root.symlink_to(real_root, target_is_directory=True)
+        pointer = alias_root / "current"
+        self.assertEqual(
+            publisher.main(["publish", "--source-root", str(self.source()),
+                            "--artifact-root", str(alias_root),
+                            "--allow-unpinned-source",
+                            "--switch-pointer", str(pointer)]),
+            0,
+        )
+        artifact = next(p for p in real_root.iterdir() if p.is_dir() and not p.is_symlink())
+        self.assertEqual(pointer.resolve(), artifact.resolve())
+        self.assertEqual(pointer.readlink().as_posix(), artifact.name)
+
+    def test_historical_v6_workspace_artifact_still_verifies(self):
+        artifacts = self.temporary()
+        self.assertEqual(
+            publisher.main(["publish", "--source-root", str(self.source()),
+                            "--artifact-root", str(artifacts),
+                            "--allow-unpinned-source"]),
+            0,
+        )
+        artifact = next(p for p in artifacts.iterdir() if p.is_dir() and not p.is_symlink())
+        manifest = publisher.read_manifest(artifact)
+        identity_path = artifact / publisher.IDENTITY
+        identity = json.loads(identity_path.read_text(encoding="utf-8"))
+        v6_id = publisher.build_id(manifest, publisher.provenance(identity["source"], 6))
+        v6_dir = artifacts / ("%s-%s" % (publisher.ARTIFACT, v6_id))
+        artifact.rename(v6_dir)
+        identity.update(buildId=v6_id, copyRuleVersion=6, installDir=str(v6_dir.resolve()))
+        (v6_dir / publisher.IDENTITY).write_text(json.dumps(identity), encoding="utf-8")
+        self.assertEqual(publisher.main(["verify", "--artifact", str(v6_dir)]), 0)
 
 
 if __name__ == "__main__":
