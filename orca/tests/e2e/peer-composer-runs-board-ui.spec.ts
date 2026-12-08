@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import os from 'node:os'
@@ -106,21 +107,81 @@ function notCaptured(recordingEnabled: boolean): string[] {
 
 type Fixture = {
   root: string
-  profileJson: string
-  workingDir: string
-  archiveDir: string
+  policyPath: string
+  headSha: string
+  grantId: string
+  cleanup: () => void
+}
+
+/** The task text the approved grant is for: compose matches grants by this hash, never by a path. */
+const APPROVED_PROMPT = 'E2E stub trial: no model call.'
+
+/**
+ * The preset the host policy approves: two peers, so the second deliberate action reads
+ * `Confirm and start 2 Peer(s)`, and a declared evaluator, so the Overview's evaluation section is
+ * reachable. Every number here is the policy's, not the spec's.
+ */
+const PRESET = {
+  presetId: 'e2e-default',
+  label: 'E2E default',
+  runtime: { cli: 'orca', agent: 'trae', model: 'gpt-5.6-sol' },
+  peers: { max: 2, suggested: 2 },
+  boardSuggested: true,
+  durationMinutes: { suggested: 30, max: 120 },
+  limits: {
+    controllerLimit: 2,
+    launchSkewMs: 0,
+    startupTimeoutMs: 30_000,
+    stopGraceMs: 10_000,
+    evaluatorDrainMs: 0
+  },
+  budget: { maxSubmissions: 2, maxCostUnits: null },
+  // Declared so the Overview's evaluation section is reachable; the projection is the stub's.
+  evaluator: { adapter: 'mls-bench', version: 1, configSha256: 'a'.repeat(64) },
+  selection: { direction: 'minimize', tieBreak: ['earliestAccepted', 'candidateSha256'] }
 }
 
 function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex')
 }
 
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'e2e',
+      GIT_AUTHOR_EMAIL: 'e2e@example.invalid',
+      GIT_COMMITTER_NAME: 'e2e',
+      GIT_COMMITTER_EMAIL: 'e2e@example.invalid'
+    }
+  })
+    .toString()
+    .trim()
+}
+
+/**
+ * A host-shaped fixture (#168/#185): one approved repo (a real git repo, because the review resolves
+ * the base ref to a full commit), a persistent archive root, a pinned scheduler policy that speaks
+ * `inputSchema: 2`, and one approved grant whose objective is the task text this spec types.
+ *
+ * The scheduler is the same `--state-dir` stub as before: it writes the journal states the Runs
+ * header projects plus the two Overview projection files, so nothing about the observation surface
+ * is stubbed beyond the Runner itself.
+ */
 function buildFixture(): Fixture {
   const root = mkdtempSync(path.join(os.tmpdir(), 'orca-e2e-peer-'))
-  const workingDir = path.join(root, 'trial')
-  const archiveDir = path.join(root, 'archive')
-  mkdirSync(workingDir, { recursive: true })
-  mkdirSync(archiveDir, { recursive: true })
+  const workspaceRoot = path.join(root, 'workspaces')
+  const archiveRoot = path.join(root, 'archive')
+  const repoPath = path.join(root, 'repo')
+  for (const directory of [workspaceRoot, archiveRoot, repoPath]) {
+    mkdirSync(directory, { recursive: true })
+  }
+  git(repoPath, 'init', '-q', '-b', 'main')
+  writeFileSync(path.join(repoPath, 'README.md'), 'e2e fixture\n')
+  git(repoPath, 'add', 'README.md')
+  git(repoPath, 'commit', '-q', '-m', 'base')
+  const headSha = git(repoPath, 'rev-parse', 'HEAD')
 
   const schedulerPath = path.join(root, 'stub-scheduler.sh')
   writeFileSync(schedulerPath, STUB_SCHEDULER)
@@ -129,73 +190,127 @@ function buildFixture(): Fixture {
   const bearerPath = path.join(root, 'control-plane.bearer')
   writeFileSync(bearerPath, 'e2e-not-a-real-bearer\n', { mode: 0o600 })
 
-  const policy = `${JSON.stringify(
+  const schedulerPolicy = `${JSON.stringify(
     {
       schemaVersion: 1,
-      peerTrialScheduler: { command: schedulerPath, args: [] },
+      peerTrialScheduler: { command: schedulerPath, args: [], inputSchema: 2 },
       controlPlane: { url: 'http://127.0.0.1:9/', bearerFile: bearerPath }
     },
     null,
     2
   )}\n`
-  const policyPath = path.join(root, 'policy.json')
-  writeFileSync(policyPath, policy)
+  const schedulerPolicyPath = path.join(root, 'scheduler-policy.json')
+  writeFileSync(schedulerPolicyPath, schedulerPolicy)
 
-  // A grant document is only pinned by hash here; the stub never reads it. The real Runner reads the
-  // recorded grant, which is why the shape is not invented in this fixture.
-  const grant = '{"grantId":"e2e-grant","objectiveText":"e2e stub trial"}\n'
-  const grantPath = path.join(root, 'grant.json')
-  writeFileSync(grantPath, grant)
+  const grantId = '6f0a4e2c-2c4b-4a1f-9d3c-1b2a3c4d5e6f'
+  const grantRecord = `${JSON.stringify(
+    {
+      schemaVersion: 1,
+      kind: 'start_grant',
+      grantId,
+      objectiveText: APPROVED_PROMPT,
+      // The same rule the host applies: sha256(JSON.stringify(text)).
+      objectiveHash: sha256(JSON.stringify(APPROVED_PROMPT)),
+      taskSource: { path: path.join(root, 'task.json'), sha256: 'd'.repeat(64) },
+      authorizationRefs: [],
+      maxWorkers: 4,
+      repos: [{ repoId: 'e2e-repo', worktreeIds: null }],
+      writableRoots: ['/tmp'],
+      spend: { kind: 'none' },
+      deadline: new Date(Date.now() + 7 * 24 * 3_600_000).toISOString(),
+      mintedAt: new Date().toISOString(),
+      executionAuthorized: false
+    },
+    null,
+    2
+  )}\n`
+  const grantPath = path.join(root, 'grant-record.json')
+  writeFileSync(grantPath, grantRecord)
 
-  const prompt = 'E2E stub trial: no model call.'
-  const profile = {
-    schemaVersion: 1,
-    profileId: 'e2e-stub',
-    plan: {
-      trialIdPrefix: 'e2e',
-      task: { prompt, promptSha256: sha256(prompt) },
-      runtime: { cli: 'orca', agent: 'trae', model: 'gpt-5.6-sol' },
-      baseline: { repo: root, baseSha: 'a'.repeat(40), scaffoldSha: 'b'.repeat(40) },
-      limits: {
-        controllerLimit: 2,
-        launchSkewMs: 0,
-        startupTimeoutMs: 30_000,
-        trialDeadlineAt: new Date(Date.now() + 3_600_000).toISOString(),
-        stopGraceMs: 10_000,
-        evaluatorDrainMs: 0
-      },
-      budget: { maxSubmissions: 1 },
-      // Declared so the Overview's evaluation section is reachable; the projection is the stub's.
-      evaluator: {
-        adapter: 'mls-bench',
-        version: 1,
-        configSha256: 'a'.repeat(64)
-      },
-      selection: { direction: 'minimize', tieBreak: ['earliestAccepted', 'candidateSha256'] },
-      defaultWorkerDurationMs: 600_000,
-      maxWorkerDurationMs: 1_800_000
+  const hostPolicy = `${JSON.stringify(
+    {
+      schemaVersion: 1,
+      policyId: 'e2e-host',
+      archiveRoot,
+      schedulerPolicies: [{ path: schedulerPolicyPath, sha256: sha256(schedulerPolicy) }],
+      repos: [{ repoId: 'e2e-repo', repoPath, workspaceRoot, scaffoldSha: headSha }],
+      presets: [PRESET],
+      approvedGrants: [{ grantId, record: { path: grantPath, sha256: sha256(grantRecord) } }]
     },
-    peers: {
-      max: 2,
-      teamGrantRef: { path: grantPath, sha256: sha256(grant) },
-      independentGrants: [
-        { memberId: 'alpha', grantRef: { path: grantPath, sha256: sha256(grant) } }
-      ]
-    },
-    launch: {
-      workingDir,
-      archiveDir,
-      authorization: { refs: [{ path: policyPath, sha256: sha256(policy) }] }
-    }
+    null,
+    2
+  )}\n`
+  const policyPath = path.join(root, 'peer-compose-policy.json')
+  writeFileSync(policyPath, hostPolicy)
+  return {
+    root,
+    policyPath,
+    headSha,
+    grantId,
+    cleanup: () => rmSync(root, { recursive: true, force: true })
   }
-  return { root, profileJson: JSON.stringify(profile), workingDir, archiveDir }
 }
 
-async function setPeerProfile(page: Page, profileJson: string): Promise<void> {
-  await page.evaluate(async (value) => {
-    await window.__store!.getState().updateSettings({ peerLaunchProfile: value })
-  }, profileJson)
+const fixture = buildFixture()
+
+/**
+ * Put the approved grant into the host's own orchestration database.
+ *
+ * Why not mint it through the app: minting needs a live coordinator terminal, which a headless E2E
+ * app does not have, and compose is explicitly not allowed to mint. The row this writes is what
+ * `start-grant-mint` stores, so compose still matches it by objective hash and still refuses an
+ * absent, revoked or already-bound grant; nothing about the path under test is stubbed by this row.
+ */
+async function seedApprovedGrant(
+  app: ElectronApplication,
+  grantId: string,
+  objectiveText: string,
+  repoId: string
+): Promise<void> {
+  const userData = await app.evaluate(({ app: electronApp }) => electronApp.getPath('userData'))
+  const dbPath = path.join(userData, 'orchestration.db')
+  const now = new Date().toISOString()
+  const record = {
+    schemaVersion: 1,
+    kind: 'start_grant',
+    grantId,
+    objectiveText,
+    objectiveHash: sha256(JSON.stringify(objectiveText)),
+    taskSource: { path: path.join(fixture.root, 'task.json'), sha256: 'd'.repeat(64) },
+    authorizationRefs: [],
+    maxWorkers: 4,
+    repos: [{ repoId, worktreeIds: null }],
+    writableRoots: ['/tmp'],
+    spend: { kind: 'none' },
+    deadline: new Date(Date.now() + 7 * 24 * 3_600_000).toISOString(),
+    minter: {
+      terminalHandle: 'term-e2e-fixture',
+      paneKey: 'pane-e2e-fixture',
+      processIncarnation: 'incarnation-e2e-fixture',
+      launchTokenHash: sha256('e2e-fixture-launch-token'),
+      hostScope: { kind: 'local', hostId: 'e2e-host' }
+    },
+    mintedAt: now,
+    executionAuthorized: false
+  }
+  const receipt = JSON.stringify(record).replace(/'/g, "''")
+  execFileSync(
+    'sqlite3',
+    [
+      dbPath,
+      `INSERT OR REPLACE INTO start_grants (grant_id, receipt) VALUES ('${grantId}', '${receipt}');`
+    ],
+    { stdio: 'pipe' }
+  )
 }
+
+// Why `orcaAppExtraEnv`: the host policy path is read by the main process, so it has to be in the
+// Electron launch environment. The fixture is spec-scoped, so other specs never see it.
+test.use({ orcaAppExtraEnv: { PEER_COMPOSE_HOST_POLICY: fixture.policyPath } })
+
+test.afterAll(() => {
+  fixture.cleanup()
+})
 
 /**
  * #202: the Overview lays itself out against the detail pane's width, not the window's. These are
@@ -259,7 +374,6 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
 }) => {
   test.skip(process.platform === 'win32', 'the stub scheduler is a /bin/sh script')
   test.setTimeout(240_000)
-  const fixture = buildFixture()
   const evidence = await startScenarioEvidence({
     page: orcaPage,
     electronApp,
@@ -269,7 +383,7 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
   try {
     await waitForSessionReady(orcaPage)
     await waitForActiveWorktree(orcaPage)
-    await setPeerProfile(orcaPage, fixture.profileJson)
+    await seedApprovedGrant(electronApp, fixture.grantId, APPROVED_PROMPT, 'e2e-repo')
 
     await openSidebarWorkspaceComposer(orcaPage)
     // Why not the dialog's accessible name: it follows the primary action, and in Peer mode that is
@@ -289,28 +403,34 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
     await expect(peerSection.getByRole('checkbox')).toBeChecked()
     await expect(peerSection).toContainText('resolved by this execution host')
 
-    // Two deliberate actions: review, then launch.
+    // The task itself is the only thing a human types; repo, preset, commit, grant and directories
+    // are host facts that compose resolves and the review shows back.
+    await peerSection.getByLabel('Task for every Peer').fill(APPROVED_PROMPT)
+
+    // Two deliberate actions: review, then confirm.
     const review = dialog.getByRole('button', { name: /Review Peer trial/ })
     await expect(review).toBeEnabled({ timeout: 30_000 })
     await evidence.capture(
       '01-scenario-composer-peer-mode.png',
-      'Composer in Peer mode: the resolved trial summary before anything starts.'
+      'Composer in Peer mode: the task is edited as a task; the host resolves everything else.'
     )
     await review.click()
-    const confirm = dialog.locator('[data-peer-launch-confirm]')
-    await expect(confirm).toBeVisible()
-    await expect(confirm).toContainText('Launch trial')
+    const confirm = peerSection.locator('[data-peer-review]')
+    await expect(confirm).toBeVisible({ timeout: 60_000 })
+    await expect(confirm).toContainText('Confirm and start 2 Peer(s)')
     await evidence.capture(
       '02-scenario-peer-launch-confirm.png',
-      'The deliberate second click: the launch confirmation the user submits.'
+      'The deliberate second action: the host review of the accepted trial.'
     )
-    await dialog.locator('[data-peer-launch-confirm-submit]').click()
+    await confirm.getByRole('button', { name: /Confirm and start 2 Peer/ }).click()
 
     // The composer closes and the Runs view opens on the accepted launch.
     await expect(dialog).toBeHidden({ timeout: 60_000 })
     const panel = orcaPage.locator('[data-peer-trial-panel]')
     await expect(panel).toBeVisible({ timeout: 60_000 })
-    await expect(panel).toContainText('e2e-team2-w2')
+    // The trial id is the host's (`peer-<group><n>-w<n>-<hash>`); the old `e2e-` prefix came from
+    // the legacy launch profile, which no longer exists.
+    await expect(panel).toContainText(/peer-team2-w2/)
 
     // Observation comes from the bridge's projection of the stub's journal, not from the UI.
     await expect(panel).toHaveAttribute('data-peer-trial-tone', 'live', { timeout: 60_000 })
@@ -357,11 +477,23 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
       const window = BrowserWindow.getAllWindows()[0]
       return window ? window.getBounds() : null
     })
-    const narrowWidth = await fitDetailPane(electronApp, orcaPage, 300)
-    // #204: a pane below 46rem is master-detail; reopen the trial detail before measuring it.
+    // #204: the master-detail switch makes the pane width non-monotonic in the window width, so
+    // `fitDetailPane`'s target-seeking loop can settle above the `34rem` threshold and then assert
+    // the stacked arrangement. Fix the window width and assert the precondition instead.
+    const NARROW_WINDOW = 1000
+    const measurePane = (): Promise<number> =>
+      overview.evaluate((node) => Math.round(node.getBoundingClientRect().width))
+    await resizeWindowWidth(electronApp, NARROW_WINDOW)
+    await expect
+      .poll(() => orcaPage.evaluate(() => window.innerWidth), { timeout: 10_000 })
+      .toBe(NARROW_WINDOW)
+    // A pane below 46rem is master-detail; reopen the trial detail before measuring it.
     if (!(await orcaPage.locator('[data-runs-detail-pane]').isVisible())) {
       await orcaPage.locator('[data-peer-trial-entry]').first().click()
     }
+    await expect.poll(measurePane, { timeout: 10_000 }).toBeLessThan(544)
+    const narrowWidth = await measurePane()
+    expect(narrowWidth).toBeLessThan(544)
     await orcaPage.locator('[data-peer-member="peer-1"]').scrollIntoViewIfNeeded()
     const narrowCard = await measuredBox(orcaPage.locator('[data-peer-member="peer-1"]'))
     const narrowSecondCard = await measuredBox(orcaPage.locator('[data-peer-member="peer-2"]'))
