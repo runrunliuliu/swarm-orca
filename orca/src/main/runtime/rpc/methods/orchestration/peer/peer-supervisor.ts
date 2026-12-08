@@ -191,7 +191,7 @@ export function launchPeerScheduler(options: {
       { reason: 'peer_scheduler_spawn_failed' }
     )
   }
-  const observation = seams.readProcessIdentity(pid)
+  const observation = seams.readProcessIdentity(pid, options.launchId)
   return {
     stateDir,
     schedulerArgv,

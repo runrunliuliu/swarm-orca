@@ -555,12 +555,13 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
     // #204: the rail is a segmented switch; the Run catalogue is the second tab.
     await orcaPage.getByRole('tab', { name: /^Runs/ }).click()
     const catalogue = orcaPage.locator('[data-runs-catalogue]')
-    await expect(catalogue).toContainText('run_legacy_local')
-    await expect(orcaPage.locator('[data-runs-detail]')).toHaveCount(0)
+    const legacyRun = catalogue.locator('[data-runs-run="run_legacy_local"]')
+    await expect(legacyRun).toBeVisible()
+    await expect(panel).toHaveCount(0)
 
     // Reading that Run's Board is the observer path: a Run without Board configuration is
     // `board_disabled`, which the panel must show as "no Board", never as an empty Board.
-    await catalogue.getByRole('button', { name: /Legacy orchestration state/ }).click()
+    await legacyRun.click()
     await orcaPage.getByRole('tab', { name: 'Board' }).click()
     await expect(orcaPage.locator('[data-run-board-panel]')).toContainText('no shared Board')
     await evidence.capture(
@@ -568,8 +569,9 @@ test('Peer composer launches a supervised trial, observes it, and stops it for r
       'Board tab for the legacy Run: `board_disabled` is shown as "no shared Board", not an empty Board.'
     )
 
-    // Stop belongs to the trial authority, so return to that rail tab first.
+    // Stop belongs to the trial authority. Select the trial explicitly to open it in narrow panes.
     await orcaPage.getByRole('tab', { name: /^Peer Trials/ }).click()
+    await orcaPage.locator('[data-peer-trial-entry]').first().click()
     // Stop: an explicit reason, then the accepted request. Quiescence is a separately observed fact.
     await orcaPage.locator('[data-peer-trial-stop="request"]').click()
     await orcaPage
