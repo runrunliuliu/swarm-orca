@@ -366,8 +366,10 @@ describe('history backfill (T1, the headline regression)', () => {
     const binding = bindingOf(record)
     expect(binding.sessions).toHaveLength(1)
     expect(binding.sessions[0]).toMatchObject({
-      // pi is an agent type, not one of the four usage providers: `provider` stays absent.
-      key: 'sessionId',
+      // pi has its own usage store since issue #211 P1, and the index path claims the same
+      // field the pi hook reports (`session_id`), so the two paths meet on one claim.
+      provider: 'pi',
+      key: 'session_id',
       id: 'sess-1',
       agentType: 'pi',
       title: 'Refactor the task ledger',
@@ -382,13 +384,13 @@ describe('history backfill (T1, the headline regression)', () => {
       lastSeenAt: NOW,
       transcriptCheck: { checkedAt: NOW, presence: 'present' }
     })
-    expect(binding.sessions[0]?.provider).toBeUndefined()
+    expect(binding.sessions[0]?.provider).toBe('pi')
 
     expect(binding.runs).toHaveLength(1)
     expect(binding.runs?.[0]).toMatchObject({
       // The claim identity is shared with the snapshot writer.
-      key: 'unknown|sessionId:sess-1',
-      providerSession: { key: 'sessionId', id: 'sess-1' },
+      key: 'pi|session_id:sess-1',
+      providerSession: { key: 'session_id', id: 'sess-1' },
       agentType: 'pi',
       resumeCommand: 'pi --resume sess-1',
       startedAt: 1_500,
@@ -399,7 +401,7 @@ describe('history backfill (T1, the headline regression)', () => {
       firstSeenAt: NOW,
       lastSeenAt: NOW
     })
-    expect(binding.runs?.[0]?.providerSession.provider).toBeUndefined()
+    expect(binding.runs?.[0]?.providerSession.provider).toBe('pi')
     expect(binding.gaps).toBeUndefined()
     // The writer stored a v2 fact, so the record says so (seat A's rule).
     expect(record.schemaVersion).toBe(2)
@@ -466,8 +468,10 @@ describe('history backfill idempotency (A6)', () => {
             ...entry,
             runs: [
               {
-                key: 'unknown|sessionId:sess-1',
-                providerSession: { key: 'sessionId', id: 'sess-1' },
+                key: 'pi|session_id:sess-1',
+                // The claim identity is derived from `providerSession`, so the seeded
+                // archive-snapshot row must state the same provider the backfill will.
+                providerSession: { provider: 'pi', key: 'session_id', id: 'sess-1' },
                 agentType: 'pi',
                 source: 'archive-snapshot' as const,
                 recordedAt: 1_300,
@@ -492,7 +496,7 @@ describe('history backfill idempotency (A6)', () => {
     expect(binding.sessions[0]).toMatchObject({ source: 'backfill', recordedAt: NOW })
     expect(binding.runs).toHaveLength(1)
     expect(binding.runs?.[0]).toMatchObject({
-      key: 'unknown|sessionId:sess-1',
+      key: 'pi|session_id:sess-1',
       // Provenance is first-writer-wins: a backfill never relabels an archive-snapshot row.
       source: 'archive-snapshot',
       recordedAt: 1_300,

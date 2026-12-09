@@ -18,6 +18,11 @@ import { ClaudeUsageStore } from '../claude-usage/store'
 import { CodexUsageStore } from '../codex-usage/store'
 import { OpenCodeUsageStore } from '../opencode-usage/store'
 import { MuseUsageStore } from '../muse-usage/store'
+import { initPiUsagePath, installPiUsageStore } from '../pi-usage/store'
+import {
+  initAntigravityUsagePath,
+  installAntigravityUsageStore
+} from '../antigravity-usage/store'
 import { installRepoMaintenanceIdleGate } from '../repo-maintenance-idle-gate'
 import {
   createTaskRecordsUsageSource,
@@ -144,8 +149,20 @@ export function initializeMainProcessObservers(): void {
   state.codexUsage = new CodexUsageStore(store)
   state.openCodeUsage = new OpenCodeUsageStore(store)
   state.museUsage = new MuseUsageStore(store)
+  // Why installed rather than assigned to `state`: the pi store needs the same treatment as
+  // the four above, but `startup/main-process-state.ts` and the window composition root that
+  // forwards those fields are not writable files in this slice.
+  // `installPiUsageStore`/`getInstalledPiUsageStore` is the seam the IPC registrar and the
+  // quit-time cache flush read; see the note on it in `pi-usage/store.ts`.
+  initPiUsagePath(app.getPath('userData'))
+  const piUsage = installPiUsageStore(store)
+  // Antigravity (issue #211 P1) uses the same install seam for the same reason: the IPC
+  // registrar and the catalog need the instance, and the state object that would carry a
+  // `state.antigravityUsage` field is outside this slice.
+  initAntigravityUsagePath(app.getPath('userData'))
+  const antigravityUsage = installAntigravityUsageStore(store)
   // Task records settle a worktree's usage before its row is deleted (issue
-  // #36). The source is bound here because the four usage stores do not exist
+  // #36). The source is bound here because the usage stores do not exist
   // when the Store is constructed; until this line a removal settles nothing.
   store.setTaskRecordsUsageSource(
     createTaskRecordsUsageSource({
@@ -153,7 +170,9 @@ export function initializeMainProcessObservers(): void {
         claude: state.claudeUsage,
         codex: state.codexUsage,
         opencode: state.openCodeUsage,
-        muse: state.museUsage
+        muse: state.museUsage,
+        pi: piUsage,
+        antigravity: antigravityUsage
       },
       // Two calls of the same hook server at the same moment: the identities say
       // *which* session a pane reports, the status snapshot says what the row

@@ -22,6 +22,11 @@ export type OpenCodeUsageSummary = {
   reasoningOutputTokens: number
   totalTokens: number
   estimatedCostUsd: number | null
+  /**
+   * Some counted rows carried a price while others did not, so `estimatedCostUsd` covers only
+   * the priced portion.
+   */
+  hasUnpricedModels: boolean
   topModel: string | null
   topProject: string | null
   hasAnyOpenCodeData: boolean

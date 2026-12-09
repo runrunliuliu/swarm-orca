@@ -1,13 +1,13 @@
 import { AlertCircle } from 'lucide-react'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
-import { formatUsageCost, formatUsageTokens } from './usage-overview-model'
+import { formatOverviewCost, formatUsageTokens } from './usage-overview-model'
 import type {
   UsageOverviewDailyPoint,
   UsageOverviewModel,
   UsageProviderOverview
 } from './usage-overview-types'
-import { translate } from '@/i18n/i18n'
+import { getIntlLocale, translate } from '@/i18n/i18n'
 
 const INTENSITY_CLASS: Record<UsageOverviewDailyPoint['intensity'], string> = {
   0: 'border-border/60 bg-muted/40',
@@ -29,7 +29,7 @@ function formatDayLabel(day: string): string {
   if (Number.isNaN(parsed.getTime())) {
     return day
   }
-  return parsed.toLocaleDateString(undefined, {
+  return parsed.toLocaleDateString(getIntlLocale(), {
     month: 'short',
     day: 'numeric'
   })
@@ -58,7 +58,7 @@ export function TokenMixBar({ overview }: { overview: UsageOverviewModel }): Rea
   ]
   // Why: Codex cached input is a subset of input. The overview model normalizes
   // that into new/cache buckets so the visual mix does not double-count it.
-  const mixTotal = segments.reduce((sum, segment) => sum + segment.value, 0)
+  const mixTotal = segments.reduce((sum, segment) => sum + (segment.value ?? 0), 0)
 
   return (
     <section className="rounded-lg border border-border/60 bg-card/40 p-4">
@@ -74,7 +74,7 @@ export function TokenMixBar({ overview }: { overview: UsageOverviewModel }): Rea
             )}
           </p>
         </div>
-        {overview.reasoningTokens > 0 ? (
+        {overview.reasoningTokens !== null && overview.reasoningTokens > 0 ? (
           <Badge variant="outline" className="shrink-0">
             {formatUsageTokens(overview.reasoningTokens)}{' '}
             {translate('auto.components.stats.usage.overview.sections.e65084cb4b', 'reasoning')}
@@ -91,7 +91,7 @@ export function TokenMixBar({ overview }: { overview: UsageOverviewModel }): Rea
           )}
         >
           {segments.map((segment) =>
-            segment.value > 0 ? (
+            segment.value !== null && segment.value > 0 ? (
               <div
                 key={segment.key}
                 className={segment.className}
@@ -101,23 +101,21 @@ export function TokenMixBar({ overview }: { overview: UsageOverviewModel }): Rea
                   '{{value0}}: {{value1}} tokens',
                   {
                     value0: segment.label,
-                    value1: segment.value.toLocaleString()
+                    value1: segment.value.toLocaleString(getIntlLocale())
                   }
                 )}
               />
             ) : null
           )}
         </div>
-      ) : (
-        <div className="h-3 rounded-full border border-dashed border-border/60 bg-muted/40" />
-      )}
+      ) : null}
 
       <div className="mt-3 grid gap-2 text-xs text-muted-foreground sm:grid-cols-3">
         {segments.map((segment) => (
           <div key={segment.key} className="flex min-w-0 items-center gap-2">
             <span className={`size-2 shrink-0 rounded-full ${segment.className}`} />
             <span className="min-w-0 truncate">
-              {segment.label}: {formatUsageTokens(segment.value)}
+              {segment.label}: {segment.value === null ? '—' : formatUsageTokens(segment.value)}
             </span>
           </div>
         ))}
@@ -146,7 +144,7 @@ export function DailyIntensityGrid({
           <p className="text-xs text-muted-foreground">
             {translate(
               'auto.components.stats.usage.overview.sections.recentCombinedActivity',
-              'Recent combined Claude, Codex, OpenCode, and Muse token activity.'
+              'Recent combined token activity across the enabled providers.'
             )}
           </p>
         </div>
@@ -172,7 +170,7 @@ export function DailyIntensityGrid({
             aria-label={translate(
               'auto.components.stats.usage.overview.sections.32330a6e66',
               '{{value0}}: {{value1}} tokens',
-              { value0: day.day, value1: day.totalTokens.toLocaleString() }
+              { value0: day.day, value1: day.totalTokens.toLocaleString(getIntlLocale()) }
             )}
           />
         ))}
@@ -196,21 +194,40 @@ export function DailyIntensityGrid({
   )
 }
 
+export function providerStatusLabel(status: UsageProviderOverview['status']): string {
+  switch (status) {
+    case 'loading':
+      return translate('auto.components.stats.UsageOverviewPane.loading', 'Loading…')
+    case 'disabled':
+      return translate('auto.components.stats.UsageOverviewPane.disabled', 'Not enabled')
+    case 'waiting':
+      return translate('auto.components.stats.UsageOverviewPane.waiting', 'Waiting for first scan')
+    case 'scanning':
+      return translate('auto.components.stats.usage.overview.sections.statusScanning', 'Scanning')
+    case 'failed':
+      return translate('auto.components.stats.UsageOverviewPane.failed', 'Scan failed')
+    case 'empty':
+      return translate(
+        'auto.components.stats.UsageOverviewPane.empty',
+        'No usage records in this range'
+      )
+    case 'available':
+      return translate('auto.components.stats.UsageOverviewPane.available', 'Measured')
+  }
+}
+
 export function ProviderUsageRow({
   provider,
   totalTokens,
-  onEnable
+  onRetry
 }: {
   provider: UsageProviderOverview
   totalTokens: number
-  onEnable: () => void
+  onRetry: () => void
 }): React.JSX.Element {
-  const share = totalTokens > 0 ? provider.totalTokens / totalTokens : 0
-  const status = provider.enabled
-    ? provider.isScanning
-      ? translate('auto.components.stats.usage.overview.sections.statusScanning', 'Scanning')
-      : translate('auto.components.stats.usage.overview.sections.statusEnabled', 'Enabled')
-    : translate('auto.components.stats.usage.overview.sections.statusOff', 'Off')
+  const share =
+    totalTokens > 0 && provider.totalTokens !== null ? provider.totalTokens / totalTokens : 0
+  const status = providerStatusLabel(provider.status)
   const statusVariant = provider.enabled ? 'secondary' : 'outline'
 
   return (
@@ -227,39 +244,43 @@ export function ProviderUsageRow({
             {provider.topProject ? ` - ${provider.topProject}` : ''}
           </p>
         </div>
-        {!provider.enabled ? (
-          <Button variant="outline" size="xs" onClick={onEnable}>
-            {translate('auto.components.stats.usage.overview.sections.57d1448ef8', 'Enable')}
+        {provider.status === 'failed' ? (
+          <Button variant="outline" size="xs" onClick={onRetry}>
+            {translate('auto.components.stats.UsageOverviewPane.retry', 'Retry')}
           </Button>
         ) : null}
       </div>
 
-      <div className="mt-3 grid gap-2 text-xs text-muted-foreground sm:grid-cols-3">
-        <span>
-          {formatUsageTokens(provider.totalTokens)}{' '}
-          {translate('auto.components.stats.usage.overview.sections.6762f6a682', 'tokens')}
-        </span>
-        <span>
-          {translate(
-            'auto.components.stats.usage.overview.sections.a7f937fb29',
-            '{{value0}} sessions - {{value1}} {{value2}}',
-            {
-              value0: provider.sessions.toLocaleString(),
-              value1: provider.activityCount.toLocaleString(),
-              value2: translateActivityLabel(provider.activityLabel)
-            }
-          )}
-        </span>
-        <span>{formatUsageCost(provider.estimatedCostUsd)}</span>
-      </div>
-      <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted">
-        <div
-          className="h-full rounded-full bg-foreground/75"
-          style={{
-            width: `${Math.max(share * 100, provider.totalTokens > 0 ? 2 : 0)}%`
-          }}
-        />
-      </div>
+      {provider.totalTokens !== null && (
+        <div className="mt-3 grid gap-2 text-xs text-muted-foreground sm:grid-cols-3">
+          <span>
+            {formatUsageTokens(provider.totalTokens)}{' '}
+            {translate('auto.components.stats.usage.overview.sections.6762f6a682', 'tokens')}
+          </span>
+          <span>
+            {translate(
+              'auto.components.stats.usage.overview.sections.a7f937fb29',
+              '{{value0}} sessions - {{value1}} {{value2}}',
+              {
+                value0: provider.sessions?.toLocaleString(getIntlLocale()) ?? '—',
+                value1: provider.activityCount?.toLocaleString(getIntlLocale()) ?? '—',
+                value2: translateActivityLabel(provider.activityLabel)
+              }
+            )}
+          </span>
+          <span>{formatOverviewCost(provider)}</span>
+        </div>
+      )}
+      {share > 0 && (
+        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted">
+          <div
+            className="h-full rounded-full bg-foreground/75"
+            style={{
+              width: `${Math.max(share * 100, 2)}%`
+            }}
+          />
+        </div>
+      )}
       {provider.lastScanError ? (
         <p className="mt-2 flex items-center gap-1 text-xs text-destructive">
           <AlertCircle className="size-3" />

@@ -21,12 +21,7 @@ import { createEditorSlice } from './editor'
 import { createStatsSlice } from './stats'
 import { createMemorySlice } from './memory'
 import { createWorkspaceSpaceSlice } from './workspace-space'
-import {
-  createClaudeUsageSlice,
-  createCodexUsageSlice,
-  createMuseUsageSlice,
-  createOpenCodeUsageSlice
-} from './usage-provider-slices'
+import { createUsageProviderSlices } from './usage-provider-slices'
 import { createBrowserSlice } from './browser'
 import { createRateLimitSlice } from './rate-limits'
 import { createSshSlice } from './ssh'
@@ -80,10 +75,7 @@ export function createTestStore() {
     ...createStatsSlice(...a),
     ...createMemorySlice(...a),
     ...createWorkspaceSpaceSlice(...a),
-    ...createClaudeUsageSlice(...a),
-    ...createCodexUsageSlice(...a),
-    ...createOpenCodeUsageSlice(...a),
-    ...createMuseUsageSlice(...a),
+    ...createUsageProviderSlices(...a),
     ...createBrowserSlice(...a),
     ...createRateLimitSlice(...a),
     ...createSshSlice(...a),

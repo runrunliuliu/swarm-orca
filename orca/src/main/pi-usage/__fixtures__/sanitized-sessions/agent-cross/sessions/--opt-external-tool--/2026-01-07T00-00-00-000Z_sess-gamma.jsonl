@@ -1,0 +1,3 @@
+{"type":"session","version":3,"id":"sess-gamma","timestamp":"2026-01-07T00:00:00.000Z","cwd":"/opt/external/tool"}
+{"type":"model_change","id":"mc-g1","parentId":null,"timestamp":"2026-01-07T00:00:00.100Z","provider":"example","modelId":"model-gamma"}
+{"type":"message","id":"g-1","parentId":"mc-g1","timestamp":"2026-01-07T00:00:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"<redacted-assistant>"}],"provider":"example","model":"model-gamma","usage":{"input":50,"output":5,"cacheRead":0,"cacheWrite":0,"reasoning":0,"totalTokens":55,"cost":{"input":5e-05,"output":5e-06,"cacheRead":0,"cacheWrite":0,"total":5.5e-05,"totalFromProvider":true}}}}

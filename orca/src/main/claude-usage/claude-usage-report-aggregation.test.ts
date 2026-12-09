@@ -69,3 +69,21 @@ describe('buildSummary Claude Sonnet 5 pricing over time', () => {
     expect(summary.estimatedCostUsd).toBeCloseTo(24)
   })
 })
+
+describe('buildSummary cost coverage', () => {
+  it('marks a mixed priced/unpriced history as partly priced, and a fully priced one as whole', () => {
+    const summary = (model: string) =>
+      buildSummary(stateWithDaily([dailyRow('2026-08-15', model)]), 'all', 'all')
+
+    // `unknown-model` has no price entry, so its row contributes tokens but no money; the amount
+    // above then covers only the priced rows, which the overview has to be able to caveat.
+    const mixed = buildSummary(
+      stateWithDaily([dailyRow('2026-08-15', 'claude-sonnet-5'), dailyRow('2026-08-15', 'unknown-model')]),
+      'all',
+      'all'
+    )
+    expect(mixed.estimatedCostUsd).toBeCloseTo(12)
+    expect(mixed.hasUnpricedModels).toBe(true)
+    expect(summary('claude-sonnet-5').hasUnpricedModels).toBe(false)
+  })
+})

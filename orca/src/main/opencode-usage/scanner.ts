@@ -32,17 +32,21 @@ function addCost(left: number | null, right: number | null): number | null {
   return (left ?? 0) + (right ?? 0)
 }
 
-type OpenCodeUsageMetric = { estimatedCostUsd: number | null }
+type OpenCodeUsageMetric = { estimatedCostUsd: number | null; unpricedEventCount: number }
 
 const openCodeUsageAggregation = createUsageEventAggregation<
   OpenCodeUsageAttributedEvent,
   OpenCodeUsageMetric
 >({
   metric: {
-    empty: () => ({ estimatedCostUsd: null }),
-    fromEvent: (event) => ({ estimatedCostUsd: event.estimatedCostUsd }),
+    empty: () => ({ estimatedCostUsd: null, unpricedEventCount: 0 }),
+    fromEvent: (event) => ({
+      estimatedCostUsd: event.estimatedCostUsd,
+      unpricedEventCount: event.estimatedCostUsd === null ? 1 : 0
+    }),
     fold: (target, source) => {
       target.estimatedCostUsd = addCost(target.estimatedCostUsd, source.estimatedCostUsd)
+      target.unpricedEventCount += source.unpricedEventCount
     }
   },
   cloneSessionForMerge: (session) => structuredClone(session)

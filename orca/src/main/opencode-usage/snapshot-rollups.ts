@@ -30,6 +30,8 @@ export function buildOpenCodeUsageSummary(
   let totalTokens = 0
   let events = 0
   let estimatedCostUsd: number | null = null
+  let pricedRows = 0
+  let unpricedRows = 0
   const byModel = new Map<string, number>()
   const byProject = new Map<string, number>()
 
@@ -41,6 +43,16 @@ export function buildOpenCodeUsageSummary(
     totalTokens += row.totalTokens
     events += row.eventCount
     estimatedCostUsd = addCost(estimatedCostUsd, row.estimatedCostUsd)
+    // A row can hold both priced and unpriced events (they fold into one bucket when the day,
+    // model and project match), so the cost alone cannot tell whether the amount is complete.
+    // A bucket with no price at all counts too: that is the shape a cache written before the
+    // counter existed still has.
+    if (row.unpricedEventCount > 0 || row.estimatedCostUsd === null) {
+      unpricedRows += 1
+    }
+    if (row.estimatedCostUsd !== null) {
+      pricedRows += 1
+    }
     byModel.set(
       row.model ?? 'Unknown model',
       (byModel.get(row.model ?? 'Unknown model') ?? 0) + row.totalTokens
@@ -62,6 +74,7 @@ export function buildOpenCodeUsageSummary(
     reasoningOutputTokens,
     totalTokens,
     estimatedCostUsd,
+    hasUnpricedModels: pricedRows > 0 && unpricedRows > 0,
     topModel,
     topProject,
     hasAnyOpenCodeData: filteredSessions.length > 0 || filteredDaily.length > 0

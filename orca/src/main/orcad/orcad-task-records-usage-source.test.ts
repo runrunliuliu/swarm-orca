@@ -144,7 +144,11 @@ function storesWithTokens(tokens: number, enabled = true): TaskRecordsUsageStore
     },
     codex: other,
     opencode: other,
-    muse: other
+    muse: other,
+    // Bound but empty here, so the older providers' figures in these assertions stay the
+    // numbers they were before pi and Antigravity joined the set.
+    pi: other,
+    antigravity: other
   }
 }
 
@@ -328,5 +332,81 @@ describe('orcad task-records usage source: the settlement this root can state', 
     expect(absent).toBeUndefined()
     expect(unavailable).toMatchObject({ kind: 'unavailable', reason: 'usage_not_enabled' })
     expect(known).toMatchObject({ kind: 'known' })
+  })
+
+  it('counts pi in the settlement with the same weight as the other providers', () => {
+    const rt = runtime()
+    const piStore = {
+      getScanState: () => ({ enabled: true }),
+      getSnapshot: () => ({
+        projectBreakdown: [{ key: `worktree:${ID}`, totalTokens: 300, estimatedCostUsd: 0.25 }]
+      })
+    }
+    rt.taskRecordsUsageSource = createTaskRecordsUsageSource({
+      stores: { ...storesWithTokens(900), pi: piStore },
+      sessionIdentities: () => [],
+      providerForPaneKey: () => undefined,
+      archiveSnapshot: {
+        sessionIndexLookup: async () => [],
+        transcriptCheck: async () => TRANSCRIPT_CHECK
+      }
+    })
+
+    bindWorkspace(rt)
+    archive(rt)
+
+    // pi is not a footnote: it contributes its own row and its own price to the total,
+    // exactly the way claude's row does.
+    expect(bindingNow(rt).usageSettlement).toMatchObject({
+      kind: 'known',
+      providers: [
+        { provider: 'claude', tokens: 900, costUsd: 0.5 },
+        { provider: 'pi', tokens: 300, costUsd: 0.25 }
+      ],
+      estimatedCostUsd: 0.75
+    })
+  })
+
+  it('treats an enabled pi scanner as a measured build when the other four are off', () => {
+    const rt = runtime()
+    // The other four are off *and* measured nothing, so every figure in the assertion below
+    // can only have come from pi.
+    const off = {
+      getScanState: () => ({ enabled: false }),
+      getSnapshot: () => ({ projectBreakdown: [] })
+    }
+    rt.taskRecordsUsageSource = createTaskRecordsUsageSource({
+      stores: {
+        claude: off,
+        codex: off,
+        opencode: off,
+        muse: off,
+        pi: {
+          getScanState: () => ({ enabled: true }),
+          getSnapshot: () => ({
+            projectBreakdown: [{ key: `worktree:${ID}`, totalTokens: 42, estimatedCostUsd: null }]
+          })
+        },
+        antigravity: off
+      },
+      sessionIdentities: () => [],
+      providerForPaneKey: () => undefined,
+      archiveSnapshot: {
+        sessionIndexLookup: async () => [],
+        transcriptCheck: async () => TRANSCRIPT_CHECK
+      }
+    })
+
+    bindWorkspace(rt)
+    archive(rt)
+
+    // "usage_not_enabled" is a statement about this build's scanners, so one enabled
+    // scanner is enough to make it false — pi alone must not be reported as off.
+    expect(bindingNow(rt).usageSettlement).toMatchObject({
+      kind: 'known',
+      providers: [{ provider: 'pi', tokens: 42, costUsd: null }],
+      // An unpriced provider makes the total unknown rather than partially priced.
+      estimatedCostUsd: null
+    })
   })
 })

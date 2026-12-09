@@ -16,12 +16,16 @@ export type OpenCodeUsageLocationBreakdown = {
   reasoningOutputTokens: number
   totalTokens: number
   estimatedCostUsd: number | null
+  /** Events in this bucket the CLI recorded without a price (see the daily aggregate). */
+  unpricedEventCount: number
 }
 
 export type OpenCodeUsageModelBreakdown = {
   modelKey: string
   modelLabel: string
   estimatedCostUsd: number | null
+  /** Events in this bucket the CLI recorded without a price (see the daily aggregate). */
+  unpricedEventCount: number
   eventCount: number
   inputTokens: number
   cachedInputTokens: number
@@ -43,6 +47,8 @@ export type OpenCodeUsageLocationModelBreakdown = {
   reasoningOutputTokens: number
   totalTokens: number
   estimatedCostUsd: number | null
+  /** Events in this bucket the CLI recorded without a price (see the daily aggregate). */
+  unpricedEventCount: number
 }
 
 export type OpenCodeUsageSession = {
@@ -62,6 +68,8 @@ export type OpenCodeUsageSession = {
   totalReasoningOutputTokens: number
   totalTokens: number
   estimatedCostUsd: number | null
+  /** Events in this session the CLI recorded without a price (see the daily aggregate). */
+  unpricedEventCount: number
   locationBreakdown: OpenCodeUsageLocationBreakdown[]
   modelBreakdown: OpenCodeUsageModelBreakdown[]
   locationModelBreakdown: OpenCodeUsageLocationModelBreakdown[]
@@ -81,6 +89,12 @@ export type OpenCodeUsageDailyAggregate = {
   reasoningOutputTokens: number
   totalTokens: number
   estimatedCostUsd: number | null
+  /**
+   * Events in this bucket the CLI recorded without a price. The bucket's `estimatedCostUsd` then
+   * covers only the priced events, which is what lets the summary distinguish a partial amount
+   * from a complete one.
+   */
+  unpricedEventCount: number
 }
 
 export type OpenCodeUsagePersistedDatabase = OpenCodeUsageProcessedDatabase & {

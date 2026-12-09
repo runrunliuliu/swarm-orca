@@ -104,15 +104,16 @@ export function selectSessionIndexCandidate(
 
 /**
  * One session row from one index hit. The `key` is the field this id was read
- * from: for the four providers Orca attributes, the index's `sessionId` is the
- * provider's own `session_id` (that is what every one of those hooks reports), so
- * the claim matches the row the hook-server path writes for the same session. For
- * any other agent this build never observed the provider's field name, so it
- * names the index's field (`sessionId`) rather than inventing `session_id`.
+ * from: for the providers Orca attributes (`claude`, `codex`, `opencode`, `muse`,
+ * `pi`, `antigravity`), the index's `sessionId` is the provider's own `session_id`
+ * (that is what every one of those hooks reports), so the claim matches the row the
+ * hook-server path writes for the same session. For any other agent this build never
+ * observed the provider's field name, so it names the index's field (`sessionId`)
+ * rather than inventing `session_id`.
  *
- * Consequence, stated rather than hidden: an agent outside the four providers
- * gets a `sessionId` claim from this path and a `session_id` claim from the hook
- * path, so the same session seen by both is two rows. They only meet when a
+ * Consequence, stated rather than hidden: an agent outside that set gets a
+ * `sessionId` claim from this path and a `session_id` claim from the hook path, so
+ * the same session seen by both is two rows. They only meet when a
  * binding is archived again after a backfill, and a wrong field name would be a
  * worse fact than a duplicate row a reader can see.
  *
@@ -186,17 +187,21 @@ export function boundedScanNote(): string {
 }
 
 /**
- * Which usage provider an index agent belongs to. Only the four providers Orca
- * has a usage store for, and only under the exact name the bucket is keyed by —
- * this is a lookup of a known table, not an inference from an unknown agent.
- * Everything else (pi, cursor, gemini, …) stays `undefined`, which the record
- * stores as "unknown provider" instead of a bucket that was never measured.
+ * Which usage provider an index agent belongs to. Only agents Orca has a usage
+ * store for, and only under the exact name the bucket is keyed by — the index's
+ * `agent` vocabulary is the one the AI-Vault scanner emits (`pi`, `antigravity`),
+ * not the pane's `TuiAgent` id. This is a lookup of a known table, not an inference
+ * from an unknown agent; everything else (cursor, gemini, …) stays `undefined`,
+ * which the record stores as "unknown provider" instead of a bucket that was never
+ * measured.
  */
 const USAGE_PROVIDER_BY_INDEX_AGENT: Partial<Record<string, TaskRecordUsageProvider>> = {
   claude: 'claude',
   codex: 'codex',
   opencode: 'opencode',
-  muse: 'muse'
+  muse: 'muse',
+  pi: 'pi',
+  antigravity: 'antigravity'
 }
 
 function usageProviderForIndexAgent(agent: string): TaskRecordUsageProvider | undefined {

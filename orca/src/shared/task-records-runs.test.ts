@@ -585,7 +585,12 @@ describe('task records v2 load boundary', () => {
     const dirty = [
       dirtyRow(),
       dirtyRow({ futureField: 'x' }),
-      dirtyRow({ providerSession: { provider: 'pi', key: 'session_id', id: 'pi' } }),
+      // Why a literal no build will ever accept: this sample used to be 'pi', which became a
+      // usage provider when issue #211 added its scanner. Any value the enum might later adopt
+      // would silently make this row legal again, so the illegal sample stays outside every list.
+      dirtyRow({
+        providerSession: { provider: 'not-a-usage-provider', key: 'session_id', id: 'run-illegal' }
+      }),
       'not a row'
     ]
     const rows: unknown[] = [
@@ -599,7 +604,7 @@ describe('task records v2 load boundary', () => {
     ]
     const dirtySessions: unknown[] = [
       {
-        provider: 'pi',
+        provider: 'not-a-usage-provider',
         key: 'session_id',
         id: 'abc',
         futureField: 'x',
@@ -622,9 +627,9 @@ describe('task records v2 load boundary', () => {
     expect(binding.runs).toHaveLength(TASK_RECORDS_MAX_RUNS_PER_BINDING)
     // The unknown field is gone: the row is exactly the row this build can name.
     expect(binding.runs?.[1]).toEqual(run())
-    // `pi` is a valid agent type and not one of the four usage providers, so the
-    // run survives with the provider absent (unknown), never with the raw string.
-    expect(binding.runs?.[2].providerSession).toEqual({ key: 'session_id', id: 'pi' })
+    // The unknown provider is dropped, so the run survives with the provider absent (unknown),
+    // never with the raw string.
+    expect(binding.runs?.[2].providerSession).toEqual({ key: 'session_id', id: 'run-illegal' })
     expect(binding.sessions).toEqual([
       { key: 'session_id', id: 'abc', firstSeenAt: 1, lastSeenAt: 2 }
     ])
@@ -633,11 +638,58 @@ describe('task records v2 load boundary', () => {
       runs: 4,
       sessions: 0,
       gaps: 0,
-      // 'pi' on one run and on one session.
+      // The illegal provider on one run and on one session.
       providers: 2,
-      // `futureField` on one run and on one session, plus the `pi` row's stored
+      // `futureField` on one run and on one session, plus the illegal-provider row's stored
       // `key`, which no longer matches its claim (S10).
       fields: 3,
+      transcriptChecks: 0
+    })
+  })
+
+  it('keeps pi as a usage provider now that its scanner exists', () => {
+    // Issue #211 P1 added the pi usage store, so `pi` is a provider a settlement may
+    // name. The load boundary must keep the claim on both rows instead of dropping it the
+    // way it did while pi was only an agent type.
+    const record = rawRecord({
+      bindings: [
+        {
+          ...rawRecord().bindings[0],
+          runs: [
+            run({
+              key: taskRecordRunClaimKey({ provider: 'pi', key: 'session_id', id: 'pi-session-1' }),
+              providerSession: { provider: 'pi', key: 'session_id', id: 'pi-session-1' },
+              agentType: 'pi'
+            })
+          ],
+          sessions: [
+            {
+              provider: 'pi',
+              key: 'session_id',
+              id: 'pi-session-1',
+              agentType: 'pi',
+              firstSeenAt: 1,
+              lastSeenAt: 2
+            }
+          ]
+        }
+      ]
+    })
+    const loaded = normalizeTaskRecords(domain(record))
+    const binding = loaded.state.byId[TASK_ID].bindings[0]
+
+    expect(binding.runs?.[0].providerSession).toEqual({
+      provider: 'pi',
+      key: 'session_id',
+      id: 'pi-session-1'
+    })
+    expect(binding.sessions?.[0].provider).toBe('pi')
+    expect(loaded.discarded).toEqual({
+      runs: 0,
+      sessions: 0,
+      gaps: 0,
+      providers: 0,
+      fields: 0,
       transcriptChecks: 0
     })
   })
