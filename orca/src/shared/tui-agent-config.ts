@@ -62,6 +62,7 @@ const TUI_AGENT_CONFIG_SOURCE: Record<TuiAgent, TuiAgentConfigSource> = {
     detectCmd: 'codebuddy',
     detectCmdAliases: ['cbc'],
     promptInjectionMode: 'argv',
+    preflightTrust: 'codebuddy',
     // Why: CodeBuddy enables bracketed paste and paints its banner long before the composer
     // accepts input, and it never emits DECTCEM show-cursor. The default quiet window is anchored
     // on DECSET 2004, which the login shell emits too, so it fired during startup and the first

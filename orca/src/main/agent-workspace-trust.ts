@@ -69,6 +69,7 @@ export async function applyAgentWorkspaceTrust(
     return {
       homes: localHomePaths(workspacePath, context),
       agentHome,
+      env: { ...process.env, ...context.env },
       claudeConfig: () =>
         resolveLocalClaudeTrustConfig({
           workspacePath,

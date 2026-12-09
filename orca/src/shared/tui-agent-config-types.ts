@@ -65,6 +65,7 @@ export type TuiAgentConfig = {
     | 'qoder'
     | 'trae'
     | 'codex-ark'
+    | 'codebuddy'
   /** Agent-specific signal that the composer is ready for paste, stronger than the default quiet-render window. */
   draftPasteReadySignal?: DraftPasteReadySignal
   /** Hard deadline for the agent's composer readiness signal. */

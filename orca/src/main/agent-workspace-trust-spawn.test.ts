@@ -140,7 +140,7 @@ describe('applyAgentWorkspaceTrustToSpawn', () => {
   })
 
   it.each(
-    PRESET_AGENTS.filter((agent) => agent !== 'codex' && agent !== 'trae' && agent !== 'codex-ark')
+    PRESET_AGENTS.filter((agent) => !['codex', 'trae', 'codex-ark', 'codebuddy'].includes(agent))
   )(
     'trusts the workspace root for %s, whose trust covers its subfolders or matches the root',
     async (agent) => {
@@ -182,16 +182,19 @@ describe('applyAgentWorkspaceTrustToSpawn', () => {
     expect(applyAgentWorkspaceTrust).toHaveBeenCalledWith('trae', '/repo/wt', expect.anything())
   })
 
-  it('trusts the final Codex Ark start folder on a fresh launch', async () => {
-    await applyAgentWorkspaceTrustToSpawn(
-      spawnArgs({ launchAgent: 'codex-ark', cwd: '/repo/wt/sub.dir', settings: undefined })
-    )
-    expect(applyAgentWorkspaceTrust).toHaveBeenCalledWith(
-      'codex-ark',
-      '/repo/wt/sub.dir',
-      expect.anything()
-    )
-  })
+  it.each(['codex-ark', 'codebuddy'] as const)(
+    'trusts the final %s start folder on a fresh launch',
+    async (launchAgent) => {
+      await applyAgentWorkspaceTrustToSpawn(
+        spawnArgs({ launchAgent, cwd: '/repo/wt/sub.dir', settings: undefined })
+      )
+      expect(applyAgentWorkspaceTrust).toHaveBeenCalledWith(
+        launchAgent,
+        '/repo/wt/sub.dir',
+        expect.anything()
+      )
+    }
+  )
 
   it('trusts Codex Ark in a floating terminal at a non-home start folder', async () => {
     await applyAgentWorkspaceTrustToSpawn(

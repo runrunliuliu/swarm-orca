@@ -15,6 +15,8 @@ export function workspaceTrustWritten(home: string, preset: AgentTrustPreset): b
     }
     case 'copilot':
       return existsSync(join(home, '.copilot', 'config.json'))
+    case 'codebuddy':
+      return existsSync(join(home, '.codebuddy', 'settings.json'))
     case 'qoder':
       return existsSync(join(home, '.qoder', 'settings.json'))
     case 'trae':

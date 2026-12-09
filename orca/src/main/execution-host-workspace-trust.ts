@@ -1,6 +1,10 @@
 import { realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import {
+  markCodeBuddyWorkspaceTrusted,
+  resolveCodeBuddyTrustConfigFile
+} from './codebuddy/workspace-trust'
 import { markQoderWorkspaceTrusted } from './qoder/workspace-trust'
 import { markTraeWorkspaceTrusted } from './trae/workspace-trust'
 import { markCodexArkWorkspaceTrusted } from './codex-ark/workspace-trust'
@@ -35,6 +39,8 @@ export type WorkspaceTrustHost = {
   traeConfigFile?: () => string
   /** The Ark wrapper's own config on this host, or null when it has not written one yet. */
   codexArkConfigFile?: () => string | null
+  /** The final spawn environment, including overrides for the CodeBuddy settings file. */
+  env?: Record<string, string | undefined>
   deadlineMs: number
 }
 
@@ -60,7 +66,8 @@ export const AGENT_TRUST_INHERITS_FROM_A_HOME: Record<AgentTrustPreset, boolean>
   qoder: true,
   trae: false,
   antigravity: false,
-  'codex-ark': false
+  'codex-ark': false,
+  codebuddy: false
 }
 
 /**
@@ -76,7 +83,8 @@ export const AGENT_TRUST_KEYED_BY_START_FOLDER: Record<AgentTrustPreset, boolean
   qoder: false,
   trae: true,
   antigravity: false,
-  'codex-ark': true
+  'codex-ark': true,
+  codebuddy: true
 }
 
 // Why resolve() too: Claude stores it, and it collapses `..` even where realpath fails.
@@ -116,6 +124,11 @@ async function writePreset(
       return markCursorWorkspaceTrusted(storedPath, host.agentHome)
     case 'copilot':
       return markCopilotFolderTrusted(storedPath, host.agentHome)
+    case 'codebuddy':
+      return markCodeBuddyWorkspaceTrusted(
+        storedPath,
+        resolveCodeBuddyTrustConfigFile(storedPath, host.agentHome, host.env)
+      )
     case 'qoder':
       return markQoderWorkspaceTrusted(storedPath, host.agentHome)
     case 'trae':
@@ -147,10 +160,13 @@ export async function applyWorkspaceTrustOnThisHost(
 ): Promise<void> {
   try {
     const host = describeHost()
-    // Why: Trae and Codex Ark must never target a home or a root either, even though those agents
-    // match the exact folder they are given. Their grants cover every fresh launch, so this refusal —
-    // not the launch source — is what keeps a launch that names a home from trusting the whole home.
-    if (AGENT_TRUST_INHERITS_FROM_A_HOME[preset] || preset === 'trae' || preset === 'codex-ark') {
+    // Why: never persist a broad trust target for these fresh-launch grants, even for exact matches.
+    if (
+      AGENT_TRUST_INHERITS_FROM_A_HOME[preset] ||
+      preset === 'trae' ||
+      preset === 'codex-ark' ||
+      preset === 'codebuddy'
+    ) {
       const homes = host.homes.filter((home): home is string => Boolean(home))
       if (homes.length === 0 || wouldTrustAHome(workspacePath, homes)) {
         return

@@ -8,7 +8,7 @@ import {
   symlinkSync,
   writeFileSync
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { userInfo } from 'node:os'
 import { join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as Os from 'node:os'
@@ -36,7 +36,8 @@ const PRESETS: readonly AgentTrustPreset[] = [
   'qoder',
   'trae',
   'antigravity',
-  'codex-ark'
+  'codex-ark',
+  'codebuddy'
 ]
 // Why these three: each accepts trust from any ancestor folder, so trust on a home covers it all.
 const INHERITING_PRESETS: readonly AgentTrustPreset[] = ['claude', 'copilot', 'qoder']
@@ -47,12 +48,16 @@ const EXACT_OR_SELF_LIMITING_PRESETS: readonly AgentTrustPreset[] = [
 ]
 // Why: these match the exact folder they are given, but a grant that names a home or a root still
 // covers everything below it for the agent's own lookup, so they refuse one like an inheriting preset.
-const EXACT_FOLDER_PRESETS_REFUSING_A_HOME: readonly AgentTrustPreset[] = ['trae', 'codex-ark']
+const EXACT_FOLDER_PRESETS_REFUSING_A_HOME: readonly AgentTrustPreset[] = [
+  'trae',
+  'codex-ark',
+  'codebuddy'
+]
 
 let root: string
 
 beforeEach(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-host-trust-')))
+  root = realpathSync(mkdtempSync(join(userInfo().homedir, 'orca-host-trust-')))
   state.home = join(root, 'home', 'me')
   mkdirSync(state.home, { recursive: true })
   writeFileSync(join(state.home, '.claude.json'), '{}')
@@ -88,6 +93,24 @@ describe('applyWorkspaceTrustOnThisHost', () => {
     await applyWorkspaceTrustOnThisHost(preset, workspace, thisHost())
     expect(trustWritten(preset)).toBe(true)
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'does not store a CodeBuddy folder as a glob',
+    async () => {
+      const workspace = join(root, 'projects', 'app*')
+      mkdirSync(workspace, { recursive: true })
+      await applyWorkspaceTrustOnThisHost('codebuddy', workspace, thisHost())
+      expect(trustWritten('codebuddy')).toBe(false)
+    }
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'leaves system-directory trust to CodeBuddy',
+    async () => {
+      await applyWorkspaceTrustOnThisHost('codebuddy', '/usr/bin', thisHost())
+      expect(trustWritten('codebuddy')).toBe(false)
+    }
+  )
 
   const tooBroad: [string, () => { workspace: string; homes?: string[] }][] = [
     ['the home', () => ({ workspace: state.home })],

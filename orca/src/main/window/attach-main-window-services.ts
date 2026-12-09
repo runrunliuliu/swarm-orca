@@ -26,6 +26,7 @@ import { registerRemoteWorkspaceHandlers } from '../ipc/remote-workspace'
 import { browserManager } from '../browser/browser-manager'
 import { hasSystemMediaAccess, requestSystemMediaAccess } from '../browser/browser-media-access'
 import type { OrcaRuntimeService, RuntimeWorktreeLifecycleEvent } from '../runtime/orca-runtime'
+import type { SpawnManagedHookRequest } from '../agent-hooks/spawn-managed-hook-install'
 import { scheduleHistoryGc } from '../terminal-history-gc'
 import { hydrateLocalPtyRegistryAtBoot } from '../memory/hydrate-local-pty-registry'
 import type { ClaudeRuntimeAuthPreparation } from '../claude-accounts/runtime-auth-service'
@@ -62,6 +63,7 @@ export function attachMainWindowServices(
     onCodexHomePtySpawned?: (args: CodexHomePtySpawnedLifecycleArgs) => void
     onPtyExit?: (id: string, exitSequence: number) => void
     onWorktreeLifecycle?: (event: RuntimeWorktreeLifecycleEvent) => void
+    prepareManagedHooksForSpawn?: (request: SpawnManagedHookRequest) => Promise<void>
   }
 ): void {
   registerAppReloadHandler(mainWindow, options?.onBeforeRendererReload)
@@ -95,6 +97,7 @@ export function attachMainWindowServices(
       isRecoveryReloadInFlight: options?.isRecoveryReloadInFlight,
       onCodexHomePtySpawned: options?.onCodexHomePtySpawned,
       onPtyExit: options?.onPtyExit,
+      prepareManagedHooksForSpawn: options?.prepareManagedHooksForSpawn,
       systemPrefersDark: () => nativeTheme.shouldUseDarkColors
     }
   )
