@@ -41,7 +41,7 @@ import {
 } from './pi-resume-state'
 import { isMissingPathError } from '../usage/usage-file-errors'
 
-export const PI_USAGE_SCHEMA_VERSION = 1
+export const PI_USAGE_SCHEMA_VERSION = 2
 
 const YIELD_EVERY_FILES = 10
 
@@ -244,7 +244,11 @@ export function parsePiUsageTurn(
   return {
     sessionId: context.sessionId,
     timestamp,
-    turnKey: `${context.sessionId}:${recordId ?? timestamp}`,
+    // Why the source is part of the key: a record id and a timestamp fallback must never collide,
+    // or a cached id-less turn could suppress a later turn whose id happens to read like one.
+    turnKey: recordId
+      ? `${context.sessionId}:id:${recordId}`
+      : `${context.sessionId}:ts:${timestamp}`,
     turnKeyFromRecordId: recordId !== null,
     // Why the message's own model before the tracked one: one file can switch models
     // mid-session (`model_change`), and each turn must be priced under the model that

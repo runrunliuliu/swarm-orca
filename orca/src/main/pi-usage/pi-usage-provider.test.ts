@@ -397,7 +397,7 @@ describe('pi usage scan: a partial failure', () => {
     const first = await scanPiUsageFiles(WORKTREES, [], { agentDirs: [agentDir] })
     expect(sessionById(first.sessions, 'sess-dup').eventCount).toBe(1)
     const owner = first.processedFiles.find((file) => file.path.endsWith('2026-01-12T00-00-00-000Z_sess-dup.jsonl'))
-    expect(owner?.ownedTurnKeys).toEqual(['sess-dup:dup-1'])
+    expect(owner?.ownedTurnKeys).toEqual(['sess-dup:id:dup-1'])
     expect(first.processedFiles.some((file) => file.hasDeferredClaims)).toBe(true)
 
     const ownerAbsolute = join(agentDir, 'sessions', ownerPath)
@@ -429,7 +429,7 @@ describe('pi usage scan: turn claim recovery', () => {
     const result = await scanPiUsageFiles(WORKTREES, [], { agentDirs: [agentDir] })
     expect(sessionById(result.sessions, 'sess-claim').eventCount).toBe(1)
     expect(sessionById(result.sessions, 'sess-claim').totalTokens).toBe(15)
-    const claimants = result.processedFiles.filter((file) => file.ownedTurnKeys.includes('sess-claim:c-1'))
+    const claimants = result.processedFiles.filter((file) => file.ownedTurnKeys.includes('sess-claim:id:c-1'))
     expect(claimants).toHaveLength(1)
     const deferred = result.processedFiles.filter((file) => file.hasDeferredClaims)
     expect(deferred).toHaveLength(1)
@@ -452,7 +452,7 @@ describe('pi usage scan: turn claim recovery', () => {
     expect(sessionById(second.sessions, 'sess-claim').eventCount).toBe(1)
     expect(sessionById(second.sessions, 'sess-claim').totalTokens).toBe(15)
     const survivor = second.processedFiles.find((file) => file.path === join(agentDir, 'sessions', copyPath))
-    expect(survivor?.ownedTurnKeys).toEqual(['sess-claim:c-1'])
+    expect(survivor?.ownedTurnKeys).toEqual(['sess-claim:id:c-1'])
     expect(survivor?.hasDeferredClaims).toBe(false)
 
     // ...and a further scan of the settled state neither loses it nor counts it twice.
