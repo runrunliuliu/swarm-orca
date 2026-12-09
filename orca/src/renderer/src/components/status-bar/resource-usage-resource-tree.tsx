@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight, MoonStar } from 'lucide-react'
 import { translate } from '@/i18n/i18n'
 import { useWorktreeMap } from '../../store/selectors'
 import type {
@@ -8,6 +8,10 @@ import type {
   UnifiedSessionRow,
   UnifiedWorktreeRow
 } from './resource-usage-merge-types'
+import {
+  selectArchivedSessionRelease,
+  type ArchivedSessionRelease
+} from './resource-usage-archived-sessions'
 import { MetricPair, ROW_TRAILING_GUTTER_CLS, formatMemory } from './resource-usage-metrics'
 import { WorktreeRow } from './resource-usage-session-rows'
 
@@ -63,12 +67,15 @@ type SortedRepoGroup = UnifiedProjectGroup & {
   activeWorktrees: UnifiedWorktreeRow[]
   archivedWorktrees: UnifiedWorktreeRow[]
   archivedMemory: number | null
+  /** Non-null only when there is something to stop; drives the section's release button (#208). */
+  archivedRelease: ArchivedSessionRelease | null
 }
 
 function splitByArchive(worktrees: UnifiedWorktreeRow[]): {
   activeWorktrees: UnifiedWorktreeRow[]
   archivedWorktrees: UnifiedWorktreeRow[]
   archivedMemory: number | null
+  archivedRelease: ArchivedSessionRelease | null
 } {
   const activeWorktrees: UnifiedWorktreeRow[] = []
   const archivedWorktrees: UnifiedWorktreeRow[] = []
@@ -83,7 +90,12 @@ function splitByArchive(worktrees: UnifiedWorktreeRow[]): {
       archivedMemory = (archivedMemory ?? 0) + worktree.memory
     }
   }
-  return { activeWorktrees, archivedWorktrees, archivedMemory }
+  return {
+    activeWorktrees,
+    archivedWorktrees,
+    archivedMemory,
+    archivedRelease: selectArchivedSessionRelease(archivedWorktrees)
+  }
 }
 
 // ─── Repo + worktree tree ───────────────────────────────────────────
@@ -99,7 +111,8 @@ export function ResourceTree({
   navigateToWorktree,
   navigateToTab,
   onDelete,
-  onKillSession
+  onKillSession,
+  onReleaseArchivedSessions
 }: {
   repos: UnifiedProjectGroup[]
   sortOption: SortOption
@@ -112,6 +125,7 @@ export function ResourceTree({
   navigateToTab: (tabId: string, paneKey: string | null) => void
   onDelete: (worktreeId: string) => void
   onKillSession: (session: UnifiedSessionRow) => void
+  onReleaseArchivedSessions: (request: ArchivedSessionRelease) => void
 }): React.JSX.Element {
   const worktreeById = useWorktreeMap()
 
@@ -141,33 +155,53 @@ export function ResourceTree({
     )
   }
 
-  const renderWorktreeList = (group: SortedRepoGroup): React.JSX.Element => (
-    <>
-      {group.activeWorktrees.map(renderWorktree)}
-      {group.archivedWorktrees.length > 0 && (
-        <>
-          <div
-            className="flex items-center justify-between gap-2 border-t border-border/40 bg-muted/20 py-1 pl-3 pr-3"
-            data-testid="resource-usage-archived-divider"
-          >
-            <span className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground/70">
-              {translate(
-                'components.status.bar.resource-manager.archived',
-                'Archived workspaces'
-              )}
-            </span>
-            {/* Why nullable: a row without a local sample (SSH) must not make the group read as 0 B. */}
-            {group.archivedMemory !== null && (
-              <span className="text-[10px] tabular-nums text-muted-foreground/70">
-                {formatMemory(group.archivedMemory)}
+  const renderWorktreeList = (group: SortedRepoGroup): React.JSX.Element => {
+    // Why a local binding: the confirmation needs exactly the request this section renders, and a
+    // non-null assertion inside the click handler would be the one place they could drift apart.
+    const release = group.archivedRelease
+    return (
+      <>
+        {group.activeWorktrees.map(renderWorktree)}
+        {group.archivedWorktrees.length > 0 && (
+          <>
+            <div
+              className="flex items-center justify-between gap-2 border-t border-border/40 bg-muted/20 py-1 pl-3 pr-3"
+              data-testid="resource-usage-archived-divider"
+            >
+              <span className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground/70">
+                {translate(
+                  'components.status.bar.resource-manager.archived',
+                  'Archived workspaces'
+                )}
               </span>
-            )}
-          </div>
-          {group.archivedWorktrees.map(renderWorktree)}
-        </>
-      )}
-    </>
-  )
+              <span className="flex items-center gap-1">
+                {/* Why nullable: a row without a local sample (SSH) must not make the group read as 0 B. */}
+                {group.archivedMemory !== null && (
+                  <span className="text-[10px] tabular-nums text-muted-foreground/70">
+                    {formatMemory(group.archivedMemory)}
+                  </span>
+                )}
+                {release && (
+                  <button
+                    type="button"
+                    onClick={() => onReleaseArchivedSessions(release)}
+                    className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    aria-label={translate(
+                      'components.status.bar.resource-manager.releaseButton',
+                      'Release the sessions these archived workspaces still hold'
+                    )}
+                  >
+                    <MoonStar className="size-3" aria-hidden />
+                  </button>
+                )}
+              </span>
+            </div>
+            {group.archivedWorktrees.map(renderWorktree)}
+          </>
+        )}
+      </>
+    )
+  }
 
   if (sortedRepos.length === 1) {
     return <>{renderWorktreeList(sortedRepos[0])}</>

@@ -23,6 +23,7 @@ import {
   type ResourceUsageSpaceScanSnapshot
 } from './resource-usage-space-scan-ready'
 import { useResourceSessionInventory } from './use-resource-session-inventory'
+import { useArchivedSessionRelease } from './use-archived-session-release'
 import { useResourceUsageActions } from './use-resource-usage-actions'
 import { useResourceUsageDerivedModel } from './use-resource-usage-derived-model'
 
@@ -128,6 +129,11 @@ export function useResourceUsageStatusController() {
     },
     [cancelPopoverBodyFocusFrame]
   )
+
+  // Why here rather than inside the actions hook: the flow is a confirmation plus one shared
+  // sleep call, and keeping it separate leaves the sizeable actions surface untouched (#208).
+  const { releaseConfirm, setReleaseConfirm, releasing, requestRelease, runReleaseConfirmed } =
+    useArchivedSessionRelease({ refreshSessions })
 
   const daemonActions = useDaemonActions({
     onRestartSettled: () => {
@@ -240,6 +246,11 @@ export function useResourceUsageStatusController() {
     killConfirm,
     setKillConfirm,
     killing,
+    releaseConfirm,
+    setReleaseConfirm,
+    releasing,
+    requestRelease,
+    runReleaseConfirmed,
     setPopoverBodyNode,
     daemonActions,
     resourceSnapshot,

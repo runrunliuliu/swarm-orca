@@ -212,6 +212,13 @@ removes that workspace's terminal tabs, layouts and agent-resume records, and no
 widens nor redefines it, and “the workspace is archived” is never evidence that its sessions were
 stopped.
 
+The resource manager's own `Archived workspaces` section exists for the case where the workspace must
+stay wakable but its memory should come back: its release action sleeps the sessions (the PTY
+processes stop; tab records, layouts and scrollback stay), which is not the same as the `close`
+above. A delivery that used it reports `retained sessions: N (<why>)` with the reason
+`asleep, still resumable` — the tab records still exist, so calling that `released` would overstate
+what happened.
+
 Physical removal (`worktree rm`) is a separate, destructive outcome that needs an explicit
 instruction naming the workspace, or an explicit “delete it / reclaim the disk”. Do not infer it
 from “done”, “clean up”, “ship it” or a merged PR. Removal deletes the checkout, its retained agent

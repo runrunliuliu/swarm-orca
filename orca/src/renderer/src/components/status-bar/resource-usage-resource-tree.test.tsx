@@ -4,6 +4,7 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { UnifiedProjectGroup, UnifiedWorktreeRow } from './resource-usage-merge-types'
+import type { ArchivedSessionRelease } from './resource-usage-archived-sessions'
 
 vi.mock('@/store/selectors', () => ({
   useWorktreeMap: () => new Map()
@@ -58,15 +59,32 @@ function makeRepo(overrides: Partial<UnifiedProjectGroup>): UnifiedProjectGroup 
   }
 }
 
+function session(sessionId: string) {
+  return {
+    sessionId,
+    paneKey: null,
+    pid: 1,
+    label: sessionId,
+    bound: true,
+    agentOwnership: 'absent' as const,
+    tabId: null,
+    cpu: 0,
+    memory: 10,
+    hasLocalSamples: true
+  }
+}
+
 describe('resource manager archived workspaces', () => {
   let container: HTMLDivElement
   let root: Root
+  const released: ArchivedSessionRelease[] = []
 
   afterEach(() => {
     act(() => {
       root.unmount()
     })
     container.remove()
+    released.length = 0
   })
 
   function renderTree(repos: UnifiedProjectGroup[]): void {
@@ -87,6 +105,7 @@ describe('resource manager archived workspaces', () => {
           navigateToTab={() => {}}
           onDelete={() => {}}
           onKillSession={() => {}}
+          onReleaseArchivedSessions={(request) => released.push(request)}
         />
       )
     })
@@ -116,6 +135,61 @@ describe('resource manager archived workspaces', () => {
     // active list, which is the confusion the section exists to remove.
     expect(text.indexOf('live-work')).toBeLessThan(text.indexOf('Archived workspaces'))
     expect(text.indexOf('Archived workspaces')).toBeLessThan(text.indexOf('delivered-work'))
+  })
+
+  it('offers to release exactly the archived workspaces that still hold sessions', () => {
+    // Why: #208 — archiving keeps the agent TUI resident, so the section that shows the residue is
+    // where stopping it belongs. The button's payload has to equal what the section advertises.
+    renderTree([
+      makeRepo({
+        worktrees: [
+          makeWorktree({ worktreeId: 'wt-live', worktreeName: 'live-work', sessions: [session('s0')] }),
+          makeWorktree({
+            worktreeId: 'wt-archived',
+            worktreeName: 'delivered-work',
+            memory: 216_600_000,
+            isArchived: true,
+            sessions: [session('s1'), session('s2')]
+          }),
+          makeWorktree({
+            worktreeId: 'wt-archived-empty',
+            worktreeName: 'already-released',
+            isArchived: true,
+            sessions: []
+          })
+        ]
+      })
+    ])
+
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Release the sessions"]'
+    )
+    expect(button).not.toBeNull()
+    act(() => button?.click())
+
+    expect(released).toEqual([
+      { worktreeIds: ['wt-archived'], sessionCount: 2, memory: 216_600_000 }
+    ])
+  })
+
+  it('hides the release action when the archived rows hold no session', () => {
+    renderTree([
+      makeRepo({
+        worktrees: [
+          makeWorktree({
+            worktreeId: 'wt-archived-empty',
+            worktreeName: 'already-released',
+            isArchived: true,
+            sessions: []
+          })
+        ]
+      })
+    ])
+
+    // Why: a button that would stop nothing is worse than no button — it teaches the operator
+    // that the section's action is decorative.
+    expect(container.textContent).toContain('Archived workspaces')
+    expect(container.querySelector('button[aria-label^="Release the sessions"]')).toBeNull()
   })
 
   it('renders no archived section when every workspace is live', () => {

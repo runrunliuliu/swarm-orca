@@ -15,6 +15,7 @@ import {
   renderResourceUsagePopoverFooter
 } from './resource-usage-popover-body'
 import { renderResourceUsageKillDialog } from './resource-usage-kill-dialog'
+import { renderResourceUsageArchivedReleaseDialog } from './resource-usage-archived-release-dialog'
 import { WorkspaceSpaceCompactPanel } from './WorkspaceSpaceCompactPanel'
 
 export { SessionRow, WorktreeRow } from './resource-usage-session-rows'
@@ -41,6 +42,11 @@ export function ResourceUsageStatusSegment({
     killConfirm,
     setKillConfirm,
     killing,
+    releaseConfirm,
+    setReleaseConfirm,
+    releasing,
+    requestRelease,
+    runReleaseConfirmed,
     setPopoverBodyNode,
     daemonActions,
     resourceSnapshot,
@@ -134,6 +140,7 @@ export function ResourceUsageStatusSegment({
           navigateToTab,
           deleteWorktree,
           handleKillSession,
+          onReleaseArchivedSessions: requestRelease,
           appCollapsed,
           setAppCollapsed,
           daemonUnreachable
@@ -151,6 +158,13 @@ export function ResourceUsageStatusSegment({
         setKillConfirm,
         killing,
         runKillConfirmed
+      })}
+      {/* Why also hoisted: the same nested-Dialog unmount while the confirmation is open. */}
+      {renderResourceUsageArchivedReleaseDialog({
+        releaseConfirm,
+        setReleaseConfirm,
+        releasing,
+        runReleaseConfirmed
       })}
       <DaemonActionDialog api={daemonActions} />
     </Popover>
