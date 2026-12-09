@@ -10,11 +10,7 @@ import type { ArchivedSessionRelease } from './resource-usage-archived-sessions'
  * can still be woken with the layout it had. `close` deletes those records for good
  * (`worktree-delivery` §5), which is not a thing an "archived, finished" label may imply.
  */
-export function useArchivedSessionRelease({
-  refreshSessions
-}: {
-  refreshSessions: () => Promise<void>
-}) {
+export function useArchivedSessionRelease({ refresh }: { refresh: () => Promise<void> }) {
   const [releaseConfirm, setReleaseConfirm] = useState<ArchivedSessionRelease | null>(null)
   const [releasing, setReleasing] = useState(false)
 
@@ -38,11 +34,12 @@ export function useArchivedSessionRelease({
     } finally {
       setReleasing(false)
       setReleaseConfirm(null)
-      // Why refresh: the sleep removed the PTYs, so the next daemon list is what makes the rows
-      // disappear; without it the section would keep advertising sessions that are already gone.
-      void refreshSessions()
+      // Why refresh both sources: the rows come from the memory snapshot first, so re-reading only
+      // the daemon inventory leaves stopped sessions and their RSS on screen until the next poll —
+      // the panel would report memory the action just released. `refresh` covers both.
+      void refresh()
     }
-  }, [refreshSessions, releaseConfirm])
+  }, [refresh, releaseConfirm])
 
   return { releaseConfirm, setReleaseConfirm, releasing, requestRelease, runReleaseConfirmed }
 }

@@ -81,7 +81,7 @@ SESSION_MARKERS = (
     "retained sessions: N (<why>)",
     "terminal close --worktree id:<repoId>::<path> --all --json",
     "`totalCount: 0`",
-    "`ptyKilled`",
+    "`ptyStopVerdict`",
     "never evidence that its sessions were",
 )
 # The report section (§6) has to carry the line too, not only the cleanup section that decides it.
@@ -146,6 +146,19 @@ class DeliveryArchiveDocumentTests(unittest.TestCase):
         )
         self.assertEqual(missing(text, SESSION_MARKERS), list(SESSION_MARKERS))
         self.assertEqual(missing(text, SESSION_REPORT_MARKERS), list(SESSION_REPORT_MARKERS))
+
+    def test_a_skill_that_decides_the_sessions_but_owes_no_report_line_is_rejected(self):
+        # Synthetic negative built from the real text: keep §5 intact and strip the §6 lines. The
+        # split check has to fail, otherwise the guard is really only reading the file as a whole
+        # and a future edit could quietly drop the report obligation.
+        real = read(DELIVERY_SKILL)
+        cleanup, report = real.split("## 6. Report distinct outcomes")
+        dropped = SESSION_REPORT_MARKERS[0]
+        self.assertIn(dropped, report)
+        trimmed = cleanup + "## 6. Report distinct outcomes" + report.replace(dropped, "the sessions")
+        cleanup_part, report_part = trimmed.split("## 6. Report distinct outcomes")
+        self.assertEqual(missing(cleanup_part, SESSION_MARKERS), [])
+        self.assertNotEqual(missing(report_part, SESSION_REPORT_MARKERS), [])
 
     def test_the_quoted_comment_shapes_are_the_ones_the_tool_accepts(self):
         # Ties the prose to the parser: a document that invents a fourth shape fails here.

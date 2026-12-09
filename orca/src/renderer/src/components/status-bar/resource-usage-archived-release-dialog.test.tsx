@@ -62,6 +62,9 @@ describe('archived session release confirmation', () => {
     const text = document.body.textContent ?? ''
     expect(text).toContain('3 session(s) in 2 workspace(s)')
     expect(text).toContain('206.6 MB')
+    // Why both halves: the action sleeps the workspace, which also tears its browser tabs down.
+    // A confirmation that only promised the terminal records would understate what it does.
+    expect(text).toContain('Browser tabs in these workspaces close too')
     expect(text).toContain('Terminal tabs, layouts and scrollback are kept')
   })
 

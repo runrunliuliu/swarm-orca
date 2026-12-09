@@ -132,8 +132,13 @@ export function useResourceUsageStatusController() {
 
   // Why here rather than inside the actions hook: the flow is a confirmation plus one shared
   // sleep call, and keeping it separate leaves the sizeable actions surface untouched (#208).
+  // Why both refreshes: the panel's rows prefer the memory snapshot, so re-reading only the daemon
+  // inventory would leave the released sessions and their RSS on screen until the next poll.
+  const refreshResourceUsage = useCallback(async (): Promise<void> => {
+    await Promise.all([fetchSnapshot(), refreshSessions()])
+  }, [fetchSnapshot, refreshSessions])
   const { releaseConfirm, setReleaseConfirm, releasing, requestRelease, runReleaseConfirmed } =
-    useArchivedSessionRelease({ refreshSessions })
+    useArchivedSessionRelease({ refresh: refreshResourceUsage })
 
   const daemonActions = useDaemonActions({
     onRestartSettled: () => {

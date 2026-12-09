@@ -20,8 +20,8 @@ const REQUEST: ArchivedSessionRelease = {
   memory: 443_900_000
 }
 
-function renderRelease(refreshSessions: () => Promise<void> = async () => {}) {
-  return renderHook(() => useArchivedSessionRelease({ refreshSessions }))
+function renderRelease(refresh: () => Promise<void> = async () => {}) {
+  return renderHook(() => useArchivedSessionRelease({ refresh }))
 }
 
 beforeEach(() => {
@@ -39,9 +39,9 @@ describe('archived session release', () => {
     expect(mocks.runSleepWorktrees).not.toHaveBeenCalled()
   })
 
-  it('sleeps exactly the confirmed workspaces, closes the dialog and refreshes inventory', async () => {
-    const refreshSessions = vi.fn(async () => {})
-    const { result } = renderRelease(refreshSessions)
+  it('sleeps exactly the confirmed workspaces, closes the dialog and refreshes the panel sources', async () => {
+    const refresh = vi.fn(async () => {})
+    const { result } = renderRelease(refresh)
 
     act(() => result.current.requestRelease(REQUEST))
     await act(async () => {
@@ -54,7 +54,7 @@ describe('archived session release', () => {
     expect(mocks.runSleepWorktrees).toHaveBeenCalledWith(REQUEST.worktreeIds)
     expect(result.current.releaseConfirm).toBeNull()
     expect(result.current.releasing).toBe(false)
-    expect(refreshSessions).toHaveBeenCalledTimes(1)
+    expect(refresh).toHaveBeenCalledTimes(1)
   })
 
   it('does nothing when nothing was requested', async () => {
@@ -68,9 +68,9 @@ describe('archived session release', () => {
   })
 
   it('closes the dialog and refreshes even when the sleep flow rejects', async () => {
-    const refreshSessions = vi.fn(async () => {})
+    const refresh = vi.fn(async () => {})
     mocks.runSleepWorktrees.mockRejectedValueOnce(new Error('store unavailable'))
-    const { result } = renderRelease(refreshSessions)
+    const { result } = renderRelease(refresh)
 
     act(() => result.current.requestRelease(REQUEST))
     await act(async () => {
@@ -81,6 +81,6 @@ describe('archived session release', () => {
     // so a partial sleep is visible instead of frozen.
     expect(result.current.releaseConfirm).toBeNull()
     expect(result.current.releasing).toBe(false)
-    expect(refreshSessions).toHaveBeenCalledTimes(1)
+    expect(refresh).toHaveBeenCalledTimes(1)
   })
 })

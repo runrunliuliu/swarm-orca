@@ -197,8 +197,10 @@ Reclaiming is this delivery's decision, stated once, in the report:
   `orca terminal close --worktree id:<repoId>::<path> --all --json`, then prove the result instead of
   assuming it: `orca terminal list --worktree id:<repoId>::<path> --json` must report
   `totalCount: 0`, and a claimed process stop needs a host-process check under that path. Report
-  `released sessions: N` with the receipt's `stopped` count and its `ptyKilled` / `retiredSurfaces`
-  facts; a stop the receipt did not confirm stays `unknown`, never `released`.
+  `released sessions: N` with the bulk receipt's `stopped` count and its `retiredSurfaces` fact, plus
+  the `ptyStopVerdict` / `ptyStopReason` pair when it says the stop could not be proven — `ptyKilled`
+  belongs to a single-terminal close, not this bulk result. A stop the receipt did not confirm stays
+  `unknown`, never `released`.
 - **The trace must stay resumable** — an unfinished branch of the work may be picked up from that
   workspace, or that issue tab must keep offering its resume entry → retain it and report
   `retained sessions: N (<why>)`. Never release and then describe the workspace as resumable.

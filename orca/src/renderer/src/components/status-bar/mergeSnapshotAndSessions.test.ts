@@ -200,6 +200,43 @@ describe('mergeSnapshotAndSessions', () => {
     expect(out[0].worktrees[0].isArchived).toBe(false)
   })
 
+  it('does not call a duplicated workspace id archived on one host row alone', () => {
+    // Why: the release action addresses a worktree id, not a catalog row. Two hosts publishing the
+    // same id (same path) must fail closed — otherwise one row's `isArchived` offers the live one
+    // for release. Same rule the folder/host attribution already applies to ambiguous ids.
+    const worktreeId = 'orca::/Users/me/shared-path'
+    const wt: WorktreeMemory = {
+      worktreeId,
+      worktreeName: 'shared-path',
+      repoId: 'orca',
+      repoName: 'ORCA',
+      cpu: 0,
+      memory: 54_000_000,
+      history: [],
+      sessions: [{ sessionId: 'pty-live', paneKey: null, pid: 222, cpu: 0, memory: 54_000_000 }]
+    }
+    const out = mergeSnapshotAndSessions(
+      makeSnapshot([wt]),
+      [],
+      baseCtx({
+        ambiguousWorktreeIds: new Set([worktreeId]),
+        worktreeById: new Map([
+          [
+            worktreeId,
+            {
+              id: worktreeId,
+              repoId: 'orca',
+              displayName: 'shared-path',
+              isArchived: true
+            } as Worktree
+          ]
+        ])
+      })
+    )
+    expect(out[0].worktrees[0].isArchived).toBe(false)
+    expect(out[0].worktrees[0].sessions.map((session) => session.sessionId)).toEqual(['pty-live'])
+  })
+
   it('flags a daemon-only row resolved to an archived workspace', () => {
     const worktreeId = 'orca::/remote/delivered'
     const ds: DaemonSession[] = [

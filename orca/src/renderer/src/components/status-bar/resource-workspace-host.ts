@@ -22,8 +22,16 @@ export function resolveResourceFolderWorkspace(
  * nor the memory collector reports it, which is why a delivered workspace kept showing up as
  * active work while its agent TUI stayed resident (#208). An unknown row is not archived — a cold
  * or partial catalog must never hide a live row from the active list.
+ *
+ * Why ambiguous ids are not archived either: two catalogs can publish the same worktree id (same
+ * path on two hosts), and the release action acts on the id alone. Letting one duplicated row's
+ * `isArchived` decide would classify a live workspace as finished work and offer to stop its
+ * sessions — the same fail-closed rule `resolveResourceFolderWorkspace` already applies.
  */
 export function resolveResourceWorkspaceArchived(ctx: MergeContext, worktreeId: string): boolean {
+  if (ctx.ambiguousWorktreeIds?.has(worktreeId)) {
+    return false
+  }
   return ctx.worktreeById?.get(worktreeId)?.isArchived === true
 }
 

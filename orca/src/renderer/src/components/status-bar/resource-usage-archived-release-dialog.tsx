@@ -18,7 +18,9 @@ import { formatMemory } from './resource-usage-metrics'
  *
  * Why it exists at all: the action stops processes, and the panel already shows who holds them, so
  * the operator confirms the exact set — count, workspaces and the memory it frees. The copy says
- * what survives (tabs, layouts, scrollback) because that is what distinguishes this from killing.
+ * what survives (terminal tabs, layouts, scrollback) because that is what distinguishes this from
+ * killing, and it says the browser tabs close because the shared sleep flow tears those down first
+ * — a confirmation that only mentioned terminals would hide that.
  */
 export function renderResourceUsageArchivedReleaseDialog({
   releaseConfirm,
@@ -65,7 +67,7 @@ export function renderResourceUsageArchivedReleaseDialog({
           <DialogDescription className="text-xs">
             {translate(
               'components.status.bar.resource-manager.releaseDescription',
-              '{{sessionCount}} session(s) in {{workspaceCount}} workspace(s) will stop. Terminal tabs, layouts and scrollback are kept, so each workspace can still be woken with its layout.',
+              '{{sessionCount}} session(s) in {{workspaceCount}} workspace(s) will stop. Browser tabs in these workspaces close too. Terminal tabs, layouts and scrollback are kept, so each workspace can still be woken with its layout.',
               {
                 sessionCount: String(releaseConfirm?.sessionCount ?? 0),
                 workspaceCount: String(releaseConfirm?.worktreeIds.length ?? 0)
