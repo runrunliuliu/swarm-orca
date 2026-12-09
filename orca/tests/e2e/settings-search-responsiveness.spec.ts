@@ -24,6 +24,8 @@ test.describe('Settings search responsiveness', () => {
           throw new Error('window.__store is not available')
         }
         const state = store.getState()
+        // Why: the assertions below are English; the host locale would be 'system'.
+        void state.updateSettings({ uiLanguage: 'en' })
         const seedRepo = state.repos[0]
         if (!seedRepo) {
           throw new Error('Expected seeded repo for settings search regression')

@@ -32,10 +32,12 @@ function ids(
 
 describe('settings navigation metadata', () => {
   it('puts AI capability panes at the top on desktop', () => {
-    expect(ids().slice(0, 10)).toEqual([
+    expect(ids().slice(0, 12)).toEqual([
       'agents',
       'accounts',
       'orchestration',
+      'swarm-coordinator',
+      'peer-swarm',
       'computer-use',
       'voice',
       'orca-account',
@@ -62,12 +64,12 @@ describe('settings navigation metadata', () => {
     )
   })
 
-  it('adds the Linear capability section right after Orchestration only when connected', () => {
+  it('adds the Linear capability section right after Peer Swarm only when connected', () => {
     expect(ids()).not.toContain('linear')
 
     const connectedIds = ids({ isLinearConnected: true })
     expect(connectedIds).toContain('linear')
-    expect(connectedIds.indexOf('linear')).toBe(connectedIds.indexOf('orchestration') + 1)
+    expect(connectedIds.indexOf('linear')).toBe(connectedIds.indexOf('peer-swarm') + 1)
 
     const linearSection = buildSettingsNavigationMetadata({
       isMac: false,
@@ -77,6 +79,47 @@ describe('settings navigation metadata', () => {
       repos: [repo]
     }).find((section) => section.id === 'linear')
     expect(linearSection?.group).toBe('capabilities')
+  })
+
+  it('lists Agent Orchestration, Swarm Coordinator and Peer Swarm as adjacent entries', () => {
+    const sections = buildSettingsNavigationMetadata({
+      isMac: false,
+      isWindows: false,
+      isWebClient: false,
+      repos: [repo]
+    })
+    const orchestration = sections.find((section) => section.id === 'orchestration')
+    const coordinator = sections.find((section) => section.id === 'swarm-coordinator')
+    const peer = sections.find((section) => section.id === 'peer-swarm')
+
+    expect(orchestration?.group).toBe('capabilities')
+    expect(coordinator?.group).toBe('capabilities')
+    expect(peer?.group).toBe('capabilities')
+    expect(sections.map((section) => section.id).slice(2, 5)).toEqual([
+      'orchestration',
+      'swarm-coordinator',
+      'peer-swarm'
+    ])
+    expect(orchestration?.title).toBe('Agent Orchestration')
+    expect(coordinator?.title).toBe('Swarm Coordinator')
+    expect(peer?.title).toBe('Peer Swarm')
+  })
+
+  it('keeps launch terms and the Peer host policy out of the Orchestration entry', () => {
+    const sections = buildSettingsNavigationMetadata({
+      isMac: false,
+      isWindows: false,
+      isWebClient: false,
+      repos: [repo]
+    })
+    const titlesFor = (id: string): string[] | undefined =>
+      sections.find((section) => section.id === id)?.searchEntries.map((entry) => entry.title)
+
+    expect(titlesFor('orchestration')).not.toContain('Swarm Coordinator launch terms')
+    expect(titlesFor('orchestration')).not.toContain('Peer trial launch profile')
+    expect(titlesFor('swarm-coordinator')).toContain('Swarm Coordinator launch terms')
+    expect(titlesFor('peer-swarm')).toContain('Peer execution host policy')
+    expect(titlesFor('peer-swarm')).toContain('Peer trial launch profile')
   })
 
   it('keeps the Linear capability section available on web clients when connected', () => {
@@ -135,10 +178,12 @@ describe('settings navigation metadata', () => {
   })
 
   it('puts web-safe AI capability panes at the top while hiding desktop-only panes', () => {
-    expect(ids({ isWebClient: true }).slice(0, 6)).toEqual([
+    expect(ids({ isWebClient: true }).slice(0, 8)).toEqual([
       'agents',
       'accounts',
       'orchestration',
+      'swarm-coordinator',
+      'peer-swarm',
       'setup-guide',
       'general',
       'integrations'

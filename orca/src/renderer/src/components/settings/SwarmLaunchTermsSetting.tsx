@@ -1,9 +1,12 @@
 import type React from 'react'
 import { useId, useState } from 'react'
+import { ChevronDown } from 'lucide-react'
 import { Button } from '../ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible'
 import { Input } from '../ui/input'
 import { Label } from '../ui/label'
 import { Textarea } from '../ui/textarea'
+import { cn } from '@/lib/utils'
 import {
   createEmptySwarmLaunchTerms,
   normalizeSwarmLaunchTerms,
@@ -40,6 +43,7 @@ import {
   getSwarmLaunchTermsLegacyPersistedNote,
   getSwarmLaunchTermsPermissionsHelp,
   getSwarmLaunchTermsPlaceholder,
+  getSwarmLaunchTermsPreviewEmpty,
   getSwarmLaunchTermsPreviewTitle,
   getSwarmLaunchTermsRootDevWorktree,
   getSwarmLaunchTermsRootEvidenceArchive,
@@ -102,6 +106,9 @@ export function SwarmLaunchTermsSetting({
     JSON.stringify({ structured, legacyText })
   )
   const [issues, setIssues] = useState<SwarmLaunchTermsIssue[]>([])
+  // Why collapsed by default: the preview restates the whole form, so it reads as the answer once
+  // the fields are filled in — not as another thing to scroll past on the way to them.
+  const [previewOpen, setPreviewOpen] = useState(false)
 
   // Why a snapshot instead of a deep compare: the store hands back a new object on every write,
   // and re-seeding the fields mid-typing would throw away an unfinished edit.
@@ -387,19 +394,30 @@ export function SwarmLaunchTermsSetting({
       {issues.length > 0 ? (
         <p className="text-xs text-destructive">{getSwarmLaunchTermsUnsavedNote()}</p>
       ) : null}
-      {preview ? (
-        <div className="space-y-1">
-          <p className="text-xs font-medium text-muted-foreground">
+      <Collapsible open={previewOpen} onOpenChange={setPreviewOpen}>
+        <CollapsibleTrigger asChild>
+          <Button type="button" variant="ghost" size="xs">
             {getSwarmLaunchTermsPreviewTitle()}
-          </p>
-          <pre
-            data-swarm-launch-terms-preview=""
-            className="max-h-48 overflow-auto scrollbar-sleek whitespace-pre-wrap rounded-md border border-border/60 bg-muted/30 p-2 text-[11.5px] leading-relaxed"
-          >
-            {preview}
-          </pre>
-        </div>
-      ) : null}
+            <ChevronDown
+              className={cn('size-3.5 transition-transform', previewOpen && 'rotate-180')}
+            />
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          {preview ? (
+            <pre
+              data-swarm-launch-terms-preview=""
+              className="mt-1 max-h-48 overflow-auto scrollbar-sleek whitespace-pre-wrap rounded-md border border-border/60 bg-muted/30 p-2 text-[11.5px] leading-relaxed"
+            >
+              {preview}
+            </pre>
+          ) : (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {getSwarmLaunchTermsPreviewEmpty()}
+            </p>
+          )}
+        </CollapsibleContent>
+      </Collapsible>
     </div>
   )
 }

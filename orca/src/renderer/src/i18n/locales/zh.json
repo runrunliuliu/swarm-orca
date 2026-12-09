@@ -1039,7 +1039,11 @@
         "automationsDescription": "安排代理工作并选择自动化是否显示在侧栏中。",
         "shareSkillsTitle": "分享技能",
         "shareSkillsDescription": "通过未列出的链接分享您的技能。任何拥有它的人都可以安装它们。",
-        "floatingWorkspaceWebDescription": "全局终端和 Markdown 选项卡。"
+        "floatingWorkspaceWebDescription": "全局终端和 Markdown 选项卡。",
+        "agentOrchestrationTitle": "智能体编排",
+        "agentOrchestrationDescription": "通过 Orca 协调编码智能体：交接、子智能体和跨工作区交接。",
+        "swarmCoordinatorDescription": "设置受监督 Swarm 所携带的启动授权。",
+        "peerSwarmDescription": "查看 Peer 试验运行所用的执行主机策略。"
       },
       "useAppMenuPaste": {
         "pasteTooLarge": "粘贴内容过大。"
@@ -7534,7 +7538,8 @@
           "2aacdb0517": "跨切换、工作树切换和子智能体工作协调编码智能体。",
           "191ac34567": "智能体编排",
           "nestedWorkerDepthTitle": "嵌套工人深度",
-          "nestedWorkerDepthDescription": "多少代的派遣工可能会产生自己的工人。 1 保持代理树平坦：协调者调度工人，而那些工人不调度。"
+          "nestedWorkerDepthDescription": "多少代的派遣工可能会产生自己的工人。 1 保持代理树平坦：协调者调度工人，而那些工人不调度。",
+          "swarmLaunchTermsPreviewEmpty": "暂无可预览内容：请先在上方填写一个字段。"
         },
         "OrchestrationSetupCard": {
           "e7d2a5146c": "使智能体能够通过 Orca 传递上下文并协调工作。",
@@ -8111,7 +8116,11 @@
           "devDescription": "仅用于调试 UI 状态的开发工具。",
           "linearTitle": "Linear",
           "linearDescription": "Linear 在 Orca 中的工作方式、设置清单、智能体技能和提示词示例。",
-          "tasksDescription": "连接提供商、安装 Linear 技能并选择要在任务中显示的内容。"
+          "tasksDescription": "连接提供商、安装 Linear 技能并选择要在任务中显示的内容。",
+          "orchestrationAgentTitle": "智能体编排",
+          "orchestrationAgentDescription": "通过 Orca 协调编码智能体：交接、子智能体和跨工作区交接。",
+          "swarmCoordinatorDescription": "设置受监督 Swarm 所携带的启动授权。",
+          "peerSwarmDescription": "查看 Peer 试验运行所用的执行主机策略。新试验从「新建工作区 → Peer Swarm」启动。"
         },
         "SettingsFormControls": {
           "42a4d15a30": "没有匹配的字体。",
@@ -11908,6 +11917,11 @@
           "usageDescription": "Cursor 按两个随账单周期重置的额度池计费，用完后按需计费。",
           "usageLabel": "用量",
           "usageTitle": "每月套餐用量"
+        },
+        "swarmCoordinator": {
+          "search": {
+            "swarmCoordinator": "Swarm 协调器"
+          }
         }
       },
       "right": {
@@ -13474,7 +13488,8 @@
               "e9af8a88b9": "状态",
               "ec79155587": "关闭事故详情",
               "fcbc1582ad": "打开 {{path}}",
-              "d0f2b19ecc": "复制证据路径"
+              "d0f2b19ecc": "复制证据路径",
+              "remoteTriage": "对另一台主机的分诊要在那台机器上完成：在那台机器上运行 `orca incident decide`（该 CLI 仅限本机）。"
             },
             "IncidentFilterBar": {
               "491025e1b3": "状态",
@@ -13533,7 +13548,9 @@
               "e1211cdfac": "在已加载的行中没有匹配项——而且上方的覆盖提示说明该列表可能不完整。这不等于\"什么都没发生\"。",
               "e82403c02d": "正在读取已记录的工具失败…",
               "a49134b8d7": "已加载的 {{shown}} 行没有匹配 worktree/时间过滤的。存储层对该状态/类别报告了 {{total}} 条匹配事故，超出已加载页的行并未被检查。",
-              "de8cfc79a1": "worktree 与时间过滤只作用于已加载的 {{shown}} 行；存储层查询并未按它们过滤（该状态/类别共有 {{total}} 条匹配）。"
+              "de8cfc79a1": "worktree 与时间过滤只作用于已加载的 {{shown}} 行；存储层查询并未按它们过滤（该状态/类别共有 {{total}} 条匹配）。",
+              "unsupported": "所选主机不提供事故读取，因此这不表示它没有事故。",
+              "storeNotCreated": "该主机尚未记录过任何事故。既没有缺失，也没有读取任何内容。"
             },
             "IncidentTriageActions": {
               "003711947c": "原因",
@@ -18391,6 +18408,40 @@
         "queueFollowUpsTitle": "将后续消息加入队列",
         "queueFollowUpsCopy": "Agent 工作时发送的消息会以卡片形式等待，你可以立即发送、编辑或删除。带图片的消息会立即发送。",
         "queueFollowUpsToggleLabel": "切换后续消息队列"
+      },
+      "peerSwarm": {
+        "hostSearchTitle": "Peer 执行主机策略",
+        "hostSearchDescription": "执行主机用来解析 Peer 试验的只读策略：仓库、工作区根目录、脚手架提交、归档根目录和已批准的授予。此处展示，是为了让被阻塞的试验能指出缺了什么。",
+        "keywordHost": "主机",
+        "keywordPolicy": "策略",
+        "keywordArchive": "归档根目录",
+        "keywordRecheck": "重新检查",
+        "keywordGrants": "授予",
+        "keywordLegacyImport": "旧文档导入"
+      },
+      "peerLaunchProfile": {
+        "description": "此 JSON 文档保存在设置中；新建工作区的编辑器会读取它，并在启动前显示解析出的试验。它包含任务、基线 SHA、已批准的授予、预算、绝对期限和固定的授权文件；设置保存的就是这份文档。",
+        "keywordBoard": "看板",
+        "keywordProfile": "配置文件",
+        "title": "Peer 试验启动配置",
+        "empty": "未保存配置。",
+        "invalid": "不是可用的 peer-trial-launch-profile-v1 文档。",
+        "save": "保存配置",
+        "valid": "解析为 {{value0}}。",
+        "hostCounts": "{{repos}} 个仓库，{{presets}} 个预设，{{grants}} 项已批准授予；调度器交接 {{handoff}}。",
+        "handoffOk": "已验证（inputSchema 2）",
+        "handoffMissing": "不支持",
+        "importHostChanged": "已在当时选中的主机上导入为草稿 {{draftId}}（修订 {{revision}}）。执行主机已变更，因此没有在此处打开；切回那台主机即可在其已保存草稿中找到它。",
+        "imported": "已导入为草稿 {{draftId}}（修订 {{revision}}）；已在编辑器中打开。启动前请先审阅。",
+        "hostTitle": "执行主机配置（只读）",
+        "hostPolicy": "策略",
+        "hostArchive": "归档根目录",
+        "hostMissing": "该执行主机没有 Peer 启动策略。",
+        "hostHint": "该文件由部署提供；此处展示，是为了让被阻塞的任务能指出缺了什么。任务本身无法提供它。",
+        "hostRecheck": "重新检查",
+        "legacyDisclosure": "导入旧 Peer 试验文档",
+        "import": "导入为任务草稿",
+        "importNeedsHost": "导入需要可读的主机策略：草稿只能引用主机已批准的仓库和预设。"
       }
     },
     "agentChildRow": {

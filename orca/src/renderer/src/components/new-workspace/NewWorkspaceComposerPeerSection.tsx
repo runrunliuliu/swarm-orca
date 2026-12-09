@@ -1,6 +1,7 @@
 import React from 'react'
 import type { PeerComposeHook } from '@/hooks/use-peer-compose'
 import { translate } from '@/i18n/i18n'
+import { useAppStore } from '@/store'
 import { NewWorkspaceComposerPeerBoardGuidance } from './NewWorkspaceComposerPeerBoardGuidance'
 import { NewWorkspaceComposerPeerHostGapPanel } from './NewWorkspaceComposerPeerHostGapPanel'
 import { NewWorkspaceComposerPeerTargetFields } from './NewWorkspaceComposerPeerTargetFields'
@@ -29,6 +30,9 @@ export function NewWorkspaceComposerPeerSection({
   const review = peer.review
   const [copied, setCopied] = React.useState(false)
   const [draftToOpen, setDraftToOpen] = React.useState('')
+  const openSettingsTarget = useAppStore((state) => state.openSettingsTarget)
+  const openSettingsPage = useAppStore((state) => state.openSettingsPage)
+  const closeModal = useAppStore((state) => state.closeModal)
   const hostGaps = peer.gaps
   // Issue #185: what the host says about *itself* is not the answer to "may this draft launch"
   // (that is `reviewGaps`, returned by a review). It gets its own panel, and it is shown before the
@@ -68,6 +72,23 @@ export function NewWorkspaceComposerPeerSection({
                   )
                 : translate('components.new.workspace.peer.draftNew', 'New draft')}
         </span>
+        {/* Why a link here: the host policy this form depends on lives in Settings, and a blocked
+            launch should be one click from the page that names what the host is missing. It sets the
+            target *and* opens the page, like the composer's other Settings links: `openSettingsTarget`
+            only records where to land and the target is consumed inside the already-mounted Settings
+            page, so setting it alone would do nothing visible and ambush the next Settings open. */}
+        <button
+          type="button"
+          data-peer-swarm-settings
+          className="h-6 shrink-0 rounded-md border border-border/60 px-1.5 text-[11.5px] text-muted-foreground hover:bg-muted/40 hover:text-foreground"
+          onClick={() => {
+            openSettingsTarget({ pane: 'peer-swarm', repoId: null })
+            openSettingsPage()
+            closeModal()
+          }}
+        >
+          {translate('components.new.workspace.peer.settingsLink', 'Peer Swarm settings')}
+        </button>
       </div>
 
       {peer.status === 'ready' && peer.savedDrafts.length > 0 ? (

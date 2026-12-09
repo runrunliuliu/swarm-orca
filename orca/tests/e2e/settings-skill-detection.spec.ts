@@ -68,6 +68,8 @@ async function openOrchestrationSettings(page: Page): Promise<void> {
     ({ enabledKey }) => {
       localStorage.removeItem(enabledKey)
       const state = window.__store!.getState()
+      // Why: the labels asserted below are English; the host locale would be 'system'.
+      void state.updateSettings({ uiLanguage: 'en' })
       state.setSettingsSearchQuery('orchestration')
       state.openSettingsPage()
     },
@@ -76,11 +78,12 @@ async function openOrchestrationSettings(page: Page): Promise<void> {
     }
   )
   await expect(page.getByPlaceholder('Search settings')).toBeVisible({ timeout: 10_000 })
-  await page.getByRole('button', { name: /^Orchestration\b/ }).click()
+  // Issue #209 split the page: the legacy `orchestration` entry is now "Agent Orchestration".
+  await page.getByRole('button', { name: /^Agent Orchestration\b/ }).click()
   await expect(
     page
       .locator('[data-settings-section="orchestration"]')
-      .getByRole('heading', { name: 'Orchestration', exact: true })
+      .getByRole('heading', { name: 'Agent Orchestration', exact: true })
   ).toBeInViewport({ timeout: 10_000 })
 }
 

@@ -1208,7 +1208,13 @@
         "automationsDescription": "Schedule agent work and choose whether Automations appears in the sidebar.",
         "shareSkillsTitle": "Share Skills",
         "shareSkillsDescription": "Share your skills with an unlisted link. Anyone who has it can install them.",
-        "floatingWorkspaceWebDescription": "Global terminal and markdown tabs."
+        "floatingWorkspaceWebDescription": "Global terminal and markdown tabs.",
+        "swarmCoordinator": "Swarm Coordinator",
+        "swarmCoordinatorDescription": "Set the launch authorization a supervised Swarm carries.",
+        "peerSwarm": "Peer Swarm",
+        "peerSwarmDescription": "Review the execution host policy Peer trials run under.",
+        "agentOrchestrationTitle": "Agent Orchestration",
+        "agentOrchestrationDescription": "Coordinate coding agents through Orca: handoffs, child agents and worktree handovers."
       },
       "useAppMenuPaste": {
         "pasteTooLarge": "Paste is too large."
@@ -7864,7 +7870,8 @@
           "swarmLaunchTermsIssueAttempts": "Enter a whole number of attempts from 1 to {{value0}}.",
           "swarmLaunchTermsIssuePath": "Use an absolute path on the executing host: {{value0}}",
           "swarmLaunchTermsIssueMergeTarget": "Allowing a merge requires naming its target branch.",
-          "swarmLaunchTermsIssueConflict": "The supplement contradicts the fields above: {{value0}}. Resolve one of the two — nothing is resolved for you."
+          "swarmLaunchTermsIssueConflict": "The supplement contradicts the fields above: {{value0}}. Resolve one of the two — nothing is resolved for you.",
+          "swarmLaunchTermsPreviewEmpty": "Nothing to preview yet: fill in a field above."
         },
         "OrchestrationSetupCard": {
           "e7d2a5146c": "Enables agents to hand off context and coordinate work through Orca.",
@@ -8447,7 +8454,13 @@
           "devDescription": "Dev-only tools for exercising UI states.",
           "linearTitle": "Linear",
           "linearDescription": "How Linear works in Orca, setup checklist, agent skill, and example prompts.",
-          "tasksDescription": "Connect providers, install the Linear skill, and choose what appears in Tasks."
+          "tasksDescription": "Connect providers, install the Linear skill, and choose what appears in Tasks.",
+          "swarmCoordinatorTitle": "Swarm Coordinator",
+          "swarmCoordinatorDescription": "Set the launch authorization a supervised Swarm carries.",
+          "peerSwarmTitle": "Peer Swarm",
+          "peerSwarmDescription": "Review the execution host policy Peer trials run under. New trials start from New Workspace → Peer Swarm.",
+          "orchestrationAgentTitle": "Agent Orchestration",
+          "orchestrationAgentDescription": "Coordinate coding agents through Orca: handoffs, child agents and worktree handovers."
         },
         "SettingsFormControls": {
           "42a4d15a30": "No matching fonts.",
@@ -12214,6 +12227,11 @@
         },
         "UnsealedCredentialNotice": {
           "body": "{{credential}} is stored unencrypted — this system has no OS keyring Orca can use. Anyone who can read your disk or a backup of it can read the credential. Install and unlock gnome-keyring or kwallet, then save it again to seal it."
+        },
+        "swarmCoordinator": {
+          "search": {
+            "swarmCoordinator": "swarm coordinator"
+          }
         }
       },
       "right": {
@@ -18712,7 +18730,32 @@
         "empty": "No profile saved.",
         "invalid": "Not a usable peer-trial-launch-profile-v1 document.",
         "save": "Save profile",
-        "valid": "Reads as {{value0}}."
+        "valid": "Reads as {{value0}}.",
+        "hostCounts": "{{repos}} repo(s), {{presets}} preset(s), {{grants}} approved grant(s); scheduler handoff {{handoff}}.",
+        "handoffOk": "verified (inputSchema 2)",
+        "handoffMissing": "unsupported",
+        "importHostChanged": "Imported as draft {{draftId}} on the host that was selected then (revision {{revision}}). The execution host changed, so it was not opened here; switch back to find it in that host's saved drafts.",
+        "imported": "Imported as draft {{draftId}} (revision {{revision}}); the composer was opened on it. Review it before anything can start.",
+        "hostTitle": "Execution host configuration (read-only)",
+        "hostPolicy": "Policy",
+        "hostArchive": "Archive root",
+        "hostMissing": "This execution host has no Peer compose policy.",
+        "hostHint": "Deployment owns this file; it is shown here so a blocked task can name what is missing. A task cannot supply it.",
+        "hostRecheck": "Check again",
+        "legacyDisclosure": "Import an old Peer trial document",
+        "import": "Import as a task draft",
+        "importNeedsHost": "An import needs a readable host policy: the draft can only name a repo and preset the host approves."
+      },
+      "peerSwarm": {
+        "hostSearchTitle": "Peer execution host policy",
+        "hostSearchDescription": "The read-only policy the execution host resolves a Peer trial from: repos, workspace roots, scaffold commits, archive root and approved grants. It is shown here so a blocked trial can name what is missing.",
+        "keywordPeer": "peer",
+        "keywordHost": "host",
+        "keywordPolicy": "policy",
+        "keywordArchive": "archive root",
+        "keywordRecheck": "check again",
+        "keywordGrants": "grants",
+        "keywordLegacyImport": "legacy import"
       }
     },
     "agentChildRow": {
@@ -18751,7 +18794,53 @@
           "summaryIndependent": "{{value0}} independent peers · Board OFF · {{value1}} Runs · {{value2}} worktrees · Workers ≤ {{value3}} · {{value4}} controller(s) at once",
           "summaryPending": "The resolved trial appears here once the fields are valid.",
           "summaryTeam": "{{value0}} peers · Board ON · {{value1}} Run · {{value2}} worktrees · Workers ≤ {{value3}} · {{value4}} controller(s)",
-          "unknownValue": "unknown"
+          "unknownValue": "unknown",
+          "boardGuidanceAdd": "Add Board usage instructions",
+          "boardGuidancePresent": "The task text already contains the Board instructions.",
+          "boardGuidanceHint": "Appends the fixed Board usage block to the task text, so every Peer can find its Run and the Board.",
+          "boardGuidanceOff": "Board is off, but the task text still contains the Board instructions.",
+          "boardGuidanceRemove": "Remove them",
+          "loading": "Reading host configuration…",
+          "hostGapTitle": "This execution host's Peer compose configuration is not usable:",
+          "unavailable": "This execution host cannot compose a Peer launch.",
+          "taskTitle": "Task",
+          "draftSaved": "Draft saved on the host (revision {{revision}})",
+          "draftDirty": "Unsaved changes",
+          "draftConflict": "Another window saved this draft first. Reload before editing again.",
+          "draftNew": "New draft",
+          "settingsLink": "Peer Swarm settings",
+          "savedDrafts": "Saved drafts on this host",
+          "savedDraftsPick": "Choose a draft…",
+          "openDraft": "Open",
+          "taskText": "Task for every Peer",
+          "taskPlaceholder": "The objective this trial was approved for. Peer launchers do not invent one.",
+          "baseRef": "Base ref",
+          "submissions": "Submission limit",
+          "hostResolved": "Paths, the base commit, the scaffold, the grant and the archive root are resolved by this execution host. The submission limit is a count, not a currency.",
+          "reloadDraft": "Reload the saved draft",
+          "reviewGapsTitle": "The host blocked this draft at review:",
+          "copied": "Copied",
+          "copyRequest": "Copy request summary",
+          "copyHint": "Copying prepares a request. It does not submit an approval, and no grant was minted.",
+          "reviewTitle": "Ready to review",
+          "reviewBase": "Base commit",
+          "reviewScaffold": "Scaffold",
+          "reviewRuns": "Runs / controllers",
+          "reviewDeadline": "Deadline",
+          "reviewGrants": "Grants",
+          "technical": "Directories and policy",
+          "policy": "Policy",
+          "cancel": "Back to the draft",
+          "notAutomatic": "This starts the trial only. It does not merge, deploy or approve anything else.",
+          "checkOperation": "Check this operation again",
+          "preset": "Preset",
+          "noPresets": "This host's policy approves no presets, so there is no approved population to launch under. Add a preset to the host policy, then check again.",
+          "repo": "Approved repo",
+          "noRepos": "This host's policy approves no repositories, so a draft has no repo to name. Add one to the host policy, then check again.",
+          "onlyApprovedRepo": "This host approves exactly one repo, so there is nothing to pick here.",
+          "scaffold": "Scaffold",
+          "noScaffolds": "This host's policy registers no approved starting commit for this repo, so there is nothing clean to start from. Compose will not fall back to the base commit or to a commit found in the checkout: add a prepared scaffold to the host policy, then check again.",
+          "onlyApprovedScaffold": "This repo registers exactly one prepared starting commit, so there is nothing to pick here."
         }
       }
     },
