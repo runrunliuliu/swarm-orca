@@ -25,6 +25,12 @@ const GROK_COMPOSER_PROMPT = '❯'
 // means the composer specifically. Anchored on the alternate-screen switch for the same
 // reason as grok: a powerline shell prompt can also draw `╭`.
 const ZCODE_COMPOSER_BOX_CORNER = '╭'
+// Why: CodeBuddy paints a reverse-video caret cell in its composer row and never emits DECTCEM
+// show-cursor. That cell is the only byte-level marker of an input row that can accept a paste;
+// the banner and trust dialog paint no such cell (#220). The committed
+// codebuddy-composer-ready.txt capture shows it first at byte 4586, after DECSET 2004 (byte 37)
+// and the banner.
+const CODEBUDDY_COMPOSER_CURSOR = '\x1b[7m \x1b[27m'
 const DECSET_ALT_SCREEN = '\x1b[?1049h'
 const DECRST_ALT_SCREEN = '\x1b[?1049l'
 
@@ -86,6 +92,18 @@ const DRAFT_PASTE_READY_SIGNALS: Record<DraftPasteReadySignal, DraftPasteReadySi
     // switches to the alternate screen, where the marker anchor would never arm.
     quietAnchor: DECSET_BRACKETED_PASTE
   },
+  // Why: CodeBuddy emits DECSET 2004 with its banner, but the composer mounts much later, and the
+  // login shell emits 2004 too. There is no quiet window: anchoring one on 2004 is exactly the
+  // bug this signal replaces (#220), because silence after the shell's handshake looks ready.
+  // Delivery waits for the composer caret, bounded by the caller's hard timeout: the renderer
+  // path then falls back to a best-effort process-ownership paste, while the startup-draft path
+  // reports the timeout instead of pasting.
+  'codebuddy-composer-prompt': {
+    markerAnchor: DECSET_BRACKETED_PASTE,
+    markerAnchorEnd: null,
+    marker: CODEBUDDY_COMPOSER_CURSOR,
+    quietAnchor: null
+  },
   'render-quiet-after-bracketed-paste': {
     markerAnchor: null,
     markerAnchorEnd: null,
@@ -146,6 +164,11 @@ export type DraftPasteReadyScanResult = {
  *     mounted — so the quiet window alone never settles and a launch draft would wait out
  *     the whole hard timeout, exactly as grok did. Same alt-screen anchoring and
  *     revocation as grok, because a powerline shell prompt can draw `╭` too.
+ *   - `codebuddy-composer-prompt`: ready when CodeBuddy paints the reverse-video caret cell
+ *     (`\x1b[7m \x1b[27m`) in its composer after DECSET 2004. It draws no DECTCEM
+ *     show-cursor, and its banner arrives before the composer, so neither 2004 nor the banner
+ *     may stand in for readiness. No quiet window: the shell's own 2004 would arm it before
+ *     the composer mounts, which is the early-write bug this signal fixes (#220).
  *   - `render-quiet-after-bracketed-paste` (default): no signal marker; arms the
  *     quiet window once DECSET 2004 is seen.
  *

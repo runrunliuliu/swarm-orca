@@ -19,6 +19,7 @@ vi.mock('./agent-draft-readiness', () => ({
 
 vi.mock('@/runtime/runtime-terminal-inspection', () => ({
   inspectRuntimeTerminalProcess: testState.inspectProcess,
+  isRemoteRuntimePtyId: () => true,
   sendRuntimePtyInputVerified: testState.sendInput
 }))
 
@@ -142,5 +143,50 @@ describe('pty-bound agent draft readiness budget', () => {
     )
     expect(onTimeout).toHaveBeenCalledTimes(1)
     expect(testState.sendInput).not.toHaveBeenCalled()
+  })
+
+  it('waits for the CodeBuddy composer caret instead of the shell quiet window', async () => {
+    testState.waitForReady.mockResolvedValue(true)
+    const promise = pasteDraftToAgentPtyWhenReady({
+      tabId: 'tab-1',
+      ptyId: 'pty-1',
+      content: 'draft',
+      agent: 'codebuddy',
+      forcePaste: true
+    })
+
+    await expect(promise).resolves.toBe(true)
+    expect(testState.waitForReady).toHaveBeenCalledWith(
+      'pty-1',
+      8000,
+      'codebuddy-composer-prompt',
+      {}
+    )
+    expect(testState.sendInput).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a CodeBuddy paste unconfirmed when the composer caret never arrives', async () => {
+    // Why: the process owning the PTY is not evidence that its composer exists. Without the
+    // caret this is the same best-effort blind write the other signals fall back to (#220).
+    testState.waitForReady.mockResolvedValue(false)
+    testState.inspectProcess.mockResolvedValue({
+      foregroundProcess: 'codebuddy',
+      hasChildProcesses: false
+    })
+    const onUnconfirmedDelivery = vi.fn()
+    const promise = pasteDraftToAgentPtyWhenReady({
+      tabId: 'tab-1',
+      ptyId: 'pty-1',
+      content: 'draft',
+      agent: 'codebuddy',
+      forcePaste: true,
+      onUnconfirmedDelivery
+    })
+
+    await vi.advanceTimersByTimeAsync(1000)
+
+    await expect(promise).resolves.toBe(true)
+    expect(testState.sendInput).toHaveBeenCalledTimes(1)
+    expect(onUnconfirmedDelivery).toHaveBeenCalledTimes(1)
   })
 })

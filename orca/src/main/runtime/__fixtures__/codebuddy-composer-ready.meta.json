@@ -1,0 +1,12 @@
+{
+  "capturedAt": "2026-12-09T11:28:17.891Z",
+  "platform": "darwin",
+  "command": [
+    "codebuddy",
+    "--dangerously-skip-permissions"
+  ],
+  "cols": 120,
+  "rows": 40,
+  "note": "codebuddy 2.190.0 startup via --dangerously-skip-permissions on macOS, trusted workspace",
+  "exitCode": 0
+}

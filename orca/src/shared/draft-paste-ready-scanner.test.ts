@@ -272,6 +272,55 @@ describe('createDraftPasteReadyScanner', () => {
     })
   })
 
+  describe('codebuddy-composer-prompt', () => {
+    const CODEBUDDY_COMPOSER = '\x1b[38;2;184;191;197m>\x1b[39m \x1b[7m \x1b[27m\x1b[0m'
+    const CODEBUDDY_BANNER =
+      '\x1b[38;2;40;184;148m╭─── CodeBuddy Code v2.190.0 ───╮\x1b[39m\r\nTips for getting started\r\n'
+
+    it('does not fire on the shell handshake or the banner, and never arms a quiet window', () => {
+      const scanner = createDraftPasteReadyScanner('codebuddy-composer-prompt')
+      // Why: the login shell emits DECSET 2004 and CodeBuddy paints its banner long before
+      // the composer exists. Treating either as ready is the early-write bug (#220).
+      expect(scanner.observe(DECSET_BRACKETED_PASTE)).toEqual({
+        ready: false,
+        armQuietTimer: false
+      })
+      expect(scanner.observe(CODEBUDDY_BANNER)).toEqual({ ready: false, armQuietTimer: false })
+      expect(scanner.observe('Run /init to create a CODEBUDDY.md file')).toEqual({
+        ready: false,
+        armQuietTimer: false
+      })
+    })
+
+    it('is ready when the reverse-video caret paints after the banner', () => {
+      const scanner = createDraftPasteReadyScanner('codebuddy-composer-prompt')
+      scanner.observe(DECSET_BRACKETED_PASTE + CODEBUDDY_BANNER)
+      expect(scanner.observe(CODEBUDDY_COMPOSER)).toEqual({ ready: true, armQuietTimer: false })
+    })
+
+    it('does not mistake the trust dialog box for the composer', () => {
+      const scanner = createDraftPasteReadyScanner('codebuddy-composer-prompt')
+      const trustDialog = `${DECSET_BRACKETED_PASTE}╭──────────────────────────────╮\r\n│ Do you trust the files in this folder? │\r\n│   > 1. Trust folder only               │\r\n╰──────────────────────────────╯\r\n`
+      expect(scanner.observe(trustDialog)).toEqual({ ready: false, armQuietTimer: false })
+    })
+
+    it('detects the caret split across a chunk boundary', () => {
+      const scanner = createDraftPasteReadyScanner('codebuddy-composer-prompt')
+      scanner.observe(DECSET_BRACKETED_PASTE + CODEBUDDY_BANNER)
+      expect(scanner.observe('\x1b[38;2;184;191;197m>\x1b[39m \x1b[7m')).toEqual({
+        ready: false,
+        armQuietTimer: false
+      })
+      expect(scanner.observe(' \x1b[27m\x1b[0m')).toEqual({ ready: true, armQuietTimer: false })
+    })
+
+    it('resolves from a single replayed buffer holding the handshake, banner and caret', () => {
+      const scanner = createDraftPasteReadyScanner('codebuddy-composer-prompt')
+      expect(
+        scanner.observe(DECSET_BRACKETED_PASTE + CODEBUDDY_BANNER + CODEBUDDY_COMPOSER)
+      ).toEqual({ ready: true, armQuietTimer: false })
+    })
+  })
   describe('Windows ConPTY, which never forwards DECSET 2004', () => {
     // Why: measured on a remote Windows host (terminal-agent-paste-bracketing.test.ts) — the
     // agent's `\x1b[?2004h` is consumed by conhost and never reaches the client stream. Every
