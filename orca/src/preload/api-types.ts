@@ -14,8 +14,18 @@ import type {
   CodexUsageApi,
   MuseUsageApi,
   OpenCodeUsageApi,
-  RateLimitsApi
+  RateLimitsApi,
+  UsageProviderApi
 } from './api/agent-usage-api'
+import type {
+  PiUsageBreakdownKind,
+  PiUsageSnapshot,
+  UsageProviderCatalog
+} from '../shared/pi-usage-types'
+import type {
+  AntigravityUsageBreakdownKind,
+  AntigravityUsageSnapshot
+} from '../shared/antigravity-usage-types'
 import type { AiVaultApi } from './api/ai-vault-api'
 import type { AppApi, E2EApi, PlatformApi } from './api/app-api'
 import type { AutomationsApi } from './api/automation-api'
@@ -69,6 +79,20 @@ import type { FolderWorkspacesApi, SparsePresetsApi, WorktreeApi } from './api/w
 
 // Flattens contracts that share one PreloadApi key: an intersection is not type-identical to the flat shape.
 type Merged<T> = { [K in keyof T]: T[K] }
+
+// Why declared here rather than in an `api/*-api.ts` module: the pi pane's contract is read
+// by the preload bridge and by this flat map, and the two must not import each other.
+export type PiUsageApi = UsageProviderApi<PiUsageSnapshot, PiUsageBreakdownKind>
+
+// Same reason for antigravity: the preload bridge and this flat map must not import each other.
+export type AntigravityUsageApi = UsageProviderApi<
+  AntigravityUsageSnapshot,
+  AntigravityUsageBreakdownKind
+>
+
+export type UsageProviderCatalogApi = {
+  get: () => Promise<UsageProviderCatalog>
+}
 
 export type PreloadApi = {
   app: AppApi
@@ -137,6 +161,9 @@ export type PreloadApi = {
   codexUsage: CodexUsageApi
   openCodeUsage: OpenCodeUsageApi
   museUsage: MuseUsageApi
+  piUsage: PiUsageApi
+  antigravityUsage: AntigravityUsageApi
+  usageProviderCatalog: UsageProviderCatalogApi
   aiVault: AiVaultApi
   nativeChat: NativeChatApi
   fs: FilesystemApi['fs']

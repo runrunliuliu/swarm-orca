@@ -180,7 +180,7 @@ export function applyArchiveSnapshot(request: ArchiveSnapshotRequest): ArchiveSn
   let outcomes: ReadonlyMap<string, AgentJournalTurnOutcome> | undefined
   if (usageSource) {
     try {
-      // The removal path's own computation: same four stores, same host rule
+      // The removal path's own computation: same stores, same host rule
       // (`remote_usage_unavailable` off-local), same session collector. An archive
       // tears nothing down, so there is no capture step to consume. Typed as the
       // archive snapshot so the pre-#53 fallback (sessions only, no verdicts) is the

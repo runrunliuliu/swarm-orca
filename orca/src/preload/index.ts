@@ -72,6 +72,8 @@ import { claudeUsageApi } from './api/claude-usage-bridge'
 import { codexUsageApi } from './api/codex-usage-bridge'
 import { openCodeUsageApi } from './api/open-code-usage-bridge'
 import { museUsageApi } from './api/muse-usage-bridge'
+import { piUsageApi, usageProviderCatalogApi } from './api/pi-usage-bridge'
+import { antigravityUsageApi } from './api/antigravity-usage-bridge'
 import { aiVaultApi } from './api/ai-vault-bridge'
 import { nativeChatApi } from './api/native-chat-bridge'
 import { runtimeApi } from './api/runtime-bridge'
@@ -173,6 +175,9 @@ const api = {
   codexUsage: codexUsageApi,
   openCodeUsage: openCodeUsageApi,
   museUsage: museUsageApi,
+  piUsage: piUsageApi,
+  antigravityUsage: antigravityUsageApi,
+  usageProviderCatalog: usageProviderCatalogApi,
   aiVault: aiVaultApi,
   nativeChat: nativeChatApi,
   runtime: runtimeApi,

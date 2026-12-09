@@ -14,8 +14,8 @@ import type { TaskRecordsArchiveSnapshotDeps } from './task-records-archive-snap
 
 /**
  * The settlement figure written before a workspace stops being readable
- * (development plan §M2b C). It reads the four `*UsageProjectBreakdown` rows the
- * renderer already shows, filtered to this one worktree key, and turns them into
+ * (development plan §M2b C). It reads each provider's `*UsageProjectBreakdown` rows
+ * the renderer already shows, filtered to this one worktree key, and turns them into
  * the domain's settlement union.
  *
  * Why here and not in the renderer: the removal is a main-process event, and the
@@ -24,11 +24,11 @@ import type { TaskRecordsArchiveSnapshotDeps } from './task-records-archive-snap
  * indistinguishable from a measured one afterwards.
  *
  * No forced rescan: `getSnapshot` reads what the last scan produced. Triggering a
- * scan on removal would make a delete wait on four provider scans, and a scan
+ * scan on removal would make a delete wait on every provider's scan, and a scan
  * started for an already-removed worktree could not attribute anything anyway.
  */
 
-/** The four provider stores, narrowed to the two reads this module performs and
+/** Every provider usage store, narrowed to the two reads this module performs and
  *  to the row fields it actually totals. Declared structurally rather than as
  *  `Pick<ClaudeUsageStore, …>` so a test can supply one row shape per provider
  *  instead of a whole usage snapshot; each real store still satisfies it. */
@@ -57,6 +57,10 @@ export type TaskRecordsUsageStoreSet = {
   codex: TaskRecordsUsageRead<TotalTokensProjectRow>
   opencode: TaskRecordsUsageRead<TotalTokensProjectRow>
   muse: TaskRecordsUsageRead<{ key: string; totalTokens: number }>
+  /** pi publishes both counters and a price, so it needs no special row shape. */
+  pi: TaskRecordsUsageRead<TotalTokensProjectRow>
+  /** Antigravity publishes both counters and a price (usually absent — unpaid), same shape. */
+  antigravity: TaskRecordsUsageRead<TotalTokensProjectRow>
 }
 
 /** The snapshot facts a hook status row can state about one pane's agent (issue
@@ -132,8 +136,8 @@ export type TaskRecordsArchiveSnapshot = TaskRecordsRemovalSnapshot & {
  * join, not a second source of truth.
  *
  * What a hook row can state, and what it cannot:
- * - `agentType` — the row's own vocabulary (pi included; `provider` stays the
- *   four-value usage enum and is unknown for anything else).
+ * - `agentType` — the row's own vocabulary (pi included). `provider` is the closed
+ *   usage-provider union and is unknown for an agent without a token store.
  * - `startedAt` — only while the row is `working`: `stateStartedAt` is when the
  *   *current* state began, which is a run's start only while the run is running.
  * - `endedAt` — the same clock `agentEntryCompletionAt` uses: a non-boundary
@@ -188,22 +192,23 @@ export function hookSessionFacts(
 }
 
 export type TaskRecordsUsageSourceDeps = {
-  /** The four provider usage stores. **Optional**, because a composition root can
-   *  have none at all: the headless `orcad` root cannot load them (each imports
-   *  `app` from `electron` at module scope, and the orcad bundle refuses any
-   *  Electron importer), so it binds the session half through this same factory
-   *  instead of a second, partial implementation. Absent is not "zero": every
-   *  snapshot then carries `settlement: null` — no settlement is written at all —
-   *  because no existing `unavailable` reason is true of a build that never
-   *  measured (see `TaskRecordsRemovalSnapshot.settlement`). */
+  /** Every provider usage store. **Optional**, because a composition root can
+   *  have none at all: the headless `orcad` root cannot load the Claude/Codex/
+   *  OpenCode/Muse stores (each imports `app` from `electron` at module scope, and
+   *  the orcad bundle refuses any Electron importer), so it binds the session half
+   *  through this same factory instead of a second, partial implementation.
+   *  Absent is not "zero": every snapshot then carries `settlement: null` — no
+   *  settlement is written at all — because no existing `unavailable` reason is
+   *  true of a build that never measured (see
+   *  `TaskRecordsRemovalSnapshot.settlement`). */
   stores?: TaskRecordsUsageStoreSet
   /** Hook-server snapshot; a session the server no longer knows cannot be listed. */
   sessionIdentities: () => readonly TaskRecordSessionIdentity[]
   /** Which usage provider a pane's agent is, when the tab pins one. */
   providerForPaneKey: (paneKey: string) => TaskRecordUsageProvider | undefined
   /** issue #53's asynchronous archive inputs. Bound here for the same reason the
-   *  four usage stores are: they exist only after the Store is constructed, and the
-   *  writers that need them receive the source through the runtime. */
+   *  provider usage stores are: they exist only after the Store is constructed, and
+   *  the writers that need them receive the source through the runtime. */
   archiveSnapshot?: TaskRecordsArchiveSnapshotDeps
 }
 
@@ -357,6 +362,26 @@ function readProviderRows(
     // Muse publishes no cost at all: null (unpriced), never `$0`.
     rows.push({ provider: 'muse', tokens: muse.totalTokens, costUsd: null })
   }
+  const pi = stores.pi
+    .getSnapshot('orca', 'all')
+    .projectBreakdown.find((row) => row.key === key)
+  if (pi) {
+    // Same weight as the other priced sources; `estimatedCostUsd` is null when pi
+    // recorded no price for this worktree, which the union already reads as unpriced.
+    rows.push({ provider: 'pi', tokens: pi.totalTokens, costUsd: pi.estimatedCostUsd })
+  }
+  const antigravity = stores.antigravity
+    .getSnapshot('orca', 'all')
+    .projectBreakdown.find((row) => row.key === key)
+  if (antigravity) {
+    // Antigravity records tokens but (on every conversation sampled so far) no money, so
+    // `costUsd: null` states unpaid rather than $0 — the same weight as the other rows.
+    rows.push({
+      provider: 'antigravity',
+      tokens: antigravity.totalTokens,
+      costUsd: antigravity.estimatedCostUsd
+    })
+  }
   return rows
 }
 
@@ -365,7 +390,9 @@ function anyProviderEnabled(stores: TaskRecordsUsageStoreSet): boolean {
     stores.claude.getScanState().enabled ||
     stores.codex.getScanState().enabled ||
     stores.opencode.getScanState().enabled ||
-    stores.muse.getScanState().enabled
+    stores.muse.getScanState().enabled ||
+    stores.pi.getScanState().enabled ||
+    stores.antigravity.getScanState().enabled
   )
 }
 

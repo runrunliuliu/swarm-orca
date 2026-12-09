@@ -14,8 +14,24 @@ import type {
   OpenCodeUsageScanState,
   OpenCodeUsageSummary
 } from '../../../../shared/opencode-usage-types'
+import type {
+  PiUsageDailyPoint,
+  PiUsageScanState,
+  PiUsageSummary
+} from '../../../../shared/pi-usage-types'
+import type {
+  AntigravityUsageDailyPoint,
+  AntigravityUsageScanState,
+  AntigravityUsageSummary
+} from '../../../../shared/antigravity-usage-types'
 import { getRecentUsageDays } from './usage-overview-daily-series'
-import { buildUsageOverview, formatUsageCost, formatUsageTokens } from './usage-overview-model'
+import {
+  buildUsageOverview,
+  formatOverviewCost,
+  formatUsageCost,
+  formatUsageTokens
+} from './usage-overview-model'
+import type { UsageOverviewInput } from './usage-overview-types'
 
 function enabledClaudeScanState(): ClaudeUsageScanState {
   return {
@@ -47,6 +63,83 @@ function enabledOpenCodeScanState(): OpenCodeUsageScanState {
     lastScanCompletedAt: 600,
     lastScanError: null,
     hasAnyOpenCodeData: true
+  }
+}
+
+function enabledPiScanState(): PiUsageScanState {
+  return {
+    enabled: true,
+    isScanning: false,
+    lastScanStartedAt: 700,
+    lastScanCompletedAt: 800,
+    lastScanError: null,
+    hasAnyPiData: true
+  }
+}
+
+function enabledAntigravityScanState(): AntigravityUsageScanState {
+  return {
+    enabled: true,
+    isScanning: false,
+    lastScanStartedAt: 900,
+    lastScanCompletedAt: 1_000,
+    lastScanError: null,
+    hasAnyAntigravityData: true
+  }
+}
+
+/**
+ * Every source off. Each case below spreads this and names only the sources it exercises, so
+ * adding a source to the union never rewrites twenty existing object literals.
+ */
+function emptyOverviewInput(): UsageOverviewInput {
+  const off = { scanState: null, summary: null, daily: [] }
+  return { claude: off, codex: off, opencode: off, muse: off, pi: off, antigravity: off }
+}
+
+function piSummary(overrides: Partial<PiUsageSummary> = {}): PiUsageSummary {
+  return {
+    scope: 'orca',
+    range: '30d',
+    sessions: 1,
+    turns: 3,
+    inputTokens: 1_000,
+    cacheReadTokens: 2_000,
+    cacheWriteTokens: 500,
+    outputTokens: 300,
+    reasoningOutputTokens: 100,
+    totalTokens: 3_800,
+    estimatedCostUsd: 0.05,
+    costSource: 'estimated',
+    hasUnpricedModels: false,
+    topModel: 'pi-max',
+    topProject: 'orca-pi',
+    hasAnyPiData: true,
+    ...overrides
+  }
+}
+
+function antigravitySummary(
+  overrides: Partial<AntigravityUsageSummary> = {}
+): AntigravityUsageSummary {
+  return {
+    scope: 'orca',
+    range: '30d',
+    sessions: 1,
+    generations: 2,
+    inputTokens: 500,
+    cacheReadTokens: 1_500,
+    cacheWriteTokens: 0,
+    outputTokens: 200,
+    thinkingOutputTokens: 50,
+    totalTokens: 2_200,
+    estimatedCostUsd: null,
+    costSource: 'unknown',
+    hasUnpricedModels: true,
+    topModel: 'gemini-3-pro',
+    topProject: 'orca-agy',
+    hasAnyAntigravityData: true,
+    ...overrides
   }
 }
 
@@ -145,6 +238,7 @@ describe('usage overview model', () => {
     ]
 
     const overview = buildUsageOverview({
+      ...emptyOverviewInput(),
       claude: {
         scanState: enabledClaudeScanState(),
         summary: claudeSummary,
@@ -176,10 +270,14 @@ describe('usage overview model', () => {
     expect(overview.bestDay).toMatchObject({
       day: '2026-05-14',
       totalTokens: 4_500,
-      claudeTokens: 2_500,
-      codexTokens: 2_000,
-      openCodeTokens: 0,
-      museTokens: 0,
+      tokensByProvider: {
+        claude: 2_500,
+        codex: 2_000,
+        opencode: 0,
+        muse: 0,
+        pi: 0,
+        antigravity: 0
+      },
       intensity: 4
     })
     expect(overview.providers.find((provider) => provider.id === 'codex')).toMatchObject({
@@ -213,6 +311,7 @@ describe('usage overview model', () => {
         hasAnyCodexData: true
       }
       return buildUsageOverview({
+        ...emptyOverviewInput(),
         claude: { scanState: null, summary: null, daily: [] },
         codex: { scanState: enabledCodexScanState(), summary: codexSummary, daily: [] },
         opencode: { scanState: null, summary: null, daily: [] },
@@ -228,6 +327,7 @@ describe('usage overview model', () => {
 
   it('folds Muse tokens into the overview without a partial-cost warning when nothing is priced', () => {
     const overview = buildUsageOverview({
+      ...emptyOverviewInput(),
       claude: { scanState: null, summary: null, daily: [] },
       codex: { scanState: null, summary: null, daily: [] },
       opencode: { scanState: null, summary: null, daily: [] },
@@ -273,7 +373,7 @@ describe('usage overview model', () => {
       totalTokens: 28_300,
       estimatedCostUsd: null
     })
-    expect(overview.bestDay).toMatchObject({ day: '2026-09-22', museTokens: 28_300 })
+    expect(overview.bestDay?.tokensByProvider.muse).toBe(28_300)
     expect(overview.estimatedCostUsd).toBeNull()
     expect(overview.hasPartialCost).toBe(false)
   })
@@ -284,10 +384,14 @@ describe('usage overview model', () => {
         {
           day: '2026-05-14',
           totalTokens: 4_500,
-          claudeTokens: 2_500,
-          codexTokens: 2_000,
-          openCodeTokens: 0,
-          museTokens: 0,
+          tokensByProvider: {
+            claude: 2_500,
+            codex: 2_000,
+            opencode: 0,
+            muse: 0,
+            pi: 0,
+            antigravity: 0
+          },
           intensity: 4
         }
       ],
@@ -299,28 +403,40 @@ describe('usage overview model', () => {
       {
         day: '2026-05-13',
         totalTokens: 0,
-        claudeTokens: 0,
-        codexTokens: 0,
-        openCodeTokens: 0,
-        museTokens: 0,
+        tokensByProvider: {
+          claude: 0,
+          codex: 0,
+          opencode: 0,
+          muse: 0,
+          pi: 0,
+          antigravity: 0
+        },
         intensity: 0
       },
       {
         day: '2026-05-14',
         totalTokens: 4_500,
-        claudeTokens: 2_500,
-        codexTokens: 2_000,
-        openCodeTokens: 0,
-        museTokens: 0,
+        tokensByProvider: {
+          claude: 2_500,
+          codex: 2_000,
+          opencode: 0,
+          muse: 0,
+          pi: 0,
+          antigravity: 0
+        },
         intensity: 4
       },
       {
         day: '2026-05-15',
         totalTokens: 0,
-        claudeTokens: 0,
-        codexTokens: 0,
-        openCodeTokens: 0,
-        museTokens: 0,
+        tokensByProvider: {
+          claude: 0,
+          codex: 0,
+          opencode: 0,
+          muse: 0,
+          pi: 0,
+          antigravity: 0
+        },
         intensity: 0
       }
     ])
@@ -328,6 +444,7 @@ describe('usage overview model', () => {
 
   it('reports disabled providers as an empty overview', () => {
     const overview = buildUsageOverview({
+      ...emptyOverviewInput(),
       claude: { scanState: null, summary: null, daily: [] },
       codex: { scanState: null, summary: null, daily: [] },
       opencode: { scanState: null, summary: null, daily: [] },
@@ -336,7 +453,7 @@ describe('usage overview model', () => {
 
     expect(overview.hasAnyEnabledProvider).toBe(false)
     expect(overview.hasAnyData).toBe(false)
-    expect(overview.totalTokens).toBe(0)
+    expect(overview.totalTokens).toBeNull()
     expect(overview.estimatedCostUsd).toBeNull()
     expect(overview.cacheShare).toBeNull()
   })
@@ -355,10 +472,26 @@ describe('usage overview model', () => {
     })
 
     const overview = buildUsageOverview({
+      ...emptyOverviewInput(),
       claude: { scanState: null, summary: null, daily: [] },
       codex: {
         scanState: enabledCodexScanState(),
-        summary: null,
+        summary: {
+          scope: 'orca',
+          range: '30d',
+          sessions: 1,
+          events: codexDaily.length,
+          inputTokens: 1,
+          cachedInputTokens: 0,
+          outputTokens: 0,
+          reasoningOutputTokens: 0,
+          totalTokens: 1,
+          estimatedCostUsd: null,
+          hasUnpricedModels: true,
+          topModel: null,
+          topProject: null,
+          hasAnyCodexData: true
+        },
         daily: codexDaily
       },
       opencode: { scanState: null, summary: null, daily: [] },
@@ -370,12 +503,212 @@ describe('usage overview model', () => {
     expect(overview.daily.at(-1)?.intensity).toBe(4)
   })
 
+  it('counts pi and Antigravity with the same rules as the four older sources', () => {
+    const piDaily: PiUsageDailyPoint[] = [
+      {
+        day: '2026-06-01',
+        inputTokens: 1_000,
+        cacheReadTokens: 2_000,
+        cacheWriteTokens: 500,
+        outputTokens: 300,
+        reasoningOutputTokens: 100,
+        totalTokens: 3_800
+      }
+    ]
+    const antigravityDaily: AntigravityUsageDailyPoint[] = [
+      {
+        day: '2026-06-01',
+        inputTokens: 500,
+        cacheReadTokens: 1_500,
+        cacheWriteTokens: 0,
+        outputTokens: 200,
+        thinkingOutputTokens: 50,
+        totalTokens: 2_200
+      }
+    ]
+    const overview = buildUsageOverview({
+      ...emptyOverviewInput(),
+      pi: { scanState: enabledPiScanState(), summary: piSummary(), daily: piDaily },
+      antigravity: {
+        scanState: enabledAntigravityScanState(),
+        summary: antigravitySummary(),
+        daily: antigravityDaily
+      }
+    })
+
+    expect(overview.totalTokens).toBe(6_000)
+    // Unmeasured sources stay `null` in the per-source record instead of becoming 0.
+    expect(overview.tokensByProvider).toEqual({
+      claude: null,
+      codex: null,
+      opencode: null,
+      muse: null,
+      pi: 3_800,
+      antigravity: 2_200
+    })
+    expect(overview.newInputTokens).toBe(1_500)
+    expect(overview.cacheTokens).toBe(4_000)
+    expect(overview.outputTokens).toBe(500)
+    expect(overview.reasoningTokens).toBe(150)
+    expect(overview.sessions).toBe(2)
+    expect(overview.activityCount).toBe(5)
+    // pi priced every turn, Antigravity priced none: the total is a priced portion.
+    expect(overview.estimatedCostUsd).toBeCloseTo(0.05)
+    expect(overview.hasPartialCost).toBe(true)
+    expect(overview.bestDay?.tokensByProvider).toMatchObject({ pi: 3_800, antigravity: 2_200 })
+  })
+
+  it('keeps an estimated pi price as a complete amount, not a partial total', () => {
+    const overview = buildUsageOverview({
+      ...emptyOverviewInput(),
+      pi: { scanState: enabledPiScanState(), summary: piSummary(), daily: [] }
+    })
+
+    const pi = overview.providers.find((provider) => provider.id === 'pi')
+    // pi's usual state: every counted turn priced, just from pi's own model store.
+    expect(pi?.costSource).toBe('estimated')
+    expect(pi?.hasPartialCost).toBe(false)
+    expect(overview.hasPartialCost).toBe(false)
+    expect(formatOverviewCost(overview)).toBe('$0.05')
+  })
+
+  it('withholds an Antigravity amount it never recorded instead of printing 0', () => {
+    const overview = buildUsageOverview({
+      ...emptyOverviewInput(),
+      antigravity: {
+        scanState: enabledAntigravityScanState(),
+        summary: antigravitySummary(),
+        daily: []
+      }
+    })
+
+    const antigravity = overview.providers.find((provider) => provider.id === 'antigravity')
+    expect(antigravity?.totalTokens).toBe(2_200)
+    expect(antigravity?.estimatedCostUsd).toBeNull()
+    expect(antigravity?.costSource).toBe('unknown')
+    expect(antigravity?.hasPartialCost).toBe(true)
+    expect(overview.estimatedCostUsd).toBeNull()
+    expect(formatOverviewCost(overview)).toBe('— · Unpriced')
+  })
+
+  it('counts only days that recorded tokens as active, per source and overall', () => {
+    const claudeDaily: ClaudeUsageDailyPoint[] = [
+      {
+        day: '2026-07-01',
+        inputTokens: 400,
+        outputTokens: 100,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0
+      },
+      // An all-zero day: the source was scanned that day but recorded nothing.
+      {
+        day: '2026-07-02',
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0
+      }
+    ]
+    const overview = buildUsageOverview({
+      ...emptyOverviewInput(),
+      claude: {
+        scanState: enabledClaudeScanState(),
+        summary: {
+          scope: 'orca',
+          range: '30d',
+          sessions: 1,
+          turns: 1,
+          zeroCacheReadTurns: 0,
+          inputTokens: 400,
+          outputTokens: 100,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          cacheReuseRate: 0,
+          estimatedCostUsd: 0.01,
+          topModel: 'claude-sonnet-4-5',
+          topProject: 'orca-main',
+          hasAnyClaudeData: true
+        },
+        daily: claudeDaily
+      }
+    })
+
+    // The zero day is in the series (it is a real day of the window) but not in the count,
+    // and the row agrees with the aggregate instead of counting two days.
+    expect(overview.daily).toHaveLength(2)
+    expect(overview.providers.find((provider) => provider.id === 'claude')?.activeDays).toBe(1)
+    expect(overview.activeDays).toBe(1)
+  })
+
+  it('keeps an unmeasured source at null activeDays rather than 0', () => {
+    const overview = buildUsageOverview({
+      ...emptyOverviewInput(),
+      codex: { scanState: enabledCodexScanState(), summary: null, daily: [] }
+    })
+
+    const codex = overview.providers.find((provider) => provider.id === 'codex')
+    expect(codex?.activeDays).toBeNull()
+  })
+
   it('formats token and cost values for compact UI labels', () => {
     expect(formatUsageTokens(999)).toBe('999')
     expect(formatUsageTokens(1_200)).toBe('1.2k')
     expect(formatUsageTokens(2_500_000)).toBe('2.5M')
-    expect(formatUsageCost(null)).toBe('n/a')
+    expect(formatUsageCost(null)).toBe('—')
     expect(formatUsageCost(0.0042)).toBe('$0.0042')
     expect(formatUsageCost(1.234)).toBe('$1.23')
+  })
+})
+
+it('separates absent scope records, unknown measurements, and measured zero', () => {
+  const off = { scanState: null, summary: null, daily: [] }
+  const state = enabledCodexScanState()
+  const summary: CodexUsageSummary = {
+    scope: 'orca',
+    range: '30d',
+    sessions: 1,
+    events: 1,
+    inputTokens: 0,
+    cachedInputTokens: 0,
+    outputTokens: 0,
+    reasoningOutputTokens: 0,
+    totalTokens: 0,
+    estimatedCostUsd: 0,
+    hasUnpricedModels: false,
+    topModel: null,
+    topProject: null,
+    hasAnyCodexData: true
+  }
+  const build = (scanState: CodexUsageScanState | null, sessions = 1) =>
+    buildUsageOverview({
+      ...emptyOverviewInput(),
+      codex: {
+        scanState,
+        summary: { ...summary, sessions, hasAnyCodexData: sessions > 0 },
+        daily: []
+      },
+      opencode: off,
+      muse: off
+    })
+  for (const [scanState, expected] of [
+    [null, 'loading'],
+    [{ ...state, enabled: false }, 'disabled'],
+    [{ ...state, lastScanCompletedAt: null }, 'waiting'],
+    [{ ...state, isScanning: true }, 'scanning'],
+    [{ ...state, lastScanError: 'unreadable' }, 'failed']
+  ] as const) {
+    const overview = build(scanState)
+    expect(overview.providers[1].status).toBe(expected)
+    expect(overview.totalTokens).toBeNull()
+  }
+  expect(build(state, 0).providers[1]).toMatchObject({
+    status: 'empty',
+    totalTokens: null,
+    hasData: true
+  })
+  expect(build(state).providers[1]).toMatchObject({
+    status: 'available',
+    totalTokens: 0,
+    estimatedCostUsd: 0
   })
 })

@@ -74,7 +74,25 @@ export const TASK_RECORDS_MAX_RUNS_PER_BINDING = 16
 export const TASK_RECORDS_MAX_RECORD_BYTES = 32 * 1024
 export const TASK_RECORDS_MAX_DOMAIN_BYTES = 8 * 1024 * 1024
 
-export const TASK_RECORD_USAGE_PROVIDERS = ['claude', 'codex', 'opencode', 'muse'] as const
+/**
+ * Which usage provider a session's, run's or settlement row's tokens belong to.
+ *
+ * A provider appears here when this build has a usage scanner for it *and* once at least one
+ * writer can name it — `pi` joined with its scanner (issue #211 P1) and the worktree
+ * settlement that reads its snapshot, and `antigravity` joined with its scanner in the same
+ * slice (its settlement writer is still the open item noted in
+ * `orcad/orcad-task-records-usage-source.ts`). Being a usage provider is not the same question as
+ * which agent ran: `AgentType` below is the open agent vocabulary, and an agent without a
+ * usage store stays attributable as an agent while its token bucket stays unknown.
+ */
+export const TASK_RECORD_USAGE_PROVIDERS = [
+  'claude',
+  'codex',
+  'opencode',
+  'muse',
+  'pi',
+  'antigravity'
+] as const
 export type TaskRecordUsageProvider = (typeof TASK_RECORD_USAGE_PROVIDERS)[number]
 
 /** Same two values as the workbench page and the old ledger: a GitLab MR is a
@@ -183,9 +201,11 @@ export type TaskRecordSession = {
   /** Snapshot facts (issue #53), every one optional: absent means "not
    *  observed", never a placeholder — no `0` token figure, no epoch start, and
    *  never the record's creation time standing in for a measured wall clock.
-   *  `agentType` is the shared agent vocabulary, not the four-value usage
-   *  provider enum: who ran is not the same question as whose tokens these are
-   *  (pi is a valid agent type and not a usage provider).
+   *  `agentType` is the shared agent vocabulary, not the usage-provider enum:
+   *  who ran is not the same question as whose tokens these are. `pi`, for one,
+   *  is both an agent type and a usage provider (it has a scanner since issue
+   *  #211 P1), while `cursor` is an agent type with no token bucket here; the two
+   *  lists answer different questions and neither is derived from the other.
    *
    *  `agentType` is deliberately the **open** `AgentType` vocabulary (well-known
    *  names plus any string, because agent types are not a fixed set), so the load
@@ -217,7 +237,8 @@ export type TaskRecordSession = {
 /** The provider claim a run is bound to, so a resume/`locate trace` action has
  *  the same `key:id` the session row carries. */
 export type TaskRecordProviderSession = {
-  /** Absent when the agent is not one of the four usage providers (pi, for one).
+  /** Absent when the agent has no usage provider in this build (cursor, gemini, a
+   *  hand-started shell, …).
    *  The run still exists; only the token attribution is unknown. */
   provider?: TaskRecordUsageProvider
   key: string
@@ -355,8 +376,10 @@ export type TaskRecordIntent = {
 export type TaskRecordsRemovalSnapshot = {
   /** The figure this build measured before the checkout stopped being readable,
    *  or `null` when it has no provider usage store at all (the headless `orcad`
-   *  root: the four stores import `app` from `electron` at module scope and are
-   *  not in that bundle).
+   *  root binds none: the four Claude/Codex/OpenCode/Muse stores import `app`
+   *  from `electron` at module scope and are not in that bundle, and this root
+   *  deliberately does not start scanning the Electron-free pi store either).
+   *  The desktop root binds every store, pi included.
    *
    *  `null` is "this build did not measure", and it is deliberately **not** the
    *  `unavailable` arm: every existing reason there states something that never

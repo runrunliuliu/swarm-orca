@@ -1,8 +1,18 @@
 import { ipcMain } from 'electron'
+import type { UsageProviderCatalog, UsageProviderCatalogEntry } from '../../shared/pi-usage-types'
 import type { ClaudeUsageStore } from '../claude-usage/store'
 import type { CodexUsageStore } from '../codex-usage/store'
 import type { OpenCodeUsageStore } from '../opencode-usage/store'
 import type { MuseUsageStore } from '../muse-usage/store'
+import { getInstalledPiUsageStore } from '../pi-usage/store'
+import { getInstalledAntigravityUsageStore } from '../antigravity-usage/store'
+import {
+  USAGE_PROVIDER_REGISTRY,
+  detectUsageProviders,
+  type UsageProviderChannelPrefix,
+  type UsageProviderDescriptor
+} from '../usage/usage-provider-registry'
+import type { UsageProviderId } from '../usage/usage-provider-contract'
 
 type UsageProviderStores = {
   claudeUsage: ClaudeUsageStore
@@ -11,7 +21,6 @@ type UsageProviderStores = {
   museUsage: MuseUsageStore
 }
 
-type UsageProviderChannelPrefix = keyof UsageProviderStores
 
 type UsageProviderHandlerStore<Scope, Range, BreakdownKind> = {
   getScanState: () => unknown
@@ -63,9 +72,117 @@ function registerProviderHandlers<Scope, Range, BreakdownKind>(
   )
 }
 
+function isJsonRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+/**
+ * A store's scan state carries its data-presence flag under a provider-specific key
+ * (`hasAnyPiData`, `hasAnyCodexData`, …), so the catalog reads it by prefix instead of
+ * keeping a per-provider table here.
+ */
+function readDataPresence(scanState: unknown): boolean {
+  if (!isJsonRecord(scanState)) {
+    return false
+  }
+  return Object.entries(scanState).some(([key, value]) => key.startsWith('hasAny') && value === true)
+}
+
+/** Everything the catalog needs from a store: its scan state. Any usage store satisfies it. */
+type UsageProviderScanStateSource = { getScanState: () => unknown }
+
+/** The stores this process actually has, and nothing else. */
+type UsageProviderScanStateInventory = Partial<
+  Record<UsageProviderChannelPrefix, UsageProviderScanStateSource>
+>
+
+/**
+ * Provider id → scan-state reader, derived from the register's own `channelPrefix`. A new
+ * register entry therefore appears in the catalog (and reads its scan state) without a second
+ * list here; only the composition root has to hand over that provider's store.
+ */
+function scanStateSources(
+  inventory: UsageProviderScanStateInventory
+): Partial<Record<UsageProviderId, () => unknown>> {
+  const sources: Partial<Record<UsageProviderId, () => unknown>> = {}
+  for (const provider of USAGE_PROVIDER_REGISTRY) {
+    const source = inventory[provider.channelPrefix]
+    if (source) {
+      sources[provider.id] = () => source.getScanState()
+    }
+  }
+  return sources
+}
+
+function buildCatalogEntry(
+  provider: UsageProviderDescriptor,
+  detail: { detection: UsageProviderCatalogEntry['detection']; scanState: unknown }
+): UsageProviderCatalogEntry {
+  const scanState = isJsonRecord(detail.scanState) ? detail.scanState : {}
+  return {
+    id: provider.id,
+    label: provider.label,
+    supportsScan: provider.supportsScan,
+    detection: detail.detection,
+    enabled: scanState.enabled === true,
+    isScanning: scanState.isScanning === true,
+    hasData: readDataPresence(scanState)
+  }
+}
+
+/**
+ * `usageProviderCatalog:get` — the one source list the overview and picker read. Order is
+ * the register's display order; detection never reorders it (it only recommends).
+ */
+function registerUsageProviderCatalogHandler(
+  scanStateFor: Partial<Record<UsageProviderId, () => unknown>>
+): void {
+  ipcMain.handle('usageProviderCatalog:get', async (): Promise<UsageProviderCatalog> => {
+    const detectionById = new Map(
+      (await detectUsageProviders()).map((entry) => [entry.id, entry.detection])
+    )
+    return {
+      providers: USAGE_PROVIDER_REGISTRY.map((provider) =>
+        buildCatalogEntry(provider, {
+          detection: detectionById.get(provider.id) ?? 'unknown',
+          scanState: scanStateFor[provider.id]?.()
+        })
+      )
+    }
+  })
+}
+
 export function registerUsageProviderHandlers(stores: UsageProviderStores): void {
+  // Registration stays one call per store: each store's snapshot methods are typed to its own
+  // scope/range pair, so a loop over the register could not call them without widening casts.
+  // What the register does decide is the catalog: which providers exist, their order, and which
+  // channel carries each one's scan state (see `scanStateSources`).
   registerProviderHandlers('claudeUsage', stores.claudeUsage)
   registerProviderHandlers('codexUsage', stores.codexUsage)
   registerProviderHandlers('openCodeUsage', stores.openCodeUsage)
   registerProviderHandlers('museUsage', stores.museUsage)
+  // Why the installed instances instead of more `state.*Usage` arguments: the desktop's window
+  // composition root forwards the stores it owns, and it is outside this slice's writable set,
+  // so the pi and antigravity stores are installed by `main-process-observers` and read back
+  // here. That runs before these handlers in a real process; a test or a build without those
+  // stores simply omits their channels, and the catalog reports them as not enabled.
+  const piUsage = getInstalledPiUsageStore()
+  if (piUsage) {
+    registerProviderHandlers('piUsage', piUsage)
+  }
+  const antigravityUsage = getInstalledAntigravityUsageStore()
+  if (antigravityUsage) {
+    registerProviderHandlers('antigravityUsage', antigravityUsage)
+  }
+  // One inventory, keyed the way the register names its channels; the catalog reads scan state
+  // through it, so this is the only place that has to know which stores exist.
+  const inventory: UsageProviderScanStateInventory = {
+    claudeUsage: stores.claudeUsage,
+    codexUsage: stores.codexUsage,
+    openCodeUsage: stores.openCodeUsage,
+    museUsage: stores.museUsage,
+    ...(piUsage ? { piUsage } : {}),
+    ...(antigravityUsage ? { antigravityUsage } : {})
+  }
+  registerUsageProviderCatalogHandler(scanStateSources(inventory))
 }

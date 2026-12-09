@@ -2,12 +2,17 @@ import { useEffect, useState } from 'react'
 import { BarChart3, Bot, Check, ChevronDown, Clock, GitPullRequest } from 'lucide-react'
 import { useAppStore } from '../../store'
 import { StatCard } from './StatCard'
-import { ClaudeUsagePane } from './ClaudeUsagePane'
-import { CodexUsagePane } from './CodexUsagePane'
 import { GrokUsagePane } from './GrokUsagePane'
-import { OpenCodeUsagePane } from './OpenCodeUsagePane'
-import { MuseUsagePane } from './MuseUsagePane'
+import type { OverviewSelection } from './usage-overview-types'
 import { UsageOverviewPane } from './UsageOverviewPane'
+import {
+  buildUsageTabOptions,
+  isUsageProviderId,
+  OVERVIEW_TAB_LABEL,
+  USAGE_PROVIDER_PANES,
+  usageProviderTabLabel,
+  type UsageTab
+} from './usage-provider-tabs'
 import { Button } from '../ui/button'
 import {
   DropdownMenu,
@@ -53,47 +58,6 @@ function formatTrackingSince(timestamp: number | null): string {
   })
 }
 
-type UsageTab = 'overview' | 'claude' | 'codex' | 'opencode' | 'muse' | 'grok'
-
-const USAGE_ANALYTICS_OPTIONS = [
-  {
-    id: 'overview',
-    get label() {
-      return translate('auto.components.stats.StatsPane.b2cf4310ce', 'Overview')
-    }
-  },
-  {
-    id: 'claude',
-    get label() {
-      return translate('auto.components.stats.StatsPane.85457c02fe', 'Claude')
-    }
-  },
-  {
-    id: 'codex',
-    get label() {
-      return translate('auto.components.stats.StatsPane.7d26110cea', 'Codex')
-    }
-  },
-  {
-    id: 'opencode',
-    get label() {
-      return translate('auto.components.stats.StatsPane.1e696db2f6', 'OpenCode')
-    }
-  },
-  {
-    id: 'muse',
-    get label() {
-      return translate('auto.lib.agent.catalog.muse_label', 'Muse')
-    }
-  },
-  {
-    id: 'grok',
-    get label() {
-      return translate('auto.components.stats.StatsPane.grokUsageTab', 'Grok')
-    }
-  }
-] as const satisfies readonly { id: UsageTab; label: string }[]
-
 function UsageAnalyticsOptionIcon({ tab }: { tab: UsageTab }): React.JSX.Element {
   if (tab === 'overview') {
     return <BarChart3 className="size-3.5 text-muted-foreground" />
@@ -101,19 +65,55 @@ function UsageAnalyticsOptionIcon({ tab }: { tab: UsageTab }): React.JSX.Element
   return <AgentIcon agent={tab} size={14} />
 }
 
+/** One panel per tab: the overview, then whichever source the catalog tab names, then Grok. */
+function ActiveUsagePanel({
+  tab,
+  selection,
+  onSelectionChange
+}: {
+  tab: UsageTab
+  selection: OverviewSelection
+  onSelectionChange: (selection: OverviewSelection) => void
+}): React.JSX.Element {
+  if (tab === 'overview') {
+    return <UsageOverviewPane selection={selection} onSelectionChange={onSelectionChange} />
+  }
+  if (tab === 'grok') {
+    return <GrokUsagePane />
+  }
+  const ProviderPane = USAGE_PROVIDER_PANES[tab]
+  return <ProviderPane />
+}
+
 export function StatsPane(): React.JSX.Element {
   const summary = useAppStore((s) => s.statsSummary)
   const fetchStatsSummary = useAppStore((s) => s.fetchStatsSummary)
   const recordFeatureInteraction = useAppStore((s) => s.recordFeatureInteraction)
+  const [overviewSelection, setOverviewSelection] = useState<OverviewSelection>({
+    scope: 'orca',
+    range: '30d'
+  })
+  const usageProviderCatalog = useAppStore((s) => s.usageProviderCatalog)
+  const usageProviderCatalogError = useAppStore((s) => s.usageProviderCatalogError)
+  const fetchUsageProviderCatalog = useAppStore((s) => s.fetchUsageProviderCatalog)
   const [activeUsageTab, setActiveUsageTab] = useState<UsageTab>('overview')
-  const activeUsageOption =
-    USAGE_ANALYTICS_OPTIONS.find((option) => option.id === activeUsageTab) ??
-    USAGE_ANALYTICS_OPTIONS[0]
+  const usageTabOptions = buildUsageTabOptions(usageProviderCatalog)
+  // A tab kept from an earlier catalog read still renders its own pane: the panel is backed by
+  // that source's slice, not by the list, so a failed refresh cannot blank the page.
+  const activeUsageOption = usageTabOptions.find((option) => option.id === activeUsageTab) ?? {
+    id: activeUsageTab,
+    label: isUsageProviderId(activeUsageTab)
+      ? usageProviderTabLabel(activeUsageTab)
+      : activeUsageTab === 'grok'
+        ? translate('auto.components.stats.StatsPane.grokUsageTab', 'Grok')
+        : OVERVIEW_TAB_LABEL()
+  }
 
   useEffect(() => {
     recordFeatureInteraction('usage-tracking')
     void fetchStatsSummary()
-  }, [fetchStatsSummary, recordFeatureInteraction])
+    void fetchUsageProviderCatalog()
+  }, [fetchStatsSummary, fetchUsageProviderCatalog, recordFeatureInteraction])
 
   return (
     <div className="space-y-5">
@@ -185,7 +185,7 @@ export function StatsPane(): React.JSX.Element {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-44">
-              {USAGE_ANALYTICS_OPTIONS.map((option) => (
+              {usageTabOptions.map((option) => (
                 <DropdownMenuItem key={option.id} onSelect={() => setActiveUsageTab(option.id)}>
                   <span className="flex min-w-0 items-center gap-2">
                     <UsageAnalyticsOptionIcon tab={option.id} />
@@ -206,20 +206,20 @@ export function StatsPane(): React.JSX.Element {
         {/* Why: the Stats section lives inside the scroll-tracked settings page. Keeping only the
             active panel mounted avoids hidden tab-content layout/focus churn that produced a visible
             vertical jitter below the usage card when switching disabled providers. */}
+        {usageProviderCatalogError ? (
+          <p className="px-1 text-xs text-destructive">
+            {translate(
+              'auto.components.stats.StatsPane.catalogUnavailable',
+              'Provider list unavailable — usage sources are unknown right now, not empty.'
+            )}
+          </p>
+        ) : null}
         <div>
-          {activeUsageTab === 'overview' ? (
-            <UsageOverviewPane />
-          ) : activeUsageTab === 'claude' ? (
-            <ClaudeUsagePane />
-          ) : activeUsageTab === 'codex' ? (
-            <CodexUsagePane />
-          ) : activeUsageTab === 'opencode' ? (
-            <OpenCodeUsagePane />
-          ) : activeUsageTab === 'muse' ? (
-            <MuseUsagePane />
-          ) : (
-            <GrokUsagePane />
-          )}
+          <ActiveUsagePanel
+            tab={activeUsageTab}
+            selection={overviewSelection}
+            onSelectionChange={setOverviewSelection}
+          />
         </div>
       </div>
     </div>

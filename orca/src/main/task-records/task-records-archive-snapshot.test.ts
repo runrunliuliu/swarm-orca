@@ -561,6 +561,16 @@ describe('run outcome', () => {
     muse: {
       getScanState: () => ({ enabled: false }),
       getSnapshot: () => ({ projectBreakdown: [] })
+    },
+    // Every provider is listed and none is enabled: a settlement row can only come
+    // from a measured snapshot, so these fixtures state "no provider measured this".
+    pi: {
+      getScanState: () => ({ enabled: false }),
+      getSnapshot: () => ({ projectBreakdown: [] })
+    },
+    antigravity: {
+      getScanState: () => ({ enabled: false }),
+      getSnapshot: () => ({ projectBreakdown: [] })
     }
   }
 

@@ -27,17 +27,27 @@ import {
  * - Bound here: `sessionIdentities` (the same `agentHookServer` the rest of this
  *   entry point already serves), `providerForPaneKey` (`Store`'s session
  *   partitions), and `archiveSnapshot`'s two filesystem-backed deps.
- * - **Not** bound here: the four provider usage stores (`claude`/`codex`/
- *   `opencode`/`muse`). Each imports `app` from `electron` at module scope, and the
- *   orcad bundle fails on any Electron importer
+ * - **Not** bound here: the provider usage stores (`claude`/`codex`/`opencode`/
+ *   `muse`). Each imports `app` from `electron` at module scope, and the orcad
+ *   bundle fails on any Electron importer
  *   (`config/scripts/build-orcad.mjs:241-252`; the ratchet baseline in
  *   `config/runtime-electron-baseline.txt` must stay empty). No substitute is
  *   constructed: a settlement synthesised from anything else would be
  *   indistinguishable from a measured one.
+ * - **Not** bound here either: `pi`, and `antigravity` with it (issue #211 P1).
+ *   `TaskRecordsUsageStoreSet` declares `pi` and the desktop root binds it, so this root
+ *   *could* measure it — the pi store is Electron-free. It deliberately does not: a headless
+ *   host that started scanning a user's pi logs on archive would be a new behaviour with its
+ *   own enable/consent story, not a wiring fix. `antigravity` is a valid
+ *   `TaskRecordUsageProvider` id in this build (its scanner landed in the same slice) but the
+ *   desktop's settlement store set does not carry it yet, so no writer emits that bucket on
+ *   either root: extending the set is a `task-records-worktree-usage.ts` change, outside this
+ *   slice's writable files. Until then this root writes `settlement: null` for every provider —
+ *   it passes no `stores` set at all.
  *
  * So `stores` is passed to the factory **absent**, and the archive snapshot then
- * carries `settlement: null`: the archive write stores **no** settlement at all.
- * That absence is the only literally true claim — this build did not measure — and
+ * carries `settlement: null`: the archive write stores **no** settlement at all. That
+ * absence is the only literally true claim — this build did not measure — and
  * every existing `unavailable` reason states something that did not happen here
  * (`usage_not_enabled` names a user setting this build has no UI for;
  * `no_matching_session` would read as a measured zero). A reader therefore keeps

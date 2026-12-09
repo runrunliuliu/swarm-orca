@@ -1,5 +1,10 @@
 import type { ClaudeUsageDailyPoint } from '../../../../shared/claude-usage-types'
-import type { UsageOverviewDailyPoint, UsageOverviewInput } from './usage-overview-types'
+import {
+  emptyTokensByProvider,
+  type UsageOverviewDailyPoint,
+  type UsageOverviewDailySample,
+  type UsageProviderId
+} from './usage-overview-types'
 
 export function getClaudeDailyTotal(entry: ClaudeUsageDailyPoint): number {
   return entry.inputTokens + entry.outputTokens + entry.cacheReadTokens + entry.cacheWriteTokens
@@ -30,43 +35,28 @@ function emptyDailyTotals(day: string): Omit<UsageOverviewDailyPoint, 'intensity
   return {
     day,
     totalTokens: 0,
-    claudeTokens: 0,
-    codexTokens: 0,
-    openCodeTokens: 0,
-    museTokens: 0
+    tokensByProvider: emptyTokensByProvider()
   }
 }
 
-export function buildDailyOverview(input: UsageOverviewInput): UsageOverviewDailyPoint[] {
+/**
+ * Folds every included source's daily rows into one series. The per-source breakdown is keyed
+ * by provider id, so a source the catalog lists but this function has never seen still lands
+ * in `tokensByProvider[id]` instead of needing a field of its own.
+ */
+export function buildDailyOverview(
+  samples: Record<UsageProviderId, readonly UsageOverviewDailySample[]>,
+  included: readonly UsageProviderId[]
+): UsageOverviewDailyPoint[] {
   const byDay = new Map<string, Omit<UsageOverviewDailyPoint, 'intensity'>>()
 
-  for (const entry of input.claude.daily) {
-    const current = byDay.get(entry.day) ?? emptyDailyTotals(entry.day)
-    const total = getClaudeDailyTotal(entry)
-    current.totalTokens += total
-    current.claudeTokens += total
-    byDay.set(entry.day, current)
-  }
-
-  for (const entry of input.codex.daily) {
-    const current = byDay.get(entry.day) ?? emptyDailyTotals(entry.day)
-    current.totalTokens += entry.totalTokens
-    current.codexTokens += entry.totalTokens
-    byDay.set(entry.day, current)
-  }
-
-  for (const entry of input.opencode.daily) {
-    const current = byDay.get(entry.day) ?? emptyDailyTotals(entry.day)
-    current.totalTokens += entry.totalTokens
-    current.openCodeTokens += entry.totalTokens
-    byDay.set(entry.day, current)
-  }
-
-  for (const entry of input.muse.daily) {
-    const current = byDay.get(entry.day) ?? emptyDailyTotals(entry.day)
-    current.totalTokens += entry.totalTokens
-    current.museTokens += entry.totalTokens
-    byDay.set(entry.day, current)
+  for (const id of included) {
+    for (const entry of samples[id]) {
+      const current = byDay.get(entry.day) ?? emptyDailyTotals(entry.day)
+      current.totalTokens += entry.totalTokens
+      current.tokensByProvider[id] += entry.totalTokens
+      byDay.set(entry.day, current)
+    }
   }
 
   let maxTokens = 0

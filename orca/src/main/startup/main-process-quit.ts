@@ -18,6 +18,8 @@ import { stopCodexStateDbBackfillRecoveries } from '../codex/codex-state-db-back
 import { stopCodexAccountSessionBridges } from '../codex/codex-account-session-bridge'
 import { awaitPackedRefsLockRelease } from '../git/local-repo-ref-maintenance'
 import { settleTeardownWithinDeadline, settleWithinMs } from '../quit-teardown-deadline'
+import { getInstalledPiUsageStore } from '../pi-usage/store'
+import { getInstalledAntigravityUsageStore } from '../antigravity-usage/store'
 import { quitTeardownStartGate } from '../quit-teardown-start-gate'
 import { setUnreadDockBadgeCount } from '../dock/unread-badge'
 import { destroySystemTray } from '../tray/system-tray'
@@ -205,11 +207,17 @@ function installWillQuitHandler(): void {
     })()
     // Why: usage-cache writes are queued off the main thread, so a quit right after setEnabled or a
     // scan completion would drop the final snapshot. Captured before any await; joins the barrier below.
+    // Why pi comes from the installed-store accessor and not `state.piUsage`: the mutable
+    // process state object is outside this change's writable files, and the accessor is the
+    // same single-instance seam the IPC registrar reads (see `pi-usage/store.ts`). It is
+    // appended, so the four existing flushes keep their order and failure semantics.
     const usageCacheFlush = Promise.all([
       state.claudeUsage?.flush(),
       state.codexUsage?.flush(),
       state.openCodeUsage?.flush(),
-      state.museUsage?.flush()
+      state.museUsage?.flush(),
+      getInstalledPiUsageStore()?.flush(),
+      getInstalledAntigravityUsageStore()?.flush()
     ]).then(() => {})
     const browserClientHostShutdown = shutdownPairedRuntimeBrowserClientHosts()
     const skillUploadShutdown = state.runtime?.disposeSkillUploadSessions() ?? Promise.resolve()

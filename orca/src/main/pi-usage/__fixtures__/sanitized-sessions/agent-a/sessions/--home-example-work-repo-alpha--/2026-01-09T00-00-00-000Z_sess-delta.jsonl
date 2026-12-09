@@ -1,0 +1,2 @@
+{"type":"session","version":3,"id":"sess-delta","timestamp":"2026-01-09T00:00:00.000Z","cwd":"/home/example/work/repo-alpha"}
+{"type":"message","id":"d-2","parentId":null,"timestamp":"2026-01-09T00:00:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"<redacted-assistant>"}],"provider":"example","model":"model-delta","usage":{"input":200,"output":20,"cacheRead":10,"cacheWrite":0,"reasoning":5,"totalTokens":230,"cost":{"input":0.0002,"output":2e-05,"cacheRead":2e-06,"cacheWrite":0,"total":0.0003,"totalFromProvider":false}}}}

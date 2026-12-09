@@ -19,6 +19,18 @@ import type {
   MuseUsageScope,
   MuseUsageSnapshot
 } from '../../../../shared/muse-usage-types'
+import type {
+  PiUsageRange,
+  PiUsageScope,
+  PiUsageSnapshot,
+  UsageProviderCatalog
+} from '../../../../shared/pi-usage-types'
+import type {
+  AntigravityUsageRange,
+  AntigravityUsageScope,
+  AntigravityUsageSnapshot
+} from '../../../../shared/antigravity-usage-types'
+import type { UsageProviderId } from '../../components/stats/usage-overview-types'
 import type { AppState } from '../types'
 
 type UsageSnapshot = {
@@ -273,11 +285,35 @@ type OpenCodeUsageTypes = UsageProviderTypes<
 >
 
 type MuseUsageTypes = UsageProviderTypes<MuseUsageScope, MuseUsageRange, MuseUsageSnapshot>
+type PiUsageTypes = UsageProviderTypes<PiUsageScope, PiUsageRange, PiUsageSnapshot>
+type AntigravityUsageTypes = UsageProviderTypes<
+  AntigravityUsageScope,
+  AntigravityUsageRange,
+  AntigravityUsageSnapshot
+>
 
 export type ClaudeUsageSlice = ProviderUsageSlice<'claude', 'Claude', ClaudeUsageTypes>
 export type CodexUsageSlice = ProviderUsageSlice<'codex', 'Codex', CodexUsageTypes>
 export type OpenCodeUsageSlice = ProviderUsageSlice<'openCode', 'OpenCode', OpenCodeUsageTypes>
 export type MuseUsageSlice = ProviderUsageSlice<'muse', 'Muse', MuseUsageTypes>
+export type PiUsageSlice = ProviderUsageSlice<'pi', 'Pi', PiUsageTypes>
+export type AntigravityUsageSlice = ProviderUsageSlice<
+  'antigravity',
+  'Antigravity',
+  AntigravityUsageTypes
+>
+
+/**
+ * All six usage slices hang off one state type so the store composition root (and the test
+ * helper that rebuilds it) names the group once instead of listing providers.
+ */
+export type UsageProviderSlices = ClaudeUsageSlice &
+  CodexUsageSlice &
+  OpenCodeUsageSlice &
+  MuseUsageSlice &
+  PiUsageSlice &
+  AntigravityUsageSlice &
+  UsageProviderCatalogSlice
 
 export const createClaudeUsageSlice = createUsageProviderSlice<
   'claude',
@@ -322,3 +358,140 @@ export const createMuseUsageSlice = createUsageProviderSlice<'muse', 'Muse', Mus
   getApi: () => window.api.museUsage,
   hasCachedData: (state) => state.hasAnyMuseData
 })
+
+export const createPiUsageSlice = createUsageProviderSlice<'pi', 'Pi', PiUsageTypes>({
+  prefix: 'pi',
+  name: 'Pi',
+  initialScope: 'orca',
+  initialRange: '30d',
+  getApi: () => window.api.piUsage,
+  hasCachedData: (state) => state.hasAnyPiData
+})
+
+export const createAntigravityUsageSlice = createUsageProviderSlice<
+  'antigravity',
+  'Antigravity',
+  AntigravityUsageTypes
+>({
+  prefix: 'antigravity',
+  name: 'Antigravity',
+  initialScope: 'orca',
+  initialRange: '30d',
+  getApi: () => window.api.antigravityUsage,
+  hasCachedData: (state) => state.hasAnyAntigravityData
+})
+
+/**
+ * The catalog is the renderer's only provider list (issue #211 P1): the main-process register
+ * decides which sources exist and in what order, so the tabs, the overview rows and the picker
+ * all derive from this one read. A failed read stays `null` with a reason instead of becoming
+ * an empty list — "the list did not load" is not "there are no sources".
+ */
+export type UsageProviderCatalogSlice = {
+  usageProviderCatalog: UsageProviderCatalog | null
+  usageProviderCatalogError: string | null
+  fetchUsageProviderCatalog: () => Promise<void>
+  /** Enables one source through its own slice, so callers never name a provider. */
+  enableUsageProvider: (id: UsageProviderId) => Promise<void>
+}
+
+export const createUsageProviderCatalogSlice: StateCreator<
+  AppState,
+  [],
+  [],
+  UsageProviderCatalogSlice
+> = (set, get) => ({
+  usageProviderCatalog: null,
+  usageProviderCatalogError: null,
+  fetchUsageProviderCatalog: async () => {
+    try {
+      const catalog = await window.api.usageProviderCatalog.get()
+      set({ usageProviderCatalog: catalog ?? null, usageProviderCatalogError: null })
+    } catch (error) {
+      set({ usageProviderCatalog: null, usageProviderCatalogError: String(error) })
+    }
+  },
+  enableUsageProvider: async (id) => {
+    switch (id) {
+      case 'claude':
+        return get().enableClaudeUsage()
+      case 'codex':
+        return get().enableCodexUsage()
+      case 'opencode':
+        return get().enableOpenCodeUsage()
+      case 'muse':
+        return get().enableMuseUsage()
+      case 'pi':
+        return get().enablePiUsage()
+      case 'antigravity':
+        return get().enableAntigravityUsage()
+    }
+  }
+})
+
+/** The one composition point: the store root and its test helper spread this. */
+export function createUsageProviderSlices(
+  ...args: Parameters<StateCreator<AppState, [], [], UsageProviderSlices>>
+): UsageProviderSlices {
+  return {
+    ...createClaudeUsageSlice(...args),
+    ...createCodexUsageSlice(...args),
+    ...createOpenCodeUsageSlice(...args),
+    ...createMuseUsageSlice(...args),
+    ...createPiUsageSlice(...args),
+    ...createAntigravityUsageSlice(...args),
+    ...createUsageProviderCatalogSlice(...args)
+  }
+}
+
+type OverviewQuery = { scope: ClaudeUsageScope; range: ClaudeUsageRange }
+
+async function readOverviewProvider<S extends UsageSnapshot>(
+  api: {
+    getScanState(): Promise<S['scanState']>
+    getSnapshot(query: OverviewQuery): Promise<S>
+    refresh(options: { force: boolean }): Promise<S['scanState']>
+  },
+  query: OverviewQuery,
+  refresh?: 'stale' | 'force'
+) {
+  let scanState: S['scanState'] | null = null
+  try {
+    scanState = (await api.getScanState()) ?? null
+    if (scanState?.enabled) {
+      if (refresh === 'force' || (refresh === 'stale' && !scanState.lastScanError)) {
+        await api.refresh({ force: refresh === 'force' })
+      }
+      return await api.getSnapshot(query)
+    }
+  } catch (error) {
+    return { scanState, summary: null, daily: [], readError: String(error) }
+  }
+  return { scanState, summary: null, daily: [] }
+}
+
+/**
+ * One read for every source in the renderer's catalog-independent set of panes, all with the
+ * same `{scope,range}`. Kept as six explicit calls (not a loop) so each snapshot keeps its own
+ * type: `src/shared` gives every provider a different summary shape on purpose.
+ */
+export async function readUsageOverview(
+  query: OverviewQuery,
+  refresh?: 'stale' | 'force' | UsageProviderId
+) {
+  const mode = (id: UsageProviderId) =>
+    refresh === id ? 'force' : refresh === 'stale' || refresh === 'force' ? refresh : undefined
+  const [claude, codex, opencode, muse, pi, antigravity] = await Promise.all([
+    readOverviewProvider<ClaudeUsageSnapshot>(window.api.claudeUsage, query, mode('claude')),
+    readOverviewProvider<CodexUsageSnapshot>(window.api.codexUsage, query, mode('codex')),
+    readOverviewProvider<OpenCodeUsageSnapshot>(window.api.openCodeUsage, query, mode('opencode')),
+    readOverviewProvider<MuseUsageSnapshot>(window.api.museUsage, query, mode('muse')),
+    readOverviewProvider<PiUsageSnapshot>(window.api.piUsage, query, mode('pi')),
+    readOverviewProvider<AntigravityUsageSnapshot>(
+      window.api.antigravityUsage,
+      query,
+      mode('antigravity')
+    )
+  ])
+  return { claude, codex, opencode, muse, pi, antigravity }
+}

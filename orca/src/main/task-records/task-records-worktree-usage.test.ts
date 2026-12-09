@@ -31,6 +31,9 @@ function codexRow(tokens: number, cost: number | null) {
   }
 }
 
+/** pi's project row carries the same two fields as Codex's (`TotalTokensProjectRow`). */
+const piRow = codexRow
+
 function store<Row extends { key: string }>(rows: Row[], enabled = true) {
   return {
     getScanState: () => ({ enabled }),
@@ -41,12 +44,19 @@ function store<Row extends { key: string }>(rows: Row[], enabled = true) {
 function stores(overrides: {
   claude?: { enabled: boolean; rows: ReturnType<typeof claudeRow>[] }
   codex?: { enabled: boolean; rows: ReturnType<typeof codexRow>[] }
+  pi?: { enabled: boolean; rows: ReturnType<typeof codexRow>[] }
+  antigravity?: { enabled: boolean; rows: ReturnType<typeof codexRow>[] }
 }): TaskRecordsUsageStoreSet {
   return {
     claude: store(overrides.claude?.rows ?? [], overrides.claude?.enabled ?? true),
     codex: store(overrides.codex?.rows ?? [], overrides.codex?.enabled ?? true),
     opencode: store([]),
-    muse: store([])
+    muse: store([]),
+    pi: store(overrides.pi?.rows ?? [], overrides.pi?.enabled ?? true),
+    antigravity: store(
+      overrides.antigravity?.rows ?? [],
+      overrides.antigravity?.enabled ?? true
+    )
   }
 }
 
@@ -130,7 +140,7 @@ describe('worktree usage settlement', () => {
 })
 
 describe('task records usage source', () => {
-  it('reads this worktree key from all four providers and keeps its own sessions', () => {
+  it('reads this worktree key from every provider and keeps its own sessions', () => {
     const identities: TaskRecordSessionIdentity[] = [
       { paneKey: 'tab-1:leaf', sessionId: 'abc', key: 'session_id', worktreeId: ID },
       {
@@ -236,7 +246,7 @@ describe('task records usage source', () => {
    * a measured number. A source with no store set used to answer
    * `usage_not_enabled`, which stated a setting the build does not have (G4).
    */
-  describe('the four settlement states', () => {
+  describe('the settlement states', () => {
     const deps = { sessionIdentities: () => [], providerForPaneKey: () => undefined }
     const at = { worktreeId: ID, hostId: 'local' as const, now: 100 }
 
@@ -292,6 +302,93 @@ describe('task records usage source', () => {
       expect(source.snapshotForRemoval(at).settlement).toMatchObject({
         kind: 'known',
         estimatedCostUsd: 0.15000000000000002
+      })
+    })
+
+    it('keeps the four existing providers on the figures they had before pi joined the set', () => {
+      const source = createTaskRecordsUsageSource({
+        ...deps,
+        stores: stores({
+          claude: { enabled: true, rows: [claudeRow(900, 0.1)] },
+          codex: { enabled: true, rows: [codexRow(100, 0.05)] }
+        })
+      })
+
+      // pi is bound but measured nothing for this worktree, so it contributes no row and
+      // the figures are exactly the ones the cases above pinned before pi existed.
+      expect(source.snapshotForRemoval(at).settlement).toMatchObject({
+        kind: 'known',
+        providers: [
+          { provider: 'claude', tokens: 900 },
+          { provider: 'codex', tokens: 100 }
+        ],
+        estimatedCostUsd: 0.15000000000000002
+      })
+    })
+
+    it('adds pi as its own priced row when pi measured this worktree', () => {
+      const source = createTaskRecordsUsageSource({
+        ...deps,
+        stores: stores({
+          claude: { enabled: true, rows: [claudeRow(900, 0.1)] },
+          pi: { enabled: true, rows: [piRow(300, 0.05)] }
+        })
+      })
+
+      const settlement = source.snapshotForRemoval(at).settlement
+      // Same weight as any other priced provider: its own row, its own price, summed.
+      expect(settlement).toMatchObject({
+        kind: 'known',
+        providers: [
+          { provider: 'claude', tokens: 900 },
+          { provider: 'pi', tokens: 300 },
+        ],
+        estimatedCostUsd: 0.15000000000000002
+      })
+      expect(settlement?.kind === 'known' ? settlement.providers[1] : null).toMatchObject({
+        provider: 'pi',
+        costUsd: 0.05
+      })
+    })
+
+    it('adds Antigravity as its own row, unpriced when the CLI recorded no money', () => {
+      const source = createTaskRecordsUsageSource({
+        ...deps,
+        stores: stores({
+          claude: { enabled: true, rows: [claudeRow(900, 0.1)] },
+          antigravity: { enabled: true, rows: [codexRow(400, null)] }
+        })
+      })
+
+      const settlement = source.snapshotForRemoval(at).settlement
+      // Same weight as any other provider: its own row, and its unpriced price makes the
+      // task total unknown rather than a sum that silently skips it (the existing rule).
+      expect(settlement).toMatchObject({
+        kind: 'known',
+        providers: [
+          { provider: 'claude', tokens: 900 },
+          { provider: 'antigravity', tokens: 400, costUsd: null }
+        ],
+        estimatedCostUsd: null
+      })
+    })
+
+    it('counts Antigravity as a reason the worktree was measured when only it is enabled', () => {
+      const source = createTaskRecordsUsageSource({
+        ...deps,
+        stores: stores({
+          claude: { enabled: false, rows: [] },
+          codex: { enabled: false, rows: [] },
+          pi: { enabled: false, rows: [] },
+          antigravity: { enabled: true, rows: [] }
+        })
+      })
+
+      // Scanning is on for one provider, so this worktree was measured and held nothing —
+      // `no_matching_session`, never `usage_not_enabled` (which would claim scanning is off).
+      expect(source.snapshotForRemoval(at).settlement).toMatchObject({
+        kind: 'unavailable',
+        reason: 'no_matching_session'
       })
     })
   })

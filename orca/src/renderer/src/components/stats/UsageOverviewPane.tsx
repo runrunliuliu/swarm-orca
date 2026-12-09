@@ -1,224 +1,289 @@
-import { useEffect, useMemo } from 'react'
-import { Activity, CalendarDays, Coins, DatabaseZap, RefreshCw, Sparkles } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { CalendarDays, Coins, DatabaseZap, Sparkles } from 'lucide-react'
 import { useAppStore } from '../../store'
-import { Badge } from '../ui/badge'
+import { readUsageOverview } from '../../store/slices/usage-provider-slices'
 import { Button } from '../ui/button'
-import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
 import { StatCard } from './StatCard'
 import { getRecentUsageDays } from './usage-overview-daily-series'
-import { buildUsageOverview, formatUsageCost, formatUsageTokens } from './usage-overview-model'
-import { DailyIntensityGrid, ProviderUsageRow, TokenMixBar } from './usage-overview-sections'
-import { translate } from '@/i18n/i18n'
+import { buildUsageOverview, formatOverviewCost, formatUsageTokens } from './usage-overview-model'
+import {
+  DailyIntensityGrid,
+  ProviderUsageRow,
+  TokenMixBar,
+  providerStatusLabel
+} from './usage-overview-sections'
+import type {
+  OverviewSelection,
+  UsageOverviewModel,
+  UsageProviderId
+} from './usage-overview-types'
+import { catalogEntryFor, orderedProviderIds } from './usage-provider-tabs'
+import { getIntlLocale, translate } from '@/i18n/i18n'
 
-const RECENT_DAY_COUNT = 42
-
-function formatPercent(value: number | null): string {
-  if (value === null) {
-    return 'n/a'
-  }
-  return `${Math.round(value * 100)}%`
+type Props = {
+  selection: OverviewSelection
+  onSelectionChange: (selection: OverviewSelection) => void
 }
 
-function formatUpdatedAt(timestamp: number | null): string {
-  if (!timestamp) {
-    return 'Not scanned yet'
-  }
-  return `Updated ${new Date(timestamp).toLocaleString()}`
-}
-
-export function UsageOverviewPane(): React.JSX.Element {
-  const claudeScanState = useAppStore((state) => state.claudeUsageScanState)
-  const claudeSummary = useAppStore((state) => state.claudeUsageSummary)
-  const claudeDaily = useAppStore((state) => state.claudeUsageDaily)
-  const codexScanState = useAppStore((state) => state.codexUsageScanState)
-  const codexSummary = useAppStore((state) => state.codexUsageSummary)
-  const codexDaily = useAppStore((state) => state.codexUsageDaily)
-  const openCodeScanState = useAppStore((state) => state.openCodeUsageScanState)
-  const openCodeSummary = useAppStore((state) => state.openCodeUsageSummary)
-  const openCodeDaily = useAppStore((state) => state.openCodeUsageDaily)
-  const museScanState = useAppStore((state) => state.museUsageScanState)
-  const museSummary = useAppStore((state) => state.museUsageSummary)
-  const museDaily = useAppStore((state) => state.museUsageDaily)
-  const fetchClaudeUsage = useAppStore((state) => state.fetchClaudeUsage)
-  const fetchCodexUsage = useAppStore((state) => state.fetchCodexUsage)
-  const fetchOpenCodeUsage = useAppStore((state) => state.fetchOpenCodeUsage)
-  const fetchMuseUsage = useAppStore((state) => state.fetchMuseUsage)
-  const refreshClaudeUsage = useAppStore((state) => state.refreshClaudeUsage)
-  const refreshCodexUsage = useAppStore((state) => state.refreshCodexUsage)
-  const refreshOpenCodeUsage = useAppStore((state) => state.refreshOpenCodeUsage)
-  const refreshMuseUsage = useAppStore((state) => state.refreshMuseUsage)
-  const enableClaudeUsage = useAppStore((state) => state.enableClaudeUsage)
-  const enableCodexUsage = useAppStore((state) => state.enableCodexUsage)
-  const enableOpenCodeUsage = useAppStore((state) => state.enableOpenCodeUsage)
-  const enableMuseUsage = useAppStore((state) => state.enableMuseUsage)
+export function UsageOverviewPane({
+  selection,
+  onSelectionChange
+}: Props): React.JSX.Element {
+  const generation = useRef(0)
+  const [request, setRequest] = useState<{
+    mode?: UsageProviderId | 'force'
+    selection?: OverviewSelection
+  }>({})
+  const [result, setResult] = useState<{
+    selection: OverviewSelection
+    overview: UsageOverviewModel
+  } | null>(null)
+  const [choosing, setChoosing] = useState(false)
+  const [selected, setSelected] = useState<UsageProviderId | null>(null)
+  const [enabling, setEnabling] = useState(false)
+  const catalog = useAppStore((state) => state.usageProviderCatalog)
+  const catalogError = useAppStore((state) => state.usageProviderCatalogError)
+  const fetchUsageProviderCatalog = useAppStore((state) => state.fetchUsageProviderCatalog)
+  const enableUsageProvider = useAppStore((state) => state.enableUsageProvider)
   const recordFeatureInteraction = useAppStore((state) => state.recordFeatureInteraction)
 
   useEffect(() => {
-    void fetchClaudeUsage()
-    void fetchCodexUsage()
-    void fetchOpenCodeUsage()
-    void fetchMuseUsage()
-  }, [fetchClaudeUsage, fetchCodexUsage, fetchOpenCodeUsage, fetchMuseUsage])
+    if (!catalog && !catalogError) {
+      void fetchUsageProviderCatalog()
+    }
+  }, [catalog, catalogError, fetchUsageProviderCatalog])
 
-  const overview = useMemo(
-    () =>
-      buildUsageOverview({
-        claude: {
-          scanState: claudeScanState,
-          summary: claudeSummary,
-          daily: claudeDaily
-        },
-        codex: {
-          scanState: codexScanState,
-          summary: codexSummary,
-          daily: codexDaily
-        },
-        opencode: {
-          scanState: openCodeScanState,
-          summary: openCodeSummary,
-          daily: openCodeDaily
-        },
-        muse: {
-          scanState: museScanState,
-          summary: museSummary,
-          daily: museDaily
-        }
-      }),
-    [
-      claudeDaily,
-      claudeScanState,
-      claudeSummary,
-      codexDaily,
-      codexScanState,
-      codexSummary,
-      museDaily,
-      museScanState,
-      museSummary,
-      openCodeDaily,
-      openCodeScanState,
-      openCodeSummary
-    ]
-  )
-  const recentDays = useMemo(
-    () => getRecentUsageDays(overview.daily, RECENT_DAY_COUNT),
-    [overview.daily]
-  )
-  const isScanning = overview.providers.some((provider) => provider.isScanning)
+  useEffect(() => {
+    let mounted = true
+    const id = ++generation.current
+    const mode = request.selection === selection ? request.mode : undefined
+    const publish = (input: Awaited<ReturnType<typeof readUsageOverview>>) => {
+      if (mounted && id === generation.current) {
+        setResult({ selection, overview: buildUsageOverview(input) })
+      }
+    }
+    async function load() {
+      const input = await readUsageOverview(selection, mode)
+      if (!mounted || id !== generation.current) {
+        return
+      }
+      publish(input)
+      if (
+        !mode &&
+        Object.values(input).some(
+          (source) => source.scanState?.enabled && !source.scanState.lastScanError
+        )
+      ) {
+        publish(await readUsageOverview(selection, 'stale'))
+      }
+    }
+    void load()
+    return () => {
+      mounted = false
+    }
+  }, [selection, request])
 
-  const handleRefresh = (): void => {
-    void Promise.all([
-      claudeScanState?.enabled ? refreshClaudeUsage() : Promise.resolve(),
-      codexScanState?.enabled ? refreshCodexUsage() : Promise.resolve(),
-      openCodeScanState?.enabled ? refreshOpenCodeUsage() : Promise.resolve(),
-      museScanState?.enabled ? refreshMuseUsage() : Promise.resolve()
-    ])
+  const overview = result?.selection === selection ? result.overview : null
+  // Catalog order decides what the overview lists. A source the catalog has not listed is not
+  // shown, and a `null` catalog (not loaded / failed) falls back to this build's own ids while
+  // the unknown-list note above says the membership is unverified.
+  const providers = orderedProviderIds(catalog).flatMap((id) => {
+    const row = overview?.providers.find((provider) => provider.id === id)
+    return row ? [row] : []
+  })
+  const visible = providers.filter(
+    (p) => p.enabled || p.hasData || p.status === 'failed' || p.status === 'loading'
+  )
+  const failed = providers.filter((p) => p.status === 'failed')
+  const detectionOf = (id: UsageProviderId) => catalogEntryFor(catalog, id)?.detection ?? null
+  const detectedNames = providers
+    .filter((provider) => detectionOf(provider.id) === 'detected')
+    .map((provider) => provider.label)
+  const firstRun = overview !== null && !overview.hasAnyEnabledProvider && !overview.hasAnyData
+
+  const confirm = async (): Promise<void> => {
+    if (!selected || enabling || providers.find((p) => p.id === selected)?.status !== 'disabled') {
+      return
+    }
+    setEnabling(true)
+    try {
+      recordFeatureInteraction('usage-tracking')
+      await enableUsageProvider(selected)
+      setChoosing(false)
+      setSelected(null)
+      setRequest({})
+    } finally {
+      setEnabling(false)
+    }
   }
+  const scopeLabels = {
+    orca: translate('auto.components.stats.UsageOverviewPane.orca', 'Orca sessions'),
+    all: translate('auto.components.stats.UsageOverviewPane.local', 'All local sessions')
+  }
+  const rangeLabels = {
+    '7d': translate('auto.components.stats.UsageOverviewPane.week', 'Last 7 days'),
+    '30d': translate('auto.components.stats.UsageOverviewPane.month', 'Last 30 days'),
+    '90d': translate('auto.components.stats.UsageOverviewPane.quarter', 'Last 90 days'),
+    all: translate('auto.components.stats.UsageOverviewPane.all', 'All time')
+  }
+  // Why one table: the picker must not restate provider order or membership, so it reuses the
+  // catalog order the rows above already came from.
+  const detectionLabels = {
+    detected: translate('auto.components.stats.UsageOverviewPane.detected', 'Detected locally'),
+    not_detected: translate(
+      'auto.components.stats.UsageOverviewPane.notDetected',
+      'Not detected locally'
+    ),
+    unknown: translate('auto.components.stats.UsageOverviewPane.unknown', 'Detection unknown')
+  } as const
+
+  const entryControls = (
+    <>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant="outline"
+          aria-expanded={choosing}
+          onClick={() => {
+            setChoosing(!choosing)
+            setSelected(null)
+          }}
+        >
+          {providers.some((p) => p.enabled || p.hasData)
+            ? translate('auto.components.stats.UsageOverviewPane.manage', 'Manage providers')
+            : translate('auto.components.stats.UsageOverviewPane.choose', 'Choose provider')}
+        </Button>
+        {overview?.hasAnyEnabledProvider && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setRequest({ selection, mode: 'force' })}
+          >
+            {translate('auto.components.stats.UsageOverviewPane.ca6bc5fded', 'Refresh')}
+          </Button>
+        )}
+      </div>
+      {choosing && (
+        <div className="flex flex-wrap items-center gap-2">
+          {providers.map((p) => (
+            <Button
+              key={p.id}
+              size="sm"
+              variant={selected === p.id ? 'secondary' : 'outline'}
+              aria-pressed={selected === p.id}
+              disabled={p.status !== 'disabled' || enabling}
+              onClick={() => setSelected(p.id)}
+            >
+              {p.label} ·{' '}
+              {detectionLabels[detectionOf(p.id) ?? 'unknown']} · {providerStatusLabel(p.status)}
+            </Button>
+          ))}
+          <Button size="sm" disabled={!selected || enabling} onClick={() => void confirm()}>
+            {translate('auto.components.stats.UsageOverviewPane.confirm', 'Enable selected provider')}
+          </Button>
+        </div>
+      )}
+    </>
+  )
 
   return (
     <div className="space-y-4" data-testid="usage-overview-pane">
-      <section className="rounded-lg border border-border/60 bg-card/30 p-4">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h3 className="text-sm font-semibold text-foreground">
-              {translate('auto.components.stats.UsageOverviewPane.c760c481c5', 'Usage Overview')}
-            </h3>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {formatUpdatedAt(overview.lastUpdatedAt)}
-              {overview.hasPartialCost
-                ? translate(
-                    'auto.components.stats.UsageOverviewPane.55c910f4f1',
-                    '- some model prices are unavailable'
-                  )
-                : ''}
+      <section className="space-y-3 rounded-lg border border-border/60 bg-card/30 p-4">
+        <h3 className="text-sm font-semibold text-foreground">
+          {translate('auto.components.stats.UsageOverviewPane.c760c481c5', 'Usage Overview')}
+        </h3>
+        <p className="text-sm text-muted-foreground">
+          {translate(
+            'auto.components.stats.UsageOverviewPane.source',
+            'Orca records activity cards automatically in its event ledger. Token usage comes from local logs. Scanning is off until you enable each provider.'
+          )}
+        </p>
+        {catalogError ? (
+          <p className="text-xs text-muted-foreground">
+            {translate(
+              'auto.components.stats.UsageOverviewPane.catalogUnavailable',
+              'Provider list unavailable — the supported sources are unknown right now, not empty.'
+            )}
+          </p>
+        ) : null}
+        {firstRun ? (
+          <div className="rounded-lg border border-dashed border-border/60 bg-card/30 px-4 py-5">
+            <h4 className="text-sm font-semibold text-foreground">
+              {translate(
+                'auto.components.stats.UsageOverviewPane.firstRunTitle',
+                'Usage scanning is off'
+              )}
+            </h4>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {translate(
+                'auto.components.stats.UsageOverviewPane.firstRunBody',
+                'Choose a provider and Orca will scan that source’s local logs.'
+              )}
             </p>
-          </div>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                onClick={handleRefresh}
-                disabled={!overview.hasAnyEnabledProvider || isScanning}
-                aria-label={translate(
-                  'auto.components.stats.UsageOverviewPane.e06d1baf5c',
-                  'Refresh usage overview'
+            {detectedNames.length > 0 ? (
+              <p className="mt-1 text-xs text-muted-foreground">
+                {translate(
+                  'auto.components.stats.UsageOverviewPane.detectedHint',
+                  'Detected on this machine: {{names}}',
+                  { names: detectedNames.join(', ') }
                 )}
-              >
-                <RefreshCw className={`size-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" sideOffset={6}>
-              {translate('auto.components.stats.UsageOverviewPane.ca6bc5fded', 'Refresh')}
-            </TooltipContent>
-          </Tooltip>
-        </div>
-
-        {!overview.hasAnyEnabledProvider ? (
-          <div className="mt-4 rounded-lg border border-dashed border-border/60 bg-card/30 px-4 py-5">
-            <div className="max-w-xl space-y-3">
-              <div>
-                <h4 className="text-sm font-semibold text-foreground">
-                  {translate(
-                    'auto.components.stats.UsageOverviewPane.49405ccc8d',
-                    'Start tracking tokens'
-                  )}
-                </h4>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {translate(
-                    'auto.components.stats.UsageOverviewPane.6c00c46815',
-                    'Enable a provider to scan local agent logs and build the combined token ledger.'
-                  )}
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    recordFeatureInteraction('usage-tracking')
-                    void enableClaudeUsage()
-                  }}
-                >
-                  {translate('auto.components.stats.UsageOverviewPane.0ea0cae435', 'Enable Claude')}
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
-                    recordFeatureInteraction('usage-tracking')
-                    void enableCodexUsage()
-                  }}
-                >
-                  {translate('auto.components.stats.UsageOverviewPane.2f1ee2878b', 'Enable Codex')}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    recordFeatureInteraction('usage-tracking')
-                    void enableOpenCodeUsage()
-                  }}
-                >
-                  {translate(
-                    'auto.components.stats.UsageOverviewPane.2d13e57f72',
-                    'Enable OpenCode'
-                  )}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    recordFeatureInteraction('usage-tracking')
-                    void enableMuseUsage()
-                  }}
-                >
-                  {translate('auto.components.stats.UsageOverviewPane.enableMuse', 'Enable Muse')}
-                </Button>
-              </div>
-            </div>
+              </p>
+            ) : null}
+            <div className="mt-3 space-y-2">{entryControls}</div>
           </div>
         ) : (
+          <div className="space-y-2">{entryControls}</div>
+        )}
+        <div className="flex flex-wrap gap-2">
+          {(['orca', 'all'] as const).map((scope) => (
+            <Button
+              size="xs"
+              variant={scope === selection.scope ? 'secondary' : 'outline'}
+              key={scope}
+              aria-pressed={scope === selection.scope}
+              onClick={() => onSelectionChange({ ...selection, scope })}
+            >
+              {scopeLabels[scope]}
+            </Button>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {(['7d', '30d', '90d', 'all'] as const).map((range) => (
+            <Button
+              size="xs"
+              variant={range === selection.range ? 'secondary' : 'outline'}
+              key={range}
+              aria-pressed={range === selection.range}
+              onClick={() => onSelectionChange({ ...selection, range })}
+            >
+              {rangeLabels[range]}
+            </Button>
+          ))}
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {!overview
+            ? translate('auto.components.stats.UsageOverviewPane.loading', 'Loading…')
+            : overview.lastUpdatedAt === null
+              ? translate('auto.components.stats.UsageOverviewPane.never', 'Not scanned yet')
+              : translate('auto.components.stats.UsageOverviewPane.updated', 'Updated {{time}}', {
+                  time: new Date(overview.lastUpdatedAt).toLocaleString(getIntlLocale())
+                })}
+        </p>
+        {overview && !visible.length && (
+          <p>{translate('auto.components.stats.UsageOverviewPane.disabled', 'Not enabled')}</p>
+        )}
+        {failed.length > 0 && overview?.hasAnyData && (
+          <p>
+            {translate(
+              'auto.components.stats.UsageOverviewPane.partial',
+              'Partial total · unavailable providers: {{names}}',
+              { names: failed.map((p) => p.label).join(', ') }
+            )}
+          </p>
+        )}
+        {overview && overview.totalTokens !== null && (
           <>
-            <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
               <StatCard
                 label={translate(
                   'auto.components.stats.UsageOverviewPane.3887b94ce5',
@@ -229,7 +294,7 @@ export function UsageOverviewPane(): React.JSX.Element {
               />
               <StatCard
                 label={translate('auto.components.stats.UsageOverviewPane.0eaf937335', 'Est. cost')}
-                value={formatUsageCost(overview.estimatedCostUsd)}
+                value={formatOverviewCost(overview)}
                 icon={<Coins className="size-4" />}
               />
               <StatCard
@@ -237,7 +302,7 @@ export function UsageOverviewPane(): React.JSX.Element {
                   'auto.components.stats.UsageOverviewPane.327603fe8b',
                   'Active days'
                 )}
-                value={overview.activeDays.toLocaleString()}
+                value={overview.activeDays?.toLocaleString(getIntlLocale()) ?? '—'}
                 icon={<CalendarDays className="size-4" />}
               />
               <StatCard
@@ -245,68 +310,38 @@ export function UsageOverviewPane(): React.JSX.Element {
                   'auto.components.stats.UsageOverviewPane.70f36452d4',
                   'Cache share'
                 )}
-                value={formatPercent(overview.cacheShare)}
+                value={
+                  overview.cacheShare === null
+                    ? '—'
+                    : new Intl.NumberFormat(getIntlLocale(), { style: 'percent' }).format(
+                        overview.cacheShare
+                      )
+                }
                 icon={<DatabaseZap className="size-4" />}
               />
             </div>
-
-            {!overview.hasAnyData ? (
-              <div className="mt-4 rounded-lg border border-dashed border-border/60 bg-card/30 px-4 py-5 text-sm text-muted-foreground">
-                {translate(
-                  'auto.components.stats.UsageOverviewPane.noLocalUsageYet',
-                  'No local Claude, Codex, OpenCode, or Muse usage found yet. The overview will populate after the next agent session writes token logs.'
+            <div className="grid gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
+              <DailyIntensityGrid
+                days={getRecentUsageDays(
+                  overview.daily,
+                  selection.range === 'all' ? 42 : Number.parseInt(selection.range, 10)
                 )}
-              </div>
-            ) : (
-              <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
-                <DailyIntensityGrid days={recentDays} bestDay={overview.bestDay} />
-                <TokenMixBar overview={overview} />
-              </div>
-            )}
+                bestDay={overview.bestDay}
+              />
+              <TokenMixBar overview={overview} />
+            </div>
           </>
         )}
       </section>
-
-      <section className="space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h4 className="text-sm font-semibold text-foreground">
-              {translate('auto.components.stats.UsageOverviewPane.33f7b043d2', 'Providers')}
-            </h4>
-            <p className="text-xs text-muted-foreground">
-              {overview.enabledProviderCount}{' '}
-              {translate('auto.components.stats.UsageOverviewPane.ecb0cd8a4c', 'enabled -')}{' '}
-              {overview.dataProviderCount}{' '}
-              {translate('auto.components.stats.UsageOverviewPane.444585cb41', 'with data')}
-            </p>
-          </div>
-          <Badge variant="outline" className="gap-1">
-            <Activity className="size-3" />
-            {overview.sessions.toLocaleString()}{' '}
-            {translate('auto.components.stats.UsageOverviewPane.22ed1b7669', 'sessions')}
-          </Badge>
-        </div>
-        <div className="grid gap-3 xl:grid-cols-2">
-          {overview.providers.map((provider) => (
-            <ProviderUsageRow
-              key={provider.id}
-              provider={provider}
-              totalTokens={overview.totalTokens}
-              onEnable={() => {
-                recordFeatureInteraction('usage-tracking')
-                if (provider.id === 'claude') {
-                  void enableClaudeUsage()
-                } else if (provider.id === 'codex') {
-                  void enableCodexUsage()
-                } else if (provider.id === 'opencode') {
-                  void enableOpenCodeUsage()
-                } else {
-                  void enableMuseUsage()
-                }
-              }}
-            />
-          ))}
-        </div>
+      <section className="grid gap-3 xl:grid-cols-2">
+        {visible.map((p) => (
+          <ProviderUsageRow
+            key={p.id}
+            provider={p}
+            totalTokens={overview?.totalTokens ?? 0}
+            onRetry={() => setRequest({ selection, mode: p.id })}
+          />
+        ))}
       </section>
     </div>
   )
