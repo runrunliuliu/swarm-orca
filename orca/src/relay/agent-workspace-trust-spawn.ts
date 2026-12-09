@@ -36,6 +36,7 @@ export async function applyRelayAgentWorkspaceTrust(
     return {
       homes: [homeDir, homedir()],
       agentHome: homeDir,
+      env: spawnEnv,
       claudeConfig: () => ({
         configFile: resolveClaudeGlobalConfigFile({
           env: spawnEnv,

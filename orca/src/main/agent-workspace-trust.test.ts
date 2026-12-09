@@ -7,9 +7,10 @@ import {
   symlinkSync,
   writeFileSync
 } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { homedir, tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { parse } from 'jsonc-parser'
 import type * as ClaudeFolderTrustFile from './claude/claude-folder-trust-file'
 import type * as TraeWorkspaceTrust from './trae/workspace-trust'
 
@@ -81,6 +82,39 @@ afterEach(() => {
 })
 
 describe('applyAgentWorkspaceTrust on this machine', () => {
+  it('adds the exact CodeBuddy start folder to the configured user settings once', async () => {
+    const root = realpathSync(mkdtempSync(join(userInfo().homedir, 'orca-codebuddy-trust-')))
+    try {
+      const workspace = join(root, 'worktrees', 'app')
+      const configDir = join(root, 'codebuddy-config')
+      const configFile = join(configDir, 'settings.json')
+      const original = { theme: 'dark', trustedDirectories: ['/existing/**'] }
+      mkdirSync(workspace, { recursive: true })
+      mkdirSync(configDir)
+      writeFileSync(
+        configFile,
+        '{\n  // Keep personal settings\n  "theme": "dark",\n  "trustedDirectories": ["/existing/**"],\n}\n'
+      )
+      const context = { ...local, env: { CODEBUDDY_CONFIG_DIR: configDir } }
+
+      await applyAgentWorkspaceTrust('codebuddy', workspace, context)
+      await applyAgentWorkspaceTrust('codebuddy', workspace, context)
+      const written = readFileSync(configFile, 'utf8')
+      expect(written).toContain('// Keep personal settings')
+      expect(parse(written, [], { allowTrailingComma: true })).toEqual({
+        ...original,
+        trustedDirectories: ['/existing/**', workspace.replaceAll('\\', '/')]
+      })
+
+      const malformed = '{"trustedDirectories":null}'
+      writeFileSync(configFile, malformed)
+      await applyAgentWorkspaceTrust('codebuddy', workspace, context)
+      expect(readFileSync(configFile, 'utf8')).toBe(malformed)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('uses the final launch TRAE_HOME, including an inherited override', async () => {
     const inherited = join(tmpdir(), 'orca-inherited-trae')
     const override = join(tmpdir(), 'orca-launch-trae')

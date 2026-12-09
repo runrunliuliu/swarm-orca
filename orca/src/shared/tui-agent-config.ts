@@ -61,7 +61,8 @@ const TUI_AGENT_CONFIG_SOURCE: Record<TuiAgent, TuiAgentConfigSource> = {
   codebuddy: {
     detectCmd: 'codebuddy',
     detectCmdAliases: ['cbc'],
-    promptInjectionMode: 'argv'
+    promptInjectionMode: 'argv',
+    preflightTrust: 'codebuddy'
   },
   openclaude: {
     detectCmd: 'openclaude',

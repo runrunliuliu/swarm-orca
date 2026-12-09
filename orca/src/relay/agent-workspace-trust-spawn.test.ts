@@ -9,7 +9,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import type * as Os from 'node:os'
-import { tmpdir } from 'node:os'
+import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentTrustPreset } from '../main/agent-trust-presets'
@@ -37,7 +37,8 @@ const AGENTS_WITH_A_RELAY_WRITER: [TuiAgent, AgentTrustPreset][] = [
   ['copilot', 'copilot'],
   ['qoder', 'qoder'],
   ['trae', 'trae'],
-  ['codex-ark', 'codex-ark']
+  ['codex-ark', 'codex-ark'],
+  ['codebuddy', 'codebuddy']
 ]
 const AGENTS_THAT_INHERIT_TRUST = AGENTS_WITH_A_RELAY_WRITER.filter(([, preset]) =>
   ['claude', 'copilot', 'qoder', 'trae'].includes(preset)
@@ -50,7 +51,8 @@ const ALL_PRESETS: AgentTrustPreset[] = [
   'qoder',
   'trae',
   'antigravity',
-  'codex-ark'
+  'codex-ark',
+  'codebuddy'
 ]
 
 let root: string
@@ -58,7 +60,7 @@ let home: string
 let workspace: string
 
 beforeEach(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-relay-agent-trust-')))
+  root = realpathSync(mkdtempSync(join(userInfo().homedir, 'orca-relay-agent-trust-')))
   home = join(root, 'home', 'me')
   mkdirSync(home, { recursive: true })
   state.home = home
