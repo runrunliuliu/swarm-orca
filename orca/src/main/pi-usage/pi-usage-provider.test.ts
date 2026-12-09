@@ -525,6 +525,30 @@ describe('pi usage scan: resumed append', () => {
     expect(sessionById(second.sessions, SESSION).eventCount).toBe(PREFIX_IDS.length)
   })
 
+  it('counts a replayed record id once, and keeps two id-less turns apart', async () => {
+    const idless = (input: number): string =>
+      `{"type":"message","timestamp":"2026-02-01T00:00:05.000Z","message":{"role":"assistant","usage":{"input":${input},"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0,"totalTokens":${input}}}}`
+    const agentDir = writeAgentDir({
+      [OWNER_PATH]: [
+        header,
+        paddedTurn('r-0', 10),
+        paddedTurn('r-0', 10),
+        idless(10),
+        idless(20),
+        ''
+      ].join('\n')
+    })
+
+    const session = sessionById(
+      (await scanPiUsageFiles(WORKTREES, [], { agentDirs: [agentDir] })).sessions,
+      SESSION
+    )
+    // The repeated id is one turn; the two id-less records share a timestamp, so their fallback
+    // keys collide and both must still be counted (10 + 10 + 20).
+    expect(session.eventCount).toBe(3)
+    expect(session.totalTokens).toBe(40)
+  })
+
   it('re-reads the whole log when a larger file replaced the parsed prefix', async () => {
     const agentDir = writeAgentDir({ [OWNER_PATH]: sessionFile(PREFIX_IDS, 10) })
     const first = await scanPiUsageFiles(WORKTREES, [], { agentDirs: [agentDir] })

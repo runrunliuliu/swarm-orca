@@ -64,6 +64,12 @@ export type PiUsageParsedTurn = {
   timestamp: string
   /** Record id (`message.id`) qualified by session; copied turns keep their id. */
   turnKey: string
+  /**
+   * True when `turnKey` came from the record id. An id-less record falls back to its timestamp,
+   * which two distinct messages can share, so only id-derived keys may be treated as durable
+   * identity for de-duplication.
+   */
+  turnKeyFromRecordId: boolean
   model: string | null
   cwd: string | null
   inputTokens: number
@@ -239,6 +245,7 @@ export function parsePiUsageTurn(
     sessionId: context.sessionId,
     timestamp,
     turnKey: `${context.sessionId}:${recordId ?? timestamp}`,
+    turnKeyFromRecordId: recordId !== null,
     // Why the message's own model before the tracked one: one file can switch models
     // mid-session (`model_change`), and each turn must be priced under the model that
     // produced it instead of the last model the session ever used.
@@ -288,7 +295,10 @@ export async function parsePiUsageFile(
   // Why: the scan verified this resume point while walking the directory, and every file
   // parsed since then has run in between. Re-verify against the file about to be read, or a
   // log rewritten in that gap gets the cached prefix stitched onto unrelated records.
-  if (options.resume && (await resolvePiResume(filePath, options.resume.previous)) === null) {
+  const verifiedResume = options.resume
+    ? await resolvePiResume(filePath, options.resume.previous).catch(() => null)
+    : null
+  if (options.resume && verifiedResume === null) {
     return parsePiUsageFile(filePath, ref, resolveWorktree, { ...options, resume: undefined })
   }
   const fileStat = await stat(filePath)
@@ -301,8 +311,10 @@ export async function parsePiUsageFile(
   // A resumed file keeps its cached prefix, so a record id the prefix already owns must not be
   // aggregated again when the same record is appended a second time (a copied or replayed turn).
   // `claimTurnKey` ignores same-path ownership, which is what lets a re-parsed file keep its own
-  // records — that is exactly why the duplicate has to be dropped here.
+  // records — that is exactly why the duplicate has to be dropped here. Only id-derived keys are
+  // compared: a timestamp fallback key can repeat for two genuinely different id-less messages.
   const prefixTurnKeys = new Set(options.resume?.previous.ownedTurnKeys ?? [])
+  const seenRecordKeys = new Set<string>()
   const turns: PiUsageAttributedTurn[] = []
   const ownedTurnKeys = new Set<string>()
   let hasDeferredClaims = false
@@ -322,8 +334,11 @@ export async function parsePiUsageFile(
     if (!turn) {
       continue
     }
-    if (prefixTurnKeys.has(turn.turnKey)) {
-      continue
+    if (turn.turnKeyFromRecordId) {
+      if (prefixTurnKeys.has(turn.turnKey) || seenRecordKeys.has(turn.turnKey)) {
+        continue
+      }
+      seenRecordKeys.add(turn.turnKey)
     }
     if (options.claimTurnKey && !options.claimTurnKey(turn.turnKey)) {
       hasDeferredClaims = true

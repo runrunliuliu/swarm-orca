@@ -45,7 +45,9 @@ export function buildOpenCodeUsageSummary(
     estimatedCostUsd = addCost(estimatedCostUsd, row.estimatedCostUsd)
     // A row can hold both priced and unpriced events (they fold into one bucket when the day,
     // model and project match), so the cost alone cannot tell whether the amount is complete.
-    if (row.unpricedEventCount > 0) {
+    // A bucket with no price at all counts too: that is the shape a cache written before the
+    // counter existed still has.
+    if (row.unpricedEventCount > 0 || row.estimatedCostUsd === null) {
       unpricedRows += 1
     }
     if (row.estimatedCostUsd !== null) {
