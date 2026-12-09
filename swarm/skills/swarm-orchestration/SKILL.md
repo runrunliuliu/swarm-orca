@@ -411,5 +411,6 @@ Report peak vs cap, cumulative attempts, elapsed time, per-role usage, gaps and 
 
 For repository integration and cleanup read
 [worktree delivery](../worktree-delivery/SKILL.md). For test design or live acceptance read
-[reliability](../../docs/testing/reliability.md). Deterministic tests, native integration and real
+[reliability](../../docs/testing/reliability.md) and
+[test-discipline](../test-discipline/SKILL.md). Deterministic tests, native integration and real
 Agent acceptance are distinct; running a diagnostic Swarm is not a native-event PASS.

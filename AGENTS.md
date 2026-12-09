@@ -179,6 +179,10 @@ cd orca && node node_modules/vitest/vitest.mjs run --config config/vitest.config
   `PYTHONPATH`; an area name must therefore not collide with an importable top-level module
   (that is why the Operator area is `operators/`, not `operator/`).
 - Report "tests added" and "tests executed" separately, and name what did not run.
+- Keep tests high-signal (see [test-discipline](swarm/skills/test-discipline/SKILL.md)): test each
+  behavioral invariant once at its owning layer; do not add unit tests for static lookup tables,
+  copy/i18n strings, display order or pure pass-through glue, and use parameterized contract suites
+  instead of mirrored copy-paste files for parallel implementations.
 
 ## Git
 
@@ -316,6 +320,7 @@ repository reading entry points, not a claim that every harness automatically li
 | Incident triage: read exported facts, cluster, propose decisions (never confirms) | [incident-triage](swarm/skills/incident-triage/SKILL.md) |
 | Strict software-development-v1 scope, progress and evidence | [software-development](swarm/skills/software-development/SKILL.md) |
 | Review, merge, optional deployment and safe worktree cleanup | [worktree-delivery](swarm/skills/worktree-delivery/SKILL.md) |
+| High-signal test design and review (anti-bloat, single-layer invariants, contract suites, deletion rubric) | [test-discipline](swarm/skills/test-discipline/SKILL.md) |
 | Post-hoc trace review of a finished task (read-only, validated report) | [issue-retrospective](swarm/skills/issue-retrospective/SKILL.md): method in `method.md`, report validated by `issue_retrospective_report.py` |
 
 The two Orca guides are printed by the selected executable itself (`orca skills get <name>`),
