@@ -1,9 +1,10 @@
 import { translate } from '@/i18n/i18n'
 import { translateSearchKeyword } from './settings-search-keywords'
+import { matchesSettingsSearch } from './settings-search'
 import { createLocalizedCatalog } from '@/i18n/localized-catalog'
 
-const PEER_HOST_POLICY_SEARCH_ENTRY_ID = 'peer-host-policy'
-const PEER_LEGACY_PROFILE_SEARCH_ENTRY_ID = 'peer-launch-profile'
+export const PEER_HOST_POLICY_SEARCH_ENTRY_ID = 'peer-host-policy'
+export const PEER_LEGACY_PROFILE_SEARCH_ENTRY_ID = 'peer-launch-profile'
 
 const getAllPeerSwarmPaneSearchEntries = createLocalizedCatalog(() => [
   {
@@ -43,4 +44,23 @@ const getAllPeerSwarmPaneSearchEntries = createLocalizedCatalog(() => [
 
 export function getPeerSwarmPaneSearchEntries() {
   return getAllPeerSwarmPaneSearchEntries()
+}
+
+/**
+ * Whether a settings query is a hit for the collapsed legacy-import document.
+ *
+ * Exported because the disclosure lives one level below the search catalog: the pane keeps the
+ * document closed by default, and only a query that matches this entry should open it. An empty
+ * query matches every entry, so it is excluded here rather than at the call site.
+ */
+export function matchesPeerLegacyImportSearch(query: string): boolean {
+  if (query.trim().length === 0) {
+    return false
+  }
+  return matchesSettingsSearch(
+    query,
+    getAllPeerSwarmPaneSearchEntries().filter(
+      (entry) => entry.id === PEER_LEGACY_PROFILE_SEARCH_ENTRY_ID
+    )
+  )
 }

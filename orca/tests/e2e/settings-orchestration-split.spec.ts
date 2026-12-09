@@ -160,15 +160,18 @@ test.describe('Settings split: Agent Orchestration, Swarm Coordinator, Peer Swar
     await shot(orcaPage, '10-scenario-search-routes-to-peer-swarm')
   })
 
-  test('the three entries read in Chinese without losing their names', async ({ orcaPage }) => {
+  test('the three entries keep their Chinese and Latin names in zh', async ({ orcaPage }) => {
     await openSettings(orcaPage, { swarmLaunchTermsStructured: STRUCTURED_TERMS }, 'zh')
 
     const titles = await sidebarTitles(orcaPage)
     expect(titles).toContain('智能体编排')
     expect(titles).toContain('Swarm Coordinator')
     expect(titles).toContain('Peer Swarm')
-    // Why: the two feature names stay Latin (the sketch and the New Workspace picker use them),
-    // but everything else on the three pages is translated.
+    // Why: the two feature names stay Latin on purpose — the sketch, the New Workspace picker and the
+    // swarm/ design docs all use them, so translating only Settings would give one feature two names.
+    // The copy around them is translated where zh has it; the launch-terms form itself is still English
+    // in zh (a pre-existing catalog gap, not something this split introduced), which is why its
+    // disclosure is found by its English label below.
     expect(titles).not.toContain('Agent Orchestration')
 
     await selectSection(orcaPage, '智能体编排')

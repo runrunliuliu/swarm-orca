@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/store', () => ({
   useAppStore: Object.assign(
     (selector: (state: unknown) => unknown) =>
-      selector({ settings: mocks.settings, openModal: mocks.openModal }),
+      selector({ settings: mocks.settings, openModal: mocks.openModal, settingsSearchQuery: '' }),
     { getState: () => ({ settings: mocks.settings, settingsSearchQuery: '' }) }
   )
 }))

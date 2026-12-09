@@ -1,6 +1,4 @@
-import { useAppStore } from '../../store'
 import { SearchableSetting } from './SearchableSetting'
-import { matchesSettingsSearch } from './settings-search'
 import { getPeerSwarmPaneSearchEntries } from './peer-swarm-search'
 import { PeerSwarmSetting } from './PeerSwarmSetting'
 import type { GlobalSettings } from '../../../../shared/global-settings-types'
@@ -18,11 +16,7 @@ type PeerSwarmPaneProps = {
  * a new trial (started from New Workspace → Peer Swarm).
  */
 export function PeerSwarmPane({ settings, updateSettings }: PeerSwarmPaneProps): React.JSX.Element {
-  const searchQuery = useAppStore((state) => state.settingsSearchQuery)
   const searchEntries = getPeerSwarmPaneSearchEntries()
-  if (!matchesSettingsSearch(searchQuery, searchEntries)) {
-    return <div />
-  }
 
   return (
     <SearchableSetting

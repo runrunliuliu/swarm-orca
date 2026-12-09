@@ -1,6 +1,4 @@
-import { useAppStore } from '../../store'
 import { SearchableSetting } from './SearchableSetting'
-import { matchesSettingsSearch } from './settings-search'
 import { getSwarmCoordinatorPaneSearchEntries } from './swarm-coordinator-search'
 import { SwarmLaunchTermsSetting } from './SwarmLaunchTermsSetting'
 import type { GlobalSettings } from '../../../../shared/global-settings-types'
@@ -21,11 +19,7 @@ export function SwarmCoordinatorPane({
   settings,
   updateSettings
 }: SwarmCoordinatorPaneProps): React.JSX.Element {
-  const searchQuery = useAppStore((state) => state.settingsSearchQuery)
   const searchEntries = getSwarmCoordinatorPaneSearchEntries()
-  if (!matchesSettingsSearch(searchQuery, searchEntries)) {
-    return <div />
-  }
 
   return (
     <SearchableSetting

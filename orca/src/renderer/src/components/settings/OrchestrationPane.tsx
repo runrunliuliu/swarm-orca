@@ -13,7 +13,6 @@ import {
 } from '@/hooks/useInstalledAgentSkills'
 import { useActiveProjectSkillRuntime } from '@/hooks/useActiveProjectSkillRuntime'
 import { SearchableSetting } from './SearchableSetting'
-import { matchesSettingsSearch } from './settings-search'
 import { useAppStore } from '../../store'
 import { getOrchestrationPaneSearchEntries } from './orchestration-search'
 import { AgentSkillSetupPanel } from './AgentSkillSetupPanel'
@@ -52,12 +51,10 @@ export function OrchestrationPane({
   settings,
   updateSettings
 }: OrchestrationPaneProps): React.JSX.Element {
-  const searchQuery = useAppStore((s) => s.settingsSearchQuery)
   const showNestedWorkerDepth = !isPairedWebClientWindow()
   const searchEntries = getOrchestrationPaneSearchEntries({
     includeNestedWorkerDepth: showNestedWorkerDepth
   })
-  const showOrchestration = matchesSettingsSearch(searchQuery, searchEntries)
   const [skillPromptOpen, setSkillPromptOpen] = useState(false)
   const activeSkillRuntime = useActiveProjectSkillRuntime()
   const orchestrationInstallCommand = !activeSkillRuntime.installDisabledReason
@@ -85,9 +82,10 @@ export function OrchestrationPane({
     sourceKinds: GLOBAL_AGENT_SKILL_SOURCE_KINDS
   })
 
-  if (!showOrchestration) {
-    return <div />
-  }
+  // Why no pane-level search gate: the section already matches on its title, description and these
+  // entries, and each row gates itself through SearchableSetting. A second gate here could only hide
+  // a body whose section did match (for example a hit on the section description alone), which is the
+  // empty page this pane used to render.
 
   return (
     <SearchableSetting

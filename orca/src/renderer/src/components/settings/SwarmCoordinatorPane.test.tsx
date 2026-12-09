@@ -192,6 +192,17 @@ describe('SwarmCoordinatorPane', () => {
     )
   })
 
+  it('renders the form when the query only matches the section description', async () => {
+    // Why: the sidebar and the section header match on the nav description too (“supervised Swarm”
+    // is not an entry keyword). A pane-level gate on the entries alone used to leave that hit with a
+    // rendered header and an empty card.
+    useAppStore.setState({ settingsSearchQuery: 'supervised' })
+
+    const rendered = await renderPane()
+
+    expect(rendered.querySelector('input[aria-label="Attempts per Task"]')).not.toBeNull()
+  })
+
   it('finds the launch terms through settings search', () => {
     expect(matchesSettingsSearch('launch terms', getSwarmCoordinatorPaneSearchEntries())).toBe(true)
     expect(matchesSettingsSearch('swarm coordinator', getSwarmCoordinatorPaneSearchEntries())).toBe(

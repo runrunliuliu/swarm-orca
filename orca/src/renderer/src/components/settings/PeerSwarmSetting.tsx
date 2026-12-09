@@ -18,8 +18,7 @@ import {
 import { draftFromLegacyLaunchProfile } from '@/lib/peer-compose-legacy-import'
 import type { PeerComposeGap, PeerComposeOptionsResult } from '../../../../shared/peer-compose'
 import { parsePeerLaunchProfile } from '../../../../shared/peer-trial-launch-profile'
-import { matchesSettingsSearch } from './settings-search'
-import { getPeerSwarmPaneSearchEntries } from './peer-swarm-search'
+import { matchesPeerLegacyImportSearch } from './peer-swarm-search'
 
 /**
  * Settings → Peer Swarm (issue #168 design §6 screen C, split out as its own entry in issue #209).
@@ -61,19 +60,17 @@ export function PeerSwarmSetting({
   const [importMessage, setImportMessage] = useState<string | null>(null)
   const [importGaps, setImportGaps] = useState<PeerComposeGap[]>([])
   const [importNotes, setImportNotes] = useState<string[]>([])
-  // Why read the query once at mount: the section is only mounted once it matched, and a search hit
-  // for the old document should land on the document rather than on a closed disclosure. An empty
-  // query matches everything, so it must be excluded explicitly.
-  const [legacyOpen, setLegacyOpen] = useState(() => {
-    const query = useAppStore.getState().settingsSearchQuery
-    return (
-      query.trim().length > 0 &&
-      matchesSettingsSearch(
-        query,
-        getPeerSwarmPaneSearchEntries().filter((entry) => entry.id === 'peer-launch-profile')
-      )
-    )
-  })
+  // Why an effect on the live query instead of a mount-time snapshot: this section stays mounted
+  // while the user types, so a snapshot would miss the hit that lands on the document and leave the
+  // only matching row inside a closed disclosure. It only ever opens: a query change never closes a
+  // disclosure the user opened by hand.
+  const searchQuery = useAppStore((state) => state.settingsSearchQuery)
+  const [legacyOpen, setLegacyOpen] = useState(false)
+  useEffect(() => {
+    if (matchesPeerLegacyImportSearch(searchQuery)) {
+      setLegacyOpen(true)
+    }
+  }, [searchQuery])
 
   // A generation guard, because "check again" can race a slow first answer: a stale host summary
   // must not replace a newer one the user just asked for.

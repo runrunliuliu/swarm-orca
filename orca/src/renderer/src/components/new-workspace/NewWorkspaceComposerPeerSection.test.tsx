@@ -244,6 +244,10 @@ describe('composer Peer mode: create screen', () => {
     container = render(peerState())
     const settingsButton = container.querySelector<HTMLButtonElement>('[data-peer-swarm-settings]')
     expect(settingsButton?.textContent).toBe('Peer Swarm settings')
+    const before = useAppStore.getState()
+    // Why the page, not only the target: the composer is a modal, and a latched target with Settings
+    // still closed is a button that does nothing and then ambushes the next Settings open.
+    useAppStore.setState({ activeView: 'terminal' })
 
     await act(async () => {
       settingsButton?.click()
@@ -253,7 +257,14 @@ describe('composer Peer mode: create screen', () => {
       pane: 'peer-swarm',
       repoId: null
     })
+    expect(useAppStore.getState().activeView).toBe('settings')
+    expect(useAppStore.getState().activeModal).toBe('none')
     useAppStore.getState().clearSettingsTarget()
+    useAppStore.setState({
+      activeView: before.activeView,
+      previousViewBeforeSettings: before.previousViewBeforeSettings,
+      activeModal: before.activeModal
+    })
   })
 
   it('names a host that cannot compose instead of showing an empty form', () => {
