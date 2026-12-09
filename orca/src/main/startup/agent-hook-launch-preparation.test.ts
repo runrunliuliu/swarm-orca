@@ -85,4 +85,20 @@ describe('managed hooks before a local launch', () => {
 
     await expect(prepareManagedAgentHooksForLaunch(REQUEST)).resolves.toBeUndefined()
   })
+
+  it('abandons a preparation that overruns its deadline instead of holding the launch', async () => {
+    vi.useFakeTimers()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mocks.ensure.mockReturnValue(new Promise(() => {}))
+
+    try {
+      const launched = prepareManagedAgentHooksForLaunch(REQUEST)
+      await vi.advanceTimersByTimeAsync(15_001)
+      await expect(launched).resolves.toBeUndefined()
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('exceeded 15000ms'))
+    } finally {
+      vi.useRealTimers()
+      warn.mockRestore()
+    }
+  })
 })
