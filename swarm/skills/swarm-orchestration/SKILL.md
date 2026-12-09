@@ -99,7 +99,9 @@ Read [configuration](../../configuration.md) and obtain task-approved, explicit 
 - a positive `max_workers`: maximum concurrent Workers excluding the Coordinator, including
   reviewers, integrators and nested/remote Workers; it is not a cumulative-start limit. Never
   default it: an entry that picks the launch shape reports the gap until the user states the number;
-- Coordinator model/runtime configuration and applicable Worker profiles, with reviewed paths/hashes;
+- Coordinator model/runtime configuration and applicable Worker profiles, with reviewed paths/hashes
+  (when `SWARM_WORKER_PROFILES` is unset, it defaults to this repository / control plane's
+  `swarm/worker-model-profiles.json`);
 - evidence/archive and ledger directories, and a supported usage/session-binding method;
 - target repository instructions and domain role skills, including hidden skill directories.
 - for every Worker brief, the handoff fields of §4 (working directory, archive directory,
@@ -147,7 +149,10 @@ copy identity variables or direct Workers from an outer Operator terminal.
 
 Recommend parallel work with distinct ownership, dependencies, planned peak and estimated cumulative
 starts. The Coordinator decides actual waves and eligible models within the approved cap/policy.
-Use [Worker planning](../../coordinator-worker-plan.md); verify requested/effective settings.
+Use [Worker planning](../../coordinator-worker-plan.md) (`coordinator_launch.py worker-plan`) with
+the active `SWARM_WORKER_PROFILES` (defaulting to this repository / control plane's
+`swarm/worker-model-profiles.json` when unset) and its raw-byte SHA256; do not bypass `worker-plan`
+with bare `orca orchestration worker-start --agent ...`. Verify requested/effective settings.
 Reserve slots for live, starting and unresolved Workers; absence of output is not exit.
 Implementation requires independent review, single-writer integration and post-merge tests.
 
@@ -406,5 +411,6 @@ Report peak vs cap, cumulative attempts, elapsed time, per-role usage, gaps and 
 
 For repository integration and cleanup read
 [worktree delivery](../worktree-delivery/SKILL.md). For test design or live acceptance read
-[reliability](../../docs/testing/reliability.md). Deterministic tests, native integration and real
+[reliability](../../docs/testing/reliability.md) and
+[test-discipline](../test-discipline/SKILL.md). Deterministic tests, native integration and real
 Agent acceptance are distinct; running a diagnostic Swarm is not a native-event PASS.

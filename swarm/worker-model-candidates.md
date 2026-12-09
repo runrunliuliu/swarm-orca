@@ -1,15 +1,16 @@
 # Worker model candidates
 
-This public copy does not ship private provider/model policy. Define approved
-workers in `worker-model-profiles.json` or in a private configuration file before
-launching real agents.
+This public copy does not ship private provider/model policy. When `SWARM_WORKER_PROFILES`
+is unset, worker planning defaults to the bundled `worker-model-profiles.json` in this
+repository (currently pinned to `pi` + `deepseek/deepseek-flash`); deployments with private
+policy override it via `SWARM_WORKER_PROFILES`.
 
-Example shape:
+Default bundled entry & other supported shapes:
 
 | Agent | Model | Effort | Backend | Status |
 | --- | --- | --- | --- | --- |
+| `pi` | `deepseek/deepseek-flash` | `null` | `null` | default bundled entry; Pi takes one provider-qualified selector and rejects effort/backend |
 | `example-agent` | `example-model` | `high` | `standard` | placeholder only; not deployable |
-| `pi` | `example-provider/example-model` | `null` | `null` | placeholder only; Pi takes one provider-qualified selector and rejects effort/backend |
 | `codex-ark` | `codex-ark/example-ark-model` | `null` | `null` | placeholder only; the wrapper config owns the model, so the plan passes `--agent codex-ark` only |
 
 The fixed `agent`/`effort`/`backend_variant` values above are illustrative. A `pi`

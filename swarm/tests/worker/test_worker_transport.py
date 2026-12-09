@@ -47,40 +47,70 @@ class TransportTableTests(unittest.TestCase):
 
 class TransportInPlansTests(unittest.TestCase):
     def setUp(self):
-        # These assertions describe the bundled fixture, so a private Operator override in the
-        # caller's environment must not change which file the plan pins.
+        # These assertions control the active policy explicitly, so a private Operator override
+        # in the caller's environment must not change which file the plan pins.
         self.addCleanup(offline_env.cleared().stop)
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.multi_profiles = Path(self.temp.name).resolve() / "multi-profiles.json"
+        self.multi_profiles.write_text(json.dumps({
+            "schema_version": 1,
+            "scope": "swarm_worker_only",
+            "profiles": {
+                "gpt-5.6-sol": {
+                    "agent": "trae", "effort": "high",
+                    "backend_variant": "max", "blocked_reason": None},
+                "example-pi-model": {
+                    "agent": "pi", "effort": None,
+                    "backend_variant": None, "blocked_reason": None},
+                "codex-ark/example-ark-model": {
+                    "agent": "codex-ark", "effort": None,
+                    "backend_variant": None, "blocked_reason": None},
+            },
+        }))
 
-    def request(self, model="gpt-5.6-sol"):
+    def request(self, model="deepseek/deepseek-flash", profiles_path=None):
+        target = PROFILES if profiles_path is None else profiles_path
         return {"schema_version": 2, "cli": "/verified/orca-server-cli",
                 "run": "run_test", "task": "task_test", "model": model,
-                "profiles_sha256": file_ref(PROFILES)["sha256"],
+                "profiles_sha256": file_ref(target)["sha256"],
                 "placement": {"kind": "existing", "worktree": "id:repo::/workspace"}}
 
+    def test_bundled_profile_records_pi_tui_only_transport(self):
+        _, profile = resolve("deepseek/deepseek-flash", file_ref(PROFILES)["sha256"])
+        self.assertEqual(profile["launch_transport"], "tui-only")
+        plan = build_plan(self.request())
+        self.assertEqual(plan["launch_transport"], "tui")
+        self.assertEqual(plan["resolved_profile"]["launch_transport"], "tui-only")
+        self.assertFalse(plan["effectsApplied"])
+
     def test_resolved_profile_records_the_declared_transport(self):
-        for model, expected in (("gpt-5.6-sol", "both"), ("example-pi-model", "tui-only"),
-                                ("codex-ark/example-ark-model", "tui-only")):
-            with self.subTest(model=model):
-                _, profile = resolve(model, file_ref(PROFILES)["sha256"])
-                self.assertEqual(profile["launch_transport"], expected)
+        with patch("coordinator_worker_profiles.PROFILES", self.multi_profiles):
+            for model, expected in (("gpt-5.6-sol", "both"), ("example-pi-model", "tui-only"),
+                                    ("codex-ark/example-ark-model", "tui-only")):
+                with self.subTest(model=model):
+                    _, profile = resolve(model, file_ref(self.multi_profiles)["sha256"])
+                    self.assertEqual(profile["launch_transport"], expected)
 
     def test_worker_plan_declares_tui_and_the_agent_shape(self):
-        for model, expected in (("gpt-5.6-sol", "both"),
-                                ("codex-ark/example-ark-model", "tui-only")):
-            with self.subTest(model=model):
-                plan = build_plan(self.request(model))
-                # worker-start launches a runtime-managed TUI agent; there is no exec shape here.
-                self.assertEqual(plan["launch_transport"], "tui")
-                self.assertEqual(plan["resolved_profile"]["launch_transport"], expected)
-                self.assertFalse(plan["effectsApplied"])
+        with patch("coordinator_worker_profiles.PROFILES", self.multi_profiles):
+            for model, expected in (("gpt-5.6-sol", "both"),
+                                    ("codex-ark/example-ark-model", "tui-only")):
+                with self.subTest(model=model):
+                    plan = build_plan(self.request(model, self.multi_profiles))
+                    # worker-start launches a runtime-managed TUI agent; there is no exec shape here.
+                    self.assertEqual(plan["launch_transport"], "tui")
+                    self.assertEqual(plan["resolved_profile"]["launch_transport"], expected)
+                    self.assertFalse(plan["effectsApplied"])
 
     def test_agent_without_a_tui_shape_fails_before_a_plan_exists(self):
         # The fail-closed path: if a future reviewed agent only ships an exec launch, this plan
         # path must refuse it rather than emit a TUI launch that the vendor cannot honor.
-        with patch.dict(AGENT_TRANSPORT, {"trae": "exec-only"}):
+        with patch("coordinator_worker_profiles.PROFILES", self.multi_profiles), \
+                patch.dict(AGENT_TRANSPORT, {"trae": "exec-only"}):
             with self.assertRaisesRegex(
                     ValueError, "agent_transport_unsupported:trae:tui:exec-only"):
-                build_plan(self.request())
+                build_plan(self.request("gpt-5.6-sol", self.multi_profiles))
 
     def test_capture_refuses_a_plan_that_did_not_declare_exec(self):
         # A TUI plan carries argv for the native launch, not for the capture adapter.

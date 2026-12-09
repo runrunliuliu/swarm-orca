@@ -581,6 +581,10 @@ def main(argv=None):
                  len(result["project"]["roleSkills"])))
         if result["plan"]:
             print("plan: %s" % " ".join(result["plan"]["argv"]))
+            worker_profiles = result["config"]["required"].get("worker-model-profiles.json")
+            if worker_profiles and worker_profiles.get("path"):
+                print("worker_profiles: SWARM_WORKER_PROFILES=%s sha256=%s"
+                      % (worker_profiles["path"], worker_profiles.get("sha256")))
             print("max_workers: %s" % result["plan"]["maxWorkers"])
         for reason in result["blocking"]:
             print("blocked: %s" % reason)

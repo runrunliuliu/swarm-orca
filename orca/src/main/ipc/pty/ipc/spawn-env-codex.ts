@@ -145,7 +145,8 @@ export async function assemblePtyIpcSpawnCodexEnv(ctx: PtyIpcSpawnState): Promis
         networkProxySettings: ptySettings,
         routeBrowserOpensToClient: ctx.deps.runtime?.shouldRelayTerminalBrowserOpens?.(),
         deferGitConfigGuardToDaemon:
-          ctx.provider.supportsGitCredentialGuardHost?.(ctx.effectiveSessionId) === true
+          ctx.provider.supportsGitCredentialGuardHost?.(ctx.effectiveSessionId) === true,
+        cwd: ctx.cwd
       })
       stampWslOrchestrationCompatibilityHost(
         ctx.env,

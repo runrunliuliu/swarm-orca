@@ -49,6 +49,14 @@ Avoid type assertions except `as const`. Unavoidable casts need a line-specific 
 - **Design system**: `pnpm run lint:design-system` for the full renderer report (not a gate); the changed-lines gate above is what CI enforces
 - **Real Claude CLI**: when you change Claude structured-session code (`src/main/claude/claude-structured-*`), run `ORCA_REAL_CLAUDE_CLI_TEST=1 pnpm test src/main/claude/claude-structured-real-cli.test.ts src/main/claude/claude-structured-real-cli-fold.test.ts`; it uses your real Claude login
 
+## Writing High-Signal Tests
+
+Follow [`../swarm/skills/test-discipline/SKILL.md`](../swarm/skills/test-discipline/SKILL.md) whenever adding new test files or reviewing test-heavy diffs:
+
+- **No unit tests for static declarations or glue**: do not test `Record<K, V>` lookup additions, i18n/search copy strings, tab order, or pass-through IPC/preload forwarders — use checked types (`satisfies Record<Id, ...>`) instead.
+- **Test each invariant once**: do not re-assert the same failure, pricing, or fallback rule across DB, provider, store, and React pane tests.
+- **Parameterize parallel implementations**: share one `describe.each` contract suite and small `overrides`-based factories across sibling providers/panes rather than mirroring whole `.test.tsx` files.
+
 # Writing Pull Requests
 
 Fill in [`.github/pull_request_template.md`](./.github/pull_request_template.md), written for a reviewer who has never seen this code:
