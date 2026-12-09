@@ -48,7 +48,8 @@ const codexLocation = {
   longContextInputTokens: 0,
   longContextCachedInputTokens: 0,
   longContextOutputTokens: 0,
-  estimatedCostUsd: 1
+  estimatedCostUsd: 1,
+  unpricedEventCount: 0
 }
 const codex: CodexUsageSession = {
   sessionId: 'session',
@@ -77,6 +78,7 @@ const codex: CodexUsageSession = {
 const opencode: OpenCodeUsageSession = {
   ...codex,
   estimatedCostUsd: 2,
+  unpricedEventCount: 0,
   locationBreakdown: [codexLocation, { ...codexLocation, worktreeId: null }],
   modelBreakdown: [],
   locationModelBreakdown: []

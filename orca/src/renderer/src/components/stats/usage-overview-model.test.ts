@@ -749,7 +749,8 @@ describe('usage overview completeness', () => {
     // The scanning source has no measurement this pass, so it cannot be added to the total...
     expect(overview.totalTokens).toBe(3_200)
     // ...which the pane therefore has to be able to label as partial.
-    expect(overview.incompleteProviderIds).toEqual(['pi'])
+    expect(overview.incompleteProviderIds).toContain('pi')
+    expect(overview.incompleteProviderIds).not.toContain('codex')
     // A source the catalog does not list has no row to explain its tokens: no row, no contribution.
     expect(buildUsageOverview(input, ['codex']).totalTokens).toBe(3_200)
     expect(buildUsageOverview(input, ['pi']).totalTokens).toBeNull()
@@ -760,7 +761,7 @@ describe('usage overview completeness', () => {
       ...emptyOverviewInput(),
       muse: { readError: 'read failure', scanState: null, summary: null, daily: [] }
     })
-    expect(overview.incompleteProviderIds).toEqual(['muse'])
+    expect(overview.incompleteProviderIds).toContain('muse')
   })
 
   it('takes the displayed window, not all history, as the heatmap peak', () => {

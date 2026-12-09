@@ -298,6 +298,11 @@ export async function parsePiUsageFile(
     currentModel: options.resume?.currentModel ?? null
   }
   const startOffset = options.resume?.parsedBytes ?? 0
+  // A resumed file keeps its cached prefix, so a record id the prefix already owns must not be
+  // aggregated again when the same record is appended a second time (a copied or replayed turn).
+  // `claimTurnKey` ignores same-path ownership, which is what lets a re-parsed file keep its own
+  // records — that is exactly why the duplicate has to be dropped here.
+  const prefixTurnKeys = new Set(options.resume?.previous.ownedTurnKeys ?? [])
   const turns: PiUsageAttributedTurn[] = []
   const ownedTurnKeys = new Set<string>()
   let hasDeferredClaims = false
@@ -315,6 +320,9 @@ export async function parsePiUsageFile(
     const turn = parsePiUsageTurn(line, context)
     parsedBytes = endOffset
     if (!turn) {
+      continue
+    }
+    if (prefixTurnKeys.has(turn.turnKey)) {
       continue
     }
     if (options.claimTurnKey && !options.claimTurnKey(turn.turnKey)) {
@@ -436,8 +444,10 @@ export async function scanPiUsageFiles(
       // report it, exactly like a parse failure below. Skipping it silently made the totals fall
       // with `lastScanError` left `null`.
       const retained = previousByPath.get(ref.path)
-      if (retained && !isMissingPathError(error)) {
+      if (!isMissingPathError(error)) {
         options.onFileError?.(ref.path, error)
+      }
+      if (retained && !isMissingPathError(error)) {
         unreadableByPath.set(ref.path, retained)
       }
     }
@@ -468,7 +478,9 @@ export async function scanPiUsageFiles(
     // records. `resolvePiResume` re-hashes the recorded head and boundary windows (and the
     // physical file id) and fails closed onto a full reparse.
     if (!mustReclaimDeferred && grewInPlace) {
-      const state = await resolvePiResume(path, previous)
+      // A read failure while proving the prefix means "cannot resume", never "cannot scan": the
+      // file is re-read instead, and a file that stays unreadable is reported by the parse below.
+      const state = await resolvePiResume(path, previous).catch(() => null)
       if (state) {
         resumeByPath.set(path, {
           parsedBytes: state.parsedBytes,

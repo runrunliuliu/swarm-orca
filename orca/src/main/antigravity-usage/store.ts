@@ -102,9 +102,13 @@ export function normalizeAntigravityUsageState(
       ...database,
       workspaceUris: database.workspaceUris ?? [],
       lastGenerationIndex: database.lastGenerationIndex ?? -1,
-      // Kept absent on purpose when the cache predates the WAL fix: the provider reads a missing
-      // pages-file size as "re-parse from row 0 once" instead of trusting an old `size`.
-      databaseSize: database.databaseSize,
+      // The schema bump is what turns a cache written by the row-resume era into a full re-read;
+      // these four fields are the change signature", and a cache that predates them cannot be
+      // compared at all, so it is read once instead of trusted.
+      databaseSize: database.databaseSize ?? -1,
+      databaseMtimeMs: database.databaseMtimeMs ?? -1,
+      walSize: database.walSize ?? -1,
+      walMtimeMs: database.walMtimeMs ?? -1,
       generations: database.generations ?? []
     })),
     sessions: state.sessions ?? [],

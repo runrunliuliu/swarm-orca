@@ -9,6 +9,11 @@
  * the head and boundary windows plus the physical file id decide, not mtime and size.
  * `pi-usage-provider.ts` keeps the `mtimeMs`/`size` pair only as the cheap "nothing
  * changed at all" reuse test, which never reads the file.
+ *
+ * The proof is deliberately **bounded**: an edit confined to the bytes between the two
+ * windows is not detectable, and neither is a replacement of the path between this check
+ * and the read that follows it. That is the same tradeoff the Codex scanner reviewed and
+ * accepted — a full-prefix digest would defeat the point of resuming at all.
  */
 import {
   isResumablePrefixLength,

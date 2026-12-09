@@ -83,17 +83,15 @@ export function buildUsageOverview(
   // enabled, failed, still waiting) never enter a sum and never become 0.
   const included = providers.filter((provider) => provider.totalTokens !== null)
   // Sources that contributed nothing to this total because they are still measuring or could not
-  // be read. A failed read has no scan state at all, so `enabled` cannot be required for it; the
-  // pane needs this list to say why the total is partial, which `hasAnyData` alone only covers
-  // for the sources that answered.
+  // be read. `enabled` cannot be required for two of them: a failed read carries no scan state at
+  // all, and a source whose snapshot read has not finished is `loading`. A source that has not
+  // answered at all only matters once something else has, otherwise there is no total to mislabel.
   const incompleteProviderIds = providers
     .filter(
       (provider) =>
         provider.status === 'failed' ||
-        (provider.enabled &&
-          (provider.status === 'loading' ||
-            provider.status === 'scanning' ||
-            provider.status === 'waiting'))
+        (provider.enabled && (provider.status === 'scanning' || provider.status === 'waiting')) ||
+        (provider.status === 'loading' && included.length > 0)
     )
     .map((provider) => provider.id)
   const daily = buildDailyOverview(

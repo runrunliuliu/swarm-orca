@@ -43,13 +43,13 @@ export function buildOpenCodeUsageSummary(
     totalTokens += row.totalTokens
     events += row.eventCount
     estimatedCostUsd = addCost(estimatedCostUsd, row.estimatedCostUsd)
-    if (row.totalTokens > 0) {
-      // A row the CLI recorded without a price leaves the amount covering only the priced part.
-      if (row.estimatedCostUsd === null) {
-        unpricedRows += 1
-      } else {
-        pricedRows += 1
-      }
+    // A row can hold both priced and unpriced events (they fold into one bucket when the day,
+    // model and project match), so the cost alone cannot tell whether the amount is complete.
+    if (row.unpricedEventCount > 0) {
+      unpricedRows += 1
+    }
+    if (row.estimatedCostUsd !== null) {
+      pricedRows += 1
     }
     byModel.set(
       row.model ?? 'Unknown model',

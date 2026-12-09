@@ -103,25 +103,30 @@ export async function listAntigravityConversationDatabases(
 export type AntigravityConversationFileInfo = {
   path: string
   /**
-   * Change signature: database bytes plus the write-ahead log. An append while the CLI is
-   * running only grows `-wal`, so this is the number that says "there is something new";
-   * `size - databaseSize` is the log's contribution.
-   */
-  size: number
-  /** Newest mtime of the database and its `-wal`; same reason as `size`. */
-  mtimeMs: number
-  /**
-   * The database file alone. Recorded so a consumer can tell the WAL's contribution from the
-   * pages file; the provider no longer resumes from it (see `planDatabase`).
+   * The change signature, kept as four numbers instead of a sum and a maximum: adding sizes
+   * loses "which file moved", and one mtime hides a same-size `-wal` update whose clock is at
+   * or below the pages file's. A conversation is reused only when all four still match.
+   *
+   * The WAL is in the signature because an append while the CLI runs only grows `-wal`; the
+   * pages file's own mtime and size do not move until the next checkpoint.
    */
   databaseSize: number
+  databaseMtimeMs: number
+  walSize: number
+  walMtimeMs: number
 }
 
 const statOrNull = async (path: string): Promise<{ size: number; mtimeMs: number } | null> => {
   try {
     return await stat(path)
-  } catch {
-    return null
+  } catch (error) {
+    // A missing `-wal` is the normal checkpointed state; any other failure means this
+    // conversation's bytes could not be inspected, and calling that "no WAL" would let an
+    // unreadable file look unchanged.
+    if (isMissingPathError(error)) {
+      return null
+    }
+    throw error
   }
 }
 
@@ -134,16 +139,16 @@ export async function getConversationDatabaseInfo(
   dbPath: string
 ): Promise<AntigravityConversationFileInfo> {
   // A missing database still throws here, exactly as it did before: the provider's per-file
-  // guard treats that as "skip this conversation this round".
+  // guard treats that as "keep the cached projection and say so".
   const database = await stat(dbPath)
   const wal = await statOrNull(`${dbPath}-wal`)
   return {
     path: dbPath,
-    size: database.size + (wal?.size ?? 0),
-    mtimeMs: Math.max(database.mtimeMs, wal?.mtimeMs ?? 0),
-    databaseSize: database.size
+    databaseSize: database.size,
+    databaseMtimeMs: database.mtimeMs,
+    walSize: wal?.size ?? 0,
+    walMtimeMs: wal?.mtimeMs ?? 0
   }
-
 }
 
 /** One counted model call. `index` is the `gen_metadata.idx`, the row's own identity. */

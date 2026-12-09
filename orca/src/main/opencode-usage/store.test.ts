@@ -87,6 +87,7 @@ function makeSession(overrides: Partial<OpenCodeUsageSession> = {}): OpenCodeUsa
     totalReasoningOutputTokens: 100,
     totalTokens: 1350,
     estimatedCostUsd: 0.05,
+    unpricedEventCount: 0,
     locationBreakdown: [
       {
         locationKey: worktreeId ? `worktree:${worktreeId}` : 'cwd:/outside/repo',
@@ -99,7 +100,8 @@ function makeSession(overrides: Partial<OpenCodeUsageSession> = {}): OpenCodeUsa
         outputTokens: 250,
         reasoningOutputTokens: 100,
         totalTokens: 1350,
-        estimatedCostUsd: 0.05
+        estimatedCostUsd: 0.05,
+        unpricedEventCount: 0
       }
     ],
     modelBreakdown: [
@@ -112,7 +114,8 @@ function makeSession(overrides: Partial<OpenCodeUsageSession> = {}): OpenCodeUsa
         outputTokens: 250,
         reasoningOutputTokens: 100,
         totalTokens: 1350,
-        estimatedCostUsd: 0.05
+        estimatedCostUsd: 0.05,
+        unpricedEventCount: 0
       }
     ],
     locationModelBreakdown: [
@@ -128,7 +131,8 @@ function makeSession(overrides: Partial<OpenCodeUsageSession> = {}): OpenCodeUsa
         outputTokens: 250,
         reasoningOutputTokens: 100,
         totalTokens: 1350,
-        estimatedCostUsd: 0.05
+        estimatedCostUsd: 0.05,
+        unpricedEventCount: 0
       }
     ],
     ...overrides
@@ -153,6 +157,7 @@ function makeDaily(
     reasoningOutputTokens: 100,
     totalTokens: 1350,
     estimatedCostUsd: 0.05,
+    unpricedEventCount: 0,
     ...overrides
   }
 }
@@ -237,7 +242,8 @@ describe('OpenCodeUsageStore', () => {
               outputTokens: 500,
               reasoningOutputTokens: 0,
               totalTokens: 2000,
-              estimatedCostUsd: null
+              estimatedCostUsd: null,
+              unpricedEventCount: 1
             }
           ]
         })

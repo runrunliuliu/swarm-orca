@@ -46,7 +46,10 @@ function normalizeDailyAggregateCost(
 ): OpenCodeUsageDailyAggregate {
   return {
     ...entry,
-    estimatedCostUsd: entry.estimatedCostUsd ?? null
+    estimatedCostUsd: entry.estimatedCostUsd ?? null,
+    // A cache written before the counter existed cannot say which events were unpriced, so it
+    // reports none rather than inventing a partial amount.
+    unpricedEventCount: entry.unpricedEventCount ?? 0
   }
 }
 
@@ -56,17 +59,21 @@ function normalizeSessionCost(
   return {
     ...session,
     estimatedCostUsd: session.estimatedCostUsd ?? null,
+    unpricedEventCount: session.unpricedEventCount ?? 0,
     locationBreakdown: (session.locationBreakdown ?? []).map((entry) => ({
       ...entry,
-      estimatedCostUsd: entry.estimatedCostUsd ?? null
+      estimatedCostUsd: entry.estimatedCostUsd ?? null,
+      unpricedEventCount: entry.unpricedEventCount ?? 0
     })),
     modelBreakdown: (session.modelBreakdown ?? []).map((entry) => ({
       ...entry,
-      estimatedCostUsd: entry.estimatedCostUsd ?? null
+      estimatedCostUsd: entry.estimatedCostUsd ?? null,
+      unpricedEventCount: entry.unpricedEventCount ?? 0
     })),
     locationModelBreakdown: (session.locationModelBreakdown ?? []).map((entry) => ({
       ...entry,
-      estimatedCostUsd: entry.estimatedCostUsd ?? null
+      estimatedCostUsd: entry.estimatedCostUsd ?? null,
+      unpricedEventCount: entry.unpricedEventCount ?? 0
     }))
   }
 }

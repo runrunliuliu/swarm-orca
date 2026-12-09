@@ -73,7 +73,7 @@ import {
   type AntigravityGeneration
 } from './antigravity-conversation-db'
 
-export const ANTIGRAVITY_USAGE_SCHEMA_VERSION = 1
+export const ANTIGRAVITY_USAGE_SCHEMA_VERSION = 2
 
 const YIELD_EVERY_DATABASES = 2
 
@@ -138,16 +138,14 @@ export const antigravityUsageAggregation = createUsageEventAggregation<
 export type AntigravityUsagePersistedDatabase = {
   path: string
   conversationId: string
-  /** Newest mtime of the database and its `-wal` (see `getConversationDatabaseInfo`). */
-  mtimeMs: number
-  /** Database bytes plus `-wal` bytes: the change signature, not the pages file's size. */
-  size: number
   /**
-   * The pages file alone, recorded as metadata only. Absent in caches written before the WAL
-   * fix — those `size` values mean the pages file and cannot be compared with the new signature,
-   * so such a cache misses on the signature and is re-read once.
+   * The change signature of the bytes this projection was built from: the pages file and its
+   * `-wal`, both size and mtime. All four must still match for a conversation to be reused.
    */
-  databaseSize?: number
+  databaseSize: number
+  databaseMtimeMs: number
+  walSize: number
+  walMtimeMs: number
   workspaceUris: string[]
   /** Highest `gen_metadata.idx` this projection covers, recorded for diagnostics only. */
   lastGenerationIndex: number
@@ -275,12 +273,17 @@ function planDatabase(
   if (!previous) {
     return { previous, reuse: false }
   }
-  // Why the WAL is in `size`/`mtimeMs`: while the CLI runs, new rows land in `-wal` and the
-  // database file does not move, so a signature that ignored the log made a live conversation
-  // look unchanged (the review's 22.5 MB un-checkpointed WAL).
+  // Why all four numbers: summing sizes loses "which file moved", and one maximum mtime hides a
+  // same-size `-wal` update whose clock sits at or below the pages file's. While the CLI runs,
+  // new rows land in `-wal` and the pages file does not move, so the log has to be compared on
+  // its own (the review's 22.5 MB un-checkpointed WAL).
   return {
     previous,
-    reuse: previous.mtimeMs === info.mtimeMs && previous.size === info.size
+    reuse:
+      previous.databaseSize === info.databaseSize &&
+      previous.databaseMtimeMs === info.databaseMtimeMs &&
+      previous.walSize === info.walSize &&
+      previous.walMtimeMs === info.walMtimeMs
   }
 }
 
@@ -323,9 +326,11 @@ export async function scanAntigravityUsageDatabases(
       // (permissions, I/O, a replaced directory) is a read failure, so the cached projection
       // stays and the store names it, exactly like an unreadable database below.
       const retained = previousByPath.get(dbPath)
-      if (retained && !isMissingPathError(error)) {
+      if (!isMissingPathError(error)) {
         options.onDatabaseUnreadable?.(dbPath)
-        unreadableByPath.set(dbPath, retained)
+        if (retained) {
+          unreadableByPath.set(dbPath, retained)
+        }
       }
     }
   }
@@ -362,9 +367,10 @@ export async function scanAntigravityUsageDatabases(
         ? {
             path: plan.info.path,
             conversationId: parsed.conversationId,
-            mtimeMs: plan.info.mtimeMs,
-            size: plan.info.size,
             databaseSize: plan.info.databaseSize,
+            databaseMtimeMs: plan.info.databaseMtimeMs,
+            walSize: plan.info.walSize,
+            walMtimeMs: plan.info.walMtimeMs,
             workspaceUris: parsed.workspaceUris,
             lastGenerationIndex: parsed.lastGenerationIndex,
             generations: parsed.generations

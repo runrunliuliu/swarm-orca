@@ -507,7 +507,7 @@ describe('antigravity incremental scan and the write-ahead log', () => {
       expect(duringWalSummary.totalTokens).toBe(110 + 220)
       // The persisted signature carries the log: that is what made the scan re-read at all.
       const persisted = duringWal.processedDatabases[0]
-      expect(persisted?.size).toBeGreaterThan(persisted?.databaseSize ?? 0)
+      expect(persisted?.walSize).toBeGreaterThan(0)
 
       // Checkpoint: the same rows move into the database file. They must not be counted twice.
       writer.pragma('wal_checkpoint(TRUNCATE)')
@@ -632,87 +632,39 @@ describe('antigravity incremental scan and the write-ahead log', () => {
 
 describe('antigravity cache migration', () => {
   /**
-   * A cache written before the WAL fix recorded `size` as the *pages file* size and had no
-   * `databaseSize`. Its `size` is therefore not comparable with the new signature (pages + WAL),
-   * so resuming at its `lastGenerationIndex` would keep a prefix read from different bytes. The
-   * rule is "no pages-file size in the cache ⇒ re-read from row 0 once", and this case makes the
-   * difference visible: row 0's tokens changed on disk, and only a full re-parse sees that.
+   * A cache written before the row-level resume was removed can contain a stale generation under a
+   * signature that is still current, so it must not be trusted for even one scan. The schema bump
+   * is what turns it into a full re-read, and the opt-in flag survives that.
    */
-  it('re-parses a cache written before the WAL fix instead of resuming inside it', async () => {
-    const root = makeTempDir()
-    const conversationsDir = join(root, 'conversations')
-    mkdirSync(conversationsDir, { recursive: true })
-    const dbPath = join(conversationsDir, 'conv-legacy.db')
-    const workspaceUris = [`file://${join(root, 'repo-alpha')}`]
-    writeAntigravityConversationDatabase(dbPath, {
-      workspaceUris,
-      generations: [
-        generation(0, { input: 100, output: 10 }),
-        generation(1, { input: 200, output: 20 })
-      ]
-    })
-    const first = await scan(conversationsDir, worktrees(root))
-    const cached = first.processedDatabases[0]
-    expect(cached).toBeDefined()
-
-    // Rewrite both rows with different tokens (a fork/replay), then append a third through the
-    // WAL so the combined signature grows while the pages file stays the same length.
-    writeAntigravityConversationDatabase(dbPath, {
-      workspaceUris,
-      generations: [
-        generation(0, { input: 500, output: 50 }),
-        generation(1, { input: 600, output: 60 })
-      ]
-    })
-    const writer = new Database(dbPath)
-    try {
-      writer.pragma('journal_mode = WAL')
-      writer
-        .prepare('insert into steps (idx, step_type, status, metadata) values (?, 15, 3, ?)')
-        .run(99, buildStepMetadata('2026-02-04T10:00:00.000Z'))
-      const payload = buildGeneratorMetadata({
-        chatModel: {
-          usage: {
-            modelEnum: 1532,
-            inputTokens: 700,
-            outputTokens: 70,
-            cacheReadTokens: 0,
-            cacheWriteTokens: 0,
-            thinkingOutputTokens: 0,
-            responseOutputTokens: 70
-          },
-          responseModel: 'gemini-4-neon'
-        },
-        stepIndices: [99],
-        executionId: 'exec-legacy'
-      })
-      writer
-        .prepare('insert into gen_metadata (idx, data, size) values (?, ?, ?)')
-        .run(2, payload, payload.length)
-
-      // A pre-WAL cache, spelled out field by field: `size` is the pages file (what the old code
-      // recorded) and `databaseSize` is absent, which is exactly the shape the migration handles.
-      const legacy: AntigravityUsagePersistedDatabase[] = [
+  it('drops a cache from the row-resume era instead of trusting it', () => {
+    const normalized = normalizeAntigravityUsageState({
+      schemaVersion: 1,
+      worktreeFingerprint: null,
+      processedDatabases: [
         {
-          path: cached?.path ?? '',
-          conversationId: cached?.conversationId ?? '',
-          mtimeMs: cached?.mtimeMs ?? 0,
-          size: cached?.databaseSize ?? 0,
-          workspaceUris: cached?.workspaceUris ?? [],
-          lastGenerationIndex: cached?.lastGenerationIndex ?? -1,
-          generations: cached?.generations ?? []
+          path: '/conversations/conv-legacy.db',
+          conversationId: 'conv-legacy',
+          databaseSize: 4096,
+          databaseMtimeMs: 1,
+          walSize: 0,
+          walMtimeMs: 0,
+          // The stale row this cache could carry; the schema bump is what discards it.
+          generations: [],
+          workspaceUris: [],
+          lastGenerationIndex: 0
         }
-      ]
+      ],
+      sessions: [],
+      dailyAggregates: [],
+      scanState: {
+        enabled: true,
+        lastScanStartedAt: null,
+        lastScanCompletedAt: null,
+        lastScanError: null
+      }
+    })
 
-      const migrated = await scan(conversationsDir, worktrees(root), legacy)
-      const summary = buildAntigravityUsageSummary(stateFrom(migrated), 'all', 'all')
-      // 500+50 + 600+60 + 700+70 — every row as it is on disk now, none from the stale prefix.
-      expect(summary.totalTokens).toBe(550 + 660 + 770)
-      expect(summary.generations).toBe(3)
-      // ...and the rewritten cache carries what later scans need to resume safely.
-      expect(migrated.processedDatabases[0]?.databaseSize).toBeGreaterThan(0)
-    } finally {
-      writer.close()
-    }
+    expect(normalized.processedDatabases).toEqual([])
+    expect(normalized.scanState.enabled).toBe(true)
   })
 })

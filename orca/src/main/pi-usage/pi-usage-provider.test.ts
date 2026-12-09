@@ -510,6 +510,21 @@ describe('pi usage scan: resumed append', () => {
     expect(copy?.hasDeferredClaims).toBe(true)
   })
 
+  it('does not recount a cached turn that is appended to the log a second time', async () => {
+    const agentDir = writeAgentDir({ [OWNER_PATH]: sessionFile(PREFIX_IDS, 10) })
+    const ownerAbsolute = join(agentDir, 'sessions', OWNER_PATH)
+    const first = await scanPiUsageFiles(WORKTREES, [], { agentDirs: [agentDir] })
+    expect(sessionById(first.sessions, SESSION).eventCount).toBe(PREFIX_IDS.length)
+
+    // A resumed file keeps its cached prefix, so a record id the prefix already owns must not be
+    // aggregated again when the CLI replays it at the end of the log.
+    writeFileSync(ownerAbsolute, sessionFile([...PREFIX_IDS, PREFIX_IDS[0] ?? ''], 10))
+    const second = await scanPiUsageFiles(WORKTREES, first.processedFiles, {
+      agentDirs: [agentDir]
+    })
+    expect(sessionById(second.sessions, SESSION).eventCount).toBe(PREFIX_IDS.length)
+  })
+
   it('re-reads the whole log when a larger file replaced the parsed prefix', async () => {
     const agentDir = writeAgentDir({ [OWNER_PATH]: sessionFile(PREFIX_IDS, 10) })
     const first = await scanPiUsageFiles(WORKTREES, [], { agentDirs: [agentDir] })

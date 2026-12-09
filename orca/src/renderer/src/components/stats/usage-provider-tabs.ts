@@ -93,16 +93,20 @@ export function catalogEntryFor(
 }
 
 /**
- * Catalog order, restricted to the ids this build has panes for. When the catalog is absent the
- * renderer's own id list is used so the overview still renders what it measured, and the pane
- * states that the provider list is unknown.
+ * Catalog order, restricted to the ids this build has panes for. An *absent* catalog means "not
+ * read yet": the renderer's own id list is used so the overview still renders what it measured.
+ * A catalog that arrived and lists nothing is authoritative — it is the main process telling this
+ * build which sources exist — so it is honoured instead of being replaced by a local default.
  */
 export function orderedProviderIds(catalog: UsageProviderCatalog | null): UsageProviderId[] {
+  if (!catalog) {
+    return [...USAGE_PROVIDER_IDS]
+  }
   const ordered: UsageProviderId[] = []
-  for (const entry of catalog?.providers ?? []) {
+  for (const entry of catalog.providers) {
     if (isUsageProviderId(entry.id)) {
       ordered.push(entry.id)
     }
   }
-  return ordered.length > 0 ? ordered : [...USAGE_PROVIDER_IDS]
+  return ordered
 }
