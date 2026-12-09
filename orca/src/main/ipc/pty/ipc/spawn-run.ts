@@ -65,6 +65,19 @@ export async function runPtyIpcSpawn(deps: PtySpawnIpcDeps, args: PtySpawnIpcArg
       releaseAbandonedAgentTeamsLeader(ctx)
       return earlyReserved
     }
+    // Why here, not in execute: everything since pane_env is options assembly, and the hook
+    // preparation below needs a phase of its own.
+    ctx.spawnTiming.mark('options')
+    // Why before execute: the CLI reads its settings file once at startup, so an install landing
+    // after the spawn leaves this whole run hookless and its status stuck at idle (#215).
+    await ctx.deps.options?.prepareManagedHooksForSpawn?.({
+      launchAgent: args.launchAgent,
+      connectionId: args.connectionId,
+      wslDistro: ctx.expectedWslDistro,
+      isAdoptedPane: ctx.preAdoptedStablePane !== null,
+      settings: ctx.deps.getSettings?.() ?? null
+    })
+    ctx.spawnTiming.mark('agent_hooks')
     await executePtyIpcSpawn(ctx)
     return await commitPtyIpcSpawn(ctx)
   } catch (err) {

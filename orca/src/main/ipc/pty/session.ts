@@ -19,6 +19,7 @@ import {
   shouldDropHiddenRendererPtyData
 } from '../pty-hidden-delivery-gate'
 import type { CodexHomePtySpawnedLifecycleArgs, PrepareCodexSessionResume } from './host-env/types'
+import type { SpawnManagedHookRequest } from '../../agent-hooks/spawn-managed-hook-install'
 import { tryGetProviderForPty } from './provider/registry'
 
 export type PtyDataPayload = {
@@ -55,6 +56,8 @@ export type PtyIpcSessionOptions = {
   isRecoveryReloadInFlight?: (webContentsId: number) => boolean
   onCodexHomePtySpawned?: (args: CodexHomePtySpawnedLifecycleArgs) => void
   onPtyExit?: (id: string, exitSequence: number) => void
+  /** Managed-hook install for the launch's own agent, before its CLI reads them (#215). */
+  prepareManagedHooksForSpawn?: (request: SpawnManagedHookRequest) => Promise<void>
   /** The OS appearance, for a 'system' theme; absent on a host with no display. */
   systemPrefersDark?: () => boolean
 }

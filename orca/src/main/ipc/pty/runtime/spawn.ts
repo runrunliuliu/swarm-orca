@@ -99,6 +99,15 @@ export async function spawnPtyFromRuntimeController(
     if (earlyReserved) {
       return toRuntimeSpawnReply(earlyReserved)
     }
+    // Why before execute: the CLI reads its settings file once at startup, so an install landing
+    // after the spawn leaves this whole run hookless and its status stuck at idle (#215).
+    await deps.options?.prepareManagedHooksForSpawn?.({
+      launchAgent: args.launchAgent,
+      connectionId: args.connectionId,
+      wslDistro: ctx.expectedWslDistro,
+      isAdoptedPane: ctx.preAdoptedStablePane !== null,
+      settings: deps.getSettings?.() ?? null
+    })
     await executeRuntimePtySpawn(ctx)
     const committed = await commitRuntimePtySpawn(ctx)
     commitRuntimeSpawnHiddenDelivery(ctx)

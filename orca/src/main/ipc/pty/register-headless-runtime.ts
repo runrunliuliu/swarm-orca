@@ -9,6 +9,7 @@ import type {
 } from './host-env/types'
 import { registerPtyHandlers } from './register-handlers'
 import { hydrateLocalPtyRegistryAtBoot } from '../../memory/hydrate-local-pty-registry'
+import type { SpawnManagedHookRequest } from '../../agent-hooks/spawn-managed-hook-install'
 
 export function registerHeadlessPtyRuntime(
   runtime: OrcaRuntimeService,
@@ -20,6 +21,7 @@ export function registerHeadlessPtyRuntime(
   lifecycle?: {
     onCodexHomePtySpawned?: (args: CodexHomePtySpawnedLifecycleArgs) => void
     onPtyExit?: (id: string, exitSequence: number) => void
+    prepareManagedHooksForSpawn?: (request: SpawnManagedHookRequest) => Promise<void>
   }
 ): Promise<void> {
   registerPtyHandlers(

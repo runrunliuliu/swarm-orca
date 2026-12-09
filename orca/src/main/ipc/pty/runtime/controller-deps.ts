@@ -17,6 +17,7 @@ import type {
 import type { CodexResumeLaunch, PreparedCodexResumeHome } from '../host-env/codex-resume'
 import type { StablePaneOwner } from '../pane/stable-owner'
 import type { AdoptStablePaneArgs, AdoptStablePaneResult } from '../ipc/spawn-types'
+import type { SpawnManagedHookRequest } from '../../../agent-hooks/spawn-managed-hook-install'
 import type { finishPtyShutdown } from '../provider/liveness'
 
 export type PtyRuntimeControllerDeps = {
@@ -78,6 +79,8 @@ export type PtyRuntimeControllerDeps = {
   options?: {
     onCodexHomePtySpawned?: (args: CodexHomePtySpawnedLifecycleArgs) => void
     prepareCodexSessionResume?: PrepareCodexSessionResume
+    /** Managed-hook install for the launch's own agent, before its CLI reads them (#215). */
+    prepareManagedHooksForSpawn?: (request: SpawnManagedHookRequest) => Promise<void>
   }
   trustedTerminalHandleEnv: Set<string>
   retiredRejectedPtyIds: Map<string, NodeJS.Timeout>
