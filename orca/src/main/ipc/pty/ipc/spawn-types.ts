@@ -6,6 +6,7 @@ import type {
 import type { ProjectExecutionRuntimeResolution } from '../../../../shared/project-execution-runtime'
 import type { StartupCommandDelivery } from '../../../../shared/codex-startup-delivery'
 import type { GlobalSettings } from '../../../../shared/global-settings-types'
+import type { SpawnManagedHookRequest } from '../../../agent-hooks/spawn-managed-hook-install'
 import type { TerminalStartupCwdMissingDirFallback } from '../../../../shared/terminal-startup-cwd'
 import type { OrcaRuntimeService } from '../../../runtime/orca-runtime'
 import type { Store } from '../../../persistence'
@@ -88,6 +89,11 @@ export type PtySpawnIpcDeps = {
   options?: {
     prepareCodexSessionResume?: PrepareCodexSessionResume
     onCodexHomePtySpawned?: (args: CodexHomePtySpawnedLifecycleArgs) => void
+    /**
+     * Best-effort managed-hook install for this launch's agent before its CLI reads them (#215).
+     * Injected, not imported: a unit test must never reach a real agent home.
+     */
+    prepareManagedHooksForSpawn?: (request: SpawnManagedHookRequest) => Promise<void>
   }
   getLocalPtyStartupPromise: (connectionId?: string | null) => Promise<void> | undefined
   adoptStablePane: (args: AdoptStablePaneArgs) => Promise<AdoptStablePaneResult | null>

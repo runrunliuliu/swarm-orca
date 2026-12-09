@@ -3,6 +3,7 @@ import type { Mock } from 'vitest'
 import type { AgentSessionOwnerBinding } from '../../shared/agent-session-host-authority'
 import { registerPtyHandlers, setLocalPtyProvider } from './pty'
 import { makeDisposable } from './pty-ipc-test-constants'
+import type { PtyIpcSessionOptions } from './pty/session'
 
 /** The node-pty process double plus the emitters that drive its registered handlers. */
 export type MockPtyProcess = {
@@ -236,7 +237,10 @@ export function createPtyIpcProviderFixtures(ctx: { mainWindow: unknown }) {
     terminalHandle: 'term_recovered'
   }
 
-  function registerAgentClaimController(runtimeOverrides: Record<string, unknown> = {}): {
+  function registerAgentClaimController(
+    runtimeOverrides: Record<string, unknown> = {},
+    options: PtyIpcSessionOptions = {}
+  ): {
     spawn: (args: Record<string, unknown>) => Promise<unknown>
     write: (ptyId: string, data: string) => boolean
     resize: (ptyId: string, cols: number, rows: number) => boolean
@@ -261,7 +265,15 @@ export function createPtyIpcProviderFixtures(ctx: { mainWindow: unknown }) {
       registerPty: vi.fn(),
       ...runtimeOverrides
     }
-    registerPtyHandlers(mainWindow as never, runtime as never)
+    registerPtyHandlers(
+      mainWindow as never,
+      runtime as never,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      options
+    )
     if (!controller) {
       throw new Error('PTY controller was not registered')
     }

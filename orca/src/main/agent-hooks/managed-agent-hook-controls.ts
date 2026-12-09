@@ -245,6 +245,19 @@ export async function removeManagedAgentHooksAsync(
   )
 }
 
+/** One agent's status; read-only, so a per-launch caller can gate an install on it. */
+export function getManagedAgentHookStatus(agent: AgentHookTarget): AgentHookInstallStatus | null {
+  const entry = MANAGED_AGENT_HOOK_STATUS_READERS.find(([target]) => target === agent)
+  if (!entry) {
+    return null
+  }
+  try {
+    return entry[1]()
+  } catch (error) {
+    return errorStatus(agent, error)
+  }
+}
+
 export function getManagedAgentHookStatuses(): AgentHookInstallStatus[] {
   return MANAGED_AGENT_HOOK_STATUS_READERS.map(([agent, getStatus]) => {
     try {
