@@ -6,6 +6,8 @@ and action receipts. The input is a shared subset of the existing checkpoint,
 not a replacement schema or an automatic migration of historical records.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 import json
 from pathlib import Path

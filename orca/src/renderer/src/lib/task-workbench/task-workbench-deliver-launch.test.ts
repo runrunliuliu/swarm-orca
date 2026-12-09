@@ -294,6 +294,31 @@ describe('buildTaskWorkbenchDeliverInstruction', () => {
     expect(text).toContain('- 2 uncommitted files')
     expect(text).toContain('- 1 unpushed commit')
   })
+
+  it('names the missing evidence archive root explicitly when none is supplied', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(deliverInput({ archiveAfter: false }))
+    expect(text).not.toContain('Evidence archive root:')
+    expect(text).toContain('no evidence archive root was supplied by this launch')
+    expect(text).toContain('Do not guess a root from disk')
+    expect(text).toContain('preserve it on its own second line')
+    expect(text).toContain('report the missing evidence archive root / `delivery_archive.py` registration gap under Unfinished')
+    // Preserves the no-archive-command invariant when archiveAfter is off.
+    expect(text).not.toContain('orca worktree archive')
+  })
+
+  it('wires delivery_archive.py and two-line comment coexistence when archiveRoot is provided', () => {
+    const text = buildTaskWorkbenchDeliverInstruction({
+      ...deliverInput({ archiveAfter: true }),
+      archiveRoot: '/srv/swarm/archives'
+    })
+    expect(text).toContain('Evidence archive root: /srv/swarm/archives')
+    expect(text).toContain(
+      'python3 -B swarm/delivery_archive.py create --root "/srv/swarm/archives" ...'
+    )
+    expect(text).toContain('own second line after the `delivered: ...` line')
+    expect(text).toContain('never appended on the same line with `;`')
+    expect(text).toContain('orca worktree show --worktree <self> --json')
+  })
 })
 
 describe('launchTaskWorkbenchDeliver', () => {

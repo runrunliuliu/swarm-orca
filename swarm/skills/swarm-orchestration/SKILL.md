@@ -213,6 +213,14 @@ live two-Worker Run:
   one report file while the repository requires a per-file SHA256 index in the archive, the Worker
   inherits two contradictory rules and has to choose. Name the owner (normally the Coordinator) in
   the brief; do not leave it to be inferred from AGENTS.md.
+- **Keep Coordinator subdirectory archiving distinct from delivery root-index registration.**
+  Writing a Run report and per-file SHA256 index inside an authorized `<archive root>/<run-id>/`
+  subdirectory satisfies the Run's evidence landing, but does **not** by itself append to
+  `<archive root>/index.jsonl` or write the worktree `archived: ...` comment pointer owned by
+  `delivery_archive.py` ([worktree-delivery](../worktree-delivery/SKILL.md) §5). When a Run's
+  writable scope covers only the subdirectory (not `<archive root>` itself), report that root-index
+  registration remains pending for the delivery phase instead of claiming the delivery archive
+  contract is already complete.
 
 The same trial showed why briefs must not carry unreachable limits: a 200-character cap on a report
 that has to name three absolute paths is unsatisfiable, and the Worker spends a paragraph explaining

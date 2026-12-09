@@ -17,6 +17,19 @@ import {
   TASK_WORKBENCH_DELIVER_SESSION_LABEL,
   isTaskWorkbenchDeliverSessionName
 } from '@/components/task-workbench/task-workbench-deliver-session'
+import {
+  buildTaskWorkbenchDeliverInstruction,
+  type TaskWorkbenchDeliverInput,
+  type TaskWorkbenchDeliverIntegrationMode,
+  type TaskWorkbenchDeliverSource
+} from './task-workbench-deliver-instruction'
+
+export {
+  buildTaskWorkbenchDeliverInstruction,
+  type TaskWorkbenchDeliverInput,
+  type TaskWorkbenchDeliverIntegrationMode,
+  type TaskWorkbenchDeliverSource
+}
 
 /**
  * The one launch path behind both delivery entries (README §7.11.3 rule 1).
@@ -32,33 +45,6 @@ import {
  * workbench's own agent rows (`DashboardCard.conversationName`) with no new
  * field, no new persistence and no new RPC.
  */
-
-export type TaskWorkbenchDeliverIntegrationMode = 'pr' | 'local-merge' | 'squash'
-
-/** Existing `LaunchSource` values only; D1 forbids adding one. */
-export type TaskWorkbenchDeliverSource = 'task_page' | 'sidebar'
-
-export type TaskWorkbenchDeliverInput = {
-  /** The workspace being delivered — never the primary checkout. */
-  worktreeId: string
-  /** Required; already validated by the caller's form. */
-  targetBranch: string
-  integrationMode: TaskWorkbenchDeliverIntegrationMode
-  /** Whether merging the PR was authorized (§7.12 D1). Off means: create the PR,
-   *  stop, and report the merge as not authorized. */
-  mergePullRequest: boolean
-  /** Whether closing the task's issue was authorized. Only meaningful together
-   *  with `issueNumber`: without a number there is nothing to close and the
-   *  instruction says so instead of guessing one. */
-  closeIssue: boolean
-  /** The page's own item number, taken from the view (A3). Never derived here. */
-  issueNumber?: number
-  /** Whether archiving the workspace became part of the delivery (issue #49).
-   *  Tick means: the agent archives itself, last, after it reported. Unticked
-   *  means the agent must not archive at all. */
-  archiveAfter: boolean
-  source: TaskWorkbenchDeliverSource
-}
 
 export type TaskWorkbenchDeliverLaunchResult =
   | {
@@ -105,122 +91,6 @@ export const TASK_WORKBENCH_DELIVER_NO_AGENT_NOTICE = {
   key: 'auto.components.Terminal.5b2c1a9e44',
   fallback: 'No agent CLI detected — install one or pick a default agent in Settings.'
 } as const
-
-/**
- * How each integration mode shapes the change on the source branch. The PR rule
- * is not per mode (it is unconditional in the instruction below): every mode
- * reaches the target branch through a pull request, and the mode only decides
- * the history the PR carries.
- */
-const INTEGRATION_MODE_COPY: Record<TaskWorkbenchDeliverIntegrationMode, string> = {
-  pr: 'pr (leave the source branch for review; the PR carries it as it is)',
-  'local-merge': 'local-merge (the PR carries a merge of the source branch into the target branch)',
-  squash: 'squash (the PR carries the change as one squashed commit on the target branch)'
-}
-
-/**
- * The fixed delivery instruction. English and code-owned on purpose: it is a
- * hand-off to an agent, not localized interface copy.
- *
- * Since §7.12 it is a pipeline with an end (§5 of the plan): verify + review →
- * integrate through a PR → merge when authorized → close the issue when
- * authorized → mark the workspace completed → report. One rule survives from
- * §7.11.3: every mode goes through a pull request (never a direct push, never
- * the primary checkout).
- *
- * Since issue #49 the archive is the agent's own last step, and only when the
- * operator ticked it: the old "Orca archives after it observes the completed
- * fact" intent lived in renderer memory, was consumed only by a mounted task
- * page, and was lost on a reload or a sidebar-started delivery — i.e. the tick
- * silently did nothing. Running it from the delivery session itself removes
- * that dependency on a mounted panel; report first, archive second.
- *
- * Unauthorized steps are absent, and the instruction says they are absent: an
- * unticked merge, issue close or archive must stop and be reported as "not
- * authorized", not silently performed because the sentence was merely omitted.
- */
-export function buildTaskWorkbenchDeliverInstruction(
-  input: TaskWorkbenchDeliverInput & {
-    workspaceLabel?: string
-    attention?: readonly string[]
-  }
-): string {
-  const {
-    worktreeId,
-    targetBranch,
-    integrationMode,
-    mergePullRequest,
-    closeIssue,
-    issueNumber,
-    archiveAfter,
-    workspaceLabel,
-    attention
-  } = input
-  const workspace = workspaceLabel?.trim() ? `${workspaceLabel.trim()} (${worktreeId})` : worktreeId
-  const issue = `#${issueNumber ?? '<n>'}`
-  // The completion comment states only what this delivery was authorized to do;
-  // an unticked close must not be reported as closed.
-  const issuePart = closeIssue && issueNumber !== undefined ? `; issue ${issue} closed` : ''
-  // Same rule for the merge: the template must not claim a merge the operator
-  // did not authorize, even though the agent is told to adjust it to the facts.
-  const deliveredComment = mergePullRequest
-    ? `delivered: PR #<number> merged as <sha>${issuePart}`
-    : `delivered: PR #<number> (merge not authorized)${issuePart}`
-  const lines = [
-    "Run the worktree-delivery flow for this workspace. Treat this as the operator's delivery request.",
-    '',
-    `Workspace: ${workspace}`,
-    `Target branch: ${targetBranch}`,
-    `Integration mode: ${INTEGRATION_MODE_COPY[integrationMode]}`,
-    // Why an explicit substitution rule: `<self>` is this instruction's own
-    // placeholder, not a CLI alias (`selectors.ts` knows only active/current),
-    // so an agent that types the angle brackets literal gets a lookup failure.
-    'Wherever a step says `<self>`, use the workspace id printed above, prefixed with `id:` (`id:<repoId>::<path>`); never the angle brackets.',
-    '',
-    '1. Read swarm/skills/worktree-delivery/SKILL.md in full before acting.',
-    '2. Verify the change in this workspace: run the relevant tests and inspect the actual diff. Get independent review of the change before integrating it.',
-    '3. Integrate only through a pull request against the target branch. This is unconditional in every integration mode: never push the target branch directly. Never write the primary checkout.',
-    '4. The integration mode only decides how the change is shaped on the source branch; pr leaves the branch for review, and local-merge or squash deliver that history shape through the pull request. If the requested mode cannot be honoured inside this rule, stop and report that instead of improvising, writing the primary checkout, or pushing the target branch directly.',
-    '',
-    'Authorized follow-up steps, in this order:',
-    mergePullRequest
-      ? `5. Merge the pull request: \`gh pr merge <number> ${mergeFlag(integrationMode)}\`. Afterwards verify that the pull request reports \`merged\` and that the target branch moved. If checks fail, the pull request conflicts, or an approval is required, stop here and report it; do not retry the merge.`
-      : '5. Do not merge the pull request: merging was not authorized. Do not run `gh pr merge`; report the merge as not authorized, then continue with the authorized steps below.',
-    closeIssue
-      ? issueNumber === undefined
-        ? '6. Do not close the issue: this page carries no issue number, so closing it was not authorized. Report it as not authorized.'
-        : `6. Close the issue: \`gh issue close ${issue} --comment "delivered in <sha> via PR #<number>"\`. If the pull request already closed it (a \`Closes ${issue}\` body), only verify that it is closed and do not write a second comment.`
-      : `6. Do not close the issue${issueNumber === undefined ? '' : ` ${issue}`}: closing it was not authorized. Report it as not authorized.`,
-    `7. Once every authorized step above has finished, mark this workspace completed: \`orca worktree set --worktree <self> --workspace-status completed --comment "${deliveredComment}"\` (adjust the comment to what actually happened). This is the only place delivery writes the completion state.`,
-    '',
-    'Stop conditions: if any authorized step fails, stop at that step. Do not continue to a later write. Never use --force, never change branch protection, and never stash, reset, clean or delete the operator\'s work.',
-    'Report finished / unfinished / not authorized as three separate sections, naming what already happened.',
-    '',
-    archiveAfter
-      ? 'Do not remove, stop terminals or delete anything. Archiving the workspace after your report is the only cleanup this delivery performs.'
-      : 'Do not archive, remove, stop terminals or delete anything. A human clicks Archive as the last step, after your report.'
-  ]
-  if (archiveAfter) {
-    lines.push(
-      '',
-      '8. The operator asked for the archive, so do this as the very last step, only after the report above: `orca worktree archive --worktree <self> --json`. Archiving only hides the workspace row — the checkout, its Git registration, its metadata, its terminals and its recorded trace stay — and `orca worktree unarchive` restores the row. If the archive fails, say so in the report; do not retry it, and do not treat the delivery as unfinished because of it.'
-    )
-  }
-  if (attention && attention.length > 0) {
-    lines.push('', 'Facts from the workbench (stated only; nothing was stashed, reset or deleted):')
-    for (const fact of attention) {
-      lines.push(`- ${fact}`)
-    }
-  }
-  return lines.join('\n')
-}
-
-/** The history shape the merge produces on the target branch. The integration
- *  mode names the shape, so it also names the flag; `pr` keeps the merge commit
- *  GitHub would create for a merge, which is the mode's own wording. */
-function mergeFlag(integrationMode: TaskWorkbenchDeliverIntegrationMode): string {
-  return integrationMode === 'squash' ? '--squash' : '--merge'
-}
 
 /**
  * Host-published launches in flight (§7.12 A5).

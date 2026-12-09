@@ -148,6 +148,21 @@ create the directory at all (issue #109). Which case applies is a decision this 
   `archived: <absolute dir> at <timestamp>` is the pointer. The index outlives a removed workspace,
   the comment does not; the index is the registration, the comment is the pointer. Read the comment
   back after writing it — a forgotten write is the silent gap this section exists to close.
+  - **Coexistence with a `delivered:` completion line**: when delivery also records a
+    `delivered: PR #<n> ...` status line in the workspace comment (for example, Task Workbench
+    Deliver Step 7), put the `archived: ...` declaration on its **own separate line** (`\n` after
+    `delivered: ...`), never appended on the same line after `;` — `delivery_archive.parse_comment`
+    matches `^archived: ...$` per line (`re.MULTILINE`), so same-line text makes the pointer
+    unparsable.
+- **Two-phase handoff and missing archive root**:
+  - If an earlier Coordinator Run already wrote a report and evidence into a Run subdirectory
+    without registering in `<archive root>/index.jsonl`, delivery still runs
+    `delivery_archive.py create` against `<archive root>` (passing the final delivery report and
+    evidence files) so the root index and comment pointer are recorded.
+  - If the delivery launch supplies **no** `<archive root>`, do not guess one from disk and do not
+    present `worktree archive` (`isArchived`) as an evidence archive. Preserve any existing
+    `archived: ...` line in the workspace comment on its own line rather than overwriting it, and
+    report the missing `<archive root>` / `delivery_archive.py` registration gap under `Unfinished`.
 - **No evidence archive is a value, not a default.** When the task genuinely produces none, record
   it: `python3 <swarm>/delivery_archive.py none --root <archive root> --issue <n> --worktree
   <repoId>::<path> --reason "<why>"` appends `kind: "none"` and returns

@@ -172,6 +172,23 @@ class DeliveryArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "archive_comment_ambiguous"):
             parse_comment("archived: none (a)\narchived: none (b)")
 
+    def test_delivered_and_archived_lines_coexist_only_on_separate_lines(self):
+        # Task Workbench delivery writes a `delivered: ...` completion line into the same worktree
+        # comment field; `archived: ...` survives round-trip only when placed on its own line.
+        delivered = "delivered: PR #206 merged as b8654112; issue #201 closed"
+        archived = "archived: /srv/swarm/archives/issue-201-fix at 2026-12-08T10:56:22+00:00"
+        self.assertEqual(
+            parse_comment(f"{delivered}\n{archived}"),
+            {"state": ARCHIVED, "path": "/srv/swarm/archives/issue-201-fix",
+             "at": "2026-12-08T10:56:22+00:00"},
+        )
+        self.assertEqual(
+            parse_comment(f"{delivered}\narchived: none (no archive root supplied)"),
+            {"state": NONE, "reason": "no archive root supplied"},
+        )
+        # Same-line concatenation breaks the `^archived: ...$` anchor and reads back as absent.
+        self.assertEqual(parse_comment(f"{delivered}; {archived}"), None)
+
     def test_semicolons_survive_the_comment_round_trip(self):
         # A reason is free text and a path is a path; `;` used to make the whole declaration
         # unparsable, so a recorded `none` read back as "no declaration" (`unknown`).
