@@ -33,16 +33,22 @@ the repository/task policy; “main branch” does not necessarily mean a branch
 ## 2. Verify the change
 
 Run relevant deterministic tests and adjacent suites; report commands, results and skipped coverage.
+For `orca/` Vitest runs, target the exact affected test files or small feature directories
+(`--maxWorkers=2`, `≤250` test files per batch; see
+[orca test runs](../../docs/testing/orca-test-runs.md)) — never pass broad multi-feature trees
+(such as all of `src/main/ipc` or `src/shared`) into one command, and do not truncate output behind
+`tail` in a way that drops failing file names and forces a second full run.
 For bug fixes, demonstrate the regression against the old baseline where practical in an isolated
 fixture/checkout. Do not temporarily revert a live shared checkout or invalidate a running source pin.
 Tests need not all fail on the old version to be useful.
 
 Inspect actual dependencies and documented test environments before assuming packages are missing.
 Do not download, install or replace dependency links silently. Reuse only verified compatible inputs.
-Obtain independent review of the actual change and fix findings before integration. During review,
-apply [test-discipline](../test-discipline/SKILL.md): check test proportionality alongside coverage
-and remove or consolidate redundant tests (static tables/copy/pass-through glue, mirrored suites,
-or cross-layer duplicate assertions) before landing.
+Obtain independent review of the actual change and fix findings before integration. Apply
+[test-discipline](../test-discipline/SKILL.md) both during review **and whenever adding or updating
+tests to fix review findings** (not as a one-off cleanup pass): check test proportionality
+alongside coverage and remove or consolidate redundant tests (static tables/copy/pass-through glue,
+mirrored suites, or cross-layer duplicate assertions) before landing.
 
 UI-level evidence is a separate contract, not a screenshot script: `tests/e2e` publishes it through
 the shared capture helper (`captureEvidence` / `startScenarioEvidence`, enabled by

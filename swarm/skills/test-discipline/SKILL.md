@@ -58,8 +58,11 @@ Do not add dedicated unit tests for:
      store wrapper, and every UI pane. Keep low-level tests strictly for pure parsing/codec edge
      cases, and UI tests strictly for rendering states and race guards.
 4. **Defensive "prove nothing regressed" copy-paste**
-   - Adding a new enum member or provider does not justify duplicating existing provider tests just
-     to assert older providers kept working; existing tests already pin older providers.
+   - Adding a new enum member, field, or provider does not justify duplicating existing provider or
+     consumer tests just to assert older providers kept working or to re-test the same pass-through
+     flag on another provider; existing tests already pin that shared path.
+   - This rule holds across **every follow-up and review-fix commit**, not only the initial PR or a
+     one-off cleanup pass — fixing review findings is not a license to re-bloat tests.
 
 ## 3. Keep test code compact and structural
 
@@ -73,6 +76,11 @@ Do not add dedicated unit tests for:
   solely to feed your own decoder without real-format grounding — self-written encoders can share
   the same wire assumptions as the decoder. Prefer small, sanitized real-derived fixtures plus
   targeted raw-byte edge cases (truncation, unknown tags, malformed varints).
+- **Targeted runs without blind truncation**: run only the affected test files or small feature
+  batches (`≤250` test files with `--maxWorkers=2` for Vitest; see
+  [orca test runs](../../docs/testing/orca-test-runs.md)) instead of sweeping broad top-level
+  directories, and keep failing file names visible (do not hide them behind `| tail -20` and force
+  a duplicate multi-minute re-run).
 
 ## 4. Reviewer deletion rubric
 
