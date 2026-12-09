@@ -22,7 +22,7 @@ plan/profile composition (`orca/src/shared/peer-trial-compose.ts`,
 
 | Surface | What it does | Where it is stored |
 | --- | --- | --- |
-| Settings → Orchestration → **Peer trial launch profile** | Holds the `peer-trial-launch-profile-v1` document (JSON text) — the approved configuration a launch may draw on. Validated as you type; invalid input cannot be saved. | `settings.peerLaunchProfile` (renderer-writable only) |
+| Settings → **Peer Swarm** | Shows the execution host's Peer policy (read-only) with a re-check. Under the collapsed *Import an old Peer trial document*: the `peer-trial-launch-profile-v1` document (JSON text), validated as you type, so invalid input cannot be saved or imported. | `settings.peerLaunchProfile` (renderer-writable only) |
 | New workspace composer → **Peer Swarm** | The four per-launch choices, the resolved trial, the confirm step and the launch itself. | Nothing; the mode is not a saved default |
 | Sidebar → **Runs** | The Peer trials the execution host recorded (merged with this device's receipts), each trial's live projection, the host's Run catalogue, and per-Run Workers/Board tabs. | `orchestration.peerList` (host) plus `settings.peerLaunchReceipts` (this device, bounded and deduplicated) |
 

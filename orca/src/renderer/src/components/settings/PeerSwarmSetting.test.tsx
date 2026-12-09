@@ -17,16 +17,21 @@ import { peerTrialPromptSha256 } from '../../../../shared/peer-trial-plan-hash'
 
 const PROMPT = 'Optimise the parser.'
 
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
 const mocks = vi.hoisted(() => ({
   loadPeerComposeOptions: vi.fn(),
   savePeerComposeDraft: vi.fn(),
   openModal: vi.fn(),
-  settings: { activeRuntimeEnvironmentId: undefined as string | undefined }
+  settings: { activeRuntimeEnvironmentId: undefined }
 }))
 
 vi.mock('@/store', () => ({
-  useAppStore: (selector: (state: unknown) => unknown) =>
-    selector({ settings: mocks.settings, openModal: mocks.openModal })
+  useAppStore: Object.assign(
+    (selector: (state: unknown) => unknown) =>
+      selector({ settings: mocks.settings, openModal: mocks.openModal }),
+    { getState: () => ({ settings: mocks.settings, settingsSearchQuery: '' }) }
+  )
 }))
 
 vi.mock('@/runtime/runtime-client-target', () => ({
@@ -42,11 +47,13 @@ vi.mock('@/lib/peer-compose-client', async (importOriginal) => {
   }
 })
 
-import { PeerLaunchProfileSetting } from './PeerLaunchProfileSetting'
+import { PeerSwarmSetting } from './PeerSwarmSetting'
 
-function hostOptions(
-  overrides: Partial<NonNullable<PeerComposeOptionsResult['policy']>> = {}
-): { state: 'loaded'; options: PeerComposeOptionsResult; gaps: [] } {
+function hostOptions(overrides: Partial<NonNullable<PeerComposeOptionsResult['policy']>> = {}): {
+  state: 'loaded'
+  options: PeerComposeOptionsResult
+  gaps: []
+} {
   return {
     state: 'loaded',
     gaps: [],
@@ -62,7 +69,9 @@ function hostOptions(
             repoPath: '/srv/repo',
             workspaceRoot: '/srv/workspaces',
             scaffoldConfigured: true,
-            scaffolds: [{ scaffoldId: 'default', label: 'default', sha: 'b'.repeat(40), default: true }]
+            scaffolds: [
+              { scaffoldId: 'default', label: 'default', sha: 'b'.repeat(40), default: true }
+            ]
           }
         ],
         presets: [
@@ -137,9 +146,19 @@ async function renderSetting(value: string): Promise<HTMLDivElement> {
   const container = document.createElement('div')
   document.body.appendChild(container)
   await act(async () => {
-    createRoot(container).render(<PeerLaunchProfileSetting value={value} onSave={() => {}} />)
+    createRoot(container).render(<PeerSwarmSetting value={value} onSave={() => {}} />)
   })
   return container
+}
+
+async function expandLegacyImport(container: HTMLDivElement): Promise<void> {
+  const trigger = Array.from(container.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes('Import an old Peer trial document')
+  )
+  expect(trigger).not.toBeUndefined()
+  await act(async () => {
+    trigger?.click()
+  })
 }
 
 afterEach(() => {
@@ -150,6 +169,27 @@ afterEach(() => {
 })
 
 describe('legacy import in Settings', () => {
+  it('keeps the host policy visible and the old document collapsed', async () => {
+    mocks.loadPeerComposeOptions.mockResolvedValue(hostOptions())
+
+    const container = await renderSetting(legacyProfile())
+
+    expect(container.querySelector('[data-peer-host-policy]')?.textContent).toContain('host-a')
+    expect(container.textContent).toContain('Import an old Peer trial document')
+    expect(container.textContent).not.toContain('Legacy Peer launch profile (import only)')
+    expect(container.textContent).not.toContain('task draft')
+  })
+
+  it('opens the old document from the disclosure', async () => {
+    mocks.loadPeerComposeOptions.mockResolvedValue(hostOptions())
+
+    const container = await renderSetting(legacyProfile())
+    await expandLegacyImport(container)
+
+    expect(container.textContent).toContain('Legacy Peer launch profile (import only)')
+    expect(container.querySelector('textarea')?.value).toBe(legacyProfile())
+  })
+
   it('imports the task into a draft and reports where it went', async () => {
     mocks.loadPeerComposeOptions.mockResolvedValue(hostOptions())
     mocks.savePeerComposeDraft.mockResolvedValue({
@@ -158,7 +198,6 @@ describe('legacy import in Settings', () => {
         draftId: 'peerdraft_imported',
         repoId: 'repo-a',
         revision: 1,
-        body: {} as never,
         taskSha256: 'a'.repeat(64),
         createdAt: '',
         updatedAt: ''
@@ -166,6 +205,7 @@ describe('legacy import in Settings', () => {
       replaced: false
     })
     const container = await renderSetting(legacyProfile())
+    await expandLegacyImport(container)
     const importButton = Array.from(container.querySelectorAll('button')).find((button) =>
       button.textContent?.includes('Import as a task draft')
     )
@@ -173,15 +213,16 @@ describe('legacy import in Settings', () => {
     await act(async () => {
       importButton?.click()
     })
-    const call = mocks.savePeerComposeDraft.mock.calls[0]?.[0] as {
-      draft: { presetId: string; repoId: string; prompt: string; peers: number }
-    }
-    expect(call.draft).toMatchObject({
-      presetId: 'kernel-default',
-      repoId: 'repo-a',
-      prompt: PROMPT,
-      peers: 4
-    })
+    expect(mocks.savePeerComposeDraft).toHaveBeenCalledWith(
+      expect.objectContaining({
+        draft: expect.objectContaining({
+          presetId: 'kernel-default',
+          repoId: 'repo-a',
+          prompt: PROMPT,
+          peers: 4
+        })
+      })
+    )
     expect(container.querySelector('[data-peer-import-message]')?.textContent).toContain(
       'peerdraft_imported'
     )
@@ -194,6 +235,7 @@ describe('legacy import in Settings', () => {
   it('names a repo the host does not approve instead of importing around it', async () => {
     mocks.loadPeerComposeOptions.mockResolvedValue(hostOptions({ repos: [] }))
     const container = await renderSetting(legacyProfile())
+    await expandLegacyImport(container)
     const importButton = Array.from(container.querySelectorAll('button')).find((button) =>
       button.textContent?.includes('Import as a task draft')
     )
@@ -251,9 +293,10 @@ describe('legacy import in Settings', () => {
       ]
     })
     const container = await renderSetting(legacyProfile())
+    await expandLegacyImport(container)
     const importButton = Array.from(container.querySelectorAll('button')).find((button) =>
       button.textContent?.includes('Import as a task draft')
-    ) as HTMLButtonElement | undefined
+    )
     expect(importButton?.disabled).toBe(true)
     expect(container.textContent).toContain('needs a readable host policy')
   })

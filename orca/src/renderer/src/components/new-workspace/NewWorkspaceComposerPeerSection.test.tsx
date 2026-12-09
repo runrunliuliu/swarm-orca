@@ -12,6 +12,7 @@ import type {
   PeerComposePreset,
   PeerComposeResolution
 } from '../../../../shared/peer-compose'
+import { useAppStore } from '../../store'
 
 const preset: PeerComposePreset = {
   presetId: 'kernel-default',
@@ -237,6 +238,22 @@ describe('composer Peer mode: create screen', () => {
       open?.click()
     })
     expect(opened).toEqual(['peerdraft_imported'])
+  })
+
+  it('opens the Peer Swarm settings page where the host policy lives', async () => {
+    container = render(peerState())
+    const settingsButton = container.querySelector<HTMLButtonElement>('[data-peer-swarm-settings]')
+    expect(settingsButton?.textContent).toBe('Peer Swarm settings')
+
+    await act(async () => {
+      settingsButton?.click()
+    })
+
+    expect(useAppStore.getState().settingsNavigationTarget).toEqual({
+      pane: 'peer-swarm',
+      repoId: null
+    })
+    useAppStore.getState().clearSettingsTarget()
   })
 
   it('names a host that cannot compose instead of showing an empty form', () => {

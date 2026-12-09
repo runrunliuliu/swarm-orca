@@ -38,6 +38,8 @@ const SETTINGS_NAV_TARGETS = [
   'plugins',
   'agents',
   'orchestration',
+  'swarm-coordinator',
+  'peer-swarm',
   'artifacts',
   'session-history',
   'share-skills',

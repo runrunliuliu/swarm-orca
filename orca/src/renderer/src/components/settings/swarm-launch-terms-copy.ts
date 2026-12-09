@@ -192,6 +192,13 @@ export function getSwarmLaunchTermsPreviewTitle(): string {
   )
 }
 
+export function getSwarmLaunchTermsPreviewEmpty(): string {
+  return translate(
+    'auto.components.settings.OrchestrationPane.swarmLaunchTermsPreviewEmpty',
+    'Nothing to preview yet: fill in a field above.'
+  )
+}
+
 export function getSwarmLaunchTermsLegacyNote(): string {
   return translate(
     'auto.components.settings.OrchestrationPane.swarmLaunchTermsLegacyNote',

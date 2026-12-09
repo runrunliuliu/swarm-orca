@@ -273,7 +273,7 @@
 
 - `orca/src/renderer/src/components/new-workspace/NewWorkspaceComposerPeerSection.tsx`
 - `orca/src/renderer/src/hooks/use-peer-launch-composer.ts`
-- `orca/src/renderer/src/components/settings/PeerLaunchProfileSetting.tsx` 与 `OrchestrationPane.tsx`
+- `orca/src/renderer/src/components/settings/PeerSwarmSetting.tsx`（与 `PeerSwarmPane.tsx`）
 - `orca/src/shared/peer-trial-compose.ts`、`peer-trial-launch-profile.ts`（保留旧格式解析）
 - `orca/src/main/runtime/rpc/methods/orchestration/peer/`（主机侧解析、幂等与现有桥适配）
 - `swarm/peer_swarm/` 与 Runner 输入契约（归档一致性，不新增第二套调度器）

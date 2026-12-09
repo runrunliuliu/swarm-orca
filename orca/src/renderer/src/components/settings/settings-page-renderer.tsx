@@ -9,7 +9,9 @@ import {
   renderAgentsSettingsSection,
   renderDesktopCapabilitySettingsSections,
   renderLinearSettingsSection,
-  renderOrchestrationSettingsSection
+  renderOrchestrationSettingsSection,
+  renderPeerSwarmSettingsSection,
+  renderSwarmCoordinatorSettingsSection
 } from './settings-capability-section-renderers'
 import {
   renderArtifactsSettingsSection,
@@ -118,6 +120,8 @@ export function renderSettingsPage(context: SettingsRenderContext): React.JSX.El
                 {renderAgentsSettingsSection(context)}
                 {renderAccountsSettingsSection(context)}
                 {renderOrchestrationSettingsSection(context)}
+                {renderSwarmCoordinatorSettingsSection(context)}
+                {renderPeerSwarmSettingsSection(context)}
                 {renderLinearSettingsSection(context)}
                 {renderDesktopCapabilitySettingsSections(context)}
                 {renderOrcaAccountSettingsSection(context)}

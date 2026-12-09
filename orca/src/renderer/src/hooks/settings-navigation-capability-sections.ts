@@ -9,6 +9,8 @@ import { getMobileSettingsPaneSearchEntries } from '@/components/settings/mobile
 import { getOrcaAccountSettingsSearchEntries } from '@/components/settings/orca-account-settings-search'
 import { OrcaLogoSettingsIcon } from '@/components/settings/orca-logo-settings-icon'
 import { getOrchestrationPaneSearchEntries } from '@/components/settings/orchestration-search'
+import { getPeerSwarmPaneSearchEntries } from '@/components/settings/peer-swarm-search'
+import { getSwarmCoordinatorPaneSearchEntries } from '@/components/settings/swarm-coordinator-search'
 import { getVoicePaneSearchEntries } from '@/components/settings/voice-pane-search'
 import { translate } from '@/i18n/i18n'
 import type { SettingsNavSection } from '@/lib/settings-navigation-types'
@@ -19,9 +21,11 @@ import {
   Mic,
   MousePointerClick,
   Network,
+  ShieldCheck,
   SlidersHorizontal,
   Smartphone,
-  UserCog
+  UserCog,
+  Users
 } from 'lucide-react'
 import type { SettingsNavigationBuildOptions } from './settings-navigation-build-options'
 
@@ -65,15 +69,45 @@ export function buildCapabilitySettingsSections({
     },
     {
       id: 'orchestration',
-      title: translate('auto.hooks.useSettingsNavigationMetadata.58a868e8e4', 'Orchestration'),
+      title: translate(
+        'auto.hooks.useSettingsNavigationMetadata.agentOrchestrationTitle',
+        'Agent Orchestration'
+      ),
       description: translate(
-        'auto.hooks.useSettingsNavigationMetadata.cd50cec5d7',
-        'Coordinate multiple coding agents through Orca.'
+        'auto.hooks.useSettingsNavigationMetadata.agentOrchestrationDescription',
+        'Coordinate coding agents through Orca: handoffs, child agents and worktree handovers.'
       ),
       icon: Network,
       searchEntries: getOrchestrationPaneSearchEntries({
         includeNestedWorkerDepth: !isWebClient
       }),
+      group: 'capabilities'
+    },
+    // Why adjacent and after orchestration: the three entries are one family (issue #209), but each
+    // states a different authorization source, so each has to be findable on its own.
+    {
+      id: 'swarm-coordinator',
+      title: translate(
+        'auto.hooks.useSettingsNavigationMetadata.swarmCoordinator',
+        'Swarm Coordinator'
+      ),
+      description: translate(
+        'auto.hooks.useSettingsNavigationMetadata.swarmCoordinatorDescription',
+        'Set the launch authorization a supervised Swarm carries.'
+      ),
+      icon: ShieldCheck,
+      searchEntries: getSwarmCoordinatorPaneSearchEntries(),
+      group: 'capabilities'
+    },
+    {
+      id: 'peer-swarm',
+      title: translate('auto.hooks.useSettingsNavigationMetadata.peerSwarm', 'Peer Swarm'),
+      description: translate(
+        'auto.hooks.useSettingsNavigationMetadata.peerSwarmDescription',
+        'Review the execution host policy Peer trials run under.'
+      ),
+      icon: Users,
+      searchEntries: getPeerSwarmPaneSearchEntries(),
       group: 'capabilities'
     },
     // Why: only surfaced once Linear is connected — a capability that needs a

@@ -3,6 +3,8 @@ import { AgentsPane } from './AgentsPane'
 import { ComputerUsePane } from './ComputerUsePane'
 import { LinearAgentSkillPane } from './LinearAgentSkillPane'
 import { OrchestrationPane } from './OrchestrationPane'
+import { PeerSwarmPane } from './PeerSwarmPane'
+import { SwarmCoordinatorPane } from './SwarmCoordinatorPane'
 import { VoicePane } from './VoicePane'
 import { SettingsSection } from './SettingsSection'
 import { translate } from '@/i18n/i18n'
@@ -69,15 +71,61 @@ export function renderOrchestrationSettingsSection(
   return (
     <SettingsSection
       id="orchestration"
-      title={translate('auto.components.settings.Settings.00c3a7950d', 'Orchestration')}
+      title={translate(
+        'auto.components.settings.Settings.orchestrationAgentTitle',
+        'Agent Orchestration'
+      )}
       description={translate(
-        'auto.components.settings.Settings.475980f53d',
-        'Coordinate multiple coding agents through Orca.'
+        'auto.components.settings.Settings.orchestrationAgentDescription',
+        'Coordinate coding agents through Orca: handoffs, child agents and worktree handovers.'
       )}
       searchEntries={navigation.getSectionSearchEntries('orchestration')}
     >
       {view.isSectionMounted('orchestration') ? (
         <OrchestrationPane settings={model.settings} updateSettings={model.updateSettings} />
+      ) : null}
+    </SettingsSection>
+  )
+}
+
+export function renderSwarmCoordinatorSettingsSection(
+  context: SettingsRenderContext
+): React.JSX.Element {
+  const { model, navigation, view } = context
+  return (
+    <SettingsSection
+      id="swarm-coordinator"
+      title={translate(
+        'auto.components.settings.Settings.swarmCoordinatorTitle',
+        'Swarm Coordinator'
+      )}
+      description={translate(
+        'auto.components.settings.Settings.swarmCoordinatorDescription',
+        'Set the launch authorization a supervised Swarm carries.'
+      )}
+      searchEntries={navigation.getSectionSearchEntries('swarm-coordinator')}
+    >
+      {view.isSectionMounted('swarm-coordinator') ? (
+        <SwarmCoordinatorPane settings={model.settings} updateSettings={model.updateSettings} />
+      ) : null}
+    </SettingsSection>
+  )
+}
+
+export function renderPeerSwarmSettingsSection(context: SettingsRenderContext): React.JSX.Element {
+  const { model, navigation, view } = context
+  return (
+    <SettingsSection
+      id="peer-swarm"
+      title={translate('auto.components.settings.Settings.peerSwarmTitle', 'Peer Swarm')}
+      description={translate(
+        'auto.components.settings.Settings.peerSwarmDescription',
+        'Review the execution host policy Peer trials run under. New trials start from New Workspace → Peer Swarm.'
+      )}
+      searchEntries={navigation.getSectionSearchEntries('peer-swarm')}
+    >
+      {view.isSectionMounted('peer-swarm') ? (
+        <PeerSwarmPane settings={model.settings} updateSettings={model.updateSettings} />
       ) : null}
     </SettingsSection>
   )
