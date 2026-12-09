@@ -61,7 +61,14 @@ const TUI_AGENT_CONFIG_SOURCE: Record<TuiAgent, TuiAgentConfigSource> = {
   codebuddy: {
     detectCmd: 'codebuddy',
     detectCmdAliases: ['cbc'],
-    promptInjectionMode: 'argv'
+    promptInjectionMode: 'argv',
+    // Why: CodeBuddy enables bracketed paste and paints its banner long before the composer
+    // accepts input, and it never emits DECTCEM show-cursor. The default quiet window is anchored
+    // on DECSET 2004, which the login shell emits too, so it fired during startup and the first
+    // instruction was written into a composer that did not exist yet (#220). Wait for the
+    // reverse-video caret it paints in the input row instead; codebuddy-composer-ready.txt is the
+    // capture this rule is pinned to.
+    draftPasteReadySignal: 'codebuddy-composer-prompt'
   },
   openclaude: {
     detectCmd: 'openclaude',

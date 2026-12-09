@@ -13,6 +13,7 @@ export type DraftPasteReadySignal =
   | 'grok-composer-prompt'
   | 'dsh-composer-prompt'
   | 'zcode-composer-prompt'
+  | 'codebuddy-composer-prompt'
 
 export type TuiAgentDetectionRuntime = NodeJS.Platform | 'wsl'
 

@@ -1,0 +1,12 @@
+{
+  "capturedAt": "2026-12-09T11:27:44.547Z",
+  "platform": "darwin",
+  "command": [
+    "codebuddy",
+    "--dangerously-skip-permissions"
+  ],
+  "cols": 120,
+  "rows": 40,
+  "note": "codebuddy 2.190.0 deliver-after-composer probe on macOS",
+  "exitCode": 0
+}
