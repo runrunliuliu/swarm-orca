@@ -18652,6 +18652,9 @@
       "bar": {
         "workspaceSpace": {
           "otherTopLevelItems": "Other top-level items ({{value0}})"
+        },
+        "resource-manager": {
+          "archived": "Archived workspaces"
         }
       }
     },

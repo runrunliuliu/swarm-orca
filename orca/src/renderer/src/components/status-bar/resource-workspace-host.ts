@@ -17,6 +17,16 @@ export function resolveResourceFolderWorkspace(
   return ctx.worktreeById?.get(worktreeId)
 }
 
+/**
+ * Whether the catalog row is archived. `isArchived` is workspace metadata: neither the PTY daemon
+ * nor the memory collector reports it, which is why a delivered workspace kept showing up as
+ * active work while its agent TUI stayed resident (#208). An unknown row is not archived — a cold
+ * or partial catalog must never hide a live row from the active list.
+ */
+export function resolveResourceWorkspaceArchived(ctx: MergeContext, worktreeId: string): boolean {
+  return ctx.worktreeById?.get(worktreeId)?.isArchived === true
+}
+
 export function resolveResourceWorkspaceHost(
   ctx: MergeContext,
   worktreeId: string,

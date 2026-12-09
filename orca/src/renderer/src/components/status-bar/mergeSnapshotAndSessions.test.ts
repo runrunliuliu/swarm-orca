@@ -142,6 +142,95 @@ describe('mergeSnapshotAndSessions', () => {
     })
   })
 
+  it('flags a row whose catalog workspace is archived without hiding its live sessions', () => {
+    // Why: #208 — an archived workspace keeps its PTYs, so the resource manager must be able to
+    // separate finished work from active work instead of counting both as the same thing.
+    const worktreeId = 'orca::/Users/me/delivered'
+    const wt: WorktreeMemory = {
+      worktreeId,
+      worktreeName: 'delivered',
+      repoId: 'orca',
+      repoName: 'ORCA',
+      cpu: 0,
+      memory: 216_600_000,
+      history: [],
+      sessions: [
+        { sessionId: 'pty-archived', paneKey: null, pid: 4321, cpu: 0, memory: 216_600_000 }
+      ]
+    }
+    const out = mergeSnapshotAndSessions(
+      makeSnapshot([wt]),
+      [],
+      baseCtx({
+        worktreeById: new Map([
+          [
+            worktreeId,
+            {
+              id: worktreeId,
+              repoId: 'orca',
+              displayName: 'delivered',
+              isArchived: true
+            } as Worktree
+          ]
+        ])
+      })
+    )
+
+    const row = out[0].worktrees[0]
+    expect(row.isArchived).toBe(true)
+    // Why: the label must not become a filter — the held memory stays attributed and visible.
+    expect(row.sessions.map((session) => session.sessionId)).toEqual(['pty-archived'])
+    expect(row.memory).toBe(216_600_000)
+    expect(out[0].memory).toBe(216_600_000)
+  })
+
+  it('leaves an unresolvable row in the active list instead of calling it archived', () => {
+    // Why: a catalog we cannot read is not evidence of archival; guessing would hide live work.
+    const wt: WorktreeMemory = {
+      worktreeId: 'orca::/Users/me/unknown',
+      worktreeName: 'unknown',
+      repoId: 'orca',
+      repoName: 'ORCA',
+      cpu: 0,
+      memory: 1_000_000,
+      history: [],
+      sessions: [{ sessionId: 'pty-1', paneKey: null, pid: 111, cpu: 0, memory: 1_000_000 }]
+    }
+    const out = mergeSnapshotAndSessions(makeSnapshot([wt]), [], baseCtx())
+    expect(out[0].worktrees[0].isArchived).toBe(false)
+  })
+
+  it('flags a daemon-only row resolved to an archived workspace', () => {
+    const worktreeId = 'orca::/remote/delivered'
+    const ds: DaemonSession[] = [
+      {
+        id: `${worktreeId}@@abcd1234`,
+        cwd: '/remote/delivered',
+        title: 'orca/delivered',
+        agentOwnership: 'absent' as const
+      }
+    ]
+    const out = mergeSnapshotAndSessions(
+      null,
+      ds,
+      baseCtx({
+        repoConnectionIdById: new Map([['orca', 'ssh-conn-1']]),
+        worktreeById: new Map([
+          [
+            worktreeId,
+            {
+              id: worktreeId,
+              repoId: 'orca',
+              displayName: 'delivered',
+              isArchived: true
+            } as Worktree
+          ]
+        ])
+      })
+    )
+    expect(out[0].worktrees[0]).toMatchObject({ worktreeId, isArchived: true, isRemote: true })
+  })
+
   it('dedups: a session present in both snapshot and daemon list renders once with numeric metrics', () => {
     const wt: WorktreeMemory = {
       worktreeId: 'orca::/Users/me/Triton',

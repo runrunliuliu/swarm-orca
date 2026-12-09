@@ -37,6 +37,12 @@ export type UnifiedWorktreeRow = {
   hasLocalSamples: boolean
   /** Execution-host metadata drives the remote chip; missing samples do not. */
   isRemote: boolean
+  /**
+   * The catalog row is archived, i.e. its task is finished and its terminal sessions are
+   * retained residue rather than active work (#208). Absent from the catalog is not archived:
+   * a row we cannot look up stays in the active list instead of disappearing from it.
+   */
+  isArchived: boolean
   sessions: UnifiedSessionRow[]
   browsers: BrowserWorkspace[]
 }

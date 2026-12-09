@@ -185,6 +185,33 @@ the failure without changing the delivery verdict (`swarm/docs/design/task-workb
 This exception is scoped to that instruction; every other delivery still archives when cleanup is
 requested, and reports it as retained.
 
+### The sessions outlive the archive, so delivery states what happened to them
+
+`worktree archive` is metadata only: it stops no terminal, and a PTY held by the agent daemon has no
+idle timeout, so a delivered-and-archived workspace can keep an agent TUI resident for hours at 0.0%
+CPU (issue #208). The resource manager now lists those rows under their own `Archived workspaces`
+heading with the memory they still hold, which makes the residue visible but does not reclaim it.
+Reclaiming is this delivery's decision, stated once, in the report:
+
+- **Nothing in that workspace must stay resumable** → release its sessions:
+  `orca terminal close --worktree id:<repoId>::<path> --all --json`, then prove the result instead of
+  assuming it: `orca terminal list --worktree id:<repoId>::<path> --json` must report
+  `totalCount: 0`, and a claimed process stop needs a host-process check under that path. Report
+  `released sessions: N` with the receipt's `stopped` count and its `ptyKilled` / `retiredSurfaces`
+  facts; a stop the receipt did not confirm stays `unknown`, never `released`.
+- **The trace must stay resumable** — an unfinished branch of the work may be picked up from that
+  workspace, or that issue tab must keep offering its resume entry → retain it and report
+  `retained sessions: N (<why>)`. Never release and then describe the workspace as resumable.
+- One of those two lines belongs in every delivery report (§6), including deliveries that released
+  nothing. An omitted line is the silent gap this rule closes: it is how a finished workspace comes
+  to sit in the process tree with nobody having decided that it should.
+
+Make that decision knowing what a release costs: `terminal close --worktree <sel> --all` durably
+removes that workspace's terminal tabs, layouts and agent-resume records, and nothing restores its
+`terminal-history` entries (see below). Archiving keeps its existing meaning — this step neither
+widens nor redefines it, and “the workspace is archived” is never evidence that its sessions were
+stopped.
+
 Physical removal (`worktree rm`) is a separate, destructive outcome that needs an explicit
 instruction naming the workspace, or an explicit “delete it / reclaim the disk”. Do not infer it
 from “done”, “clean up”, “ship it” or a merged PR. Removal deletes the checkout, its retained agent
@@ -301,5 +328,7 @@ projection, not just Git:
 Report reviewed and integrated commits, target branch/remote, push status, post-integration tests,
 deployed version (if any), live checks, rollback reference, cleanup performed — retained by default,
 removed only when explicitly requested — including whether the client-facing projection was verified
-or is still stale, resources retained and coverage gaps. If blocked, name the last proven step and
+or is still stale, resources retained and coverage gaps. Name the terminal sessions explicitly with
+`released sessions: N` or `retained sessions: N (<why>)` (§5): the workspace's archive state says
+nothing about them. If blocked, name the last proven step and
 next owner. Do not call “committed” merged, “deployed” accepted, or an absent terminal exited.

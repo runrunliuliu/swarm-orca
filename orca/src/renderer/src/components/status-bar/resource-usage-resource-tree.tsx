@@ -8,7 +8,7 @@ import type {
   UnifiedSessionRow,
   UnifiedWorktreeRow
 } from './resource-usage-merge-types'
-import { MetricPair, ROW_TRAILING_GUTTER_CLS } from './resource-usage-metrics'
+import { MetricPair, ROW_TRAILING_GUTTER_CLS, formatMemory } from './resource-usage-metrics'
 import { WorktreeRow } from './resource-usage-session-rows'
 
 export type SortOption = 'memory' | 'cpu' | 'name'
@@ -53,6 +53,39 @@ function sortProjectGroups(groups: UnifiedProjectGroup[], sort: SortOption): Uni
   return copy
 }
 
+/**
+ * One repo keeps its two lists apart: an archived workspace is finished work whose sessions were
+ * never stopped, so it must not be read as an active consumer sitting next to live ones (#208).
+ * Its samples are summed separately for the same reason — a total that mixes them answers a
+ * different question than "what is running now".
+ */
+type SortedRepoGroup = UnifiedProjectGroup & {
+  activeWorktrees: UnifiedWorktreeRow[]
+  archivedWorktrees: UnifiedWorktreeRow[]
+  archivedMemory: number | null
+}
+
+function splitByArchive(worktrees: UnifiedWorktreeRow[]): {
+  activeWorktrees: UnifiedWorktreeRow[]
+  archivedWorktrees: UnifiedWorktreeRow[]
+  archivedMemory: number | null
+} {
+  const activeWorktrees: UnifiedWorktreeRow[] = []
+  const archivedWorktrees: UnifiedWorktreeRow[] = []
+  let archivedMemory: number | null = null
+  for (const worktree of worktrees) {
+    if (!worktree.isArchived) {
+      activeWorktrees.push(worktree)
+      continue
+    }
+    archivedWorktrees.push(worktree)
+    if (worktree.memory !== null) {
+      archivedMemory = (archivedMemory ?? 0) + worktree.memory
+    }
+  }
+  return { activeWorktrees, archivedWorktrees, archivedMemory }
+}
+
 // ─── Repo + worktree tree ───────────────────────────────────────────
 
 export function ResourceTree({
@@ -84,10 +117,10 @@ export function ResourceTree({
 
   const sortedRepos = useMemo(() => {
     const grouped = sortProjectGroups(repos, sortOption)
-    return grouped.map((repo) => ({
-      ...repo,
-      worktrees: sortWorktrees(repo.worktrees, sortOption)
-    }))
+    return grouped.map((repo): SortedRepoGroup => {
+      const worktrees = sortWorktrees(repo.worktrees, sortOption)
+      return { ...repo, worktrees, ...splitByArchive(worktrees) }
+    })
   }, [repos, sortOption])
 
   const renderWorktree = (wt: UnifiedWorktreeRow): React.JSX.Element => {
@@ -108,8 +141,36 @@ export function ResourceTree({
     )
   }
 
+  const renderWorktreeList = (group: SortedRepoGroup): React.JSX.Element => (
+    <>
+      {group.activeWorktrees.map(renderWorktree)}
+      {group.archivedWorktrees.length > 0 && (
+        <>
+          <div
+            className="flex items-center justify-between gap-2 border-t border-border/40 bg-muted/20 py-1 pl-3 pr-3"
+            data-testid="resource-usage-archived-divider"
+          >
+            <span className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground/70">
+              {translate(
+                'components.status.bar.resource-manager.archived',
+                'Archived workspaces'
+              )}
+            </span>
+            {/* Why nullable: a row without a local sample (SSH) must not make the group read as 0 B. */}
+            {group.archivedMemory !== null && (
+              <span className="text-[10px] tabular-nums text-muted-foreground/70">
+                {formatMemory(group.archivedMemory)}
+              </span>
+            )}
+          </div>
+          {group.archivedWorktrees.map(renderWorktree)}
+        </>
+      )}
+    </>
+  )
+
   if (sortedRepos.length === 1) {
-    return <>{sortedRepos[0].worktrees.map(renderWorktree)}</>
+    return <>{renderWorktreeList(sortedRepos[0])}</>
   }
 
   return (
@@ -163,7 +224,7 @@ export function ResourceTree({
             </div>
 
             {!repoCollapsed && (
-              <div className="border-t border-border/30">{group.worktrees.map(renderWorktree)}</div>
+              <div className="border-t border-border/30">{renderWorktreeList(group)}</div>
             )}
           </div>
         )

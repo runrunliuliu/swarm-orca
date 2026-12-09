@@ -66,6 +66,7 @@ function makeWorktree(overrides: Partial<UnifiedWorktreeRow>): UnifiedWorktreeRo
     history: [],
     hasLocalSamples: true,
     isRemote: false,
+    isArchived: false,
     sessions: [],
     browsers: [],
     ...overrides
