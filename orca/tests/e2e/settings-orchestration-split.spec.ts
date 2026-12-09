@@ -40,19 +40,24 @@ const STRUCTURED_TERMS = {
 
 async function openSettings(
   page: Page,
-  settingsPatch: Record<string, unknown> = {}
+  settingsPatch: Record<string, unknown> = {},
+  uiLanguage: 'en' | 'zh' = 'en'
 ): Promise<void> {
   await waitForSessionReady(page)
-  await page.evaluate(async (patch) => {
-    const store = window.__store
-    if (!store) {
-      throw new Error('window.__store is not available')
-    }
-    // Why: the spec asserts on English copy; the host locale would be 'system'.
-    await store.getState().updateSettings({ uiLanguage: 'en', ...patch })
-    store.getState().openSettingsPage()
-  }, settingsPatch)
-  await expect(page.getByPlaceholder('Search settings')).toBeVisible({ timeout: 15_000 })
+  await page.evaluate(
+    async ({ patch, language }) => {
+      const store = window.__store
+      if (!store) {
+        throw new Error('window.__store is not available')
+      }
+      // Why explicit: the host locale would be 'system', and these assertions name copy.
+      await store.getState().updateSettings({ uiLanguage: language, ...patch })
+      store.getState().openSettingsPage()
+    },
+    { patch: settingsPatch, language: uiLanguage }
+  )
+  const searchPlaceholder = uiLanguage === 'zh' ? '搜索设置' : 'Search settings'
+  await expect(page.getByPlaceholder(searchPlaceholder)).toBeVisible({ timeout: 15_000 })
 }
 
 async function sidebarTitles(page: Page): Promise<string[]> {
@@ -153,6 +158,37 @@ test.describe('Settings split: Agent Orchestration, Swarm Coordinator, Peer Swar
     await expect(orcaPage.getByRole('heading', { name: 'Peer Swarm', exact: true })).toBeVisible()
     await expect(orcaPage.locator('[data-peer-host-policy]')).toBeVisible()
     await shot(orcaPage, '10-scenario-search-routes-to-peer-swarm')
+  })
+
+  test('the three entries read in Chinese without losing their names', async ({ orcaPage }) => {
+    await openSettings(orcaPage, { swarmLaunchTermsStructured: STRUCTURED_TERMS }, 'zh')
+
+    const titles = await sidebarTitles(orcaPage)
+    expect(titles).toContain('智能体编排')
+    expect(titles).toContain('Swarm Coordinator')
+    expect(titles).toContain('Peer Swarm')
+    // Why: the two feature names stay Latin (the sketch and the New Workspace picker use them),
+    // but everything else on the three pages is translated.
+    expect(titles).not.toContain('Agent Orchestration')
+
+    await selectSection(orcaPage, '智能体编排')
+    await expect(orcaPage.getByRole('heading', { name: '智能体编排', exact: true })).toBeVisible()
+    await shot(orcaPage, '11-scenario-zh-agent-orchestration')
+
+    await selectSection(orcaPage, 'Swarm Coordinator')
+    await expect(orcaPage.getByText('设置受监督 Swarm 所携带的启动授权。')).toBeVisible()
+    const previewToggle = orcaPage.getByRole('button', { name: /Text the brief will carry/ })
+    await expect(previewToggle).toBeVisible()
+    await previewToggle.click()
+    await expect(orcaPage.locator('[data-swarm-launch-terms-preview]')).toContainText('USD 40.00')
+    await shot(orcaPage, '12-scenario-zh-swarm-coordinator')
+
+    await selectSection(orcaPage, 'Peer Swarm')
+    await expect(orcaPage.getByText('执行主机配置（只读）')).toBeVisible()
+    await expect(orcaPage.getByRole('button', { name: '重新检查', exact: true })).toBeVisible()
+    await orcaPage.getByRole('button', { name: /导入旧 Peer 试验文档/ }).click()
+    await expect(orcaPage.getByLabel('Peer 试验启动配置')).toBeVisible()
+    await shot(orcaPage, '13-scenario-zh-peer-swarm')
   })
 
   test('the compact layout keeps each page and its disclosure reachable', async ({ orcaPage }) => {
