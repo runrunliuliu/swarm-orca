@@ -44,7 +44,29 @@ describe('pickQuickWorkspaceAgent', () => {
 })
 
 describe('pickQuickWorkspaceAgent for a task source work item', () => {
-  it('preselects the task source default over the global default', () => {
+  it('prefers codebuddy for a work item when the host has it', () => {
+    expect(
+      pickQuickWorkspaceAgent('claude', ['claude', 'codebuddy', 'pi'], [], {
+        taskSourceWorkItem: true
+      })
+    ).toBe('codebuddy')
+    expect(
+      pickQuickWorkspaceAgent('codex', ['codebuddy', 'pi'], [], { taskSourceWorkItem: true })
+    ).toBe('codebuddy')
+  })
+
+  it('falls back to pi when codebuddy is missing or disabled', () => {
+    expect(pickQuickWorkspaceAgent(null, ['claude', 'pi'], [], { taskSourceWorkItem: true })).toBe(
+      'pi'
+    )
+    expect(
+      pickQuickWorkspaceAgent(null, ['codebuddy', 'pi'], ['codebuddy'], {
+        taskSourceWorkItem: true
+      })
+    ).toBe('pi')
+  })
+
+  it('preselects the first task source preference over the global default', () => {
     expect(
       pickQuickWorkspaceAgent('claude', ['claude', 'pi'], [], { taskSourceWorkItem: true })
     ).toBe('pi')
@@ -53,20 +75,32 @@ describe('pickQuickWorkspaceAgent for a task source work item', () => {
     ).toBe('pi')
   })
 
-  it('preselects the task source default while detection is still pending', () => {
-    expect(pickQuickWorkspaceAgent(null, null, [], { taskSourceWorkItem: true })).toBe('pi')
-    expect(pickQuickWorkspaceAgent('claude', null, [], { taskSourceWorkItem: true })).toBe('pi')
+  it('preselects the first task source preference while detection is still pending', () => {
+    expect(pickQuickWorkspaceAgent(null, null, [], { taskSourceWorkItem: true })).toBe('codebuddy')
+    expect(pickQuickWorkspaceAgent('claude', null, [], { taskSourceWorkItem: true })).toBe(
+      'codebuddy'
+    )
   })
 
-  it('falls back to the global default when the task source default is disabled', () => {
+  it('falls back to the global default when the task source preferences are disabled', () => {
     expect(
       pickQuickWorkspaceAgent('codex', ['claude', 'pi', 'codex'], ['pi'], {
         taskSourceWorkItem: true
       })
     ).toBe('codex')
+    expect(
+      pickQuickWorkspaceAgent(
+        'codex',
+        ['claude', 'codebuddy', 'pi', 'codex'],
+        ['codebuddy', 'pi'],
+        {
+          taskSourceWorkItem: true
+        }
+      )
+    ).toBe('codex')
   })
 
-  it('falls back to the auto pick order when the task source default is not detected', () => {
+  it('falls back to the auto pick order when no task source preference is detected', () => {
     expect(
       pickQuickWorkspaceAgent(null, ['claude', 'codex'], [], { taskSourceWorkItem: true })
     ).toBe('claude')

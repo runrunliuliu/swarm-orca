@@ -6,10 +6,12 @@ import {
   TUI_AGENT_AUTO_PICK_ORDER
 } from '../../../shared/tui-agent-selection'
 
-// Why: deriving a workspace from an issue/PR gets its own default instead of a
+// Why: deriving a workspace from an issue/PR gets its own ordered default instead of a
 // change to TUI_AGENT_AUTO_PICK_ORDER — that order also drives source-control AI
 // actions and dashboard launches, whose fallback must stay untouched.
-const TASK_SOURCE_DEFAULT_TUI_AGENT = 'pi' as const satisfies TuiAgent
+// Why ordered: CodeBuddy is preferred when the host has it; `pi` stays the reviewed
+// fallback, so a host without CodeBuddy behaves exactly as before.
+const TASK_SOURCE_DEFAULT_TUI_AGENTS = ['codebuddy', 'pi'] as const satisfies readonly TuiAgent[]
 
 // Why: only work items are task source context. A branch pick or a plain typed
 // name must keep the global default, so the kind list stays explicit.
@@ -42,20 +44,16 @@ export function pickQuickWorkspaceAgent(
 ): TuiAgent | null {
   const candidates = detectedAgentIds ?? TUI_AGENT_AUTO_PICK_ORDER
   if (options?.taskSourceWorkItem && preferred !== 'blank') {
-    // Why this priority: the work-item default outranks the global
+    // Why this priority: the work-item preference outranks the global
     // `defaultTuiAgent` because the request is scoped to this path, and it loses
     // to the in-dialog override (handled by the caller). `blank` still wins — it
     // is the user explicitly asking for workspaces without an agent. Availability
     // is checked directly instead of through `pickTuiAgent`, whose own auto-order
     // fallback would report another agent as if it were this default.
-    if (
-      isQuickWorkspaceAgentAvailable(
-        TASK_SOURCE_DEFAULT_TUI_AGENT,
-        detectedAgentIds,
-        disabledTuiAgents
-      )
-    ) {
-      return TASK_SOURCE_DEFAULT_TUI_AGENT
+    for (const agent of TASK_SOURCE_DEFAULT_TUI_AGENTS) {
+      if (isQuickWorkspaceAgentAvailable(agent, detectedAgentIds, disabledTuiAgents)) {
+        return agent
+      }
     }
   }
   return pickTuiAgent(preferred, candidates, disabledTuiAgents)
