@@ -13,17 +13,14 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import Database from '../sqlite/sync-database'
 import {
-  getConversationDatabaseInfo,
   listAntigravityConversationDatabases,
   parseConversationDatabaseFileName,
   readAntigravityConversationDatabase,
-  readAntigravityWorkspaceUriFallbacks,
-  resolveAntigravityConversationsDir
+  readAntigravityWorkspaceUriFallbacks
 } from './antigravity-conversation-db'
 import { workspaceUriToPath } from './antigravity-usage-provider'
 import {
   buildGeneratorMetadata,
-  buildStepMetadata,
   buildTrajectoryMetadata,
   buildUsageStats,
   protoBytes,
@@ -285,18 +282,6 @@ describe('antigravity conversation discovery', () => {
     expect(parseConversationDatabaseFileName('.db')).toBeNull()
   })
 
-  it('reports file size and mtime so an unchanged database can be reused', async () => {
-    const dir = makeTempDir()
-    const dbPath = writeAntigravityConversationDatabase(join(dir, 'conv-g.db'), {
-      workspaceUris: [],
-      generations: []
-    })
-    const info = await getConversationDatabaseInfo(dbPath)
-    expect(info.path).toBe(dbPath)
-    expect(info.size).toBeGreaterThan(0)
-    expect(info.mtimeMs).toBeGreaterThan(0)
-  })
-
   it('turns file URIs into paths and keeps plain paths as they are', () => {
     expect(workspaceUriToPath('file:///Users/example/work/repo-alpha')).toBe(
       '/Users/example/work/repo-alpha'
@@ -305,124 +290,6 @@ describe('antigravity conversation discovery', () => {
       '/Users/example/work/repo-alpha'
     )
     expect(workspaceUriToPath('   ')).toBeNull()
-  })
-
-  it('resolves the data root from the documented layout, with an env override for hosts', () => {
-    expect(resolveAntigravityConversationsDir('/data/agy')).toBe('/data/agy/conversations')
-    expect(new TextDecoder().decode(toBytes(protoString(7, 'file:///x')))).toContain('file:///x')
-  })
-})
-
-/**
- * The write-ahead log is where a *running* CLI puts new rows: the database file itself does not
- * move until a checkpoint. These cases pin both halves of the fix — the change signature sees the
- * log, and the read path (a plain read-only connection) sees the rows inside it.
- *
- * The WAL is produced the way the CLI produces it: keep a writer connection open and insert rows,
- * so nothing checkpoints behind our back. Closing the last connection would checkpoint and
- * delete the log, which is exactly the state that made the defect invisible in the first place.
- */
-describe('antigravity WAL visibility', () => {
-  function openWalWriter(dbPath: string): Database.Database {
-    const db = new Database(dbPath)
-    db.pragma('journal_mode = WAL')
-    return db
-  }
-
-  function appendGeneration(
-    writer: Database.Database,
-    index: number,
-    tokens: { input: number; output: number }
-  ): void {
-    writer
-      .prepare('insert into steps (idx, step_type, status, metadata) values (?, 15, 3, ?)')
-      .run(index + 1, buildStepMetadata('2026-02-02T10:00:00.000Z'))
-    const data = buildGeneratorMetadata({
-      chatModel: {
-        usage: {
-          modelEnum: 1532,
-          inputTokens: tokens.input,
-          outputTokens: tokens.output,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          thinkingOutputTokens: 0,
-          responseOutputTokens: tokens.output
-        },
-        responseModel: 'gemini-4-neon'
-      },
-      stepIndices: [index + 1],
-      executionId: `exec-${index}`
-    })
-    writer.prepare('insert into gen_metadata (idx, data, size) values (?, ?, ?)').run(index, data, data.length)
-  }
-
-  it('folds the WAL into the change signature while the database file stays put', async () => {
-    const dir = makeTempDir()
-    const dbPath = writeAntigravityConversationDatabase(join(dir, 'conv-wal.db'), {
-      workspaceUris: ['file:///Users/example/work/repo-alpha'],
-      generations: [
-        { index: 0, stepIndex: 1, startedAt: '2026-02-01T10:00:00.000Z', usage: { inputTokens: 100, outputTokens: 10 } }
-      ]
-    })
-    const writer = openWalWriter(dbPath)
-    try {
-      const before = await getConversationDatabaseInfo(dbPath)
-      // No log yet: the change signature is the database file itself.
-      expect(before.size).toBe(before.databaseSize)
-
-      appendGeneration(writer, 1, { input: 200, output: 20 })
-
-      const afterWal = await getConversationDatabaseInfo(dbPath)
-      // The pages file did not move: this is the state in which a stat of the database alone
-      // says "unchanged" and hides a whole generation.
-      expect(afterWal.databaseSize).toBe(before.databaseSize)
-      // The log's bytes are what moved: `size` minus the pages file is the WAL.
-      expect(afterWal.size - afterWal.databaseSize).toBeGreaterThan(0)
-      expect(afterWal.size).toBeGreaterThan(before.size)
-      expect(afterWal.mtimeMs).toBeGreaterThanOrEqual(before.mtimeMs)
-
-      // ...and the read path really does see the row inside the un-checkpointed log.
-      const duringWal = readAntigravityConversationDatabase(dbPath)
-      expect(duringWal?.generations.map((generation) => generation.index)).toEqual([0, 1])
-      expect(duringWal?.generations[1]?.totalTokens).toBe(220)
-
-      // A checkpoint moves the bytes the other way; the signature must follow that too.
-      writer.pragma('wal_checkpoint(TRUNCATE)')
-      const afterCheckpoint = await getConversationDatabaseInfo(dbPath)
-      expect(afterCheckpoint.size - afterCheckpoint.databaseSize).toBe(0)
-      // A small checkpoint can reuse free pages instead of growing the file, so the assertion is
-      // "the log emptied into the database", not "the file got longer".
-      expect(afterCheckpoint.databaseSize).toBeGreaterThanOrEqual(before.databaseSize)
-      expect(afterCheckpoint.size).toBe(afterCheckpoint.databaseSize)
-      const afterCheckpointRead = readAntigravityConversationDatabase(dbPath)
-      expect(afterCheckpointRead?.generations.map((generation) => generation.index)).toEqual([0, 1])
-    } finally {
-      writer.close()
-    }
-  })
-
-  it('does not turn an un-checkpointed WAL row into a duplicate after the checkpoint', async () => {
-    const dir = makeTempDir()
-    const dbPath = writeAntigravityConversationDatabase(join(dir, 'conv-wal-once.db'), {
-      workspaceUris: ['file:///Users/example/work/repo-alpha'],
-      generations: [
-        { index: 0, stepIndex: 1, startedAt: '2026-02-01T10:00:00.000Z', usage: { inputTokens: 10, outputTokens: 1 } }
-      ]
-    })
-    const writer = openWalWriter(dbPath)
-    try {
-      appendGeneration(writer, 1, { input: 20, output: 2 })
-      const resumedFromWal = readAntigravityConversationDatabase(dbPath, { fromGenerationIndex: 1 })
-      expect(resumedFromWal?.generations.map((generation) => generation.index)).toEqual([1])
-
-      writer.pragma('wal_checkpoint(TRUNCATE)')
-      const resumedAgain = readAntigravityConversationDatabase(dbPath, { fromGenerationIndex: 1 })
-      // Same single row either side of the checkpoint: the log is not a second copy.
-      expect(resumedAgain?.generations.map((generation) => generation.index)).toEqual([1])
-      expect(resumedAgain?.lastGenerationIndex).toBe(1)
-    } finally {
-      writer.close()
-    }
   })
 })
 

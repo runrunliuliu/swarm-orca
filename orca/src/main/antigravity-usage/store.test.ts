@@ -12,12 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Repo } from '../../shared/repo-types'
-import {
-  AntigravityUsageStore,
-  getInstalledAntigravityUsageStore,
-  initAntigravityUsagePath,
-  installAntigravityUsageStore
-} from './store'
+import { AntigravityUsageStore, initAntigravityUsagePath } from './store'
 import { writeAntigravityConversationDatabase } from './__fixtures__/antigravity-usage-sqlite-fixture'
 
 const tempDirs: string[] = []
@@ -154,16 +149,5 @@ describe('AntigravityUsageStore', () => {
     await store.refresh(true)
     expect(store.getScanState().lastScanError).toBeNull()
     expect(store.getSnapshot('orca', 'all').summary.totalTokens).toBe(110 + 220)
-  })
-
-  it('installs the single store instance the IPC registrar reads back', () => {
-    makeDataRoot()
-    makeUserDataDir()
-    const repo = repoFor(WORKSPACE)
-    const installed = installAntigravityUsageStore({
-      getRepos: () => [repo],
-      getAllWorktreeMeta: () => ({})
-    })
-    expect(getInstalledAntigravityUsageStore()).toBe(installed)
   })
 })

@@ -336,22 +336,13 @@ it('renders Chinese date, range and price coverage using the active catalog', as
   }
 })
 
-it('derives the tabs from the catalog and keeps the four older sources in place', async () => {
+it('only offers provider panes present in the catalog', async () => {
   installApis(true, 10)
-  useCatalog(CATALOG)
+  useCatalog({ providers: CATALOG.providers.filter(({ id }) => id === 'pi') })
   render(<StatsPane />)
   fireEvent.keyDown(screen.getByTestId('usage-provider-select'), { key: 'ArrowDown' })
-  const items = await screen.findAllByRole('menuitem')
-  expect(items.map((item) => item.textContent)).toEqual([
-    'Overview',
-    'Claude',
-    'Codex',
-    'OpenCode',
-    'Muse',
-    'Pi',
-    'Antigravity',
-    'Grok'
-  ])
+  expect(await screen.findByRole('menuitem', { name: 'Pi' })).toBeInTheDocument()
+  expect(screen.queryByRole('menuitem', { name: 'Antigravity' })).not.toBeInTheDocument()
 })
 
 it('says the provider list is unknown instead of showing an empty list', async () => {

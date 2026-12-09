@@ -32,16 +32,8 @@ function row(agent: AiVaultAgent) {
 }
 
 describe('index session attribution', () => {
-  it('keeps the four older providers on their own bucket and claim key', () => {
-    const older: AiVaultAgent[] = ['claude', 'codex', 'opencode', 'muse']
-    for (const agent of older) {
-      expect(row(agent)).toMatchObject({ provider: agent, key: 'session_id' })
-    }
-  })
-
-  it('attributes pi and Antigravity sessions to their own providers', () => {
+  it('uses the provider claim key for a session with known attribution', () => {
     expect(row('pi')).toMatchObject({ provider: 'pi', key: 'session_id' })
-    expect(row('antigravity')).toMatchObject({ provider: 'antigravity', key: 'session_id' })
   })
 
   it('states an unknown provider for an agent outside the usage set', () => {

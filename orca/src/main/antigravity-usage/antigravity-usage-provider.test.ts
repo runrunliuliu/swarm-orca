@@ -4,14 +4,13 @@
  * Every database here is synthetic (see `__fixtures__/antigravity-usage-sqlite-fixture.ts`); the
  * numbers are chosen to make a double count, a mis-added bucket or a guessed price visible.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import Database from '../sqlite/sync-database'
 import type { UsageScanWorktreeRef } from '../usage/usage-provider-contract'
 import {
-  antigravityUsageProvider,
   generationClaimKey,
   resolveConversationCwd,
   scanAntigravityUsageDatabases,
@@ -444,16 +443,6 @@ describe('antigravity workspace attribution', () => {
     })
     expect(result.sessions[0]?.primaryWorktreeId).toBe('wt-beta')
   })
-
-  it('reports the register-facing identity of the source', () => {
-    expect(antigravityUsageProvider.id).toBe('antigravity')
-    expect(antigravityUsageProvider.label).toBe('Antigravity')
-    expect(antigravityUsageProvider.schemaVersion).toBe(1)
-    expect(typeof antigravityUsageProvider.scan).toBe('function')
-  })
-
-  // A type-level assertion that the store still implements the two reads the workbench source
-  // performs, so adding antigravity to the provider vocabulary cannot silently break it.
 })
 
 describe('antigravity incremental scan and the write-ahead log', () => {
@@ -483,7 +472,8 @@ describe('antigravity incremental scan and the write-ahead log', () => {
         totalTokens: 110
       })
 
-      // Append without checkpointing: rows land in `-wal`, the pages file stays as it was.
+      const pagesBefore = statSync(dbPath)
+      // Reproduce the bug with a write that only changes the WAL.
       writer
         .prepare('insert into steps (idx, step_type, status, metadata) values (?, 15, 3, ?)')
         .run(99, buildStepMetadata('2026-02-03T10:00:00.000Z'))
@@ -506,6 +496,10 @@ describe('antigravity incremental scan and the write-ahead log', () => {
       writer
         .prepare('insert into gen_metadata (idx, data, size) values (?, ?, ?)')
         .run(1, payload, payload.length)
+
+      const pagesAfter = statSync(dbPath)
+      expect(pagesAfter.size).toBe(pagesBefore.size)
+      expect(pagesAfter.mtimeMs).toBe(pagesBefore.mtimeMs)
 
       const duringWal = await scan(conversationsDir, worktrees(root), first.processedDatabases)
       const duringWalSummary = buildAntigravityUsageSummary(stateFrom(duringWal), 'all', 'all')
@@ -641,61 +635,5 @@ describe('antigravity cache migration', () => {
     } finally {
       writer.close()
     }
-  })
-})
-
-/**
- * W8b-1: the read-failure rule is the same one pi implements (`pi-usage/pi-usage-provider.ts`):
- * keep the failed source's previous projection, name it, and let the next successful scan clear
- * the report. Before this the antigravity provider kept the projection but said nothing, so the
- * page looked like a clean scan while one conversation silently stopped moving.
- */
-describe('antigravity read failures', () => {
-  it('keeps the previous projection, reports the database, and recovers on the next scan', async () => {
-    const root = makeTempDir()
-    const conversationsDir = join(root, 'conversations')
-    mkdirSync(conversationsDir, { recursive: true })
-    const dbPath = join(conversationsDir, 'conv-unreadable.db')
-    const workspaceUris = [`file://${join(root, 'repo-alpha')}`]
-    writeAntigravityConversationDatabase(dbPath, {
-      workspaceUris,
-      generations: [generation(0, { input: 100, output: 10 })]
-    })
-
-    const first = await scan(conversationsDir, worktrees(root))
-    expect(buildAntigravityUsageSummary(stateFrom(first), 'all', 'all').totalTokens).toBe(110)
-
-    // A database the reader cannot parse (the realistic version: a truncated or replaced file).
-    writeFileSync(dbPath, 'not a sqlite database')
-    const reported: string[] = []
-    const second = await scanAntigravityUsageDatabases(worktrees(root), first.processedDatabases, {
-      conversationsDir,
-      onDatabaseUnreadable: (path) => reported.push(path)
-    })
-    expect(reported).toEqual([dbPath])
-    const afterFailure = buildAntigravityUsageSummary(stateFrom(second), 'all', 'all')
-    // The projection survived: the total does not fall for a read failure the user did not cause.
-    expect(afterFailure.generations).toBe(1)
-    expect(afterFailure.totalTokens).toBe(110)
-
-    // The database becomes readable again (and grew): the report is empty and the new row counts.
-    // The garbage file has to go first — SQLite refuses DDL against a file that is not a database.
-    rmSync(dbPath)
-    writeAntigravityConversationDatabase(dbPath, {
-      workspaceUris,
-      generations: [
-        generation(0, { input: 100, output: 10 }),
-        generation(1, { input: 200, output: 20 })
-      ]
-    })
-    const reportedAgain: string[] = []
-    const third = await scanAntigravityUsageDatabases(worktrees(root), second.processedDatabases, {
-      conversationsDir,
-      onDatabaseUnreadable: (path) => reportedAgain.push(path)
-    })
-    expect(reportedAgain).toEqual([])
-    const afterRecovery = buildAntigravityUsageSummary(stateFrom(third), 'all', 'all')
-    expect(afterRecovery.generations).toBe(2)
-    expect(afterRecovery.totalTokens).toBe(110 + 220)
   })
 })

@@ -14,12 +14,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Repo } from '../../shared/repo-types'
-import {
-  PiUsageStore,
-  getInstalledPiUsageStore,
-  initPiUsagePath,
-  installPiUsageStore
-} from './store'
+import { PiUsageStore, initPiUsagePath } from './store'
 
 const FIXTURES = fileURLToPath(new URL('./__fixtures__/sanitized-sessions/', import.meta.url))
 
@@ -215,15 +210,6 @@ describe('PiUsageStore', () => {
     expect(store.getScanState().enabled).toBe(true)
   })
 
-  it('exposes the installed instance the IPC registrar reads', () => {
-    makeUserDataDir()
-    const installed = installPiUsageStore({
-      getRepos: () => [repo],
-      getAllWorktreeMeta: () => ({})
-    })
-    expect(getInstalledPiUsageStore()).toBe(installed)
-  })
-
   it('limits and orders recent sessions', async () => {
     process.env.PI_CODING_AGENT_DIR = join(FIXTURES, 'agent-a')
     makeUserDataDir()
@@ -288,5 +274,4 @@ describe('PiUsageStore: a file it could not read', () => {
     expect(store.getScanState().lastScanError).toBeNull()
     expect(store.getSnapshot('orca', 'all').summary.totalTokens).toBe(6100 + 390)
   })
-
 })

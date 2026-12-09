@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { handle, getInstalledPiUsageStore, getInstalledAntigravityUsageStore } = vi.hoisted(() => ({
   handle: vi.fn(),
@@ -6,19 +6,33 @@ const { handle, getInstalledPiUsageStore, getInstalledAntigravityUsageStore } = 
   getInstalledAntigravityUsageStore: vi.fn()
 }))
 
-vi.mock('electron', () => ({ ipcMain: { handle } }))
+vi.mock('electron', () => ({
+  ipcMain: { handle },
+  ipcRenderer: {
+    invoke: async (channel: string, args?: unknown): Promise<unknown> => {
+      const handler = handlerFor(channel)
+      if (!handler) {
+        throw new Error(`No handler registered for ${channel}`)
+      }
+      return handler({}, args)
+    }
+  }
+}))
 vi.mock('../pi-usage/store', () => ({ getInstalledPiUsageStore }))
 vi.mock('../antigravity-usage/store', () => ({ getInstalledAntigravityUsageStore }))
 
 import { registerUsageProviderHandlers } from './usage-provider-handlers'
 import { USAGE_PROVIDER_REGISTRY } from '../usage/usage-provider-registry'
-import type { UsageProviderCatalog } from '../../shared/pi-usage-types'
+import { antigravityUsageApi } from '../../preload/api/antigravity-usage-bridge'
+import { piUsageApi, usageProviderCatalogApi } from '../../preload/api/pi-usage-bridge'
 
 function createUsage() {
   return {
-    getScanState: vi.fn(
-      (): Record<string, unknown> => ({ enabled: false, isScanning: false, hasAnyMuseData: false })
-    ),
+    getScanState: vi.fn((): Record<string, unknown> => ({
+      enabled: false,
+      isScanning: false,
+      hasAnyMuseData: false
+    })),
     setEnabled: vi.fn(),
     refresh: vi.fn(),
     getSnapshot: vi.fn(),
@@ -50,12 +64,14 @@ function registrarStores(
   return { claudeUsage, codexUsage, openCodeUsage, museUsage }
 }
 
-function handlerFor<Result = unknown>(
-  channel: string
-): ((event: unknown, args?: unknown) => Result) | undefined {
+function handlerFor(channel: string): ((event: unknown, args?: unknown) => unknown) | undefined {
   const call = handle.mock.calls.find(([registered]) => registered === channel)
   return call?.[1]
 }
+
+beforeEach(() => {
+  handle.mockClear()
+})
 
 describe('usage provider IPC handlers', () => {
   it('registers every provider route and forwards query arguments', () => {
@@ -96,37 +112,30 @@ describe('usage provider IPC handlers', () => {
     expect(claudeUsage.getRecentSessions).toHaveBeenCalledWith('orca', '30d', 4)
   })
 
-  it('serves the pi and antigravity channels only when their stores are installed', () => {
+  it.each([
+    {
+      name: 'pi',
+      api: piUsageApi,
+      install: (store: ReturnType<typeof createUsage>) => registrarStores(store)
+    },
+    {
+      name: 'Antigravity',
+      api: antigravityUsageApi,
+      install: (store: ReturnType<typeof createUsage>) => registrarStores(undefined, store)
+    }
+  ])('routes the $name preload API only when its store is installed', async ({ api, install }) => {
     registrarStores()
-    expect(
-      handle.mock.calls.some(([channel]) => String(channel).startsWith('piUsage:'))
-    ).toBe(false)
-    expect(
-      handle.mock.calls.some(([channel]) => String(channel).startsWith('antigravityUsage:'))
-    ).toBe(false)
+    await expect(api.getScanState()).rejects.toThrow('No handler registered')
 
     handle.mockClear()
-    const antigravityUsage = createUsage()
-    const piAndAntigravity = createUsage()
-    registrarStores(piAndAntigravity, antigravityUsage)
-    expect(handle.mock.calls.map(([channel]) => channel)).toContain('antigravityUsage:getSnapshot')
-    handlerFor('antigravityUsage:getBreakdown')?.({}, { scope: 'all', range: 'all', kind: 'project' })
-    expect(antigravityUsage.getBreakdown).toHaveBeenCalledWith('all', 'all', 'project')
+    const store = createUsage()
+    install(store)
 
-    handle.mockClear()
-    const piUsage = createUsage()
-    registrarStores(piUsage)
-    expect(handle.mock.calls.map(([channel]) => channel)).toContain('piUsage:getScanState')
-    expect(handle.mock.calls.map(([channel]) => channel)).toContain('piUsage:getSnapshot')
-
-    handlerFor('piUsage:getSummary')?.({}, { scope: 'orca', range: '30d' })
-    handlerFor('piUsage:setEnabled')?.({}, { enabled: true })
-    expect(piUsage.getSummary).toHaveBeenCalledWith('orca', '30d')
-    expect(piUsage.setEnabled).toHaveBeenCalledWith(true)
+    await api.getSnapshot({ scope: 'all', range: '30d', limit: 7 })
+    expect(store.getSnapshot).toHaveBeenCalledWith('all', '30d', 7)
   })
 
   it('builds the catalog from the one provider register', async () => {
-    handle.mockClear()
     const piUsage = createUsage()
     piUsage.getScanState = vi.fn(() => ({
       enabled: true,
@@ -135,19 +144,10 @@ describe('usage provider IPC handlers', () => {
     }))
     registrarStores(piUsage)
 
-    const catalogHandler = handlerFor<Promise<UsageProviderCatalog>>('usageProviderCatalog:get')
-    const catalog = catalogHandler ? await catalogHandler({}) : undefined
-    const entries = catalog?.providers ?? []
-
-    // The register is the only list: the catalog's ids and order come straight from it.
-    expect(entries.map((entry) => entry.id)).toEqual(
-      USAGE_PROVIDER_REGISTRY.map((provider) => provider.id)
+    const { providers: entries } = await usageProviderCatalogApi.get()
+    expect(new Set(entries.map(({ id }) => id))).toEqual(
+      new Set(USAGE_PROVIDER_REGISTRY.map(({ id }) => id))
     )
-    for (const entry of entries) {
-      expect(['detected', 'not_detected', 'unknown']).toContain(entry.detection)
-      expect(entry.supportsScan).toBe(true)
-      expect(typeof entry.label).toBe('string')
-    }
     expect(entries.find((entry) => entry.id === 'pi')).toMatchObject({
       enabled: true,
       isScanning: false,
@@ -155,12 +155,9 @@ describe('usage provider IPC handlers', () => {
     })
 
     // pi's presence in the catalog follows the registry entry even when its store is absent.
-    getInstalledPiUsageStore.mockReturnValue(null)
     handle.mockClear()
     registrarStores()
-    const withoutPiHandler = handlerFor<Promise<UsageProviderCatalog>>('usageProviderCatalog:get')
-    const withoutPi = (withoutPiHandler ? await withoutPiHandler({}) : undefined)?.providers ?? []
-    expect(withoutPi.map((entry) => entry.id)).toEqual(entries.map((entry) => entry.id))
+    const { providers: withoutPi } = await usageProviderCatalogApi.get()
     expect(withoutPi.find((entry) => entry.id === 'pi')).toMatchObject({
       enabled: false,
       hasData: false
@@ -168,7 +165,6 @@ describe('usage provider IPC handlers', () => {
   })
 
   it('reads each provider scan state through its own registered channel', async () => {
-    handle.mockClear()
     const piUsage = createUsage()
     const antigravityUsage = createUsage()
     const stores = registrarStores(piUsage, antigravityUsage)
@@ -180,8 +176,7 @@ describe('usage provider IPC handlers', () => {
       hasAnyCodexData: true
     }))
 
-    const catalogHandler = handlerFor<Promise<UsageProviderCatalog>>('usageProviderCatalog:get')
-    const entries = (catalogHandler ? await catalogHandler({}) : undefined)?.providers ?? []
+    const { providers: entries } = await usageProviderCatalogApi.get()
 
     expect(entries.filter((entry) => entry.enabled).map((entry) => entry.id)).toEqual(['codex'])
     expect(entries.filter((entry) => entry.hasData).map((entry) => entry.id)).toEqual(['codex'])

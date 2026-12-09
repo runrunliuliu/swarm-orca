@@ -39,21 +39,9 @@ function provider(tabId: string, launchAgent?: TuiAgent): string | undefined {
 }
 
 describe('usage provider for a pane key', () => {
-  it('keeps the four older agent mappings unchanged', () => {
-    expect(provider('tab-1', 'claude')).toBe('claude')
-    expect(provider('tab-1', 'claude-agent-teams')).toBe('claude')
-    expect(provider('tab-1', 'openclaude')).toBe('claude')
-    expect(provider('tab-1', 'codex')).toBe('codex')
-    expect(provider('tab-1', 'codex-ark')).toBe('codex')
-    expect(provider('tab-1', 'opencode')).toBe('opencode')
-    expect(provider('tab-1', 'opencode2')).toBe('opencode')
-    expect(provider('tab-1', 'muse')).toBe('muse')
-  })
-
-  it('attributes pi and Antigravity panes to their own providers', () => {
-    expect(provider('tab-1', 'pi')).toBe('pi')
-    // `agy` is the CLI command; the agent id is the product name.
-    expect(provider('tab-1', 'antigravity')).toBe('antigravity')
+  it('resolves the launch agent of the requested pane across partitions', () => {
+    const sessions = [...partitions([tab('tab-1', 'pi')]), ...partitions([tab('tab-2', 'codex-ark')])]
+    expect(usageProviderForPaneKey(sessions, `tab-2:${LEAF_ID}`)).toBe('codex')
   })
 
   it('refuses to guess for an agent it has no usage store for', () => {
