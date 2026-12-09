@@ -101,4 +101,18 @@ describe('managed hooks before a local launch', () => {
       warn.mockRestore()
     }
   })
+
+  it('clears the deadline once preparation finishes first', async () => {
+    vi.useFakeTimers()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    try {
+      await prepareManagedAgentHooksForLaunch(REQUEST)
+      await vi.advanceTimersByTimeAsync(15_001)
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+      warn.mockRestore()
+    }
+  })
 })

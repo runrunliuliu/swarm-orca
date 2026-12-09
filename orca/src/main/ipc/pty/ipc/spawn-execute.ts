@@ -22,7 +22,6 @@ export async function executePtyIpcSpawn(ctx: PtyIpcSpawnState): Promise<void> {
     if (ctx.preAllocatedHandle) {
       ctx.deps.trustedTerminalHandleEnv.add(ctx.preAllocatedHandle)
     }
-    ctx.spawnTiming.mark('options')
     const stablePaneOwnerCandidate = resolveStablePaneOwner(
       ctx.deps.runtime,
       ctx.deps.store,

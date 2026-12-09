@@ -65,8 +65,9 @@ export async function runPtyIpcSpawn(deps: PtySpawnIpcDeps, args: PtySpawnIpcArg
       releaseAbandonedAgentTeamsLeader(ctx)
       return earlyReserved
     }
-    // Why its own phase: everything since pane_env was options assembly, not hook preparation.
-    ctx.spawnTiming.mark('spawn_options')
+    // Why here, not in execute: everything since pane_env is options assembly, and the hook
+    // preparation below needs a phase of its own.
+    ctx.spawnTiming.mark('options')
     // Why before execute: the CLI reads its settings file once at startup, so an install landing
     // after the spawn leaves this whole run hookless and its status stuck at idle (#215).
     await ctx.deps.options?.prepareManagedHooksForSpawn?.({

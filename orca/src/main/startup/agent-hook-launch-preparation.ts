@@ -7,8 +7,8 @@ import {
 } from '../agent-hooks/spawn-managed-hook-install'
 import { shouldInstallManagedHooks } from './configure-process'
 
-// Why: the install awaits a 10s shell-PATH hydration and a 5s Claude version probe on the
-// miss path, so a guard sits above their documented worst case. Past it the install is
+// Why: a deliberate truncation point, not a latency budget. The miss path can already spend
+// 10s on shell-PATH hydration and 5s on the Claude version probe. Past this the install is
 // abandoned, not cancelled: the launch proceeds hookless this once and the next launch retries.
 const LAUNCH_HOOK_PREPARE_DEADLINE_MS = 15_000
 
