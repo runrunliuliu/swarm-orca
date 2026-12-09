@@ -1,8 +1,15 @@
-"""Pin the evidence-archive contract in the documents that state it (issue #109).
+"""Pin the archive-related delivery contracts in the documents that state them.
 
-The bug was a contract gap, not a code bug: every document that mentioned "archive" could be read
-as "archive the workspace", so a delivery could satisfy all of them and create no evidence
-directory. A guard for that has to read the documents by path and fail when the rule stops being
+The evidence-archive guard is issue #109: the bug was a contract gap, not a code bug — every
+  document that mentioned "archive" could be read as "archive the workspace", so a delivery could
+  satisfy all of them and create no evidence directory.
+
+The session-release guard is issue #208: `worktree archive` is metadata, so a delivered workspace
+kept its agent TUI resident and the resource manager counted it as active work. The rule that closes
+that gap is a decision the delivery states in its report (released or retained, plus the count); a
+report that stays silent is exactly how the residue went unexplained.
+
+Either way a guard for that has to read the documents by path and fail when the rule stops being
 stated — and it has to prove it is not vacuous, because a checker that passes on an empty string
 would make the whole test green the day someone deletes the section.
 """
@@ -63,6 +70,23 @@ SWARM_AGENTS_MARKERS = (
 # The wording this contract replaced: an unnamed caller is what left the directory nobody owned.
 RETIRED_WORDING = "the caller named"
 
+# Issue #208: archiving is metadata and the sessions outlive it, so the delivery has to decide
+#   whether it releases them and say which it did. The markers are the parts a reader must be able
+#   to act on: the section itself, the two report lines, the command, and the proof that a release
+#   cannot be claimed without a receipt.
+SESSION_MARKERS = (
+    "### The sessions outlive the archive",
+    "archive` is metadata only: it stops no terminal",
+    "released sessions: N",
+    "retained sessions: N (<why>)",
+    "terminal close --worktree id:<repoId>::<path> --all --json",
+    "`totalCount: 0`",
+    "`ptyStopVerdict`",
+    "never evidence that its sessions were",
+)
+# The report section (§6) has to carry the line too, not only the cleanup section that decides it.
+SESSION_REPORT_MARKERS = ("released sessions: N", "retained sessions: N (<why>)")
+
 
 def read(relative):
     """`relative` is repository-relative, the same form `blast_radius.PATH_MAP` uses."""
@@ -103,6 +127,38 @@ class DeliveryArchiveDocumentTests(unittest.TestCase):
         text = "## 5. Cleanup\n\narchive the workspace with `worktree archive` and report it.\n"
         self.assertEqual(missing(text, DELIVERY_MARKERS), list(DELIVERY_MARKERS))
         self.assertIn("`worktree archive` is metadata only", missing(text, DELIVERY_MARKERS))
+
+    def test_the_session_release_decision_is_stated_where_a_delivery_reads_it(self):
+        text = read(DELIVERY_SKILL)
+        self.assertEqual(missing(text, SESSION_MARKERS), [])
+        # Why the split: the decision lives in §5 and the line it produces is owed by §6. Pinning
+        # only the file as a whole would accept a skill that decides nothing and reports nowhere.
+        cleanup, report = text.split("## 6. Report distinct outcomes")
+        self.assertEqual(missing(cleanup, SESSION_MARKERS), [])
+        self.assertEqual(missing(report, SESSION_REPORT_MARKERS), [])
+
+    def test_a_delivery_report_without_a_session_line_is_rejected(self):
+        # Synthetic negative: the wording that was sufficient before #208 ("it is archived, so the
+        # delivery is done") must fail every marker, including the two report lines.
+        text = (
+            "## 5. Cleanup\n\narchive the workspace with `worktree archive`; the row leaves the "
+            "active list and the delivery is done.\n"
+        )
+        self.assertEqual(missing(text, SESSION_MARKERS), list(SESSION_MARKERS))
+        self.assertEqual(missing(text, SESSION_REPORT_MARKERS), list(SESSION_REPORT_MARKERS))
+
+    def test_a_skill_that_decides_the_sessions_but_owes_no_report_line_is_rejected(self):
+        # Synthetic negative built from the real text: keep §5 intact and strip the §6 lines. The
+        # split check has to fail, otherwise the guard is really only reading the file as a whole
+        # and a future edit could quietly drop the report obligation.
+        real = read(DELIVERY_SKILL)
+        cleanup, report = real.split("## 6. Report distinct outcomes")
+        dropped = SESSION_REPORT_MARKERS[0]
+        self.assertIn(dropped, report)
+        trimmed = cleanup + "## 6. Report distinct outcomes" + report.replace(dropped, "the sessions")
+        cleanup_part, report_part = trimmed.split("## 6. Report distinct outcomes")
+        self.assertEqual(missing(cleanup_part, SESSION_MARKERS), [])
+        self.assertNotEqual(missing(report_part, SESSION_REPORT_MARKERS), [])
 
     def test_the_quoted_comment_shapes_are_the_ones_the_tool_accepts(self):
         # Ties the prose to the parser: a document that invents a fourth shape fails here.

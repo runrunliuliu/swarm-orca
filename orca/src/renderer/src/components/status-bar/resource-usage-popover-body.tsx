@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
 import type { MemorySnapshot } from '../../../../shared/process-stats-types'
 import type { UnifiedProjectGroup, UnifiedSessionRow } from './resource-usage-merge-types'
+import type { ArchivedSessionRelease } from './resource-usage-archived-sessions'
 import type { SortOption } from './resource-usage-resource-tree'
 import { ResourceTree } from './resource-usage-resource-tree'
 import {
@@ -31,6 +32,7 @@ export function renderResourceUsagePopoverBody({
   navigateToTab,
   deleteWorktree,
   handleKillSession,
+  onReleaseArchivedSessions,
   appCollapsed,
   setAppCollapsed,
   daemonUnreachable
@@ -50,6 +52,7 @@ export function renderResourceUsagePopoverBody({
   navigateToTab: (tabId: string, paneKey: string | null) => void
   deleteWorktree: (worktreeId: string) => void
   handleKillSession: (session: UnifiedSessionRow) => void
+  onReleaseArchivedSessions: (request: ArchivedSessionRelease) => void
   appCollapsed: boolean
   setAppCollapsed: Dispatch<SetStateAction<boolean>>
   daemonUnreachable: boolean
@@ -123,6 +126,7 @@ export function renderResourceUsagePopoverBody({
             navigateToTab={navigateToTab}
             onDelete={deleteWorktree}
             onKillSession={handleKillSession}
+            onReleaseArchivedSessions={onReleaseArchivedSessions}
           />
         )}
 

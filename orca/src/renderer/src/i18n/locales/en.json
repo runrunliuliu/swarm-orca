@@ -18652,6 +18652,16 @@
       "bar": {
         "workspaceSpace": {
           "otherTopLevelItems": "Other top-level items ({{value0}})"
+        },
+        "resource-manager": {
+          "archived": "Archived workspaces",
+          "releaseTitle": "Release archived workspace sessions?",
+          "releaseDescription": "{{sessionCount}} session(s) in {{workspaceCount}} workspace(s) will stop. Browser tabs in these workspaces close too. Terminal tabs, layouts and scrollback are kept, so each workspace can still be woken with its layout.",
+          "releaseMemory": "Measured memory they hold: {{memory}}",
+          "cancel": "Cancel",
+          "releasing": "Releasing…",
+          "releaseAction": "Release sessions",
+          "releaseButton": "Release the sessions these archived workspaces still hold"
         }
       }
     },

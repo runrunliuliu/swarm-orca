@@ -41,6 +41,7 @@ import {
 } from './resource-session-bindings'
 import {
   resolveResourceFolderWorkspace,
+  resolveResourceWorkspaceArchived,
   resolveResourceWorkspaceHost
 } from './resource-workspace-host'
 
@@ -229,6 +230,7 @@ export function mergeSnapshotAndSessions(
         history: wt.history,
         hasLocalSamples: true,
         isRemote,
+        isArchived: resolveResourceWorkspaceArchived(ctx, wt.worktreeId),
         sessions,
         browsers: []
       })
@@ -290,6 +292,7 @@ export function mergeSnapshotAndSessions(
         history: [],
         hasLocalSamples: false,
         isRemote,
+        isArchived: resolveResourceWorkspaceArchived(ctx, finalWorktreeId),
         sessions: [],
         browsers: []
       }
@@ -330,6 +333,7 @@ export function mergeSnapshotAndSessions(
         history: [],
         hasLocalSamples: false,
         isRemote: resolveResourceWorkspaceHost(ctx, worktreeId, worktree.repoId).isRemote,
+        isArchived: resolveResourceWorkspaceArchived(ctx, worktreeId),
         sessions: [],
         browsers: []
       }
