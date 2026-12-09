@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -659,6 +661,24 @@ class ReadinessTests(Fixture):
         self.assertEqual(result["controlPlane"]["state"], "ok")
         self.assertEqual(result["hostOverride"]["state"], "ok")
         self.assertEqual(result["skills"]["directory"], str(skills))
+
+    def test_plain_text_output_prints_default_worker_profiles_env_and_sha(self):
+        source = self.standalone_source()
+        skills = self.skills(*readiness.REQUIRED_SKILLS)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = readiness.main([
+                "--project", str(self.project()),
+                "--control-plane", str(source),
+                "--skills-dir", str(skills),
+            ])
+        self.assertEqual(code, 0)
+        profiles_path = source / "swarm" / "worker-model-profiles.json"
+        expected_sha = readiness.sha256(profiles_path)
+        self.assertIn(
+            "worker_profiles: SWARM_WORKER_PROFILES=%s sha256=%s" % (profiles_path, expected_sha),
+            buf.getvalue(),
+        )
 
 
 if __name__ == "__main__":

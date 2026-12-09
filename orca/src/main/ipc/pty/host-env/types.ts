@@ -34,6 +34,8 @@ export type BuildPtyHostEnvOptions = {
   routeBrowserOpensToClient?: boolean
   /** Keep indexed Git config off the sparse daemon wire; the daemon appends guard entries after merging its inherited env. */
   deferGitConfigGuardToDaemon?: boolean
+  /** Spawn working directory; used to default SWARM_WORKER_PROFILES to `<cwd>/swarm/worker-model-profiles.json` when present. */
+  cwd?: string
 }
 
 export type CodexHomeLaunchContext = {

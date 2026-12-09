@@ -2,35 +2,11 @@
   "schema_version": 1,
   "scope": "swarm_worker_only",
   "profiles": {
-    "DeepSeek-V4.1-Flash": {
-      "agent": "trae",
-      "effort": null,
-      "backend_variant": "max",
-      "blocked_reason": null
-    },
-    "gpt-5.6-sol": {
-      "agent": "trae",
-      "effort": "high",
-      "backend_variant": "max",
-      "blocked_reason": null
-    },
-    "example-pi-model": {
+    "deepseek/deepseek-flash": {
       "agent": "pi",
       "effort": null,
       "backend_variant": null,
       "blocked_reason": null
-    },
-    "codex-ark/example-ark-model": {
-      "agent": "codex-ark",
-      "effort": null,
-      "backend_variant": null,
-      "blocked_reason": null
-    },
-    "example-blocked-model": {
-      "agent": "trae",
-      "effort": null,
-      "backend_variant": "standard",
-      "blocked_reason": "effort_and_standard_backend_launch_unverified"
     }
   }
 }

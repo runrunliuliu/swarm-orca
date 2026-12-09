@@ -34,6 +34,7 @@ import {
   restoreOrStripOverlayEnv
 } from './pi-agent'
 import { AGENT_HOOK_RUNTIME_ENV_KEYS } from './spawn-env-keys'
+import { applyDefaultSwarmWorkerProfilesEnv } from './swarm-worker-profiles'
 
 /**
  * Mutates `baseEnv` in place with all host-local PTY env vars and returns it.
@@ -337,6 +338,10 @@ export function buildPtyHostEnv(
   ) {
     const cliCommand = opts.isWsl ? getWslCliCommandName(opts.isPackaged) : 'orca'
     baseEnv.BROWSER = `${cliCommand} open-url --url %s`
+  }
+
+  if (!opts.isWsl) {
+    applyDefaultSwarmWorkerProfilesEnv(baseEnv, opts.cwd)
   }
 
   // Why: must run after the prepends above — they re-read PATH from the unscrubbed

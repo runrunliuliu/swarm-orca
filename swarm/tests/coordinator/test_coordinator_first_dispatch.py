@@ -21,6 +21,30 @@ import trae.test_trae_tui as tui
 from trae_coordinator import TUI_ADAPTER
 
 
+MULTI_AGENT_PROFILES = {
+    "schema_version": 1,
+    "scope": "swarm_worker_only",
+    "profiles": {
+        "DeepSeek-V4.1-Flash": {
+            "agent": "trae", "effort": None,
+            "backend_variant": "max", "blocked_reason": None},
+        "gpt-5.6-sol": {
+            "agent": "trae", "effort": "high",
+            "backend_variant": "max", "blocked_reason": None},
+        "example-pi-model": {
+            "agent": "pi", "effort": None,
+            "backend_variant": None, "blocked_reason": None},
+        "codex-ark/example-ark-model": {
+            "agent": "codex-ark", "effort": None,
+            "backend_variant": None, "blocked_reason": None},
+        "example-blocked-model": {
+            "agent": "trae", "effort": None,
+            "backend_variant": "standard",
+            "blocked_reason": "effort_and_standard_backend_launch_unverified"},
+    },
+}
+
+
 class FirstDispatchTests(unittest.TestCase):
     def setUp(self):
         self.s = startup.StartupGateTests()
@@ -33,9 +57,14 @@ class FirstDispatchTests(unittest.TestCase):
         self.contract_ref = self.s.contract_ref
         self.state = self.s.fixture.bootstrap / "first-dispatch"
         self.state.mkdir(mode=0o700)
+        self.profiles = self.s.fixture.bootstrap / "test-worker-model-profiles.json"
+        self.profiles.write_text(json.dumps(MULTI_AGENT_PROFILES))
+        profiles_patch = patch("coordinator_worker_profiles.PROFILES", self.profiles)
+        profiles_patch.start()
+        self.addCleanup(profiles_patch.stop)
         self.request = dict(schema_version=2, cli=self.s.contract["cli"]["path"],
             run="run_test", task="task_test", model="gpt-5.6-sol", timeout_ms=1000,
-            profiles_sha256=file_ref(PROFILES)["sha256"],
+            profiles_sha256=file_ref(self.profiles)["sha256"],
             placement=dict(kind="existing", worktree="id:workspace_test"),
             first_dispatch=dict(contract=self.contract_ref, operator_gate=self.operator,
                                 state_root=str(self.state)))
@@ -107,7 +136,7 @@ class FirstDispatchTests(unittest.TestCase):
         args = self.calls[0][2]
         self.assertEqual(args[args.index("--effort") + 1], "high")
         self.assertEqual(args[args.index("--backend-variant") + 1], "max")
-        self.assertEqual(result["resolved_profile"]["config"], file_ref(PROFILES))
+        self.assertEqual(result["resolved_profile"]["config"], file_ref(self.profiles))
         self.assertEqual(json.loads((self.state / "dispatch-intent.json").read_text())["resolved_profile"],
                          result["resolved_profile"])
         gate = json.loads(pinned(result["gate"]))
@@ -265,7 +294,7 @@ class FirstDispatchTests(unittest.TestCase):
 
     def test_prepared_inputs_changed_during_gate_stops_before_intent(self):
         replacement = self.s.fixture.bootstrap / "replacement-profiles.json"
-        replacement.write_bytes(PROFILES.read_bytes())
+        replacement.write_bytes(self.profiles.read_bytes())
         package_ref, ready_ref, _ = self.prepared()
         original = first.run_gate
         def changing_gate(*args, **kwargs):
@@ -375,7 +404,7 @@ class FirstDispatchTests(unittest.TestCase):
 
     def test_external_profile_is_preserved_in_dispatch_and_acceptance(self):
         profile = self.s.fixture.bootstrap / "private-profiles.json"
-        profile.write_bytes(PROFILES.read_bytes() + b"\n")
+        profile.write_bytes(self.profiles.read_bytes() + b"\n")
         self.request["profiles_sha256"] = file_ref(profile)["sha256"]
         with patch.dict(os.environ, SWARM_WORKER_PROFILES=str(profile)):
             result = self.execute()
@@ -388,8 +417,8 @@ class FirstDispatchTests(unittest.TestCase):
     def test_external_policy_path_change_during_gate_stops_before_intent(self):
         profile = self.s.fixture.bootstrap / "private-profiles.json"
         replacement = self.s.fixture.bootstrap / "replacement-profiles.json"
-        profile.write_bytes(PROFILES.read_bytes())
-        replacement.write_bytes(PROFILES.read_bytes())
+        profile.write_bytes(self.profiles.read_bytes())
+        replacement.write_bytes(self.profiles.read_bytes())
         original_gate = first.run_gate
 
         def changing_gate(*args, **kwargs):
@@ -595,7 +624,7 @@ class FirstDispatchTests(unittest.TestCase):
 
     def test_profiles_changed_during_gate_prevent_intent_and_start(self):
         profile_path = self.s.fixture.bootstrap / "worker-model-profiles.json"
-        profile_path.write_bytes(PROFILES.read_bytes())
+        profile_path.write_bytes(self.profiles.read_bytes())
         original = first.run_gate
         def change(*args, **kwargs):
             result = original(*args, **kwargs)
@@ -643,6 +672,17 @@ class FirstDispatchTests(unittest.TestCase):
         self.assertEqual(native[native.index("--model") + 1], "example-pi-model")
         self.assertNotIn("--effort", native)
         self.assertNotIn("--backend-variant", native)
+
+    def test_bundled_default_profile_runs_pi_deepseek_flash(self):
+        with patch("coordinator_worker_profiles.PROFILES", PROFILES):
+            self.request["model"] = "deepseek/deepseek-flash"
+            self.request["profiles_sha256"] = file_ref(PROFILES)["sha256"]
+            del self.request["first_dispatch"]
+            native = build_plan(self.request)["argv"]
+            self.assertEqual(native[native.index("--agent") + 1], "pi")
+            self.assertEqual(native[native.index("--model") + 1], "deepseek/deepseek-flash")
+            self.assertNotIn("--effort", native)
+            self.assertNotIn("--backend-variant", native)
 
     def test_codex_ark_request_keeps_the_gate_and_passes_no_launch_override(self):
         self.request["model"] = "codex-ark/example-ark-model"

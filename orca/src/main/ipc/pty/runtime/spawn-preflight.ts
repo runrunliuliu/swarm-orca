@@ -279,7 +279,8 @@ export async function prepareRuntimePtySpawn(
         networkProxySettings: ptySettings,
         routeBrowserOpensToClient: ctx.deps.runtime?.shouldRelayTerminalBrowserOpens?.(),
         deferGitConfigGuardToDaemon:
-          ctx.provider.supportsGitCredentialGuardHost?.(ctx.sessionId) === true
+          ctx.provider.supportsGitCredentialGuardHost?.(ctx.sessionId) === true,
+        cwd: ctx.cwd
       })
       stampWslOrchestrationCompatibilityHost(
         ctx.env,

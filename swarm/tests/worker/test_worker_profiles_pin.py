@@ -55,24 +55,28 @@ class WorkerProfilesPinTests(unittest.TestCase):
         copied = self.root / "copy.json"
         copied.write_bytes(PROFILES.read_bytes())
         with patch.dict(os.environ, {"SWARM_WORKER_PROFILES": str(copied)}):
-            _, profile = resolve("gpt-5.6-sol", file_ref(copied)["sha256"])
+            _, profile = resolve("deepseek/deepseek-flash", file_ref(copied)["sha256"])
         self.assertEqual(profile["config"]["path"], str(copied))
 
     def test_unreadable_override_never_falls_back_to_the_bundled_file(self):
         with patch.dict(os.environ, {"SWARM_WORKER_PROFILES": str(self.root / "gone.json")}):
             with self.assertRaisesRegex(ValueError, "worker_profiles_unreadable"):
-                resolve("gpt-5.6-sol", file_ref(PROFILES)["sha256"])
+                resolve("deepseek/deepseek-flash", file_ref(PROFILES)["sha256"])
 
     def test_retired_model_is_gone_and_standard_stays_unreviewed(self):
-        # 2026-11-28 catalog check (issue #18): the Trae catalog no longer serves GPT-5.4,
-        # so the bundled fixture dropped it instead of planning a launch that cannot start.
+        # The bundled fixture defaults to Pi + deepseek/deepseek-flash only; retired or
+        # unlisted models fail closed instead of falling back.
         bundled = file_ref(PROFILES)["sha256"]
-        with self.assertRaisesRegex(ValueError, "worker_model_not_in_fixed_profiles"):
-            resolve("gpt-5.4", bundled)
-        _, profile = resolve("gpt-5.6-sol", bundled)
-        self.assertEqual(profile["backend_variant"], "max")
-        # Standard's only reviewed adapter left with that model: it is refused by name for a
-        # live model rather than converted to Max or silently dropped from the launch argv.
+        for missing in ("gpt-5.4", "gpt-5.6-sol"):
+            with self.subTest(missing=missing), self.assertRaisesRegex(
+                    ValueError, "worker_model_not_in_fixed_profiles"):
+                resolve(missing, bundled)
+        _, profile = resolve("deepseek/deepseek-flash", bundled)
+        self.assertEqual(profile["agent"], "pi")
+        self.assertIsNone(profile["effort"])
+        self.assertIsNone(profile["backend_variant"])
+        # Standard's only reviewed adapter left with GPT-5.4: it is refused by name for a
+        # Trae model rather than converted to Max or silently dropped from the launch argv.
         standard = copy.deepcopy(self.config)
         standard["profiles"]["gpt-5.6-sol"]["backend_variant"] = "standard"
         with patch.dict(os.environ, {"SWARM_WORKER_PROFILES": str(self.policy)}):
@@ -86,10 +90,10 @@ class WorkerProfilesPinTests(unittest.TestCase):
             changed_pin = file_ref(changed)["sha256"]
             with patch("coordinator_worker_profiles.PROFILES", changed):
                 with self.assertRaisesRegex(ValueError, "file_pin_changed"):
-                    resolve("gpt-5.6-sol", file_ref(PROFILES)["sha256"])
+                    resolve("deepseek/deepseek-flash", file_ref(PROFILES)["sha256"])
                 changed.unlink()
                 with self.assertRaisesRegex(ValueError, "worker_profiles_unreadable"):
-                    resolve("gpt-5.6-sol", changed_pin)
+                    resolve("deepseek/deepseek-flash", changed_pin)
 
 
 if __name__ == "__main__":

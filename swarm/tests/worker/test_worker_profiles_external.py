@@ -43,7 +43,8 @@ class ExternalWorkerProfilesTests(unittest.TestCase):
 
     def test_absent_override_uses_bundled_file(self):
         del os.environ["SWARM_WORKER_PROFILES"]
-        _, profile = resolve("gpt-5.6-sol", file_ref(PROFILES)["sha256"])
+        _, profile = resolve("deepseek/deepseek-flash", file_ref(PROFILES)["sha256"])
+        self.assertEqual(profile["agent"], "pi")
         self.assertEqual(profile["config"], file_ref(PROFILES))
 
     def test_invalid_explicit_paths_never_fall_back(self):
@@ -57,7 +58,7 @@ class ExternalWorkerProfilesTests(unittest.TestCase):
             with self.subTest(source=source), patch.dict(os.environ, {
                     "SWARM_WORKER_PROFILES": source}):
                 with self.assertRaisesRegex(ValueError, code):
-                    resolve("gpt-5.6-sol", file_ref(PROFILES)["sha256"])
+                    resolve("deepseek/deepseek-flash", file_ref(PROFILES)["sha256"])
 
     def test_changed_hash_unknown_model_and_blocked_profile_fail_closed(self):
         request = self.request()
