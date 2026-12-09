@@ -30,6 +30,8 @@ export function buildOpenCodeUsageSummary(
   let totalTokens = 0
   let events = 0
   let estimatedCostUsd: number | null = null
+  let pricedRows = 0
+  let unpricedRows = 0
   const byModel = new Map<string, number>()
   const byProject = new Map<string, number>()
 
@@ -41,6 +43,14 @@ export function buildOpenCodeUsageSummary(
     totalTokens += row.totalTokens
     events += row.eventCount
     estimatedCostUsd = addCost(estimatedCostUsd, row.estimatedCostUsd)
+    if (row.totalTokens > 0) {
+      // A row the CLI recorded without a price leaves the amount covering only the priced part.
+      if (row.estimatedCostUsd === null) {
+        unpricedRows += 1
+      } else {
+        pricedRows += 1
+      }
+    }
     byModel.set(
       row.model ?? 'Unknown model',
       (byModel.get(row.model ?? 'Unknown model') ?? 0) + row.totalTokens
@@ -62,6 +72,7 @@ export function buildOpenCodeUsageSummary(
     reasoningOutputTokens,
     totalTokens,
     estimatedCostUsd,
+    hasUnpricedModels: pricedRows > 0 && unpricedRows > 0,
     topModel,
     topProject,
     hasAnyOpenCodeData: filteredSessions.length > 0 || filteredDaily.length > 0

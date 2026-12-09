@@ -63,11 +63,39 @@ function tokensByProviderOf(
   )
 }
 
-export function buildUsageOverview(input: UsageOverviewInput): UsageOverviewModel {
-  const providers = buildProviders(input)
+export function buildUsageOverview(
+  input: UsageOverviewInput,
+  /**
+   * The sources this build's catalog lists. Everything else is left out of the rows, the totals
+   * and the daily series alike — a provider the catalog does not list has no row to explain its
+   * contribution, so adding its tokens to a total would make the number unexplainable. Omitted
+   * means "every source this build knows", which is the documented fallback while the catalog is
+   * loading.
+   */
+  listedProviderIds?: readonly UsageProviderId[]
+): UsageOverviewModel {
+  const knownProviders = buildProviders(input)
+  const providers =
+    listedProviderIds === undefined
+      ? knownProviders
+      : knownProviders.filter((provider) => listedProviderIds.includes(provider.id))
   // A source counts as measured once it produced a token total. Unmeasured sources (not
   // enabled, failed, still waiting) never enter a sum and never become 0.
   const included = providers.filter((provider) => provider.totalTokens !== null)
+  // Sources that contributed nothing to this total because they are still measuring or could not
+  // be read. A failed read has no scan state at all, so `enabled` cannot be required for it; the
+  // pane needs this list to say why the total is partial, which `hasAnyData` alone only covers
+  // for the sources that answered.
+  const incompleteProviderIds = providers
+    .filter(
+      (provider) =>
+        provider.status === 'failed' ||
+        (provider.enabled &&
+          (provider.status === 'loading' ||
+            provider.status === 'scanning' ||
+            provider.status === 'waiting'))
+    )
+    .map((provider) => provider.id)
   const daily = buildDailyOverview(
     dailySamples(input),
     included.map((provider) => provider.id)
@@ -113,6 +141,7 @@ export function buildUsageOverview(input: UsageOverviewInput): UsageOverviewMode
     dataProviderCount: providers.filter((provider) => provider.hasData).length,
     hasAnyEnabledProvider: providers.some((provider) => provider.enabled),
     hasAnyData: included.length > 0,
+    incompleteProviderIds,
     totalTokens: sumKnown((p) => p.totalTokens),
     tokensByProvider: tokensByProviderOf(providers),
     newInputTokens,

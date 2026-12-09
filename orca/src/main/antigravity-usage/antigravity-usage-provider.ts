@@ -27,14 +27,20 @@
  *   exists because `history.jsonl` rows carry no conversation id; our id is the file name and
  *   the workspace is a column in the same file, so that matcher has nothing to add.
  *
- * **Idempotency**, all three cases the design asks for:
+ * **Idempotency**:
  *
  * - an unchanged `mtimeMs`/`size` reuses the cached projection and does not open the database;
- * - an append resumes at `lastGenerationIndex` **inclusive** — the row the CLI wrote when the
- *   call started is re-read once it has been filled in, and its earlier projection is replaced
- *   rather than added to;
- * - a shrink, or a rewrite that keeps the same byte length (SQLite pages make that common),
- *   re-parses from row 0, so a truncated or forked database cannot keep a stale prefix.
+ * - any change re-reads the whole database from row 0, and the read replaces the cached rows by
+ *   `gen_metadata.idx`. A resumed read from `lastGenerationIndex` was abandoned: SQLite grows
+ *   the `-wal` for updates to rows it already holds, not only for appends, so "the pages file
+ *   did not shrink" is not proof that the rows under a cached prefix still say what they said.
+ *   A generation rewritten in place (a retry that rescored an earlier call) could keep its old
+ *   tokens forever. Re-reading is cheap here — one conversation holds a few hundred rows and
+ *   every read already walks the whole `steps` table to place generations on the wall clock —
+ *   so the saving did not buy enough to risk a wrong total.
+ * - a rewrite that keeps the same byte length (SQLite pages make that common) or a shrink is
+ *   therefore covered by the same rule: the cached rows never survive a change signature.
+ *   The timestamp is never invented from the scan time.
  *
  * `battle_id`/fork conversations are separately stored databases with their own conversation
  * id, so they are counted once each; the `conversationId:generationIndex` claim additionally
@@ -45,6 +51,7 @@ import { fileURLToPath } from 'node:url'
 import { yieldToEventLoop } from '../../shared/event-loop-yield'
 import { attributeUsageEvent } from '../usage/usage-event-attribution'
 import { createUsageEventAggregation } from '../usage/usage-event-aggregation'
+import { isMissingPathError } from '../usage/usage-file-errors'
 import type {
   UsageProvider,
   UsageScanWorktreeRef
@@ -61,6 +68,7 @@ import {
   parseConversationDatabaseFileName,
   readAntigravityConversationDatabase,
   readAntigravityWorkspaceUriFallbacks,
+  resolveAntigravityConversationsDir,
   resolveAntigravityConversationSummariesPath,
   type AntigravityGeneration
 } from './antigravity-conversation-db'
@@ -135,14 +143,13 @@ export type AntigravityUsagePersistedDatabase = {
   /** Database bytes plus `-wal` bytes: the change signature, not the pages file's size. */
   size: number
   /**
-   * The pages file alone, so the resume decision can tell "rows were appended to the WAL" from
-   * "the database itself was replaced". Absent in caches written before the WAL fix — those
-   * re-parse from row 0 once, because `size` used to mean the pages file and cannot be compared
-   * with the new signature.
+   * The pages file alone, recorded as metadata only. Absent in caches written before the WAL
+   * fix — those `size` values mean the pages file and cannot be compared with the new signature,
+   * so such a cache misses on the signature and is re-read once.
    */
   databaseSize?: number
   workspaceUris: string[]
-  /** Highest `gen_metadata.idx` this projection covers; the resume point on append. */
+  /** Highest `gen_metadata.idx` this projection covers, recorded for diagnostics only. */
   lastGenerationIndex: number
   generations: AntigravityGeneration[]
 }
@@ -252,55 +259,29 @@ export type AntigravityUsageScanOptions = {
 }
 
 /**
- * What to do with one database this scan: keep the cached projection, resume from the last row
- * it covers, or re-read the whole file.
+ * What to do with one database this scan: keep the cached projection unchanged, or re-read the
+ * whole file.
  *
- * Why a strict growth check: SQLite allocates in fixed-size pages, so a database that lost rows
- * can be exactly as long as before. Resuming inside a rewrite of the same length would stitch a
- * stale prefix onto different rows, so the truncate case re-parses from row 0.
+ * Why a changed signature is never resumed from: SQLite writes updates to rows it already holds
+ * into the `-wal`, so a grown signature means "something changed", not "rows were appended". A
+ * resumed read would keep the cached prefix and miss a generation that was rewritten in place
+ * (a retried or rescored model call), which is exactly the kind of quiet wrong total this
+ * scanner must not produce. The signature stays the cheap "not even worth opening" test.
  */
 function planDatabase(
   info: AntigravityConversationFileInfo,
-  previous: AntigravityUsagePersistedDatabase | undefined,
-  conversationId: string
-): { previous: AntigravityUsagePersistedDatabase | undefined; fromGenerationIndex: number } {
+  previous: AntigravityUsagePersistedDatabase | undefined
+): { previous: AntigravityUsagePersistedDatabase | undefined; reuse: boolean } {
   if (!previous) {
-    return { previous, fromGenerationIndex: 0 }
+    return { previous, reuse: false }
   }
   // Why the WAL is in `size`/`mtimeMs`: while the CLI runs, new rows land in `-wal` and the
   // database file does not move, so a signature that ignored the log made a live conversation
-  // look unchanged (the review's 22.5 MB un-checkpointed WAL). A checkpoint moves the bytes the
-  // other way (WAL empties into the database), which is why the resume rule below looks at the
-  // pages file separately instead of trusting this signature alone.
-  if (previous.mtimeMs === info.mtimeMs && previous.size === info.size) {
-    return { previous, fromGenerationIndex: -1 }
+  // look unchanged (the review's 22.5 MB un-checkpointed WAL).
+  return {
+    previous,
+    reuse: previous.mtimeMs === info.mtimeMs && previous.size === info.size
   }
-  // A legacy cache has no pages-file size: never resume inside it, re-read and rewrite it once.
-  const resumeFrom = previous.databaseSize ?? Number.POSITIVE_INFINITY
-  const resumes =
-    previous.conversationId === conversationId &&
-    // The pages file must not have shrunk: that is the only way row indices can move under a
-    // cached prefix. A WAL append leaves it untouched, and a checkpoint only grows it.
-    info.databaseSize >= resumeFrom &&
-    previous.size < info.size &&
-    previous.lastGenerationIndex >= 0
-  return { previous, fromGenerationIndex: resumes ? previous.lastGenerationIndex : 0 }
-}
-
-/**
- * Merges a resumed read into the cached projection. Rows at or after the resume point are
- * replaced, never added, so re-reading the row the CLI was still writing cannot double count it.
- */
-function mergeGenerations(
-  previous: readonly AntigravityGeneration[],
-  fromGenerationIndex: number,
-  fresh: readonly AntigravityGeneration[]
-): AntigravityGeneration[] {
-  const merged = new Map<number, AntigravityGeneration>()
-  for (const generation of [...previous.filter((entry) => entry.index < fromGenerationIndex), ...fresh]) {
-    merged.set(generation.index, generation)
-  }
-  return [...merged.values()].sort((left, right) => left.index - right.index)
 }
 
 export async function scanAntigravityUsageDatabases(
@@ -312,7 +293,13 @@ export async function scanAntigravityUsageDatabases(
   sessions: AntigravityUsageSession[]
   dailyAggregates: AntigravityUsageDailyAggregate[]
 }> {
-  const dbPaths = await listAntigravityConversationDatabases(options.conversationsDir)
+  let listingUnreadable = false
+  const dbPaths = await listAntigravityConversationDatabases(options.conversationsDir, () => {
+    // The listing itself failed: the directory exists but could not be read, which is not the
+    // same fact as "the CLI never created one". Report it and keep every cached projection, so
+    // a transient mount/permission failure cannot look like an empty history.
+    listingUnreadable = true
+  })
   const previousByPath = new Map(previousDatabases.map((database) => [database.path, database]))
   // One resolver for the whole scan so every conversation shares the per-path memo.
   const resolveWorktree = await createUsageWorktreeResolver(worktrees)
@@ -321,29 +308,43 @@ export async function scanAntigravityUsageDatabases(
   )
 
   const infos = new Map<string, AntigravityConversationFileInfo>()
+  const unreadableByPath = new Map<string, AntigravityUsagePersistedDatabase>()
+  if (listingUnreadable) {
+    options.onDatabaseUnreadable?.(options.conversationsDir ?? resolveAntigravityConversationsDir())
+    for (const database of previousDatabases) {
+      unreadableByPath.set(database.path, database)
+    }
+  }
   for (const dbPath of dbPaths) {
     try {
       infos.set(dbPath, await getConversationDatabaseInfo(dbPath))
-    } catch {
-      // Vanished between discovery and the stat: the next scan re-discovers it.
+    } catch (error) {
+      // A file that vanished between discovery and the stat is simply gone; any other failure
+      // (permissions, I/O, a replaced directory) is a read failure, so the cached projection
+      // stays and the store names it, exactly like an unreadable database below.
+      const retained = previousByPath.get(dbPath)
+      if (retained && !isMissingPathError(error)) {
+        options.onDatabaseUnreadable?.(dbPath)
+        unreadableByPath.set(dbPath, retained)
+      }
     }
   }
 
-  const plans = [...infos.values()].map((info) => {
-    const conversationId = parseConversationDatabaseFileName(basename(info.path)) ?? ''
-    return { info, ...planDatabase(info, previousByPath.get(info.path), conversationId) }
-  })
+  const plans = [...infos.values()].map((info) => ({
+    info,
+    ...planDatabase(info, previousByPath.get(info.path))
+  }))
 
   const processedDatabases: AntigravityUsagePersistedDatabase[] = []
   const events: AntigravityUsageEvent[] = []
   const claimed = new Set<string>()
   let scanned = 0
+  const unresolved: AntigravityUsagePersistedDatabase[] = [...unreadableByPath.values()]
   for (const plan of plans) {
     const conversationId = parseConversationDatabaseFileName(basename(plan.info.path)) ?? ''
-    let database = plan.fromGenerationIndex < 0 ? plan.previous : undefined
+    let database = plan.reuse ? plan.previous : undefined
     if (!database) {
       const parsed = readAntigravityConversationDatabase(plan.info.path, {
-        fromGenerationIndex: plan.fromGenerationIndex,
         fallbackWorkspaceUris: workspaceUriFallbacks.get(conversationId) ?? []
       })
       options.onDatabaseScanned?.(1)
@@ -366,13 +367,7 @@ export async function scanAntigravityUsageDatabases(
             databaseSize: plan.info.databaseSize,
             workspaceUris: parsed.workspaceUris,
             lastGenerationIndex: parsed.lastGenerationIndex,
-            generations: plan.previous
-              ? mergeGenerations(
-                  plan.previous.generations,
-                  plan.fromGenerationIndex,
-                  parsed.generations
-                )
-              : parsed.generations
+            generations: parsed.generations
           }
         : plan.previous
     }
@@ -382,6 +377,13 @@ export async function scanAntigravityUsageDatabases(
     if (!processedDatabases.includes(database)) {
       processedDatabases.push(database)
     }
+  }
+  for (const database of unresolved) {
+    if (!processedDatabases.includes(database)) {
+      processedDatabases.push(database)
+    }
+  }
+  for (const database of processedDatabases) {
     const cwd = resolveConversationCwd(database.workspaceUris, resolveWorktree)
     for (const generation of database.generations) {
       const claim = generationClaimKey(database.conversationId, generation.index)

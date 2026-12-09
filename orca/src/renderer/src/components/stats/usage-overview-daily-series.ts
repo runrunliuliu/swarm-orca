@@ -99,3 +99,37 @@ export function getRecentUsageDays(
   }
   return result
 }
+
+/**
+ * Re-colours a window of days against its own peak. The grid shows a fixed number of days while
+ * the selected range can be the whole history, so intensities computed over all history let one
+ * distant peak flatten every day on screen.
+ */
+export function withWindowIntensity(
+  days: readonly UsageOverviewDailyPoint[]
+): UsageOverviewDailyPoint[] {
+  let maxTokens = 0
+  for (const entry of days) {
+    maxTokens = Math.max(maxTokens, entry.totalTokens)
+  }
+  return days.map((entry) => ({
+    ...entry,
+    intensity: getIntensity(entry.totalTokens, maxTokens)
+  }))
+}
+
+/**
+ * The busiest day of exactly what is on screen: the "best day" badge must not name a day the
+ * grid has no cell for.
+ */
+export function bestDayOf(
+  days: readonly UsageOverviewDailyPoint[]
+): UsageOverviewDailyPoint | null {
+  let best: UsageOverviewDailyPoint | null = null
+  for (const entry of days) {
+    if (entry.totalTokens > 0 && (!best || entry.totalTokens > best.totalTokens)) {
+      best = entry
+    }
+  }
+  return best
+}

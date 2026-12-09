@@ -4335,7 +4335,7 @@
           "never": "Not scanned yet",
           "updated": "Updated {{time}}",
           "disabled": "Not enabled",
-          "partial": "Partial total · unavailable providers: {{names}}",
+          "partial": "Partial total · not included: {{names}}",
           "unpriced": "— · Unpriced",
           "priced": "Priced portion: {{amount}} · other usage unpriced",
           "waiting": "Waiting for first scan",

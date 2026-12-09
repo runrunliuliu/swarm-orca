@@ -24,14 +24,14 @@ import type {
   AntigravityUsageScanState,
   AntigravityUsageSummary
 } from '../../../../shared/antigravity-usage-types'
-import { getRecentUsageDays } from './usage-overview-daily-series'
+import { bestDayOf, getRecentUsageDays, withWindowIntensity } from './usage-overview-daily-series'
 import {
   buildUsageOverview,
   formatOverviewCost,
   formatUsageCost,
   formatUsageTokens
 } from './usage-overview-model'
-import type { UsageOverviewInput } from './usage-overview-types'
+import { emptyTokensByProvider, type UsageOverviewInput } from './usage-overview-types'
 
 function enabledClaudeScanState(): ClaudeUsageScanState {
   return {
@@ -66,14 +66,35 @@ function enabledOpenCodeScanState(): OpenCodeUsageScanState {
   }
 }
 
-function enabledPiScanState(): PiUsageScanState {
+function enabledPiScanState(overrides: Partial<PiUsageScanState> = {}): PiUsageScanState {
   return {
     enabled: true,
     isScanning: false,
     lastScanStartedAt: 700,
     lastScanCompletedAt: 800,
     lastScanError: null,
-    hasAnyPiData: true
+    hasAnyPiData: true,
+    ...overrides
+  }
+}
+
+/** A priced Codex snapshot with no unpriced models, for the completeness cases below. */
+function codexSnapshotSummary(): CodexUsageSummary {
+  return {
+    scope: 'orca',
+    range: '30d',
+    sessions: 1,
+    events: 3,
+    inputTokens: 2_000,
+    cachedInputTokens: 800,
+    outputTokens: 1_200,
+    reasoningOutputTokens: 300,
+    totalTokens: 3_200,
+    estimatedCostUsd: 0.02,
+    hasUnpricedModels: false,
+    topModel: 'gpt-6-astra',
+    topProject: 'orca-secondary',
+    hasAnyCodexData: true
   }
 }
 
@@ -157,6 +178,7 @@ describe('usage overview model', () => {
       cacheWriteTokens: 500,
       cacheReuseRate: 0.8,
       estimatedCostUsd: 0.04,
+      hasUnpricedModels: false,
       topModel: 'claude-sonnet-4-5',
       topProject: 'orca-main',
       hasAnyClaudeData: true
@@ -188,6 +210,7 @@ describe('usage overview model', () => {
       reasoningOutputTokens: 100,
       totalTokens: 1_600,
       estimatedCostUsd: 0.03,
+      hasUnpricedModels: false,
       topModel: 'anthropic/claude-sonnet-4-5',
       topProject: 'orca-third',
       hasAnyOpenCodeData: true
@@ -625,6 +648,7 @@ describe('usage overview model', () => {
           cacheWriteTokens: 0,
           cacheReuseRate: 0,
           estimatedCostUsd: 0.01,
+          hasUnpricedModels: false,
           topModel: 'claude-sonnet-4-5',
           topProject: 'orca-main',
           hasAnyClaudeData: true
@@ -710,5 +734,47 @@ it('separates absent scope records, unknown measurements, and measured zero', ()
     status: 'available',
     totalTokens: 0,
     estimatedCostUsd: 0
+  })
+})
+
+describe('usage overview completeness', () => {
+  it('names an enabled source that measured nothing yet, and ignores an unlisted one', () => {
+    const input: UsageOverviewInput = {
+      ...emptyOverviewInput(),
+      pi: { scanState: enabledPiScanState({ isScanning: true }), summary: null, daily: [] },
+      codex: { scanState: enabledCodexScanState(), summary: codexSnapshotSummary(), daily: [] }
+    }
+    const overview = buildUsageOverview(input)
+
+    // The scanning source has no measurement this pass, so it cannot be added to the total...
+    expect(overview.totalTokens).toBe(3_200)
+    // ...which the pane therefore has to be able to label as partial.
+    expect(overview.incompleteProviderIds).toEqual(['pi'])
+    // A source the catalog does not list has no row to explain its tokens: no row, no contribution.
+    expect(buildUsageOverview(input, ['codex']).totalTokens).toBe(3_200)
+    expect(buildUsageOverview(input, ['pi']).totalTokens).toBeNull()
+  })
+
+  it('counts a failed read as incomplete even though it carries no scan state', () => {
+    const overview = buildUsageOverview({
+      ...emptyOverviewInput(),
+      muse: { readError: 'read failure', scanState: null, summary: null, daily: [] }
+    })
+    expect(overview.incompleteProviderIds).toEqual(['muse'])
+  })
+
+  it('takes the displayed window, not all history, as the heatmap peak', () => {
+    const day = (name: string, totalTokens: number) => ({
+      day: name,
+      totalTokens,
+      tokensByProvider: emptyTokensByProvider(),
+      intensity: 0 as const
+    })
+    const window = withWindowIntensity([day('2026-01-01', 100), day('2026-01-02', 10)])
+
+    // The small day is a quarter of the visible peak, so the grid keeps its contrast.
+    expect(window.map((entry) => entry.intensity)).toEqual([4, 1])
+    expect(bestDayOf(window)?.day).toBe('2026-01-01')
+    expect(bestDayOf([])).toBeNull()
   })
 })

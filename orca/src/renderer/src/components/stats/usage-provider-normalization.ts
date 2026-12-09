@@ -143,7 +143,8 @@ export function createClaudeProvider(
     cacheTokens: summary ? summary.cacheReadTokens + summary.cacheWriteTokens : null,
     reasoningTokens: null,
     estimatedCostUsd: summary?.estimatedCostUsd ?? null,
-    hasPartialCost: false,
+    // A partly priced set: the summary's money figure covers only the rows a price list knew.
+    hasPartialCost: summary?.hasUnpricedModels ?? false,
     costSource: null,
     topModel: summary?.topModel ?? null,
     topProject: summary?.topProject ?? null,
@@ -196,7 +197,8 @@ export function createOpenCodeProvider(
     cacheTokens: summary?.cachedInputTokens ?? null,
     reasoningTokens: summary?.reasoningOutputTokens ?? null,
     estimatedCostUsd: summary?.estimatedCostUsd ?? null,
-    hasPartialCost: false,
+    // Same rule as Claude: the summary adds only the priced rows, so a mixed set is partial.
+    hasPartialCost: summary?.hasUnpricedModels ?? false,
     costSource: null,
     topModel: summary?.topModel ?? null,
     topProject: summary?.topProject ?? null,

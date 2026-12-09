@@ -37,6 +37,7 @@ import { readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import Database from '../sqlite/sync-database'
+import { isMissingPathError } from '../usage/usage-file-errors'
 import {
   decodeGeneratorMetadata,
   decodeStepTimestamp,
@@ -74,14 +75,23 @@ export function parseConversationDatabaseFileName(fileName: string): string | nu
 /**
  * Every `<conversationId>.db` under the conversations directory, sorted so two scans of the
  * same host claim duplicated conversation ids in the same order.
+ *
+ * A missing directory is "the CLI never ran here": no conversations, not an error. Any other
+ * listing failure (`EACCES`, `EIO`, `ENOTDIR` on a half-mounted home) means the scan could not
+ * look, so it is reported through `onUnreadable` and the caller keeps what it already had —
+ * folding that into an empty list reported a history as gone.
  */
 export async function listAntigravityConversationDatabases(
-  conversationsDir = resolveAntigravityConversationsDir()
+  conversationsDir = resolveAntigravityConversationsDir(),
+  onUnreadable?: (error: unknown) => void
 ): Promise<string[]> {
   let entries
   try {
     entries = await readdir(conversationsDir, { withFileTypes: true })
-  } catch {
+  } catch (error) {
+    if (!isMissingPathError(error)) {
+      onUnreadable?.(error)
+    }
     return []
   }
   const names = entries
@@ -101,8 +111,8 @@ export type AntigravityConversationFileInfo = {
   /** Newest mtime of the database and its `-wal`; same reason as `size`. */
   mtimeMs: number
   /**
-   * The database file alone. The provider resumes from `lastGenerationIndex` only when this did
-   * not shrink: that is the one change that can move row indices under a cached prefix.
+   * The database file alone. Recorded so a consumer can tell the WAL's contribution from the
+   * pages file; the provider no longer resumes from it (see `planDatabase`).
    */
   databaseSize: number
 }
@@ -161,7 +171,7 @@ export type AntigravityConversationDatabase = {
   generations: AntigravityGeneration[]
   /** `count(*) from steps`; used as a cross-check input, never as a token figure. */
   stepCount: number
-  /** Highest `gen_metadata.idx` seen, `-1` when the database has no rows. */
+  /** Highest `gen_metadata.idx` seen, `-1` when the database has no rows. Informational. */
   lastGenerationIndex: number
 }
 
@@ -257,8 +267,8 @@ function toGeneration(
 ): AntigravityGeneration | null {
   const decoded = decodeGeneratorMetadata(row.data)
   if (!decoded?.usage) {
-    // A row inserted when the model call started has no usage yet; the next scan re-reads it
-    // from `lastGenerationIndex` and counts it then.
+    // A row inserted when the model call started has no usage yet; a later scan re-reads the
+    // whole database (any signature change does) and counts it then.
     return null
   }
   const inputTokens = tokenValue(decoded.usage.inputTokens)
@@ -295,12 +305,6 @@ function toGeneration(
 }
 
 export type ReadConversationOptions = {
-  /**
-   * Resume point: include this `gen_metadata.idx` and everything after it. The row at the
-   * resume point is re-read on purpose — the CLI writes it when the call starts and fills in
-   * `usage` when it finishes, so a scan that advanced past it would miss the tokens.
-   */
-  fromGenerationIndex?: number
   /** `file://` URIs from `conversation_summaries.db`, used when the db has no trajectory blob. */
   fallbackWorkspaceUris?: readonly string[]
 }
@@ -352,10 +356,9 @@ export function readAntigravityConversationDatabase(
   try {
     const stepTimestamps = readStepTimestamps(db)
     const conversationLatest = [...stepTimestamps.values()].sort().at(-1) ?? null
-    const fromIndex = Math.max(0, options.fromGenerationIndex ?? 0)
-    const genSql = 'select idx, data from gen_metadata where idx >= ? order by idx'
+    const genSql = 'select idx, data from gen_metadata order by idx'
     const generations: AntigravityGeneration[] = []
-    for (const row of rowsOf(db.prepare(genSql).all(fromIndex))) {
+    for (const row of rowsOf(db.prepare(genSql).all())) {
       const index = numberField(row, 'idx')
       const bytes = asBytes(row.data)
       // A `gen_metadata` row without an index or payload cannot be attributed to a generation

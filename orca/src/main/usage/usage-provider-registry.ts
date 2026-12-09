@@ -28,6 +28,7 @@ import { resolveMuseSessionsDir } from '../../shared/muse-session-log'
 import { listOpenCodeDatabases } from '../opencode-usage/opencode-database-discovery'
 import { resolvePiSessionsRootDirs } from '../pi-usage/pi-session-discovery'
 import { resolveAntigravityConversationsDir } from '../antigravity-usage/antigravity-conversation-db'
+import { isMissingPathError } from './usage-file-errors'
 import type { UsageProviderId } from './usage-provider-contract'
 
 /** Bounds the probe so detection stays cheap on a machine with a huge history. */
@@ -47,10 +48,6 @@ export type UsageProviderDescriptor = {
   channelPrefix: string
   /** Read-only, no subprocess, no CLI invocation: roots and file names only. */
   detect: () => Promise<UsageProviderDetection>
-}
-
-function isMissingPathError(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && error.code === 'ENOENT'
 }
 
 /**

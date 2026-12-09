@@ -81,6 +81,9 @@ export function normalizePiUsageState(state: PiUsagePersistedState): PiUsagePers
       ownedTurnKeys: file.ownedTurnKeys ?? [],
       hasDeferredClaims: file.hasDeferredClaims ?? true,
       parsedBytes: file.parsedBytes ?? 0,
+      // A cache written before the resume proof existed cannot be verified, so it resumes
+      // nowhere: the next scan re-reads that file once and records the digests.
+      parseResumeState: file.parseResumeState ?? null,
       sessionId: file.sessionId ?? '',
       sessionCwd: file.sessionCwd ?? null,
       currentModel: file.currentModel ?? null

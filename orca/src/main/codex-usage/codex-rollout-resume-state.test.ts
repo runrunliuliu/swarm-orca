@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   buildCodexRolloutResumeState,
-  MIN_RESUMABLE_PREFIX_BYTES,
   resolveCodexRolloutResume
 } from './codex-rollout-resume-state'
+import { MIN_RESUMABLE_PREFIX_BYTES } from '../usage/usage-resume-window'
 import type { CodexUsageParseContext } from './codex-usage-record-parser'
 import type { CodexUsagePersistedFile } from './types'
 

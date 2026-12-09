@@ -4,7 +4,7 @@ import { useAppStore } from '../../store'
 import { readUsageOverview } from '../../store/slices/usage-provider-slices'
 import { Button } from '../ui/button'
 import { StatCard } from './StatCard'
-import { getRecentUsageDays } from './usage-overview-daily-series'
+import { bestDayOf, getRecentUsageDays, withWindowIntensity } from './usage-overview-daily-series'
 import { buildUsageOverview, formatOverviewCost, formatUsageTokens } from './usage-overview-model'
 import {
   DailyIntensityGrid,
@@ -14,7 +14,6 @@ import {
 } from './usage-overview-sections'
 import type {
   OverviewSelection,
-  UsageOverviewModel,
   UsageProviderId
 } from './usage-overview-types'
 import { catalogEntryFor, orderedProviderIds } from './usage-provider-tabs'
@@ -36,7 +35,7 @@ export function UsageOverviewPane({
   }>({})
   const [result, setResult] = useState<{
     selection: OverviewSelection
-    overview: UsageOverviewModel
+    input: Awaited<ReturnType<typeof readUsageOverview>>
   } | null>(null)
   const [choosing, setChoosing] = useState(false)
   const [selected, setSelected] = useState<UsageProviderId | null>(null)
@@ -59,7 +58,7 @@ export function UsageOverviewPane({
     const mode = request.selection === selection ? request.mode : undefined
     const publish = (input: Awaited<ReturnType<typeof readUsageOverview>>) => {
       if (mounted && id === generation.current) {
-        setResult({ selection, overview: buildUsageOverview(input) })
+        setResult({ selection, input })
       }
     }
     async function load() {
@@ -83,7 +82,12 @@ export function UsageOverviewPane({
     }
   }, [selection, request])
 
-  const overview = result?.selection === selection ? result.overview : null
+  // The catalog decides which sources exist for this build, and the totals come from that same
+  // list: a source without a row could not be explained in the number above the rows.
+  const overview =
+    result?.selection === selection
+      ? buildUsageOverview(result.input, orderedProviderIds(catalog))
+      : null
   // Catalog order decides what the overview lists. A source the catalog has not listed is not
   // shown, and a `null` catalog (not loaded / failed) falls back to this build's own ids while
   // the unknown-list note above says the membership is unverified.
@@ -94,7 +98,17 @@ export function UsageOverviewPane({
   const visible = providers.filter(
     (p) => p.enabled || p.hasData || p.status === 'failed' || p.status === 'loading'
   )
-  const failed = providers.filter((p) => p.status === 'failed')
+  // Every enabled source that is missing from the totals — failed, still scanning, or waiting for
+  // its first scan — so the number above the rows never claims a coverage it does not have.
+  const incomplete = providers.filter(
+    (p) => overview?.incompleteProviderIds.includes(p.id) ?? false
+  )
+  // The grid shows a fixed window of days; its colours and its "best day" badge come from that
+  // window, not from the whole selected range.
+  const windowDays = selection.range === 'all' ? 42 : Number.parseInt(selection.range, 10)
+  const recentDays = overview
+    ? withWindowIntensity(getRecentUsageDays(overview.daily, windowDays))
+    : []
   const detectionOf = (id: UsageProviderId) => catalogEntryFor(catalog, id)?.detection ?? null
   const detectedNames = providers
     .filter((provider) => detectionOf(provider.id) === 'detected')
@@ -272,12 +286,12 @@ export function UsageOverviewPane({
         {overview && !visible.length && (
           <p>{translate('auto.components.stats.UsageOverviewPane.disabled', 'Not enabled')}</p>
         )}
-        {failed.length > 0 && overview?.hasAnyData && (
+        {incomplete.length > 0 && overview?.hasAnyData && (
           <p>
             {translate(
               'auto.components.stats.UsageOverviewPane.partial',
-              'Partial total · unavailable providers: {{names}}',
-              { names: failed.map((p) => p.label).join(', ') }
+              'Partial total · not included: {{names}}',
+              { names: incomplete.map((p) => p.label).join(', ') }
             )}
           </p>
         )}
@@ -322,11 +336,8 @@ export function UsageOverviewPane({
             </div>
             <div className="grid gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
               <DailyIntensityGrid
-                days={getRecentUsageDays(
-                  overview.daily,
-                  selection.range === 'all' ? 42 : Number.parseInt(selection.range, 10)
-                )}
-                bestDay={overview.bestDay}
+                days={recentDays}
+                bestDay={bestDayOf(recentDays)}
               />
               <TokenMixBar overview={overview} />
             </div>

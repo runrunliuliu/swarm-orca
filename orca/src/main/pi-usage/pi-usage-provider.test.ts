@@ -460,3 +460,74 @@ describe('pi usage scan: turn claim recovery', () => {
     expect(sessionById(third.sessions, 'sess-claim').eventCount).toBe(1)
   })
 })
+
+/**
+ * The resume path is only reachable for a prefix past the shared floor, so these fixtures are
+ * built long enough to clear it. A session log long enough to resume over is the normal case
+ * (a day of turns), and it is exactly where a wrong resume corrupts the totals.
+ */
+describe('pi usage scan: resumed append', () => {
+  const SESSION = 'sess-resume'
+  const header = SESSION_HEADER.replace('sess-temp', SESSION)
+
+  function paddedTurn(id: string, tokens: number): string {
+    return turnLine(
+      id,
+      `{"role":"assistant","content":[{"type":"text","text":"<redacted-assistant>${'x'.repeat(160)}"}],"usage":{"input":${tokens},"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0,"totalTokens":${tokens}}}`
+    )
+  }
+
+  function sessionFile(turnIds: readonly string[], tokens: number): string {
+    return [header, ...turnIds.map((id) => paddedTurn(id, tokens)), ''].join('\n')
+  }
+
+  const PREFIX_IDS = Array.from({ length: 48 }, (_, index) => `r-${index}`)
+  const OWNER_PATH = `--home-example-work-repo-alpha--/2026-01-20T00-00-00-000Z_${SESSION}.jsonl`
+  // Sorts before the owner, so a full scan parses the copy first.
+  const COPY_PATH = `--home-example-work-repo-alpha--/2026-01-19T00-00-00-000Z_${SESSION}.jsonl`
+
+  it('counts a copied turn once when its owner appends in the same scan', async () => {
+    const agentDir = writeAgentDir({ [OWNER_PATH]: sessionFile(PREFIX_IDS, 10) })
+    const ownerAbsolute = join(agentDir, 'sessions', OWNER_PATH)
+    const first = await scanPiUsageFiles(WORKTREES, [], { agentDirs: [agentDir] })
+    expect(sessionById(first.sessions, SESSION).eventCount).toBe(PREFIX_IDS.length)
+    // The prefix clears the resume floor, so the next append is parsed as a tail.
+    expect(first.processedFiles[0]?.parseResumeState?.parsedBytes).toBe(statSync(ownerAbsolute).size)
+
+    // The owner appends, and a copy of its first turn appears under an earlier path. The owner's
+    // cached projection still holds that turn, so the copy must defer to it instead of counting it
+    // a second time.
+    writeFileSync(ownerAbsolute, sessionFile([...PREFIX_IDS, 'r-new'], 10))
+    writeFileSync(join(agentDir, 'sessions', COPY_PATH), sessionFile([PREFIX_IDS[0] ?? ''], 10))
+
+    const second = await scanPiUsageFiles(WORKTREES, first.processedFiles, {
+      agentDirs: [agentDir]
+    })
+    expect(sessionById(second.sessions, SESSION).eventCount).toBe(PREFIX_IDS.length + 1)
+    expect(sessionById(second.sessions, SESSION).totalTokens).toBe((PREFIX_IDS.length + 1) * 10)
+    const copy = second.processedFiles.find((file) => file.path.endsWith(COPY_PATH))
+    expect(copy?.ownedTurnKeys).toEqual([])
+    expect(copy?.hasDeferredClaims).toBe(true)
+  })
+
+  it('re-reads the whole log when a larger file replaced the parsed prefix', async () => {
+    const agentDir = writeAgentDir({ [OWNER_PATH]: sessionFile(PREFIX_IDS, 10) })
+    const first = await scanPiUsageFiles(WORKTREES, [], { agentDirs: [agentDir] })
+    expect(sessionById(first.sessions, SESSION).totalTokens).toBe(PREFIX_IDS.length * 10)
+
+    // A rewrite that happens to be *longer* than the parsed prefix: resuming inside it would keep
+    // the old turns and skip the replacement's records, so the digests have to refuse the resume.
+    const replacementIds = Array.from({ length: 60 }, (_, index) => `n-${index}`)
+    const replacement = sessionFile(replacementIds, 5)
+    expect(replacement.length).toBeGreaterThan(statSync(join(agentDir, 'sessions', OWNER_PATH)).size)
+    writeFileSync(join(agentDir, 'sessions', OWNER_PATH), replacement)
+
+    const second = await scanPiUsageFiles(WORKTREES, first.processedFiles, {
+      agentDirs: [agentDir]
+    })
+    expect(sessionById(second.sessions, SESSION).eventCount).toBe(replacementIds.length)
+    expect(sessionById(second.sessions, SESSION).totalTokens).toBe(replacementIds.length * 5)
+    // The persisted boundary moved to the replacement's end, so the next scan is sound again.
+    expect(second.processedFiles[0]?.parsedBytes).toBe(replacement.length)
+  })
+})

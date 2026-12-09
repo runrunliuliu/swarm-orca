@@ -132,6 +132,12 @@ export type UsageOverviewModel = {
   totalTokens: number | null
   /** Per-source tokens, keyed by id: the aggregate structure no longer names a source. */
   tokensByProvider: Record<UsageProviderId, number | null>
+  /**
+   * Enabled sources that contributed nothing to these totals: they failed, or are still loading,
+   * scanning or waiting for a first scan. The pane names them so a partial total is not read as
+   * the whole scope's usage.
+   */
+  incompleteProviderIds: UsageProviderId[]
   newInputTokens: number | null
   outputTokens: number | null
   cacheTokens: number | null

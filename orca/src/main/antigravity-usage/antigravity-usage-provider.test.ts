@@ -523,6 +523,85 @@ describe('antigravity incremental scan and the write-ahead log', () => {
     }
   })
 
+  /**
+   * A retried or rescored model call rewrites a generation row the cache already covers, and the
+   * CLI appends another row in the same WAL. A read that resumed at the highest known index kept
+   * the rewritten row's old tokens forever, so a change signature must never resume.
+   */
+  it('picks up an earlier row rewritten in place when a later row is appended', async () => {
+    const root = makeTempDir()
+    const conversationsDir = join(root, 'conversations')
+    mkdirSync(conversationsDir, { recursive: true })
+    const dbPath = join(conversationsDir, 'conv-rewrite-live.db')
+    writeAntigravityConversationDatabase(dbPath, {
+      workspaceUris: [`file://${join(root, 'repo-alpha')}`],
+      generations: [
+        generation(0, { input: 100, output: 10 }),
+        generation(1, { input: 200, output: 20 })
+      ]
+    })
+
+    const writer = new Database(dbPath)
+    try {
+      writer.pragma('journal_mode = WAL')
+      const first = await scan(conversationsDir, worktrees(root))
+      expect(buildAntigravityUsageSummary(stateFrom(first), 'all', 'all').totalTokens).toBe(330)
+      expect(first.processedDatabases[0]?.lastGenerationIndex).toBe(1)
+
+      // Row 0 is rewritten (the retry's rescored usage) and row 2 is appended. Both land in the
+      // WAL, so the change signature grows without the pages file moving.
+      const rescored = buildGeneratorMetadata({
+        chatModel: {
+          usage: {
+            modelEnum: 1532,
+            inputTokens: 500,
+            outputTokens: 50,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            thinkingOutputTokens: 0,
+            responseOutputTokens: 50
+          },
+          responseModel: 'gemini-4-neon'
+        },
+        stepIndices: [1],
+        executionId: 'exec-rescore'
+      })
+      writer
+        .prepare('update gen_metadata set data = ?, size = ? where idx = 0')
+        .run(rescored, rescored.length)
+      writer
+        .prepare('insert into steps (idx, step_type, status, metadata) values (?, 15, 3, ?)')
+        .run(100, buildStepMetadata('2026-02-03T11:00:00.000Z'))
+      const appended = buildGeneratorMetadata({
+        chatModel: {
+          usage: {
+            modelEnum: 1532,
+            inputTokens: 30,
+            outputTokens: 3,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            thinkingOutputTokens: 0,
+            responseOutputTokens: 3
+          },
+          responseModel: 'gemini-4-neon'
+        },
+        stepIndices: [100],
+        executionId: 'exec-appended'
+      })
+      writer
+        .prepare('insert into gen_metadata (idx, data, size) values (?, ?, ?)')
+        .run(2, appended, appended.length)
+
+      const second = await scan(conversationsDir, worktrees(root), first.processedDatabases)
+      const summary = buildAntigravityUsageSummary(stateFrom(second), 'all', 'all')
+      // 550 (rescored row 0) + 220 (row 1) + 33 (row 2): the old row 0 must not survive.
+      expect(summary.generations).toBe(3)
+      expect(summary.totalTokens).toBe(550 + 220 + 33)
+    } finally {
+      writer.close()
+    }
+  })
+
   it('re-reads a live database whose pages file shrank even when the WAL grew', async () => {
     const root = makeTempDir()
     const conversationsDir = join(root, 'conversations')

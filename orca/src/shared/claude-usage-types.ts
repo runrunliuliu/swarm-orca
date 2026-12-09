@@ -23,6 +23,11 @@ export type ClaudeUsageSummary = {
   cacheWriteTokens: number
   cacheReuseRate: number | null
   estimatedCostUsd: number | null
+  /**
+   * Some counted rows carried no price while others did. `estimatedCostUsd` is then the priced
+   * portion only, and a consumer that shows it without this caveat overstates its coverage.
+   */
+  hasUnpricedModels: boolean
   topModel: string | null
   topProject: string | null
   hasAnyClaudeData: boolean

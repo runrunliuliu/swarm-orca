@@ -194,7 +194,7 @@ describe('antigravity conversation database reader', () => {
     expect(parsed?.generations[1]?.totalTokens).toBe(545)
   })
 
-  it('re-reads the row at the resume point so a late-filled usage is not lost', () => {
+  it('reads every generation row, so a row rewritten in place is never hidden behind a prefix', () => {
     const dir = makeTempDir()
     const dbPath = writeAntigravityConversationDatabase(join(dir, 'conv-b.db'), {
       workspaceUris: ['file:///Users/example'],
@@ -204,9 +204,11 @@ describe('antigravity conversation database reader', () => {
         { index: 2, stepIndex: 3, startedAt: '2026-02-01T10:02:00.000Z', usage: { inputTokens: 30, outputTokens: 3 } }
       ]
     })
-    // Resuming at the highest index already counted returns that row again — on purpose.
-    const resumed = readAntigravityConversationDatabase(dbPath, { fromGenerationIndex: 2 })
-    expect(resumed?.generations.map((generation) => generation.index)).toEqual([2])
+    // A read has no resume point to skip from: every row the database holds comes back, which is
+    // what makes the scan able to see an earlier row rewritten in place.
+    const read = readAntigravityConversationDatabase(dbPath)
+    expect(read?.generations.map((generation) => generation.index)).toEqual([0, 1, 2])
+    expect(read?.lastGenerationIndex).toBe(2)
   })
 
   it('returns null — never zero usage — for a path that is not a conversation database', () => {

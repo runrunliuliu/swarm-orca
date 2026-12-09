@@ -29,6 +29,7 @@ export function buildSummary(
   const byProject = new Map<string, number>()
   let estimatedCostUsd = 0
   let hasAnyBillableCost = false
+  let unpricedRows = 0
 
   for (const row of filteredDaily) {
     inputTokens += row.inputTokens
@@ -54,6 +55,10 @@ export function buildSummary(
     if (cost !== null) {
       hasAnyBillableCost = true
       estimatedCostUsd += cost
+    } else if (row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens > 0) {
+      // Tokens without a price: the summary's money figure covers only the priced rows, and the
+      // overview has to be able to say so instead of presenting it as the whole scope's cost.
+      unpricedRows += 1
     }
   }
 
@@ -73,6 +78,7 @@ export function buildSummary(
     cacheReuseRate:
       inputTokens + cacheReadTokens > 0 ? cacheReadTokens / (inputTokens + cacheReadTokens) : null,
     estimatedCostUsd: hasAnyBillableCost ? estimatedCostUsd : null,
+    hasUnpricedModels: hasAnyBillableCost && unpricedRows > 0,
     topModel,
     topProject,
     // Why: the empty-state UX is scope/range specific. Using global persisted

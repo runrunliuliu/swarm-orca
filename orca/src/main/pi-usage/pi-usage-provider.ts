@@ -34,6 +34,12 @@ import type {
   UsageSession
 } from '../usage/usage-rollup-records'
 import { listPiSessionFiles, type PiSessionFileRef } from './pi-session-discovery'
+import {
+  buildPiResumeState,
+  resolvePiResume,
+  type PiUsageParseResumeState
+} from './pi-resume-state'
+import { isMissingPathError } from '../usage/usage-file-errors'
 
 export const PI_USAGE_SCHEMA_VERSION = 1
 
@@ -99,6 +105,12 @@ export type PiUsagePersistedFile = PiUsageProcessedFile & {
   hasDeferredClaims: boolean
   /** Offset just past the last newline-terminated line — never the raw file size. */
   parsedBytes: number
+  /**
+   * Proof that the bytes below `parsedBytes` are still the ones this projection was built
+   * from. A size increase is not evidence of an append, so the scan resumes only when these
+   * digests still match; a missing or unverifiable state means a full re-read.
+   */
+  parseResumeState?: PiUsageParseResumeState | null
   /** Parse context as of `parsedBytes`, so an appended file resumes mid-conversation. */
   sessionId: string
   sessionCwd: string | null
@@ -273,6 +285,12 @@ export async function parsePiUsageFile(
   resolveWorktree: UsageWorktreeResolver,
   options: PiUsageFileParseOptions = {}
 ): Promise<PiUsagePersistedFile> {
+  // Why: the scan verified this resume point while walking the directory, and every file
+  // parsed since then has run in between. Re-verify against the file about to be read, or a
+  // log rewritten in that gap gets the cached prefix stitched onto unrelated records.
+  if (options.resume && (await resolvePiResume(filePath, options.resume.previous)) === null) {
+    return parsePiUsageFile(filePath, ref, resolveWorktree, { ...options, resume: undefined })
+  }
   const fileStat = await stat(filePath)
   const context: PiUsageParseContext = {
     sessionId: options.resume?.sessionId ?? ref.sessionId,
@@ -324,6 +342,7 @@ export async function parsePiUsageFile(
     ownedTurnKeys: [...new Set([...(options.resume?.previous.ownedTurnKeys ?? []), ...ownedTurnKeys])],
     hasDeferredClaims: (options.resume?.previous.hasDeferredClaims ?? false) || hasDeferredClaims,
     parsedBytes,
+    parseResumeState: await buildPiResumeState(filePath, parsedBytes, context),
     sessionId: context.sessionId,
     sessionCwd: context.sessionCwd,
     currentModel: context.currentModel
@@ -340,6 +359,24 @@ export type PiUsageScanOptions = {
    * totals fall while `lastScanError` stays null; the store turns these into that field.
    */
   onFileError?: (path: string, error: unknown) => void
+}
+
+/** Every file whose cached projection survives this scan, with the path that owns it. */
+function retainedProjections(
+  reusedByPath: ReadonlyMap<string, PiUsagePersistedFile>,
+  resumeByPath: ReadonlyMap<string, PiUsageFileParseOptions['resume']>,
+  unreadableByPath: ReadonlyMap<string, PiUsagePersistedFile>
+): Map<string, PiUsagePersistedFile> {
+  const retained = new Map<string, PiUsagePersistedFile>(reusedByPath)
+  for (const [path, plan] of resumeByPath) {
+    if (plan) {
+      retained.set(path, plan.previous)
+    }
+  }
+  for (const [path, kept] of unreadableByPath) {
+    retained.set(path, kept)
+  }
+  return retained
 }
 
 function yieldToEventLoop(): Promise<void> {
@@ -388,12 +425,21 @@ export async function scanPiUsageFiles(
   }
 
   const infos = new Map<string, PiUsageProcessedFile>()
+  const unreadableByPath = new Map<string, PiUsagePersistedFile>()
   for (const ref of refs) {
     try {
       const fileStat = await stat(ref.path)
       infos.set(ref.path, { path: ref.path, mtimeMs: fileStat.mtimeMs, size: fileStat.size })
-    } catch {
-      // Vanished between discovery and the stat: the next scan re-discovers it.
+    } catch (error) {
+      // Discovery matched this file a moment ago, so a `stat` that fails for any reason other
+      // than "it is gone" is a read failure, not an empty file: keep the cached projection and
+      // report it, exactly like a parse failure below. Skipping it silently made the totals fall
+      // with `lastScanError` left `null`.
+      const retained = previousByPath.get(ref.path)
+      if (retained && !isMissingPathError(error)) {
+        options.onFileError?.(ref.path, error)
+        unreadableByPath.set(ref.path, retained)
+      }
     }
   }
 
@@ -417,21 +463,29 @@ export async function scanPiUsageFiles(
       continue
     }
     const grewInPlace = previous.size < info.size
-    // Why only a strict growth resumes: a rewrite that keeps the size, a shrink and a
-    // `parsedBytes` past the new end all invalidate the parsed prefix, and resuming past
-    // it would stitch a stale projection onto different bytes.
+    // Why the resume point is proved rather than assumed: a strict growth also describes a log
+    // replaced by a longer one, and resuming there would stitch a stale prefix onto different
+    // records. `resolvePiResume` re-hashes the recorded head and boundary windows (and the
+    // physical file id) and fails closed onto a full reparse.
     if (!mustReclaimDeferred && grewInPlace) {
-      resumeByPath.set(path, {
-        parsedBytes: previous.parsedBytes,
-        sessionId: previous.sessionId,
-        sessionCwd: previous.sessionCwd,
-        currentModel: previous.currentModel,
-        previous
-      })
+      const state = await resolvePiResume(path, previous)
+      if (state) {
+        resumeByPath.set(path, {
+          parsedBytes: state.parsedBytes,
+          sessionId: state.sessionId,
+          sessionCwd: state.sessionCwd,
+          currentModel: state.currentModel,
+          previous
+        })
+      }
     }
   }
-  // Retained claims register before any parse, so a re-parsed file cannot steal them.
-  for (const [path, retained] of reusedByPath) {
+  // Retained claims register before any parse, so a re-parsed file cannot steal them. A resumed
+  // file keeps its whole cached prefix (only the new tail is parsed), so its claims belong here
+  // exactly like a reused file's: registering only the reused half let a newly discovered copy
+  // of a turn claim it first while the owner's cached projection still held its own copy, which
+  // counted that turn twice.
+  for (const [path, retained] of retainedProjections(reusedByPath, resumeByPath, unreadableByPath)) {
     for (const turnKey of retained.ownedTurnKeys) {
       if (!turnOwnerByKey.has(turnKey)) {
         turnOwnerByKey.set(turnKey, path)
@@ -443,7 +497,7 @@ export async function scanPiUsageFiles(
   const failedByPath = new Map<string, PiUsagePersistedFile>()
   let parsedCount = 0
   for (const ref of refs) {
-    if (reusedByPath.has(ref.path) || !infos.has(ref.path)) {
+    if (reusedByPath.has(ref.path) || unreadableByPath.has(ref.path) || !infos.has(ref.path)) {
       continue
     }
     try {
@@ -483,7 +537,10 @@ export async function scanPiUsageFiles(
   const dailyByKey = new Map<string, PiUsageDailyAggregate>()
   for (const ref of refs) {
     const processed =
-      reusedByPath.get(ref.path) ?? parsedByPath.get(ref.path) ?? failedByPath.get(ref.path)
+      reusedByPath.get(ref.path) ??
+      parsedByPath.get(ref.path) ??
+      failedByPath.get(ref.path) ??
+      unreadableByPath.get(ref.path)
     if (!processed) {
       continue
     }
