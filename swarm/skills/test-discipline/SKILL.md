@@ -33,6 +33,11 @@ If a task spans multiple subsystems (UI + multiple new backends + docs), split t
 each phase's invariant list explicit so later layers do not re-test what an earlier layer already
 pinned.
 
+**Do not pause for human sign-off on this list by default.** In autonomous or Swarm work, write
+the list internally, prune anything forbidden by §2, and proceed (include the short list in your
+report or commit summary for review). Only surface it for approval when the task is already in a
+human-reviewed planning step or requires heavy new test infrastructure with unclear boundaries.
+
 ## 2. What NOT to test (negative rules)
 
 Do not add dedicated unit tests for:
