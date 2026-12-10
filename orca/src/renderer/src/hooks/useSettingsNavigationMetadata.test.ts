@@ -67,6 +67,9 @@ describe('settings navigation metadata', () => {
     expect(orchestration).toContain('Nested worker depth')
     expect(orchestration).not.toContain('Swarm Coordinator launch terms')
     expect(orchestration).not.toContain('Peer execution host policy')
+    expect(orchestration).not.toContain('Peer trial launch profile')
+    // The web pane hides the nested depth row, so web metadata must not index it.
+    expect(titlesFor({ isWebClient: true }, 'orchestration')).not.toContain('Nested worker depth')
     expect(titlesFor({}, 'swarm-coordinator')).toContain('Swarm Coordinator launch terms')
     expect(titlesFor({}, 'peer-swarm')).toEqual(
       expect.arrayContaining(['Peer execution host policy', 'Peer trial launch profile'])
@@ -81,16 +84,16 @@ describe('settings navigation metadata', () => {
   })
 
   it('keeps the Browser shortcut searchable only when the runtime can create one', () => {
-    expect(
-      titlesFor(
-        {
-          isWebClient: true,
-          managedBrowserCreationEnabled: true,
-          mobileEmulatorCreationEnabled: false
-        },
-        'shortcuts'
-      )
-    ).toContain('New browser tab')
+    const capable = titlesFor(
+      {
+        isWebClient: true,
+        managedBrowserCreationEnabled: true,
+        mobileEmulatorCreationEnabled: false
+      },
+      'shortcuts'
+    )
+    expect(capable).toContain('New browser tab')
+    expect(capable).not.toContain('New mobile emulator tab')
     expect(titlesFor({ isWebClient: true }, 'shortcuts')).not.toContain('New browser tab')
   })
 
