@@ -32,9 +32,10 @@ SWARM_WORKER_PROFILES=/canonical/private/worker-model-profiles.json \
 不回退公开配置。仅在变量未设置时使用相邻 `worker-model-profiles.json`。
 
 白名单的 `agent` 是闭集，不是自由字段：`trae` 由 argv 固定 effort/Max；`pi` 只接一个
-provider 限定 `--model` 选择器且拒绝 effort/backend；`codex-ark` 的模型由 wrapper 配置拥有，
+provider 限定 `--model` 选择器且拒绝 effort/backend；`codebuddy` 接一个裸模型 ID
+且同样拒绝 effort/backend；`codex-ark` 的模型由 wrapper 配置拥有，
 计划只传 `--agent codex-ark`，`resolved_profile.model_source` 因此会是 `agent_config` 而不是
-`worker_argv`。后两种声明的模型仍须由 Operator 另行核验，见
+`worker_argv`。后三种声明的模型仍须由 Operator 另行核验，见
 [Worker 参数计划](coordinator-worker-plan.md)。
 
 所有调用 Worker planner、`first-dispatch-prepare`、first-dispatch、首派接受回执核验及生命周期链的进程，

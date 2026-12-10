@@ -14,7 +14,7 @@ from unittest.mock import patch
 from coordinator_io import file_ref
 from coordinator_launch import main
 from coordinator_worker_plan import build_plan
-from coordinator_worker_profiles import PROFILES
+from coordinator_worker_profiles import PROFILES, pick
 import offline_env
 
 
@@ -312,9 +312,10 @@ class WorkerPlanTests(unittest.TestCase):
                 self.assertEqual(plan["resolved_profile"]["config"], file_ref(profiles))
                 self.assertEqual(request, before)
 
-    def test_bundled_default_profiles_only_allows_pi_deepseek_flash(self):
+    def test_bundled_default_profiles_pair_pi_with_codebuddy(self):
         catalog = json.loads(PROFILES.read_text())
-        self.assertEqual(list(catalog["profiles"]), ["deepseek/deepseek-flash"])
+        self.assertEqual(list(catalog["profiles"]),
+                         ["deepseek/deepseek-flash", "deepseek-v4.1-flash"])
         request = self.request()
         plan = build_plan(request)
         argv = plan["argv"]
@@ -325,6 +326,37 @@ class WorkerPlanTests(unittest.TestCase):
         self.assertEqual(plan["resolved_profile"]["config"], file_ref(PROFILES))
         with self.assertRaisesRegex(ValueError, "worker_model_not_in_fixed_profiles"):
             build_plan(dict(request, model="gpt-5.6-sol"))
+
+    def test_bundled_codebuddy_profile_passes_the_agent_and_opaque_model_id(self):
+        request = self.request(model="deepseek-v4.1-flash")
+        before = copy.deepcopy(request)
+        plan = build_plan(request)
+        argv = plan["argv"]
+        self.assertEqual(argv[argv.index("--agent") + 1], "codebuddy")
+        self.assertEqual(argv[argv.index("--model") + 1], "deepseek-v4.1-flash")
+        self.assertNotIn("--effort", argv)
+        self.assertNotIn("--backend-variant", argv)
+        self.assertEqual(argv[-1], "--json")
+        profile = plan["resolved_profile"]
+        self.assertEqual(profile["agent"], "codebuddy")
+        self.assertEqual(profile["model_source"], "worker_argv")
+        self.assertEqual(profile["launch_transport"], "tui-only")
+        self.assertEqual(profile["config"], file_ref(PROFILES))
+        self.assertEqual(request, before)
+
+    def test_codebuddy_profiles_reject_effort_and_backend_variants(self):
+        original = json.loads(PROFILES.read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            profile_path = Path(directory).resolve() / "profiles.json"
+            for changes in ({"effort": "high"}, {"backend_variant": "max"}):
+                changed = copy.deepcopy(original)
+                changed["profiles"]["deepseek-v4.1-flash"].update(changes)
+                profile_path.write_text(json.dumps(changed))
+                with patch("coordinator_worker_profiles.PROFILES", profile_path):
+                    with self.subTest(changes=changes), self.assertRaisesRegex(
+                            ValueError, "invalid_codebuddy_profile_settings"):
+                        build_plan(dict(self.request(), model="deepseek-v4.1-flash",
+                                        profiles_sha256=file_ref(profile_path)["sha256"]))
 
     def test_pi_profile_passes_only_the_pinned_model_selector(self):
         request = self.request()
@@ -467,6 +499,87 @@ class WorkerPlanTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "duplicate_json_key"):
                     build_plan(dict(self.request(), model="gpt-5.6-sol",
                                     profiles_sha256=file_ref(profile_path)["sha256"]))
+
+    def test_worker_pick_cli_and_seeded_selection_feed_worker_plan(self):
+        bundled_sha = file_ref(PROFILES)["sha256"]
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            code = main(["worker-pick", "--profiles-sha256", bundled_sha,
+                         "--seed", "run_demo:task_1"])
+        self.assertEqual(code, 0)
+        first = json.loads(stdout.getvalue())
+        self.assertEqual(first["mode"], "native_worker_model_pick")
+        self.assertEqual(first["selection_mode"], "seeded")
+        self.assertEqual(first["seed"], "run_demo:task_1")
+        self.assertEqual(first["eligible_models"],
+                         ["deepseek-v4.1-flash", "deepseek/deepseek-flash"])
+        self.assertFalse(first["effectsApplied"])
+        self.assertFalse(first["runtime_verified"])
+        # Same seed is deterministic; excluding the picked model selects the other bundled agent.
+        self.assertEqual(pick(bundled_sha, seed="run_demo:task_1")["model"], first["model"])
+        other = pick(bundled_sha, exclude=[first["model"]])
+        self.assertNotEqual(other["model"], first["model"])
+        self.assertEqual(other["excluded_models"], [first["model"]])
+        # Every picked model feeds directly into deterministic worker-plan with the same pin.
+        for chosen in (first, other):
+            plan = build_plan(self.request(model=chosen["model"]))
+            self.assertEqual(plan["resolved_profile"], chosen["resolved_profile"])
+        # Across varied seeds, both bundled profiles are reachable.
+        seen = {pick(bundled_sha, seed=f"run_demo:task_{i}")["model"] for i in range(20)}
+        self.assertEqual(seen, {"deepseek/deepseek-flash", "deepseek-v4.1-flash"})
+
+    def test_worker_pick_unseeded_random_and_fail_closed_boundaries(self):
+        bundled_sha = file_ref(PROFILES)["sha256"]
+        with patch("coordinator_worker_profiles.secrets.choice",
+                   side_effect=lambda items: items[-1]) as chooser:
+            picked = pick(bundled_sha)
+        chooser.assert_called_once()
+        self.assertIn(picked["model"], picked["eligible_models"])
+        self.assertEqual(picked["selection_mode"], "random")
+        self.assertIsNone(picked["seed"])
+        # Blocked and unverified-standard profiles are never eligible.
+        catalog = copy.deepcopy(MULTI_AGENT_PROFILES)
+        catalog["profiles"]["unverified-standard"] = {
+            "agent": "trae", "effort": None, "backend_variant": "standard", "blocked_reason": None}
+        with tempfile.TemporaryDirectory() as directory:
+            profile_path = Path(directory).resolve() / "profiles.json"
+            profile_path.write_text(json.dumps(catalog))
+            sha = file_ref(profile_path)["sha256"]
+            with patch("coordinator_worker_profiles.PROFILES", profile_path):
+                result = pick(sha, seed="run_demo:filter")
+                self.assertNotIn("example-blocked-model", result["eligible_models"])
+                self.assertNotIn("unverified-standard", result["eligible_models"])
+                with self.assertRaisesRegex(ValueError, "no_eligible_worker_profiles"):
+                    pick(sha, exclude=result["eligible_models"])
+        # A bare string must not iterate as characters, and an unknown name must not claim
+        # an exclusion that never applied.
+        for bad in ("deepseek/deepseek-flash", ["not-a-listed-model"]):
+            with self.subTest(exclude=bad), self.assertRaisesRegex(
+                    ValueError, "invalid_worker_pick_exclude"):
+                pick(bundled_sha, seed="run_demo:bad-exclude", exclude=bad)
+        # An agent with no TUI launch shape is never eligible, even when it is not blocked.
+        with self.multi_agent_profiles() as profiles:
+            with patch("coordinator_worker_profiles.AGENT_TRANSPORT",
+                       {"trae": "exec-only", "pi": "tui-only", "codex-ark": "tui-only"}):
+                filtered = pick(file_ref(profiles)["sha256"], seed="run_demo:transport")
+        self.assertEqual(filtered["eligible_models"],
+                         ["codex-ark/example-ark-model", "example-pi-model"])
+        # CLI surfaces pin/exclude/seed failures as JSON with exit code 2.
+        for args, expected in (
+            (["worker-pick", "--profiles-sha256", "0" * 64], "file_pin_changed"),
+            (["worker-pick", "--profiles-sha256", bundled_sha, "--seed", "   "],
+             "invalid_worker_pick_seed"),
+            (["worker-pick", "--profiles-sha256", bundled_sha,
+              "--exclude", "deepseek/deepseek-flash", "--exclude", "deepseek-v4.1-flash"],
+             "no_eligible_worker_profiles"),
+        ):
+            stdout = io.StringIO()
+            with self.subTest(args=args), redirect_stdout(stdout):
+                self.assertEqual(main(args), 2)
+            payload = json.loads(stdout.getvalue())
+            self.assertFalse(payload["ok"])
+            self.assertFalse(payload["effectsApplied"])
+            self.assertRegex(payload["error"], expected)
 
 
 if __name__ == "__main__":

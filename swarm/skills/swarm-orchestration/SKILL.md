@@ -149,6 +149,12 @@ copy identity variables or direct Workers from an outer Operator terminal.
 
 Recommend parallel work with distinct ownership, dependencies, planned peak and estimated cumulative
 starts. The Coordinator decides actual waves and eligible models within the approved cap/policy.
+When the task does not specify a concrete Worker model and the active `worker-model-profiles.json`
+contains multiple eligible entries (such as the bundled `pi` and `codebuddy` defaults), call
+`coordinator_launch.py worker-pick --profiles-sha256 <SHA256>` before writing the request (use
+`--exclude <model>` to spread parallel waves or pick a different agent for independent review, or
+`--seed <run_id:task_id>` when replayable selection is needed), then write the returned `model`
+into the `worker-plan` request.
 Use [Worker planning](../../coordinator-worker-plan.md) (`coordinator_launch.py worker-plan`) with
 the active `SWARM_WORKER_PROFILES` (defaulting to this repository / control plane's
 `swarm/worker-model-profiles.json` when unset) and its raw-byte SHA256; do not bypass `worker-plan`

@@ -7,6 +7,12 @@
       "effort": null,
       "backend_variant": null,
       "blocked_reason": null
+    },
+    "deepseek-v4.1-flash": {
+      "agent": "codebuddy",
+      "effort": null,
+      "backend_variant": null,
+      "blocked_reason": null
     }
   }
 }
