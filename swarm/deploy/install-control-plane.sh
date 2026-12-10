@@ -86,9 +86,10 @@ Usage: install-control-plane.sh --source-root <dir> [--layout <workspace|standal
                           PEER_COMPOSE_HOST_POLICY overrides it)
 
   For a new Peer policy, provide --peer-policy-id, --peer-archive-root, --peer-scheduler-policy,
-  --peer-repo, --peer-scaffold or --peer-scaffolds for each repo, --peer-preset, and --peer-grant.
+  --peer-repo, --peer-scaffold or --peer-scaffolds for each repo, and --peer-preset.
   These take the same values as the generator's flags without the --peer- prefix.
-  Optional: --peer-pin-paths, --peer-workspace-dir, --peer-workspace-root, --peer-evaluator-config.
+  Optional: --peer-grant, --peer-pin-paths, --peer-workspace-dir, --peer-workspace-root,
+  --peer-evaluator-config.
 USAGE
 }
 

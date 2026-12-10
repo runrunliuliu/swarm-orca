@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from deploy.publish_control_plane import ARTIFACT
-from test_peer_compose_policy_init import Fixture as PeerPolicyFixture, GRANT_ID
+from test_peer_compose_policy_init import Fixture as PeerPolicyFixture
 
 SCRIPT = Path(__file__).resolve().parents[2] / "deploy" / "install-control-plane.sh"
 
@@ -145,12 +145,12 @@ class InstallerTests(unittest.TestCase):
         output = result.stdout + result.stderr
         self.assertIn(str(self.policy), output)
         for option in ("policy-id", "archive-root", "scheduler-policy", "repo", "scaffold",
-                       "preset", "grant"):
+                       "preset"):
             self.assertIn(f"--peer-{option}", output)
         self.assertFalse(self.home.exists())
         self.assertFalse(self.pointer.exists())
 
-    def test_peer_plan_and_apply_can_add_a_policy_to_a_converged_control_plane(self):
+    def test_peer_plan_and_apply_can_add_a_policy_without_grants(self):
         fixture = PeerPolicyFixture()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
@@ -161,14 +161,15 @@ class InstallerTests(unittest.TestCase):
                   "--peer-scheduler-policy", str(fixture.scheduler),
                   "--peer-repo", f"repo-a={fixture.repo}",
                   "--peer-scaffold", f"repo-a={fixture.head}",
-                  "--peer-preset", str(fixture.preset),
-                  "--peer-grant", f"{GRANT_ID}={fixture.grant}")
+                  "--peer-preset", str(fixture.preset))
         plan = self.run_installer(*inputs)
         self.assertEqual(plan.returncode, 3, plan.stdout + plan.stderr)
         self.assertFalse(self.home.exists())
         applied = self.run_installer(*inputs, "--apply")
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
-        self.assertEqual(json.loads(self.policy.read_bytes())["policyId"], "host-a")
+        policy = json.loads(self.policy.read_bytes())
+        self.assertEqual(policy["policyId"], "host-a")
+        self.assertEqual(policy["approvedGrants"], [])
         inode = self.policy.stat().st_ino
         again = self.run_installer("--enable-peer", "--apply")
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)

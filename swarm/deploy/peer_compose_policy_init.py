@@ -1492,7 +1492,6 @@ def _run_install(args: argparse.Namespace) -> int:
             "--peer-repo": args.repo,
             "--peer-scaffold or --peer-scaffolds": args.scaffold or args.scaffolds,
             "--peer-preset": args.preset,
-            "--peer-grant": args.grant,
         }
         missing = [flag for flag, value in required.items() if not value]
         if missing:

@@ -297,12 +297,13 @@ python3 -B deploy/peer_compose_policy_init.py \
      --peer-archive-root /path/to/archive \
      --peer-scheduler-policy /path/to/scheduler-policy.json \
      --peer-repo repo-a=/path/to/repo --peer-scaffolds repo-a=/path/to/scaffolds.json \
-     --peer-preset /path/to/preset.json \
-     --peer-grant "$grant_id=/path/to/existing-grant-record.json"
+     --peer-preset /path/to/preset.json
    ```
 
    `--peer-scaffold repo-a=<SHA>` 可用于每个 repo 只有一个候选的部署。重复相应选项可提供多个
-   repo、scheduler 文件、preset 或 grant。安装器会显示策略来源、路径以及校验结果或缺少的输入。
+   repo、scheduler 文件或 preset。已有任务授权时可附带 `--peer-grant "$grant_id=/path/to/existing-grant-record.json"`，
+   也可重复传入多个 grant。首次启用时可以省略该参数，生成的 `approvedGrants` 为空，等任务获批后再登记。
+   安装器会显示策略来源、路径以及校验结果或缺少的输入。
 5. **落盘**：只读检查返回 `3` 且计划符合预期时，附加 `--apply` 重跑。策略已存在时会校验并保留，
    此时只需 `--enable-peer`。常规安装可以省略该开关，安装器仍会报告策略状态，缺失或无效的策略
    不影响常规安装。使用自定义路径时，在安装器和执行主机的运行时环境中使用同一
