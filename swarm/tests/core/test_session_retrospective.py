@@ -14,19 +14,31 @@ from session_fixtures import (WORKTREE, dispatch_body, dispatched_worker, iso, p
                              rollout_calls, worker_preamble, write_jsonl)
 import session_retrospective as retrospective
 
+# The subdirectory each session store occupies under a case's scratch base dir.
+ROOT_DIRS = {"pi": "pi", "trae": "trae", "codex-ark": "codex", "agy": "agy"}
 
-class DiscoveryAndIntentTests(unittest.TestCase):
+
+class RetrospectiveCase(unittest.TestCase):
+    """A scratch base dir plus the `roots` dict for the session stores a case reads.
+
+    `agents` is the settable set: a case that exercises Antigravity opts in, one that only reads the
+    `pi`/`trae`/`codex-ark` stores keeps a roots dict free of a directory it never writes.
+    """
+
+    agents = ("pi", "trae", "codex-ark")
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.base = Path(scratch.name)
-        self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
-                      "codex-ark": str(self.base / "codex")}
+        self.roots = {agent: str(self.base / ROOT_DIRS[agent]) for agent in self.agents}
 
     def facts(self, issue="#89", **kwargs):
         kwargs.setdefault("roots", self.roots)
         return retrospective.build_facts(WORKTREE, issue=issue, **kwargs)
 
+
+class DiscoveryAndIntentTests(RetrospectiveCase):
     def test_pi_slug_matches_the_worktree_and_its_subdirectory(self):
         write_jsonl(self.base / "pi" / retrospective.pi_slug(WORKTREE) / "a.jsonl", pi_session())
         sub = retrospective.pi_slug(WORKTREE)[:-2] + "-swarm--"
@@ -132,24 +144,18 @@ class DiscoveryAndIntentTests(unittest.TestCase):
         self.assertEqual(statuses, {"pi": "root_missing"})
 
 
-class DispatchedWorkerIntentTests(unittest.TestCase):
+class DispatchedWorkerIntentTests(RetrospectiveCase):
     """A dispatched Worker's brief is in its Dispatch inbox, not in its user text.
 
     Reading only the user text turned every Worker into `intent_mismatch`: the launch preamble names
     task and dispatch ids, so the issue reference only exists in the `orchestration check` output.
     """
 
-    def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.base = Path(scratch.name)
-        self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
-                      "codex-ark": str(self.base / "codex"), "agy": str(self.base / "agy")}
-        self.count = 0
+    agents = ("pi", "trae", "codex-ark", "agy")
 
-    def facts(self, issue="#89", **kwargs):
-        kwargs.setdefault("roots", self.roots)
-        return retrospective.build_facts(WORKTREE, issue=issue, **kwargs)
+    def setUp(self):
+        super().setUp()
+        self.count = 0
 
     def worker(self, **kwargs):
         self.count += 1
@@ -204,12 +210,14 @@ class DispatchedWorkerIntentTests(unittest.TestCase):
         self.assertIs(facts["sessions"][0]["intent_match"], True)
         self.assertEqual(facts["sessions"][0]["intent_source"], "dispatch")
 
-    def test_bare_issue_number_binding_to_another_issue_is_excluded(self):
-        self.worker(inbox="no messages")
-        facts = self.facts(dispatch_bindings={"ctx_1": "7"})
-        self.assertEqual(facts["sessions"], [])
-        self.assertEqual(facts["completeness"]["excluded_sessions"][0]["reason"],
-                         "intent_mismatch")
+    def test_a_binding_to_another_issue_is_excluded_in_every_form(self):
+        for binding in ("7", "acme/repo#7"):  # bare number and qualified reference name issue 7
+            with self.subTest(binding=binding):
+                self.worker(inbox="no messages")
+                facts = self.facts(dispatch_bindings={"ctx_1": binding})
+                self.assertEqual(facts["sessions"], [])
+                self.assertEqual(facts["completeness"]["excluded_sessions"][0]["reason"],
+                                 "intent_mismatch")
 
     def test_inbox_naming_another_issue_is_excluded_as_a_mismatch(self):
         self.worker(inbox=dispatch_body(detail="fix issue #7"))
@@ -220,13 +228,6 @@ class DispatchedWorkerIntentTests(unittest.TestCase):
         self.assertEqual(excluded[0]["intent_source"], "dispatch")
         self.assertEqual(excluded[0]["issue_refs"], ["7"])
         self.assertEqual(facts["completeness"]["verdict"], "partial")
-
-    def test_explicit_binding_to_another_issue_is_excluded(self):
-        self.worker(inbox="no messages")
-        facts = self.facts(dispatch_bindings={"ctx_1": "acme/repo#7"})
-        self.assertEqual(facts["sessions"], [])
-        self.assertEqual(facts["completeness"]["excluded_sessions"][0]["reason"],
-                         "intent_mismatch")
 
     def test_no_evidence_is_unverified_rather_than_excluded(self):
         self.worker(inbox="no messages")
@@ -311,15 +312,16 @@ class DispatchedWorkerIntentTests(unittest.TestCase):
                 self.assertEqual(code, 2)
 
 
-class AgyDiscoveryTests(unittest.TestCase):
+class AgyDiscoveryTests(RetrospectiveCase):
     """Antigravity has no cwd in the transcript: the binding comes from history.jsonl or not at all."""
 
+    agents = ("agy",)
+
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.base = Path(scratch.name)
+        super().setUp()
         self.root = self.base / "antigravity-cli"
-        self.roots = {"agy": str(self.root)}
+        # The product names its store directory; only the root the parser is handed matters.
+        self.roots["agy"] = str(self.root)
 
     def conversation(self, conv, *, workspace_in_history=None, transcript=True):
         logs = self.root / "brain" / conv / ".system_generated" / "logs"
@@ -388,14 +390,7 @@ class AgyDiscoveryTests(unittest.TestCase):
         self.assertEqual(facts["sessions"], [])
 
 
-class PointerTests(unittest.TestCase):
-    def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.base = Path(scratch.name)
-        self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
-                      "codex-ark": str(self.base / "codex")}
-
+class PointerTests(RetrospectiveCase):
     def silent_check_pointers(self, output, *, following=True):
         records = pi_session(tool_output=output)
         if following:
@@ -457,16 +452,15 @@ class PointerTests(unittest.TestCase):
             self.assertEqual(retrospective._blind_rules([
                 {"agent": "agy", "exit_code_coverage": coverage}]), [])
 
-    def test_silent_check_skipped_nonzero_exit_is_not_masked(self):
-        _, pointers = self.silent_check_pointers(
-            "(eval):1: no matches found: --include=*.py\nProcess exited with code 1")
-        self.assertEqual(len(pointers), 1)
-        self.assertIs(pointers[0]["masked_by_exit_zero"], False)
-
-    def test_silent_check_skipped_missing_exit_is_unknown_not_false_or_zero(self):
-        _, pointers = self.silent_check_pointers("(eval):1: no matches found: --include=*.py")
-        self.assertEqual(len(pointers), 1)
-        self.assertIsNone(pointers[0]["masked_by_exit_zero"])
+    def test_silent_check_skipped_exit_status_decides_masking_and_is_unknown_when_absent(self):
+        for output, masked in (("(eval):1: no matches found: --include=*.py\n"
+                                "Process exited with code 1", False),
+                               ("(eval):1: no matches found: --include=*.py", None)):
+            with self.subTest(output=output):
+                _, pointers = self.silent_check_pointers(output)
+                self.assertEqual(len(pointers), 1)
+                # A non-zero exit is not masked; a missing exit is unknown, never False and never 0.
+                self.assertIs(pointers[0]["masked_by_exit_zero"], masked)
 
     def test_silent_check_skipped_no_marker_no_pointer(self):
         _, pointers = self.silent_check_pointers("Process exited with code 0\nno results")
@@ -574,14 +568,7 @@ class PointerTests(unittest.TestCase):
 
 
 
-class VerdictTests(unittest.TestCase):
-    def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.base = Path(scratch.name)
-        self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
-                      "codex-ark": str(self.base / "codex")}
-
+class VerdictTests(RetrospectiveCase):
     def test_clean_sessions_are_complete(self):
         write_jsonl(self.base / "pi" / retrospective.pi_slug(WORKTREE) / "a.jsonl",
                     pi_session())
@@ -599,17 +586,15 @@ class VerdictTests(unittest.TestCase):
 
 
 
-class GitCoverageTests(unittest.TestCase):
+class GitCoverageTests(RetrospectiveCase):
     """Commit times are compared with session windows using read-only git metadata (issue #110)."""
 
+    agents = ("pi", "trae", "codex-ark", "agy")
+
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.base = Path(scratch.name)
+        super().setUp()
         self.repo = self.base / "worktree"
         self.repo.mkdir()
-        self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
-                      "codex-ark": str(self.base / "codex"), "agy": str(self.base / "agy")}
         self.git("init", "-q")
 
     def git(self, *args, env=None):
@@ -742,14 +727,7 @@ class GitCoverageTests(unittest.TestCase):
         self.assertIn("git coverage: 1 commit(s), 1 outside session windows", buffer.getvalue())
 
 
-class TurnSemanticsTests(unittest.TestCase):
-    def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.base = Path(scratch.name)
-        self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
-                      "codex-ark": str(self.base / "codex")}
-
+class TurnSemanticsTests(RetrospectiveCase):
     def test_each_agent_names_the_turn_boundary_it_counts(self):
         write_jsonl(self.base / "pi" / retrospective.pi_slug(WORKTREE) / "p.jsonl",
                     pi_session(session_id="p"))
@@ -760,11 +738,8 @@ class TurnSemanticsTests(unittest.TestCase):
                          {"pi": "per_user_message", "trae": "per_task_started"})
 
 
-class CliTests(unittest.TestCase):
-    def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.base = Path(scratch.name)
+class CliTests(RetrospectiveCase):
+    agents = ()  # every --root is passed explicitly on the command line instead
 
     def test_explain_prints_facts_without_writing(self):
         write_jsonl(self.base / "pi" / retrospective.pi_slug(WORKTREE) / "a.jsonl", pi_session())
@@ -809,21 +784,19 @@ def orientation_file(worktree, rows=INDEX_ROWS):
     return path
 
 
-class SearchTaxSliceTests(unittest.TestCase):
+class SearchTaxSliceTests(RetrospectiveCase):
     """`blind_symbol_search`: the pattern names a symbol the generated index already maps.
 
     Evidence only. The index proves the location was knowable inside the worktree; whether looking
     it up by search was waste is `method.md` §2.3's judgement, not this rule's.
     """
 
+    agents = ("pi", "trae", "codex-ark", "agy")
+
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.base = Path(scratch.name)
+        super().setUp()
         self.worktree = self.base / "worktree"
         self.worktree.mkdir()
-        self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
-                      "codex-ark": str(self.base / "codex"), "agy": str(self.base / "agy")}
 
     def pi(self, command, name="bash", arguments=None, session_id="pi-1"):
         records = pi_session(session_id=session_id, cwd=str(self.worktree), command=command)
@@ -988,15 +961,10 @@ class SearchTaxSliceTests(unittest.TestCase):
         self.assertIn("wall_seconds unknown", pointer["summary"])
 
 
-class TestCostSliceTests(unittest.TestCase):
+class TestCostSliceTests(RetrospectiveCase):
     """`unnecessary_full_suite`: repeated whole-suite runs while a narrower entry existed."""
 
-    def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.base = Path(scratch.name)
-        self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
-                      "codex-ark": str(self.base / "codex"), "agy": str(self.base / "agy")}
+    agents = ("pi", "trae", "codex-ark", "agy")
 
     def rollout(self, calls, name="rollout-1.jsonl"):
         return write_jsonl(self.base / "trae" / "2026" / "11" / "30" / name,
@@ -1066,7 +1034,7 @@ class TestCostSliceTests(unittest.TestCase):
         self.assertIsNone(session["tool_calls"][1]["result_at"])
 
 
-class ReadAndMarkerSliceTests(unittest.TestCase):
+class ReadAndMarkerSliceTests(RetrospectiveCase):
     """`redundant_read` and the diagnostics a tool printed.
 
     The split matters: `redundant_read` is arithmetic over recorded read ranges, while the marker
@@ -1074,12 +1042,7 @@ class ReadAndMarkerSliceTests(unittest.TestCase):
     repository does not own.
     """
 
-    def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.base = Path(scratch.name)
-        self.roots = {"pi": str(self.base / "pi"), "trae": str(self.base / "trae"),
-                      "codex-ark": str(self.base / "codex"), "agy": str(self.base / "agy")}
+    agents = ("pi", "trae", "codex-ark", "agy")
 
     def session(self, calls, name="rollout-1.jsonl"):
         path = write_jsonl(self.base / "trae" / "2026" / "11" / "30" / name, rollout_calls(calls))
