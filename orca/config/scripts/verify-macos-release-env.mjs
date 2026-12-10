@@ -1,5 +1,14 @@
 #!/usr/bin/env node
 
+// Why: extraResources points at one arch-agnostic helper path, so a host-only helper
+// would be packaged into both slices. A universal release must not inherit the local
+// single-arch switch.
+if (process.env.ORCA_MAC_SINGLE_ARCH === '1') {
+  console.error('ORCA_MAC_SINGLE_ARCH=1 builds host-only native helpers and cannot produce')
+  console.error('a universal release package. Unset it before running build:mac:release.')
+  process.exit(1)
+}
+
 const required = [
   'APPLE_ID',
   'APPLE_APP_SPECIFIC_PASSWORD',

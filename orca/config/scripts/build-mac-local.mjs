@@ -28,12 +28,29 @@ export function getLocalBuildIdentity() {
   }
 }
 
+/**
+ * Why: the default electron-builder config targets dmg+zip for both x64 and arm64. A host-only
+ * build must override that target list, otherwise electron-builder still asks for the missing
+ * architecture's native variants and fails after the native helpers were already built.
+ */
+export function electronBuilderMacArgs({ singleArch, arch }) {
+  if (!singleArch) {
+    return ['--mac']
+  }
+  return ['--mac', 'zip', arch === 'arm64' ? '--arm64' : '--x64']
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
   const identity = getLocalBuildIdentity()
+  const singleArch = process.env.ORCA_MAC_SINGLE_ARCH === '1'
+  const builderArgs = electronBuilderMacArgs({ singleArch, arch: process.arch })
   console.log(`[build:mac] local update version ${identity.version}`)
+  if (singleArch) {
+    console.log(`[build:mac] single-arch package for ${process.arch}`)
+  }
   execFileSync(
     process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
-    ['exec', 'electron-builder', '--config', 'config/electron-builder.config.cjs', '--mac'],
+    ['exec', 'electron-builder', '--config', 'config/electron-builder.config.cjs', ...builderArgs],
     {
       env: {
         ...process.env,

@@ -94,7 +94,7 @@ Orca targets macOS, Linux, and Windows. Keep all platform-dependent behavior beh
 
 ## Native Dependency Installs
 
-Ordinary `pnpm install` covers the host OS and CPU only. Before packaging for another architecture — including `pnpm build:mac`, which builds x64 and arm64 by default — run `pnpm install:release`. electron-builder only warns on a missing `extraResources` source, so the `beforePack` guard is what turns a thin install into a build failure instead of a silently broken artifact; see [`docs/reference/pnpm-install-policy.md`](./docs/reference/pnpm-install-policy.md).
+Ordinary `pnpm install` covers the host OS and CPU only. Before packaging for another architecture — including `pnpm build:mac`, which builds x64 and arm64 by default — run `pnpm install:release`. A universal macOS build also needs full Xcode selected by `xcode-select -p`; the Command Line Tools Swift runtime is host-only, so the other architecture's helpers fail to link. On a CLT-only host use `pnpm run build:mac:single` (or `ORCA_MAC_SINGLE_ARCH=1 pnpm run build:mac`) for a host-only zip. `build:mac` preflights both prerequisites and names those two exits; see [`docs/reference/macos-local-build.md`](./docs/reference/macos-local-build.md) and [`docs/reference/pnpm-install-policy.md`](./docs/reference/pnpm-install-policy.md). electron-builder only warns on a missing `extraResources` source, so the `beforePack` guard is what turns a thin install into a build failure instead of a silently broken artifact.
 
 ## SSH Use Case
 

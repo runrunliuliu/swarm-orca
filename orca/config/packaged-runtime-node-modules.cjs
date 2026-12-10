@@ -519,7 +519,7 @@ function prunePackagedZodSources(resourcesDir) {
 
 // Why: electron-builder only warns on a missing extraResources source, so a host-only
 // install would silently ship a foreign-arch slice without its native addons.
-function assertPackagedNativeVariantsInstalled(electronPlatformName, electronArch) {
+function findMissingPackagedNativeVariants(electronPlatformName, electronArch) {
   const architecture = normalizeElectronArchitecture(electronArch)
   const nodeModulesDir = join(projectDir, 'node_modules')
   const isInstalled = (name) => existsSync(join(nodeModulesDir, name, 'package.json'))
@@ -565,6 +565,15 @@ function assertPackagedNativeVariantsInstalled(electronPlatformName, electronArc
     missingWindowsAddons.push('@vscode/windows-process-tree')
   }
 
+  return { missing, missingWindowsAddons }
+}
+
+function assertPackagedNativeVariantsInstalled(electronPlatformName, electronArch) {
+  const architecture = normalizeElectronArchitecture(electronArch)
+  const { missing, missingWindowsAddons } = findMissingPackagedNativeVariants(
+    electronPlatformName,
+    electronArch
+  )
   if (missing.length === 0 && missingWindowsAddons.length === 0) {
     return
   }
@@ -611,6 +620,7 @@ module.exports = {
   PACKAGED_RUNTIME_PACKAGE_ROOTS,
   assertPackagedNativeVariantsInstalled,
   createPackagedRuntimeNodeModuleResources,
+  findMissingPackagedNativeVariants,
   findAsarEntry,
   isPackagedExternalSpecifier,
   normalizeNodePtyWindowsArch,
