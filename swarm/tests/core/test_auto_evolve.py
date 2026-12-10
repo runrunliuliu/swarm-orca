@@ -784,16 +784,22 @@ class AutoEvolveLaunchModeTests(unittest.TestCase):
             {'budget': 'unlimited', 'write_scope': 'worktree', 'merge_deploy': False},
         )
 
-    def test_missing_max_workers_blocks_instead_of_defaulting(self):
-        authorization = swarm_authorization()
-        authorization.pop('max_workers')
-        verdict = self.decide(swarm_facts(requires_parallel_roles=True), authorization)
-        self.assertEqual(verdict['mode'], 'blocked')
-        self.assertEqual(
-            verdict['reason'],
-            'max_workers authorization is missing; the user must state it (1-1000)',
+    def test_missing_authorization_field_blocks_instead_of_defaulting(self):
+        cases = (
+            (
+                'max_workers',
+                'max_workers authorization is missing; the user must state it (1-1000)',
+            ),
+            ('budget', 'budget authorization is missing'),
         )
-        self.assertIsNone(verdict['max_workers'])
+        for field, reason in cases:
+            with self.subTest(field=field):
+                authorization = swarm_authorization()
+                authorization.pop(field)
+                verdict = self.decide(swarm_facts(requires_parallel_roles=True), authorization)
+                self.assertEqual(verdict['mode'], 'blocked')
+                self.assertEqual(verdict['reason'], reason)
+                self.assertIsNone(verdict['max_workers'])
 
     def test_numeric_budget_and_string_workers(self):
         verdict = self.decide(
@@ -803,13 +809,6 @@ class AutoEvolveLaunchModeTests(unittest.TestCase):
         self.assertEqual(verdict['mode'], 'swarm')
         self.assertEqual(verdict['max_workers'], 6)
         self.assertEqual(verdict['policy']['budget'], 250)
-
-    def test_missing_budget_blocks(self):
-        authorization = swarm_authorization()
-        authorization.pop('budget')
-        verdict = self.decide(swarm_facts(requires_parallel_roles=True), authorization)
-        self.assertEqual(verdict['mode'], 'blocked')
-        self.assertEqual(verdict['reason'], 'budget authorization is missing')
 
     def test_invalid_budget_blocks(self):
         for budget in (0, -5, 'abc', True, ''):

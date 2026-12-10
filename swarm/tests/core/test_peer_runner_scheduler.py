@@ -239,11 +239,63 @@ class SchedulerTest(unittest.TestCase):
         self.bearer.write_text("token\n", encoding="utf-8")
         os.chmod(self.bearer, 0o600)
 
-    def scheduler(self, document, farm, *, native=None, plan_name="plan.json", clock=None,
-                  evaluator=None, diff_stat=None):
+    def write_plan(self, peers=1, *, document=None, max_workers=1, controller_limit=1,
+                   plan_name="plan.json", **plan_kwargs):
+        """Write the plan file the scheduler reads (mode 0600) and return its path."""
+        if document is None:
+            document = plan_document(self.work, peers, max_workers=max_workers,
+                                     controller_limit=controller_limit, **plan_kwargs)
         plan_path = self.work / plan_name
         plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
         os.chmod(plan_path, 0o600)
+        return plan_path
+
+    def replay_prepared(self, document, slots):
+        """A journal already at `prepared`, as an earlier attempt over this plan leaves it."""
+        plan_hash = plan_module.plan_hash(plan_module.validate(document))
+        journal = open_journal(self.state, plan_sha256=plan_hash)
+        journal.append(state="prepared", event="trial_prepared", details={
+            "launchId": "launch-1", "planSha256": plan_hash,
+            "trialId": document["trialId"],
+            "workingDir": str(self.work), "archiveDir": str(self.archive),
+            "controlPlane": {"url": "http://127.0.0.1:9",
+                             "bearer": {"sha256": "f" * 64}},
+            "resolved": plan_module.resolved(plan_module.validate(document)),
+            "slots": slots})
+        return journal
+
+    def replay_provisioning(self, journal, document):
+        """Replay the provisioning transitions an earlier attempt already journalled."""
+        journal.transition("provisioning", event="provisioning_started", details={})
+        binding = FakeProvisioner(self.work).provision(document["members"],
+                                                       scaffold_sha="b" * 40)
+        journal.transition("running", event="provisioned",
+                           details={"worktrees": binding["worktrees"],
+                                    "manifestSha256": "0" * 64})
+
+    def run_with_broken_archive(self, document, farm):
+        """A first attempt whose archive step fails: `released`, with the freeze already sealed."""
+        scheduler = self.scheduler(document, farm)
+
+        def failing_create(*args, **kwargs):
+            raise OSError("archive root unavailable")
+
+        with mock.patch.object(archive_module, "create", failing_create):
+            return scheduler.run()
+
+    def advancing_clock(self):
+        """A clock that moves one second per read, so a deadline can fire inside one test."""
+        now = [datetime.now(timezone.utc)]
+
+        def clock():
+            now[0] += timedelta(seconds=1)
+            return now[0]
+
+        return clock
+
+    def scheduler(self, document, farm, *, native=None, plan_name="plan.json", clock=None,
+                  evaluator=None, diff_stat=None):
+        plan_path = self.write_plan(document=document, plan_name=plan_name)
         return Scheduler(
             plan_path=plan_path, state_dir=self.state, launch_id="launch-1",
             control_plane_url="http://127.0.0.1:9", bearer_file=str(self.bearer),
@@ -328,10 +380,7 @@ class SchedulerTest(unittest.TestCase):
                 return {"worktrees": [], "manifest": {"sha256": "0" * 64, "entries": 0},
                         "root": str(work)}
 
-        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
-        plan_path = self.work / "plan.json"
-        plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
-        os.chmod(plan_path, 0o600)
+        plan_path = self.write_plan()
         scheduler = Scheduler(
             plan_path=plan_path, state_dir=self.state, launch_id="launch-1",
             control_plane_url="http://127.0.0.1:9", bearer_file=str(self.bearer),
@@ -359,10 +408,7 @@ class SchedulerTest(unittest.TestCase):
                 return super().provision(members, scaffold_sha=scaffold_sha)
 
         farm = Farm(finish_after=1)
-        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
-        plan_path = self.work / "plan.json"
-        plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
-        os.chmod(plan_path, 0o600)
+        plan_path = self.write_plan()
         scheduler = Scheduler(
             plan_path=plan_path, state_dir=self.state, launch_id="launch-1",
             control_plane_url="http://127.0.0.1:9", bearer_file=str(self.bearer),
@@ -394,13 +440,7 @@ class SchedulerTest(unittest.TestCase):
         document = plan_document(
             self.work, 3, max_workers=1, controller_limit=1,
             deadline=(datetime.now(timezone.utc) + timedelta(seconds=8)).isoformat())
-        now = [datetime.now(timezone.utc)]
-
-        def clock():
-            now[0] += timedelta(seconds=1)
-            return now[0]
-
-        result = self.scheduler(document, farm, clock=clock).run()
+        result = self.scheduler(document, farm, clock=self.advancing_clock()).run()
         # The first slot never started and its reservation was kept; nothing else fits behind it.
         self.assertEqual(farm.started, [])
         self.assertTrue(any(gap["code"] == "controller_start_unknown"
@@ -424,13 +464,7 @@ class SchedulerTest(unittest.TestCase):
                                    "perWorkerDurationMs": 1000,
                                    "stopGraceMs": 0, "evaluatorDrainMs": 0})
         farm.ignore_cutoff = True
-        now = [datetime.now(timezone.utc)]
-
-        def clock():
-            now[0] += timedelta(seconds=1)
-            return now[0]
-
-        result = self.scheduler(document, farm, clock=clock).run()
+        result = self.scheduler(document, farm, clock=self.advancing_clock()).run()
         self.assertEqual(result["state"], "released")
         self.assertTrue(any(gap["code"] == "group_watchdog_expired"
                             for gap in result["gaps"]))
@@ -518,13 +552,7 @@ class SchedulerTest(unittest.TestCase):
         # retry over a summarised-but-edited capture.
         farm = Farm(finish_after=1)
         document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
-        scheduler = self.scheduler(document, farm)
-
-        def failing_create(*args, **kwargs):
-            raise OSError("archive root unavailable")
-
-        with mock.patch.object(archive_module, "create", failing_create):
-            first = scheduler.run()
+        first = self.run_with_broken_archive(document, farm)
         self.assertEqual(first["state"], "released")
         self.assertTrue(archive_module.has_freeze(self.state / "freeze.v1"))
         summary_path = self.state / "captures" / "trial-summary.json"
@@ -553,13 +581,7 @@ class SchedulerTest(unittest.TestCase):
         # re-read the capture — and a file that lands after the freeze is reported, not absorbed.
         farm = Farm(finish_after=1)
         document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
-        scheduler = self.scheduler(document, farm)
-
-        def failing_create(*args, **kwargs):
-            raise OSError("archive root unavailable")
-
-        with mock.patch.object(archive_module, "create", failing_create):
-            first = scheduler.run()
+        first = self.run_with_broken_archive(document, farm)
         self.assertEqual(first["state"], "released")
         frozen = json.loads((self.state / "freeze.v1" / "freeze.v1.json")
                             .read_text(encoding="utf-8"))
@@ -583,25 +605,11 @@ class SchedulerTest(unittest.TestCase):
 
     def test_restart_does_not_start_a_second_controller_or_reset_the_deadline(self):
         document = plan_document(self.work, 2, max_workers=1, controller_limit=1)
-        plan_path = self.work / "plan.json"
-        plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
-        plan_hash = plan_module.plan_hash(plan_module.validate(document))
-        journal = open_journal(self.state, plan_sha256=plan_hash)
-        journal.append(state="prepared", event="trial_prepared", details={
-            "launchId": "launch-1", "planSha256": plan_hash,
-            "trialId": document["trialId"],
-            "workingDir": str(self.work), "archiveDir": str(self.archive),
-            "controlPlane": {"url": "http://127.0.0.1:9",
-                             "bearer": {"sha256": "f" * 64}},
-            "resolved": plan_module.resolved(plan_module.validate(document)),
-            "slots": [{"slotId": "slot-00", "group": "g00", "members": ["peer-00"]},
-                      {"slotId": "slot-01", "group": "g01", "members": ["peer-01"]}]})
-        journal.transition("provisioning", event="provisioning_started", details={})
-        provisioner = FakeProvisioner(self.work)
-        binding = provisioner.provision(document["members"], scaffold_sha="b" * 40)
-        journal.transition("running", event="provisioned",
-                           details={"worktrees": binding["worktrees"],
-                                    "manifestSha256": "0" * 64})
+        self.write_plan(document=document)
+        journal = self.replay_prepared(document, [
+            {"slotId": "slot-00", "group": "g00", "members": ["peer-00"]},
+            {"slotId": "slot-01", "group": "g01", "members": ["peer-01"]}])
+        self.replay_provisioning(journal, document)
         journal.append(state="running", event=RESERVATION_REQUESTED,
                        details={"reservationId": "slot-00", "members": ["peer-00"],
                                 "controllerSlot": True, "group": "g00"})
@@ -626,25 +634,10 @@ class SchedulerTest(unittest.TestCase):
         # contains a symlink must be one registration gap, not an exception that aborts the trial.
         document = plan_document(self.work, 1, max_workers=1, controller_limit=1,
                                  evaluator=evaluator_declaration())
-        plan_path = self.work / "plan.json"
-        plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
-        os.chmod(plan_path, 0o600)
-        plan_hash = plan_module.plan_hash(plan_module.validate(document))
-        journal = open_journal(self.state, plan_sha256=plan_hash)
-        journal.append(state="prepared", event="trial_prepared", details={
-            "launchId": "launch-1", "planSha256": plan_hash,
-            "trialId": document["trialId"],
-            "workingDir": str(self.work), "archiveDir": str(self.archive),
-            "controlPlane": {"url": "http://127.0.0.1:9",
-                             "bearer": {"sha256": "f" * 64}},
-            "resolved": plan_module.resolved(plan_module.validate(document)),
-            "slots": [{"slotId": "slot-00", "group": "g00", "members": ["peer-00"]}]})
-        journal.transition("provisioning", event="provisioning_started", details={})
-        provisioner = FakeProvisioner(self.work)
-        binding = provisioner.provision(document["members"], scaffold_sha="b" * 40)
-        journal.transition("running", event="provisioned",
-                           details={"worktrees": binding["worktrees"],
-                                    "manifestSha256": "0" * 64})
+        self.write_plan(document=document)
+        journal = self.replay_prepared(
+            document, [{"slotId": "slot-00", "group": "g00", "members": ["peer-00"]}])
+        self.replay_provisioning(journal, document)
         baseline = self.work / "baseline.v1"
         baseline.mkdir(mode=0o700)
         (baseline / "linked").symlink_to("/etc/hostname")
@@ -668,13 +661,7 @@ class SchedulerTest(unittest.TestCase):
         document = plan_document(
             self.work, 2, max_workers=2, controller_limit=2,
             deadline=(datetime.now(timezone.utc) + timedelta(seconds=20)).isoformat())
-        now = [datetime.now(timezone.utc)]
-
-        def clock():
-            now[0] += timedelta(seconds=1)
-            return now[0]
-
-        result = self.scheduler(document, farm, clock=clock).run()
+        result = self.scheduler(document, farm, clock=self.advancing_clock()).run()
         self.assertEqual(farm.started, ["slot-01"])
         self.assertTrue(any(gap["code"] == "controller_start_unknown" for gap in result["gaps"]))
         self.assertEqual(result["state"], "released")
@@ -725,23 +712,10 @@ class SchedulerTest(unittest.TestCase):
 
     def test_a_restart_at_captured_reuses_the_written_capture_rows(self):
         document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
-        plan_path = self.work / "plan.json"
-        plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
-        plan_hash = plan_module.plan_hash(plan_module.validate(document))
-        journal = open_journal(self.state, plan_sha256=plan_hash)
-        journal.append(state="prepared", event="trial_prepared", details={
-            "launchId": "launch-1", "planSha256": plan_hash,
-            "trialId": document["trialId"],
-            "workingDir": str(self.work), "archiveDir": str(self.archive),
-            "controlPlane": {"url": "http://127.0.0.1:9", "bearer": {"sha256": "f" * 64}},
-            "resolved": plan_module.resolved(plan_module.validate(document)),
-            "slots": [{"slotId": "slot-00", "group": "g00", "members": ["peer-00"]}]})
-        journal.transition("provisioning", event="provisioning_started", details={})
-        provisioner = FakeProvisioner(self.work)
-        binding = provisioner.provision(document["members"], scaffold_sha="b" * 40)
-        journal.transition("running", event="provisioned",
-                           details={"worktrees": binding["worktrees"],
-                                    "manifestSha256": "0" * 64})
+        self.write_plan(document=document)
+        journal = self.replay_prepared(
+            document, [{"slotId": "slot-00", "group": "g00", "members": ["peer-00"]}])
+        self.replay_provisioning(journal, document)
         journal.append(state="running", event=RESERVATION_REQUESTED,
                        details={"reservationId": "slot-00", "members": ["peer-00"],
                                 "controllerSlot": True, "group": "g00"})
@@ -939,10 +913,7 @@ class ObservationProjectionTest(SchedulerTest):
         self.assertEqual(gaps[0]["submissions"], ["sub-overflow-1"])
 
     def test_an_unreadable_diff_is_a_gap_and_the_trial_still_archives(self):
-        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
-        plan_path = self.work / "plan.json"
-        plan_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
-        os.chmod(plan_path, 0o600)
+        plan_path = self.write_plan()
 
         def no_git(worktree):
             raise OSError("git unavailable")
