@@ -5,11 +5,10 @@ import { encodeFederatedControlMessage } from '../../../../orchestration/federat
 import { ORCHESTRATION_FEDERATION_CONTROL_MAIL_PROTOCOL_VERSION } from '../../../../../../shared/protocol-version'
 import { recordReceiptBeforeNudge } from './mutation-replay-nudge'
 import type { SendParams } from '../schemas'
-import type { SendRecipientWarning } from './recipient-routing'
+import type { SendReceipt } from './send-receipt-delivery'
 import type { z } from 'zod'
 
 type SendParamsInput = z.infer<typeof SendParams>
-type SendReceipt = <T extends object>(receipt: T) => T & { warnings?: SendRecipientWarning[] }
 
 /** Delivers coordinator control mail to a federated worker when `to` names its exact Dispatch. */
 export function sendFederatedControlMail(args: {

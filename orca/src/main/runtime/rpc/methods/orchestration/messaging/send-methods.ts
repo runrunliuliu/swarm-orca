@@ -12,9 +12,13 @@ import { resolveMessageRun } from '../routing'
 import {
   assertDispatchMailboxDeliverable,
   resolveBareOrchestrationRecipient,
-  resolveRunBoundDispatchRecipient,
-  type SendRecipientWarning
+  resolveRunBoundDispatchRecipient
 } from './recipient-routing'
+import type {
+  SendReceipt,
+  SendReceiptDelivery,
+  SendRecipientWarning
+} from './send-receipt-delivery'
 import {
   readMutationReplayNudge,
   readWorkerDoneReplayNudge,
@@ -146,6 +150,8 @@ export const ORCHESTRATION_SEND_METHODS = [
       }
 
       const sendWarnings: SendRecipientWarning[] = []
+      let receiptDelivery: SendReceiptDelivery | undefined
+      let receiptNextSteps: string[] | undefined
       let messageRunId = routing.run?.id
       if (!isGroupAddress(to) && !to.startsWith('run:') && !to.startsWith('dispatch:')) {
         if (mayNameSession(to)) {
@@ -164,14 +170,20 @@ export const ORCHESTRATION_SEND_METHODS = [
         }
         to = recipient.to
         messageRunId = recipient.runId
+        receiptDelivery = recipient.delivery
+        receiptNextSteps = recipient.nextSteps
         if (recipient.warning) {
           sendWarnings.push(recipient.warning)
         }
       }
-      const withSendWarnings = <T extends object>(
-        receipt: T
-      ): T & { warnings?: SendRecipientWarning[] } =>
-        sendWarnings.length > 0 ? { ...receipt, warnings: sendWarnings } : receipt
+      const withSendWarnings: SendReceipt = <T extends object>(receipt: T) => {
+        const addenda = {
+          ...(sendWarnings.length > 0 ? { warnings: sendWarnings } : {}),
+          ...(receiptDelivery ? { delivery: receiptDelivery } : {}),
+          ...(receiptNextSteps ? { nextSteps: receiptNextSteps } : {})
+        }
+        return Object.keys(addenda).length > 0 ? { ...receipt, ...addenda } : receipt
+      }
 
       if (!isGroupAddress(to)) {
         assertStrictRecipient({ runtime, orchestrationCompatibilityEvidence }, to)

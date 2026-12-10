@@ -11,7 +11,12 @@ import {
 import { legacyWorkerDeliveryContract } from '../routing'
 import { exposeMessages } from './mailbox-message-receipt'
 import { recordReceiptBeforeNudge } from './mutation-replay-nudge'
-import type { BareRecipientResolution, SendRecipientWarning } from './recipient-routing'
+import type { BareRecipientResolution } from './recipient-routing'
+import type {
+  SendReceipt,
+  SendReceiptDelivery,
+  SendRecipientWarning
+} from './send-receipt-delivery'
 import type { SendParams } from '../schemas'
 import type { OrchestrationCallerIdentity } from '../../../../orchestration/orchestration-caller-identity'
 import type { z } from 'zod'
@@ -19,7 +24,6 @@ import type { OrchestrationCompatibilityEvidence } from '../../../../../../share
 import { assertStrictRecipient } from '../../../strict-coordinator-authority'
 
 type SendParamsInput = z.infer<typeof SendParams>
-type SendReceipt = <T extends object>(receipt: T) => T & { warnings?: SendRecipientWarning[] }
 
 type GroupAgentSnapshot = OrchestrationAddressableAgent & { tabId?: string; leafId?: string }
 
@@ -272,9 +276,19 @@ export async function sendGroupMessage(args: {
       resolution.ok ? (resolution.warning ? [resolution.warning] : []) : [resolution.warning]
     )
   )
+  // A fan-out can mix nudged and enqueue-only recipients, so the receipt-level `delivery` claim is
+  // only made when every recipient is enqueue-only; the steps stay per recipient either way.
+  const enqueueOnly = uniqueRecipients.filter((resolution) => resolution.delivery !== undefined)
+  const nextSteps = [...new Set(enqueueOnly.flatMap((resolution) => resolution.nextSteps ?? []))]
+  const receiptDelivery: SendReceiptDelivery | undefined =
+    enqueueOnly.length > 0 && enqueueOnly.length === uniqueRecipients.length
+      ? 'enqueue_only'
+      : undefined
   const receipt = {
     messages: exposeMessages(messages),
     recipients: messages.length,
+    ...(receiptDelivery ? { delivery: receiptDelivery } : {}),
+    ...(nextSteps.length > 0 ? { nextSteps } : {}),
     ...(groupWarnings.length > 0 ? { warnings: groupWarnings } : {})
   }
   return recordReceiptBeforeNudge(recordMutationReceipt, receipt, () => {

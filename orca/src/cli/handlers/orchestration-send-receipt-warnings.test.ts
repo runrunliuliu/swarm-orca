@@ -41,6 +41,35 @@ it('prints a live terminal-only delivery limitation', async () => {
   )
 })
 
+it('prints the enqueue-only receipt with its next steps', async () => {
+  // Why (#235): `delivery: 'enqueue_only'` is the machine-readable half; text mode gets the
+  // same two exit routes so a human is not left with a warning that only half-describes delivery.
+  const line = await formatSend({
+    message: { id: 'msg_1' },
+    delivery: 'enqueue_only',
+    nextSteps: [
+      'Recipient side: run `orca orchestration check --terminal term_recipient` to read the queued mail.',
+      'Sender side: bind that pane to a Run and resend to `run:<id>`.'
+    ],
+    warnings: [
+      {
+        code: 'legacy_terminal_recipient',
+        recipient: 'term_recipient',
+        message: 'term_recipient is a live terminal-only mailbox. Nothing nudges that pane.'
+      }
+    ]
+  })
+
+  expect(line).toBe(
+    [
+      'Sent msg_1',
+      'Warning: term_recipient is a live terminal-only mailbox. Nothing nudges that pane.',
+      'Next step: Recipient side: run `orca orchestration check --terminal term_recipient` to read the queued mail.',
+      'Next step: Sender side: bind that pane to a Run and resend to `run:<id>`.'
+    ].join('\n')
+  )
+})
+
 it('shows partial fan-out omissions without hiding delivered recipients', async () => {
   const line = await formatSend({
     messages: [{ id: 'msg_1' }],

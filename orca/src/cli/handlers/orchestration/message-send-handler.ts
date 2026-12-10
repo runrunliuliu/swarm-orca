@@ -31,12 +31,17 @@ type SendRecipientWarning = {
 type OrchestrationSendResult =
   | {
       message: { id: string; run_id?: string }
+      delivery?: 'enqueue_only'
+      nextSteps?: string[]
       lifecycle?: LifecycleSendResult
       warnings?: SendRecipientWarning[]
     }
   | {
       messages: { id: string }[]
       recipients: number
+      // A fan-out states these only when every recipient was enqueue-only (#235).
+      delivery?: 'enqueue_only'
+      nextSteps?: string[]
       warnings?: SendRecipientWarning[]
     }
   | {
@@ -122,10 +127,15 @@ export const ORCHESTRATION_SEND_HANDLER: Record<string, CommandHandler> = {
     }
     printResult(result, json, (value) => {
       const warnings = 'warnings' in value ? (value.warnings ?? []) : []
+      const nextSteps = 'nextSteps' in value ? (value.nextSteps ?? []) : []
       const withWarnings = (line: string): string =>
-        warnings.length > 0
-          ? [line, ...warnings.map((warning) => `Warning: ${warning.message}`)].join('\n')
-          : line
+        [
+          line,
+          ...warnings.map((warning) => `Warning: ${warning.message}`),
+          // Why: `delivery: 'enqueue_only'` has no effect the sender can see; the steps are the
+          // only way a text-mode caller learns the message is waiting for a recipient check.
+          ...nextSteps.map((step) => `Next step: ${step}`)
+        ].join('\n')
       if ('message' in value) {
         return withWarnings(`Sent ${value.message.id}`)
       }
