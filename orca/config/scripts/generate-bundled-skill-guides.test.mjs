@@ -26,6 +26,7 @@ const temporaryDirectories = []
 const execFileAsync = promisify(execFile)
 const GUIDE_REFERENCES = {
   orchestration: [
+    'board.md',
     'coordinator-loop.md',
     'legacy-contract-migration.md',
     'low-level-topology.md',

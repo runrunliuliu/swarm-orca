@@ -73,15 +73,16 @@ describe('orca CLI skill guidance', () => {
     )
     expect(skill).toContain('codex --model gpt-6-astra -c model_reasoning_effort="xhigh"')
     expect(skill).toContain('wait for TUI readiness')
-    expect(skill).toContain('stop after confirming the send was accepted')
+    expect(skill).toContain("stop after confirming the send's submission was observed")
     // `terminal wait` prints an ordinary success envelope on timeout and only signals the
     // unsatisfied wait through the exit code, so the gate and its failure direction have to
     // sit beside the recipe or the brief gets typed into a half-started TUI.
     expect(skill).toContain('Send only when the wait result reports `satisfied: true`')
     expect(skill).toContain('report the handoff as not started and do not send')
-    expect(skill).toContain(
-      "A handoff is done when the new worktree id and agent handle have been reported and the prompt's send receipt reported `accepted: true`"
-    )
+    // `accepted: true` only proves PTY bytes landed; a handoff is done on observed
+    // submission, so every handoff send carries --wait-submit and requires turn_started.
+    expect(skill).toContain('never report a handoff on `accepted: true` by itself')
+    expect(skill).toContain('--enter --wait-submit 30 --json')
   })
 
   // The always-loaded guide keeps the boundaries; the reconstructible command catalogs move

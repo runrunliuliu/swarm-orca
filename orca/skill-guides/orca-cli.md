@@ -26,7 +26,7 @@ Prefer `--json` for agent-driven calls. If the CLI is missing, say so explicitly
 
 A full handoff transfers ownership to another agent or worktree, then the original agent stops. Treat requests phrased as "hand off", "handoff", "handover", "give this to another agent", "give this to another worktree", "another agent", or "another worktree" as full handoffs unless the user explicitly asks to supervise, monitor, wait for results, track completion, coordinate a DAG, use decision gates, or manage ask/reply.
 
-A handoff is done when the new worktree id and agent handle have been reported and the prompt's send receipt reported `accepted: true`. Do not wait for the receiving agent to finish.
+A handoff is done when the new worktree id and agent handle have been reported and the prompt's send receipt shows the submission was observed: send with `--wait-submit` and require the receipt's stages to reach `turn_started`. `accepted: true` alone proves only that bytes reached the PTY — a TUI that is still starting or not accepting input can swallow the prompt after that, so never report a handoff on `accepted: true` by itself. Do not wait for the receiving agent to finish.
 
 Do not use `orca orchestration task-create`, `orca orchestration dispatch --inject`, or `orca orchestration check --wait` for full handoffs. `task-create` is also forbidden because it records coordinator-owned tracking state; if a task row is needed, the user asked for supervised orchestration. Deliver the prompt with worktree/terminal commands.
 
@@ -40,7 +40,7 @@ Use `--no-parent` and omit `--base-branch` for independent top-level handoffs un
 
 Custom Codex model/effort handoff:
 
-`worktree create --agent codex` uses Orca's configured launcher; it has no per-call model/effort flags or arbitrary Codex argument forwarding. For a request such as `gpt-6-astra xhigh`, create the worktree, launch Codex through `terminal create --command` with `--model` and `-c model_reasoning_effort=...`, wait for TUI readiness, then send the prompt. For a full handoff, stop after confirming the send was accepted.
+`worktree create --agent codex` uses Orca's configured launcher; it has no per-call model/effort flags or arbitrary Codex argument forwarding. For a request such as `gpt-6-astra xhigh`, create the worktree, launch Codex through `terminal create --command` with `--model` and `-c model_reasoning_effort=...`, wait for TUI readiness, then send the prompt. For a full handoff, stop after confirming the send's submission was observed (`--wait-submit`, stages reaching `turn_started`).
 
 **Extra first terminal:** when no repo default-terminal configuration supplies a primary terminal, bare `worktree create` (no `--agent`) opens a fallback shell before the later `terminal create --command ...` adds the agent. Configured default tabs are materialized instead and may run real commands. Prefer `--agent` whenever the built-in launcher is enough. When custom argv forces the two-step path, close a prior terminal only after `terminal list` or `terminal show` confirms it is an unused shell.
 
@@ -50,10 +50,12 @@ The create result's `worktree.id` already contains both pieces Orca needs: `<rep
 ORCA worktree create --name <task-name> --no-parent --json
 ORCA terminal create --worktree id:<repoId>::<newWorktreePath> --title <task-name> --command 'codex --model gpt-6-astra -c model_reasoning_effort="xhigh"' --json
 ORCA terminal wait --terminal <handle> --for tui-idle --timeout-ms 60000 --json
-ORCA terminal send --terminal <handle> --text "<task brief>" --enter --json
+ORCA terminal send --terminal <handle> --text "<task brief>" --enter --wait-submit 30 --json
 ```
 
 Send only when the wait result reports `satisfied: true`. A timed-out `terminal wait` still prints a normal result, so read `wait.satisfied`, not the fact that something printed. On `satisfied: false`, re-run the wait once with a larger `--timeout-ms`. If it is still unsatisfied, report the handoff as not started and do not send. A prompt typed into a TUI that is still starting is lost.
+
+A receipt that stops at `input_accepted` means submission was not observed: reissue the exact command with the reported `--retry-request <id> --wait-submit <seconds>` instead of resending the text. When the receipt's `provider` is `unsupported`, this host cannot observe submission at all — confirm delivery with `terminal read` and `terminal wait --for tui-idle` before reporting the handoff.
 
 For a newly launched **Trae** with no task yet submitted, use its separate startup gate:
 
@@ -73,8 +75,11 @@ RPC; report startup as unverified, do not fall back to screen guessing or send a
 Existing-terminal handoff:
 
 ```text
-ORCA terminal send --terminal <handle> --text "<task brief>" --enter --json
+ORCA terminal wait --terminal <handle> --for tui-idle --timeout-ms 60000 --json
+ORCA terminal send --terminal <handle> --text "<task brief>" --enter --wait-submit 30 --json
 ```
+
+The same `satisfied: true` gate and `turn_started` submission requirement apply.
 
 ## Worktrees
 
@@ -219,7 +224,7 @@ Terminal rules:
 - Use `terminal send` only for direct terminal input or one-off prompts where no task state, inbox, or reply tracking is needed.
 - `accepted: true` proves input acceptance, not a started turn. Use the receipt's `turn_started` stage when submission proof is needed; never resend on silence.
 - A text-plus-Enter agent prompt returns a durable request ID and additive stages: `input_accepted`, then `turn_started` once the agent's turn is proven. Raw text-only, bare Enter, interrupt, and terminal query replies keep their existing direct-input behavior.
-- A default send observes for 0 seconds, so a receipt that stops at `input_accepted` is expected and its warning means "unproven", not "failed". Pass `--wait-submit` when you need proof of submission.
+- A default send observes for 0 seconds, so a receipt that stops at `input_accepted` is expected and its warning means "unproven", not "failed". Pass `--wait-submit` when you need proof of submission — every agent-prompt send in a handoff needs it.
 - `--wait-submit <seconds>` only observes the same accepted prompt. A timeout returns queued/input-accepted truth without resending; after an ambiguous transport failure, repeat the exact command with the reported `--retry-request <id>`. Both text and `--json` receipts carry the same `warnings`.
 - An older host reports a legacy `old-host` fallback for an ordinary send and refuses `--wait-submit` or `--retry-request` before input, because it cannot provide durable replay.
 - For structured coordination, invoke the `orchestration` skill; it uses `orca orchestration ...` commands for messages, handoffs, task DAGs, dispatches, inbox/reply flows, and coordinator loops. A receiving agent can run `orca orchestration check --peek --format --json` to render its unread mail in agent-readable form; this checks the caller's inbox and does not remotely deliver input to another terminal.
