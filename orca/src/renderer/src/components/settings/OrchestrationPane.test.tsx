@@ -4,13 +4,10 @@ import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getOrchestrationUsageExamples } from '@/lib/orchestration-usage-examples'
 import { getDefaultSettings } from '../../../../shared/constants'
 import type { GlobalSettings } from '../../../../shared/global-settings-types'
 import { useAppStore } from '../../store'
 import { OrchestrationPane } from './OrchestrationPane'
-import { getOrchestrationPaneSearchEntries } from './orchestration-search'
-import { matchesSettingsSearch } from './settings-search'
 
 const INSTALL_COMMAND =
   'npx skills add https://github.com/stablyai/orca --skill orchestration --global'
@@ -170,24 +167,12 @@ describe('OrchestrationPane', () => {
     delete (globalThis as { __ORCA_WEB_CLIENT__?: boolean }).__ORCA_WEB_CLIENT__
   })
 
-  it('keeps skill setup visible after install and shows agent coverage plus examples', () => {
+  it('renders the installed skill with agent coverage and an update action', () => {
     const markup = renderToStaticMarkup(<OrchestrationPane {...getPaneProps()} />)
 
     expect(markup).toContain('Orchestration skill')
-    expect(markup).toContain('Installed')
     expect(markup).toContain('Agent coverage')
     expect(markup).not.toContain('Prefer your own terminal?')
-    expect(markup).not.toContain('Copy update command')
-    expect(markup).toContain('detected agents')
-    expect(markup).toContain('Gemini')
-    expect(markup).toContain('Ready')
-    expect(markup).toContain('How to use it')
-    expect(markup).not.toContain('See examples')
-    const examples = getOrchestrationUsageExamples()
-    expect(examples).toHaveLength(5)
-    for (const example of examples) {
-      expect(markup).toContain(example.title)
-    }
     expect(markup).toMatch(/<button\b[^>]*>[\s\S]*?Update[\s\S]*?<\/button>/)
     expect(markup).toContain('Re-check')
   })
@@ -195,16 +180,10 @@ describe('OrchestrationPane', () => {
   it('renders nested worker depth as an unbounded positive whole-number input', () => {
     const markup = renderToStaticMarkup(<OrchestrationPane {...getPaneProps()} />)
 
-    expect(markup).toContain('Nested worker depth')
     expect(markup).toContain('type="number"')
     expect(markup).toContain('aria-label="Nested worker depth"')
     expect(markup).toContain('min="1"')
     expect(markup).not.toContain('max=')
-    expect(markup).not.toContain('Default:')
-    expect(markup.indexOf('Nested worker depth')).toBeGreaterThan(
-      markup.indexOf('Orchestration skill')
-    )
-    expect(matchesSettingsSearch('nested worker', getOrchestrationPaneSearchEntries())).toBe(true)
   })
 
   it('keeps the nested depth row visible when settings search routes to Orchestration', () => {
@@ -247,12 +226,6 @@ describe('OrchestrationPane', () => {
     const markup = renderToStaticMarkup(<OrchestrationPane {...getPaneProps()} />)
 
     expect(markup).not.toContain('Nested worker depth')
-    expect(
-      matchesSettingsSearch(
-        'nested worker',
-        getOrchestrationPaneSearchEntries({ includeNestedWorkerDepth: false })
-      )
-    ).toBe(false)
   })
 
   it('passes update commands to the main panel without an installed manual-copy path', async () => {

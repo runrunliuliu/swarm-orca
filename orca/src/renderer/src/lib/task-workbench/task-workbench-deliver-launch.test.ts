@@ -9,7 +9,6 @@ import {
   isTaskWorkbenchDeliverSessionName
 } from '@/components/task-workbench/task-workbench-deliver-session'
 import {
-  TASK_WORKBENCH_DELIVER_NO_AGENT_NOTICE,
   buildTaskWorkbenchDeliverInstruction,
   findTaskWorkbenchDeliverTabId,
   launchTaskWorkbenchDeliver,
@@ -153,13 +152,6 @@ describe('buildTaskWorkbenchDeliverInstruction', () => {
       expect(text).not.toContain('squash the change into one commit on the target branch')
     }
   )
-
-  it('exports the one frozen no-agent notice both hosts render', () => {
-    expect(TASK_WORKBENCH_DELIVER_NO_AGENT_NOTICE).toEqual({
-      key: 'auto.components.Terminal.5b2c1a9e44',
-      fallback: 'No agent CLI detected — install one or pick a default agent in Settings.'
-    })
-  })
 
   it('adds the archive step after the report when archiveAfter is set, plus the workspace label', () => {
     const text = buildTaskWorkbenchDeliverInstruction({

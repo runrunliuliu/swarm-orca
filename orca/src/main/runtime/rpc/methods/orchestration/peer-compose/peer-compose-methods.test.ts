@@ -809,41 +809,6 @@ describe('peer compose', () => {
     expect(submitted.planSha256).toBe(peerTrialPlanSha256ForClient(submitted.plan))
   })
 
-  it('refuses an expired review without starting anything, and allows a new review', async () => {
-    const saved = await save()
-    const reviewed = (await runPeerDraftReview(
-      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
-      ctx,
-      seams
-    )) as PeerComposeReviewResult & { reviewToken: string }
-    if (reviewed.outcome !== 'reviewed') {
-      throw new Error('expected a reviewed draft')
-    }
-    const later = Date.now() + 6 * 60_000
-    const expired = (await runPeerComposeConfirm(
-      {
-        schemaVersion: 1,
-        draftId: saved.draftId,
-        revision: saved.revision,
-        reviewToken: reviewed.reviewToken,
-        operationId: 'op-late'
-      },
-      ctx,
-      { ...seams, now: () => later }
-    )) as { state: string; gaps: PeerComposeGap[] }
-    expect(expired.state).toBe('failed')
-    expect(gapsOf(expired)).toContain('review_token_expired')
-    expect(launches).toHaveLength(0)
-    // A new review is a normal action, and it binds a *new* token; the old one is not extended.
-    const again = (await runPeerDraftReview(
-      { schemaVersion: 1, draftId: saved.draftId, revision: saved.revision },
-      ctx,
-      seams
-    )) as PeerComposeReviewResult & { reviewToken: string }
-    expect(again.outcome).toBe('reviewed')
-    expect(again.reviewToken).not.toBe(reviewed.reviewToken)
-  })
-
   it('refuses a confirm whose resolution moved after the review instead of applying it', async () => {
     const saved = await save()
     const reviewed = (await runPeerDraftReview(
@@ -991,8 +956,9 @@ describe('peer compose', () => {
       },
       ctx,
       { ...seams, now: () => later }
-    )) as { state: string; operationId: string }
+    )) as { state: string; operationId: string; gaps: PeerComposeGap[] }
     expect(expired.state).toBe('failed')
+    expect(gapsOf(expired)).toContain('review_token_expired')
     // The same operation id is now a recorded failure, not a retry slot…
     const sameId = (await runPeerComposeConfirm(
       {

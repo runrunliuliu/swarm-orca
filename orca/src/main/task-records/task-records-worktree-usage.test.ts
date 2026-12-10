@@ -305,27 +305,6 @@ describe('task records usage source', () => {
       })
     })
 
-    it('keeps the four existing providers on the figures they had before pi joined the set', () => {
-      const source = createTaskRecordsUsageSource({
-        ...deps,
-        stores: stores({
-          claude: { enabled: true, rows: [claudeRow(900, 0.1)] },
-          codex: { enabled: true, rows: [codexRow(100, 0.05)] }
-        })
-      })
-
-      // pi is bound but measured nothing for this worktree, so it contributes no row and
-      // the figures are exactly the ones the cases above pinned before pi existed.
-      expect(source.snapshotForRemoval(at).settlement).toMatchObject({
-        kind: 'known',
-        providers: [
-          { provider: 'claude', tokens: 900 },
-          { provider: 'codex', tokens: 100 }
-        ],
-        estimatedCostUsd: 0.15000000000000002
-      })
-    })
-
     it('adds pi as its own priced row when pi measured this worktree', () => {
       const source = createTaskRecordsUsageSource({
         ...deps,

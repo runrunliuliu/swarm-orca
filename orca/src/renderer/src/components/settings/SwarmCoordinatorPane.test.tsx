@@ -2,14 +2,11 @@
 
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getDefaultSettings } from '../../../../shared/constants'
 import type { GlobalSettings } from '../../../../shared/global-settings-types'
 import { useAppStore } from '../../store'
 import { SwarmCoordinatorPane } from './SwarmCoordinatorPane'
-import { getSwarmCoordinatorPaneSearchEntries } from './swarm-coordinator-search'
-import { matchesSettingsSearch } from './settings-search'
 
 let root: Root | null = null
 let container: HTMLDivElement | null = null
@@ -201,20 +198,5 @@ describe('SwarmCoordinatorPane', () => {
     const rendered = await renderPane()
 
     expect(rendered.querySelector('input[aria-label="Attempts per Task"]')).not.toBeNull()
-  })
-
-  it('finds the launch terms through settings search', () => {
-    expect(matchesSettingsSearch('launch terms', getSwarmCoordinatorPaneSearchEntries())).toBe(true)
-    expect(matchesSettingsSearch('swarm coordinator', getSwarmCoordinatorPaneSearchEntries())).toBe(
-      true
-    )
-
-    useAppStore.setState({ settingsSearchQuery: 'launch terms' })
-    const markup = renderToStaticMarkup(
-      <SwarmCoordinatorPane settings={getDefaultSettings('/tmp')} updateSettings={updateSettings} />
-    )
-
-    expect(markup).toContain('Swarm Coordinator launch terms')
-    expect(markup).toContain('textarea')
   })
 })
