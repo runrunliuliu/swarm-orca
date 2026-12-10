@@ -12,6 +12,8 @@ type Props = {
 
 // Per-bar totals only fit narrow windows; wider ones carry the number in the tooltip.
 const TOTAL_LABEL_MAX_DAYS = 12
+// Roughly eight date ticks regardless of window: 7d up to all (42/90d).
+const X_AXIS_TICK_COUNT = 8
 
 export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Element {
   // Catalog order decides stack and legend order; a provider with no tokens in
@@ -29,8 +31,27 @@ export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Elem
     maxTotal = Math.max(maxTotal, day.totalTokens)
   }
 
-  // ~8 x-axis ticks however wide the window is (7d up to all→42/90d).
-  const labelEvery = Math.max(1, Math.ceil(days.length / 8))
+  const labelEvery = Math.max(1, Math.ceil(days.length / X_AXIS_TICK_COUNT))
+  const tickIndexes: number[] = []
+  for (let index = 0; index < days.length; index += labelEvery) {
+    tickIndexes.push(index)
+  }
+  // The last day is ticked only when it does not crowd its neighbour: at the 30d
+  // default the final interval is a single day, and two labels three percent
+  // apart overlap once they are no longer truncated.
+  const lastIndex = days.length - 1
+  const lastRegularTick = tickIndexes.at(-1) ?? 0
+  const appendedLastTick =
+    lastIndex !== lastRegularTick && lastIndex - lastRegularTick >= Math.ceil(labelEvery / 2)
+  if (appendedLastTick) {
+    tickIndexes.push(lastIndex)
+  }
+  // Why: a 90-day window would spend most of the plot width on 4px gaps, leaving
+  // the bars closer to hairlines than columns.
+  const barGapClass = days.length > 45 ? 'gap-px' : 'gap-1'
+  const windowTotal = days.reduce((sum, day) => sum + day.totalTokens, 0)
+  const firstDayLabel = formatOverviewDayLabel(days[0]?.day ?? '')
+  const lastDayLabel = formatOverviewDayLabel(days.at(-1)?.day ?? '')
 
   return (
     <section className="rounded-lg border border-border/60 bg-card/40 p-4">
@@ -49,18 +70,27 @@ export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Elem
       {!hasAnyTokens ? (
         <p className="text-xs text-muted-foreground">
           {translate(
-            'auto.components.stats.UsageOverviewPane.empty',
-            'No usage records in this range'
+            'auto.components.stats.UsageDailyTrendChart.b2167a338f',
+            'No usage recorded in the last {{value0}} days',
+            { value0: days.length }
           )}
         </p>
       ) : (
         <>
           <TooltipProvider delayDuration={120}>
+            {/* Chart-as-image: the summary label carries the window and its total,
+                because the per-day numbers below are hover-only. */}
             <div
-              className="flex h-44 items-end gap-1"
+              className={`flex h-44 items-end ${barGapClass}`}
+              role="img"
               aria-label={translate(
-                'auto.components.stats.UsageDailyTrendChart.b7d2e5f1c4',
-                'Daily token usage by provider'
+                'auto.components.stats.UsageDailyTrendChart.307358a3ee',
+                'Daily token usage by provider: {{value0}} to {{value1}}, {{value2}} tokens',
+                {
+                  value0: firstDayLabel,
+                  value1: lastDayLabel,
+                  value2: formatUsageTokens(windowTotal)
+                }
               )}
             >
               {days.map((day) => {
@@ -123,15 +153,19 @@ export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Elem
             </div>
           </TooltipProvider>
 
-          <div className="mt-1 flex gap-1" aria-hidden>
-            {days.map((day, index) => (
+          {/* Why: a tick sits over its own bar, not inside a bar-width cell — at
+              30/90 days a flex-1 cell is narrower than "MM-DD" and truncates
+              every label. Absolute ticks stay full width at any day count. */}
+          <div className="relative mt-1 h-4" aria-hidden>
+            {tickIndexes.map((index) => (
               <span
-                key={day.day}
-                className="min-w-0 flex-1 truncate text-center text-[10px] text-muted-foreground"
+                key={days[index].day}
+                className={`absolute whitespace-nowrap text-[10px] text-muted-foreground ${
+                  appendedLastTick && index === lastIndex ? '-translate-x-full' : '-translate-x-1/2'
+                }`}
+                style={{ left: `${((index + 0.5) / days.length) * 100}%` }}
               >
-                {index % labelEvery === 0 || index === days.length - 1
-                  ? day.day.slice(5)
-                  : ''}
+                {days[index].day.slice(5)}
               </span>
             ))}
           </div>

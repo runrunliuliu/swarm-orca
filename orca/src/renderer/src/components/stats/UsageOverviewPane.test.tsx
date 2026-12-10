@@ -470,12 +470,10 @@ it('charts the daily token trend with one color per provider across the overview
     { day: localDay(0), totalTokens: 12 }
   ])
   useCatalog(CATALOG)
-  const { container } = render(<Harness />)
+  render(<Harness />)
 
   expect(await screen.findByText('Daily token trend')).toBeInTheDocument()
-  // The trend segment, the legend chip and the provider row's share bar all
-  // resolve through the same provider → color map.
-  expect(container.querySelectorAll('.bg-usage-codex').length).toBeGreaterThanOrEqual(2)
-  // Today is the window's last day, so its MM-DD tick is always labelled.
-  expect(screen.getByText(localDay(0).slice(5))).toBeInTheDocument()
+  // The section reads the window's codex day into its summary label. Stacking,
+  // ticks and the color map are covered in UsageDailyTrendChart.test.tsx.
+  expect(screen.getByRole('img', { name: /tokens$/ })).toBeInTheDocument()
 })
