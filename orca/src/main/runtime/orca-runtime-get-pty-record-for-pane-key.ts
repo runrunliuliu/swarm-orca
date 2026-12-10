@@ -4,6 +4,7 @@ import type { RuntimeLeafRecord, RuntimePtyWorktreeRecord } from './runtime-term
 import { isTerminalLeafId, makePaneKey, parsePaneKey } from '../../shared/stable-pane-id'
 import { detectAgentStatusFromTitle, isClaudeManagementTitle } from '../../shared/agent-detection'
 import { recognizeAgentProcess } from '../../shared/agent-process-recognition'
+import { isTerminalSendSettlementAgent } from './agent-prompt-submission-verification'
 import { resolveStructuredWorkerAuthority } from './structured-worker-authority'
 import { structuredWorkerIdentities } from './structured-worker-identity'
 import type { StructuredPointerTarget } from './orchestration/structured-mailbox-pointer-delivery'
@@ -152,7 +153,11 @@ export class OrcaRuntimeWithGetPtyRecordForPaneKey extends OrcaRuntimeWithPruneM
         foregroundProcess = await this.ptyController.confirmForegroundProcess(ptyId)
         agent = recognizeAgentProcess(foregroundProcess)?.agent
       }
-      if (agent !== 'claude' && agent !== 'codex') {
+      // Why one predicate: the settled route exists to observe submission, so its eligible
+      // agents are exactly the ones a receipt can settle. A second hardcoded list let
+      // antigravity be "settlement capable" (and hold a line-settle budget) while never
+      // taking this route, so `--wait-submit` returned at 0 s with `provider: unsupported` (#236).
+      if (!isTerminalSendSettlementAgent(agent)) {
         return false
       }
       if (

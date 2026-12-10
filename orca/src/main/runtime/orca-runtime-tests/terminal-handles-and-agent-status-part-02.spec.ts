@@ -304,7 +304,11 @@ describe('OrcaRuntimeService', () => {
     expect(getForegroundProcess).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['claude', 'codex'] as const)(
+  // Why antigravity is in this list (#236): the settled route is the only one that frames the
+  // paste, waits out the configured line settle and verifies the turn. A second hardcoded
+  // claude/codex list kept antigravity on direct input, so `--wait-submit` returned at 0 s with
+  // `provider: unsupported` even though its receipt was declared settleable.
+  it.each(['claude', 'codex', 'agy'] as const)(
     'authorizes settled CLI prompts only after positive %s foreground identity',
     async (agent) => {
       const runtime = new OrcaRuntimeService(store)
