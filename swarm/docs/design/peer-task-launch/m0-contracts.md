@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | 草稿/快照/操作存哪 | 执行主机 orchestration SQLite，新增 4 张表；草稿 CAS，快照 append-only，操作按 `(draft, revision)` 唯一 | `orca/src/main/runtime/orchestration/db/schema/peer-compose-schema.ts`、`db/peer-compose-store.ts` |
 | RPC/capability | 新 capability `orchestration.peer-compose.v1` + 5 个方法；不动 `orchestration.peer.v1` 与 `peer-trial-v1` | `shared/peer-compose.ts`、`rpc/methods/orchestration/peer-compose/`、`shared/protocol-version.ts` |
-| 主机可信配置 | 一个部署文件（`peer-compose-host-v1`），路径经 `PEER_COMPOSE_HOST_POLICY` 指定；含 repos（`repoId` + `scaffolds[]`（或旧的单值 `scaffoldSha`），两个路径可省略）/archiveRoot/scheduler 引脚/预设/已批准 grant | `peer-compose-policy.ts` |
+| 主机可信配置 | 一个部署文件（`peer-compose-host-v1`），默认在执行账号的 `~/.config/swarm/peer-compose-host-v1.json`，可用 `PEER_COMPOSE_HOST_POLICY` 覆盖。含 repos（`repoId` + `scaffolds[]`（或旧的单值 `scaffoldSha`），两个路径可省略）/archiveRoot/scheduler 引脚/预设/已批准 grant | `peer-compose-policy.ts` |
 | 授权 | 只解析不 mint：按任务文本 objectiveHash 匹配主机已批准 grant 记录，再核对撤销/已用/期限/Worker 上限/repo 范围 | `peer-compose-resolve.ts` |
 | review token | 服务器端不透明 token，绑定 (draft revision, 解析摘要)；TTL 5 分钟且不超过任务/grant 期限；不可续期；失败不换 token；重新审阅产生新 token | `peer-compose-methods.ts` |
 | 归档交接 | scheduler policy `inputSchema: 2` → 冻结 argv 追加 `--archive-root` + `launch-manifest.v2.json`；Runner 读回比对，环境变量不得替换批准值；`inputSchema: 1` 保持旧行为，新入口要求 2 | `peer-supervisor.ts`、`swarm/peer_runner.py` |

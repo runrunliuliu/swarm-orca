@@ -50,6 +50,7 @@ import json
 import os
 import posixpath
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -58,9 +59,12 @@ from pathlib import Path
 
 SCHEMA_VERSION = 1
 ENV_NAME = "PEER_COMPOSE_HOST_POLICY"
+# Keep in sync with Orca's peer-compose-policy.ts. Use the execution account's home in both.
+DEFAULT_POLICY_PATH = Path(".config/swarm/peer-compose-host-v1.json")
 
 EXIT_OK = 0
 EXIT_USAGE = 2
+EXIT_INSTALL_PENDING = 3
 EXIT_STRUCTURE = 10
 EXIT_PLACEHOLDER = 11
 EXIT_PATH = 12
@@ -1328,7 +1332,17 @@ def write_document(path: Path, text: str, *, force: bool, report: Report) -> Non
             handle.flush()
             os.fchmod(handle.fileno(), mode)
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        if force:
+            os.replace(temporary, path)
+        else:
+            # Publish complete bytes without replacing a policy created by a concurrent installer.
+            os.link(temporary, path)
+            os.unlink(temporary)
+    except FileExistsError:
+        os.unlink(temporary)
+        report.problem(PATH, "output", f"{path} appeared while writing; left untouched",
+                       "re-run the check against the policy that now exists")
+        return
     except BaseException:
         try:
             os.unlink(temporary)
@@ -1352,8 +1366,6 @@ def main(argv: list[str] | None = None) -> int:
         epilog=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--check", metavar="POLICY",
-                        help="read-only check of an existing document; exits 0/10/11/12")
     parser.add_argument("--policy-id", help="required in generation mode; the deployment's own id")
     parser.add_argument("--archive-root", help="required; persistent archive root on this host")
     parser.add_argument("--scheduler-policy", action="append", metavar="FILE",
@@ -1383,7 +1395,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--write", action="store_true", help="write the document (default dry run)")
     parser.add_argument("--force", action="store_true",
                         help="allow --write to replace an existing different file")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--install", choices=("plan", "apply"), help=argparse.SUPPRESS)
+    modes.add_argument("--check", metavar="POLICY",
+                       help="read-only check of an existing document; exits 0/10/11/12")
+    parser.add_argument("--enable-peer", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.install:
+        return _run_install(args)
     if args.check is not None:
         return _run_check(parser, args)
 
@@ -1401,16 +1420,7 @@ def main(argv: list[str] | None = None) -> int:
         return _usage(parser, "--output - is not a file; dry run prints to stdout")
 
     report = Report()
-    document, repo_dirs, evaluator_configs = build_document(args, report)
-    text = render_document(document)
-
-    hits = placeholder_hits(text)
-    for line, token, description in hits:
-        report.problem(PLACEHOLDER, f"generated line {line}", f"{description}: {token}",
-                       "the value you passed is a placeholder; pass the real one")
-    report.extended(validate_policy(document, workspace_dir=args.workspace_dir,
-                                    repo_dirs=repo_dirs,
-                                    evaluator_configs=evaluator_configs))
+    _, text = _validated_document(args, report)
 
     destination = Path(args.output).expanduser().resolve() if args.output else None
     if report.problems:
@@ -1432,6 +1442,84 @@ def main(argv: list[str] | None = None) -> int:
     for line in report.render():
         print(line, file=sys.stderr)
     return report.exit_code()
+
+
+def _validated_document(args: argparse.Namespace, report: Report) -> tuple[dict, str]:
+    document, repo_dirs, evaluator_configs = build_document(args, report)
+    text = render_document(document)
+    for line, token, description in placeholder_hits(text):
+        report.problem(PLACEHOLDER, f"generated line {line}", f"{description}: {token}",
+                       "the value you passed is a placeholder; pass the real one")
+    report.extended(validate_policy(document, workspace_dir=args.workspace_dir,
+                                    repo_dirs=repo_dirs, evaluator_configs=evaluator_configs))
+    return document, text
+
+
+def _run_install(args: argparse.Namespace) -> int:
+    configured = os.environ.get(ENV_NAME, "").strip()
+    path = Path(configured).absolute() if configured else Path.home() / DEFAULT_POLICY_PATH
+    print(f"  policy source: {ENV_NAME if configured else 'default'} ({path})")
+    try:
+        try:
+            mode = path.stat().st_mode
+        except FileNotFoundError as exc:
+            # A dangling override symlink is an invalid existing path, not an install destination.
+            if path.is_symlink():
+                raise exc
+            print(f"  policy missing: {path} ({exc.strerror})")
+        else:
+            if not stat.S_ISREG(mode):
+                raise OSError("expected a regular file")
+            report = Report()
+            evaluator_configs = _parse_pairs(report, args.evaluator_config, "evaluatorConfig",
+                                             "config file")
+            report.extended(check_policy_file(path, workspace_dir=args.workspace_dir,
+                                              evaluator_configs=evaluator_configs))
+            for line in report.render():
+                print(f"  {line}")
+            if not report.problems:
+                print("  policy validated and preserved")
+            return report.exit_code() if args.enable_peer else EXIT_OK
+
+        if not args.enable_peer:
+            print("  Peer policy initialization is disabled (use --enable-peer to opt in)")
+            return EXIT_OK
+
+        required = {
+            "--peer-policy-id": args.policy_id,
+            "--peer-archive-root": args.archive_root,
+            "--peer-scheduler-policy": args.scheduler_policy,
+            "--peer-repo": args.repo,
+            "--peer-scaffold or --peer-scaffolds": args.scaffold or args.scaffolds,
+            "--peer-preset": args.preset,
+            "--peer-grant": args.grant,
+        }
+        missing = [flag for flag, value in required.items() if not value]
+        if missing:
+            print(f"  missing Peer policy inputs: {', '.join(missing)}", file=sys.stderr)
+            return EXIT_USAGE
+
+        report = Report()
+        document, text = _validated_document(args, report)
+        for repo in document["repos"]:
+            if not (repo.get("scaffoldSha") or repo.get("scaffolds")):
+                report.problem(STRUCTURE, f"repos[{repo['repoId']}].scaffoldSha",
+                               "missing approved scaffold", "pass --peer-scaffold or --peer-scaffolds")
+        if not document["presets"]:
+            report.problem(STRUCTURE, "presets", "missing preset",
+                           "pass a populated --peer-preset file")
+        if not report.problems and args.install == "apply":
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_document(path, text, force=False, report=report)
+        for line in report.render():
+            print(f"  {line}")
+        if not report.problems and args.install == "plan":
+            print(f"  will initialize policy: {path}")
+            return EXIT_INSTALL_PENDING
+        return report.exit_code()
+    except OSError as exc:
+        print(f"  policy setup failed for {path}: {exc}", file=sys.stderr)
+        return EXIT_PATH if args.enable_peer else EXIT_OK
 
 
 def _run_check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:

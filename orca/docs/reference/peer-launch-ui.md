@@ -85,7 +85,7 @@ configuration is reported there, and it is shown **before** the form, not only w
 
 | Host answer | Gap code | Shown as |
 | --- | --- | --- |
-| No policy configured | `policy_unconfigured` | The environment variable a deployment must set (`PEER_COMPOSE_HOST_POLICY`), or the configured path that cannot be read |
+| No readable policy | `policy_unconfigured` | The execution host's default path under `~/.config/swarm/` or the path set by `PEER_COMPOSE_HOST_POLICY`, with the read error |
 | The file's bytes are not JSON | `policy_invalid` | The path whose bytes are not JSON |
 | The file fails the schema | `policy_invalid`, one per rejected entry | Each field path the schema refused |
 | The pinned scheduler still speaks `inputSchema: 1` | `scheduler_handoff_unsupported` | The pinned schema and the `2` the task-level launch needs; compose never falls back to an environment variable |

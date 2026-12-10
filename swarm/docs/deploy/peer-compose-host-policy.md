@@ -17,9 +17,11 @@
 | 字段、类型、上限、单值/多值写法的唯一权威 | `orca/src/shared/peer-compose.ts`（`PeerComposeHostPolicySchema`、`PeerComposeRepoPolicySchema`、`PeerComposeScaffoldSchema`、`PeerComposePresetSchema`、`PEER_COMPOSE_GAP_CODES`）；值示例见 [`m0-contracts.md` §3](../design/peer-task-launch/m0-contracts.md#3-主机策略peer-compose-host-v1) |
 | 控制平面产物、指针、`install.sh` | [控制平面发布](control-plane-publish.md) |
 
-`peer-compose-host-v1` 与 `install.sh` / 控制平面**互不代管**：控制平面是机器级不可变产物，这份
-策略是某台执行主机上的一份可变文件，由该主机的运行时通过 `PEER_COMPOSE_HOST_POLICY` 读取。
-`install.sh` 不会替你创建它，也不会提示你还差这一步。
+策略默认位于**执行账号**的 `~/.config/swarm/peer-compose-host-v1.json`，独立于版本化产物和
+`current`。本地桌面读取桌面进程所在账号的主目录，配对的远端 runtime 读取服务进程所在账号的主目录。
+使用同一执行账号运行安装器即可对齐路径。该路径也适用于从 Finder 启动的桌面以及设置了
+`XDG_CONFIG_HOME` 的远端服务。既有部署可以继续通过 `PEER_COMPOSE_HOST_POLICY` 显式指定文件。
+指定的文件不可读时，诊断会显示该路径及原因。
 
 ## 1. 什么时候需要动这个文件
 
@@ -28,7 +30,7 @@
 
 | 时机 | 改哪里 | 谁 |
 | --- | --- | --- |
-| 首次在这台主机启用 Peer | 新建整份文件，并让运行时指向它（§6） | 部署者 |
+| 首次在这台主机启用 Peer | 通过安装器初始化策略（§6） | 部署者 |
 | 新增、移除或移动一个允许跑的仓库 | `repos[]`（`repoId` + scaffold 候选；路径可省略，§3） | 部署者 |
 | 换归档落点 | `archiveRoot` | 部署者 |
 | 改批准范围：runtime pin（CLI/agent/model）、人数/时长/提交上限、scheduler 策略版本、可选的 scaffold 候选 | `presets[]` / `schedulerPolicies[]` / `repos[].scaffolds[]` | 作出该项批准的人（部署者代签则需其明确同意） |
@@ -266,8 +268,8 @@ python3 -B deploy/peer_compose_policy_init.py \
 - **不铸造 grant**：`--grant` 只读已存在的记录并算哈希。`approvedGrants[]` 里的每一条背后都必须有
   一次真实的授权动作。
 - **不生成/清洗 scaffold**：只检查格式与可达性，候选的内容是别人的责任。
-- **不设置 `PEER_COMPOSE_HOST_POLICY`**：它只把变量名和目标路径打印出来，提醒你去确认。设置环境
-  变量是部署动作。
+- 手动生成时，把 `--output` 指向默认路径即可供运行时读取。自定义文件路径用
+  `PEER_COMPOSE_HOST_POLICY` 传给运行时。
 - **不部署、不重启、不切指针**：与 [`control-plane-publish.md`](control-plane-publish.md) 是两条线。
 - **不是最终裁决**：它做结构、内容哈希、本地路径；其余由主机的 `orchestration.peerComposeOptions`
   判定（§6）。
@@ -287,17 +289,28 @@ python3 -B deploy/peer_compose_policy_init.py \
 3. **确认主机侧的既有事实**：`archiveRoot` 存在、可写、位于持久存储上，且**不在**任何
    `workspaceRoot` 之内或之上；允许的 repo 已在这台主机注册（或用 `--pin-paths` 显式写出路径）；
    `git cat-file` 能看到候选 commit。
-4. **生成候选文档**（§5.1 的第 1 步，dry run），把 stdout 落到一个临时路径。
-5. **只读校验**：`--check <候选文件>`，退出码 `0` 才继续；`11` 是还没填完，`12` 是路径不对，
-   `10` 是结构不对。
-6. **落盘**：`--write --output <最终路径>`（首次没有旧文件，不需要 `--force`）。
-7. **让运行时指向它**：在执行主机的运行时环境里设置
-   `PEER_COMPOSE_HOST_POLICY=<最终路径>`（这一步通常会重启一次运行时，因为它本来就是启动期的环境）。
-   变量名的唯一权威是 `orca/src/shared/peer-compose.ts` 里的 `PEER_COMPOSE_HOST_POLICY_ENV`。
-8. **读回 gaps**：打开 Peer 创建页（它进入时会调 `orchestration.peerComposeOptions`），或者用你们
+4. **只读检查**：用执行账号运行下列命令。替换示例值，并按实际部署附上安装器的布局、产物和技能目录参数。
+
+   ```bash
+   ./swarm/deploy/install.sh --source-root /path/to/workspace --enable-peer \
+     --peer-policy-id peer-host \
+     --peer-archive-root /path/to/archive \
+     --peer-scheduler-policy /path/to/scheduler-policy.json \
+     --peer-repo repo-a=/path/to/repo --peer-scaffolds repo-a=/path/to/scaffolds.json \
+     --peer-preset /path/to/preset.json \
+     --peer-grant "$grant_id=/path/to/existing-grant-record.json"
+   ```
+
+   `--peer-scaffold repo-a=<SHA>` 可用于每个 repo 只有一个候选的部署。重复相应选项可提供多个
+   repo、scheduler 文件、preset 或 grant。安装器会显示策略来源、路径以及校验结果或缺少的输入。
+5. **落盘**：只读检查返回 `3` 且计划符合预期时，附加 `--apply` 重跑。策略已存在时会校验并保留，
+   此时只需 `--enable-peer`。常规安装可以省略该开关，安装器仍会报告策略状态，缺失或无效的策略
+   不影响常规安装。使用自定义路径时，在安装器和执行主机的运行时环境中使用同一
+   `PEER_COMPOSE_HOST_POLICY` 绝对路径。
+6. **读回 gaps**：打开 Peer 创建页（它进入时会调 `orchestration.peerComposeOptions`），或者用你们
    主机上现有的 RPC 调用方式请求同名方法。`gaps[]` 为空、且策略摘要里的 `repos`/`presets`/
    `approvedGrants` 与你的预期一致，才算这一步完成。
-9. **写一份 draft 并 review**：draft 的 `repoId` / `presetId` / `scaffoldId` 都必须落在本文件批准的范围
+7. **写一份 draft 并 review**：draft 的 `repoId` / `presetId` / `scaffoldId` 都必须落在本文件批准的范围
    内。review 返回 `reviewed` + 短期 token 表示这一页到此为止；返回 `blocked` + `gaps` 就按 §7 改
    （改文件后重新 review，旧 token 会失效）。
 
@@ -335,7 +348,7 @@ python3 -B deploy/peer_compose_policy_init.py \
 
 | code | 谁的问题 | 处理动作 |
 | --- | --- | --- |
-| `policy_unconfigured` | 运行时环境 | `PEER_COMPOSE_HOST_POLICY` 没设、为空，或它指向的文件读不到。设变量并确认该账户可读；改变量需要重启运行时。`field` 就是变量名。 |
+| `policy_unconfigured` | 执行主机 | 默认策略或 `PEER_COMPOSE_HOST_POLICY` 指定的策略不可读。根据报告的路径和原因确认文件及权限。 |
 | `policy_invalid` | 文件 | `field` 已经指到具体位置。常见：不是 JSON（注释、`"<40 hex>" \| null` 类型语法）、顶层键缺失或多余（schema 是 strict）、类型/范围不符、`scaffoldSha` 与 `scaffolds` 并存、两者都缺、`default: true` 不是恰好一个、`scaffoldId` 重复、`archiveRoot`/`workspaceRoot` 非绝对路径、scheduler 引脚文件读不到或 sha256 已漂移、没有任何（或不止一个）scheduler 文件声明 `peerTrialScheduler`。改完重新 `--check`。 |
 | `capability_missing` | 主机/版本 | 能力矩阵里的 `controllerLaunch` 为 false：这台运行时没提供 `orchestration.controller-launch.v1`。**不要改文件**：升级运行时、或换一台执行主机。`field` 是能力名（`controllerLaunch`）。 |
 | `scheduler_handoff_unsupported` | scheduler 引脚 | 被 pin 的 scheduler 策略声明的是 `inputSchema: 1`，无法接收批准的归档根。换成 `inputSchema: 2` 的策略文件并用 `--scheduler-policy` 重算 sha256；不降级、也不靠环境变量顶替。 |

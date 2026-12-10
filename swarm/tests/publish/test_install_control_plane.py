@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from deploy.publish_control_plane import ARTIFACT
+from test_peer_compose_policy_init import Fixture as PeerPolicyFixture, GRANT_ID
 
 SCRIPT = Path(__file__).resolve().parents[2] / "deploy" / "install-control-plane.sh"
 
@@ -71,6 +72,8 @@ class InstallerTests(unittest.TestCase):
         self.skills.mkdir()
         self.pointer = self.artifacts / "current"
         self.override = self.write_override()
+        self.home = self.root / "home"
+        self.policy = self.home / ".config/swarm/peer-compose-host-v1.json"
 
     def tearDown(self):
         for directory in self.directories:
@@ -103,7 +106,7 @@ class InstallerTests(unittest.TestCase):
         return write(self.artifacts / "hosts" / ("%s.json" % socket.gethostname()),
                      json.dumps(data))
 
-    def run_installer(self, *extra, timeout=120):
+    def run_installer(self, *extra, timeout=120, policy_override=""):
         command = ["bash", str(SCRIPT),
                    "--source-root", str(self.source),
                    "--artifact-root", str(self.artifacts),
@@ -113,6 +116,8 @@ class InstallerTests(unittest.TestCase):
                    "--allow-unpinned-source"] + list(extra)
         environment = dict(os.environ)
         environment.pop("SWARM_INSTALL_PROBE", None)
+        environment.update(HOME=str(self.home), PEER_COMPOSE_HOST_POLICY=policy_override,
+                           XDG_CONFIG_HOME=str(self.root / "service-config"))
         return subprocess.run(command, capture_output=True, text=True, env=environment,
                               timeout=timeout)
 
@@ -128,9 +133,54 @@ class InstallerTests(unittest.TestCase):
         result = self.run_installer()
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertIn("will publish", result.stdout)
+        self.assertIn(f"policy source: default ({self.policy})", result.stdout)
+        self.assertFalse(self.home.exists())
         self.assertEqual(self.artifact_names(), [])
         self.assertEqual(self.link_targets(), {})
         self.assertFalse(self.pointer.exists())
+
+    def test_enabling_peer_lists_missing_inputs_without_writing(self):
+        result = self.run_installer("--enable-peer")
+        self.assertEqual(result.returncode, 78, result.stdout + result.stderr)
+        output = result.stdout + result.stderr
+        self.assertIn(str(self.policy), output)
+        for option in ("policy-id", "archive-root", "scheduler-policy", "repo", "scaffold",
+                       "preset", "grant"):
+            self.assertIn(f"--peer-{option}", output)
+        self.assertFalse(self.home.exists())
+        self.assertFalse(self.pointer.exists())
+
+    def test_peer_plan_and_apply_can_add_a_policy_to_a_converged_control_plane(self):
+        fixture = PeerPolicyFixture()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.assertEqual(self.run_installer("--apply").returncode, 0)
+        self.assertFalse(self.policy.exists())
+        inputs = ("--enable-peer", "--peer-policy-id", "host-a",
+                  "--peer-archive-root", str(fixture.archive),
+                  "--peer-scheduler-policy", str(fixture.scheduler),
+                  "--peer-repo", f"repo-a={fixture.repo}",
+                  "--peer-scaffold", f"repo-a={fixture.head}",
+                  "--peer-preset", str(fixture.preset),
+                  "--peer-grant", f"{GRANT_ID}={fixture.grant}")
+        plan = self.run_installer(*inputs)
+        self.assertEqual(plan.returncode, 3, plan.stdout + plan.stderr)
+        self.assertFalse(self.home.exists())
+        applied = self.run_installer(*inputs, "--apply")
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertEqual(json.loads(self.policy.read_bytes())["policyId"], "host-a")
+        inode = self.policy.stat().st_ino
+        again = self.run_installer("--enable-peer", "--apply")
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertIn("preserved", again.stdout)
+        self.assertEqual(self.policy.stat().st_ino, inode)
+
+        override = self.root / "invalid-policy"
+        override.mkdir()
+        invalid = self.run_installer("--enable-peer", policy_override=str(override))
+        self.assertEqual(invalid.returncode, 78, invalid.stdout + invalid.stderr)
+        self.assertIn(f"policy setup failed for {override}: expected a regular file", invalid.stderr)
+        self.assertEqual(self.policy.stat().st_ino, inode)
 
     def test_check_is_an_explicit_alias_for_the_read_only_mode(self):
         result = self.run_installer("--check")

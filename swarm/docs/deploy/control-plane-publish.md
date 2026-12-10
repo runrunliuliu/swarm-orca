@@ -282,9 +282,10 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
 
 | 模式 | 行为 | 退出码 |
 | --- | --- | --- |
-| 默认 / `--check` | 只读，打印同一份计划：buildId、是否已发布、四个技能链接现状、将做的变更 | `0` 已收敛 / `3` 有变更待执行 / `78` 前置失败 |
+| 默认 / `--check` | 只读，打印同一份计划：buildId、是否已发布、四个技能链接现状、Peer 策略检查和将做的变更 | `0` 已收敛 / `3` 有变更待执行 / `78` 前置失败 |
 | `--apply` | 执行变更；已收敛时仍退出 `0` 且不写 | 同上 |
 | `--provision` | 缺失 `--artifact-root`（或 `--skills-dir`）时自动创建：父目录当前用户可写时直接 `mkdir -p`（无需 `sudo`），仅对 `/opt/swarm` 这类系统目录调用 `sudo install -d` | — |
+| `--enable-peer` | 要求可用的 [Peer 主机策略](peer-compose-host-policy.md)。已有策略原样保留。缺失时根据获批输入生成，并在 `--apply` 的安装自检通过后写入。 | 同上 |
 
 执行分两段，坏产物不会成为 `current`：
 

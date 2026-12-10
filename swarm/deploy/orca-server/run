@@ -76,6 +76,12 @@ if [ -n "${ORCA_INCIDENT_ARCHIVE_ROOT:-}" ]; then
   archive_root_env="ORCA_INCIDENT_ARCHIVE_ROOT=$ORCA_INCIDENT_ARCHIVE_ROOT"
 fi
 
+# Keep the service's optional policy path intact across sudo's environment reset.
+set --
+if [ -n "${PEER_COMPOSE_HOST_POLICY:-}" ]; then
+  set -- "PEER_COMPOSE_HOST_POLICY=$PEER_COMPOSE_HOST_POLICY"
+fi
+
 # shellcheck disable=SC2086  # each *_env is one NAME=value argument or empty; never contains spaces.
 exec sudo -n -H -u "$ORCAD_SERVICE_USER" env \
   -u DISPLAY -u ORCA_CLI_COMMAND -u ORCA_ENVIRONMENT -u ORCA_PAIRING_CODE \
@@ -85,7 +91,7 @@ exec sudo -n -H -u "$ORCAD_SERVICE_USER" env \
   ORCA_USER_DATA="$ORCA_USER_DATA" \
   ORCA_VERSION="$ORCA_VERSION" ORCA_APP_VERSION="$ORCA_APP_VERSION" \
   ORCA_BACKGROUND_LAUNCH=1 \
-  $gh_env $worktree_add_timeout_env $archive_root_env \
+  $gh_env $worktree_add_timeout_env $archive_root_env "$@" \
   "$artifact/bun-runtime" "$artifact/orcad.js" \
   --bind "$ORCAD_BIND" --port "$ORCAD_PORT" \
   --pairing-address "$ORCAD_PAIRING_ADDRESS" --json
