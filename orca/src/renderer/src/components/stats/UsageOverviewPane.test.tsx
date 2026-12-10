@@ -137,14 +137,18 @@ vi.mock('./ShareUsageButton', () => ({ ShareUsageButton: () => null }))
 vi.mock('./CodexUsageDetails', () => ({ CodexUsageDetails: () => null }))
 vi.mock('@/lib/agent-catalog', () => ({ AgentIcon: () => null }))
 
-function provider(enabled: boolean, tokens = 0) {
+function provider(
+  enabled: boolean,
+  tokens = 0,
+  daily: { day: string; totalTokens: number }[] = []
+) {
   const scanState = { enabled, isScanning: false, lastScanError: null, lastScanCompletedAt: 10 }
   return {
     getScanState: vi.fn(async () => scanState),
     refresh: vi.fn(async () => scanState),
     getSnapshot: vi.fn(async (query: OverviewSelection) => ({
       scanState,
-      daily: [],
+      daily,
       summary: {
         ...query,
         sessions: 1,
@@ -177,10 +181,14 @@ function wideProvider() {
   }
 }
 
-function installApis(enabled = false, tokens = 0) {
+function installApis(
+  enabled = false,
+  tokens = 0,
+  codexDaily: { day: string; totalTokens: number }[] = []
+) {
   const api = {
     claudeUsage: provider(false),
-    codexUsage: provider(enabled, tokens),
+    codexUsage: provider(enabled, tokens, codexDaily),
     openCodeUsage: provider(false),
     museUsage: provider(false),
     piUsage: wideProvider(),
@@ -447,4 +455,27 @@ it('lists pi and Antigravity rows from the catalog with their own cost provenanc
   // Codex (priced) plus pi (priced) are the measured-and-priced sources here; Antigravity has
   // data and no price, so the overview's amount is a priced portion, not a total.
   expect(screen.getByText('Priced portion: $0.75 · other usage unpriced')).toBeInTheDocument()
+})
+
+it('charts the daily token trend with one color per provider across the overview', async () => {
+  const localDay = (offset: number): string => {
+    const date = new Date()
+    date.setDate(date.getDate() - offset)
+    const month = String(date.getMonth() + 1).padStart(2, '0')
+    const day = String(date.getDate()).padStart(2, '0')
+    return `${date.getFullYear()}-${month}-${day}`
+  }
+  installApis(true, 42, [
+    { day: localDay(1), totalTokens: 30 },
+    { day: localDay(0), totalTokens: 12 }
+  ])
+  useCatalog(CATALOG)
+  const { container } = render(<Harness />)
+
+  expect(await screen.findByText('Daily token trend')).toBeInTheDocument()
+  // The trend segment, the legend chip and the provider row's share bar all
+  // resolve through the same provider → color map.
+  expect(container.querySelectorAll('.bg-usage-codex').length).toBeGreaterThanOrEqual(2)
+  // Today is the window's last day, so its MM-DD tick is always labelled.
+  expect(screen.getByText(localDay(0).slice(5))).toBeInTheDocument()
 })

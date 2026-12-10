@@ -61,6 +61,26 @@ For diff status, file-tree decorations, and the changes view, use the git decora
 
 Use these _only_ for git status. Don't reuse them for unrelated state colors — that breaks the convention.
 
+### Data visualization colors
+
+Charts are the one place Orca uses categorical color. It stays a narrow exception: hues exist to
+separate data series, never to decorate chrome, and they must keep their meaning across every
+surface that shows the same data.
+
+- **Provider identity:** `--usage-claude` … `--usage-antigravity` (one hue per usage provider,
+  exposed as `bg-usage-*` etc.). The mapping lives in
+  `src/renderer/src/components/stats/usage-provider-colors.ts` — extend that map (and the
+  `--usage-*` tokens in `main.css`) rather than picking ad-hoc colors per chart.
+- **Token-mix semantics:** `--usage-input` (sky), `--usage-output` (emerald), `--usage-cache`
+  (amber) — the same hues the per-provider daily charts already use for those buckets.
+- **Single-series intensity:** `--usage-activity` for the heatmap's strength ramp; steps differ
+  by opacity, not hue.
+
+Don't reach for the raw Tailwind palette (`bg-sky-500`) in new code — the changed-lines
+design-system gate flags it. Add a `--usage-*` token instead. The existing `bg-sky-500/80`-style
+classes in the per-provider daily charts predate this rule; leave them unless you're already
+restyling that file.
+
 ### List rows: hover, selected, current
 
 A common point of drift. Use these conventions for any list-style row (worktrees, command palette items, settings nav):

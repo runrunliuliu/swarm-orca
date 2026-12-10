@@ -4104,6 +4104,11 @@
           "trackingSince": "自 {{value0}} 开始跟踪",
           "catalogUnavailable": "提供方清单不可用 —— 当前支持的用量来源未知，而不是没有来源。"
         },
+        "UsageDailyTrendChart": {
+          "a1f4c9e2b7": "每日 token 趋势",
+          "d3e8b1f6a2": "按天堆叠的各提供方 token。悬停某一天查看明细。",
+          "b7d2e5f1c4": "按提供方划分的每日 token 用量"
+        },
         "UsageOverviewPane": {
           "source": "Orca 活动卡来自自动记录的事件台账。Token 用量来自本机日志，扫描默认关闭，需逐项启用提供方。",
           "choose": "选择提供方",
