@@ -1,7 +1,9 @@
 import { AlertCircle } from 'lucide-react'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip'
 import { formatOverviewCost, formatUsageTokens } from './usage-overview-model'
+import { usageProviderColorClass } from './usage-provider-colors'
 import type {
   UsageOverviewDailyPoint,
   UsageOverviewModel,
@@ -9,12 +11,14 @@ import type {
 } from './usage-overview-types'
 import { getIntlLocale, translate } from '@/i18n/i18n'
 
+// Single-hue ramp for the heatmap: `--usage-activity` is the documented
+// categorical data-viz token, and the steps differ by strength, not hue.
 const INTENSITY_CLASS: Record<UsageOverviewDailyPoint['intensity'], string> = {
   0: 'border-border/60 bg-muted/40',
-  1: 'border-border/60 bg-muted-foreground/20',
-  2: 'border-border/60 bg-muted-foreground/35',
-  3: 'border-border/60 bg-muted-foreground/55',
-  4: 'border-border/60 bg-foreground/75'
+  1: 'border-border/60 bg-usage-activity/20',
+  2: 'border-border/60 bg-usage-activity/40',
+  3: 'border-border/60 bg-usage-activity/65',
+  4: 'border-border/60 bg-usage-activity/90'
 }
 
 function translateActivityLabel(label: UsageProviderOverview['activityLabel']): string {
@@ -24,7 +28,7 @@ function translateActivityLabel(label: UsageProviderOverview['activityLabel']): 
   return translate('auto.components.stats.usage.overview.sections.d9a4b3e2f1c5', 'events')
 }
 
-function formatDayLabel(day: string): string {
+export function formatOverviewDayLabel(day: string): string {
   const parsed = new Date(`${day}T12:00:00`)
   if (Number.isNaN(parsed.getTime())) {
     return day
@@ -41,19 +45,19 @@ export function TokenMixBar({ overview }: { overview: UsageOverviewModel }): Rea
       key: 'new-input',
       label: translate('auto.components.stats.usage.overview.sections.9365b14a4e', 'New input'),
       value: overview.newInputTokens,
-      className: 'bg-foreground'
+      className: 'bg-usage-input'
     },
     {
       key: 'output',
       label: translate('auto.components.stats.usage.overview.sections.7f270458af', 'Output'),
       value: overview.outputTokens,
-      className: 'bg-muted-foreground'
+      className: 'bg-usage-output'
     },
     {
       key: 'cache',
       label: translate('auto.components.stats.usage.overview.sections.0015facc1f', 'Cache'),
       value: overview.cacheTokens,
-      className: 'bg-border'
+      className: 'bg-usage-cache'
     }
   ]
   // Why: Codex cached input is a subset of input. The overview model normalizes
@@ -151,33 +155,53 @@ export function DailyIntensityGrid({
         {bestDay && bestDay.totalTokens > 0 ? (
           <Badge variant="outline" className="shrink-0">
             {translate('auto.components.stats.usage.overview.sections.c424eb3f8e', 'Best:')}
-            {formatDayLabel(bestDay.day)}
+            {formatOverviewDayLabel(bestDay.day)}
           </Badge>
         ) : null}
       </div>
 
-      <div
-        className="grid grid-cols-[repeat(14,minmax(0,1fr))] gap-1 sm:grid-cols-[repeat(21,minmax(0,1fr))]"
-        aria-label={translate(
-          'auto.components.stats.usage.overview.sections.52d9221dc0',
-          'Recent token activity heatmap'
-        )}
-      >
-        {days.map((day) => (
-          <div
-            key={day.day}
-            className={`aspect-square min-h-3 rounded-[2px] border ${INTENSITY_CLASS[day.intensity]}`}
-            aria-label={translate(
-              'auto.components.stats.usage.overview.sections.32330a6e66',
-              '{{value0}}: {{value1}} tokens',
-              { value0: day.day, value1: day.totalTokens.toLocaleString(getIntlLocale()) }
-            )}
-          />
-        ))}
-      </div>
+      <TooltipProvider delayDuration={120}>
+        <div
+          className="grid grid-cols-[repeat(14,minmax(0,1fr))] gap-1 sm:grid-cols-[repeat(21,minmax(0,1fr))]"
+          aria-label={translate(
+            'auto.components.stats.usage.overview.sections.52d9221dc0',
+            'Recent token activity heatmap'
+          )}
+        >
+          {days.map((day) => (
+            <Tooltip key={day.day}>
+              <TooltipTrigger asChild>
+                <div
+                  className={`aspect-square min-h-3 rounded-[2px] border ${INTENSITY_CLASS[day.intensity]}`}
+                  aria-label={translate(
+                    'auto.components.stats.usage.overview.sections.32330a6e66',
+                    '{{value0}}: {{value1}} tokens',
+                    {
+                      value0: day.day,
+                      value1: day.totalTokens.toLocaleString(getIntlLocale())
+                    }
+                  )}
+                />
+              </TooltipTrigger>
+              <TooltipContent side="top" sideOffset={8}>
+                <div className="text-xs">
+                  {translate(
+                    'auto.components.stats.usage.overview.sections.32330a6e66',
+                    '{{value0}}: {{value1}} tokens',
+                    {
+                      value0: formatOverviewDayLabel(day.day),
+                      value1: day.totalTokens.toLocaleString(getIntlLocale())
+                    }
+                  )}
+                </div>
+              </TooltipContent>
+            </Tooltip>
+          ))}
+        </div>
+      </TooltipProvider>
 
       <div className="mt-3 flex items-center justify-between gap-3 text-xs text-muted-foreground">
-        <span>{formatDayLabel(days[0]?.day ?? '')}</span>
+        <span>{formatOverviewDayLabel(days[0]?.day ?? '')}</span>
         <span>{translate('auto.components.stats.usage.overview.sections.1dd166c920', 'Less')}</span>
         <div className="flex items-center gap-1" aria-hidden>
           {[0, 1, 2, 3, 4].map((intensity) => (
@@ -188,7 +212,7 @@ export function DailyIntensityGrid({
           ))}
         </div>
         <span>{translate('auto.components.stats.usage.overview.sections.f6df0d7d6d', 'More')}</span>
-        <span>{formatDayLabel(days.at(-1)?.day ?? '')}</span>
+        <span>{formatOverviewDayLabel(days.at(-1)?.day ?? '')}</span>
       </div>
     </section>
   )
@@ -274,7 +298,7 @@ export function ProviderUsageRow({
       {share > 0 && (
         <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted">
           <div
-            className="h-full rounded-full bg-foreground/75"
+            className={`h-full rounded-full ${usageProviderColorClass(provider.id)}`}
             style={{
               width: `${Math.max(share * 100, 2)}%`
             }}

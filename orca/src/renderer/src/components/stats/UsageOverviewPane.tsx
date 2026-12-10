@@ -4,6 +4,7 @@ import { useAppStore } from '../../store'
 import { readUsageOverview } from '../../store/slices/usage-provider-slices'
 import { Button } from '../ui/button'
 import { StatCard } from './StatCard'
+import { UsageDailyTrendChart } from './UsageDailyTrendChart'
 import { bestDayOf, getRecentUsageDays, withWindowIntensity } from './usage-overview-daily-series'
 import { buildUsageOverview, formatOverviewCost, formatUsageTokens } from './usage-overview-model'
 import {
@@ -334,6 +335,7 @@ export function UsageOverviewPane({
                 icon={<DatabaseZap className="size-4" />}
               />
             </div>
+            <UsageDailyTrendChart days={recentDays} providers={providers} />
             <div className="grid gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
               <DailyIntensityGrid
                 days={recentDays}

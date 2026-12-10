@@ -4319,6 +4319,12 @@
           "trackingSince": "Tracking since {{value0}}",
           "catalogUnavailable": "Provider list unavailable — usage sources are unknown right now, not empty."
         },
+        "UsageDailyTrendChart": {
+          "a1f4c9e2b7": "Daily token trend",
+          "d3e8b1f6a2": "Tokens per day, stacked by provider. Hover a day for the breakdown.",
+          "307358a3ee": "Daily token usage by provider: {{value0}} to {{value1}}, {{value2}} tokens",
+          "b2167a338f": "No usage recorded in the last {{value0}} days"
+        },
         "UsageOverviewPane": {
           "22ed1b7669": "sessions",
           "444585cb41": "with data",
