@@ -119,7 +119,8 @@ export const TopLevelViewSchema = z.enum([
   'skills',
   'artifacts',
   'mobile',
-  'runs'
+  'runs',
+  'stats'
 ])
 
 export const UiUpdateFields = z

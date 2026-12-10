@@ -1141,8 +1141,6 @@
         "94a5afe910": "SSH Hosts",
         "40d80bad8a": "Beta",
         "de0c2907a1": "Remote Orca Servers",
-        "b351014180": "Orca stats plus token analytics for Claude, Codex, OpenCode, Muse, pi and Antigravity (agy), and Grok subscription usage.",
-        "d72a58b5b9": "Stats & Usage",
         "dcd0d9b74f": "Keyboard shortcuts for common actions.",
         "94295ebfb3": "Shortcuts",
         "7682607591": "Native desktop notifications for agent and terminal events.",
@@ -4280,6 +4278,11 @@
           "960324e9b8": "events",
           "6adac63cfe": "turns"
         },
+        "StatsPage": {
+          "close": "Close Token Stats",
+          "closeTooltip": "Close · Esc",
+          "title": "Token Stats"
+        },
         "StatsPane": {
           "42d3e0bdf7": "Usage analytics provider: {{value0}}",
           "c79f073d4c": "Usage Analytics",
@@ -5573,7 +5576,8 @@
           "d599269755": "Hide from sidebar",
           "artifacts": "Artifacts",
           "skills": "Skills",
-          "runs": "Runs"
+          "runs": "Runs",
+          "tokenStats": "Token Stats"
         },
         "SidebarRepositoryFilterSection": {
           "d3a9c4cea1": "Clear",
@@ -8524,8 +8528,6 @@
           "b5ee17826b": "Pair remote Orca runtimes for persistent sessions, richer remote state, and web or mobile handoff.",
           "7686cb5c36": "Connect this browser to a saved Orca server.",
           "bd0181eeca": "Remote Orca Servers",
-          "8acf3f22e0": "Orca stats plus token analytics for Claude, Codex, OpenCode, Muse, pi and Antigravity (agy), and Grok subscription usage.",
-          "954a8f5aef": "Stats & Usage",
           "a737a4bb22": "Keyboard shortcuts for common actions.",
           "23bf7a1ad4": "Shortcuts",
           "7210ac09c4": "Native desktop notifications for agent activity and terminal events.",

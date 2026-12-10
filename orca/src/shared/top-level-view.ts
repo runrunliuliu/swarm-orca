@@ -12,7 +12,8 @@ const TOP_LEVEL_VIEW_LOOKUP: Record<TopLevelView, true> = {
   skills: true,
   artifacts: true,
   mobile: true,
-  runs: true
+  runs: true,
+  stats: true
 }
 
 export function isTopLevelView(value: unknown): value is TopLevelView {

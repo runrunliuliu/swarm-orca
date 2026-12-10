@@ -1,4 +1,3 @@
-import { StatsPane } from '../stats/StatsPane'
 import { AppearancePane } from './AppearancePane'
 import { InputPane } from './InputPane'
 import { NotificationsPane } from './NotificationsPane'
@@ -91,32 +90,6 @@ export function renderShortcutsSettingsSection(context: SettingsRenderContext): 
       bodyClassName={view.isFocusedShortcutsPane ? 'min-h-0 flex-1 overflow-hidden' : undefined}
     >
       {view.isSectionMounted('shortcuts') ? <ShortcutsPane /> : null}
-    </SettingsSection>
-  )
-}
-
-/**
- * The stats section's own description. Exported so the search-coverage test asserts the
- * string this section actually renders (it is also fed into the settings search index) instead
- * of a copy of it. Names the sources so "pi", "antigravity" and "agy" find the page.
- */
-export function statsSettingsSectionDescription(): string {
-  return translate(
-    'auto.components.settings.Settings.8acf3f22e0',
-    'Orca stats plus token analytics for Claude, Codex, OpenCode, Muse, pi and Antigravity (agy), and Grok subscription usage.'
-  )
-}
-
-export function renderStatsSettingsSection(context: SettingsRenderContext): React.JSX.Element {
-  const { navigation, view } = context
-  return (
-    <SettingsSection
-      id="stats"
-      title={translate('auto.components.settings.Settings.954a8f5aef', 'Stats & Usage')}
-      description={statsSettingsSectionDescription()}
-      searchEntries={navigation.getSectionSearchEntries('stats')}
-    >
-      {view.isSectionMounted('stats') ? <StatsPane /> : null}
     </SettingsSection>
   )
 }

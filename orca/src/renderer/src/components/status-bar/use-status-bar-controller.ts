@@ -18,6 +18,7 @@ export function useStatusBarController(floatingTerminalOpen: boolean) {
   const refreshRateLimits = useAppStore((s) => s.refreshRateLimits)
   const openSettingsTarget = useAppStore((s) => s.openSettingsTarget)
   const openSettingsPage = useAppStore((s) => s.openSettingsPage)
+  const openStatsPage = useAppStore((s) => s.openStatsPage)
   const usagePercentageDisplay = normalizeUsagePercentageDisplay(
     useAppStore((s) => s.usagePercentageDisplay)
   )
@@ -219,8 +220,7 @@ export function useStatusBarController(floatingTerminalOpen: boolean) {
   }
   const handleUsageDetails = (): void => {
     setUsageMenuOpen(false)
-    openSettingsTarget({ pane: 'stats', repoId: null })
-    openSettingsPage()
+    openStatsPage()
   }
   const handleOpenProviderAccounts = (provider: ProviderRateLimits['provider']): void => {
     const sectionId = getUsageProviderAccountsSectionId(provider)

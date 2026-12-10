@@ -117,6 +117,7 @@ export type UiViewHistory =
   | 'artifacts'
   | 'mobile'
   | 'runs'
+  | 'stats'
 
 export type UISliceCore = {
   sidebarOpen: boolean
@@ -153,6 +154,7 @@ export type UISliceCore = {
   previousViewBeforeMobile: Exclude<UiViewHistory, 'mobile'>
   previousViewBeforeArtifacts: Exclude<UiViewHistory, 'artifacts'>
   previousViewBeforeRuns: Exclude<UiViewHistory, 'runs'>
+  previousViewBeforeStats: Exclude<UiViewHistory, 'stats'>
   setActiveView: (view: UISliceCore['activeView']) => void
   taskPageData: TaskPageData
   taskResumeState: TaskResumeState | undefined
@@ -196,6 +198,8 @@ export type UISliceCore = {
   closeArtifactsPage: () => void
   openRunsPage: () => void
   closeRunsPage: () => void
+  openStatsPage: () => void
+  closeStatsPage: () => void
   openMobilePage: () => void
   closeMobilePage: () => void
   setNewWorkspaceDraft: (draft: NonNullable<UISliceCore['newWorkspaceDraft']>) => void

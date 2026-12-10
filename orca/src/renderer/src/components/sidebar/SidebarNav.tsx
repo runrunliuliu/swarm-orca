@@ -1,5 +1,5 @@
 import React from 'react'
-import { BookOpen, CalendarClock, EyeOff, Files, Radio, Search, Smartphone } from 'lucide-react'
+import { BarChart3, BookOpen, CalendarClock, EyeOff, Files, Radio, Search, Smartphone } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAppStore } from '@/store'
 import { cn } from '@/lib/utils'
@@ -58,6 +58,7 @@ const SidebarNav = React.memo(function SidebarNav() {
   const openArtifactsPage = useAppStore((s) => s.openArtifactsPage)
   const openSkillsPage = useAppStore((s) => s.openSkillsPage)
   const openRunsPage = useAppStore((s) => s.openRunsPage)
+  const openStatsPage = useAppStore((s) => s.openStatsPage)
   const openModal = useAppStore((s) => s.openModal)
   const updateSettings = useAppStore((s) => s.updateSettings)
   const activeView = useAppStore((s) => s.activeView)
@@ -71,6 +72,7 @@ const SidebarNav = React.memo(function SidebarNav() {
   const artifactsActive = activeView === 'artifacts'
   const skillsActive = activeView === 'skills'
   const runsActive = activeView === 'runs'
+  const statsActive = activeView === 'stats'
   const mobileOnboardingBadge = useMobileSidebarOnboardingBadge(showMobileButton)
   const hideAutomationsButton = React.useCallback(() => {
     void updateSettings({ showAutomationsButton: false })
@@ -227,6 +229,25 @@ const SidebarNav = React.memo(function SidebarNav() {
           <HideSidebarMenu onHide={hideAutomationsButton} />
         </ContextMenu>
       ) : null}
+      <button
+        type="button"
+        onClick={openStatsPage}
+        aria-current={statsActive ? 'page' : undefined}
+        className={cn(
+          'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] font-medium tracking-tight transition-colors',
+          statsActive
+            ? 'bg-worktree-sidebar-accent text-worktree-sidebar-accent-foreground'
+            : 'text-worktree-sidebar-foreground/60 hover:bg-worktree-sidebar-foreground/8'
+        )}
+      >
+        <BarChart3
+          className={cn('size-4 shrink-0', !statsActive && 'text-worktree-sidebar-foreground/30')}
+          strokeWidth={statsActive ? 2.25 : 1.75}
+        />
+        <span className="min-w-0 flex-1 truncate">
+          {translate('auto.components.sidebar.SidebarNav.tokenStats', 'Token Stats')}
+        </span>
+      </button>
       {showAgentDashboardButton ? (
         <React.Suspense fallback={null}>
           <AgentDashboardSidebarEntry />
