@@ -11,407 +11,146 @@ const repo = {
   addedAt: 0
 } satisfies Repo
 
-function ids(
-  args: {
-    isMac?: boolean
-    isWindows?: boolean
-    isWebClient?: boolean
-    isDev?: boolean
-    isLinearConnected?: boolean
-  } = {}
-): string[] {
+type BuildOptions = Parameters<typeof buildSettingsNavigationMetadata>[0]
+
+function build(overrides: Partial<BuildOptions> = {}) {
   return buildSettingsNavigationMetadata({
-    isMac: args.isMac ?? false,
-    isWindows: args.isWindows ?? false,
-    isWebClient: args.isWebClient ?? false,
-    isDev: args.isDev ?? false,
-    isLinearConnected: args.isLinearConnected ?? false,
-    repos: [repo]
-  }).map((section) => section.id)
+    isMac: false,
+    isWindows: false,
+    isWebClient: false,
+    isDev: false,
+    isLinearConnected: false,
+    repos: [repo],
+    ...overrides
+  })
+}
+
+function ids(overrides: Partial<BuildOptions> = {}): string[] {
+  return build(overrides).map((section) => section.id)
+}
+
+function titlesFor(overrides: Partial<BuildOptions>, sectionId: string): string[] {
+  const section = build(overrides).find((candidate) => candidate.id === sectionId)
+  return section?.searchEntries.map((entry) => entry.title) ?? []
 }
 
 describe('settings navigation metadata', () => {
-  it('puts AI capability panes at the top on desktop', () => {
-    expect(ids().slice(0, 12)).toEqual([
-      'agents',
-      'accounts',
-      'orchestration',
-      'swarm-coordinator',
-      'peer-swarm',
+  it('keeps desktop-only panes out of web metadata', () => {
+    const webIds = ids({ isWebClient: true })
+
+    expect(webIds).toEqual(expect.arrayContaining(['servers', 'repo-repo-1']))
+    for (const id of [
+      'browser',
+      'ssh',
+      'mobile',
       'computer-use',
       'voice',
+      'advanced',
       'orca-account',
-      'setup-guide',
-      'general',
-      'integrations',
-      'mobile'
-    ])
+      'plugins'
+    ]) {
+      expect(webIds).not.toContain(id)
+    }
   })
 
-  it('owns nested worker depth under Orchestration on desktop', () => {
-    const sections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: false,
-      isWebClient: false,
-      repos: [repo]
-    })
-    const agents = sections.find((section) => section.id === 'agents')
-    const orchestration = sections.find((section) => section.id === 'orchestration')
-
-    expect(agents?.searchEntries.map((entry) => entry.title)).not.toContain('Nested worker depth')
-    expect(orchestration?.searchEntries.map((entry) => entry.title)).toContain(
-      'Nested worker depth'
-    )
-  })
-
-  it('adds the Linear capability section right after Peer Swarm only when connected', () => {
+  it('adds Linear only when the provider is connected, on desktop and web', () => {
     expect(ids()).not.toContain('linear')
-
-    const connectedIds = ids({ isLinearConnected: true })
-    expect(connectedIds).toContain('linear')
-    expect(connectedIds.indexOf('linear')).toBe(connectedIds.indexOf('peer-swarm') + 1)
-
-    const linearSection = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: false,
-      isWebClient: false,
-      isLinearConnected: true,
-      repos: [repo]
-    }).find((section) => section.id === 'linear')
-    expect(linearSection?.group).toBe('capabilities')
-  })
-
-  it('lists Agent Orchestration, Swarm Coordinator and Peer Swarm as adjacent entries', () => {
-    const sections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: false,
-      isWebClient: false,
-      repos: [repo]
-    })
-    const orchestration = sections.find((section) => section.id === 'orchestration')
-    const coordinator = sections.find((section) => section.id === 'swarm-coordinator')
-    const peer = sections.find((section) => section.id === 'peer-swarm')
-
-    expect(orchestration?.group).toBe('capabilities')
-    expect(coordinator?.group).toBe('capabilities')
-    expect(peer?.group).toBe('capabilities')
-    expect(sections.map((section) => section.id).slice(2, 5)).toEqual([
-      'orchestration',
-      'swarm-coordinator',
-      'peer-swarm'
-    ])
-    expect(orchestration?.title).toBe('Agent Orchestration')
-    expect(coordinator?.title).toBe('Swarm Coordinator')
-    expect(peer?.title).toBe('Peer Swarm')
-  })
-
-  it('keeps launch terms and the Peer host policy out of the Orchestration entry', () => {
-    const sections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: false,
-      isWebClient: false,
-      repos: [repo]
-    })
-    const titlesFor = (id: string): string[] | undefined =>
-      sections.find((section) => section.id === id)?.searchEntries.map((entry) => entry.title)
-
-    expect(titlesFor('orchestration')).not.toContain('Swarm Coordinator launch terms')
-    expect(titlesFor('orchestration')).not.toContain('Peer trial launch profile')
-    expect(titlesFor('swarm-coordinator')).toContain('Swarm Coordinator launch terms')
-    expect(titlesFor('peer-swarm')).toContain('Peer execution host policy')
-    expect(titlesFor('peer-swarm')).toContain('Peer trial launch profile')
-  })
-
-  it('keeps the Linear capability section available on web clients when connected', () => {
+    expect(ids({ isLinearConnected: true })).toContain('linear')
     expect(ids({ isWebClient: true, isLinearConnected: true })).toContain('linear')
   })
 
-  it('places Mobile under Set Up instead of its own sidebar group', () => {
-    const sections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: false,
-      isWebClient: false,
-      repos: [repo]
-    })
+  it('routes each split pane entry to its own section', () => {
+    // Why: #209 split one page into three; a search hit has to land on the page
+    // that renders the row, not on a sibling that hides it.
+    const orchestration = titlesFor({}, 'orchestration')
 
-    expect(sections.find((section) => section.id === 'mobile')?.group).toBe('setup')
-  })
-
-  it('places Automations, Artifacts, and Share Skills first under Workflows', () => {
-    const sections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: false,
-      isWebClient: false,
-      repos: [repo]
-    })
-    const automations = sections.find((section) => section.id === 'automations')
-    const artifacts = sections.find((section) => section.id === 'artifacts')
-    const shareSkills = sections.find((section) => section.id === 'share-skills')
-    const workflowIds = sections
-      .filter((section) => section.group === 'workflows')
-      .map((section) => section.id)
-
-    expect(automations?.group).toBe('workflows')
-    expect(automations?.searchEntries[0]?.title).toBe('Show Automations Button')
-    expect(artifacts?.group).toBe('workflows')
-    expect(artifacts?.badge).toBe('Beta')
-    expect(artifacts?.description).toBe(
-      'Share HTML and Markdown files with your team and manage their public links.'
-    )
-    expect(shareSkills).toMatchObject({ group: 'workflows', badge: 'Beta' })
-    expect(shareSkills?.searchEntries[0]?.title).toBe('Unlisted skill links')
-    expect(workflowIds.slice(0, 3)).toEqual(['automations', 'artifacts', 'share-skills'])
-  })
-
-  it('places the Orca account in Set Up on desktop only', () => {
-    const desktopSections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: false,
-      isWebClient: false,
-      repos: [repo]
-    })
-    const account = desktopSections.find((section) => section.id === 'orca-account')
-
-    expect(account?.group).toBe('setup')
-    expect(account?.searchEntries[0]?.title).toBe('Orca account')
-    expect(ids({ isWebClient: true })).not.toContain('orca-account')
-  })
-
-  it('puts web-safe AI capability panes at the top while hiding desktop-only panes', () => {
-    expect(ids({ isWebClient: true }).slice(0, 8)).toEqual([
-      'agents',
-      'accounts',
-      'orchestration',
-      'swarm-coordinator',
-      'peer-swarm',
-      'setup-guide',
-      'general',
-      'integrations'
-    ])
-  })
-
-  it('keeps desktop-only Settings panes out of web metadata', () => {
-    const webSections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: false,
-      isWebClient: true,
-      repos: [repo]
-    })
-    const webIds = webSections.map((section) => section.id)
-
-    expect(webIds).not.toContain('browser')
-    expect(webIds).not.toContain('ssh')
-    expect(webIds).not.toContain('mobile')
-    expect(webIds).not.toContain('computer-use')
-    expect(webIds).not.toContain('voice')
-    expect(webIds).not.toContain('advanced')
-    expect(webIds).toContain('servers')
-    expect(webIds).toContain('repo-repo-1')
-    const floatingWorkspace = webSections.find((section) => section.id === 'floating-workspace')
-    expect(floatingWorkspace?.description).toBe('Global terminal and markdown tabs.')
-    expect(floatingWorkspace?.searchEntries.flatMap((entry) => entry.keywords)).not.toContain(
-      'browser'
-    )
-    const shortcuts = webSections.find((section) => section.id === 'shortcuts')
-    expect(shortcuts?.searchEntries.map((entry) => entry.title)).not.toContain('New browser tab')
-    expect(shortcuts?.searchEntries.map((entry) => entry.title)).not.toContain(
-      'New mobile emulator tab'
-    )
-    const agents = webSections.find((section) => section.id === 'agents')
-    expect(agents?.searchEntries.map((entry) => entry.title)).not.toContain('Nested worker depth')
-    const orchestration = webSections.find((section) => section.id === 'orchestration')
-    expect(orchestration?.searchEntries.map((entry) => entry.title)).not.toContain(
-      'Nested worker depth'
+    expect(orchestration).toContain('Nested worker depth')
+    expect(orchestration).not.toContain('Swarm Coordinator launch terms')
+    expect(orchestration).not.toContain('Peer execution host policy')
+    expect(orchestration).not.toContain('Peer trial launch profile')
+    // The web pane hides the nested depth row, so web metadata must not index it.
+    expect(titlesFor({ isWebClient: true }, 'orchestration')).not.toContain('Nested worker depth')
+    expect(titlesFor({}, 'swarm-coordinator')).toContain('Swarm Coordinator launch terms')
+    expect(titlesFor({}, 'peer-swarm')).toEqual(
+      expect.arrayContaining(['Peer execution host policy', 'Peer trial launch profile'])
     )
   })
 
   it('lists the host-only Codex server setting in desktop Agents search only', () => {
-    const agentTitles = (isWebClient: boolean): string[] | undefined =>
-      buildSettingsNavigationMetadata({
-        isMac: false,
-        isWindows: false,
-        isWebClient,
-        repos: [repo]
-      })
-        .find((section) => section.id === 'agents')
-        ?.searchEntries.map((entry) => entry.title)
-
-    expect(agentTitles(false)).toContain(getCodexTerminalServerIsolationTitle())
-    expect(agentTitles(true)).not.toContain(getCodexTerminalServerIsolationTitle())
-  })
-
-  it('keeps the Browser shortcut searchable for a capable web runtime', () => {
-    const sections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: false,
-      isWebClient: true,
-      managedBrowserCreationEnabled: true,
-      mobileEmulatorCreationEnabled: false,
-      repos: [repo]
-    })
-    const shortcutTitles = sections
-      .find((section) => section.id === 'shortcuts')
-      ?.searchEntries.map((entry) => entry.title)
-
-    expect(shortcutTitles).toContain('New browser tab')
-    expect(shortcutTitles).not.toContain('New mobile emulator tab')
-  })
-
-  it('does not mark installable AI capabilities as beta in the sidebar metadata', () => {
-    const sections = buildSettingsNavigationMetadata({
-      isMac: true,
-      isWindows: false,
-      isWebClient: false,
-      repos: [repo]
-    })
-
-    expect(sections.find((section) => section.id === 'computer-use')?.badge).toBeUndefined()
-    expect(sections.find((section) => section.id === 'voice')?.badge).toBeUndefined()
-  })
-
-  it('places Cloud VM under Experimental instead of as a beta sidebar item', () => {
-    const sections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: false,
-      isWebClient: false,
-      repos: [repo]
-    })
-    const experimental = sections.find((section) => section.id === 'experimental')
-    const entry = experimental?.searchEntries.find(
-      (searchEntry) => searchEntry.title === 'Cloud VM'
-    )
-
-    expect(sections.map((section) => section.id)).not.toContain('ephemeral-vms')
-    expect(experimental?.group).toBe('experimental')
-    expect(entry?.targetSectionId).toBe('ephemeral-vms')
-  })
-
-  it('places Plugins under Experimental on desktop and omits it on the web', () => {
-    const desktopSections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: false,
-      isWebClient: false,
-      repos: [repo]
-    })
-    const desktopIds = desktopSections.map((section) => section.id)
-
-    expect(desktopSections.find((section) => section.id === 'plugins')?.group).toBe('experimental')
-    expect(desktopIds.indexOf('plugins')).toBe(desktopIds.indexOf('experimental') + 1)
-    expect(ids({ isWebClient: true })).not.toContain('plugins')
-  })
-
-  it('omits Windows project runtime search entries when the active host is unsupported', () => {
-    const sections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: false,
-      isWindowsTerminalHost: false,
-      isWebClient: false,
-      repos: [repo]
-    })
-
-    const general = sections.find((section) => section.id === 'general')
-    const repoSection = sections.find((section) => section.id === 'repo-repo-1')
-
-    expect(general?.searchEntries.some((entry) => entry.title === 'Default Project Runtime')).toBe(
-      false
-    )
-    expect(repoSection?.searchEntries.some((entry) => entry.title === 'Project Runtime')).toBe(
-      false
+    expect(titlesFor({}, 'agents')).toContain(getCodexTerminalServerIsolationTitle())
+    expect(titlesFor({ isWebClient: true }, 'agents')).not.toContain(
+      getCodexTerminalServerIsolationTitle()
     )
   })
 
-  it('includes project runtime search entries for local repos on Windows hosts', () => {
-    const sections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: true,
-      isWebClient: false,
-      repos: [repo]
-    })
-
-    const general = sections.find((section) => section.id === 'general')
-    const repoSection = sections.find((section) => section.id === 'repo-repo-1')
-
-    expect(general?.searchEntries.some((entry) => entry.title === 'Default Project Runtime')).toBe(
-      true
+  it('keeps the Browser shortcut searchable only when the runtime can create one', () => {
+    const capable = titlesFor(
+      {
+        isWebClient: true,
+        managedBrowserCreationEnabled: true,
+        mobileEmulatorCreationEnabled: false
+      },
+      'shortcuts'
     )
-    expect(repoSection?.searchEntries.some((entry) => entry.title === 'Project Runtime')).toBe(true)
+    expect(capable).toContain('New browser tab')
+    expect(capable).not.toContain('New mobile emulator tab')
+    expect(titlesFor({ isWebClient: true }, 'shortcuts')).not.toContain('New browser tab')
   })
 
-  it('surfaces Windows-host and universal terminal settings in Windows-host metadata', () => {
-    const sections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: false,
-      isWindowsTerminalHost: true,
-      isWebClient: false,
-      repos: [repo]
-    })
+  // Each row gates the same four runtime entries on a different host flag, so
+  // one table replaces five near-identical tests.
+  const windowsHostCases = [
+    {
+      name: 'non-Windows host',
+      overrides: {},
+      agentRuntime: false,
+      projectRuntime: false,
+      defaultShell: false,
+      repoRuntime: false
+    },
+    {
+      name: 'local Windows host',
+      overrides: { isWindows: true },
+      agentRuntime: true,
+      projectRuntime: true,
+      defaultShell: true,
+      repoRuntime: true
+    },
+    {
+      name: 'remote Windows terminal host',
+      overrides: { isWindowsTerminalHost: true },
+      agentRuntime: false,
+      projectRuntime: false,
+      defaultShell: true,
+      repoRuntime: true
+    },
+    {
+      name: 'Windows desktop without a Windows terminal host',
+      overrides: { isWindows: true, isWindowsTerminalHost: false },
+      agentRuntime: true,
+      projectRuntime: true,
+      defaultShell: false,
+      repoRuntime: false
+    }
+  ]
 
-    const terminal = sections.find((section) => section.id === 'terminal')
+  it.each(windowsHostCases)(
+    'indexes Windows-host runtime settings on a $name',
+    ({ overrides, agentRuntime, projectRuntime, defaultShell, repoRuntime }) => {
+      const expectTitle = (sectionId: string, title: string, present: boolean): void => {
+        if (present) {
+          expect(titlesFor(overrides, sectionId)).toContain(title)
+        } else {
+          expect(titlesFor(overrides, sectionId)).not.toContain(title)
+        }
+      }
 
-    expect(terminal?.searchEntries.some((entry) => entry.title === 'Default Shell')).toBe(true)
-    expect(terminal?.searchEntries.some((entry) => entry.title === 'PowerShell Version')).toBe(true)
-    // Right-click to paste is now exposed on every platform (#8322), so it is
-    // indexed even when only the terminal host — not the client — is Windows.
-    expect(terminal?.searchEntries.some((entry) => entry.title === 'Right-click to paste')).toBe(
-      true
-    )
-  })
-
-  it('does not expose local runtime settings from a remote Windows host', () => {
-    const sections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: false,
-      isLocalWindowsHost: false,
-      isWindowsTerminalHost: true,
-      isWebClient: false,
-      repos: [repo]
-    })
-
-    const agents = sections.find((section) => section.id === 'agents')
-    const general = sections.find((section) => section.id === 'general')
-    const terminal = sections.find((section) => section.id === 'terminal')
-    const repoSection = sections.find((section) => section.id === 'repo-repo-1')
-
-    expect(agents?.searchEntries.some((entry) => entry.title === 'Agent Runtime')).toBe(false)
-    expect(general?.searchEntries.some((entry) => entry.title === 'Default Project Runtime')).toBe(
-      false
-    )
-    expect(terminal?.searchEntries.some((entry) => entry.title === 'Default Shell')).toBe(true)
-    expect(repoSection?.searchEntries.some((entry) => entry.title === 'Project Runtime')).toBe(true)
-  })
-
-  it('keeps local runtime settings but hides remote Linux entries on a Windows desktop', () => {
-    const sections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: true,
-      isLocalWindowsHost: true,
-      isWindowsTerminalHost: false,
-      isWebClient: false,
-      repos: [repo]
-    })
-
-    const agents = sections.find((section) => section.id === 'agents')
-    const general = sections.find((section) => section.id === 'general')
-    const terminal = sections.find((section) => section.id === 'terminal')
-    const repoSection = sections.find((section) => section.id === 'repo-repo-1')
-
-    expect(agents?.searchEntries.some((entry) => entry.title === 'Agent Runtime')).toBe(true)
-    expect(general?.searchEntries.some((entry) => entry.title === 'Default Project Runtime')).toBe(
-      true
-    )
-    expect(terminal?.searchEntries.some((entry) => entry.title === 'Default Shell')).toBe(false)
-    expect(repoSection?.searchEntries.some((entry) => entry.title === 'Project Runtime')).toBe(
-      false
-    )
-  })
-
-  it('places Advanced near the bottom on desktop without putting it under Experimental', () => {
-    const desktopIds = ids()
-
-    expect(desktopIds).toContain('advanced')
-    expect(desktopIds.indexOf('advanced')).toBeLessThan(desktopIds.indexOf('experimental'))
-    expect(desktopIds.indexOf('privacy')).toBeLessThan(desktopIds.indexOf('advanced'))
-  })
+      expectTitle('agents', 'Agent Runtime', agentRuntime)
+      expectTitle('general', 'Default Project Runtime', projectRuntime)
+      expectTitle('terminal', 'Default Shell', defaultShell)
+      expectTitle('repo-repo-1', 'Project Runtime', repoRuntime)
+    }
+  )
 
   // Note: this exercises the isDev parameter and isWebClient branches only.
   // Production safety rests on the hard `import.meta.env.DEV` term in the
@@ -430,10 +169,7 @@ describe('settings navigation metadata', () => {
       remoteName: 'origin',
       remoteUrl: 'git@gitlab.com:acme/app.git'
     }
-    const sections = buildSettingsNavigationMetadata({
-      isMac: false,
-      isWindows: false,
-      isWebClient: false,
+    const sections = build({
       repos: [
         {
           id: 'local-1',

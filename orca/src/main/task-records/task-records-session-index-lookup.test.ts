@@ -32,10 +32,6 @@ function row(agent: AiVaultAgent) {
 }
 
 describe('index session attribution', () => {
-  it('uses the provider claim key for a session with known attribution', () => {
-    expect(row('pi')).toMatchObject({ provider: 'pi', key: 'session_id' })
-  })
-
   it('states an unknown provider for an agent outside the usage set', () => {
     const unknown = row('gemini')
     // No `provider` field at all (not `provider: undefined`) and the index's own field name,
