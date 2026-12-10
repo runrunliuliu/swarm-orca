@@ -154,6 +154,12 @@ class ContinuationTests(unittest.TestCase):
             action_id=self.record["checkpoint"]["next_action"]["id"], checkpoint=self.record_ref,
             status="executed", evidence=[proof]))
 
+    def prepare_operator_handoff(self):
+        self.use_scheduler_sender()
+        self.record["checkpoint"]["next_action"]["owner"] = "outer-operator"
+        self.rewrite_record()
+        return self.operator_handoff_result()
+
     def scheduler_review_clear_ref(self, stop, name="review-clear.json", **updates):
         clear = dict(schema_version=1, kind="scheduler-review-clear", config=self.config_ref,
                      stop=stop, checkpoint=stop["checkpoint"],
@@ -401,10 +407,7 @@ class ContinuationTests(unittest.TestCase):
         self.assertEqual(self.sends, [])
 
     def test_operator_handoff_can_be_settled_by_scheduler_sender_without_native_send(self):
-        self.use_scheduler_sender()
-        self.record["checkpoint"]["next_action"]["owner"] = "outer-operator"
-        self.rewrite_record()
-        result_ref = self.operator_handoff_result()
+        result_ref = self.prepare_operator_handoff()
         env = {"ORCA_TERMINAL_HANDLE": "term_sender", "ORCA_PANE_KEY": "sender-tab:sender-leaf"}
         with patch.dict(os.environ, env, clear=True):
             result = self.step("operator-settle", result_ref=result_ref)
@@ -421,10 +424,7 @@ class ContinuationTests(unittest.TestCase):
             "sender": self.config["scheduler"], "settled_at": entry["delivery"]["settled_at"]})
 
     def test_operator_handoff_settlement_requires_bound_operator_sender(self):
-        self.use_scheduler_sender()
-        self.record["checkpoint"]["next_action"]["owner"] = "outer-operator"
-        self.rewrite_record()
-        result_ref = self.operator_handoff_result()
+        result_ref = self.prepare_operator_handoff()
         with patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE": "term_test",
                                      "ORCA_PANE_KEY": "sender-tab:sender-leaf"}, clear=True), \
                 self.assertRaisesRegex(ValueError, "own_operator_terminal"):

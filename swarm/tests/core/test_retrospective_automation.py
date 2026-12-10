@@ -74,6 +74,14 @@ class AutomationCase(unittest.TestCase):
         os.utime(path, (moment, moment))
         return path
 
+    def second_workspace(self):
+        """Two quiet candidates, so the run has to select one and defer the other."""
+        second = self.workspaces / "issue-90"
+        second.mkdir()
+        self.session()
+        self.session(cwd=second, session_id="pi-90", user_text="issue #90")
+        return second
+
     def write_candidates(self, *entries):
         self.candidates.write_text(json.dumps(list(entries)), encoding="utf-8")
 
@@ -101,6 +109,13 @@ class AutomationCase(unittest.TestCase):
         code, out, _err = self.run_cli(*extra)
         self.assertEqual(out.count("\n"), 1, "stdout must be exactly one JSON document")
         return code, json.loads(out)
+
+    def first_attempt_directory(self, *extra):
+        """Run once over the recorded workspace and return the attempt directory it opened."""
+        self.session()
+        self.write_candidates(self.gh_issue(worktree=self.selector))
+        _code, result = self.run_json(*extra)
+        return Path(result["attempt"]["directory"])
 
     def attempt_directories(self):
         return sorted(item.name for item in self.root.iterdir()
@@ -227,10 +242,7 @@ class CandidateTests(AutomationCase):
         self.assertEqual(result["candidates"][0]["reasons"], ["not_requested"])
 
     def test_one_candidate_runs_and_the_rest_are_deferred_not_dropped(self):
-        second = self.workspaces / "issue-90"
-        second.mkdir()
-        self.session()
-        self.session(cwd=second, session_id="pi-90", user_text="issue #90")
+        second = self.second_workspace()
         self.write_candidates(self.gh_issue(worktree=self.selector),
                               self.gh_issue(issue=90, worktree=SELECTOR + str(second)))
         _code, result = self.run_json()
@@ -551,10 +563,7 @@ class RegressionTests(AutomationCase):
         self.assertIn("listed twice", json.loads(err)["error"])
 
     def test_a_recorded_first_candidate_does_not_starve_the_second(self):
-        second = self.workspaces / "issue-90"
-        second.mkdir()
-        self.session()
-        self.session(cwd=second, session_id="pi-90", user_text="issue #90")
+        second = self.second_workspace()
         self.write_candidates(self.gh_issue(worktree=self.selector),
                               self.gh_issue(issue=90, worktree=SELECTOR + str(second)))
         code, first = self.run_json("--skip-recorded")
@@ -748,10 +757,7 @@ class RegressionTests(AutomationCase):
         self.assertEqual(sorted(item.name for item in directory.iterdir()), [automation.FACTS])
 
     def test_a_failing_candidate_does_not_block_the_next_hour(self):
-        second = self.workspaces / "issue-90"
-        second.mkdir()
-        self.session()
-        self.session(cwd=second, session_id="pi-90", user_text="issue #90")
+        second = self.second_workspace()
         self.write_candidates(self.gh_issue(worktree=self.selector),
                               self.gh_issue(issue=90, worktree=SELECTOR + str(second)))
         with patch.object(session_retrospective, "build_facts",
@@ -780,10 +786,7 @@ class RegressionTests(AutomationCase):
         self.assertNotEqual(Path(result["attempt"]["directory"]), stale)
 
     def test_a_receipt_with_an_unhashable_outcome_is_residue_not_a_crash(self):
-        self.session()
-        self.write_candidates(self.gh_issue(worktree=self.selector))
-        _code, first = self.run_json()
-        receipt = Path(first["attempt"]["directory"]) / automation.ATTEMPT_RECORD
+        receipt = self.first_attempt_directory() / automation.ATTEMPT_RECORD
         body = json.loads(receipt.read_text(encoding="utf-8"))
         body["outcome"] = []
         receipt.write_text(json.dumps(body), encoding="utf-8")
@@ -793,10 +796,7 @@ class RegressionTests(AutomationCase):
                          ["malformed_receipt (facts.sha256 or outcome)"])
 
     def test_a_receipt_naming_another_issue_is_residue(self):
-        self.session()
-        self.write_candidates(self.gh_issue(worktree=self.selector))
-        _code, first = self.run_json()
-        receipt = Path(first["attempt"]["directory"]) / automation.ATTEMPT_RECORD
+        receipt = self.first_attempt_directory() / automation.ATTEMPT_RECORD
         body = json.loads(receipt.read_text(encoding="utf-8"))
         body["issue"] = 90
         receipt.write_text(json.dumps(body), encoding="utf-8")
@@ -805,10 +805,7 @@ class RegressionTests(AutomationCase):
                          ["receipt_names_another_issue"])
 
     def test_an_indexed_attempt_is_not_reused_when_its_report_disappears(self):
-        self.session()
-        self.write_candidates(self.gh_issue(worktree=self.selector))
-        _code, first = self.run_json("--skip-recorded")
-        directory = Path(first["attempt"]["directory"])
+        directory = self.first_attempt_directory("--skip-recorded")
         self.register(directory)
         # The row is now unverified (its report.json is gone) but it still names this directory:
         # handing it back would let the next analysis rewrite the evidence under that row.
@@ -822,10 +819,7 @@ class RegressionTests(AutomationCase):
         self.assertFalse((directory / retrospective_index.REPORT).exists())
 
     def test_a_row_with_a_damaged_issue_field_still_names_its_directory(self):
-        self.session()
-        self.write_candidates(self.gh_issue(worktree=self.selector))
-        _code, first = self.run_json("--skip-recorded")
-        directory = Path(first["attempt"]["directory"])
+        directory = self.first_attempt_directory("--skip-recorded")
         self.register(directory)
         (directory / retrospective_index.REPORT).unlink()
         # The row can no longer be attributed to the issue (89 -> "89"), but it still names the
@@ -841,10 +835,7 @@ class RegressionTests(AutomationCase):
         self.assertNotEqual(Path(result["attempt"]["directory"]), directory)
 
     def test_an_unparsable_index_line_refuses_the_run_instead_of_repeating_it(self):
-        self.session()
-        self.write_candidates(self.gh_issue(worktree=self.selector))
-        _code, first = self.run_json()
-        attempt = Path(first["attempt"]["directory"])
+        attempt = self.first_attempt_directory()
         with open(self.root / retrospective_index.INDEX, "ab") as sink:
             sink.write(b"{not a line}\n")
         for _ in range(3):
@@ -891,10 +882,7 @@ class RegressionTests(AutomationCase):
         self.assertEqual(len(os.listdir("/proc/self/fd")), before)
 
     def test_a_truncated_receipt_is_residue_not_a_finished_attempt(self):
-        self.session()
-        self.write_candidates(self.gh_issue(worktree=self.selector))
-        _code, first = self.run_json()
-        attempt = Path(first["attempt"]["directory"])
+        attempt = self.first_attempt_directory()
         (attempt / automation.ATTEMPT_RECORD).write_bytes(b"{\"kind\"")
         _code, second = self.run_json()
         self.assertEqual([item["reason"] for item in second["residue"]], ["unparsable"])

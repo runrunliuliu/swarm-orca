@@ -96,6 +96,19 @@ class SchedulerTests(unittest.TestCase):
         with patch.dict(os.environ, ORCA_TERMINAL_HANDLE="term_test"):
             return turn_end(self.f.config_ref, call=query)
 
+    def wait_turn(self, *prerequisites):
+        """Arrange a waiting checkpoint whose prerequisites are exactly these refs."""
+        self.new_turn(("waiting", "waiting"))
+        self.f.record["checkpoint"]["next_action"]["prerequisites"] = list(prerequisites)
+        self.new_turn()
+
+    def settled_cycles(self, count, prefix):
+        """Run `count` settle→advance cycles; each action id is `<prefix>-<index>`."""
+        for index in range(count):
+            self.tick()
+            self.execute()
+            self.new_turn(action_id=f"{prefix}-{index}")
+
     def test_settled_action_id_rejected_before_yield_then_two_cycles_finish(self):
         original_config = self.f.config_ref.copy()
         self.tick()
@@ -247,19 +260,11 @@ class SchedulerTests(unittest.TestCase):
     def test_duplicate_initialization_wakeup_audited_before_two_cycles_and_restart(self):
         original_config = self.f.config_ref.copy()
 
-        def audit():
-            def query(cli, runtime, args):
-                if args[:2] == ["orchestration", "check"]:
-                    return dict(runId="run_test", count=0, messages=[], hasOutstandingDelivery=False)
-                return self.f.query(cli, runtime, args)
-            with patch.dict(os.environ, ORCA_TERMINAL_HANDLE="term_test"):
-                return turn_end(self.f.config_ref, call=query)
-
         # Duplicate native mail starts another real turn after initialization.
         # Auditing before yield catches the stale head, without stopping monitor.
         self.f.observer_mock.return_value["observed_at"] = now()
         with self.assertRaisesRegex(ValueError, "tui_checkpoint_not_from_current_turn"):
-            audit()
+            self.audit()
         self.assertEqual(list(self.f.state.iterdir()), [])
         self.assertEqual(self.m.messages, [])
         self.new_turn()
@@ -267,14 +272,14 @@ class SchedulerTests(unittest.TestCase):
             for statuses in (None, ("met", "actionable")):
                 if statuses:
                     self.new_turn(statuses)
-                self.assertEqual(audit()["outcome"], "scheduler_will_check_real_turn_end")
+                self.assertEqual(self.audit()["outcome"], "scheduler_will_check_real_turn_end")
                 self.assertEqual(self.m.cli("--execute", "--confirm-skill-read", "--once"), 0)
                 saved = read_json(self.f.state / "outbox.json")
                 self.assertEqual(self.m.cli("--execute", "--confirm-skill-read", "--once"), 0)
                 self.assertEqual(read_json(self.f.state / "outbox.json"), saved)
                 self.execute()
             self.new_turn(("met", "met"))
-            self.assertEqual(audit()["decision"], "complete")
+            self.assertEqual(self.audit()["decision"], "complete")
             self.assertEqual(self.m.cli("--execute", "--confirm-skill-read", "--once"), 0)
         self.assertEqual(self.f.config_ref, original_config)
         self.assertEqual(len(self.m.messages), 2)
@@ -588,9 +593,7 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(self.m.messages, [])
 
     def test_wait_exact_dispatch_changes_or_already_complete_wake(self):
-        self.new_turn(("waiting", "waiting"))
-        self.f.record["checkpoint"]["next_action"]["prerequisites"] = ["orca-dispatch:d1"]
-        self.new_turn()
+        self.wait_turn("orca-dispatch:d1")
         self.snapshot["workers"] = [dict(dispatch="d1", dispatch_status="dispatched", state="working")]
         self.assertEqual(self.tick()["state"], "waiting_dependencies")
         self.snapshot["workers"].append(dict(dispatch="unrelated", dispatch_status="completed"))
@@ -600,16 +603,12 @@ class SchedulerTests(unittest.TestCase):
         self.execute()
 
     def test_already_completed_dependency_wakes_on_first_poll(self):
-        self.new_turn(("waiting", "waiting"))
-        self.f.record["checkpoint"]["next_action"]["prerequisites"] = ["orca-dispatch:done"]
-        self.new_turn()
+        self.wait_turn("orca-dispatch:done")
         self.snapshot["workers"] = [dict(dispatch="done", dispatch_status="completed")]
         self.assertEqual(self.tick()["state"], "continuation_enqueued")
 
     def test_wait_exact_job_evidence_changes_wake_even_while_running(self):
-        self.new_turn(("waiting", "waiting"))
-        self.f.record["checkpoint"]["next_action"]["prerequisites"] = ["orca-job:" + "a" * 64]
-        self.new_turn()
+        self.wait_turn("orca-job:" + "a" * 64)
         self.snapshot["jobs"] = {"a" * 64: dict(status="running", evidence={"checkpoint": "one"})}
         self.assertEqual(self.tick()["state"], "waiting_dependencies")
         self.snapshot["jobs"]["a" * 64]["evidence"]["checkpoint"] = "two"
@@ -796,10 +795,7 @@ class SchedulerTests(unittest.TestCase):
             self.tick()
 
     def test_scheduler_review_clear_is_exact_and_does_not_clear_new_stop(self):
-        for index in range(3):
-            self.tick()
-            self.execute()
-            self.new_turn(action_id=f"same-bound-{index}")
+        self.settled_cycles(3, "same-bound")
         stop = self.tick()
         wrong_ref, _ = self.f.scheduler_review_clear_ref(stop, "wrong-review-clear.json",
                                                          checkpoint=self.f.record["domain_check"]["source"])
@@ -821,10 +817,7 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(read_json(self.f.state / "scheduler.json")["stop"], new_stop)
 
     def test_stale_review_clear_does_not_crash_terminal_review_observation(self):
-        for index in range(3):
-            self.tick()
-            self.execute()
-            self.new_turn(action_id=f"bounded-{index}")
+        self.settled_cycles(3, "bounded")
         stop = self.tick()
         self.assertEqual(stop["reason"], "tui_scheduler_no_acceptance_progress")
         clear_ref, _ = self.f.scheduler_review_clear_ref(stop)
@@ -862,10 +855,7 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(read_json(self.f.state / "scheduler.json")["stop"], old_stop)
 
     def test_new_met_requirement_resets_bound_but_not_evidence_reuse_check(self):
-        for index in range(2):
-            self.tick()
-            self.execute()
-            self.new_turn(action_id=f"work-{index}")
+        self.settled_cycles(2, "work")
         self.tick()
         self.execute()
         self.new_turn(("met", "actionable"))
@@ -877,18 +867,12 @@ class SchedulerTests(unittest.TestCase):
 
     def test_counter_is_reconstructed_if_scheduler_journal_not_yet_published(self):
         from coordinator_tui_continue import validate_scheduler_progress
-        for index in range(3):
-            self.tick()
-            self.execute()
-            self.new_turn(action_id=f"work-{index}")
+        self.settled_cycles(3, "work")
         result = validate_scheduler_progress(read_json(self.f.state / "outbox.json"), self.f.record)
         self.assertEqual(result["consecutive_without_acceptance_advance"], 3)
 
     def test_turn_end_reconstructs_bound_without_creating_scheduler_journal(self):
-        for index in range(3):
-            self.tick()
-            self.execute()
-            self.new_turn(action_id=f"work-{index}")
+        self.settled_cycles(3, "work")
         # Simulated lost/unpublished journal in an isolated fixture, not recovery.
         (self.f.state / "scheduler.json").unlink()
         before = {p.name: p.read_bytes() for p in self.f.state.iterdir()}
@@ -913,9 +897,7 @@ class SchedulerTests(unittest.TestCase):
 
     def test_wait_and_duplicate_ticks_do_not_count_as_actions(self):
         from coordinator_tui_continue import read_outbox, validate_scheduler_progress
-        self.new_turn(("waiting", "waiting"))
-        self.f.record["checkpoint"]["next_action"]["prerequisites"] = ["orca-dispatch:d1"]
-        self.new_turn()
+        self.wait_turn("orca-dispatch:d1")
         self.snapshot["workers"] = [dict(dispatch="d1", dispatch_status="dispatched", state="working")]
         for _ in range(5):
             self.assertEqual(self.tick()["state"], "waiting_dependencies")
@@ -947,10 +929,7 @@ class SchedulerTests(unittest.TestCase):
         self.f.record["checkpoint"]["next_action"]["path_ids"] = [
             p["id"] for p in self.f.record["checkpoint"]["paths"]]
         self.new_turn()
-        for index in range(3):
-            self.tick()
-            self.execute()
-            self.new_turn(action_id=f"step-{index}")
+        self.settled_cycles(3, "step")
         self.new_turn(("met", "met"))
         self.assertEqual(self.tick()["route"], "acceptance_review")
         self.assertEqual(len(self.m.messages), 3)
@@ -1002,11 +981,7 @@ class SchedulerTests(unittest.TestCase):
         with patch.dict(os.environ, ORCA_TERMINAL_HANDLE="term_test"):
             with self.assertRaisesRegex(ValueError, "owned_by_scheduler"):
                 self.f.step()
-            def query(cli, runtime, args):
-                if args[:2] == ["orchestration", "check"]:
-                    return dict(runId="run_test", count=0, messages=[], hasOutstandingDelivery=False)
-                return self.f.query(cli, runtime, args)
-            self.assertEqual(turn_end(self.f.config_ref, call=query)["outcome"], "scheduler_will_check_real_turn_end")
+            self.assertEqual(self.audit()["outcome"], "scheduler_will_check_real_turn_end")
         self.assertEqual(self.m.messages, [])
 
 

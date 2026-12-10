@@ -351,12 +351,16 @@ class ControllerTest(unittest.TestCase):
         return [record["details"].get("reason") for record in records
                 if record["event"] == "run_termination"]
 
-    def test_happy_path_creates_one_run_dispatches_and_retires(self):
+    def run_board(self):
+        """A board-on Run driven to completion: `(result, native)` for the caller to inspect."""
         native = FakeNative(board=True)
         controller = self.controller(self.build(board=True), native)
         # Stop-and-release is scheduler-driven: the intent is present once the wave is quiescent.
         self.release_intent()
-        result = controller.run()
+        return controller.run(), native
+
+    def test_happy_path_creates_one_run_dispatches_and_retires(self):
+        result, native = self.run_board()
         self.assertEqual(result["runId"], "run-1")
         self.assertEqual(native.run_creates, 1)
         self.assertEqual(sorted(native.worker_starts), ["peer-00", "peer-01"])
@@ -609,10 +613,7 @@ class ControllerTest(unittest.TestCase):
         # Round 16 of the #143 acceptance: both members finished and were released, the Run was
         # retired, and `board-inspect` still reported `closedAt: null` because only a trial stop
         # closed the Board. The whole-Run fence belongs to every finished Run, not just a stopped one.
-        native = FakeNative(board=True)
-        controller = self.controller(self.build(board=True), native)
-        self.release_intent()
-        result = controller.run()
+        result, native = self.run_board()
         self.assertEqual(result["phase"], "released")
         self.assertEqual(native.closes, ["run-1"])
         self.assertLess(native.events.index("close"), native.events.index("retire"))
@@ -818,19 +819,19 @@ class ControllerTest(unittest.TestCase):
         ]
         self.assertEqual(fold(records)["phase"], "failed")
 
-    def test_fold_maps_run_create_failure_before_a_final_record(self):
-        records = [
-            {"event": "controller_prepared"},
-            {"event": "run_create_failed", "details": {"code": "start_grant_worker_limit"}},
+    def test_fold_maps_a_run_create_failure_to_a_phase_before_a_final_record(self):
+        # Both partial logs stop after one Run-creation event: `run_create_failed` is a terminal
+        # phase and `run_create_unknown` is terminal but not released.
+        cases = [
+            ({"event": "run_create_failed", "details": {"code": "start_grant_worker_limit"}},
+             "failed"),
+            ({"event": "run_create_unknown", "details": {"reason": "timeout"}},
+             "owner_unavailable"),
         ]
-        self.assertEqual(fold(records)["phase"], "failed")
-
-    def test_fold_maps_run_create_unknown_to_a_terminal_but_unreleased_phase(self):
-        records = [
-            {"event": "controller_prepared"},
-            {"event": "run_create_unknown", "details": {"reason": "timeout"}},
-        ]
-        self.assertEqual(fold(records)["phase"], "owner_unavailable")
+        for event, expected_phase in cases:
+            with self.subTest(event=event["event"]):
+                self.assertEqual(fold([{"event": "controller_prepared"}, event])["phase"],
+                                 expected_phase)
 
 
     def gitify(self, members=2):
