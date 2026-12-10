@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Install the swarm control plane on this host, idempotently, and prove it afterwards.
 #
-# The artifact stays portable; this script only manages three host-side facts:
+# The artifact stays portable; this script manages host-side state:
 #   * one published artifact under --artifact-root, selected by an atomic pointer switch;
 #   * the four skill links, pointing at <pointer>/code/skills/<name>;
 #   * a host-local values file that this script validates but never invents.
+#   * a Peer host policy, initialized only when explicitly enabled with approved inputs.
 #
 # Two phases, so a bad artifact never becomes current:
 #   A. publish without touching the pointer, then verify the artifact and run readiness against
@@ -18,6 +19,7 @@ set -uo pipefail
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly PUBLISHER="$SCRIPT_DIR/publish_control_plane.py"
+readonly PEER_POLICY_INIT="$SCRIPT_DIR/peer_compose_policy_init.py"
 readonly SKILLS=(orca-cli orchestration swarm-orchestration worktree-delivery)
 readonly EXIT_CHANGES=3
 readonly EXIT_PRECONDITION=78
@@ -37,6 +39,8 @@ ALLOW_UNPINNED=0
 SOURCE_SUPERPROJECT="auto"
 SKIP_SKILLS=0
 FORCE_LINKS=0
+ENABLE_PEER=0
+PEER_ARGS=()
 WORK=""
 
 fail() { printf 'install-control-plane: %s\n' "$*" >&2; exit "$EXIT_PRECONDITION"; }
@@ -50,7 +54,7 @@ Usage: install-control-plane.sh --source-root <dir> [--layout <workspace|standal
                                 [--skills-dir <dir>] [--host-override <path>]
                                 [--apply] [--check] [--provision] [--allow-dirty]
                                 [--allow-unpinned-source] [--source-superproject <auto|none>]
-                                [--skip-skills] [--force-links] [--help]
+                                [--skip-skills] [--force-links] [--enable-peer] [--help]
 
   --source-root <dir>      workspace holding swarm-orca/, swarm/ and skills/ (workspace layout),
                            or the swarm-orca checkout itself (standalone layout)
@@ -77,6 +81,14 @@ Usage: install-control-plane.sh --source-root <dir> [--layout <workspace|standal
                            swarm-orca must still be a describable, clean checkout.
   --skip-skills            do not manage the four skill links
   --force-links            replace skill symlinks that this installer does not manage
+  --enable-peer           require a valid Peer host policy, creating one on --apply if absent
+                          (default ~/.config/swarm/peer-compose-host-v1.json;
+                          PEER_COMPOSE_HOST_POLICY overrides it)
+
+  For a new Peer policy, provide --peer-policy-id, --peer-archive-root, --peer-scheduler-policy,
+  --peer-repo, --peer-scaffold or --peer-scaffolds for each repo, --peer-preset, and --peer-grant.
+  These take the same values as the generator's flags without the --peer- prefix.
+  Optional: --peer-pin-paths, --peer-workspace-dir, --peer-workspace-root, --peer-evaluator-config.
 USAGE
 }
 
@@ -109,6 +121,10 @@ while [ $# -gt 0 ]; do
       shift 2 ;;
     --skip-skills) SKIP_SKILLS=1; shift ;;
     --force-links) FORCE_LINKS=1; shift ;;
+    --enable-peer) ENABLE_PEER=1; shift ;;
+    --peer-pin-paths) PEER_ARGS+=(--pin-paths); shift ;;
+    --peer-policy-id|--peer-archive-root|--peer-scheduler-policy|--peer-repo|--peer-scaffold|--peer-scaffolds|--peer-preset|--peer-grant|--peer-workspace-dir|--peer-workspace-root|--peer-evaluator-config)
+      require_value "$1" "${2:-}"; PEER_ARGS+=("--${1#--peer-}" "$2"); shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) fail "unknown argument: $1" ;;
   esac
@@ -125,8 +141,16 @@ command -v python3 >/dev/null 2>&1 || fail "python3 not found"
 if [ -n "$CONFIG_DIR" ] && [ "$LAYOUT" != "standalone" ]; then
   fail "--config-dir is only valid with --layout standalone"
 fi
+if [ "$ENABLE_PEER" = 0 ] && [ "${#PEER_ARGS[@]}" -ne 0 ]; then
+  fail "--peer-* inputs require --enable-peer"
+fi
 
 publisher() { python3 -B "$PUBLISHER" "$@"; }
+peer_policy() {
+  local mode="$1"
+  shift
+  python3 -B "$PEER_POLICY_INIT" --install "$mode" "$@" ${PEER_ARGS[@]+"${PEER_ARGS[@]}"}
+}
 resolve_path() { python3 -B -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
 cleanup_work() { [ -n "$WORK" ] && [ -d "$WORK" ] && rm -rf "$WORK"; }
 
@@ -226,6 +250,16 @@ note "override:  $HOST_OVERRIDE"
 
 # ---------------------------------------------------------------- preconditions
 
+step "Peer host policy"
+peer_flags=()
+[ "$ENABLE_PEER" = 1 ] && peer_flags+=(--enable-peer)
+peer_policy plan ${peer_flags[@]+"${peer_flags[@]}"}
+peer_status=$?
+case "$peer_status" in
+  0|3) ;;
+  *) fail "Peer host policy check failed (exit $peer_status)" ;;
+esac
+
 step "preconditions"
 if [ "$dirty" = "True" ] && [ "$ALLOW_DIRTY" = 0 ]; then
   fail "source is dirty; commit it or pass --allow-dirty (a dirty artifact is not a pin source)"
@@ -297,6 +331,7 @@ step "artifact"
 artifact="$ARTIFACT_ROOT/swarm-control-plane-$build_id"
 needs_publish=1
 changes=0
+[ "$peer_status" = 3 ] && changes=$((changes + 1))
 if [ -d "$artifact" ]; then
   if publisher verify --artifact "$artifact" >/dev/null 2>&1; then
     needs_publish=0
@@ -456,6 +491,11 @@ else
 fi
 SWARM_HOST_OVERRIDE_DIR="$(dirname "$HOST_OVERRIDE")" \
   python3 -B "$POINTER/code/control_plane_readiness.py" "${probe[@]}" || fail "readiness failed after the switch"
+
+if [ "$peer_status" = 3 ]; then
+  step "initialize Peer host policy"
+  peer_policy apply --enable-peer || fail "Peer host policy initialization failed"
+fi
 
 ROLLBACK_ARMED=0
 cleanup_work

@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import {
   PEER_COMPOSE_HOST_POLICY_ENV,
   PEER_COMPOSE_HOST_POLICY_VERSION,
@@ -21,9 +23,7 @@ import { peerRefusal } from '../peer/peer-refusal'
  * never supplies a path, a hash, a grant or a scaffold SHA for a *launch*.
  *
  * Why a file and not the settings blob: a paired runtime's settings live wherever the desktop runs,
- * while the archive root and scheduler command only mean something on the execution host. The path
- * comes from `PEER_COMPOSE_HOST_POLICY` so a deployment can place it without a code change, and a
- * missing/unreadable document is a named gap instead of a silently empty policy.
+ * while the archive root and scheduler command only mean something on the execution host.
  */
 
 export type PeerComposePolicyLoad =
@@ -60,27 +60,17 @@ export function loadPeerComposeHostPolicy(
 ): PeerComposePolicyLoad {
   const env = seams.env ?? process.env
   const readFile = seams.readFile ?? ((path: string) => readFileSync(path, 'utf8'))
-  const configured = env[PEER_COMPOSE_HOST_POLICY_ENV]
-  if (!configured || configured.trim().length === 0) {
-    return {
-      ok: false,
-      sourcePath: null,
-      gaps: [
-        {
-          code: 'policy_unconfigured',
-          field: PEER_COMPOSE_HOST_POLICY_ENV,
-          message:
-            `This execution host has no Peer compose policy. Deployment configures one file and ` +
-            `points ${PEER_COMPOSE_HOST_POLICY_ENV} at it; a task cannot supply it.`
-        }
-      ]
-    }
-  }
-  const sourcePath = configured.trim()
+  const configured = env[PEER_COMPOSE_HOST_POLICY_ENV]?.trim()
+  // Keep in sync with swarm/deploy/peer_compose_policy_init.py.
+  const sourcePath = configured || join(homedir(), '.config', 'swarm', 'peer-compose-host-v1.json')
+  const source = configured
+    ? PEER_COMPOSE_HOST_POLICY_ENV
+    : 'the execution account’s home directory'
   let content: string
   try {
     content = readFile(sourcePath)
-  } catch {
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
     return {
       ok: false,
       sourcePath,
@@ -88,7 +78,7 @@ export function loadPeerComposeHostPolicy(
         {
           code: 'policy_unconfigured',
           field: PEER_COMPOSE_HOST_POLICY_ENV,
-          message: `The configured policy file ${sourcePath} cannot be read on this host.`,
+          message: `Cannot read the Peer compose policy at ${sourcePath} (from ${source}): ${reason}`,
           detail: { path: sourcePath }
         }
       ]

@@ -54,6 +54,7 @@ Usage: install.sh [--source-root <dir>] [--layout <workspace|standalone>] [insta
     --apply --check --provision --allow-dirty --allow-unpinned-source
     --source-superproject <auto|none>
     --skip-skills --force-links
+    --enable-peer [--peer-* inputs] (see install-control-plane.sh --help)
 USAGE
       exit 0 ;;
     *) PASSTHROUGH+=("$1"); shift ;;

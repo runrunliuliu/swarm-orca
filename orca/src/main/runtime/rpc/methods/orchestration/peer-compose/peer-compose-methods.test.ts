@@ -117,7 +117,7 @@ async function waitForPendingOperation(db: OrchestrationDb, operationId: string)
 }
 
 function fixture(options: { inputSchema?: number; scaffold?: boolean } = {}): Fixture {
-  const root = mkdtempSync(join(tmpdir(), 'orca-peer-compose-'))
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'orca-peer-compose-'))
   const workspaceRoot = join(root, 'workspace')
   const archiveRoot = join(root, 'archive')
   const repoPath = join(root, 'repo')
@@ -308,7 +308,7 @@ describe('peer compose', () => {
 
   it('reports an unconfigured host as a named gap instead of an empty policy', async () => {
     const result = (await runPeerComposeOptions({ schemaVersion: 1 }, ctx, {
-      env: {}
+      env: { [PEER_COMPOSE_HOST_POLICY_ENV]: join(fx.root, 'missing.json') }
     })) as { policy: unknown; gaps: PeerComposeGap[] }
     expect(result.policy).toBeNull()
     expect(gapsOf(result)).toContain('policy_unconfigured')

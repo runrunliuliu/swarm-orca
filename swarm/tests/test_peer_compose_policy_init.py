@@ -65,7 +65,7 @@ class Fixture(unittest.TestCase):
     """One host-shaped directory: a git checkout, a persistent archive root, a pinned scheduler."""
 
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="peer-compose-policy-"))
+        self.root = Path(tempfile.mkdtemp(prefix="peer-compose-policy-")).resolve()
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.workspace = self.root / "workspaces"
         self.archive = self.root / "archive"

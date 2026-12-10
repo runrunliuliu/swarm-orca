@@ -57,7 +57,8 @@ class InstallEntryTests(unittest.TestCase):
                       "---\nname: %s\n---\n" % skill)
         deploy = root / "swarm-orca" / "swarm" / "deploy"
         deploy.mkdir(parents=True)
-        for name in ("install.sh", "install-control-plane.sh", "publish_control_plane.py"):
+        for name in ("install.sh", "install-control-plane.sh", "publish_control_plane.py",
+                     "peer_compose_policy_init.py"):
             shutil.copyfile(REPO_SWARM / "deploy" / name, deploy / name)
         (deploy / "install.sh").chmod(0o755)
         (deploy / "install-control-plane.sh").chmod(0o755)
@@ -125,7 +126,8 @@ class InstallEntryTests(unittest.TestCase):
         deploy = root / "swarm" / "deploy"
         deploy.mkdir(parents=True)
         write(deploy / "__init__.py", "")
-        for name in ("install.sh", "install-control-plane.sh", "publish_control_plane.py"):
+        for name in ("install.sh", "install-control-plane.sh", "publish_control_plane.py",
+                     "peer_compose_policy_init.py"):
             shutil.copyfile(REPO_SWARM / "deploy" / name, deploy / name)
         (deploy / "install.sh").chmod(0o755)
         (deploy / "install-control-plane.sh").chmod(0o755)
