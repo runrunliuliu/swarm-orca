@@ -66,6 +66,14 @@ Trae 的 effort 与 Max 不映射成 Pi 的 `--thinking`：配置中该项非空
 已 pin 配置、blocked 条目拒绝、无默认模型或降级）；`resolved_profile` 照实回显
 `effort`/`backend_variant` 为 `null`，实际会话模型仍须按原生回执和真实会话核验。
 
+### CodeBuddy Worker 固定参数
+
+CodeBuddy profile 的 `agent` 为 `codebuddy`，`effort` 与 `backend_variant` 必须为 `null`；
+计划生成 `--agent codebuddy --model <模型 ID>`。模型 ID 使用 CodeBuddy CLI 的裸 ID
+（例如 `deepseek-v4.1-flash`），不需要 Pi 的 `<provider>/<model-id>` 限定形式；它也不是
+`agent_config`：模型由 argv 固定，`resolved_profile.model_source` 为 `worker_argv`。
+`--model` 是否被目标运行构建接受仍由原生 `worker-start` 校验，计划成功不证明启动成功。
+
 ### Codex Ark Worker 固定参数
 
 Orca 当前没有 `codex-ark` 的 worker launch-preference catalog，`orchestration worker-start`
@@ -89,8 +97,8 @@ wrapper 的 `config.toml` 与 catalog 原始字节 SHA，派发前在目标主�
 
 ### 启动传输：TUI / exec 由 Agent 决定，不由请求选择
 
-`coordinator_worker_profiles.AGENT_TRANSPORT` 是闭集：`trae` 为 `both`，`pi` 与 `codex-ark`
-为 `tui-only`。worker 计划（`orchestration worker-start --agent …`）只存在 TUI 形态，因此解析
+`coordinator_worker_profiles.AGENT_TRANSPORT` 是闭集：`trae` 为 `both`，`pi`、`codex-ark` 与
+`codebuddy` 为 `tui-only`。worker 计划（`orchestration worker-start --agent …`）只存在 TUI 形态，因此解析
 profile 时就按 TUI 校验：声明为 `exec-only` 的 Agent 会在任何终端或计划产生之前以
 `agent_transport_unsupported:<agent>:tui:<declared>` 失败。`resolved_profile.launch_transport`
 与计划顶层 `launch_transport` 如实回显这次是哪种形态；新增未定传输的 Agent 会先撞上
@@ -120,6 +128,28 @@ agent 目录，而不是本仓库 `orca/` 快照或计划里的 `resolved_profil
 `--writable-roots`/`write_isolation` 仍只接受 fresh local Trae；codex-ark 复用该参数会被拒绝。
 codex-ark 的受监督 Worker 原生生命周期（启动握手、真实模型/effort 回读、`worker_done`
 结算与释放）尚未验收，见 [Worker 白名单](worker-model-candidates.md)。
+
+## 未指定模型时的选型入口（`worker-pick`）
+
+`worker-plan` 本身始终要求请求显式填写 `model`，不做默认或随机选择，以保证同一份带
+`request_sha256` 的请求永远确定性产出同一条 `argv`。
+
+当任务与授权未指定具体 Worker 模型，且当前已 pin 的白名单存在多个未 `blocked`、可走 TUI
+启动的 profile（例如默认内置的 `pi` 与 `codebuddy`）时，Coordinator 在编写
+`worker-request.json` **之前**调用只读选型入口，把返回的 `model` 原样写入请求，再走
+`worker-plan`：
+
+```text
+python3 -B /absolute/swarm/coordinator_launch.py worker-pick \
+  --profiles-sha256 <SHA256> [--seed <run_id:task_id>] [--exclude <model>]
+```
+
+- 省略 `--seed` 时使用操作系统随机源（`secrets.choice`）在所有可用 profile 间均匀随机挑选；
+  传入 `--seed` 时按 SHA256 对排序后的可用列表确定性取模，便于复现或按任务分桶。
+- 可重复传入 `--exclude <model>`，在多 Worker 波次或「实现 + 独立 review」场景里错开已选模型；
+  排除后若无可用 profile，返回 `no_eligible_worker_profiles` 并以退出码 2 拒绝，不静默回退。
+- `worker-pick` 与 `worker-plan` 共用同一份 `SWARM_WORKER_PROFILES` 解析、pin 校验与传输门禁，
+  输出 `effectsApplied: false` / `runtime_verified: false`，不启动进程也不证明目标构建已配置该 Agent。
 
 ## 已有工作区
 

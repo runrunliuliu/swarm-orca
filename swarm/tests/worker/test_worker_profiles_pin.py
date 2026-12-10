@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from coordinator_io import file_ref
-from coordinator_worker_profiles import PROFILES, resolve
+from coordinator_worker_profiles import PROFILES, pick, resolve
 import offline_env
 
 
@@ -40,9 +40,12 @@ class WorkerProfilesPinTests(unittest.TestCase):
             # Pinning the bundled fixture while the process reads the override.
             with self.assertRaisesRegex(ValueError, "worker_profiles_pin_source_mismatch"):
                 resolve("gpt-5.6-sol", file_ref(PROFILES)["sha256"])
+            with self.assertRaisesRegex(ValueError, "worker_profiles_pin_source_mismatch"):
+                pick(file_ref(PROFILES)["sha256"])
             # Same call with the pin of the active file stays green.
             _, profile = resolve("gpt-5.6-sol", private)
             self.assertEqual(profile["config"], {"path": str(self.policy), "sha256": private})
+            self.assertEqual(pick(private)["model"], "gpt-5.6-sol")
 
     def test_genuinely_changed_active_file_is_not_relabelled(self):
         private = self.write()
@@ -64,8 +67,8 @@ class WorkerProfilesPinTests(unittest.TestCase):
                 resolve("deepseek/deepseek-flash", file_ref(PROFILES)["sha256"])
 
     def test_retired_model_is_gone_and_standard_stays_unreviewed(self):
-        # The bundled fixture defaults to Pi + deepseek/deepseek-flash only; retired or
-        # unlisted models fail closed instead of falling back.
+        # The bundled fixture defaults to Pi + deepseek/deepseek-flash and CodeBuddy +
+        # deepseek-v4.1-flash; retired or unlisted models fail closed instead of falling back.
         bundled = file_ref(PROFILES)["sha256"]
         for missing in ("gpt-5.4", "gpt-5.6-sol"):
             with self.subTest(missing=missing), self.assertRaisesRegex(

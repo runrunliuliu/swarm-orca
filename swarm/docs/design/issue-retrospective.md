@@ -80,7 +80,7 @@ flowchart LR
 
 四类目标 Agent 的会话落盘路径、事件 Schema、工具调用表达与 Token 记账语义互不相同。提取器通过四个只读 Adapter 将原始记录统一转换为 `NormalizedSession` 与 `NormalizedTurn` 序列。
 
-**范围**：当前 Swarm Worker 的 `agent` 取值只有 `trae` / `pi` / `codex-ark`（`swarm/coordinator_worker_profiles.py:18`），`agy` 不在其中——它是人驱动会话的来源，作用域等同于 Coordinator 自己的会话。故 M1 以三类 Worker Agent 为准，`agy` 适配排在后面（见 §8）。四类里只有 `codex-ark` 与 `trae` 共用同一套 envelope，但它们不是同一家：`trae` 是 `codex-ark` 的 fork（`originator=traex-tui`）。
+**范围**：当前 Swarm Worker 的 `agent` 取值为 `trae` / `pi` / `codex-ark` / `codebuddy`（`swarm/coordinator_worker_profiles.py`），但本复盘设计只覆盖前三类（新增的 `codebuddy` 尚无适配器）；`agy` 不在其中——它是人驱动会话的来源，作用域等同于 Coordinator 自己的会话。故 M1 以三类 Worker Agent 为准，`agy` 适配排在后面（见 §8）。四类里只有 `codex-ark` 与 `trae` 共用同一套 envelope，但它们不是同一家：`trae` 是 `codex-ark` 的 fork（`originator=traex-tui`）。
 
 ### 4.1 四类 Agent 的 Transcript 解析契约对比
 

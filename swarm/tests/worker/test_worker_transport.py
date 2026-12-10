@@ -23,7 +23,7 @@ class TransportTableTests(unittest.TestCase):
                              {"both"} | {wanted + "-only" for wanted in TRANSPORTS})
 
     def test_tui_only_agents_refuse_exec(self):
-        for agent in ("pi", "codex-ark"):
+        for agent in ("pi", "codex-ark", "codebuddy"):
             with self.subTest(agent=agent):
                 self.assertEqual(transport(agent), "tui-only")
                 with self.assertRaisesRegex(
@@ -66,6 +66,9 @@ class TransportInPlansTests(unittest.TestCase):
                 "codex-ark/example-ark-model": {
                     "agent": "codex-ark", "effort": None,
                     "backend_variant": None, "blocked_reason": None},
+                "deepseek-v4.1-flash": {
+                    "agent": "codebuddy", "effort": None,
+                    "backend_variant": None, "blocked_reason": None},
             },
         }))
 
@@ -87,7 +90,8 @@ class TransportInPlansTests(unittest.TestCase):
     def test_resolved_profile_records_the_declared_transport(self):
         with patch("coordinator_worker_profiles.PROFILES", self.multi_profiles):
             for model, expected in (("gpt-5.6-sol", "both"), ("example-pi-model", "tui-only"),
-                                    ("codex-ark/example-ark-model", "tui-only")):
+                                    ("codex-ark/example-ark-model", "tui-only"),
+                                    ("deepseek-v4.1-flash", "tui-only")):
                 with self.subTest(model=model):
                     _, profile = resolve(model, file_ref(self.multi_profiles)["sha256"])
                     self.assertEqual(profile["launch_transport"], expected)
@@ -95,7 +99,8 @@ class TransportInPlansTests(unittest.TestCase):
     def test_worker_plan_declares_tui_and_the_agent_shape(self):
         with patch("coordinator_worker_profiles.PROFILES", self.multi_profiles):
             for model, expected in (("gpt-5.6-sol", "both"),
-                                    ("codex-ark/example-ark-model", "tui-only")):
+                                    ("codex-ark/example-ark-model", "tui-only"),
+                                    ("deepseek-v4.1-flash", "tui-only")):
                 with self.subTest(model=model):
                     plan = build_plan(self.request(model, self.multi_profiles))
                     # worker-start launches a runtime-managed TUI agent; there is no exec shape here.

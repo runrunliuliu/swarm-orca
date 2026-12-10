@@ -45,7 +45,7 @@ Agent 不是可自由替换的配置项，也不能用 Worker 侧 profile 表达
 | Coordinator TUI / strict | Trae（`trae_tui.py`） | 既有路径，`strict_plan` 固定 `--agent trae` |
 | Coordinator Codex | `native-preflight` 的 `codex-local` adapter（schema v2） | 仅用于已有 Codex Coordinator 的只读预检；不是 Operator 适配器，也没有 Pi 等价物 |
 | Operator（外层 gate 角色） | Trae TUI / Pi TUI | `provider` 是 Operator 身份输入里的显式声明，经 `provider_capability.py` 解析后再由 native 证据核验。`trae` 与 `pi` 都有可核验证据（见下），未知名仍是 `operator_session_provider_unsupported`（不声称具体证据通道），缺证据按 provider 给出 `operator_session_<provider>_operator_unverifiable` + `missing_evidence`。两者都不回退另一个 provider |
-| Worker | 由固定 [Worker 白名单](worker-model-candidates.md) 决定（Trae / Pi / codex-ark） | 与 Coordinator、Operator 配置分离 |
+| Worker | 由固定 [Worker 白名单](worker-model-candidates.md) 决定（Trae / Pi / CodeBuddy / codex-ark） | 与 Coordinator、Operator 配置分离 |
 
 bootstrap（S0–S5）阶段的两个 gate role 另有**自己的** `provider` 声明
 （[registration schema v2](strict-bootstrap-offline.md#122-显式工具契约)），不继承上表也不从 pane
