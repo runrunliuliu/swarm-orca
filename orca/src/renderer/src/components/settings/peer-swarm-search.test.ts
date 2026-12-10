@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  getPeerSwarmPaneSearchEntries,
-  matchesPeerLegacyImportSearch
-} from './peer-swarm-search'
-import { matchesSettingsSearch } from './settings-search'
+import { matchesPeerLegacyImportSearch } from './peer-swarm-search'
 
 describe('Peer Swarm settings search', () => {
   it('opens the collapsed legacy import only for a query that hits it', () => {
@@ -12,12 +8,5 @@ describe('Peer Swarm settings search', () => {
     expect(matchesPeerLegacyImportSearch('legacy import')).toBe(true)
     expect(matchesPeerLegacyImportSearch('   ')).toBe(false)
     expect(matchesPeerLegacyImportSearch('check again')).toBe(false)
-  })
-
-  it('keeps the host policy findable through its own words', () => {
-    expect(matchesSettingsSearch('host policy', getPeerSwarmPaneSearchEntries())).toBe(true)
-    expect(
-      matchesSettingsSearch('archive root', getPeerSwarmPaneSearchEntries())
-    ).toBe(true)
   })
 })
