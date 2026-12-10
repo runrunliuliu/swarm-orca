@@ -25,6 +25,12 @@
     "retrying": "正在重试..."
   },
   "settings": {
+    "agents": {
+      "deliveryModel": {
+        "label": "CodeBuddy 交付模型",
+        "description": "用于 CodeBuddy 交付会话的模型 ID。留空时沿用通常的模型设置。"
+      }
+    },
     "appearance": {
       "language": {
         "title": "语言",

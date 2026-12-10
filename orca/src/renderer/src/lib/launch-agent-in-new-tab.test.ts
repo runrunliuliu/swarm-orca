@@ -195,6 +195,26 @@ describe('launchAgentInNewTab', () => {
     })
   })
 
+  it('overrides the default model only for the launch that supplies a model', async () => {
+    const { launchAgentInNewTab } = await import('./launch-agent-in-new-tab')
+    store.settings.agentDefaultArgs.codebuddy = '--model deepseek-v4.1-flash --effort high'
+
+    launchAgentInNewTab({
+      agent: 'codebuddy',
+      worktreeId: 'wt-1',
+      model: 'custom-local:deepseek-v4.1-flash'
+    })
+    launchAgentInNewTab({ agent: 'codebuddy', worktreeId: 'wt-1' })
+
+    const [delivery, regular] = mockQueueTabStartupCommand.mock.calls.map(
+      ([, plan]) => plan.command
+    )
+    expect(delivery).toContain('custom-local:deepseek-v4.1-flash')
+    expect(delivery).toMatch(/--effort\W+high/)
+    expect(delivery.match(/--model/g)).toHaveLength(1)
+    expect(regular).toMatch(/--model\W+deepseek-v4\.1-flash/)
+  })
+
   it('writes explicit spawned-from provenance to locally launched agent tabs', async () => {
     const { launchAgentInNewTab } = await import('./launch-agent-in-new-tab')
     const parentPaneKey = `parent-tab:${LEAF_ID}`
