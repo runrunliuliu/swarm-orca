@@ -226,6 +226,8 @@ export type RuntimeTerminalPromptDelivery = {
   baselineExplicitWorkingStartedAt?: number | null
   /** Permission observations seen before this prompt was accepted. */
   baselinePermissionSequence?: number
+  /** Unsettled receipts on this pane when this one stalled; the oldest claims the next turn. */
+  unsettledPromptReceipts?: number
 }
 
 export type RuntimeTerminalAgentStatusState = 'working' | 'permission' | 'idle' | null

@@ -190,7 +190,15 @@ export class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntimeWithReso
       }
     } catch (error) {
       if (error instanceof Error && error.message === 'agent_prompt_stalled') {
-        return { submits: 1, prompt: inputAccepted }
+        // Why: the registration stays queued so a --retry-request replay can settle it, and the
+        // oldest queued receipt claims the next turn start, so report how many are waiting (#236).
+        return {
+          submits: 1,
+          prompt: {
+            ...inputAccepted,
+            unsettledPromptReceipts: this.countUnsettledAgentPromptRequests(ptyId, generation)
+          }
+        }
       }
       if (error instanceof Error && error.message === 'agent_prompt_blocked') {
         this.forgetAgentPromptRequest(ptyId, generation, options.requestId)

@@ -197,6 +197,18 @@ export function terminalSendWarnings(send: RuntimeTerminalSend): string[] {
   return warning ? [warning] : []
 }
 
+/** A stalled receipt keeps its slot and the oldest slot claims the next turn start (#236). */
+function unsettledQueueNote(prompt: NonNullable<RuntimeTerminalSend['prompt']>): string {
+  const queued = prompt.unsettledPromptReceipts ?? 0
+  if (queued < 2) {
+    return ''
+  }
+  const others = queued - 1
+  return ` This pane also holds ${others} other unsettled prompt receipt${
+    others === 1 ? '' : 's'
+  }, and the oldest of them claims the next turn start, so a later --wait-submit here can report an unobserved turn too; replay each stalled receipt with its own --retry-request, or hand off on a fresh pane.`
+}
+
 function promptObservationWarning(
   prompt: NonNullable<RuntimeTerminalSend['prompt']>
 ): string | null {
@@ -209,9 +221,10 @@ function promptObservationWarning(
   // Ordered before the unsupported arm: an agent provider that never reached turn_started
   // needs the swallowed-Enter recovery even if this host could not observe the submit.
   if (prompt.provider !== 'unsupported' && prompt.provider !== 'old-host') {
-    return prompt.stages.includes('turn_started')
-      ? null
-      : `input was accepted but no turn start was observed, so the Enter may have been swallowed. Confirm delivery by reissuing the exact command with --retry-request ${prompt.requestId} --wait-submit <seconds>; the same request ID replays the receipt instead of sending the prompt again.`
+    if (prompt.stages.includes('turn_started')) {
+      return null
+    }
+    return `input was accepted but no turn start was observed, so the Enter may have been swallowed. Confirm delivery by reissuing the exact command with --retry-request ${prompt.requestId} --wait-submit <seconds>; the same request ID replays the receipt instead of sending the prompt again.${unsettledQueueNote(prompt)}`
   }
   if (prompt.observation === 'unsupported') {
     return prompt.provider === 'old-host'
