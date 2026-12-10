@@ -360,6 +360,8 @@ export type GlobalSettings = PeerLaunchSettings & {
    *  - 'blank': blank terminal (no agent launched)
    *  - TuiAgent: a specific agent id */
   defaultTuiAgent: TuiAgent | 'blank' | null
+  /** Optional CodeBuddy model ID for worktree delivery sessions. */
+  deliveryCodeBuddyModel?: string
   /** Agents hidden from picker/auto-launch; detection stays a raw PATH snapshot. */
   disabledTuiAgents: TuiAgent[]
   /** Master switch for the experimental plugin system. Off by default: no

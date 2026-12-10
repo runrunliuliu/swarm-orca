@@ -90,6 +90,7 @@ export const SettingsUpdate = z
         value === null || value === 'blank' || isTuiAgent(value) ? value : undefined
       )
       .optional(),
+    deliveryCodeBuddyModel: z.string().trim().optional(),
     disabledTuiAgents: z
       .unknown()
       .transform((value) => normalizeDisabledTuiAgents(value))

@@ -197,9 +197,13 @@ export function launchTaskWorkbenchDeliver(
   // created in this worktree's tab list, which may not be the active workspace.
   activateAndRevealWorktree(input.worktreeId)
   const instruction = buildTaskWorkbenchDeliverInstruction(input)
+  const configuredModel = state.settings?.deliveryCodeBuddyModel
+  const model =
+    agent === 'codebuddy' && typeof configuredModel === 'string' && configuredModel.trim()
   let submitVerdict: AgentPromptSubmissionVerdict | null = null
   const launched = launchAgentInNewTab({
     agent,
+    ...(model ? { model } : {}),
     worktreeId: input.worktreeId,
     prompt: instruction,
     promptDelivery: 'submit-after-ready',

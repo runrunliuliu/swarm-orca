@@ -21,7 +21,11 @@ import {
 const mocks = vi.hoisted(() => {
   type MockTab = { id: string; quickCommandLabel?: string | null }
   const store: {
-    settings: { defaultTuiAgent: string | null; disabledTuiAgents: string[] }
+    settings: {
+      defaultTuiAgent: string | null
+      disabledTuiAgents: string[]
+      deliveryCodeBuddyModel?: string
+    }
     detectedAgentIds: string[]
     remoteDetectedAgentIds: Record<string, string[]>
     unifiedTabsByWorktree: Record<string, MockTab[]>
@@ -314,6 +318,19 @@ describe('buildTaskWorkbenchDeliverInstruction', () => {
 })
 
 describe('launchTaskWorkbenchDeliver', () => {
+  it.each([
+    ['codebuddy', '  custom-local:deepseek-v4.1-flash  ', 'custom-local:deepseek-v4.1-flash'],
+    ['codebuddy', '  ', undefined],
+    ['codex', 'custom-local:deepseek-v4.1-flash', undefined]
+  ])('uses the delivery model only for CodeBuddy (%s, %s)', (agent, config, model) => {
+    mocks.store.detectedAgentIds = [agent]
+    mocks.store.settings.deliveryCodeBuddyModel = config
+
+    launchTaskWorkbenchDeliver(deliverInput())
+
+    expect(mocks.launchAgentInNewTab.mock.calls[0][0].model).toBe(model)
+  })
+
   it('launches exactly once for the target worktree and passes the frozen marker', () => {
     mocks.store.detectedAgentIds = ['claude']
     const result = launchTaskWorkbenchDeliver(deliverInput({ source: 'sidebar' }))

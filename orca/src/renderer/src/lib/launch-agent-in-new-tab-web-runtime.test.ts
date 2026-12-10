@@ -137,6 +137,27 @@ describe('launchAgentInNewTab paired web runtime', () => {
     expect(mocks.createTab).not.toHaveBeenCalled()
   })
 
+  it('passes the explicit model to the paired host as a launch preference', async () => {
+    mocks.createWebRuntimeAgentSessionTerminal.mockResolvedValue({
+      outcome: { status: 'created' },
+      promptDelivered: true
+    })
+    const { launchAgentInNewTab } = await import('./launch-agent-in-new-tab')
+    const model = 'custom-local:deepseek-v4.1-flash'
+
+    launchAgentInNewTab({
+      agent: 'codebuddy',
+      worktreeId: 'wt-1',
+      prompt: 'Deliver the worktree',
+      promptDelivery: 'submit-after-ready',
+      model
+    })
+
+    expect(mocks.createWebRuntimeAgentSessionTerminal).toHaveBeenCalledWith(
+      expect.objectContaining({ launchAgent: 'codebuddy', launchPreferences: { model } })
+    )
+  })
+
   it('keeps Trae isolated when a manual new tab uses a default-executable override', async () => {
     store.settings.agentCmdOverrides = { trae: 'traecli' }
     store.settings.agentDefaultArgs = { trae: '--yolo' }
