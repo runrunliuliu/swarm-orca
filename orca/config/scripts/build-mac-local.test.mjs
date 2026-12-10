@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createLocalBuildVersion } from './build-mac-local.mjs'
+import { createLocalBuildVersion, electronBuilderMacArgs } from './build-mac-local.mjs'
 
 describe('createLocalBuildVersion', () => {
   it('creates unique valid prerelease versions without changing the release base', () => {
@@ -11,5 +11,24 @@ describe('createLocalBuildVersion', () => {
 
   it('sanitizes commit identifiers', () => {
     expect(createLocalBuildVersion('1.0.0', 1, 'abc/def')).toBe('1.0.0-local.1.abcdef')
+  })
+})
+
+describe('electronBuilderMacArgs', () => {
+  it('keeps the config target list for a universal build', () => {
+    expect(electronBuilderMacArgs({ singleArch: false, arch: 'arm64' })).toEqual(['--mac'])
+  })
+
+  it('targets only the host architecture for a single-arch build', () => {
+    expect(electronBuilderMacArgs({ singleArch: true, arch: 'arm64' })).toEqual([
+      '--mac',
+      'zip',
+      '--arm64'
+    ])
+    expect(electronBuilderMacArgs({ singleArch: true, arch: 'x64' })).toEqual([
+      '--mac',
+      'zip',
+      '--x64'
+    ])
   })
 })

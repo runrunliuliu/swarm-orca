@@ -21,7 +21,7 @@ if (process.platform !== 'darwin') {
 
 const args = process.argv.slice(2)
 const outputPath = readArg('--output') ?? defaultOutputPath
-const singleArch = args.includes('--single-arch')
+const singleArch = args.includes('--single-arch') || process.env.ORCA_MAC_SINGLE_ARCH === '1'
 const workDir = mkdtempSync(path.join(tmpdir(), 'orca-keyboard-layout-'))
 
 try {

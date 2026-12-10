@@ -7,13 +7,18 @@ cloud projects with their own workspace configuration are separate.
 
 The one cross-target build in the repo is macOS: `pnpm build:mac` and the four
 macOS packaging workflows produce both x64 and arm64 artifacts from an arm64
-runner. Before packaging for another architecture, widen the CPU set:
+runner with full Xcode and the x64 variants installed. A Command Line Tools-only
+host refuses and names the host-only exit; see [macOS local build](macos-local-build.md).
+Before packaging for another architecture, widen the CPU set:
 
 ```sh
 pnpm install:release
 ```
 
-This runs `pnpm install --frozen-lockfile --cpu=current,x64,arm64`. It never
+This runs `pnpm install --frozen-lockfile --cpu=current,x64,arm64`. A universal local
+build also needs full Xcode, because the Command Line Tools Swift runtime has only the host
+architecture; see [macOS local build](macos-local-build.md) for the host-only exit
+(`pnpm run build:mac:single`) and the preflight that names both choices. It never
 widens the OS set: every packaging job runs on a runner whose OS matches its
 target, so cross-OS installs are never needed. The macOS workflows pass
 `--cpu=current,x64,arm64` directly; Windows and Linux packaging jobs use a plain

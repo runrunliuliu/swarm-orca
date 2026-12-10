@@ -1,10 +1,12 @@
 import { spawnSync } from 'node:child_process'
 import { chmodSync, copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { resolveSwiftProductPath } from './swiftpm-product-path.mjs'
 
 const repoRoot = path.resolve(import.meta.dirname, '../..')
 const packagePath = path.join(repoRoot, 'native', 'computer-use-macos')
-const binaryPath = path.join(packagePath, '.build', 'release', 'orca-computer-use-macos')
+const productName = 'orca-computer-use-macos'
+const binaryPath = path.join(packagePath, '.build', 'release', productName)
 const appPath = path.join(packagePath, '.build', 'release', 'Orca Computer Use.app')
 const appExecutablePath = path.join(appPath, 'Contents', 'MacOS', 'orca-computer-use-macos')
 const appIconPath = path.join(appPath, 'Contents', 'Resources', 'AppIcon.icns')
@@ -17,23 +19,47 @@ const entitlementsPath = path.join(
 const bundleId = process.env.ORCA_COMPUTER_MACOS_BUNDLE_ID ?? 'com.stablyai.orca.computer-use'
 const displayName = 'Orca Computer Use'
 const signingIdentity = resolveSigningIdentity()
-const universalTriples = ['arm64-apple-macosx', 'x86_64-apple-macosx']
+const args = process.argv.slice(2)
+const singleArch = args.includes('--single-arch') || process.env.ORCA_MAC_SINGLE_ARCH === '1'
+const hostTriple = process.arch === 'arm64' ? 'arm64-apple-macosx' : 'x86_64-apple-macosx'
+const triples = singleArch ? [hostTriple] : ['arm64-apple-macosx', 'x86_64-apple-macosx']
 
 if (process.platform !== 'darwin') {
   process.exit(0)
 }
 
-buildUniversalBinary()
+buildBinary()
 chmodSync(binaryPath, 0o755)
 createHelperApp()
 
-function buildUniversalBinary() {
-  const builtBinaries = universalTriples.map((triple) => {
-    run('swift', ['build', '-c', 'release', '--package-path', packagePath, '--triple', triple])
-    return path.join(packagePath, '.build', triple, 'release', 'orca-computer-use-macos')
+function buildBinary() {
+  const builtBinaries = triples.map((triple) => {
+    // Why a scratch path per triple: current SwiftPM puts every triple in the same
+    // out/Products/Release directory, so two triples built into one scratch overwrite
+    // each other. Separate scratches also keep the old layout working.
+    const scratchPath = path.join(packagePath, '.build', triple)
+    const buildArgs = [
+      'build',
+      '-c',
+      'release',
+      '--package-path',
+      packagePath,
+      '--triple',
+      triple,
+      '--scratch-path',
+      scratchPath
+    ]
+    run('swift', buildArgs)
+    // Why not .build/<triple>/release: SwiftPM owns that layout and changed it.
+    const showBinPath = capture('swift', [...buildArgs, '--show-bin-path'])
+    return resolveSwiftProductPath(showBinPath, productName)
   })
   mkdirSync(path.dirname(binaryPath), { recursive: true })
-  run('lipo', ['-create', ...builtBinaries, '-output', binaryPath])
+  if (builtBinaries.length === 1) {
+    copyFileSync(builtBinaries[0], binaryPath)
+  } else {
+    run('lipo', ['-create', ...builtBinaries, '-output', binaryPath])
+  }
 }
 
 function createHelperApp() {
@@ -91,6 +117,24 @@ function run(command, args) {
   if (result.status !== 0) {
     process.exit(result.status ?? 1)
   }
+}
+
+function capture(command, args) {
+  const result = spawnSync(command, args, { encoding: 'utf8' })
+  if (result.signal) {
+    process.kill(process.pid, result.signal)
+  }
+  if (result.error) {
+    console.error(result.error.message)
+    process.exit(1)
+  }
+  if (result.status !== 0) {
+    if (result.stderr) {
+      process.stderr.write(result.stderr)
+    }
+    process.exit(result.status ?? 1)
+  }
+  return result.stdout
 }
 
 function infoPlist() {
