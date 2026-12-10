@@ -127,3 +127,4 @@ export type TopLevelView =
   | 'artifacts'
   | 'mobile'
   | 'runs'
+  | 'stats'

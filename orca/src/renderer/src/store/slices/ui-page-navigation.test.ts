@@ -703,6 +703,42 @@ describe('createUISlice space navigation', () => {
     expect(store.getState().worktreeNavHistoryIndex).toBe(0)
   })
 
+  it('returns to the originating view after closing Token Stats', () => {
+    const store = createUIStore()
+
+    store.getState().openTaskPage()
+    store.getState().openStatsPage()
+
+    expect(store.getState().activeView).toBe('stats')
+    expect(store.getState().previousViewBeforeStats).toBe('tasks')
+
+    store.getState().closeStatsPage()
+
+    expect(store.getState().activeView).toBe('tasks')
+  })
+
+  it('records and rewinds Token Stats visits on close', () => {
+    const store = createUIStore()
+    store.setState({ worktreesByRepo: { 'repo-1': [makeWorktree('a')] } })
+
+    store.getState().recordWorktreeVisit('a')
+    store.getState().openStatsPage()
+    expect(store.getState().worktreeNavHistory).toEqual(['a', 'stats'])
+    expect(store.getState().worktreeNavHistoryIndex).toBe(1)
+
+    store.getState().closeStatsPage()
+    expect(store.getState().activeView).toBe('terminal')
+    expect(store.getState().worktreeNavHistoryIndex).toBe(0)
+  })
+
+  it('restores Token Stats as the active view after startup hydration', () => {
+    const store = createUIStore()
+
+    store.getState().hydratePersistedUI(makePersistedUI({ activeView: 'stats' }), 'startup')
+
+    expect(store.getState().activeView).toBe('stats')
+  })
+
   it('records Artifacts and Skills as separate back/forward entries', () => {
     const store = createUIStore()
     store.setState({ worktreesByRepo: { 'repo-1': [makeWorktree('a')] } })

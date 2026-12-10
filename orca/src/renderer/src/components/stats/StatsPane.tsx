@@ -22,7 +22,6 @@ import {
 } from '../ui/dropdown-menu'
 import { AgentIcon } from '@/lib/agent-catalog'
 import { getIntlLocale, translate } from '@/i18n/i18n'
-export { getStatsPaneSearchEntries } from './stats-search'
 
 function formatDuration(ms: number): string {
   if (ms <= 0) {
@@ -203,9 +202,9 @@ export function StatsPane(): React.JSX.Element {
           </DropdownMenu>
         </div>
 
-        {/* Why: the Stats section lives inside the scroll-tracked settings page. Keeping only the
-            active panel mounted avoids hidden tab-content layout/focus churn that produced a visible
-            vertical jitter below the usage card when switching disabled providers. */}
+        {/* Why: keeping only the active panel mounted avoids hidden tab-content layout/focus
+            churn that produced a visible vertical jitter below the usage card when switching
+            disabled providers. */}
         {usageProviderCatalogError ? (
           <p className="px-1 text-xs text-destructive">
             {translate(

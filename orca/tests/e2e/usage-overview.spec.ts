@@ -6,18 +6,17 @@ test.describe('usage overview', () => {
     await waitForSessionReady(orcaPage)
   })
 
-  test('Stats & Usage opens on the combined overview with provider controls', async ({
+  test('Token Stats opens on the combined overview with provider controls', async ({
     orcaPage
   }) => {
     await orcaPage.evaluate(() => {
       const state = window.__store!.getState()
-      state.openSettingsPage()
+      state.openStatsPage()
     })
 
     await expect
       .poll(async () => getStoreState<string>(orcaPage, 'activeView'), { timeout: 5_000 })
-      .toBe('settings')
-    await orcaPage.getByRole('button', { name: 'Stats & Usage' }).click()
+      .toBe('stats')
     await expect(orcaPage.getByRole('heading', { name: 'Usage Analytics' })).toBeVisible()
     const providerDropdown = orcaPage.getByTestId('usage-provider-select')
     await expect(providerDropdown).toHaveAttribute(
