@@ -1,3 +1,4 @@
+import { LOCAL_PEER_POLICY_ID } from './peer-local-setup'
 import { z } from 'zod'
 import { PEER_TRIAL_SCHEMA_VERSION } from './peer-trial'
 import { PeerTrialRuntimeSchema } from './peer-trial-runtime-schema'
@@ -148,10 +149,15 @@ export const PeerComposePresetSchema = z
     presetId: SafeId,
     label: z.string().min(1).max(120),
     runtime: PeerTrialRuntimeSchema,
-    peers: z.object({ max: z.number().int().min(1).max(32), suggested: z.number().int().min(1).max(32) }).strict(),
+    peers: z
+      .object({ max: z.number().int().min(1).max(32), suggested: z.number().int().min(1).max(32) })
+      .strict(),
     boardSuggested: z.boolean(),
     durationMinutes: z
-      .object({ suggested: z.number().int().min(1).max(10_080), max: z.number().int().min(1).max(10_080) })
+      .object({
+        suggested: z.number().int().min(1).max(10_080),
+        max: z.number().int().min(1).max(10_080)
+      })
       .strict(),
     limits: z
       .object({
@@ -367,11 +373,15 @@ export const PeerComposeHostPolicySchema = z
     archiveRoot: AbsolutePath,
     /** Pinned scheduler policies the bridge may start. Compose requires `inputSchema: 2`. */
     schedulerPolicies: z.array(PeerTrialRefSchema).min(1).max(16),
-    repos: z.array(PeerComposeRepoPolicySchema).min(1).max(PEER_COMPOSE_MAX_REPOS),
+    repos: z.array(PeerComposeRepoPolicySchema).max(PEER_COMPOSE_MAX_REPOS),
     presets: z.array(PeerComposePresetSchema).max(PEER_COMPOSE_MAX_PRESETS),
     approvedGrants: z.array(PeerComposeApprovedGrantSchema).max(PEER_COMPOSE_MAX_GRANTS)
   })
   .strict()
+  .refine((policy) => policy.repos.length > 0 || policy.policyId === LOCAL_PEER_POLICY_ID, {
+    path: ['repos'],
+    message: 'The deployment policy must approve at least one repository.'
+  })
 
 export type PeerComposePreset = z.infer<typeof PeerComposePresetSchema>
 export type PeerComposeRepoPolicy = z.infer<typeof PeerComposeRepoPolicySchema>
@@ -564,10 +574,7 @@ export type PeerComposeOperationState = 'pending' | 'completed' | 'failed'
  * exists — the bridge records a launch before it spawns — so "nothing started" is only ever said
  * when the host's own launch table has no row for this plan.
  */
-export type PeerComposeVerification =
-  | 'no_launch_recorded'
-  | 'launch_recorded'
-  | 'not_checked'
+export type PeerComposeVerification = 'no_launch_recorded' | 'launch_recorded' | 'not_checked'
 
 export type PeerComposeLaunchReceipt = {
   trialId: string

@@ -61,6 +61,25 @@ class RunnerEntryTest(unittest.TestCase):
             argv += ["--archive-dir", values["archive_dir"]]
         return argv
 
+    def test_the_native_transport_argv_needs_no_url_or_bearer(self):
+        args = peer_runner.parse([
+            "--launch-id", "launch-1", "--plan", str(self.plan),
+            "--state-dir", str(self.work / ".peer-trial"), "--native-control-plane"])
+        self.assertTrue(args.native_control_plane)
+        self.assertIsNone(args.control_plane_url)
+        self.assertIsNone(args.bearer_file)
+
+    def test_a_url_without_its_bearer_is_a_refused_argv(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = peer_runner.main(["--launch-id", "launch-1", "--plan", str(self.plan),
+                                     "--state-dir", str(self.work / ".peer-trial"),
+                                     "--control-plane-url", "http://127.0.0.1:9"])
+        self.assertEqual(code, 2)
+        payload = json.loads(out.getvalue().strip())
+        self.assertEqual(payload["error"], "peer_argv_invalid")
+        self.assertIn("must be supplied together", payload["diagnostic"])
+
     def test_the_frozen_argv_parses(self):
         args = peer_runner.parse(self.argv())
         self.assertEqual(args.launch_id, "launch-1")
@@ -164,6 +183,11 @@ class UsageRefusalTest(unittest.TestCase):
         payload = self.assert_argv_refusal([])
         self.assertEqual(payload["details"], {"reason": "missing_required"})
         self.assertIn("--launch-id", payload["diagnostic"])
+
+    def test_the_two_control_plane_forms_are_mutually_exclusive(self):
+        payload = self.assert_argv_refusal([*self.REQUIRED, "--native-control-plane"])
+        self.assertEqual(payload["details"], {"reason": "usage_error"})
+        self.assertIn("not allowed with argument", payload["diagnostic"])
 
     def test_an_unknown_argument_is_a_structured_refusal(self):
         payload = self.assert_argv_refusal([*self.REQUIRED, "--not-a-flag"])

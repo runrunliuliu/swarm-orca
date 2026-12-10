@@ -1,4 +1,18 @@
 {
+  "peerLocalSetup": {
+    "title": "执行主机配置",
+    "archive": "归档目录",
+    "model": "Worker 模型",
+    "peers": "最多 Peer 数",
+    "minutes": "最长分钟数",
+    "submissions": "最多提交次数",
+    "repo": "仓库",
+    "later": "创建任务时选择",
+    "commit": "批准的起步提交",
+    "save": "审阅并保存",
+    "cancel": "取消",
+    "setup": "配置本机 Peer Swarm"
+  },
   "app": {
     "recoverableError": {
       "rootTitle": "Orca 遇到渲染器错误。",

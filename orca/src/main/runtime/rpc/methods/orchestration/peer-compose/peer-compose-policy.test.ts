@@ -6,7 +6,7 @@ import {
   PeerComposeHostPolicySchema,
   peerComposeRepoScaffolds
 } from '../../../../../../shared/peer-compose'
-import { loadPeerComposeHostPolicy } from './peer-compose-policy'
+import { loadPeerComposeHostPolicy, sha256Text } from './peer-compose-policy'
 
 /**
  * The three ways a host can have no usable Peer compose policy (issue #185).
@@ -310,5 +310,71 @@ describe('Peer compose scaffold registration', () => {
     ])
     // `null` still means "nothing approved", never "use the base commit".
     expect(peerComposeRepoScaffolds({ scaffoldSha: null })).toEqual([])
+  })
+})
+
+/**
+ * A host with no deployment policy can be set up locally (the desktop's local Peer setup). The
+ * local policy id is the one exception to "repos must approve at least one": the first draft picks
+ * a repo, so Settings may save before one is chosen. Everything else still has to parse, and a
+ * deployment policy keeps its whitelist.
+ */
+describe('local Peer policy', () => {
+  const schedulerPath = '/abs/scheduler-policy.json'
+  const schedulerDocument = JSON.stringify(
+    {
+      schemaVersion: 1,
+      peerTrialScheduler: {
+        command: '/usr/bin/env',
+        args: ['python3', '-B', '/opt/swarm/current/code/peer_runner.py'],
+        inputSchema: 2
+      },
+      controlPlane: { transport: 'orca-cli' }
+    },
+    null,
+    2
+  )
+
+  function policy(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      schemaVersion: 1,
+      policyId: 'orca-local-peer',
+      archiveRoot: '/abs/archive',
+      schedulerPolicies: [{ path: schedulerPath, sha256: sha256Text(schedulerDocument) }],
+      repos: [],
+      presets: [],
+      approvedGrants: [],
+      ...overrides
+    }
+  }
+
+  it('accepts an empty repo list for the local policy id', () => {
+    const parsed = PeerComposeHostPolicySchema.safeParse(policy())
+    expect(parsed.success).toBe(true)
+  })
+
+  it('still refuses an empty repo list for a deployment policy id', () => {
+    const parsed = PeerComposeHostPolicySchema.safeParse(policy({ policyId: 'host-a' }))
+    expect(parsed.success).toBe(false)
+    if (parsed.success) {
+      return
+    }
+    expect(parsed.error.issues.map((issue) => issue.path.join('.'))).toContain('repos')
+    expect(parsed.error.issues.map((issue) => issue.message).join(' ')).toContain(
+      'approve at least one repository'
+    )
+  })
+
+  it('resolves a pinned scheduler policy that names the native transport', () => {
+    const policyText = JSON.stringify(policy())
+    const loaded = loadWith((path) =>
+      path === POLICY_PATH ? policyText : path === schedulerPath ? schedulerDocument : ''
+    )
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(loaded.scheduler.inputSchema).toBe(2)
+    expect(loaded.scheduler.policy.controlPlane).toEqual({ transport: 'orca-cli' })
   })
 })

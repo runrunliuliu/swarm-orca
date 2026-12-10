@@ -2,6 +2,7 @@ import React from 'react'
 import type { PeerComposeHook } from '@/hooks/use-peer-compose'
 import { translate } from '@/i18n/i18n'
 import { useAppStore } from '@/store'
+import { PeerLocalSetup } from '../settings/PeerLocalSetup'
 import { NewWorkspaceComposerPeerBoardGuidance } from './NewWorkspaceComposerPeerBoardGuidance'
 import { NewWorkspaceComposerPeerHostGapPanel } from './NewWorkspaceComposerPeerHostGapPanel'
 import { NewWorkspaceComposerPeerTargetFields } from './NewWorkspaceComposerPeerTargetFields'
@@ -59,10 +60,10 @@ export function NewWorkspaceComposerPeerSection({
         </span>
         <span className="text-[11.5px] text-muted-foreground" data-peer-draft-state>
           {peer.draftState === 'saved'
-            ? translate('components.new.workspace.peer.draftSaved', 'Draft saved on the host (revision {{revision}})').replace(
-                '{{revision}}',
-                String(peer.revision ?? 1)
-              )
+            ? translate(
+                'components.new.workspace.peer.draftSaved',
+                'Draft saved on the host (revision {{revision}})'
+              ).replace('{{revision}}', String(peer.revision ?? 1))
             : peer.draftState === 'dirty'
               ? translate('components.new.workspace.peer.draftDirty', 'Unsaved changes')
               : peer.draftState === 'conflict'
@@ -125,6 +126,16 @@ export function NewWorkspaceComposerPeerSection({
         </div>
       ) : null}
 
+      {(peer.options?.policy?.policyId === 'orca-local-peer' ||
+        hostGaps.some((gap) => gap.code === 'policy_unconfigured')) && (
+        <PeerLocalSetup
+          creatingTask
+          onSaved={(repoId) => {
+            if (repoId) peer.setRepoId(repoId)
+            peer.reloadProfile()
+          }}
+        />
+      )}
       {hostBlocked ? (
         <NewWorkspaceComposerPeerHostGapPanel peer={peer} loading={peer.status === 'loading'} />
       ) : (
@@ -139,7 +150,10 @@ export function NewWorkspaceComposerPeerSection({
               {translate('components.new.workspace.peer.taskText', 'Task for every Peer')}
             </span>
             <textarea
-              aria-label={translate('components.new.workspace.peer.taskText', 'Task for every Peer')}
+              aria-label={translate(
+                'components.new.workspace.peer.taskText',
+                'Task for every Peer'
+              )}
               value={peer.prompt}
               onChange={(event) => peer.setPrompt(event.target.value)}
               rows={3}
@@ -169,7 +183,10 @@ export function NewWorkspaceComposerPeerSection({
                 {translate('components.new.workspace.peer.deadline', 'Absolute deadline')}
               </span>
               <input
-                aria-label={translate('components.new.workspace.peer.deadline', 'Absolute deadline')}
+                aria-label={translate(
+                  'components.new.workspace.peer.deadline',
+                  'Absolute deadline'
+                )}
                 type="datetime-local"
                 value={peer.deadlineAt}
                 onChange={(event) => peer.setDeadlineAt(event.target.value)}
@@ -206,7 +223,10 @@ export function NewWorkspaceComposerPeerSection({
               <label className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
                 {translate('components.new.workspace.peer.minutes', 'Minutes / Worker')}
                 <input
-                  aria-label={translate('components.new.workspace.peer.minutes', 'Minutes / Worker')}
+                  aria-label={translate(
+                    'components.new.workspace.peer.minutes',
+                    'Minutes / Worker'
+                  )}
                   value={peer.durationMinutes}
                   onChange={(event) => peer.setDurationMinutes(event.target.value)}
                   className="h-6 w-12 rounded-md border border-border/60 bg-transparent px-1 text-[12px]"
@@ -215,7 +235,10 @@ export function NewWorkspaceComposerPeerSection({
               <label className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
                 {translate('components.new.workspace.peer.submissions', 'Submission limit')}
                 <input
-                  aria-label={translate('components.new.workspace.peer.submissions', 'Submission limit')}
+                  aria-label={translate(
+                    'components.new.workspace.peer.submissions',
+                    'Submission limit'
+                  )}
                   value={peer.budgetMaxSubmissions}
                   onChange={(event) => peer.setBudgetMaxSubmissions(event.target.value)}
                   className="h-6 w-12 rounded-md border border-border/60 bg-transparent px-1 text-[12px]"
@@ -250,7 +273,10 @@ export function NewWorkspaceComposerPeerSection({
           </p>
 
           {peer.blockers.length > 0 ? (
-            <ul className="list-disc space-y-0.5 rounded-md border border-border/60 px-4 py-1.5 text-[11.5px] text-muted-foreground" data-peer-blockers>
+            <ul
+              className="list-disc space-y-0.5 rounded-md border border-border/60 px-4 py-1.5 text-[11.5px] text-muted-foreground"
+              data-peer-blockers
+            >
               {peer.blockers.map((blocker) => (
                 <li key={blocker}>{blocker}</li>
               ))}
@@ -268,7 +294,10 @@ export function NewWorkspaceComposerPeerSection({
           ) : null}
 
           {peer.reviewGaps.length > 0 ? (
-            <div className="space-y-1 rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5" data-peer-review-gaps>
+            <div
+              className="space-y-1 rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5"
+              data-peer-review-gaps
+            >
               <p className="text-[12px] font-medium text-destructive">
                 {translate(
                   'components.new.workspace.peer.reviewGapsTitle',
@@ -306,7 +335,10 @@ export function NewWorkspaceComposerPeerSection({
           ) : null}
 
           {review !== null ? (
-            <div className="space-y-1.5 rounded-md border border-border/60 px-2 py-1.5" data-peer-review>
+            <div
+              className="space-y-1.5 rounded-md border border-border/60 px-2 py-1.5"
+              data-peer-review
+            >
               <p className="text-[12px] font-medium">
                 {translate('components.new.workspace.peer.reviewTitle', 'Ready to review')}
               </p>
@@ -317,7 +349,9 @@ export function NewWorkspaceComposerPeerSection({
                 <dd className="font-mono">
                   {review.scaffold.scaffoldId} · {review.scaffold.sha.slice(0, 12)}
                 </dd>
-                <dt>{translate('components.new.workspace.peer.reviewRuns', 'Runs / controllers')}</dt>
+                <dt>
+                  {translate('components.new.workspace.peer.reviewRuns', 'Runs / controllers')}
+                </dt>
                 <dd>
                   {review.population.runs} / {review.population.controllers}
                 </dd>
@@ -330,10 +364,10 @@ export function NewWorkspaceComposerPeerSection({
                 <summary className="cursor-pointer">
                   {translate('components.new.workspace.peer.technical', 'Directories and policy')}
                 </summary>
-                <p className="mt-1 break-all font-mono text-[11px]">{review.directories.trialDir}</p>
-                <p className="break-all font-mono text-[11px]">
-                  {review.directories.archiveRoot}
+                <p className="mt-1 break-all font-mono text-[11px]">
+                  {review.directories.trialDir}
                 </p>
+                <p className="break-all font-mono text-[11px]">{review.directories.archiveRoot}</p>
                 <p className="mt-1">
                   {translate('components.new.workspace.peer.policy', 'Policy')}:{' '}
                   {review.policy.policyId} · {review.preset.label}
@@ -351,8 +385,10 @@ export function NewWorkspaceComposerPeerSection({
                   disabled={peer.confirming}
                   onClick={() => void peer.launch()}
                 >
-                  {translate('components.new.workspace.peer.confirmLaunch', 'Confirm and start {{peers}} Peer(s)')
-                    .replace('{{peers}}', String(review.population.peers))}
+                  {translate(
+                    'components.new.workspace.peer.confirmLaunch',
+                    'Confirm and start {{peers}} Peer(s)'
+                  ).replace('{{peers}}', String(review.population.peers))}
                 </button>
                 <button
                   type="button"

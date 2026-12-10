@@ -5,7 +5,12 @@ import type {
 } from '../../shared/terminal-custom-themes'
 import type { GhosttyImportPreview, GlobalSettings } from '../../shared/global-settings-types'
 
+import type { PeerLocalSetupOptions, PeerLocalSetupInput } from '../../shared/peer-local-setup'
+
 export type SettingsApi = {
+  peerLocalOptions: () => Promise<PeerLocalSetupOptions>
+  peerLocalHead: (repoId: string) => Promise<string | null>
+  peerLocalSave: (input: PeerLocalSetupInput) => Promise<boolean>
   get: () => Promise<GlobalSettings>
   /** Synchronous persisted-settings read for startup decisions that can't wait for async hydration. Blocking IPC — call sparingly. */
   getSync: () => GlobalSettings | null

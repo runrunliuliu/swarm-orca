@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """The supervised Peer trial scheduler entry (`orchestration.peer.v1` starts this process).
 
-The bridge hands it exactly the frozen argument set — launch id, plan file, state directory,
-control-plane URL and bearer file path — and this module resolves the rest from the pinned plan and
-the deployment policy, never from a default:
+The bridge hands it exactly the frozen argument set — launch id, plan file, state directory, and
+one control-plane form: either a URL plus bearer file path (the pre-native argv) or the
+`--native-control-plane` flag, which names this execution host's own version-matched `orca` CLI
+and records no URL or bearer at all. This module resolves the rest from the pinned plan and the
+deployment policy, never from a default:
 
 * `runtime.cli` names the version-matched `orca` executable used for native calls;
 * the archive root comes from the versioned handoff (`--archive-root` plus `launch-manifest.v2.json`
@@ -38,7 +40,7 @@ from peer_swarm import evaluator as evaluator_module  # noqa: E402
 from peer_swarm.errors import Refusal  # noqa: E402
 from peer_swarm.native import NativeClient  # noqa: E402
 from peer_swarm.provision import GitProvisioner  # noqa: E402
-from peer_swarm.scheduler import Scheduler  # noqa: E402
+from peer_swarm.scheduler import NATIVE_CONTROL_PLANE, Scheduler  # noqa: E402
 from peer_swarm.supervisor import TerminalSupervisor  # noqa: E402
 
 USAGE_ENV = {
@@ -123,8 +125,10 @@ def parse(argv=None):
     parser.add_argument("--launch-id", required=True)
     parser.add_argument("--plan", required=True)
     parser.add_argument("--state-dir", required=True)
-    parser.add_argument("--control-plane-url", required=True)
-    parser.add_argument("--bearer-file", required=True)
+    transport = parser.add_mutually_exclusive_group(required=True)
+    transport.add_argument("--control-plane-url")
+    transport.add_argument("--native-control-plane", action="store_true")
+    parser.add_argument("--bearer-file")
     # `--archive-root` is the versioned handoff (#168); `--archive-dir` is the older spelling the
     # frozen argv never carried. Both are read, and a disagreement is a refusal.
     parser.add_argument("--archive-root", default=None)
@@ -134,7 +138,10 @@ def parse(argv=None):
     # The first launch into a fresh working directory has to wait for Orca to index the worktrees
     # this process creates with `git worktree add`; measured 40-200 s on a real host (issue #173).
     parser.add_argument("--worktree-ready-timeout", type=float, default=300.0)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if bool(args.control_plane_url) != bool(args.bearer_file):
+        parser.error("--control-plane-url and --bearer-file must be supplied together")
+    return args
 
 
 def usage_config():
@@ -313,7 +320,9 @@ def main(argv=None):
             ready_timeout=args.worktree_ready_timeout)
         scheduler = Scheduler(
             plan_path=args.plan, state_dir=state_dir, launch_id=args.launch_id,
-            control_plane_url=args.control_plane_url, bearer_file=args.bearer_file,
+            control_plane_url=(NATIVE_CONTROL_PLANE if args.native_control_plane
+                               else args.control_plane_url),
+            bearer_file=args.bearer_file,
             archive_dir=root, archive_handoff=handoff, native=native,
             supervisor=TerminalSupervisor(native, state_dir=state_dir),
             provisioner=provisioner,

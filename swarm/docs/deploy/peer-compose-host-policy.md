@@ -286,6 +286,15 @@ python3 -B deploy/peer_compose_policy_init.py \
 2. **定下这台主机批准什么**：哪些 repo 允许跑（`repoId`）、每个 repo 用哪个清洗后的 commit 起步、
    scheduler 策略是哪份文件、预设的 runtime pin 与各项上限、哪些任务授权已经铸好。这一步是本页
    唯一"不可自动化"的部分，也是 §3.1 那张表。
+
+> **本机单人主机**：桌面端 Settings → Peer Swarm 的“配置本机 Peer Swarm”按同一 schema 生成
+> `policyId: orca-local-peer` 的默认路径文件：`archiveRoot`、一份声明
+> `controlPlane: {"transport": "orca-cli"}` 且 `inputSchema: 2` 的 scheduler pin、一个 `local`
+> 预设，以及可选的 `repos[]`（`repoId` + 可达的 `scaffoldSha`，路径留给主机推导）。它是第 2 步
+> 人工选择在桌面端的等价入口，不是自动批准：`repos` 可以为空（随后在新任务里选 repo），
+> `approvedGrants` 仍为空，任务授权仍按第 4/7 步由授权方登记。设置了
+> `PEER_COMPOSE_HOST_POLICY` 或选中远程执行主机时，这个表单不出现，仍按部署流程处理。
+
 3. **确认主机侧的既有事实**：`archiveRoot` 存在、可写、位于持久存储上，且**不在**任何
    `workspaceRoot` 之内或之上；允许的 repo 已在这台主机注册（或用 `--pin-paths` 显式写出路径）；
    `git cat-file` 能看到候选 commit。

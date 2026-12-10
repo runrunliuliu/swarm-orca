@@ -45,11 +45,11 @@ function statLine(pid: number, state: string, processGroup: number, startTicks: 
   return `${pid} (node worker) ${[...tail, ...middle, startTicks, '0', '0'].join(' ')}\n`
 }
 
-const POLICY: PeerTrialSchedulerPolicy = {
+const POLICY = {
   schemaVersion: 1,
   peerTrialScheduler: { command: process.execPath, args: ['--mode', 'trial'] },
   controlPlane: { url: 'http://127.0.0.1:9', bearerFile: '/run/peer/bearer' }
-}
+} satisfies PeerTrialSchedulerPolicy
 
 describe('scheduler process identity', () => {
   it('reads the state, process group and start time from /proc/<pid>/stat', () => {
@@ -218,6 +218,31 @@ describe('supervised scheduler launch', () => {
     expect(readFileSync(planPath, 'utf8')).toContain('trial-alpha')
     expect(statSync(stateDir).isDirectory()).toBe(true)
     expect(readPeerTrialJournalPath(stateDir)).toContain('journal.v1.jsonl')
+  })
+
+  it('spawns the native transport when the policy names it instead of a URL', () => {
+    const root = tempDir()
+    const stateDir = ensurePeerTrialStateDir(root)
+    const planPath = writePeerTrialPlanFile(stateDir, peerPlanFixture())
+    const fake = fakeSupervisor()
+    const start = launchPeerScheduler({
+      launchId: 'peertrial_abc123',
+      workingDir: root,
+      planPath,
+      planSha256: 'f'.repeat(64),
+      archiveRoot: join(root, 'archive'),
+      policy: {
+        schemaVersion: 1,
+        peerTrialScheduler: { command: process.execPath, args: ['--mode', 'trial'] },
+        controlPlane: { transport: 'orca-cli' }
+      },
+      seams: fake.seams
+    })
+    // The Runner's native calls already go through `plan.runtime.cli`; the flag says so, and no
+    // URL/bearer pair may travel with it (the two forms are mutually exclusive in the Runner).
+    expect(start.schedulerArgv).toContain('--native-control-plane')
+    expect(start.schedulerArgv).not.toContain('--control-plane-url')
+    expect(start.schedulerArgv).not.toContain('--bearer-file')
   })
 
   it('sends both scheduler streams to the trial log instead of discarding stdout', () => {

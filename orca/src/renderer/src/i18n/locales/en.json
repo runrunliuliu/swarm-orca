@@ -1,4 +1,18 @@
 {
+  "peerLocalSetup": {
+    "title": "Execution host configuration",
+    "archive": "Archive directory",
+    "model": "Worker model",
+    "peers": "Max peers",
+    "minutes": "Max minutes",
+    "submissions": "Max submissions",
+    "repo": "Repository",
+    "later": "Choose when creating a task",
+    "commit": "Approve starting commit",
+    "save": "Review and save",
+    "cancel": "Cancel",
+    "setup": "Configure local Peer Swarm"
+  },
   "sidebar": {
     "revealFiltered": {
       "title": "Reveal hidden workspace?",

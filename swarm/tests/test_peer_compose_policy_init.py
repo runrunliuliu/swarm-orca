@@ -483,6 +483,19 @@ class CheckTest(Fixture):
         self.assertIn("preset_unknown", out)
         self.assertIn("grant_missing", out)
 
+    def test_a_local_policy_may_start_with_no_approved_repo(self):
+        # The desktop's local setup creates a policy before a repo is chosen for the first draft.
+        # That is only legal for the local policy id; a deployment policy still needs its whitelist.
+        document = self.policy(policyId="orca-local-peer", repos=[], approvedGrants=[])
+        code, out, err = self.check(document)
+        self.assertEqual(code, 0, out + err)
+
+    def test_an_empty_repo_list_is_still_refused_for_a_deployment_policy(self):
+        document = self.policy(repos=[])
+        code, out, err = self.check(document)
+        self.assertEqual(code, tool.EXIT_STRUCTURE, out + err)
+        self.assertIn("must approve at least one repo", out)
+
     def test_check_is_read_only(self):
         path = self.write_policy(self.policy())
         before = path.read_bytes()

@@ -6,7 +6,13 @@ import type {
 } from '../../shared/terminal-custom-themes'
 import type { PreloadApi } from '../api-types'
 
+import type { PeerLocalSetupInput } from '../../shared/peer-local-setup'
+
 export const settingsApi = {
+  peerLocalOptions: () => ipcRenderer.invoke('settings:peer-local-options'),
+  peerLocalHead: (repoId: string) => ipcRenderer.invoke('settings:peer-local-head', repoId),
+  peerLocalSave: (input: PeerLocalSetupInput) =>
+    ipcRenderer.invoke('settings:peer-local-save', input),
   get: () => ipcRenderer.invoke('settings:get'),
 
   // Why: blocking read for the few startup decisions (terminal side-effect authority) that can't wait for async hydration. Call sparingly.

@@ -1,5 +1,6 @@
 import type React from 'react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { PeerLocalSetup } from './PeerLocalSetup'
 import { ChevronDown } from 'lucide-react'
 import { Button } from '../ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible'
@@ -208,10 +209,7 @@ export function PeerSwarmSetting({
         data-peer-host-policy
       >
         <p className="text-xs font-medium">
-          {translate(
-            'components.settings.peerLaunchProfile.hostTitle',
-            'Execution host configuration (read-only)'
-          )}
+          {translate('peerLocalSetup.title', 'Execution host configuration')}
         </p>
         {host?.policy ? (
           <>
@@ -232,12 +230,18 @@ export function PeerSwarmSetting({
               )}
           </p>
         )}
-        <p className="text-[11px] text-muted-foreground">
-          {translate(
-            'components.settings.peerLaunchProfile.hostHint',
-            'Deployment owns this file; it is shown here so a blocked task can name what is missing. A task cannot supply it.'
-          )}
-        </p>
+        {target.kind === 'local' &&
+        (host?.policy?.policyId === 'orca-local-peer' ||
+          host?.gaps.some((gap) => gap.code === 'policy_unconfigured')) ? (
+          <PeerLocalSetup onSaved={() => void checkHost()} />
+        ) : (
+          <p className="text-[11px] text-muted-foreground">
+            {translate(
+              'components.settings.peerLaunchProfile.hostHint',
+              'Deployment owns this file; it is shown here so a blocked task can name what is missing. A task cannot supply it.'
+            )}
+          </p>
+        )}
         <Button type="button" size="sm" variant="outline" onClick={() => void checkHost()}>
           {translate('components.settings.peerLaunchProfile.hostRecheck', 'Check again')}
         </Button>

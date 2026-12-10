@@ -142,10 +142,9 @@ export function launchPeerScheduler(options: {
     options.planPath,
     '--state-dir',
     stateDir,
-    '--control-plane-url',
-    controlPlane.url,
-    '--bearer-file',
-    controlPlane.bearerFile
+    ...('transport' in controlPlane
+      ? ['--native-control-plane']
+      : ['--control-plane-url', controlPlane.url, '--bearer-file', controlPlane.bearerFile])
   ]
   // Why the handoff is additive rather than a rewrite of the frozen argv: a scheduler that speaks
   // inputSchema 1 keeps exactly the argv it always had, while inputSchema 2 adds the approved

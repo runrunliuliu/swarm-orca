@@ -38,8 +38,15 @@ The frozen bridge argv is exactly:
 
 ```text
 <scheduler command> ...args --launch-id <id> --plan <plan.v1.json> \
-  --state-dir <workingDir>/.peer-trial --control-plane-url <url> --bearer-file <path>
+  --state-dir <workingDir>/.peer-trial \
+  [--control-plane-url <url> --bearer-file <path> | --native-control-plane]
 ```
+
+The two control-plane forms are mutually exclusive, and a URL without its bearer (or the reverse)
+is a refused argv. `--native-control-plane` says the Runner's native calls go through this
+execution host's own version-matched `orca` CLI, which is already what `plan.runtime.cli` names; it
+records `{"transport": "orca-cli"}` in the journal and summary instead of inventing a URL. The
+URL/bearer form is unchanged for deployments whose pinned scheduler policy still supplies one.
 
 Two inputs are **not** in that argv, and this implementation does not guess them:
 
@@ -64,9 +71,10 @@ old argv and the old environment fallback, and the task-level compose entry refu
 (`scheduler_handoff_unsupported`) instead of launching through it. The M0 record is
 [`peer-task-launch/m0-contracts.md`](../design/peer-task-launch/m0-contracts.md) §6; the tests are
 `orca/src/main/runtime/rpc/methods/orchestration/peer/peer-supervisor-handoff.test.ts` and
-`tests/core/test_peer_runner_archive_handoff.py`. The control-plane URL/bearer are validated (owned, `0600`, non-empty) and only a
+`tests/core/test_peer_runner_archive_handoff.py`. When the URL/bearer form is used they are validated (owned, `0600`, non-empty) and only a
 fingerprint is recorded: this implementation's native transport is the version-matched `orca` CLI on
-the execution host, not a direct bearer-authenticated HTTP transport.
+the execution host, not a direct bearer-authenticated HTTP transport. `--native-control-plane`
+states that transport directly, so a policy can omit a URL and bearer file it never used.
 
 The scheduler has one timing input of its own: `--worktree-ready-timeout` (default 300 s) bounds how
 long provisioning waits for Orca to index the worktrees it just created. The provisioning step is

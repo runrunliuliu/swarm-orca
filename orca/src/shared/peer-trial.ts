@@ -391,5 +391,5 @@ export type PeerTrialSchedulerPolicy = {
     /** `2` opts into the versioned archive handoff (`--archive-root` + launch manifest, #168). */
     inputSchema?: 1 | 2
   }
-  controlPlane: { url: string; bearerFile: string }
+  controlPlane: { url: string; bearerFile: string } | { transport: 'orca-cli' }
 }

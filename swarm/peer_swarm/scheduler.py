@@ -57,6 +57,10 @@ GAP_EVENTS = {
 }
 
 DEFAULT_POLL_SECONDS = 5.0
+# The sentinel `--native-control-plane` resolves to: the Runner talks to this execution host's own
+# version-matched `orca` CLI, so there is no control-plane URL or bearer file to record. It is a
+# private sentinel, not an address, and the journal/summary keep the transport name instead.
+NATIVE_CONTROL_PLANE = "orca://local"
 # Where the archive step's frozen capture lives, relative to the trial state directory. It is a
 # durable artifact, not scratch: a retry verifies and reuses it rather than re-reading the capture.
 FREEZE_DIR = "freeze.v1"
@@ -241,6 +245,8 @@ class Scheduler:
                 continue
 
     def _control_plane(self):
+        if self._native_control_plane():
+            return {"transport": "orca-cli"}
         if not isinstance(self.control_plane_url, str) or "://" not in self.control_plane_url:
             refuse("peer_control_plane_invalid", reason="absolute_url_required")
         # Only a fingerprint is recorded. The Runner's native calls are the version-matched CLI on
@@ -1141,8 +1147,7 @@ class Scheduler:
             started_at=(records[0].get("observedAt") if records else None),
             finished_at=self._clock().isoformat(), working_dir=self.working_dir,
             archive_dir=self.archive_dir,
-            control_plane={"url": self.control_plane_url,
-                           "bearerSha256": self._control_fingerprint(records)},
+            control_plane=self._recorded_control_plane(records),
             members=rows,
             reservations={"peakWorkers": peak, "peakControllers": peak_controllers,
                           "workerSlotsUsed": book.worker_slots_used(),
@@ -1201,6 +1206,21 @@ class Scheduler:
                              "slotId": details.get("slotId"),
                              "detail": details.get("code") or details.get("reason")})
         return gaps
+
+    def _native_control_plane(self):
+        """Whether the frozen argv named this host's own CLI instead of a URL and bearer file."""
+        return self.control_plane_url == NATIVE_CONTROL_PLANE and self.bearer_file is None
+
+    def _recorded_control_plane(self, records):
+        """What the summary says about the transport: a name for native, URL plus fingerprint else.
+
+        The sentinel is not an address, so writing it as `url` would describe a control plane a
+        reader cannot reach; the journal already carries `{"transport": "orca-cli"}`.
+        """
+        if self._native_control_plane():
+            return {"transport": "orca-cli"}
+        return {"url": self.control_plane_url,
+                "bearerSha256": self._control_fingerprint(records)}
 
     def _control_fingerprint(self, records):
         for record in records:

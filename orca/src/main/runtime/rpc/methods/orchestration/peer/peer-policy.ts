@@ -38,7 +38,10 @@ export const PeerSchedulerPolicyFileSchema = z
       .strict(),
     // The scheduler reads its bearer from this file itself; the path is not a secret, and the
     // token never travels through the bridge, the request or a response.
-    controlPlane: z.object({ url: z.url(), bearerFile: AbsolutePath }).strict()
+    controlPlane: z.union([
+      z.object({ url: z.url(), bearerFile: AbsolutePath }).strict(),
+      z.object({ transport: z.literal('orca-cli') }).strict()
+    ])
   })
   .strict()
 

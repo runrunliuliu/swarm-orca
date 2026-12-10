@@ -19,6 +19,7 @@ from unittest import mock
 
 from peer_swarm import archive as archive_module
 from peer_swarm import plan as plan_module
+from peer_swarm import scheduler as scheduler_module
 from peer_swarm import summary as summary_module
 from peer_swarm.errors import Refusal
 from peer_swarm.journal import (RESERVATION_REQUESTED, open_journal)
@@ -294,11 +295,13 @@ class SchedulerTest(unittest.TestCase):
         return clock
 
     def scheduler(self, document, farm, *, native=None, plan_name="plan.json", clock=None,
-                  evaluator=None, diff_stat=None):
+                  evaluator=None, diff_stat=None, native_control_plane=False):
         plan_path = self.write_plan(document=document, plan_name=plan_name)
         return Scheduler(
             plan_path=plan_path, state_dir=self.state, launch_id="launch-1",
-            control_plane_url="http://127.0.0.1:9", bearer_file=str(self.bearer),
+            control_plane_url=(scheduler_module.NATIVE_CONTROL_PLANE if native_control_plane
+                               else "http://127.0.0.1:9"),
+            bearer_file=None if native_control_plane else str(self.bearer),
             archive_dir=self.archive, native=native or FakeNative(), supervisor=farm,
             provisioner=FakeProvisioner(self.work), poll_seconds=0,
             sleep=lambda _seconds: None, clock=clock, evaluator=evaluator,
@@ -433,6 +436,24 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(summary["termination"], {
             "reason": "mixed",
             "slots": {"slot-00": "completed", "slot-01": "cutoff"}})
+
+    def test_a_native_control_plane_records_the_transport_not_an_invented_url(self):
+        # `--native-control-plane` means the Runner's native calls are this host's own `orca` CLI;
+        # there is no URL to record, so both the journal and the summary name the transport. Writing
+        # the private sentinel as a URL would describe a control plane a reader cannot reach.
+        farm = Farm(finish_after=1)
+        document = plan_document(self.work, 1)
+        result = self.scheduler(document, farm, native_control_plane=True).run()
+        self.assertEqual(result["state"], "archived")
+        records = [json.loads(line) for line in
+                   (self.state / "journal.v1.jsonl").read_text(encoding="utf-8").splitlines()
+                   if line.strip()]
+        prepared = next(record for record in records
+                        if record.get("event") == "trial_prepared")
+        self.assertEqual(prepared["details"]["controlPlane"], {"transport": "orca-cli"})
+        summary = json.loads((self.state / "captures" / "trial-summary.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(summary["controlPlane"], {"transport": "orca-cli"})
 
     def test_an_unknown_controller_start_keeps_the_slot_and_capacity(self):
         farm = Farm(finish_after=1)

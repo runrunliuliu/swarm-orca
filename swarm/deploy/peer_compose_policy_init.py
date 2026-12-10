@@ -879,7 +879,7 @@ def validate_policy(document: object, *, workspace_dir: str | None = None,
         report.problem(STRUCTURE, "repos", "must be an array",
                        "write a JSON array of approved repos")
     elif isinstance(repos, list):
-        if not repos:
+        if not repos and document.get("policyId") != "orca-local-peer":
             report.problem(STRUCTURE, "repos", "must approve at least one repo",
                            "pass --repo; presence in repos[] is the whitelist")
         elif len(repos) > MAX_REPOS:
