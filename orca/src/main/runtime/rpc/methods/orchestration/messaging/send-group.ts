@@ -11,7 +11,8 @@ import {
 import { legacyWorkerDeliveryContract } from '../routing'
 import { exposeMessages } from './mailbox-message-receipt'
 import { recordReceiptBeforeNudge } from './mutation-replay-nudge'
-import type { BareRecipientResolution, SendRecipientWarning } from './recipient-routing'
+import type { BareRecipientResolution } from './recipient-routing'
+import type { SendReceipt, SendRecipientWarning } from './send-receipt-delivery'
 import type { SendParams } from '../schemas'
 import type { OrchestrationCallerIdentity } from '../../../../orchestration/orchestration-caller-identity'
 import type { z } from 'zod'
@@ -19,7 +20,6 @@ import type { OrchestrationCompatibilityEvidence } from '../../../../../../share
 import { assertStrictRecipient } from '../../../strict-coordinator-authority'
 
 type SendParamsInput = z.infer<typeof SendParams>
-type SendReceipt = <T extends object>(receipt: T) => T & { warnings?: SendRecipientWarning[] }
 
 type GroupAgentSnapshot = OrchestrationAddressableAgent & { tabId?: string; leafId?: string }
 

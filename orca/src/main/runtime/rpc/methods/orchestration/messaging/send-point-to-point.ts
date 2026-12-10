@@ -7,7 +7,7 @@ import type { SendParams } from '../schemas'
 import { legacyWorkerDeliveryContract } from '../routing'
 import { exposeMessage } from './mailbox-message-receipt'
 import { recordReceiptForPostCommitNudge } from './mutation-replay-nudge'
-import type { SendRecipientWarning } from './recipient-routing'
+import type { SendReceipt } from './send-receipt-delivery'
 import {
   workerReportRefusal,
   type WorkerReportRefusal
@@ -15,7 +15,6 @@ import {
 import type { z } from 'zod'
 
 type SendParamsInput = z.infer<typeof SendParams>
-type SendReceipt = <T extends object>(receipt: T) => T & { warnings?: SendRecipientWarning[] }
 
 export function sendPointToPointMessage(args: {
   params: SendParamsInput

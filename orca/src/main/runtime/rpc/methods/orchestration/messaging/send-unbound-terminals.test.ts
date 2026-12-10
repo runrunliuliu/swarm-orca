@@ -18,14 +18,42 @@ describe('orchestration.send between terminals in no Run', () => {
       'orchestration.send',
       { from: 'term_a', to: 'term_b', subject: 'hello from no Run' },
       ctx
-    )) as { message: { id: string; run_id: string; to_handle: string } }
+    )) as {
+      message: { id: string; run_id: string; to_handle: string; delivered_at: string | null }
+      delivery?: string
+      nextSteps?: string[]
+      warnings?: { code: string; recipient: string; message: string }[]
+    }
 
     expect(result.message).toMatchObject({ run_id: 'run_unbound', to_handle: 'term_b' })
+    // Why (#235): a bare terminal has no pointer channel, so the receipt must not let
+    // `accepted` read as "delivered" — nothing nudges the pane and delivered_at stays NULL even
+    // after the recipient consumes the row.
+    expect(result.message.delivered_at).toBeNull()
+    expect(result.delivery).toBe('enqueue_only')
+    expect(result.nextSteps).toEqual([
+      expect.stringContaining('orca orchestration check --terminal term_b'),
+      expect.stringContaining('resend to `run:<id>`')
+    ])
+    expect(result.warnings).toEqual([
+      expect.objectContaining({
+        code: 'legacy_terminal_recipient',
+        recipient: 'term_b',
+        message: expect.stringContaining('Nothing nudges that pane')
+      })
+    ])
+    expect(result.warnings?.[0]?.message).toContain('`check --peek` returns unread mail only')
+    expect(result.warnings?.[0]?.message).toContain('`check --all`')
     expect(db.getRun('run_unbound')).toMatchObject({ legacy: 0 })
     expect(db.getUnreadMessages('term_b').map((row) => row.id)).toEqual([result.message.id])
     const checked = (await h.call('orchestration.check', { terminal: 'term_b' }, ctx)) as {
       messages: { id: string }[]
     }
     expect(checked.messages.map((row) => row.id)).toEqual([result.message.id])
+    // Consuming the mail sets read, not delivered: the pointer channel never ran.
+    expect(db.getMessageById(result.message.id)).toMatchObject({
+      read: 1,
+      delivered_at: null
+    })
   })
 })

@@ -3,6 +3,11 @@ import { OrchestrationError } from '../../../../orchestration/orchestration-erro
 import type { DispatchContextRow, DispatchStatus } from '../../../../orchestration/types'
 import type { OrcaRuntimeService } from '../../../../orca-runtime'
 import { resolveOrchestrationParty } from '../../../../orchestration/orchestration-party'
+import {
+  enqueueOnlyReceipt,
+  type SendReceiptDelivery,
+  type SendRecipientWarning
+} from './send-receipt-delivery'
 import { isEquivalentPaneKey } from '../../../../orchestration/db/pane-key-match'
 import { CURRENT_CONTRACT_VERSION } from '../../../../orchestration/db/contract-constants'
 import { readAgentSessionRecordStore } from '../../../../orchestration/structured-session-lineage'
@@ -134,23 +139,14 @@ export function resolveReplyRecipient(params: {
   return recipient.ok ? { to: recipient.to, runId: recipient.runId ?? originalRunId } : unchanged
 }
 
-export type SendRecipientWarning = {
-  code:
-    | 'legacy_terminal_recipient'
-    | 'recipient_run_bound_redirect'
-    | 'recipient_unreachable'
-    | 'recipient_ambiguous'
-    | 'recipient_run_mismatch'
-  recipient: string
-  message: string
-}
-
 export type BareRecipientResolution =
   | {
       ok: true
       to: string
       runId: string | undefined
       warning?: SendRecipientWarning
+      delivery?: SendReceiptDelivery
+      nextSteps?: string[]
     }
   | {
       ok: false
@@ -233,11 +229,7 @@ export function resolveBareOrchestrationRecipient(params: {
       ok: true,
       to: handle,
       runId: params.senderRunId,
-      warning: {
-        code: 'legacy_terminal_recipient',
-        recipient: handle,
-        message: `${handle} is a live terminal-only mailbox. Delivery is not durable after that terminal closes; prefer run:<id> or dispatch:<id>.`
-      }
+      ...enqueueOnlyReceipt(handle)
     }
   }
 
