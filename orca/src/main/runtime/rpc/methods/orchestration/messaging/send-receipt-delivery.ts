@@ -42,8 +42,14 @@ export function enqueueOnlyReceipt(handle: string): {
   return {
     delivery: 'enqueue_only',
     nextSteps: [
-      `Recipient side: run \`orca orchestration check --terminal ${handle}\` (or plain \`check\` in that pane) to read the queued mail.`,
-      'Sender side: for a nudged delivery, bind that pane to a Run (`orca orchestration run-create`, or `orca orchestration run-use --id <run_id>`) and resend to `run:<id>`.'
+      // Why "plain shell": inside an injected agent session `--terminal` is a caller identity, so
+      // naming another handle is refused (`consumer_fenced`) before the RPC is sent.
+      `Recipient side: run \`orca orchestration check\` in the ${handle} pane (or, from a plain shell, \`orca orchestration check --terminal ${handle}\`) to read the queued mail.`,
+      // Why not "run run-create": both commands bind the *invoking* terminal, so a sender running
+      // them from its own pane would bind the wrong one, and run-create needs an objective.
+      'Sender side: for a nudged delivery, bind that pane to a Run from its own pane ' +
+        '(`orca orchestration run-create --objective "<objective>"`, or `orca orchestration run-use --id <run_id>`) ' +
+        'and resend to `run:<id>`.'
     ],
     warning: {
       code: 'legacy_terminal_recipient',
@@ -52,7 +58,8 @@ export function enqueueOnlyReceipt(handle: string): {
         `${handle} is a live terminal-only mailbox. Nothing nudges that pane: the message waits ` +
         `in its mailbox until ${handle} runs \`orca orchestration check\` itself. ` +
         '`check --peek` returns unread mail only, so use `check --all` to replay a message that ' +
-        'was already read. Delivery is not durable after that terminal closes; prefer run:<id> or dispatch:<id>.'
+        // Why the bound: `--all` reads the 100 most recent rows, so it is not full history.
+        'was already read (the 100 most recent). Delivery is not durable after that terminal closes; prefer run:<id> or dispatch:<id>.'
     }
   }
 }

@@ -39,6 +39,9 @@ type OrchestrationSendResult =
   | {
       messages: { id: string }[]
       recipients: number
+      // A fan-out states these only when every recipient was enqueue-only (#235).
+      delivery?: 'enqueue_only'
+      nextSteps?: string[]
       warnings?: SendRecipientWarning[]
     }
   | {

@@ -82,6 +82,8 @@ describe('orchestration.send group addresses', () => {
   type GroupReceipt = {
     messages: { to_handle: string; run_id: string; thread_id: string }[]
     recipients: number
+    delivery?: string
+    nextSteps?: string[]
     warnings?: { code: string; recipient: string }[]
   }
 
@@ -381,6 +383,31 @@ describe('orchestration.send group addresses', () => {
 
     expect(result.recipients).toBe(1)
     expect(result.messages[0].to_handle).toBe('term_b')
+    // Why (#235): a fan-out to bare terminals is enqueue-only too, so the same ambiguity cannot
+    // survive by going through a group address instead of a single `--to`.
+    expect(result.delivery).toBe('enqueue_only')
+    expect(result.nextSteps?.some((step) => step.includes('--terminal term_b'))).toBe(true)
+  })
+
+  it('does not claim a whole fan-out is enqueue-only when a recipient has a nudged mailbox', async () => {
+    setupWithTerminals([
+      makeSummary('term_a', { worktreeId: 'wt_1' }),
+      makeSummary('term_b', { worktreeId: 'wt_1' }),
+      makeSummary('term_d', { worktreeId: 'wt_1' })
+    ])
+    dispatchWorker('term_d')
+
+    const result = (await call('orchestration.send', {
+      from: 'term_a',
+      to: '@worktree:wt_1',
+      subject: 'mixed msg'
+    })) as GroupReceipt
+
+    expect(result.recipients).toBe(2)
+    // The step still names the bare recipient; the receipt-level claim is withheld because
+    // term_d's mail is nudged.
+    expect(result.delivery).toBeUndefined()
+    expect(result.nextSteps?.some((step) => step.includes('--terminal term_b'))).toBe(true)
   })
 
   it('shares thread_id across fan-out messages', async () => {
