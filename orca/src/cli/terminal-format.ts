@@ -206,7 +206,7 @@ function unsettledQueueNote(prompt: NonNullable<RuntimeTerminalSend['prompt']>):
   const others = queued - 1
   return ` This pane also holds ${others} other unsettled prompt receipt${
     others === 1 ? '' : 's'
-  }, and the oldest of them claims the next turn start, so a later --wait-submit here can report an unobserved turn too; replay each stalled receipt with its own --retry-request, or hand off on a fresh pane.`
+  }, and the oldest of them claims the next turn start, so a later --wait-submit here can report an unobserved turn too; replay each stalled receipt with its own --retry-request, oldest first, or hand off on a fresh pane.`
 }
 
 function promptObservationWarning(

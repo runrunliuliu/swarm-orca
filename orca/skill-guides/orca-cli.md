@@ -55,7 +55,7 @@ ORCA terminal send --terminal <handle> --text "<task brief>" --enter --wait-subm
 
 Send only when the wait result reports `satisfied: true`. A timed-out `terminal wait` still prints a normal result, so read `wait.satisfied`, not the fact that something printed. On `satisfied: false`, re-run the wait once with a larger `--timeout-ms`. If it is still unsatisfied, report the handoff as not started and do not send. A prompt typed into a TUI that is still starting is lost.
 
-A receipt that stops at `input_accepted` means submission was not observed: reissue the exact command with the reported `--retry-request <id> --wait-submit <seconds>` instead of resending the text. When the receipt's `provider` is `unsupported`, this host cannot observe submission at all — confirm delivery with `terminal read` and `terminal wait --for tui-idle` before reporting the handoff.
+A receipt that stops at `input_accepted` means submission was not observed: reissue the exact command with the reported `--retry-request <id> --wait-submit <seconds>` instead of resending the text. When the receipt's `provider` is `unsupported`, this host cannot observe submission at all — read the pane with `terminal read` before reporting the handoff. An idle pane proves nothing: `terminal wait --for tui-idle` is satisfied both by a finished turn and by a prompt the TUI never accepted, so treat it as a retry gate, not as delivery proof.
 
 For a newly launched **Trae** with no task yet submitted, use its separate startup gate:
 

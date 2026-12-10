@@ -83,7 +83,10 @@ export class OrcaRuntimeWithAgentPromptRequestCorrelation extends OrcaRuntimeWit
         timeoutMs
       })
       this.forgetAgentPromptRequest(binding.ptyId, binding.generation, prompt.requestId)
-      return { ...prompt, stages: ['input_accepted', 'turn_started'], observation: 'supported' }
+      // Why: a settled replay must not keep the queue depth its stalled receipt reported (#236).
+      const settled = { ...prompt }
+      delete settled.unsettledPromptReceipts
+      return { ...settled, stages: ['input_accepted', 'turn_started'], observation: 'supported' }
     } catch (error) {
       if (error instanceof Error && error.message === 'agent_prompt_stalled') {
         // Why: a stalled receipt keeps its registration so a --retry-request replay can still
