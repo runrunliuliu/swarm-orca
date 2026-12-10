@@ -46,6 +46,13 @@ export class AgentPromptRequestCorrelation {
     this.requestsByPty.set(ptyId, requests)
   }
 
+  /** Unsettled receipts on this pane; the oldest one claims the next observed turn start. */
+  unsettledCount(ptyId: string, generation: number): number {
+    return (this.requestsByPty.get(ptyId) ?? []).filter(
+      (candidate) => candidate.generation === generation
+    ).length
+  }
+
   forget(ptyId: string, generation: number, requestId: string): void {
     const requests = this.requestsByPty.get(ptyId)
     const index = requests?.findIndex(

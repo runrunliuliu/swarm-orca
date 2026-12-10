@@ -58,9 +58,10 @@ describe('agent prompt receipt correlation', () => {
     )
 
     const writesAfterSubmission = writes.length
-    await expect(
-      runtime.observeTerminalAgentPrompt(handle, second.prompt!, 0)
-    ).resolves.toMatchObject({ stages: ['input_accepted', 'turn_started'] })
+    const settledSecond = await runtime.observeTerminalAgentPrompt(handle, second.prompt!, 0)
+    expect(settledSecond).toMatchObject({ stages: ['input_accepted', 'turn_started'] })
+    // Why (#236): the stalled receipt carried its queue depth; a settled replay must not keep it.
+    expect(settledSecond.unsettledPromptReceipts).toBeUndefined()
     await expect(
       runtime.observeTerminalAgentPrompt(handle, first.prompt!, 0)
     ).resolves.toMatchObject({ stages: ['input_accepted', 'turn_started'] })

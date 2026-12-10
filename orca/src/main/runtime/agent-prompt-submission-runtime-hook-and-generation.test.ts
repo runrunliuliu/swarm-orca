@@ -223,6 +223,38 @@ describe('agent prompt submission runtime hook and generation cases', () => {
     })
   })
 
+  // Why (#236): a stalled receipt keeps its queue slot and the oldest slot claims the next turn
+  // start, so a later send on the same pane can silently lose its own turn start to it. The
+  // receipt has to report the queue instead of reading as a plain "not observed".
+  it('reports how many unsettled receipts the pane holds when a prompt stalls', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000)
+    const { runtime, handle } = await createHookOnlyPromptRuntime(
+      { state: 'working', stateStartedAt: 1_000 },
+      'antigravity'
+    )
+
+    const firstPromise = runtime.sendTerminalAgentPrompt(handle, 'first', {
+      inputKind: 'driving',
+      acceptQueued: true,
+      requestId: 'stalled-first',
+      observationTimeoutMs: 0
+    })
+    await vi.runAllTimersAsync()
+    const first = await firstPromise
+    expect(first.prompt).toMatchObject({ stages: ['input_accepted'], unsettledPromptReceipts: 1 })
+
+    const secondPromise = runtime.sendTerminalAgentPrompt(handle, 'second', {
+      inputKind: 'driving',
+      acceptQueued: true,
+      requestId: 'stalled-second',
+      observationTimeoutMs: 0
+    })
+    await vi.runAllTimersAsync()
+    const second = await secondPromise
+    expect(second.prompt).toMatchObject({ stages: ['input_accepted'], unsettledPromptReceipts: 2 })
+  })
+
   it('does not write Enter after the PTY generation changes during settlement', async () => {
     vi.useFakeTimers()
     const { runtime, handle, writes } = await createPromptRuntime(() => undefined)

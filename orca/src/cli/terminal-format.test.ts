@@ -197,6 +197,38 @@ describe('formatTerminalSend', () => {
     expect(output).toContain('no turn start was observed')
     expect(output).toContain('--retry-request prompt-swallowed --wait-submit <seconds>')
   })
+
+  // Why (#236): a stalled receipt keeps its queue slot, and the oldest slot claims the next turn
+  // start, so one unobserved send can make every later --wait-submit on that pane unobserved.
+  it.each([
+    { queued: 1, expected: null },
+    { queued: 2, expected: '1 other unsettled prompt receipt,' },
+    { queued: 3, expected: '2 other unsettled prompt receipts,' }
+  ])('reports a $queued-receipt pane queue as $expected', ({ queued, expected }) => {
+    const output = formatTerminalSend({
+      send: {
+        handle: 'term_worker',
+        accepted: true,
+        bytesWritten: 8,
+        prompt: {
+          requestId: 'prompt-queued',
+          stages: ['input_accepted'],
+          provider: 'antigravity',
+          observation: 'supported',
+          processIncarnation: 'inc-1',
+          generation: 1,
+          baselineWorkingSequence: 0,
+          unsettledPromptReceipts: queued
+        }
+      }
+    })
+
+    if (expected === null) {
+      expect(output).not.toContain('unsettled prompt receipt')
+      return
+    }
+    expect(output).toContain(`${expected} and the oldest of them claims the next turn start`)
+  })
 })
 
 // Why: an older host still publishes the codex-* tokens for dialogs its matcher never proved were

@@ -83,10 +83,22 @@ export class OrcaRuntimeWithAgentPromptRequestCorrelation extends OrcaRuntimeWit
         timeoutMs
       })
       this.forgetAgentPromptRequest(binding.ptyId, binding.generation, prompt.requestId)
-      return { ...prompt, stages: ['input_accepted', 'turn_started'], observation: 'supported' }
+      // Why: a settled replay must not keep the queue depth its stalled receipt reported (#236).
+      const settled = { ...prompt }
+      delete settled.unsettledPromptReceipts
+      return { ...settled, stages: ['input_accepted', 'turn_started'], observation: 'supported' }
     } catch (error) {
       if (error instanceof Error && error.message === 'agent_prompt_stalled') {
-        return prompt
+        // Why: a stalled receipt keeps its registration so a --retry-request replay can still
+        // settle it, and the oldest such registration claims the next turn start - so the
+        // caller needs the queue depth, not just "not observed" (#236).
+        return {
+          ...prompt,
+          unsettledPromptReceipts: this.countUnsettledAgentPromptRequests(
+            binding.ptyId,
+            binding.generation
+          )
+        }
       }
       if (error instanceof Error && error.message === 'agent_prompt_blocked') {
         this.forgetAgentPromptRequest(binding.ptyId, binding.generation, prompt.requestId)
@@ -113,6 +125,10 @@ export class OrcaRuntimeWithAgentPromptRequestCorrelation extends OrcaRuntimeWit
 
   protected forgetAgentPromptRequest(ptyId: string, generation: number, requestId: string): void {
     this.agentPromptCorrelation.forget(ptyId, generation, requestId)
+  }
+
+  protected countUnsettledAgentPromptRequests(ptyId: string, generation: number): number {
+    return this.agentPromptCorrelation.unsettledCount(ptyId, generation)
   }
 
   protected acceptAgentPromptTurnStart(

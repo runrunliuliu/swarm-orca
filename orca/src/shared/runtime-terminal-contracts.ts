@@ -217,7 +217,7 @@ export type RuntimeTerminalPromptStage = 'input_accepted' | 'turn_started'
 export type RuntimeTerminalPromptDelivery = {
   requestId: string
   stages: RuntimeTerminalPromptStage[]
-  provider: 'claude' | 'codex' | 'unsupported' | 'old-host'
+  provider: 'antigravity' | 'claude' | 'codex' | 'unsupported' | 'old-host'
   observation: 'supported' | 'unsupported' | 'incarnation_replaced' | 'permission'
   processIncarnation: string
   generation: number
@@ -226,6 +226,8 @@ export type RuntimeTerminalPromptDelivery = {
   baselineExplicitWorkingStartedAt?: number | null
   /** Permission observations seen before this prompt was accepted. */
   baselinePermissionSequence?: number
+  /** Unsettled receipts on this pane when this one stalled; the oldest claims the next turn. */
+  unsettledPromptReceipts?: number
 }
 
 export type RuntimeTerminalAgentStatusState = 'working' | 'permission' | 'idle' | null
