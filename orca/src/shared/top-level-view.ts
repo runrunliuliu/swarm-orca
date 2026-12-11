@@ -13,7 +13,8 @@ const TOP_LEVEL_VIEW_LOOKUP: Record<TopLevelView, true> = {
   artifacts: true,
   mobile: true,
   runs: true,
-  stats: true
+  stats: true,
+  'quota-routing': true
 }
 
 export function isTopLevelView(value: unknown): value is TopLevelView {

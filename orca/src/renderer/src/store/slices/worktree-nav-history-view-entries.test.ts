@@ -49,7 +49,8 @@ const viewCases: { entry: WorktreeNavHistorySimpleViewEntry; label: string }[] =
   { entry: 'automations', label: 'Automations' },
   { entry: 'artifacts', label: 'Artifacts' },
   { entry: 'skills', label: 'Skills' },
-  { entry: 'stats', label: 'Token Stats' }
+  { entry: 'stats', label: 'Token Stats' },
+  { entry: 'quota-routing', label: 'Quota Routing' }
 ]
 
 function makeGitHubWorkItem(overrides: Partial<GitHubWorkItem> = {}): GitHubWorkItem {

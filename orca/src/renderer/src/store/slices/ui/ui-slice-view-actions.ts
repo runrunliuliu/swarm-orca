@@ -118,6 +118,21 @@ export function createUiViewActions(set: UISliceSet, get: UISliceGet): Partial<U
         activeView: state.previousViewBeforeStats,
         worktreeNavHistoryIndex: rewindHistoryIndexPastView(state, 'stats')
       })),
+    openQuotaRoutingPage: () => {
+      get().recordViewVisit('quota-routing')
+      set((state) => ({
+        activeView: 'quota-routing',
+        previousViewBeforeQuotaRouting:
+          state.activeView === 'quota-routing'
+            ? state.previousViewBeforeQuotaRouting
+            : state.activeView
+      }))
+    },
+    closeQuotaRoutingPage: () =>
+      set((state) => ({
+        activeView: state.previousViewBeforeQuotaRouting,
+        worktreeNavHistoryIndex: rewindHistoryIndexPastView(state, 'quota-routing')
+      })),
     openMobilePage: () =>
       set((state) => ({
         activeView: 'mobile',

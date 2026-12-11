@@ -9,6 +9,7 @@ describe('shouldShowWorktreeHistoryControls', () => {
     expect(shouldShowWorktreeHistoryControls('artifacts')).toBe(true)
     expect(shouldShowWorktreeHistoryControls('skills')).toBe(true)
     expect(shouldShowWorktreeHistoryControls('stats')).toBe(true)
+    expect(shouldShowWorktreeHistoryControls('quota-routing')).toBe(true)
   })
 
   it('hides controls on full-page views outside the history stack', () => {

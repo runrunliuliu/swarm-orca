@@ -118,6 +118,7 @@ export type UiViewHistory =
   | 'mobile'
   | 'runs'
   | 'stats'
+  | 'quota-routing'
 
 export type UISliceCore = {
   sidebarOpen: boolean
@@ -155,6 +156,7 @@ export type UISliceCore = {
   previousViewBeforeArtifacts: Exclude<UiViewHistory, 'artifacts'>
   previousViewBeforeRuns: Exclude<UiViewHistory, 'runs'>
   previousViewBeforeStats: Exclude<UiViewHistory, 'stats'>
+  previousViewBeforeQuotaRouting: Exclude<UiViewHistory, 'quota-routing'>
   setActiveView: (view: UISliceCore['activeView']) => void
   taskPageData: TaskPageData
   taskResumeState: TaskResumeState | undefined
@@ -200,6 +202,8 @@ export type UISliceCore = {
   closeRunsPage: () => void
   openStatsPage: () => void
   closeStatsPage: () => void
+  openQuotaRoutingPage: () => void
+  closeQuotaRoutingPage: () => void
   openMobilePage: () => void
   closeMobilePage: () => void
   setNewWorkspaceDraft: (draft: NonNullable<UISliceCore['newWorkspaceDraft']>) => void

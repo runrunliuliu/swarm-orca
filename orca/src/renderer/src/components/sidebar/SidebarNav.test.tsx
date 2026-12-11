@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   openMobilePage: vi.fn(),
   openArtifactsPage: vi.fn(),
   openStatsPage: vi.fn(),
+  openQuotaRoutingPage: vi.fn(),
   openModal: vi.fn(),
   updateSettings: vi.fn(),
   refreshPreflightStatus: vi.fn(),
@@ -133,6 +134,7 @@ function setSidebarState({
     openMobilePage: mocks.openMobilePage,
     openArtifactsPage: mocks.openArtifactsPage,
     openStatsPage: mocks.openStatsPage,
+    openQuotaRoutingPage: mocks.openQuotaRoutingPage,
     openModal: mocks.openModal,
     updateSettings: mocks.updateSettings,
     preflightStatus: { glab: { installed: false } },
@@ -200,8 +202,15 @@ async function clickButton(button: HTMLButtonElement): Promise<void> {
   })
 }
 
+function stubQuotaRoutingGetStatus(status: Record<string, unknown>): ReturnType<typeof vi.fn> {
+  const getStatus = vi.fn().mockResolvedValue(status)
+  Object.assign(window, { api: { quotaRouting: { getStatus } } })
+  return getStatus
+}
+
 describe('SidebarNav', () => {
   afterEach(async () => {
+    Reflect.deleteProperty(window, 'api')
     await act(async () => {
       for (const root of mountedRoots.splice(0)) {
         root.unmount()
@@ -388,6 +397,48 @@ describe('SidebarNav', () => {
     await clickButton(getButtonByText(container, 'Token Stats'))
 
     expect(mocks.openStatsPage).toHaveBeenCalledOnce()
+  })
+
+  it('hides Quota Routing while no routing config exists', async () => {
+    const getStatus = stubQuotaRoutingGetStatus({ configLoaded: false, configError: null })
+    const container = await renderSidebarNav()
+
+    await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(1))
+    await act(async () => {})
+
+    expect(queryButtonByText(container, 'Quota Routing')).toBeNull()
+  })
+
+  it('shows Quota Routing once a routing config is loaded and opens the page', async () => {
+    stubQuotaRoutingGetStatus({ configLoaded: true, configError: null })
+    const container = await renderSidebarNav()
+
+    await waitFor(() => expect(queryButtonByText(container, 'Quota Routing')).not.toBeNull())
+
+    await clickButton(getButtonByText(container, 'Quota Routing'))
+
+    expect(mocks.openQuotaRoutingPage).toHaveBeenCalledOnce()
+  })
+
+  it('shows Quota Routing for an invalid config so the error is reachable', async () => {
+    stubQuotaRoutingGetStatus({ configLoaded: false, configError: 'Invalid JSON' })
+    const container = await renderSidebarNav()
+
+    await waitFor(() => expect(queryButtonByText(container, 'Quota Routing')).not.toBeNull())
+  })
+
+  it('never queries or shows Quota Routing in a paired web client', async () => {
+    const getStatus = stubQuotaRoutingGetStatus({ configLoaded: true, configError: null })
+    Reflect.set(globalThis, '__ORCA_WEB_CLIENT__', true)
+    try {
+      const container = await renderSidebarNav()
+      await act(async () => {})
+
+      expect(getStatus).not.toHaveBeenCalled()
+      expect(queryButtonByText(container, 'Quota Routing')).toBeNull()
+    } finally {
+      Reflect.deleteProperty(globalThis, '__ORCA_WEB_CLIENT__')
+    }
   })
 
   it('hides Mobile from its sidebar context menu', async () => {

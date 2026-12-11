@@ -22,13 +22,15 @@ export type WorktreeNavHistorySimpleViewEntry =
   | 'skills'
   | 'runs'
   | 'stats'
+  | 'quota-routing'
 const SIMPLE_VIEW_ENTRIES: readonly WorktreeNavHistorySimpleViewEntry[] = [
   'tasks',
   'automations',
   'artifacts',
   'skills',
   'runs',
-  'stats'
+  'stats',
+  'quota-routing'
 ]
 export type WorktreeNavHistoryTaskDetailEntry =
   | {

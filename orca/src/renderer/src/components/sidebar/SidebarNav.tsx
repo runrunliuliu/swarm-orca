@@ -1,5 +1,15 @@
-import React from 'react'
-import { BarChart3, BookOpen, CalendarClock, EyeOff, Files, Radio, Search, Smartphone } from 'lucide-react'
+import React, { useEffect, useState } from 'react'
+import {
+  BarChart3,
+  BookOpen,
+  CalendarClock,
+  EyeOff,
+  Files,
+  Radio,
+  Route,
+  Search,
+  Smartphone
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAppStore } from '@/store'
 import { cn } from '@/lib/utils'
@@ -14,7 +24,9 @@ import { SidebarTaskNavButton } from './SidebarTaskNavButton'
 import { HideSidebarMenu } from './sidebar-nav-controls'
 import { translate } from '@/i18n/i18n'
 import { lazyWithRetry } from '@/lib/lazy-with-retry'
+import { isPairedWebClientWindow } from '@/lib/desktop-window-chrome'
 import type { GlobalSettings } from '../../../../shared/global-settings-types'
+import type { QuotaRoutingStatus } from '../../../../shared/agent-quota-routing-types'
 
 export function shouldShowMobileButton(
   settings: Partial<Pick<GlobalSettings, 'showMobileButton'>> | null | undefined
@@ -46,6 +58,42 @@ export function shouldShowAgentDashboardButton(
   return settings?.experimentalAgentDashboardPopout === true
 }
 
+// Why: the page is advisory and inert without a config file, so the entry appears only once
+// main reports a loaded config — or an invalid one, which is exactly what the page surfaces.
+export function shouldShowQuotaRoutingButton(
+  status: Pick<QuotaRoutingStatus, 'configLoaded' | 'configError'> | null | undefined
+): boolean {
+  return status != null && (status.configLoaded || status.configError !== null)
+}
+
+function useQuotaRoutingNavVisibility(): boolean {
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    if (isPairedWebClientWindow()) {
+      return
+    }
+    const api = window.api?.quotaRouting
+    if (!api) {
+      return
+    }
+    let cancelled = false
+    api
+      .getStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setVisible(shouldShowQuotaRoutingButton(status))
+        }
+      })
+      .catch(() => {
+        // Fail closed: a status read failure keeps the entry hidden.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+  return visible
+}
+
 const AgentDashboardSidebarEntry = lazyWithRetry(() => import('./AgentDashboardSidebarEntry'))
 
 const SidebarNav = React.memo(function SidebarNav() {
@@ -59,6 +107,7 @@ const SidebarNav = React.memo(function SidebarNav() {
   const openSkillsPage = useAppStore((s) => s.openSkillsPage)
   const openRunsPage = useAppStore((s) => s.openRunsPage)
   const openStatsPage = useAppStore((s) => s.openStatsPage)
+  const openQuotaRoutingPage = useAppStore((s) => s.openQuotaRoutingPage)
   const openModal = useAppStore((s) => s.openModal)
   const updateSettings = useAppStore((s) => s.updateSettings)
   const activeView = useAppStore((s) => s.activeView)
@@ -73,6 +122,8 @@ const SidebarNav = React.memo(function SidebarNav() {
   const skillsActive = activeView === 'skills'
   const runsActive = activeView === 'runs'
   const statsActive = activeView === 'stats'
+  const quotaRoutingActive = activeView === 'quota-routing'
+  const showQuotaRoutingButton = useQuotaRoutingNavVisibility()
   const mobileOnboardingBadge = useMobileSidebarOnboardingBadge(showMobileButton)
   const hideAutomationsButton = React.useCallback(() => {
     void updateSettings({ showAutomationsButton: false })
@@ -248,6 +299,30 @@ const SidebarNav = React.memo(function SidebarNav() {
           {translate('auto.components.sidebar.SidebarNav.tokenStats', 'Token Stats')}
         </span>
       </button>
+      {showQuotaRoutingButton ? (
+        <button
+          type="button"
+          onClick={openQuotaRoutingPage}
+          aria-current={quotaRoutingActive ? 'page' : undefined}
+          className={cn(
+            'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] font-medium tracking-tight transition-colors',
+            quotaRoutingActive
+              ? 'bg-worktree-sidebar-accent text-worktree-sidebar-accent-foreground'
+              : 'text-worktree-sidebar-foreground/60 hover:bg-worktree-sidebar-foreground/8'
+          )}
+        >
+          <Route
+            className={cn(
+              'size-4 shrink-0',
+              !quotaRoutingActive && 'text-worktree-sidebar-foreground/30'
+            )}
+            strokeWidth={quotaRoutingActive ? 2.25 : 1.75}
+          />
+          <span className="min-w-0 flex-1 truncate">
+            {translate('auto.components.sidebar.SidebarNav.quotaRouting', 'Quota Routing')}
+          </span>
+        </button>
+      ) : null}
       {showAgentDashboardButton ? (
         <React.Suspense fallback={null}>
           <AgentDashboardSidebarEntry />
