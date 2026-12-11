@@ -28,6 +28,7 @@ import type { CtrlTabOrderMode } from './tab-types'
 import type { TerminalColorOverrides } from './terminal-color-overrides'
 import type { TerminalQuickCommand } from './terminal-quick-command-types'
 import type { TuiAgent } from './tui-agent'
+import type { DeliveryAgentModels } from './delivery-agent-models'
 import type {
   AgentDashboardMode,
   BranchPrefixStrategy,
@@ -360,8 +361,10 @@ export type GlobalSettings = PeerLaunchSettings & {
    *  - 'blank': blank terminal (no agent launched)
    *  - TuiAgent: a specific agent id */
   defaultTuiAgent: TuiAgent | 'blank' | null
-  /** Optional CodeBuddy model ID for worktree delivery sessions. */
-  deliveryCodeBuddyModel?: string
+  /** Per-agent model override for Deliver sessions, submitted in the delivery
+   *  confirmation and kept as that agent's next default. Replaces the retired
+   *  CodeBuddy-only `deliveryCodeBuddyModel` (migrated on load). */
+  deliveryModels?: DeliveryAgentModels
   /** Agents hidden from picker/auto-launch; detection stays a raw PATH snapshot. */
   disabledTuiAgents: TuiAgent[]
   /** Master switch for the experimental plugin system. Off by default: no

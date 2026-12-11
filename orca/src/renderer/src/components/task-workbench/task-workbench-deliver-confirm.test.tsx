@@ -254,6 +254,69 @@ describe('task-workbench deliver confirm — three required inputs', () => {
   })
 })
 
+// Issue #244: the model row is optional and catalog-gated — the host renders
+// `modelField` only when the resolved agent can take a launch-time model flag.
+describe('task-workbench deliver confirm — the optional model field', () => {
+  const MODEL_FIELD = {
+    agent: 'codebuddy' as const,
+    options: [
+      { id: 'codebuddy-default', label: 'Default' },
+      { id: 'custom-local:deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' }
+    ]
+  }
+
+  it('renders no model input when the host offers no field', () => {
+    renderConfirm({ defaultTargetBranch: 'main' })
+
+    expect(screen.queryByTestId('task-workbench-deliver-model')).toBeNull()
+  })
+
+  it('prefills the persisted default and submits the trimmed choice', () => {
+    const { onSubmit } = renderConfirm({
+      defaultTargetBranch: 'main',
+      modelField: { ...MODEL_FIELD, defaultModel: 'codebuddy-default' }
+    })
+
+    const input = screen.getByTestId('task-workbench-deliver-model')
+    expect(input).toHaveValue('codebuddy-default')
+    expect(screen.getByTestId('task-workbench-deliver-model-options')).toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: '  custom-local:deepseek-v4.1-flash  ' } })
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: 'custom-local:deepseek-v4.1-flash',
+        modelAgent: 'codebuddy'
+      })
+    )
+  })
+
+  it('submits a blank model so the host can clear the persisted default', () => {
+    const { onSubmit } = renderConfirm({
+      defaultTargetBranch: 'main',
+      modelField: { ...MODEL_FIELD, defaultModel: 'codebuddy-default' }
+    })
+
+    fireEvent.change(screen.getByTestId('task-workbench-deliver-model'), {
+      target: { value: '   ' }
+    })
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ model: '' }))
+  })
+
+  it('omits the model key entirely when no field was rendered', () => {
+    const { onSubmit } = renderConfirm({ defaultTargetBranch: 'main' })
+
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+
+    const value = onSubmit.mock.calls[0][0]
+    expect(value).toBeDefined()
+    expect('model' in (value ?? {})).toBe(false)
+  })
+})
+
 describe('task-workbench deliver confirm — the attention line states, never intercepts', () => {
   it('renders no attention row when the projection has none', () => {
     renderConfirm({ defaultTargetBranch: 'main' })

@@ -9,6 +9,7 @@ import {
 } from '../tui-agent-launch-defaults'
 import { MACHINE_NAME_MAX_LENGTH } from '../machine-name'
 import { normalizePRBotAuthorOverrides } from '../pr-bot-author-overrides'
+import { normalizeDeliveryAgentModels } from '../delivery-agent-models'
 import { WorktreeVisibilityDefaultsUpdate } from './worktree-visibility-defaults-params'
 
 export const TaskProviderParam = z.custom<TaskProvider>(isTaskProvider, {
@@ -90,7 +91,14 @@ export const SettingsUpdate = z
         value === null || value === 'blank' || isTuiAgent(value) ? value : undefined
       )
       .optional(),
+    // Retired CodeBuddy-only field: still accepted so a paired client built
+    // before `deliveryModels` can keep writing settings; the host folds it
+    // into `deliveryModels.codebuddy` (settings-update.ts).
     deliveryCodeBuddyModel: z.string().trim().optional(),
+    deliveryModels: z
+      .unknown()
+      .transform((value) => normalizeDeliveryAgentModels(value))
+      .optional(),
     disabledTuiAgents: z
       .unknown()
       .transform((value) => normalizeDisabledTuiAgents(value))

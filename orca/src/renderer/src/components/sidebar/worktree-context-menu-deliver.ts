@@ -17,6 +17,10 @@ import { dashboardRowBucketProjection } from '@/components/dashboard/dashboard-r
 import type { DashboardAgentRow } from '@/components/dashboard/useDashboardData'
 import type { TaskWorkbenchDeliverConfirmValue } from '@/components/task-workbench/task-workbench-deliver-confirm'
 import {
+  describeTaskWorkbenchDeliverModel,
+  type TaskWorkbenchDeliverModelField
+} from '@/lib/task-workbench/task-workbench-deliver-model-field'
+import {
   projectTaskWorkbenchDeliver,
   type TaskWorkbenchDeliverProjection
 } from '@/components/task-workbench/task-workbench-deliver-state'
@@ -222,6 +226,9 @@ export function useWorktreeContextMenuDeliver(
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [confirmStyle, setConfirmStyle] = useState<CSSProperties | undefined>(undefined)
+  // The optional model row (issue #244), described at open from the same light
+  // module the launcher resolves through — no launch graph on the row path.
+  const [modelField, setModelField] = useState<TaskWorkbenchDeliverModelField | null>(null)
   const active = menuOpen || confirmOpen
   const agentRows = useWorktreeAgentRows(worktree.id, active)
   // The same dashboard context the cards read, gated on `active` so a closed row
@@ -304,8 +311,9 @@ export function useWorktreeContextMenuDeliver(
   const openConfirm = useCallback(() => {
     setConfirmStyle(deliverConfirmPlacement(scopeRef.current, menuPoint))
     setSubmitting(false)
+    setModelField(describeTaskWorkbenchDeliverModel(worktree.id))
     setConfirmOpen(true)
-  }, [menuPoint, scopeRef])
+  }, [menuPoint, scopeRef, worktree.id])
   const handleDeliverCancel = useCallback(() => {
     setConfirmOpen(false)
     setSubmitting(false)
@@ -399,6 +407,8 @@ export function useWorktreeContextMenuDeliver(
             // named.
             closeIssue: value.closeIssue,
             archiveAfter: value.archiveAfter,
+            ...(value.model === undefined ? {} : { model: value.model }),
+            ...(value.modelAgent === undefined ? {} : { modelAgent: value.modelAgent }),
             source: 'sidebar'
           })
           if (result.ok) {
@@ -431,6 +441,7 @@ export function useWorktreeContextMenuDeliver(
     deliverConfirmOpen: confirmOpen,
     deliverConfirmStyle: confirmStyle,
     deliverDefaultTargetBranch: defaultTargetBranch,
+    deliverModelField: modelField,
     deliverProjection: projection,
     deliverSubmitting: submitting,
     handleDeliver,

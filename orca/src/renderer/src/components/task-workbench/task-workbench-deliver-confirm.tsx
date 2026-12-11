@@ -7,12 +7,14 @@ import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
 import type { TaskWorkbenchDeliverIntegrationMode } from '@/lib/task-workbench/task-workbench-deliver-launch'
+import type { TuiAgent } from '../../../../shared/tui-agent'
 
 /**
  * The delivery confirmation every entry opens (README §7.11.3 rules 2, 3, 6,
  * §7.11.5): three required inputs — target branch, integration mode,
- * archive-after — plus the policy line, the archive-after hint and, only when
- * the projection has one, the `注意` sentence.
+ * archive-after — plus the optional model override (issue #244), the policy
+ * line, the archive-after hint and, only when the projection has one, the
+ * `注意` sentence.
  *
  * Why an inline panel and not a `Dialog`: §7.4.2 keeps exactly one filled
  * primary on the screen (the page header's). A modal would both add a second
@@ -52,6 +54,15 @@ export type TaskWorkbenchDeliverConfirmValue = {
   /** Closing the issue, likewise. Only offered when the page names a number. */
   closeIssue: boolean
   archiveAfter: boolean
+  /** Present only when the resolved agent's catalog can take a model override
+   *  (issue #244): the field's value, `''` meaning "the agent's own default".
+   *  Absent means no field was rendered and the launcher keeps the persisted
+   *  per-agent default. */
+  model?: string
+  /** The agent this value's model namespace belongs to; the launcher drops the
+   *  value if it re-resolves a different agent at submit. Always present with
+   *  `model`. */
+  modelAgent?: TuiAgent
 }
 
 export type TaskWorkbenchDeliverConfirmProps = {
@@ -68,6 +79,19 @@ export type TaskWorkbenchDeliverConfirmProps = {
   /** Rows of the `注意` line. Empty today (§7.11.6): the panel then renders
    *  nothing for it — not an empty box and not a "no warnings" claim. */
   attention?: readonly TaskWorkbenchDeliverConfirmNotice[]
+  /** The optional model row (issue #244), present only when the host resolved
+   *  an agent whose session-option catalog applies a launch-time model flag.
+   *  `options` are the catalog's model ids (plus the persisted override when it
+   *  is not a catalog id — catalogs pass unknown ids through); `defaultModel`
+   *  prefills the field. Free text stays allowed because the catalogs'
+   *  `unknownModelOptions` make opaque ids launch-safe. */
+  modelField?: {
+    /** The agent whose catalog supplied `options`; pinned into the submitted
+     *  value so the launcher can reject a namespace mismatch. */
+    agent: TuiAgent
+    options: readonly { id: string; label: string }[]
+    defaultModel?: string
+  }
   /** True while a launch started from this panel is pending. Keeps the submit
    *  button disabled for the rest of the panel's lifetime, so a second click
    *  cannot start a second agent. */
@@ -118,12 +142,15 @@ const ARCHIVE_HINT_ID = 'task-workbench-deliver-archive-after-hint'
 const CREATE_PR_LABEL_ID = 'task-workbench-deliver-create-pr-label'
 const MERGE_PR_LABEL_ID = 'task-workbench-deliver-merge-pr-label'
 const CLOSE_ISSUE_LABEL_ID = 'task-workbench-deliver-close-issue-label'
+const MODEL_LABEL_ID = 'task-workbench-deliver-model-label'
+const MODEL_OPTIONS_ID = 'task-workbench-deliver-model-options'
 
 export function TaskWorkbenchDeliverConfirm({
   heading,
   defaultTargetBranch,
   issueNumber,
   attention = NO_NOTICES,
+  modelField,
   submitting = false,
   onCancel,
   onClose,
@@ -141,6 +168,7 @@ export function TaskWorkbenchDeliverConfirm({
   const [mergePullRequest, setMergePullRequest] = React.useState(true)
   const [closeIssue, setCloseIssue] = React.useState(issueNumber !== undefined)
   const [archiveAfter, setArchiveAfter] = React.useState(false)
+  const [model, setModel] = React.useState(modelField?.defaultModel ?? '')
   const branchInputRef = React.useRef<HTMLInputElement | null>(null)
 
   // Escape closes like Cancel (README §7.11.3 rule 2 — a popover the reader can
@@ -181,7 +209,12 @@ export function TaskWorkbenchDeliverConfirm({
       integrationMode,
       mergePullRequest,
       closeIssue: closeIssue && issueNumber !== undefined,
-      archiveAfter
+      archiveAfter,
+      // The key is present only when the row rendered: absent tells the
+      // launcher "no field was offered" so it keeps the persisted default.
+      // `modelAgent` pins the namespace; the launcher re-resolves the agent at
+      // submit and drops a value that no longer belongs to it.
+      ...(modelField ? { model: model.trim(), modelAgent: modelField.agent } : {})
     })
   }
 
@@ -280,6 +313,37 @@ export function TaskWorkbenchDeliverConfirm({
               ))}
             </div>
           </div>
+
+          {/* Optional model override (issue #244): rendered only when the host
+              resolved an agent whose catalog applies a launch-time model flag.
+              It is a hand-off parameter, not a second required input — empty
+              means the agent's own default, and it never gates submit. The
+              datalist offers the catalog's ids while free text stays legal:
+              the catalogs' unknownModelOptions make opaque ids launch-safe. */}
+          {modelField ? (
+            <div className="flex items-center gap-2">
+              <span id={MODEL_LABEL_ID} className="w-16 shrink-0 text-muted-foreground">
+                {translate(confirmKeys('model'), 'Model')}
+              </span>
+              <Input
+                id="task-workbench-deliver-model"
+                data-testid="task-workbench-deliver-model"
+                aria-labelledby={MODEL_LABEL_ID}
+                list={MODEL_OPTIONS_ID}
+                value={model}
+                onChange={(event) => setModel(event.target.value)}
+                placeholder={translate(confirmKeys('modelPlaceholder'), 'Agent default')}
+                className="h-7 flex-1"
+              />
+              <datalist id={MODEL_OPTIONS_ID} data-testid="task-workbench-deliver-model-options">
+                {modelField.options.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </datalist>
+            </div>
+          ) : null}
 
           {/* Row 3: 交付范围 (§7.12 D1) — the three writes this delivery may
               perform, plus the archive Orca performs after observing completion.

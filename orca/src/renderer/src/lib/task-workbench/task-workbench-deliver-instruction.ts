@@ -1,3 +1,5 @@
+import type { TuiAgent } from '../../../../shared/tui-agent'
+
 export type TaskWorkbenchDeliverIntegrationMode = 'pr' | 'local-merge' | 'squash'
 
 /** Existing `LaunchSource` values only; D1 forbids adding one. */
@@ -28,6 +30,16 @@ export type TaskWorkbenchDeliverInput = {
    *  second line of the Step 7 comment; when omitted, delivery must report the
    *  missing archive root under Unfinished instead of silently skipping §5. */
   archiveRoot?: string
+  /** The confirmation's optional model override for this one launch (issue
+   *  #244). `undefined` means the field was not offered (the resolved agent
+   *  has no catalog model flag); a string — including `''` — is the reader's
+   *  authoritative choice and becomes the persisted `deliveryModels` default. */
+  model?: string
+  /** The agent whose catalog supplied `model` (issue #244). The launcher
+   *  re-resolves the agent at submit, and detections can change while the
+   *  popover is open; a value that belongs to another agent's model namespace
+   *  is dropped instead of launched or persisted. */
+  modelAgent?: TuiAgent
   source: TaskWorkbenchDeliverSource
 }
 

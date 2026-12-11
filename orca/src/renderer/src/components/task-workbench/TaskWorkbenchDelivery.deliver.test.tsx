@@ -32,6 +32,9 @@ import type {
 const launchModule = vi.hoisted(() => ({
   launchTaskWorkbenchDeliver: vi.fn(),
   revealTaskWorkbenchDeliverTab: vi.fn(),
+  // Issue #244: the confirm's optional model row is described through this
+  // re-export; these cases cover the entries, so the field stays absent.
+  describeTaskWorkbenchDeliverModel: vi.fn(() => null),
   // The shared no-agent pair (F6) is a value import; the mock factory must
   // provide it. Pinned as the literal from SHARED-CONTEXT, like NO_AGENT_COPY.
   TASK_WORKBENCH_DELIVER_NO_AGENT_NOTICE: {
@@ -122,6 +125,7 @@ function renderRow(view: TaskWorkbenchView = makeView()): void {
 beforeEach(() => {
   launchModule.launchTaskWorkbenchDeliver.mockReset()
   launchModule.revealTaskWorkbenchDeliverTab.mockReset()
+  launchModule.describeTaskWorkbenchDeliverModel.mockReset().mockReturnValue(null)
   toastModule.error.mockReset()
 })
 

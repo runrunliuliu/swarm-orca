@@ -8,8 +8,10 @@ import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
 import {
   TASK_WORKBENCH_DELIVER_NO_AGENT_NOTICE,
+  describeTaskWorkbenchDeliverModel,
   launchTaskWorkbenchDeliver,
-  revealTaskWorkbenchDeliverTab
+  revealTaskWorkbenchDeliverTab,
+  type TaskWorkbenchDeliverModelField
 } from '@/lib/task-workbench/task-workbench-deliver-launch'
 import { TaskWorkbenchPendingAction } from './task-workbench-pending-action'
 import {
@@ -207,12 +209,19 @@ export function TaskWorkbenchDelivery({
   const [submitting, setSubmitting] = React.useState(false)
   const entryRef = React.useRef<HTMLSpanElement | null>(null)
   const [confirmStyle, setConfirmStyle] = React.useState<React.CSSProperties | undefined>(undefined)
+  // The optional model row is described once at open (issue #244): the agent
+  // the launcher will pick and that agent's catalog ids. Re-resolved per open
+  // so a settings change between deliveries is picked up; submit re-checks
+  // eligibility but trusts this field's agent for the form only.
+  const [modelField, setModelField] = React.useState<TaskWorkbenchDeliverModelField | null>(null)
 
   // Why measured: the facts strip clips its children (`overflow-hidden` in
   // TaskWorkbenchFacts.tsx), so the panel is placed with `position: fixed`
   // against the entry's own box instead of nesting an absolute child that would
   // be cut off at the strip's edge.
   const openConfirm = React.useCallback((): void => {
+    const workspaceId = projection.workspaceId
+    setModelField(workspaceId === undefined ? null : describeTaskWorkbenchDeliverModel(workspaceId))
     const rect = entryRef.current?.getBoundingClientRect()
     setConfirmStyle(
       rect
@@ -224,7 +233,7 @@ export function TaskWorkbenchDelivery({
         : undefined
     )
     setConfirmOpen(true)
-  }, [])
+  }, [projection.workspaceId])
 
   const closeConfirm = React.useCallback((): void => {
     setConfirmOpen(false)
@@ -296,6 +305,8 @@ export function TaskWorkbenchDelivery({
       closeIssue: value.closeIssue,
       ...(issueNumber === undefined ? {} : { issueNumber }),
       archiveAfter: value.archiveAfter,
+      ...(value.model === undefined ? {} : { model: value.model }),
+      ...(value.modelAgent === undefined ? {} : { modelAgent: value.modelAgent }),
       source: 'task_page'
     })
     if (result.ok) {
@@ -340,6 +351,7 @@ export function TaskWorkbenchDelivery({
           : {})}
         {...(issueNumber === undefined ? {} : { issueNumber })}
         attention={projection.attention}
+        {...(modelField === null ? {} : { modelField })}
         submitting={submitting}
         onCancel={closeConfirm}
         onClose={closeConfirm}

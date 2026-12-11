@@ -87,7 +87,7 @@ export type RuntimeStore = {
     branchPrefix: string
     branchPrefixCustom: string
     defaultTuiAgent?: GlobalSettings['defaultTuiAgent']
-    deliveryCodeBuddyModel?: GlobalSettings['deliveryCodeBuddyModel']
+    deliveryModels?: GlobalSettings['deliveryModels']
     disabledTuiAgents?: GlobalSettings['disabledTuiAgents']
     agentCmdOverrides?: GlobalSettings['agentCmdOverrides']
     agentDefaultArgs?: GlobalSettings['agentDefaultArgs']

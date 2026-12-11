@@ -20,7 +20,6 @@ import {
   getAgentWorkspaceTrustTitle
 } from './agent-workspace-trust-copy'
 import {
-  SettingsRow,
   SettingsSegmentedControl,
   SettingsSubsectionHeader,
   SettingsSwitchRow
@@ -52,7 +51,6 @@ import {
 import { AgentAvailabilityControl, type AgentCatalogRowProps } from './AgentCatalogRow'
 import { AgentDefaultSetting } from './AgentDefaultSetting'
 import { AgentDetectionCatalog } from './AgentDetectionCatalog'
-import { DebouncedSettingsTextInput } from './DebouncedSettingsTextInput'
 
 export {
   buildAgentAvailabilitySettingsUpdate,
@@ -251,21 +249,6 @@ export function AgentsPane({
         catalog={catalog}
         description={getSettingOwnershipSummary('agentLaunchDefaults').description}
         onSetDefault={(agent) => updateSettings({ defaultTuiAgent: agent })}
-      />
-      <SettingsRow
-        label={translate('settings.agents.deliveryModel.label', 'CodeBuddy delivery model')}
-        labelId="codebuddy-delivery-model-label"
-        description={translate(
-          'settings.agents.deliveryModel.description',
-          'Model ID for Deliver sessions that use CodeBuddy. Leave blank to use its usual model.'
-        )}
-        control={
-          <DebouncedSettingsTextInput
-            aria-labelledby="codebuddy-delivery-model-label"
-            value={settings.deliveryCodeBuddyModel ?? ''}
-            commit={(value) => void updateSettings({ deliveryCodeBuddyModel: value.trim() })}
-          />
-        }
       />
       <AgentRuntimeSetting
         settings={settings}

@@ -1,7 +1,6 @@
 import { activateTabAndFocusPane } from '@/lib/activate-tab-and-focus-pane'
 import { getAgentLabel } from '@/lib/agent-catalog'
-import { resolveDefaultAgentForNewTab } from '@/lib/agent-tab-shortcuts'
-import { getConnectionId } from '@/lib/connection-context'
+import { getAgentSessionOptionCatalog } from '../../../../shared/agent-session-option-catalog'
 import { copyPromptToastAction } from '@/lib/copy-prompt-toast-action'
 import { launchAgentInNewTab } from '@/lib/launch-agent-in-new-tab'
 import type { AgentPromptSubmissionVerdict } from '@/lib/agent-prompt-submission'
@@ -17,6 +16,7 @@ import {
   TASK_WORKBENCH_DELIVER_SESSION_LABEL,
   isTaskWorkbenchDeliverSessionName
 } from '@/components/task-workbench/task-workbench-deliver-session'
+import { resolveTaskWorkbenchDeliverAgent } from './task-workbench-deliver-model-field'
 import {
   buildTaskWorkbenchDeliverInstruction,
   type TaskWorkbenchDeliverInput,
@@ -30,6 +30,14 @@ export {
   type TaskWorkbenchDeliverIntegrationMode,
   type TaskWorkbenchDeliverSource
 }
+
+// Re-exported so the fact-row host keeps its single sanctioned edge into this
+// module (task-workbench-import-boundary.test.ts) while the sidebar reads the
+// same description from the light module directly.
+export {
+  describeTaskWorkbenchDeliverModel,
+  type TaskWorkbenchDeliverModelField
+} from './task-workbench-deliver-model-field'
 
 /**
  * The one launch path behind both delivery entries (README §7.11.3 rule 1).
@@ -180,16 +188,7 @@ export function launchTaskWorkbenchDeliver(
     return { ok: false, reason: 'already-delivering' }
   }
   const state = useAppStore.getState()
-  // Why the connection id: a remote workspace's agents are the remote host's.
-  const connectionId = getConnectionId(input.worktreeId)
-  const agent = resolveDefaultAgentForNewTab({
-    defaultTuiAgent: state.settings?.defaultTuiAgent,
-    detectedAgentIds:
-      typeof connectionId === 'string'
-        ? state.remoteDetectedAgentIds[connectionId]
-        : state.detectedAgentIds,
-    disabledTuiAgents: state.settings?.disabledTuiAgents
-  })
+  const agent = resolveTaskWorkbenchDeliverAgent(input.worktreeId)
   if (!agent) {
     return { ok: false, reason: 'no-agent' }
   }
@@ -197,9 +196,24 @@ export function launchTaskWorkbenchDeliver(
   // created in this worktree's tab list, which may not be the active workspace.
   activateAndRevealWorktree(input.worktreeId)
   const instruction = buildTaskWorkbenchDeliverInstruction(input)
-  const configuredModel = state.settings?.deliveryCodeBuddyModel
-  const model =
-    agent === 'codebuddy' && typeof configuredModel === 'string' && configuredModel.trim()
+  // The model override is per-agent and catalog-gated (issue #244): an agent
+  // without a launch-time model flag never sees the confirmation's field, so
+  // `input.model` is only honored — and only persisted — when the catalog can
+  // actually apply it. `input.model === undefined` means the field was not
+  // offered, so the persisted per-agent default still applies; a submitted
+  // string ('' included) is the reader's authoritative choice.
+  const supportsModel = getAgentSessionOptionCatalog(agent)?.modelApply.launchArgs !== undefined
+  // The field was described for `input.modelAgent`; the agent resolved here can
+  // differ because detections or settings changed while the popover was open.
+  // A model id from another agent's namespace must not be launched or persisted
+  // (issue #244), so it is dropped and the real agent's default applies.
+  const modelApplies = input.modelAgent === undefined || input.modelAgent === agent
+  const submittedModel = modelApplies ? input.model?.trim() : undefined
+  const model = supportsModel
+    ? input.model === undefined || !modelApplies
+      ? state.settings?.deliveryModels?.[agent]?.trim() || undefined
+      : submittedModel || undefined
+    : undefined
   let submitVerdict: AgentPromptSubmissionVerdict | null = null
   const launched = launchAgentInNewTab({
     agent,
@@ -217,6 +231,18 @@ export function launchTaskWorkbenchDeliver(
     // No startup plan means no session was started; the entry shows the same
     // existing no-agent copy, so the two collapse into one reported reason.
     return { ok: false, reason: 'no-agent' }
+  }
+  if (supportsModel && input.model !== undefined && modelApplies) {
+    // The submitted value becomes this agent's next Deliver default (issue
+    // #244); '' clears it. Persisted only once a session actually launched —
+    // a refused or failed launch must not rewrite the default.
+    const next = { ...state.settings?.deliveryModels }
+    if (model) {
+      next[agent] = model
+    } else {
+      delete next[agent]
+    }
+    void state.updateSettings?.({ deliveryModels: next })
   }
   // Local and structured routes published their marker synchronously; only the
   // host route needs the window (see the comment above).

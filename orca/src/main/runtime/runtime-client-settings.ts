@@ -28,7 +28,7 @@ import type { RuntimeStore } from './runtime-store-contract'
 export type RuntimeClientSettings = Pick<
   GlobalSettings,
   | 'defaultTuiAgent'
-  | 'deliveryCodeBuddyModel'
+  | 'deliveryModels'
   | 'disabledTuiAgents'
   | 'agentCmdOverrides'
   | 'agentDefaultArgs'
@@ -71,7 +71,7 @@ export type RuntimeClientSettingsUpdate = Pick<
   Partial<GlobalSettings>,
   | 'agentStatusHooksEnabled'
   | 'defaultTuiAgent'
-  | 'deliveryCodeBuddyModel'
+  | 'deliveryModels'
   | 'disabledTuiAgents'
   | 'agentDefaultArgs'
   | 'agentDefaultEnv'
@@ -107,9 +107,9 @@ export class RuntimeClientSettingsController {
     const settings = this.store.getSettings()
     return {
       defaultTuiAgent: settings.defaultTuiAgent ?? null,
-      ...(settings.deliveryCodeBuddyModel === undefined
+      ...(settings.deliveryModels === undefined
         ? {}
-        : { deliveryCodeBuddyModel: settings.deliveryCodeBuddyModel }),
+        : { deliveryModels: settings.deliveryModels }),
       disabledTuiAgents: settings.disabledTuiAgents ?? [],
       agentCmdOverrides: settings.agentCmdOverrides ?? {},
       agentDefaultArgs: settings.agentDefaultArgs ?? {},

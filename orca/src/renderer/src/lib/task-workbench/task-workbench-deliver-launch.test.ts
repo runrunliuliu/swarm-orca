@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Tab, TabGroup } from '../../../../shared/tab-types'
+import type { TuiAgent } from '../../../../shared/tui-agent'
 import { workspaceSessionStateSchema } from '../../../../shared/workspace-session-schema'
 import { buildHydratedTabState } from '@/store/slices/tabs-hydration'
 import { buildPersistedUnifiedTabSessionData } from '@/lib/workspace-session-unified-tabs'
@@ -20,18 +21,21 @@ import {
 
 const mocks = vi.hoisted(() => {
   type MockTab = { id: string; quickCommandLabel?: string | null }
+  const updateSettings = vi.fn()
   const store: {
     settings: {
       defaultTuiAgent: string | null
       disabledTuiAgents: string[]
-      deliveryCodeBuddyModel?: string
+      deliveryModels?: Record<string, string>
     }
+    updateSettings?: typeof updateSettings
     detectedAgentIds: string[]
     remoteDetectedAgentIds: Record<string, string[]>
     unifiedTabsByWorktree: Record<string, MockTab[]>
     tabsByWorktree: Record<string, MockTab[]>
   } = {
     settings: { defaultTuiAgent: null, disabledTuiAgents: [] },
+    updateSettings,
     detectedAgentIds: [],
     remoteDetectedAgentIds: {},
     unifiedTabsByWorktree: {},
@@ -39,6 +43,7 @@ const mocks = vi.hoisted(() => {
   }
   return {
     store,
+    updateSettings,
     activateAndRevealWorktree: vi.fn(),
     activateTabAndFocusPane: vi.fn(),
     getConnectionId: vi.fn(),
@@ -98,6 +103,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   resetTaskWorkbenchDeliverInFlight()
   mocks.store.settings = { defaultTuiAgent: null, disabledTuiAgents: [] }
+  mocks.updateSettings.mockClear()
   mocks.store.detectedAgentIds = []
   mocks.store.remoteDetectedAgentIds = {}
   mocks.store.unifiedTabsByWorktree = {}
@@ -318,17 +324,88 @@ describe('buildTaskWorkbenchDeliverInstruction', () => {
 })
 
 describe('launchTaskWorkbenchDeliver', () => {
+  // Issue #244: the model override is generic — any agent whose session-option
+  // catalog applies a launch-time model flag gets it, and the confirmation's
+  // submitted value becomes that agent's persisted `deliveryModels` default.
   it.each([
-    ['codebuddy', '  custom-local:deepseek-v4.1-flash  ', 'custom-local:deepseek-v4.1-flash'],
-    ['codebuddy', '  ', undefined],
-    ['codex', 'custom-local:deepseek-v4.1-flash', undefined]
-  ])('uses the delivery model only for CodeBuddy (%s, %s)', (agent, config, model) => {
+    ['codebuddy', 'custom-local:deepseek-v4.1-flash'],
+    ['codex', 'gpt-5.3-codex'],
+    ['claude', 'claude-opus-4-6']
+  ])('passes the submitted model to %s', (agent, model) => {
     mocks.store.detectedAgentIds = [agent]
-    mocks.store.settings.deliveryCodeBuddyModel = config
+
+    launchTaskWorkbenchDeliver(deliverInput({ model, modelAgent: agent as TuiAgent }))
+
+    expect(mocks.launchAgentInNewTab.mock.calls[0][0].model).toBe(model)
+    // A submitted value is the authoritative choice and becomes the default.
+    expect(mocks.updateSettings).toHaveBeenCalledWith({
+      deliveryModels: { [agent]: model }
+    })
+  })
+
+  it('applies the persisted per-agent default when the field was not offered', () => {
+    mocks.store.detectedAgentIds = ['codex']
+    mocks.store.settings.deliveryModels = { codex: '  gpt-5.3-codex  ' }
 
     launchTaskWorkbenchDeliver(deliverInput())
 
-    expect(mocks.launchAgentInNewTab.mock.calls[0][0].model).toBe(model)
+    expect(mocks.launchAgentInNewTab.mock.calls[0][0].model).toBe('gpt-5.3-codex')
+    // Not offered, not submitted: the persisted default is not rewritten.
+    expect(mocks.updateSettings).not.toHaveBeenCalled()
+  })
+
+  it('a submitted blank clears the persisted default for that agent only', () => {
+    mocks.store.detectedAgentIds = ['codebuddy']
+    mocks.store.settings.deliveryModels = {
+      codebuddy: 'custom-local:deepseek-v4.1-flash',
+      codex: 'gpt-5.3-codex'
+    }
+
+    launchTaskWorkbenchDeliver(deliverInput({ model: '   ', modelAgent: 'codebuddy' }))
+
+    expect(mocks.launchAgentInNewTab.mock.calls[0][0].model).toBeUndefined()
+    expect(mocks.updateSettings).toHaveBeenCalledWith({
+      deliveryModels: { codex: 'gpt-5.3-codex' }
+    })
+  })
+
+  it('ignores a submitted model for an agent whose catalog has no launch-time flag', () => {
+    // `aider` has no session-option catalog at all, so the field is never
+    // rendered; even a caller that passes one must not leak a --model arg.
+    mocks.store.detectedAgentIds = ['aider']
+    mocks.store.settings.deliveryModels = { aider: 'aider-model' }
+
+    launchTaskWorkbenchDeliver(deliverInput({ model: 'aider-model', modelAgent: 'aider' }))
+
+    expect(mocks.launchAgentInNewTab.mock.calls[0][0].model).toBeUndefined()
+    expect(mocks.updateSettings).not.toHaveBeenCalled()
+  })
+
+  it('does not persist the default when the launch is refused', () => {
+    mocks.store.detectedAgentIds = ['claude']
+    mocks.launchAgentInNewTab.mockReturnValue(null)
+
+    const result = launchTaskWorkbenchDeliver(
+      deliverInput({ model: 'claude-opus-4-6', modelAgent: 'claude' })
+    )
+
+    expect(result).toEqual({ ok: false, reason: 'no-agent' })
+    expect(mocks.updateSettings).not.toHaveBeenCalled()
+  })
+
+  it('drops a model submitted for a different agent than the one that launches (issue #244)', () => {
+    // The field described claude while the popover was open; by submit the
+    // launcher resolves codex. The claude id belongs to another namespace: it
+    // must not be launched, and it must not be persisted as codex's default.
+    mocks.store.detectedAgentIds = ['codex']
+    mocks.store.settings.deliveryModels = { codex: 'gpt-5.3-codex' }
+
+    launchTaskWorkbenchDeliver(
+      deliverInput({ model: 'claude-opus-4-6', modelAgent: 'claude' })
+    )
+
+    expect(mocks.launchAgentInNewTab.mock.calls[0][0].model).toBe('gpt-5.3-codex')
+    expect(mocks.updateSettings).not.toHaveBeenCalled()
   })
 
   it('launches exactly once for the target worktree and passes the frozen marker', () => {
