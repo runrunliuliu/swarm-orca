@@ -91,7 +91,7 @@ describe('auto_pane Run mailbox (#237 direction D)', () => {
     // Ack the batch, check again: the second message arrives in a fresh Delivery.
     const acked = (await h.call(
       'orchestration.check',
-      { terminal: 'term_agy', ack: replayed.deliveryId },
+      { terminal: 'term_agy', ack: checked.deliveryId },
       ctx
     )) as { deliveryId: string | null; messages: { body: string }[] }
     void acked
@@ -112,5 +112,26 @@ describe('auto_pane Run mailbox (#237 direction D)', () => {
 
     expect(sent.message.run_id).toBe('run_unbound')
     expect(sent.delivery).toBe('enqueue_only')
+  })
+
+  it('refuses sends to a retired auto run and drops it from the pane-address fallback', async () => {
+    const { db, runtime, ctx } = setupPane()
+    const terminal = await runtime.createPaneOrchestrationRun(agentPaneTerminal())
+    const runId = terminal.orchestrationRunId as string
+
+    // The pane was explicitly destroyed before the Run earned work: it retires (#237 Phase 2).
+    db.retireUnpromotedAutoPaneRun(runId)
+
+    await expect(
+      h.call('orchestration.send', { from: 'term_a', to: `run:${runId}`, subject: 'ping' }, ctx)
+    ).rejects.toMatchObject({ code: 'run_retired' })
+
+    // Mail to the dead pane's handle must not resurrect the retired Run mailbox either.
+    const sent = (await h.call(
+      'orchestration.send',
+      { from: 'term_a', to: 'term_agy', subject: 'ping' },
+      ctx
+    )) as { message: { run_id: string }; delivery?: string }
+    expect(sent.message.run_id).toBe('run_unbound')
   })
 })

@@ -127,6 +127,7 @@ export class OrcaRuntimeWithBuildHeadlessMobileSessionBrowserTabs extends OrcaRu
       target.kind === 'tab' && !options.closedByLayoutOwner
         ? this.captureTerminalTabRetirement(worktreeId, target.tabId)
         : null
+    const closingPaneKeys = this.paneKeysForTerminalSurfaceClose(target)
     let ptyIdsToKill: string[] = []
     let refusal: Error | undefined
     try {
@@ -151,6 +152,7 @@ export class OrcaRuntimeWithBuildHeadlessMobileSessionBrowserTabs extends OrcaRu
     if (refusal) {
       throw refusal
     }
+    this.retireAutoPaneRunsForClosedSurface(closingPaneKeys, ptyIdsToKill)
     return ptyIdsToKill
   }
 

@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS runs (
   consumer_generation   INTEGER NOT NULL DEFAULT 0,
   kind                  TEXT NOT NULL DEFAULT 'manual'
     CHECK(kind IN ('manual', 'auto_pane')),
+  retired_at            TEXT,
   legacy                INTEGER NOT NULL DEFAULT 0,
   created_at            TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at            TEXT NOT NULL DEFAULT (datetime('now'))

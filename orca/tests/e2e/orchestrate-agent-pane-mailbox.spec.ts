@@ -185,6 +185,33 @@ test('orchestrate binds an agent pane to an auto_pane Run with a live mail push'
       body: screenshot,
       contentType: 'image/png'
     })
+
+    // Phase 2: an explicit pane close retires the still-unpromoted auto_pane
+    // Run — the row stays auditable via runShow but leaves run-list, refuses
+    // run: sends, and drops out of the pane-address fallback.
+    await client.call('terminal.close', { terminal: handle })
+    await expect
+      .poll(
+        async () => {
+          const shown = await client.call<{ run: { retired_at: string | null } }>(
+            'orchestration.runShow',
+            { id: runId }
+          )
+          return shown.result.run.retired_at
+        },
+        { timeout: 15_000, message: 'run was not retired after the pane closed' }
+      )
+      .not.toBeNull()
+
+    const listed = await client.call<{ runs: { id: string }[] }>('orchestration.runList', {})
+    expect(listed.result.runs.map((run) => run.id)).not.toContain(runId)
+    await expect(
+      client.call('orchestration.send', {
+        from: 'e2e-sender',
+        to: `run:${runId}`,
+        subject: 'after close'
+      })
+    ).rejects.toThrow(/retired/)
   } finally {
     await webClient?.dispose()
     await host.dispose()

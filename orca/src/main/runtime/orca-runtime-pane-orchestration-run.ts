@@ -1,6 +1,7 @@
 // @ts-nocheck -- mechanically split from OrcaRuntimeService; behavior is covered by AST equivalence and characterization tests.
 import { OrcaRuntimeWithCreateTerminal } from './orca-runtime-create-terminal'
 import type { RuntimeTerminalCreate } from '../../shared/runtime-types'
+import type { TerminalSurfaceCloseTarget } from '../../shared/terminal-surface-close-target'
 
 export class OrcaRuntimeWithPaneOrchestrationRun extends OrcaRuntimeWithCreateTerminal {
   /**
@@ -52,6 +53,62 @@ export class OrcaRuntimeWithPaneOrchestrationRun extends OrcaRuntimeWithCreateTe
           .filter(Boolean)
           .join(' ')
       }
+    }
+  }
+
+  /**
+   * PaneKeys of every leaf a surface close is about to destroy, collected while the graph still
+   * lists them. Only explicit closes reach `closeTerminalSurface` — app quit and raw PTY exit do
+   * not — so this is the retirement boundary #237 Phase 2 wants: the pane is gone for good.
+   */
+  paneKeysForTerminalSurfaceClose(target: TerminalSurfaceCloseTarget): string[] {
+    const paneKeys = new Set<string>()
+    for (const leaf of this.leaves.values()) {
+      const inTarget =
+        target.kind === 'tab'
+          ? leaf.tabId === target.tabId
+          : leaf.tabId === target.tabId && leaf.leafId === target.leafId
+      if (!inTarget || !leaf.ptyId) {
+        continue
+      }
+      const paneKey = this.ptysById.get(leaf.ptyId)?.paneKey
+      if (paneKey) {
+        paneKeys.add(paneKey)
+      }
+    }
+    return [...paneKeys]
+  }
+
+  /**
+   * Retires each pane's unpromoted `auto_pane` Runs after an explicit close committed. paneKeys
+   * come from the pre-close leaf scan; ptyIdsToKill is the union fallback because a renderer-led
+   * close can outrun the leaf graph while the dropped PTY records still exist until the caller
+   * kills them. Best-effort: a mailbox failure must never break the close, and promoted/manual
+   * Runs are untouched by the DB predicate.
+   */
+  retireAutoPaneRunsForClosedSurface(
+    paneKeys: readonly string[],
+    ptyIdsToKill: readonly string[]
+  ): void {
+    const closingPaneKeys = new Set(paneKeys)
+    for (const ptyId of ptyIdsToKill) {
+      const paneKey = this.ptysById.get(ptyId)?.paneKey
+      if (paneKey) {
+        closingPaneKeys.add(paneKey)
+      }
+    }
+    if (closingPaneKeys.size === 0) {
+      return
+    }
+    try {
+      const db = this.getOrchestrationDb()
+      for (const paneKey of closingPaneKeys) {
+        for (const run of db.runsBoundToPane(paneKey)) {
+          db.retireUnpromotedAutoPaneRun(run.id)
+        }
+      }
+    } catch (error) {
+      console.warn('[runtime] auto_pane run retirement failed:', error)
     }
   }
 }

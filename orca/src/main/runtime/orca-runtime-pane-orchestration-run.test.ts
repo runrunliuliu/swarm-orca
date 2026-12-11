@@ -26,12 +26,18 @@ function makeRuntime(db: OrchestrationDb) {
   return {
     getOrchestrationDb: () => db,
     handles: new Map(),
-    ptysById: new Map()
+    ptysById: new Map(),
+    leaves: new Map()
   }
 }
 
-function autoPaneRuns(db: OrchestrationDb) {
-  return db.listRuns({ limit: 100 }).runs.filter((run) => run.kind === 'auto_pane')
+// Why not listRuns: Phase 2 hides unpromoted auto_pane Runs from it, so existence is counted raw.
+function autoPaneRunCount(db: OrchestrationDb) {
+  return (
+    db.db.prepare("SELECT COUNT(*) AS n FROM runs WHERE kind = 'auto_pane'").get() as {
+      n: number
+    }
+  ).n
 }
 
 function bind(
@@ -67,7 +73,7 @@ describe('createPaneOrchestrationRun', () => {
     const second = await bind(runtime, terminal)
 
     expect(second.orchestrationRunId).toBe(first.orchestrationRunId)
-    expect(autoPaneRuns(db)).toHaveLength(1)
+    expect(autoPaneRunCount(db)).toBe(1)
   })
 
   it('skips a reattached pane: binding is a self-claim, never imposed on an existing pane', async () => {
@@ -78,7 +84,7 @@ describe('createPaneOrchestrationRun', () => {
 
     expect(result).toBe(terminal)
     expect(result.orchestrationRunId).toBeUndefined()
-    expect(autoPaneRuns(db)).toHaveLength(0)
+    expect(autoPaneRunCount(db)).toBe(0)
   })
 
   it('resolves paneKey from the PTY record when the create result lacks it', async () => {
@@ -103,6 +109,81 @@ describe('createPaneOrchestrationRun', () => {
     const result = await bind(makeRuntime(db), terminal)
 
     expect(result).toBe(terminal)
-    expect(autoPaneRuns(db)).toHaveLength(0)
+    expect(autoPaneRunCount(db)).toBe(0)
+  })
+})
+
+describe('auto_pane run retirement (#237 Phase 2)', () => {
+  function paneKeysFor(
+    runtime: ReturnType<typeof makeRuntime>,
+    target: { kind: 'tab'; tabId: string } | { kind: 'pane'; tabId: string; leafId: string }
+  ): string[] {
+    return OrcaRuntimeWithPaneOrchestrationRun.prototype.paneKeysForTerminalSurfaceClose.call(
+      runtime as never,
+      target
+    )
+  }
+
+  function retireFor(
+    runtime: ReturnType<typeof makeRuntime>,
+    paneKeys: string[],
+    ptyIds: string[] = []
+  ): void {
+    OrcaRuntimeWithPaneOrchestrationRun.prototype.retireAutoPaneRunsForClosedSurface.call(
+      runtime as never,
+      paneKeys,
+      ptyIds
+    )
+  }
+
+  it('collects the paneKey of leaves under a tab or pane close target', async () => {
+    const db = new OrchestrationDb(':memory:')
+    const runtime = makeRuntime(db)
+    await bind(runtime, makeTerminal())
+    runtime.leaves.set('leaf_1', {
+      tabId: 'tab_1',
+      leafId: 'leaf_1',
+      ptyId: 'pty_1',
+      worktreeId: 'wt_1'
+    } as never)
+    runtime.ptysById.set('pty_1', { paneKey: PANE_KEY } as never)
+
+    expect(paneKeysFor(runtime, { kind: 'pane', tabId: 'tab_1', leafId: 'leaf_1' })).toEqual([
+      PANE_KEY
+    ])
+    expect(paneKeysFor(runtime, { kind: 'tab', tabId: 'tab_1' })).toEqual([PANE_KEY])
+    expect(paneKeysFor(runtime, { kind: 'tab', tabId: 'tab_other' })).toEqual([])
+    expect(paneKeysFor(runtime, { kind: 'pane', tabId: 'tab_1', leafId: 'leaf_gone' })).toEqual([])
+  })
+
+  it('retires the pane auto run on close and leaves manual/promoted runs alone', async () => {
+    const db = new OrchestrationDb(':memory:')
+    const runtime = makeRuntime(db)
+    const auto = await bind(runtime, makeTerminal())
+    const autoRunId = auto.orchestrationRunId as string
+    const manual = db.createRun({
+      objective: 'manual run',
+      coordinatorHandle: 'term_manual',
+      coordinatorPaneKey: 'tab_manual:44444444-4444-4444-8444-444444444444'
+    })
+    const promoted = db.createRun({
+      objective: 'promoted auto run',
+      coordinatorHandle: 'term_promoted',
+      coordinatorPaneKey: 'tab_promoted:55555555-5555-4555-8555-555555555555',
+      kind: 'auto_pane'
+    })
+    db.createTask({ runId: promoted.id, spec: 'real work' })
+
+    // Every pane key goes through the retire predicate; only the unpromoted auto run may fall.
+    retireFor(runtime, [
+      PANE_KEY,
+      'tab_manual:44444444-4444-4444-8444-444444444444',
+      'tab_promoted:55555555-5555-4555-8555-555555555555'
+    ])
+
+    expect(db.getRunRaw(autoRunId)?.retired_at).not.toBeNull()
+    expect(db.getRunRaw(manual.id)?.retired_at).toBeNull()
+    expect(db.getRunRaw(promoted.id)?.retired_at).toBeNull()
+    expect(db.getRunRaw(autoRunId)?.coordinator_pane_key).toBeNull()
   })
 })

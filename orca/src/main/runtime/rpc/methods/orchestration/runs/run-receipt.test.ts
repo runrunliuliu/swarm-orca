@@ -14,6 +14,7 @@ const RUN_ROW: RunRow = {
   coordinator_orca_session_id_generation: 3,
   consumer_generation: 3,
   kind: 'manual',
+  retired_at: null,
   legacy: 0,
   created_at: '2026-09-04T18:53:07Z',
   updated_at: '2026-09-04T18:53:09Z'
@@ -31,6 +32,7 @@ describe('exposeRun', () => {
       'kind',
       'legacy',
       'objective',
+      'retired_at',
       'updated_at'
     ])
     expect(exposed).not.toHaveProperty('home_database')
@@ -48,6 +50,7 @@ describe('exposeRun', () => {
       coordinator_handle: 'term_coord',
       consumer_generation: 3,
       kind: 'manual',
+      retired_at: null,
       legacy: 0,
       created_at: '2026-09-04T18:53:07Z',
       updated_at: '2026-09-04T18:53:09Z'

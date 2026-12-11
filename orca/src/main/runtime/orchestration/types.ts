@@ -74,6 +74,8 @@ export type RunRow = {
   coordinator_orca_session_id_generation: number | null
   consumer_generation: number
   kind: RunKind
+  /** Set when an unpromoted `auto_pane` Run's pane was destroyed or the Run was superseded (#237 Phase 2). */
+  retired_at: string | null
   legacy: number
   created_at: string
   updated_at: string

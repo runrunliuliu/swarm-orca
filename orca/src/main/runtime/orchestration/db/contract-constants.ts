@@ -21,4 +21,5 @@ export const CURRENT_CONTRACT_VERSION = ORCHESTRATION_CONTRACT_VERSION
 // v42: structured-session Orca session id columns.
 // v45: Run-scoped Native Board tables (config, boards, posts, accesses, member revocations).
 // v46: runs.kind ('manual' | 'auto_pane') for create-time self-Runs on agent panes (#237).
-export const SCHEMA_VERSION = 46
+// v47: runs.retired_at for unpromoted auto_pane Runs whose pane was destroyed or superseded (#237).
+export const SCHEMA_VERSION = 47

@@ -17,6 +17,7 @@ export const RUN_COLUMNS = [
   'coordinator_orca_session_id_generation',
   'consumer_generation',
   'kind',
+  'retired_at',
   'legacy',
   'created_at',
   'updated_at'
