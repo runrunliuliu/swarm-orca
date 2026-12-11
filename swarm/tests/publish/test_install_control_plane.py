@@ -43,7 +43,7 @@ class InstallerTests(unittest.TestCase):
         write(self.source / "swarm-orca" / "orca" / "LICENSE")
         write(self.source / "swarm-orca" / "swarm" / "AGENTS.md")
         write(self.source / "swarm-orca" / "swarm" / "coordinator_launch.py")
-        for skill in ("swarm-orchestration", "worktree-delivery"):
+        for skill in ("swarm-orchestration", "worktree-delivery", "orca-local-redeploy"):
             write(self.source / "swarm-orca" / "swarm" / "skills" / skill / "SKILL.md",
                   "---\nname: %s\n---\n" % skill)
         # The artifact carries the real tools, so the installer's probes validate for real. Tests
@@ -195,7 +195,7 @@ class InstallerTests(unittest.TestCase):
         names = self.artifact_names()
         self.assertEqual(len(names), 1)
         self.assertEqual(self.pointer.resolve().name, names[0])
-        for skill in ("orca-cli", "orchestration", "swarm-orchestration", "worktree-delivery"):
+        for skill in ("orca-cli", "orchestration", "swarm-orchestration", "worktree-delivery", "orca-local-redeploy"):
             self.assertEqual(self.link_targets()[skill], "%s/code/skills/%s" % (self.pointer, skill))
 
     def test_apply_reports_the_private_overlay_resolution(self):
@@ -366,7 +366,7 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.run_installer("--apply").returncode, 0)
         first = os.readlink(self.pointer)
         manual = self.artifacts / "manual" / "code" / "skills"
-        for skill in ("orca-cli", "orchestration", "swarm-orchestration", "worktree-delivery"):
+        for skill in ("orca-cli", "orchestration", "swarm-orchestration", "worktree-delivery", "orca-local-redeploy"):
             write(manual / skill / "SKILL.md", "---\nname: %s\n---\n" % skill)
             entry = self.skills / skill
             entry.unlink()
@@ -398,7 +398,7 @@ class InstallerTests(unittest.TestCase):
         write(root / "swarm" / "coordinator_launch.py")
         write(root / "swarm" / "coordinator-model.json", "{}\n")
         write(root / "swarm" / "worker-model-profiles.json", "{}\n")
-        for skill in ("swarm-orchestration", "worktree-delivery"):
+        for skill in ("swarm-orchestration", "worktree-delivery", "orca-local-redeploy"):
             write(root / "swarm" / "skills" / skill / "SKILL.md", "---\nname: %s\n---\n" % skill)
         repo_swarm = Path(__file__).resolve().parents[2]
         shutil.copyfile(repo_swarm / "control_plane_readiness.py",
@@ -441,7 +441,7 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
         self.assertTrue(artifacts.is_dir())
         self.assertTrue(skills.is_dir())
-        self.assertEqual(len(list(skills.iterdir())), 4)
+        self.assertEqual(len(list(skills.iterdir())), 5)
 
     def test_standalone_layout_installs_without_host_override_and_converges(self):
         standalone = self.standalone_checkout(git_init=True)

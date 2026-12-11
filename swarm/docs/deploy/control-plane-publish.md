@@ -13,7 +13,7 @@
 
 | 输入 | 内容 | 现在在哪 | 应该在哪 |
 | --- | --- | --- | --- |
-| 能力 | `swarm-orchestration`、`worktree-delivery`、`orca-cli`、`orchestration` | 用户级 `~/.agents/skills`（各 agent 覆盖不一致） | 用户/机器级 |
+| 能力 | `swarm-orchestration`、`worktree-delivery`、`orca-cli`、`orchestration`、`orca-local-redeploy` | 用户级 `~/.agents/skills`（各 agent 覆盖不一致） | 用户/机器级 |
 | 部署输入 | 启动器代码、Coordinator 模型与 runtime、Worker 白名单、CLI 选择、归档/台账政策 | 某个源码 checkout 的某个目录 | 机器级、版本化、不可变 |
 | 项目材料 | `AGENTS.md`、领域/角色技能、归档落点 | 目标项目仓库 | 目标项目仓库 |
 
@@ -60,7 +60,7 @@
 | `swarm-orca/ARTIFACT.md` | 小 | ✅ `README.md` | 产物形态的 README（§2.3） |
 | `swarm-orca/swarm/AGENTS.md` | 小 | ✅ `code/AGENTS.md` | 代码层入口文档，按产物布局书写（§2.3） |
 | `swarm-orca/{AGENTS.md,README.md}` | 小 | ❌ | 仓库文档：描述 `orca/`、`swarm/` 两个产物里不存在的目录（§2.3） |
-| `swarm-orca/orca/skills/{orca-cli,orchestration}/` | ~8K | ✅ `code/skills/` | 两个发现桩；正文仍由选定的二进制用 `orca skills get` 提供，进产物只为让四个技能都能仅从产物解析 |
+| `swarm-orca/orca/skills/{orca-cli,orchestration}/` | ~8K | ✅ `code/skills/` | 两个发现桩；正文仍由选定的二进制用 `orca skills get` 提供，进产物只为让五个技能都能仅从产物解析 |
 | `swarm-orca/orca/` 其余部分 | 2.5G | ❌ | CLI 开发检出，与产物无关 |
 | `.git/`（含子模块 git） | 241M | ❌ | 身份改由 `.swarm-build.json` 记录 commit |
 | `remote-server/`、`pi-extensions/`、`training-monitor/`、`retrospective/`、根 `docs/` | 约 1.5M | ❌ | 与本产物无关 |

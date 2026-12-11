@@ -322,6 +322,7 @@ repository reading entry points, not a claim that every harness automatically li
 | Review, merge, optional deployment and safe worktree cleanup | [worktree-delivery](swarm/skills/worktree-delivery/SKILL.md) |
 | High-signal test design and review (anti-bloat, single-layer invariants, contract suites, deletion rubric) | [test-discipline](swarm/skills/test-discipline/SKILL.md) |
 | Post-hoc trace review of a finished task (read-only, validated report) | [issue-retrospective](swarm/skills/issue-retrospective/SKILL.md): method in `method.md`, report validated by `issue_retrospective_report.py` |
+| Rebuild the Orca macOS client from this checkout, install over /Applications and restart it | [orca-local-redeploy](swarm/skills/orca-local-redeploy/SKILL.md) |
 
 The two Orca guides are printed by the selected executable itself (`orca skills get <name>`),
 version-matched to it; this checkout does not vendor an `orca/skills/` directory, so a missing

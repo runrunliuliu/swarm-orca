@@ -3,7 +3,7 @@
 #
 # The artifact stays portable; this script manages host-side state:
 #   * one published artifact under --artifact-root, selected by an atomic pointer switch;
-#   * the four skill links, pointing at <pointer>/code/skills/<name>;
+#   * the five skill links, pointing at <pointer>/code/skills/<name>;
 #   * a host-local values file that this script validates but never invents.
 #   * a Peer host policy, initialized only when explicitly enabled with approved inputs.
 #
@@ -20,7 +20,7 @@ set -uo pipefail
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly PUBLISHER="$SCRIPT_DIR/publish_control_plane.py"
 readonly PEER_POLICY_INIT="$SCRIPT_DIR/peer_compose_policy_init.py"
-readonly SKILLS=(orca-cli orchestration swarm-orchestration worktree-delivery)
+readonly SKILLS=(orca-cli orchestration swarm-orchestration worktree-delivery orca-local-redeploy)
 readonly EXIT_CHANGES=3
 readonly EXIT_PRECONDITION=78
 
@@ -79,7 +79,7 @@ Usage: install-control-plane.sh --source-root <dir> [--layout <workspace|standal
                            none: the source root is a plain directory, so only swarm-orca is
                            commit-pinned and the private inputs are pinned by content digest;
                            swarm-orca must still be a describable, clean checkout.
-  --skip-skills            do not manage the four skill links
+  --skip-skills            do not manage the five skill links
   --force-links            replace skill symlinks that this installer does not manage
   --enable-peer           require a valid Peer host policy, creating one on --apply if absent
                           (default ~/.config/swarm/peer-compose-host-v1.json;

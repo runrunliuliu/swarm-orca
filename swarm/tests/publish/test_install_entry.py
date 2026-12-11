@@ -52,7 +52,7 @@ class InstallEntryTests(unittest.TestCase):
             for stub in ("orca-cli", "orchestration"):
                 write(root / "swarm-orca" / "orca" / "skills" / stub / "SKILL.md",
                       "---\nname: %s\n---\n" % stub)
-            for skill in ("swarm-orchestration", "worktree-delivery"):
+            for skill in ("swarm-orchestration", "worktree-delivery", "orca-local-redeploy"):
                 write(root / "swarm-orca" / "swarm" / "skills" / skill / "SKILL.md",
                       "---\nname: %s\n---\n" % skill)
         deploy = root / "swarm-orca" / "swarm" / "deploy"
@@ -119,7 +119,7 @@ class InstallEntryTests(unittest.TestCase):
         write(root / "swarm" / "worker-model-profiles.json", "{}\n")
         for stub in ("orca-cli", "orchestration"):
             write(root / "orca" / "skills" / stub / "SKILL.md", "---\nname: %s\n---\n" % stub)
-        for skill in ("swarm-orchestration", "worktree-delivery"):
+        for skill in ("swarm-orchestration", "worktree-delivery", "orca-local-redeploy"):
             write(root / "swarm" / "skills" / skill / "SKILL.md", "---\nname: %s\n---\n" % skill)
         shutil.copyfile(REPO_SWARM / "control_plane_readiness.py",
                         root / "swarm" / "control_plane_readiness.py")
@@ -140,7 +140,7 @@ class InstallEntryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("using standalone checkout", result.stdout)
         self.assertTrue((artifacts / "current").is_symlink())
-        self.assertEqual(len(list(skills.iterdir())), 4)
+        self.assertEqual(len(list(skills.iterdir())), 5)
 
     def test_an_explicit_source_root_must_be_a_workspace(self):
         script = self.checkout(workspace=False)

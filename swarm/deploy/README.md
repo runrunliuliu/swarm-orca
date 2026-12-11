@@ -10,7 +10,7 @@
 
 Contract: [control-plane publish](../docs/deploy/control-plane-publish.md). The control plane is the
 machine-level bundle of `code/` (orchestration and readiness tooling), `private/` (models, worker
-profiles, policy), `overlay/`, the workspace policy files and the four skills; a host selects one
+profiles, policy), `overlay/`, the workspace policy files and the five skills; a host selects one
 immutable copy through `/opt/swarm/current` and keeps its own values in
 `/opt/swarm/hosts/<hostname>.json`.
 
