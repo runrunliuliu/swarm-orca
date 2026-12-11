@@ -37,7 +37,8 @@ export abstract class RateLimitServiceFullCycleApplication extends RateLimitServ
       ],
       grokResultPromise,
       cursorResultPromise,
-      zcodeResultPromise
+      zcodeResultPromise,
+      antigravityCliPromise
     } = prepared
     if (signal.aborted) {
       return
@@ -82,8 +83,10 @@ export abstract class RateLimitServiceFullCycleApplication extends RateLimitServ
             status: 'error'
           } satisfies ProviderRateLimits)
 
-    // Why: Antigravity can only borrow a *successful* Gemini read; a Gemini failure is not an Antigravity failure.
-    const antigravity = deriveAntigravityRateLimits(gemini)
+    const antigravityCli = await antigravityCliPromise
+    // Prefer direct `agy usage --json` when available; fall back to mirroring a successful Gemini read.
+    const antigravity =
+      antigravityCli?.status === 'ok' ? antigravityCli : deriveAntigravityRateLimits(gemini)
 
     const opencodeGo =
       opencodeGoResult.status === 'fulfilled'
