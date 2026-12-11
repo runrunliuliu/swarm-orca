@@ -26,6 +26,11 @@ import type {
   AntigravityUsageBreakdownKind,
   AntigravityUsageSnapshot
 } from '../shared/antigravity-usage-types'
+import type { DevinUsageBreakdownKind, DevinUsageSnapshot } from '../shared/devin-usage-types'
+import type {
+  CodebuddyUsageBreakdownKind,
+  CodebuddyUsageSnapshot
+} from '../shared/codebuddy-usage-types'
 import type { AiVaultApi } from './api/ai-vault-api'
 import type { AppApi, E2EApi, PlatformApi } from './api/app-api'
 import type { AutomationsApi } from './api/automation-api'
@@ -88,6 +93,13 @@ export type PiUsageApi = UsageProviderApi<PiUsageSnapshot, PiUsageBreakdownKind>
 export type AntigravityUsageApi = UsageProviderApi<
   AntigravityUsageSnapshot,
   AntigravityUsageBreakdownKind
+>
+
+// Same reason for devin and codebuddy: the preload bridge and this flat map must not import each other.
+export type DevinUsageApi = UsageProviderApi<DevinUsageSnapshot, DevinUsageBreakdownKind>
+export type CodebuddyUsageApi = UsageProviderApi<
+  CodebuddyUsageSnapshot,
+  CodebuddyUsageBreakdownKind
 >
 
 export type UsageProviderCatalogApi = {
@@ -163,6 +175,8 @@ export type PreloadApi = {
   museUsage: MuseUsageApi
   piUsage: PiUsageApi
   antigravityUsage: AntigravityUsageApi
+  devinUsage: DevinUsageApi
+  codebuddyUsage: CodebuddyUsageApi
   usageProviderCatalog: UsageProviderCatalogApi
   aiVault: AiVaultApi
   nativeChat: NativeChatApi

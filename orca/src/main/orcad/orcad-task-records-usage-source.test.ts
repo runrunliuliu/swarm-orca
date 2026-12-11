@@ -148,7 +148,9 @@ function storesWithTokens(tokens: number, enabled = true): TaskRecordsUsageStore
     // Bound but empty here, so the older providers' figures in these assertions stay the
     // numbers they were before pi and Antigravity joined the set.
     pi: other,
-    antigravity: other
+    antigravity: other,
+    devin: other,
+    codebuddy: other
   }
 }
 
@@ -387,7 +389,9 @@ describe('orcad task-records usage source: the settlement this root can state', 
             projectBreakdown: [{ key: `worktree:${ID}`, totalTokens: 42, estimatedCostUsd: null }]
           })
         },
-        antigravity: off
+        antigravity: off,
+        devin: off,
+        codebuddy: off
       },
       sessionIdentities: () => [],
       providerForPaneKey: () => undefined,

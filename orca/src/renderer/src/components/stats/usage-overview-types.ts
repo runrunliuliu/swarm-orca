@@ -30,6 +30,16 @@ import type {
   PiUsageScanState,
   PiUsageSummary
 } from '../../../../shared/pi-usage-types'
+import type {
+  DevinUsageDailyPoint,
+  DevinUsageScanState,
+  DevinUsageSummary
+} from '../../../../shared/devin-usage-types'
+import type {
+  CodebuddyUsageDailyPoint,
+  CodebuddyUsageScanState,
+  CodebuddyUsageSummary
+} from '../../../../shared/codebuddy-usage-types'
 
 /**
  * The sources this renderer has a pane, a bridge and a store slice for. Membership and
@@ -45,7 +55,9 @@ export const USAGE_PROVIDER_IDS = [
   'opencode',
   'muse',
   'pi',
-  'antigravity'
+  'antigravity',
+  'devin',
+  'codebuddy'
 ] as const
 
 export type UsageProviderId = (typeof USAGE_PROVIDER_IDS)[number]
@@ -181,6 +193,12 @@ export type UsageOverviewInput = {
     AntigravityUsageScanState,
     AntigravityUsageDailyPoint
   >
+  devin: OverviewSourceInput<DevinUsageSummary, DevinUsageScanState, DevinUsageDailyPoint>
+  codebuddy: OverviewSourceInput<
+    CodebuddyUsageSummary,
+    CodebuddyUsageScanState,
+    CodebuddyUsageDailyPoint
+  >
 }
 
 /**
@@ -196,7 +214,9 @@ export function perProviderRecord<TValue>(
     opencode: valueFor('opencode'),
     muse: valueFor('muse'),
     pi: valueFor('pi'),
-    antigravity: valueFor('antigravity')
+    antigravity: valueFor('antigravity'),
+    devin: valueFor('devin'),
+    codebuddy: valueFor('codebuddy')
   }
 }
 

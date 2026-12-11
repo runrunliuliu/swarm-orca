@@ -254,9 +254,7 @@ describe('archive snapshot: the transition', () => {
     // an explicit backfill or by a later metadata touch in a runtime that has the
     // source. No follow-up is scheduled here.
     expect(followUp).toBeNull()
-    expect(
-      hasUnresolvedArchiveSnapshot({ ...written, isArchived: true })
-    ).toBe(true)
+    expect(hasUnresolvedArchiveSnapshot({ ...written, isArchived: true })).toBe(true)
   })
 
   it('spends the unresolved-archive marker once a session row exists', () => {
@@ -284,9 +282,9 @@ describe('archive snapshot: the transition', () => {
         })
       ).toBe(true)
     }
-    expect(
-      hasUnresolvedArchiveSnapshot({ isArchived: true, sessions: [claudeSession()] })
-    ).toBe(false)
+    expect(hasUnresolvedArchiveSnapshot({ isArchived: true, sessions: [claudeSession()] })).toBe(
+      false
+    )
     expect(hasUnresolvedArchiveSnapshot({ isArchived: false, sessions: [] })).toBe(false)
 
     rt.state.taskRecords = applied(
@@ -569,6 +567,14 @@ describe('run outcome', () => {
       getSnapshot: () => ({ projectBreakdown: [] })
     },
     antigravity: {
+      getScanState: () => ({ enabled: false }),
+      getSnapshot: () => ({ projectBreakdown: [] })
+    },
+    devin: {
+      getScanState: () => ({ enabled: false }),
+      getSnapshot: () => ({ projectBreakdown: [] })
+    },
+    codebuddy: {
       getScanState: () => ({ enabled: false }),
       getSnapshot: () => ({ projectBreakdown: [] })
     }

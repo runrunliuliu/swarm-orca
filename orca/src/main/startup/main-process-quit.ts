@@ -20,6 +20,8 @@ import { awaitPackedRefsLockRelease } from '../git/local-repo-ref-maintenance'
 import { settleTeardownWithinDeadline, settleWithinMs } from '../quit-teardown-deadline'
 import { getInstalledPiUsageStore } from '../pi-usage/store'
 import { getInstalledAntigravityUsageStore } from '../antigravity-usage/store'
+import { getInstalledDevinUsageStore } from '../devin-usage/store'
+import { getInstalledCodebuddyUsageStore } from '../codebuddy-usage/store'
 import { quitTeardownStartGate } from '../quit-teardown-start-gate'
 import { setUnreadDockBadgeCount } from '../dock/unread-badge'
 import { destroySystemTray } from '../tray/system-tray'
@@ -217,7 +219,9 @@ function installWillQuitHandler(): void {
       state.openCodeUsage?.flush(),
       state.museUsage?.flush(),
       getInstalledPiUsageStore()?.flush(),
-      getInstalledAntigravityUsageStore()?.flush()
+      getInstalledAntigravityUsageStore()?.flush(),
+      getInstalledDevinUsageStore()?.flush(),
+      getInstalledCodebuddyUsageStore()?.flush()
     ]).then(() => {})
     const browserClientHostShutdown = shutdownPairedRuntimeBrowserClientHosts()
     const skillUploadShutdown = state.runtime?.disposeSkillUploadSessions() ?? Promise.resolve()

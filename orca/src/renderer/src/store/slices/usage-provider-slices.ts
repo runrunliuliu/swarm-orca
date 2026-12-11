@@ -30,6 +30,16 @@ import type {
   AntigravityUsageScope,
   AntigravityUsageSnapshot
 } from '../../../../shared/antigravity-usage-types'
+import type {
+  DevinUsageRange,
+  DevinUsageScope,
+  DevinUsageSnapshot
+} from '../../../../shared/devin-usage-types'
+import type {
+  CodebuddyUsageRange,
+  CodebuddyUsageScope,
+  CodebuddyUsageSnapshot
+} from '../../../../shared/codebuddy-usage-types'
 import type { UsageProviderId } from '../../components/stats/usage-overview-types'
 import type { AppState } from '../types'
 
@@ -291,6 +301,12 @@ type AntigravityUsageTypes = UsageProviderTypes<
   AntigravityUsageRange,
   AntigravityUsageSnapshot
 >
+type DevinUsageTypes = UsageProviderTypes<DevinUsageScope, DevinUsageRange, DevinUsageSnapshot>
+type CodebuddyUsageTypes = UsageProviderTypes<
+  CodebuddyUsageScope,
+  CodebuddyUsageRange,
+  CodebuddyUsageSnapshot
+>
 
 export type ClaudeUsageSlice = ProviderUsageSlice<'claude', 'Claude', ClaudeUsageTypes>
 export type CodexUsageSlice = ProviderUsageSlice<'codex', 'Codex', CodexUsageTypes>
@@ -302,9 +318,11 @@ export type AntigravityUsageSlice = ProviderUsageSlice<
   'Antigravity',
   AntigravityUsageTypes
 >
+export type DevinUsageSlice = ProviderUsageSlice<'devin', 'Devin', DevinUsageTypes>
+export type CodebuddyUsageSlice = ProviderUsageSlice<'codebuddy', 'Codebuddy', CodebuddyUsageTypes>
 
 /**
- * All six usage slices hang off one state type so the store composition root (and the test
+ * All eight usage slices hang off one state type so the store composition root (and the test
  * helper that rebuilds it) names the group once instead of listing providers.
  */
 export type UsageProviderSlices = ClaudeUsageSlice &
@@ -313,6 +331,8 @@ export type UsageProviderSlices = ClaudeUsageSlice &
   MuseUsageSlice &
   PiUsageSlice &
   AntigravityUsageSlice &
+  DevinUsageSlice &
+  CodebuddyUsageSlice &
   UsageProviderCatalogSlice
 
 export const createClaudeUsageSlice = createUsageProviderSlice<
@@ -381,6 +401,28 @@ export const createAntigravityUsageSlice = createUsageProviderSlice<
   hasCachedData: (state) => state.hasAnyAntigravityData
 })
 
+export const createDevinUsageSlice = createUsageProviderSlice<'devin', 'Devin', DevinUsageTypes>({
+  prefix: 'devin',
+  name: 'Devin',
+  initialScope: 'orca',
+  initialRange: '30d',
+  getApi: () => window.api.devinUsage,
+  hasCachedData: (state) => state.hasAnyDevinData
+})
+
+export const createCodebuddyUsageSlice = createUsageProviderSlice<
+  'codebuddy',
+  'Codebuddy',
+  CodebuddyUsageTypes
+>({
+  prefix: 'codebuddy',
+  name: 'Codebuddy',
+  initialScope: 'orca',
+  initialRange: '30d',
+  getApi: () => window.api.codebuddyUsage,
+  hasCachedData: (state) => state.hasAnyCodebuddyData
+})
+
 /**
  * The catalog is the renderer's only provider list (issue #211 P1): the main-process register
  * decides which sources exist and in what order, so the tabs, the overview rows and the picker
@@ -425,6 +467,10 @@ export const createUsageProviderCatalogSlice: StateCreator<
         return get().enablePiUsage()
       case 'antigravity':
         return get().enableAntigravityUsage()
+      case 'devin':
+        return get().enableDevinUsage()
+      case 'codebuddy':
+        return get().enableCodebuddyUsage()
     }
   }
 })
@@ -440,6 +486,8 @@ export function createUsageProviderSlices(
     ...createMuseUsageSlice(...args),
     ...createPiUsageSlice(...args),
     ...createAntigravityUsageSlice(...args),
+    ...createDevinUsageSlice(...args),
+    ...createCodebuddyUsageSlice(...args),
     ...createUsageProviderCatalogSlice(...args)
   }
 }
@@ -481,7 +529,7 @@ export async function readUsageOverview(
 ) {
   const mode = (id: UsageProviderId) =>
     refresh === id ? 'force' : refresh === 'stale' || refresh === 'force' ? refresh : undefined
-  const [claude, codex, opencode, muse, pi, antigravity] = await Promise.all([
+  const [claude, codex, opencode, muse, pi, antigravity, devin, codebuddy] = await Promise.all([
     readOverviewProvider<ClaudeUsageSnapshot>(window.api.claudeUsage, query, mode('claude')),
     readOverviewProvider<CodexUsageSnapshot>(window.api.codexUsage, query, mode('codex')),
     readOverviewProvider<OpenCodeUsageSnapshot>(window.api.openCodeUsage, query, mode('opencode')),
@@ -491,7 +539,13 @@ export async function readUsageOverview(
       window.api.antigravityUsage,
       query,
       mode('antigravity')
+    ),
+    readOverviewProvider<DevinUsageSnapshot>(window.api.devinUsage, query, mode('devin')),
+    readOverviewProvider<CodebuddyUsageSnapshot>(
+      window.api.codebuddyUsage,
+      query,
+      mode('codebuddy')
     )
   ])
-  return { claude, codex, opencode, muse, pi, antigravity }
+  return { claude, codex, opencode, muse, pi, antigravity, devin, codebuddy }
 }

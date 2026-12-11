@@ -13,6 +13,8 @@ import {
   createAntigravityProvider,
   createClaudeProvider,
   createCodexProvider,
+  createCodebuddyProvider,
+  createDevinProvider,
   createMuseProvider,
   createOpenCodeProvider,
   createPiProvider,
@@ -21,9 +23,7 @@ import {
 
 /** A day counts as active only when it recorded tokens; an all-zero day is not activity. */
 function activeDaysOf(samples: readonly UsageOverviewDailySample[]): number {
-  return countActiveDays(
-    samples.filter((entry) => entry.totalTokens > 0).map((entry) => entry.day)
-  )
+  return countActiveDays(samples.filter((entry) => entry.totalTokens > 0).map((entry) => entry.day))
 }
 
 /**
@@ -42,7 +42,9 @@ function buildProviders(input: UsageOverviewInput): UsageProviderOverview[] {
     createOpenCodeProvider(input.opencode),
     createMuseProvider(input.muse),
     createPiProvider(input.pi),
-    createAntigravityProvider(input.antigravity)
+    createAntigravityProvider(input.antigravity),
+    createDevinProvider(input.devin),
+    createCodebuddyProvider(input.codebuddy)
   ].map((provider) => ({
     ...provider,
     activeDays: provider.activeDays === null ? null : activeDaysOf(samples[provider.id])

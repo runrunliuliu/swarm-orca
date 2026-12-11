@@ -1,9 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { handle, getInstalledPiUsageStore, getInstalledAntigravityUsageStore } = vi.hoisted(() => ({
+const {
+  handle,
+  getInstalledPiUsageStore,
+  getInstalledAntigravityUsageStore,
+  getInstalledDevinUsageStore,
+  getInstalledCodebuddyUsageStore
+} = vi.hoisted(() => ({
   handle: vi.fn(),
   getInstalledPiUsageStore: vi.fn(),
-  getInstalledAntigravityUsageStore: vi.fn()
+  getInstalledAntigravityUsageStore: vi.fn(),
+  getInstalledDevinUsageStore: vi.fn(),
+  getInstalledCodebuddyUsageStore: vi.fn()
 }))
 
 vi.mock('electron', () => ({
@@ -20,10 +28,14 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../pi-usage/store', () => ({ getInstalledPiUsageStore }))
 vi.mock('../antigravity-usage/store', () => ({ getInstalledAntigravityUsageStore }))
+vi.mock('../devin-usage/store', () => ({ getInstalledDevinUsageStore }))
+vi.mock('../codebuddy-usage/store', () => ({ getInstalledCodebuddyUsageStore }))
 
 import { registerUsageProviderHandlers } from './usage-provider-handlers'
 import { USAGE_PROVIDER_REGISTRY } from '../usage/usage-provider-registry'
 import { antigravityUsageApi } from '../../preload/api/antigravity-usage-bridge'
+import { codebuddyUsageApi } from '../../preload/api/codebuddy-usage-bridge'
+import { devinUsageApi } from '../../preload/api/devin-usage-bridge'
 import { piUsageApi, usageProviderCatalogApi } from '../../preload/api/pi-usage-bridge'
 
 function createUsage() {
@@ -45,7 +57,9 @@ function createUsage() {
 
 function registrarStores(
   piUsage?: ReturnType<typeof createUsage>,
-  antigravityUsage?: ReturnType<typeof createUsage>
+  antigravityUsage?: ReturnType<typeof createUsage>,
+  devinUsage?: ReturnType<typeof createUsage>,
+  codebuddyUsage?: ReturnType<typeof createUsage>
 ) {
   const claudeUsage = createUsage()
   const codexUsage = createUsage()
@@ -53,6 +67,8 @@ function registrarStores(
   const museUsage = createUsage()
   getInstalledPiUsageStore.mockReturnValue(piUsage ?? null)
   getInstalledAntigravityUsageStore.mockReturnValue(antigravityUsage ?? null)
+  getInstalledDevinUsageStore.mockReturnValue(devinUsage ?? null)
+  getInstalledCodebuddyUsageStore.mockReturnValue(codebuddyUsage ?? null)
   registerUsageProviderHandlers({
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the mock implements every method the registrar calls on a usage store.
     claudeUsage: claudeUsage as never,
@@ -122,6 +138,18 @@ describe('usage provider IPC handlers', () => {
       name: 'Antigravity',
       api: antigravityUsageApi,
       install: (store: ReturnType<typeof createUsage>) => registrarStores(undefined, store)
+    },
+    {
+      name: 'Devin',
+      api: devinUsageApi,
+      install: (store: ReturnType<typeof createUsage>) =>
+        registrarStores(undefined, undefined, store)
+    },
+    {
+      name: 'CodeBuddy',
+      api: codebuddyUsageApi,
+      install: (store: ReturnType<typeof createUsage>) =>
+        registrarStores(undefined, undefined, undefined, store)
     }
   ])('routes the $name preload API only when its store is installed', async ({ api, install }) => {
     registrarStores()
