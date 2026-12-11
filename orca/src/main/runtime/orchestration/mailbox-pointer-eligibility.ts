@@ -72,8 +72,15 @@ export function shouldReleaseOrchestrationPointer(
   messages: readonly { id: string; type: string }[],
   waiters: ReadonlySet<OrchestrationMessageWaiter> | undefined
 ): boolean {
-  if (db?.hasOutstandingMailboxDelivery?.(mailboxHandle)) {
-    return true
+  const outstanding = db?.getOutstandingMailboxDelivery?.(mailboxHandle)
+  if (outstanding) {
+    // An open Delivery already shows its own batch to `check`, so a pointer carrying only
+    // covered rows is redundant. Rows that arrived after the delivery opened are NOT covered:
+    // releasing their pointer is what used to deadlock the mailbox behind an unacked batch.
+    const covered = new Set(JSON.parse(outstanding.message_ids) as string[])
+    if (messages.every((message) => covered.has(message.id))) {
+      return true
+    }
   }
   if (messages.some((message) => messageTypeHasOrchestrationWaiter(waiters, message.type))) {
     return true

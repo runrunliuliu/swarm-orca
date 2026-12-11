@@ -61,6 +61,24 @@ describe('mailbox delivery consumption', () => {
     expect(db.getDeliveryRaw(first.delivery.id)?.acknowledged_at).toBeNull()
   })
 
+  it('counts mail that arrived after the outstanding delivery opened', () => {
+    const { params, insert } = setup()
+    insert('first')
+    const first = db.getOrCreateRunDelivery(params)!
+    expect(first.newerUnreadCount).toBeUndefined()
+    insert('second')
+    insert('third')
+    const replay = db.getOrCreateRunDelivery(params)!
+    expect(replay.delivery.id).toBe(first.delivery.id)
+    expect(replay.replayed).toBe(true)
+    expect(replay.newerUnreadCount).toBe(2)
+    db.acknowledgeRunDelivery({ ...params, deliveryId: first.delivery.id })
+    const next = db.getOrCreateRunDelivery(params)!
+    expect(next.replayed).toBe(false)
+    expect(next.messages).toHaveLength(2)
+    expect(next.newerUnreadCount).toBeUndefined()
+  })
+
   it('preserves the entire replay batch while any member is unread', () => {
     const { params, insert } = setup()
     const a = insert('a')

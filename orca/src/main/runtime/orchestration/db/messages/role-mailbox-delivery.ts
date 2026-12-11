@@ -34,7 +34,14 @@ export function getOrCreateMailboxDelivery(
     limit?: number
     wakeTypes?: MessageType[]
   }
-): { delivery: DeliveryRow; messages: MessageRow[]; replayed: boolean } | undefined {
+):
+  | {
+      delivery: DeliveryRow
+      messages: MessageRow[]
+      replayed: boolean
+      newerUnreadCount?: number
+    }
+  | undefined {
   const limit = Math.min(
     Math.max(params.limit ?? ORCHESTRATION_DELIVERY_BATCH_LIMIT, 1),
     ORCHESTRATION_DELIVERY_BATCH_LIMIT
@@ -53,8 +60,18 @@ export function getOrCreateMailboxDelivery(
         )
       }
       const messages = this.getDeliveryMessages(existing)
+      const newerUnreadCount = countUnreadMessagesOutsideDelivery(
+        this,
+        params.mailboxHandle,
+        existing
+      )
       this.db.exec('COMMIT')
-      return { delivery: exposeDeliveryTimestamps(existing), messages, replayed: true }
+      return {
+        delivery: exposeDeliveryTimestamps(existing),
+        messages,
+        replayed: true,
+        ...(newerUnreadCount > 0 ? { newerUnreadCount } : {})
+      }
     }
     if (params.wakeTypes?.length) {
       const placeholders = params.wakeTypes.map(() => '?').join(',')
@@ -173,6 +190,15 @@ export function acknowledgeMailboxDelivery(
   }
 }
 
+export function getOutstandingMailboxDelivery(
+  this: OrchestrationDb,
+  mailboxHandle: string
+): DeliveryRow | undefined {
+  return this.db
+    .prepare('SELECT * FROM outstanding_deliveries WHERE mailbox_handle = ?')
+    .get(mailboxHandle) as DeliveryRow | undefined
+}
+
 export function hasOutstandingMailboxDelivery(
   this: OrchestrationDb,
   mailboxHandle: string
@@ -182,6 +208,28 @@ export function hasOutstandingMailboxDelivery(
       .prepare('SELECT 1 FROM outstanding_deliveries WHERE mailbox_handle = ? LIMIT 1')
       .get(mailboxHandle)
   )
+}
+
+// Why: an outstanding Delivery pins a fixed message set, so mail that arrives after it is
+// invisible to `check` until the batch is acknowledged. Counting the uncovered unread rows is
+// what lets the pointer gate tell "already nudged for this delivery" from "new mail waiting".
+function countUnreadMessagesOutsideDelivery(
+  db: OrchestrationDb,
+  mailboxHandle: string,
+  delivery: DeliveryRow
+): number {
+  const ids = JSON.parse(delivery.message_ids) as string[]
+  if (ids.length === 0) {
+    return 0
+  }
+  const row = db.db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM messages
+       WHERE to_handle = ? AND read = 0 AND delivery_contract = 'current_delivery'
+         AND id NOT IN (${ids.map(() => '?').join(',')})`
+    )
+    .get(mailboxHandle, ...ids) as { n: number }
+  return row.n
 }
 
 export function fenceUnacknowledgedMailboxDeliveries(
@@ -200,6 +248,7 @@ export type RoleMailboxDeliveryMethods = {
   getDeliveryMessages: typeof getDeliveryMessages
   getOrCreateMailboxDelivery: typeof getOrCreateMailboxDelivery
   acknowledgeMailboxDelivery: typeof acknowledgeMailboxDelivery
+  getOutstandingMailboxDelivery: typeof getOutstandingMailboxDelivery
   hasOutstandingMailboxDelivery: typeof hasOutstandingMailboxDelivery
   fenceUnacknowledgedMailboxDeliveries: typeof fenceUnacknowledgedMailboxDeliveries
 }
@@ -210,6 +259,7 @@ export function attachRoleMailboxDelivery(ctor: { prototype: object }): void {
     getDeliveryMessages,
     getOrCreateMailboxDelivery,
     acknowledgeMailboxDelivery,
+    getOutstandingMailboxDelivery,
     hasOutstandingMailboxDelivery,
     fenceUnacknowledgedMailboxDeliveries
   })

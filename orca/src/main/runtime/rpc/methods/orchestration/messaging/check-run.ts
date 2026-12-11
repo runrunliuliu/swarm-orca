@@ -151,6 +151,9 @@ export async function checkRunMailbox(args: {
       timedOut: false,
       cancelled: false,
       connectionLost: false,
+      // Why: a replayed Delivery hides mail that arrived after it opened; the count tells the
+      // consumer to ack this batch and check again instead of waiting on a nudge that already fired.
+      ...(current.newerUnreadCount ? { newerUnreadCount: current.newerUnreadCount } : {}),
       ...(params.format || params.inject
         ? { formatted: current.messages.map(formatMessageBanner).join('\n\n') }
         : {})
@@ -255,6 +258,7 @@ export async function checkRunMailbox(args: {
     timedOut: false,
     cancelled: false,
     connectionLost: false,
+    ...(current?.newerUnreadCount ? { newerUnreadCount: current.newerUnreadCount } : {}),
     ...(params.format && current
       ? { formatted: current.messages.map(formatMessageBanner).join('\n\n') }
       : {})
