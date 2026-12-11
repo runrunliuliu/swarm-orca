@@ -31,7 +31,15 @@ import {
   formatUsageCost,
   formatUsageTokens
 } from './usage-overview-model'
-import { emptyTokensByProvider, type UsageOverviewInput } from './usage-overview-types'
+import {
+  emptyTokensByProvider,
+  type UsageOverviewInput,
+  type UsageProviderId
+} from './usage-overview-types'
+
+function dayTokens(overrides: Partial<Record<UsageProviderId, number>> = {}) {
+  return { ...emptyTokensByProvider(), ...overrides }
+}
 
 function enabledClaudeScanState(): ClaudeUsageScanState {
   return {
@@ -302,14 +310,7 @@ describe('usage overview model', () => {
     expect(overview.bestDay).toMatchObject({
       day: '2026-05-14',
       totalTokens: 4_500,
-      tokensByProvider: {
-        claude: 2_500,
-        codex: 2_000,
-        opencode: 0,
-        muse: 0,
-        pi: 0,
-        antigravity: 0
-      },
+      tokensByProvider: dayTokens({ claude: 2_500, codex: 2_000 }),
       intensity: 4
     })
     expect(overview.providers.find((provider) => provider.id === 'codex')).toMatchObject({
@@ -416,16 +417,7 @@ describe('usage overview model', () => {
         {
           day: '2026-05-14',
           totalTokens: 4_500,
-          tokensByProvider: {
-            claude: 2_500,
-            codex: 2_000,
-            opencode: 0,
-            muse: 0,
-            pi: 0,
-            antigravity: 0,
-            devin: 0,
-            codebuddy: 0
-          },
+          tokensByProvider: dayTokens({ claude: 2_500, codex: 2_000 }),
           intensity: 4
         }
       ],
@@ -437,46 +429,19 @@ describe('usage overview model', () => {
       {
         day: '2026-05-13',
         totalTokens: 0,
-        tokensByProvider: {
-          claude: 0,
-          codex: 0,
-          opencode: 0,
-          muse: 0,
-          pi: 0,
-          antigravity: 0,
-          devin: 0,
-          codebuddy: 0
-        },
+        tokensByProvider: dayTokens(),
         intensity: 0
       },
       {
         day: '2026-05-14',
         totalTokens: 4_500,
-        tokensByProvider: {
-          claude: 2_500,
-          codex: 2_000,
-          opencode: 0,
-          muse: 0,
-          pi: 0,
-          antigravity: 0,
-          devin: 0,
-          codebuddy: 0
-        },
+        tokensByProvider: dayTokens({ claude: 2_500, codex: 2_000 }),
         intensity: 4
       },
       {
         day: '2026-05-15',
         totalTokens: 0,
-        tokensByProvider: {
-          claude: 0,
-          codex: 0,
-          opencode: 0,
-          muse: 0,
-          pi: 0,
-          antigravity: 0,
-          devin: 0,
-          codebuddy: 0
-        },
+        tokensByProvider: dayTokens(),
         intensity: 0
       }
     ])

@@ -85,6 +85,53 @@ describe('estimateCostUsd cache-write TTL rates', () => {
   })
 })
 
+// Model IDs exactly as transcripts record them (dated snapshots, `anthropic/` prefixes,
+// dotted aliases, `-thinking` suffixes). These moved here from claude-usage/store.test.ts:
+// the store only forwards row fields, so the rate table is the owning layer.
+describe('estimateCostUsd recorded model IDs', () => {
+  // 1M of each bucket, all writes at the 5-minute TTL.
+  const FULL = [1_000_000, 1_000_000, 1_000_000, 1_000_000, 0] as const
+  // 300k of each bucket — past the 200k long-context threshold where a tier exists.
+  const LARGE_CONTEXT = [300_000, 300_000, 300_000, 300_000, 0] as const
+
+  it.each([
+    ['claude-opus-4-7-20260416', FULL, 36.75],
+    ['anthropic/claude-opus-4-8-20260528', FULL, 36.75],
+    ['claude-opus-4.8-20260528', FULL, 36.75],
+    ['claude-opus-4-9-20260630', FULL, 36.75],
+    ['claude-opus-4.10-20260715', FULL, 36.75],
+    ['claude-opus-5', FULL, 36.75],
+    ['anthropic/claude-fable-5', FULL, 73.5],
+    ['claude-sonnet-5-thinking', FULL, 14.7],
+    ['claude-opus-4-1-20250805', FULL, 110.25],
+    ['claude-opus-4-20250514', FULL, 110.25],
+    ['claude-sonnet-5', LARGE_CONTEXT, 4.41],
+    // The 4.5 tier premium only survives if `-4-5-` never matches the `-5` family regex.
+    ['claude-sonnet-4-5-20250929', LARGE_CONTEXT, 8.07],
+    ['claude-opus-4-5-20251101', LARGE_CONTEXT, 11.025],
+    ['claude-sonnet-4.6-20260217', LARGE_CONTEXT, 6.615]
+  ])('prices %s', (model, [input, output, cacheRead, cacheWrite, write1h], expected) => {
+    expect(estimateCostUsd(model, input, output, cacheRead, cacheWrite, write1h)).toBeCloseTo(
+      expected,
+      6
+    )
+  })
+
+  it('bills the 1-hour cache-write share above the 5-minute rate', () => {
+    // 5 + 25 + 0.5 + (0.6 * 6.25 + 0.4 * 10); the flat 5m rate would give 36.75.
+    expect(
+      estimateCostUsd(
+        'claude-opus-4-7-20260416',
+        1_000_000,
+        1_000_000,
+        1_000_000,
+        1_000_000,
+        400_000
+      )
+    ).toBeCloseTo(38.25, 6)
+  })
+})
+
 // Published Claude Sonnet 5 rates (platform.claude.com/docs/en/about-claude/pricing):
 // $2 base input, $10 output, $0.20 cache hit, $2.50 5m write, $4 1h write per MTok.
 // The $2/$10 launch price, announced as introductory through 2026-08-31, is now the
