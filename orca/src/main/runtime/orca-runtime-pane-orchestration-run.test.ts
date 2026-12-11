@@ -113,6 +113,59 @@ describe('createPaneOrchestrationRun', () => {
   })
 })
 
+describe('ensurePaneOrchestrationRun (#237 Phase 3)', () => {
+  function ensure(
+    runtime: ReturnType<typeof makeRuntime>,
+    paneKey: string
+  ): Promise<string | null> {
+    return OrcaRuntimeWithPaneOrchestrationRun.prototype.ensurePaneOrchestrationRun.call(
+      runtime as never,
+      { paneKey, title: 'codex' }
+    )
+  }
+
+  it('binds a paneKey to a new auto_pane Run without a terminal handle', async () => {
+    const db = new OrchestrationDb(':memory:')
+    const runId = await ensure(makeRuntime(db), PANE_KEY)
+
+    expect(runId).toMatch(/^run_/)
+    expect(db.getRun(runId as string)).toMatchObject({
+      kind: 'auto_pane',
+      coordinator_handle: null,
+      coordinator_pane_key: PANE_KEY
+    })
+  })
+
+  it('is idempotent per pane and reuses a live existing Run', async () => {
+    const db = new OrchestrationDb(':memory:')
+    const runtime = makeRuntime(db)
+
+    const first = await ensure(runtime, PANE_KEY)
+    const second = await ensure(runtime, PANE_KEY)
+
+    expect(second).toBe(first)
+    expect(autoPaneRunCount(db)).toBe(1)
+  })
+
+  it('does not resurrect a retired Run bound to the same paneKey', async () => {
+    const db = new OrchestrationDb(':memory:')
+    const runtime = makeRuntime(db)
+    const stale = db.createRun({
+      objective: 'stale',
+      coordinatorHandle: null,
+      coordinatorPaneKey: PANE_KEY,
+      kind: 'auto_pane'
+    })
+    db.retireUnpromotedAutoPaneRun(stale.id)
+
+    const runId = await ensure(runtime, PANE_KEY)
+
+    expect(runId).not.toBe(stale.id)
+    expect(db.getRunRaw(stale.id)?.retired_at).not.toBeNull()
+    expect(db.getRun(runId as string)?.retired_at).toBeNull()
+  })
+})
+
 describe('auto_pane run retirement (#237 Phase 2)', () => {
   function paneKeysFor(
     runtime: ReturnType<typeof makeRuntime>,

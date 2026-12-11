@@ -57,6 +57,33 @@ export class OrcaRuntimeWithPaneOrchestrationRun extends OrcaRuntimeWithCreateTe
   }
 
   /**
+   * #237 Phase 3: paneKey-keyed variant for spawn paths that never see a RuntimeTerminalCreate
+   * (the desktop `pty:spawn` IPC commit). Same contract as createPaneOrchestrationRun — idempotent
+   * per pane, never resurrects a retired Run, best-effort with a null return instead of a throw.
+   */
+  async ensurePaneOrchestrationRun(params: {
+    paneKey: string
+    title?: string | null
+  }): Promise<string | null> {
+    try {
+      const db = this.getOrchestrationDb()
+      const existing = db.getCurrentRunForPane(params.paneKey)
+      if (existing && !existing.retired_at) {
+        return existing.id
+      }
+      return db.createRun({
+        objective: `Auto pane mailbox (${params.title ?? params.paneKey})`,
+        coordinatorHandle: null,
+        coordinatorPaneKey: params.paneKey,
+        kind: 'auto_pane'
+      }).id
+    } catch (error) {
+      console.warn('[pty-spawn] orchestrate run creation failed:', error)
+      return null
+    }
+  }
+
+  /**
    * PaneKeys of every leaf a surface close is about to destroy, collected while the graph still
    * lists them. Only explicit closes reach `closeTerminalSurface` — app quit and raw PTY exit do
    * not — so this is the retirement boundary #237 Phase 2 wants: the pane is gone for good.

@@ -99,6 +99,26 @@ export async function commitPtyIpcSpawn(ctx: PtyIpcSpawnState): Promise<PtySpawn
     )
     ctx.pendingRegistrationPtyId = null
   }
+  // Why: interactive agent launches carry `orchestrate` so the pane gets a durable run:<id>
+  // mailbox (#237). Best-effort and idempotent per paneKey — a mailbox failure must never fail
+  // the spawn, and SSH panes are excluded because their in-pane `orca` CLI may not reach this
+  // runtime. Reattach/adopted spawns are excluded: self-binding is a fresh pane's own claim.
+  if (
+    args.orchestrate === true &&
+    args.launchAgent !== undefined &&
+    ctx.result.isReattach !== true &&
+    ctx.validatedPaneKey !== null &&
+    args.connectionId == null
+  ) {
+    await ctx.deps.runtime
+      ?.ensurePaneOrchestrationRun({
+        paneKey: ctx.validatedPaneKey,
+        title: args.launchAgent
+      })
+      ?.catch((error: unknown) => {
+        console.warn('[pty-spawn] orchestrate run creation failed:', error)
+      })
+  }
   publishPtyIpcSpawnCommit(ctx, committedSize)
   // Admission must precede reflow: a replaced spawn cannot resize its successor's model.
   reflowHeadlessTerminalToCommittedGrid({
