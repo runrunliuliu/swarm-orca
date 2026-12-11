@@ -1,9 +1,8 @@
 import { useCallback, type KeyboardEvent } from 'react'
-import { createAgentComboboxCommandState } from './agent-combobox-command-state'
 
 type UseAgentComboboxTriggerArgs = {
   open: boolean
-  value: string | null
+  value: string
   onOpen: (commandValue: string, query: string) => void
   onTriggerEnter?: () => void
 }
@@ -38,7 +37,7 @@ export function useAgentComboboxTrigger({
       }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
-        onOpen(createAgentComboboxCommandState(value ?? '').commandValue, '')
+        onOpen(value, '')
         return
       }
       if (event.metaKey || event.ctrlKey || event.altKey) {
@@ -46,7 +45,7 @@ export function useAgentComboboxTrigger({
       }
       if (event.key.length === 1 && /\S/.test(event.key)) {
         event.preventDefault()
-        onOpen(createAgentComboboxCommandState(value ?? '').commandValue, event.key)
+        onOpen(value, event.key)
       }
     },
     [onOpen, onTriggerEnter, open, value]

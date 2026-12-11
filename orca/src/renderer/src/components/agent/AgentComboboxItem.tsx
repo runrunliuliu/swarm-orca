@@ -8,14 +8,11 @@ import {
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
 import { cn } from '@/lib/utils'
-import type { TuiAgent } from '../../../../shared/tui-agent'
 import { translate } from '@/i18n/i18n'
 import { formatPoolHintTooltip, type AgentQuotaHint } from '@/hooks/useQuotaRoutingRecommendation'
 import type { AgentRowRecommendation } from './agent-row-recommendation'
 
 export type AgentComboboxItemProps = {
-  key: string
-  value: TuiAgent | null
   itemValue: string
   isChecked: boolean
   isDefault: boolean
@@ -50,7 +47,6 @@ export function AgentDefaultContextMenu({
   onSetDefault
 }: {
   children: React.ReactNode
-  value: TuiAgent | null
   isDefault: boolean
   onSetDefault?: () => void
 }): React.ReactNode {
@@ -73,8 +69,6 @@ export function AgentDefaultContextMenu({
 }
 
 export function AgentComboboxItem({
-  key,
-  value,
   itemValue,
   isChecked,
   isDefault,
@@ -93,7 +87,6 @@ export function AgentComboboxItem({
       : undefined
   const row = (
     <CommandItem
-      key={key}
       value={itemValue}
       onSelect={onSelect}
       title={tooltip}
@@ -105,7 +98,7 @@ export function AgentComboboxItem({
       <span
         className={cn(
           'inline-flex min-w-0 flex-1 items-center gap-2',
-          quotaHint?.isCooldownOrFull && 'opacity-60'
+          !recommendation && quotaHint?.isCooldownOrFull && 'opacity-60'
         )}
       >
         <AgentIconLabel icon={icon} label={label} />
@@ -143,12 +136,7 @@ export function AgentComboboxItem({
   return (
     // Why: z-[70] sits above PopoverContent's z-[60] so the right-click menu
     // renders in front of the still-open combobox popover instead of behind it.
-    <AgentDefaultContextMenu
-      key={key}
-      value={value}
-      isDefault={isDefault}
-      onSetDefault={onSetDefault}
-    >
+    <AgentDefaultContextMenu isDefault={isDefault} onSetDefault={onSetDefault}>
       {row}
     </AgentDefaultContextMenu>
   )

@@ -80,7 +80,7 @@ const DECISION: RoutingDecisionSnapshot = {
 function notCaptured(recordingEnabled: boolean): string[] {
   const gaps = [
     'The quota-routing decision is a fixed fixture injected through the real IPC handler, not the host routing service reading private config; the ranking that produced it is covered by unit tests.',
-    'No agent CLI is launched: the spec proves which model the composer would pass, not what the CLI does with it.',
+    'No agent CLI is launched: the spec observes the picker row, the real quotaRouting:reserveLaunch IPC call and the plain-row negative control; the composer modelOverride payload on submitQuick is verified by NewWorkspaceComposerModal.recommended-model.test.tsx.',
     'Typed text is visible in the stills: they are local evidence and were not redacted.'
   ]
   if (!recordingEnabled) {
@@ -108,8 +108,14 @@ test('the Recommended agent row names and applies the routed model', async ({
     }, UI_LANGUAGE_ENGLISH)
     await expect(orcaPage.locator('[data-sidebar-header-actions]').first()).toBeVisible()
     await electronApp.evaluate(({ ipcMain }, decision) => {
+      const store = globalThis as { __e2eReservedPools?: string[] }
+      store.__e2eReservedPools = []
       ipcMain.removeHandler('quotaRouting:recommend')
       ipcMain.handle('quotaRouting:recommend', () => decision)
+      ipcMain.removeHandler('quotaRouting:reserveLaunch')
+      ipcMain.handle('quotaRouting:reserveLaunch', (_event, poolId: string) => {
+        store.__e2eReservedPools?.push(poolId)
+      })
     }, DECISION)
 
     await openSidebarWorkspaceComposer(orcaPage)
@@ -146,21 +152,36 @@ test('the Recommended agent row names and applies the routed model', async ({
     await devinRow.click()
     await expect(picker).toContainText('Devin')
     await expect(orcaPage.getByRole('option')).toHaveCount(0)
+    await expect
+      .poll(() =>
+        electronApp.evaluate(
+          () => (globalThis as { __e2eReservedPools?: string[] }).__e2eReservedPools ?? []
+        )
+      )
+      .toEqual(['devin_subscription'])
     await evidence.capture(
       '02-scenario-recommended-row-selected.png',
-      'After clicking the recommended row: Devin is the selected agent; the composer holds the routed model for the launch.'
+      'After clicking the recommended row: Devin is selected and quotaRouting:reserveLaunch recorded devin_subscription.'
     )
 
-    // Negative control: the same agent picked as a plain row drops the override.
+    // Negative control: clear the recommendation before reopening so Devin renders as a plain row.
+    await electronApp.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('quotaRouting:recommend')
+      ipcMain.handle('quotaRouting:recommend', () => null)
+    })
     await picker.click()
-    await orcaPage.getByRole('option', { name: 'Codex', exact: true }).click()
-    await picker.click()
-    await orcaPage.getByRole('option', { name: 'Devin' }).click()
+    const plainDevinRow = orcaPage.getByRole('option', { name: 'Devin', exact: true })
+    await expect(plainDevinRow.getByTestId('agent-combobox-recommended-badge')).toHaveCount(0)
+    await plainDevinRow.click()
     await expect(picker).toContainText('Devin')
+    const reservedAfterPlain = await electronApp.evaluate(
+      () => (globalThis as { __e2eReservedPools?: string[] }).__e2eReservedPools ?? []
+    )
+    expect(reservedAfterPlain).toEqual(['devin_subscription'])
     await orcaPage.waitForTimeout(500)
     await evidence.capture(
       '03-scenario-plain-selection.png',
-      'Devin selected through a plain row after switching away: the agent is chosen, but the recommended model no longer applies.'
+      'Devin selected through a plain row (no recommendation snapshot): the agent is chosen and no second reserveLaunch call fires.'
     )
 
     await evidence.finish({

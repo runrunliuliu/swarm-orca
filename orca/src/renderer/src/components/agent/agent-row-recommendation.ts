@@ -41,6 +41,7 @@ export function resolveAgentRowRecommendation(
     return null
   }
   const launchModel = recommendedLaunchModel(agentId, topCandidate)
+  const trimmedModel = launchModel.trim()
   return {
     candidate: topCandidate,
     pool: quotaRecommendations?.topPool ?? null,
@@ -49,6 +50,9 @@ export function resolveAgentRowRecommendation(
     tooltip: formatPoolHintTooltip(topCandidate, quotaRecommendations?.topPool ?? null),
     launchModel,
     // Invariant: a row that names a model must apply it; a consumer that cannot apply one names none.
-    appliedModel: options.canApplyModel && launchModel !== 'default' ? launchModel : null
+    appliedModel:
+      options.canApplyModel && trimmedModel.length > 0 && trimmedModel !== 'default'
+        ? trimmedModel
+        : null
   }
 }

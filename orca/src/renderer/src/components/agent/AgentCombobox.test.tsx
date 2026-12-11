@@ -16,29 +16,36 @@ afterEach(async () => {
   Reflect.deleteProperty(window, 'api')
 })
 
-const recommendationForDevin: RoutingDecisionSnapshot = {
-  schemaVersion: 1,
-  decisionId: 'dec_devin',
-  decidedAt: 1_800_000_000_000,
-  mode: 'advisory',
-  taskTier: 'standard',
-  requiredCapabilities: [],
-  selectedCandidateId: 'devin:sub',
-  rankedCandidates: [
-    {
-      candidateId: 'devin:sub',
-      agent: 'devin',
-      profile: 'default',
-      modelId: 'deepseek-v4.1-flash',
-      poolId: 'devin_sub',
-      eligible: true,
-      skipReasons: [],
-      breakdown: null,
-      summary: 'subscription · 67% left · 0/3 active'
-    }
-  ],
-  poolSnapshots: {}
+function makeDecision(
+  rankedCandidates: RoutingDecisionSnapshot['rankedCandidates'],
+  selectedCandidateId: string | null = rankedCandidates[0]?.candidateId ?? null
+): RoutingDecisionSnapshot {
+  return {
+    schemaVersion: 1,
+    decisionId: 'dec_test',
+    decidedAt: 1_800_000_000_000,
+    mode: 'advisory',
+    taskTier: 'standard',
+    requiredCapabilities: [],
+    selectedCandidateId,
+    rankedCandidates,
+    poolSnapshots: {}
+  }
 }
+
+const devinCandidate: RoutingDecisionSnapshot['rankedCandidates'][number] = {
+  candidateId: 'devin:sub',
+  agent: 'devin',
+  profile: 'default',
+  modelId: 'deepseek-v4.1-flash',
+  poolId: 'devin_sub',
+  eligible: true,
+  skipReasons: [],
+  breakdown: null,
+  summary: 'subscription · 67% left · 0/3 active'
+}
+
+const recommendationForDevin = makeDecision([devinCandidate])
 
 describe('AgentCombobox', () => {
   it('sets the closed trigger selection as the default agent', () => {
@@ -237,16 +244,9 @@ describe('AgentCombobox', () => {
   })
 
   it('makes a recommended row name and apply the top candidate model, for click and keyboard', async () => {
-    // Why: topCandidate is the agent's second-ranked candidate; byAgent's first entry names another pool.
-    const decision: RoutingDecisionSnapshot = {
-      schemaVersion: 1,
-      decisionId: 'dec_1',
-      decidedAt: 1_800_000_000_000,
-      mode: 'advisory',
-      taskTier: 'standard',
-      requiredCapabilities: [],
-      selectedCandidateId: 'devin:sub',
-      rankedCandidates: [
+    // Why: topCandidate is the agent's second-ranked candidate; byAgent's first entry is full.
+    const decision = makeDecision(
+      [
         {
           candidateId: 'devin:proxy',
           agent: 'devin',
@@ -258,20 +258,10 @@ describe('AgentCombobox', () => {
           breakdown: null,
           summary: 'subscription · 0% left · 3/3 active'
         },
-        {
-          candidateId: 'devin:sub',
-          agent: 'devin',
-          profile: 'default',
-          modelId: 'deepseek-v4.1-flash',
-          poolId: 'devin_sub',
-          eligible: true,
-          skipReasons: [],
-          breakdown: null,
-          summary: 'subscription · 67% left · 0/3 active'
-        }
+        devinCandidate
       ],
-      poolSnapshots: {}
-    }
+      'devin:sub'
+    )
     const reserveLaunch = vi.fn(async () => {})
     Object.assign(window, {
       api: {
@@ -303,6 +293,7 @@ describe('AgentCombobox', () => {
     expect(
       recommendedRow.querySelector('[data-testid="agent-combobox-recommended-badge"]')
     ).not.toBeNull()
+    expect(recommendedRow.querySelector('.opacity-60')).toBeNull()
     expect(screen.getByTestId('agent-combobox-recommended-model').textContent).toBe(
       'deepseek-v4.1-flash'
     )
@@ -315,6 +306,9 @@ describe('AgentCombobox', () => {
     expect(onValueChange).toHaveBeenCalledWith('devin')
     expect(onRecommendedSelect).toHaveBeenCalledTimes(1)
     expect(onRecommendedSelect).toHaveBeenCalledWith('devin', 'deepseek-v4.1-flash')
+    expect(onValueChange.mock.invocationCallOrder[0]).toBeLessThan(
+      onRecommendedSelect.mock.invocationCallOrder[0]
+    )
     expect(reserveLaunch).toHaveBeenCalledTimes(1)
     expect(reserveLaunch).toHaveBeenCalledWith('devin_sub')
 
@@ -331,31 +325,24 @@ describe('AgentCombobox', () => {
     expect(onRecommendedSelect).toHaveBeenCalledTimes(2)
     expect(onRecommendedSelect).toHaveBeenLastCalledWith('devin', 'deepseek-v4.1-flash')
     expect(onValueChange).toHaveBeenCalledTimes(2)
+    expect(onValueChange.mock.invocationCallOrder[1]).toBeLessThan(
+      onRecommendedSelect.mock.invocationCallOrder[1]
+    )
   })
 
   it('sends default instead of the codex profile alias and names no model when the candidate has no modelId', async () => {
-    const decision: RoutingDecisionSnapshot = {
-      schemaVersion: 1,
-      decisionId: 'dec_2',
-      decidedAt: 1_800_000_000_000,
-      mode: 'advisory',
-      taskTier: 'standard',
-      requiredCapabilities: [],
-      selectedCandidateId: 'codex:deep',
-      rankedCandidates: [
-        {
-          candidateId: 'codex:deep',
-          agent: 'codex',
-          profile: 'deep',
-          poolId: 'codex_code_plan',
-          eligible: true,
-          skipReasons: [],
-          breakdown: null,
-          summary: 'subscription · 80% left · 0/3 active'
-        }
-      ],
-      poolSnapshots: {}
-    }
+    const decision = makeDecision([
+      {
+        candidateId: 'codex:deep',
+        agent: 'codex',
+        profile: 'deep',
+        poolId: 'codex_code_plan',
+        eligible: true,
+        skipReasons: [],
+        breakdown: null,
+        summary: 'subscription · 80% left · 0/3 active'
+      }
+    ])
     Object.assign(window, {
       api: {
         quotaRouting: {
@@ -388,34 +375,11 @@ describe('AgentCombobox', () => {
   })
 
   it('keeps a consumer without onRecommendedSelect neutral: badge only, click selects the agent', async () => {
-    const decision: RoutingDecisionSnapshot = {
-      schemaVersion: 1,
-      decisionId: 'dec_3',
-      decidedAt: 1_800_000_000_000,
-      mode: 'advisory',
-      taskTier: 'standard',
-      requiredCapabilities: [],
-      selectedCandidateId: 'devin:sub',
-      rankedCandidates: [
-        {
-          candidateId: 'devin:sub',
-          agent: 'devin',
-          profile: 'default',
-          modelId: 'deepseek-v4.1-flash',
-          poolId: 'devin_sub',
-          eligible: true,
-          skipReasons: [],
-          breakdown: null,
-          summary: 'subscription · 67% left · 0/3 active'
-        }
-      ],
-      poolSnapshots: {}
-    }
     const reserveLaunch = vi.fn(async () => {})
     Object.assign(window, {
       api: {
         quotaRouting: {
-          recommend: vi.fn(async () => decision),
+          recommend: vi.fn(async () => recommendationForDevin),
           reserveLaunch
         }
       }
@@ -470,35 +434,13 @@ describe('AgentCombobox', () => {
     expect(onRecommendedSelect).not.toHaveBeenCalled()
     expect(screen.queryByTestId('agent-combobox-recommended-badge')).toBeNull()
 
-    // Why: a closed popover drops the hook's snapshot, so reopen to request it again.
+    // Why: closing cancels the in-flight request; reopen to resolve a fresh snapshot.
     await act(async () => {
       fireEvent.click(screen.getByRole('combobox'))
     })
     expect(screen.queryByTestId('agent-combobox-recommended-badge')).toBeNull()
     await act(async () => {
-      resolveRecommend!({
-        schemaVersion: 1,
-        decisionId: 'dec_4',
-        decidedAt: 1_800_000_000_000,
-        mode: 'advisory',
-        taskTier: 'standard',
-        requiredCapabilities: [],
-        selectedCandidateId: 'devin:sub',
-        rankedCandidates: [
-          {
-            candidateId: 'devin:sub',
-            agent: 'devin',
-            profile: 'default',
-            modelId: 'deepseek-v4.1-flash',
-            poolId: 'devin_sub',
-            eligible: true,
-            skipReasons: [],
-            breakdown: null,
-            summary: 'subscription · 67% left · 0/3 active'
-          }
-        ],
-        poolSnapshots: {}
-      })
+      resolveRecommend!(recommendationForDevin)
     })
     expect(screen.queryByTestId('agent-combobox-recommended-badge')).not.toBeNull()
     fireEvent.click(screen.getByRole('option', { name: /^Devin/ }))

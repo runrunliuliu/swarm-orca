@@ -177,7 +177,7 @@ export default function AgentCombobox({
   // Why onValueChange first: the parent clears its recommended-model override on manual selection.
   const selectRecommended = useCallback(
     (agent: TuiAgent, recommendation: AgentRowRecommendation) => {
-      void window.api?.quotaRouting?.reserveLaunch(recommendation.poolId)
+      void window.api?.quotaRouting?.reserveLaunch(recommendation.poolId)?.catch(() => {})
       if (onRecommendedSelect) {
         onValueChange(agent)
         onRecommendedSelect(agent, recommendation.launchModel)
@@ -192,14 +192,16 @@ export default function AgentCombobox({
     [handleSelect, onRecommendedSelect, onValueChange, onValueSelected]
   )
 
+  const handleTriggerOpen = useCallback((nextCommandValue: string, nextQuery: string) => {
+    setCommandState(createAgentComboboxCommandState(nextCommandValue))
+    setQuery(nextQuery)
+    setOpen(true)
+  }, [])
+
   const handleTriggerKeyDown = useAgentComboboxTrigger({
     open,
-    value,
-    onOpen: (commandValue, nextQuery) => {
-      setCommandState(createAgentComboboxCommandState(commandValue))
-      setQuery(nextQuery)
-      setOpen(true)
-    },
+    value: value ?? BLANK_VALUE,
+    onOpen: handleTriggerOpen,
     onTriggerEnter
   })
 
@@ -209,7 +211,6 @@ export default function AgentCombobox({
     <div className="min-w-0 w-full">
       <Popover open={open} onOpenChange={handleOpenChange}>
         <AgentDefaultContextMenu
-          value={value}
           isDefault={
             selectedDefaultPreference !== null && defaultAgent === selectedDefaultPreference
           }
@@ -286,22 +287,21 @@ export default function AgentCombobox({
                   'No agents match your search.'
                 )}
               </CommandEmpty>
-              {blankMatchesQuery
-                ? AgentComboboxItem({
-                    key: BLANK_VALUE,
-                    value,
-                    itemValue: BLANK_VALUE,
-                    isChecked: value === null,
-                    isDefault: defaultAgent === 'blank',
-                    onSelect: () => handleSelect(null),
-                    onSetDefault: onSetDefault ? () => onSetDefault('blank') : undefined,
-                    icon: <Terminal className="size-3.5" />,
-                    label: translate(
-                      'auto.components.agent.AgentCombobox.986f946354',
-                      'Blank Terminal'
-                    )
-                  })
-                : null}
+              {blankMatchesQuery ? (
+                <AgentComboboxItem
+                  key={BLANK_VALUE}
+                  itemValue={BLANK_VALUE}
+                  isChecked={value === null}
+                  isDefault={defaultAgent === 'blank'}
+                  onSelect={() => handleSelect(null)}
+                  onSetDefault={onSetDefault ? () => onSetDefault('blank') : undefined}
+                  icon={<Terminal className="size-3.5" />}
+                  label={translate(
+                    'auto.components.agent.AgentCombobox.986f946354',
+                    'Blank Terminal'
+                  )}
+                />
+              ) : null}
               {filteredAgents.map((agent) => {
                 // Why: not pinned to the top — getAgentPickerCommandValue assumes filteredAgents[0]
                 // is the visual first row, so reordering would desync the keyboard highlight.
@@ -310,21 +310,24 @@ export default function AgentCombobox({
                   quotaRecommendations,
                   { canApplyModel: onRecommendedSelect !== undefined }
                 )
-                return AgentComboboxItem({
-                  key: agent.id,
-                  value,
-                  itemValue: agent.id,
-                  isChecked: value === agent.id,
-                  isDefault: defaultAgent === agent.id,
-                  onSelect: recommendation
-                    ? () => selectRecommended(agent.id, recommendation)
-                    : () => handleSelect(agent.id),
-                  onSetDefault: onSetDefault ? () => onSetDefault(agent.id) : undefined,
-                  icon: <AgentIcon agent={agent.id} />,
-                  label: agent.label,
-                  quotaHint: quotaRecommendations?.byAgent.get(agent.id),
-                  recommendation: recommendation ?? undefined
-                })
+                return (
+                  <AgentComboboxItem
+                    key={agent.id}
+                    itemValue={agent.id}
+                    isChecked={value === agent.id}
+                    isDefault={defaultAgent === agent.id}
+                    onSelect={
+                      recommendation
+                        ? () => selectRecommended(agent.id, recommendation)
+                        : () => handleSelect(agent.id)
+                    }
+                    onSetDefault={onSetDefault ? () => onSetDefault(agent.id) : undefined}
+                    icon={<AgentIcon agent={agent.id} />}
+                    label={agent.label}
+                    quotaHint={quotaRecommendations?.byAgent.get(agent.id)}
+                    recommendation={recommendation ?? undefined}
+                  />
+                )
               })}
             </CommandList>
             {onOpenManageAgents ? (
