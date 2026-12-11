@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react'
-import { ArrowRight, Check, ChevronsUpDown, Star, Terminal } from 'lucide-react'
+import { ArrowRight, Check, ChevronsUpDown, Sparkles, Star, Terminal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   Command,
@@ -29,6 +29,11 @@ import {
   updateAgentComboboxCommandValue
 } from './agent-combobox-command-state'
 import { translate } from '@/i18n/i18n'
+import {
+  formatPoolHintTooltip,
+  useQuotaRoutingRecommendation,
+  type AgentQuotaHint
+} from '@/hooks/useQuotaRoutingRecommendation'
 
 type DefaultAgentPreference = TuiAgent | 'blank' | null
 
@@ -67,6 +72,7 @@ type ItemRenderArgs = {
   onSetDefault?: () => void
   icon: React.ReactNode
   label: string
+  quotaHint?: AgentQuotaHint
 }
 
 type AgentDefaultContextMenuProps = {
@@ -123,19 +129,44 @@ function renderItem({
   onSelect,
   onSetDefault,
   icon,
-  label
+  label,
+  quotaHint
 }: ItemRenderArgs): React.ReactNode {
+  const tooltip = quotaHint ? formatPoolHintTooltip(quotaHint.candidate, quotaHint.pool) : undefined
   const row = (
     <CommandItem
       key={key}
       value={itemValue}
       onSelect={onSelect}
+      title={tooltip}
       className="items-center gap-2 px-3 py-1.5"
     >
       <Check
         className={cn('size-4 shrink-0 text-foreground', isChecked ? 'opacity-100' : 'opacity-0')}
       />
-      <AgentIconLabel icon={icon} label={label} />
+      <span
+        className={cn(
+          'inline-flex min-w-0 flex-1 items-center gap-2',
+          quotaHint?.isCooldownOrFull && 'opacity-60'
+        )}
+      >
+        <AgentIconLabel icon={icon} label={label} />
+        {quotaHint?.isTopRecommended ? (
+          <span
+            className="ml-auto shrink-0 rounded bg-accent px-1.5 py-0.5 text-[10px] font-medium text-accent-foreground"
+            data-testid="agent-combobox-recommended-badge"
+          >
+            {translate('auto.components.agent.AgentCombobox.recommended', 'Recommended')}
+          </span>
+        ) : quotaHint?.isCooldownOrFull ? (
+          <span
+            className="ml-auto shrink-0 truncate max-w-[9rem] rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+            data-testid="agent-combobox-pool-warning"
+          >
+            {quotaHint.candidate.summary}
+          </span>
+        ) : null}
+      </span>
     </CommandItem>
   )
   return (
@@ -163,6 +194,14 @@ export default function AgentCombobox({
 }: AgentComboboxProps): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const quotaRecommendations = useQuotaRoutingRecommendation({ enabled: open })
+  const topRecommendedAgentEntry = useMemo<AgentCatalogEntry | null>(() => {
+    const topAgent = quotaRecommendations?.topCandidate?.agent
+    if (!topAgent) {
+      return null
+    }
+    return agents.find((agent) => agent.id === topAgent) ?? null
+  }, [agents, quotaRecommendations])
   // Why: controlled cmdk selection so hovering the footer (which lives outside
   // the cmdk tree) can clear the list's highlighted item — otherwise cmdk keeps
   // the last-hovered agent visually selected while the mouse is on the footer.
@@ -375,6 +414,32 @@ export default function AgentCombobox({
               value={query}
               onValueChange={setQuery}
             />
+            {topRecommendedAgentEntry && quotaRecommendations?.topCandidate ? (
+              <button
+                type="button"
+                onClick={() => {
+                  void window.api?.quotaRouting?.reserveLaunch(
+                    quotaRecommendations.topCandidate!.poolId
+                  )
+                  handleSelect(topRecommendedAgentEntry.id)
+                }}
+                onMouseDown={(event) => event.preventDefault()}
+                title={formatPoolHintTooltip(
+                  quotaRecommendations.topCandidate,
+                  quotaRecommendations.topPool
+                )}
+                data-testid="agent-combobox-recommendation-banner"
+                className="flex w-full items-center gap-1.5 border-b border-border bg-muted/40 px-3 py-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+              >
+                <Sparkles className="size-3 shrink-0 text-foreground" />
+                <span className="shrink-0 font-medium text-foreground">
+                  {quotaRecommendations.topCandidate.profile !== 'default'
+                    ? `${topRecommendedAgentEntry.label} (${quotaRecommendations.topCandidate.profile})`
+                    : topRecommendedAgentEntry.label}
+                </span>
+                <span className="truncate">{quotaRecommendations.topCandidate.summary}</span>
+              </button>
+            ) : null}
             <CommandList>
               <CommandEmpty>
                 {translate(
@@ -406,7 +471,8 @@ export default function AgentCombobox({
                   onSelect: () => handleSelect(agent.id),
                   onSetDefault: onSetDefault ? () => onSetDefault(agent.id) : undefined,
                   icon: <AgentIcon agent={agent.id} />,
-                  label: agent.label
+                  label: agent.label,
+                  quotaHint: quotaRecommendations?.byAgent.get(agent.id)
                 })
               )}
             </CommandList>

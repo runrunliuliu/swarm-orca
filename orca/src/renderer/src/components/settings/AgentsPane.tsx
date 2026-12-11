@@ -51,6 +51,7 @@ import {
 import { AgentAvailabilityControl, type AgentCatalogRowProps } from './AgentCatalogRow'
 import { AgentDefaultSetting } from './AgentDefaultSetting'
 import { AgentDetectionCatalog } from './AgentDetectionCatalog'
+import { AgentQuotaRoutingSection } from './AgentQuotaRoutingSection'
 
 export {
   buildAgentAvailabilitySettingsUpdate,
@@ -274,6 +275,7 @@ export function AgentsPane({
         <AgentAwakeSetting settings={settings} updateSettings={updateSettings} />
       ) : null}
       <AgentCacheTimerSection settings={settings} updateSettings={updateSettings} />
+      {!isPairedWebClientWindow() ? <AgentQuotaRoutingSection /> : null}
       <AgentPermissionsSetting
         mode={resolveAgentPermissionModeSummary({ agentDefaultArgs, agentDefaultEnv })}
         onChange={(mode) =>

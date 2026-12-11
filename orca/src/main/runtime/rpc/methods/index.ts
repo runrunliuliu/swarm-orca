@@ -48,6 +48,7 @@ import { AGENT_SESSION_METHODS } from './agent-session'
 import { STRUCTURED_AGENT_SESSION_METHODS } from './structured-agent-session'
 import { ARTIFACT_METHODS } from './artifacts'
 import { AGENT_HOOK_METHODS } from './agent-hooks'
+import { AGENT_QUOTA_METHODS } from './agent-quota'
 import { AGENT_LAUNCH_METHODS } from './agent-launch'
 import { TASK_RECORD_METHODS } from './task-records'
 
@@ -57,6 +58,7 @@ import { TASK_RECORD_METHODS } from './task-records'
 export const ALL_RPC_METHODS = [
   ...STATUS_METHODS,
   ...AGENT_HOOK_METHODS,
+  ...AGENT_QUOTA_METHODS,
   ...AI_VAULT_METHODS,
   ...ARTIFACT_METHODS,
   ...AUTOMATION_METHODS,

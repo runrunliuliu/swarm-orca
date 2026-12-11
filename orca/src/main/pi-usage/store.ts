@@ -418,6 +418,10 @@ export class PiUsageStore extends UsageProviderStoreLifecycle<
       : state
   }
 
+  getCachedDailyAggregates(): readonly PiUsageDailyAggregate[] {
+    return this.state.dailyAggregates
+  }
+
   getSnapshot(
     scope: PiUsageScope,
     range: PiUsageRange,

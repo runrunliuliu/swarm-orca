@@ -1,0 +1,200 @@
+{
+  "schemaVersion": 1,
+  "pools": [
+    {
+      "poolId": "codex_code_plan",
+      "label": "Codex Code Plan (Monthly Resetting Window)",
+      "kind": "window",
+      "costTier": "subscription",
+      "maxConcurrency": 3,
+      "defaultCooldownSec": 120,
+      "rateLimitSource": {
+        "provider": "codex",
+        "runtime": "host"
+      }
+    },
+    {
+      "poolId": "antigravity_code_plan",
+      "label": "Antigravity Code Plan (Shared Google Code Assist Window)",
+      "kind": "window",
+      "costTier": "subscription",
+      "maxConcurrency": 2,
+      "defaultCooldownSec": 120,
+      "rateLimitSource": {
+        "provider": "antigravity"
+      }
+    },
+    {
+      "poolId": "devin_free_models",
+      "label": "Devin Free Models (SWE-2 / SWE-2 Flash)",
+      "kind": "rate_limit_only",
+      "costTier": "free",
+      "maxConcurrency": 2,
+      "defaultCooldownSec": 120
+    },
+    {
+      "poolId": "devin_code_plan",
+      "label": "Devin Pro Code Plan (Resetting Quota Window)",
+      "kind": "window",
+      "costTier": "subscription",
+      "maxConcurrency": 2,
+      "defaultCooldownSec": 120,
+      "softBudget": {
+        "window": "monthly",
+        "usageProvider": "devin",
+        "maxTokens": 200000000
+      }
+    },
+    {
+      "poolId": "codebuddy_intl_free_ds",
+      "label": "CodeBuddy Intl Free DeepSeek (Shared Rate-Limit Pool)",
+      "kind": "rate_limit_only",
+      "costTier": "free",
+      "maxConcurrency": 2,
+      "defaultCooldownSec": 120
+    },
+    {
+      "poolId": "codebuddy_cn_credits",
+      "label": "CodeBuddy CN DeepSeek (Credits Soft-Budget Pool)",
+      "kind": "credits",
+      "costTier": "credits",
+      "maxConcurrency": 3,
+      "defaultCooldownSec": 120,
+      "softBudget": {
+        "window": "monthly",
+        "usageProvider": "codebuddy",
+        "maxTokens": 30000000
+      }
+    },
+    {
+      "poolId": "deepseek_official_api",
+      "label": "DeepSeek Official API (Per-Token + Off-Peak Discount)",
+      "kind": "credits",
+      "costTier": "credits",
+      "maxConcurrency": 4,
+      "defaultCooldownSec": 120,
+      "offPeakDiscount": {
+        "startUtc": "16:30",
+        "endUtc": "00:30",
+        "discountMultiplier": 0.5
+      },
+      "softBudget": {
+        "window": "daily",
+        "usageProvider": "pi",
+        "modelFilter": "deepseek-reasoner",
+        "maxCostUsd": 5
+      }
+    }
+  ],
+  "candidates": [
+    {
+      "candidateId": "codex:default",
+      "agent": "codex",
+      "profile": "default",
+      "poolId": "codex_code_plan",
+      "enabled": true,
+      "allowedTaskTiers": ["light", "standard", "heavy"],
+      "taskAffinity": {
+        "light": 70,
+        "standard": 90,
+        "heavy": 95
+      },
+      "capabilities": ["code", "review"]
+    },
+    {
+      "candidateId": "antigravity:default",
+      "agent": "antigravity",
+      "profile": "default",
+      "poolId": "antigravity_code_plan",
+      "enabled": true,
+      "allowedTaskTiers": ["light", "standard", "heavy"],
+      "taskAffinity": {
+        "light": 80,
+        "standard": 85,
+        "heavy": 85
+      },
+      "capabilities": ["code", "review"]
+    },
+    {
+      "candidateId": "devin:swe-2-flash",
+      "agent": "devin",
+      "profile": "swe-2-flash",
+      "poolId": "devin_free_models",
+      "enabled": true,
+      "allowedTaskTiers": ["light", "standard"],
+      "taskAffinity": {
+        "light": 85,
+        "standard": 80
+      },
+      "capabilities": ["code"]
+    },
+    {
+      "candidateId": "devin:pro",
+      "agent": "devin",
+      "profile": "pro",
+      "poolId": "devin_code_plan",
+      "enabled": true,
+      "allowedTaskTiers": ["light", "standard", "heavy"],
+      "taskAffinity": {
+        "light": 75,
+        "standard": 85,
+        "heavy": 85
+      },
+      "capabilities": ["code", "review"]
+    },
+    {
+      "candidateId": "codebuddy:intl-free-ds",
+      "agent": "codebuddy",
+      "profile": "intl-free-ds",
+      "poolId": "codebuddy_intl_free_ds",
+      "enabled": true,
+      "allowedTaskTiers": ["light", "standard"],
+      "taskAffinity": {
+        "light": 85,
+        "standard": 75
+      },
+      "capabilities": ["code"]
+    },
+    {
+      "candidateId": "pi:proxy-codebuddy-intl",
+      "agent": "pi",
+      "profile": "proxy-codebuddy-intl",
+      "poolId": "codebuddy_intl_free_ds",
+      "enabled": true,
+      "allowedTaskTiers": ["light", "standard"],
+      "taskAffinity": {
+        "light": 80,
+        "standard": 70
+      },
+      "capabilities": ["code"]
+    },
+    {
+      "candidateId": "codebuddy:cn-credits",
+      "agent": "codebuddy",
+      "profile": "cn-credits",
+      "poolId": "codebuddy_cn_credits",
+      "enabled": true,
+      "allowedTaskTiers": ["light", "standard", "heavy"],
+      "taskAffinity": {
+        "light": 75,
+        "standard": 80,
+        "heavy": 80
+      },
+      "capabilities": ["code", "review"]
+    },
+    {
+      "candidateId": "pi:deepseek-official",
+      "agent": "pi",
+      "profile": "deepseek-official",
+      "poolId": "deepseek_official_api",
+      "enabled": true,
+      "allowedTaskTiers": ["light", "standard", "heavy"],
+      "taskAffinity": {
+        "light": 75,
+        "standard": 80,
+        "heavy": 80
+      },
+      "capabilities": ["code", "review"]
+    }
+  ]
+}

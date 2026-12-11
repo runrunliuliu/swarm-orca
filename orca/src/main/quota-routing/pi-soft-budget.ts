@@ -1,0 +1,186 @@
+import type {
+  LocalBudgetCostSource,
+  QuotaPoolSoftBudgetConfig
+} from '../../shared/agent-quota-routing-types'
+import type { PiUsageScanState } from '../../shared/pi-usage-types'
+import type { PiUsageDailyAggregate, PiUsageMetric } from '../pi-usage/pi-usage-provider'
+import { resolvePiCostSource } from '../pi-usage/store'
+
+export type PiUsageCacheReader = {
+  getScanState: () => Pick<
+    PiUsageScanState,
+    'enabled' | 'lastScanCompletedAt' | 'lastScanError' | 'hasAnyPiData'
+  >
+  getCachedDailyAggregates: () => readonly PiUsageDailyAggregate[]
+}
+
+export type PiSoftBudgetReading = {
+  /** 0-100+ consumed percentage, or null when unavailable/unknown (never 0 for unknown). */
+  usedPercent: number | null
+  costSource: LocalBudgetCostSource | null
+}
+
+const WINDOW_DAYS: Record<QuotaPoolSoftBudgetConfig['window'], number> = {
+  daily: 1,
+  weekly: 7,
+  monthly: 30
+}
+
+function formatCalendarDay(date: Date): string {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function computeCutoffDayKey(window: QuotaPoolSoftBudgetConfig['window'], now: number): string {
+  const date = new Date(now)
+  const days = WINDOW_DAYS[window]
+  // Calendar-day arithmetic avoids DST 23h/25h drift when stepping back N days.
+  const cutoff = new Date(date.getFullYear(), date.getMonth(), date.getDate() - (days - 1))
+  return formatCalendarDay(cutoff)
+}
+
+export function readPiSoftBudgetUsage(
+  budget: QuotaPoolSoftBudgetConfig,
+  reader: PiUsageCacheReader | null,
+  now = Date.now()
+): PiSoftBudgetReading {
+  if (!reader) {
+    return { usedPercent: null, costSource: null }
+  }
+  const scanState = reader.getScanState()
+  if (!scanState.enabled || scanState.lastScanCompletedAt === null || !scanState.hasAnyPiData) {
+    return { usedPercent: null, costSource: null }
+  }
+
+  const todayKey = formatCalendarDay(new Date(now))
+  const cutoffDay = computeCutoffDayKey(budget.window, now)
+  const scanDay = formatCalendarDay(new Date(scanState.lastScanCompletedAt))
+  const scanIsFreshAndClean = scanDay >= todayKey && scanState.lastScanError === null
+  const modelNeedle = budget.modelFilter?.trim().toLowerCase() ?? null
+
+  let turns = 0
+  let totalTokens = 0
+  const metric: PiUsageMetric = {
+    cacheWriteTokens: 0,
+    costUsd: 0,
+    providerPricedTurns: 0,
+    estimatedPricedTurns: 0,
+    unpricedTurns: 0
+  }
+
+  for (const row of reader.getCachedDailyAggregates()) {
+    if (row.day < cutoffDay || row.day > todayKey) {
+      continue
+    }
+    if (modelNeedle) {
+      const model = row.model?.toLowerCase() ?? ''
+      if (!model.includes(modelNeedle)) {
+        continue
+      }
+    }
+    turns += row.eventCount
+    totalTokens += row.totalTokens
+    metric.cacheWriteTokens += row.cacheWriteTokens
+    metric.costUsd += row.costUsd
+    metric.providerPricedTurns += row.providerPricedTurns
+    metric.estimatedPricedTurns += row.estimatedPricedTurns
+    metric.unpricedTurns += row.unpricedTurns
+  }
+
+  if (turns === 0 && !scanIsFreshAndClean) {
+    // Only a clean scan covering today proves zero usage; stale or failed scans stay unknown.
+    return { usedPercent: null, costSource: null }
+  }
+
+  const costSource: LocalBudgetCostSource =
+    turns === 0 ? 'unknown' : resolvePiCostSource(metric)
+
+  const ratios: number[] = []
+  if (budget.maxTokens !== undefined && budget.maxTokens > 0) {
+    ratios.push((totalTokens / budget.maxTokens) * 100)
+  }
+  if (budget.maxCostUsd !== undefined && budget.maxCostUsd > 0) {
+    if (turns === 0) {
+      ratios.push(0)
+    } else if (
+      metric.providerPricedTurns + metric.estimatedPricedTurns > 0 &&
+      !(metric.unpricedTurns > 0 && metric.costUsd === 0)
+    ) {
+      ratios.push((metric.costUsd / budget.maxCostUsd) * 100)
+    }
+    // If all turns are unpriced, or unpriced turns sit alongside $0 priced turns, cost is unknown.
+  }
+
+  if (ratios.length === 0) {
+    return { usedPercent: null, costSource }
+  }
+
+  return {
+    usedPercent: Math.round(Math.max(...ratios) * 100) / 100,
+    costSource
+  }
+}
+
+export type TokenUsageDailyRow = {
+  day: string
+  model: string | null
+  eventCount: number
+  totalTokens: number
+}
+
+export type TokenUsageCacheReader = {
+  getScanState: () => {
+    enabled: boolean
+    lastScanCompletedAt: number | null
+    lastScanError: string | null
+    hasAnyData: boolean
+  }
+  getCachedDailyAggregates: () => readonly TokenUsageDailyRow[]
+}
+
+export function readTokenSoftBudgetUsage(
+  budget: QuotaPoolSoftBudgetConfig,
+  reader: TokenUsageCacheReader | null,
+  now = Date.now()
+): PiSoftBudgetReading {
+  if (!reader || budget.maxTokens === undefined || budget.maxTokens <= 0) {
+    return { usedPercent: null, costSource: null }
+  }
+  const scanState = reader.getScanState()
+  if (!scanState.enabled || scanState.lastScanCompletedAt === null || !scanState.hasAnyData) {
+    return { usedPercent: null, costSource: null }
+  }
+
+  const todayKey = formatCalendarDay(new Date(now))
+  const cutoffDay = computeCutoffDayKey(budget.window, now)
+  const scanDay = formatCalendarDay(new Date(scanState.lastScanCompletedAt))
+  const scanIsFreshAndClean = scanDay >= todayKey && scanState.lastScanError === null
+  const modelNeedle = budget.modelFilter?.trim().toLowerCase() ?? null
+
+  let turns = 0
+  let totalTokens = 0
+  for (const row of reader.getCachedDailyAggregates()) {
+    if (row.day < cutoffDay || row.day > todayKey) {
+      continue
+    }
+    if (modelNeedle) {
+      const model = row.model?.toLowerCase() ?? ''
+      if (!model.includes(modelNeedle)) {
+        continue
+      }
+    }
+    turns += row.eventCount
+    totalTokens += row.totalTokens
+  }
+
+  if (turns === 0 && !scanIsFreshAndClean) {
+    return { usedPercent: null, costSource: null }
+  }
+
+  return {
+    usedPercent: Math.round((totalTokens / budget.maxTokens) * 100 * 100) / 100,
+    costSource: null
+  }
+}

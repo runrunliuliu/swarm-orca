@@ -72,6 +72,10 @@ export class CodebuddyUsageStore extends UsageProviderStoreLifecycle<
     })
   }
 
+  getCachedDailyAggregates(): readonly CodebuddyUsageDailyAggregate[] {
+    return this.state.dailyAggregates
+  }
+
   getSnapshot(
     scope: CodebuddyUsageScope,
     range: CodebuddyUsageRange,

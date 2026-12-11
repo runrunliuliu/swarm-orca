@@ -1,0 +1,173 @@
+export type QuotaPoolKind = 'window' | 'rate_limit_only' | 'credits'
+export type QuotaCostTier = 'free' | 'subscription' | 'credits'
+export type TaskTier = 'light' | 'standard' | 'heavy'
+export type RoutingMode = 'advisory' | 'auto'
+
+export type QuotaRateLimitProvider =
+  | 'codex'
+  | 'antigravity'
+  | 'gemini'
+  | 'claude'
+  | 'cursor'
+  | 'grok'
+  | 'kimi'
+  | 'minimax'
+  | 'opencode-go'
+  | 'zcode'
+
+export type QuotaPoolRateLimitSource = {
+  provider: QuotaRateLimitProvider
+  runtime?: 'host' | 'wsl'
+  bucket?: string
+}
+
+export type SoftBudgetUsageProvider = 'pi' | 'devin' | 'codebuddy'
+
+export type QuotaPoolSoftBudgetConfig = {
+  window: 'daily' | 'weekly' | 'monthly'
+  usageProvider: SoftBudgetUsageProvider
+  modelFilter?: string
+  maxTokens?: number
+  maxCostUsd?: number
+}
+
+export type QuotaPoolOffPeakDiscount = {
+  /** UTC start time in "HH:MM" (24h), e.g. "16:30" (00:30 UTC+8). */
+  startUtc: string
+  /** UTC end time in "HH:MM" (24h), e.g. "00:30" (08:30 UTC+8). Wraps past midnight when endUtc < startUtc. */
+  endUtc: string
+  /** Effective price multiplier in (0, 1), e.g. 0.5 for 50% off. */
+  discountMultiplier: number
+}
+
+export type QuotaPoolConfig = {
+  /** Explicit pool identifier distinguishing accounts/channels (e.g. codex_primary, codebuddy_intl_free_ds). */
+  poolId: string
+  label: string
+  kind: QuotaPoolKind
+  costTier: QuotaCostTier
+  maxConcurrency: number
+  /** Default cooldown in seconds when a trusted rate-limit signal lacks Retry-After. */
+  defaultCooldownSec: number
+  rateLimitSource?: QuotaPoolRateLimitSource
+  softBudget?: QuotaPoolSoftBudgetConfig
+  offPeakDiscount?: QuotaPoolOffPeakDiscount
+}
+
+export type AgentCandidateConfig = {
+  /** Unique candidate identifier, e.g. "codex:default" or "pi:proxy-codebuddy-intl". */
+  candidateId: string
+  agent: string
+  /** References an existing Orca launch profile/model without duplicating command/env. */
+  profile: string
+  poolId: string
+  enabled: boolean
+  /** Hard capability gate: only task tiers in this list are eligible. */
+  allowedTaskTiers: TaskTier[]
+  /** Affinity score (0-100) within allowed tiers. */
+  taskAffinity: Partial<Record<TaskTier, number>>
+  capabilities?: string[]
+}
+
+export type AgentQuotaRoutingConfig = {
+  schemaVersion: 1
+  pools: QuotaPoolConfig[]
+  candidates: AgentCandidateConfig[]
+}
+
+export type PoolObservationSource = 'live_quota' | 'local_budget' | 'cooldown_only' | 'unknown'
+export type LocalBudgetCostSource = 'provider' | 'estimated' | 'mixed' | 'unknown'
+
+export type PoolWindowObservation = {
+  /** 0-100 consumed percentage. */
+  usedPercent: number
+  windowMinutes: number
+  resetsAt: number | null
+}
+
+export type PoolRuntimeSnapshot = {
+  poolId: string
+  observedAt: number
+  source: PoolObservationSource
+  isStale: boolean
+  primaryWindow: PoolWindowObservation | null
+  secondaryWindow: PoolWindowObservation | null
+  /** Local soft-budget usage percentage (0-100+); null when disabled or no data (never 0). */
+  localBudgetUsedPercent: number | null
+  /** Provenance of the local soft-budget cost figure when available. */
+  localBudgetCostSource?: LocalBudgetCostSource | null
+  /** Active terminals in this pool plus short-lived launch reservations. */
+  activeInFlight: number
+  /** Unix ms timestamp when cooldown ends, or null if not cooled down. */
+  cooldownUntil: number | null
+  cooldownReason: string | null
+  recentErrorCount: number
+}
+
+export type CandidateSkipReason =
+  | 'disabled'
+  | 'pool_missing'
+  | 'task_tier_unsupported'
+  | 'capability_mismatch'
+  | 'pool_cooldown'
+  | 'pool_concurrency_full'
+  | 'pool_exhausted'
+  | 'unknown_disallowed_in_auto'
+
+export type CandidateScoreBreakdown = {
+  costTierScore: number
+  headroomScore: number
+  resetUrgencyBonus: number
+  taskAffinityScore: number
+  inFlightPenalty: number
+  softBudgetOverrunPenalty: number
+  healthPenalty: number
+  uncertaintyPenalty: number
+  totalScore: number
+  /** Quantized integer score for transitive deterministic sorting. */
+  quantizedScore: number
+}
+
+export type RankedCandidate = {
+  candidateId: string
+  agent: string
+  profile: string
+  poolId: string
+  eligible: boolean
+  skipReasons: CandidateSkipReason[]
+  breakdown: CandidateScoreBreakdown | null
+  summary: string
+}
+
+export type RoutingDecisionSnapshot = {
+  schemaVersion: 1
+  decisionId: string
+  decidedAt: number
+  mode: RoutingMode
+  taskTier: TaskTier
+  requiredCapabilities: string[]
+  selectedCandidateId: string | null
+  rankedCandidates: RankedCandidate[]
+  poolSnapshots: Record<string, PoolRuntimeSnapshot>
+}
+
+export type QuotaRoutingRecommendOptions = {
+  taskTier?: TaskTier
+  requiredCapabilities?: string[]
+  mode?: RoutingMode
+  allowUnknownInAuto?: boolean
+}
+
+export type QuotaRoutingPoolStatus = {
+  config: QuotaPoolConfig
+  snapshot: PoolRuntimeSnapshot
+}
+
+export type QuotaRoutingStatus = {
+  configPath: string
+  configLoaded: boolean
+  configError: string | null
+  poolCount: number
+  candidateCount: number
+  pools: QuotaRoutingPoolStatus[]
+}

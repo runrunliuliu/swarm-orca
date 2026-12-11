@@ -22,6 +22,10 @@ import { initPiUsagePath, installPiUsageStore } from '../pi-usage/store'
 import { initAntigravityUsagePath, installAntigravityUsageStore } from '../antigravity-usage/store'
 import { initDevinUsagePath, installDevinUsageStore } from '../devin-usage/store'
 import { initCodebuddyUsagePath, installCodebuddyUsageStore } from '../codebuddy-usage/store'
+import {
+  AgentQuotaRoutingService,
+  installAgentQuotaRoutingService
+} from '../quota-routing/service'
 import { installRepoMaintenanceIdleGate } from '../repo-maintenance-idle-gate'
 import {
   createTaskRecordsUsageSource,
@@ -165,6 +169,47 @@ export function initializeMainProcessObservers(): void {
   const devinUsage = installDevinUsageStore(store)
   initCodebuddyUsagePath(app.getPath('userData'))
   const codebuddyUsage = installCodebuddyUsageStore(store)
+  installAgentQuotaRoutingService(
+    new AgentQuotaRoutingService({
+      userDataDir: app.getPath('userData'),
+      getRateLimitState: () => state.rateLimits?.getState() ?? null,
+      getProviderRuntime: (provider) => state.rateLimits?.getProviderRuntime(provider) ?? null,
+      getPiUsageReader: () => piUsage,
+      getDevinUsageReader: () => ({
+        getScanState: () => {
+          const scan = devinUsage.getScanState()
+          return {
+            enabled: scan.enabled,
+            lastScanCompletedAt: scan.lastScanCompletedAt,
+            lastScanError: scan.lastScanError,
+            hasAnyData: scan.hasAnyDevinData
+          }
+        },
+        getCachedDailyAggregates: () => devinUsage.getCachedDailyAggregates()
+      }),
+      getCodebuddyUsageReader: () => ({
+        getScanState: () => {
+          const scan = codebuddyUsage.getScanState()
+          return {
+            enabled: scan.enabled,
+            lastScanCompletedAt: scan.lastScanCompletedAt,
+            lastScanError: scan.lastScanError,
+            hasAnyData: scan.hasAnyCodebuddyData
+          }
+        },
+        getCachedDailyAggregates: () => codebuddyUsage.getCachedDailyAggregates()
+      }),
+      getActiveAgentTerminals: () => {
+        const active: { agent: string; profile?: string | null }[] = []
+        for (const row of agentHookServer.getStatusSnapshot()) {
+          if (row.agentType && (row.state === 'working' || row.state === 'blocked')) {
+            active.push({ agent: row.agentType, profile: row.model ?? null })
+          }
+        }
+        return active
+      }
+    })
+  )
   // Task records settle a worktree's usage before its row is deleted (issue
   // #36). The source is bound here because the usage stores do not exist
   // when the Store is constructed; until this line a removal settles nothing.

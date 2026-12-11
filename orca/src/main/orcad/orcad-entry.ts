@@ -217,6 +217,23 @@ async function startOrcadRuntime(
   if (isAgentStatusHooksEnabled(profileStore.getSettings())) {
     await agentHookServer.start({ env: 'production', userDataPath: runtimeUserDataPath })
   }
+  const { AgentQuotaRoutingService, installAgentQuotaRoutingService } = await import(
+    '../quota-routing/service'
+  )
+  installAgentQuotaRoutingService(
+    new AgentQuotaRoutingService({
+      userDataDir: runtimeUserDataPath,
+      getActiveAgentTerminals: () => {
+        const active: { agent: string; profile?: string | null }[] = []
+        for (const row of agentHookServer.getStatusSnapshot()) {
+          if (row.agentType && (row.state === 'working' || row.state === 'blocked')) {
+            active.push({ agent: row.agentType, profile: row.model ?? null })
+          }
+        }
+        return active
+      }
+    })
+  )
 
   // Why before the runtime and the PTY handlers: `setLocalPtyProvider` installs the daemon
   // adapter as THE local provider, and the registry's contract is that it lands before
