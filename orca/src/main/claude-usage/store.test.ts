@@ -276,6 +276,13 @@ describe('ClaudeUsageStore', () => {
           cacheReadTokens: 1_000_000,
           cacheWriteTokens: 1_000_000,
           cacheWrite1hTokens: 400_000
+        }),
+        createDailyAggregate({
+          model: 'claude-sonnet-5',
+          inputTokens: 1_000_000,
+          outputTokens: 1_000_000,
+          cacheReadTokens: 1_000_000,
+          cacheWriteTokens: 1_000_000
         })
       ]
     })
@@ -283,10 +290,16 @@ describe('ClaudeUsageStore', () => {
     const summary = await store.getSummary('orca', '30d')
     const breakdown = await store.getBreakdown('orca', '30d', 'model')
 
-    expect(summary.estimatedCostUsd).toBeCloseTo(38.25)
+    // Distinct models stay separate rows and the summary is their sum; collapsing the key
+    // would keep a single-model test green while the UI model breakdown silently merged them.
+    expect(breakdown).toHaveLength(2)
     expect(
       breakdown.find((row) => row.key === 'claude-opus-4-7-20260416')?.estimatedCostUsd
     ).toBeCloseTo(38.25)
+    expect(breakdown.find((row) => row.key === 'claude-sonnet-5')?.estimatedCostUsd).toBeCloseTo(
+      14.7
+    )
+    expect(summary.estimatedCostUsd).toBeCloseTo(38.25 + 14.7)
   })
 
   it('returns automation usage for a single matching worktree session', async () => {
