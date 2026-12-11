@@ -189,11 +189,11 @@ export function boundedScanNote(): string {
 /**
  * Which usage provider an index agent belongs to. Only agents Orca has a usage
  * store for, and only under the exact name the bucket is keyed by — the index's
- * `agent` vocabulary is the one the AI-Vault scanner emits (`pi`, `antigravity`),
- * not the pane's `TuiAgent` id. This is a lookup of a known table, not an inference
- * from an unknown agent; everything else (cursor, gemini, …) stays `undefined`,
- * which the record stores as "unknown provider" instead of a bucket that was never
- * measured.
+ * `agent` vocabulary is the one the AI-Vault scanner emits (`pi`, `antigravity`,
+ * `devin`, `codebuddy`), not the pane's `TuiAgent` id. This is a lookup of a
+ * known table, not an inference from an unknown agent; everything else (cursor,
+ * gemini, …) stays `undefined`, which the record stores as "unknown provider"
+ * instead of a bucket that was never measured.
  */
 const USAGE_PROVIDER_BY_INDEX_AGENT: Partial<Record<string, TaskRecordUsageProvider>> = {
   claude: 'claude',
@@ -201,7 +201,9 @@ const USAGE_PROVIDER_BY_INDEX_AGENT: Partial<Record<string, TaskRecordUsageProvi
   opencode: 'opencode',
   muse: 'muse',
   pi: 'pi',
-  antigravity: 'antigravity'
+  antigravity: 'antigravity',
+  devin: 'devin',
+  codebuddy: 'codebuddy'
 }
 
 function usageProviderForIndexAgent(agent: string): TaskRecordUsageProvider | undefined {

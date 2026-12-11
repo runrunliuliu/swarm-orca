@@ -19,10 +19,9 @@ import { CodexUsageStore } from '../codex-usage/store'
 import { OpenCodeUsageStore } from '../opencode-usage/store'
 import { MuseUsageStore } from '../muse-usage/store'
 import { initPiUsagePath, installPiUsageStore } from '../pi-usage/store'
-import {
-  initAntigravityUsagePath,
-  installAntigravityUsageStore
-} from '../antigravity-usage/store'
+import { initAntigravityUsagePath, installAntigravityUsageStore } from '../antigravity-usage/store'
+import { initDevinUsagePath, installDevinUsageStore } from '../devin-usage/store'
+import { initCodebuddyUsagePath, installCodebuddyUsageStore } from '../codebuddy-usage/store'
 import { installRepoMaintenanceIdleGate } from '../repo-maintenance-idle-gate'
 import {
   createTaskRecordsUsageSource,
@@ -161,6 +160,11 @@ export function initializeMainProcessObservers(): void {
   // `state.antigravityUsage` field is outside this slice.
   initAntigravityUsagePath(app.getPath('userData'))
   const antigravityUsage = installAntigravityUsageStore(store)
+  // Devin and CodeBuddy usage scanners (issue #243) ride the same install seam.
+  initDevinUsagePath(app.getPath('userData'))
+  const devinUsage = installDevinUsageStore(store)
+  initCodebuddyUsagePath(app.getPath('userData'))
+  const codebuddyUsage = installCodebuddyUsageStore(store)
   // Task records settle a worktree's usage before its row is deleted (issue
   // #36). The source is bound here because the usage stores do not exist
   // when the Store is constructed; until this line a removal settles nothing.
@@ -172,7 +176,9 @@ export function initializeMainProcessObservers(): void {
         opencode: state.openCodeUsage,
         muse: state.museUsage,
         pi: piUsage,
-        antigravity: antigravityUsage
+        antigravity: antigravityUsage,
+        devin: devinUsage,
+        codebuddy: codebuddyUsage
       },
       // Two calls of the same hook server at the same moment: the identities say
       // *which* session a pane reports, the status snapshot says what the row

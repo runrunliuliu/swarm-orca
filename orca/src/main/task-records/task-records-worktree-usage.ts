@@ -61,6 +61,9 @@ export type TaskRecordsUsageStoreSet = {
   pi: TaskRecordsUsageRead<TotalTokensProjectRow>
   /** Antigravity publishes both counters and a price (usually absent — unpaid), same shape. */
   antigravity: TaskRecordsUsageRead<TotalTokensProjectRow>
+  /** Devin and CodeBuddy publish tokens only, like Muse: no cost field at all. */
+  devin: TaskRecordsUsageRead<{ key: string; totalTokens: number }>
+  codebuddy: TaskRecordsUsageRead<{ key: string; totalTokens: number }>
 }
 
 /** The snapshot facts a hook status row can state about one pane's agent (issue
@@ -362,9 +365,7 @@ function readProviderRows(
     // Muse publishes no cost at all: null (unpriced), never `$0`.
     rows.push({ provider: 'muse', tokens: muse.totalTokens, costUsd: null })
   }
-  const pi = stores.pi
-    .getSnapshot('orca', 'all')
-    .projectBreakdown.find((row) => row.key === key)
+  const pi = stores.pi.getSnapshot('orca', 'all').projectBreakdown.find((row) => row.key === key)
   if (pi) {
     // Same weight as the other priced sources; `estimatedCostUsd` is null when pi
     // recorded no price for this worktree, which the union already reads as unpriced.
@@ -382,6 +383,16 @@ function readProviderRows(
       costUsd: antigravity.estimatedCostUsd
     })
   }
+  for (const [provider, store] of [
+    ['devin', stores.devin],
+    ['codebuddy', stores.codebuddy]
+  ] as const) {
+    const row = store.getSnapshot('orca', 'all').projectBreakdown.find((r) => r.key === key)
+    if (row) {
+      // Neither source records a price: null (unpriced), never `$0`.
+      rows.push({ provider, tokens: row.totalTokens, costUsd: null })
+    }
+  }
   return rows
 }
 
@@ -392,7 +403,9 @@ function anyProviderEnabled(stores: TaskRecordsUsageStoreSet): boolean {
     stores.opencode.getScanState().enabled ||
     stores.muse.getScanState().enabled ||
     stores.pi.getScanState().enabled ||
-    stores.antigravity.getScanState().enabled
+    stores.antigravity.getScanState().enabled ||
+    stores.devin.getScanState().enabled ||
+    stores.codebuddy.getScanState().enabled
   )
 }
 

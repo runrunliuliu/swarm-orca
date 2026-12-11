@@ -6,6 +6,8 @@ import type { OpenCodeUsageStore } from '../opencode-usage/store'
 import type { MuseUsageStore } from '../muse-usage/store'
 import { getInstalledPiUsageStore } from '../pi-usage/store'
 import { getInstalledAntigravityUsageStore } from '../antigravity-usage/store'
+import { getInstalledDevinUsageStore } from '../devin-usage/store'
+import { getInstalledCodebuddyUsageStore } from '../codebuddy-usage/store'
 import {
   USAGE_PROVIDER_REGISTRY,
   detectUsageProviders,
@@ -20,7 +22,6 @@ type UsageProviderStores = {
   openCodeUsage: OpenCodeUsageStore
   museUsage: MuseUsageStore
 }
-
 
 type UsageProviderHandlerStore<Scope, Range, BreakdownKind> = {
   getScanState: () => unknown
@@ -85,7 +86,9 @@ function readDataPresence(scanState: unknown): boolean {
   if (!isJsonRecord(scanState)) {
     return false
   }
-  return Object.entries(scanState).some(([key, value]) => key.startsWith('hasAny') && value === true)
+  return Object.entries(scanState).some(
+    ([key, value]) => key.startsWith('hasAny') && value === true
+  )
 }
 
 /** Everything the catalog needs from a store: its scan state. Any usage store satisfies it. */
@@ -174,6 +177,14 @@ export function registerUsageProviderHandlers(stores: UsageProviderStores): void
   if (antigravityUsage) {
     registerProviderHandlers('antigravityUsage', antigravityUsage)
   }
+  const devinUsage = getInstalledDevinUsageStore()
+  if (devinUsage) {
+    registerProviderHandlers('devinUsage', devinUsage)
+  }
+  const codebuddyUsage = getInstalledCodebuddyUsageStore()
+  if (codebuddyUsage) {
+    registerProviderHandlers('codebuddyUsage', codebuddyUsage)
+  }
   // One inventory, keyed the way the register names its channels; the catalog reads scan state
   // through it, so this is the only place that has to know which stores exist.
   const inventory: UsageProviderScanStateInventory = {
@@ -182,7 +193,9 @@ export function registerUsageProviderHandlers(stores: UsageProviderStores): void
     openCodeUsage: stores.openCodeUsage,
     museUsage: stores.museUsage,
     ...(piUsage ? { piUsage } : {}),
-    ...(antigravityUsage ? { antigravityUsage } : {})
+    ...(antigravityUsage ? { antigravityUsage } : {}),
+    ...(devinUsage ? { devinUsage } : {}),
+    ...(codebuddyUsage ? { codebuddyUsage } : {})
   }
   registerUsageProviderCatalogHandler(scanStateSources(inventory))
 }

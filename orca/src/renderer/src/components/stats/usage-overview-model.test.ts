@@ -115,7 +115,16 @@ function enabledAntigravityScanState(): AntigravityUsageScanState {
  */
 function emptyOverviewInput(): UsageOverviewInput {
   const off = { scanState: null, summary: null, daily: [] }
-  return { claude: off, codex: off, opencode: off, muse: off, pi: off, antigravity: off }
+  return {
+    claude: off,
+    codex: off,
+    opencode: off,
+    muse: off,
+    pi: off,
+    antigravity: off,
+    devin: off,
+    codebuddy: off
+  }
 }
 
 function piSummary(overrides: Partial<PiUsageSummary> = {}): PiUsageSummary {
@@ -413,7 +422,9 @@ describe('usage overview model', () => {
             opencode: 0,
             muse: 0,
             pi: 0,
-            antigravity: 0
+            antigravity: 0,
+            devin: 0,
+            codebuddy: 0
           },
           intensity: 4
         }
@@ -432,7 +443,9 @@ describe('usage overview model', () => {
           opencode: 0,
           muse: 0,
           pi: 0,
-          antigravity: 0
+          antigravity: 0,
+          devin: 0,
+          codebuddy: 0
         },
         intensity: 0
       },
@@ -445,7 +458,9 @@ describe('usage overview model', () => {
           opencode: 0,
           muse: 0,
           pi: 0,
-          antigravity: 0
+          antigravity: 0,
+          devin: 0,
+          codebuddy: 0
         },
         intensity: 4
       },
@@ -458,7 +473,9 @@ describe('usage overview model', () => {
           opencode: 0,
           muse: 0,
           pi: 0,
-          antigravity: 0
+          antigravity: 0,
+          devin: 0,
+          codebuddy: 0
         },
         intensity: 0
       }
@@ -567,7 +584,9 @@ describe('usage overview model', () => {
       opencode: null,
       muse: null,
       pi: 3_800,
-      antigravity: 2_200
+      antigravity: 2_200,
+      devin: null,
+      codebuddy: null
     })
     expect(overview.newInputTokens).toBe(1_500)
     expect(overview.cacheTokens).toBe(4_000)

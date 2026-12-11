@@ -34,16 +34,12 @@ import {
  *   `config/runtime-electron-baseline.txt` must stay empty). No substitute is
  *   constructed: a settlement synthesised from anything else would be
  *   indistinguishable from a measured one.
- * - **Not** bound here either: `pi`, and `antigravity` with it (issue #211 P1).
- *   `TaskRecordsUsageStoreSet` declares `pi` and the desktop root binds it, so this root
- *   *could* measure it — the pi store is Electron-free. It deliberately does not: a headless
- *   host that started scanning a user's pi logs on archive would be a new behaviour with its
- *   own enable/consent story, not a wiring fix. `antigravity` is a valid
- *   `TaskRecordUsageProvider` id in this build (its scanner landed in the same slice) but the
- *   desktop's settlement store set does not carry it yet, so no writer emits that bucket on
- *   either root: extending the set is a `task-records-worktree-usage.ts` change, outside this
- *   slice's writable files. Until then this root writes `settlement: null` for every provider —
- *   it passes no `stores` set at all.
+ * - **Not** bound here either: `pi`, `antigravity`, `devin` and `codebuddy`
+ *   (issue #211 P1, #243). `TaskRecordsUsageStoreSet` declares all four and the
+ *   desktop root binds them, and their stores are Electron-free, so this root
+ *   *could* measure them — it deliberately does not: a headless host that
+ *   started scanning a user's agent logs on archive would be a new behaviour
+ *   with its own enable/consent story, not a wiring fix.
  *
  * So `stores` is passed to the factory **absent**, and the archive snapshot then
  * carries `settlement: null`: the archive write stores **no** settlement at all. That

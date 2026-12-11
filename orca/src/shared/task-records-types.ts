@@ -91,7 +91,9 @@ export const TASK_RECORD_USAGE_PROVIDERS = [
   'opencode',
   'muse',
   'pi',
-  'antigravity'
+  'antigravity',
+  'devin',
+  'codebuddy'
 ] as const
 export type TaskRecordUsageProvider = (typeof TASK_RECORD_USAGE_PROVIDERS)[number]
 

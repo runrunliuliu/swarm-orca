@@ -46,6 +46,8 @@ function stores(overrides: {
   codex?: { enabled: boolean; rows: ReturnType<typeof codexRow>[] }
   pi?: { enabled: boolean; rows: ReturnType<typeof codexRow>[] }
   antigravity?: { enabled: boolean; rows: ReturnType<typeof codexRow>[] }
+  devin?: { enabled: boolean; rows: ReturnType<typeof codexRow>[] }
+  codebuddy?: { enabled: boolean; rows: ReturnType<typeof codexRow>[] }
 }): TaskRecordsUsageStoreSet {
   return {
     claude: store(overrides.claude?.rows ?? [], overrides.claude?.enabled ?? true),
@@ -53,10 +55,9 @@ function stores(overrides: {
     opencode: store([]),
     muse: store([]),
     pi: store(overrides.pi?.rows ?? [], overrides.pi?.enabled ?? true),
-    antigravity: store(
-      overrides.antigravity?.rows ?? [],
-      overrides.antigravity?.enabled ?? true
-    )
+    antigravity: store(overrides.antigravity?.rows ?? [], overrides.antigravity?.enabled ?? true),
+    devin: store(overrides.devin?.rows ?? [], overrides.devin?.enabled ?? true),
+    codebuddy: store(overrides.codebuddy?.rows ?? [], overrides.codebuddy?.enabled ?? true)
   }
 }
 
@@ -320,7 +321,7 @@ describe('task records usage source', () => {
         kind: 'known',
         providers: [
           { provider: 'claude', tokens: 900 },
-          { provider: 'pi', tokens: 300 },
+          { provider: 'pi', tokens: 300 }
         ],
         estimatedCostUsd: 0.15000000000000002
       })
@@ -347,6 +348,30 @@ describe('task records usage source', () => {
         providers: [
           { provider: 'claude', tokens: 900 },
           { provider: 'antigravity', tokens: 400, costUsd: null }
+        ],
+        estimatedCostUsd: null
+      })
+    })
+
+    it('adds Devin and CodeBuddy as their own unpriced rows', () => {
+      const source = createTaskRecordsUsageSource({
+        ...deps,
+        stores: stores({
+          claude: { enabled: true, rows: [claudeRow(900, 0.1)] },
+          devin: { enabled: true, rows: [codexRow(400, null)] },
+          codebuddy: { enabled: true, rows: [codexRow(200, null)] }
+        })
+      })
+
+      const settlement = source.snapshotForRemoval(at).settlement
+      // Neither source records a price: each is its own row with `costUsd: null`, and the
+      // task total is unknown rather than a sum that silently skips them.
+      expect(settlement).toMatchObject({
+        kind: 'known',
+        providers: [
+          { provider: 'claude', tokens: 900 },
+          { provider: 'devin', tokens: 400, costUsd: null },
+          { provider: 'codebuddy', tokens: 200, costUsd: null }
         ],
         estimatedCostUsd: null
       })

@@ -4584,6 +4584,28 @@
           "neverScanned": "Not scanned yet",
           "updatedAt": "Updated {{time}}",
           "costNotRecorded": "—"
+        },
+        "CodebuddyUsagePane": {
+          "recentSessionsDescription": "Most recent local CodeBuddy sessions in this scope.",
+          "scopeAll": "All local CodeBuddy usage",
+          "title": "CodeBuddy Usage Tracking",
+          "enableLabel": "Enable CodeBuddy usage analytics",
+          "disabledDescription": "Reads local CodeBuddy session logs to show token, model, and session stats.",
+          "optionsLabel": "CodeBuddy usage options",
+          "refreshAriaLabel": "Refresh CodeBuddy usage",
+          "emptyMessage": "No local CodeBuddy usage found yet for this scope.",
+          "noCostNote": "CodeBuddy session logs record tokens but not cost, so no cost estimate is shown."
+        },
+        "DevinUsagePane": {
+          "recentSessionsDescription": "Most recent local Devin sessions in this scope.",
+          "scopeAll": "All local Devin usage",
+          "title": "Devin Usage Tracking",
+          "enableLabel": "Enable Devin usage analytics",
+          "disabledDescription": "Reads local Devin CLI transcripts to show token, model, and session stats.",
+          "optionsLabel": "Devin usage options",
+          "refreshAriaLabel": "Refresh Devin usage",
+          "emptyMessage": "No local Devin usage found yet for this scope.",
+          "noCostNote": "Devin transcripts record tokens but not cost, so no cost estimate is shown."
         }
       },
       "sparse": {

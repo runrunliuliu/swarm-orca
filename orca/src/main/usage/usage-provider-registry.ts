@@ -7,8 +7,8 @@
  * to be one entry here plus its own `src/main/<provider>-usage/` directory; nothing in this
  * file knows how a provider scans.
  *
- * **Not** in the register: `devin` and `plugin:*`, which the contract's id union carries but
- * which have no scanner yet. The `UsageProviderId` union therefore includes more ids than the
+ * **Not** in the register: `plugin:*`, which the contract's id union carries but
+ * which has no scanner yet. The `UsageProviderId` union therefore includes more ids than the
  * register; the register — not the union — decides what supports scanning.
  *
  * **Antigravity:** `antigravity` sits directly after `pi`, as design README §P1 asks ("先接 pi，
@@ -20,14 +20,13 @@ import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { UsageProviderDetection } from '../../shared/pi-usage-types'
-import {
-  getSystemCodexHomePath,
-  resolveOrcaManagedCodexHomePath
-} from '../codex/codex-home-paths'
+import { getSystemCodexHomePath, resolveOrcaManagedCodexHomePath } from '../codex/codex-home-paths'
 import { resolveMuseSessionsDir } from '../../shared/muse-session-log'
 import { listOpenCodeDatabases } from '../opencode-usage/opencode-database-discovery'
 import { resolvePiSessionsRootDirs } from '../pi-usage/pi-session-discovery'
 import { resolveAntigravityConversationsDir } from '../antigravity-usage/antigravity-conversation-db'
+import { resolveDevinUsageRoots } from '../devin-usage/devin-usage-paths'
+import { resolveCodebuddyProjectsDir } from '../codebuddy-usage/codebuddy-session-discovery'
 import { isMissingPathError } from './usage-file-errors'
 import type { UsageProviderId } from './usage-provider-contract'
 
@@ -229,6 +228,30 @@ export const USAGE_PROVIDER_REGISTRY = [
     channelPrefix: 'antigravityUsage',
     // <data root>/conversations/<conversationId>.db
     detect: detectAntigravity
+  },
+  {
+    id: 'devin',
+    label: 'Devin',
+    supportsScan: true,
+    channelPrefix: 'devinUsage',
+    // <cli root>/transcripts/*.json and <cli root>/agent_logs/*.json (ATIF)
+    detect: () =>
+      probeSessionRoots(resolveDevinUsageRoots().transcriptDirs, {
+        maxDepth: 1,
+        fileNamePattern: /\.json$/
+      })
+  },
+  {
+    id: 'codebuddy',
+    label: 'CodeBuddy',
+    supportsScan: true,
+    channelPrefix: 'codebuddyUsage',
+    // ~/.codebuddy/projects/<encoded-cwd>/<session-id>.jsonl (+ <session>/subagents/)
+    detect: () =>
+      probeSessionRoots([resolveCodebuddyProjectsDir()], {
+        maxDepth: 3,
+        fileNamePattern: /\.jsonl$/
+      })
   }
 ] as const satisfies readonly UsageProviderDescriptor[]
 
@@ -236,8 +259,7 @@ export const USAGE_PROVIDER_REGISTRY = [
  * The channel names are read back out of the register, so this union can never drift from the
  * entries above. The handler layer types its store inventory with it.
  */
-export type UsageProviderChannelPrefix =
-  (typeof USAGE_PROVIDER_REGISTRY)[number]['channelPrefix']
+export type UsageProviderChannelPrefix = (typeof USAGE_PROVIDER_REGISTRY)[number]['channelPrefix']
 
 export function getUsageProviderIds(): UsageProviderId[] {
   return USAGE_PROVIDER_REGISTRY.map((provider) => provider.id)

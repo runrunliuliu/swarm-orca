@@ -118,9 +118,7 @@ function baseProvider(
   }
 }
 
-export function createClaudeProvider(
-  input: UsageOverviewInput['claude']
-): UsageProviderOverview {
+export function createClaudeProvider(input: UsageOverviewInput['claude']): UsageProviderOverview {
   const base = baseProvider('claude', providerLabel('claude'), input, {
     hasScopedRecords: input.summary?.hasAnyClaudeData,
     hasAnyEver: input.scanState?.hasAnyClaudeData ?? false,
@@ -290,6 +288,60 @@ export function createAntigravityProvider(
   }
 }
 
+export function createDevinProvider(input: UsageOverviewInput['devin']): UsageProviderOverview {
+  const base = baseProvider('devin', providerLabel('devin'), input, {
+    hasScopedRecords: input.summary?.hasAnyDevinData,
+    hasAnyEver: input.scanState?.hasAnyDevinData ?? false,
+    activityLabel: 'events'
+  })
+  const summary = base.status === 'available' ? input.summary : null
+  return {
+    ...base,
+    sessions: summary?.sessions ?? null,
+    activityCount: summary?.events ?? null,
+    totalTokens: summary?.totalTokens ?? null,
+    newInputTokens: newInputTokens(summary),
+    outputTokens: summary?.outputTokens ?? null,
+    cacheTokens: summary?.cachedInputTokens ?? null,
+    reasoningTokens: summary?.reasoningOutputTokens ?? null,
+    // Devin transcripts carry no price.
+    estimatedCostUsd: null,
+    hasPartialCost: false,
+    costSource: null,
+    topModel: summary?.topModel ?? null,
+    topProject: summary?.topProject ?? null,
+    activeDays: summary ? countActiveDays(input.daily.map((entry) => entry.day)) : null
+  }
+}
+
+export function createCodebuddyProvider(
+  input: UsageOverviewInput['codebuddy']
+): UsageProviderOverview {
+  const base = baseProvider('codebuddy', providerLabel('codebuddy'), input, {
+    hasScopedRecords: input.summary?.hasAnyCodebuddyData,
+    hasAnyEver: input.scanState?.hasAnyCodebuddyData ?? false,
+    activityLabel: 'events'
+  })
+  const summary = base.status === 'available' ? input.summary : null
+  return {
+    ...base,
+    sessions: summary?.sessions ?? null,
+    activityCount: summary?.events ?? null,
+    totalTokens: summary?.totalTokens ?? null,
+    newInputTokens: newInputTokens(summary),
+    outputTokens: summary?.outputTokens ?? null,
+    cacheTokens: summary?.cachedInputTokens ?? null,
+    reasoningTokens: summary?.reasoningOutputTokens ?? null,
+    // CodeBuddy logs carry no price.
+    estimatedCostUsd: null,
+    hasPartialCost: false,
+    costSource: null,
+    topModel: summary?.topModel ?? null,
+    topProject: summary?.topProject ?? null,
+    activeDays: summary ? countActiveDays(input.daily.map((entry) => entry.day)) : null
+  }
+}
+
 /**
  * Display labels stay in the renderer because they are translated strings, while the
  * catalog's `label` is the main-process product name (`Claude Code`, `pi`, …). Existing
@@ -309,6 +361,10 @@ function providerLabel(id: UsageProviderId): string {
       return translate('auto.lib.agent.catalog.302934c5d9', 'Pi')
     case 'antigravity':
       return translate('auto.lib.agent.catalog.691dd11789', 'Antigravity')
+    case 'devin':
+      return translate('auto.lib.agent.catalog.fc80296033', 'Devin')
+    case 'codebuddy':
+      return translate('auto.lib.agent.catalog.codebuddy_label', 'CodeBuddy')
   }
 }
 
@@ -325,7 +381,9 @@ export const OVERVIEW_PROVIDER_BUILDERS: {
   opencode: createOpenCodeProvider,
   muse: createMuseProvider,
   pi: createPiProvider,
-  antigravity: createAntigravityProvider
+  antigravity: createAntigravityProvider,
+  devin: createDevinProvider,
+  codebuddy: createCodebuddyProvider
 }
 
 /**
@@ -353,5 +411,9 @@ export function dailySamplesOf(
       return input.pi.daily
     case 'antigravity':
       return input.antigravity.daily
+    case 'devin':
+      return input.devin.daily
+    case 'codebuddy':
+      return input.codebuddy.daily
   }
 }

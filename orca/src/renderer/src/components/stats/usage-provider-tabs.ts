@@ -1,8 +1,13 @@
-import type { UsageProviderCatalog, UsageProviderCatalogEntry } from '../../../../shared/pi-usage-types'
+import type {
+  UsageProviderCatalog,
+  UsageProviderCatalogEntry
+} from '../../../../shared/pi-usage-types'
 import { translate } from '@/i18n/i18n'
 import { AntigravityUsagePane } from './AntigravityUsagePane'
 import { ClaudeUsagePane } from './ClaudeUsagePane'
+import { CodebuddyUsagePane } from './CodebuddyUsagePane'
 import { CodexUsagePane } from './CodexUsagePane'
+import { DevinUsagePane } from './DevinUsagePane'
 import { MuseUsagePane } from './MuseUsagePane'
 import { OpenCodeUsagePane } from './OpenCodeUsagePane'
 import { PiUsagePane } from './PiUsagePane'
@@ -21,15 +26,15 @@ export function isUsageProviderId(value: string): value is UsageProviderId {
  * tab list itself is derived from `usageProviderCatalog:get`, so which sources appear (and in
  * which order) is not decided here.
  */
-export const USAGE_PROVIDER_PANES: Readonly<
-  Record<UsageProviderId, () => React.JSX.Element>
-> = {
+export const USAGE_PROVIDER_PANES: Readonly<Record<UsageProviderId, () => React.JSX.Element>> = {
   claude: ClaudeUsagePane,
   codex: CodexUsagePane,
   opencode: OpenCodeUsagePane,
   muse: MuseUsagePane,
   pi: PiUsagePane,
-  antigravity: AntigravityUsagePane
+  antigravity: AntigravityUsagePane,
+  devin: DevinUsagePane,
+  codebuddy: CodebuddyUsagePane
 }
 
 /**
@@ -52,6 +57,10 @@ export function usageProviderTabLabel(id: UsageProviderId, fallback?: string | n
       return translate('auto.lib.agent.catalog.302934c5d9', 'Pi')
     case 'antigravity':
       return translate('auto.lib.agent.catalog.691dd11789', fallback ?? 'Antigravity')
+    case 'devin':
+      return translate('auto.lib.agent.catalog.fc80296033', fallback ?? 'Devin')
+    case 'codebuddy':
+      return translate('auto.lib.agent.catalog.codebuddy_label', fallback ?? 'CodeBuddy')
   }
 }
 

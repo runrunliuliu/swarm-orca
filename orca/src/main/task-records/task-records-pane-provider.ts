@@ -25,7 +25,9 @@ const USAGE_PROVIDER_BY_AGENT: Partial<Record<TuiAgent, TaskRecordUsageProvider>
   muse: 'muse',
   pi: 'pi',
   // `agy` is the Antigravity CLI's command name; the agent id carries the product name.
-  antigravity: 'antigravity'
+  antigravity: 'antigravity',
+  devin: 'devin',
+  codebuddy: 'codebuddy'
 }
 
 export function usageProviderForPaneKey(
