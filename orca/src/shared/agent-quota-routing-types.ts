@@ -173,4 +173,6 @@ export type QuotaRoutingStatus = {
   poolCount: number
   candidateCount: number
   pools: QuotaRoutingPoolStatus[]
+  /** Optional so a paired older host still satisfies this type. */
+  candidates?: AgentCandidateConfig[]
 }

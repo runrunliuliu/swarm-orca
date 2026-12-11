@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { RefreshCw, Route, X } from 'lucide-react'
 import type {
-  PoolRuntimeSnapshot,
-  QuotaPoolConfig,
-  QuotaRoutingStatus
+  QuotaRoutingStatus,
+  RoutingDecisionSnapshot,
+  TaskTier
 } from '../../../../shared/agent-quota-routing-types'
 import { useAppStore } from '@/store'
 import { hasVisibleOverlay } from '@/lib/visible-overlay'
@@ -11,339 +11,270 @@ import { isPairedWebClientWindow } from '@/lib/desktop-window-chrome'
 import { translate } from '@/i18n/i18n'
 import { Button } from '../ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
+import { LiveRoutingPreview } from './LiveRoutingPreview'
+import { PoolCard } from './PoolCard'
+import { PoolOverviewBar } from './PoolOverviewBar'
+import { RoutingConfigNotice } from './RoutingConfigNotice'
+import { isPoolCoolingDown, poolHealth, type PoolFilter } from './pool-quota-format'
 
-function formatRemainingCooldown(cooldownUntil: number, now: number): string {
-  const sec = Math.max(1, Math.ceil((cooldownUntil - now) / 1000))
-  if (sec < 60) {
-    return `${sec}s`
-  }
-  const min = Math.ceil(sec / 60)
-  return `${min}m`
-}
+type QuotaRoutingApi = NonNullable<NonNullable<Window['api']>['quotaRouting']>
 
-function formatCooldownDuration(durationSec: number): string {
-  if (durationSec < 60) {
-    return `${durationSec}s`
-  }
-  const min = Math.ceil(durationSec / 60)
-  return `${min}m`
-}
-
-function PoolStatusLine({
-  snapshot,
-  maxConcurrency,
-  now
-}: {
-  snapshot: PoolRuntimeSnapshot
-  maxConcurrency: number
-  now: number
-}): React.JSX.Element {
-  const coolingDown = snapshot.cooldownUntil !== null && snapshot.cooldownUntil > now
-  return (
-    <div className="text-[11px] text-muted-foreground">
-      {translate(
-        'auto.components.quota-routing.QuotaRoutingPage.poolSourceInFlight',
-        'Source {{value0}} · {{value1}}/{{value2}} launches in flight',
-        { value0: snapshot.source, value1: snapshot.activeInFlight, value2: maxConcurrency }
-      )}
-      {coolingDown && snapshot.cooldownUntil !== null ? (
-        <span className="text-status-warning">
-          {' · '}
-          {translate(
-            'auto.components.quota-routing.QuotaRoutingPage.poolCoolingDown',
-            'cooling down, {{value0}} left',
-            { value0: formatRemainingCooldown(snapshot.cooldownUntil, now) }
-          )}
-          {snapshot.cooldownReason
-            ? translate(
-                'auto.components.quota-routing.QuotaRoutingPage.poolCooldownReason',
-                ' ({{value0}})',
-                { value0: snapshot.cooldownReason }
-              )
-            : ''}
-        </span>
-      ) : null}
-    </div>
-  )
-}
-
-function PoolRow({
-  pool,
-  now,
-  busy,
-  onClearCooldown,
-  onSetCooldown
-}: {
-  pool: { config: QuotaPoolConfig; snapshot: PoolRuntimeSnapshot }
-  now: number
-  busy: boolean
-  onClearCooldown: (poolId: string) => void
-  onSetCooldown: (poolId: string) => void
-}): React.JSX.Element {
-  const { config, snapshot } = pool
-  const coolingDown = snapshot.cooldownUntil !== null && snapshot.cooldownUntil > now
-  return (
-    <div className="flex items-center justify-between gap-3 px-3 py-2">
-      <div className="min-w-0 space-y-0.5">
-        <div className="flex items-center gap-2">
-          <span className="truncate font-medium text-foreground">{config.label}</span>
-          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-            {config.costTier}
-          </span>
-        </div>
-        <PoolStatusLine snapshot={snapshot} maxConcurrency={config.maxConcurrency} now={now} />
-      </div>
-      {coolingDown ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() => onClearCooldown(config.poolId)}
-              className="h-7 shrink-0"
-            >
-              {translate(
-                'auto.components.quota-routing.QuotaRoutingPage.clearCooldown',
-                'Clear cooldown'
-              )}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="left" sideOffset={6}>
-            {translate(
-              'auto.components.quota-routing.QuotaRoutingPage.clearCooldownTooltip',
-              'Let this pool accept launches again immediately.'
-            )}
-          </TooltipContent>
-        </Tooltip>
-      ) : (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={busy}
-              onClick={() => onSetCooldown(config.poolId)}
-              className="h-7 shrink-0"
-            >
-              {translate('auto.components.quota-routing.QuotaRoutingPage.cooldown', 'Cool down')}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="left" sideOffset={6}>
-            {translate(
-              'auto.components.quota-routing.QuotaRoutingPage.cooldownTooltip',
-              'Pause new launches on this pool for {{value0}}. Rate-limit signals can extend it.',
-              { value0: formatCooldownDuration(config.defaultCooldownSec) }
-            )}
-          </TooltipContent>
-        </Tooltip>
-      )}
-    </div>
-  )
-}
-
-function QuotaRoutingBody(): React.JSX.Element {
+function useRoutingStatus(api: QuotaRoutingApi | undefined): {
+  status: QuotaRoutingStatus | null
+  observedAt: number
+  applyStatus: (status: QuotaRoutingStatus) => void
+  refreshStatus: () => Promise<void>
+} {
   const [status, setStatus] = useState<QuotaRoutingStatus | null>(null)
-  const [observedAt, setObservedAt] = useState<number>(0)
-  const [busyPoolId, setBusyPoolId] = useState<string | null>(null)
-  const [reloading, setReloading] = useState(false)
+  const [observedAt, setObservedAt] = useState(0)
+
+  const applyStatus = useCallback((next: QuotaRoutingStatus) => {
+    setStatus(next)
+    setObservedAt(Date.now())
+  }, [])
 
   const refreshStatus = useCallback(async () => {
-    const api = window.api?.quotaRouting
     if (!api) {
       return
     }
     try {
-      const next = await api.getStatus()
-      setStatus(next)
-      setObservedAt(Date.now())
+      applyStatus(await api.getStatus())
     } catch {
       // Fail-open: keep the last known status if the bridge is unavailable.
     }
-  }, [])
+  }, [api, applyStatus])
 
   useEffect(() => {
     void refreshStatus()
   }, [refreshStatus])
 
-  const handleReload = useCallback(async () => {
-    const api = window.api?.quotaRouting
+  return { status, observedAt, applyStatus, refreshStatus }
+}
+
+function useRoutingDecision(
+  api: QuotaRoutingApi | undefined,
+  taskTier: TaskTier,
+  reloadToken: number
+): { decision: RoutingDecisionSnapshot | null; loading: boolean } {
+  const [decision, setDecision] = useState<RoutingDecisionSnapshot | null>(null)
+  const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
     if (!api) {
       return
     }
-    setReloading(true)
-    try {
-      const next = await api.reloadConfig()
-      setStatus(next)
-      setObservedAt(Date.now())
-    } finally {
-      setReloading(false)
+    let cancelled = false
+    setLoading(true)
+    api
+      .recommend({ taskTier, mode: 'advisory' })
+      .then((next) => {
+        if (!cancelled) {
+          setDecision(next)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDecision(null)
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false)
+        }
+      })
+    return () => {
+      cancelled = true
     }
-  }, [])
+  }, [api, taskTier, reloadToken])
 
-  const handleClearCooldown = useCallback(
-    async (poolId: string) => {
-      const api = window.api?.quotaRouting
-      if (!api) {
-        return
-      }
+  return { decision, loading }
+}
+
+function usePoolActions(
+  api: QuotaRoutingApi | undefined,
+  applyStatus: (status: QuotaRoutingStatus) => void,
+  refreshStatus: () => Promise<void>,
+  onMutated: () => void
+): {
+  busyPoolId: string | null
+  reloading: boolean
+  reload: () => Promise<void>
+  clearCooldown: (poolId: string) => Promise<void>
+  setCooldown: (poolId: string) => Promise<void>
+} {
+  const [busyPoolId, setBusyPoolId] = useState<string | null>(null)
+  const [reloading, setReloading] = useState(false)
+
+  const runPoolAction = useCallback(
+    async (poolId: string, action: (poolId: string) => Promise<unknown>) => {
       setBusyPoolId(poolId)
       try {
-        await api.clearPoolCooldown(poolId)
+        await action(poolId)
         await refreshStatus()
+        onMutated()
+      } catch {
+        // Advisory UI stays fail-open when the routing IPC fails.
       } finally {
         setBusyPoolId(null)
       }
     },
-    [refreshStatus]
+    [refreshStatus, onMutated]
   )
 
-  const handleSetCooldown = useCallback(
-    async (poolId: string) => {
-      const api = window.api?.quotaRouting
+  return {
+    busyPoolId,
+    reloading,
+    reload: useCallback(async () => {
       if (!api) {
         return
       }
-      setBusyPoolId(poolId)
+      setReloading(true)
       try {
-        await api.setPoolCooldown(poolId, undefined, 'manual')
-        await refreshStatus()
+        applyStatus(await api.reloadConfig())
+        onMutated()
+      } catch {
+        // Advisory UI stays fail-open when the routing IPC fails.
       } finally {
-        setBusyPoolId(null)
+        setReloading(false)
       }
-    },
-    [refreshStatus]
-  )
-
-  if (isPairedWebClientWindow() || !window.api?.quotaRouting) {
-    return (
-      <p className="text-sm text-muted-foreground">
-        {translate(
-          'auto.components.quota-routing.QuotaRoutingPage.desktopOnly',
-          'Quota routing is only available in the Orca desktop app.'
-        )}
-      </p>
+    }, [api, applyStatus, onMutated]),
+    clearCooldown: useCallback(
+      (poolId) =>
+        api ? runPoolAction(poolId, (id) => api.clearPoolCooldown(id)) : Promise.resolve(),
+      [api, runPoolAction]
+    ),
+    setCooldown: useCallback(
+      (poolId) =>
+        api
+          ? runPoolAction(poolId, (id) => api.setPoolCooldown(id, undefined, 'manual'))
+          : Promise.resolve(),
+      [api, runPoolAction]
     )
   }
+}
 
-  const now = observedAt
+function usePoolList(
+  status: QuotaRoutingStatus | null,
+  filter: PoolFilter,
+  now: number
+): {
+  candidates: NonNullable<QuotaRoutingStatus['candidates']>
+  coolingCount: number
+  visiblePools: QuotaRoutingStatus['pools']
+} {
+  const candidates = status?.candidates ?? []
+  const coolingCount = (status?.pools ?? []).filter((pool) =>
+    isPoolCoolingDown(pool.snapshot, now)
+  ).length
+  const visiblePools = useMemo(() => {
+    const pools = status?.pools ?? []
+    if (filter === 'cooling') {
+      return pools.filter((pool) => isPoolCoolingDown(pool.snapshot, now))
+    }
+    if (filter === 'healthy') {
+      return pools.filter((pool) => poolHealth(pool, now) === 'healthy')
+    }
+    return pools
+  }, [status, filter, now])
+  return { candidates, coolingCount, visiblePools }
+}
+
+function PageBody({
+  status,
+  now,
+  decision,
+  decisionLoading,
+  taskTier,
+  onTaskTierChange,
+  filter,
+  onFilterChange,
+  actions
+}: {
+  status: QuotaRoutingStatus | null
+  now: number
+  decision: RoutingDecisionSnapshot | null
+  decisionLoading: boolean
+  taskTier: TaskTier
+  onTaskTierChange: (tier: TaskTier) => void
+  filter: PoolFilter
+  onFilterChange: (filter: PoolFilter) => void
+  actions: ReturnType<typeof usePoolActions>
+}): React.JSX.Element {
+  const { candidates, coolingCount, visiblePools } = usePoolList(status, filter, now)
+  const loaded = status?.configLoaded === true
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted-foreground">
+      <p className="text-[11px] text-muted-foreground">
         {translate(
           'auto.components.quota-routing.QuotaRoutingPage.description',
-          'Advisory pool-aware agent recommendations based on cached quota snapshots, in-flight launches, and cooldowns. Orca shows the suggestion but never blocks or reroutes a launch on its own.'
+          'Advisory only: Orca ranks pools and agents from cached quota snapshots, in-flight launches and cooldowns, but never blocks or reroutes a launch on its own.'
         )}
       </p>
+      {status ? null : (
+        <p className="text-sm text-muted-foreground">
+          {translate(
+            'auto.components.quota-routing.QuotaRoutingPage.loading',
+            'Loading routing status…'
+          )}
+        </p>
+      )}
+      {loaded ? (
+        <LiveRoutingPreview
+          decision={decision}
+          loading={decisionLoading}
+          taskTier={taskTier}
+          onTaskTierChange={onTaskTierChange}
+        />
+      ) : null}
 
-      <section className="space-y-3" data-testid="quota-routing-panel">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 space-y-1">
-            {status ? (
-              <>
-                <p className="text-sm font-medium text-foreground">
-                  {status.configLoaded
-                    ? translate(
-                        'auto.components.quota-routing.QuotaRoutingPage.configLoaded',
-                        '{{value0}} pools · {{value1}} candidates configured',
-                        { value0: status.poolCount, value1: status.candidateCount }
-                      )
-                    : status.configError
-                      ? translate(
-                          'auto.components.quota-routing.QuotaRoutingPage.configInvalid',
-                          'Routing config is invalid'
-                        )
-                      : translate(
-                          'auto.components.quota-routing.QuotaRoutingPage.configMissing',
-                          'No routing config found — advisory routing is off'
-                        )}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {status.configLoaded
-                    ? translate(
-                        'auto.components.quota-routing.QuotaRoutingPage.configLoadedHint',
-                        'Pools below are live: cooldowns and in-flight counts update as agents run.'
-                      )
-                    : status.configError
-                      ? translate(
-                          'auto.components.quota-routing.QuotaRoutingPage.configInvalidHint',
-                          'Fix the file below, then reload to pick up the changes.'
-                        )
-                      : translate(
-                          'auto.components.quota-routing.QuotaRoutingPage.configMissingHint',
-                          'Create agent-quota-routing.json in the Orca user data directory to enable pool-aware suggestions.'
-                        )}
-                </p>
-              </>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                {translate(
-                  'auto.components.quota-routing.QuotaRoutingPage.loading',
-                  'Loading routing status…'
-                )}
-              </p>
-            )}
-          </div>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void handleReload()}
-                disabled={reloading}
-                className="h-7 shrink-0"
-              >
-                <RefreshCw className="size-3" />
-                {translate('auto.components.quota-routing.QuotaRoutingPage.reload', 'Reload')}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="left" sideOffset={6}>
-              {translate(
-                'auto.components.quota-routing.QuotaRoutingPage.reloadTooltip',
-                'Re-read agent-quota-routing.json and refresh pool status.'
-              )}
-            </TooltipContent>
-          </Tooltip>
-        </div>
+      {status?.configError ? (
+        <p className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+          {status.configError}
+        </p>
+      ) : null}
 
-        {status?.configPath ? (
-          <code className="block max-w-full truncate rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
-            {status.configPath}
-          </code>
-        ) : null}
-        {status?.configError ? (
-          <p className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-            {status.configError}
-          </p>
-        ) : null}
-
-        {status && status.pools.length > 0 ? (
-          <div className="divide-y divide-border rounded border border-border bg-background">
-            {status.pools.map((pool) => (
-              <PoolRow
-                key={pool.config.poolId}
-                pool={pool}
-                now={now}
-                busy={busyPoolId === pool.config.poolId}
-                onClearCooldown={(poolId) => void handleClearCooldown(poolId)}
-                onSetCooldown={(poolId) => void handleSetCooldown(poolId)}
-              />
-            ))}
-          </div>
-        ) : null}
-        {status?.configLoaded && status.pools.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            {translate(
-              'auto.components.quota-routing.QuotaRoutingPage.noPools',
-              'The config loaded but defines no pools.'
-            )}
-          </p>
-        ) : null}
-      </section>
+      {loaded ? (
+        <>
+          <PoolOverviewBar
+            status={status}
+            coolingCount={coolingCount}
+            filter={filter}
+            onFilterChange={onFilterChange}
+            now={now}
+          />
+          {visiblePools.length > 0 ? (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {visiblePools.map((pool) => (
+                <PoolCard
+                  key={pool.config.poolId}
+                  pool={pool}
+                  agents={candidates.filter((c) => c.poolId === pool.config.poolId)}
+                  rankedCandidates={decision?.rankedCandidates ?? []}
+                  recommendedId={decision?.selectedCandidateId ?? null}
+                  activeTier={taskTier}
+                  now={now}
+                  busy={actions.busyPoolId === pool.config.poolId}
+                  onClearCooldown={(poolId) => void actions.clearCooldown(poolId)}
+                  onSetCooldown={(poolId) => void actions.setCooldown(poolId)}
+                />
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              {status.pools.length === 0
+                ? translate(
+                    'auto.components.quota-routing.QuotaRoutingPage.noPools',
+                    'The config loaded but defines no pools.'
+                  )
+                : translate(
+                    'auto.components.quota-routing.QuotaRoutingPage.noPoolsMatchFilter',
+                    'No pools match this filter.'
+                  )}
+            </p>
+          )}
+        </>
+      ) : null}
     </div>
   )
 }
@@ -354,6 +285,14 @@ function QuotaRoutingBody(): React.JSX.Element {
  */
 export default function QuotaRoutingPage(): React.JSX.Element {
   const closeQuotaRoutingPage = useAppStore((s) => s.closeQuotaRoutingPage)
+  const api = isPairedWebClientWindow() ? undefined : window.api?.quotaRouting
+  const { status, observedAt, applyStatus, refreshStatus } = useRoutingStatus(api)
+  const [taskTier, setTaskTier] = useState<TaskTier>('standard')
+  const [reloadToken, setReloadToken] = useState(0)
+  const [filter, setFilter] = useState<PoolFilter>('all')
+  const refreshDecision = useCallback(() => setReloadToken((token) => token + 1), [])
+  const actions = usePoolActions(api, applyStatus, refreshStatus, refreshDecision)
+  const { decision, loading } = useRoutingDecision(api, taskTier, reloadToken)
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent): void => {
@@ -383,7 +322,7 @@ export default function QuotaRoutingPage(): React.JSX.Element {
   return (
     <main className="flex min-h-0 flex-1 flex-col bg-background">
       <header className="shrink-0 border-b border-border">
-        <div className="mx-auto flex w-full max-w-4xl items-center gap-2 px-8 py-3">
+        <div className="mx-auto flex w-full max-w-5xl items-center gap-2 px-8 py-3">
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -409,14 +348,59 @@ export default function QuotaRoutingPage(): React.JSX.Element {
           </Tooltip>
           <div className="mx-1 h-5 w-px bg-border/50" aria-hidden />
           <Route className="size-4 shrink-0 text-muted-foreground" />
-          <h1 className="min-w-0 flex-1 truncate text-sm font-semibold">
+          <h1 className="shrink-0 text-sm font-semibold">
             {translate('auto.components.quota-routing.QuotaRoutingPage.title', 'Quota Routing')}
           </h1>
+          <div className="flex min-w-0 flex-1 justify-end">
+            <RoutingConfigNotice status={status} />
+          </div>
+          {api ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void actions.reload()}
+                  disabled={actions.reloading}
+                  className="h-7 shrink-0"
+                >
+                  <RefreshCw className="size-3" />
+                  {translate('auto.components.quota-routing.QuotaRoutingPage.reload', 'Reload')}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" sideOffset={6}>
+                {translate(
+                  'auto.components.quota-routing.QuotaRoutingPage.reloadTooltip',
+                  'Re-read agent-quota-routing.json and refresh pool status.'
+                )}
+              </TooltipContent>
+            </Tooltip>
+          ) : null}
         </div>
       </header>
       <section className="scrollbar-sleek min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-4xl px-8 py-6">
-          <QuotaRoutingBody />
+        <div className="mx-auto w-full max-w-5xl px-8 py-6" data-testid="quota-routing-panel">
+          {api ? (
+            <PageBody
+              status={status}
+              now={observedAt}
+              decision={decision}
+              decisionLoading={loading}
+              taskTier={taskTier}
+              onTaskTierChange={setTaskTier}
+              filter={filter}
+              onFilterChange={setFilter}
+              actions={actions}
+            />
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {translate(
+                'auto.components.quota-routing.QuotaRoutingPage.desktopOnly',
+                'Quota routing is only available in the Orca desktop app.'
+              )}
+            </p>
+          )}
         </div>
       </section>
     </main>

@@ -70,6 +70,9 @@ describe('AgentQuotaRoutingService devin in-flight', () => {
 
     expect(prepare).toHaveBeenCalledTimes(1)
     expect(status.pools[0]?.snapshot.activeInFlight).toBe(1)
+    expect(status.candidates?.map((candidate) => candidate.candidateId)).toEqual([
+      'devin:free-flash'
+    ])
 
     const decision = await service.recommend()
     expect(decision.poolSnapshots.devin_free?.activeInFlight).toBe(1)
