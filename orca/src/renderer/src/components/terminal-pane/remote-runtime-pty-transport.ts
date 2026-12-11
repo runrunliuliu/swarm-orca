@@ -2280,6 +2280,8 @@ export function createRemoteRuntimePtyTransport(
                     createEnvironmentId,
                     'terminal.ensureAgentSession',
                     {
+                      // Why no orchestrate: this is the provider-session resume path — the pane
+                      // already exists, so self-binding is not a fresh pane's claim (#237).
                       kind: 'explicit',
                       ...keyboardOptions,
                       worktree: toRuntimeTerminalWorktreeSelector(worktreeId),

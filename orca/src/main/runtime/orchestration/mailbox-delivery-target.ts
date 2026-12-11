@@ -31,8 +31,15 @@ export class OrchestrationMailboxDeliveryTarget {
     const remote =
       dispatchId && !dispatch ? db?.getRemoteDispatchAttachment?.(dispatchId) : undefined
     const paneKey = dispatch?.assignee_pane_key ?? remote?.pane_key
+    // Why paneKey first for run:: Phase 3 UI panes mint Runs with coordinatorHandle null (no
+    // term_ handle guarantee), and paneKey is the remint-stable owner — coordinator_handle is
+    // only the fallback for Runs whose pane key no longer resolves.
+    const run = runId ? db?.getRun(runId) : undefined
+    const runPaneHandle = run?.coordinator_pane_key
+      ? this.deps.getTerminalHandleForPaneKey(run.coordinator_pane_key)
+      : null
     const ownerHandle = runId
-      ? db?.getRun(runId)?.coordinator_handle
+      ? (runPaneHandle ?? run?.coordinator_handle ?? null)
       : ((paneKey ? this.deps.getTerminalHandleForPaneKey(paneKey) : null) ??
         dispatch?.assignee_handle ??
         remote?.terminal_handle)

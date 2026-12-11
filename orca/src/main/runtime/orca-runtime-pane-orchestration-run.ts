@@ -32,16 +32,26 @@ export class OrcaRuntimeWithPaneOrchestrationRun extends OrcaRuntimeWithCreateTe
     try {
       const db = this.getOrchestrationDb()
       // Idempotent across dedupe replays and agent-session 'replayed' dispositions: a pane that
-      // already coordinates a Run keeps it instead of accumulating self-Runs.
-      const runId =
-        db.getCurrentRunForPane(paneKey)?.id ??
-        db.createRun({
+      // already coordinates a Run keeps it instead of accumulating self-Runs. A retired Run is
+      // not "current" — the pane gets a fresh one (Phase 2 retirement means the pane is new).
+      const existing = db.getCurrentRunForPane(paneKey)
+      if (existing && !existing.retired_at) {
+        return { ...terminal, orchestrationRunId: existing.id }
+      }
+      // A dispatch-owned pane already has its dispatch:<id> mailbox; an auto_pane Run would
+      // outrank it in recipient routing, so self-binding must yield to the dispatch.
+      if (db.getActiveDispatchForIdentity(terminal.handle, paneKey)) {
+        return terminal
+      }
+      return {
+        ...terminal,
+        orchestrationRunId: db.createRun({
           objective: `Auto pane mailbox (${terminal.title ?? terminal.handle})`,
           coordinatorHandle: terminal.handle,
           coordinatorPaneKey: paneKey,
           kind: 'auto_pane'
         }).id
-      return { ...terminal, orchestrationRunId: runId }
+      }
     } catch (error) {
       console.warn('[terminal-create] orchestrate run creation failed:', error)
       return {
@@ -70,6 +80,11 @@ export class OrcaRuntimeWithPaneOrchestrationRun extends OrcaRuntimeWithCreateTe
       const existing = db.getCurrentRunForPane(params.paneKey)
       if (existing && !existing.retired_at) {
         return existing.id
+      }
+      // UI panes have no term_ handle yet, so probe dispatch ownership by paneKey alone (the
+      // empty handle matches nothing and the lookup falls through to its pane branches).
+      if (db.getActiveDispatchMailboxOwners('', params.paneKey).length > 0) {
+        return null
       }
       return db.createRun({
         objective: `Auto pane mailbox (${params.title ?? params.paneKey})`,

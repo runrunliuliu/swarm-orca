@@ -107,6 +107,7 @@ export async function commitPtyIpcSpawn(ctx: PtyIpcSpawnState): Promise<PtySpawn
     args.orchestrate === true &&
     args.launchAgent !== undefined &&
     ctx.result.isReattach !== true &&
+    ctx.stablePaneOwner === null &&
     ctx.validatedPaneKey !== null &&
     args.connectionId == null
   ) {

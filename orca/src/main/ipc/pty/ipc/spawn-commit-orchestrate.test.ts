@@ -11,7 +11,11 @@ const PANE_KEY = 'tab-1:leaf-1'
 
 async function commit(
   args: Partial<PtySpawnIpcArgs>,
-  options?: { isReattach?: boolean; ensure?: ReturnType<typeof vi.fn> }
+  options?: {
+    isReattach?: boolean
+    ensure?: ReturnType<typeof vi.fn>
+    stablePaneOwner?: boolean
+  }
 ) {
   const ensurePaneOrchestrationRun = options?.ensure ?? vi.fn().mockResolvedValue('run_auto')
   const runtime = {
@@ -45,6 +49,10 @@ async function commit(
     id: PTY_ID,
     incarnationId: INCARNATION_ID,
     ...(options?.isReattach ? { isReattach: true } : {})
+  }
+  if (options?.stablePaneOwner) {
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the gate only checks non-null.
+    ctx.stablePaneOwner = {} as never
   }
   const outcome = await commitPtyIpcSpawn(ctx).then(
     () => 'committed',
@@ -90,6 +98,15 @@ describe('renderer spawn commit: pane orchestration run (#237)', () => {
 
   it('skips spawns without the orchestrate flag', async () => {
     const { ensurePaneOrchestrationRun } = await commit({ launchAgent: 'codex' })
+
+    expect(ensurePaneOrchestrationRun).not.toHaveBeenCalled()
+  })
+
+  it('skips spawns adopted under a stable pane owner', async () => {
+    const { ensurePaneOrchestrationRun } = await commit(
+      { orchestrate: true, launchAgent: 'codex' },
+      { stablePaneOwner: true }
+    )
 
     expect(ensurePaneOrchestrationRun).not.toHaveBeenCalled()
   })

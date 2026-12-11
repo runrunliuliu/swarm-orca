@@ -111,6 +111,44 @@ describe('createPaneOrchestrationRun', () => {
     expect(result).toBe(terminal)
     expect(autoPaneRunCount(db)).toBe(0)
   })
+
+  it('yields to an active dispatch on the pane instead of minting a competing Run', async () => {
+    const db = new OrchestrationDb(':memory:')
+    const coord = db.createRun({
+      objective: 'coord',
+      coordinatorHandle: 'term_coord',
+      coordinatorPaneKey: null
+    })
+    const task = db.createTask({ runId: coord.id, spec: 'worker task' })
+    db.createDispatchContext({
+      taskId: task.id,
+      assigneeHandle: 'term_worker',
+      assigneePaneKey: PANE_KEY,
+      creator: { kind: 'system' },
+      maxDepth: Number.MAX_SAFE_INTEGER
+    })
+
+    const result = await bind(makeRuntime(db), makeTerminal())
+
+    expect(result.orchestrationRunId).toBeUndefined()
+    expect(autoPaneRunCount(db)).toBe(0)
+  })
+
+  it('mints a fresh Run when the pane’s previous auto Run was retired', async () => {
+    const db = new OrchestrationDb(':memory:')
+    const stale = db.createRun({
+      objective: 'stale',
+      coordinatorHandle: 'term_old',
+      coordinatorPaneKey: PANE_KEY,
+      kind: 'auto_pane'
+    })
+    db.retireUnpromotedAutoPaneRun(stale.id)
+
+    const result = await bind(makeRuntime(db), makeTerminal())
+
+    expect(result.orchestrationRunId).toMatch(/^run_/)
+    expect(result.orchestrationRunId).not.toBe(stale.id)
+  })
 })
 
 describe('ensurePaneOrchestrationRun (#237 Phase 3)', () => {
@@ -163,6 +201,28 @@ describe('ensurePaneOrchestrationRun (#237 Phase 3)', () => {
     expect(runId).not.toBe(stale.id)
     expect(db.getRunRaw(stale.id)?.retired_at).not.toBeNull()
     expect(db.getRun(runId as string)?.retired_at).toBeNull()
+  })
+
+  it('returns null when the paneKey already owns an active dispatch', async () => {
+    const db = new OrchestrationDb(':memory:')
+    const coord = db.createRun({
+      objective: 'coord',
+      coordinatorHandle: 'term_coord',
+      coordinatorPaneKey: null
+    })
+    const task = db.createTask({ runId: coord.id, spec: 'worker task' })
+    db.createDispatchContext({
+      taskId: task.id,
+      assigneeHandle: 'term_worker',
+      assigneePaneKey: PANE_KEY,
+      creator: { kind: 'system' },
+      maxDepth: Number.MAX_SAFE_INTEGER
+    })
+
+    const runId = await ensure(makeRuntime(db), PANE_KEY)
+
+    expect(runId).toBeNull()
+    expect(autoPaneRunCount(db)).toBe(0)
   })
 })
 

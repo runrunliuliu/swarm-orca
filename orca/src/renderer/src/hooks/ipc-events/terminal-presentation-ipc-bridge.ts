@@ -208,7 +208,9 @@ export function registerTerminalPresentationIpcBridge(unsubs: (() => void)[]): v
               ...(launchConfig ? { launchConfig } : {}),
               ...(resumeProviderSession ? { resumeProviderSession } : {}),
               ...(launchToken ? { launchToken } : {}),
-              ...(launchAgent ? { launchAgent } : {})
+              ...(launchAgent ? { launchAgent } : {}),
+              // Why: runtime-owned reveal/presentation spawns — the RPC side owns orchestrate (#237).
+              orchestrate: false
             })
           }
           if (ptyId && terminalPresentation === 'background') {
