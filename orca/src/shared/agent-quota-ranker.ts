@@ -82,7 +82,7 @@ function parseUtcMinutes(hhmm: string): number {
   return hours * 60 + minutes
 }
 
-function isOffPeakDiscountActive(
+export function isOffPeakDiscountActive(
   discount: QuotaPoolOffPeakDiscount | undefined,
   now: number
 ): boolean {

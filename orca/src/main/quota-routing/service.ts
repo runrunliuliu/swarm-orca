@@ -133,7 +133,8 @@ export class AgentQuotaRoutingService {
         configError: this.configError,
         poolCount: 0,
         candidateCount: 0,
-        pools: []
+        pools: [],
+        candidates: []
       }
     }
 
@@ -148,7 +149,8 @@ export class AgentQuotaRoutingService {
       pools: config.pools.map((pool) => ({
         config: pool,
         snapshot: snapshots[pool.poolId]
-      }))
+      })),
+      candidates: config.candidates
     }
   }
 

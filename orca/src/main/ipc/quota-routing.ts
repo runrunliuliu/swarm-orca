@@ -27,7 +27,8 @@ function emptyStatus(): QuotaRoutingStatus {
     configError: null,
     poolCount: 0,
     candidateCount: 0,
-    pools: []
+    pools: [],
+    candidates: []
   }
 }
 

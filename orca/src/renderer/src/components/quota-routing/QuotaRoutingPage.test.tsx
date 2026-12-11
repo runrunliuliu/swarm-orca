@@ -2,12 +2,15 @@
 
 import '@testing-library/jest-dom/vitest'
 import type { ReactNode } from 'react'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
+  AgentCandidateConfig,
+  PoolRuntimeSnapshot,
   QuotaPoolConfig,
-  QuotaRoutingStatus
+  QuotaRoutingStatus,
+  RoutingDecisionSnapshot
 } from '../../../../shared/agent-quota-routing-types'
 
 const mocks = vi.hoisted(() => ({
@@ -16,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   reloadConfig: vi.fn(),
   setPoolCooldown: vi.fn(),
   clearPoolCooldown: vi.fn(),
+  recommend: vi.fn(),
   overlayVisible: false
 }))
 
@@ -39,8 +43,8 @@ import QuotaRoutingPage from './QuotaRoutingPage'
 function makePool(overrides: {
   poolId: string
   label: string
-  cooldownUntil?: number | null
-  cooldownReason?: string | null
+  config?: Partial<QuotaPoolConfig>
+  snapshot?: Partial<PoolRuntimeSnapshot>
 }): QuotaRoutingStatus['pools'][number] {
   const config: QuotaPoolConfig = {
     poolId: overrides.poolId,
@@ -48,7 +52,8 @@ function makePool(overrides: {
     kind: 'window',
     costTier: 'subscription',
     maxConcurrency: 5,
-    defaultCooldownSec: 600
+    defaultCooldownSec: 600,
+    ...overrides.config
   }
   return {
     config,
@@ -61,10 +66,71 @@ function makePool(overrides: {
       secondaryWindow: null,
       localBudgetUsedPercent: null,
       activeInFlight: 2,
-      cooldownUntil: overrides.cooldownUntil ?? null,
-      cooldownReason: overrides.cooldownReason ?? null,
-      recentErrorCount: 0
+      cooldownUntil: null,
+      cooldownReason: null,
+      recentErrorCount: 0,
+      ...overrides.snapshot
     }
+  }
+}
+
+function makeCandidate(overrides: Partial<AgentCandidateConfig>): AgentCandidateConfig {
+  return {
+    candidateId: 'codex:default',
+    agent: 'codex',
+    profile: 'default',
+    poolId: 'codex_primary',
+    enabled: true,
+    allowedTaskTiers: ['light', 'standard', 'heavy'],
+    taskAffinity: {},
+    ...overrides
+  }
+}
+
+function makeDecision(overrides: Partial<RoutingDecisionSnapshot> = {}): RoutingDecisionSnapshot {
+  return {
+    schemaVersion: 1,
+    decisionId: 'dec_1',
+    decidedAt: Date.now(),
+    mode: 'advisory',
+    taskTier: 'standard',
+    requiredCapabilities: [],
+    selectedCandidateId: 'codex:default',
+    rankedCandidates: [
+      {
+        candidateId: 'codex:default',
+        agent: 'codex',
+        profile: 'default',
+        poolId: 'codex_primary',
+        eligible: true,
+        skipReasons: [],
+        breakdown: {
+          costTierScore: 20,
+          headroomScore: 28.4,
+          resetUrgencyBonus: 1.1,
+          taskAffinityScore: 25,
+          inFlightPenalty: 0,
+          softBudgetOverrunPenalty: 0,
+          healthPenalty: 0,
+          uncertaintyPenalty: 0,
+          totalScore: 74.5,
+          quantizedScore: 75
+        },
+        summary: 'subscription · 62% left · 2/5 active'
+      },
+      {
+        candidateId: 'devin:heavy',
+        agent: 'devin',
+        profile: 'heavy',
+        poolId: 'devin_backup',
+        eligible: false,
+        skipReasons: ['pool_cooldown'],
+        breakdown: null,
+        summary: 'cooldown 9m'
+      }
+    ],
+    poolSnapshots: {},
+    ...overrides
   }
 }
 
@@ -76,25 +142,38 @@ function makeStatus(overrides: Partial<QuotaRoutingStatus> = {}): QuotaRoutingSt
     poolCount: 1,
     candidateCount: 2,
     pools: [makePool({ poolId: 'codex_primary', label: 'Codex Primary' })],
+    candidates: [makeCandidate({})],
     ...overrides
   }
 }
 
-function stubQuotaRoutingApi(status: QuotaRoutingStatus): void {
+function stubQuotaRoutingApi(status: QuotaRoutingStatus, decision = makeDecision()): void {
   mocks.getStatus.mockResolvedValue(status)
   mocks.reloadConfig.mockResolvedValue(status)
   mocks.setPoolCooldown.mockResolvedValue(undefined)
   mocks.clearPoolCooldown.mockResolvedValue(true)
+  mocks.recommend.mockResolvedValue(decision)
   Object.assign(window, {
     api: {
       quotaRouting: {
         getStatus: mocks.getStatus,
         reloadConfig: mocks.reloadConfig,
         setPoolCooldown: mocks.setPoolCooldown,
-        clearPoolCooldown: mocks.clearPoolCooldown
+        clearPoolCooldown: mocks.clearPoolCooldown,
+        recommend: mocks.recommend
       }
     }
   })
+}
+
+function poolCard(poolId: string): HTMLElement {
+  const card = document.querySelector<HTMLElement>(
+    `[data-testid="pool-card"][data-pool-id="${poolId}"]`
+  )
+  if (!card) {
+    throw new Error(`pool card ${poolId} not rendered`)
+  }
+  return card
 }
 
 describe('QuotaRoutingPage', () => {
@@ -117,8 +196,7 @@ describe('QuotaRoutingPage', () => {
           makePool({
             poolId: 'devin_backup',
             label: 'Devin Backup',
-            cooldownUntil: Date.now() + 600_000,
-            cooldownReason: 'rate_limit'
+            snapshot: { cooldownUntil: Date.now() + 600_000, cooldownReason: 'rate_limit' }
           })
         ],
         poolCount: 2
@@ -128,13 +206,351 @@ describe('QuotaRoutingPage', () => {
 
     expect(await screen.findByText('Codex Primary')).toBeInTheDocument()
     expect(screen.getByText('Devin Backup')).toBeInTheDocument()
-    expect(screen.getByText(/cooling down, \d+m left \(rate_limit\)/)).toBeInTheDocument()
+    expect(
+      within(poolCard('devin_backup')).getByText(/Cooling down · 10m left \(rate_limit\)/)
+    ).toBeInTheDocument()
 
-    await userEvent.click(screen.getAllByRole('button', { name: 'Cool down' })[0])
+    await userEvent.click(
+      within(poolCard('codex_primary')).getByRole('button', { name: 'Cool down' })
+    )
     expect(mocks.setPoolCooldown).toHaveBeenCalledWith('codex_primary', undefined, 'manual')
 
-    await userEvent.click(screen.getByRole('button', { name: 'Clear cooldown' }))
+    await userEvent.click(
+      within(poolCard('devin_backup')).getByRole('button', { name: 'Clear cooldown' })
+    )
     expect(mocks.clearPoolCooldown).toHaveBeenCalledWith('devin_backup')
+  })
+
+  it('draws live quota windows with reset countdowns and flags stale snapshots', async () => {
+    const now = Date.now()
+    stubQuotaRoutingApi(
+      makeStatus({
+        pools: [
+          makePool({
+            poolId: 'codex_primary',
+            label: 'Codex Primary',
+            snapshot: {
+              isStale: true,
+              primaryWindow: {
+                usedPercent: 18,
+                windowMinutes: 300,
+                resetsAt: now + 3 * 3_600_000 + 42 * 60_000
+              },
+              secondaryWindow: {
+                usedPercent: 34,
+                windowMinutes: 10_080,
+                resetsAt: now + 4 * 86_400_000 + 11 * 3_600_000
+              }
+            }
+          })
+        ]
+      })
+    )
+    render(<QuotaRoutingPage />)
+
+    await screen.findByText('Codex Primary')
+    const card = poolCard('codex_primary')
+    expect(within(card).getByText('Stale')).toBeInTheDocument()
+    expect(within(card).getByText('5h')).toBeInTheDocument()
+    expect(within(card).getByText('7d')).toBeInTheDocument()
+    expect(within(card).getByRole('progressbar', { name: '5h' })).toHaveAttribute(
+      'aria-valuenow',
+      '18'
+    )
+    expect(within(card).getByRole('progressbar', { name: '7d' })).toHaveAttribute(
+      'aria-valuenow',
+      '34'
+    )
+    expect(within(card).getByText(/18% used · resets in 3h 42m/)).toBeInTheDocument()
+    expect(within(card).getByText(/34% used · resets in 4d 11h/)).toBeInTheDocument()
+  })
+
+  it('never renders an unreported or expired window as 0%', async () => {
+    const now = Date.now()
+    stubQuotaRoutingApi(
+      makeStatus({
+        pools: [
+          makePool({
+            poolId: 'codex_primary',
+            label: 'Codex Primary',
+            snapshot: {
+              primaryWindow: { usedPercent: 40, windowMinutes: 300, resetsAt: null },
+              secondaryWindow: { usedPercent: 55, windowMinutes: 10_080, resetsAt: now - 60_000 }
+            }
+          })
+        ]
+      })
+    )
+    render(<QuotaRoutingPage />)
+
+    await screen.findByText('Codex Primary')
+    const card = poolCard('codex_primary')
+    expect(within(card).queryByText('0% used')).not.toBeInTheDocument()
+    expect(within(card).getByRole('progressbar', { name: '5h' })).toHaveAttribute(
+      'aria-valuenow',
+      '40'
+    )
+    expect(within(card).getByText('Not reported')).toBeInTheDocument()
+    expect(within(card).queryByRole('progressbar', { name: '7d' })).not.toBeInTheDocument()
+    expect(within(card).queryByText('55% used')).not.toBeInTheDocument()
+  })
+
+  it('omits a window row that has no observation at all', async () => {
+    stubQuotaRoutingApi(
+      makeStatus({
+        pools: [
+          makePool({
+            poolId: 'antigravity',
+            label: 'Antigravity',
+            snapshot: {
+              primaryWindow: {
+                usedPercent: 72,
+                windowMinutes: 300,
+                resetsAt: Date.now() + 3_600_000
+              }
+            }
+          })
+        ]
+      })
+    )
+    render(<QuotaRoutingPage />)
+
+    await screen.findByText('Antigravity')
+    expect(within(poolCard('antigravity')).getAllByTestId('quota-window')).toHaveLength(1)
+  })
+
+  it('renders the local budget bar for a credits pool with its cost source', async () => {
+    stubQuotaRoutingApi(
+      makeStatus({
+        pools: [
+          makePool({
+            poolId: 'deepseek',
+            label: 'DeepSeek',
+            config: { kind: 'credits', costTier: 'credits' },
+            snapshot: {
+              source: 'local_budget',
+              localBudgetUsedPercent: 26,
+              localBudgetCostSource: 'mixed'
+            }
+          })
+        ]
+      })
+    )
+    render(<QuotaRoutingPage />)
+
+    await screen.findByText('DeepSeek')
+    expect(within(poolCard('deepseek')).getByText('Local budget · mixed')).toBeInTheDocument()
+    expect(
+      within(poolCard('deepseek')).getByRole('progressbar', { name: 'Local budget' })
+    ).toHaveAttribute('aria-valuenow', '26')
+  })
+
+  it('renders the local budget bar with its cost source and an overrun label', async () => {
+    stubQuotaRoutingApi(
+      makeStatus({
+        pools: [
+          makePool({
+            poolId: 'devin_budget',
+            label: 'Devin Budget',
+            snapshot: {
+              source: 'local_budget',
+              localBudgetUsedPercent: 26,
+              localBudgetCostSource: 'estimated'
+            }
+          }),
+          makePool({
+            poolId: 'devin_over',
+            label: 'Devin Over',
+            snapshot: {
+              source: 'local_budget',
+              localBudgetUsedPercent: 128,
+              localBudgetCostSource: 'provider'
+            }
+          })
+        ],
+        poolCount: 2
+      })
+    )
+    render(<QuotaRoutingPage />)
+
+    await screen.findByText('Devin Budget')
+    expect(
+      within(poolCard('devin_budget')).getByText('Local budget · estimated')
+    ).toBeInTheDocument()
+    expect(
+      within(poolCard('devin_budget')).getByRole('progressbar', { name: 'Local budget' })
+    ).toHaveAttribute('aria-valuenow', '26')
+    expect(within(poolCard('devin_over')).getByText('128% · over budget')).toBeInTheDocument()
+  })
+
+  it('marks an active off-peak discount on a credits pool', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-01-01T18:00:00Z'))
+    try {
+      stubQuotaRoutingApi(
+        makeStatus({
+          pools: [
+            makePool({
+              poolId: 'deepseek',
+              label: 'DeepSeek',
+              config: {
+                kind: 'credits',
+                costTier: 'credits',
+                offPeakDiscount: { startUtc: '16:30', endUtc: '00:30', discountMultiplier: 0.5 }
+              },
+              snapshot: { source: 'local_budget', localBudgetUsedPercent: 12 }
+            })
+          ]
+        })
+      )
+      render(<QuotaRoutingPage />)
+
+      await screen.findByText('DeepSeek')
+      expect(within(poolCard('deepseek')).getByText('Off-peak 50% off')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('explains cooldown-only pools without drawing a quota bar', async () => {
+    stubQuotaRoutingApi(
+      makeStatus({
+        pools: [
+          makePool({
+            poolId: 'codebuddy',
+            label: 'CodeBuddy',
+            config: { kind: 'rate_limit_only', costTier: 'free' },
+            snapshot: { source: 'cooldown_only', recentErrorCount: 3 }
+          })
+        ]
+      })
+    )
+    render(<QuotaRoutingPage />)
+
+    await screen.findByText('CodeBuddy')
+    const card = poolCard('codebuddy')
+    expect(within(card).getByText('Cooldown-only pool · no live quota API')).toBeInTheDocument()
+    expect(within(card).getByText('3 recent errors')).toBeInTheDocument()
+    expect(within(card).queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+
+  it('switches task tiers through recommend() and expands the full ranking', async () => {
+    stubQuotaRoutingApi(makeStatus())
+    render(<QuotaRoutingPage />)
+
+    await screen.findByText('Codex Primary')
+    expect(mocks.recommend).toHaveBeenCalledWith({ taskTier: 'standard', mode: 'advisory' })
+    const preview = screen.getByTestId('live-routing-preview')
+    await waitFor(() =>
+      expect(within(preview).getByText('codex:default', { exact: false })).toBeInTheDocument()
+    )
+    expect(within(preview).getByText(/Score 74\.5/)).toBeInTheDocument()
+    expect(within(preview).getByText('Headroom +28.4')).toBeInTheDocument()
+
+    await userEvent.click(within(preview).getByRole('button', { name: 'Heavy' }))
+    expect(mocks.recommend).toHaveBeenLastCalledWith({ taskTier: 'heavy', mode: 'advisory' })
+
+    expect(screen.queryByTestId('candidate-ranking')).not.toBeInTheDocument()
+    await userEvent.click(within(preview).getByRole('button', { name: /All 2 candidates/ }))
+    const table = screen.getByTestId('candidate-ranking')
+    expect(within(table).getByText('codex:default')).toBeInTheDocument()
+    expect(within(table).getByText('cooldown 9m')).toBeInTheDocument()
+  })
+
+  it('lists each pool’s agents with tier support and their current routing status', async () => {
+    const base = makeDecision()
+    stubQuotaRoutingApi(
+      makeStatus({
+        pools: [makePool({ poolId: 'codex_primary', label: 'Codex Primary' })],
+        candidates: [
+          makeCandidate({ candidateId: 'codex:default', modelId: 'gpt-5.4' }),
+          makeCandidate({
+            candidateId: 'codex:fast',
+            profile: 'fast',
+            allowedTaskTiers: ['light', 'standard']
+          }),
+          makeCandidate({ candidateId: 'codex:off', profile: 'off', enabled: false })
+        ],
+        candidateCount: 3
+      }),
+      makeDecision({
+        rankedCandidates: [
+          ...base.rankedCandidates,
+          {
+            candidateId: 'codex:fast',
+            agent: 'codex',
+            profile: 'fast',
+            poolId: 'codex_primary',
+            eligible: true,
+            skipReasons: [],
+            breakdown: {
+              ...base.rankedCandidates[0].breakdown!,
+              taskAffinityScore: 12.5,
+              totalScore: 60
+            },
+            summary: 'subscription · 62% left · 2/5 active'
+          },
+          {
+            candidateId: 'codex:off',
+            agent: 'codex',
+            profile: 'off',
+            poolId: 'codex_primary',
+            eligible: false,
+            skipReasons: ['disabled'],
+            breakdown: null,
+            summary: 'disabled'
+          }
+        ]
+      })
+    )
+    render(<QuotaRoutingPage />)
+
+    await screen.findByText('Codex Primary')
+    const card = poolCard('codex_primary')
+    expect(within(card).getByText('Agents (3)')).toBeInTheDocument()
+    const rows = within(card).getAllByTestId('pool-agent-row')
+    expect(rows).toHaveLength(3)
+    expect(within(rows[0]).getByText('codex:default')).toBeInTheDocument()
+    expect(within(rows[0]).getByText(/gpt-5\.4/)).toBeInTheDocument()
+    await waitFor(() => expect(within(rows[0]).getByText('Recommended')).toBeInTheDocument())
+    expect(within(rows[1]).getByText('Ready')).toBeInTheDocument()
+    expect(within(rows[2]).getByText('Disabled')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('S')).toHaveAttribute('data-active', 'true')
+    expect(within(rows[1]).getByText('H')).toHaveAttribute('data-active', 'false')
+  })
+
+  it('filters pools by health and cooling state', async () => {
+    stubQuotaRoutingApi(
+      makeStatus({
+        pools: [
+          makePool({
+            poolId: 'healthy',
+            label: 'Healthy Pool',
+            snapshot: { primaryWindow: { usedPercent: 10, windowMinutes: 300, resetsAt: null } }
+          }),
+          makePool({
+            poolId: 'cooling',
+            label: 'Cooling Pool',
+            snapshot: { cooldownUntil: Date.now() + 300_000 }
+          })
+        ],
+        poolCount: 2
+      })
+    )
+    render(<QuotaRoutingPage />)
+
+    await screen.findByText('Healthy Pool')
+    expect(screen.getByTestId('pool-overview')).toHaveTextContent(
+      '2 pools · 2 candidates · 4/10 launches in flight · 1 cooling down'
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: 'Cooling down 1' }))
+    expect(screen.getByText('Cooling Pool')).toBeInTheDocument()
+    expect(screen.queryByText('Healthy Pool')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Healthy 1' }))
+    expect(screen.getByText('Healthy Pool')).toBeInTheDocument()
+    expect(screen.queryByText('Cooling Pool')).not.toBeInTheDocument()
   })
 
   it('explains how to enable routing when no config exists', async () => {
@@ -144,7 +560,8 @@ describe('QuotaRoutingPage', () => {
         configError: null,
         poolCount: 0,
         candidateCount: 0,
-        pools: []
+        pools: [],
+        candidates: []
       })
     )
     render(<QuotaRoutingPage />)
@@ -153,6 +570,7 @@ describe('QuotaRoutingPage', () => {
       await screen.findByText(/No routing config found — advisory routing is off/)
     ).toBeInTheDocument()
     expect(screen.getByText(/Create agent-quota-routing\.json/)).toBeInTheDocument()
+    expect(screen.queryByTestId('live-routing-preview')).not.toBeInTheDocument()
   })
 
   it('surfaces an invalid config error with the file path', async () => {
@@ -162,13 +580,14 @@ describe('QuotaRoutingPage', () => {
         configError: 'Invalid JSON: Unexpected token',
         poolCount: 0,
         candidateCount: 0,
-        pools: []
+        pools: [],
+        candidates: []
       })
     )
     render(<QuotaRoutingPage />)
 
     expect(await screen.findByText('Invalid JSON: Unexpected token')).toBeInTheDocument()
-    expect(screen.getByText('/tmp/orca-user-data/agent-quota-routing.json')).toBeInTheDocument()
+    expect(screen.getByText('agent-quota-routing.json')).toBeInTheDocument()
   })
 
   it('closes the page on Escape and via the close button', async () => {
@@ -183,13 +602,15 @@ describe('QuotaRoutingPage', () => {
     expect(mocks.closePage).toHaveBeenCalledTimes(2)
   })
 
-  it('reloads the config from the Reload button', async () => {
+  it('reloads the config from the Reload button and re-ranks', async () => {
     stubQuotaRoutingApi(makeStatus())
     render(<QuotaRoutingPage />)
     await screen.findByText('Codex Primary')
+    expect(mocks.recommend).toHaveBeenCalledTimes(1)
 
     await userEvent.click(screen.getByRole('button', { name: 'Reload' }))
     expect(mocks.reloadConfig).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(mocks.recommend).toHaveBeenCalledTimes(2))
   })
 
   it('does not close on Escape while an overlay is visible', async () => {
@@ -200,5 +621,16 @@ describe('QuotaRoutingPage', () => {
 
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => expect(mocks.closePage).not.toHaveBeenCalled())
+  })
+
+  it('shows the desktop-only notice in a paired web client', async () => {
+    stubQuotaRoutingApi(makeStatus())
+    Reflect.set(globalThis, '__ORCA_WEB_CLIENT__', true)
+    render(<QuotaRoutingPage />)
+
+    expect(
+      await screen.findByText('Quota routing is only available in the Orca desktop app.')
+    ).toBeInTheDocument()
+    expect(mocks.getStatus).not.toHaveBeenCalled()
   })
 })
