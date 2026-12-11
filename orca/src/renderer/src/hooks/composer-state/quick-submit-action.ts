@@ -13,6 +13,7 @@ import { toast } from 'sonner'
 
 import type { ComposerModel } from './composer-model'
 import type { NewWorkspaceLaunchSelection } from '@/lib/swarm-launch-prompt'
+import type { QuickComposerModelOverride } from './quick-startup-plan'
 
 type QuickSubmitActionInput = Pick<
   ComposerModel,
@@ -69,7 +70,8 @@ export function useQuickSubmitAction(input: QuickSubmitActionInput) {
   const submitQuick = useCallback(
     async (
       requestedAgent: TuiAgent | null,
-      launch?: NewWorkspaceLaunchSelection
+      launch?: NewWorkspaceLaunchSelection,
+      modelOverride?: QuickComposerModelOverride | null
     ): Promise<void> => {
       if (isProjectGroupTarget) {
         await submitFolderTarget(requestedAgent)
@@ -149,7 +151,8 @@ export function useQuickSubmitAction(input: QuickSubmitActionInput) {
           workspaceRunContext,
           repoId,
           selectedRepo,
-          launch
+          launch,
+          modelOverride
         )
       } catch (error) {
         if (isSubmissionCancelled()) {

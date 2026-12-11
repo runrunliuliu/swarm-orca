@@ -256,4 +256,24 @@ describe('pool-state-aggregator', () => {
     expect(snapshots.shared_free.activeInFlight).toBe(0)
     expect(snapshots.codex_primary.activeInFlight).toBe(0)
   })
+
+  it('attributes active terminals whose profile carries a modelId to the matching candidate pool', () => {
+    const namedProfileCandidates: AgentCandidateConfig[] = [
+      {
+        candidateId: 'codex:deep',
+        agent: 'codex',
+        profile: 'deep',
+        modelId: 'gpt-6.2-sol',
+        poolId: 'codex_primary',
+        enabled: true,
+        allowedTaskTiers: ['heavy'],
+        taskAffinity: { heavy: 98 }
+      }
+    ]
+    const aggregator = new PoolStateAggregator({
+      getActiveAgentTerminals: () => [{ agent: 'codex', profile: 'gpt-6.2-sol' }]
+    })
+    const snapshots = aggregator.collectSnapshots([CODEX_POOL], namedProfileCandidates, NOW)
+    expect(snapshots.codex_primary.activeInFlight).toBe(1)
+  })
 })

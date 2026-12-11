@@ -23,6 +23,7 @@ import {
 } from '@/lib/agent-picker-search'
 import { cn } from '@/lib/utils'
 import type { TuiAgent } from '../../../../shared/tui-agent'
+import type { RankedCandidate } from '../../../../shared/agent-quota-routing-types'
 import {
   createAgentComboboxCommandState,
   resolveAgentComboboxCommandState,
@@ -42,6 +43,9 @@ type AgentComboboxProps = {
   value: TuiAgent | null
   onValueChange: (agent: TuiAgent | null) => void
   onValueSelected?: (agent: TuiAgent | null) => void
+  /** Optional handler invoked when the user clicks the top quota-routing
+   *  recommendation banner; receives the agent id and recommended model/profile. */
+  onRecommendedSelect?: (agent: TuiAgent, profile: string) => void
   onOpenManageAgents?: () => void
   /** Current saved default agent preference. Used to render a subtle "default"
    *  indicator in the list and to tell which right-click menu item is the
@@ -178,11 +182,20 @@ function renderItem({
   )
 }
 
+function recommendedLaunchModel(agent: TuiAgent, candidate: RankedCandidate): string {
+  // Why: a codex profile name is a TOML alias, not a model id; launching `-m <alias>` would fail.
+  if (candidate.modelId) {
+    return candidate.modelId
+  }
+  return agent === 'codex' ? 'default' : candidate.profile
+}
+
 export default function AgentCombobox({
   agents,
   value,
   onValueChange,
   onValueSelected,
+  onRecommendedSelect,
   onOpenManageAgents,
   defaultAgent,
   onSetDefault,
@@ -421,6 +434,19 @@ export default function AgentCombobox({
                   void window.api?.quotaRouting?.reserveLaunch(
                     quotaRecommendations.topCandidate!.poolId
                   )
+                  if (onRecommendedSelect) {
+                    onRecommendedSelect(
+                      topRecommendedAgentEntry.id,
+                      recommendedLaunchModel(
+                        topRecommendedAgentEntry.id,
+                        quotaRecommendations.topCandidate!
+                      )
+                    )
+                    setOpen(false)
+                    setQuery('')
+                    onValueSelected?.(topRecommendedAgentEntry.id)
+                    return
+                  }
                   handleSelect(topRecommendedAgentEntry.id)
                 }}
                 onMouseDown={(event) => event.preventDefault()}
@@ -433,9 +459,15 @@ export default function AgentCombobox({
               >
                 <Sparkles className="size-3 shrink-0 text-foreground" />
                 <span className="shrink-0 font-medium text-foreground">
-                  {quotaRecommendations.topCandidate.profile !== 'default'
-                    ? `${topRecommendedAgentEntry.label} (${quotaRecommendations.topCandidate.profile})`
-                    : topRecommendedAgentEntry.label}
+                  {(() => {
+                    const recommendedModel = recommendedLaunchModel(
+                      topRecommendedAgentEntry.id,
+                      quotaRecommendations.topCandidate
+                    )
+                    return onRecommendedSelect && recommendedModel !== 'default'
+                      ? `${topRecommendedAgentEntry.label} (${recommendedModel})`
+                      : topRecommendedAgentEntry.label
+                  })()}
                 </span>
                 <span className="truncate">{quotaRecommendations.topCandidate.summary}</span>
               </button>

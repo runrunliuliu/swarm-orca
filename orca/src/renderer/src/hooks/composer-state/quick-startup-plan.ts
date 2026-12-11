@@ -23,8 +23,15 @@ import {
 import { isAgentStatusHooksEnabledForAgent } from '../../../../shared/agent-status-hooks-setting'
 import { resolveSwarmLaunchAuthorizationTerms } from '../../../../shared/swarm-launch-terms'
 
+export type QuickComposerModelOverride = {
+  agent: TuiAgent
+  model: string
+}
+
 export type QuickComposerStartupInput = {
   agent: TuiAgent | null
+  /** One-shot model override from quota-routing recommendation; applied only when matching `agent`. */
+  modelOverride?: QuickComposerModelOverride | null
   /** Single-agent prompt: the linked work item text this composer would send today. */
   prompt: string
   /** Single-agent draft prompt; null when the text is submitted rather than drafted. */
@@ -93,7 +100,7 @@ export function buildQuickComposerStartup(input: QuickComposerStartupInput): Qui
   const draftPrompt = launchPrompt.draftPrompt
   const pasteAfterReadyPrompt = launchPrompt.pasteAfterReadyPrompt
   const prompt = launchPrompt.commandPrompt
-  const sessionOptions =
+  const baseSessionOptions =
     agent === null
       ? undefined
       : resolveInitialNativeChatSessionOptions(
@@ -112,6 +119,17 @@ export function buildQuickComposerStartup(input: QuickComposerStartupInput): Qui
             )
           }
         )
+  const trimmedModelOverride = input.modelOverride?.model.trim() ?? ''
+  const effectiveModelOverride =
+    agent !== null &&
+    input.modelOverride?.agent === agent &&
+    trimmedModelOverride.length > 0 &&
+    trimmedModelOverride !== 'default'
+      ? trimmedModelOverride
+      : null
+  const sessionOptions = effectiveModelOverride
+    ? { ...baseSessionOptions, model: effectiveModelOverride }
+    : baseSessionOptions
   const buildDraftPlan = (draft: string, submitDraft = false): AgentDraftLaunchPlan | null =>
     agent === null
       ? null

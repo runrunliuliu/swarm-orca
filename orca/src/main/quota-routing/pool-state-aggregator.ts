@@ -104,7 +104,10 @@ function resolvePoolIdForTerminal(
     return null
   }
   if (terminal.profile) {
-    const exact = matchingAgent.find((candidate) => candidate.profile === terminal.profile)
+    const exact = matchingAgent.find(
+      (candidate) =>
+        candidate.profile === terminal.profile || candidate.modelId === terminal.profile
+    )
     return exact ? exact.poolId : null
   }
   const distinctPools = new Set(matchingAgent.map((candidate) => candidate.poolId))

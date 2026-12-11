@@ -12,6 +12,7 @@ import NewWorkspaceComposerCard from '@/components/NewWorkspaceComposerCard'
 import AgentSettingsDialog from '@/components/agent/AgentSettingsDialog'
 import type { AddRepoDialogHostedController } from '@/components/sidebar/use-add-repo-hosted-controller'
 import { useComposerState } from '@/hooks/useComposerState'
+import type { QuickComposerModelOverride } from '@/hooks/composer-state/quick-startup-plan'
 import {
   isTaskSourceWorkItemSelectionKind,
   pickQuickWorkspaceAgent,
@@ -179,6 +180,8 @@ function QuickTabBody({
   const [quickAgentOverride, setQuickAgentOverride] = useState<TuiAgent | null | undefined>(
     undefined
   )
+  const [recommendedModelOverride, setRecommendedModelOverride] =
+    useState<QuickComposerModelOverride | null>(null)
   const hasTaskSourceWorkItem = useMemo<boolean>(
     () => isTaskSourceWorkItemSelectionKind(cardProps.smartNameSelection?.kind),
     [cardProps.smartNameSelection]
@@ -211,11 +214,21 @@ function QuickTabBody({
     // Why: detection/settings changes can invalidate a user-picked agent; repair
     // before the child selector renders an unavailable option for one commit.
     setQuickAgentOverride(resolvedQuickAgentSelection.quickAgentOverride)
+    setRecommendedModelOverride(null)
   }
   const quickAgent = resolvedQuickAgentSelection.quickAgent
 
   const handleQuickAgentChange = useCallback((agent: TuiAgent | null) => {
     setQuickAgentOverride(agent)
+    setRecommendedModelOverride(null)
+  }, [])
+
+  const handleRecommendedQuickAgentSelect = useCallback((agent: TuiAgent, profile: string) => {
+    setQuickAgentOverride(agent)
+    const trimmed = profile.trim()
+    setRecommendedModelOverride(
+      trimmed.length > 0 && trimmed !== 'default' ? { agent, model: trimmed } : null
+    )
   }, [])
 
   // Why: a project-group (folder) target creates a folder workspace and never launches an agent
@@ -262,8 +275,19 @@ function QuickTabBody({
       void peerLaunch.beginConfirm()
       return
     }
-    await submitQuick(quickAgent, { mode: launchModeForCreate, maxWorkers: parsedMaxWorkers })
-  }, [launchModeForCreate, parsedMaxWorkers, peerLaunch, quickAgent, submitQuick])
+    await submitQuick(
+      quickAgent,
+      { mode: launchModeForCreate, maxWorkers: parsedMaxWorkers },
+      recommendedModelOverride
+    )
+  }, [
+    launchModeForCreate,
+    parsedMaxWorkers,
+    peerLaunch,
+    quickAgent,
+    recommendedModelOverride,
+    submitQuick
+  ])
   // Why: Add Project layers over the composer as a nested dialog instead of
   // replacing it in the activeModal slot — closing the composer mid-flow (and
   // losing the typed name/prompt) was the old, abrupt behavior. Once opened it
@@ -383,6 +407,7 @@ function QuickTabBody({
         nameInputRef={nameInputRef}
         quickAgent={quickAgent}
         onQuickAgentChange={handleQuickAgentChange}
+        onRecommendedQuickAgentSelect={handleRecommendedQuickAgentSelect}
         {...cardProps}
         primaryActionLabel={primaryActionLabel}
         launchMode={launchModeForCreate}

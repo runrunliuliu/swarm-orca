@@ -344,6 +344,14 @@ export function validateAgentQuotaRoutingConfig(raw: unknown): RoutingConfigVali
     if (!isNonEmptyString(entry.profile)) {
       errors.push(`${prefix}.profile must be a non-empty string`)
     }
+    let modelId: string | undefined
+    if (entry.modelId !== undefined) {
+      if (!isNonEmptyString(entry.modelId)) {
+        errors.push(`${prefix}.modelId must be a non-empty string`)
+      } else {
+        modelId = entry.modelId.trim()
+      }
+    }
     if (!isNonEmptyString(entry.poolId)) {
       errors.push(`${prefix}.poolId must be a non-empty string`)
     } else if (!poolIds.has(entry.poolId.trim())) {
@@ -413,6 +421,7 @@ export function validateAgentQuotaRoutingConfig(raw: unknown): RoutingConfigVali
         candidateId,
         agent: entry.agent.trim(),
         profile: entry.profile.trim(),
+        ...(modelId ? { modelId } : {}),
         poolId: entry.poolId.trim(),
         enabled: entry.enabled,
         allowedTaskTiers,
