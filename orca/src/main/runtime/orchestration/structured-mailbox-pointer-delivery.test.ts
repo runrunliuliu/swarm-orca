@@ -82,6 +82,8 @@ function harness(options: {
   /** The coordinator of this worker's Run is mid-batch: it checked and has not acked yet. */
   outstandingRunDelivery?: boolean
   outstandingOwnDelivery?: boolean
+  /** The unread rows the pointer batch selects; defaults to the single staged message. */
+  unread?: { id: string; type: string; sequence: number }[]
   /** The mailbox this worker owns; its own handle for direct peer mail outside a dispatch. */
   mailbox?: string
   dispatchId?: string | null
@@ -103,7 +105,12 @@ function harness(options: {
     hasOutstandingMailboxDelivery: (handle: string) =>
       ((options.outstandingRunDelivery ?? false) && handle.startsWith('run:')) ||
       ((options.outstandingOwnDelivery ?? false) && !handle.startsWith('run:')),
-    getUndeliveredUnreadMessages: () => [{ id: 'm1', type: 'status', sequence: 3 }],
+    getOutstandingMailboxDelivery: (handle: string) =>
+      (options.outstandingOwnDelivery ?? false) && !handle.startsWith('run:')
+        ? { id: 'delivery_1', message_ids: JSON.stringify(['m1']) }
+        : undefined,
+    getUndeliveredUnreadMessages: () =>
+      options.unread ?? [{ id: 'm1', type: 'status', sequence: 3 }],
     markAsDelivered,
     getStructuredPointerOperation: (key: string) => stored.get(key),
     putStructuredPointerOperation: (row: StructuredPointerOperationRow) =>
@@ -271,6 +278,24 @@ describe('structured mailbox pointer delivery', () => {
     delivery.deliverForHandle('dispatch:d1')
     await flush()
     expect(send).not.toHaveBeenCalled()
+  })
+
+  it('nudges only mail that arrived after its Delivery opened, never the covered batch', async () => {
+    // The deadlock the covered-set gate exists for: the open Delivery hides the new row from
+    // `check`, so suppressing this nudge would strand it forever. The covered row stays out of
+    // the pointer batch — the consumer already has it from the Delivery.
+    const { delivery, send, markAsDelivered } = harness({
+      journal: idleJournal(),
+      outstandingOwnDelivery: true,
+      unread: [
+        { id: 'm1', type: 'status', sequence: 3 },
+        { id: 'm2', type: 'status', sequence: 4 }
+      ]
+    })
+    delivery.deliverForHandle('dispatch:d1')
+    await flush()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(markAsDelivered).toHaveBeenCalledWith(['m1', 'm2'])
   })
 
   it('retries a rejected nudge on the next journal edge, under the same id', async () => {

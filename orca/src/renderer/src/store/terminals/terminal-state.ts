@@ -79,6 +79,8 @@ export type TerminalState = {
         prompt: string
       }
       showSessionRestoredBanner?: boolean
+      /** #237: bind this fresh agent pane to its own auto_pane Run for a durable mailbox. */
+      orchestrate?: boolean
       telemetry?: AgentStartedTelemetry
     }
   >

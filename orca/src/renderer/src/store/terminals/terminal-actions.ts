@@ -220,6 +220,7 @@ export type TerminalActions = {
         prompt: string
       }
       showSessionRestoredBanner?: boolean
+      orchestrate?: boolean
       telemetry?: AgentStartedTelemetry
     }
   ) => void
@@ -246,6 +247,7 @@ export type TerminalActions = {
       prompt: string
     }
     showSessionRestoredBanner?: boolean
+    orchestrate?: boolean
     telemetry?: AgentStartedTelemetry
   } | null
   queueTabSetupSplit: (

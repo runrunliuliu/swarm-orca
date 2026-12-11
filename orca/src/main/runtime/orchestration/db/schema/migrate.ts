@@ -13,6 +13,8 @@ import { migrateV39 } from './migrate-v39'
 import { migrateV40 } from './migrate-v40'
 import { DERIVED_DELIVERY_SCHEMA_SQL, migrateV41 } from './migrate-v41'
 import { migrateV42 } from './migrate-v42'
+import { migrateV46 } from './migrate-v46'
+import { migrateV47 } from './migrate-v47'
 import { BOARD_SCHEMA_SQL, applyBoardTriggers } from './board-schema'
 import { STRICT_COORDINATOR_SCHEMA_SQL } from './strict-coordinator-schema'
 import { STRICT_RETIREMENT_SCHEMA_SQL } from './strict-retirement-schema'
@@ -49,6 +51,8 @@ export function migrate(this: OrchestrationDb): void {
     // Why: older steps recreate the unique index; v41 must run after them.
     migrateV41.call(this, current)
     migrateV42.call(this, current)
+    migrateV46.call(this, current)
+    migrateV47.call(this, current)
     this.db.exec(STRICT_COORDINATOR_SCHEMA_SQL)
     this.db.exec(STRICT_RETIREMENT_SCHEMA_SQL)
     // Why BOTH here and in `orchestration-db.ts`: the two entry points cover different databases. This

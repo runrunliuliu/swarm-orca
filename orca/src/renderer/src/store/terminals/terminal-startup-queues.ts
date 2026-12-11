@@ -28,6 +28,11 @@ export function createTerminalStartupQueueActions(
           ...s.pendingStartupByTabId,
           [tabId]: {
             ...startup,
+            // Why: every agent launch queued here is an interactive pane (#237 Phase 3);
+            // commitPtyIpcSpawn mints the auto_pane Run. `orchestrate: false` stays an opt-out.
+            ...(startup.launchAgent !== undefined && startup.orchestrate !== false
+              ? { orchestrate: true }
+              : {}),
             ...(launchToken ? { launchToken } : {})
           }
         }

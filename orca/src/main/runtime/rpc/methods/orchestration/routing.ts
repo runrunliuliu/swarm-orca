@@ -71,6 +71,14 @@ export function resolveMessageRun(
   if (run && targetRunId && targetRunId !== run.id) {
     throw new OrchestrationError('run_not_found', `Run ${targetRunId} was not found.`)
   }
+  // Why: a retired auto_pane Run's mailbox is closed — sending to it would park mail nobody reads,
+  // the same silent black hole dispatch_inactive refuses for dead Dispatches (#237 Phase 2).
+  if (run?.retired_at) {
+    throw new OrchestrationError(
+      'run_retired',
+      `Run ${run.id} is retired; its pane mailbox no longer accepts messages.`
+    )
+  }
   if (run && dispatch && dispatch.run_id !== run.id) {
     throw new OrchestrationError(
       'dispatch_run_mismatch',

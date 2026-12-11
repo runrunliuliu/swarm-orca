@@ -36,6 +36,8 @@ export type PtySpawnIpcArgs = {
   resumeProviderSession?: AgentProviderSessionMetadata
   launchToken?: unknown
   launchAgent?: TuiAgent
+  /** #237: bind this fresh agent pane to its own auto_pane Run for a durable mailbox. */
+  orchestrate?: boolean
   startupCommandDelivery?: StartupCommandDelivery
   connectionId?: string | null
   worktreeId?: string

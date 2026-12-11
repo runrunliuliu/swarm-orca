@@ -3,6 +3,7 @@ import {
   hasUnfilteredOrchestrationWaiter,
   orchestrationPointerExcludedTypes,
   selectOrchestrationPointerBatch,
+  unreadCoveredByOutstandingDelivery,
   type OrchestrationMessageWaiter
 } from './mailbox-pointer-eligibility'
 import type { OrchestrationMailboxLeaf } from './mailbox-owner'
@@ -63,9 +64,6 @@ export class OrchestrationMailboxPointerDelivery<TWaiter extends OrchestrationMe
       return
     }
     if (!this.deps.getTerminalHandleForLeafKey(this.leafKey(leaf))) {
-      return
-    }
-    if (db.hasOutstandingMailboxDelivery?.(mailboxHandle)) {
       return
     }
     const waiters = this.deps.getMessageWaiters(mailboxHandle)
@@ -131,6 +129,11 @@ export class OrchestrationMailboxPointerDelivery<TWaiter extends OrchestrationMe
       reservedTypes: options.reservedTypes
     })
     if (unread.length === 0 || !leaf.writable || !leaf.ptyId) {
+      return
+    }
+    // An outstanding Delivery already shows its batch to `check`; only mail that arrived after it
+    // opened is invisible there, so only that re-arms the pointer (#237).
+    if (unreadCoveredByOutstandingDelivery(db, mailboxHandle, unread)) {
       return
     }
     const newestSequence = unread.at(-1)?.sequence

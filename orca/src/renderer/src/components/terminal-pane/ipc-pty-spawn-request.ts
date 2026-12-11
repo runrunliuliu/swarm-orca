@@ -26,6 +26,7 @@ export async function spawnIpcPty(
     resumeProviderSession,
     launchToken,
     launchAgent,
+    orchestrate,
     startupCommandDelivery,
     connectionId,
     worktreeId,
@@ -66,6 +67,7 @@ export async function spawnIpcPty(
     ...((connectOptions.launchAgent ?? launchAgent)
       ? { launchAgent: connectOptions.launchAgent ?? launchAgent }
       : {}),
+    ...((connectOptions.orchestrate ?? orchestrate) === true ? { orchestrate: true } : {}),
     ...((connectOptions.startupCommandDelivery ?? startupCommandDelivery)
       ? {
           startupCommandDelivery: connectOptions.startupCommandDelivery ?? startupCommandDelivery

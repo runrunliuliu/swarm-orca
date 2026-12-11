@@ -115,6 +115,10 @@ describe('Board schema migration (v44 → v45)', () => {
 
     const stub = {
       db: raw,
+      hasColumn: (table: string, column: string) =>
+        (raw.pragma(`table_info(${table})`) as { name: string }[]).some(
+          (row) => row.name === column
+        ),
       createMailboxDeliveryIndexesIfPossible: () => {}
     } as unknown as OrchestrationDb
     migrate.call(stub)
@@ -201,8 +205,8 @@ describe('Board schema migration (v44 → v45)', () => {
     const raw = new Database(path)
     raw.pragma('foreign_keys = OFF')
     raw.exec('DROP TABLE IF EXISTS orchestration_board_member_revocations')
-    // The stamp still claims v45: only the probe can tell that the schema is incomplete.
-    expect(raw.pragma('user_version', { simple: true })).toBe(45)
+    // The stamp still claims a complete schema: only the probe can tell that the schema is incomplete.
+    expect(raw.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION)
     expect(resolveOrchestrationMigrationStartVersion(raw, 45, 45)).toBe(6)
     raw.close()
 

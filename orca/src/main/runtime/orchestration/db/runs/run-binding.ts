@@ -40,6 +40,14 @@ export function bindRun(
       this.db.exec('ROLLBACK')
       return undefined
     }
+    // Why: a retired auto_pane Run's mailbox refuses sends; rebinding it would create a
+    // coordinator that can never receive mail (#237 Phase 2).
+    if (run.retired_at !== null) {
+      throw new OrchestrationError(
+        'run_retired',
+        `Run ${params.runId} is retired; it cannot be bound.`
+      )
+    }
     const sameBinding = runBoundToCoordinator(run, coordinator)
     const adoption = this.getLegacyAdoption()
     const adoptedRun = adoption?.adopted_run_id === params.runId

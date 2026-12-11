@@ -206,6 +206,13 @@ export const TERMINAL_HANDLERS: Record<string, CommandHandler> = {
     if (backendVariant !== undefined && model === undefined) {
       throw new RuntimeClientError('invalid_argument', '--backend-variant requires --model')
     }
+    const orchestrate = flags.get('orchestrate') === true
+    if (orchestrate && agent === undefined) {
+      throw new RuntimeClientError(
+        'invalid_argument',
+        '--orchestrate requires --agent: a bare shell or controller pane has no agent mailbox to orchestrate.'
+      )
+    }
     const useRendererBackedInteractiveTerminal =
       !controller && !client.isRemote && shouldUseRendererBackedInteractiveTerminal(command)
     const focus = flags.get('focus') === true
@@ -285,6 +292,7 @@ export const TERMINAL_HANDLERS: Record<string, CommandHandler> = {
         ? { controllerLaunch: { schemaVersion: CONTROLLER_LAUNCH_SCHEMA_VERSION } }
         : {}),
       title: getOptionalStringFlag(flags, 'title'),
+      ...(orchestrate ? { orchestrate: true } : {}),
       // Why: interactive local agent TUIs need the renderer-backed terminal
       // path for browser-side features, but CLI creates must stay backgrounded
       // unless the caller explicitly asks for focus.

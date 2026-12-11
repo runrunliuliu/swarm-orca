@@ -47,6 +47,7 @@ import { attachRunCoordinatorMailRouting } from './runs/run-coordinator-mail-rou
 import { attachRunCreate } from './runs/run-create'
 import { attachRunDelivery } from './runs/run-delivery'
 import { attachRunLookup } from './runs/run-lookup'
+import { attachRunRetire } from './runs/run-retire'
 import { attachLegacyCoordinatorMailTakeover } from './runs/legacy-coordinator-mail-takeover'
 import { attachAdoptLegacyRun } from './schema/adopt-legacy-run'
 import { attachBackfillLegacyQuestionThreads } from './schema/backfill-legacy-question-threads'
@@ -95,6 +96,7 @@ export function attachOrchestrationDbMethods(ctor: { prototype: object }): void 
   attachRunCreate(ctor)
   attachRunBinding(ctor)
   attachRunLookup(ctor)
+  attachRunRetire(ctor)
   attachRunCoordinatorMailRouting(ctor)
   attachLegacyCoordinatorMailTakeover(ctor)
   attachRunDelivery(ctor)

@@ -18,6 +18,7 @@ import { formatMessagePointer } from './formatter'
 import type { OrchestrationCliCommand } from './cli-command'
 import {
   selectOrchestrationPointerBatch,
+  unreadCoveredByOutstandingDelivery,
   type OrchestrationMessageWaiter
 } from './mailbox-pointer-eligibility'
 import {
@@ -170,9 +171,6 @@ export class OrchestrationStructuredMailboxPointerDelivery<
     // to a worker's `dispatch:` gate and cannot suppress the nudges a coordinator sends its
     // workers. Worth more here than in the PTY lane: a structured nudge costs a whole provider
     // turn, not a line of text into a composer.
-    if (db.hasOutstandingMailboxDelivery?.(mailboxHandle)) {
-      return
-    }
     const unread = selectOrchestrationPointerBatch({
       db,
       mailboxHandle,
@@ -180,6 +178,11 @@ export class OrchestrationStructuredMailboxPointerDelivery<
       reservedTypes
     })
     if (unread.length === 0) {
+      return
+    }
+    // Mail that arrived after the open delivery opened is invisible to `check` until it is acked,
+    // so only that re-arms the nudge; suppressing it deadlocked the mailbox (#237).
+    if (unreadCoveredByOutstandingDelivery(db, mailboxHandle, unread)) {
       return
     }
     this.inFlight.add(mailboxHandle)

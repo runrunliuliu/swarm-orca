@@ -151,6 +151,7 @@ export function createRemoteRuntimePtyTransport(
     resumeProviderSession,
     launchToken,
     launchAgent,
+    orchestrate,
     terminalColorQueryReplies,
     terminalKittyKeyboardProtocol,
     agentPrompt,
@@ -2221,6 +2222,7 @@ export function createRemoteRuntimePtyTransport(
         const resumeProviderSessionToSend = options.resumeProviderSession ?? resumeProviderSession
         const launchTokenToSend = options.launchToken ?? launchToken
         const launchAgentToSend = options.launchAgent ?? launchAgent
+        const orchestrateToSend = options.orchestrate ?? orchestrate
         const legacyCreateParams = {
           worktree: toRuntimeTerminalWorktreeSelector(worktreeId),
           clientMutationId: terminalCreateMutationId,
@@ -2236,6 +2238,11 @@ export function createRemoteRuntimePtyTransport(
             : {}),
           ...(launchTokenToSend !== undefined ? { launchToken: launchTokenToSend } : {}),
           ...(launchAgentToSend !== undefined ? { launchAgent: launchAgentToSend } : {}),
+          // Why the launchAgent gate: terminal.create refuses orchestrate without an agent
+          // launch, so the flag must never travel alone.
+          ...(orchestrateToSend === true && launchAgentToSend !== undefined
+            ? { orchestrate: true }
+            : {}),
           ...(terminalColorQueryReplies ? { terminalColorQueryReplies } : {}),
           ...(terminalKittyKeyboardProtocol === true
             ? { terminalKittyKeyboardProtocol: true }
@@ -2273,6 +2280,8 @@ export function createRemoteRuntimePtyTransport(
                     createEnvironmentId,
                     'terminal.ensureAgentSession',
                     {
+                      // Why no orchestrate: this is the provider-session resume path — the pane
+                      // already exists, so self-binding is not a fresh pane's claim (#237).
                       kind: 'explicit',
                       ...keyboardOptions,
                       worktree: toRuntimeTerminalWorktreeSelector(worktreeId),
@@ -2306,6 +2315,7 @@ export function createRemoteRuntimePtyTransport(
                         ...(agentLaunchPreferences
                           ? { launchPreferences: agentLaunchPreferences }
                           : {}),
+                        ...(orchestrateToSend === true ? { orchestrate: true } : {}),
                         placement: { tabId, leafId },
                         presentation: 'background'
                       },

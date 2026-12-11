@@ -1,4 +1,4 @@
-import type { MessageType, OrchestrationDb } from '../../../../orchestration/db'
+import type { MessageRow, MessageType, OrchestrationDb } from '../../../../orchestration/db'
 import type { OrcaRuntimeService } from '../../../../orca-runtime'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import { formatMessageBanner } from '../../../../orchestration/formatter'
@@ -210,6 +210,10 @@ export async function checkWorkerMailbox(args: {
       throw asDispatchFence(error)
     }
   }
+  const formattedField = (rows: MessageRow[] | undefined): { formatted?: string } =>
+    params.format || params.inject
+      ? { formatted: (rows ?? []).map(formatMessageBanner).join('\n\n') }
+      : {}
   if (showAll) {
     const messages = db.getAllMessagesForHandle(address, 100, typeFilter)
     return {
@@ -217,9 +221,7 @@ export async function checkWorkerMailbox(args: {
       messages: exposeMessages(messages),
       count: messages.length,
       acknowledged: acknowledged?.delivery.id ?? null,
-      ...(params.format || params.inject
-        ? { formatted: messages.map(formatMessageBanner).join('\n\n') }
-        : {})
+      ...formattedField(messages)
     }
   }
   if (params.peek) {
@@ -230,9 +232,7 @@ export async function checkWorkerMailbox(args: {
         messages: exposeMessages(messages),
         count: messages.length,
         acknowledged: acknowledged?.delivery.id ?? null,
-        ...(params.format || params.inject
-          ? { formatted: messages.map(formatMessageBanner).join('\n\n') }
-          : {})
+        ...formattedField(messages)
       }
     }
   } else {
@@ -245,12 +245,11 @@ export async function checkWorkerMailbox(args: {
         count: current?.messages.length ?? 0,
         replayed: current?.replayed ?? false,
         acknowledged: acknowledged?.delivery.id ?? null,
+        ...(current?.newerUnreadCount ? { newerUnreadCount: current.newerUnreadCount } : {}),
         timedOut: false,
         cancelled: false,
         connectionLost: false,
-        ...(params.format || params.inject
-          ? { formatted: current?.messages.map(formatMessageBanner).join('\n\n') ?? '' }
-          : {})
+        ...formattedField(current?.messages)
       }
     }
   }
@@ -286,9 +285,7 @@ export async function checkWorkerMailbox(args: {
       messages: exposeMessages(arrived),
       count: arrived.length,
       acknowledged: acknowledged?.delivery.id ?? null,
-      ...(params.format || params.inject
-        ? { formatted: arrived.map(formatMessageBanner).join('\n\n') }
-        : {})
+      ...formattedField(arrived)
     }
   }
   const arrived = readDelivery(typeFilter)
@@ -299,8 +296,7 @@ export async function checkWorkerMailbox(args: {
     count: arrived?.messages.length ?? 0,
     replayed: arrived?.replayed ?? false,
     acknowledged: acknowledged?.delivery.id ?? null,
-    ...(params.format || params.inject
-      ? { formatted: arrived?.messages.map(formatMessageBanner).join('\n\n') ?? '' }
-      : {})
+    ...(arrived?.newerUnreadCount ? { newerUnreadCount: arrived.newerUnreadCount } : {}),
+    ...formattedField(arrived?.messages)
   }
 }

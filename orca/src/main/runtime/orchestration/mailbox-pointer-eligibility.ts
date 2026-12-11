@@ -66,13 +66,32 @@ export function selectOrchestrationPointerBatch(input: {
   })
 }
 
+/**
+ * Whether an open Delivery already covers every row, i.e. none of them arrived after it opened.
+ * Such mail is not worth a pointer — `check` shows it from the Delivery. Rows that arrived later
+ * are invisible there until the batch is acked (`newerUnreadCount`), so their pointer is what
+ * used to deadlock the mailbox behind an unacked batch (#237). False with no open Delivery.
+ */
+export function unreadCoveredByOutstandingDelivery(
+  db: OrchestrationDb | null,
+  mailboxHandle: string,
+  messages: readonly { id: string; type: string }[]
+): boolean {
+  const outstanding = db?.getOutstandingMailboxDelivery?.(mailboxHandle)
+  if (!outstanding) {
+    return false
+  }
+  const covered = new Set(JSON.parse(outstanding.message_ids) as string[])
+  return messages.every((message) => covered.has(message.id))
+}
+
 export function shouldReleaseOrchestrationPointer(
   db: OrchestrationDb | null,
   mailboxHandle: string,
   messages: readonly { id: string; type: string }[],
   waiters: ReadonlySet<OrchestrationMessageWaiter> | undefined
 ): boolean {
-  if (db?.hasOutstandingMailboxDelivery?.(mailboxHandle)) {
+  if (unreadCoveredByOutstandingDelivery(db, mailboxHandle, messages)) {
     return true
   }
   if (messages.some((message) => messageTypeHasOrchestrationWaiter(waiters, message.type))) {

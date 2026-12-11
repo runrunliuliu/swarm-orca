@@ -165,6 +165,8 @@ export type PtyTransport = {
     resumeProviderSession?: AgentProviderSessionMetadata
     launchToken?: string
     launchAgent?: TuiAgent
+    /** #237: ask the host to bind this fresh agent pane to its own auto_pane Run. */
+    orchestrate?: boolean
     startupCommandDelivery?: StartupCommandDelivery
     /** Taken only as the spawn request is sent; main stops the returned PTY before resolving the
      *  pane's owner. Never taken on a session reattach, so the caller still holds it. */
@@ -266,6 +268,8 @@ export type IpcPtyTransportOptions = {
   agentLaunchPreferences?: AgentLaunchPreferences
   launchToken?: string
   launchAgent?: TuiAgent
+  /** #237: ask the host to bind this fresh agent pane to its own auto_pane Run. */
+  orchestrate?: boolean
   startupCommandDelivery?: StartupCommandDelivery
   connectionId?: string | null
   executionHostId?: ExecutionHostId | null

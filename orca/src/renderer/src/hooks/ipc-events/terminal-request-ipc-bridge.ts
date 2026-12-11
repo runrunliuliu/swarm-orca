@@ -113,6 +113,9 @@ export function registerTerminalRequestIpcBridge(unsubs: (() => void)[]): void {
               : {}),
             ...(data.launchToken ? { launchToken: data.launchToken } : {}),
             ...(data.launchAgent ? { launchAgent: data.launchAgent } : {}),
+            // Why: runtime-owned spawns (rendererBacked/--focus) already had their
+            // orchestrate decision made over RPC; the queue default must not re-add it (#237).
+            orchestrate: false,
             ...(data.startupCommandDelivery
               ? { startupCommandDelivery: data.startupCommandDelivery }
               : {})

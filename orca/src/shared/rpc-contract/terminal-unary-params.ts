@@ -203,6 +203,9 @@ export const TerminalCreateParams = z
     presentation: z.enum(['background', 'focused']).optional(),
     tabId: OptionalString,
     leafId: OptionalString,
+    // Issue #237 direction D: give the new agent pane its own `auto_pane` Run so mail addressed to
+    // it lands in a durable `run:<id>` mailbox instead of the pull-only `run_unbound` bucket.
+    orchestrate: z.boolean().optional(),
     // Why strict: a controller launch is an identity claim. An unknown member must be refused by
     // the host rather than stripped, so a future client cannot believe it asked for more than v1.
     controllerLaunch: z
@@ -238,6 +241,18 @@ export const TerminalCreateParams = z
       message:
         'controllerLaunch requires --command and cannot combine with an agent launch (startupAgent/launchAgent/launchConfig/launchToken/agentArgs/launchPreferences/resumeProviderSession)',
       path: ['controllerLaunch']
+    }
+  )
+  .refine(
+    (params) =>
+      params.orchestrate !== true ||
+      params.startupAgent !== undefined ||
+      params.launchAgent !== undefined ||
+      params.launchConfig !== undefined,
+    {
+      message:
+        'orchestrate requires an agent launch (startupAgent/launchAgent/launchConfig); a bare shell pane has no agent to orchestrate',
+      path: ['orchestrate']
     }
   )
 

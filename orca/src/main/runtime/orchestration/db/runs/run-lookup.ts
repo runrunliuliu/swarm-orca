@@ -24,6 +24,16 @@ export type LegacyAdoptedMailboxOwner = {
 
 // Why: hoisted and wildcard-free so the per-publish run lookups hit the SyncDatabase statement cache.
 const RUN_BY_ID_SQL = `SELECT ${RUN_COLUMN_LIST} FROM runs WHERE id = ?`
+// Why: an auto_pane Run is a pane's mailbox address, not work — it lists only once a Task or
+// Dispatch gives it a reason to stay, and never once retired (#237 Phase 2). The same boundary
+// `runHasOrchestrationWork` applies in JS.
+const LISTED_RUN_PREDICATE_SQL = `(
+  kind <> 'auto_pane'
+  OR (retired_at IS NULL AND (
+    EXISTS (SELECT 1 FROM dispatch_contexts WHERE run_id = runs.id)
+    OR EXISTS (SELECT 1 FROM tasks WHERE run_id = runs.id)
+  ))
+)`
 const RUNS_BOUND_TO_PANE_SQL = `SELECT ${RUN_COLUMN_LIST} FROM runs
          WHERE coordinator_pane_key IS NOT NULL AND legacy = 0
            AND ${RUN_PANE_KEY_MATCH_SUFFIX_SQL} = ?
@@ -66,6 +76,7 @@ export function getRunMailboxOwnerIdsForHandle(
         `SELECT coordinator.run_id
          FROM run_coordinator_handles AS coordinator
          JOIN runs ON runs.id = coordinator.run_id AND runs.legacy = 0
+           AND runs.retired_at IS NULL
          WHERE coordinator.terminal_handle = ?
          ORDER BY coordinator.run_id`
       )
@@ -87,7 +98,9 @@ export function listRuns(
 ): RunListPage {
   if (params.limit === undefined && params.cursor === undefined) {
     const rows = this.db
-      .prepare('SELECT * FROM runs ORDER BY created_at DESC, id DESC')
+      .prepare(
+        `SELECT * FROM runs WHERE ${LISTED_RUN_PREDICATE_SQL} ORDER BY created_at DESC, id DESC`
+      )
       .all() as RunRow[]
     return { runs: rows.map(exposeRunTimestamps), nextCursor: null }
   }
@@ -101,13 +114,15 @@ export function listRuns(
       ? this.db
           .prepare(
             `SELECT * FROM runs
-           WHERE created_at < ? OR (created_at = ? AND id < ?)
+           WHERE (created_at < ? OR (created_at = ? AND id < ?)) AND ${LISTED_RUN_PREDICATE_SQL}
            ORDER BY created_at DESC, id DESC
            LIMIT ?`
           )
           .all(cursor.createdAt, cursor.createdAt, cursor.id, limit + 1)
       : this.db
-          .prepare('SELECT * FROM runs ORDER BY created_at DESC, id DESC LIMIT ?')
+          .prepare(
+            `SELECT * FROM runs WHERE ${LISTED_RUN_PREDICATE_SQL} ORDER BY created_at DESC, id DESC LIMIT ?`
+          )
           .all(limit + 1)
   ) as RunRow[]
   const hasMore = rows.length > limit
@@ -166,23 +181,29 @@ export function unbindOtherRunsForCoordinator(
   exceptRunId?: string
 ): void {
   for (const run of this.runsBoundToCoordinator(caller)) {
-    if (run.id !== exceptRunId) {
-      const address = mailboxAddressOf(runCoordinatorKey(run))
-      if (address !== null) {
-        this.routeAllUnreadDirectMessagesToRunMailbox(run.id, address)
-      }
-      this.db
-        .prepare(
-          `UPDATE runs
-           SET coordinator_handle = NULL, coordinator_pane_key = NULL, coordinator_orca_session_id = NULL,
-               coordinator_orca_session_id_generation = NULL,
-               consumer_generation = consumer_generation + 1,
-               updated_at = datetime('now')
-           WHERE id = ?`
-        )
-        .run(run.id)
-      this.fenceUnacknowledgedMailboxDeliveries(`run:${run.id}`)
+    if (run.id === exceptRunId) {
+      continue
     }
+    // Why first: an unpromoted auto_pane Run superseded by this binding retires instead of
+    // merely unbinding — same unbind effects plus retired_at, in one consumer_generation bump.
+    if (this.retireUnpromotedAutoPaneRun(run.id)) {
+      continue
+    }
+    const address = mailboxAddressOf(runCoordinatorKey(run))
+    if (address !== null) {
+      this.routeAllUnreadDirectMessagesToRunMailbox(run.id, address)
+    }
+    this.db
+      .prepare(
+        `UPDATE runs
+         SET coordinator_handle = NULL, coordinator_pane_key = NULL, coordinator_orca_session_id = NULL,
+             coordinator_orca_session_id_generation = NULL,
+             consumer_generation = consumer_generation + 1,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      )
+      .run(run.id)
+    this.fenceUnacknowledgedMailboxDeliveries(`run:${run.id}`)
   }
 }
 

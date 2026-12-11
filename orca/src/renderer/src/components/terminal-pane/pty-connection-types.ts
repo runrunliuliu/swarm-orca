@@ -44,6 +44,8 @@ export type PtyPaneStartup = {
   showSessionRestoredBanner?: boolean
   /** Initial startup may be paired with a setup split that changes its grid. */
   waitForSetupSplitDirection?: SetupSplitDirection
+  /** #237: the host binds this fresh agent pane to its own auto_pane Run. */
+  orchestrate?: boolean
 } | null
 
 export type PaneProcessExit = {

@@ -351,6 +351,9 @@ function launchAgentInNewTabInternal(args: LaunchAgentInNewTabArgs): LaunchAgent
     ...(startupPlan.env ? { env: startupPlan.env } : {}),
     launchConfig: startupPlan.launchConfig,
     launchAgent: agent,
+    // Why: every interactive agent tab gets a durable run:<id> mailbox (#237); the host binds it
+    // best-effort at spawn commit, and worker/dispatch spawns never carry this flag.
+    orchestrate: true,
     ...(agentArgs !== undefined ? { agentArgsOverride: agentArgs } : {}),
     ...(startupPlan.sessionOptions ? { sessionOptions: startupPlan.sessionOptions } : {}),
     ...(startupPlan.startupCommandDelivery
@@ -393,7 +396,9 @@ function launchAgentInNewTabInternal(args: LaunchAgentInNewTabArgs): LaunchAgent
         failureReason = failure
         timeoutNotice.onTimeout(failure)
       },
-      ...(onPromptDeliveryUnconfirmed ? { onUnconfirmedDelivery: onPromptDeliveryUnconfirmed } : {}),
+      ...(onPromptDeliveryUnconfirmed
+        ? { onUnconfirmedDelivery: onPromptDeliveryUnconfirmed }
+        : {}),
       ...(onPromptSubmitVerdict ? { onSubmitVerdict: onPromptSubmitVerdict } : {})
     }).then((delivered) => {
       if (delivered) {
