@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -54,7 +54,7 @@ describe.each([
   })
 
   it('revalidates a long-idle Stop through the canonical store, resolves wait and wakes only once', async () => {
-    const userDataPath = mkdtempSync(join(tmpdir(), 'orca-trae-long-idle-'))
+    const userDataPath = mkdtempSync(join(realpathSync(tmpdir()), 'orca-trae-long-idle-'))
     temporaryDirectories.push(userDataPath)
     const server = new MailboxTraeHookServer()
     const db = createDatabase('orca-trae-idle-db-')
@@ -182,7 +182,7 @@ describe.each([
   }, 15_000)
 
   it('ignores a child Stop and automatically delivers two lead-bound batches without a title edge', async () => {
-    const userDataPath = mkdtempSync(join(tmpdir(), 'orca-trae-mailbox-http-'))
+    const userDataPath = mkdtempSync(join(realpathSync(tmpdir()), 'orca-trae-mailbox-http-'))
     temporaryDirectories.push(userDataPath)
     const server = new MailboxTraeHookServer()
     const db = createDatabase('orca-trae-http-db-')

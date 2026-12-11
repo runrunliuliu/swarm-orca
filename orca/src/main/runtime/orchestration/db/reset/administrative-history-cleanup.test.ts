@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,6 +12,7 @@ import {
 describe('offline administrative history cleanup', () => {
   let directory: string
   let db: OrchestrationDb
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
   const authority = {
     terminalHandle: 'term_coordinator',
     paneKey: 'tab:11111111-1111-4111-8111-111111111111',
@@ -20,8 +21,9 @@ describe('offline administrative history cleanup', () => {
     hostScope: { kind: 'local', hostId: 'local' }
   } as const
   beforeEach(() => {
-    directory = mkdtempSync(join(tmpdir(), 'orca-admin-history-'))
+    directory = mkdtempSync(join(realpathSync(tmpdir()), 'orca-admin-history-'))
     db = new OrchestrationDb(join(directory, 'orchestration.db'))
+    Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' })
     vi.spyOn(process, 'getuid').mockReturnValue(0)
     const run = db.createRun({
       objective: 'historical',
@@ -42,6 +44,7 @@ describe('offline administrative history cleanup', () => {
   })
   afterEach(() => {
     db.close()
+    Object.defineProperty(process, 'platform', originalPlatform)
     vi.restoreAllMocks()
     rmSync(directory, { recursive: true, force: true })
   })

@@ -138,6 +138,7 @@ function stripOrcaSessionSchema(path: string, version: number): void {
     DROP TRIGGER trg_runs_remember_coordinator_insert;
     DROP TRIGGER trg_runs_remember_coordinator_update;
     DROP TRIGGER trg_messages_route_coordinator_mail;
+    DROP TRIGGER IF EXISTS trg_strict_run_binding;
     ALTER TABLE runs DROP COLUMN coordinator_orca_session_id;
     ALTER TABLE runs DROP COLUMN coordinator_orca_session_id_generation;
     ALTER TABLE dispatch_contexts DROP COLUMN assignee_orca_session_id;

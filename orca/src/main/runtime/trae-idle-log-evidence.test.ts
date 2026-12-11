@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile, rm, symlink } from 'node:fs/promises'
+import { mkdtemp, realpath, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -25,7 +25,7 @@ const complete = {
 }
 const line = (record: unknown) => `${JSON.stringify(record)}\n`
 async function log(content: string) {
-  const dir = await mkdtemp(join(tmpdir(), 'trae-idle-log-'))
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'trae-idle-log-'))
   dirs.push(dir)
   const path = join(dir, 'rollout.jsonl')
   await writeFile(path, content)
