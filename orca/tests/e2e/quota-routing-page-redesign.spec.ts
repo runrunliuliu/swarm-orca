@@ -34,9 +34,9 @@ const SLUG = 'quota-routing-page-redesign'
 const COMMAND =
   'ORCA_CAPTURE_EVIDENCE=1 node node_modules/playwright/cli.js test --config tests/playwright.config.ts --project electron-headless --workers=1 tests/e2e/quota-routing-page-redesign.spec.ts'
 
-// Why one captured clock: reset countdowns and the cooldown banner must stay consistent between the
-// snapshot the page renders and the assertion that reads it back.
-const NOW = Date.now()
+// Why one clock captured right before IPC stubbing: reset countdowns and the cooldown banner must
+// stay consistent between the snapshot the page renders and the assertion that reads it back,
+// without drifting while Electron launches.
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
@@ -73,9 +73,9 @@ const POOLS: QuotaPoolConfig[] = [
     costTier: 'credits',
     maxConcurrency: 4,
     defaultCooldownSec: 600,
-    // Why 00:00–23:59 UTC: the chip has to be on screen whenever this spec runs, not only inside
-    // the host's real off-peak window.
-    offPeakDiscount: { startUtc: '00:00', endUtc: '23:59', discountMultiplier: 0.5 }
+    // Why 00:00–24:00 UTC: the chip has to be on screen whenever this spec runs, including 23:59
+    // UTC, not only inside the host's real off-peak window.
+    offPeakDiscount: { startUtc: '00:00', endUtc: '24:00', discountMultiplier: 0.5 }
   }
 ]
 
@@ -137,95 +137,102 @@ const CANDIDATES: AgentCandidateConfig[] = [
   }
 ]
 
-const SNAPSHOTS: Record<string, PoolRuntimeSnapshot> = {
-  codex_primary: {
-    poolId: 'codex_primary',
-    observedAt: NOW,
-    source: 'live_quota',
-    isStale: false,
-    primaryWindow: {
-      usedPercent: 18,
-      windowMinutes: 5 * 60,
-      resetsAt: NOW + 3 * HOUR + 42 * MINUTE
+function buildFixtures(now: number): {
+  status: QuotaRoutingStatus
+  decisions: Record<'light' | 'standard' | 'heavy', ReturnType<typeof rankCandidates>>
+} {
+  const snapshots: Record<string, PoolRuntimeSnapshot> = {
+    codex_primary: {
+      poolId: 'codex_primary',
+      observedAt: now,
+      source: 'live_quota',
+      isStale: false,
+      primaryWindow: {
+        usedPercent: 18,
+        windowMinutes: 5 * 60,
+        resetsAt: now + 3 * HOUR + 42 * MINUTE
+      },
+      secondaryWindow: {
+        usedPercent: 34,
+        windowMinutes: 7 * 24 * 60,
+        resetsAt: now + 4 * DAY + 11 * HOUR
+      },
+      localBudgetUsedPercent: null,
+      activeInFlight: 0,
+      cooldownUntil: null,
+      cooldownReason: null,
+      recentErrorCount: 0
     },
-    secondaryWindow: {
-      usedPercent: 34,
-      windowMinutes: 7 * 24 * 60,
-      resetsAt: NOW + 4 * DAY + 11 * HOUR
+    antigravity: {
+      poolId: 'antigravity',
+      observedAt: now,
+      source: 'live_quota',
+      isStale: false,
+      primaryWindow: { usedPercent: 72, windowMinutes: 5 * 60, resetsAt: now + HOUR + 8 * MINUTE },
+      secondaryWindow: null,
+      localBudgetUsedPercent: null,
+      activeInFlight: 0,
+      cooldownUntil: null,
+      cooldownReason: null,
+      recentErrorCount: 0
     },
-    localBudgetUsedPercent: null,
-    activeInFlight: 0,
-    cooldownUntil: null,
-    cooldownReason: null,
-    recentErrorCount: 0
-  },
-  antigravity: {
-    poolId: 'antigravity',
-    observedAt: NOW,
-    source: 'live_quota',
-    isStale: false,
-    primaryWindow: { usedPercent: 72, windowMinutes: 5 * 60, resetsAt: NOW + HOUR + 8 * MINUTE },
-    secondaryWindow: null,
-    localBudgetUsedPercent: null,
-    activeInFlight: 0,
-    cooldownUntil: null,
-    cooldownReason: null,
-    recentErrorCount: 0
-  },
-  devin_free: {
-    poolId: 'devin_free',
-    observedAt: NOW,
-    source: 'cooldown_only',
-    isStale: false,
-    primaryWindow: null,
-    secondaryWindow: null,
-    localBudgetUsedPercent: null,
-    activeInFlight: 0,
-    cooldownUntil: NOW + 4 * MINUTE + 12_000,
-    cooldownReason: 'rate_limit',
-    recentErrorCount: 0
-  },
-  deepseek: {
-    poolId: 'deepseek',
-    observedAt: NOW,
-    source: 'local_budget',
-    isStale: false,
-    primaryWindow: null,
-    secondaryWindow: null,
-    localBudgetUsedPercent: 26,
-    localBudgetCostSource: 'estimated',
-    activeInFlight: 0,
-    cooldownUntil: null,
-    cooldownReason: null,
-    recentErrorCount: 0
+    devin_free: {
+      poolId: 'devin_free',
+      observedAt: now,
+      source: 'cooldown_only',
+      isStale: false,
+      primaryWindow: null,
+      secondaryWindow: null,
+      localBudgetUsedPercent: null,
+      activeInFlight: 0,
+      cooldownUntil: now + 4 * MINUTE + 12_000,
+      cooldownReason: 'rate_limit',
+      recentErrorCount: 0
+    },
+    deepseek: {
+      poolId: 'deepseek',
+      observedAt: now,
+      source: 'local_budget',
+      isStale: false,
+      primaryWindow: null,
+      secondaryWindow: null,
+      localBudgetUsedPercent: 26,
+      localBudgetCostSource: 'estimated',
+      activeInFlight: 0,
+      cooldownUntil: null,
+      cooldownReason: null,
+      recentErrorCount: 0
+    }
   }
-}
 
-const STATUS: QuotaRoutingStatus = {
-  configPath: '/tmp/orca-e2e-user-data/agent-quota-routing.json',
-  configLoaded: true,
-  configError: null,
-  poolCount: POOLS.length,
-  candidateCount: CANDIDATES.length,
-  pools: POOLS.map((config) => ({ config, snapshot: SNAPSHOTS[config.poolId] })),
-  candidates: CANDIDATES
-}
+  const status: QuotaRoutingStatus = {
+    configPath: '/tmp/orca-e2e-user-data/agent-quota-routing.json',
+    configLoaded: true,
+    configError: null,
+    poolCount: POOLS.length,
+    candidateCount: CANDIDATES.length,
+    pools: POOLS.map((config) => ({ config, snapshot: snapshots[config.poolId] })),
+    candidates: CANDIDATES
+  }
 
-function decisionFor(taskTier: 'light' | 'standard' | 'heavy') {
-  return rankCandidates({
-    pools: POOLS,
-    candidates: CANDIDATES,
-    poolSnapshots: SNAPSHOTS,
-    taskTier,
-    now: NOW,
-    decisionId: `e2e-dec-${taskTier}`
-  })
-}
+  const decisionFor = (taskTier: 'light' | 'standard' | 'heavy') =>
+    rankCandidates({
+      pools: POOLS,
+      candidates: CANDIDATES,
+      poolSnapshots: snapshots,
+      taskTier,
+      now,
+      decisionId: `e2e-dec-${taskTier}`
+    })
 
-const DECISIONS = {
-  light: decisionFor('light'),
-  standard: decisionFor('standard'),
-  heavy: decisionFor('heavy')
+  return {
+    status,
+    decisions: {
+      light: decisionFor('light'),
+      standard: decisionFor('standard'),
+      heavy: decisionFor('heavy')
+    }
+  }
 }
 
 function notCaptured(recordingEnabled: boolean): string[] {
@@ -276,7 +283,7 @@ test('the redesigned Quota Routing page shows quota water lines, pool agents and
         ipcMain.removeHandler('quotaRouting:clearPoolCooldown')
         ipcMain.handle('quotaRouting:clearPoolCooldown', () => true)
       },
-      { status: STATUS, decisions: DECISIONS }
+      buildFixtures(Date.now())
     )
 
     await orcaPage.evaluate(() => window.__store!.getState().openQuotaRoutingPage())

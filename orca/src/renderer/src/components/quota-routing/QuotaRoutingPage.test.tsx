@@ -210,15 +210,19 @@ describe('QuotaRoutingPage', () => {
       within(poolCard('devin_backup')).getByText(/Cooling down · 10m left \(rate_limit\)/)
     ).toBeInTheDocument()
 
+    await waitFor(() => expect(mocks.recommend).toHaveBeenCalledTimes(1))
+
     await userEvent.click(
       within(poolCard('codex_primary')).getByRole('button', { name: 'Cool down' })
     )
     expect(mocks.setPoolCooldown).toHaveBeenCalledWith('codex_primary', undefined, 'manual')
+    await waitFor(() => expect(mocks.recommend).toHaveBeenCalledTimes(2))
 
     await userEvent.click(
       within(poolCard('devin_backup')).getByRole('button', { name: 'Clear cooldown' })
     )
     expect(mocks.clearPoolCooldown).toHaveBeenCalledWith('devin_backup')
+    await waitFor(() => expect(mocks.recommend).toHaveBeenCalledTimes(3))
   })
 
   it('draws live quota windows with reset countdowns and flags stale snapshots', async () => {
@@ -319,7 +323,7 @@ describe('QuotaRoutingPage', () => {
     expect(within(poolCard('antigravity')).getAllByTestId('quota-window')).toHaveLength(1)
   })
 
-  it('renders the local budget bar for a credits pool with its cost source', async () => {
+  it('reports unknown local budget usage without fabricating a 0% bar', async () => {
     stubQuotaRoutingApi(
       makeStatus({
         pools: [
@@ -329,8 +333,7 @@ describe('QuotaRoutingPage', () => {
             config: { kind: 'credits', costTier: 'credits' },
             snapshot: {
               source: 'local_budget',
-              localBudgetUsedPercent: 26,
-              localBudgetCostSource: 'mixed'
+              localBudgetUsedPercent: null
             }
           })
         ]
@@ -339,10 +342,9 @@ describe('QuotaRoutingPage', () => {
     render(<QuotaRoutingPage />)
 
     await screen.findByText('DeepSeek')
-    expect(within(poolCard('deepseek')).getByText('Local budget · mixed')).toBeInTheDocument()
-    expect(
-      within(poolCard('deepseek')).getByRole('progressbar', { name: 'Local budget' })
-    ).toHaveAttribute('aria-valuenow', '26')
+    const card = poolCard('deepseek')
+    expect(within(card).getByText('No budget usage recorded yet.')).toBeInTheDocument()
+    expect(within(card).queryByRole('progressbar')).not.toBeInTheDocument()
   })
 
   it('renders the local budget bar with its cost source and an overrun label', async () => {

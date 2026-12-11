@@ -93,7 +93,8 @@ function useRoutingDecision(
 function usePoolActions(
   api: QuotaRoutingApi | undefined,
   applyStatus: (status: QuotaRoutingStatus) => void,
-  refreshStatus: () => Promise<void>
+  refreshStatus: () => Promise<void>,
+  onMutated: () => void
 ): {
   busyPoolId: string | null
   reloading: boolean
@@ -110,11 +111,14 @@ function usePoolActions(
       try {
         await action(poolId)
         await refreshStatus()
+        onMutated()
+      } catch {
+        // Advisory UI stays fail-open when the routing IPC fails.
       } finally {
         setBusyPoolId(null)
       }
     },
-    [refreshStatus]
+    [refreshStatus, onMutated]
   )
 
   return {
@@ -127,10 +131,13 @@ function usePoolActions(
       setReloading(true)
       try {
         applyStatus(await api.reloadConfig())
+        onMutated()
+      } catch {
+        // Advisory UI stays fail-open when the routing IPC fails.
       } finally {
         setReloading(false)
       }
-    }, [api, applyStatus]),
+    }, [api, applyStatus, onMutated]),
     clearCooldown: useCallback(
       (poolId) =>
         api ? runPoolAction(poolId, (id) => api.clearPoolCooldown(id)) : Promise.resolve(),
@@ -283,7 +290,8 @@ export default function QuotaRoutingPage(): React.JSX.Element {
   const [taskTier, setTaskTier] = useState<TaskTier>('standard')
   const [reloadToken, setReloadToken] = useState(0)
   const [filter, setFilter] = useState<PoolFilter>('all')
-  const actions = usePoolActions(api, applyStatus, refreshStatus)
+  const refreshDecision = useCallback(() => setReloadToken((token) => token + 1), [])
+  const actions = usePoolActions(api, applyStatus, refreshStatus, refreshDecision)
   const { decision, loading } = useRoutingDecision(api, taskTier, reloadToken)
 
   useEffect(() => {
@@ -353,12 +361,7 @@ export default function QuotaRoutingPage(): React.JSX.Element {
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => {
-                    void actions
-                      .reload()
-                      .catch(() => {})
-                      .then(() => setReloadToken((token) => token + 1))
-                  }}
+                  onClick={() => void actions.reload()}
                   disabled={actions.reloading}
                   className="h-7 shrink-0"
                 >
