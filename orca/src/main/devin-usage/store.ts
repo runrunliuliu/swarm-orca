@@ -68,6 +68,10 @@ export class DevinUsageStore extends UsageProviderStoreLifecycle<
     })
   }
 
+  getCachedDailyAggregates(): readonly DevinUsageDailyAggregate[] {
+    return this.state.dailyAggregates
+  }
+
   getSnapshot(
     scope: DevinUsageScope,
     range: DevinUsageRange,

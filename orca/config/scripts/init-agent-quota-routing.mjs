@@ -1,0 +1,67 @@
+#!/usr/bin/env node
+/**
+ * Generates `<userData>/agent-quota-routing.json` by inspecting local agent model configs
+ * (Codex, Antigravity, Devin, CodeBuddy, Pi). Reads only model IDs and provider keys.
+ *
+ * Usage:
+ *   node config/scripts/init-agent-quota-routing.mjs [--dry-run] [--force] [--out <path>]
+ */
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { homedir, platform } from 'node:os'
+import { dirname, join } from 'node:path'
+import { createRequire } from 'node:module'
+
+const require = createRequire(import.meta.url)
+const esbuild = require('esbuild')
+
+function defaultOrcaUserDataDir() {
+  const home = homedir()
+  if (platform() === 'darwin') {
+    return join(home, 'Library', 'Application Support', 'Orca')
+  }
+  if (platform() === 'win32') {
+    return join(process.env.APPDATA || join(home, 'AppData', 'Roaming'), 'Orca')
+  }
+  return join(process.env.XDG_CONFIG_HOME || join(home, '.config'), 'Orca')
+}
+
+const args = process.argv.slice(2)
+const dryRun = args.includes('--dry-run')
+const force = args.includes('--force')
+const outIdx = args.indexOf('--out')
+const outPath =
+  outIdx !== -1 && args[outIdx + 1]
+    ? args[outIdx + 1]
+    : join(defaultOrcaUserDataDir(), 'agent-quota-routing.json')
+
+const built = esbuild.buildSync({
+  entryPoints: [join(process.cwd(), 'src/main/quota-routing/routing-config-generator.ts')],
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  write: false
+})
+
+const moduleExports = {}
+const fn = new Function('require', 'exports', 'module', built.outputFiles[0].text)
+const mod = { exports: moduleExports }
+fn(require, moduleExports, mod)
+
+const config = mod.exports.generateAgentQuotaRoutingConfig()
+const jsonText = `${JSON.stringify(config, null, 2)}\n`
+
+if (dryRun) {
+  process.stdout.write(jsonText)
+  process.exit(0)
+}
+
+if (existsSync(outPath) && !force) {
+  console.error(`Refusing to overwrite existing file: ${outPath} (pass --force to overwrite)`)
+  process.exit(1)
+}
+
+mkdirSync(dirname(outPath), { recursive: true })
+writeFileSync(outPath, jsonText, 'utf-8')
+console.log(
+  `Wrote ${outPath} (${config.pools.length} pools, ${config.candidates.length} candidates)`
+)

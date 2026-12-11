@@ -3,6 +3,7 @@ import { RateLimitService } from './service'
 import { fetchClaudeRateLimits } from './claude-fetcher'
 import { fetchCodexRateLimits } from './codex-fetcher'
 import { fetchGeminiRateLimits } from './gemini-usage-fetcher'
+import { fetchAntigravityCliRateLimits } from './antigravity-usage-fetcher'
 import {
   errorProvider,
   okProvider,
@@ -21,6 +22,10 @@ vi.mock('./codex-fetcher', () => ({
 
 vi.mock('./gemini-usage-fetcher', () => ({
   fetchGeminiRateLimits: vi.fn()
+}))
+
+vi.mock('./antigravity-usage-fetcher', () => ({
+  fetchAntigravityCliRateLimits: vi.fn(async () => null)
 }))
 
 vi.mock('./kimi-fetcher', () => ({
@@ -62,6 +67,7 @@ describe('RateLimitService Antigravity usage', () => {
     resetRateLimitProviderMocks()
     vi.mocked(fetchClaudeRateLimits).mockResolvedValue(okProvider('claude', 7))
     vi.mocked(fetchCodexRateLimits).mockResolvedValue(okProvider('codex', 20))
+    vi.mocked(fetchAntigravityCliRateLimits).mockResolvedValue(null)
   })
 
   it('does not republish a Gemini failure as an Antigravity refresh failure', async () => {
@@ -91,6 +97,22 @@ describe('RateLimitService Antigravity usage', () => {
     expect(state.antigravity?.status).toBe('ok')
     expect(state.antigravity?.provider).toBe('antigravity')
     expect(state.antigravity?.session?.usedPercent).toBe(42)
+  })
+
+  it('prefers direct agy CLI quota over Gemini mirroring when available', async () => {
+    vi.mocked(fetchGeminiRateLimits).mockResolvedValue(
+      errorProvider('gemini', 'Gemini CLI not signed in')
+    )
+    vi.mocked(fetchAntigravityCliRateLimits).mockResolvedValue(
+      okProvider('antigravity', 25, Date.now())
+    )
+    const service = new RateLimitService()
+
+    await service.refresh()
+
+    const state = service.getState()
+    expect(state.antigravity?.status).toBe('ok')
+    expect(state.antigravity?.session?.usedPercent).toBe(25)
   })
 
   it('never leaves a cached Antigravity snapshot in the error retry lane', async () => {

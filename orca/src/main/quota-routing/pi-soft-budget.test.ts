@@ -1,0 +1,170 @@
+import { describe, expect, it } from 'vitest'
+import {
+  readPiSoftBudgetUsage,
+  readTokenSoftBudgetUsage,
+  type PiUsageCacheReader
+} from './pi-soft-budget'
+import type { PiUsageDailyAggregate } from '../pi-usage/pi-usage-provider'
+
+const NOW = new Date('2026-12-11T12:00:00Z').getTime()
+
+function makeRow(overrides: Partial<PiUsageDailyAggregate> = {}): PiUsageDailyAggregate {
+  return {
+    day: '2026-12-11',
+    model: 'deepseek-reasoner',
+    projectKey: 'proj',
+    projectLabel: 'proj',
+    repoId: null,
+    worktreeId: null,
+    eventCount: 5,
+    inputTokens: 1000,
+    cachedInputTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 500,
+    reasoningOutputTokens: 0,
+    totalTokens: 1500,
+    costUsd: 2.5,
+    providerPricedTurns: 5,
+    estimatedPricedTurns: 0,
+    unpricedTurns: 0,
+    ...overrides
+  }
+}
+
+function makeReader(
+  rows: PiUsageDailyAggregate[],
+  scanOverrides: Partial<ReturnType<PiUsageCacheReader['getScanState']>> = {}
+): PiUsageCacheReader {
+  return {
+    getScanState: () => ({
+      enabled: true,
+      lastScanCompletedAt: NOW - 10_000,
+      lastScanError: null,
+      hasAnyPiData: rows.length > 0,
+      ...scanOverrides
+    }),
+    getCachedDailyAggregates: () => rows
+  }
+}
+
+describe('pi-soft-budget', () => {
+  it('returns null (never 0) when pi usage store is unavailable or disabled', () => {
+    const budget = { window: 'daily' as const, usageProvider: 'pi' as const, maxCostUsd: 5 }
+    expect(readPiSoftBudgetUsage(budget, null, NOW)).toEqual({
+      usedPercent: null,
+      costSource: null
+    })
+    expect(
+      readPiSoftBudgetUsage(budget, makeReader([makeRow()], { enabled: false }), NOW)
+    ).toEqual({
+      usedPercent: null,
+      costSource: null
+    })
+  })
+
+  it('computes daily cost percentage filtered by modelFilter and preserves costSource', () => {
+    const reader = makeReader([
+      makeRow({ day: '2026-12-11', model: 'deepseek-reasoner', costUsd: 2.5 }),
+      makeRow({ day: '2026-12-11', model: 'claude-sonnet', costUsd: 9 }),
+      makeRow({ day: '2026-12-01', model: 'deepseek-reasoner', costUsd: 4 })
+    ])
+
+    const reading = readPiSoftBudgetUsage(
+      { window: 'daily', usageProvider: 'pi', modelFilter: 'deepseek', maxCostUsd: 5 },
+      reader,
+      NOW
+    )
+    expect(reading).toEqual({ usedPercent: 50, costSource: 'provider' })
+  })
+
+  it('returns null usedPercent when matching turns exist but all are unpriced', () => {
+    const reader = makeReader([
+      makeRow({
+        day: '2026-12-11',
+        model: 'deepseek-reasoner',
+        costUsd: 0,
+        providerPricedTurns: 0,
+        estimatedPricedTurns: 0,
+        unpricedTurns: 4
+      })
+    ])
+
+    const reading = readPiSoftBudgetUsage(
+      { window: 'daily', usageProvider: 'pi', modelFilter: 'deepseek', maxCostUsd: 5 },
+      reader,
+      NOW
+    )
+    expect(reading).toEqual({ usedPercent: null, costSource: 'unknown' })
+  })
+
+  it('returns null instead of 0% when last scan predates the active window or $0 priced turns mix with unpriced turns', () => {
+    const staleScanReader = makeReader([makeRow({ day: '2026-12-01' })], {
+      lastScanCompletedAt: new Date('2026-12-09T12:00:00Z').getTime()
+    })
+    expect(
+      readPiSoftBudgetUsage(
+        { window: 'weekly', usageProvider: 'pi', maxCostUsd: 5 },
+        staleScanReader,
+        NOW
+      )
+    ).toEqual({ usedPercent: null, costSource: null })
+
+    const failedScanReader = makeReader([makeRow({ day: '2026-12-01' })], {
+      lastScanCompletedAt: NOW - 1_000,
+      lastScanError: 'partial read failure'
+    })
+    expect(
+      readPiSoftBudgetUsage(
+        { window: 'daily', usageProvider: 'pi', maxCostUsd: 5 },
+        failedScanReader,
+        NOW
+      )
+    ).toEqual({ usedPercent: null, costSource: null })
+
+    const mixedZeroReader = makeReader([
+      makeRow({
+        day: '2026-12-11',
+        costUsd: 0,
+        providerPricedTurns: 1,
+        estimatedPricedTurns: 0,
+        unpricedTurns: 2
+      })
+    ])
+    expect(
+      readPiSoftBudgetUsage(
+        { window: 'daily', usageProvider: 'pi', maxCostUsd: 5 },
+        mixedZeroReader,
+        NOW
+      )
+    ).toEqual({ usedPercent: null, costSource: 'mixed' })
+  })
+
+  it('computes token-based soft budget for devin and codebuddy and returns null when scan is missing', () => {
+    const reader = {
+      getScanState: () => ({
+        enabled: true,
+        lastScanCompletedAt: NOW - 1_000,
+        lastScanError: null,
+        hasAnyData: true
+      }),
+      getCachedDailyAggregates: () => [
+        { day: '2026-12-11', model: 'swe-2-flash', eventCount: 3, totalTokens: 250_000 },
+        { day: '2026-12-10', model: 'swe-2-flash', eventCount: 2, totalTokens: 250_000 }
+      ]
+    }
+    expect(
+      readTokenSoftBudgetUsage(
+        { window: 'monthly', usageProvider: 'devin', maxTokens: 1_000_000 },
+        reader,
+        NOW
+      )
+    ).toEqual({ usedPercent: 50, costSource: null })
+    expect(
+      readTokenSoftBudgetUsage(
+        { window: 'monthly', usageProvider: 'codebuddy', maxTokens: 1_000_000 },
+        null,
+        NOW
+      )
+    ).toEqual({ usedPercent: null, costSource: null })
+  })
+})

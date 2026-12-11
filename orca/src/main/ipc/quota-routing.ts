@@ -1,0 +1,91 @@
+import { ipcMain } from 'electron'
+import { rankCandidates } from '../../shared/agent-quota-ranker'
+import type {
+  PoolWindowObservation,
+  QuotaRoutingRecommendOptions,
+  QuotaRoutingStatus,
+  RoutingDecisionSnapshot
+} from '../../shared/agent-quota-routing-types'
+import { getInstalledAgentQuotaRoutingService } from '../quota-routing/service'
+
+function emptyDecision(options?: QuotaRoutingRecommendOptions): RoutingDecisionSnapshot {
+  return rankCandidates({
+    pools: [],
+    candidates: [],
+    poolSnapshots: {},
+    taskTier: options?.taskTier,
+    requiredCapabilities: options?.requiredCapabilities,
+    mode: options?.mode ?? 'advisory',
+    allowUnknownInAuto: options?.allowUnknownInAuto
+  })
+}
+
+function emptyStatus(): QuotaRoutingStatus {
+  return {
+    configPath: '',
+    configLoaded: false,
+    configError: null,
+    poolCount: 0,
+    candidateCount: 0,
+    pools: []
+  }
+}
+
+export function registerQuotaRoutingHandlers(): void {
+  ipcMain.handle(
+    'quotaRouting:recommend',
+    (_event, options?: QuotaRoutingRecommendOptions): RoutingDecisionSnapshot => {
+      const service = getInstalledAgentQuotaRoutingService()
+      if (!service) {
+        return emptyDecision(options)
+      }
+      return service.recommend(options)
+    }
+  )
+
+  ipcMain.handle('quotaRouting:getStatus', (): QuotaRoutingStatus => {
+    const service = getInstalledAgentQuotaRoutingService()
+    return service ? service.getStatus() : emptyStatus()
+  })
+
+  ipcMain.handle('quotaRouting:reloadConfig', (): QuotaRoutingStatus => {
+    const service = getInstalledAgentQuotaRoutingService()
+    if (!service) {
+      return emptyStatus()
+    }
+    service.reloadConfig()
+    return service.getStatus()
+  })
+
+  ipcMain.handle(
+    'quotaRouting:setPoolCooldown',
+    (_event, poolId: string, durationSec?: number, reason?: string): boolean => {
+      const service = getInstalledAgentQuotaRoutingService()
+      return service ? service.setPoolCooldown(poolId, durationSec, reason) : false
+    }
+  )
+
+  ipcMain.handle('quotaRouting:clearPoolCooldown', (_event, poolId: string): boolean => {
+    const service = getInstalledAgentQuotaRoutingService()
+    return service ? service.clearPoolCooldown(poolId) : false
+  })
+
+  ipcMain.handle('quotaRouting:reserveLaunch', (_event, poolId: string): void => {
+    getInstalledAgentQuotaRoutingService()?.reserveLaunch(poolId)
+  })
+
+  ipcMain.handle(
+    'quotaRouting:setObservedWindow',
+    (
+      _event,
+      poolId: string,
+      update: {
+        primaryWindow?: PoolWindowObservation | null
+        secondaryWindow?: PoolWindowObservation | null
+      }
+    ): boolean => {
+      const service = getInstalledAgentQuotaRoutingService()
+      return service ? service.recordObservedWindow(poolId, update) : false
+    }
+  )
+}

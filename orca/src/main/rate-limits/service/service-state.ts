@@ -104,6 +104,16 @@ export abstract class RateLimitServiceState {
   protected inactiveClaudeAccountsResolver: (() => InactiveClaudeAccountInfo[]) | null = null
   protected inactiveCodexAccountsResolver: (() => InactiveCodexAccountInfo[]) | null = null
   protected networkProxySettingsResolver: (() => NetworkProxySettings) | null = null
+  getProviderRuntime(provider: string): 'host' | 'wsl' | null {
+    if (provider === 'codex') {
+      return this.codexFetchTarget.runtime
+    }
+    if (provider === 'claude') {
+      return this.claudeFetchTarget.runtime
+    }
+    return 'host'
+  }
+
   protected inactiveClaudeCache = new Map<string, ProviderRateLimits>()
   protected inactiveCodexCache = new Map<string, ProviderRateLimits>()
   protected inactiveClaudeFetching = new Set<string>()

@@ -41,6 +41,7 @@ const {
   registerClipboardHandlersMock,
   setTrustedClipboardRendererWebContentsIdMock,
   registerRateLimitHandlersMock,
+  registerQuotaRoutingHandlersMock,
   registerBrowserHandlersMock,
   setAgentBrowserBridgeRefMock,
   setTrustedBrowserRendererWebContentsIdMock,
@@ -107,6 +108,7 @@ const {
   registerClipboardHandlersMock: vi.fn(),
   setTrustedClipboardRendererWebContentsIdMock: vi.fn(),
   registerRateLimitHandlersMock: vi.fn(),
+  registerQuotaRoutingHandlersMock: vi.fn(),
   registerBrowserHandlersMock: vi.fn(),
   setAgentBrowserBridgeRefMock: vi.fn(),
   setTrustedBrowserRendererWebContentsIdMock: vi.fn(),
@@ -293,6 +295,9 @@ vi.mock('../filesystem-watcher', () => ({
 vi.mock('../rate-limits', () => ({
   registerRateLimitHandlers: registerRateLimitHandlersMock
 }))
+vi.mock('../quota-routing', () => ({
+  registerQuotaRoutingHandlers: registerQuotaRoutingHandlersMock
+}))
 
 vi.mock('../runtime', () => ({
   registerRuntimeHandlers: registerRuntimeHandlersMock
@@ -438,6 +443,7 @@ describe('registerCoreHandlers', () => {
     registerClipboardHandlersMock.mockReset()
     setTrustedClipboardRendererWebContentsIdMock.mockReset()
     registerRateLimitHandlersMock.mockReset()
+    registerQuotaRoutingHandlersMock.mockReset()
     registerBrowserHandlersMock.mockReset()
     setAgentBrowserBridgeRefMock.mockReset()
     setTrustedBrowserRendererWebContentsIdMock.mockReset()
@@ -536,6 +542,7 @@ describe('registerCoreHandlers', () => {
     expect(registerGrokAccountHandlersMock).toHaveBeenCalled()
     expect(registerCursorAccountHandlersMock).toHaveBeenCalled()
     expect(registerRateLimitHandlersMock).toHaveBeenCalledWith(rateLimits, codexAccounts)
+    expect(registerQuotaRoutingHandlersMock).toHaveBeenCalledTimes(1)
     expect(registerGitHubHandlersMock).toHaveBeenCalledWith(store, stats)
     expect(registerLinearHandlersMock).toHaveBeenCalled()
     expect(registerJiraHandlersMock).toHaveBeenCalled()

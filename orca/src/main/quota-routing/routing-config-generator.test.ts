@@ -1,0 +1,86 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { generateAgentQuotaRoutingConfig } from './routing-config-generator'
+
+describe('routing-config-generator', () => {
+  const tempDirs: string[] = []
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()
+      if (dir) {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  it('discovers models across codex, antigravity, devin, codebuddy, and pi while keeping devin isolated from proxy pools', () => {
+    const home = mkdtempSync(join(tmpdir(), 'orca-routing-gen-'))
+    tempDirs.push(home)
+
+    mkdirSync(join(home, '.codex'), { recursive: true })
+    writeFileSync(
+      join(home, '.codex', 'config.toml'),
+      [
+        'model = "gpt-6.2-sol"',
+        'model_reasoning_effort = "medium"',
+        '[profiles.deep]',
+        'model = "gpt-6.2-sol"',
+        'model_reasoning_effort = "high"'
+      ].join('\n')
+    )
+
+    mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true })
+    writeFileSync(
+      join(home, '.gemini', 'antigravity-cli', 'settings.json'),
+      JSON.stringify({ model: 'Gemini 4 Neon (Medium)' })
+    )
+
+    mkdirSync(join(home, '.config', 'devin'), { recursive: true })
+    writeFileSync(
+      join(home, '.config', 'devin', 'models.json'),
+      JSON.stringify({ models: ['swe-2-flash', 'gemini-4-neon', 'deepseek-v4.1-flash'] })
+    )
+
+    mkdirSync(join(home, '.codebuddy'), { recursive: true })
+    writeFileSync(
+      join(home, '.codebuddy', 'models.json'),
+      JSON.stringify({ models: ['deepseek-v4.1-flash'] })
+    )
+
+    mkdirSync(join(home, '.pi', 'agent'), { recursive: true })
+    writeFileSync(
+      join(home, '.pi', 'agent', 'models.json'),
+      JSON.stringify({
+        providers: {
+          customproxy: { apiKey: 'secret-never-copied', models: [{ id: 'deepseek-v4.1-flash' }] }
+        }
+      })
+    )
+    writeFileSync(
+      join(home, '.pi', 'agent', 'auth.json'),
+      JSON.stringify({ deepseek: { apiKey: 'secret-never-copied' } })
+    )
+    writeFileSync(
+      join(home, '.pi', 'agent', 'settings.json'),
+      JSON.stringify({ defaultProvider: 'deepseek', defaultModel: 'deepseek-flash' })
+    )
+
+    const config = generateAgentQuotaRoutingConfig({ homeDir: home })
+    const serialized = JSON.stringify(config)
+    expect(serialized).not.toContain('secret-never-copied')
+
+    const byId = new Map(config.candidates.map((c) => [c.candidateId, c]))
+    expect(byId.get('codex:gpt-6.2-sol')?.poolId).toBe('codex_code_plan')
+    expect(byId.get('codex:deep')?.poolId).toBe('codex_code_plan')
+    expect(byId.get('antigravity:gemini-4-neon-medium')?.poolId).toBe('antigravity_code_plan')
+    expect(byId.get('devin:swe-2-flash')?.poolId).toBe('devin_free_models')
+    expect(byId.get('devin:gemini-4-neon')?.poolId).toBe('devin_code_plan')
+    expect(byId.get('devin:deepseek-v4.1-flash')?.poolId).toBe('devin_code_plan')
+    expect(byId.get('codebuddy:deepseek-v4.1-flash')?.poolId).toBe('codebuddy_intl_free')
+    expect(byId.get('pi:proxy-deepseek-v4.1-flash')?.poolId).toBe('codebuddy_intl_free')
+    expect(byId.get('pi:official-deepseek-flash')?.poolId).toBe('deepseek_official_api')
+  })
+})

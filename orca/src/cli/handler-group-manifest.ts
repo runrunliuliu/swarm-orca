@@ -210,6 +210,11 @@ export const HANDLER_GROUPS: readonly HandlerGroup[] = [
     keys: ['agent hooks prepare-codex', 'agent hooks status', 'agent hooks off', 'agent hooks on'],
     load: async () => (await import('./handlers/agent-hooks.js')).AGENT_HOOK_HANDLERS
   },
+  {
+    name: 'agent-quota',
+    keys: ['agent recommend'],
+    load: async () => (await import('./handlers/agent-quota.js')).AGENT_QUOTA_HANDLERS
+  },
   ...OFFLINE_HANDLER_GROUPS,
   {
     name: 'diagnostics',
