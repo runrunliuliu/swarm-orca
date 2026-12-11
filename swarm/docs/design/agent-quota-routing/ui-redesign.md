@@ -47,6 +47,24 @@
 3. **归属 Agent 列表区**
    - 列出绑定到该 Pool 的所有 candidates：`agent` / `profile` / `modelId`、支持的任务档位（`L` / `S` / `H`，当前预览档位高亮）、在当前预览档位下的状态（`Recommended` / `Ready` / `Disabled` / 具体 `skipReasons`）。
 
+### 2.3 Agent 下拉选择器推荐行布局（`AgentComboboxItem`）
+
+#### 问题
+当前 [AgentComboboxItem.tsx](../../../../orca/src/renderer/src/components/agent/AgentComboboxItem.tsx) 将推荐行塞在同一行 flex 中：左侧 `<AgentIconLabel>` 为 `min-w-0 flex-1`（`flex-basis: 0%`），右侧推荐区块（`Recommended` 标签 + `appliedModel` + `summary`）为 `flex-basis: auto`。下拉框宽度有限时，右侧内容优先占位，会把 Agent 名称挤压到 `0px`（仅剩图标），同时标签、模型名与推荐原因全部挤在同一行截断。
+
+#### UI 效果图（方案 A：第二行与 Agent 名称对齐）
+
+![Agent 下拉推荐行两行布局效果图](./ui/agent-combobox-recommended-mockup.jpg)
+
+#### 布局规范
+- **仅推荐行改为两行**，普通行和冷却/满载提示行保持单行结构不变。
+- **勾选列对齐**：推荐行容器使用 `items-start`，左侧 `Check` 图标用 `mt-0.5` 与第一行对齐。
+- **第一行（主信息）**：左侧 `[Agent 图标] [Agent 名称]`（`min-w-0 flex-1`，不再被右侧挤没），右侧 `[Recommended]` 标签（`shrink-0`）。
+- **第二行（模型与推荐原因）**：
+  - 左缩进 `pl-5`（`20px` = 图标 `14px` + 间距 `6px`），与所有 Agent 名称文字的左边缘严格对齐；
+  - 单行次要文字（`text-[11px]` 或 `text-[10px]`，`text-muted-foreground`，`truncate`），有 `appliedModel` 时渲染 `{appliedModel} · {summary}`（模型名保留 `font-mono` 及 `data-testid="agent-combobox-recommended-model"`），无 `appliedModel` 时仅渲染 `{summary}`；
+  - 完整信息仍保留在整行 `title={tooltip}` 中。
+
 ---
 
 ## 3. 最小数据契约与代码改动范围
@@ -55,6 +73,7 @@
 - `orca/src/main/quota-routing/service.ts` & `orca/src/main/ipc/quota-routing.ts`：`getStatus()` 返回 `candidates`。
 - `orca/src/shared/agent-quota-ranker.ts`：导出 `isOffPeakDiscountActive` 供前端复用，避免错峰判断逻辑分叉。
 - `orca/src/renderer/src/components/quota-routing/`：重构 `QuotaRoutingPage.tsx`，拆出 `LiveRoutingPreview.tsx`、`PoolCard.tsx` 与纯函数格式化工具，并补充对应 i18n 文案。
+- `orca/src/renderer/src/components/agent/AgentComboboxItem.tsx`：推荐行改为两行布局（见 §2.3）。
 
 ---
 
@@ -66,4 +85,5 @@
   - `cooldown_only` 模式与冷却/解除冷却交互；
   - `Light` / `Standard` / `Heavy` 切换联动 `recommend()`、展开全量候选排名、Pool 下归属 Agent 状态显示；
   - 既有配置缺失/报错、paired web client、`Esc` 关闭行为不回归。
+- 更新 `orca/src/renderer/src/components/agent/AgentCombobox.test.tsx`，验证推荐行保留 `Recommended` 标签、`appliedModel` 与 `summary` 展示且 Agent 名称不被挤压，普通行与冷却态行保持原有单行结构。
 - 运行定向 vitest 验证（`--maxWorkers=2`），覆盖前端组件及相关后端/共享单测。
