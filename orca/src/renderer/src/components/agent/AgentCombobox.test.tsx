@@ -297,6 +297,18 @@ describe('AgentCombobox', () => {
     expect(screen.getByTestId('agent-combobox-recommended-model').textContent).toBe(
       'deepseek-v4.1-flash'
     )
+    // Why: recommended rows use a two-line layout — name + badge on line one,
+    // model + summary indented under the name on line two.
+    expect(recommendedRow.querySelector('.flex-col')).not.toBeNull()
+    const secondLine = recommendedRow.querySelector('.pl-5')
+    expect(secondLine?.textContent).toContain('deepseek-v4.1-flash')
+    expect(secondLine?.textContent).toContain('subscription · 67% left · 0/3 active')
+    expect(secondLine?.className).toContain('truncate')
+    const badge = recommendedRow.querySelector('[data-testid="agent-combobox-recommended-badge"]')
+    expect(badge?.parentElement?.textContent).toContain('Devin')
+    const plainRow = screen.getByRole('option', { name: 'Codex Ark' })
+    expect(plainRow.querySelector('.flex-col')).toBeNull()
+    expect(plainRow.querySelector('.pl-5')).toBeNull()
     expect(recommendedRow.getAttribute('title')).toContain('devin:sub (devin_sub)')
     expect(recommendedRow.getAttribute('title')).not.toContain('devin_proxy')
     expect(screen.getByRole('option', { name: 'Codex Ark' }).getAttribute('title')).toBeNull()
@@ -398,6 +410,53 @@ describe('AgentCombobox', () => {
     expect(onValueChange).toHaveBeenCalledTimes(1)
     expect(onValueChange).toHaveBeenCalledWith('devin')
     expect(reserveLaunch).toHaveBeenCalledWith('devin_sub')
+  })
+
+  it('keeps cooldown and plain rows on the single-line layout', async () => {
+    const decision = makeDecision([
+      devinCandidate,
+      {
+        candidateId: 'codex:main',
+        agent: 'codex',
+        profile: 'main',
+        poolId: 'codex_pool',
+        eligible: false,
+        skipReasons: ['pool_cooldown'],
+        breakdown: null,
+        summary: 'subscription · cooling down · 12m left'
+      }
+    ])
+    Object.assign(window, {
+      api: {
+        quotaRouting: {
+          recommend: vi.fn(async () => decision),
+          reserveLaunch: vi.fn(async () => {})
+        }
+      }
+    })
+
+    render(
+      <AgentCombobox
+        agents={AGENT_CATALOG}
+        value="claude"
+        onValueChange={vi.fn()}
+        onRecommendedSelect={vi.fn()}
+      />
+    )
+    await act(async () => {
+      fireEvent.click(screen.getByRole('combobox'))
+    })
+
+    const cooldownRow = screen
+      .getAllByRole('option')
+      .find((row) => row.querySelector('[data-testid="agent-combobox-pool-warning"]'))
+    expect(cooldownRow).toBeDefined()
+    expect(cooldownRow!.querySelector('.flex-col')).toBeNull()
+    expect(cooldownRow!.querySelector('.pl-5')).toBeNull()
+
+    const recommendedRow = screen.getByRole('option', { name: /^Devin/ })
+    expect(recommendedRow.querySelector('.flex-col')).not.toBeNull()
+    expect(recommendedRow.querySelector('.pl-5')).not.toBeNull()
   })
 
   it('is a plain row until the recommendation snapshot arrives', async () => {
