@@ -11,6 +11,8 @@ import {
   type RuntimeGitContext,
   type RuntimePullRequestGenerationInput
 } from './runtime-git-client-context'
+import type { AgentCustomModelsRead } from '../../../shared/agent-custom-models-config'
+import { getWslDistroFromPath } from '../lib/local-preflight-context'
 import { callRuntimeRpc, getActiveRuntimeTarget } from './runtime-rpc-client'
 import { toRuntimeWorktreeSelector } from './runtime-worktree-selector'
 
@@ -81,6 +83,36 @@ export async function discoverRuntimeCommitMessageModels(
         : {})
     },
     { timeoutMs: 75_000 }
+  )
+}
+
+/** The agent's own configured models on the executing host (issue #250). Local
+ *  and SSH targets read through the preflight IPC — the SSH leg is the relay's
+ *  `fs.readFile` — while a paired runtime answers its own `preflight.readAgentModelConfig`
+ *  RPC, which resolves the worktree's route server-side. */
+export async function readRuntimeAgentCustomModels(
+  context: RuntimeGitContext,
+  agentId: string
+): Promise<AgentCustomModelsRead> {
+  const target = getActiveRuntimeTarget(context.settings)
+  if (target.kind === 'local') {
+    const wslDistro = getWslDistroFromPath(resolveLocalWorktreePath(context))
+    return window.api.preflight.readAgentModelConfig({
+      agent: agentId,
+      connectionId: context.connectionId ?? null,
+      wslDistro: wslDistro ?? null
+    })
+  }
+  if (!context.worktreeId) {
+    // Why not the local read: a paired runtime owns the executing host, and
+    // this machine's home is not it. With no selector there is nothing to ask.
+    return { ok: false }
+  }
+  return callRuntimeRpc<AgentCustomModelsRead>(
+    target,
+    'preflight.readAgentModelConfig',
+    { worktree: toRuntimeWorktreeSelector(context.worktreeId), agent: agentId },
+    { timeoutMs: 15_000 }
   )
 }
 

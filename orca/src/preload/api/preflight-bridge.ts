@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron'
+import type { AgentCustomModelsRead } from '../../shared/agent-custom-models-config'
 import type { PreflightRuntimeContext, PreloadApi, RefreshAgentsResult } from '../api-types'
 import type { ZCodeInteractiveCapability } from '../../shared/zcode-missing-tui'
 
@@ -42,5 +43,11 @@ export const preflightApi = {
     pwshAvailable: boolean
     gitBashAvailable: boolean
     hostPlatform: NodeJS.Platform | null
-  }> => ipcRenderer.invoke('preflight:detectRemoteWindowsTerminalCapabilities', args)
+  }> => ipcRenderer.invoke('preflight:detectRemoteWindowsTerminalCapabilities', args),
+  readAgentModelConfig: (args: {
+    agent: string
+    connectionId?: string | null
+    wslDistro?: string | null
+  }): Promise<AgentCustomModelsRead> =>
+    ipcRenderer.invoke('preflight:readAgentModelConfig', args)
 } satisfies PreloadApi['preflight']

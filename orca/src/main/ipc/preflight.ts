@@ -1,4 +1,6 @@
 import { ipcMain } from 'electron'
+import { readAgentCustomModels } from '../agent-custom-models-config-reader'
+import type { AgentCustomModelsRead } from '../../shared/agent-custom-models-config'
 import {
   detectInstalledAgentsWithShellPathHydration,
   detectRemoteAgents,
@@ -58,6 +60,19 @@ export function registerPreflightHandlers(): void {
     'preflight:detectRemoteWindowsTerminalCapabilities',
     async (_event, args: { connectionId: string }): Promise<RemoteWindowsTerminalCapabilities> => {
       return detectRemoteWindowsTerminalCapabilities(args)
+    }
+  )
+
+  // Why: the delivery confirmation offers the executing host's own configured
+  // models (issue #250). `connectionId` reads through the SSH relay, `wslDistro`
+  // through the WSL UNC home, and neither reads this machine's home.
+  ipcMain.handle(
+    'preflight:readAgentModelConfig',
+    async (
+      _event,
+      args: { agent: string; connectionId?: string | null; wslDistro?: string | null }
+    ): Promise<AgentCustomModelsRead> => {
+      return readAgentCustomModels(args)
     }
   )
 }

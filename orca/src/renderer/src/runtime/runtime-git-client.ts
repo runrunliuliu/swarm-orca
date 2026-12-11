@@ -10,6 +10,7 @@ import {
   cancelRuntimeGenerateCommitMessage as cancelRuntimeGenerateCommitMessageImplementation,
   cancelRuntimeGeneratePullRequestFields as cancelRuntimeGeneratePullRequestFieldsImplementation,
   discoverRuntimeCommitMessageModels as discoverRuntimeCommitMessageModelsImplementation,
+  readRuntimeAgentCustomModels as readRuntimeAgentCustomModelsImplementation,
   generateRuntimeCommitMessage as generateRuntimeCommitMessageImplementation,
   generateRuntimePullRequestFields as generateRuntimePullRequestFieldsImplementation
 } from './runtime-git-generation-client'
@@ -77,6 +78,7 @@ export const getRuntimeGitCommitDiff = getRuntimeGitCommitDiffImplementation
 export const commitRuntimeGit = commitRuntimeGitImplementation
 export const generateRuntimeCommitMessage = generateRuntimeCommitMessageImplementation
 export const discoverRuntimeCommitMessageModels = discoverRuntimeCommitMessageModelsImplementation
+export const readRuntimeAgentCustomModels = readRuntimeAgentCustomModelsImplementation
 export const cancelRuntimeGenerateCommitMessage = cancelRuntimeGenerateCommitMessageImplementation
 export const generateRuntimePullRequestFields = generateRuntimePullRequestFieldsImplementation
 export const cancelRuntimeGeneratePullRequestFields =

@@ -431,7 +431,8 @@ import {
 import {
   PreflightCheck,
   PreflightDetectRemoteAgents,
-  PreflightDetectRemoteWindowsTerminalCapabilities
+  PreflightDetectRemoteWindowsTerminalCapabilities,
+  PreflightReadAgentModelConfig
 } from './preflight-params'
 import {
   ProjectHostSetupClone,
@@ -1095,6 +1096,7 @@ export const RPC_PARAMS_BY_METHOD = {
   'preflight.detectRemoteAgents': PreflightDetectRemoteAgents,
   'preflight.detectRemoteWindowsTerminalCapabilities':
     PreflightDetectRemoteWindowsTerminalCapabilities,
+  'preflight.readAgentModelConfig': PreflightReadAgentModelConfig,
   'preflight.refreshAgents': null,
   'project.list': null,
   'project.update': ProjectUpdate,

@@ -2,8 +2,68 @@
 
 import '@testing-library/jest-dom/vitest'
 
+import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+
+// Radix Select needs pointer-capture APIs happy-dom lacks; the picker contract
+// under test is "value in, onValueChange out", so the primitives are stubbed
+// to plain buttons that fire the same callback.
+vi.mock('@/components/ui/select', () => {
+  const SelectContext = React.createContext<{
+    value: string
+    onValueChange: (value: string) => void
+    disabled?: boolean
+  }>({ value: '', onValueChange: () => {} })
+  return {
+    Select: ({
+      value,
+      onValueChange,
+      disabled,
+      children
+    }: {
+      value: string
+      onValueChange: (value: string) => void
+      disabled?: boolean
+      children: React.ReactNode
+    }) => {
+      const contextValue = React.useMemo(
+        () => ({ value, onValueChange, disabled }),
+        [value, onValueChange, disabled]
+      )
+      return (
+        <SelectContext.Provider value={contextValue}>{children}</SelectContext.Provider>
+      )
+    },
+    SelectTrigger: ({ children, ...props }: React.ComponentProps<'button'>) => {
+      const { value } = React.useContext(SelectContext)
+      return (
+        <button type="button" {...props} data-value={value}>
+          {children}
+        </button>
+      )
+    },
+    SelectValue: ({ placeholder }: { placeholder?: string }) => {
+      const { value } = React.useContext(SelectContext)
+      return <span>{value === '' ? placeholder : value}</span>
+    },
+    SelectContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+    SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => {
+      const { onValueChange, disabled } = React.useContext(SelectContext)
+      return (
+        <button
+          type="button"
+          data-testid={`select-item-${value}`}
+          disabled={disabled}
+          onClick={() => onValueChange(value)}
+        >
+          {children}
+        </button>
+      )
+    }
+  }
+})
+
 import {
   TaskWorkbenchDeliverConfirm,
   type TaskWorkbenchDeliverConfirmValue
@@ -254,15 +314,29 @@ describe('task-workbench deliver confirm — three required inputs', () => {
   })
 })
 
-// Issue #244: the model row is optional and catalog-gated — the host renders
-// `modelField` only when the resolved agent can take a launch-time model flag.
+// Issues #244/#250: the model row is optional and catalog-gated, and the agent
+// picker swaps its candidates per pick — the host renders `agentField` with
+// each candidate's own model row.
 describe('task-workbench deliver confirm — the optional model field', () => {
-  const MODEL_FIELD = {
-    agent: 'codebuddy' as const,
+  const CODEBUDDY_FIELD = {
     options: [
       { id: 'codebuddy-default', label: 'Default' },
       { id: 'custom-local:deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' }
     ]
+  }
+  const CODEX_FIELD = {
+    options: [
+      { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol' },
+      { id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra' }
+    ]
+  }
+  const AGENT_FIELD = {
+    agents: ['codebuddy', 'codex'] as const,
+    resolvedAgent: 'codebuddy' as const,
+    modelFields: {
+      codebuddy: { ...CODEBUDDY_FIELD, defaultModel: 'codebuddy-default' },
+      codex: { ...CODEX_FIELD, defaultModel: 'gpt-5.6-sol' }
+    }
   }
 
   it('renders no model input when the host offers no field', () => {
@@ -274,7 +348,7 @@ describe('task-workbench deliver confirm — the optional model field', () => {
   it('prefills the persisted default and submits the trimmed choice', () => {
     const { onSubmit } = renderConfirm({
       defaultTargetBranch: 'main',
-      modelField: { ...MODEL_FIELD, defaultModel: 'codebuddy-default' }
+      agentField: AGENT_FIELD
     })
 
     const input = screen.getByTestId('task-workbench-deliver-model')
@@ -286,6 +360,7 @@ describe('task-workbench deliver confirm — the optional model field', () => {
 
     expect(onSubmit).toHaveBeenCalledWith(
       expect.objectContaining({
+        agent: 'codebuddy',
         model: 'custom-local:deepseek-v4.1-flash',
         modelAgent: 'codebuddy'
       })
@@ -295,7 +370,7 @@ describe('task-workbench deliver confirm — the optional model field', () => {
   it('submits a blank model so the host can clear the persisted default', () => {
     const { onSubmit } = renderConfirm({
       defaultTargetBranch: 'main',
-      modelField: { ...MODEL_FIELD, defaultModel: 'codebuddy-default' }
+      agentField: AGENT_FIELD
     })
 
     fireEvent.change(screen.getByTestId('task-workbench-deliver-model'), {
@@ -314,6 +389,87 @@ describe('task-workbench deliver confirm — the optional model field', () => {
     const value = onSubmit.mock.calls[0][0]
     expect(value).toBeDefined()
     expect('model' in (value ?? {})).toBe(false)
+  })
+})
+
+// Issue #250: the picker lists the executing host's candidates, opens on the
+// launcher's resolution, and swaps the model row per pick.
+describe('task-workbench deliver confirm — the agent picker', () => {
+  const AGENT_FIELD = {
+    agents: ['codebuddy', 'codex', 'aider'] as const,
+    resolvedAgent: 'codebuddy' as const,
+    modelFields: {
+      codebuddy: {
+        options: [
+          { id: 'codebuddy-default', label: 'Default' },
+          { id: 'custom-local:deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' }
+        ],
+        defaultModel: 'codebuddy-default'
+      },
+      codex: {
+        options: [{ id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol' }],
+        defaultModel: 'gpt-5.6-sol'
+      }
+      // `aider` has no catalog model flag, so it has no entry at all.
+    }
+  }
+
+  it('lists the candidates and opens on the resolved agent', () => {
+    renderConfirm({ defaultTargetBranch: 'main', agentField: AGENT_FIELD })
+
+    expect(screen.getByTestId('task-workbench-deliver-agent')).toHaveAttribute(
+      'data-value',
+      'codebuddy'
+    )
+    expect(screen.getByTestId('select-item-codebuddy')).toBeInTheDocument()
+    expect(screen.getByTestId('select-item-codex')).toBeInTheDocument()
+    expect(screen.getByTestId('select-item-aider')).toBeInTheDocument()
+  })
+
+  it('swaps the model candidates and re-prefills the per-agent default on pick', () => {
+    const { onSubmit } = renderConfirm({
+      defaultTargetBranch: 'main',
+      agentField: AGENT_FIELD
+    })
+
+    expect(screen.getByTestId('task-workbench-deliver-model')).toHaveValue('codebuddy-default')
+
+    fireEvent.click(screen.getByTestId('select-item-codex'))
+
+    expect(screen.getByTestId('task-workbench-deliver-agent')).toHaveAttribute(
+      'data-value',
+      'codex'
+    )
+    expect(screen.getByTestId('task-workbench-deliver-model')).toHaveValue('gpt-5.6-sol')
+    const options = screen.getByTestId('task-workbench-deliver-model-options')
+    expect(options).toHaveTextContent('GPT-5.6 Sol')
+    expect(options).not.toHaveTextContent('DeepSeek V4.1 Flash')
+
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ agent: 'codex', model: 'gpt-5.6-sol', modelAgent: 'codex' })
+    )
+  })
+
+  it('hides the model row for a picked agent that takes no model', () => {
+    const { onSubmit } = renderConfirm({
+      defaultTargetBranch: 'main',
+      agentField: AGENT_FIELD
+    })
+
+    fireEvent.click(screen.getByTestId('select-item-aider'))
+
+    expect(screen.queryByTestId('task-workbench-deliver-model')).toBeNull()
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    const value = onSubmit.mock.calls[0][0]
+    expect(value).toMatchObject({ agent: 'aider' })
+    expect('model' in (value ?? {})).toBe(false)
+  })
+
+  it('renders no picker when the host offers no agents', () => {
+    renderConfirm({ defaultTargetBranch: 'main' })
+
+    expect(screen.queryByTestId('task-workbench-deliver-agent')).toBeNull()
   })
 })
 

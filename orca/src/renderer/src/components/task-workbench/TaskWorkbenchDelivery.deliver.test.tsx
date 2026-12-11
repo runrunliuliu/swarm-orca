@@ -32,9 +32,13 @@ import type {
 const launchModule = vi.hoisted(() => ({
   launchTaskWorkbenchDeliver: vi.fn(),
   revealTaskWorkbenchDeliverTab: vi.fn(),
-  // Issue #244: the confirm's optional model row is described through this
-  // re-export; these cases cover the entries, so the field stays absent.
-  describeTaskWorkbenchDeliverModel: vi.fn(() => null),
+  // Issues #244/#250: the confirm's agent picker and model rows are described
+  // through these re-exports; these cases cover the entries, so the field
+  // stays absent.
+  describeTaskWorkbenchDeliverAgentField: vi.fn(() => null),
+  enrichTaskWorkbenchDeliverAgentField: vi.fn((_worktreeId: string, field: unknown) =>
+    Promise.resolve(field)
+  ),
   // The shared no-agent pair (F6) is a value import; the mock factory must
   // provide it. Pinned as the literal from SHARED-CONTEXT, like NO_AGENT_COPY.
   TASK_WORKBENCH_DELIVER_NO_AGENT_NOTICE: {
@@ -125,7 +129,8 @@ function renderRow(view: TaskWorkbenchView = makeView()): void {
 beforeEach(() => {
   launchModule.launchTaskWorkbenchDeliver.mockReset()
   launchModule.revealTaskWorkbenchDeliverTab.mockReset()
-  launchModule.describeTaskWorkbenchDeliverModel.mockReset().mockReturnValue(null)
+  launchModule.describeTaskWorkbenchDeliverAgentField.mockReset().mockReturnValue(null)
+  launchModule.enrichTaskWorkbenchDeliverAgentField.mockClear()
   toastModule.error.mockReset()
 })
 
@@ -287,6 +292,25 @@ describe('task-workbench deliver entry — the confirmation', () => {
     // The failure is visible, in the existing terminal copy — no new key.
     expect(toastModule.error).toHaveBeenCalledTimes(1)
     expect(toastModule.error).toHaveBeenCalledWith(NO_AGENT_COPY)
+  })
+
+  it('re-arms the form when the picked agent went stale (issue #250)', () => {
+    launchModule.launchTaskWorkbenchDeliver.mockReturnValue({
+      ok: false,
+      reason: 'agent-unavailable'
+    })
+    renderRow(makeView({ targetBranchDefault: 'main' }))
+
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-action'))
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+
+    // The panel stays open and the submit is live again so the reader can
+    // pick another agent; the notice is the new frozen sentence's fallback.
+    expect(screen.getByTestId('task-workbench-deliver-confirm')).toBeInTheDocument()
+    expect(screen.getByTestId('task-workbench-deliver-submit')).toBeEnabled()
+    expect(toastModule.error).toHaveBeenCalledWith(
+      'The selected agent is no longer available on this host; choose another.'
+    )
   })
 
   it('reveals the existing session when the launcher reports one', () => {

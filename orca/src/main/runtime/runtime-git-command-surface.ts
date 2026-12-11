@@ -25,6 +25,7 @@ type RuntimeGitCommandName =
   | 'commitRuntimeGit'
   | 'generateRuntimeCommitMessage'
   | 'discoverRuntimeCommitMessageModels'
+  | 'readRuntimeAgentCustomModels'
   | 'cancelRuntimeGenerateCommitMessage'
   | 'generateRuntimePullRequestFields'
   | 'cancelRuntimeGeneratePullRequestFields'
@@ -68,6 +69,7 @@ export function installRuntimeGitCommandSurface(
     commitRuntimeGit: commands.commitRuntimeGit.bind(commands),
     generateRuntimeCommitMessage: commands.generateRuntimeCommitMessage.bind(commands),
     discoverRuntimeCommitMessageModels: commands.discoverRuntimeCommitMessageModels.bind(commands),
+    readRuntimeAgentCustomModels: commands.readRuntimeAgentCustomModels.bind(commands),
     cancelRuntimeGenerateCommitMessage: commands.cancelRuntimeGenerateCommitMessage.bind(commands),
     generateRuntimePullRequestFields: commands.generateRuntimePullRequestFields.bind(commands),
     cancelRuntimeGeneratePullRequestFields:

@@ -1,4 +1,5 @@
 import { getCommitMessageAgentSpec, type CommitMessageAgentSpec } from './commit-message-agent-spec'
+import { DEVIN_MODEL_LIST_ARGS, parseDevinModelList } from './devin-model-list-probe'
 import { GROK_MODEL_LIST_ARGS, parseGrokModelList } from './grok-model-list-probe'
 import { OMP_MODEL_LIST_ARGS, parseOmpModelList } from './omp-model-list-probe'
 import type { TuiAgent } from './tui-agent'
@@ -23,6 +24,21 @@ const MODEL_DISCOVERY_ONLY_SPECS: Partial<Record<TuiAgent, AgentModelProbeSpec>>
     // second model list here that can drift from it.
     models: [],
     defaultModelId: 'grok-4.6'
+  },
+  devin: {
+    id: 'devin',
+    label: 'Devin',
+    binary: 'devin',
+    modelSource: 'dynamic',
+    modelDiscovery: {
+      binary: 'devin',
+      args: DEVIN_MODEL_LIST_ARGS,
+      parse: parseDevinModelList
+    },
+    // Why: the account catalog is per-host and per-login, so there is no seed
+    // and no default to name; the family's own default applies with no flag.
+    models: [],
+    defaultModelId: ''
   },
   omp: {
     id: 'omp',

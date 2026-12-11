@@ -17,8 +17,9 @@ import { dashboardRowBucketProjection } from '@/components/dashboard/dashboard-r
 import type { DashboardAgentRow } from '@/components/dashboard/useDashboardData'
 import type { TaskWorkbenchDeliverConfirmValue } from '@/components/task-workbench/task-workbench-deliver-confirm'
 import {
-  describeTaskWorkbenchDeliverModel,
-  type TaskWorkbenchDeliverModelField
+  describeTaskWorkbenchDeliverAgentField,
+  enrichTaskWorkbenchDeliverAgentField,
+  type TaskWorkbenchDeliverAgentField
 } from '@/lib/task-workbench/task-workbench-deliver-model-field'
 import {
   projectTaskWorkbenchDeliver,
@@ -226,9 +227,12 @@ export function useWorktreeContextMenuDeliver(
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [confirmStyle, setConfirmStyle] = useState<CSSProperties | undefined>(undefined)
-  // The optional model row (issue #244), described at open from the same light
-  // module the launcher resolves through — no launch graph on the row path.
-  const [modelField, setModelField] = useState<TaskWorkbenchDeliverModelField | null>(null)
+  // The agent picker and its per-agent model rows (issues #244, #250), read
+  // from the same light module the launcher resolves through — no launch
+  // graph on the row path. The token discards a stale host-config read after
+  // the panel closed or reopened.
+  const [agentField, setAgentField] = useState<TaskWorkbenchDeliverAgentField | null>(null)
+  const agentFieldTokenRef = useRef(0)
   const active = menuOpen || confirmOpen
   const agentRows = useWorktreeAgentRows(worktree.id, active)
   // The same dashboard context the cards read, gated on `active` so a closed row
@@ -311,10 +315,20 @@ export function useWorktreeContextMenuDeliver(
   const openConfirm = useCallback(() => {
     setConfirmStyle(deliverConfirmPlacement(scopeRef.current, menuPoint))
     setSubmitting(false)
-    setModelField(describeTaskWorkbenchDeliverModel(worktree.id))
+    const token = ++agentFieldTokenRef.current
+    const field = describeTaskWorkbenchDeliverAgentField(worktree.id)
+    setAgentField(field)
+    if (field !== null) {
+      void enrichTaskWorkbenchDeliverAgentField(worktree.id, field).then((enriched) => {
+        if (agentFieldTokenRef.current === token) {
+          setAgentField(enriched)
+        }
+      })
+    }
     setConfirmOpen(true)
   }, [menuPoint, scopeRef, worktree.id])
   const handleDeliverCancel = useCallback(() => {
+    agentFieldTokenRef.current += 1
     setConfirmOpen(false)
     setSubmitting(false)
   }, [])
@@ -407,12 +421,30 @@ export function useWorktreeContextMenuDeliver(
             // named.
             closeIssue: value.closeIssue,
             archiveAfter: value.archiveAfter,
+            ...(value.agent === undefined ? {} : { agent: value.agent }),
             ...(value.model === undefined ? {} : { model: value.model }),
             ...(value.modelAgent === undefined ? {} : { modelAgent: value.modelAgent }),
             source: 'sidebar'
           })
           if (result.ok) {
             handleDeliverCancel()
+            return
+          }
+          if (result.reason === 'agent-unavailable') {
+            // Issue #250: the pick went stale while the panel was open.
+            // Re-read the candidates and re-arm the form so the reader can
+            // choose another agent instead of resubmitting the same pick.
+            setSubmitting(false)
+            // Drop an in-flight open-time enrich so it cannot restore the list
+            // that still offers the unavailable agent.
+            agentFieldTokenRef.current += 1
+            setAgentField(describeTaskWorkbenchDeliverAgentField(worktree.id))
+            toast.error(
+              translate(
+                'auto.components.TaskWorkbenchDeliver.agentUnavailable',
+                'The selected agent is no longer available on this host; choose another.'
+              )
+            )
             return
           }
           if (result.reason === 'no-agent') {
@@ -441,7 +473,7 @@ export function useWorktreeContextMenuDeliver(
     deliverConfirmOpen: confirmOpen,
     deliverConfirmStyle: confirmStyle,
     deliverDefaultTargetBranch: defaultTargetBranch,
-    deliverModelField: modelField,
+    deliverAgentField: agentField,
     deliverProjection: projection,
     deliverSubmitting: submitting,
     handleDeliver,

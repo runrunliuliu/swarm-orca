@@ -1,4 +1,5 @@
 import type { ZCodeInteractiveCapability } from '../../shared/zcode-missing-tui'
+import type { AgentCustomModelsRead } from '../../shared/agent-custom-models-config'
 import type { ProjectExecutionRuntimeResolution } from '../../shared/project-execution-runtime'
 import type {
   PathSource,
@@ -58,4 +59,12 @@ export type PreflightApi = {
     gitBashAvailable: boolean
     hostPlatform: NodeJS.Platform | null
   }>
+  /** Custom models the agent's own config declares on the executing host
+   *  (issue #250). `connectionId` reads the SSH host, `wslDistro` the WSL home,
+   *  neither this machine. Only id + display name cross the bridge. */
+  readAgentModelConfig: (args: {
+    agent: string
+    connectionId?: string | null
+    wslDistro?: string | null
+  }) => Promise<AgentCustomModelsRead>
 }

@@ -9,7 +9,8 @@ import {
 import {
   PreflightCheck,
   PreflightDetectRemoteAgents,
-  PreflightDetectRemoteWindowsTerminalCapabilities
+  PreflightDetectRemoteWindowsTerminalCapabilities,
+  PreflightReadAgentModelConfig
 } from '../../../../shared/rpc-contract/preflight-params'
 
 export const PREFLIGHT_METHODS = [
@@ -37,5 +38,14 @@ export const PREFLIGHT_METHODS = [
     name: 'preflight.refreshAgents',
     params: null,
     handler: async () => refreshShellPathAndDetectAgents()
+  }),
+  defineMethod({
+    // Why (issue #250): a paired client's delivery dialog reads the executing
+    // host's own agent model config; the worktree selector resolves which of
+    // this host's routes (local, WSL, nested SSH) owns it.
+    name: 'preflight.readAgentModelConfig',
+    params: PreflightReadAgentModelConfig,
+    handler: async (params, { runtime }) =>
+      runtime.readRuntimeAgentCustomModels(params.worktree, params.agent)
   })
 ]

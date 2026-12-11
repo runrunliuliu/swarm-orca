@@ -16,7 +16,10 @@ import {
   TASK_WORKBENCH_DELIVER_SESSION_LABEL,
   isTaskWorkbenchDeliverSessionName
 } from '@/components/task-workbench/task-workbench-deliver-session'
-import { resolveTaskWorkbenchDeliverAgent } from './task-workbench-deliver-model-field'
+import {
+  describeTaskWorkbenchDeliverAgents,
+  resolveTaskWorkbenchDeliverAgent
+} from './task-workbench-deliver-model-field'
 import {
   buildTaskWorkbenchDeliverInstruction,
   type TaskWorkbenchDeliverInput,
@@ -35,7 +38,10 @@ export {
 // module (task-workbench-import-boundary.test.ts) while the sidebar reads the
 // same description from the light module directly.
 export {
+  describeTaskWorkbenchDeliverAgentField,
   describeTaskWorkbenchDeliverModel,
+  enrichTaskWorkbenchDeliverAgentField,
+  type TaskWorkbenchDeliverAgentField,
   type TaskWorkbenchDeliverModelField
 } from './task-workbench-deliver-model-field'
 
@@ -69,7 +75,13 @@ export type TaskWorkbenchDeliverLaunchResult =
        */
       settlement: Promise<TaskWorkbenchDeliverSettlement>
     }
-  | { ok: false; reason: 'no-agent' | 'already-delivering' }
+  | {
+      ok: false
+      /** `agent-unavailable` (issue #250): the confirmation's pick is no
+       *  longer detected-and-enabled on the executing host, so the host must
+       *  ask the reader to choose again rather than launch a different agent. */
+      reason: 'no-agent' | 'already-delivering' | 'agent-unavailable'
+    }
 
 /**
  * What one delivery launch can say about its own instruction.
@@ -188,9 +200,23 @@ export function launchTaskWorkbenchDeliver(
     return { ok: false, reason: 'already-delivering' }
   }
   const state = useAppStore.getState()
-  const agent = resolveTaskWorkbenchDeliverAgent(input.worktreeId)
-  if (!agent) {
-    return { ok: false, reason: 'no-agent' }
+  // Issue #250: an explicit pick from the confirmation must still be a
+  // detected-and-enabled agent on the executing host — detections and the
+  // disabled list can change while the popover is open. Anything else is
+  // refused so the host can offer re-selection instead of launching a
+  // different agent than the reader chose.
+  let agent: TuiAgent | null
+  if (input.agent !== undefined) {
+    const { agents } = describeTaskWorkbenchDeliverAgents(input.worktreeId)
+    agent = agents.includes(input.agent) ? input.agent : null
+    if (!agent) {
+      return { ok: false, reason: 'agent-unavailable' }
+    }
+  } else {
+    agent = resolveTaskWorkbenchDeliverAgent(input.worktreeId)
+    if (!agent) {
+      return { ok: false, reason: 'no-agent' }
+    }
   }
   // Why activate first: same reason as the repo-checkout entry — the new tab is
   // created in this worktree's tab list, which may not be the active workspace.
