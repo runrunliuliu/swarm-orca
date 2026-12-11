@@ -49,6 +49,51 @@ export function parseDevinModelFamilies(stdout: string): DevinModelFamily[] {
   return result
 }
 
+/** `model_uid` → family id for every variant the catalog lists. A uid claimed
+ *  by two different families is dropped entirely: routing attribution must
+ *  never guess, and an ambiguous variant stays unattributed. */
+export function parseDevinModelVariantIndex(stdout: string): ReadonlyMap<string, string> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stdout)
+  } catch {
+    return new Map()
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed.families)) {
+    return new Map()
+  }
+  const byVariant = new Map<string, string>()
+  const conflicts = new Set<string>()
+  for (const family of parsed.families) {
+    if (!isRecord(family)) {
+      continue
+    }
+    const slug = typeof family.slug === 'string' ? family.slug.trim() : ''
+    const uid = typeof family.family_uid === 'string' ? family.family_uid.trim() : ''
+    const familyId = slug !== '' ? slug : uid
+    if (familyId === '' || !Array.isArray(family.variants)) {
+      continue
+    }
+    for (const variant of family.variants) {
+      if (!isRecord(variant)) {
+        continue
+      }
+      const modelUid = typeof variant.model_uid === 'string' ? variant.model_uid.trim() : ''
+      if (modelUid === '' || conflicts.has(modelUid)) {
+        continue
+      }
+      const existing = byVariant.get(modelUid)
+      if (existing === undefined) {
+        byVariant.set(modelUid, familyId)
+      } else if (existing !== familyId) {
+        byVariant.delete(modelUid)
+        conflicts.add(modelUid)
+      }
+    }
+  }
+  return byVariant
+}
+
 export function parseDevinModelList(stdout: string): CommitMessageModel[] {
   return parseDevinModelFamilies(stdout).map((model) => ({
     id: model.id,

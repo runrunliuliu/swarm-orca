@@ -220,18 +220,15 @@ async function startOrcadRuntime(
   const { AgentQuotaRoutingService, installAgentQuotaRoutingService } = await import(
     '../quota-routing/service'
   )
+  const { DevinAgentModelResolver, collectActiveAgentTerminals } = await import(
+    '../quota-routing/agent-model-resolver'
+  )
+  const agentModelResolver = new DevinAgentModelResolver()
   installAgentQuotaRoutingService(
     new AgentQuotaRoutingService({
       userDataDir: runtimeUserDataPath,
-      getActiveAgentTerminals: () => {
-        const active: { agent: string; profile?: string | null }[] = []
-        for (const row of agentHookServer.getStatusSnapshot()) {
-          if (row.agentType && (row.state === 'working' || row.state === 'blocked')) {
-            active.push({ agent: row.agentType, profile: row.model ?? null })
-          }
-        }
-        return active
-      }
+      agentModelResolver,
+      getActiveAgentTerminals: () => collectActiveAgentTerminals(agentHookServer.getStatusSnapshot())
     })
   )
 

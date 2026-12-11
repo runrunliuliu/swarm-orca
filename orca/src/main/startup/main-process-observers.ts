@@ -26,6 +26,10 @@ import {
   AgentQuotaRoutingService,
   installAgentQuotaRoutingService
 } from '../quota-routing/service'
+import {
+  collectActiveAgentTerminals,
+  DevinAgentModelResolver
+} from '../quota-routing/agent-model-resolver'
 import { installRepoMaintenanceIdleGate } from '../repo-maintenance-idle-gate'
 import {
   createTaskRecordsUsageSource,
@@ -169,9 +173,11 @@ export function initializeMainProcessObservers(): void {
   const devinUsage = installDevinUsageStore(store)
   initCodebuddyUsagePath(app.getPath('userData'))
   const codebuddyUsage = installCodebuddyUsageStore(store)
+  const agentModelResolver = new DevinAgentModelResolver()
   installAgentQuotaRoutingService(
     new AgentQuotaRoutingService({
       userDataDir: app.getPath('userData'),
+      agentModelResolver,
       getRateLimitState: () => state.rateLimits?.getState() ?? null,
       getProviderRuntime: (provider) => state.rateLimits?.getProviderRuntime(provider) ?? null,
       getPiUsageReader: () => piUsage,
@@ -199,15 +205,8 @@ export function initializeMainProcessObservers(): void {
         },
         getCachedDailyAggregates: () => codebuddyUsage.getCachedDailyAggregates()
       }),
-      getActiveAgentTerminals: () => {
-        const active: { agent: string; profile?: string | null }[] = []
-        for (const row of agentHookServer.getStatusSnapshot()) {
-          if (row.agentType && (row.state === 'working' || row.state === 'blocked')) {
-            active.push({ agent: row.agentType, profile: row.model ?? null })
-          }
-        }
-        return active
-      }
+      getActiveAgentTerminals: () =>
+        collectActiveAgentTerminals(agentHookServer.getStatusSnapshot())
     })
   )
   // Task records settle a worktree's usage before its row is deleted (issue

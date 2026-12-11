@@ -7,6 +7,7 @@ import type {
   RoutingDecisionSnapshot
 } from '../../shared/agent-quota-routing-types'
 import { parseDevinUsageOutput } from './devin-usage-banner-parser'
+import type { AgentModelResolver } from './agent-model-resolver'
 import { ObservedWindowCache, type ObservedWindowUpdate } from './observed-window-cache'
 import {
   PoolStateAggregator,
@@ -17,20 +18,25 @@ import {
   resolveAgentQuotaRoutingConfigPath
 } from './routing-config'
 
-export type AgentQuotaRoutingServiceDeps = PoolStateAggregatorDeps & {
+export type AgentQuotaRoutingServiceDeps = Omit<PoolStateAggregatorDeps, 'agentModelResolver'> & {
   userDataDir: string
+  agentModelResolver?: AgentModelResolver
 }
 
 export class AgentQuotaRoutingService {
   private readonly aggregator: PoolStateAggregator
   private readonly windowCache: ObservedWindowCache
   private readonly userDataDir: string
+  private readonly getActiveAgentTerminals: PoolStateAggregatorDeps['getActiveAgentTerminals']
+  private readonly modelResolver: AgentModelResolver | undefined
   private cachedConfig: AgentQuotaRoutingConfig | null = null
   private configError: string | null = null
   private configLoaded = false
 
   constructor(deps: AgentQuotaRoutingServiceDeps) {
     this.userDataDir = deps.userDataDir
+    this.getActiveAgentTerminals = deps.getActiveAgentTerminals
+    this.modelResolver = deps.agentModelResolver
     this.windowCache = new ObservedWindowCache(deps.userDataDir)
     this.aggregator = new PoolStateAggregator({
       ...deps,
@@ -70,7 +76,24 @@ export class AgentQuotaRoutingService {
     this.configError = result.error
   }
 
-  recommend(options: QuotaRoutingRecommendOptions = {}, now = Date.now()): RoutingDecisionSnapshot {
+  /** Cold-cache correctness: a status/recommend read awaits one bounded,
+   *  merged refresh of the Devin model caches before snapshots are collected,
+   *  so the first page open already sees nonzero in-flight counts. */
+  private async prepareActiveTerminals(): Promise<void> {
+    if (!this.modelResolver || !this.getActiveAgentTerminals) {
+      return
+    }
+    const terminals = this.getActiveAgentTerminals()
+    if (terminals.length === 0) {
+      return
+    }
+    await this.modelResolver.prepare(terminals, this.cachedConfig?.candidates ?? [])
+  }
+
+  async recommend(
+    options: QuotaRoutingRecommendOptions = {},
+    now = Date.now()
+  ): Promise<RoutingDecisionSnapshot> {
     const config = this.cachedConfig
     if (!config) {
       return rankCandidates({
@@ -86,6 +109,7 @@ export class AgentQuotaRoutingService {
       })
     }
 
+    await this.prepareActiveTerminals()
     const snapshots = this.aggregator.collectSnapshots(config.pools, config.candidates, now)
     return rankCandidates({
       pools: config.pools,
@@ -100,7 +124,7 @@ export class AgentQuotaRoutingService {
     })
   }
 
-  getStatus(now = Date.now()): QuotaRoutingStatus {
+  async getStatus(now = Date.now()): Promise<QuotaRoutingStatus> {
     const config = this.cachedConfig
     if (!config) {
       return {
@@ -113,6 +137,7 @@ export class AgentQuotaRoutingService {
       }
     }
 
+    await this.prepareActiveTerminals()
     const snapshots = this.aggregator.collectSnapshots(config.pools, config.candidates, now)
     return {
       configPath: this.getConfigPath(),
