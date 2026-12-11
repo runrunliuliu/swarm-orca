@@ -3,6 +3,7 @@ import {
   hasUnfilteredOrchestrationWaiter,
   orchestrationPointerExcludedTypes,
   selectOrchestrationPointerBatch,
+  unreadCoveredByOutstandingDelivery,
   type OrchestrationMessageWaiter
 } from './mailbox-pointer-eligibility'
 import type { OrchestrationMailboxLeaf } from './mailbox-owner'
@@ -65,15 +66,6 @@ export class OrchestrationMailboxPointerDelivery<TWaiter extends OrchestrationMe
     if (!this.deps.getTerminalHandleForLeafKey(this.leafKey(leaf))) {
       return
     }
-    // An outstanding Delivery pins a fixed message set: mail checked but not yet acknowledged
-    // must not be re-nudged, but mail that arrived AFTER the delivery was opened is invisible
-    // to `check` until the batch is acked — suppressing its nudge deadlocks the mailbox. The
-    // covered-set filter below runs once the pointer batch is known, so only genuinely new
-    // work re-arms delivery.
-    const outstandingDelivery = db.getOutstandingMailboxDelivery?.(mailboxHandle)
-    const coveredMessageIds = outstandingDelivery
-      ? new Set(JSON.parse(outstandingDelivery.message_ids) as string[])
-      : undefined
     const waiters = this.deps.getMessageWaiters(mailboxHandle)
     if (hasUnfilteredOrchestrationWaiter(waiters)) {
       return
@@ -139,7 +131,9 @@ export class OrchestrationMailboxPointerDelivery<TWaiter extends OrchestrationMe
     if (unread.length === 0 || !leaf.writable || !leaf.ptyId) {
       return
     }
-    if (coveredMessageIds && unread.every((message) => coveredMessageIds.has(message.id))) {
+    // An outstanding Delivery already shows its batch to `check`; only mail that arrived after it
+    // opened is invisible there, so only that re-arms the pointer (#237).
+    if (unreadCoveredByOutstandingDelivery(db, mailboxHandle, unread)) {
       return
     }
     const newestSequence = unread.at(-1)?.sequence

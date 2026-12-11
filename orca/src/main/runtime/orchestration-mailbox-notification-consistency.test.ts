@@ -832,7 +832,7 @@ describe('orchestration notification mailbox consistency', () => {
     db.close()
   })
 
-  it('does not point newer Run mail behind an outstanding Delivery', async () => {
+  it('points Run mail that arrived after an unacked Delivery, without re-pointing the batch', async () => {
     vi.useFakeTimers()
     const db = createDatabase('orca-mailbox-outstanding-')
     const harness = createRuntime(db)
@@ -854,7 +854,9 @@ describe('orchestration notification mailbox consistency', () => {
     await driveToLiveIdle(harness.runtime)
     const replayed = await checkBoundMailbox(harness.runtime)
 
-    expect(pointerCount(harness.write)).toBe(0)
+    // #237: the Delivery hides the newer row from `check` until it is acked, so it gets its own
+    // pointer; the covered first row is not pointed again.
+    expect(pointerCount(harness.write)).toBe(1)
     expect(replayed.messages).toEqual([expect.objectContaining({ id: firstMessage.id })])
     expect(replayed.deliveryId).toBe(firstDelivery.deliveryId)
 

@@ -280,10 +280,11 @@ describe('structured mailbox pointer delivery', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
-  it('re-nudges an unacked mailbox when mail arrived after its Delivery opened', async () => {
+  it('nudges only mail that arrived after its Delivery opened, never the covered batch', async () => {
     // The deadlock the covered-set gate exists for: the open Delivery hides the new row from
-    // `check`, so suppressing this nudge would strand it forever.
-    const { delivery, send } = harness({
+    // `check`, so suppressing this nudge would strand it forever. The covered row stays out of
+    // the pointer batch — the consumer already has it from the Delivery.
+    const { delivery, send, markAsDelivered } = harness({
       journal: idleJournal(),
       outstandingOwnDelivery: true,
       unread: [
@@ -294,6 +295,7 @@ describe('structured mailbox pointer delivery', () => {
     delivery.deliverForHandle('dispatch:d1')
     await flush()
     expect(send).toHaveBeenCalledTimes(1)
+    expect(markAsDelivered).toHaveBeenCalledWith(['m1', 'm2'])
   })
 
   it('retries a rejected nudge on the next journal edge, under the same id', async () => {

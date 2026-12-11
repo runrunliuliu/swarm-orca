@@ -88,7 +88,9 @@ describe('Dispatch mailbox Delivery', () => {
     const restarted = createRuntime(restartedDb)
     await driveToLiveIdle(restarted.runtime)
     await vi.advanceTimersByTimeAsync(2_500)
-    expect(pointerCount(restarted.write)).toBe(0)
+    // #237: the unacked Delivery hides the concurrent follow-up from `check`, so it is pointed
+    // rather than parked behind a batch the worker never saw.
+    expect(pointerCount(restarted.write)).toBe(1)
 
     const replayed = await checkBoundMailbox(restarted.runtime)
     expect(replayed).toMatchObject({
