@@ -3,6 +3,7 @@ import type { PtyModelRestoreReason } from '../../../../shared/pty-model-restore
 import { mainDeliveryBreadcrumbs } from './debug'
 import { recordPtyRendererDeliveryPressure } from './accounting'
 import type { PtyDataPayload, PtyIpcSession } from '../session'
+import { getInstalledAgentQuotaRoutingService } from '../../../quota-routing/service'
 
 export function makePtyDataPayload(
   id: string,
@@ -83,6 +84,9 @@ export function sendPtyDataToRenderer(
   }
   session.rendererInFlightTotalChars += charCount
   recordPtyRendererDeliveryPressure(session, id)
+  if (payload.data.includes('resets in')) {
+    getInstalledAgentQuotaRoutingService()?.ingestTerminalOutput(payload.data)
+  }
   try {
     session.mainWindow.webContents.send('pty:data', payload)
   } catch (error) {

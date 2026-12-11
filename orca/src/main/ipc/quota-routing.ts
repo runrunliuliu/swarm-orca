@@ -1,6 +1,7 @@
 import { ipcMain } from 'electron'
 import { rankCandidates } from '../../shared/agent-quota-ranker'
 import type {
+  PoolWindowObservation,
   QuotaRoutingRecommendOptions,
   QuotaRoutingStatus,
   RoutingDecisionSnapshot
@@ -72,4 +73,19 @@ export function registerQuotaRoutingHandlers(): void {
   ipcMain.handle('quotaRouting:reserveLaunch', (_event, poolId: string): void => {
     getInstalledAgentQuotaRoutingService()?.reserveLaunch(poolId)
   })
+
+  ipcMain.handle(
+    'quotaRouting:setObservedWindow',
+    (
+      _event,
+      poolId: string,
+      update: {
+        primaryWindow?: PoolWindowObservation | null
+        secondaryWindow?: PoolWindowObservation | null
+      }
+    ): boolean => {
+      const service = getInstalledAgentQuotaRoutingService()
+      return service ? service.recordObservedWindow(poolId, update) : false
+    }
+  )
 }

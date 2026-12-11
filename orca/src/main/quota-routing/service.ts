@@ -6,6 +6,8 @@ import type {
   QuotaRoutingStatus,
   RoutingDecisionSnapshot
 } from '../../shared/agent-quota-routing-types'
+import { parseDevinUsageOutput } from './devin-usage-banner-parser'
+import { ObservedWindowCache, type ObservedWindowUpdate } from './observed-window-cache'
 import {
   PoolStateAggregator,
   type PoolStateAggregatorDeps
@@ -21,6 +23,7 @@ export type AgentQuotaRoutingServiceDeps = PoolStateAggregatorDeps & {
 
 export class AgentQuotaRoutingService {
   private readonly aggregator: PoolStateAggregator
+  private readonly windowCache: ObservedWindowCache
   private readonly userDataDir: string
   private cachedConfig: AgentQuotaRoutingConfig | null = null
   private configError: string | null = null
@@ -28,7 +31,13 @@ export class AgentQuotaRoutingService {
 
   constructor(deps: AgentQuotaRoutingServiceDeps) {
     this.userDataDir = deps.userDataDir
-    this.aggregator = new PoolStateAggregator(deps)
+    this.windowCache = new ObservedWindowCache(deps.userDataDir)
+    this.aggregator = new PoolStateAggregator({
+      ...deps,
+      getObservedWindow:
+        deps.getObservedWindow ??
+        ((poolId, now) => this.windowCache.getActiveRecord(poolId, now))
+    })
     this.reloadConfig()
   }
 
@@ -142,6 +151,39 @@ export class AgentQuotaRoutingService {
 
   clearPoolErrors(poolId: string): void {
     this.aggregator.clearErrors(poolId)
+  }
+
+  recordObservedWindow(poolId: string, update: ObservedWindowUpdate, now = Date.now()): boolean {
+    const pool = this.cachedConfig?.pools.find((entry) => entry.poolId === poolId)
+    if (!pool) {
+      return false
+    }
+    this.windowCache.record(poolId, update, now)
+    return true
+  }
+
+  /** Passively captures Devin quota banners/usage panels from existing PTY output (zero polling). */
+  ingestTerminalOutput(chunk: string, now = Date.now()): boolean {
+    if (!this.cachedConfig || !chunk.includes('resets in')) {
+      return false
+    }
+    const parsed = parseDevinUsageOutput(chunk, now)
+    if (!parsed) {
+      return false
+    }
+    const devinPoolIds = new Set(
+      this.cachedConfig.candidates
+        .filter((candidate) => candidate.enabled && candidate.agent === 'devin')
+        .map((candidate) => candidate.poolId)
+    )
+    let recorded = false
+    for (const pool of this.cachedConfig.pools) {
+      if (pool.kind === 'window' && devinPoolIds.has(pool.poolId)) {
+        this.windowCache.record(pool.poolId, parsed, now)
+        recorded = true
+      }
+    }
+    return recorded
   }
 }
 

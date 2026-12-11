@@ -1,5 +1,6 @@
 import { ipcRenderer } from 'electron'
 import type {
+  PoolWindowObservation,
   QuotaRoutingRecommendOptions,
   QuotaRoutingStatus,
   RoutingDecisionSnapshot
@@ -16,5 +17,12 @@ export const quotaRoutingApi = {
   clearPoolCooldown: (poolId: string): Promise<boolean> =>
     ipcRenderer.invoke('quotaRouting:clearPoolCooldown', poolId),
   reserveLaunch: (poolId: string): Promise<void> =>
-    ipcRenderer.invoke('quotaRouting:reserveLaunch', poolId)
+    ipcRenderer.invoke('quotaRouting:reserveLaunch', poolId),
+  setObservedWindow: (
+    poolId: string,
+    update: {
+      primaryWindow?: PoolWindowObservation | null
+      secondaryWindow?: PoolWindowObservation | null
+    }
+  ): Promise<boolean> => ipcRenderer.invoke('quotaRouting:setObservedWindow', poolId, update)
 } satisfies PreloadApi['quotaRouting']

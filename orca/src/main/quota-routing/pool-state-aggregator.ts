@@ -9,6 +9,10 @@ import type {
 import type { ProviderRateLimits, RateLimitState, RateLimitWindow } from '../../shared/rate-limit-types'
 import { STALE_THRESHOLD_MS } from '../rate-limits/service/service-types'
 import {
+  DEFAULT_OBSERVED_WINDOW_STALE_MS,
+  type ObservedPoolWindowRecord
+} from './observed-window-cache'
+import {
   readPiSoftBudgetUsage,
   readTokenSoftBudgetUsage,
   type PiUsageCacheReader,
@@ -28,6 +32,7 @@ export type PoolStateAggregatorDeps = {
   getPiUsageReader?: () => PiUsageCacheReader | null
   getDevinUsageReader?: () => TokenUsageCacheReader | null
   getCodebuddyUsageReader?: () => TokenUsageCacheReader | null
+  getObservedWindow?: (poolId: string, now: number) => ObservedPoolWindowRecord | null
   getActiveAgentTerminals?: () => readonly ActiveAgentTerminal[]
   reservationTtlMs?: number
   staleThresholdMs?: number
@@ -292,6 +297,17 @@ export class PoolStateAggregator {
           source = 'unknown'
           primaryWindow = null
           secondaryWindow = null
+        }
+      }
+
+      if (source !== 'live_quota' && pool.kind === 'window') {
+        const observed = this.deps.getObservedWindow?.(pool.poolId, now) ?? null
+        if (observed && (observed.primaryWindow || observed.secondaryWindow)) {
+          source = 'live_quota'
+          observedAt = observed.observedAt
+          primaryWindow = observed.primaryWindow
+          secondaryWindow = observed.secondaryWindow
+          isStale = now - observed.observedAt > DEFAULT_OBSERVED_WINDOW_STALE_MS
         }
       }
 
