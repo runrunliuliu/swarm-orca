@@ -60,6 +60,9 @@ type RetiredGlobalSettings = {
   terminalScrollbackBytes?: unknown
   enableGitHubAttribution?: unknown
   showAgentsSidebar?: unknown
+  // Retired by `deliveryModels`; updates still translate it in settings-update
+  // before this strip runs on the sanitized copy.
+  deliveryCodeBuddyModel?: unknown
 }
 
 export function stripRetiredGlobalSettings(
@@ -69,11 +72,13 @@ export function stripRetiredGlobalSettings(
     terminalScrollbackBytes: _legacyScrollbackBytes,
     enableGitHubAttribution: _legacyGitHubAttribution,
     showAgentsSidebar: _legacyShowAgentsSidebar,
+    deliveryCodeBuddyModel: _legacyDeliveryCodeBuddyModel,
     ...rest
   } = (settings ?? {}) as Partial<GlobalSettings> & RetiredGlobalSettings
   void _legacyScrollbackBytes
   void _legacyGitHubAttribution
   void _legacyShowAgentsSidebar
+  void _legacyDeliveryCodeBuddyModel
   return rest
 }
 

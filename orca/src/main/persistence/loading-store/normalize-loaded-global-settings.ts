@@ -7,6 +7,10 @@ import { normalizeAppIconId } from '../../../shared/app-icon'
 import { normalizeTerminalCustomThemes } from '../../../shared/terminal-custom-themes'
 import { projectSourceControlAiToLegacyCommitMessageAi } from '../../../shared/source-control-ai'
 import { normalizeUiLanguage } from '../../../shared/ui-language'
+import {
+  mergeLegacyDeliveryAgentModels,
+  readLegacyDeliveryCodeBuddyModel
+} from '../../../shared/delivery-agent-models'
 import { normalizeNativeChatShellEnvironmentVariables } from '../../../shared/native-chat-shell-environment'
 import { stripRetiredGlobalSettings } from '../applying-settings/terminal-settings-migrations'
 import { readLegacySidekickFlag } from '../applying-settings/onboarding-normalization'
@@ -129,6 +133,12 @@ export function normalizeLoadedGlobalSettings(
       parsed.settings?.terminalShortcutPolicy
     ),
     disabledTuiAgents: migratedDisabledTuiAgents,
+    // Why: the retired CodeBuddy-only scalar becomes the codebuddy entry of the
+    // per-agent record; an explicit per-agent value always wins.
+    deliveryModels: mergeLegacyDeliveryAgentModels(
+      parsed.settings?.deliveryModels,
+      readLegacyDeliveryCodeBuddyModel(parsed.settings)
+    ),
     ...migratedAgentYoloDefaults,
     claudeAgentTeamsDefaultDisabledMigrated: true,
     openInApplications: normalizeOpenInApplications(parsed.settings?.openInApplications, {

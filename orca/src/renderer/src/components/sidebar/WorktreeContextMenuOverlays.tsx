@@ -49,6 +49,7 @@ export function WorktreeContextMenuOverlays({ model }: { model: WorktreeContextM
             ? { defaultTargetBranch: model.deliverDefaultTargetBranch }
             : {})}
           attention={model.deliverProjection.attention}
+          {...(model.deliverModelField === null ? {} : { modelField: model.deliverModelField })}
           submitting={model.deliverSubmitting}
           onCancel={model.handleDeliverCancel}
           onClose={model.handleDeliverCancel}

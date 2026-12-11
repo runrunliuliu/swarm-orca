@@ -67,6 +67,33 @@ describe('structured chat shell environment settings', () => {
   })
 })
 
+// Issue #244: the retired CodeBuddy-only scalar is migrated into the per-agent
+// record on load; an explicit per-agent value always wins and the old key does
+// not survive normalization.
+describe('delivery model settings', () => {
+  it('folds the retired CodeBuddy scalar into the per-agent record', () => {
+    const normalized = normalizeLegacyProfile({
+      deliveryModels: undefined,
+      deliveryCodeBuddyModel: '  cb-model  '
+    })
+    expect(normalized.deliveryModels).toEqual({ codebuddy: 'cb-model' })
+    expect('deliveryCodeBuddyModel' in normalized).toBe(false)
+  })
+
+  it('keeps an explicit per-agent value over the retired scalar', () => {
+    const normalized = normalizeLegacyProfile({
+      deliveryModels: { codebuddy: 'explicit', codex: 'gpt-5.3-codex' },
+      deliveryCodeBuddyModel: 'legacy'
+    })
+    expect(normalized.deliveryModels).toEqual({ codebuddy: 'explicit', codex: 'gpt-5.3-codex' })
+  })
+
+  it('does not resurrect a blank retired scalar', () => {
+    const normalized = normalizeLegacyProfile({ deliveryCodeBuddyModel: '   ' })
+    expect(normalized.deliveryModels).toEqual({})
+  })
+})
+
 describe('machine name setting', () => {
   it('trims persisted names and defaults missing legacy values to automatic detection', () => {
     expect(normalizeLegacyProfile({ machineName: '  Build server  ' }).machineName).toBe(

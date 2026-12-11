@@ -25,12 +25,6 @@
     "retrying": "正在重试..."
   },
   "settings": {
-    "agents": {
-      "deliveryModel": {
-        "label": "CodeBuddy 交付模型",
-        "description": "用于 CodeBuddy 交付会话的模型 ID。留空时沿用通常的模型设置。"
-      }
-    },
     "appearance": {
       "language": {
         "title": "语言",
@@ -17478,6 +17472,8 @@
         "integrationMode.pr": "PR",
         "integrationMode.localMerge": "本地合并",
         "integrationMode.squash": "squash",
+        "model": "模型",
+        "modelPlaceholder": "智能体默认",
         "archiveAfter": "交付后归档这个工作区",
         "archiveAfterHint": "The delivery agent archives this workspace after it reports; find it again under Show archived.",
         "policy": "Delivery integrates through a pull request; nothing is written to the primary checkout.",

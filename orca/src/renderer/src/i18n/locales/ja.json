@@ -17092,6 +17092,8 @@
         "integrationMode.pr": "PR",
         "integrationMode.localMerge": "Local merge",
         "integrationMode.squash": "Squash",
+        "model": "Model",
+        "modelPlaceholder": "Agent default",
         "archiveAfter": "Archive this workspace after delivery",
         "archiveAfterHint": "The delivery agent archives this workspace after it reports; find it again under Show archived.",
         "policy": "Delivery integrates through a pull request; nothing is written to the primary checkout.",

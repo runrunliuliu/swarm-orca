@@ -1,5 +1,9 @@
 import type { GlobalSettings } from '../../../shared/global-settings-types'
 import { normalizeDisabledTuiAgents } from '../../../shared/tui-agent-selection'
+import {
+  normalizeDeliveryAgentModels,
+  readLegacyDeliveryCodeBuddyModel
+} from '../../../shared/delivery-agent-models'
 import { resolveNestedWorkerMaxDepth } from '../../../shared/nested-worker-depth'
 import {
   normalizeTuiAgentArgsRecord,
@@ -103,6 +107,23 @@ export function updateSettings(
   if ('agentDefaultEnv' in updates) {
     sanitizedUpdates.agentDefaultEnv = normalizeTuiAgentEnvRecord(updates.agentDefaultEnv)
     sanitizedUpdates.agentYoloDefaultsMigrated = true
+  }
+  if ('deliveryModels' in updates) {
+    sanitizedUpdates.deliveryModels = normalizeDeliveryAgentModels(updates.deliveryModels)
+  }
+  // Why here: a client built before `deliveryModels` still writes the retired
+  // CodeBuddy-only key; fold it into the per-agent record so the value is not
+  // silently dropped. An explicit `deliveryModels` in the same update wins.
+  if ('deliveryCodeBuddyModel' in updates && !('deliveryModels' in updates)) {
+    const legacyModel = readLegacyDeliveryCodeBuddyModel(updates)
+    const next = { ...operations.state.settings.deliveryModels }
+    if (legacyModel === undefined) {
+      // The retired field's blank meant "cleared"; mirror that on codebuddy.
+      delete next.codebuddy
+    } else {
+      next.codebuddy = legacyModel
+    }
+    sanitizedUpdates.deliveryModels = next
   }
   if ('terminalQuickCommands' in updates) {
     sanitizedUpdates.terminalQuickCommands = normalizeTerminalQuickCommands(
