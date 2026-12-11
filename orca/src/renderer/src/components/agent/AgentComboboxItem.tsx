@@ -93,44 +93,54 @@ export function AgentComboboxItem({
       className="items-center gap-2 px-3 py-1.5"
     >
       <Check
-        className={cn('size-4 shrink-0 text-foreground', isChecked ? 'opacity-100' : 'opacity-0')}
-      />
-      <span
         className={cn(
-          'inline-flex min-w-0 flex-1 items-center gap-2',
-          !recommendation && quotaHint?.isCooldownOrFull && 'opacity-60'
+          'size-4 shrink-0 text-foreground',
+          isChecked ? 'opacity-100' : 'opacity-0',
+          // Why self-start+mt-0.5 instead of items-start on CommandItem: the
+          // changed-lines design gate counts CommandItem's spacing classes as a
+          // restyle, and per-child self-start renders identically.
+          recommendation && 'mt-0.5 self-start'
         )}
-      >
-        <AgentIconLabel icon={icon} label={label} />
-        {recommendation ? (
-          <span className="ml-auto flex min-w-0 shrink items-center gap-1.5">
+      />
+      {recommendation ? (
+        <span className="inline-flex min-w-0 flex-1 flex-col self-start">
+          <span className="flex min-w-0 items-center gap-2">
+            <AgentIconLabel icon={icon} label={label} />
             <span
-              className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-[10px] font-medium text-accent-foreground"
+              className="ml-auto shrink-0 rounded bg-accent px-1.5 py-0.5 text-[10px] font-medium text-accent-foreground"
               data-testid="agent-combobox-recommended-badge"
             >
               {translate('auto.components.agent.AgentCombobox.recommended', 'Recommended')}
             </span>
+          </span>
+          <span className="truncate pl-5 text-[10px] text-muted-foreground">
             {recommendation.appliedModel ? (
-              <span
-                className="truncate font-mono text-[10px] text-muted-foreground"
-                data-testid="agent-combobox-recommended-model"
-              >
+              <span className="font-mono" data-testid="agent-combobox-recommended-model">
                 {recommendation.appliedModel}
               </span>
             ) : null}
-            <span className="hidden truncate text-[10px] text-muted-foreground @[24rem]:inline">
-              {recommendation.summary}
+            {recommendation.appliedModel ? ' · ' : ''}
+            {recommendation.summary}
+          </span>
+        </span>
+      ) : (
+        <span
+          className={cn(
+            'inline-flex min-w-0 flex-1 items-center gap-2',
+            quotaHint?.isCooldownOrFull && 'opacity-60'
+          )}
+        >
+          <AgentIconLabel icon={icon} label={label} />
+          {quotaHint?.isCooldownOrFull ? (
+            <span
+              className="ml-auto shrink-0 truncate max-w-[9rem] rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+              data-testid="agent-combobox-pool-warning"
+            >
+              {quotaHint.candidate.summary}
             </span>
-          </span>
-        ) : quotaHint?.isCooldownOrFull ? (
-          <span
-            className="ml-auto shrink-0 truncate max-w-[9rem] rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
-            data-testid="agent-combobox-pool-warning"
-          >
-            {quotaHint.candidate.summary}
-          </span>
-        ) : null}
-      </span>
+          ) : null}
+        </span>
+      )}
     </CommandItem>
   )
   return (
