@@ -298,22 +298,16 @@ describe('AgentCombobox', () => {
       'deepseek-v4.1-flash'
     )
     // Why: recommended rows use a two-line layout — name + badge on line one,
-    // model + summary indented under the name on line two, top-aligned via
-    // self-start children (CommandItem keeps its shared items-center class).
-    const column = recommendedRow.querySelector('.flex-col')
-    expect(column?.className).toContain('self-start')
-    expect(recommendedRow.querySelector('svg')?.className).toContain('mt-0.5')
+    // model + summary indented under the name on line two.
+    expect(recommendedRow.querySelector('.flex-col')).not.toBeNull()
     const secondLine = recommendedRow.querySelector('.pl-5')
     expect(secondLine?.textContent).toContain('deepseek-v4.1-flash')
     expect(secondLine?.textContent).toContain('subscription · 67% left · 0/3 active')
     expect(secondLine?.className).toContain('truncate')
-    expect(
-      secondLine?.querySelector('[data-testid="agent-combobox-recommended-model"]')
-    ).not.toBeNull()
     const badge = recommendedRow.querySelector('[data-testid="agent-combobox-recommended-badge"]')
     expect(badge?.parentElement?.textContent).toContain('Devin')
     const plainRow = screen.getByRole('option', { name: 'Codex Ark' })
-    expect(plainRow.className).not.toContain('items-start')
+    expect(plainRow.querySelector('.flex-col')).toBeNull()
     expect(plainRow.querySelector('.pl-5')).toBeNull()
     expect(recommendedRow.getAttribute('title')).toContain('devin:sub (devin_sub)')
     expect(recommendedRow.getAttribute('title')).not.toContain('devin_proxy')

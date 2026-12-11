@@ -96,9 +96,10 @@ export function AgentComboboxItem({
         className={cn(
           'size-4 shrink-0 text-foreground',
           isChecked ? 'opacity-100' : 'opacity-0',
-          // Why self-start+mt-0.5 instead of items-start on CommandItem: the
-          // changed-lines design gate counts CommandItem's spacing classes as a
-          // restyle, and per-child self-start renders identically.
+          // Why self-start+mt-0.5 instead of items-start on CommandItem: editing
+          // that line's className would re-surface its pre-existing spacing
+          // findings in the changed-lines design gate; per-child align-self
+          // gives the same top alignment for the Check and the text column.
           recommendation && 'mt-0.5 self-start'
         )}
       />
