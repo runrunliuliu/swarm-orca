@@ -9,6 +9,7 @@ import type { LinkedWorkItemSummary } from '@/lib/new-workspace'
 import type { WorktreeCreationRequest } from '@/lib/pending-worktree-creation'
 import type { PendingSmartGitHubSubmitResolution } from './source-selection-decisions'
 import type { NewWorkspaceLaunchSelection } from '@/lib/swarm-launch-prompt'
+import type { QuickComposerModelOverride } from './quick-startup-plan'
 
 type SmartCreateNames = {
   workspaceName: string
@@ -90,7 +91,8 @@ export type ComposerSubmitModel = {
     workspaceRunContext: WorktreeCreationRequest['workspaceRunContext'],
     repoId: string,
     selectedRepo: Repo,
-    launch?: NewWorkspaceLaunchSelection
+    launch?: NewWorkspaceLaunchSelection,
+    modelOverride?: QuickComposerModelOverride | null
   ) => Promise<void>
   prepareFullSubmit: (
     resolution: PendingSmartGitHubSubmitResolution
@@ -110,6 +112,10 @@ export type ComposerSubmitModel = {
   ) => QuickSubmitSource | null
   resetForNextCreate: () => void
   submit: () => Promise<void>
-  submitQuick: (agent: TuiAgent | null, launch?: NewWorkspaceLaunchSelection) => Promise<void>
+  submitQuick: (
+    agent: TuiAgent | null,
+    launch?: NewWorkspaceLaunchSelection,
+    modelOverride?: QuickComposerModelOverride | null
+  ) => Promise<void>
   submitFolderTarget: (requestedAgent: TuiAgent | null) => Promise<void>
 }

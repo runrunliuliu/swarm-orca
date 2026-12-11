@@ -89,7 +89,8 @@ export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
       workspaceRunContext: WorktreeCreationRequest['workspaceRunContext'],
       repoId: string,
       selectedRepo: Repo,
-      launch: NewWorkspaceLaunchSelection = { mode: 'single', maxWorkers: null }
+      launch: NewWorkspaceLaunchSelection = { mode: 'single', maxWorkers: null },
+      modelOverride?: Parameters<typeof buildQuickComposerStartup>[0]['modelOverride']
     ): Promise<void> => {
       const prepared = await prepareQuickSubmit(
         smartGitHubResolution,
@@ -138,6 +139,7 @@ export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
         telemetry: quickTelemetry
       } = buildQuickComposerStartup({
         agent,
+        modelOverride,
         prompt: quickPrompt,
         draftPrompt: quickDraftPrompt,
         launch,

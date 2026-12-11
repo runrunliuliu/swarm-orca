@@ -204,3 +204,62 @@ describe('buildQuickComposerStartup launch mode', () => {
     expect(startup.startupPlan?.env).not.toHaveProperty('ORCA_PI_PREFILL_SUBMIT')
   })
 })
+
+describe('buildQuickComposerStartup recommended modelOverride', () => {
+  it('injects model into sessionOptions and launch command when agent matches', () => {
+    const startup = buildQuickComposerStartup({
+      ...base,
+      agent: 'codex',
+      modelOverride: { agent: 'codex', model: 'gpt-6.2-sol' },
+      prompt: '',
+      draftPrompt: null
+    })
+
+    expect(startup.startupPlan?.sessionOptions).toEqual({ model: 'gpt-6.2-sol' })
+    expect(startup.startupPlan?.launchCommand).toContain("'-m' 'gpt-6.2-sol'")
+  })
+
+  it('skips modelOverride when agent mismatches or model is default', () => {
+    const mismatched = buildQuickComposerStartup({
+      ...base,
+      agent: 'claude',
+      modelOverride: { agent: 'codex', model: 'gpt-6.2-sol' },
+      prompt: '',
+      draftPrompt: null
+    })
+    expect(mismatched.startupPlan?.sessionOptions).toBeUndefined()
+    expect(mismatched.startupPlan?.launchCommand).not.toContain('gpt-6.2-sol')
+
+    const defaultProfile = buildQuickComposerStartup({
+      ...base,
+      agent: 'codex',
+      modelOverride: { agent: 'codex', model: 'default' },
+      prompt: '',
+      draftPrompt: null
+    })
+    expect(defaultProfile.startupPlan?.sessionOptions).toBeUndefined()
+    expect(defaultProfile.startupPlan?.launchCommand).not.toContain('-m default')
+  })
+
+  it('keeps explicit -m in agentDefaultArgs taking precedence over recommended modelOverride', () => {
+    const settings = {
+      ...getDefaultSettings('/tmp'),
+      agentDefaultArgs: { codex: '-m user-pinned-model' }
+    }
+    const startup = buildQuickComposerStartup({
+      ...base,
+      agent: 'codex',
+      settings,
+      modelOverride: { agent: 'codex', model: 'gpt-6.2-sol' },
+      prompt: '',
+      draftPrompt: null
+    })
+
+    const cmd = startup.startupPlan?.launchCommand ?? ''
+    expect(cmd).toContain("'-m' 'user-pinned-model'")
+    expect(cmd.indexOf("'-m' 'user-pinned-model'")).toBeGreaterThan(
+      cmd.indexOf("'-m' 'gpt-6.2-sol'")
+    )
+    expect(startup.startupPlan?.sessionOptions).toBeUndefined()
+  })
+})

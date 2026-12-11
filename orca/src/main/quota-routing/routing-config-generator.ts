@@ -178,10 +178,12 @@ export function generateAgentQuotaRoutingConfig(
         prof.effort === 'high' || prof.effort === 'xhigh'
           ? ['standard', 'heavy']
           : ['light', 'standard', 'heavy']
+      const effectiveModelId = prof.model ?? codex.defaultModel ?? undefined
       pushCandidateOnce(candidates, {
         candidateId: `codex:${slugifyProfile(prof.name)}`,
         agent: 'codex',
         profile: prof.name,
+        ...(effectiveModelId ? { modelId: effectiveModelId } : {}),
         poolId: 'codex_code_plan',
         enabled: true,
         allowedTaskTiers: tiers,

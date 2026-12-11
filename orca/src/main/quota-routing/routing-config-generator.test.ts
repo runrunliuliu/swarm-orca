@@ -75,6 +75,8 @@ describe('routing-config-generator', () => {
     const byId = new Map(config.candidates.map((c) => [c.candidateId, c]))
     expect(byId.get('codex:gpt-6.2-sol')?.poolId).toBe('codex_code_plan')
     expect(byId.get('codex:deep')?.poolId).toBe('codex_code_plan')
+    expect(byId.get('codex:deep')?.profile).toBe('deep')
+    expect(byId.get('codex:deep')?.modelId).toBe('gpt-6.2-sol')
     expect(byId.get('antigravity:gemini-4-neon-medium')?.poolId).toBe('antigravity_code_plan')
     expect(byId.get('devin:swe-2-flash')?.poolId).toBe('devin_free_models')
     expect(byId.get('devin:gemini-4-neon')?.poolId).toBe('devin_code_plan')

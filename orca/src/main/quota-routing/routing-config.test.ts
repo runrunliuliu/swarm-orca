@@ -112,4 +112,56 @@ describe('routing-config', () => {
     expect(loaded.status).toBe('loaded')
     expect(loaded.config?.pools.length).toBeGreaterThan(0)
   })
+
+  it('accepts optional candidate modelId and rejects empty modelId values', () => {
+    const basePool = {
+      poolId: 'codex_primary',
+      label: 'Codex Primary',
+      kind: 'window',
+      costTier: 'subscription',
+      maxConcurrency: 2,
+      defaultCooldownSec: 120
+    }
+    const valid = validateAgentQuotaRoutingConfig({
+      schemaVersion: 1,
+      pools: [basePool],
+      candidates: [
+        {
+          candidateId: 'codex:deep',
+          agent: 'codex',
+          profile: 'deep',
+          modelId: ' gpt-6.2-sol ',
+          poolId: 'codex_primary',
+          enabled: true,
+          allowedTaskTiers: ['standard'],
+          taskAffinity: { standard: 90 }
+        }
+      ]
+    })
+    expect(valid.ok).toBe(true)
+    if (valid.ok) {
+      expect(valid.config.candidates[0].modelId).toBe('gpt-6.2-sol')
+    }
+
+    const invalid = validateAgentQuotaRoutingConfig({
+      schemaVersion: 1,
+      pools: [basePool],
+      candidates: [
+        {
+          candidateId: 'codex:deep',
+          agent: 'codex',
+          profile: 'deep',
+          modelId: '   ',
+          poolId: 'codex_primary',
+          enabled: true,
+          allowedTaskTiers: ['standard'],
+          taskAffinity: { standard: 90 }
+        }
+      ]
+    })
+    expect(invalid.ok).toBe(false)
+    if (!invalid.ok) {
+      expect(invalid.errors.some((error) => error.includes('modelId'))).toBe(true)
+    }
+  })
 })
