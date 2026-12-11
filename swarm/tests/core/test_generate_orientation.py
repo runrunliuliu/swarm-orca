@@ -58,17 +58,61 @@ class OrientationTests(unittest.TestCase):
     def test_every_indexed_symbol_is_named_by_a_source_document(self):
         # Why this direction: an invented row is worse than a missing one, because it sends the
         # reader to a line range that exists but has nothing to do with the name.
-        from generate_orientation import SOURCES_OF_TRUTH
-        docs = "\n".join((ROOT / name).read_text() for name in SOURCES_OF_TRUTH)
+        from generate_orientation import source_documents
+        docs = "\n".join(document.read_text() for document in source_documents())
         for symbol, _, _, _ in self.rows():
             self.assertRegex(docs, r"\b" + symbol + r"\b")
 
     def test_the_index_keeps_the_symbols_the_docs_point_at(self):
-        # `contract_fields` went with the handshake it belonged to; the entries below are the ones
-        # the current documents still name.
+        # The current entry documents still name these: the start-grant verbs, the plan builders
+        # operator-prepare routes through, and the publish/gate helpers start-grant relies on.
         text = TARGET.read_text()
-        for symbol in ("strict_plan", "build_plan", "mint"):
+        for symbol in ("mint", "strict_plan", "build_plan", "publish_new", "startup_gate"):
             self.assertIn(f"`{symbol}`", text)
+
+    def test_the_archived_stubs_are_no_longer_sources(self):
+        # Why: the two stubs keep an archive hint only, and scanning them made the index answer
+        # for a protocol whose tools no longer exist.
+        from generate_orientation import SOURCES_OF_TRUTH
+        declared = " ".join(SOURCES_OF_TRUTH)
+        self.assertNotIn("strict-bootstrap-protocol.md", declared)
+        self.assertNotIn("coordinator-strict-start.md", declared)
+
+    def test_every_declared_source_exists(self):
+        from generate_orientation import missing_sources
+        self.assertEqual(missing_sources(), [])
+
+    def test_every_layout_path_exists(self):
+        # The layout table is the map's other half: a path that moved sends the reader searching
+        # for a directory the file just claimed was there.
+        from generate_orientation import missing_paths
+        self.assertEqual(missing_paths(), [])
+
+    def test_a_missing_layout_path_is_reported(self):
+        from generate_orientation import missing_paths
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIn("docs/entry-paths.md", missing_paths(Path(tmp)))
+
+    def test_the_index_stays_one_screen(self):
+        from generate_orientation import MAX_ROWS, build
+        _, rows = build()
+        self.assertLessEqual(rows, MAX_ROWS)
+
+    def test_prose_words_in_backticks_are_not_indexed(self):
+        # Why: `--check` and `run-create` are how the docs name CLI flags and verbs; indexing
+        # their words is what turned a lookup table into 280 rows of noise.
+        from generate_orientation import named_in_docs
+        index = {"check": [("a.py", 1, 2)], "mint": [("a.py", 3, 4)],
+                 "strict_plan": [("a.py", 5, 6)]}
+        self.assertEqual(named_in_docs(index, ["run `--check`, then `mint`; `strict_plan`"]),
+                         ["mint", "strict_plan"])
+
+    def test_a_fenced_example_does_not_name_a_symbol(self):
+        # Pasted code is not the protocol pointing at a definition, and its backticks otherwise
+        # pair with the prose around it.
+        from generate_orientation import named_in_docs
+        index = {"strict_plan": [("a.py", 1, 2)]}
+        self.assertEqual(named_in_docs(index, ["prose\n```python\nstrict_plan(...)\n```\n"]), [])
 
     def test_the_index_carries_no_absolute_path(self):
         text = TARGET.read_text()
