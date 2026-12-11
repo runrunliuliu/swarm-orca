@@ -34,24 +34,24 @@ function emptyStatus(): QuotaRoutingStatus {
 export function registerQuotaRoutingHandlers(): void {
   ipcMain.handle(
     'quotaRouting:recommend',
-    (_event, options?: QuotaRoutingRecommendOptions): RoutingDecisionSnapshot => {
+    (_event, options?: QuotaRoutingRecommendOptions): Promise<RoutingDecisionSnapshot> => {
       const service = getInstalledAgentQuotaRoutingService()
       if (!service) {
-        return emptyDecision(options)
+        return Promise.resolve(emptyDecision(options))
       }
       return service.recommend(options)
     }
   )
 
-  ipcMain.handle('quotaRouting:getStatus', (): QuotaRoutingStatus => {
+  ipcMain.handle('quotaRouting:getStatus', (): Promise<QuotaRoutingStatus> => {
     const service = getInstalledAgentQuotaRoutingService()
-    return service ? service.getStatus() : emptyStatus()
+    return service ? service.getStatus() : Promise.resolve(emptyStatus())
   })
 
-  ipcMain.handle('quotaRouting:reloadConfig', (): QuotaRoutingStatus => {
+  ipcMain.handle('quotaRouting:reloadConfig', (): Promise<QuotaRoutingStatus> => {
     const service = getInstalledAgentQuotaRoutingService()
     if (!service) {
-      return emptyStatus()
+      return Promise.resolve(emptyStatus())
     }
     service.reloadConfig()
     return service.getStatus()

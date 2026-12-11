@@ -276,4 +276,194 @@ describe('pool-state-aggregator', () => {
     const snapshots = aggregator.collectSnapshots([CODEX_POOL], namedProfileCandidates, NOW)
     expect(snapshots.codex_primary.activeInFlight).toBe(1)
   })
+
+  it('leaves a model unattributed when profile and modelId hits land in different pools', () => {
+    const splitHitCandidates: AgentCandidateConfig[] = [
+      {
+        candidateId: 'devin:free',
+        agent: 'devin',
+        profile: 'm-x',
+        poolId: 'shared_free',
+        enabled: true,
+        allowedTaskTiers: ['standard'],
+        taskAffinity: { standard: 80 }
+      },
+      {
+        candidateId: 'devin:plan',
+        agent: 'devin',
+        profile: 'other',
+        modelId: 'm-x',
+        poolId: 'codex_primary',
+        enabled: true,
+        allowedTaskTiers: ['standard'],
+        taskAffinity: { standard: 80 }
+      }
+    ]
+    const aggregator = new PoolStateAggregator({
+      getActiveAgentTerminals: () => [{ agent: 'devin', profile: 'm-x' }]
+    })
+    const snapshots = aggregator.collectSnapshots(
+      [SHARED_POOL, CODEX_POOL],
+      splitHitCandidates,
+      NOW
+    )
+    expect(snapshots.shared_free.activeInFlight).toBe(0)
+    expect(snapshots.codex_primary.activeInFlight).toBe(0)
+  })
+
+  it('leaves a model unattributed when same agent+profile candidates span two pools', () => {
+    const duplicatedCandidates: AgentCandidateConfig[] = [
+      {
+        candidateId: 'devin:a',
+        agent: 'devin',
+        profile: 'swe-2-flash',
+        poolId: 'shared_free',
+        enabled: true,
+        allowedTaskTiers: ['standard'],
+        taskAffinity: { standard: 80 }
+      },
+      {
+        candidateId: 'devin:b',
+        agent: 'devin',
+        profile: 'swe-2-flash',
+        poolId: 'codex_primary',
+        enabled: true,
+        allowedTaskTiers: ['standard'],
+        taskAffinity: { standard: 80 }
+      }
+    ]
+    const aggregator = new PoolStateAggregator({
+      getActiveAgentTerminals: () => [{ agent: 'devin', profile: 'swe-2-flash' }]
+    })
+    const snapshots = aggregator.collectSnapshots(
+      [SHARED_POOL, CODEX_POOL],
+      duplicatedCandidates,
+      NOW
+    )
+    expect(snapshots.shared_free.activeInFlight).toBe(0)
+    expect(snapshots.codex_primary.activeInFlight).toBe(0)
+  })
+
+  it('skips restoredUnconfirmed terminals so restarts never count stale working states', () => {
+    const aggregator = new PoolStateAggregator({
+      getActiveAgentTerminals: () => [
+        { agent: 'codebuddy', restoredUnconfirmed: true },
+        { agent: 'codebuddy' }
+      ]
+    })
+    const snapshots = aggregator.collectSnapshots([SHARED_POOL], CANDIDATES, NOW)
+    expect(snapshots.shared_free.activeInFlight).toBe(1)
+  })
+})
+
+describe('pool-state-aggregator devin model resolution', () => {
+  const DEVIN_FREE_POOL: QuotaPoolConfig = {
+    poolId: 'devin_free',
+    label: 'Devin Free',
+    kind: 'rate_limit_only',
+    costTier: 'free',
+    maxConcurrency: 2,
+    defaultCooldownSec: 60
+  }
+  const DEVIN_PLAN_POOL: QuotaPoolConfig = {
+    poolId: 'devin_plan',
+    label: 'Devin Plan',
+    kind: 'rate_limit_only',
+    costTier: 'subscription',
+    maxConcurrency: 2,
+    defaultCooldownSec: 60
+  }
+  const DEVIN_POOLS = [DEVIN_FREE_POOL, DEVIN_PLAN_POOL]
+  const DEVIN_CANDIDATES: AgentCandidateConfig[] = [
+    {
+      candidateId: 'devin:free-flash',
+      agent: 'devin',
+      profile: 'swe-2-flash',
+      poolId: 'devin_free',
+      enabled: true,
+      allowedTaskTiers: ['light', 'standard'],
+      taskAffinity: { standard: 80 }
+    },
+    {
+      candidateId: 'devin:plan-neon',
+      agent: 'devin',
+      profile: 'gemini-4-neon',
+      poolId: 'devin_plan',
+      enabled: true,
+      allowedTaskTiers: ['light', 'standard'],
+      taskAffinity: { standard: 80 }
+    }
+  ]
+  const devinTerminal = {
+    agent: 'devin',
+    providerSessionId: 'shade-aries',
+    connectionId: null
+  }
+  const catalogResolver = {
+    resolveTerminalModel: () => 'swe-2-flash-medium',
+    resolveModelFamily: (model: string) => (model === 'swe-2-flash-medium' ? 'swe-2-flash' : null)
+  }
+
+  it('attributes a profile-less devin terminal through variant→family resolution', () => {
+    const aggregator = new PoolStateAggregator({
+      getActiveAgentTerminals: () => [devinTerminal],
+      agentModelResolver: catalogResolver
+    })
+    const snapshots = aggregator.collectSnapshots(DEVIN_POOLS, DEVIN_CANDIDATES, NOW)
+    expect(snapshots.devin_free.activeInFlight).toBe(1)
+    expect(snapshots.devin_plan.activeInFlight).toBe(0)
+  })
+
+  it('prefers an exact variant-id profile over family resolution', () => {
+    const variantCandidates: AgentCandidateConfig[] = [
+      {
+        candidateId: 'devin:variant',
+        agent: 'devin',
+        profile: 'swe-2-flash-medium',
+        poolId: 'devin_plan',
+        enabled: true,
+        allowedTaskTiers: ['standard'],
+        taskAffinity: { standard: 80 }
+      }
+    ]
+    const aggregator = new PoolStateAggregator({
+      getActiveAgentTerminals: () => [devinTerminal],
+      agentModelResolver: catalogResolver
+    })
+    const snapshots = aggregator.collectSnapshots([DEVIN_PLAN_POOL], variantCandidates, NOW)
+    expect(snapshots.devin_plan.activeInFlight).toBe(1)
+  })
+
+  it('stays unattributed on a catalog miss or conflicting mapping', () => {
+    const aggregator = new PoolStateAggregator({
+      getActiveAgentTerminals: () => [devinTerminal],
+      agentModelResolver: {
+        resolveTerminalModel: () => 'swe-2-flash-medium',
+        resolveModelFamily: () => null
+      }
+    })
+    const snapshots = aggregator.collectSnapshots(DEVIN_POOLS, DEVIN_CANDIDATES, NOW)
+    expect(snapshots.devin_free.activeInFlight).toBe(0)
+    expect(snapshots.devin_plan.activeInFlight).toBe(0)
+  })
+
+  it('does not prefix-match: swe-2 config never claims swe-2-flash-medium', () => {
+    const swe2Only: AgentCandidateConfig[] = [
+      {
+        candidateId: 'devin:swe2',
+        agent: 'devin',
+        profile: 'swe-2',
+        poolId: 'devin_free',
+        enabled: true,
+        allowedTaskTiers: ['standard'],
+        taskAffinity: { standard: 80 }
+      }
+    ]
+    const aggregator = new PoolStateAggregator({
+      getActiveAgentTerminals: () => [devinTerminal],
+      agentModelResolver: catalogResolver
+    })
+    const snapshots = aggregator.collectSnapshots([DEVIN_FREE_POOL], swe2Only, NOW)
+    expect(snapshots.devin_free.activeInFlight).toBe(0)
+  })
 })

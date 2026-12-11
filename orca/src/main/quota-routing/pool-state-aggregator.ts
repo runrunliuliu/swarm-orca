@@ -18,13 +18,15 @@ import {
   type PiUsageCacheReader,
   type TokenUsageCacheReader
 } from './pi-soft-budget'
+import {
+  resolvePoolIdForTerminal,
+  type ActiveAgentTerminal,
+  type PoolModelResolver
+} from './pool-terminal-attribution'
+
+export type { ActiveAgentTerminal, PoolModelResolver } from './pool-terminal-attribution'
 
 export const DEFAULT_LAUNCH_RESERVATION_TTL_MS = 10_000
-
-export type ActiveAgentTerminal = {
-  agent: string
-  profile?: string | null
-}
 
 export type PoolStateAggregatorDeps = {
   getRateLimitState?: () => RateLimitState | null
@@ -34,6 +36,7 @@ export type PoolStateAggregatorDeps = {
   getCodebuddyUsageReader?: () => TokenUsageCacheReader | null
   getObservedWindow?: (poolId: string, now: number) => ObservedPoolWindowRecord | null
   getActiveAgentTerminals?: () => readonly ActiveAgentTerminal[]
+  agentModelResolver?: PoolModelResolver
   reservationTtlMs?: number
   staleThresholdMs?: number
 }
@@ -93,34 +96,6 @@ function toActivePoolWindow(
     windowMinutes: window.windowMinutes,
     resetsAt: window.resetsAt
   }
-}
-
-function resolvePoolIdForTerminal(
-  terminal: ActiveAgentTerminal,
-  candidates: readonly AgentCandidateConfig[]
-): string | null {
-  const matchingAgent = candidates.filter((candidate) => candidate.agent === terminal.agent)
-  if (matchingAgent.length === 0) {
-    return null
-  }
-  if (terminal.profile) {
-    const exact = matchingAgent.find(
-      (candidate) =>
-        candidate.profile === terminal.profile || candidate.modelId === terminal.profile
-    )
-    return exact ? exact.poolId : null
-  }
-  const distinctPools = new Set(matchingAgent.map((candidate) => candidate.poolId))
-  if (distinctPools.size === 1) {
-    return matchingAgent[0].poolId
-  }
-  // When multiple distinct pools share one agent and the terminal carries no profile,
-  // only attribute to an explicit "default" profile; never guess by config array order.
-  const defaultMatches = matchingAgent.filter((candidate) => candidate.profile === 'default')
-  if (defaultMatches.length === 1) {
-    return defaultMatches[0].poolId
-  }
-  return null
 }
 
 export class PoolStateAggregator {
@@ -230,7 +205,10 @@ export class PoolStateAggregator {
 
     const terminalCountsByPool = new Map<string, number>()
     for (const terminal of activeTerminals) {
-      const poolId = resolvePoolIdForTerminal(terminal, candidates)
+      if (terminal.restoredUnconfirmed === true) {
+        continue
+      }
+      const poolId = resolvePoolIdForTerminal(terminal, candidates, this.deps.agentModelResolver)
       if (!poolId) {
         continue
       }
