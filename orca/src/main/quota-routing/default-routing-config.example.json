@@ -129,9 +129,9 @@
       "capabilities": ["code"]
     },
     {
-      "candidateId": "devin:pro",
+      "candidateId": "devin:default",
       "agent": "devin",
-      "profile": "pro",
+      "profile": "default",
       "poolId": "devin_code_plan",
       "enabled": true,
       "allowedTaskTiers": ["light", "standard", "heavy"],

@@ -29,7 +29,7 @@ export type RankCandidatesInput = {
 const COST_TIER_SCORE: Record<QuotaCostTier, number> = {
   free: 30,
   subscription: 20,
-  credits: 5
+  credits: 0
 }
 
 const OBSERVATION_RELIABILITY: Record<PoolObservationSource, number> = {
@@ -137,9 +137,10 @@ function computeHeadroomScore(
 
   if (pool.kind === 'credits') {
     if (snapshot.source === 'local_budget' && snapshot.localBudgetUsedPercent !== null) {
-      return 35 * Math.max(0, 1 - snapshot.localBudgetUsedPercent / 100)
+      // Unspent pay-per-token wallet balance is not use-it-or-lose-it headroom; cap below subscription windows.
+      return 15 * Math.max(0, 1 - snapshot.localBudgetUsedPercent / 100)
     }
-    return 15
+    return 8
   }
 
   // rate_limit_only: fixed base availability score; concurrency is penalized once via inFlightPenalty.

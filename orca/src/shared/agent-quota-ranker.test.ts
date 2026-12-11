@@ -72,7 +72,7 @@ describe('agent-quota-ranker', () => {
     const decision = rankCandidates({ pools, candidates, poolSnapshots: snapshots, now: NOW })
     expect(decision.selectedCandidateId).toBe('codebuddy:free')
     expect(decision.rankedCandidates[0].breakdown?.costTierScore).toBe(30)
-    expect(decision.rankedCandidates[1].breakdown?.costTierScore).toBe(5)
+    expect(decision.rankedCandidates[1].breakdown?.costTierScore).toBe(0)
   })
 
   it('blocks every candidate sharing a cooled-down pool', () => {
@@ -384,8 +384,36 @@ describe('agent-quota-ranker', () => {
       now: offPeakTime
     })
 
-    expect(peakDecision.rankedCandidates[0].breakdown?.costTierScore).toBe(5)
-    expect(offPeakDecision.rankedCandidates[0].breakdown?.costTierScore).toBe(12.5)
+    expect(peakDecision.rankedCandidates[0].breakdown?.costTierScore).toBe(0)
+    expect(offPeakDecision.rankedCandidates[0].breakdown?.costTierScore).toBe(7.5)
     expect(offPeakDecision.rankedCandidates[0].summary).toContain('off-peak 50% off')
+  })
+
+  it('keeps an unused pay-per-token credits pool ranked below a healthy prepaid subscription pool', () => {
+    const pools = [
+      makePool({ poolId: 'sub_pool', kind: 'window', costTier: 'subscription', maxConcurrency: 2 }),
+      makePool({ poolId: 'api_pool', kind: 'credits', costTier: 'credits', maxConcurrency: 4 })
+    ]
+    const candidates = [
+      makeCandidate({ candidateId: 'antigravity:default', agent: 'antigravity', poolId: 'sub_pool' }),
+      makeCandidate({ candidateId: 'pi:deepseek-official', agent: 'pi', poolId: 'api_pool' })
+    ]
+    const snapshots = {
+      sub_pool: makeSnapshot({
+        poolId: 'sub_pool',
+        source: 'live_quota',
+        primaryWindow: { usedPercent: 50, windowMinutes: 300, resetsAt: NOW + 3_600_000 },
+        activeInFlight: 1
+      }),
+      api_pool: makeSnapshot({
+        poolId: 'api_pool',
+        source: 'local_budget',
+        localBudgetUsedPercent: 0,
+        activeInFlight: 0
+      })
+    }
+
+    const decision = rankCandidates({ pools, candidates, poolSnapshots: snapshots, now: NOW })
+    expect(decision.selectedCandidateId).toBe('antigravity:default')
   })
 })
