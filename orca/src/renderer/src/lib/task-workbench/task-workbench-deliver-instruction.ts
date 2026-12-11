@@ -40,6 +40,11 @@ export type TaskWorkbenchDeliverInput = {
    *  popover is open; a value that belongs to another agent's model namespace
    *  is dropped instead of launched or persisted. */
   modelAgent?: TuiAgent
+  /** The agent the confirmation's picker submitted (issue #250). It must still
+   *  be detected and enabled on the executing host at submit time; a stale pick
+   *  fails with `agent-unavailable` instead of silently launching another
+   *  agent. Absent means "use the launcher's own resolution". */
+  agent?: TuiAgent
   source: TaskWorkbenchDeliverSource
 }
 

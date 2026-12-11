@@ -89,7 +89,12 @@ export function createPreflightApi(): NonNullable<Partial<PreloadApi>['preflight
             'preflight.detectRemoteWindowsTerminalCapabilities',
             args
           ).catch(() => fallbackWindowsTerminalCapabilities)
-        : Promise.resolve(fallbackWindowsTerminalCapabilities)
+        : Promise.resolve(fallbackWindowsTerminalCapabilities),
+    // Why not a runtime call: this bridge's args carry no worktree selector,
+    // and a paired web client's executing host is reached through
+    // `preflight.readAgentModelConfig` RPC by the runtime git client instead.
+    // `ok:false` is the honest "nothing to read here" answer.
+    readAgentModelConfig: async () => ({ ok: false as const })
   }
 }
 

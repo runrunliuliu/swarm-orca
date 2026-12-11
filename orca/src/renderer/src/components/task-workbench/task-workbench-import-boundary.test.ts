@@ -64,6 +64,8 @@ const storeFreeSources: SourceFile[] = [
   // §7.11's confirmation panel: props in, callbacks out. Both entries render the
   // same component, so it must never reach for the store to decide anything.
   { dir: sourceDir, file: 'task-workbench-deliver-confirm.tsx' },
+  // The confirm's agent picker and model row: same props-in/callbacks-out rule.
+  { dir: sourceDir, file: 'task-workbench-deliver-agent-row.tsx' },
   // P1b's frozen contract and pure selectors. They are the hook's inputs and
   // must stay data-free for the same reason the shell is.
   { dir: libDir, file: 'task-workbench-selector-types.ts' },

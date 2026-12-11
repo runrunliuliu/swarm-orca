@@ -408,6 +408,36 @@ describe('launchTaskWorkbenchDeliver', () => {
     expect(mocks.updateSettings).not.toHaveBeenCalled()
   })
 
+  // Issue #250: the confirmation's pick is authoritative, but only while it is
+  // still a detected-and-enabled agent on the executing host.
+  it('launches the agent the confirmation picked', () => {
+    mocks.store.detectedAgentIds = ['claude', 'codebuddy']
+
+    const result = launchTaskWorkbenchDeliver(deliverInput({ agent: 'codebuddy' }))
+
+    expect(result).toMatchObject({ ok: true })
+    expect(mocks.launchAgentInNewTab.mock.calls[0][0].agent).toBe('codebuddy')
+  })
+
+  it('refuses a pick that is no longer detected, without launching another agent', () => {
+    mocks.store.detectedAgentIds = ['codex']
+
+    const result = launchTaskWorkbenchDeliver(deliverInput({ agent: 'codebuddy' }))
+
+    expect(result).toEqual({ ok: false, reason: 'agent-unavailable' })
+    expect(mocks.launchAgentInNewTab).not.toHaveBeenCalled()
+  })
+
+  it('refuses a pick the host disabled while the panel was open', () => {
+    mocks.store.detectedAgentIds = ['claude', 'codex']
+    mocks.store.settings.disabledTuiAgents = ['codex']
+
+    const result = launchTaskWorkbenchDeliver(deliverInput({ agent: 'codex' }))
+
+    expect(result).toEqual({ ok: false, reason: 'agent-unavailable' })
+    expect(mocks.launchAgentInNewTab).not.toHaveBeenCalled()
+  })
+
   it('launches exactly once for the target worktree and passes the frozen marker', () => {
     mocks.store.detectedAgentIds = ['claude']
     const result = launchTaskWorkbenchDeliver(deliverInput({ source: 'sidebar' }))

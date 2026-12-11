@@ -21,6 +21,8 @@ import {
   type GeneratePullRequestFieldsResult
 } from '../text-generation/commit-message-text-generation'
 import { getPullRequestDraftContext } from '../text-generation/pull-request-context'
+import type { AgentCustomModelsRead } from '../../shared/agent-custom-models-config'
+import { readAgentCustomModelsForRuntime } from './runtime-agent-custom-models'
 import {
   localGitOptionsForTarget,
   runtimeGitRouteForTarget,
@@ -287,5 +289,12 @@ export class RuntimeGitGenerationCommands {
           wslDistro: localOptions.wslDistro
         })
       : discoverCommitMessageModelsLocal(typedAgentId, localEnv.env, agentCommandOverride)
+  }
+
+  readRuntimeAgentCustomModels(
+    worktreeSelector: string,
+    agent: string
+  ): Promise<AgentCustomModelsRead> {
+    return readAgentCustomModelsForRuntime(this.host, worktreeSelector, agent)
   }
 }

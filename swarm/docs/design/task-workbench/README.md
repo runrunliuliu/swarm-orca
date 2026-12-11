@@ -999,15 +999,27 @@ Token 只有在每一行都可归属时才是合计；否则保持 `unavailable`
 
 §7.9 立过规矩：**工作台不建 agent**，任务详情 `Orca` tab 是只读的。§7.11 是它的一个**受控例外**，边界写死：
 
-- 不是通用"起 agent"入口，是一次带必填输入的交接；它不选 agent（沿用 `resolveDefaultAgentForNewTab`，
-  `task-workbench-deliver-launch.ts`），不建分支、不建 worktree，只在**既有**工作区上开一个 tab
-  （`launchAgentInNewTab({ worktreeId })`）。可选的 model 覆盖（issue #244）是交接参数不是 agent 选择：
-  只在解析出的 agent 的 session-option catalog 带 `modelApply.launchArgs` 时确认面才渲染该行，
-  提交值成为该 agent 的 `deliveryModels` 持久化默认，catalog 不支持时字段根本不出现、值也不落盘；
+- 不是通用"起 agent"入口，是一次带必填输入的交接；它不建分支、不建 worktree，只在**既有**工作区上开一个
+  tab（`launchAgentInNewTab({ worktreeId })`）。issue #250 起确认面多了一个**有界的 agent 选择器**：
+  候选只是执行端已检测且未禁用的 agent（与 `resolveDefaultAgentForNewTab` 同一批 store 切片与
+  `TUI_AGENT_AUTO_PICK_ORDER`），默认选中项仍是启动器自己的解析结果；提交时启动器重新校验所选 agent
+  仍在候选集内，否则返回 `agent-unavailable` 让读者重选，绝不静默换成别的 agent。可选的 model 覆盖
+  （issue #244/#250）是交接参数不是 agent 选择：只在所选 agent 的 session-option catalog 带
+  `modelApply.launchArgs` 时确认面才渲染该行，选项＝catalog id + 该 agent 的 `deliveryModels` 持久化
+  默认 + **执行端自己配置的模型**（CodeBuddy `~/.codebuddy/models.json` 显示配置名、启动传
+  `custom-local:<id>`；Pi `~/.pi/agent/models.json` 的 `providers.*.models[]` 以
+  `<provider>/<id>` 选择器直传；Devin 走 Orca pin 文件 `~/.config/devin/models.json`，
+  非空时它就是全部候选——三者 wire 上都只有 id+name，`apiKey`/`url` 不出主机）；提交值成为该 agent 的
+  `deliveryModels` 持久化默认，catalog 不支持时字段根本不出现、值也不落盘；配置缺失/为空/读不到时
+  仍允许"agent 默认"与手输；
 - `launchAgentInNewTab` 已支持初始 prompt（`renderer/src/components/tab-bar/QuickLaunchButton.tsx` 把初始
   prompt 转发给它），所以"发固定交付指令"不需要新 RPC；`model` 走同一入口的既有 `model` 参数，
-  也没有新增 RPC/IPC 通道（`deliveryModels` 复用既有 settings-update 管线，旧 `deliveryCodeBuddyModel`
-  标量在加载与更新两侧折算进 `deliveryModels.codebuddy`）；
+  `agent` 走同一入口的既有 agent 解析（只是把解析出的值显式传回）；`deliveryModels` 复用既有
+  settings-update 管线，旧 `deliveryCodeBuddyModel` 标量在加载与更新两侧折算进
+  `deliveryModels.codebuddy`。issue #250 为"读执行端模型配置"新增了一条窄通道：
+  `preflight:readAgentModelConfig` IPC（本机 / `connectionId` SSH relay `fs.readFile` / `wslDistro`
+  UNC home 三路由）与 `preflight.readAgentModelConfig` runtime RPC（paired runtime 按 worktree
+  selector 在服务端解析路由），返回 `{ ok, models: [{id,name}] }`；
 - **D1 已按主形态落地**：真实按钮 + 真实启动（`launchTaskWorkbenchDeliver`），不是退化的
   `[ 复制交付命令 ]`。退化形态未采用，只作为评审若否决这条例外时的退路保留：它保留"归档是终点"的
   正确顺序，代价是回到手工。
@@ -1018,9 +1030,10 @@ Token 只有在每一行都可归属时才是合计；否则保持 `unavailable`
 | --- | --- | --- |
 | 状态投影 | `components/task-workbench/task-workbench-deliver-state.ts` | 六个验收状态（外加第七种 `has-evidence`）从既有字段推出；输出一个动作描述符（`none` / `deliver` enabled / `deliver` disabled + reason / `open-terminal`）；选目标时排除主检出与 folder workspace，不新增存储 |
 | 会话标记 | `components/task-workbench/task-workbench-deliver-session.ts` | `TASK_WORKBENCH_DELIVER_SESSION_LABEL = 'DELIVER'` 与精确匹配；投影和启动器共用这一处 |
-| 启动路径 | `lib/task-workbench/task-workbench-deliver-launch.ts` | `buildTaskWorkbenchDeliverInstruction` + `launchTaskWorkbenchDeliver` + `findTaskWorkbenchDeliverTabId` / `revealTaskWorkbenchDeliverTab`；指令对三种 mode 都强制 PR，无法遵守就 stop/report；复用 `resolveDefaultAgentForNewTab` / `launchAgentInNewTab`，启动前同步重查 marker；两个宿主共用导出的 `TASK_WORKBENCH_DELIVER_NO_AGENT_NOTICE` |
-| 确认面 | `components/task-workbench/task-workbench-deliver-confirm.tsx` | 唯一确认组件：目标分支 / 集成方式 / 交付后归档 + 政策句 + 归档提示 + 可选 `注意`；无模态、submit `outline`。可选 model 行（issue #244）：宿主传 `modelField` 才渲染，datalist 给 catalog 模型 id、自由文本仍合法，`''` 表示 agent 自身默认 |
-| model 解析与持久化 | `lib/task-workbench/task-workbench-deliver-model-field.ts`、`lib/task-workbench/task-workbench-deliver-launch.ts`、`shared/delivery-agent-models.ts` | `describeTaskWorkbenchDeliverModel` 用与启动器相同的 resolver + catalog `modelApply.launchArgs` 判定；提交值只在启动成功后写 `settings.deliveryModels[agent]`（`''` 清除该 agent 项），未提交时沿用持久化默认；旧 `deliveryCodeBuddyModel` 在加载/更新两侧迁移为 `deliveryModels.codebuddy` |
+| 启动路径 | `lib/task-workbench/task-workbench-deliver-launch.ts` | `buildTaskWorkbenchDeliverInstruction` + `launchTaskWorkbenchDeliver` + `findTaskWorkbenchDeliverTabId` / `revealTaskWorkbenchDeliverTab`；指令对三种 mode 都强制 PR，无法遵守就 stop/report；复用 `resolveDefaultAgentForNewTab` / `launchAgentInNewTab`，issue #250 起接受确认面提交的 `agent` 并在启动前按执行端候选集重校验（失效→`agent-unavailable`），启动前同步重查 marker；两个宿主共用导出的 `TASK_WORKBENCH_DELIVER_NO_AGENT_NOTICE` |
+| 确认面 | `components/task-workbench/task-workbench-deliver-confirm.tsx`、`components/task-workbench/task-workbench-deliver-agent-row.tsx` | 唯一确认组件（agent 选择器与模型行在同目录的 agent-row 文件，因面板已到 max-lines 预算）：目标分支 / 集成方式 / 交付后归档 + 政策句 + 归档提示 + 可选 `注意`；无模态、submit `outline`。可选 model 行（issue #244）：宿主传 `agentField` 才渲染，datalist 给候选模型 id、自由文本仍合法，`''` 表示 agent 自身默认。issue #250 起同一 `agentField` 还承载 agent 选择器：`agents`＝执行端已检测且启用的候选（auto-pick 序）、`resolvedAgent`＝启动器解析结果作默认值、`modelFields` 按 agent 分别给 catalog+持久化+宿主配置模型；切 agent 即换 datalist 并回填该 agent 的持久化默认 |
+| agent 候选与宿主模型解析 | `lib/task-workbench/task-workbench-deliver-model-field.ts`、`hooks/use-task-workbench-deliver-agent-field.ts` | `describeTaskWorkbenchDeliverAgents` 用与启动器相同的 store 切片 + `TUI_AGENT_AUTO_PICK_ORDER` + `disabledTuiAgents` 算候选；`describeTaskWorkbenchDeliverAgentField` 同步给 catalog 字段，`enrichTaskWorkbenchDeliverAgentField` 异步并入执行端配置模型（codebuddy 为 `custom-local:<id>`、pi 为 `<provider>/<id>`）；`describeTaskWorkbenchDeliverModel(agent)` 判定沿用 catalog `modelApply.launchArgs`；提交值只在启动成功后写 `settings.deliveryModels[agent]`（`''` 清除该 agent 项），未提交时沿用持久化默认；旧 `deliveryCodeBuddyModel` 在加载/更新两侧迁移为 `deliveryModels.codebuddy` |
+| 执行端模型配置读取 | `shared/agent-custom-models-config.ts`、`main/agent-custom-models-config-reader.ts`、`main/ipc/preflight.ts`、`preload/api/preflight-*`、`main/runtime/runtime-git-generation-commands.ts`、`main/runtime/runtime-agent-custom-models.ts`、`main/runtime/rpc/methods/preflight.ts`、`renderer/src/runtime/runtime-git-generation-client.ts` | 按 agent 查 `AGENT_CUSTOM_MODEL_CONFIGS`（`codebuddy`→`~/.codebuddy/models.json`、`pi`→`~/.pi/agent/models.json`、`devin`→Orca 自有 pin 文件 `~/.config/devin/models.json`），各自 parser 只取 `id`+`name`（`apiKey`/`url` 不出主机）；本机/WSL(`\\wsl$` UNC)/SSH(relay `fs.readFile`,`~` 由 relay `expandTilde` 解)/paired runtime(worktree selector 服务端路由) 四路；wire 按 agent 键控便于扩展。Devin 官方 CLI 没有用户模型注册表（`--model` 只做账号目录查询，标准版无 airgap models file），所以分两层：`agent-model-probe-spec.ts` 注册 `devin models list --format json`（`devin-model-list-probe.ts` 按 family slug 出行，`family_uid` 是会轮换的快照 id 只作兜底），`agent-session-option-catalog-devin.ts` 静态 seed 三个 family（`swe-2-flash`/`gemini-4-neon`/`deepseek-v4.1-flash`）+ `--model` launchArgs + `listModels`；同时 `~/.config/devin/models.json` 是 Orca 定义的 pin 文件（同 `{models:[{id,name}]}` 形状，id 为目录 slug/variant UID），source 带 `exclusive` 标志——文件非空时它就是全部候选（seed 与探测都跳过），缺失/为空才回退 seed+探测合并。确认面 enrich 对所有声明 `listModels` 的 catalog agent 都会跑一次执行端探测并合并进 datalist（seed 在前、探测追加、按 id 去重，失败退回 seed+手输） |
 | 事实行入口 | `components/task-workbench/TaskWorkbenchDelivery.tsx` | 行右端 `DeliverEntry`；`delivery === undefined` 与有证据两个分支都渲染；唯一启动点 `submitDeliver` 在提交时重新投影资格；name-only `DELIVER` 无 marker 时 reveal 失败后回确认面。`读取证据` 控件仍是 `Not wired`（P1b） |
 | 视图字段 | `components/task-workbench/task-workbench-view.ts`、`hooks/use-task-workbench-view.ts` | additive 可选字段 `targetBranchDefault?`（主工作区分支，去 `refs/heads/`；detached 则 absent）与 `TaskWorkbenchWorkspace.isMainWorktree?`（既有 store 事实，供投影排除主检出） |
 | sidebar 入口 | `components/sidebar/WorktreeContextMenuView.tsx`、`use-worktree-context-menu-model.tsx`、`WorktreeContextMenuOverlays.tsx`、`worktree-context-menu-deliver.ts` | `交付…` 在 `归档` 之上；已有会话同位置显示 `打开终端`；同一投影、确认组件、启动函数（`source: 'sidebar'`）；禁用 item 可聚焦但阻止激活；提交时用最新 row/worktree 重新投影资格 |
@@ -1032,7 +1045,7 @@ Token 只有在每一行都可归属时才是合计；否则保持 `unavailable`
 组件另有只服务自身断言的 id（`task-workbench-deliver-close`、
 `task-workbench-deliver-target-branch-default`、`task-workbench-deliver-target-branch-required`、
 `task-workbench-deliver-confirm-attention`，以及 issue #244 的 `task-workbench-deliver-model` /
-`task-workbench-deliver-model-options`），不在冻结表内。
+`task-workbench-deliver-model-options`、issue #250 的 `task-workbench-deliver-agent`），不在冻结表内。
 
 **D2（会话判据）**：`DELIVER` 会话用**既有字段** `quickCommandLabel` 标记
 （`task-workbench-deliver-session.ts`），再经 `shared/agent-row-conversation-name.ts` 解析进
