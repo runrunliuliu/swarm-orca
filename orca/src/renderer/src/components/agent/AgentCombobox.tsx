@@ -1,19 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react'
-import { ArrowRight, Check, ChevronsUpDown, Sparkles, Star, Terminal } from 'lucide-react'
+import { ArrowRight, ChevronsUpDown, Terminal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import {
-  Command,
-  CommandEmpty,
-  CommandInput,
-  CommandItem,
-  CommandList
-} from '@/components/ui/command'
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuTrigger
-} from '@/components/ui/context-menu'
+import { Command, CommandEmpty, CommandInput, CommandList } from '@/components/ui/command'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { AgentIcon, type AgentCatalogEntry } from '@/lib/agent-catalog'
 import {
@@ -23,18 +11,19 @@ import {
 } from '@/lib/agent-picker-search'
 import { cn } from '@/lib/utils'
 import type { TuiAgent } from '../../../../shared/tui-agent'
-import type { RankedCandidate } from '../../../../shared/agent-quota-routing-types'
 import {
   createAgentComboboxCommandState,
   resolveAgentComboboxCommandState,
   updateAgentComboboxCommandValue
 } from './agent-combobox-command-state'
-import { translate } from '@/i18n/i18n'
 import {
-  formatPoolHintTooltip,
-  useQuotaRoutingRecommendation,
-  type AgentQuotaHint
-} from '@/hooks/useQuotaRoutingRecommendation'
+  resolveAgentRowRecommendation,
+  type AgentRowRecommendation
+} from './agent-row-recommendation'
+import { useAgentComboboxTrigger } from './use-agent-combobox-trigger'
+import { AgentComboboxItem, AgentDefaultContextMenu, AgentIconLabel } from './AgentComboboxItem'
+import { translate } from '@/i18n/i18n'
+import { useQuotaRoutingRecommendation } from '@/hooks/useQuotaRoutingRecommendation'
 
 type DefaultAgentPreference = TuiAgent | 'blank' | null
 
@@ -43,8 +32,9 @@ type AgentComboboxProps = {
   value: TuiAgent | null
   onValueChange: (agent: TuiAgent | null) => void
   onValueSelected?: (agent: TuiAgent | null) => void
-  /** Optional handler invoked when the user clicks the top quota-routing
-   *  recommendation banner; receives the agent id and recommended model/profile. */
+  /** Optional handler invoked when the user clicks the agent row marked Recommended; receives the
+   *  agent id and recommended model/profile. A row that names a model must apply it, so only a
+   *  consumer wired here names the model — others show the badge only and select the agent. */
   onRecommendedSelect?: (agent: TuiAgent, profile: string) => void
   onOpenManageAgents?: () => void
   /** Current saved default agent preference. Used to render a subtle "default"
@@ -67,129 +57,6 @@ type AgentComboboxProps = {
 const BLANK_VALUE = '__none__'
 const TRIGGER_MIN_WIDTH_CLASS = '!min-w-[260px]'
 
-type ItemRenderArgs = {
-  key: string
-  itemValue: string
-  isChecked: boolean
-  isDefault: boolean
-  onSelect: () => void
-  onSetDefault?: () => void
-  icon: React.ReactNode
-  label: string
-  quotaHint?: AgentQuotaHint
-}
-
-type AgentDefaultContextMenuProps = {
-  children: React.ReactNode
-  isDefault: boolean
-  onSetDefault?: () => void
-}
-
-function AgentIconLabel({
-  icon,
-  label
-}: {
-  icon: React.ReactNode
-  label: string
-}): React.JSX.Element {
-  return (
-    <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
-      <span className="inline-flex size-3.5 shrink-0 items-center justify-center [&_img]:size-3.5 [&_svg]:size-3.5!">
-        {icon}
-      </span>
-      <span className="truncate leading-none">{label}</span>
-    </span>
-  )
-}
-
-function AgentDefaultContextMenu({
-  children,
-  isDefault,
-  onSetDefault
-}: AgentDefaultContextMenuProps): React.ReactNode {
-  if (!onSetDefault) {
-    return children
-  }
-  return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-      <ContextMenuContent className="z-[70]">
-        <ContextMenuItem onSelect={onSetDefault} disabled={isDefault}>
-          <Star className="size-3.5" />
-          {isDefault
-            ? translate('auto.components.agent.AgentCombobox.1b0d6965fa', 'Current default')
-            : translate('auto.components.agent.AgentCombobox.9c6b59fe58', 'Set as default')}
-        </ContextMenuItem>
-      </ContextMenuContent>
-    </ContextMenu>
-  )
-}
-
-function renderItem({
-  key,
-  itemValue,
-  isChecked,
-  isDefault,
-  onSelect,
-  onSetDefault,
-  icon,
-  label,
-  quotaHint
-}: ItemRenderArgs): React.ReactNode {
-  const tooltip = quotaHint ? formatPoolHintTooltip(quotaHint.candidate, quotaHint.pool) : undefined
-  const row = (
-    <CommandItem
-      key={key}
-      value={itemValue}
-      onSelect={onSelect}
-      title={tooltip}
-      className="items-center gap-2 px-3 py-1.5"
-    >
-      <Check
-        className={cn('size-4 shrink-0 text-foreground', isChecked ? 'opacity-100' : 'opacity-0')}
-      />
-      <span
-        className={cn(
-          'inline-flex min-w-0 flex-1 items-center gap-2',
-          quotaHint?.isCooldownOrFull && 'opacity-60'
-        )}
-      >
-        <AgentIconLabel icon={icon} label={label} />
-        {quotaHint?.isTopRecommended ? (
-          <span
-            className="ml-auto shrink-0 rounded bg-accent px-1.5 py-0.5 text-[10px] font-medium text-accent-foreground"
-            data-testid="agent-combobox-recommended-badge"
-          >
-            {translate('auto.components.agent.AgentCombobox.recommended', 'Recommended')}
-          </span>
-        ) : quotaHint?.isCooldownOrFull ? (
-          <span
-            className="ml-auto shrink-0 truncate max-w-[9rem] rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
-            data-testid="agent-combobox-pool-warning"
-          >
-            {quotaHint.candidate.summary}
-          </span>
-        ) : null}
-      </span>
-    </CommandItem>
-  )
-  return (
-    // Why: z-[70] sits above PopoverContent's z-[60] so the right-click menu
-    // renders in front of the still-open combobox popover instead of behind it.
-    <AgentDefaultContextMenu key={key} isDefault={isDefault} onSetDefault={onSetDefault}>
-      {row}
-    </AgentDefaultContextMenu>
-  )
-}
-
-function recommendedLaunchModel(agent: TuiAgent, candidate: RankedCandidate): string {
-  // Why: a codex profile name is a TOML alias, not a model id; launching `-m <alias>` would fail.
-  if (candidate.modelId) {
-    return candidate.modelId
-  }
-  return agent === 'codex' ? 'default' : candidate.profile
-}
-
 export default function AgentCombobox({
   agents,
   value,
@@ -208,13 +75,6 @@ export default function AgentCombobox({
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const quotaRecommendations = useQuotaRoutingRecommendation({ enabled: open })
-  const topRecommendedAgentEntry = useMemo<AgentCatalogEntry | null>(() => {
-    const topAgent = quotaRecommendations?.topCandidate?.agent
-    if (!topAgent) {
-      return null
-    }
-    return agents.find((agent) => agent.id === topAgent) ?? null
-  }, [agents, quotaRecommendations])
   // Why: controlled cmdk selection so hovering the footer (which lives outside
   // the cmdk tree) can clear the list's highlighted item — otherwise cmdk keeps
   // the last-hovered agent visually selected while the mouse is on the footer.
@@ -313,46 +173,35 @@ export default function AgentCombobox({
     [onValueChange, onValueSelected]
   )
 
-  // Why: mirror RepoCombobox's trigger-keydown handling — the button-style
-  // trigger treats the current value as a confirmed selection. Plain focus does
-  // not open the dropdown. Only explicit intent opens: Arrow keys open without
-  // filtering; a printable non-whitespace char opens AND seeds the search
-  // query (treating the keystroke as the start of a new search).
-  const handleTriggerKeyDown = useCallback(
-    (event: React.KeyboardEvent<HTMLButtonElement>) => {
-      if (open) {
+  // Order: reserve, onValueChange, onRecommendedSelect, close, clear query, onValueSelected.
+  // Why onValueChange first: the parent clears its recommended-model override on manual selection.
+  const selectRecommended = useCallback(
+    (agent: TuiAgent, recommendation: AgentRowRecommendation) => {
+      void window.api?.quotaRouting?.reserveLaunch(recommendation.poolId)
+      if (onRecommendedSelect) {
+        onValueChange(agent)
+        onRecommendedSelect(agent, recommendation.launchModel)
+      } else {
+        handleSelect(agent)
         return
       }
-      if (
-        event.key === 'Enter' &&
-        onTriggerEnter &&
-        !event.shiftKey &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey
-      ) {
-        event.preventDefault()
-        onTriggerEnter()
-        return
-      }
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault()
-        setCommandState(createAgentComboboxCommandState(value ?? BLANK_VALUE))
-        setOpen(true)
-        return
-      }
-      if (event.metaKey || event.ctrlKey || event.altKey) {
-        return
-      }
-      if (event.key.length === 1 && /\S/.test(event.key)) {
-        event.preventDefault()
-        setCommandState(createAgentComboboxCommandState(value ?? BLANK_VALUE))
-        setQuery(event.key)
-        setOpen(true)
-      }
+      setOpen(false)
+      setQuery('')
+      onValueSelected?.(agent)
     },
-    [open, onTriggerEnter, value]
+    [handleSelect, onRecommendedSelect, onValueChange, onValueSelected]
   )
+
+  const handleTriggerKeyDown = useAgentComboboxTrigger({
+    open,
+    value,
+    onOpen: (commandValue, nextQuery) => {
+      setCommandState(createAgentComboboxCommandState(commandValue))
+      setQuery(nextQuery)
+      setOpen(true)
+    },
+    onTriggerEnter
+  })
 
   return (
     // Why: min-w-0 lets full-width form rows shrink; plain flex+items-center left the
@@ -360,6 +209,7 @@ export default function AgentCombobox({
     <div className="min-w-0 w-full">
       <Popover open={open} onOpenChange={handleOpenChange}>
         <AgentDefaultContextMenu
+          value={value}
           isDefault={
             selectedDefaultPreference !== null && defaultAgent === selectedDefaultPreference
           }
@@ -407,8 +257,10 @@ export default function AgentCombobox({
         </AgentDefaultContextMenu>
         <PopoverContent
           align="start"
+          // Why @container: the popover is only as wide as its trigger, so the recommended row
+          // drops its summary text (kept in the tooltip) when the trigger is too narrow.
           className={cn(
-            'w-[var(--radix-popover-trigger-width)] p-0',
+            '@container w-[var(--radix-popover-trigger-width)]',
             !allowNarrowTrigger && 'min-w-[18rem]'
           )}
           data-agent-combobox-root="true"
@@ -427,51 +279,6 @@ export default function AgentCombobox({
               value={query}
               onValueChange={setQuery}
             />
-            {topRecommendedAgentEntry && quotaRecommendations?.topCandidate ? (
-              <button
-                type="button"
-                onClick={() => {
-                  void window.api?.quotaRouting?.reserveLaunch(
-                    quotaRecommendations.topCandidate!.poolId
-                  )
-                  if (onRecommendedSelect) {
-                    onRecommendedSelect(
-                      topRecommendedAgentEntry.id,
-                      recommendedLaunchModel(
-                        topRecommendedAgentEntry.id,
-                        quotaRecommendations.topCandidate!
-                      )
-                    )
-                    setOpen(false)
-                    setQuery('')
-                    onValueSelected?.(topRecommendedAgentEntry.id)
-                    return
-                  }
-                  handleSelect(topRecommendedAgentEntry.id)
-                }}
-                onMouseDown={(event) => event.preventDefault()}
-                title={formatPoolHintTooltip(
-                  quotaRecommendations.topCandidate,
-                  quotaRecommendations.topPool
-                )}
-                data-testid="agent-combobox-recommendation-banner"
-                className="flex w-full items-center gap-1.5 border-b border-border bg-muted/40 px-3 py-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
-              >
-                <Sparkles className="size-3 shrink-0 text-foreground" />
-                <span className="shrink-0 font-medium text-foreground">
-                  {(() => {
-                    const recommendedModel = recommendedLaunchModel(
-                      topRecommendedAgentEntry.id,
-                      quotaRecommendations.topCandidate
-                    )
-                    return onRecommendedSelect && recommendedModel !== 'default'
-                      ? `${topRecommendedAgentEntry.label} (${recommendedModel})`
-                      : topRecommendedAgentEntry.label
-                  })()}
-                </span>
-                <span className="truncate">{quotaRecommendations.topCandidate.summary}</span>
-              </button>
-            ) : null}
             <CommandList>
               <CommandEmpty>
                 {translate(
@@ -480,8 +287,9 @@ export default function AgentCombobox({
                 )}
               </CommandEmpty>
               {blankMatchesQuery
-                ? renderItem({
+                ? AgentComboboxItem({
                     key: BLANK_VALUE,
+                    value,
                     itemValue: BLANK_VALUE,
                     isChecked: value === null,
                     isDefault: defaultAgent === 'blank',
@@ -494,19 +302,30 @@ export default function AgentCombobox({
                     )
                   })
                 : null}
-              {filteredAgents.map((agent) =>
-                renderItem({
+              {filteredAgents.map((agent) => {
+                // Why: not pinned to the top — getAgentPickerCommandValue assumes filteredAgents[0]
+                // is the visual first row, so reordering would desync the keyboard highlight.
+                const recommendation = resolveAgentRowRecommendation(
+                  agent.id,
+                  quotaRecommendations,
+                  { canApplyModel: onRecommendedSelect !== undefined }
+                )
+                return AgentComboboxItem({
                   key: agent.id,
+                  value,
                   itemValue: agent.id,
                   isChecked: value === agent.id,
                   isDefault: defaultAgent === agent.id,
-                  onSelect: () => handleSelect(agent.id),
+                  onSelect: recommendation
+                    ? () => selectRecommended(agent.id, recommendation)
+                    : () => handleSelect(agent.id),
                   onSetDefault: onSetDefault ? () => onSetDefault(agent.id) : undefined,
                   icon: <AgentIcon agent={agent.id} />,
                   label: agent.label,
-                  quotaHint: quotaRecommendations?.byAgent.get(agent.id)
+                  quotaHint: quotaRecommendations?.byAgent.get(agent.id),
+                  recommendation: recommendation ?? undefined
                 })
-              )}
+              })}
             </CommandList>
             {onOpenManageAgents ? (
               <div className="border-t border-border">

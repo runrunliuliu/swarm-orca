@@ -16,6 +16,30 @@ afterEach(async () => {
   Reflect.deleteProperty(window, 'api')
 })
 
+const recommendationForDevin: RoutingDecisionSnapshot = {
+  schemaVersion: 1,
+  decisionId: 'dec_devin',
+  decidedAt: 1_800_000_000_000,
+  mode: 'advisory',
+  taskTier: 'standard',
+  requiredCapabilities: [],
+  selectedCandidateId: 'devin:sub',
+  rankedCandidates: [
+    {
+      candidateId: 'devin:sub',
+      agent: 'devin',
+      profile: 'default',
+      modelId: 'deepseek-v4.1-flash',
+      poolId: 'devin_sub',
+      eligible: true,
+      skipReasons: [],
+      breakdown: null,
+      summary: 'subscription · 67% left · 0/3 active'
+    }
+  ],
+  poolSnapshots: {}
+}
+
 describe('AgentCombobox', () => {
   it('sets the closed trigger selection as the default agent', () => {
     const onSetDefault = vi.fn()
@@ -212,7 +236,8 @@ describe('AgentCombobox', () => {
     }
   })
 
-  it('forwards recommended model via onRecommendedSelect and shows profile suffix only when wired', async () => {
+  it('makes a recommended row name and apply the top candidate model, for click and keyboard', async () => {
+    // Why: topCandidate is the agent's second-ranked candidate; byAgent's first entry names another pool.
     const decision: RoutingDecisionSnapshot = {
       schemaVersion: 1,
       decisionId: 'dec_1',
@@ -220,18 +245,29 @@ describe('AgentCombobox', () => {
       mode: 'advisory',
       taskTier: 'standard',
       requiredCapabilities: [],
-      selectedCandidateId: 'codex:deep',
+      selectedCandidateId: 'devin:sub',
       rankedCandidates: [
         {
-          candidateId: 'codex:deep',
-          agent: 'codex',
-          profile: 'deep',
-          modelId: 'gpt-6.2-sol',
-          poolId: 'codex_code_plan',
+          candidateId: 'devin:proxy',
+          agent: 'devin',
+          profile: 'proxy',
+          modelId: 'glm-5',
+          poolId: 'devin_proxy',
+          eligible: false,
+          skipReasons: ['pool_concurrency_full'],
+          breakdown: null,
+          summary: 'subscription · 0% left · 3/3 active'
+        },
+        {
+          candidateId: 'devin:sub',
+          agent: 'devin',
+          profile: 'default',
+          modelId: 'deepseek-v4.1-flash',
+          poolId: 'devin_sub',
           eligible: true,
           skipReasons: [],
           breakdown: null,
-          summary: 'subscription · 80% left · 0/3 active'
+          summary: 'subscription · 67% left · 0/3 active'
         }
       ],
       poolSnapshots: {}
@@ -248,39 +284,56 @@ describe('AgentCombobox', () => {
 
     const onValueChange = vi.fn()
     const onRecommendedSelect = vi.fn()
-    const { rerender } = render(
+    const onValueSelected = vi.fn()
+    render(
       <AgentCombobox
         agents={AGENT_CATALOG}
         value="claude"
         onValueChange={onValueChange}
         onRecommendedSelect={onRecommendedSelect}
+        onValueSelected={onValueSelected}
       />
     )
 
     await act(async () => {
       fireEvent.click(screen.getByRole('combobox'))
     })
-    const banner = screen.getByTestId('agent-combobox-recommendation-banner')
-    expect(banner.textContent).toContain('Codex (gpt-6.2-sol)')
+    expect(screen.queryByTestId('agent-combobox-recommendation-banner')).toBeNull()
+    const recommendedRow = screen.getByRole('option', { name: /^Devin/ })
+    expect(
+      recommendedRow.querySelector('[data-testid="agent-combobox-recommended-badge"]')
+    ).not.toBeNull()
+    expect(screen.getByTestId('agent-combobox-recommended-model').textContent).toBe(
+      'deepseek-v4.1-flash'
+    )
+    expect(recommendedRow.getAttribute('title')).toContain('devin:sub (devin_sub)')
+    expect(recommendedRow.getAttribute('title')).not.toContain('devin_proxy')
+    expect(screen.getByRole('option', { name: 'Codex Ark' }).getAttribute('title')).toBeNull()
 
-    fireEvent.click(banner)
-    expect(reserveLaunch).toHaveBeenCalledWith('codex_code_plan')
-    expect(onRecommendedSelect).toHaveBeenCalledWith('codex', 'gpt-6.2-sol')
-    expect(onValueChange).not.toHaveBeenCalled()
+    fireEvent.click(recommendedRow)
+    expect(onValueChange).toHaveBeenCalledTimes(1)
+    expect(onValueChange).toHaveBeenCalledWith('devin')
+    expect(onRecommendedSelect).toHaveBeenCalledTimes(1)
+    expect(onRecommendedSelect).toHaveBeenCalledWith('devin', 'deepseek-v4.1-flash')
+    expect(reserveLaunch).toHaveBeenCalledTimes(1)
+    expect(reserveLaunch).toHaveBeenCalledWith('devin_sub')
 
-    rerender(<AgentCombobox agents={AGENT_CATALOG} value="claude" onValueChange={onValueChange} />)
     await act(async () => {
       fireEvent.click(screen.getByRole('combobox'))
     })
-    const plainBanner = screen.getByTestId('agent-combobox-recommendation-banner')
-    expect(plainBanner.textContent).toContain('Codex')
-    expect(plainBanner.textContent).not.toContain('(gpt-6.2-sol)')
-
-    fireEvent.click(plainBanner)
-    expect(onValueChange).toHaveBeenCalledWith('codex')
+    // Why: Enter on the search input selects the highlighted row; value was already Devin here.
+    await act(async () => {
+      fireEvent.change(screen.getByPlaceholderText('Search agents...'), {
+        target: { value: 'devin' }
+      })
+      fireEvent.keyDown(screen.getByPlaceholderText('Search agents...'), { key: 'Enter' })
+    })
+    expect(onRecommendedSelect).toHaveBeenCalledTimes(2)
+    expect(onRecommendedSelect).toHaveBeenLastCalledWith('devin', 'deepseek-v4.1-flash')
+    expect(onValueChange).toHaveBeenCalledTimes(2)
   })
 
-  it('sends default instead of the codex profile alias when the candidate has no modelId', async () => {
+  it('sends default instead of the codex profile alias and names no model when the candidate has no modelId', async () => {
     const decision: RoutingDecisionSnapshot = {
       schemaVersion: 1,
       decisionId: 'dec_2',
@@ -312,22 +365,184 @@ describe('AgentCombobox', () => {
       }
     })
 
+    const onValueChange = vi.fn()
     const onRecommendedSelect = vi.fn()
     render(
       <AgentCombobox
         agents={AGENT_CATALOG}
         value="claude"
-        onValueChange={vi.fn()}
+        onValueChange={onValueChange}
         onRecommendedSelect={onRecommendedSelect}
       />
     )
     await act(async () => {
       fireEvent.click(screen.getByRole('combobox'))
     })
-    const banner = screen.getByTestId('agent-combobox-recommendation-banner')
-    expect(banner.textContent).not.toContain('(deep)')
+    const row = screen.getByRole('option', { name: /Codex (Recommended|subscription)/ })
+    expect(row.querySelector('[data-testid="agent-combobox-recommended-badge"]')).not.toBeNull()
+    expect(screen.queryByTestId('agent-combobox-recommended-model')).toBeNull()
 
-    fireEvent.click(banner)
+    fireEvent.click(row)
     expect(onRecommendedSelect).toHaveBeenCalledWith('codex', 'default')
+    expect(onValueChange).toHaveBeenCalledWith('codex')
+  })
+
+  it('keeps a consumer without onRecommendedSelect neutral: badge only, click selects the agent', async () => {
+    const decision: RoutingDecisionSnapshot = {
+      schemaVersion: 1,
+      decisionId: 'dec_3',
+      decidedAt: 1_800_000_000_000,
+      mode: 'advisory',
+      taskTier: 'standard',
+      requiredCapabilities: [],
+      selectedCandidateId: 'devin:sub',
+      rankedCandidates: [
+        {
+          candidateId: 'devin:sub',
+          agent: 'devin',
+          profile: 'default',
+          modelId: 'deepseek-v4.1-flash',
+          poolId: 'devin_sub',
+          eligible: true,
+          skipReasons: [],
+          breakdown: null,
+          summary: 'subscription · 67% left · 0/3 active'
+        }
+      ],
+      poolSnapshots: {}
+    }
+    const reserveLaunch = vi.fn(async () => {})
+    Object.assign(window, {
+      api: {
+        quotaRouting: {
+          recommend: vi.fn(async () => decision),
+          reserveLaunch
+        }
+      }
+    })
+
+    const onValueChange = vi.fn()
+    render(<AgentCombobox agents={AGENT_CATALOG} value="claude" onValueChange={onValueChange} />)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('combobox'))
+    })
+    const row = screen.getByRole('option', { name: /^Devin/ })
+    expect(row.querySelector('[data-testid="agent-combobox-recommended-badge"]')).not.toBeNull()
+    expect(screen.queryByTestId('agent-combobox-recommended-model')).toBeNull()
+
+    fireEvent.click(row)
+    expect(onValueChange).toHaveBeenCalledTimes(1)
+    expect(onValueChange).toHaveBeenCalledWith('devin')
+    expect(reserveLaunch).toHaveBeenCalledWith('devin_sub')
+  })
+
+  it('is a plain row until the recommendation snapshot arrives', async () => {
+    let resolveRecommend: ((snapshot: RoutingDecisionSnapshot) => void) | undefined
+    Object.assign(window, {
+      api: {
+        quotaRouting: {
+          recommend: vi.fn(
+            () =>
+              new Promise<RoutingDecisionSnapshot>((resolve) => {
+                resolveRecommend = resolve
+              })
+          ),
+          reserveLaunch: vi.fn(async () => {})
+        }
+      }
+    })
+
+    const onValueChange = vi.fn()
+    const onRecommendedSelect = vi.fn()
+    render(
+      <AgentCombobox
+        agents={AGENT_CATALOG}
+        value="claude"
+        onValueChange={onValueChange}
+        onRecommendedSelect={onRecommendedSelect}
+      />
+    )
+    await act(async () => {
+      fireEvent.click(screen.getByRole('combobox'))
+    })
+    fireEvent.click(screen.getByRole('option', { name: /^Devin/ }))
+    expect(onValueChange).toHaveBeenCalledWith('devin')
+    expect(onRecommendedSelect).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('agent-combobox-recommended-badge')).toBeNull()
+
+    // Why: a closed popover drops the hook's snapshot, so reopen to request it again.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('combobox'))
+    })
+    expect(screen.queryByTestId('agent-combobox-recommended-badge')).toBeNull()
+    await act(async () => {
+      resolveRecommend!({
+        schemaVersion: 1,
+        decisionId: 'dec_4',
+        decidedAt: 1_800_000_000_000,
+        mode: 'advisory',
+        taskTier: 'standard',
+        requiredCapabilities: [],
+        selectedCandidateId: 'devin:sub',
+        rankedCandidates: [
+          {
+            candidateId: 'devin:sub',
+            agent: 'devin',
+            profile: 'default',
+            modelId: 'deepseek-v4.1-flash',
+            poolId: 'devin_sub',
+            eligible: true,
+            skipReasons: [],
+            breakdown: null,
+            summary: 'subscription · 67% left · 0/3 active'
+          }
+        ],
+        poolSnapshots: {}
+      })
+    })
+    expect(screen.queryByTestId('agent-combobox-recommended-badge')).not.toBeNull()
+    fireEvent.click(screen.getByRole('option', { name: /^Devin/ }))
+    expect(onRecommendedSelect).toHaveBeenCalledWith('devin', 'deepseek-v4.1-flash')
+  })
+
+  it('drops the recommended row when a query filters it out and keeps it in filter order', async () => {
+    Object.assign(window, {
+      api: {
+        quotaRouting: {
+          recommend: vi.fn(async () => recommendationForDevin),
+          reserveLaunch: vi.fn(async () => {})
+        }
+      }
+    })
+
+    render(
+      <AgentCombobox
+        agents={AGENT_CATALOG}
+        value="claude"
+        onValueChange={vi.fn()}
+        onRecommendedSelect={vi.fn()}
+      />
+    )
+    await act(async () => {
+      fireEvent.click(screen.getByRole('combobox'))
+    })
+    const input = screen.getByPlaceholderText('Search agents...')
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'codex' } })
+    })
+    expect(screen.queryByTestId('agent-combobox-recommended-badge')).toBeNull()
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'devin' } })
+    })
+    expect(screen.getAllByRole('option')[0].textContent).toContain('Recommended')
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'de' } })
+    })
+    const labels = screen.getAllByRole('option').map((row) => row.textContent)
+    const recommendedIndex = labels.findIndex((label) => label?.includes('Recommended'))
+    expect(recommendedIndex).toBe(labels.findIndex((label) => label?.startsWith('Devin')))
+    expect(recommendedIndex).toBeGreaterThan(-1)
   })
 })

@@ -84,9 +84,16 @@ vi.mock('@/components/NewWorkspaceComposerCard', () => ({
       </button>
       <button
         type="button"
-        data-pick-manual-same
-        onClick={() => props.onQuickAgentChange('codex')}
+        data-pick-recommended-row
+        // Why: the real combobox fires onValueChange before onRecommendedSelect; keep that order.
+        onClick={() => {
+          props.onQuickAgentChange('codex')
+          props.onRecommendedQuickAgentSelect?.('codex', 'gpt-6.2-sol')
+        }}
       >
+        pick recommended row
+      </button>
+      <button type="button" data-pick-manual-same onClick={() => props.onQuickAgentChange('codex')}>
         pick manual same
       </button>
       <button type="button" data-create onClick={props.onCreate}>
@@ -144,6 +151,28 @@ describe('NewWorkspaceComposerModal recommended model override', () => {
       'codex',
       { mode: 'single', maxWorkers: 4 },
       null
+    )
+  })
+
+  it('keeps the recommended model when the row reports selection and recommendation in order', async () => {
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    act(() => {
+      root!.render(<NewWorkspaceComposerModal />)
+    })
+
+    act(() => {
+      container!.querySelector<HTMLButtonElement>('[data-pick-recommended-row]')!.click()
+    })
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-create]')!.click()
+    })
+
+    expect(mocks.submitQuick).toHaveBeenLastCalledWith(
+      'codex',
+      { mode: 'single', maxWorkers: 4 },
+      { agent: 'codex', model: 'gpt-6.2-sol' }
     )
   })
 })
