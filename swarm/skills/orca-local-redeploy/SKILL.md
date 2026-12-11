@@ -65,15 +65,27 @@ defaults read /Applications/Orca.app/Contents/Info.plist CFBundleShortVersionStr
 Keep the previous app (or its zip in `dist/`) until the new one is verified —
 that is the rollback.
 
-## 5. Restart — you are inside the thing you are restarting
+## 5. Restart — GUI app vs. Terminal Daemon
 
-Quitting Orca terminates every terminal and agent session it hosts, including
-the session executing this skill. Inventory what will die first:
-`orca terminal list --json`. If any session must survive, stop and hand the
-restart to the user.
+Two processes matter:
 
-When a script must perform the restart, it has to outlive the app. The safe
-pattern is a launchd job that **removes itself first**:
+- **GUI app (`Orca`)**: hosts Electron main + renderer (UI, settings, runtime
+  RPC, usage providers). Quitting and reopening `Orca.app` reloads all of these.
+  The detached Terminal Daemon (`Orca Helper ... daemon-entry.js`) normally
+  **survives** a GUI restart and is re-adopted on reopen, so its hosted PTYs
+  keep running (with the daemon's `--app-version` staying on the older build).
+- **Terminal Daemon (`daemon-entry.js`)**: hosts PTYs. Only restart it when the
+  redeploy changes `orca/src/main/daemon/` (or native PTY modules / daemon
+  protocol) or a clean daemon on the new build is explicitly required. Stopping
+  the daemon terminates every terminal and agent session it hosts — including
+  any agent running inside Orca. Inventory what will die first:
+  `orca terminal list --json`. If any session must survive, stop and hand the
+  restart to the user. Send `SIGTERM` to the daemon PID after quitting `Orca`
+  and wait for exit; **never** manually delete the daemon socket or token files
+  (see `orca/src/main/daemon/AGENTS.md`).
+
+When a script must perform the restart from inside an Orca terminal, it has to
+outlive the app. The safe pattern is a launchd job that **removes itself first**:
 
 ```bash
 #!/bin/bash
@@ -99,10 +111,20 @@ action is what makes the job single-fire; verify afterwards with
 
 ## 6. Verify
 
-- `pgrep -x Orca` shows a new PID whose start time is stable for longer than
-  one respawn cycle (watch ≥30 s; the incident cycle was ~11 s).
+Checking `Info.plist` on disk only proves the bundle was copied, not that the
+running processes reloaded it. Verify both disk and live processes:
+
 - `defaults read /Applications/Orca.app/Contents/Info.plist CFBundleShortVersionString`
   reports the built version.
+- `ps -o pid,lstart -p $(pgrep -x Orca)` shows a new PID whose start time is
+  **later than** `stat -f '%Sm' /Applications/Orca.app/Contents/Resources/app.asar`
+  and stays stable for longer than one respawn cycle (watch ≥30 s; the incident
+  cycle was ~11 s).
+- `ps -eo pid,lstart,command | grep 'daemon-entry\.js' | grep -v grep`:
+  - If the daemon was restarted, its `--app-version` must match the built
+    version.
+  - If only the GUI was restarted, an older `--app-version` on the daemon is
+    expected (adopted to preserve live PTYs) and should be noted explicitly.
 - `orca terminal list --json` responds and sessions reconnect.
 
 ## 7. Rollback
@@ -119,9 +141,14 @@ open -a /Applications/Orca.app
 - **Restart loop**: any detached restart mechanism must be provably one-shot
   (self-unregistering job, or a user-run command). "The script finished" is not
   evidence the mechanism is gone — check `launchctl print` after the fact.
-- **Session loss is the point, not a bug**: a client restart ends all hosted
-  sessions; there is no warm handoff. Schedule it when agents are idle or accept
-  the interruption explicitly.
+- **GUI restart != daemon restart**: quitting `Orca.app` reloads Electron main
+  and renderer, but the detached `daemon-entry.js` stays alive on its older
+  `--app-version` so PTYs survive. If `orca/src/main/daemon/` changed, stop the
+  daemon explicitly (after confirming session loss is acceptable) and never
+  manually unlink its socket/token files.
+- **Disk version != running version**: swapping `/Applications/Orca.app` while
+  the app is open leaves the live process on old inodes. Always compare the
+  running `Orca` PID's start time against `app.asar`'s mtime.
 - **Stale build wrappers are not safe**: if launch-policy or packaging code
   changed, rebuild before restarting — never restart onto `out/` artifacts from
   an older commit.
