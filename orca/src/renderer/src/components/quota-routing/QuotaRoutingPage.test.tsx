@@ -183,6 +183,15 @@ describe('QuotaRoutingPage', () => {
     expect(mocks.closePage).toHaveBeenCalledTimes(2)
   })
 
+  it('reloads the config from the Reload button', async () => {
+    stubQuotaRoutingApi(makeStatus())
+    render(<QuotaRoutingPage />)
+    await screen.findByText('Codex Primary')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Reload' }))
+    expect(mocks.reloadConfig).toHaveBeenCalledTimes(1)
+  })
+
   it('does not close on Escape while an overlay is visible', async () => {
     stubQuotaRoutingApi(makeStatus())
     mocks.overlayVisible = true
