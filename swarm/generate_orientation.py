@@ -151,9 +151,10 @@ def named_in_docs(index: dict[str, list[tuple[str, int, int]]], texts: list[str]
     Why not a plain word match: `main`, `check`, `stop`, `run`, `read`, `text` and `path` are both
     function names and ordinary English, and matching them produced 280 rows of noise that defeated
     the point of a one-screen lookup. So a name qualifies only when it is code-shaped (`_`, or
-    CamelCase), or when it is one of the few bare verbs the protocol uses as an operation. The
-    backticked-only rule for bare words is what keeps `--check` from indexing `check` and
-    `` `run-create` `` from indexing `create`. Dunders never qualify.
+    CamelCase), or when it is one of the few bare verbs the protocol uses as an operation — and
+    such a verb has to appear in backticks, so prose "hand" does not qualify. Everything else a
+    sentence or a flag happens to spell (`check` in `--check`, `create` in `run-create`) is
+    filtered out by that shape rule. Dunders never qualify.
     """
     text = "\n".join(FENCED_BLOCK.sub("", body) for body in texts)
     chosen = []

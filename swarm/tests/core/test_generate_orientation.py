@@ -98,6 +98,25 @@ class OrientationTests(unittest.TestCase):
         _, rows = build()
         self.assertLessEqual(rows, MAX_ROWS)
 
+    def test_check_refuses_each_new_guard_input(self):
+        # Why drive main(): each helper is easy to test alone, but the guards only protect
+        # `--check` if main() actually returns 2 before rendering. A future edit that dropped a
+        # `return 2` would still pass every helper-level assertion above.
+        import io
+        from contextlib import redirect_stderr
+        from unittest import mock
+        import generate_orientation as generator
+        cases = (
+            ("missing_paths", ["docs/entry-paths.md"]),
+            ("missing_sources", ["docs/gone.md"]),
+        )
+        for helper, value in cases:
+            with self.subTest(guard=helper), redirect_stderr(io.StringIO()), \
+                    mock.patch.object(generator, helper, return_value=value):
+                self.assertEqual(generator.main(["--check"]), 2)
+        with redirect_stderr(io.StringIO()), mock.patch.object(generator, "MAX_ROWS", 1):
+            self.assertEqual(generator.main(["--check"]), 2)
+
     def test_prose_words_in_backticks_are_not_indexed(self):
         # Why: `--check` and `run-create` are how the docs name CLI flags and verbs; indexing
         # their words is what turned a lookup table into 280 rows of noise.
