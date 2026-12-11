@@ -128,3 +128,4 @@ export type TopLevelView =
   | 'mobile'
   | 'runs'
   | 'stats'
+  | 'quota-routing'

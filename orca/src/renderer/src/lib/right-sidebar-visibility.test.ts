@@ -39,7 +39,8 @@ describe('right sidebar visibility helpers', () => {
       'skills',
       'artifacts',
       'mobile',
-      'stats'
+      'stats',
+      'quota-routing'
     ]) {
       expect(canShowRightSidebarForView(view as AppState['activeView'])).toBe(false)
     }

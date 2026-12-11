@@ -739,6 +739,42 @@ describe('createUISlice space navigation', () => {
     expect(store.getState().activeView).toBe('stats')
   })
 
+  it('returns to the originating view after closing Quota Routing', () => {
+    const store = createUIStore()
+
+    store.getState().openTaskPage()
+    store.getState().openQuotaRoutingPage()
+
+    expect(store.getState().activeView).toBe('quota-routing')
+    expect(store.getState().previousViewBeforeQuotaRouting).toBe('tasks')
+
+    store.getState().closeQuotaRoutingPage()
+
+    expect(store.getState().activeView).toBe('tasks')
+  })
+
+  it('records and rewinds Quota Routing visits on close', () => {
+    const store = createUIStore()
+    store.setState({ worktreesByRepo: { 'repo-1': [makeWorktree('a')] } })
+
+    store.getState().recordWorktreeVisit('a')
+    store.getState().openQuotaRoutingPage()
+    expect(store.getState().worktreeNavHistory).toEqual(['a', 'quota-routing'])
+    expect(store.getState().worktreeNavHistoryIndex).toBe(1)
+
+    store.getState().closeQuotaRoutingPage()
+    expect(store.getState().activeView).toBe('terminal')
+    expect(store.getState().worktreeNavHistoryIndex).toBe(0)
+  })
+
+  it('restores Quota Routing as the active view after startup hydration', () => {
+    const store = createUIStore()
+
+    store.getState().hydratePersistedUI(makePersistedUI({ activeView: 'quota-routing' }), 'startup')
+
+    expect(store.getState().activeView).toBe('quota-routing')
+  })
+
   it('records Artifacts and Skills as separate back/forward entries', () => {
     const store = createUIStore()
     store.setState({ worktreesByRepo: { 'repo-1': [makeWorktree('a')] } })
