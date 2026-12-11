@@ -71,12 +71,18 @@ export const AGENT_SESSION_METHODS = [
   defineMethod({
     name: 'terminal.createAgentSession',
     params: CreateAgentSessionParams,
-    handler: (params, { runtime, pairedDeviceId, clientId, clientKind, signal }) => {
+    handler: async (params, { runtime, pairedDeviceId, clientId, clientKind, signal }) => {
       assertOperationTimestampWithinFutureSkew(params.clientOperationId)
-      return (runtime as AgentSessionRuntime).createAgentSession(
+      const result = await (runtime as AgentSessionRuntime).createAgentSession(
         withExecutionHostAgentPresentation(params, clientKind),
         callerContext(pairedDeviceId ?? clientId, clientKind, signal)
       )
+      // Why after create: a 'replayed' disposition returns the same terminal, and the Run bind is
+      // idempotent per pane, so operation-id retries cannot accumulate self-Runs (#237).
+      if (params.orchestrate === true) {
+        result.terminal = await runtime.createPaneOrchestrationRun(result.terminal)
+      }
+      return result
     }
   })
 ]

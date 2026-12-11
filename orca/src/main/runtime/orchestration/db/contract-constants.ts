@@ -20,4 +20,5 @@ export const CURRENT_CONTRACT_VERSION = ORCHESTRATION_CONTRACT_VERSION
 // v41: derive outstanding deliveries from unread messages.
 // v42: structured-session Orca session id columns.
 // v45: Run-scoped Native Board tables (config, boards, posts, accesses, member revocations).
-export const SCHEMA_VERSION = 45
+// v46: runs.kind ('manual' | 'auto_pane') for create-time self-Runs on agent panes (#237).
+export const SCHEMA_VERSION = 46

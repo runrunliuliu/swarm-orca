@@ -56,45 +56,52 @@ export const TERMINAL_LIFECYCLE_METHODS = [
       const activate = pairedViewer ? false : params.activate === true
       const presentation =
         pairedViewer && params.presentation === 'focused' ? 'background' : params.presentation
+      const terminal = await runtime.dedupeTerminalCreate(
+        pairedDeviceId ?? clientId ?? 'local',
+        params.worktree,
+        params.clientMutationId,
+        params.reconcileExisting === true,
+        (canonicalWorktreeSelector, preAllocatedHandle) =>
+          runtime.createTerminal(canonicalWorktreeSelector, {
+            command: params.command,
+            ...(params.shell ? { shellOverride: params.shell } : {}),
+            startupCommandDelivery: params.startupCommandDelivery,
+            env: params.env,
+            envToDelete: params.envToDelete,
+            ...(params.launchConfig ? { launchConfig: params.launchConfig } : {}),
+            ...(params.resumeProviderSession
+              ? { resumeProviderSession: params.resumeProviderSession }
+              : {}),
+            ...(params.launchToken ? { launchToken: params.launchToken } : {}),
+            ...(params.controllerLaunch ? { controllerLaunch: params.controllerLaunch } : {}),
+            ...(params.launchAgent ? { launchAgent: params.launchAgent } : {}),
+            ...(params.startupAgent ? { startupAgent: params.startupAgent } : {}),
+            ...(params.agentArgs !== undefined ? { agentArgs: params.agentArgs } : {}),
+            ...(params.launchPreferences ? { launchPreferences: params.launchPreferences } : {}),
+            ...(params.terminalKittyKeyboardProtocol === true
+              ? { terminalKittyKeyboardProtocol: true }
+              : {}),
+            ...(params.terminalColorQueryReplies
+              ? { terminalColorQueryReplies: params.terminalColorQueryReplies }
+              : {}),
+            title: params.title,
+            focus,
+            rendererBacked: params.rendererBacked === true,
+            activate,
+            presentation,
+            tabId: params.tabId,
+            leafId: params.leafId,
+            ...(preAllocatedHandle ? { preAllocatedHandle } : {})
+          })
+      )
+      // Why after dedupe: a replayed clientMutationId returns the same terminal, and the Run
+      // bind inside createPaneOrchestrationRun is idempotent per pane, so retries cannot
+      // accumulate self-Runs.
       return {
-        terminal: await runtime.dedupeTerminalCreate(
-          pairedDeviceId ?? clientId ?? 'local',
-          params.worktree,
-          params.clientMutationId,
-          params.reconcileExisting === true,
-          (canonicalWorktreeSelector, preAllocatedHandle) =>
-            runtime.createTerminal(canonicalWorktreeSelector, {
-              command: params.command,
-              ...(params.shell ? { shellOverride: params.shell } : {}),
-              startupCommandDelivery: params.startupCommandDelivery,
-              env: params.env,
-              envToDelete: params.envToDelete,
-              ...(params.launchConfig ? { launchConfig: params.launchConfig } : {}),
-              ...(params.resumeProviderSession
-                ? { resumeProviderSession: params.resumeProviderSession }
-                : {}),
-              ...(params.launchToken ? { launchToken: params.launchToken } : {}),
-              ...(params.controllerLaunch ? { controllerLaunch: params.controllerLaunch } : {}),
-              ...(params.launchAgent ? { launchAgent: params.launchAgent } : {}),
-              ...(params.startupAgent ? { startupAgent: params.startupAgent } : {}),
-              ...(params.agentArgs !== undefined ? { agentArgs: params.agentArgs } : {}),
-              ...(params.launchPreferences ? { launchPreferences: params.launchPreferences } : {}),
-              ...(params.terminalKittyKeyboardProtocol === true
-                ? { terminalKittyKeyboardProtocol: true }
-                : {}),
-              ...(params.terminalColorQueryReplies
-                ? { terminalColorQueryReplies: params.terminalColorQueryReplies }
-                : {}),
-              title: params.title,
-              focus,
-              rendererBacked: params.rendererBacked === true,
-              activate,
-              presentation,
-              tabId: params.tabId,
-              leafId: params.leafId,
-              ...(preAllocatedHandle ? { preAllocatedHandle } : {})
-            })
-        )
+        terminal:
+          params.orchestrate === true
+            ? await runtime.createPaneOrchestrationRun(terminal)
+            : terminal
       }
     }
   }),

@@ -1,5 +1,5 @@
 // @ts-nocheck -- mechanically split from OrcaRuntimeService; behavior is covered by AST equivalence and characterization tests.
-import { OrcaRuntimeWithCreateTerminal } from './orca-runtime-create-terminal'
+import { OrcaRuntimeWithPaneOrchestrationRun } from './orca-runtime-pane-orchestration-run'
 import type { WorktreeStartupLaunch } from '../../shared/worktree/launch-types'
 import type { TuiAgent } from '../../shared/tui-agent'
 import type { SleepingAgentLaunchConfig } from '../../shared/agent-session-resume'
@@ -8,7 +8,7 @@ import type { RuntimeMobileSessionCreateTerminalResult } from '../../shared/runt
 import { navigationTargetsHost } from '../../shared/runtime-navigation'
 import { MOBILE_TERMINAL_CREATE_RESULT_TTL_MS } from './orca-runtime-core'
 
-export class OrcaRuntimeWithCreateMobileSessionTerminal extends OrcaRuntimeWithCreateTerminal {
+export class OrcaRuntimeWithCreateMobileSessionTerminal extends OrcaRuntimeWithPaneOrchestrationRun {
   async createMobileSessionTerminal(
     worktreeSelector: string,
     opts: {

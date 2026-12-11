@@ -1,4 +1,4 @@
-import type { RunRow } from '../../types'
+import type { RunKind, RunRow } from '../../types'
 import { generateId } from '../generated-id'
 import type { OrchestrationDb } from '../orchestration-db'
 import type { OrcaSessionId } from '../../../../../shared/orca-session-address'
@@ -30,6 +30,8 @@ type CoordinatorBinding = {
   /** The coordinator's bare Orca session id when it is a structured session; see orca-session-address. */
   coordinatorOrcaSessionId?: OrcaSessionId | null
   strictCoordinator?: OrchestrationCompatibilityCallerAuthority
+  /** Defaults to 'manual'; 'auto_pane' marks the create-time self-Run of an `--orchestrate` agent pane. */
+  kind?: RunKind
 }
 
 export type StartGrantAdmission = {
@@ -98,8 +100,7 @@ function admitStartGrant(
   if (!bound) {
     return { replayed: false, board }
   }
-  const sameCaller =
-    hashCanonical(bound.boundAuthority) === hashCanonical(admission.authority)
+  const sameCaller = hashCanonical(bound.boundAuthority) === hashCanonical(admission.authority)
   const existing = db.getRun(bound.runId)
   if (!sameCaller || !existing) {
     throw new OrchestrationError(
@@ -160,15 +161,16 @@ function insertRun(
         .prepare(
           `INSERT INTO runs (
              id, objective, coordinator_handle, coordinator_pane_key, coordinator_orca_session_id,
-             coordinator_orca_session_id_generation, consumer_generation, legacy
-           ) VALUES (?, ?, ?, ?, ?, 1, 1, 0)`
+             coordinator_orca_session_id_generation, consumer_generation, kind, legacy
+           ) VALUES (?, ?, ?, ?, ?, 1, 1, ?, 0)`
         )
         .run(
           id,
           params.objective,
           coordinator.terminalHandle,
           coordinator.paneKey,
-          coordinator.orcaSessionId
+          coordinator.orcaSessionId,
+          params.kind ?? 'manual'
         )
       const address = mailboxAddressOf(coordinator)
       if (address !== null) {

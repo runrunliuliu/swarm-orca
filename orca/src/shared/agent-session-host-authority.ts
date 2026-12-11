@@ -139,6 +139,8 @@ export type RuntimeCreateAgentSessionRequest = {
   presentation?: RuntimeTerminalPresentation
   placement?: { tabId?: string; leafId?: string }
   viewMode?: 'terminal' | 'chat'
+  /** Issue #237 direction D: bind the new agent pane to its own `auto_pane` Run for a durable mailbox. */
+  orchestrate?: boolean
 }
 
 export type RuntimeCreateAgentSessionResult = {
