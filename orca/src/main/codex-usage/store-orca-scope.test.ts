@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createStoreWithState, setupCodexUsageStoreEnv } from './store-test-harness'
+import {
+  createDailyAggregate,
+  createStoreWithState,
+  createUsageSession,
+  setupCodexUsageStoreEnv,
+  usageTokenCounts
+} from './store-test-harness'
 
 const { getPathMock } = vi.hoisted(() => ({
   getPathMock: vi.fn(() => '/tmp/orca-test-userdata')
@@ -15,106 +21,37 @@ vi.mock('../usage/usage-scan-worker-spawn', () => ({
   scanCodexUsageFilesViaWorker: vi.fn()
 }))
 
+const WORKTREE_LOCATION = 'worktree:repo-1::/workspace/repo'
+const OUTSIDE_LOCATION = 'cwd:/outside/repo'
+
 describe('CodexUsageStore', () => {
   setupCodexUsageStoreEnv(getPathMock)
 
   it('reports no data for Orca scope when only non-Orca Codex usage exists', async () => {
     const store = createStoreWithState({
       sessions: [
-        {
-          sessionId: 'session-1',
-          firstTimestamp: '2026-04-09T10:00:00.000Z',
-          lastTimestamp: '2026-04-09T10:10:00.000Z',
+        createUsageSession({
           primaryModel: 'gpt-5',
-          hasMixedModels: false,
           primaryProjectLabel: 'outside/repo',
-          hasMixedLocations: false,
-          primaryWorktreeId: null,
-          primaryRepoId: null,
-          eventCount: 1,
-          totalInputTokens: 1000,
-          totalCachedInputTokens: 400,
-          totalOutputTokens: 250,
-          totalReasoningOutputTokens: 100,
-          totalTokens: 1250,
-          hasInferredPricing: false,
-          longContextInputTokens: 0,
-          longContextCachedInputTokens: 0,
-          longContextOutputTokens: 0,
-          locationBreakdown: [
+          locations: [
             {
-              locationKey: 'cwd:/outside/repo',
+              locationKey: OUTSIDE_LOCATION,
               projectLabel: 'outside/repo',
               repoId: null,
-              worktreeId: null,
-              eventCount: 1,
-              inputTokens: 1000,
-              cachedInputTokens: 400,
-              outputTokens: 250,
-              reasoningOutputTokens: 100,
-              totalTokens: 1250,
-              hasInferredPricing: false,
-              longContextInputTokens: 0,
-              longContextCachedInputTokens: 0,
-              longContextOutputTokens: 0
+              worktreeId: null
             }
           ],
-          modelBreakdown: [
-            {
-              modelKey: 'gpt-5',
-              modelLabel: 'gpt-5',
-              eventCount: 1,
-              inputTokens: 1000,
-              cachedInputTokens: 400,
-              outputTokens: 250,
-              reasoningOutputTokens: 100,
-              totalTokens: 1250,
-              hasInferredPricing: false,
-              longContextInputTokens: 0,
-              longContextCachedInputTokens: 0,
-              longContextOutputTokens: 0
-            }
-          ],
-          locationModelBreakdown: [
-            {
-              locationKey: 'cwd:/outside/repo',
-              modelKey: 'gpt-5',
-              modelLabel: 'gpt-5',
-              repoId: null,
-              worktreeId: null,
-              eventCount: 1,
-              inputTokens: 1000,
-              cachedInputTokens: 400,
-              outputTokens: 250,
-              reasoningOutputTokens: 100,
-              totalTokens: 1250,
-              hasInferredPricing: false,
-              longContextInputTokens: 0,
-              longContextCachedInputTokens: 0,
-              longContextOutputTokens: 0
-            }
-          ]
-        }
+          models: [{ modelKey: 'gpt-5' }],
+          locationModels: [{ locationKey: OUTSIDE_LOCATION, modelKey: 'gpt-5' }]
+        })
       ],
       dailyAggregates: [
-        {
-          day: '2026-04-09',
-          model: 'gpt-5',
-          projectKey: 'cwd:/outside/repo',
+        createDailyAggregate({
+          projectKey: OUTSIDE_LOCATION,
           projectLabel: 'outside/repo',
           repoId: null,
-          worktreeId: null,
-          eventCount: 1,
-          inputTokens: 1000,
-          cachedInputTokens: 400,
-          outputTokens: 250,
-          reasoningOutputTokens: 100,
-          totalTokens: 1250,
-          hasInferredPricing: false,
-          longContextInputTokens: 0,
-          longContextCachedInputTokens: 0,
-          longContextOutputTokens: 0
-        }
+          worktreeId: null
+        })
       ]
     })
 
@@ -128,149 +65,79 @@ describe('CodexUsageStore', () => {
   it('counts mixed-model sessions once for each real model row in the breakdown', async () => {
     const store = createStoreWithState({
       sessions: [
-        {
-          sessionId: 'session-1',
-          firstTimestamp: '2026-04-09T10:00:00.000Z',
-          lastTimestamp: '2026-04-09T10:10:00.000Z',
-          primaryModel: 'Mixed models',
+        createUsageSession({
           hasMixedModels: true,
-          primaryProjectLabel: 'Repo',
-          hasMixedLocations: false,
-          primaryWorktreeId: 'repo-1::/workspace/repo',
-          primaryRepoId: 'repo-1',
-          eventCount: 2,
-          totalInputTokens: 300,
-          totalCachedInputTokens: 100,
-          totalOutputTokens: 90,
-          totalReasoningOutputTokens: 10,
-          totalTokens: 390,
-          hasInferredPricing: false,
-          longContextInputTokens: 0,
-          longContextCachedInputTokens: 0,
-          longContextOutputTokens: 0,
-          locationBreakdown: [
+          locations: [
             {
-              locationKey: 'worktree:repo-1::/workspace/repo',
+              locationKey: WORKTREE_LOCATION,
               projectLabel: 'Repo',
               repoId: 'repo-1',
               worktreeId: 'repo-1::/workspace/repo',
-              eventCount: 2,
-              inputTokens: 300,
-              cachedInputTokens: 100,
-              outputTokens: 90,
-              reasoningOutputTokens: 10,
-              totalTokens: 390,
-              hasInferredPricing: false,
-              longContextInputTokens: 0,
-              longContextCachedInputTokens: 0,
-              longContextOutputTokens: 0
+              tokens: usageTokenCounts({
+                eventCount: 2,
+                inputTokens: 300,
+                cachedInputTokens: 100,
+                outputTokens: 90,
+                reasoningOutputTokens: 10,
+                totalTokens: 390
+              })
             }
           ],
-          modelBreakdown: [
+          models: [
             {
               modelKey: 'gpt-5',
-              modelLabel: 'gpt-5',
-              eventCount: 1,
-              inputTokens: 100,
-              cachedInputTokens: 20,
-              outputTokens: 30,
-              reasoningOutputTokens: 5,
-              totalTokens: 130,
-              hasInferredPricing: false,
-              longContextInputTokens: 0,
-              longContextCachedInputTokens: 0,
-              longContextOutputTokens: 0
+              tokens: usageTokenCounts({
+                inputTokens: 100,
+                cachedInputTokens: 20,
+                outputTokens: 30,
+                reasoningOutputTokens: 5,
+                totalTokens: 130
+              })
             },
             {
               modelKey: 'gpt-5.2-codex',
-              modelLabel: 'gpt-5.2-codex',
-              eventCount: 1,
-              inputTokens: 200,
-              cachedInputTokens: 80,
-              outputTokens: 60,
-              reasoningOutputTokens: 5,
-              totalTokens: 260,
-              hasInferredPricing: false,
-              longContextInputTokens: 0,
-              longContextCachedInputTokens: 0,
-              longContextOutputTokens: 0
+              tokens: usageTokenCounts({
+                inputTokens: 200,
+                cachedInputTokens: 80,
+                outputTokens: 60,
+                reasoningOutputTokens: 5,
+                totalTokens: 260
+              })
             }
           ],
-          locationModelBreakdown: [
+          locationModels: [
             {
-              locationKey: 'worktree:repo-1::/workspace/repo',
-              modelKey: 'gpt-5',
-              modelLabel: 'gpt-5',
-              repoId: 'repo-1',
-              worktreeId: 'repo-1::/workspace/repo',
-              eventCount: 1,
-              inputTokens: 100,
-              cachedInputTokens: 20,
-              outputTokens: 30,
-              reasoningOutputTokens: 5,
-              totalTokens: 130,
-              hasInferredPricing: false,
-              longContextInputTokens: 0,
-              longContextCachedInputTokens: 0,
-              longContextOutputTokens: 0
+              locationKey: WORKTREE_LOCATION,
+              modelKey: 'gpt-5'
             },
             {
-              locationKey: 'worktree:repo-1::/workspace/repo',
-              modelKey: 'gpt-5.2-codex',
-              modelLabel: 'gpt-5.2-codex',
-              repoId: 'repo-1',
-              worktreeId: 'repo-1::/workspace/repo',
-              eventCount: 1,
-              inputTokens: 200,
-              cachedInputTokens: 80,
-              outputTokens: 60,
-              reasoningOutputTokens: 5,
-              totalTokens: 260,
-              hasInferredPricing: false,
-              longContextInputTokens: 0,
-              longContextCachedInputTokens: 0,
-              longContextOutputTokens: 0
+              locationKey: WORKTREE_LOCATION,
+              modelKey: 'gpt-5.2-codex'
             }
           ]
-        }
+        })
       ],
       dailyAggregates: [
-        {
-          day: '2026-04-09',
+        createDailyAggregate({
           model: 'gpt-5',
-          projectKey: 'worktree:repo-1::/workspace/repo',
-          projectLabel: 'Repo',
-          repoId: 'repo-1',
-          worktreeId: 'repo-1::/workspace/repo',
-          eventCount: 1,
-          inputTokens: 100,
-          cachedInputTokens: 20,
-          outputTokens: 30,
-          reasoningOutputTokens: 5,
-          totalTokens: 130,
-          hasInferredPricing: false,
-          longContextInputTokens: 0,
-          longContextCachedInputTokens: 0,
-          longContextOutputTokens: 0
-        },
-        {
-          day: '2026-04-09',
+          ...usageTokenCounts({
+            inputTokens: 100,
+            cachedInputTokens: 20,
+            outputTokens: 30,
+            reasoningOutputTokens: 5,
+            totalTokens: 130
+          })
+        }),
+        createDailyAggregate({
           model: 'gpt-5.2-codex',
-          projectKey: 'worktree:repo-1::/workspace/repo',
-          projectLabel: 'Repo',
-          repoId: 'repo-1',
-          worktreeId: 'repo-1::/workspace/repo',
-          eventCount: 1,
-          inputTokens: 200,
-          cachedInputTokens: 80,
-          outputTokens: 60,
-          reasoningOutputTokens: 5,
-          totalTokens: 260,
-          hasInferredPricing: false,
-          longContextInputTokens: 0,
-          longContextCachedInputTokens: 0,
-          longContextOutputTokens: 0
-        }
+          ...usageTokenCounts({
+            inputTokens: 200,
+            cachedInputTokens: 80,
+            outputTokens: 60,
+            reasoningOutputTokens: 5,
+            totalTokens: 260
+          })
+        })
       ]
     })
 
@@ -283,165 +150,97 @@ describe('CodexUsageStore', () => {
   it('uses only Orca-scoped models when projecting mixed-scope sessions', async () => {
     const store = createStoreWithState({
       sessions: [
-        {
-          sessionId: 'session-1',
-          firstTimestamp: '2026-04-09T10:00:00.000Z',
-          lastTimestamp: '2026-04-09T10:10:00.000Z',
-          primaryModel: 'Mixed models',
-          hasMixedModels: true,
+        createUsageSession({
           primaryProjectLabel: 'Multiple locations',
-          hasMixedLocations: true,
-          primaryWorktreeId: 'repo-1::/workspace/repo',
-          primaryRepoId: 'repo-1',
-          eventCount: 2,
-          totalInputTokens: 300,
-          totalCachedInputTokens: 60,
-          totalOutputTokens: 90,
-          totalReasoningOutputTokens: 10,
-          totalTokens: 390,
-          hasInferredPricing: false,
-          longContextInputTokens: 0,
-          longContextCachedInputTokens: 0,
-          longContextOutputTokens: 0,
-          locationBreakdown: [
+          locations: [
             {
-              locationKey: 'worktree:repo-1::/workspace/repo',
+              locationKey: WORKTREE_LOCATION,
               projectLabel: 'Repo',
               repoId: 'repo-1',
               worktreeId: 'repo-1::/workspace/repo',
-              eventCount: 1,
-              inputTokens: 100,
-              cachedInputTokens: 20,
-              outputTokens: 30,
-              reasoningOutputTokens: 5,
-              totalTokens: 130,
-              hasInferredPricing: false,
-              longContextInputTokens: 0,
-              longContextCachedInputTokens: 0,
-              longContextOutputTokens: 0
+              tokens: usageTokenCounts({
+                eventCount: 1,
+                inputTokens: 100,
+                cachedInputTokens: 20,
+                outputTokens: 30,
+                reasoningOutputTokens: 5,
+                totalTokens: 130
+              })
             },
             {
-              locationKey: 'cwd:/outside/repo',
+              locationKey: OUTSIDE_LOCATION,
               projectLabel: 'outside/repo',
               repoId: null,
               worktreeId: null,
-              eventCount: 1,
-              inputTokens: 200,
-              cachedInputTokens: 40,
-              outputTokens: 60,
-              reasoningOutputTokens: 5,
-              totalTokens: 260,
-              hasInferredPricing: false,
-              longContextInputTokens: 0,
-              longContextCachedInputTokens: 0,
-              longContextOutputTokens: 0
+              tokens: usageTokenCounts({
+                eventCount: 1,
+                inputTokens: 200,
+                cachedInputTokens: 40,
+                outputTokens: 60,
+                reasoningOutputTokens: 5,
+                totalTokens: 260
+              })
             }
           ],
-          modelBreakdown: [
+          models: [
             {
               modelKey: 'gpt-5',
-              modelLabel: 'gpt-5',
-              eventCount: 1,
-              inputTokens: 100,
-              cachedInputTokens: 20,
-              outputTokens: 30,
-              reasoningOutputTokens: 5,
-              totalTokens: 130,
-              hasInferredPricing: false,
-              longContextInputTokens: 0,
-              longContextCachedInputTokens: 0,
-              longContextOutputTokens: 0
+              tokens: usageTokenCounts({
+                inputTokens: 100,
+                cachedInputTokens: 20,
+                outputTokens: 30,
+                reasoningOutputTokens: 5,
+                totalTokens: 130
+              })
             },
             {
               modelKey: 'gpt-5.2-codex',
-              modelLabel: 'gpt-5.2-codex',
-              eventCount: 1,
-              inputTokens: 200,
-              cachedInputTokens: 40,
-              outputTokens: 60,
-              reasoningOutputTokens: 5,
-              totalTokens: 260,
-              hasInferredPricing: false,
-              longContextInputTokens: 0,
-              longContextCachedInputTokens: 0,
-              longContextOutputTokens: 0
+              tokens: usageTokenCounts({
+                inputTokens: 200,
+                cachedInputTokens: 40,
+                outputTokens: 60,
+                reasoningOutputTokens: 5,
+                totalTokens: 260
+              })
             }
           ],
-          locationModelBreakdown: [
+          locationModels: [
             {
-              locationKey: 'worktree:repo-1::/workspace/repo',
-              modelKey: 'gpt-5',
-              modelLabel: 'gpt-5',
-              repoId: 'repo-1',
-              worktreeId: 'repo-1::/workspace/repo',
-              eventCount: 1,
-              inputTokens: 100,
-              cachedInputTokens: 20,
-              outputTokens: 30,
-              reasoningOutputTokens: 5,
-              totalTokens: 130,
-              hasInferredPricing: false,
-              longContextInputTokens: 0,
-              longContextCachedInputTokens: 0,
-              longContextOutputTokens: 0
+              locationKey: WORKTREE_LOCATION,
+              modelKey: 'gpt-5'
             },
             {
-              locationKey: 'cwd:/outside/repo',
-              modelKey: 'gpt-5.2-codex',
-              modelLabel: 'gpt-5.2-codex',
-              repoId: null,
-              worktreeId: null,
-              eventCount: 1,
-              inputTokens: 200,
-              cachedInputTokens: 40,
-              outputTokens: 60,
-              reasoningOutputTokens: 5,
-              totalTokens: 260,
-              hasInferredPricing: false,
-              longContextInputTokens: 0,
-              longContextCachedInputTokens: 0,
-              longContextOutputTokens: 0
+              locationKey: OUTSIDE_LOCATION,
+              modelKey: 'gpt-5.2-codex'
             }
           ]
-        }
+        })
       ],
       dailyAggregates: [
-        {
-          day: '2026-04-09',
+        createDailyAggregate({
           model: 'gpt-5',
-          projectKey: 'worktree:repo-1::/workspace/repo',
-          projectLabel: 'Repo',
-          repoId: 'repo-1',
-          worktreeId: 'repo-1::/workspace/repo',
-          eventCount: 1,
-          inputTokens: 100,
-          cachedInputTokens: 20,
-          outputTokens: 30,
-          reasoningOutputTokens: 5,
-          totalTokens: 130,
-          hasInferredPricing: false,
-          longContextInputTokens: 0,
-          longContextCachedInputTokens: 0,
-          longContextOutputTokens: 0
-        },
-        {
-          day: '2026-04-09',
+          ...usageTokenCounts({
+            inputTokens: 100,
+            cachedInputTokens: 20,
+            outputTokens: 30,
+            reasoningOutputTokens: 5,
+            totalTokens: 130
+          })
+        }),
+        createDailyAggregate({
           model: 'gpt-5.2-codex',
-          projectKey: 'cwd:/outside/repo',
+          projectKey: OUTSIDE_LOCATION,
           projectLabel: 'outside/repo',
           repoId: null,
           worktreeId: null,
-          eventCount: 1,
-          inputTokens: 200,
-          cachedInputTokens: 40,
-          outputTokens: 60,
-          reasoningOutputTokens: 5,
-          totalTokens: 260,
-          hasInferredPricing: false,
-          longContextInputTokens: 0,
-          longContextCachedInputTokens: 0,
-          longContextOutputTokens: 0
-        }
+          ...usageTokenCounts({
+            inputTokens: 200,
+            cachedInputTokens: 40,
+            outputTokens: 60,
+            reasoningOutputTokens: 5,
+            totalTokens: 260
+          })
+        })
       ]
     })
 
