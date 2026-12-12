@@ -20,7 +20,7 @@ export function normalizeLinearIdentifier(value: string | null | undefined): str
   return (parsed?.identifier ?? trimmed).toUpperCase()
 }
 
-function scopeMatchScore(args: {
+export function linearScopeMatchScore(args: {
   issueWorkspaceId?: string | null
   worktreeWorkspaceId?: string | null
   issueOrganizationUrlKey?: string | null
@@ -53,7 +53,7 @@ function findScopedAttachment(
   let best: Worktree | null = null
   let bestScore = -1
   for (const worktree of candidates) {
-    const score = scopeMatchScore({
+    const score = linearScopeMatchScore({
       issueWorkspaceId: issue.workspaceId,
       worktreeWorkspaceId: worktree.linkedLinearIssueWorkspaceId,
       issueOrganizationUrlKey,

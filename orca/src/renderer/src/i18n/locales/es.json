@@ -1905,6 +1905,20 @@
         "loadPageUnreachable": "La página {{value0}} está más allá de lo que la búsqueda de GitHub puede devolver.",
         "loadPageFailed": "No se pudo cargar la página {{value0}} desde GitHub.",
         "loadPageNoMoreResults": "No hay más resultados en la página {{value0}}.",
+        "groups": {
+          "all": "Todas las tareas",
+          "provider": "Lista del proveedor",
+          "search": "Buscar en esta página",
+          "new": "Nueva incidencia",
+          "local": "Sin seguimiento",
+          "archived": "Mostrar archivadas",
+          "group": "Agrupar por estado",
+          "empty": "No hay tareas coincidentes",
+          "details": "Ver detalles",
+          "open": "Abrir espacio de trabajo",
+          "recent": "Actividad más reciente: {{name}}",
+          "create": "Crear espacio de trabajo"
+        },
         "rowActivity": {
           "needsYou": "Needs You",
           "working": "Working",

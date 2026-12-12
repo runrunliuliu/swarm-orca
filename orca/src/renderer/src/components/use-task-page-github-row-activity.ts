@@ -36,15 +36,17 @@ export type TaskPageGitHubRowActivitySource = Pick<
 
 /** What the stage passes on: the same model, plus the per-row lookup the rows
  *  read. Declared rather than `ReturnType` because the function is generic. */
-export type TaskPageGitHubRowActivityModel = TaskPageGitHubListProjectionModel & {
+type PageActivity = {
   rowActivityByKey: ReadonlyMap<string, TaskWorkbenchRowActivity>
+  taskAgents: ReadonlyMap<string, readonly TaskWorkbenchRowAgent[]>
 }
+export type TaskPageGitHubRowActivityModel = TaskPageGitHubListProjectionModel & PageActivity
 
 /** What `filteredWorkItems` are: the rows actually painted on this page. Soft
  *  hidden rows are already excluded, so a hidden row cannot keep a badge. */
 export function useTaskPageGitHubRowActivity<Model extends TaskPageGitHubRowActivitySource>(
   model: Model
-): Model & { rowActivityByKey: ReadonlyMap<string, TaskWorkbenchRowActivity> } {
+): Model & PageActivity {
   const { filteredWorkItems, allWorktrees, repoMap } = model
   const snapshot = useLiveDashboardSnapshot()
   const agentStatusByPaneKey = useAppStore((state) => state.agentStatusByPaneKey)
@@ -55,7 +57,7 @@ export function useTaskPageGitHubRowActivity<Model extends TaskPageGitHubRowActi
   // what `retraction-pane-ownership.ts:83` uses.
   const retainedAgentsByPaneKey = useAppStore((state) => state.retainedAgentsByPaneKey)
 
-  const rowActivityByKey = useMemo<ReadonlyMap<string, TaskWorkbenchRowActivity>>(() => {
+  const taskAgents = useMemo(() => {
     // One pass over the snapshot, not one per row: a card names its worktree,
     // and the row lookup below is a map read.
     const agentsByWorktree = new Map<string, TaskWorkbenchRowAgent[]>()
@@ -68,6 +70,8 @@ export function useTaskPageGitHubRowActivity<Model extends TaskPageGitHubRowActi
       // an absent or unexpected verdict stays unknown (same rule as the tab).
       const outcome = entry?.mainAgent?.outcome
       const agent: TaskWorkbenchRowAgent = {
+        startedAt: card.startedAt,
+        finishedAt: card.finishedAt,
         dotState: card.dotState,
         ...(isAgentJournalTurnOutcome(outcome) ? { outcome } : {}),
         ...(entry?.sessionBoundary === true ? { sessionBoundary: true } : {}),
@@ -83,6 +87,10 @@ export function useTaskPageGitHubRowActivity<Model extends TaskPageGitHubRowActi
       }
     }
 
+    return agentsByWorktree
+  }, [agentStatusByPaneKey, retainedAgentsByPaneKey, snapshot])
+
+  const rowActivityByKey = useMemo(() => {
     const worktrees: TaskWorkbenchRowWorktree[] = allWorktrees.map((worktree) => ({
       worktreeId: worktree.id,
       isArchived: worktree.isArchived,
@@ -91,7 +99,7 @@ export function useTaskPageGitHubRowActivity<Model extends TaskPageGitHubRowActi
       linkedIssue: worktree.linkedIssue,
       linkedPR: worktree.linkedPR,
       linkedWorkItem: worktree.linkedWorkItem,
-      agents: agentsByWorktree.get(worktree.id) ?? []
+      agents: taskAgents.get(worktree.id) ?? []
     }))
 
     // One context per repo, not per row: the list derives every row's context
@@ -115,22 +123,7 @@ export function useTaskPageGitHubRowActivity<Model extends TaskPageGitHubRowActi
     })
 
     return resolveTaskWorkbenchRowActivity({ rows, worktrees })
-  }, [
-    agentStatusByPaneKey,
-    retainedAgentsByPaneKey,
-    allWorktrees,
-    filteredWorkItems,
-    repoMap,
-    snapshot
-  ])
+  }, [allWorktrees, filteredWorkItems, repoMap, taskAgents])
 
-  // Why the assertion: the page model grows by mutation (every
-  // `use-task-page-*` stage narrows `typeof model` the same way), so the field
-  // added here has no other declaration; the object is the caller's own model.
-  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the chained model object is the one the caller passed; this stage only adds the field it reads back.
-  const nextModel = model as Model & {
-    rowActivityByKey: ReadonlyMap<string, TaskWorkbenchRowActivity>
-  }
-  nextModel.rowActivityByKey = rowActivityByKey
-  return nextModel
+  return Object.assign(model, { rowActivityByKey, taskAgents })
 }

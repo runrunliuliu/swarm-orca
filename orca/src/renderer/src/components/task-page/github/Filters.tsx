@@ -13,6 +13,20 @@ import { hasUpstreamCandidateDivergence, hasDivergentSources } from '../../task-
 import IssueSourceIndicator from '@/components/github/IssueSourceIndicator'
 import IssueSourceSelector, { issueSourceChipClass } from '@/components/github/IssueSourceSelector'
 import RepoBadgeLabel from '@/components/repo/RepoBadgeLabel'
+
+export function openNewGitHubIssue(model: TaskPageComposerActionsModel): void {
+  const seed = resolveNewIssueOpenSeed({
+    draft: useAppStore.getState().newIssueDraft,
+    selectedRepoIds: model.selectedRepos.map((r) => r.id)
+  })
+  model.setNewIssueTitle(seed.title)
+  model.setNewIssueBody(seed.body)
+  model.setNewIssueLabels(seed.labels)
+  model.setNewIssueAssignees(seed.assignees)
+  model.setNewIssueRepoId(seed.repoId)
+  model.setNewIssueOpen(true)
+}
+
 export function TaskPageGitHubFilters({
   model
 }: {
@@ -33,12 +47,6 @@ export function TaskPageGitHubFilters({
     setTaskRefreshNonce,
     perRepoSourceState,
     handleRefreshGithubTasks,
-    setNewIssueOpen,
-    setNewIssueTitle,
-    setNewIssueBody,
-    setNewIssueLabels,
-    setNewIssueAssignees,
-    setNewIssueRepoId,
     newIssueTargetRepo,
     activeGithubTaskKind,
     appliedTaskQuery,
@@ -136,19 +144,7 @@ export function TaskPageGitHubFilters({
               <Button
                 variant="outline"
                 size="icon"
-                onClick={() => {
-                  // Why: restore a non-empty draft (accidental dismissal recoverable); empty default guards a stale draft after a repo change.
-                  const seed = resolveNewIssueOpenSeed({
-                    draft: useAppStore.getState().newIssueDraft,
-                    selectedRepoIds: selectedRepos.map((r) => r.id)
-                  })
-                  setNewIssueTitle(seed.title)
-                  setNewIssueBody(seed.body)
-                  setNewIssueLabels(seed.labels)
-                  setNewIssueAssignees(seed.assignees)
-                  setNewIssueRepoId(seed.repoId)
-                  setNewIssueOpen(true)
-                }}
+                onClick={() => openNewGitHubIssue(model)}
                 disabled={!newIssueTargetRepo}
                 aria-label={translate('auto.components.TaskPage.d3d0998b7d', 'New GitHub issue')}
                 className="size-8 border-border/60 bg-background text-foreground shadow-xs hover:bg-muted/60"

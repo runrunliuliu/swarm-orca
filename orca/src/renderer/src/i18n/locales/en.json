@@ -2369,6 +2369,20 @@
         "linearEmptyHasWorktree": "No Linear tickets are linked to an Orca workspace yet. Start work from a Linear issue to see it here.",
         "linearOpenAttachedWorkspace": "Open workspace attached to {{value0}}",
         "linearWorktreesColumn": "Workspaces",
+        "groups": {
+          "all": "All tasks",
+          "provider": "Provider list",
+          "search": "Search this page",
+          "new": "New issue",
+          "local": "No tracker",
+          "archived": "Show archived",
+          "group": "Group by status",
+          "empty": "No matching tasks",
+          "details": "View details",
+          "open": "Open workspace",
+          "recent": "Most recently active: {{name}}",
+          "create": "Create workspace"
+        },
         "rowActivity": {
           "needsYou": "Needs you",
           "working": "Working",

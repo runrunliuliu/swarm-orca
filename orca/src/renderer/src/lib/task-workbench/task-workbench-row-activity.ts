@@ -59,6 +59,8 @@ export type TaskWorkbenchRowActivityKind = 'needs-you' | 'working' | 'delivered'
 /** One agent in a worktree, as the caller already projected it. The four F8
  *  states are the only ones a row badge can render (see the dot union below). */
 export type TaskWorkbenchRowAgent = {
+  startedAt?: number
+  finishedAt?: number | null
   /** The published card dot state, so `done` survives the dashboard's
    *  acknowledged-to-idle settle (`dashboardCardDisplayState`). */
   dotState: DashboardCardDotState
@@ -183,7 +185,7 @@ export function resolveTaskWorkbenchRowActivity(
  * is idle, or there are no agents at all — which the caller reads as
  * `workspace`.
  */
-function aggregateClaims(agents: readonly TaskWorkbenchRowAgent[]): AgentClaim | null {
+export function aggregateClaims(agents: readonly TaskWorkbenchRowAgent[]): AgentClaim | null {
   let needsYou: Extract<AgentClaim, { kind: 'needs-you' }> | null = null
   let working = false
   let delivered = false

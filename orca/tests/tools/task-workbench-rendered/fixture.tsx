@@ -7,6 +7,9 @@ import { TooltipProvider } from '../../../src/renderer/src/components/ui/tooltip
 import { TaskWorkbenchPanel } from '../../../src/renderer/src/components/task-workbench/TaskWorkbenchPanel'
 import { TaskWorkbenchDeliverConfirm } from '../../../src/renderer/src/components/task-workbench/task-workbench-deliver-confirm'
 import { TaskPageGitHubRows } from '../../../src/renderer/src/components/task-page/github/Rows'
+import { TaskPageFrame } from '../../../src/renderer/src/components/task-page/Frame'
+import { folderWorkspaceToWorktree } from '../../../src/shared/folder-workspace-worktree'
+import { GitBranch } from 'lucide-react'
 import { GITHUB_TASK_GRID_CLASS } from '../../../src/renderer/src/components/task-page-source-context'
 import type { TaskPageComposerActionsModel } from '../../../src/renderer/src/components/use-task-page-composer-actions'
 import { taskPageGitHubItemKey } from '../../../src/renderer/src/components/task-page-github-work-item-mutation-registry'
@@ -266,6 +269,19 @@ const SIDEBAR_ROW_CONTEXT: FolderWorkspaceRowContext = {
 // Why: the marker line reads the renderer-only removal marker from the real
 // store; an empty map is the "no linked task read came back missing" state.
 useAppStore.setState({ taskDraftLinkMissing: {} })
+if (fixtureKey === 'task_list') {
+  useAppStore.setState({
+    codexUsageScanState: {
+      enabled: true, isScanning: false, lastScanStartedAt: null, lastScanCompletedAt: null,
+      lastScanError: null, hasAnyCodexData: true
+    },
+    codexUsageProjectBreakdown: [0.42, 1, null].map((estimatedCostUsd, index) => ({
+      key: `worktree:workspace-${index}`, label: 'Example', estimatedCostUsd,
+      sessions: 1, events: 1, inputTokens: 180, cachedInputTokens: 0, outputTokens: 20,
+      reasoningOutputTokens: 0, totalTokens: 200, hasInferredPricing: false
+    }))
+  })
+}
 
 /** The production folder-workspace row (the narrowest component that renders
  *  `folder-row.tsx`'s marker), three rows in a real virtual-list container:
@@ -300,6 +316,34 @@ function SidebarDraftRowFixture(): React.JSX.Element {
       </div>
     </main>
   )
+}
+
+function TaskListFixture(): React.JSX.Element {
+  const model = githubRowsModel()
+  const repo = GITHUB_ROWS_REPO
+  const workspaces = [412, 412, 413, 414, 415, null].map((number, index) => ({
+    ...folderWorkspaceToWorktree(makeFolderWorkspace(String(index), 'Investigate slow startup')),
+    id: `workspace-${index}`, repoId: repo.id, linkedIssue: number
+  }))
+  Object.assign(model, {
+    taskSource: 'github', githubMode: 'items', repoSelection: new Set([repo.id]),
+    taskPickerGroups: [{projectKey: repo.id, repo, sources: [repo]}], taskSourceAvailabilityNoticeByProvider: {},
+    getTaskPickerRepoHostLabel: () => 'Local',
+    unresolvedSourceRepos: [],
+    visibleSourceOptions: [{id:'github', label:'GitHub', Icon: GitBranch}],
+    taskSourceContextSummary: {label: repo.displayName, title: repo.displayName},
+    newIssueTargetRepo: repo,
+    linearAttachmentWorkspaces: workspaces,
+    taskAgents: new Map(workspaces.map(({id}, index) => [id,
+      Array.from({length: index === 3 ? 12 : 1}, () => ({
+        dotState: index === 4 ? 'waiting' : index === 1 || index === 2 ? 'done' : 'working',
+        startedAt: 1000, finishedAt: 3601000
+      }))
+    ]))
+  })
+  return <main data-testid="task-list-fixture" className="flex h-screen bg-background text-foreground">
+    <TaskPageFrame model={model} />
+  </main>
 }
 
 function GitHubTaskRowsFixture(): React.JSX.Element {
@@ -355,7 +399,7 @@ function FixtureError({ fixtureKey }: { fixtureKey: string }): React.JSX.Element
         Unknown task-workbench fixture: <code>{fixtureKey || '(missing)'}</code>. Known fixtures:{' '}
         <code>
           {Object.keys(TASK_WORKBENCH_FIXTURES)
-            .concat(['d5_sidebar_draft_row', 'd6_github_task_rows', 'deliver_confirm'])
+            .concat(['d5_sidebar_draft_row', 'd6_github_task_rows', 'task_list', 'deliver_confirm'])
             .join(', ')}
         </code>
       </div>
@@ -394,6 +438,8 @@ createRoot(root).render(
         <SidebarDraftRowFixture />
       ) : fixtureKey === 'd6_github_task_rows' ? (
         <GitHubTaskRowsFixture />
+      ) : fixtureKey === 'task_list' ? (
+        <TaskListFixture />
       ) : fixtureKey === 'deliver_confirm' ? (
         <DeliverConfirmFixture />
       ) : (

@@ -14,9 +14,11 @@ import {
   SelectItem
 } from '@/components/ui/select'
 export function TaskPageSourceBar({
-  model
+  model,
+  tabs
 }: {
   model: TaskPageComposerActionsModel
+  tabs?: React.ReactNode
 }): React.JSX.Element | null {
   const {
     openTaskPage,
@@ -49,7 +51,7 @@ export function TaskPageSourceBar({
     handleLinearScopeOpen
   } = model
   return (
-    <div className="flex items-center justify-between gap-2">
+    <div className="flex flex-wrap items-center justify-between gap-2">
       <div
         className="flex min-w-0 flex-wrap items-center gap-2"
         data-contextual-tour-target="tasks-source-filters"
@@ -71,6 +73,7 @@ export function TaskPageSourceBar({
             {translate('auto.components.TaskPage.4826fd1ad8', 'Close · Esc')}
           </TooltipContent>
         </Tooltip>
+        {tabs}
         <div className="mx-1 h-5 w-px bg-border/50" aria-hidden />
         {visibleSourceOptions.map((source) => {
           const active = taskSource === source.id
