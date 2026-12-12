@@ -1917,7 +1917,20 @@
           "details": "Ver detalles",
           "open": "Abrir espacio de trabajo",
           "recent": "Actividad más reciente: {{name}}",
-          "create": "Crear espacio de trabajo"
+          "create": "Crear espacio de trabajo",
+          "noteNeedsYou": "Los agentes están bloqueados, esperando entrada o han fallado: te necesitan.",
+          "noteWorking": "Los agentes están ejecutando un turno ahora mismo.",
+          "noteDelivered": "Un agente terminó su turno: la revisión y la fusión siguen siendo cosa tuya.",
+          "clearFilters": "Borrar filtros",
+          "now": "ahora",
+          "onBranch": "En la rama {{branch}}",
+          "noSummary": "Aún no hay resumen de la tarea",
+          "active": "Activo {{age}}",
+          "lastActiveTitle": "Última actividad: {{time}}",
+          "agents": "Agentes",
+          "runningTitle": "En ejecución desde hace {{duration}}",
+          "running": "En ejecución {{duration}}",
+          "mainWorkspace": "Espacio de trabajo principal"
         },
         "rowActivity": {
           "needsYou": "Needs You",

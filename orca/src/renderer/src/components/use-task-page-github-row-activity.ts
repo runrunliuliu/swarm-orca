@@ -70,9 +70,15 @@ export function useTaskPageGitHubRowActivity<Model extends TaskPageGitHubRowActi
       // an absent or unexpected verdict stays unknown (same rule as the tab).
       const outcome = entry?.mainAgent?.outcome
       const agent: TaskWorkbenchRowAgent = {
+        id: card.paneKey,
         startedAt: card.startedAt,
         finishedAt: card.finishedAt,
         dotState: card.dotState,
+        stateChangedAt: card.stateChangedAt,
+        ...(card.task ? { task: card.task } : {}),
+        ...(card.conversationName || card.agentType
+          ? { label: card.conversationName ?? card.agentType }
+          : {}),
         ...(isAgentJournalTurnOutcome(outcome) ? { outcome } : {}),
         ...(entry?.sessionBoundary === true ? { sessionBoundary: true } : {}),
         // Why: older hosts record a user stop on a `done` row without a

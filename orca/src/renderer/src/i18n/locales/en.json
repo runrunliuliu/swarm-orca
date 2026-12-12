@@ -2381,7 +2381,20 @@
           "details": "View details",
           "open": "Open workspace",
           "recent": "Most recently active: {{name}}",
-          "create": "Create workspace"
+          "create": "Create workspace",
+          "noteNeedsYou": "Agents are blocked, waiting for input, or failed — they need you.",
+          "noteWorking": "Agents are running a turn right now.",
+          "noteDelivered": "An agent finished its turn — review and merge are still up to you.",
+          "clearFilters": "Clear filters",
+          "now": "now",
+          "onBranch": "On branch {{branch}}",
+          "noSummary": "No task summary yet",
+          "active": "Active {{age}}",
+          "lastActiveTitle": "Last active {{time}}",
+          "agents": "Agents",
+          "runningTitle": "Running for {{duration}}",
+          "running": "Running {{duration}}",
+          "mainWorkspace": "Main workspace"
         },
         "rowActivity": {
           "needsYou": "Needs you",
