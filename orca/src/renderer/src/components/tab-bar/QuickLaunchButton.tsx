@@ -8,6 +8,20 @@ import { useAgentDetectionTargetForWorktree } from '@/hooks/useAgentDetectionTar
 import { useDetectedAgents } from '@/hooks/useDetectedAgents'
 import { useOptionalShortcutLabel } from '@/hooks/useShortcutLabel'
 import { launchAgentInNewTab } from '@/lib/launch-agent-in-new-tab'
+import { cn } from '@/lib/utils'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import {
+  AgentRowPoolWarning,
+  AgentRowRecommendedBadge,
+  AgentRowRecommendedSummary,
+  agentRowQuotaTooltip
+} from '@/components/agent/agent-row-quota-annotations'
+import {
+  reserveTabAgentRecommendationPool,
+  resolveTabAgentLaunch,
+  resolveTabAgentRowRecommendation
+} from './tab-agent-launch-recommendation'
+import type { IndexedQuotaRecommendations } from '@/hooks/useQuotaRoutingRecommendation'
 import { isAgentSessionHandleProvider } from '../../../../shared/agent-session-provider-handle'
 import type { TuiAgent } from '../../../../shared/tui-agent'
 import type { LaunchSource } from '../../../../shared/telemetry-events'
@@ -37,6 +51,8 @@ export type QuickLaunchAgentMenuItemsProps = {
   launchSource?: LaunchSource
   /** Called after a prompt is queued into the agent, or immediately for argv prompt launches. */
   onPromptDelivered?: () => void
+  /** Shared menu-open quota snapshot; the recommended agent row decorates and launches with it. */
+  quotaRecommendations?: IndexedQuotaRecommendations | null
 }
 
 function getCatalogEntry(agent: TuiAgent): { id: TuiAgent; label: string } | null {
@@ -103,7 +119,8 @@ function QuickLaunchAgentMenuItemsInner({
   prompt,
   promptDelivery,
   launchSource,
-  onPromptDelivered
+  onPromptDelivered,
+  quotaRecommendations
 }: QuickLaunchAgentMenuItemsProps): React.JSX.Element | null {
   // Why: resolving only the SSH connectionId here made paired-runtime
   // worktrees fall back to LOCAL detection, listing the client's agents
@@ -134,10 +151,13 @@ function QuickLaunchAgentMenuItemsInner({
     (agent: TuiAgent) => {
       const entry = getCatalogEntry(agent)
       const label = entry?.label ?? agent
+      const launch = resolveTabAgentLaunch(agent, quotaRecommendations, worktreeId)
+      reserveTabAgentRecommendationPool(launch.recommendation)
       const result = launchAgentInNewTab({
         agent,
         worktreeId,
         groupId,
+        ...(launch.model ? { model: launch.model } : {}),
         ...(prompt !== undefined ? { prompt } : {}),
         ...(promptDelivery !== undefined ? { promptDelivery } : {}),
         ...(launchSource !== undefined ? { launchSource } : {}),
@@ -179,7 +199,16 @@ function QuickLaunchAgentMenuItemsInner({
         toast.message(getLaunchWatchdogTimeoutMessage(label))
       })
     },
-    [worktreeId, groupId, onFocusTerminal, prompt, promptDelivery, launchSource, onPromptDelivered]
+    [
+      worktreeId,
+      groupId,
+      onFocusTerminal,
+      prompt,
+      promptDelivery,
+      launchSource,
+      onPromptDelivered,
+      quotaRecommendations
+    ]
   )
 
   const enabledDetectedIds = detectedIds ? filterEnabledTuiAgents(detectedIds, disabledAgents) : []
@@ -207,28 +236,78 @@ function QuickLaunchAgentMenuItemsInner({
           isAgentSessionHandleProvider(agent) && structuredLaunchStatusByAgent[agent] === 'pending'
         const showsDefaultAgentShortcut =
           newAgentShortcut !== null && defaultAgent !== 'blank' && agent === defaultAgent
-        return (
+        const recommendation = resolveTabAgentRowRecommendation(
+          agent,
+          quotaRecommendations,
+          worktreeId
+        )
+        const quotaHint = quotaRecommendations?.byAgent.get(agent) ?? null
+        const rowTooltip = agentRowQuotaTooltip(recommendation, quotaHint)
+        const launchTitle = translate(
+          'auto.components.tab.bar.QuickLaunchButton.ec2adf093e',
+          'Launch {{value0}} in a new terminal',
+          { value0: label }
+        )
+        const item = (
           <DropdownMenuItem
-            key={agent}
             disabled={isStructuredLaunchPending}
             onSelect={() => runLaunch(agent)}
             className="gap-2 rounded-[7px] px-2 py-1.5 text-[12px] leading-5 font-medium"
-            title={translate(
-              'auto.components.tab.bar.QuickLaunchButton.ec2adf093e',
-              'Launch {{value0}} in a new terminal',
-              { value0: label }
-            )}
+            // The quota tooltip replaces the native title so hover never double-prompts.
+            title={rowTooltip ? undefined : launchTitle}
+            aria-description={rowTooltip}
           >
             {isStructuredLaunchPending ? (
-              <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+              <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+            ) : recommendation ? (
+              // The two-line row is taller than the icon; keep the icon on the label's line.
+              <span className="mt-0.5 self-start">
+                <AgentIcon agent={agent} size={14} />
+              </span>
             ) : (
               <AgentIcon agent={agent} size={14} />
             )}
-            <span className="flex-1">{label}</span>
-            {showsDefaultAgentShortcut ? (
-              <DropdownMenuShortcut>{newAgentShortcut}</DropdownMenuShortcut>
-            ) : null}
+            {recommendation ? (
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate">{label}</span>
+                  <AgentRowRecommendedBadge />
+                  {showsDefaultAgentShortcut ? (
+                    <DropdownMenuShortcut>{newAgentShortcut}</DropdownMenuShortcut>
+                  ) : null}
+                </span>
+                <span className="truncate text-[10px] leading-4 text-muted-foreground">
+                  <AgentRowRecommendedSummary recommendation={recommendation} />
+                </span>
+              </span>
+            ) : (
+              <>
+                <span
+                  className={cn(
+                    'flex min-w-0 flex-1 items-center gap-2',
+                    quotaHint?.isCooldownOrFull && 'opacity-60'
+                  )}
+                >
+                  <span className="min-w-0 flex-1 truncate">{label}</span>
+                  <AgentRowPoolWarning hint={quotaHint} />
+                </span>
+                {showsDefaultAgentShortcut ? (
+                  <DropdownMenuShortcut>{newAgentShortcut}</DropdownMenuShortcut>
+                ) : null}
+              </>
+            )}
           </DropdownMenuItem>
+        )
+        if (!rowTooltip) {
+          return <React.Fragment key={agent}>{item}</React.Fragment>
+        }
+        return (
+          <Tooltip key={agent}>
+            <TooltipTrigger asChild>{item}</TooltipTrigger>
+            <TooltipContent side="right" className="max-w-72 whitespace-pre-line">
+              {`${launchTitle}\n${rowTooltip}`}
+            </TooltipContent>
+          </Tooltip>
         )
       })}
       <DropdownMenuItem

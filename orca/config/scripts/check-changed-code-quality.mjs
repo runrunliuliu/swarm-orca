@@ -56,7 +56,13 @@ const SUPPRESSED_REACT_DOCTOR_DIAGNOSTICS = new Map([
     'react-doctor(no-adjust-state-on-prop-change)',
     new Set([
       'src/renderer/src/components/use-task-page-github-issue-draft.ts',
-      'src/renderer/src/components/use-task-page-jira-creation-state.ts'
+      'src/renderer/src/components/use-task-page-jira-creation-state.ts',
+      // Why: the tab strip is one mounted component re-pointed at another workspace, so the open
+      // new-tab menu, its typed query and the quota snapshot behind its agent rows must be cleared
+      // when `worktreeId` changes. Keying the state by worktree would restore a stale menu on a
+      // switch back, and the menu lives above the keyed create-entry session, so an effect is the
+      // only place that can reset it.
+      'src/renderer/src/components/tab-bar/use-tab-bar-create-menu-controller.ts'
     ])
   ],
   [

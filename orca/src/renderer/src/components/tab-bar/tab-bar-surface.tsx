@@ -21,6 +21,7 @@ import type { TabBarRuntimeModel } from './use-tab-bar-runtime-model'
 import type { TabBarCreateMenuController } from './use-tab-bar-create-menu-controller'
 import type { TabBarItemProjection } from './use-tab-bar-item-projection'
 import type { TabBarItem } from './tab-bar-item-model'
+import type { IndexedQuotaRecommendations } from '@/hooks/useQuotaRoutingRecommendation'
 import { renderTabBarItems } from './tab-bar-item-surface'
 import { TabBarStaticCreateMenu } from './tab-bar-static-create-menu'
 import ClientHostedBrowserTabRows from './ClientHostedBrowserTabRows'
@@ -36,6 +37,7 @@ export function renderTabBarSurface({
   tabStripNavigation,
   tabStripDragScroll,
   activeClientHostedBrowserRowId,
+  quotaRecommendations,
   togglePinned
 }: {
   props: TabBarProps
@@ -45,6 +47,7 @@ export function renderTabBarSurface({
   tabStripNavigation: ReturnType<typeof useTabStripOverflowNavigation>
   tabStripDragScroll: ReturnType<typeof useTabStripDragScrollHandlers>
   activeClientHostedBrowserRowId: string | null
+  quotaRecommendations: IndexedQuotaRecommendations | null
   togglePinned: (item: TabBarItem) => void
 }): React.JSX.Element {
   const {
@@ -243,6 +246,7 @@ export function renderTabBarSurface({
                 onQueueSwitchFocus={queueFocusAfterNewTabMenuClose}
                 onSelectMenuOption={handleSelectCreateMenuOption}
                 onDidOpenEntry={() => setNewTabMenuOpen(false)}
+                quotaRecommendations={quotaRecommendations}
               />
               {showStaticCreateMenuItems ? <DropdownMenuSeparator /> : null}
             </>
@@ -276,6 +280,7 @@ export function renderTabBarSurface({
                 worktreeId={worktreeId}
                 groupId={resolvedGroupId}
                 onFocusTerminal={queueTerminalTabFocusAfterNewTabMenuClose}
+                quotaRecommendations={quotaRecommendations}
               />
             </>
           ) : null}
