@@ -225,6 +225,7 @@ export class PoolStateAggregator {
 
       let source: PoolObservationSource = 'cooldown_only'
       let isStale = false
+      let quotaError: string | null = null
       let observedAt = now
       let primaryWindow: PoolWindowObservation | null = null
       let secondaryWindow: PoolWindowObservation | null = null
@@ -246,6 +247,9 @@ export class PoolStateAggregator {
           ? null
           : getProviderRateLimits(rateLimitState, pool.rateLimitSource.provider)
 
+        if (providerLimits?.provider === 'antigravity' && providerLimits.status === 'error') {
+          quotaError = providerLimits.error
+        }
         let candidatePrimary: PoolWindowObservation | null = null
         let candidateSecondary: PoolWindowObservation | null = null
         if (providerLimits) {
@@ -311,6 +315,7 @@ export class PoolStateAggregator {
         observedAt,
         source,
         isStale,
+        ...(quotaError ? { quotaError } : {}),
         primaryWindow,
         secondaryWindow,
         localBudgetUsedPercent,

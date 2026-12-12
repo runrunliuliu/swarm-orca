@@ -5,7 +5,7 @@ import type {
   RateLimitWindow
 } from '../../shared/rate-limit-types'
 
-const AGY_USAGE_TIMEOUT_MS = 10_000
+const AGY_USAGE_TIMEOUT_MS = 30_000
 const FIVE_HOUR_MINUTES = 300
 const WEEKLY_MINUTES = 10_080
 
@@ -115,6 +115,18 @@ export function parseAntigravityCliUsageJson(
   }
 }
 
+function cliFailure(error: string): ProviderRateLimits {
+  return {
+    provider: 'antigravity',
+    session: null,
+    weekly: null,
+    updatedAt: Date.now(),
+    status: 'error',
+    error,
+    usageMetadata: { attemptedSources: ['cli'] }
+  }
+}
+
 export async function fetchAntigravityCliRateLimits(
   signal?: AbortSignal
 ): Promise<ProviderRateLimits | null> {
@@ -128,11 +140,20 @@ export async function fetchAntigravityCliRateLimits(
       timeoutMs: AGY_USAGE_TIMEOUT_MS,
       signal
     })
-    if (result.code !== 0 || !result.stdout.trim()) {
+    if (signal?.aborted) {
       return null
     }
-    return parseAntigravityCliUsageJson(result.stdout)
-  } catch {
-    return null
+    if (result.timedOut) {
+      return cliFailure(`agy usage timed out after ${AGY_USAGE_TIMEOUT_MS / 1000}s.`)
+    }
+    if (result.code !== 0) {
+      return cliFailure('agy usage failed.')
+    }
+    return parseAntigravityCliUsageJson(result.stdout) ?? cliFailure('Invalid agy usage response.')
+  } catch (error) {
+    if (signal?.aborted || (error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+      return null
+    }
+    return cliFailure('Could not run agy usage.')
   }
 }

@@ -125,6 +125,9 @@ export function PoolQuotaSection({
             </QuotaChip>
           ) : null}
         </div>
+        {snapshot.quotaError ? (
+          <p className="text-[11px] text-muted-foreground">{snapshot.quotaError}</p>
+        ) : null}
         {hasWindow ? (
           <>
             {snapshot.primaryWindow ? (
@@ -189,15 +192,16 @@ export function PoolQuotaSection({
       data-testid="pool-quota-unobserved"
     >
       <p>
-        {snapshot.source === 'cooldown_only'
-          ? translate(
-              'auto.components.quota-routing.PoolCard.cooldownOnly',
-              'Cooldown-only pool · no live quota API'
-            )
-          : translate(
-              'auto.components.quota-routing.PoolCard.quotaUnknown',
-              'Quota unknown · no observation yet'
-            )}
+        {snapshot.quotaError ??
+          (snapshot.source === 'cooldown_only'
+            ? translate(
+                'auto.components.quota-routing.PoolCard.cooldownOnly',
+                'Cooldown-only pool · no live quota API'
+              )
+            : translate(
+                'auto.components.quota-routing.PoolCard.quotaUnknown',
+                'Quota unknown · no observation yet'
+              ))}
       </p>
       <p>
         {translate(

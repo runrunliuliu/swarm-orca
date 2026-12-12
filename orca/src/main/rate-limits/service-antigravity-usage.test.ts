@@ -115,6 +115,33 @@ describe('RateLimitService Antigravity usage', () => {
     expect(state.antigravity?.session?.usedPercent).toBe(25)
   })
 
+  it('retains recent direct quota through a timeout until Gemini can supply fresh data', async () => {
+    const updatedAt = Date.now() - 60_000
+    vi.mocked(fetchGeminiRateLimits).mockResolvedValue(errorProvider('gemini', 'offline'))
+    vi.mocked(fetchAntigravityCliRateLimits)
+      .mockResolvedValueOnce({
+        ...okProvider('antigravity', 25, updatedAt),
+        usageMetadata: { source: 'cli' }
+      })
+      .mockResolvedValue(errorProvider('antigravity', 'timeout'))
+    const service = new RateLimitService()
+    await service.refresh()
+    await service.refresh()
+    expect(service.getState().antigravity).toMatchObject({
+      status: 'error',
+      error: 'timeout',
+      updatedAt,
+      session: { usedPercent: 25 }
+    })
+
+    vi.mocked(fetchGeminiRateLimits).mockResolvedValue(okProvider('gemini', 42))
+    await service.refresh()
+    expect(service.getState().antigravity).toMatchObject({
+      status: 'ok',
+      session: { usedPercent: 42 }
+    })
+  })
+
   it('never leaves a cached Antigravity snapshot in the error retry lane', async () => {
     vi.mocked(fetchGeminiRateLimits).mockResolvedValueOnce(okProvider('gemini', 42, Date.now()))
     const service = new RateLimitService()

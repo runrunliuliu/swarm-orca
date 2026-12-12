@@ -92,6 +92,7 @@ export type PoolRuntimeSnapshot = {
   observedAt: number
   source: PoolObservationSource
   isStale: boolean
+  quotaError?: string
   primaryWindow: PoolWindowObservation | null
   secondaryWindow: PoolWindowObservation | null
   /** Local soft-budget usage percentage (0-100+); null when disabled or no data (never 0). */

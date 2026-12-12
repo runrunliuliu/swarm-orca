@@ -86,7 +86,9 @@ export abstract class RateLimitServiceFullCycleApplication extends RateLimitServ
     const antigravityCli = await antigravityCliPromise
     // Prefer direct `agy usage --json` when available; fall back to mirroring a successful Gemini read.
     const antigravity =
-      antigravityCli?.status === 'ok' ? antigravityCli : deriveAntigravityRateLimits(gemini)
+      antigravityCli && (antigravityCli.status === 'ok' || gemini.status !== 'ok')
+        ? antigravityCli
+        : deriveAntigravityRateLimits(gemini)
 
     const opencodeGo =
       opencodeGoResult.status === 'fulfilled'
@@ -189,7 +191,13 @@ export abstract class RateLimitServiceFullCycleApplication extends RateLimitServ
           : this.applyStalePolicy(opencodeGo, previousState.opencodeGo)
         : this.state.opencodeGo,
       kimi: this.applyStalePolicy(kimi, previousState.kimi),
-      antigravity: this.applyStalePolicy(antigravity, previousState.antigravity),
+      // Only retain direct agy readings on a CLI failure, never a mirrored Gemini window.
+      antigravity: this.applyStalePolicy(
+        antigravity,
+        previousState.antigravity?.usageMetadata?.lastSuccessfulSource === 'cli'
+          ? previousState.antigravity
+          : null
+      ),
       minimax: shouldApplyMiniMax
         ? miniMaxConfigChanged
           ? miniMax
