@@ -105,8 +105,8 @@ describe('advisory pool rescue', () => {
 
   it.each([
     [300, 30, 70],
-    [1440, 60, 75],
-    [10080, 120, 80]
+    [1440, 240, 75],
+    [10080, 1440, 80]
   ])('enforces both inclusive thresholds for %i minutes', (windowMinutes, minutes, used) => {
     const boundary = NOW + minutes * 60_000
     const level = (resetsAt: number, usedPercent: number) =>
@@ -125,6 +125,84 @@ describe('advisory pool rescue', () => {
     expect(level(boundary + 1, used)).toBe('P1')
     expect(level(boundary, used + 0.01)).toBe('P1')
     expect(level(NOW, used)).toBe('P2')
+  })
+
+  it('rescues a 7d pool with 17h left and 37% remaining ahead of a full pool in advisory mode', () => {
+    const pools = [makePool({ poolId: 'expiring_7d' }), makePool({ poolId: 'full_pool' })]
+    const candidates = [
+      makeCandidate({
+        candidateId: 'antigravity:default',
+        agent: 'antigravity',
+        poolId: 'expiring_7d'
+      }),
+      makeCandidate({
+        candidateId: 'codex:default',
+        agent: 'codex',
+        poolId: 'full_pool'
+      })
+    ]
+    const rankScenario = (
+      hoursLeft: number,
+      usedPercent: number,
+      mode: 'advisory' | 'auto' = 'advisory'
+    ) =>
+      rankCandidates({
+        now: NOW,
+        mode,
+        pools,
+        candidates,
+        poolSnapshots: {
+          expiring_7d: makeSnapshot({
+            poolId: 'expiring_7d',
+            primaryWindow: {
+              observedAt: NOW,
+              windowMinutes: 10080,
+              usedPercent,
+              resetsAt: NOW + hoursLeft * 3_600_000
+            }
+          }),
+          full_pool: makeSnapshot({
+            poolId: 'full_pool',
+            primaryWindow: {
+              observedAt: NOW,
+              windowMinutes: 10080,
+              usedPercent: 7,
+              resetsAt: NOW + 6 * 24 * 3_600_000
+            }
+          })
+        }
+      })
+
+    const rescued = rankScenario(17, 63)
+    expect(rescued.selectedCandidateId).toBe('antigravity:default')
+    const [first, second] = rescued.rankedCandidates
+    expect(first.priority).toMatchObject({
+      level: 'P0',
+      windowMinutes: 10080,
+      effectiveRemainingPercent: 37
+    })
+    expect(second.breakdown?.quantizedScore).toBeGreaterThan(first.breakdown?.quantizedScore ?? 0)
+    // P0 suppresses urgencyWindow in summary so UI/CLI priority banners do not duplicate the reset countdown.
+    expect(first.summary).not.toContain('7d resets in')
+
+    // Auto mode is unaffected by advisory P0 rescue.
+    expect(rankScenario(17, 63, 'auto').selectedCandidateId).toBe('codex:default')
+
+    // Below 20% remaining does not trigger P0.
+    const lowQuota = rankScenario(17, 81)
+    expect(lowQuota.selectedCandidateId).toBe('codex:default')
+    expect(
+      lowQuota.rankedCandidates.find((c) => c.candidateId === 'antigravity:default')?.priority
+        ?.level
+    ).toBe('P1')
+
+    // Outside the 24h rescue window does not trigger P0.
+    const outsideWindow = rankScenario(25, 63)
+    expect(outsideWindow.selectedCandidateId).toBe('codex:default')
+    expect(
+      outsideWindow.rankedCandidates.find((c) => c.candidateId === 'antigravity:default')?.priority
+        ?.level
+    ).toBe('P1')
   })
 
   it('orders P0 pools by reset before score, then uses the original comparison', () => {

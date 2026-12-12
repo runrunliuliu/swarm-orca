@@ -7,7 +7,7 @@ import type {
 } from './agent-quota-routing-types'
 import { isOffPeakDiscountActive } from './agent-quota-pool-score'
 
-function formatDurationMinutes(ms: number): string {
+export function formatDurationMinutes(ms: number): string {
   const totalSec = Math.max(1, Math.ceil(ms / 1000))
   if (totalSec < 60) {
     return `${totalSec}s`
