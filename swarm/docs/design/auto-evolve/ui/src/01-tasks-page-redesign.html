@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<link rel="stylesheet" href="./base.css" />
+<style>
+  .content {
+    flex: 1;
+    padding: 14px 22px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow: hidden;
+  }
+
+  /* Compact Auto Evolve banner inside Tasks */
+  .ae-strip {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 9px 14px;
+    border-radius: var(--radius);
+    background: linear-gradient(90deg, rgba(52, 211, 153, 0.07), rgba(255, 255, 255, 0.025) 45%);
+    box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.22);
+  }
+  .ae-strip .status {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 600;
+    font-size: 12.5px;
+    color: var(--fg);
+  }
+  .ae-strip .metrics {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .ae-strip .metrics b { color: var(--fg-soft); font-weight: 600; }
+  .ae-strip .sep { width: 1px; height: 12px; background: var(--ring); }
+  .ae-strip .actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+
+  /* Summary filter bar */
+  .filter-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .stat-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    color: var(--muted);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+  }
+  .stat-chip.active {
+    background: var(--surface-strong);
+    color: var(--fg);
+    box-shadow: inset 0 0 0 1px var(--ring-strong);
+  }
+  .stat-chip b { font-weight: 600; color: var(--fg); font-variant-numeric: tabular-nums; }
+  .filter-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+
+  /* Task groups */
+  .groups {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    flex: 1;
+    min-height: 0;
+  }
+  .group { display: flex; flex-direction: column; gap: 6px; }
+  .group-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--muted);
+    padding: 0 2px;
+  }
+  .group-head.needs { color: var(--attention); }
+  .group-head .hint {
+    font-weight: 450;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--muted-2);
+    font-size: 11.5px;
+  }
+
+  .list {
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    overflow: hidden;
+  }
+  .task-row {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1.5fr) 136px 86px 96px 56px 64px 92px;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 14px;
+    font-size: 12.5px;
+  }
+  .task-row + .task-row { border-top: 1px solid var(--line); }
+  .task-row.highlight { background: rgba(245, 158, 11, 0.045); }
+
+  .glyph { font-size: 13px; text-align: center; }
+  .glyph.amber { color: var(--attention); }
+  .glyph.green { color: var(--accent); }
+  .glyph.blue { color: var(--info); }
+  .glyph.muted { color: var(--muted-2); }
+
+  .title-cell {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .title-text {
+    font-weight: 520;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sub-meta {
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .col-num {
+    color: var(--muted);
+    font-size: 12px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .col-action {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .footnote {
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--muted-2);
+    padding-top: 2px;
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- Left Sidebar -->
+  <aside class="sidebar">
+    <div class="win-dots">
+      <span></span><span></span><span></span>
+      <div class="brand">ORCA</div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-item active">
+        <span class="ico">☰</span>
+        <span>任务 (Tasks)</span>
+        <span class="badge amber">2</span>
+      </div>
+      <div class="nav-item nav-sub">
+        <span class="dot amber" style="width:6px;height:6px;border-radius:50%"></span>
+        <span>决策中心</span>
+        <span class="badge amber">2</span>
+      </div>
+      <div class="nav-item nav-sub">
+        <span class="dot blue" style="width:6px;height:6px;border-radius:50%"></span>
+        <span>交付审查</span>
+        <span class="badge muted">6</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">◫</span>
+        <span>工作区 (Workspaces)</span>
+        <span class="badge muted">9</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">⚡</span>
+        <span>自动化 (Automations)</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">◎</span>
+        <span>配额路由 (Quota)</span>
+        <span class="badge green">正常</span>
+      </div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-label">项目仓库</div>
+      <div class="nav-item"><span class="ico">●</span><span>swarm-orca</span><span class="badge muted">5</span></div>
+      <div class="nav-item"><span class="ico">○</span><span>orca-web</span><span class="badge muted">2</span></div>
+      <div class="nav-item"><span class="ico">○</span><span>eval-runner</span><span class="badge muted">1</span></div>
+    </div>
+
+    <div class="sidebar-footer">
+      <div class="quota-mini">
+        <span>Claude Pool · 7d 剩余</span>
+        <span class="tnum" style="color:var(--fg-soft)">64%</span>
+      </div>
+      <div class="bar"><i style="width:64%"></i></div>
+      <div class="quota-mini" style="font-size:10.5px;color:var(--muted-2)">
+        <span>人工预留 30% · 安全</span>
+        <span>无人工活跃</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Tasks Page -->
+  <main class="main">
+    <header class="topbar">
+      <div class="page-title">任务</div>
+      <nav class="tabs">
+        <div class="tab active">全部任务</div>
+        <div class="tab">决策 <span class="badge amber" style="margin-left:2px">2</span></div>
+        <div class="tab">审查 <span class="badge muted" style="margin-left:2px">6</span></div>
+        <div class="tab"><span class="dot green"></span>Auto Evolve</div>
+      </nav>
+      <div class="topbar-right">
+        <div class="btn">全部来源 ▾</div>
+        <div class="input-mock"><span>搜索任务、Issue 或工作区…</span><span class="kbd">⌘F</span></div>
+        <div class="btn primary">+ 新建 Issue</div>
+      </div>
+    </header>
+
+    <div class="content">
+      <!-- Auto Evolve compact live strip -->
+      <section class="ae-strip">
+        <div class="status">
+          <span class="dot green" style="width:7px;height:7px;border-radius:50%"></span>
+          <span>Auto Evolve · 运行中</span>
+        </div>
+        <div class="sep"></div>
+        <div class="metrics tnum">
+          <span>今晚授权 <b>4 / 5</b> 项</span>
+          <span>剩余 <b>6h 20m</b></span>
+          <span>自动并发 <b>1 / 1</b></span>
+          <span>人工积压 <b>2 / 3</b></span>
+        </div>
+        <div class="actions">
+          <div class="btn amber sm">处理 2 项待决策 →</div>
+          <div class="btn sm">暂停新任务</div>
+        </div>
+      </section>
+
+      <!-- Grouping & Filter summary bar -->
+      <section class="filter-bar">
+        <div class="stat-chip active"><span class="dot amber" style="width:6px;height:6px;border-radius:50%"></span>Needs you <b>3</b></div>
+        <div class="stat-chip"><span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>Working <b>3</b></div>
+        <div class="stat-chip"><span class="dot blue" style="width:6px;height:6px;border-radius:50%"></span>Delivered · agent done <b>6</b></div>
+        <div class="stat-chip">◇ 无 Tracker <b>1</b></div>
+        <div class="filter-right">
+          <div class="btn sm">仅看自动开发</div>
+          <div class="btn sm">按状态分组 ▾</div>
+        </div>
+      </section>
+
+      <!-- Grouped task rows -->
+      <section class="groups">
+        <!-- NEEDS YOU -->
+        <div class="group">
+          <div class="group-head needs">
+            <span>NEEDS YOU · 3</span>
+            <span class="hint">存在待决策、权限等待或阻塞的关联 Agent</span>
+          </div>
+          <div class="list">
+            <div class="task-row highlight">
+              <div class="glyph amber">◉</div>
+              <div class="title-cell">
+                <span class="title-text">任务生命周期、用量快照与验收证据协议</span>
+                <span class="pill amber">待决策 · 聚合 3 项</span>
+                <span class="pill neutral">自动</span>
+              </div>
+              <div class="sub-meta mono">GitHub #272</div>
+              <div class="sub-meta tnum">▦ 2 工作区</div>
+              <div class="sub-meta tnum">⚑ 1 Agent</div>
+              <div class="col-num">4h</div>
+              <div class="col-num">$1.42</div>
+              <div class="col-action"><span class="btn amber sm">去决策</span></div>
+            </div>
+
+            <div class="task-row highlight">
+              <div class="glyph amber">◉</div>
+              <div class="title-cell">
+                <span class="title-text">持久化认领、单并发调度与熔断恢复</span>
+                <span class="pill amber">待决策 · 产品行为</span>
+                <span class="pill neutral">自动</span>
+              </div>
+              <div class="sub-meta mono">GitHub #274</div>
+              <div class="sub-meta tnum">▦ 1 工作区</div>
+              <div class="sub-meta tnum">⚑ 1 Agent</div>
+              <div class="col-num">1h 40m</div>
+              <div class="col-num">未知</div>
+              <div class="col-action"><span class="btn amber sm">去决策</span></div>
+            </div>
+
+            <div class="task-row">
+              <div class="glyph amber">◉</div>
+              <div class="title-cell">
+                <span class="title-text">修复 SSH relay 断线后终端心跳误判</span>
+                <span class="pill red">等待权限确认</span>
+              </div>
+              <div class="sub-meta mono">Linear FIN-88</div>
+              <div class="sub-meta tnum">▦ 1 工作区</div>
+              <div class="sub-meta tnum">⚑ 2 Agents</div>
+              <div class="col-num">14m</div>
+              <div class="col-num">$0.68</div>
+              <div class="col-action"><span class="btn sm">打开工作区</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- WORKING -->
+        <div class="group">
+          <div class="group-head">
+            <span>WORKING · 3</span>
+            <span class="hint">关联工作区中有活跃执行的 Agent</span>
+          </div>
+          <div class="list">
+            <div class="task-row">
+              <div class="glyph green">◐</div>
+              <div class="title-cell">
+                <span class="title-text">GitHub Issue 候选队列与只读调度计划</span>
+                <span class="pill green">自动开发中 · 并发 1/1</span>
+              </div>
+              <div class="sub-meta mono">GitHub #273</div>
+              <div class="sub-meta tnum">▦ 1 工作区</div>
+              <div class="sub-meta tnum">⚑ 1 Agent</div>
+              <div class="col-num">18m</div>
+              <div class="col-num">$0.94</div>
+              <div class="col-action"><span class="btn sm">查看详情</span></div>
+            </div>
+
+            <div class="task-row">
+              <div class="glyph green">◐</div>
+              <div class="title-cell">
+                <span class="title-text">默认启动身份核验与多窗口配额准入</span>
+                <span class="pill neutral">人工在途</span>
+              </div>
+              <div class="sub-meta mono">GitHub #271</div>
+              <div class="sub-meta tnum">▦ 1 工作区</div>
+              <div class="sub-meta tnum">⚑ 2 Agents</div>
+              <div class="col-num">6m</div>
+              <div class="col-num">$2.15</div>
+              <div class="col-action"><span class="btn sm">打开工作区</span></div>
+            </div>
+
+            <div class="task-row">
+              <div class="glyph green">◐</div>
+              <div class="title-cell">
+                <span class="title-text">investigation/quota-window-reset-spike</span>
+                <span class="pill neutral">◇ 本地任务</span>
+              </div>
+              <div class="sub-meta mono">local ◇</div>
+              <div class="sub-meta tnum">▦ 1 工作区</div>
+              <div class="sub-meta tnum">⚑ 1 Agent</div>
+              <div class="col-num">刚刚</div>
+              <div class="col-num">—</div>
+              <div class="col-action"><span class="btn sm">打开工作区</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- DELIVERED -->
+        <div class="group">
+          <div class="group-head">
+            <span>DELIVERED · AGENT DONE · 6</span>
+            <span class="hint">Agent 已声明本轮完成，等待人工审查（不等于验收通过或已合并）</span>
+          </div>
+          <div class="list">
+            <div class="task-row">
+              <div class="glyph blue">✓</div>
+              <div class="title-cell">
+                <span class="title-text">修复启动状态误判：工作区回执与身份核验</span>
+                <span class="pill blue">待审查 · 测试通过</span>
+                <span class="pill neutral">自动</span>
+              </div>
+              <div class="sub-meta mono">GitHub #265</div>
+              <div class="sub-meta tnum">▦ 1 工作区</div>
+              <div class="sub-meta tnum">⚑ 1 Agent</div>
+              <div class="col-num">3h</div>
+              <div class="col-num">$0.88</div>
+              <div class="col-action"><span class="btn sm">审查</span></div>
+            </div>
+
+            <div class="task-row">
+              <div class="glyph blue">✓</div>
+              <div class="title-cell">
+                <span class="title-text">修复大仓库导出超时与进度心跳上报</span>
+                <span class="pill blue">待审查 · 已有 PR</span>
+                <span class="pill neutral">自动</span>
+              </div>
+              <div class="sub-meta mono">GitHub #261</div>
+              <div class="sub-meta tnum">▦ 1 工作区</div>
+              <div class="sub-meta tnum">⚑ 1 Agent</div>
+              <div class="col-num">5h</div>
+              <div class="col-num">$1.12</div>
+              <div class="col-action"><span class="btn sm">审查</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <footer class="footnote">
+        <span>分组按所有非归档工作区状态并集计算：Needs you &gt; Working &gt; Delivered · agent done。无法独立归因的消耗标为「未知」，不写为 $0。</span>
+        <span>图 1 / 3 · 任务页（Tasks）改进视图</span>
+      </footer>
+    </div>
+  </main>
+</div>
+</body>
+</html>

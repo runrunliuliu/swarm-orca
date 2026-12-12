@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<link rel="stylesheet" href="./base.css" />
+<style>
+  .ae-header {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 13px 22px 10px;
+    background: rgba(255, 255, 255, 0.015);
+  }
+  .ae-title {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .ae-stats {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .ae-stats span b { color: var(--fg); font-weight: 650; margin-left: 4px; }
+  .ae-stats .warn b { color: var(--attention); }
+
+  .subtabs {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 22px;
+    border-bottom: 1px solid var(--line);
+  }
+  .subtab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px 9px;
+    font-size: 12.5px;
+    color: var(--muted);
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+  }
+  .subtab.active {
+    color: var(--fg);
+    font-weight: 600;
+    border-bottom-color: var(--attention);
+  }
+
+  .body-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 296px;
+    gap: 16px;
+    padding: 14px 22px 16px;
+    overflow: hidden;
+  }
+
+  .left-col {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .rule-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .rule-bar .chips {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .chip {
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    color: var(--muted);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+  }
+  .chip.active { background: var(--surface-strong); color: var(--fg); box-shadow: inset 0 0 0 1px var(--ring-strong); }
+
+  /* Decision card */
+  .dcard {
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .dcard.high {
+    background: linear-gradient(180deg, rgba(245, 158, 11, 0.055), rgba(255, 255, 255, 0.02) 48%);
+    box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.30);
+  }
+
+  .dcard-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .dcard-meta {
+    margin-left: auto;
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .dcard-title {
+    font-size: 14.5px;
+    font-weight: 650;
+    color: var(--fg);
+    margin: 0;
+  }
+  .dcard-why {
+    font-size: 12px;
+    color: var(--muted);
+    margin: 0;
+  }
+
+  .options-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .opt-box {
+    border-radius: 7px;
+    padding: 9px 11px;
+    background: rgba(255, 255, 255, 0.025);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .opt-box.rec {
+    background: rgba(52, 211, 153, 0.055);
+    box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.28);
+  }
+  .opt-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--fg);
+  }
+  .opt-desc { font-size: 11.5px; color: var(--fg-soft); }
+  .opt-tradeoff { font-size: 11px; color: var(--muted); }
+
+  .impact-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 11.5px;
+    color: var(--muted);
+    padding-top: 2px;
+  }
+  .tag-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.045);
+    color: var(--fg-soft);
+    font-size: 11px;
+  }
+
+  .dcard-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+  }
+  .dcard-actions .right { margin-left: auto; display: flex; gap: 6px; }
+
+  /* Review summary strip at bottom of left column */
+  .review-strip {
+    margin-top: auto;
+    border-radius: var(--radius);
+    background: rgba(96, 165, 250, 0.055);
+    box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.24);
+    padding: 11px 14px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .review-strip .title { font-size: 13px; font-weight: 600; color: var(--fg); }
+  .review-strip .sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .review-strip .actions { margin-left: auto; display: flex; gap: 8px; }
+
+  /* Right rail */
+  .right-col {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+  .side-card {
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .side-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--fg);
+  }
+  .kv {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .kv b { color: var(--fg-soft); font-weight: 550; font-variant-numeric: tabular-nums; }
+  .policy-item {
+    padding: 7px 9px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.025);
+    box-shadow: inset 0 0 0 1px var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .policy-item .p-title { font-size: 11.5px; font-weight: 600; color: var(--fg-soft); }
+  .policy-item .p-meta { font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between; }
+
+  .notif-item {
+    display: flex;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--muted);
+    align-items: flex-start;
+  }
+  .notif-item .dot { margin-top: 5px; width: 6px; height: 6px; border-radius: 50%; flex: none; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- Left Sidebar -->
+  <aside class="sidebar">
+    <div class="win-dots">
+      <span></span><span></span><span></span>
+      <div class="brand">ORCA</div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-item">
+        <span class="ico">☰</span>
+        <span>任务 (Tasks)</span>
+        <span class="badge muted">12</span>
+      </div>
+      <div class="nav-item nav-sub active">
+        <span class="dot amber" style="width:6px;height:6px;border-radius:50%"></span>
+        <span>决策中心</span>
+        <span class="badge amber">2</span>
+      </div>
+      <div class="nav-item nav-sub">
+        <span class="dot blue" style="width:6px;height:6px;border-radius:50%"></span>
+        <span>交付审查</span>
+        <span class="badge muted">6</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">◫</span>
+        <span>工作区 (Workspaces)</span>
+        <span class="badge muted">9</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">⚡</span>
+        <span>自动化 (Automations)</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">◎</span>
+        <span>配额路由 (Quota)</span>
+        <span class="badge green">正常</span>
+      </div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-label">项目仓库</div>
+      <div class="nav-item"><span class="ico">●</span><span>swarm-orca</span><span class="badge amber">2</span></div>
+      <div class="nav-item"><span class="ico">○</span><span>orca-web</span><span class="badge muted">2</span></div>
+      <div class="nav-item"><span class="ico">○</span><span>eval-runner</span><span class="badge muted">1</span></div>
+    </div>
+
+    <div class="sidebar-footer">
+      <div class="quota-mini">
+        <span>Claude Pool · 7d 剩余</span>
+        <span class="tnum" style="color:var(--fg-soft)">64%</span>
+      </div>
+      <div class="bar"><i style="width:64%"></i></div>
+      <div class="quota-mini" style="font-size:10.5px;color:var(--muted-2)">
+        <span>人工预留 30% · 安全</span>
+        <span>无人工活跃</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Decisions Center -->
+  <main class="main">
+    <header class="topbar">
+      <div class="page-title">任务</div>
+      <nav class="tabs">
+        <div class="tab">全部任务</div>
+        <div class="tab active">决策 <span class="badge amber" style="margin-left:2px">2</span></div>
+        <div class="tab">审查 <span class="badge muted" style="margin-left:2px">6</span></div>
+        <div class="tab"><span class="dot green"></span>Auto Evolve</div>
+      </nav>
+      <div class="topbar-right">
+        <div class="btn sm">查看晨报 (Markdown)</div>
+        <div class="btn sm">⏸ 暂停新任务</div>
+      </div>
+    </header>
+
+    <!-- Auto Evolve status bar -->
+    <section class="ae-header">
+      <div class="ae-title">
+        <span>Auto Evolve</span>
+        <span class="pill green"><span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>运行中 · L2 Develop</span>
+        <span class="pill neutral">单并发 1/1</span>
+      </div>
+      <div class="ae-stats">
+        <span>今日完成<b>12</b></span>
+        <span>执行中<b>5</b></span>
+        <span class="warn">待决策<b>2</b></span>
+        <span>待审查<b>6</b></span>
+        <span>新发现<b>18</b></span>
+      </div>
+    </section>
+
+    <!-- Auto Evolve secondary tabs -->
+    <nav class="subtabs">
+      <div class="subtab">概览</div>
+      <div class="subtab active">决策 <span class="badge amber">2</span></div>
+      <div class="subtab">审查 <span class="badge muted">6</span></div>
+      <div class="subtab">通知 <span class="badge muted">4</span></div>
+      <div class="subtab">候选池</div>
+      <div class="subtab">计划</div>
+      <div class="subtab">活动</div>
+      <div class="subtab">资源</div>
+      <div class="subtab">策略</div>
+    </nav>
+
+    <!-- Body 2-column -->
+    <div class="body-grid">
+      <div class="left-col">
+        <div class="rule-bar">
+          <span>只有你的选择会改变下一步行动时才进入决策；配额等待与常规进度已归入「通知」。</span>
+          <div class="chips">
+            <span class="chip active">全部 (2)</span>
+            <span class="chip">技术</span>
+            <span class="chip">产品</span>
+            <span class="chip">权限</span>
+            <span class="chip">资源</span>
+            <span class="chip">交付</span>
+          </div>
+        </div>
+
+        <!-- Card 1: High impact aggregated decision -->
+        <article class="dcard high">
+          <div class="dcard-head">
+            <span class="pill red">高影响</span>
+            <span class="pill amber">阻塞 3 项任务</span>
+            <span class="pill neutral">技术</span>
+            <span class="pill neutral">可逆性：需回滚脚本</span>
+            <div class="dcard-meta">已等待 4h 12m · 有效期剩 19h · 决定一次后逐项复核</div>
+          </div>
+          <h2 class="dcard-title">是否将任务状态迁移到独立存储（taskRecords domain）？</h2>
+          <p class="dcard-why">3 项在途任务均依赖持久化任务认领与结算快照；继续写入现有 UI 状态会导致跨重启状态漂移。不处理将维持 3 项任务阻塞，且不视为同意。</p>
+
+          <div class="options-grid">
+            <div class="opt-box rec">
+              <div class="opt-title">
+                <span>方案 A · 新建独立 taskRecords domain</span>
+                <span class="pill green" style="height:18px;font-size:10px">推荐</span>
+              </div>
+              <div class="opt-desc">彻底解决认领/快照不一致，复用 main Store + revision CAS，不改数据库 DDL。</div>
+              <div class="opt-tradeoff">成本/风险：需验证老版本保留未知 domain；批准设计不自动批准数据迁移。</div>
+            </div>
+            <div class="opt-box">
+              <div class="opt-title">
+                <span>方案 B · 保持现有存储并先修同步逻辑</span>
+              </div>
+              <div class="opt-desc">零新 domain 改动，首轮试点上线更快，影响面局限于渲染层同步。</div>
+              <div class="opt-tradeoff">成本/风险：跨进程与重启对账仍脆弱，M3 前大概率需要二次返工。</div>
+            </div>
+          </div>
+
+          <div class="impact-row">
+            <span>受阻任务：</span>
+            <span class="tag-link mono">#272 任务生命周期</span>
+            <span class="tag-link mono">#274 持久化认领</span>
+            <span class="tag-link mono">#275 晨报与接管</span>
+            <span style="margin-left:auto">基线 <span class="mono">90ddab60</span> · 已附回滚方案</span>
+          </div>
+
+          <div class="dcard-actions">
+            <div class="btn primary">选择 A（推荐）</div>
+            <div class="btn">选择 B</div>
+            <div class="btn">查看证据与回滚方案</div>
+            <div class="right">
+              <div class="btn ghost">暂缓</div>
+              <div class="btn ghost">退回调查</div>
+              <div class="btn ghost">深入讨论</div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Card 2: Product behavior decision -->
+        <article class="dcard">
+          <div class="dcard-head">
+            <span class="pill blue">产品行为</span>
+            <span class="pill amber">阻塞 1 项</span>
+            <span class="pill neutral">可逆性：配置级可逆</span>
+            <span class="pill green">同类本周第 2 次 · 可转策略</span>
+            <div class="dcard-meta">已等待 1h 40m · 授权范围 swarm-orca</div>
+          </div>
+          <h2 class="dcard-title">启动失败后是否允许自动重试？</h2>
+          <p class="dcard-why">建议仅在已证实从未启动、可保证幂等且另有重试授权时自动重试一次；启动结果不明（Unconfirmed）仍必须保留认领并对账，禁止换 ID 重发。</p>
+
+          <div class="impact-row">
+            <span>受阻任务：</span>
+            <span class="tag-link mono">#274 持久化认领、单并发调度与熔断恢复</span>
+            <span class="tag-link">工作区 ae-274-claim</span>
+            <span style="margin-left:auto">恢复前将重查基线、授权与预算</span>
+          </div>
+
+          <div class="dcard-actions">
+            <div class="btn primary">同意本次</div>
+            <div class="btn amber">转为显式策略…</div>
+            <div class="btn">拒绝</div>
+            <div class="right">
+              <div class="btn ghost">查看详情与证据</div>
+              <div class="btn ghost">人工接管</div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Bottom Delivery Review summary -->
+        <section class="review-strip">
+          <div>
+            <div class="title">交付审查 · 6 项低风险修复待确认</div>
+            <div class="sub">已完成离线测试与独立审查；接受（Accepted）仅表示审查通过，不会自动合并或部署。</div>
+          </div>
+          <div class="actions">
+            <div class="btn">查看变更与测试</div>
+            <div class="btn primary">逐项审查 →</div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right context rail -->
+      <aside class="right-col">
+        <section class="side-card">
+          <div class="side-head">
+            <span>本轮授权与护栏</span>
+            <span class="pill green" style="height:18px;font-size:10px">正常</span>
+          </div>
+          <div class="kv"><span>授权仓库</span><b class="mono">swarm-orca</b></div>
+          <div class="kv"><span>开工进度</span><b>4 / 5 项</b></div>
+          <div class="kv"><span>剩余授权时长</span><b>6h 20m（不自动续期）</b></div>
+          <div class="kv"><span>人工积压上限</span><b>2 / 3 项（去重）</b></div>
+          <div class="kv"><span>连续失败熔断</span><b>0 / 2 项</b></div>
+          <div class="kv"><span>重复开工事故</span><b style="color:var(--accent)">0 次</b></div>
+        </section>
+
+        <section class="side-card">
+          <div class="side-head">
+            <span>已生效显式策略</span>
+            <span style="font-size:11px;color:var(--muted);font-weight:450">可随时撤销</span>
+          </div>
+          <div class="policy-item">
+            <div class="p-title">不改行为的类型错误修复自动放行</div>
+            <div class="p-meta"><span>适用：swarm-orca · v2</span><span>剩 18 天</span></div>
+          </div>
+          <div class="policy-item">
+            <div class="p-title">文档拼写与断链修复归入低风险</div>
+            <div class="p-meta"><span>适用：所有已授权项目 · v1</span><span>剩 26 天</span></div>
+          </div>
+        </section>
+
+        <section class="side-card" style="flex:1">
+          <div class="side-head">
+            <span>归入通知（无需决策）</span>
+            <span style="font-size:11px;color:var(--muted);font-weight:450">4 条</span>
+          </div>
+          <div class="notif-item">
+            <span class="dot grey"></span>
+            <span>3 项低优先级优化等待 7d 窗口缓冲恢复（预计 04:00 复查）</span>
+          </div>
+          <div class="notif-item">
+            <span class="dot green"></span>
+            <span>#273 正在运行单元测试，最近进展 2 分钟前</span>
+          </div>
+          <div class="notif-item">
+            <span class="dot blue"></span>
+            <span>Shadow Planner 今日影子计划已冻结（不改变真实队列）</span>
+          </div>
+          <div style="margin-top:auto;font-size:11px;color:var(--muted-2);text-align:right">图 2 / 3 · Auto Evolve 决策中心</div>
+        </section>
+      </aside>
+    </div>
+  </main>
+</div>
+</body>
+</html>

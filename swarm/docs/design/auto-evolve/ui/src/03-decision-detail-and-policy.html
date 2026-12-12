@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<link rel="stylesheet" href="./base.css" />
+<style>
+  .dimmed {
+    opacity: 0.32;
+    filter: saturate(0.7);
+    pointer-events: none;
+  }
+
+  .scrim {
+    position: absolute;
+    inset: 0;
+    background: rgba(5, 5, 7, 0.56);
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .drawer {
+    width: 650px;
+    height: 100%;
+    background: var(--drawer);
+    border-left: 1px solid var(--ring-strong);
+    box-shadow: -24px 0 60px rgba(0, 0, 0, 0.65);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .drawer-head {
+    flex: none;
+    padding: 16px 20px 14px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .drawer-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .close-btn {
+    margin-left: auto;
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface-strong);
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .drawer-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .drawer-sub {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .drawer-body {
+    flex: 1;
+    padding: 15px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    overflow: hidden;
+  }
+
+  .sec { display: flex; flex-direction: column; gap: 7px; }
+  .sec-title {
+    font-size: 11.5px;
+    font-weight: 650;
+    color: var(--muted);
+    letter-spacing: 0.03em;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .evidence-box {
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .ev-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--fg-soft);
+  }
+  .ev-row span:first-child { color: var(--muted); }
+
+  .checks {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 4px;
+    border-top: 1px solid var(--line);
+  }
+  .chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--accent);
+    background: var(--accent-bg);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+
+  .scope-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .radio-card {
+    border-radius: 7px;
+    padding: 9px 11px;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .radio-card.selected {
+    background: rgba(245, 158, 11, 0.08);
+    box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.45);
+  }
+  .radio-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 1.5px solid var(--muted-2);
+    margin-top: 2px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .radio-card.selected .radio-dot {
+    border-color: var(--attention);
+  }
+  .radio-card.selected .radio-dot::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--attention);
+  }
+  .rc-title { font-size: 12px; font-weight: 600; color: var(--fg); }
+  .rc-desc { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+  .policy-preview {
+    border-radius: var(--radius);
+    background: rgba(255, 255, 255, 0.025);
+    box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.28);
+    padding: 11px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .pp-row {
+    display: grid;
+    grid-template-columns: 78px minmax(0, 1fr);
+    gap: 10px;
+    font-size: 11.5px;
+    align-items: baseline;
+  }
+  .pp-row .k { color: var(--muted); }
+  .pp-row .v { color: var(--fg-soft); }
+  .code-inline {
+    font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
+    font-size: 11px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--fg);
+  }
+
+  .guard-note {
+    border-radius: 6px;
+    padding: 8px 11px;
+    background: rgba(255, 255, 255, 0.025);
+    border-left: 2px solid var(--muted-2);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  .drawer-foot {
+    flex: none;
+    padding: 12px 20px;
+    border-top: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.015);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .drawer-foot .meta {
+    font-size: 11px;
+    color: var(--muted-2);
+  }
+  .drawer-foot .actions {
+    margin-left: auto;
+    display: flex;
+    gap: 8px;
+  }
+
+  /* Background faint list */
+  .bg-list {
+    padding: 16px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .bg-card {
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    padding: 14px 16px;
+    height: 150px;
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- Left Sidebar (dimmed) -->
+  <aside class="sidebar dimmed">
+    <div class="win-dots">
+      <span></span><span></span><span></span>
+      <div class="brand">ORCA</div>
+    </div>
+    <div class="nav-group">
+      <div class="nav-item"><span class="ico">☰</span><span>任务 (Tasks)</span></div>
+      <div class="nav-item nav-sub active"><span class="dot amber" style="width:6px;height:6px;border-radius:50%"></span><span>决策中心</span><span class="badge amber">2</span></div>
+      <div class="nav-item nav-sub"><span class="dot blue" style="width:6px;height:6px;border-radius:50%"></span><span>交付审查</span><span class="badge muted">6</span></div>
+      <div class="nav-item"><span class="ico">◫</span><span>工作区</span></div>
+      <div class="nav-item"><span class="ico">⚡</span><span>自动化</span></div>
+      <div class="nav-item"><span class="ico">◎</span><span>配额路由</span></div>
+    </div>
+  </aside>
+
+  <!-- Main + Slide-over Drawer -->
+  <main class="main">
+    <header class="topbar dimmed">
+      <div class="page-title">任务</div>
+      <nav class="tabs">
+        <div class="tab">全部任务</div>
+        <div class="tab active">决策 <span class="badge amber">2</span></div>
+        <div class="tab">审查 <span class="badge muted">6</span></div>
+        <div class="tab"><span class="dot green"></span>Auto Evolve</div>
+      </nav>
+    </header>
+
+    <div class="bg-list dimmed">
+      <div class="bg-card">
+        <div style="font-weight:600;margin-bottom:6px">是否将任务状态迁移到独立存储（taskRecords domain）？</div>
+        <div style="font-size:12px;color:var(--muted)">高影响 · 阻塞 3 项 · 推荐方案 A</div>
+      </div>
+      <div class="bg-card">
+        <div style="font-weight:600;margin-bottom:6px">启动失败后是否允许自动重试？</div>
+        <div style="font-size:12px;color:var(--muted)">产品行为 · 阻塞 1 项 · 同类本周第 2 次</div>
+      </div>
+    </div>
+
+    <!-- Scrim + Right Drawer -->
+    <div class="scrim">
+      <section class="drawer">
+        <header class="drawer-head">
+          <div class="drawer-top">
+            <span class="pill blue">产品行为</span>
+            <span class="pill amber">待决策 · 阻塞 1 项</span>
+            <span class="pill neutral">可逆性：配置级可逆</span>
+            <span class="close-btn">✕</span>
+          </div>
+          <h1 class="drawer-title">启动失败后是否允许自动重试？</h1>
+          <div class="drawer-sub">
+            <span>任务 <b class="mono" style="color:var(--fg-soft)">#274</b></span>
+            <span>工作区 <b class="mono" style="color:var(--fg-soft)">ae-274-claim</b></span>
+            <span>基线 <b class="mono" style="color:var(--fg-soft)">90ddab60</b></span>
+            <span>已等待 1h 40m</span>
+          </div>
+        </header>
+
+        <div class="drawer-body">
+          <!-- Section 1: Evidence & Pre-resume verification -->
+          <div class="sec">
+            <div class="sec-title">
+              <span>1. 事实证据与恢复前复核</span>
+              <span style="font-weight:450;color:var(--info)">打开原工作区 ↗</span>
+            </div>
+            <div class="evidence-box">
+              <div class="ev-row"><span>失败阶段与核实</span><span>Starting 阶段退出，已核实原工作区无存活进程、未产生提交</span></div>
+              <div class="ev-row"><span>推荐动作</span><span>仅在「已证实未启动 + 可保证幂等」时允许自动重试 1 次</span></div>
+              <div class="ev-row"><span>不处理的后果</span><span>任务保持 NeedsDecision；等待 24h 后突出提示人工接管或安全取消</span></div>
+              <div class="checks">
+                <span class="chk">✓ 代码基线 90ddab60 未变化</span>
+                <span class="chk">✓ 本轮授权有效（剩 6h 20m）</span>
+                <span class="chk">✓ 目标池预算充足</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Section 2: Scope / Turn into explicit policy -->
+          <div class="sec">
+            <div class="sec-title">
+              <span>2. 选择决策作用范围</span>
+              <span style="font-weight:450;color:var(--attention)">同类决定本周已出现 2 次</span>
+            </div>
+            <div class="scope-grid">
+              <div class="radio-card">
+                <span class="radio-dot"></span>
+                <div>
+                  <div class="rc-title">仅本次允许</div>
+                  <div class="rc-desc">只恢复 #274 原阶段，不写入新策略</div>
+                </div>
+              </div>
+              <div class="radio-card selected">
+                <span class="radio-dot"></span>
+                <div>
+                  <div class="rc-title">本项目以后允许</div>
+                  <div class="rc-desc">生成显式策略 v3，记入决策历史</div>
+                </div>
+              </div>
+              <div class="radio-card">
+                <span class="radio-dot"></span>
+                <div>
+                  <div class="rc-title">所有已授权项目允许</div>
+                  <div class="rc-desc">跨仓库生效，仍受各仓规则约束</div>
+                </div>
+              </div>
+              <div class="radio-card">
+                <span class="radio-dot"></span>
+                <div>
+                  <div class="rc-title">以后一律不允许</div>
+                  <div class="rc-desc">启动失败后直接转人工处理</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Section 3: Explicit policy confirmation card -->
+          <div class="sec">
+            <div class="sec-title">
+              <span>3. 显式策略持久化预览（确认后生效）</span>
+              <span class="mono" style="font-weight:450;color:var(--muted-2)">policy/auto-retry-v3</span>
+            </div>
+            <div class="policy-preview">
+              <div class="pp-row">
+                <span class="k">匹配条件</span>
+                <span class="v"><span class="code-inline">stage == Starting</span> 且 <span class="code-inline">verified_not_started == true</span> 且 <span class="code-inline">idempotent == true</span></span>
+              </div>
+              <div class="pp-row">
+                <span class="k">适用项目</span>
+                <span class="v mono">runrunliuliu/swarm-orca</span>
+              </div>
+              <div class="pp-row">
+                <span class="k">允许动作</span>
+                <span class="v">最多自动重试 1 次（重试前仍须重查授权、名额、工作区与配额）</span>
+              </div>
+              <div class="pp-row">
+                <span class="k">例外条款</span>
+                <span class="v">不适用于启动结果不明（Unconfirmed）、权限变更或数据迁移</span>
+              </div>
+              <div class="pp-row">
+                <span class="k">到期与撤销</span>
+                <span class="v">30 天后自动到期（2027-01-11）；可随时在「策略」页撤销并重查排队任务</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="guard-note">
+            边界声明：确认本决定仅恢复原阶段，不触发第二次创建，也不自动批准迁移、合并或部署；未回应不视为同意。
+          </div>
+        </div>
+
+        <footer class="drawer-foot">
+          <span class="meta">图 3 / 3 · 决策详情与显式策略确认</span>
+          <div class="actions">
+            <div class="btn ghost">取消</div>
+            <div class="btn">仅执行本次</div>
+            <div class="btn primary">确认决定并保存策略</div>
+          </div>
+        </footer>
+      </section>
+    </div>
+  </main>
+</div>
+</body>
+</html>

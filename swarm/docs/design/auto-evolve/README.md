@@ -385,6 +385,18 @@ Auto Evolve       运行中  [暂停新任务]       今日完成 12   执行中
 [查看变更与测试]  [逐项审查]
 ```
 
+### 8.1 UI 设计稿（M3 提案）
+
+以下三张 2x 效果图由 `ui/src/*.html` 经 [render-design-mockup.mjs](../tools/render-design-mockup.mjs)（`1360×860`）渲染，
+用于对齐 Tasks 页承接入口与 M3 决策中心的信息架构；**不改变 M2 首轮试点仅提供 CLI / Markdown 晨报的范围**。
+
+1. **任务页（Tasks）改进视图**（协同 `#23` 列表主轴 + Auto Evolve 顶栏入口与运行条）：
+   ![任务页改进视图](ui/design-01-tasks-page-redesign.png)
+2. **Auto Evolve 决策中心完整视图**（Decisions / Reviews / Notifications 分流、聚合决策卡与方案对比、右侧护栏与策略）：
+   ![Auto Evolve 决策中心](ui/design-02-decisions-center.png)
+3. **决策详情与「转为显式策略」抽屉态**（事实证据、恢复前复核、4 档作用范围与持久化前确认卡）：
+   ![决策详情与显式策略](ui/design-03-decision-detail-and-policy.png)
+
 普通结果进入审查队列，涉及用户判断的事项进入决策列表。按影响、阻塞范围和期限排序，
 相同根因合并展示，能批量查看的低风险结果集中处理。目标是普通决策在 30 秒内可以理解和作答。
 
