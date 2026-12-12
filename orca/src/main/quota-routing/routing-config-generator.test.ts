@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { rankCandidates } from '../../shared/agent-quota-ranker'
 import type { TaskTier } from '../../shared/agent-quota-routing-types'
-import { generateAgentQuotaRoutingConfig } from './routing-config-generator'
+import { generateAgentQuotaRoutingConfig, mergeCodexRoutingConfig } from './routing-config-generator'
 
 describe('routing-config-generator', () => {
   const tempDirs: string[] = []
@@ -16,6 +16,55 @@ describe('routing-config-generator', () => {
         rmSync(dir, { recursive: true, force: true })
       }
     }
+  })
+
+  it('resolves standalone profiles over legacy entries and inherits only root settings', () => {
+    const home = mkdtempSync(join(tmpdir(), 'orca-routing-gen-'))
+    tempDirs.push(home)
+    const dir = join(home, '.codex')
+    mkdirSync(dir)
+    writeFileSync(
+      join(dir, 'config.toml'),
+      `model = "example-b"
+model_reasoning_effort = "medium"
+[profiles.fast]
+model = "stale"
+[profiles.fast.tools]
+model = "ignored"`
+    )
+    writeFileSync(join(dir, 'fast.config.toml'), "model = 'example-a' # override")
+    writeFileSync(join(dir, 'deep.config.toml'), 'model_reasoning_effort = "high"')
+    writeFileSync(join(dir, 'other.config.toml'), '[tools]\nmodel = "ignored"')
+
+    const { candidates } = generateAgentQuotaRoutingConfig({ homeDir: home })
+    expect(candidates).toHaveLength(2)
+    expect(candidates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ profile: 'fast', modelId: 'example-a', reasoningEffort: 'medium' }),
+        expect.objectContaining({ profile: 'deep', modelId: 'example-b', reasoningEffort: 'high' })
+      ])
+    )
+  })
+
+  it('refreshes Codex identifiers without resetting routing policy or other agents', () => {
+    const home = mkdtempSync(join(tmpdir(), 'orca-routing-gen-'))
+    tempDirs.push(home)
+    const dir = join(home, '.codex')
+    mkdirSync(dir)
+    const file = join(dir, 'fast.config.toml')
+    writeFileSync(file, 'model = "old"')
+    const existing = generateAgentQuotaRoutingConfig({ homeDir: home })
+    const [fast] = existing.candidates
+    fast.enabled = false
+    fast.taskAffinity.light = 42
+    const other = { ...fast, agent: 'pi', candidateId: 'pi:custom' }
+    existing.candidates.push(other)
+    writeFileSync(file, 'model = "new"')
+    const generated = generateAgentQuotaRoutingConfig({ homeDir: home })
+    const merged = mergeCodexRoutingConfig(existing, generated)
+    expect(merged.candidates).toEqual([{ ...fast, modelId: 'new' }, other])
+    expect(mergeCodexRoutingConfig(merged, generated)).toEqual(merged)
+    expect(() => mergeCodexRoutingConfig(existing, { ...generated, candidates: [] })).toThrow()
   })
 
   it('discovers models across codex, antigravity, devin, codebuddy, and pi while keeping devin isolated from proxy pools', () => {
@@ -75,7 +124,7 @@ describe('routing-config-generator', () => {
     expect(serialized).not.toContain('secret-never-copied')
 
     const byId = new Map(config.candidates.map((c) => [c.candidateId, c]))
-    expect(byId.get('codex:gpt-6.2-sol')?.poolId).toBe('codex_code_plan')
+    expect(byId.has('codex:gpt-6.2-sol')).toBe(false)
     expect(byId.get('codex:deep')?.poolId).toBe('codex_code_plan')
     expect(byId.get('codex:deep')?.profile).toBe('deep')
     expect(byId.get('codex:deep')?.modelId).toBe('gpt-6.2-sol')

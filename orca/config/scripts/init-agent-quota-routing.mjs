@@ -4,9 +4,9 @@
  * (Codex, Antigravity, Devin, CodeBuddy, Pi). Reads only model IDs and provider keys.
  *
  * Usage:
- *   node config/scripts/init-agent-quota-routing.mjs [--dry-run] [--force] [--out <path>]
+ *   node config/scripts/init-agent-quota-routing.mjs [--dry-run] [--force | --merge-codex] [--out <path>]
  */
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir, platform } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -28,7 +28,12 @@ function defaultOrcaUserDataDir() {
 const args = process.argv.slice(2)
 const dryRun = args.includes('--dry-run')
 const force = args.includes('--force')
+// Replaces the Codex set, including removal of obsolete profiles. Preview with --dry-run.
+const mergeCodex = args.includes('--merge-codex')
 const outIdx = args.indexOf('--out')
+if (outIdx !== -1 && (!args[outIdx + 1] || args[outIdx + 1].startsWith('--'))) {
+  throw new Error('--out requires a path')
+}
 const outPath =
   outIdx !== -1 && args[outIdx + 1]
     ? args[outIdx + 1]
@@ -47,7 +52,13 @@ const fn = new Function('require', 'exports', 'module', built.outputFiles[0].tex
 const mod = { exports: moduleExports }
 fn(require, moduleExports, mod)
 
-const config = mod.exports.generateAgentQuotaRoutingConfig()
+if (mergeCodex && (force || !existsSync(outPath))) {
+  throw new Error('--merge-codex requires an existing file and cannot be used with --force')
+}
+const generated = mod.exports.generateAgentQuotaRoutingConfig({ codexOnly: mergeCodex })
+const config = mergeCodex
+  ? mod.exports.mergeCodexRoutingConfig(JSON.parse(readFileSync(outPath, 'utf8')), generated)
+  : generated
 const jsonText = `${JSON.stringify(config, null, 2)}\n`
 
 if (dryRun) {
@@ -55,7 +66,7 @@ if (dryRun) {
   process.exit(0)
 }
 
-if (existsSync(outPath) && !force) {
+if (existsSync(outPath) && !force && !mergeCodex) {
   console.error(`Refusing to overwrite existing file: ${outPath} (pass --force to overwrite)`)
   process.exit(1)
 }
