@@ -138,6 +138,44 @@ describe('orca agent recommend', () => {
     })
   })
 
+  it('annotates P0 Rescue candidates with the triggering window and countdown', async () => {
+    const resetsAt = SNAPSHOT.decidedAt + 17 * 3_600_000
+    const rescueSnapshot: RoutingDecisionSnapshot = {
+      ...SNAPSHOT,
+      selectedCandidateId: 'antigravity:default',
+      rankedCandidates: [
+        {
+          ...SNAPSHOT.rankedCandidates[0],
+          candidateId: 'antigravity:default',
+          agent: 'antigravity',
+          poolId: 'antigravity_weekly',
+          breakdown: {
+            ...SNAPSHOT.rankedCandidates[0].breakdown!,
+            totalScore: 57,
+            quantizedScore: 57
+          },
+          priority: {
+            level: 'P0',
+            windowMinutes: 10080,
+            resetsAt,
+            effectiveRemainingPercent: 37,
+            validUntil: SNAPSHOT.decidedAt + 30 * 60_000
+          },
+          summary: 'subscription · 37% left · 0/2 active'
+        },
+        SNAPSHOT.rankedCandidates[0]
+      ]
+    }
+
+    const { output } = await runRecommend([], { result: rescueSnapshot })
+    expect(output).toContain(
+      'Top pick: antigravity:default — score 57 (P0 Rescue · 7d resets in 17h)'
+    )
+    expect(output).toContain(
+      '1. antigravity:default (antigravity/default, pool antigravity_weekly) — score 57 — P0 Rescue · 7d resets in 17h · subscription · 37% left · 0/2 active'
+    )
+  })
+
   it('reports an unconfigured routing service instead of an empty list', async () => {
     const { output } = await runRecommend([], {
       result: {

@@ -35,8 +35,8 @@ function windowQuotaRemaining(window: PoolWindowObservation): number {
 
 const RESCUE_LIMITS = new Map([
   [300, { minutes: 30, minimum: 30 }],
-  [1440, { minutes: 60, minimum: 25 }],
-  [10080, { minutes: 120, minimum: 20 }]
+  [1440, { minutes: 240, minimum: 25 }],
+  [10080, { minutes: 1440, minimum: 20 }]
 ])
 // A cached banner can inform scoring for a day, but not override scoring for that long.
 const RESCUE_MAX_AGE_MS = 30 * 60_000

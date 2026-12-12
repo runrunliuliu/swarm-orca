@@ -1,6 +1,10 @@
 import type { CommandHandler } from '../dispatch'
 import { printResult } from '../format'
 import { RuntimeClientError } from '../runtime/types'
+import {
+  formatDurationMinutes,
+  formatWindowPeriodLabel
+} from '../../shared/agent-quota-rank-summary'
 import type {
   PoolRuntimeSnapshot,
   PoolWindowObservation,
@@ -39,11 +43,22 @@ function formatPoolSnapshot(poolId: string, snapshot: PoolRuntimeSnapshot): stri
   return `  ${poolId} — ${parts.join(' · ')}`
 }
 
-function formatCandidateLine(candidate: RankedCandidate, index: number): string {
+function formatRescueTag(candidate: RankedCandidate, decidedAt: number): string | null {
+  if (candidate.priority?.level !== 'P0') {
+    return null
+  }
+  const windowLabel = formatWindowPeriodLabel(candidate.priority.windowMinutes)
+  const remaining = formatDurationMinutes(Math.max(0, candidate.priority.resetsAt - decidedAt))
+  return `P0 Rescue · ${windowLabel} resets in ${remaining}`
+}
+
+function formatCandidateLine(candidate: RankedCandidate, index: number, decidedAt: number): string {
   const base = `  ${index + 1}. ${candidate.candidateId} (${candidate.agent}/${candidate.profile}, pool ${candidate.poolId})`
   if (candidate.eligible) {
     const score = candidate.breakdown?.quantizedScore ?? 0
-    return `${base} — score ${score} — ${candidate.summary}`
+    const rescueTag = formatRescueTag(candidate, decidedAt)
+    const detail = rescueTag ? `${rescueTag} · ${candidate.summary}` : candidate.summary
+    return `${base} — score ${score} — ${detail}`
   }
   return `${base} — skipped: ${candidate.skipReasons.join(', ')} — ${candidate.summary}`
 }
@@ -55,9 +70,12 @@ export function formatAgentQuotaRecommendation(snapshot: RoutingDecisionSnapshot
   const top = snapshot.selectedCandidateId
     ? snapshot.rankedCandidates.find((candidate) => candidate.candidateId === snapshot.selectedCandidateId)
     : undefined
+  const topRescueTag = top ? formatRescueTag(top, snapshot.decidedAt) : null
   const lines = [
     top
-      ? `Top pick: ${top.candidateId} — score ${top.breakdown?.quantizedScore ?? 0}`
+      ? `Top pick: ${top.candidateId} — score ${top.breakdown?.quantizedScore ?? 0}${
+          topRescueTag ? ` (${topRescueTag})` : ''
+        }`
       : 'Top pick: none — every candidate was skipped',
     `${snapshot.mode} · task tier ${snapshot.taskTier} · decision ${snapshot.decisionId}`
   ]
@@ -73,7 +91,7 @@ export function formatAgentQuotaRecommendation(snapshot: RoutingDecisionSnapshot
   }
   lines.push('Candidates:')
   snapshot.rankedCandidates.forEach((candidate, index) => {
-    lines.push(formatCandidateLine(candidate, index))
+    lines.push(formatCandidateLine(candidate, index, snapshot.decidedAt))
   })
   return lines.join('\n')
 }
