@@ -1,5 +1,5 @@
 import type { TaskPageComposerActionsModel } from '@/components/use-task-page-composer-actions'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { translate } from '@/i18n/i18n'
 import { Button } from '@/components/ui/button'
 import { TaskListView } from './TaskListView'
@@ -17,10 +17,13 @@ export function TaskPageFrame({
   model: TaskPageComposerActionsModel
 }): React.JSX.Element | null {
   const [all, setAll] = useState(true)
-  const [search, setSearch] = useState('')
-  // Why: a query typed for one provider means nothing to another; carrying it
-  // over would usually leave the new source showing an empty list.
-  useEffect(() => setSearch(''), [model.taskSource])
+  // Why per source: a query typed for one provider means nothing to another;
+  // keeping them separate avoids carrying a stale filter across a tab switch
+  // without resetting state in an effect.
+  const [searches, setSearches] = useState<Record<string, string>>({})
+  const search = searches[model.taskSource] ?? ''
+  const setSearch = (query: string): void =>
+    setSearches((previous) => ({ ...previous, [model.taskSource]: query }))
   const available =
     !model.taskPageListChromeHidden &&
     ((model.taskSource === 'github' && model.githubMode === 'items') ||
