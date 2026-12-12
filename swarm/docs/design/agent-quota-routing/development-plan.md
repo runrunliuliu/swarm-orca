@@ -236,7 +236,7 @@ totalScore =
    - `rate_limit_only`：固定基础可用分 `25`（并发拥挤统一由下方 `inFlightPenalty` 扣减，**不再重复扣分**）；
    - 无容量数据（`cooldown_only` / `unknown`）：保守中位 `15`（绝不当作满分 `35`）。
 3. **`resetUrgencyBonus`（0–15 分，仅 `window` 池）**：
-   - 当 `resetsAt > now` 且剩余比例 `remaining > 0.1` 时，按窗口已过进度 `elapsedRatio` 给予 `15 * remaining * elapsedRatio` 加成（优先消耗快重置的周期额度）。
+   - 初版按 `15 * remaining * elapsedRatio` 线性计算；针对 `5h` / `1d` / `7d` 周期差异、消费滞后度、双窗口瓶颈约束与摘要错位问题的改造方案见 [reset-urgency-redesign.md](./reset-urgency-redesign.md)。
 4. **`taskAffinityScore`（0–25 分）**：`25 * ((candidate.taskAffinity[taskTier] ?? 50) / 100)`。
 5. **`inFlightPenalty`（0–25 分，全池统一扣并发）**：`25 * (activeInFlight / maxConcurrency)`。
 6. **`softBudgetOverrunPenalty`（0–30 分）**：当 `localBudgetUsedPercent >= 100` 时施加 `-30` 强降权并在 `summary` 中标出“已达本地软预算”，但不硬封死。

@@ -1,0 +1,125 @@
+# Reset Urgency Bonus 算法改造设计方案
+
+## 1. 背景与现状问题
+
+当前 Agent 推荐排序中的重置紧迫加分（`resetUrgencyBonus`）实现在 `orca/src/shared/agent-quota-ranker.ts`：
+
+```ts
+// 单窗口：只要 remaining > 0.1，按已过比例线性给 0~15 分
+const elapsedRatio = clamp(1 - timeLeftMs / windowMs, 0, 1)
+return 15 * remaining * elapsedRatio
+
+// 双窗口：直接取两者最大值
+const resetUrgencyBonus = Math.max(
+  computeWindowResetUrgencyBonus(snapshot.primaryWindow, now),
+  computeWindowResetUrgencyBonus(snapshot.secondaryWindow, now)
+)
+```
+
+随着接入的 Provider 覆盖多种窗口周期——短周期（`1h` / `5h`，如 Codex、Claude、Antigravity、Gemini）、日周期（`1d`，如 Devin daily）与长周期（`7d` / `30d`，如 Codex、Claude、Devin、Antigravity、Grok、Cursor），该公式暴露出四个明显问题：
+
+1. **抹平了 `5h` / `1d` / `7d`（及 `30d`）的绝对时间与额度价值差异**
+   - `7d` 窗口还剩 `1.4 天`（`elapsedRatio = 0.8`）与 `5h` 窗口还剩 `1 小时`（`elapsedRatio = 0.8`）在相同余量下得分完全一致。
+   - `7d` 窗口还剩 `12 小时`（剩 80% → `+11.1` 分）反而远高于 `5h` 窗口还剩 `2.5 小时`（剩 80% → `+6.0` 分）。
+   - 从订阅浪费成本看，`5h` 单次体量小、每天多次重置，适合用于打破平局；`7d` 单周期体量大，临近重置大量闲置时才值得强倾斜。
+2. **全程线性给分，缺乏尾段紧迫感，且不看消费节奏**
+   - `7d` 窗口才过 `2 天`（还剩 `5 天`），空池即可白拿 `15 * 1.0 * (2/7) = +4.29` 分；过 `3.5 天` 拿 `+7.5` 分，长期压过刚刷新的短周期池。
+   - 即便消费速度已快于时间进度（例如 `7d` 过半但已用 70%），仍会拿到正加分，反而在催促消耗本就偏紧的池子。
+3. **`Math.max(primary, secondary)` 忽略双窗口瓶颈约束**
+   - 当 `5h` 剩 90% 且 30 分钟后重置、但 `7d` 已用 90%（只剩 10%）时，实际可用余量已被 `7d` 卡死，却仍按 `5h` 给出 `+12.15` 分。
+   - 当 `5h` 已用 95%（几乎跑不动）、`7d` 剩 70% 且快重置时，也会按 `7d` 虚高加分。
+4. **摘要展示与实际触发加分的窗口错位**
+   - `buildEligibleSummary` 仅读取 `snapshot.primaryWindow.resetsAt`。当加分实际来自 `secondaryWindow`（如 `7d`）时，摘要要么缺失 `resets in ...`，要么错误显示 `primaryWindow`（`5h`）的倒计时。
+
+---
+
+## 2. 新算法设计：滞后度 × 尾段紧迫曲线 × 周期权重 + 瓶颈封顶
+
+目标：保留纯函数、零硬编码悬崖跳变、总分仍落在 `0–15` 区间（不破坏现有 `costTier 30 / headroom 35 / resetUrgency 15 / taskAffinity 25` 权重平衡），同时准确区分 `5h` / `1d` / `7d` 与双窗口约束。
+
+### 2.1 有效可用余量（瓶颈封顶）
+
+首先收集当前未过期的活跃窗口（`w !== null && (w.resetsAt === null || w.resetsAt > now)`）：
+
+```ts
+const effectiveRemaining = activeWindows.length > 0
+  ? Math.min(...activeWindows.map((w) => clamp(1 - w.usedPercent / 100, 0, 1)))
+  : 0
+```
+
+若 `effectiveRemaining <= 0.1`，说明池子已逼近任一窗口的上限，直接返回 `0`（不给重置紧迫加分）。
+
+### 2.2 按窗口周期分档的权重上限
+
+根据 `windowMinutes` 划分三档上限 `maxWindowBonus(windowMinutes)`：
+
+| 周期档位 | `windowMinutes` 范围 | 典型窗口 | 分值上限 | 语义定位 |
+| --- | --- | --- | --- | --- |
+| 短周期 | `<= 360`（≤ 6h） | `1h`、`5h` | **6 分** | 临近重置时顺手消耗、打破平局，不压过快浪费的周额度 |
+| 日周期 | `361 – 2160`（6h – 36h） | `1d`（`1440m`） | **10 分** | 当天尾段大量闲置时明显倾斜 |
+| 长周期 | `> 2160`（> 36h） | `7d`（`10080m`）、`30d` | **15 分** | 订阅费大头，周期末大量闲置时强力倾斜 |
+
+### 2.3 单窗口打分公式
+
+对单个活跃且具备有效重置时间（`resetsAt !== null && resetsAt > now && windowMinutes > 0`）的窗口：
+
+```ts
+const windowMs = window.windowMinutes * 60_000
+const timeLeftRatio = clamp((window.resetsAt - now) / windowMs, 0, 1)
+const elapsedRatio = 1 - timeLeftRatio
+const windowRemaining = clamp(1 - window.usedPercent / 100, 0, 1)
+
+// 1. 滞后度：仅当“剩余额度比例 > 剩余时间比例”（等价于 elapsedRatio > usedRatio）时存在浪费风险
+const lag = Math.max(0, windowRemaining - timeLeftRatio)
+
+// 2. 受真实可用余量封顶，防止被另一窗口卡死时虚高
+const actionableLag = Math.min(lag, effectiveRemaining)
+
+// 3. 尾段平滑紧迫曲线（elapsedRatio^2）：前半程近 0，尾段自然抬升、无悬崖跳变
+const bonus = maxWindowBonus(window.windowMinutes) * actionableLag * elapsedRatio * elapsedRatio
+```
+
+### 2.4 双窗口聚合与胜出窗口记录
+
+分别计算 `primaryWindow` 与 `secondaryWindow` 的加分，取得分更高者作为 `resetUrgencyBonus`，并记录对应的**胜出窗口**（`urgencyWindow`）：
+
+- 若两者得分均为 `0`，则 `urgencyWindow = null`。
+- 若得分相同且均大于 `0`，优先取距离重置更近（`resetsAt` 更小）的窗口。
+
+### 2.5 典型场景新旧分数对照
+
+| 场景 | 旧算法 | 新算法 | 预期效果 |
+| --- | --- | --- | --- |
+| `7d` 刚过 2 天（剩 5 天），`0%` 已用 | `+4.29` | **`+0.35`** | 不再提前 5 天误加高分 |
+| `7d` 剩 1 天，`20%` 已用（剩 80%） | `+10.29` | **`+7.24`**（剩 12h 时 **`+12.06`**） | 周期末大量闲置时强力倾斜 |
+| `7d` 剩 1 天，`85%` 已用（剩 15%） | `+1.93` | **`+0.08`** | 消费与时间匹配，不误催 |
+| `1d` 剩 4 小时，`20%` 已用（剩 80%） | `+10.00` | **`+4.40`** | 优先于满血长周期池，低于快作废的 `7d` |
+| `5h` 剩 30 分钟，`20%` 已用（`7d` 充裕） | `+10.80` | **`+3.40`** | 足以打破平局，但不压过快作废的 `7d` |
+| `5h` 剩 30 分钟，剩 80%，但 `7d` 只剩 15% | `+10.80` | **`+0.73`** | 被 `7d` 瓶颈有效压住 |
+| `5h` 过半（剩 2.5h），`70%` 已用（超前消费） | `+2.25` | **`0.00`** | 超前消费不再倒给紧迫加分 |
+
+---
+
+## 3. 摘要与展示对齐
+
+`buildEligibleSummary` 改为读取实际贡献加分的 `urgencyWindow`（而非硬编码 `snapshot.primaryWindow`）：
+
+- 展示门槛：`breakdown.resetUrgencyBonus >= 1.5` 且 `urgencyWindow?.resetsAt` 有效（仍大于 `now`）。
+- 展示格式：显式带上窗口周期标签，例如 `5h resets in 30m`、`1d resets in 4h`、`7d resets in 18h`（长于 24h 时可显示如 `1d6h` 或沿用格式化工具）。
+
+---
+
+## 4. 最小代码改动范围与验收测试
+
+- **`orca/src/shared/agent-quota-ranker.ts`**
+  - 将 `computeWindowResetUrgencyBonus` 替换为上述 `effectiveRemaining` + `actionableLag` + `elapsedRatio²` + `maxWindowBonus(windowMinutes)` 实现。
+  - 返回 `{ bonus, window }` 供 `buildEligibleSummary` 渲染正确的窗口标签与倒计时。
+- **`orca/src/shared/agent-quota-ranker.test.ts`**
+  - 保留既有“同周期下更早重置得分更高”的核心不变量。
+  - 补充行为回归用例：
+    1. `7d` 早期（如剩 5 天）不压过刚重置满血池；
+    2. `7d` 尾段高余量（如剩 1 天剩 80%）高于 `5h` 尾段高余量（如剩 30m 剩 80%）；
+    3. `1d` 尾段得分介于 `5h` 与 `7d` 之间；
+    4. 超前消费（`usedRatio >= elapsedRatio`）时 `resetUrgencyBonus === 0`；
+    5. 双窗口瓶颈约束：`5h` 剩 80% 快重置但 `7d` 仅剩 15% 时加分被显著压低，`7d` ≤ 10% 时归零；
+    6. `secondaryWindow` 触发加分时，`summary` 展示 `secondaryWindow` 的周期与重置倒计时，而非 `primaryWindow`。
