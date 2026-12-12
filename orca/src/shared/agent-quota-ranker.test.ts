@@ -427,42 +427,67 @@ describe('agent-quota-ranker', () => {
         poolSnapshots: { p: snapshot },
         now: NOW
       })
-      return decision.rankedCandidates[0].breakdown?.resetUrgencyBonus ?? 0
+      const breakdown = decision.rankedCandidates[0].breakdown
+      if (!breakdown) {
+        throw new Error('expected an eligible ranked candidate')
+      }
+      return breakdown.resetUrgencyBonus
     }
 
-    it('keeps an early 7d window below the rounding threshold against a just-reset pool', () => {
-      const pools = [
-        makePool({ poolId: 'fresh', kind: 'window', costTier: 'subscription' }),
-        makePool({ poolId: 'weekly', kind: 'window', costTier: 'subscription' })
-      ]
-      const candidates = [
-        makeCandidate({ candidateId: 'a:fresh', agent: 'codex', poolId: 'fresh' }),
-        makeCandidate({ candidateId: 'b:weekly', agent: 'antigravity', poolId: 'weekly' })
-      ]
-      const snapshots = {
-        fresh: makeSnapshot({
-          poolId: 'fresh',
-          primaryWindow: { usedPercent: 0, windowMinutes: 300, resetsAt: NOW + 300 * 60_000 }
-        }),
-        weekly: makeSnapshot({
-          poolId: 'weekly',
-          primaryWindow: {
-            usedPercent: 0,
-            windowMinutes: 10080,
-            resetsAt: NOW + 5 * 24 * 3_600_000
-          }
-        })
-      }
+    it.each([
+      { affinity: 80, expectedWinner: 'a:fresh' },
+      { affinity: 85, expectedWinner: 'b:weekly' }
+    ])(
+      'scores an early 7d window at +0.35 (affinity $affinity)',
+      ({ affinity, expectedWinner }) => {
+        const pools = [
+          makePool({ poolId: 'fresh', kind: 'window', costTier: 'subscription' }),
+          makePool({ poolId: 'weekly', kind: 'window', costTier: 'subscription' })
+        ]
+        const candidates = [
+          makeCandidate({
+            candidateId: 'a:fresh',
+            agent: 'codex',
+            poolId: 'fresh',
+            taskAffinity: { standard: affinity }
+          }),
+          makeCandidate({
+            candidateId: 'b:weekly',
+            agent: 'antigravity',
+            poolId: 'weekly',
+            taskAffinity: { standard: affinity }
+          })
+        ]
+        const snapshots = {
+          fresh: makeSnapshot({
+            poolId: 'fresh',
+            primaryWindow: { usedPercent: 0, windowMinutes: 300, resetsAt: NOW + 300 * 60_000 }
+          }),
+          weekly: makeSnapshot({
+            poolId: 'weekly',
+            primaryWindow: {
+              usedPercent: 0,
+              windowMinutes: 10080,
+              resetsAt: NOW + 5 * 24 * 3_600_000
+            }
+          })
+        }
 
-      const decision = rankCandidates({ pools, candidates, poolSnapshots: snapshots, now: NOW })
-      const weekly = decision.rankedCandidates.find((c) => c.candidateId === 'b:weekly')
-      const fresh = decision.rankedCandidates.find((c) => c.candidateId === 'a:fresh')
-      expect(fresh?.breakdown?.resetUrgencyBonus).toBe(0)
-      // +0.35 per the redesign: positive but too small to flip a tied ranking.
-      expect(weekly?.breakdown?.resetUrgencyBonus).toBeGreaterThan(0)
-      expect(weekly?.breakdown?.resetUrgencyBonus).toBeLessThan(0.5)
-      expect(decision.selectedCandidateId).toBe('a:fresh')
-    })
+        const decision = rankCandidates({
+          pools,
+          candidates,
+          poolSnapshots: snapshots,
+          now: NOW
+        })
+        const weekly = decision.rankedCandidates.find((c) => c.candidateId === 'b:weekly')
+        const fresh = decision.rankedCandidates.find((c) => c.candidateId === 'a:fresh')
+        expect(fresh?.breakdown?.resetUrgencyBonus).toBe(0)
+        expect(weekly?.breakdown?.resetUrgencyBonus).toBeCloseTo(0.35, 2)
+        // affinity 80 quantizes both totals to 75 (ID tie-break); 85 puts fresh at
+        // 76.25->76 vs weekly 76.60->77, so the +0.35 crosses the rounding line.
+        expect(decision.selectedCandidateId).toBe(expectedWinner)
+      }
+    )
 
     it('ranks tail-end urgency as 7d > 1d > 5h at equal remaining quota', () => {
       const weekly = bonusFor(
@@ -509,7 +534,7 @@ describe('agent-quota-ranker', () => {
       expect(bonus).toBe(0)
     })
 
-    it('caps urgency by the bottleneck window and zeroes it near exhaustion', () => {
+    it('caps urgency by the bottleneck window and zeroes it at the 10% boundary', () => {
       const capped = bonusFor(
         makeSnapshot({
           poolId: 'p',
@@ -528,7 +553,7 @@ describe('agent-quota-ranker', () => {
           poolId: 'p',
           primaryWindow: { usedPercent: 20, windowMinutes: 300, resetsAt: NOW + 30 * 60_000 },
           secondaryWindow: {
-            usedPercent: 92,
+            usedPercent: 90,
             windowMinutes: 10080,
             resetsAt: NOW + 3 * 24 * 3_600_000
           }
