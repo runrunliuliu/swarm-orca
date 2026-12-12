@@ -7,6 +7,7 @@ import {
   isTabEntryAbsolutePathLike
 } from './tab-create-entry-action'
 import { findMatchingTabAgentLaunchOptions } from './tab-agent-launch-options'
+import { submitTabAgentLaunch, toTabAgentActiveOption } from './tab-agent-launch-recommendation'
 import { findMatchingTabCreateMenuOptions } from './tab-create-menu-options'
 import { getActiveOptionId, type ActiveOption } from './tab-create-entry-active-option'
 import {
@@ -40,7 +41,9 @@ import type { TabEntryActionClassification } from './tab-create-entry-classifier
 import type { TabBarCreateEntryProps } from './tab-create-entry-props'
 
 export default function TabBarCreateEntry(props: TabBarCreateEntryProps): React.JSX.Element {
-  return <TabBarCreateEntrySession key={String(props.menuOpen)} {...props} />
+  return (
+    <TabBarCreateEntrySession key={`${props.worktreeId}:${String(props.menuOpen)}`} {...props} />
+  )
 }
 
 function TabBarCreateEntrySession({
@@ -55,6 +58,7 @@ function TabBarCreateEntrySession({
   onQueryChange,
   onQueueSwitchFocus,
   onSelectMenuOption,
+  quotaRecommendations,
   worktreeId
 }: TabBarCreateEntryProps): React.JSX.Element {
   const [query, setQuery] = useState('')
@@ -174,10 +178,9 @@ function TabBarCreateEntrySession({
       kind: 'menu' as const,
       option
     })),
-    ...matchingAgentOptions.map((option) => ({
-      kind: 'agent' as const,
-      option
-    })),
+    ...matchingAgentOptions.map((option) =>
+      toTabAgentActiveOption(option, quotaRecommendations, worktreeId)
+    ),
     ...insertHistoryRowsBelowFileMatches(options, historyRows)
   ]
   const { activeSelectedIndex, selectedActiveOption } = useNetworkSafeTabEntrySelection({
@@ -238,11 +241,14 @@ function TabBarCreateEntrySession({
       return
     }
     if (selectedOption.kind === 'agent') {
-      if (isStructuredLaunchPending(selectedOption.option.agent)) {
-        return
-      }
-      onLaunchAgent?.(selectedOption.option.agent)
-      onDidOpenEntry?.()
+      submitTabAgentLaunch({
+        agent: selectedOption.option.agent,
+        quotaRecommendations,
+        worktreeId,
+        structuredLaunchPending: isStructuredLaunchPending(selectedOption.option.agent),
+        onLaunchAgent,
+        onDidOpenEntry
+      })
       return
     }
     // A history row is a navigation, so it rides the entry-open path the typed-URL

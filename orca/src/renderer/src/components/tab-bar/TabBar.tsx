@@ -8,6 +8,9 @@ import { useTabBarCreateMenuController } from './use-tab-bar-create-menu-control
 import { useTabBarItemProjection } from './use-tab-bar-item-projection'
 import { renderTabBarSurface } from './tab-bar-surface'
 import { useActiveClientHostedBrowserRowId } from '@/lib/pane-manager/client-hosted-browser-row-state'
+import { useAppStore } from '@/store'
+import { useQuotaRoutingRecommendation } from '@/hooks/useQuotaRoutingRecommendation'
+import { getKnownExecutionHostIdForWorktree } from '@/lib/worktree-runtime-owner'
 
 function TabBarInner(props: TabBarProps): React.JSX.Element {
   const {
@@ -20,7 +23,9 @@ function TabBarInner(props: TabBarProps): React.JSX.Element {
     onNewSimulatorTab,
     onNewFileTab,
     onOpenFileTab,
-    onPinFile
+    onOpenEntry,
+    onPinFile,
+    showAgentLaunchItems = true
   } = props
   const runtime = useTabBarRuntimeModel({ worktreeId, groupId })
   const createMenu = useTabBarCreateMenuController({
@@ -43,6 +48,17 @@ function TabBarInner(props: TabBarProps): React.JSX.Element {
     onNewSimulatorTab,
     onNewFileTab,
     onOpenFileTab
+  })
+  // Quota pools are the local runtime's; only a confirmed-local host may show them, and only
+  // when the menu can actually render an agent row worth decorating.
+  const localHost = useAppStore(
+    (state) => getKnownExecutionHostIdForWorktree(state, worktreeId) === 'local'
+  )
+  const hasAgentEntry =
+    runtime.agentLaunchOptions.length > 0 &&
+    (showAgentLaunchItems || (!terminalOnly && onOpenEntry !== undefined))
+  const quotaRecommendations = useQuotaRoutingRecommendation({
+    enabled: createMenu.newTabMenuOpen && localHost && hasAgentEntry
   })
   const itemProjection = useTabBarItemProjection({
     props,
@@ -92,6 +108,7 @@ function TabBarInner(props: TabBarProps): React.JSX.Element {
     tabStripNavigation,
     tabStripDragScroll,
     activeClientHostedBrowserRowId,
+    quotaRecommendations,
     togglePinned
   })
 }

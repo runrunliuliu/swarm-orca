@@ -1,4 +1,6 @@
 import type { BrowserHistoryEntry } from '../../../../shared/browser-workspace-types'
+import type { AgentRowRecommendation } from '@/components/agent/agent-row-recommendation'
+import type { AgentQuotaHint } from '@/hooks/useQuotaRoutingRecommendation'
 import type { TabEntryActionClassification, TabEntryOption } from './tab-create-entry-action'
 import type { OpenTabSearchResult } from './open-tab-search'
 import type { TabAgentLaunchOption } from './tab-agent-launch-options'
@@ -21,6 +23,8 @@ export type ActiveOption =
   | {
       kind: 'agent'
       option: TabAgentLaunchOption
+      recommendation?: AgentRowRecommendation | null
+      quotaHint?: AgentQuotaHint | null
     }
   | {
       kind: 'tab'

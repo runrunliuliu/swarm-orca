@@ -10,6 +10,15 @@ import {
   TerminalSquare
 } from 'lucide-react'
 import { AgentIcon } from '@/lib/agent-catalog'
+import {
+  AgentRowPoolWarning,
+  AgentRowRecommendedBadge,
+  AgentRowRecommendedSummary,
+  agentRowQuotaTooltip
+} from '@/components/agent/agent-row-quota-annotations'
+import type { AgentRowRecommendation } from '@/components/agent/agent-row-recommendation'
+import type { AgentQuotaHint } from '@/hooks/useQuotaRoutingRecommendation'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { FilePathCursorTooltip, splitTrailingSegment } from '@/components/file-path-cursor-tooltip'
 import { translate } from '@/i18n/i18n'
@@ -59,6 +68,7 @@ export function EntryActionRow({
   selected: boolean
 }): React.JSX.Element {
   const presentation = getActionPresentation(option, labelOverride)
+  const stacked = presentation.stacked === true
 
   const row = (
     <button
@@ -66,9 +76,11 @@ export function EntryActionRow({
       id={id}
       role="option"
       aria-selected={selected}
+      aria-description={presentation.tooltip}
       disabled={disabled}
       className={cn(
-        'flex h-6 w-full items-center gap-1.5 rounded-[7px] px-1 text-left text-[11px] leading-5 outline-none disabled:cursor-not-allowed disabled:opacity-50',
+        'flex w-full rounded-[7px] px-1 text-left text-[11px] leading-5 outline-none disabled:cursor-not-allowed disabled:opacity-50',
+        stacked ? 'min-h-6 flex-col gap-0.5 py-1' : 'h-6 items-center gap-1.5',
         selected
           ? 'bg-black/8 text-accent-foreground dark:bg-white/14'
           : // Why: CSS :hover still matches a disabled button, so a pending row would
@@ -77,28 +89,69 @@ export function EntryActionRow({
       )}
       onClick={onClick}
     >
-      {loading ? (
-        <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
-      ) : (
-        presentation.icon
-      )}
-      <span className={cn('min-w-0 truncate font-medium', presentation.showDetail && 'shrink-0')}>
-        {presentation.label}
-      </span>
-      {presentation.showDetail ? (
+      {stacked ? (
         <>
-          <span className="shrink-0 text-muted-foreground/70" aria-hidden="true">
-            ·
-          </span>
-          {presentation.prioritizeFilename ? (
-            <FilenameFirstPath path={presentation.detail} />
-          ) : (
+          <span className="flex min-w-0 items-center gap-1.5">
+            {loading ? (
+              <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+            ) : (
+              presentation.icon
+            )}
+            <span className="shrink-0 font-medium">{presentation.label}</span>
+            <span className="shrink-0 text-muted-foreground/70" aria-hidden="true">
+              ·
+            </span>
             <span className="min-w-0 flex-1 truncate">{presentation.detail}</span>
-          )}
+            {presentation.recommendation ? <AgentRowRecommendedBadge /> : null}
+          </span>
+          {presentation.recommendation ? (
+            <span className="truncate pl-5 text-[10px] leading-4 text-muted-foreground">
+              <AgentRowRecommendedSummary recommendation={presentation.recommendation} />
+            </span>
+          ) : null}
         </>
-      ) : null}
+      ) : (
+        <>
+          {loading ? (
+            <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+          ) : (
+            presentation.icon
+          )}
+          <span
+            className={cn('min-w-0 truncate font-medium', presentation.showDetail && 'shrink-0')}
+          >
+            {presentation.label}
+          </span>
+          {presentation.showDetail ? (
+            <>
+              <span className="shrink-0 text-muted-foreground/70" aria-hidden="true">
+                ·
+              </span>
+              {presentation.prioritizeFilename ? (
+                <FilenameFirstPath path={presentation.detail} />
+              ) : (
+                <span className="min-w-0 flex-1 truncate">{presentation.detail}</span>
+              )}
+            </>
+          ) : null}
+          {presentation.quotaHint ? <AgentRowPoolWarning hint={presentation.quotaHint} /> : null}
+        </>
+      )}
     </button>
   )
+
+  // The quota tooltip replaces the native title so hover never double-prompts; `selected`
+  // keeps it open for keyboard navigation without moving focus off the search input.
+  if (presentation.tooltip) {
+    return (
+      <Tooltip open={selected ? true : undefined}>
+        <TooltipTrigger asChild>{row}</TooltipTrigger>
+        <TooltipContent side="right" className="max-w-72 whitespace-pre-line">
+          {presentation.tooltip}
+        </TooltipContent>
+      </Tooltip>
+    )
+  }
 
   // Only the filename-first rows hide information. Every other row already shows
   // its detail in full, and STYLEGUIDE.md:162 rules out labelling those.
@@ -160,7 +213,11 @@ function getActionPresentation(
   icon: React.ReactNode
   label: string
   prioritizeFilename?: boolean
+  quotaHint?: AgentQuotaHint | null
+  recommendation?: AgentRowRecommendation | null
   showDetail: boolean
+  stacked?: boolean
+  tooltip?: string
 } {
   if (option.kind === 'menu') {
     const icon =
@@ -205,13 +262,20 @@ function getActionPresentation(
     }
   }
   if (option.kind === 'agent') {
+    const recommendation = option.recommendation ?? null
+    const quotaHint = option.quotaHint ?? null
     return {
       detail: option.option.label,
       icon: <AgentIcon agent={option.option.agent} size={14} />,
       label:
         labelOverride ??
         translate('auto.components.tab.bar.TabBarCreateEntry.b27864279e', 'Launch agent'),
-      showDetail: true
+      quotaHint,
+      recommendation,
+      showDetail: true,
+      // The agent name is short; a single line leaves the summary no room at w-72.
+      stacked: recommendation !== null,
+      tooltip: agentRowQuotaTooltip(recommendation, quotaHint)
     }
   }
   const { classification } = option.option

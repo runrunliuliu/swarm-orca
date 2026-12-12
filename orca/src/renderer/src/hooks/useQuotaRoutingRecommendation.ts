@@ -107,18 +107,23 @@ export function useLiveDecision(options: {
   decision: RoutingDecisionSnapshot | null
   loading: boolean
   refresh: () => void
+  /** A disabled consumer keeps no clock: it must not re-render on a tick it cannot use. */
+  enabled?: boolean
 }): {
   decision: RoutingDecisionSnapshot | null
   now: number
   refreshing: boolean
 } {
-  const { decision, loading, refresh } = options
+  const { decision, loading, refresh, enabled = true } = options
   const [now, setNow] = useState(Date.now)
   const refreshRef = useRef(refresh)
   refreshRef.current = refresh
   const deadline = decisionDeadline(decision)
 
   useEffect(() => {
+    if (!enabled) {
+      return
+    }
     // The clock keeps running even without a decision, so a failed fetch cannot freeze
     // cooldown countdowns or the age check that would retry it.
     const remaining = deadline - now
@@ -141,7 +146,7 @@ export function useLiveDecision(options: {
       Math.max(0, now + tick - Date.now())
     )
     return () => window.clearTimeout(timer)
-  }, [deadline, decision, loading, now])
+  }, [enabled, deadline, decision, loading, now])
 
   const live = decision !== null && now < deadline
   return {
@@ -161,13 +166,23 @@ export function useQuotaRoutingRecommendation(options: {
   const [decision, setDecision] = useState<RoutingDecisionSnapshot | null>(null)
   const [loading, setLoading] = useState(false)
   const [refreshToken, setRefreshToken] = useState(0)
+  // Why: a disabled mount has nothing to clear, and a no-op update still re-renders every
+  // consumer (the whole tab strip for TabBar).
+  const decisionRef = useRef(decision)
+  decisionRef.current = decision
+  const loadingRef = useRef(loading)
+  loadingRef.current = loading
 
   useEffect(() => {
     if (!enabled) {
       // Drop the cached decision: reopening the picker after its rescue window closed must not
       // show (or let the user select) a recommendation that has already expired.
-      setDecision(null)
-      setLoading(false)
+      if (decisionRef.current !== null) {
+        setDecision(null)
+      }
+      if (loadingRef.current) {
+        setLoading(false)
+      }
       return
     }
     const recommend = window.api?.quotaRouting?.recommend
@@ -199,6 +214,6 @@ export function useQuotaRoutingRecommendation(options: {
   }, [enabled, taskTier, refreshToken])
 
   const refresh = useCallback(() => setRefreshToken((token) => token + 1), [])
-  const live = useLiveDecision({ decision: enabled ? decision : null, loading, refresh })
+  const live = useLiveDecision({ decision: enabled ? decision : null, loading, refresh, enabled })
   return useMemo(() => indexQuotaRecommendations(live.decision), [live.decision])
 }

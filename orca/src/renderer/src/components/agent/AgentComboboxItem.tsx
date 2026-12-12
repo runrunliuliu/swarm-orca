@@ -9,8 +9,14 @@ import {
 } from '@/components/ui/context-menu'
 import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
-import { formatPoolHintTooltip, type AgentQuotaHint } from '@/hooks/useQuotaRoutingRecommendation'
+import type { AgentQuotaHint } from '@/hooks/useQuotaRoutingRecommendation'
 import type { AgentRowRecommendation } from './agent-row-recommendation'
+import {
+  AgentRowPoolWarning,
+  AgentRowRecommendedBadge,
+  AgentRowRecommendedSummary,
+  agentRowQuotaTooltip
+} from './agent-row-quota-annotations'
 
 export type AgentComboboxItemProps = {
   itemValue: string
@@ -80,11 +86,7 @@ export function AgentComboboxItem({
   recommendation
 }: AgentComboboxItemProps): React.ReactNode {
   // Why: a recommended row's tooltip and text come from topCandidate, so it never mixes pools.
-  const tooltip = recommendation
-    ? recommendation.tooltip
-    : quotaHint
-      ? formatPoolHintTooltip(quotaHint.candidate, quotaHint.pool)
-      : undefined
+  const tooltip = agentRowQuotaTooltip(recommendation, quotaHint)
   const row = (
     <CommandItem
       value={itemValue}
@@ -107,21 +109,10 @@ export function AgentComboboxItem({
         <span className="inline-flex min-w-0 flex-1 flex-col self-start">
           <span className="flex min-w-0 items-center gap-2">
             <AgentIconLabel icon={icon} label={label} />
-            <span
-              className="ml-auto shrink-0 rounded bg-accent px-1.5 py-0.5 text-[10px] font-medium text-accent-foreground"
-              data-testid="agent-combobox-recommended-badge"
-            >
-              {translate('auto.components.agent.AgentCombobox.recommended', 'Recommended')}
-            </span>
+            <AgentRowRecommendedBadge className="ml-auto" />
           </span>
           <span className="truncate pl-5 text-[10px] text-muted-foreground">
-            {recommendation.appliedModel ? (
-              <span className="font-mono" data-testid="agent-combobox-recommended-model">
-                {recommendation.appliedModel}
-              </span>
-            ) : null}
-            {recommendation.appliedModel ? ' · ' : ''}
-            {recommendation.summary}
+            <AgentRowRecommendedSummary recommendation={recommendation} />
           </span>
         </span>
       ) : (
@@ -132,14 +123,7 @@ export function AgentComboboxItem({
           )}
         >
           <AgentIconLabel icon={icon} label={label} />
-          {quotaHint?.isCooldownOrFull ? (
-            <span
-              className="ml-auto shrink-0 truncate max-w-[9rem] rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
-              data-testid="agent-combobox-pool-warning"
-            >
-              {quotaHint.candidate.summary}
-            </span>
-          ) : null}
+          <AgentRowPoolWarning hint={quotaHint} />
         </span>
       )}
     </CommandItem>
