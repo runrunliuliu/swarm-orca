@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest'
-import { parseAntigravityCliUsageJson } from './antigravity-usage-fetcher'
+import { describe, expect, it, vi } from 'vitest'
+import { runProcess } from '../../shared/child-process/run-process'
+import {
+  fetchAntigravityCliRateLimits,
+  parseAntigravityCliUsageJson
+} from './antigravity-usage-fetcher'
+
+vi.mock('../../shared/child-process/run-process', () => ({ runProcess: vi.fn() }))
 
 const SAMPLE_AGY_USAGE_JSON = JSON.stringify({
   status: 'SUCCESS',
@@ -46,6 +52,19 @@ const SAMPLE_AGY_USAGE_JSON = JSON.stringify({
 })
 
 describe('antigravity-usage-fetcher', () => {
+  it('rejects partial output on timeout even if the process exits successfully', async () => {
+    vi.mocked(runProcess).mockResolvedValueOnce({
+      code: 0,
+      signal: null,
+      timedOut: true,
+      stdout: SAMPLE_AGY_USAGE_JSON,
+      stderr: ''
+    })
+    const result = await fetchAntigravityCliRateLimits()
+    expect(runProcess).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 30_000 }))
+    expect(result).toMatchObject({ status: 'error', session: null, error: expect.any(String) })
+  })
+
   it('parses agy usage --json into session, weekly, and named buckets', () => {
     const now = Date.UTC(2026, 11, 11, 9, 0)
     const parsed = parseAntigravityCliUsageJson(SAMPLE_AGY_USAGE_JSON, now)

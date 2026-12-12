@@ -172,6 +172,30 @@ describe('pool-state-aggregator', () => {
     expect(missing.primaryWindow).toBeNull()
   })
 
+  it('reports an agy refresh failure separately from agent errors before the first reading', () => {
+    const pool: QuotaPoolConfig = {
+      ...CODEX_POOL,
+      poolId: 'agy',
+      rateLimitSource: { provider: 'antigravity' }
+    }
+    const state = makeRateLimitState({
+      antigravity: {
+        provider: 'antigravity',
+        session: null,
+        weekly: null,
+        updatedAt: NOW,
+        error: 'timeout',
+        status: 'error'
+      }
+    })
+    const aggregator = new PoolStateAggregator({ getRateLimitState: () => state })
+    expect(aggregator.collectSnapshots([pool], [], NOW).agy).toMatchObject({
+      source: 'unknown',
+      quotaError: 'timeout',
+      recentErrorCount: 0
+    })
+  })
+
   it('ignores mismatched host/wsl runtime snapshots and marks expired resetsAt windows stale', () => {
     const rateState = makeRateLimitState({
       codex: {

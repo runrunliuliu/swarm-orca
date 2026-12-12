@@ -100,6 +100,7 @@ export type PoolRuntimeSnapshot = {
    * provider/budget sources are trustworthy enough. Absent on snapshots built before this field.
    */
   observationIsAttributed?: boolean
+  quotaError?: string
   primaryWindow: PoolWindowObservation | null
   secondaryWindow: PoolWindowObservation | null
   /** Local soft-budget usage percentage (0-100+); null when disabled or no data (never 0). */
