@@ -63,18 +63,77 @@ function createUnknownSnapshot(poolId: string, now: number): PoolRuntimeSnapshot
   }
 }
 
-function computeWindowResetUrgencyBonus(window: PoolWindowObservation | null, now: number): number {
+function maxWindowBonus(windowMinutes: number): number {
+  if (windowMinutes <= 360) {
+    return 6
+  }
+  if (windowMinutes <= 2160) {
+    return 10
+  }
+  return 15
+}
+
+function windowQuotaRemaining(window: PoolWindowObservation): number {
+  return clamp(1 - window.usedPercent / 100, 0, 1)
+}
+
+function computeWindowResetUrgencyBonus(
+  window: PoolWindowObservation | null,
+  effectiveRemaining: number,
+  now: number
+): number {
   if (!window || window.resetsAt === null || window.resetsAt <= now || window.windowMinutes <= 0) {
     return 0
   }
-  const remaining = clamp(1 - window.usedPercent / 100, 0, 1)
-  if (remaining <= 0.1) {
-    return 0
-  }
   const windowMs = window.windowMinutes * 60_000
-  const timeLeftMs = window.resetsAt - now
-  const elapsedRatio = clamp(1 - timeLeftMs / windowMs, 0, 1)
-  return 15 * remaining * elapsedRatio
+  const timeLeftRatio = clamp((window.resetsAt - now) / windowMs, 0, 1)
+  const elapsedRatio = 1 - timeLeftRatio
+  const lag = Math.max(0, windowQuotaRemaining(window) - timeLeftRatio)
+  const actionableLag = Math.min(lag, effectiveRemaining)
+  return (
+    maxWindowBonus(window.windowMinutes) * actionableLag * elapsedRatio * elapsedRatio
+  )
+}
+
+function computeResetUrgencyBonus(
+  snapshot: PoolRuntimeSnapshot,
+  now: number
+): { bonus: number; window: PoolWindowObservation | null } {
+  const activeWindows = [snapshot.primaryWindow, snapshot.secondaryWindow].filter(
+    (w): w is PoolWindowObservation =>
+      w !== null && (w.resetsAt === null || w.resetsAt > now)
+  )
+  if (activeWindows.length === 0) {
+    return { bonus: 0, window: null }
+  }
+  const effectiveRemaining = Math.min(...activeWindows.map(windowQuotaRemaining))
+  if (effectiveRemaining <= 0.1) {
+    return { bonus: 0, window: null }
+  }
+
+  const primaryBonus = computeWindowResetUrgencyBonus(
+    snapshot.primaryWindow,
+    effectiveRemaining,
+    now
+  )
+  const secondaryBonus = computeWindowResetUrgencyBonus(
+    snapshot.secondaryWindow,
+    effectiveRemaining,
+    now
+  )
+  if (primaryBonus === secondaryBonus) {
+    if (primaryBonus === 0) {
+      return { bonus: 0, window: null }
+    }
+    const primaryResetsAt = snapshot.primaryWindow?.resetsAt ?? Number.POSITIVE_INFINITY
+    const secondaryResetsAt = snapshot.secondaryWindow?.resetsAt ?? Number.POSITIVE_INFINITY
+    return primaryResetsAt <= secondaryResetsAt
+      ? { bonus: primaryBonus, window: snapshot.primaryWindow }
+      : { bonus: primaryBonus, window: snapshot.secondaryWindow }
+  }
+  return primaryBonus > secondaryBonus
+    ? { bonus: primaryBonus, window: snapshot.primaryWindow }
+    : { bonus: secondaryBonus, window: snapshot.secondaryWindow }
 }
 
 function parseUtcMinutes(hhmm: string): number {
@@ -174,11 +233,22 @@ function formatDurationMinutes(ms: number): string {
   return remMin > 0 ? `${hours}h${remMin}m` : `${hours}h`
 }
 
+function formatWindowPeriodLabel(windowMinutes: number): string {
+  if (windowMinutes % 1440 === 0) {
+    return `${windowMinutes / 1440}d`
+  }
+  if (windowMinutes % 60 === 0) {
+    return `${windowMinutes / 60}h`
+  }
+  return `${windowMinutes}m`
+}
+
 function buildEligibleSummary(
   pool: QuotaPoolConfig,
   snapshot: PoolRuntimeSnapshot,
   breakdown: CandidateScoreBreakdown,
-  now: number
+  now: number,
+  urgencyWindow: PoolWindowObservation | null
 ): string {
   const parts: string[] = [pool.costTier]
   if (pool.costTier === 'credits' && isOffPeakDiscountActive(pool.offPeakDiscount, now)) {
@@ -201,11 +271,13 @@ function buildEligibleSummary(
     const maxUsed = Math.round(clamp(Math.max(...usedValues), 0, 100))
     parts.push(`${100 - maxUsed}% left${snapshot.isStale ? ' (stale)' : ''}`)
     if (
-      breakdown.resetUrgencyBonus >= 2 &&
-      snapshot.primaryWindow?.resetsAt &&
-      snapshot.primaryWindow.resetsAt > now
+      breakdown.resetUrgencyBonus >= 1.5 &&
+      urgencyWindow?.resetsAt &&
+      urgencyWindow.resetsAt > now
     ) {
-      parts.push(`resets in ${formatDurationMinutes(snapshot.primaryWindow.resetsAt - now)}`)
+      parts.push(
+        `${formatWindowPeriodLabel(urgencyWindow.windowMinutes)} resets in ${formatDurationMinutes(urgencyWindow.resetsAt - now)}`
+      )
     }
   } else if (snapshot.source === 'local_budget' && snapshot.localBudgetUsedPercent !== null) {
     const pct = Math.round(snapshot.localBudgetUsedPercent)
@@ -351,13 +423,11 @@ export function rankCandidates(input: RankCandidatesInput): RoutingDecisionSnaps
 
     const costTierScore = computeCostTierScore(pool, now)
     const headroomScore = computeHeadroomScore(pool, snapshot, now)
-    const resetUrgencyBonus =
+    const resetUrgency =
       pool.kind === 'window' && snapshot.source === 'live_quota'
-        ? Math.max(
-            computeWindowResetUrgencyBonus(snapshot.primaryWindow, now),
-            computeWindowResetUrgencyBonus(snapshot.secondaryWindow, now)
-          )
-        : 0
+        ? computeResetUrgencyBonus(snapshot, now)
+        : { bonus: 0, window: null }
+    const resetUrgencyBonus = resetUrgency.bonus
     const affinityValue = clamp(candidate.taskAffinity[taskTier] ?? 50, 0, 100)
     const taskAffinityScore = 25 * (affinityValue / 100)
     const inFlightPenalty =
@@ -399,7 +469,7 @@ export function rankCandidates(input: RankCandidatesInput): RoutingDecisionSnaps
       eligible: true,
       skipReasons: [],
       breakdown,
-      summary: buildEligibleSummary(pool, snapshot, breakdown, now)
+      summary: buildEligibleSummary(pool, snapshot, breakdown, now, resetUrgency.window)
     }
   })
 
