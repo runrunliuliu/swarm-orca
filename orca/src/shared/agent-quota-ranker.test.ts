@@ -416,4 +416,151 @@ describe('agent-quota-ranker', () => {
     const decision = rankCandidates({ pools, candidates, poolSnapshots: snapshots, now: NOW })
     expect(decision.selectedCandidateId).toBe('antigravity:default')
   })
+
+  describe('reset urgency bonus', () => {
+    function bonusFor(snapshot: PoolRuntimeSnapshot): number {
+      const pools = [makePool({ poolId: 'p', kind: 'window', costTier: 'subscription' })]
+      const candidates = [makeCandidate({ candidateId: 'a:c', agent: 'codex', poolId: 'p' })]
+      const decision = rankCandidates({
+        pools,
+        candidates,
+        poolSnapshots: { p: snapshot },
+        now: NOW
+      })
+      return decision.rankedCandidates[0].breakdown?.resetUrgencyBonus ?? 0
+    }
+
+    it('keeps an early 7d window below the rounding threshold against a just-reset pool', () => {
+      const pools = [
+        makePool({ poolId: 'fresh', kind: 'window', costTier: 'subscription' }),
+        makePool({ poolId: 'weekly', kind: 'window', costTier: 'subscription' })
+      ]
+      const candidates = [
+        makeCandidate({ candidateId: 'a:fresh', agent: 'codex', poolId: 'fresh' }),
+        makeCandidate({ candidateId: 'b:weekly', agent: 'antigravity', poolId: 'weekly' })
+      ]
+      const snapshots = {
+        fresh: makeSnapshot({
+          poolId: 'fresh',
+          primaryWindow: { usedPercent: 0, windowMinutes: 300, resetsAt: NOW + 300 * 60_000 }
+        }),
+        weekly: makeSnapshot({
+          poolId: 'weekly',
+          primaryWindow: {
+            usedPercent: 0,
+            windowMinutes: 10080,
+            resetsAt: NOW + 5 * 24 * 3_600_000
+          }
+        })
+      }
+
+      const decision = rankCandidates({ pools, candidates, poolSnapshots: snapshots, now: NOW })
+      const weekly = decision.rankedCandidates.find((c) => c.candidateId === 'b:weekly')
+      const fresh = decision.rankedCandidates.find((c) => c.candidateId === 'a:fresh')
+      expect(fresh?.breakdown?.resetUrgencyBonus).toBe(0)
+      // +0.35 per the redesign: positive but too small to flip a tied ranking.
+      expect(weekly?.breakdown?.resetUrgencyBonus).toBeGreaterThan(0)
+      expect(weekly?.breakdown?.resetUrgencyBonus).toBeLessThan(0.5)
+      expect(decision.selectedCandidateId).toBe('a:fresh')
+    })
+
+    it('ranks tail-end urgency as 7d > 1d > 5h at equal remaining quota', () => {
+      const weekly = bonusFor(
+        makeSnapshot({
+          poolId: 'p',
+          primaryWindow: {
+            usedPercent: 20,
+            windowMinutes: 10080,
+            resetsAt: NOW + 24 * 3_600_000
+          }
+        })
+      )
+      const daily = bonusFor(
+        makeSnapshot({
+          poolId: 'p',
+          primaryWindow: { usedPercent: 20, windowMinutes: 1440, resetsAt: NOW + 4 * 3_600_000 }
+        })
+      )
+      const fiveHour = bonusFor(
+        makeSnapshot({
+          poolId: 'p',
+          primaryWindow: { usedPercent: 20, windowMinutes: 300, resetsAt: NOW + 30 * 60_000 }
+        })
+      )
+
+      expect(weekly).toBeCloseTo(7.24, 1)
+      expect(daily).toBeCloseTo(4.4, 1)
+      expect(fiveHour).toBeCloseTo(3.4, 1)
+      expect(weekly).toBeGreaterThan(daily)
+      expect(daily).toBeGreaterThan(fiveHour)
+    })
+
+    it('awards no urgency bonus when consumption is ahead of elapsed time', () => {
+      const bonus = bonusFor(
+        makeSnapshot({
+          poolId: 'p',
+          primaryWindow: {
+            usedPercent: 70,
+            windowMinutes: 300,
+            resetsAt: NOW + 150 * 60_000
+          }
+        })
+      )
+      expect(bonus).toBe(0)
+    })
+
+    it('caps urgency by the bottleneck window and zeroes it near exhaustion', () => {
+      const capped = bonusFor(
+        makeSnapshot({
+          poolId: 'p',
+          primaryWindow: { usedPercent: 20, windowMinutes: 300, resetsAt: NOW + 30 * 60_000 },
+          secondaryWindow: {
+            usedPercent: 85,
+            windowMinutes: 10080,
+            resetsAt: NOW + 3 * 24 * 3_600_000
+          }
+        })
+      )
+      expect(capped).toBeCloseTo(0.73, 2)
+
+      const exhausted = bonusFor(
+        makeSnapshot({
+          poolId: 'p',
+          primaryWindow: { usedPercent: 20, windowMinutes: 300, resetsAt: NOW + 30 * 60_000 },
+          secondaryWindow: {
+            usedPercent: 92,
+            windowMinutes: 10080,
+            resetsAt: NOW + 3 * 24 * 3_600_000
+          }
+        })
+      )
+      expect(exhausted).toBe(0)
+    })
+
+    it('shows the winning window period and countdown in the summary', () => {
+      const pools = [makePool({ poolId: 'p', kind: 'window', costTier: 'subscription' })]
+      const candidates = [makeCandidate({ candidateId: 'a:c', agent: 'codex', poolId: 'p' })]
+      const snapshots = {
+        p: makeSnapshot({
+          poolId: 'p',
+          primaryWindow: {
+            usedPercent: 50,
+            windowMinutes: 300,
+            resetsAt: NOW + 4 * 3_600_000
+          },
+          secondaryWindow: {
+            usedPercent: 20,
+            windowMinutes: 10080,
+            resetsAt: NOW + 24 * 3_600_000
+          }
+        })
+      }
+
+      const decision = rankCandidates({ pools, candidates, poolSnapshots: snapshots, now: NOW })
+      const entry = decision.rankedCandidates[0]
+      expect(entry.breakdown?.resetUrgencyBonus).toBeGreaterThanOrEqual(1.5)
+      expect(entry.summary).toContain('7d resets in 24h')
+      expect(entry.summary).not.toContain('5h resets')
+    })
+  })
 })
