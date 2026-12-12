@@ -1,0 +1,303 @@
+import type {
+  CandidateScoreBreakdown,
+  PoolPriority,
+  PoolRuntimeSnapshot,
+  PoolWindowObservation,
+  QuotaCostTier,
+  QuotaPoolConfig,
+  QuotaPoolOffPeakDiscount,
+  RoutingMode
+} from './agent-quota-routing-types'
+
+const COST_TIER_SCORE: Record<QuotaCostTier, number> = {
+  free: 30,
+  subscription: 20,
+  credits: 0
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+function maxWindowBonus(windowMinutes: number): number {
+  if (windowMinutes <= 360) {
+    return 6
+  }
+  if (windowMinutes <= 2160) {
+    return 10
+  }
+  return 15
+}
+
+function windowQuotaRemaining(window: PoolWindowObservation): number {
+  return clamp(1 - window.usedPercent / 100, 0, 1)
+}
+
+const RESCUE_LIMITS = new Map([
+  [300, { minutes: 30, minimum: 30 }],
+  [1440, { minutes: 60, minimum: 25 }],
+  [10080, { minutes: 120, minimum: 20 }]
+])
+// A cached banner can inform scoring for a day, but not override scoring for that long.
+const RESCUE_MAX_AGE_MS = 30 * 60_000
+
+function poolPriority(
+  snapshot: PoolRuntimeSnapshot,
+  requiresDailyAndWeekly: boolean,
+  bonus: number,
+  now: number
+): PoolPriority {
+  const fallback: PoolPriority = { level: bonus > 0 ? 'P1' : 'P2' }
+  if (snapshot.isStale) {
+    return fallback
+  }
+  // P0 overrides score, so it needs evidence whose origin is known. An unattributed
+  // observation is indistinguishable from an unrelated terminal printing similar text.
+  if (snapshot.observationIsAttributed === false) {
+    return fallback
+  }
+  const windows = [snapshot.primaryWindow, snapshot.secondaryWindow].filter(
+    (w): w is PoolWindowObservation => w !== null
+  )
+  if (
+    requiresDailyAndWeekly &&
+    ![1440, 10080].every((minutes) => windows.some((w) => w.windowMinutes === minutes))
+  ) {
+    return fallback
+  }
+  let validUntil = Number.POSITIVE_INFINITY
+  let effectiveRemainingPercent = 100
+  for (const window of windows) {
+    const { observedAt, resetsAt, usedPercent } = window
+    if (
+      observedAt === undefined ||
+      !Number.isFinite(observedAt) ||
+      observedAt <= 0 ||
+      observedAt > now ||
+      now - observedAt >= RESCUE_MAX_AGE_MS ||
+      resetsAt === null ||
+      !Number.isFinite(resetsAt) ||
+      resetsAt <= now ||
+      !Number.isFinite(usedPercent) ||
+      usedPercent < 0 ||
+      usedPercent > 100
+    ) {
+      return fallback
+    }
+    validUntil = Math.min(validUntil, resetsAt, observedAt + RESCUE_MAX_AGE_MS)
+    effectiveRemainingPercent = Math.min(effectiveRemainingPercent, 100 - usedPercent)
+  }
+  let priority: PoolPriority = fallback
+  for (const { windowMinutes, resetsAt } of windows) {
+    const limit = RESCUE_LIMITS.get(windowMinutes)
+    if (
+      limit &&
+      resetsAt !== null &&
+      resetsAt - now <= limit.minutes * 60_000 &&
+      effectiveRemainingPercent >= limit.minimum &&
+      (priority.level !== 'P0' || resetsAt < priority.resetsAt)
+    ) {
+      priority = { level: 'P0', windowMinutes, resetsAt, effectiveRemainingPercent, validUntil }
+    }
+  }
+  return priority
+}
+
+function computeWindowResetUrgencyBonus(
+  window: PoolWindowObservation | null,
+  effectiveRemaining: number,
+  now: number
+): number {
+  if (!window || window.resetsAt === null || window.resetsAt <= now || window.windowMinutes <= 0) {
+    return 0
+  }
+  const windowMs = window.windowMinutes * 60_000
+  const timeLeftRatio = clamp((window.resetsAt - now) / windowMs, 0, 1)
+  const elapsedRatio = 1 - timeLeftRatio
+  const lag = Math.max(0, windowQuotaRemaining(window) - timeLeftRatio)
+  const actionableLag = Math.min(lag, effectiveRemaining)
+  return maxWindowBonus(window.windowMinutes) * actionableLag * elapsedRatio * elapsedRatio
+}
+
+function computeResetUrgencyBonus(
+  snapshot: PoolRuntimeSnapshot,
+  now: number
+): { bonus: number; window: PoolWindowObservation | null } {
+  const activeWindows = [snapshot.primaryWindow, snapshot.secondaryWindow].filter(
+    (w): w is PoolWindowObservation => w !== null && (w.resetsAt === null || w.resetsAt > now)
+  )
+  if (activeWindows.length === 0) {
+    return { bonus: 0, window: null }
+  }
+  const effectiveRemaining = Math.min(...activeWindows.map(windowQuotaRemaining))
+  if (effectiveRemaining <= 0.1) {
+    return { bonus: 0, window: null }
+  }
+
+  const primaryBonus = computeWindowResetUrgencyBonus(
+    snapshot.primaryWindow,
+    effectiveRemaining,
+    now
+  )
+  const secondaryBonus = computeWindowResetUrgencyBonus(
+    snapshot.secondaryWindow,
+    effectiveRemaining,
+    now
+  )
+  if (primaryBonus === secondaryBonus) {
+    if (primaryBonus === 0) {
+      return { bonus: 0, window: null }
+    }
+    const primaryResetsAt = snapshot.primaryWindow?.resetsAt ?? Number.POSITIVE_INFINITY
+    const secondaryResetsAt = snapshot.secondaryWindow?.resetsAt ?? Number.POSITIVE_INFINITY
+    return primaryResetsAt <= secondaryResetsAt
+      ? { bonus: primaryBonus, window: snapshot.primaryWindow }
+      : { bonus: primaryBonus, window: snapshot.secondaryWindow }
+  }
+  return primaryBonus > secondaryBonus
+    ? { bonus: primaryBonus, window: snapshot.primaryWindow }
+    : { bonus: secondaryBonus, window: snapshot.secondaryWindow }
+}
+
+function parseUtcMinutes(hhmm: string): number {
+  const [hours, minutes] = hhmm.split(':').map(Number)
+  return hours * 60 + minutes
+}
+
+export function isOffPeakDiscountActive(
+  discount: QuotaPoolOffPeakDiscount | undefined,
+  now: number
+): boolean {
+  if (!discount) {
+    return false
+  }
+  const date = new Date(now)
+  const currentMin = date.getUTCHours() * 60 + date.getUTCMinutes()
+  const startMin = parseUtcMinutes(discount.startUtc)
+  const endMin = parseUtcMinutes(discount.endUtc)
+  if (startMin === endMin) {
+    return false
+  }
+  if (startMin < endMin) {
+    return currentMin >= startMin && currentMin < endMin
+  }
+  // Wraps past UTC midnight (e.g. 16:30 -> 00:30).
+  return currentMin >= startMin || currentMin < endMin
+}
+
+function computeCostTierScore(pool: QuotaPoolConfig, now: number): number {
+  const base = COST_TIER_SCORE[pool.costTier]
+  if (pool.costTier === 'credits' && isOffPeakDiscountActive(pool.offPeakDiscount, now)) {
+    const discountFraction = clamp(1 - (pool.offPeakDiscount?.discountMultiplier ?? 1), 0, 1)
+    // Off-peak API discount narrows the gap vs subscription without outranking free/subscription.
+    return base + 15 * discountFraction
+  }
+  return base
+}
+
+function computeHeadroomScore(
+  pool: QuotaPoolConfig,
+  snapshot: PoolRuntimeSnapshot,
+  now: number
+): number {
+  if (pool.kind === 'window') {
+    if (snapshot.source === 'live_quota') {
+      const windows = [snapshot.primaryWindow, snapshot.secondaryWindow].filter(
+        (w): w is PoolWindowObservation => w !== null && (w.resetsAt === null || w.resetsAt > now)
+      )
+      if (windows.length > 0) {
+        const maxUsed = clamp(Math.max(...windows.map((w) => w.usedPercent)), 0, 100)
+        return 35 * (1 - maxUsed / 100)
+      }
+    }
+    if (snapshot.source === 'local_budget' && snapshot.localBudgetUsedPercent !== null) {
+      return 35 * Math.max(0, 1 - snapshot.localBudgetUsedPercent / 100)
+    }
+    return 15
+  }
+
+  if (pool.kind === 'credits') {
+    if (snapshot.source === 'local_budget' && snapshot.localBudgetUsedPercent !== null) {
+      // Unspent pay-per-token wallet balance is not use-it-or-lose-it headroom; cap below subscription windows.
+      return 15 * Math.max(0, 1 - snapshot.localBudgetUsedPercent / 100)
+    }
+    return 8
+  }
+
+  // rate_limit_only: fixed base availability score; concurrency is penalized once via inFlightPenalty.
+  return 25
+}
+
+function computeUncertaintyPenalty(snapshot: PoolRuntimeSnapshot): number {
+  switch (snapshot.source) {
+    case 'live_quota':
+      return snapshot.isStale ? 4 : 0
+    case 'local_budget':
+      return 3
+    case 'cooldown_only':
+      return 6
+    case 'unknown':
+      return 12
+  }
+}
+
+function roundTwoDecimals(value: number): number {
+  return Math.round(value * 100) / 100
+}
+
+export function scorePool(
+  pool: QuotaPoolConfig,
+  snapshot: PoolRuntimeSnapshot,
+  devin: boolean,
+  mode: RoutingMode,
+  now: number
+): {
+  priority?: PoolPriority
+  urgencyWindow: PoolWindowObservation | null
+  breakdown: (affinity: number) => CandidateScoreBreakdown
+} {
+  const live = pool.kind === 'window' && snapshot.source === 'live_quota'
+  const { bonus: resetUrgencyBonus, window } = live
+    ? computeResetUrgencyBonus(snapshot, now)
+    : { bonus: 0, window: null }
+  let priority: PoolPriority | undefined
+  if (mode === 'advisory') {
+    const requiresBoth = devin || pool.softBudget?.usageProvider === 'devin'
+    priority = live ? poolPriority(snapshot, requiresBoth, resetUrgencyBonus, now) : { level: 'P2' }
+  }
+  const costTierScore = computeCostTierScore(pool, now)
+  const headroomScore = computeHeadroomScore(pool, snapshot, now)
+  const inFlightPenalty =
+    25 * clamp(Math.max(0, snapshot.activeInFlight) / pool.maxConcurrency, 0, 1)
+  const softBudgetOverrunPenalty =
+    snapshot.localBudgetUsedPercent !== null && snapshot.localBudgetUsedPercent >= 100 ? 30 : 0
+  const healthPenalty = Math.min(20, Math.max(0, snapshot.recentErrorCount) * 5)
+  const uncertaintyPenalty = computeUncertaintyPenalty(snapshot)
+
+  function breakdown(affinity: number): CandidateScoreBreakdown {
+    const taskAffinityScore = 25 * (clamp(affinity, 0, 100) / 100)
+    const totalScore =
+      costTierScore +
+      headroomScore +
+      resetUrgencyBonus +
+      taskAffinityScore -
+      inFlightPenalty -
+      softBudgetOverrunPenalty -
+      healthPenalty -
+      uncertaintyPenalty
+
+    return {
+      costTierScore: roundTwoDecimals(costTierScore),
+      headroomScore: roundTwoDecimals(headroomScore),
+      resetUrgencyBonus: roundTwoDecimals(resetUrgencyBonus),
+      taskAffinityScore: roundTwoDecimals(taskAffinityScore),
+      inFlightPenalty: roundTwoDecimals(inFlightPenalty),
+      softBudgetOverrunPenalty: roundTwoDecimals(softBudgetOverrunPenalty),
+      healthPenalty: roundTwoDecimals(healthPenalty),
+      uncertaintyPenalty: roundTwoDecimals(uncertaintyPenalty),
+      totalScore: roundTwoDecimals(totalScore),
+      quantizedScore: Math.round(totalScore)
+    }
+  }
+  return { priority, urgencyWindow: priority?.level === 'P0' ? null : window, breakdown }
+}

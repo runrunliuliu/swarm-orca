@@ -61,9 +61,20 @@ function slugifyProfile(raw: string): string {
     .replaceAll(/^-+|-+$/g, '')
 }
 
-function isFlashOrLightModel(model: string): boolean {
+function devinModelDefaults(
+  model: string
+): Pick<AgentCandidateConfig, 'allowedTaskTiers' | 'taskAffinity' | 'capabilities'> {
   const lower = model.toLowerCase()
-  return lower.includes('flash') || lower.includes('mini') || lower.includes('lite')
+  // Preserve existing admission; "mini" inside "gemini" is not a light-model preference.
+  const lightOnly = lower.includes('flash') || lower.includes('mini') || lower.includes('lite')
+  const preferLight = /(?:^|[^a-z0-9])(?:flash|mini|lite)(?:$|[^a-z0-9])/.test(lower)
+  return {
+    allowedTaskTiers: lightOnly ? ['light', 'standard'] : ['light', 'standard', 'heavy'],
+    taskAffinity: preferLight
+      ? { light: 82, standard: 78 }
+      : { light: 75, standard: 85, ...(lightOnly ? {} : { heavy: 88 }) },
+    capabilities: lightOnly ? ['code'] : ['code', 'review']
+  }
 }
 
 function isDevinFreeModel(model: string): boolean {
@@ -259,18 +270,13 @@ export function generateAgentQuotaRoutingConfig(
           maxTokens: 200_000_000
         }
       })
-      const lightOnly = isFlashOrLightModel(model)
       pushCandidateOnce(candidates, {
         candidateId: `devin:${slugifyProfile(model)}`,
         agent: 'devin',
         profile: model,
         poolId: 'devin_code_plan',
         enabled: true,
-        allowedTaskTiers: lightOnly ? ['light', 'standard'] : ['light', 'standard', 'heavy'],
-        taskAffinity: lightOnly
-          ? { light: 82, standard: 78 }
-          : { light: 75, standard: 85, heavy: 88 },
-        capabilities: lightOnly ? ['code'] : ['code', 'review']
+        ...devinModelDefaults(model)
       })
     }
   }

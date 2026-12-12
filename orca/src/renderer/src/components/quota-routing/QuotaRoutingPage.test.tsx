@@ -2,7 +2,7 @@
 
 import '@testing-library/jest-dom/vitest'
 import type { ReactNode } from 'react'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
@@ -436,6 +436,44 @@ describe('QuotaRoutingPage', () => {
     expect(within(card).queryByRole('progressbar')).not.toBeInTheDocument()
   })
 
+  it('drops the rescue recommendation at reset even while the next decision is pending', async () => {
+    vi.useFakeTimers()
+    try {
+      const decision = makeDecision()
+      const resetsAt = decision.decidedAt + 2000
+      decision.rankedCandidates[0].priority = {
+        level: 'P0',
+        windowMinutes: 10080,
+        effectiveRemainingPercent: 50,
+        resetsAt,
+        validUntil: resetsAt
+      }
+      stubQuotaRoutingApi(makeStatus(), decision)
+      await act(async () => {
+        render(<QuotaRoutingPage />)
+      })
+      const row = screen.getByTestId('recommended-row')
+      expect(row).toHaveTextContent(/P0 Rescue.*7d.*2s.*50%/)
+      expect(row).toHaveTextContent(/Affinity \+25/)
+      mocks.recommend.mockReturnValueOnce(new Promise(() => {}))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+      })
+      expect(row).toHaveTextContent(/7d.*1s/)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+      })
+      expect(mocks.recommend).toHaveBeenCalledTimes(2)
+      expect(row).not.toHaveTextContent(/P0|codex:default/)
+      // The expired decision is being replaced, not absent: it must never flash the
+      // empty-configuration message while the next ranking is still in flight.
+      expect(row).not.toHaveTextContent(/No candidates are configured/)
+      expect(row).toHaveTextContent(/Ranking candidates/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('switches task tiers through recommend() and expands the full ranking', async () => {
     stubQuotaRoutingApi(makeStatus())
     render(<QuotaRoutingPage />)
@@ -449,6 +487,7 @@ describe('QuotaRoutingPage', () => {
     expect(within(preview).getByText(/Score 74\.5/)).toBeInTheDocument()
     expect(within(preview).getByText('Headroom +28.4')).toBeInTheDocument()
 
+    mocks.recommend.mockResolvedValueOnce(makeDecision({ taskTier: 'heavy' }))
     await userEvent.click(within(preview).getByRole('button', { name: 'Heavy' }))
     expect(mocks.recommend).toHaveBeenLastCalledWith({ taskTier: 'heavy', mode: 'advisory' })
 
@@ -604,15 +643,54 @@ describe('QuotaRoutingPage', () => {
     expect(mocks.closePage).toHaveBeenCalledTimes(2)
   })
 
-  it('reloads the config from the Reload button and re-ranks', async () => {
+  it('blocks duplicate reloads, re-ranks and clears the success indicator', async () => {
     stubQuotaRoutingApi(makeStatus())
+    const request = Promise.withResolvers<QuotaRoutingStatus>()
+    mocks.reloadConfig.mockReturnValueOnce(request.promise)
     render(<QuotaRoutingPage />)
     await screen.findByText('Codex Primary')
     expect(mocks.recommend).toHaveBeenCalledTimes(1)
 
-    await userEvent.click(screen.getByRole('button', { name: 'Reload' }))
-    expect(mocks.reloadConfig).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(mocks.recommend).toHaveBeenCalledTimes(2))
+    vi.useFakeTimers()
+    try {
+      const button = screen.getByRole('button', { name: 'Reload' })
+      fireEvent.click(button)
+      expect(button).toBeDisabled()
+      act(() => {
+        vi.advanceTimersByTime(200)
+      })
+      expect(button).toHaveAccessibleName(/Reloading/)
+      fireEvent.click(button)
+      expect(mocks.reloadConfig).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        request.resolve(makeStatus())
+      })
+      expect(mocks.recommend).toHaveBeenCalledTimes(2)
+      expect(button).toHaveAccessibleName('Reloaded')
+      act(() => {
+        vi.advanceTimersByTime(1500)
+      })
+      expect(button).toHaveAccessibleName('Reload')
+      expect(button).toBeEnabled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows a failed reload and does not report an invalid config as a successful retry', async () => {
+    stubQuotaRoutingApi(makeStatus())
+    mocks.reloadConfig
+      .mockRejectedValueOnce(new Error('File unavailable'))
+      .mockResolvedValueOnce(makeStatus({ configLoaded: false, configError: 'Invalid pool' }))
+    render(<QuotaRoutingPage />)
+    await screen.findByText('Codex Primary')
+    const button = screen.getByRole('button', { name: 'Reload' })
+    await userEvent.click(button)
+    expect(await screen.findByRole('alert')).toHaveTextContent('File unavailable')
+    await userEvent.click(button)
+    expect(await screen.findByText('Invalid pool')).toBeInTheDocument()
+    expect(screen.queryByText('File unavailable')).not.toBeInTheDocument()
+    expect(button).toHaveAccessibleName('Reload')
   })
 
   it('does not close on Escape while an overlay is visible', async () => {

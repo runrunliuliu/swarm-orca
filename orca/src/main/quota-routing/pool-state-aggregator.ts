@@ -6,7 +6,7 @@ import type {
   QuotaPoolConfig,
   QuotaRateLimitProvider
 } from '../../shared/agent-quota-routing-types'
-import type { ProviderRateLimits, RateLimitState, RateLimitWindow } from '../../shared/rate-limit-types'
+import type { ProviderRateLimits, RateLimitState } from '../../shared/rate-limit-types'
 import { STALE_THRESHOLD_MS } from '../rate-limits/service/service-types'
 import {
   DEFAULT_OBSERVED_WINDOW_STALE_MS,
@@ -18,6 +18,7 @@ import {
   type PiUsageCacheReader,
   type TokenUsageCacheReader
 } from './pi-soft-budget'
+import { bindProviderWindows, isProviderSampleFresh } from './pool-provider-windows'
 import {
   resolvePoolIdForTerminal,
   type ActiveAgentTerminal,
@@ -78,23 +79,6 @@ function getProviderRateLimits(
       return state.opencodeGo
     case 'zcode':
       return state.zcode
-  }
-}
-
-function toActivePoolWindow(
-  window: RateLimitWindow | null | undefined,
-  now: number
-): PoolWindowObservation | null {
-  if (!window) {
-    return null
-  }
-  if (window.resetsAt !== null && window.resetsAt <= now) {
-    return null
-  }
-  return {
-    usedPercent: window.usedPercent,
-    windowMinutes: window.windowMinutes,
-    resetsAt: window.resetsAt
   }
 }
 
@@ -225,6 +209,7 @@ export class PoolStateAggregator {
 
       let source: PoolObservationSource = 'cooldown_only'
       let isStale = false
+      let observationIsAttributed: boolean | undefined
       let observedAt = now
       let primaryWindow: PoolWindowObservation | null = null
       let secondaryWindow: PoolWindowObservation | null = null
@@ -246,34 +231,15 @@ export class PoolStateAggregator {
           ? null
           : getProviderRateLimits(rateLimitState, pool.rateLimitSource.provider)
 
-        let candidatePrimary: PoolWindowObservation | null = null
-        let candidateSecondary: PoolWindowObservation | null = null
         if (providerLimits) {
-          if (pool.rateLimitSource.bucket) {
-            const bucket = providerLimits.buckets?.find(
-              (entry) => entry.name === pool.rateLimitSource?.bucket
-            )
-            candidatePrimary = toActivePoolWindow(bucket, now)
-          } else {
-            candidatePrimary = toActivePoolWindow(providerLimits.session, now)
-            candidateSecondary = toActivePoolWindow(
-              providerLimits.weekly ?? providerLimits.monthly,
-              now
-            )
-          }
-        }
-        if (
-          providerLimits &&
-          providerLimits.updatedAt > 0 &&
-          (candidatePrimary || candidateSecondary)
-        ) {
-          source = 'live_quota'
-          observedAt = providerLimits.updatedAt
-          primaryWindow = candidatePrimary
-          secondaryWindow = candidateSecondary
+          const bound = bindProviderWindows(pool, providerLimits, now)
+          source = bound.source
+          observedAt = bound.observedAt
+          primaryWindow = bound.primary
+          secondaryWindow = bound.secondary
           isStale =
-            providerLimits.status !== 'ok' ||
-            now - providerLimits.updatedAt > this.staleThresholdMs
+            bound.source === 'live_quota' &&
+            !isProviderSampleFresh(providerLimits, now, this.staleThresholdMs)
         } else {
           source = 'unknown'
           primaryWindow = null
@@ -289,6 +255,9 @@ export class PoolStateAggregator {
           primaryWindow = observed.primaryWindow
           secondaryWindow = observed.secondaryWindow
           isStale = now - observed.observedAt > DEFAULT_OBSERVED_WINDOW_STALE_MS
+          // Recorded from passive terminal scraping without PTY attribution: usable for scoring,
+          // never trustworthy enough to grant rescue priority.
+          observationIsAttributed = false
         }
       }
 
@@ -311,6 +280,7 @@ export class PoolStateAggregator {
         observedAt,
         source,
         isStale,
+        ...(observationIsAttributed !== undefined ? { observationIsAttributed } : {}),
         primaryWindow,
         secondaryWindow,
         localBudgetUsedPercent,

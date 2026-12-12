@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment happy-dom
+
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  decisionDeadline,
   formatPoolHintTooltip,
-  indexQuotaRecommendations
+  indexQuotaRecommendations,
+  useQuotaRoutingRecommendation
 } from './useQuotaRoutingRecommendation'
 import type { RoutingDecisionSnapshot } from '../../../shared/agent-quota-routing-types'
 
@@ -107,5 +112,101 @@ describe('useQuotaRoutingRecommendation', () => {
     expect(tooltip).toContain('codebuddy:free (shared_free)')
     expect(tooltip).toContain('Source: cooldown_only')
     expect(tooltip).toContain('Cooldown: 90s remaining (manual)')
+  })
+})
+
+function rescueDecision(resetsInMs: number, now = Date.now()): RoutingDecisionSnapshot {
+  const resetsAt = now + resetsInMs
+  return {
+    ...SAMPLE_DECISION,
+    decidedAt: now,
+    rankedCandidates: SAMPLE_DECISION.rankedCandidates.map((candidate) =>
+      candidate.candidateId === 'codex:default'
+        ? {
+            ...candidate,
+            priority: {
+              level: 'P0' as const,
+              windowMinutes: 10080,
+              resetsAt,
+              effectiveRemainingPercent: 50,
+              validUntil: resetsAt
+            }
+          }
+        : candidate
+    )
+  }
+}
+
+describe('decision expiry shared by every advisory surface', () => {
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('reports the earliest P0 reset as the deadline and is unbounded without a rescue', () => {
+    expect(decisionDeadline(SAMPLE_DECISION)).toBe(Number.POSITIVE_INFINITY)
+    expect(decisionDeadline(null)).toBe(Number.POSITIVE_INFINITY)
+    const now = Date.now()
+    expect(decisionDeadline(rescueDecision(120_000, now))).toBe(now + 120_000)
+  })
+
+  it('drops the rescue while the picker stays open across its reset point', async () => {
+    vi.useFakeTimers()
+    const now = Date.now()
+    const recommend = vi.fn().mockResolvedValue(rescueDecision(2_000, now))
+    vi.stubGlobal('window', { ...globalThis.window, api: { quotaRouting: { recommend } } })
+
+    const { result } = renderHook(() => useQuotaRoutingRecommendation({ enabled: true }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(result.current?.topCandidate?.candidateId).toBe('codex:default')
+
+    // Advance in ticks, as the real clock does: one large advance would not let the hook
+    // re-render between timer callbacks.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_100)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_100)
+    })
+
+    // Crossing the reset point invalidates the cached rescue and asks for a fresh ranking;
+    // the expired one must not stay selectable while that request is in flight.
+    expect(recommend).toHaveBeenCalledTimes(2)
+    expect(result.current).toBeNull()
+  })
+
+  it('does not reveal an expired cached recommendation when reopened after its window closed', async () => {
+    vi.useFakeTimers()
+    const now = Date.now()
+    const recommend = vi.fn().mockResolvedValue(rescueDecision(2_000, now))
+    vi.stubGlobal('window', { ...globalThis.window, api: { quotaRouting: { recommend } } })
+
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) => useQuotaRoutingRecommendation({ enabled }),
+      { initialProps: { enabled: true } }
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(result.current?.topCandidate?.candidateId).toBe('codex:default')
+
+    // Close the picker (enabled false) and let the rescue window pass while it is shut.
+    await act(async () => {
+      rerender({ enabled: false })
+    })
+    expect(result.current).toBeNull()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+
+    // Reopening must not surface the now-expired recommendation from cache.
+    recommend.mockReturnValueOnce(new Promise(() => {}))
+    await act(async () => {
+      rerender({ enabled: true })
+    })
+    expect(result.current).toBeNull()
   })
 })

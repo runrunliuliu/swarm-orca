@@ -81,6 +81,8 @@ export type PoolObservationSource = 'live_quota' | 'local_budget' | 'cooldown_on
 export type LocalBudgetCostSource = 'provider' | 'estimated' | 'mixed' | 'unknown'
 
 export type PoolWindowObservation = {
+  /** Partial observations need their own timestamp; older caches lack this proof. */
+  observedAt?: number
   /** 0-100 consumed percentage. */
   usedPercent: number
   windowMinutes: number
@@ -92,6 +94,12 @@ export type PoolRuntimeSnapshot = {
   observedAt: number
   source: PoolObservationSource
   isStale: boolean
+  /**
+   * The windows come from passive terminal-text scraping with no PTY-to-agent attribution, so any
+   * terminal on the host can trigger them. Rescue priority must never be granted on them; only
+   * provider/budget sources are trustworthy enough. Absent on snapshots built before this field.
+   */
+  observationIsAttributed?: boolean
   primaryWindow: PoolWindowObservation | null
   secondaryWindow: PoolWindowObservation | null
   /** Local soft-budget usage percentage (0-100+); null when disabled or no data (never 0). */
@@ -130,6 +138,16 @@ export type CandidateScoreBreakdown = {
   quantizedScore: number
 }
 
+export type PoolPriority =
+  | {
+      level: 'P0'
+      windowMinutes: number
+      resetsAt: number
+      effectiveRemainingPercent: number
+      validUntil: number
+    }
+  | { level: 'P1' | 'P2' }
+
 export type RankedCandidate = {
   candidateId: string
   agent: string
@@ -139,6 +157,7 @@ export type RankedCandidate = {
   eligible: boolean
   skipReasons: CandidateSkipReason[]
   breakdown: CandidateScoreBreakdown | null
+  priority?: PoolPriority
   summary: string
 }
 

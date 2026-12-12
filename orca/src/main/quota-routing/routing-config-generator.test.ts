@@ -2,6 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { rankCandidates } from '../../shared/agent-quota-ranker'
+import type { TaskTier } from '../../shared/agent-quota-routing-types'
 import { generateAgentQuotaRoutingConfig } from './routing-config-generator'
 
 describe('routing-config-generator', () => {
@@ -81,6 +83,19 @@ describe('routing-config-generator', () => {
     expect(byId.get('devin:swe-2-flash')?.poolId).toBe('devin_free_models')
     expect(byId.get('devin:gemini-4-neon')?.poolId).toBe('devin_code_plan')
     expect(byId.get('devin:deepseek-v4.1-flash')?.poolId).toBe('devin_code_plan')
+    const candidates = config.candidates.filter((c) => c.poolId === 'devin_code_plan')
+    const select = (taskTier: TaskTier) =>
+      rankCandidates({ pools: config.pools, candidates, poolSnapshots: {}, taskTier, now: 1_800_000_000_000 })
+        .selectedCandidateId
+    expect(select('standard')).toBe('devin:gemini-4-neon')
+    expect(select('light')).toBe('devin:deepseek-v4.1-flash')
+    const [first, second] = candidates
+    const original = first.taskAffinity
+    first.taskAffinity = second.taskAffinity
+    second.taskAffinity = original
+    expect(select('standard')).toBe('devin:deepseek-v4.1-flash')
+    expect(select('light')).toBe('devin:gemini-4-neon')
+    expect(select('heavy')).toBeNull()
     expect(byId.get('codebuddy:deepseek-v4.1-flash')?.poolId).toBe('codebuddy_intl_free')
     expect(byId.get('pi:proxy-deepseek-v4.1-flash')?.poolId).toBe('codebuddy_intl_free')
     expect(byId.get('pi:official-deepseek-flash')?.poolId).toBe('deepseek_official_api')

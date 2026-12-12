@@ -11,6 +11,7 @@ import { translate } from '@/i18n/i18n'
 import { Button } from '../ui/button'
 import { SegmentedControl } from './SegmentedControl'
 import { QuotaChip } from './QuotaChip'
+import { formatRemainingDuration, formatWindowLabel } from './pool-quota-format'
 
 function taskTierOptions(): { value: TaskTier; label: string }[] {
   return [
@@ -86,18 +87,41 @@ export function formatScore(value: number): string {
 
 function breakdownParts(breakdown: CandidateScoreBreakdown): { label: string; value: number }[] {
   const labels = breakdownLabels()
-  return BREAKDOWN_KEYS.map((key) => ({
+  const keys = BREAKDOWN_KEYS.filter((key) => key === 'taskAffinityScore' || breakdown[key] !== 0)
+  return keys.map((key) => ({
     label: labels[key],
     value: key.endsWith('Penalty') ? -breakdown[key] : breakdown[key]
-  })).filter((part) => part.value !== 0)
+  }))
+}
+
+function priorityLabel({ priority }: RankedCandidate, now: number): string | null {
+  if (!priority) {
+    return null
+  }
+  if (priority.level !== 'P0') {
+    return priority.level === 'P1'
+      ? translate('auto.components.quota-routing.LiveRoutingPreview.accelerate', 'P1 Accelerate')
+      : translate('auto.components.quota-routing.LiveRoutingPreview.normal', 'P2 Normal')
+  }
+  return translate(
+    'auto.components.quota-routing.LiveRoutingPreview.rescue',
+    'P0 Rescue · {{window}} resets in {{time}} · {{left}}% effective quota left · Earliest reset takes priority over score',
+    {
+      window: formatWindowLabel(priority.windowMinutes),
+      time: formatRemainingDuration(priority.resetsAt - now),
+      left: formatScore(priority.effectiveRemainingPercent)
+    }
+  )
 }
 
 export function LiveRoutingPreview({
+  now,
   decision,
   loading,
   taskTier,
   onTaskTierChange
 }: {
+  now: number
   decision: RoutingDecisionSnapshot | null
   loading: boolean
   taskTier: TaskTier
@@ -194,7 +218,7 @@ export function LiveRoutingPreview({
                   part.value > 0 ? 'text-muted-foreground' : 'text-status-warning'
                 )}
               >
-                {part.label} {part.value > 0 ? '+' : '−'}
+                {part.label} {part.value >= 0 ? '+' : '−'}
                 {formatScore(Math.abs(part.value))}
               </span>
             ))}
@@ -212,6 +236,7 @@ export function LiveRoutingPreview({
                 )}
           </p>
         )}
+        {top?.priority ? <p className="mt-1 text-xs">{priorityLabel(top, now)}</p> : null}
         {top ? <p className="mt-0.5 text-[11px] text-muted-foreground">{top.summary}</p> : null}
       </div>
 
@@ -264,10 +289,11 @@ export function LiveRoutingPreview({
                   )}
                 >
                   {entry.eligible
-                    ? translate(
+                    ? (entry.priority?.level ??
+                      translate(
                         'auto.components.quota-routing.LiveRoutingPreview.eligible',
                         'Eligible'
-                      )
+                      ))
                     : entry.summary}
                 </td>
               </tr>

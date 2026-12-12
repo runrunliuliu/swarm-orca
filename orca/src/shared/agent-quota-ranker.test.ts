@@ -3,12 +3,15 @@ import { rankCandidates } from './agent-quota-ranker'
 import type {
   AgentCandidateConfig,
   PoolRuntimeSnapshot,
-  QuotaPoolConfig
+  QuotaPoolConfig,
+  RoutingDecisionSnapshot
 } from './agent-quota-routing-types'
 
 const NOW = 1_800_000_000_000
 
-function makePool(overrides: Partial<QuotaPoolConfig> & Pick<QuotaPoolConfig, 'poolId'>): QuotaPoolConfig {
+function makePool(
+  overrides: Partial<QuotaPoolConfig> & Pick<QuotaPoolConfig, 'poolId'>
+): QuotaPoolConfig {
   return {
     label: overrides.poolId,
     kind: 'window',
@@ -50,10 +53,171 @@ function makeSnapshot(
   }
 }
 
+describe('advisory pool rescue', () => {
+  const daily = {
+    observedAt: NOW,
+    usedPercent: 10,
+    windowMinutes: 1440,
+    resetsAt: NOW + 50 * 60_000
+  }
+  const weekly = {
+    observedAt: NOW,
+    usedPercent: 50,
+    windowMinutes: 10080,
+    resetsAt: NOW + 30 * 60_000
+  }
+  const plan = makeSnapshot({ poolId: 'plan', primaryWindow: daily, secondaryWindow: weekly })
+  const free = makeSnapshot({ poolId: 'free', source: 'cooldown_only' })
+  const input = {
+    now: NOW,
+    pools: [
+      makePool({ poolId: 'plan' }),
+      makePool({ poolId: 'free', kind: 'rate_limit_only', costTier: 'free' })
+    ],
+    candidates: [
+      makeCandidate({ candidateId: 'paid', agent: 'devin', poolId: 'plan' }),
+      makeCandidate({ candidateId: 'free', agent: 'pi', poolId: 'free', capabilities: ['code'] })
+    ],
+    poolSnapshots: { plan, free }
+  }
+
+  it('rescues the earlier of two hits without changing the score or auto order', () => {
+    const advisory = rankCandidates(input)
+    const auto = rankCandidates({ ...input, mode: 'auto' })
+    expect(auto.selectedCandidateId).toBe('free')
+    expect(advisory.selectedCandidateId).toBe('paid')
+    const [first, second] = advisory.rankedCandidates
+    expect(first.priority).toMatchObject({
+      level: 'P0',
+      windowMinutes: 10080,
+      resetsAt: weekly.resetsAt,
+      effectiveRemainingPercent: 50
+    })
+    expect(first.breakdown).toEqual(auto.rankedCandidates[1].breakdown)
+    expect(second.breakdown?.totalScore).toBeGreaterThan(first.breakdown?.totalScore ?? Infinity)
+    const after = { ...input, now: weekly.resetsAt }
+    const reset = rankCandidates(after)
+    expect(reset.selectedCandidateId).toBe(
+      rankCandidates({ ...after, mode: 'auto' }).selectedCandidateId
+    )
+    expect(reset.rankedCandidates.map((c) => c.priority?.level)).toEqual(['P1', 'P2'])
+  })
+
+  it.each([
+    [300, 30, 70],
+    [1440, 60, 75],
+    [10080, 120, 80]
+  ])('enforces both inclusive thresholds for %i minutes', (windowMinutes, minutes, used) => {
+    const boundary = NOW + minutes * 60_000
+    const level = (resetsAt: number, usedPercent: number) =>
+      rankCandidates({
+        ...input,
+        pools: [makePool({ poolId: 'free' })],
+        candidates: [input.candidates[1]],
+        poolSnapshots: {
+          free: makeSnapshot({
+            poolId: 'free',
+            primaryWindow: { observedAt: NOW, windowMinutes, resetsAt, usedPercent }
+          })
+        }
+      }).rankedCandidates[0].priority?.level
+    expect(level(boundary, used)).toBe('P0')
+    expect(level(boundary + 1, used)).toBe('P1')
+    expect(level(boundary, used + 0.01)).toBe('P1')
+    expect(level(NOW, used)).toBe('P2')
+  })
+
+  it('orders P0 pools by reset before score, then uses the original comparison', () => {
+    const select = (resetsAt: number) =>
+      rankCandidates({
+        ...input,
+        pools: [input.pools[0], makePool({ poolId: 'free', costTier: 'free' })],
+        poolSnapshots: {
+          plan,
+          free: makeSnapshot({ poolId: 'free', primaryWindow: { ...daily, resetsAt } })
+        }
+      }).selectedCandidateId
+    expect(select(weekly.resetsAt + 1)).toBe('paid')
+    expect(select(weekly.resetsAt)).toBe('free')
+    expect(select(weekly.resetsAt - 1)).toBe('free')
+  })
+
+  it.each<Partial<PoolRuntimeSnapshot>>([
+    { primaryWindow: null },
+    { secondaryWindow: null },
+    { primaryWindow: { ...daily, resetsAt: null } },
+    { primaryWindow: { ...daily, observedAt: NOW - 31 * 60_000 } },
+    { secondaryWindow: { ...weekly, observedAt: undefined } },
+    { secondaryWindow: { ...weekly, usedPercent: 81 } },
+    { isStale: true },
+    { source: 'unknown' },
+    { source: 'local_budget' },
+    { cooldownUntil: NOW + 1 },
+    { activeInFlight: 2 },
+    { secondaryWindow: { ...weekly, usedPercent: 100 } },
+    { observationIsAttributed: false }
+  ])('does not promote untrusted, constrained or blocked pools: %j', (patch) => {
+    const replay = { ...input, poolSnapshots: { plan: { ...plan, ...patch }, free } }
+    const result = rankCandidates(replay)
+    expect(result.rankedCandidates.some((c) => c.priority?.level === 'P0')).toBe(false)
+    expect(result.selectedCandidateId).toBe(
+      rankCandidates({ ...replay, mode: 'auto' }).selectedCandidateId
+    )
+  })
+
+  it('cannot override a missing capability', () => {
+    const result = rankCandidates({ ...input, requiredCapabilities: ['code'] })
+    expect(result.selectedCandidateId).toBe('free')
+    expect(result.rankedCandidates[1].skipReasons).toEqual(['capability_mismatch'])
+  })
+
+  it('orders same-pool candidates by raw affinity when the quantized score ties', () => {
+    // Affinity 80 vs 81 differs by 6.25 points, which Math.round() collapses onto one
+    // quantized point. The alphabetically earlier ID carries the lower affinity, so only the
+    // affinity tie-break can make 'zzz' win; the swapped case proves it is not an ID rule.
+    const samePool = makePool({ poolId: 'plan' })
+    const rank = (affinity: Record<string, number>): RoutingDecisionSnapshot =>
+      rankCandidates({
+        now: NOW,
+        pools: [samePool],
+        candidates: ['aaa', 'zzz'].map((candidateId) =>
+          makeCandidate({
+            candidateId,
+            agent: 'devin',
+            poolId: 'plan',
+            taskAffinity: {
+              light: affinity[candidateId],
+              standard: affinity[candidateId],
+              heavy: affinity[candidateId]
+            }
+          })
+        ),
+        poolSnapshots: { plan },
+        taskTier: 'standard',
+        mode: 'advisory'
+      })
+
+    expect(rank({ aaa: 80, zzz: 81 }).selectedCandidateId).toBe('zzz')
+    expect(rank({ aaa: 81, zzz: 80 }).selectedCandidateId).toBe('aaa')
+
+    // Both still share one quantized score, so the ordering stays a total order.
+    const result = rank({ aaa: 80, zzz: 81 })
+    expect(
+      new Set(result.rankedCandidates.map((entry) => entry.breakdown?.quantizedScore)).size
+    ).toBe(1)
+    expect(result.rankedCandidates.map((entry) => entry.candidateId)).toEqual(['zzz', 'aaa'])
+  })
+})
+
 describe('agent-quota-ranker', () => {
   it('prefers free rate-limit pool over credits pool when both are healthy', () => {
     const pools = [
-      makePool({ poolId: 'free_pool', kind: 'rate_limit_only', costTier: 'free', maxConcurrency: 2 }),
+      makePool({
+        poolId: 'free_pool',
+        kind: 'rate_limit_only',
+        costTier: 'free',
+        maxConcurrency: 2
+      }),
       makePool({ poolId: 'credits_pool', kind: 'credits', costTier: 'credits', maxConcurrency: 4 })
     ]
     const candidates = [
@@ -376,7 +540,12 @@ describe('agent-quota-ranker', () => {
     const peakTime = Date.UTC(2026, 11, 11, 10, 0) // 10:00 UTC (18:00 UTC+8, peak)
     const offPeakTime = Date.UTC(2026, 11, 11, 18, 0) // 18:00 UTC (02:00 UTC+8, off-peak)
 
-    const peakDecision = rankCandidates({ pools, candidates, poolSnapshots: snapshots, now: peakTime })
+    const peakDecision = rankCandidates({
+      pools,
+      candidates,
+      poolSnapshots: snapshots,
+      now: peakTime
+    })
     const offPeakDecision = rankCandidates({
       pools,
       candidates,
@@ -395,7 +564,11 @@ describe('agent-quota-ranker', () => {
       makePool({ poolId: 'api_pool', kind: 'credits', costTier: 'credits', maxConcurrency: 4 })
     ]
     const candidates = [
-      makeCandidate({ candidateId: 'antigravity:default', agent: 'antigravity', poolId: 'sub_pool' }),
+      makeCandidate({
+        candidateId: 'antigravity:default',
+        agent: 'antigravity',
+        poolId: 'sub_pool'
+      }),
       makeCandidate({ candidateId: 'pi:deepseek-official', agent: 'pi', poolId: 'api_pool' })
     ]
     const snapshots = {

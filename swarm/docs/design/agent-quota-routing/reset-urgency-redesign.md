@@ -1,5 +1,45 @@
 # Reset Urgency Bonus 算法改造设计方案
 
+## Advisory 优先级与已有配置（#270）
+
+先执行原准入规则，再按池决策。仅 advisory 模式把 P0 Rescue 排到原评分之前；
+多个 P0 先比触发窗口的重置时间，越早越优先，时间相同才按原排序。P1 Accelerate
+表示原紧迫度加分为正，P2 Normal 表示其余情况，两者之间仍只按原规则比较。
+不会额外加分、创建任务或自动切换 Agent。
+
+P0 只接受新鲜的 `live_quota`：各窗口都须有独立可证、距今不到 30 分钟的观测时间和未来重置时间。
+有效余量为各窗口剩余百分比的最小值。5h、1d、7d 窗口分别在最后 30、60、120 分钟内且
+有效余量至少为 30%、25%、20% 时触发。Devin 必须同时有日、周窗口；只有周 banner、
+缺少逐窗时间的旧缓存和本地预算仍按原规则评分。重置或过期后重新判断，不继承 P0。
+
+### 终端观测暂不触发 P0（follow-up）
+
+Devin 的日/周窗口目前来自被动解析终端输出（`ingestTerminalOutput`）。这条路径不携带
+PTY 归属，同一段译文里的两行可以来自不同终端，因此快照被标记为
+`observationIsAttributed: false`，只能参与常规评分，不会升为 P0。
+
+也就是说：**当前版本 Devin 终端观测不可能产生 P0**，P0 只能来自带归属的 provider 快照。
+这是刻意的保守取舍，不是遗漏。要放开，需要先做 PTY 归属：
+
+1. 在 `main/ipc/pty/delivery/payload.ts` 把 `ptyId` 传入 `ingestTerminalOutput`，
+   由主进程把 PTY 解析到 `agentIdentity`；
+2. 只把匹配到的 Devin 池写进缓存，不再向所有启用 Devin 池 fan-out；
+3. 归属成立时不再写 `observationIsAttributed: false`。
+
+新生成的配置按独立的 Flash、Mini、Lite 标记设置偏好，不再因 Gemini 名字中含有 `mini`
+而将其适配分设为与 Flash 相同。此调整不扩展 Heavy 或 Review 准入。已有配置不会自动改写。
+如两个候选同分，在 Quota Routing 页查看 `agent-quota-routing.json` 的路径，找到
+`candidates` 下相应的 `candidateId`，仅修改各自的 `taskAffinity`，例如：
+
+| candidateId | taskAffinity |
+| --- | --- |
+| `devin:gemini-4-neon` | `{"light":75,"standard":85}` |
+| `devin:deepseek-v4.1-flash` | `{"light":82,"standard":78}` |
+
+保留 `poolId`、`allowedTaskTiers` 和 `capabilities`。保存后在该页点 **Reload**，
+切换 Standard / Light，在候选列表中比较同池顺序。这里的数值是可调偏好，不是能力实测；
+改动适配分会影响所有读取此配置的评分模式，P0 优先级本身不影响 auto。
+
 ## 1. 背景与现状问题
 
 当前 Agent 推荐排序中的重置紧迫加分（`resetUrgencyBonus`）实现在 `orca/src/shared/agent-quota-ranker.ts`：

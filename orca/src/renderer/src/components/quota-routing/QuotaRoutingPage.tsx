@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { RefreshCw, Route, X } from 'lucide-react'
+import { Route, X } from 'lucide-react'
 import type {
   QuotaRoutingStatus,
   RoutingDecisionSnapshot,
@@ -14,24 +14,19 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
 import { LiveRoutingPreview } from './LiveRoutingPreview'
 import { PoolCard } from './PoolCard'
 import { PoolOverviewBar } from './PoolOverviewBar'
+import { ReloadRoutingButton } from './ReloadRoutingButton'
 import { RoutingConfigNotice } from './RoutingConfigNotice'
 import { isPoolCoolingDown, poolHealth, type PoolFilter } from './pool-quota-format'
+import { useLiveDecision } from '@/hooks/useQuotaRoutingRecommendation'
 
 type QuotaRoutingApi = NonNullable<NonNullable<Window['api']>['quotaRouting']>
 
 function useRoutingStatus(api: QuotaRoutingApi | undefined): {
   status: QuotaRoutingStatus | null
-  observedAt: number
   applyStatus: (status: QuotaRoutingStatus) => void
   refreshStatus: () => Promise<void>
 } {
-  const [status, setStatus] = useState<QuotaRoutingStatus | null>(null)
-  const [observedAt, setObservedAt] = useState(0)
-
-  const applyStatus = useCallback((next: QuotaRoutingStatus) => {
-    setStatus(next)
-    setObservedAt(Date.now())
-  }, [])
+  const [status, applyStatus] = useState<QuotaRoutingStatus | null>(null)
 
   const refreshStatus = useCallback(async () => {
     if (!api) {
@@ -48,16 +43,22 @@ function useRoutingStatus(api: QuotaRoutingApi | undefined): {
     void refreshStatus()
   }, [refreshStatus])
 
-  return { status, observedAt, applyStatus, refreshStatus }
+  return { status, applyStatus, refreshStatus }
 }
 
 function useRoutingDecision(
   api: QuotaRoutingApi | undefined,
   taskTier: TaskTier,
   reloadToken: number
-): { decision: RoutingDecisionSnapshot | null; loading: boolean } {
+): {
+  decision: RoutingDecisionSnapshot | null
+  loading: boolean
+  now: number
+  refreshing: boolean
+} {
   const [decision, setDecision] = useState<RoutingDecisionSnapshot | null>(null)
   const [loading, setLoading] = useState(false)
+  const [refresh, setRefresh] = useState(0)
 
   useEffect(() => {
     if (!api) {
@@ -85,9 +86,18 @@ function useRoutingDecision(
     return () => {
       cancelled = true
     }
-  }, [api, taskTier, reloadToken])
+  }, [api, taskTier, reloadToken, refresh])
 
-  return { decision, loading }
+  const {
+    decision: live,
+    now,
+    refreshing
+  } = useLiveDecision({
+    decision,
+    loading,
+    refresh: useCallback(() => setRefresh((value) => value + 1), [])
+  })
+  return { decision: live, loading, now, refreshing }
 }
 
 function usePoolActions(
@@ -97,13 +107,11 @@ function usePoolActions(
   onMutated: () => void
 ): {
   busyPoolId: string | null
-  reloading: boolean
-  reload: () => Promise<void>
+  reload: () => Promise<boolean>
   clearCooldown: (poolId: string) => Promise<void>
   setCooldown: (poolId: string) => Promise<void>
 } {
   const [busyPoolId, setBusyPoolId] = useState<string | null>(null)
-  const [reloading, setReloading] = useState(false)
 
   const runPoolAction = useCallback(
     async (poolId: string, action: (poolId: string) => Promise<unknown>) => {
@@ -123,20 +131,14 @@ function usePoolActions(
 
   return {
     busyPoolId,
-    reloading,
     reload: useCallback(async () => {
       if (!api) {
-        return
+        return false
       }
-      setReloading(true)
-      try {
-        applyStatus(await api.reloadConfig())
-        onMutated()
-      } catch {
-        // Advisory UI stays fail-open when the routing IPC fails.
-      } finally {
-        setReloading(false)
-      }
+      const next = await api.reloadConfig()
+      applyStatus(next)
+      onMutated()
+      return next.configLoaded && !next.configError
     }, [api, applyStatus, onMutated]),
     clearCooldown: useCallback(
       (poolId) =>
@@ -221,6 +223,7 @@ function PageBody({
       )}
       {loaded ? (
         <LiveRoutingPreview
+          now={now}
           decision={decision}
           loading={decisionLoading}
           taskTier={taskTier}
@@ -286,13 +289,14 @@ function PageBody({
 export default function QuotaRoutingPage(): React.JSX.Element {
   const closeQuotaRoutingPage = useAppStore((s) => s.closeQuotaRoutingPage)
   const api = isPairedWebClientWindow() ? undefined : window.api?.quotaRouting
-  const { status, observedAt, applyStatus, refreshStatus } = useRoutingStatus(api)
+  const { status, applyStatus, refreshStatus } = useRoutingStatus(api)
   const [taskTier, setTaskTier] = useState<TaskTier>('standard')
   const [reloadToken, setReloadToken] = useState(0)
+  const [reloadError, setReloadError] = useState<string | null>(null)
   const [filter, setFilter] = useState<PoolFilter>('all')
   const refreshDecision = useCallback(() => setReloadToken((token) => token + 1), [])
   const actions = usePoolActions(api, applyStatus, refreshStatus, refreshDecision)
-  const { decision, loading } = useRoutingDecision(api, taskTier, reloadToken)
+  const { decision, now, refreshing } = useRoutingDecision(api, taskTier, reloadToken)
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent): void => {
@@ -354,39 +358,22 @@ export default function QuotaRoutingPage(): React.JSX.Element {
           <div className="flex min-w-0 flex-1 justify-end">
             <RoutingConfigNotice status={status} />
           </div>
-          {api ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void actions.reload()}
-                  disabled={actions.reloading}
-                  className="h-7 shrink-0"
-                >
-                  <RefreshCw className="size-3" />
-                  {translate('auto.components.quota-routing.QuotaRoutingPage.reload', 'Reload')}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" sideOffset={6}>
-                {translate(
-                  'auto.components.quota-routing.QuotaRoutingPage.reloadTooltip',
-                  'Re-read agent-quota-routing.json and refresh pool status.'
-                )}
-              </TooltipContent>
-            </Tooltip>
-          ) : null}
+          {api ? <ReloadRoutingButton reload={actions.reload} onError={setReloadError} /> : null}
         </div>
       </header>
       <section className="scrollbar-sleek min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-5xl px-8 py-6" data-testid="quota-routing-panel">
+          {reloadError ? (
+            <p role="alert" className="mb-4 text-xs break-words text-destructive">
+              {reloadError}
+            </p>
+          ) : null}
           {api ? (
             <PageBody
               status={status}
-              now={observedAt}
+              now={now}
               decision={decision}
-              decisionLoading={loading}
+              decisionLoading={refreshing}
               taskTier={taskTier}
               onTaskTierChange={setTaskTier}
               filter={filter}

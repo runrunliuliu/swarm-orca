@@ -37,6 +37,11 @@ describe('observed-window-cache', () => {
     expect(active?.primaryWindow?.usedPercent).toBe(1)
     expect(active?.secondaryWindow?.usedPercent).toBe(4)
 
+    reader.record('devin_code_plan', { secondaryWindow: active?.secondaryWindow }, NOW + 20_000)
+    const merged = new ObservedWindowCache(dir).getActiveRecord('devin_code_plan', NOW + 30_000)
+    expect(merged?.primaryWindow?.observedAt).toBe(NOW)
+    expect(merged?.secondaryWindow?.observedAt).toBe(NOW + 20_000)
+
     const primaryExpired = reader.getActiveRecord('devin_code_plan', NOW + 90_000)
     expect(primaryExpired?.primaryWindow).toBeNull()
     expect(primaryExpired?.secondaryWindow?.usedPercent).toBe(4)
