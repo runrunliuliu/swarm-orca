@@ -8,6 +8,7 @@ import {
 } from '@/lib/worktree-activation'
 import { folderWorkspaceToWorktree } from '../../../shared/folder-workspace-worktree'
 import { parseWorkspaceKey } from '../../../shared/workspace-scope'
+import type { Worktree } from '../../../shared/worktree/types'
 import {
   findLinearIssueWorkspaceAttachment,
   type LinearIssueAttachmentRef
@@ -32,6 +33,10 @@ export function openLinearIssueWorkspaceOrStart(
     return 'started'
   }
 
+  return openAttachedWorkspace(attached)
+}
+
+export function openAttachedWorkspace(attached: Worktree): 'opened' | 'failed' {
   const workspaceScope = parseWorkspaceKey(attached.id)
   const activation =
     workspaceScope?.type === 'folder'

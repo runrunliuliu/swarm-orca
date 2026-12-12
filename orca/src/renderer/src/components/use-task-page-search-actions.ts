@@ -182,9 +182,7 @@ export function useTaskPageSearchActions(model: TaskPageGitHubQuietRefreshModel)
   )
   useEffect(() => {
     if (
-      taskSource !== 'github' ||
-      githubMode !== 'items' ||
-      dialogWorkItem ||
+      (taskSource === 'github' && (githubMode !== 'items' || dialogWorkItem)) ||
       newIssueOpen ||
       newLinearProjectOpen ||
       newLinearIssueOpen ||
@@ -200,7 +198,7 @@ export function useTaskPageSearchActions(model: TaskPageGitHubQuietRefreshModel)
         return
       }
       const input = taskSearchInputRef.current
-      if (!input) {
+      if (!input || input.closest('.hidden')) {
         return
       }
       const target = event.target

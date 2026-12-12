@@ -2138,6 +2138,20 @@
         "loadPageUnreachable": "ページ {{value0}} は GitHub 検索が返せる範囲を超えています。",
         "loadPageFailed": "GitHub からページ {{value0}} を読み込めませんでした。",
         "loadPageNoMoreResults": "ページ {{value0}} にはこれ以上結果がありません。",
+        "groups": {
+          "all": "すべてのタスク",
+          "provider": "プロバイダー一覧",
+          "search": "このページを検索",
+          "new": "新規 Issue",
+          "local": "トラッカーなし",
+          "archived": "アーカイブを表示",
+          "group": "状態別に表示",
+          "empty": "一致するタスクはありません",
+          "details": "詳細を表示",
+          "open": "ワークスペースを開く",
+          "recent": "最近のアクティビティ: {{name}}",
+          "create": "ワークスペースを作成"
+        },
         "rowActivity": {
           "needsYou": "対応が必要",
           "working": "作業中",

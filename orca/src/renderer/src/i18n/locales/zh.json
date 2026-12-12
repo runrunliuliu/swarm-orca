@@ -2156,6 +2156,20 @@
         "loadPageUnreachable": "第 {{value0}} 页超出了 GitHub 搜索可返回的范围。",
         "loadPageFailed": "无法从 GitHub 加载第 {{value0}} 页。",
         "loadPageNoMoreResults": "第 {{value0}} 页没有更多结果。",
+        "groups": {
+          "all": "全部任务",
+          "provider": "来源列表",
+          "search": "搜索本页任务或工作区",
+          "new": "新建 Issue",
+          "local": "无 Tracker",
+          "archived": "显示已归档",
+          "group": "按状态分组",
+          "empty": "没有匹配的任务",
+          "details": "查看详情",
+          "open": "打开工作区",
+          "recent": "最近活跃：{{name}}",
+          "create": "创建工作区"
+        },
         "rowActivity": {
           "needsYou": "需要你",
           "working": "工作中",

@@ -2138,6 +2138,20 @@
         "loadPageUnreachable": "{{value0}} 페이지는 GitHub 검색이 반환할 수 있는 범위를 벗어났습니다.",
         "loadPageFailed": "GitHub에서 {{value0}} 페이지를 불러오지 못했습니다.",
         "loadPageNoMoreResults": "{{value0}} 페이지에 더 이상 결과가 없습니다.",
+        "groups": {
+          "all": "모든 작업",
+          "provider": "공급자 목록",
+          "search": "이 페이지 검색",
+          "new": "새 이슈",
+          "local": "트래커 없음",
+          "archived": "보관된 작업 표시",
+          "group": "상태별 그룹화",
+          "empty": "일치하는 작업 없음",
+          "details": "세부 정보 보기",
+          "open": "작업 공간 열기",
+          "recent": "최근 활동: {{name}}",
+          "create": "작업 공간 만들기"
+        },
         "rowActivity": {
           "needsYou": "확인 필요",
           "working": "작업 중",

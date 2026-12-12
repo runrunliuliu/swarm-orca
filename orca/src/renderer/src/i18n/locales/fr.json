@@ -2241,6 +2241,20 @@
         "linearEmptyHasWorktree": "Aucun ticket Linear n'est encore lié à un espace de travail Orca. Démarrez le travail depuis une issue Linear pour le voir ici.",
         "linearOpenAttachedWorkspace": "Ouvrir l'espace de travail attaché à {{value0}}",
         "linearWorktreesColumn": "Espaces de travail",
+        "groups": {
+          "all": "Toutes les tâches",
+          "provider": "Liste du fournisseur",
+          "search": "Rechercher sur cette page",
+          "new": "Nouveau ticket",
+          "local": "Sans suivi",
+          "archived": "Afficher les archives",
+          "group": "Grouper par statut",
+          "empty": "Aucune tâche correspondante",
+          "details": "Voir les détails",
+          "open": "Ouvrir l’espace de travail",
+          "recent": "Dernière activité : {{name}}",
+          "create": "Créer un espace de travail"
+        },
         "rowActivity": {
           "needsYou": "Vous concerne",
           "working": "En activité",

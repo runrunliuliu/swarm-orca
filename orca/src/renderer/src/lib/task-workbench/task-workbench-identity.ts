@@ -256,7 +256,7 @@ function matchesNumberColumn(
  *  `projectId` — a lossy merge this matcher must not introduce. They stay
  *  field-by-field until a host-aware identity exists for them.
  */
-function providerIdentityAgreesWithTask(
+export function providerIdentityAgreesWithTask(
   worktree: IdentityWorktree,
   provider: TaskProviderIdentity | null
 ): boolean {

@@ -231,6 +231,10 @@ const SHOT_MATRIX = [
   // §7.2's row priority must keep the mark on screen.
   { id: 'G1', fixture: 'd6_github_task_rows', width: 1440, height: 900, mandatory: true },
   { id: 'G2', fixture: 'd6_github_task_rows', width: 900, height: 700 },
+  { id: 'P3-narrow', fixture: 'task_list', width: 900, height: 700 },
+  { id: 'P3-short', fixture: 'task_list', width: 1200, height: 480 },
+  { id: 'P3-zero', fixture: 'task_list', width: 1200, height: 800 },
+  { id: 'P3-many', fixture: 'task_list', width: 1440, height: 900 },
   // §7.14 (issue #124): the three retrospective shapes the face must not blur
   // together — one verified attempt, the never-run state, and a row whose bytes
   // no longer match. The static pass does not click, so each shot is the row
@@ -307,6 +311,9 @@ const GITHUB_ROWS_FIXTURE = {
 }
 
 export function derive(fixtureKey, width, height) {
+  if (fixtureKey === 'task_list') {
+    return { found: true, taskList: true, expectedTestIds: { 'task-list-fixture': 1 } }
+  }
   if (fixtureKey === GITHUB_ROWS_FIXTURE.fixture) {
     return {
       found: true,
@@ -1143,6 +1150,7 @@ async function runOne(entry, builds) {
       !expectation.sidebar &&
       !expectation.githubRows &&
       !expectation.deliverConfirm &&
+      !expectation.taskList &&
       !contractCounts
     ) {
       failures.push({
@@ -1196,7 +1204,7 @@ async function runOne(entry, builds) {
     const url = `${pathToFileURL(path.join(builds.renderer, 'index.html')).href}?fixture=${encodeURIComponent(entry.fixture)}`
     await page.goto(url)
     await page.waitForSelector(
-      '[data-testid="task-workbench-panel"], [data-testid="task-workbench-fixture-error"], [data-testid="sidebar-fixture-root"], [data-testid="github-task-rows-fixture-root"], [data-testid="deliver-confirm-fixture-root"]',
+      '[data-testid="task-workbench-panel"], [data-testid="task-workbench-fixture-error"], [data-testid="sidebar-fixture-root"], [data-testid="github-task-rows-fixture-root"], [data-testid="deliver-confirm-fixture-root"], [data-testid="task-list-fixture"]',
       { timeout: 30000 }
     )
     await page.evaluate(() =>
@@ -1259,7 +1267,17 @@ async function runOne(entry, builds) {
       { width: entry.width, height: entry.height }
     )
 
-    if (expectation.sidebar) {
+    if (expectation.taskList) {
+      const list = page.getByTestId('task-list-fixture')
+      compare(failures, 'task-groups', await list.locator('[data-task-group]').count(), 3)
+      compare(failures, 'task-count', await list.locator('[data-task-row]').count(), 6)
+      compare(failures, 'zero-workspace', await list.getByText('Create workspace').count(), 1)
+      compare(failures, 'many-agents', await list.getByText('12', { exact: true }).count(), 1)
+      const login = list.locator('[data-task-row]').filter({ hasText: 'Add login auth' })
+      compare(failures, 'worktree-cost', await login.getByText('$1.42').count(), 1)
+      compare(failures, 'no-false-zero', dom.bodyText.includes('$0.00'), false)
+      compare(failures, 'task-overflow', await list.evaluate((el) => el.scrollWidth > el.clientWidth), false)
+    } else if (expectation.sidebar) {
       for (const [id, expectedCount] of Object.entries(expectation.expectedTestIds)) {
         const actualCount = dom.testIds[id] ?? 0
         if (actualCount !== expectedCount) {
@@ -1660,6 +1678,13 @@ async function runOne(entry, builds) {
       height: Math.round(dom.viewport.height * dom.viewport.devicePixelRatio)
     })
 
+    if (expectation.taskList) {
+      const local = page.getByRole('button', { name: /No tracker/ })
+      await local.click()
+      compare(failures, 'local-filter', await page.locator('[data-task-row]').count(), 1)
+      await page.getByRole('button', { name: /Needs you/ }).click()
+      compare(failures, 'intersect-filters', await page.locator('[data-task-row]').count(), 0)
+    }
     const windows = await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows().map((window) => ({
         visible: window.isVisible(),
