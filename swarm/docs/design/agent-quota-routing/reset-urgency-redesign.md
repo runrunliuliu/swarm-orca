@@ -12,6 +12,12 @@ P0 只接受新鲜的 `live_quota`：各窗口都须有独立可证、距今不�
 有效余量至少为 30%、25%、20% 时触发。Devin 必须同时有日、周窗口；只有周 banner、
 缺少逐窗时间的旧缓存和本地预算仍按原规则评分。重置或过期后重新判断，不继承 P0。
 
+已知缺口（follow-up）：Claude 的 statusline 可能只带一个窗口，合并时另一个沿用旧值却刷新
+`updatedAt`，而 `RateLimitWindow` 至今没有逐窗口观测时间。因此一次只有 5h 的更新可能把
+40 分钟前的 7d 观测当作新鲜并触发 P0。修法是在合并点保留被沿用窗口自己的观测时间
+（`RateLimitWindow.observedAt`），并在读取时优先使用它；这需要改 rate-limits 合并路径，
+不在本 issue 范围内。
+
 ### 终端观测暂不触发 P0（follow-up）
 
 Devin 的日/周窗口目前来自被动解析终端输出（`ingestTerminalOutput`）。这条路径不携带
@@ -42,7 +48,8 @@ PTY 归属，同一段译文里的两行可以来自不同终端，因此快照�
 
 ## 1. 背景与现状问题
 
-当前 Agent 推荐排序中的重置紧迫加分（`resetUrgencyBonus`）实现在 `orca/src/shared/agent-quota-ranker.ts`：
+当前 Agent 推荐排序中的重置紧迫加分（`resetUrgencyBonus`）实现在 `orca/src/shared/agent-quota-pool-score.ts`
+（#270 起从 `agent-quota-ranker.ts` 按体积预算拆出）：
 
 ```ts
 // 单窗口：只要 remaining > 0.1，按已过比例线性给 0~15 分
@@ -153,9 +160,9 @@ const bonus = maxWindowBonus(window.windowMinutes) * actionableLag * elapsedRati
 
 ## 4. 最小代码改动范围与验收测试
 
-- **`orca/src/shared/agent-quota-ranker.ts`**
+- **`orca/src/shared/agent-quota-pool-score.ts`**（#270 前位于 `agent-quota-ranker.ts`）
   - 将 `computeWindowResetUrgencyBonus` 替换为上述 `effectiveRemaining` + `actionableLag` + `elapsedRatio²` + `maxWindowBonus(windowMinutes)` 实现。
-  - 返回 `{ bonus, window }` 供 `buildEligibleSummary` 渲染正确的窗口标签与倒计时。
+  - 返回 `{ bonus, window }` 供 `buildEligibleSummary` 渲染正确的窗口标签与倒计时（该函数现位于 `agent-quota-rank-summary.ts`）。
 - **`orca/src/shared/agent-quota-ranker.test.ts`**
   - 保留既有“同周期下更早重置得分更高”的核心不变量。
   - 补充行为回归用例：

@@ -177,6 +177,15 @@ export default function AgentCombobox({
   // Why onValueChange first: the parent clears its recommended-model override on manual selection.
   const selectRecommended = useCallback(
     (agent: TuiAgent, recommendation: AgentRowRecommendation) => {
+      // The shared deadline hook hides an expired rescue, but a timer tick can lag the click.
+      // Re-check the wall clock here so a stale P0 pool is never reserved or given a model.
+      // Fall back to an ordinary manual selection instead of returning: swallowing the click
+      // would leave the picker open and the agent unselected.
+      const priority = recommendation.candidate.priority
+      if (priority?.level === 'P0' && Date.now() >= priority.validUntil) {
+        handleSelect(agent)
+        return
+      }
       void window.api?.quotaRouting?.reserveLaunch(recommendation.poolId)?.catch(() => {})
       if (onRecommendedSelect) {
         onValueChange(agent)

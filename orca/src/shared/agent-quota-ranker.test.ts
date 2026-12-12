@@ -172,7 +172,7 @@ describe('advisory pool rescue', () => {
   })
 
   it('orders same-pool candidates by raw affinity when the quantized score ties', () => {
-    // Affinity 80 vs 81 differs by 6.25 points, which Math.round() collapses onto one
+    // Affinity 80 vs 81 differs by 0.25 points (25 * 1/100), which Math.round() collapses onto one
     // quantized point. The alphabetically earlier ID carries the lower affinity, so only the
     // affinity tie-break can make 'zzz' win; the swapped case proves it is not an ID rule.
     const samePool = makePool({ poolId: 'plan' })
