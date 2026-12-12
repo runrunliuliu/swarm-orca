@@ -2150,7 +2150,20 @@
           "details": "詳細を表示",
           "open": "ワークスペースを開く",
           "recent": "最近のアクティビティ: {{name}}",
-          "create": "ワークスペースを作成"
+          "create": "ワークスペースを作成",
+          "noteNeedsYou": "エージェントがブロック中、入力待ち、または失敗しています。対応が必要です。",
+          "noteWorking": "エージェントが現在ターンを実行中です。",
+          "noteDelivered": "エージェントがターンを終えました。レビューとマージはあなたの判断です。",
+          "clearFilters": "フィルターをクリア",
+          "now": "たった今",
+          "onBranch": "ブランチ {{branch}}",
+          "noSummary": "タスク概要はまだありません",
+          "active": "アクティブ {{age}}",
+          "lastActiveTitle": "最終アクティブ: {{time}}",
+          "agents": "エージェント",
+          "runningTitle": "{{duration}} 実行中",
+          "running": "実行中 {{duration}}",
+          "mainWorkspace": "メイン ワークスペース"
         },
         "rowActivity": {
           "needsYou": "対応が必要",

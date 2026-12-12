@@ -4,12 +4,15 @@ import { join } from 'node:path'
 import type {
   AgentCandidateConfig,
   AgentQuotaRoutingConfig,
-  QuotaPoolConfig,
-  TaskTier
+  QuotaPoolConfig
 } from '../../shared/agent-quota-routing-types'
+import { codexRoutingCandidates } from './codex-routing-profiles'
 import { validateAgentQuotaRoutingConfig } from './routing-config'
 
+export { mergeCodexRoutingConfig } from './codex-routing-profiles'
+
 export type GenerateRoutingConfigOptions = {
+  codexOnly?: boolean
   homeDir?: string
 }
 
@@ -82,59 +85,6 @@ function isDevinFreeModel(model: string): boolean {
   return lower.startsWith('swe-2')
 }
 
-function parseCodexConfigToml(filePath: string): {
-  defaultModel: string | null
-  profiles: { name: string; model: string | null; effort: string | null }[]
-} {
-  if (!existsSync(filePath)) {
-    return { defaultModel: null, profiles: [] }
-  }
-  let text: string
-  try {
-    text = readFileSync(filePath, 'utf-8')
-  } catch {
-    return { defaultModel: null, profiles: [] }
-  }
-
-  let defaultModel: string | null = null
-  let currentProfile: { name: string; model: string | null; effort: string | null } | null = null
-  const profiles: { name: string; model: string | null; effort: string | null }[] = []
-
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (!line || line.startsWith('#')) {
-      continue
-    }
-    const sectionMatch = /^\[([^\]]+)\]$/.exec(line)
-    if (sectionMatch) {
-      const section = sectionMatch[1].trim()
-      if (section.startsWith('profiles.')) {
-        const name = section.slice('profiles.'.length).replaceAll(/^"|"$/g, '').trim()
-        currentProfile = { name, model: null, effort: null }
-        profiles.push(currentProfile)
-      } else {
-        currentProfile = null
-      }
-      continue
-    }
-    const modelMatch = /^model\s*=\s*"([^"]+)"/.exec(line)
-    if (modelMatch) {
-      if (currentProfile) {
-        currentProfile.model = modelMatch[1].trim()
-      } else if (defaultModel === null) {
-        defaultModel = modelMatch[1].trim()
-      }
-      continue
-    }
-    const effortMatch = /^model_reasoning_effort\s*=\s*"([^"]+)"/.exec(line)
-    if (effortMatch && currentProfile) {
-      currentProfile.effort = effortMatch[1].trim()
-    }
-  }
-
-  return { defaultModel, profiles }
-}
-
 function pushPoolOnce(pools: QuotaPoolConfig[], pool: QuotaPoolConfig): void {
   if (!pools.some((entry) => entry.poolId === pool.poolId)) {
     pools.push(pool)
@@ -161,9 +111,9 @@ export function generateAgentQuotaRoutingConfig(
   const pools: QuotaPoolConfig[] = []
   const candidates: AgentCandidateConfig[] = []
 
-  // 1. Codex (~/.codex/config.toml)
-  const codex = parseCodexConfigToml(join(home, '.codex', 'config.toml'))
-  if (codex.defaultModel || codex.profiles.length > 0) {
+  // 1. Codex (base config, legacy tables and standalone profiles)
+  const codex = codexRoutingCandidates(join(home, '.codex'), slugifyProfile)
+  if (codex.length) {
     pushPoolOnce(pools, {
       poolId: 'codex_code_plan',
       label: 'Codex Code Plan (Resetting Window)',
@@ -173,38 +123,11 @@ export function generateAgentQuotaRoutingConfig(
       defaultCooldownSec: 120,
       rateLimitSource: { provider: 'codex', runtime: 'host' }
     })
-    const primaryProfile = codex.defaultModel ? slugifyProfile(codex.defaultModel) : 'default'
-    pushCandidateOnce(candidates, {
-      candidateId: `codex:${primaryProfile}`,
-      agent: 'codex',
-      profile: codex.defaultModel ?? 'default',
-      poolId: 'codex_code_plan',
-      enabled: true,
-      allowedTaskTiers: ['light', 'standard', 'heavy'],
-      taskAffinity: { light: 70, standard: 90, heavy: 95 },
-      capabilities: ['code', 'review']
-    })
-    for (const prof of codex.profiles) {
-      const tiers: TaskTier[] =
-        prof.effort === 'high' || prof.effort === 'xhigh'
-          ? ['standard', 'heavy']
-          : ['light', 'standard', 'heavy']
-      const effectiveModelId = prof.model ?? codex.defaultModel ?? undefined
-      pushCandidateOnce(candidates, {
-        candidateId: `codex:${slugifyProfile(prof.name)}`,
-        agent: 'codex',
-        profile: prof.name,
-        ...(effectiveModelId ? { modelId: effectiveModelId } : {}),
-        poolId: 'codex_code_plan',
-        enabled: true,
-        allowedTaskTiers: tiers,
-        taskAffinity:
-          prof.effort === 'high' || prof.effort === 'xhigh'
-            ? { standard: 85, heavy: 98 }
-            : { light: 75, standard: 88, heavy: 90 },
-        capabilities: ['code', 'review']
-      })
-    }
+    candidates.push(...codex)
+  }
+
+  if (options.codexOnly) {
+    return validateGeneratedConfig(pools, candidates)
   }
 
   // 2. Antigravity (~/.gemini/antigravity-cli/settings.json)
@@ -384,6 +307,13 @@ export function generateAgentQuotaRoutingConfig(
     })
   }
 
+  return validateGeneratedConfig(pools, candidates)
+}
+
+function validateGeneratedConfig(
+  pools: QuotaPoolConfig[],
+  candidates: AgentCandidateConfig[]
+): AgentQuotaRoutingConfig {
   const draft: AgentQuotaRoutingConfig = {
     schemaVersion: 1,
     pools,

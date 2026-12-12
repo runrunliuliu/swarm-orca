@@ -6,6 +6,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { checkTaskListFilters } from './task-list-interaction.mjs'
 
 /**
  * Rendered harness for the task-workbench surfaces (w6-harness): the P1a
@@ -29,7 +30,7 @@ const outputRoot = path.join(root, '.bench-fixtures')
 mkdirSync(outputRoot, { recursive: true })
 
 const SCOPE =
-  'Production TaskWorkbenchPanel and its seven sections plus the issue #31 run-history strip, the issue #124 retrospective face (archived / never-run / unverified), rendered with the committed P1a and delivery fixtures (§7.11 testids and §7.12 delivered/archived states), the production delivery confirmation (its deliver scope), the production folder-workspace row with its draft/linked marker, and the production GitHub task rows with the P3 row-activity badge. Proves data-testid presence/counts, the rendered layout decision, degradation copy, the delivery state signature and fact items, the six §7.11 delivery-entry states and their closed-popover semantics, the confirmation scope defaults without a dialog role, history facts/compact/trace-lost claims plus the record-sourced archived rows with their per-row locate and resume actions, the archived fold-row count equal to the facts agent count, the retrospective state sentence and row facts with no false zero seconds or "no findings" claim, the compact strip measured unclipped at 900 and 899 (rect, content width, viewport containment), per-row draft badge/link text, per-row activity kind/label next to an unchanged tracker state, badge geometry inside the viewport, hidden/unfocused windows, no pageerror and CDP screenshots. It does not exercise a live store action, RPC, popover interaction (the confirmation is rendered directly), the retrospective detail toggle, or locale switching.'
+  'Production TaskWorkbenchPanel and its seven sections plus the issue #31 run-history strip, the issue #124 retrospective face (archived / never-run / unverified), rendered with the committed P1a and delivery fixtures (§7.11 testids and §7.12 delivered/archived states), the production delivery confirmation (its deliver scope), the production folder-workspace row with its draft/linked marker, the production GitHub task rows with the P3 row-activity badge, and the production all-tasks list (issues #23/#284) in dark and light at wide and narrow sizes with its filter chips clicked. Proves data-testid presence/counts, the rendered layout decision, degradation copy, the delivery state signature and fact items, the six §7.11 delivery-entry states and their closed-popover semantics, the confirmation scope defaults without a dialog role, history facts/compact/trace-lost claims plus the record-sourced archived rows with their per-row locate and resume actions, the archived fold-row count equal to the facts agent count, the retrospective state sentence and row facts with no false zero seconds or "no findings" claim, the compact strip measured unclipped at 900 and 899 (rect, content width, viewport containment), per-row draft badge/link text, per-row activity kind/label next to an unchanged tracker state, the task list\'s intersected status/no-tracker counts, pressed state, empty result and search stacking, the main-workspace title and unclipped source labels, badge geometry inside the viewport, hidden/unfocused windows, no pageerror and CDP screenshots. It does not exercise a live store action, RPC, popover interaction (the confirmation is rendered directly), the retrospective detail toggle, or locale switching.'
 
 // Contract §4.2 plus the two §7.11 delivery-only fixture rows, copied by hand:
 // the fixture data is the other side of this pin, so a fixture edit that changes
@@ -235,6 +236,10 @@ const SHOT_MATRIX = [
   { id: 'P3-short', fixture: 'task_list', width: 1200, height: 480 },
   { id: 'P3-zero', fixture: 'task_list', width: 1200, height: 800 },
   { id: 'P3-many', fixture: 'task_list', width: 1440, height: 900 },
+  // Issue #284: the same list in the light theme, wide and narrow, so the
+  // selected-filter ring and the two-line local row are checked on both sides.
+  { id: 'P3-light', fixture: 'task_list', width: 1440, height: 900, theme: 'light' },
+  { id: 'P3-light-narrow', fixture: 'task_list', width: 900, height: 700, theme: 'light' },
   // §7.14 (issue #124): the three retrospective shapes the face must not blur
   // together — one verified attempt, the never-run state, and a row whose bytes
   // no longer match. The static pass does not click, so each shot is the row
@@ -745,6 +750,9 @@ function parseArgs(argv) {
       case '--height':
         options.height = Number(argv[(index += 1)])
         break
+      case '--theme':
+        options.theme = argv[(index += 1)]
+        break
       case '--help':
         options.help = true
         break
@@ -766,6 +774,9 @@ function parseArgs(argv) {
   }
   if (!Number.isInteger(options.height) || options.height <= 0) {
     throw new Error('--height must be a positive integer')
+  }
+  if (options.theme !== undefined && options.theme !== 'light' && options.theme !== 'dark') {
+    throw new Error('--theme must be light or dark')
   }
   return options
 }
@@ -1128,6 +1139,7 @@ async function runOne(entry, builds) {
   const failures = []
   const pageErrors = []
   const consoleErrors = []
+  const themeSuffix = entry.theme ? `-${entry.theme}` : ''
   let app
   try {
     const expectation = builds.derive(entry.fixture, entry.width, entry.height)
@@ -1201,7 +1213,7 @@ async function runOne(entry, builds) {
       },
       { width: entry.width, height: entry.height }
     )
-    const url = `${pathToFileURL(path.join(builds.renderer, 'index.html')).href}?fixture=${encodeURIComponent(entry.fixture)}`
+    const url = `${pathToFileURL(path.join(builds.renderer, 'index.html')).href}?fixture=${encodeURIComponent(entry.fixture)}${entry.theme ? `&theme=${entry.theme}` : ''}`
     await page.goto(url)
     await page.waitForSelector(
       '[data-testid="task-workbench-panel"], [data-testid="task-workbench-fixture-error"], [data-testid="sidebar-fixture-root"], [data-testid="github-task-rows-fixture-root"], [data-testid="deliver-confirm-fixture-root"], [data-testid="task-list-fixture"]',
@@ -1669,7 +1681,7 @@ async function runOne(entry, builds) {
     const cdp = await page.context().newCDPSession(page)
     const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' })
     const buffer = Buffer.from(data, 'base64')
-    const screenshotFile = `task-workbench-${entry.fixture}-${entry.width}x${entry.height}.png`
+    const screenshotFile = `task-workbench-${entry.fixture}-${entry.width}x${entry.height}${themeSuffix}.png`
     writeFileSync(path.join(outputRoot, screenshotFile), buffer)
     const png = readPngSize(buffer)
     report.screenshot = { file: screenshotFile, ...png }
@@ -1678,12 +1690,15 @@ async function runOne(entry, builds) {
       height: Math.round(dom.viewport.height * dom.viewport.devicePixelRatio)
     })
 
+    const captureShot = async (suffix) => {
+      const { data: shot } = await cdp.send('Page.captureScreenshot', { format: 'png' })
+      const shotFile = `task-workbench-${entry.fixture}-${entry.width}x${entry.height}${themeSuffix}-${suffix}.png`
+      writeFileSync(path.join(outputRoot, shotFile), Buffer.from(shot, 'base64'))
+      report.extraScreenshots = [...(report.extraScreenshots ?? []), shotFile]
+    }
+
     if (expectation.taskList) {
-      const local = page.getByRole('button', { name: /No tracker/ })
-      await local.click()
-      compare(failures, 'local-filter', await page.locator('[data-task-row]').count(), 1)
-      await page.getByRole('button', { name: /Needs you/ }).click()
-      compare(failures, 'intersect-filters', await page.locator('[data-task-row]').count(), 0)
+      await checkTaskListFilters({ page, compare, failures, captureShot })
     }
     const windows = await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows().map((window) => ({
@@ -1712,7 +1727,7 @@ async function runOne(entry, builds) {
     report.failures = failures
     report.pass = failures.length === 0
     report.durationMs = Date.now() - startedAt
-    const reportFile = `task-workbench-${entry.fixture}-${entry.width}x${entry.height}.report.json`
+    const reportFile = `task-workbench-${entry.fixture}-${entry.width}x${entry.height}${themeSuffix}.report.json`
     report.reportFile = reportFile
     writeFileSync(path.join(outputRoot, reportFile), `${JSON.stringify(report, null, 2)}\n`)
     if (app) {
@@ -1726,7 +1741,7 @@ async function main() {
   const options = parseArgs(process.argv.slice(2))
   if (options.help) {
     console.log(
-      'Usage: node tests/tools/task-workbench-rendered/run.mjs --fixture <key> --width <n> --height <n>'
+      'Usage: node tests/tools/task-workbench-rendered/run.mjs --fixture <key> --width <n> --height <n> [--theme light|dark]'
     )
     console.log('       node tests/tools/task-workbench-rendered/run.mjs --all [--calibrate]')
     return
@@ -1735,7 +1750,15 @@ async function main() {
   const builds = await prepareBuilds()
   const runs = options.all
     ? [...SHOT_MATRIX, ...(options.calibrate ? CALIBRATION_MATRIX : [])]
-    : [{ id: 'single', fixture: options.fixture, width: options.width, height: options.height }]
+    : [
+        {
+          id: 'single',
+          fixture: options.fixture,
+          width: options.width,
+          height: options.height,
+          theme: options.theme,
+        },
+      ]
   const reports = []
   for (const entry of runs) {
     const report = await runOne(entry, builds)

@@ -4,6 +4,7 @@
 cd orca
 ORCA_BACKGROUND_LAUNCH=1 node tests/tools/task-workbench-rendered/run.mjs --fixture f1_baseline --width 1440 --height 900
 ORCA_BACKGROUND_LAUNCH=1 node tests/tools/task-workbench-rendered/run.mjs --fixture d5_sidebar_draft_row --width 1440 --height 900
+ORCA_BACKGROUND_LAUNCH=1 node tests/tools/task-workbench-rendered/run.mjs --fixture task_list --width 1440 --height 900 --theme light
 ORCA_BACKGROUND_LAUNCH=1 node tests/tools/task-workbench-rendered/run.mjs --all
 ORCA_BACKGROUND_LAUNCH=1 node tests/tools/task-workbench-rendered/run.mjs --all --calibrate
 ```
@@ -82,6 +83,17 @@ Electron needs a display. On a headless Linux host, point `DISPLAY` at the exist
   title: the `data-row-activity` kind, the badge's visible label, the tracker pill still reading
   `Open`, and the badge rectangle inside the viewport, so a mark squeezed out at the narrow width
   fails. The fifth row must have no badge at all.
+- **The all-tasks list (`task_list`, issues #23/#284).** The production `TaskPageFrame` over six
+  committed workspaces (five tracker-bound across the three claims, one tracker-less main working
+  tree) and per-agent facts. The static pass proves the group sections and their notes, the
+  "project · Main workspace" title with its branch badge and summary, agent total next to the
+  running count, `Active …` beside `Running …` (never a cumulative span), and `—` for unknown cost.
+  Then `task-list-interaction.mjs` clicks the chips and asserts the intersected counts (a status
+  count inside the no-tracker scope and the no-tracker count inside a status), `aria-pressed`, the
+  empty result with its own clear-filters entry, the cleared list, and the search stacked on top of
+  the chips. `--theme light` drops the `dark` class before first paint; the matrix renders both
+  themes wide and narrow, and the clicked steps write `…-notracker.png` / `…-intersected-empty.png`
+  next to the base shot.
 
 ## What it does not prove
 
@@ -133,6 +145,8 @@ Electron needs a display. On a headless Linux host, point `DISPLAY` at the exist
 | P2b sidebar row | `d5_sidebar_draft_row` | 1440×900 |
 | G1 (mandatory) | `d6_github_task_rows` | 1440×900 |
 | G2 | `d6_github_task_rows` | 900×700 |
+| P3 | `task_list` | 1440×900, 900×700, 1200×480, 1200×800 |
+| P3 light | `task_list` | 1440×900, 900×700 (light theme) |
 | R1 | `r1_retrospective_archived` | 1440×900 |
 | R2 | `r2_retrospective_not_run` | 1440×900 |
 | R3 | `r3_retrospective_unverified` | 1440×900 |

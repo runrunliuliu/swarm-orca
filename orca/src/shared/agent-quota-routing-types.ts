@@ -62,6 +62,8 @@ export type AgentCandidateConfig = {
   profile: string
   /** Explicit model identifier when `profile` is a named alias (e.g. Codex TOML profile). */
   modelId?: string
+  /** Configured Codex effort, for routing metadata only. */
+  reasoningEffort?: string
   poolId: string
   enabled: boolean
   /** Hard capability gate: only task tiers in this list are eligible. */

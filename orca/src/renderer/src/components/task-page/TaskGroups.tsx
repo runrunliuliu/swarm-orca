@@ -1,17 +1,16 @@
 import { useState, type ReactNode } from 'react'
-import { Bot, Diamond, Folders, ListFilter } from 'lucide-react'
+import { Check, Diamond, ListFilter, X } from 'lucide-react'
 import { AgentStateDot } from '@/components/AgentStateDot'
 import { Button } from '@/components/ui/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
 import { translate } from '@/i18n/i18n'
-import { formatCompactDuration } from '@/lib/agent-row-decay-state'
+import {
+  taskListFilterCounts,
+  taskListVisibleRows,
+  type TaskListGroup
+} from '@/lib/task-workbench/task-list-filters'
 import type { TaskListRow } from '@/lib/task-workbench/task-list'
 import type { Worktree } from '../../../../shared/worktree/types'
+import { TaskRow } from './TaskRow'
 
 type Slots = {
   banner?: ReactNode
@@ -22,15 +21,52 @@ type Props = Slots & {
   rows: TaskListRow[]
   cost: (row: TaskListRow) => number | null
   openWorkspace: (w: Worktree) => void
+  /** Render clock, shared with the projection so ages and durations agree. */
+  now: number
 }
-const groups = ['needs-you', 'working', 'delivered'] as const
+const groups: TaskListGroup[] = ['needs-you', 'working', 'delivered']
 
-export function TaskGroups({ rows, banner, ...props }: Props): React.JSX.Element {
-  const [filter, setFilter] = useState<TaskListRow['group'] | null>(null)
+// A raw button, not <Button>: the pressed treatment (primary tint) is a filter
+// chip state no Button variant owns, and restyling the primitive is lint-banned.
+const chipClass = (pressed: boolean): string =>
+  [
+    'inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 text-xs font-medium whitespace-nowrap transition-colors outline-none',
+    'focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
+    pressed
+      ? 'border-primary/60 bg-primary/10 text-foreground'
+      : 'border-border bg-background text-muted-foreground hover:border-muted-foreground/35 hover:bg-accent hover:text-accent-foreground'
+  ].join(' ')
+
+function ToggleButton({
+  pressed,
+  onClick,
+  children
+}: {
+  pressed: boolean
+  onClick: () => void
+  children: ReactNode
+}): React.JSX.Element {
+  return (
+    <button type="button" aria-pressed={pressed} className={chipClass(pressed)} onClick={onClick}>
+      {children}
+    </button>
+  )
+}
+
+export function TaskGroups({
+  rows,
+  banner,
+  now,
+  cost,
+  badge,
+  action,
+  openWorkspace
+}: Props): React.JSX.Element {
+  const [filter, setFilter] = useState<TaskListGroup | null>(null)
   const [local, setLocal] = useState(false)
   const [grouped, setGrouped] = useState(true)
   const [archived, setArchived] = useState(false)
-  const labels = {
+  const labels: Record<TaskListGroup, string> = {
     'needs-you': translate('auto.components.TaskPage.rowActivity.needsYou', 'Needs you'),
     working: translate('auto.components.TaskPage.rowActivity.working', 'Working'),
     delivered: translate(
@@ -38,205 +74,127 @@ export function TaskGroups({ rows, banner, ...props }: Props): React.JSX.Element
       'Delivered · agent done'
     )
   }
-  const active = rows.filter((row) => archived || !row.archived)
-  const visible = active.filter(
-    (row) => (!local || !row.linked) && (!filter || row.group === filter)
-  )
+  const notes: Record<TaskListGroup, string> = {
+    'needs-you': translate(
+      'auto.components.TaskPage.groups.noteNeedsYou',
+      'Agents are blocked, waiting for input, or failed — they need you.'
+    ),
+    working: translate(
+      'auto.components.TaskPage.groups.noteWorking',
+      'Agents are running a turn right now.'
+    ),
+    delivered: translate(
+      'auto.components.TaskPage.groups.noteDelivered',
+      'An agent finished its turn — review and merge are still up to you.'
+    )
+  }
+  const filters = { group: filter, local, archived }
+  const counts = taskListFilterCounts(rows, filters)
+  const visible = taskListVisibleRows(rows, filters)
   const sections = grouped
     ? groups.map((group) => ({
         group,
         rows: visible.filter((row) => row.group === group)
       }))
     : [{ group: null, rows: visible }]
+  const clearFilters = (): void => {
+    setFilter(null)
+    setLocal(false)
+  }
   return (
     <div className="@container flex min-h-0 flex-1 flex-col">
       {banner}
       <div className="flex flex-wrap items-center gap-1.5 py-3">
-        {groups.map((group) => (
-          <Button
-            key={group}
-            variant={filter === group ? 'secondary' : 'outline'}
-            size="xs"
-            aria-pressed={filter === group}
-            onClick={() => setFilter(filter === group ? null : group)}
-          >
-            <AgentStateDot
-              state={group === 'needs-you' ? 'waiting' : group === 'working' ? 'working' : 'done'}
-              size="sm"
-              title={null}
-            />
-            {labels[group]} {active.filter((row) => row.group === group).length}
-          </Button>
-        ))}
-        <Button
-          variant={local ? 'secondary' : 'outline'}
-          size="xs"
-          aria-pressed={local}
-          onClick={() => setLocal(!local)}
-        >
-          <Diamond className="size-3" />
-          {translate('auto.components.TaskPage.groups.local', 'No tracker')}{' '}
-          {active.filter((row) => !row.linked).length}
-        </Button>
-        {rows.some((row) => row.archived) && (
-          <Button
-            variant={archived ? 'secondary' : 'ghost'}
-            size="xs"
-            aria-pressed={archived}
-            onClick={() => setArchived(!archived)}
-          >
-            {translate('auto.components.TaskPage.groups.archived', 'Show archived')}
+        {groups.map((group) => {
+          const pressed = filter === group
+          return (
+            <ToggleButton
+              key={group}
+              pressed={pressed}
+              onClick={() => setFilter(pressed ? null : group)}
+            >
+              {pressed ? (
+                <Check className="size-3" />
+              ) : (
+                <AgentStateDot
+                  state={
+                    group === 'needs-you' ? 'waiting' : group === 'working' ? 'working' : 'done'
+                  }
+                  size="sm"
+                  title={null}
+                />
+              )}
+              {labels[group]} {counts.groups[group]}
+            </ToggleButton>
+          )
+        })}
+        <ToggleButton pressed={local} onClick={() => setLocal(!local)}>
+          {local ? <Check className="size-3" /> : <Diamond className="size-3" />}
+          {translate('auto.components.TaskPage.groups.local', 'No tracker')} {counts.local}
+        </ToggleButton>
+        {(filter !== null || local) && (
+          <Button variant="ghost" size="xs" onClick={clearFilters}>
+            <X className="size-3" />
+            {translate('auto.components.TaskPage.groups.clearFilters', 'Clear filters')}
           </Button>
         )}
+        {(archived || rows.some((row) => row.archived)) && (
+          <ToggleButton pressed={archived} onClick={() => setArchived(!archived)}>
+            {translate('auto.components.TaskPage.groups.archived', 'Show archived')}
+          </ToggleButton>
+        )}
         <div className="ml-auto">
-          <Button
-            variant="outline"
-            size="xs"
+          <button
+            type="button"
             aria-pressed={grouped}
+            className={chipClass(grouped)}
             onClick={() => setGrouped(!grouped)}
           >
             <ListFilter className="size-3" />
             {translate('auto.components.TaskPage.groups.group', 'Group by status')}
-          </Button>
+          </button>
         </div>
       </div>
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto scrollbar-sleek">
         {!visible.length && (
-          <p role="status" className="py-8 text-center text-sm text-muted-foreground">
-            {translate('auto.components.TaskPage.groups.empty', 'No matching tasks')}
-          </p>
+          <div role="status" className="py-8 text-center text-sm text-muted-foreground">
+            <p>{translate('auto.components.TaskPage.groups.empty', 'No matching tasks')}</p>
+            {(filter !== null || local) && (
+              <Button variant="ghost" size="xs" className="mt-2" onClick={clearFilters}>
+                <X className="size-3" />
+                {translate('auto.components.TaskPage.groups.clearFilters', 'Clear filters')}
+              </Button>
+            )}
+          </div>
         )}
         {sections.map(
           ({ group, rows: items }) =>
             items.length > 0 && (
               <section key={group ?? 'flat'} data-task-group={group}>
                 {group && (
-                  <h3 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    {labels[group]} · {items.length}
-                  </h3>
+                  <div className="mb-1.5">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      {labels[group]} · {items.length}
+                    </h3>
+                    <p className="text-[11px] text-muted-foreground/80">{notes[group]}</p>
+                  </div>
                 )}
                 <div className="divide-y divide-border/50 overflow-hidden rounded-lg border border-border/60">
                   {items.map((row) => (
-                    <TaskRow key={row.key} row={row} {...props} />
+                    <TaskRow
+                      key={row.key}
+                      row={row}
+                      now={now}
+                      cost={cost}
+                      badge={badge}
+                      action={action}
+                      openWorkspace={openWorkspace}
+                    />
                   ))}
                 </div>
               </section>
             )
         )}
-      </div>
-    </div>
-  )
-}
-
-function TaskRow({
-  row,
-  cost,
-  badge,
-  action,
-  openWorkspace
-}: Omit<Props, 'rows'> & { row: TaskListRow }): React.JSX.Element {
-  const { tracker, workspaces } = row
-  const primary = workspaces[0]
-  const open = () => openWorkspace(primary)
-  const usd = cost(row)
-  const details = translate('auto.components.TaskPage.groups.details', 'View details')
-  const openLabel = translate('auto.components.TaskPage.groups.open', 'Open workspace')
-  return (
-    <div
-      data-task-row={row.group}
-      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2.5 text-xs text-muted-foreground hover:bg-accent @4xl:grid-cols-[minmax(0,1fr)_24rem_8rem]"
-    >
-      <button
-        type="button"
-        className="flex min-w-0 items-center gap-2 text-left text-[13px] font-medium text-foreground"
-        onClick={tracker?.open ?? open}
-        title={row.title}
-      >
-        <AgentStateDot state={row.dot} size="sm" title={null} />
-        <span className="truncate">{row.title}</span>
-        {!row.linked && <Diamond className="size-3 shrink-0 text-muted-foreground" />}
-        {badge?.(row)}
-      </button>
-      <div className="col-start-1 row-start-2 flex min-w-0 items-center gap-3 tabular-nums @4xl:col-start-2 @4xl:row-start-1">
-        <span className="min-w-0 flex-1 truncate font-mono" title={row.source}>
-          {row.linked
-            ? row.source
-            : translate('auto.components.TaskPage.groups.local', 'No tracker')}
-        </span>
-        <div className="w-12">
-          {workspaces.length > 1 ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  aria-label={translate(
-                    'auto.components.TaskPage.linearWorktreesColumn',
-                    'Workspaces'
-                  )}
-                >
-                  <Folders className="size-3.5" />
-                  {workspaces.length}
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                {workspaces.map((w) => (
-                  <DropdownMenuItem key={w.id} onSelect={() => openWorkspace(w)}>
-                    {w.displayName || w.branch || w.path}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : (
-            <span className="flex items-center gap-1" title={primary?.displayName}>
-              <Folders className="size-3.5" />
-              {workspaces.length}
-            </span>
-          )}
-        </div>
-        <span className="flex w-12 items-center gap-1">
-          <Bot className="size-3.5" />
-          {row.agentCount}
-        </span>
-        <span className="hidden w-12 text-right @lg:block">
-          {row.elapsed === null ? '—' : formatCompactDuration(row.elapsed)}
-        </span>
-        <span className="hidden w-16 text-right @lg:block">
-          {usd === null ? '—' : `$${usd.toFixed(2)}`}
-        </span>
-      </div>
-      <div className="col-start-2 row-start-1 row-span-2 justify-self-end @4xl:col-start-3 @4xl:row-span-1">
-        {action?.(row) ??
-          (primary ? (
-            <Button
-              variant="outline"
-              size="xs"
-              onClick={open}
-              title={
-                workspaces.length > 1
-                  ? translate(
-                      'auto.components.TaskPage.groups.recent',
-                      'Most recently active: {{name}}',
-                      { name: primary.displayName }
-                    )
-                  : primary.displayName
-              }
-            >
-              {openLabel}
-            </Button>
-          ) : (
-            tracker && (
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={tracker.context && !row.archived ? tracker.create : tracker.open}
-              >
-                {tracker.context && !row.archived
-                  ? translate('auto.components.TaskPage.groups.create', 'Create workspace')
-                  : details}
-              </Button>
-            )
-          ))}
       </div>
     </div>
   )

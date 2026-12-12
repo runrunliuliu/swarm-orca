@@ -59,6 +59,8 @@ export type TaskWorkbenchRowActivityKind = 'needs-you' | 'working' | 'delivered'
 /** One agent in a worktree, as the caller already projected it. The four F8
  *  states are the only ones a row badge can render (see the dot union below). */
 export type TaskWorkbenchRowAgent = {
+  /** Stable agent identity (the dashboard card's paneKey) for list keys. */
+  id?: string
   startedAt?: number
   finishedAt?: number | null
   /** The published card dot state, so `done` survives the dashboard's
@@ -70,6 +72,13 @@ export type TaskWorkbenchRowAgent = {
    *  (`agent-status-types.ts:140`). Older hosts set it without a `mainAgent`
    *  verdict, so it is the only interruption evidence there. */
   interrupted?: boolean
+  /** One-line task/prompt text the agent reported (dashboard card `task`). */
+  task?: string
+  /** Human-facing agent label — the tab's conversation name or agent type. */
+  label?: string
+  /** When the agent entered its current state; last-activity evidence for the
+   *  list row's "active" mark, distinct from `startedAt` (turn start). */
+  stateChangedAt?: number
 }
 
 /** A worktree plus the two facts the row lookup needs. `IdentityWorktree`

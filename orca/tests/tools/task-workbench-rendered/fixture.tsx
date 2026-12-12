@@ -8,7 +8,10 @@ import { TaskWorkbenchPanel } from '../../../src/renderer/src/components/task-wo
 import { TaskWorkbenchDeliverConfirm } from '../../../src/renderer/src/components/task-workbench/task-workbench-deliver-confirm'
 import { TaskPageGitHubRows } from '../../../src/renderer/src/components/task-page/github/Rows'
 import { TaskPageFrame } from '../../../src/renderer/src/components/task-page/Frame'
-import { folderWorkspaceToWorktree } from '../../../src/shared/folder-workspace-worktree'
+import {
+  taskListFixtureAgents,
+  taskListFixtureWorkspaces
+} from './task-list-fixture'
 import { GitBranch } from 'lucide-react'
 import { GITHUB_TASK_GRID_CLASS } from '../../../src/renderer/src/components/task-page-source-context'
 import type { TaskPageComposerActionsModel } from '../../../src/renderer/src/components/use-task-page-composer-actions'
@@ -49,8 +52,14 @@ import './fixture.css'
  * inline default, so no locale file is fetched and no network is touched.
  */
 
-const fixtureKey = new URLSearchParams(window.location.search).get('fixture') ?? ''
+const fixtureParams = new URLSearchParams(window.location.search)
+const fixtureKey = fixtureParams.get('fixture') ?? ''
 const fixture = getTaskWorkbenchFixture(fixtureKey)
+// The task-list shots need a light pass too; index.html ships `class="dark"`,
+// so `?theme=light` drops it before first paint of the fixture tree.
+if (fixtureParams.get('theme') === 'light') {
+  document.documentElement.classList.remove('dark')
+}
 
 /**
  * The GitHub task-list row fixture (issue #27): five rows on one page, one per
@@ -321,10 +330,7 @@ function SidebarDraftRowFixture(): React.JSX.Element {
 function TaskListFixture(): React.JSX.Element {
   const model = githubRowsModel()
   const repo = GITHUB_ROWS_REPO
-  const workspaces = [412, 412, 413, 414, 415, null].map((number, index) => ({
-    ...folderWorkspaceToWorktree(makeFolderWorkspace(String(index), 'Investigate slow startup')),
-    id: `workspace-${index}`, repoId: repo.id, linkedIssue: number
-  }))
+  const workspaces = taskListFixtureWorkspaces(repo.id)
   Object.assign(model, {
     taskSource: 'github', githubMode: 'items', repoSelection: new Set([repo.id]),
     taskPickerGroups: [{projectKey: repo.id, repo, sources: [repo]}], taskSourceAvailabilityNoticeByProvider: {},
@@ -334,12 +340,7 @@ function TaskListFixture(): React.JSX.Element {
     taskSourceContextSummary: {label: repo.displayName, title: repo.displayName},
     newIssueTargetRepo: repo,
     linearAttachmentWorkspaces: workspaces,
-    taskAgents: new Map(workspaces.map(({id}, index) => [id,
-      Array.from({length: index === 3 ? 12 : 1}, () => ({
-        dotState: index === 4 ? 'waiting' : index === 1 || index === 2 ? 'done' : 'working',
-        startedAt: 1000, finishedAt: 3601000
-      }))
-    ]))
+    taskAgents: taskListFixtureAgents(workspaces)
   })
   return <main data-testid="task-list-fixture" className="flex h-screen bg-background text-foreground">
     <TaskPageFrame model={model} />

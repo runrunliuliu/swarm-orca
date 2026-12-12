@@ -2168,7 +2168,20 @@
           "details": "查看详情",
           "open": "打开工作区",
           "recent": "最近活跃：{{name}}",
-          "create": "创建工作区"
+          "create": "创建工作区",
+          "noteNeedsYou": "代理被阻塞、正在等待输入或执行失败——需要你处理。",
+          "noteWorking": "代理正在运行任务。",
+          "noteDelivered": "代理已完成本轮——审查和合并仍需你决定。",
+          "clearFilters": "清除筛选",
+          "now": "刚刚",
+          "onBranch": "在分支 {{branch}} 上",
+          "noSummary": "暂无任务摘要",
+          "active": "活跃：{{age}}",
+          "lastActiveTitle": "最近活跃时间：{{time}}",
+          "agents": "代理",
+          "runningTitle": "已运行 {{duration}}",
+          "running": "已运行 {{duration}}",
+          "mainWorkspace": "主工作区"
         },
         "rowActivity": {
           "needsYou": "需要你",
