@@ -77,6 +77,7 @@ GitHub issue 草稿；默认 dry-run，不启动 Swarm、启用定时器或自�
 | 要查什么 | 文档 |
 | --- | --- |
 | 跨 Project 的任务与工作区模型 | [以任务为中心的工作区设计](docs/design/task-workspaces.md)：一个任务按需绑定多个仓库 worktree，跨入口续做复用，逐仓库交付并联合验收；逻辑任务身份、跨入口路由与多仓库绑定仍为设计理念，任务 sparse 契约 M0–M5 最小版已合入（仅本地宿主），写入硬隔离未实现。契约、阶段状态与对账手册见 [sparse 任务工作区目录](docs/design/sparse-task-workspace/README.md) |
+| Auto Evolve 自进化软件 | [产品调研与设计](docs/design/auto-evolve/README.md)（提案）涵盖问题发现、配额与工作量规划、决策中心、自治等级和分阶段验收。当前单次选题与启动契约见 [auto-evolve 技能](skills/auto-evolve/SKILL.md) |
 | Tasks 工作台（任务 → 工作区 → Agent → 用量） | [调研与设计](docs/design/task-workbench/README.md) + [开发计划](docs/design/task-workbench/development-plan.md) + [评审记录](docs/design/task-workbench/discussion-record.md)：把 Tasks 从 provider 列表镜像改成任务视图；含数据链就绪度、三版线框图、用量三态与 `taskRecords` 关系存储草案。**P1（M1，任务详情 `Orca` tab）已实现，范围是 GitHub issue/PR**；P3/P4 未开始。阶段状态只在开发计划 §9 |
 | 新建工作区的起步方式（单 Agent / Swarm Coordinator） | [设计方案](docs/design/new-workspace-swarm-launch/README.md)：在新建工作区表单里加一个起始选择，选 Swarm 时把固定模板 + issue 链接 + `max_workers` 作为初始 prompt 并在就绪后提交；**设计稿，未实现**，不改单 agent 路径、不派生 Worker 终端、不读私有 swarm 配置 |
 | 启动等待的唤醒（发布 → 检出） | [发布等待设计](docs/design/publication-wait.md)：两个严格启动等待从 250 ms 轮询改为 inotify 提前唤醒 + 常挂轮询兜底；事件只缩短不定义等待，无 inotify 时等于改动前。**已实现并过离线门禁**；同主机实测 252 ms → 3.6 ms、探测 9 → 2 次，跨客户端丢事件率未实测，靠日志观测 |
