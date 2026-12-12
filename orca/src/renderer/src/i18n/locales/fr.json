@@ -2253,7 +2253,20 @@
           "details": "Voir les détails",
           "open": "Ouvrir l’espace de travail",
           "recent": "Dernière activité : {{name}}",
-          "create": "Créer un espace de travail"
+          "create": "Créer un espace de travail",
+          "noteNeedsYou": "Des agents sont bloqués, attendent une saisie ou ont échoué — ils ont besoin de vous.",
+          "noteWorking": "Des agents exécutent un tour en ce moment.",
+          "noteDelivered": "Un agent a terminé son tour — la revue et la fusion restent à votre charge.",
+          "clearFilters": "Effacer les filtres",
+          "now": "à l’instant",
+          "onBranch": "Sur la branche {{branch}}",
+          "noSummary": "Pas encore de résumé de tâche",
+          "active": "Actif {{age}}",
+          "lastActiveTitle": "Dernière activité : {{time}}",
+          "agents": "Agents",
+          "runningTitle": "En cours depuis {{duration}}",
+          "running": "En cours {{duration}}",
+          "mainWorkspace": "Espace de travail principal"
         },
         "rowActivity": {
           "needsYou": "Vous concerne",

@@ -52,9 +52,16 @@ export function TaskListView({
   const query = search.trim().toLowerCase()
   const visible = query
     ? rows.filter((row) =>
-        [row.title, row.source, ...row.workspaces.map((w) => w.displayName)].some((field) =>
-          field.toLowerCase().includes(query)
-        )
+        [
+          row.title,
+          row.source,
+          row.projectName,
+          row.branch,
+          row.summary,
+          ...row.workspaces.map((w) => w.displayName)
+        ]
+          .filter((field): field is string => !!field)
+          .some((field) => field.toLowerCase().includes(query))
       )
     : rows
   const ids = visible.flatMap((row) => row.workspaces.map((w) => w.id))
@@ -123,6 +130,7 @@ export function TaskListView({
           )
         }
         rows={visible}
+        now={now}
         openWorkspace={openAttachedWorkspace}
         cost={({ workspaces }) => {
           if (!workspaces.length || workspaces.some((w) => shared.has(w.id))) {

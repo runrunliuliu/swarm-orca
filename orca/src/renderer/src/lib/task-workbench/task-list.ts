@@ -10,6 +10,11 @@ import {
 } from '../linear-issue-workspace-attachment'
 import { providerIdentityAgreesWithTask, worktreeLinksTaskItem } from './task-workbench-identity'
 import { aggregateClaims, type TaskWorkbenchRowAgent } from './task-workbench-row-activity'
+import { taskListSourceFromKey } from './task-list-source-label'
+
+/** One agent bound to a row, tagged with the workspace that owns it so the
+ *  list can expand per-agent state without a second lookup. */
+export type TaskListRowAgent = TaskWorkbenchRowAgent & { workspaceId: string }
 
 export type TaskTracker = {
   context: TaskSourceContext | null
@@ -39,7 +44,29 @@ export type TaskListRow = {
   group: 'needs-you' | 'working' | 'delivered'
   dot: NonNullable<ReturnType<typeof aggregateClaims>>['dotState'] | 'idle'
   agentCount: number
-  elapsed: number | null
+  /** Agents currently running a turn (`dotState === 'working'`), so the row
+   *  can show "6 agents · 2 running" instead of one flat count. */
+  runningCount: number
+  /** Every agent on the row's workspaces, with its owning workspace id. */
+  agents: TaskListRowAgent[]
+  /** Longest current-turn duration among running agents, or null when none
+   *  is running. Not a span across finished turns. */
+  activeMs: number | null
+  /** Most recent activity evidence: a workspace's `lastActivityAt` or an
+   *  agent's finish/state-change/start stamp (a running agent counts as now).
+   *  Null only when the row has no workspaces and no timed agents. */
+  lastActiveAt: number | null
+  /** Repo display name for the primary workspace's project, when the repo is
+   *  known. Folder workspaces have no repo entry and stay null. */
+  projectName: string | null
+  /** Primary workspace branch, kept visible on tracker-less rows. */
+  branch: string | null
+  /** The primary workspace is the repo's main working tree, so a tracker-less
+   *  row can say "Main workspace" instead of echoing `main` as its title. */
+  isMainWorktree: boolean
+  /** One-line fallback for rows without a tracker title: the first reported
+   *  agent task, then the workspace comment. Null when neither exists. */
+  summary: string | null
 }
 
 function trackerKey(item: TaskTracker): string {
@@ -92,32 +119,6 @@ function linkKeys(w: Worktree): Set<string> {
     keys.add(`gitea:pr:${w.linkedGiteaPR}`)
   }
   return keys
-}
-
-const PROVIDER_LABEL: Record<string, string> = {
-  github: 'GitHub',
-  gitlab: 'GitLab',
-  bitbucket: 'Bitbucket',
-  azure: 'Azure DevOps',
-  gitea: 'Gitea'
-}
-
-const NUMBERED_PR_PROVIDERS = new Set(['bitbucket', 'azure', 'gitea'])
-
-/** A source column for a workspace whose tracker is not on this page. The key
- *  is the only identity available, so the label is derived from it rather than
- *  invented. */
-function sourceFromKey(key: string): string {
-  const [provider, kind, number] = key.split(':')
-  if (provider === 'linear') {
-    return `Linear ${kind}`
-  }
-  if (provider === 'jira') {
-    return `Jira ${kind}`
-  }
-  const label = PROVIDER_LABEL[provider] ?? provider
-  const prPrefix = NUMBERED_PR_PROVIDERS.has(provider) ? 'PR ' : ''
-  return `${label} ${prPrefix}${kind === 'mr' ? '!' : '#'}${number}`
 }
 
 function matchesScope(item: TaskTracker, w: Worktree): boolean {
@@ -183,26 +184,56 @@ export function projectTaskList(
       placed.add(workspace.id)
     }
     const archived = matches.length > 0 && !workspaces.length && !!tracker?.closed
-    const cards = workspaces.flatMap((w) => agents.get(w.id) ?? [])
-    const claim = aggregateClaims(cards)
-    const timed = cards.filter((card) => card.startedAt && card.startedAt > 0)
-    const start = Math.min(...timed.map((card) => card.startedAt ?? Infinity))
-    const end = Math.max(
-      ...timed.map((card) => card.finishedAt ?? (card.dotState === 'working' ? now : 0))
+    const rowAgents: TaskListRowAgent[] = workspaces.flatMap((w) =>
+      (agents.get(w.id) ?? []).map((agent) => ({ ...agent, workspaceId: w.id }))
     )
+    const cards = rowAgents
+    const claim = aggregateClaims(cards)
+    const running = rowAgents.filter((agent) => agent.dotState === 'working')
+    const activeMs = running.length
+      ? Math.max(
+          ...running.map((agent) =>
+            agent.startedAt && agent.startedAt > 0 ? Math.max(0, now - agent.startedAt) : 0
+          )
+        )
+      : null
+    const lastActiveAt = Math.max(
+      ...workspaces.map((w) => w.lastActivityAt),
+      ...rowAgents.map((agent) =>
+        agent.dotState === 'working'
+          ? now
+          : (agent.finishedAt ?? agent.stateChangedAt ?? agent.startedAt ?? 0)
+      ),
+      0
+    )
+    const linked = tracker !== null || matches.some((w) => linkKeys(w).size > 0)
+    const primary = workspaces[0]
     rows.push({
       key,
       tracker,
-      linked: tracker !== null || matches.some((w) => linkKeys(w).size > 0),
+      linked,
       source,
       workspaces,
       archived,
-      title:
-        tracker?.title ?? (workspaces[0].displayName || workspaces[0].branch || workspaces[0].path),
+      title: tracker?.title ?? (primary?.displayName || primary?.branch || primary?.path || ''),
       group: claim?.kind ?? (tracker?.closed ? 'delivered' : 'working'),
       dot: claim?.dotState ?? (tracker?.closed ? 'done' : 'idle'),
       agentCount: cards.length,
-      elapsed: end >= start ? end - start : null
+      runningCount: running.length,
+      agents: rowAgents,
+      activeMs: activeMs !== null && activeMs > 0 ? activeMs : null,
+      lastActiveAt: lastActiveAt > 0 ? lastActiveAt : null,
+      projectName: (primary && repos.get(primary.repoId)?.displayName) || null,
+      branch: primary?.branch || null,
+      isMainWorktree: primary?.isMainWorktree ?? false,
+      summary:
+        (tracker
+          ? null
+          : (rowAgents.find((agent) => agent.dotState === 'working' && agent.task?.trim())
+              ?.task ??
+            rowAgents.find((agent) => agent.task?.trim())?.task ??
+            primary?.comment.trim() ??
+            null)) || null
     })
   }
 
@@ -290,7 +321,7 @@ export function projectTaskList(
       append(
         JSON.stringify([external, matches[0].hostId, 'linked', repo]),
         null,
-        sourceFromKey(external),
+        taskListSourceFromKey(external),
         matches
       )
     }
