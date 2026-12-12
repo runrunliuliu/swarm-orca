@@ -4624,6 +4624,7 @@
       },
       "quota-routing": {
         "LiveRoutingPreview": {
+          "accelerate": "P1 Accelerate",
           "breakdownAffinity": "Affinity",
           "breakdownBudget": "Budget",
           "breakdownErrors": "Errors",
@@ -4641,7 +4642,9 @@
           "loading": "Ranking candidates…",
           "noCandidates": "No candidates are configured.",
           "noneEligible": "No candidate is eligible for this task tier.",
+          "normal": "P2 Normal",
           "recommended": "Recommended",
+          "rescue": "P0 Rescue · {{window}} resets in {{time}} · {{left}}% effective quota left · Earliest reset takes priority over score",
           "score": "Score {{value0}}",
           "showCandidates": "All {{value0}} candidates",
           "taskTier": "Task tier",
@@ -4699,6 +4702,9 @@
           "overview": "{{value0}} pools · {{value1}} candidates · {{value2}}/{{value3}} launches in flight",
           "pathCopied": "Copied",
           "reload": "Reload",
+          "reloadFailed": "Could not reload routing config.",
+          "reloaded": "Reloaded",
+          "reloading": "Reloading…",
           "reloadTooltip": "Re-read agent-quota-routing.json and refresh pool status.",
           "title": "Quota Routing"
         }

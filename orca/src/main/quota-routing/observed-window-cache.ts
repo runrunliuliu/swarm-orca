@@ -41,6 +41,7 @@ function parseWindow(raw: unknown): PoolWindowObservation | null {
   const resetsAt =
     typeof raw.resetsAt === 'number' && Number.isFinite(raw.resetsAt) ? raw.resetsAt : null
   return {
+    ...(typeof raw.observedAt === 'number' ? { observedAt: raw.observedAt } : {}),
     usedPercent: Math.min(100, Math.max(0, raw.usedPercent)),
     windowMinutes: raw.windowMinutes,
     resetsAt
@@ -138,12 +139,15 @@ export class ObservedWindowCache {
 
   record(poolId: string, update: ObservedWindowUpdate, now = Date.now()): void {
     const existing = this.getActiveRecord(poolId, now)
-    const nextPrimary =
-      update.primaryWindow !== undefined ? update.primaryWindow : (existing?.primaryWindow ?? null)
-    const nextSecondary =
-      update.secondaryWindow !== undefined
-        ? update.secondaryWindow
-        : (existing?.secondaryWindow ?? null)
+    const merge = (key: keyof ObservedWindowUpdate): PoolWindowObservation | null => {
+      const window = update[key]
+      if (window === undefined) {
+        return existing?.[key] ?? null
+      }
+      return window && { ...window, observedAt: now }
+    }
+    const nextPrimary = merge('primaryWindow')
+    const nextSecondary = merge('secondaryWindow')
     if (!nextPrimary && !nextSecondary) {
       this.entries.delete(poolId)
       this.saveToDisk()
