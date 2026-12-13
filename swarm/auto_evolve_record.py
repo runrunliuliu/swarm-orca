@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Record auto-evolve attempt facts and acceptance evidence; never sends RPC.
+
+The lifecycle ledger is private state beside the launch intents. This tool only
+reads and appends to it: a missing verification refuses ReadyForReview, and an
+accepted review does not claim the change was merged.
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+import auto_evolve_evidence as evidence
+import auto_evolve_lifecycle as lifecycle
+
+
+def _state_root(value):
+    root = Path(value)
+    lifecycle.require(root.is_absolute(), 'absolute_state_dir_required')
+    return root.resolve()
+
+
+def _read_json(path):
+    value = json.loads(Path(path).read_text())
+    lifecycle.require(isinstance(value, dict), 'evidence_object_required')
+    return value
+
+
+def _run(args):
+    if args.command == 'task-key':
+        return {'taskKey': lifecycle.task_key(
+            args.repo, {'host': args.host, 'owner': args.owner, 'repo': args.repo_name},
+            args.issue)}
+    root = _state_root(args.state_dir)
+    ref = {'taskKey': args.task_key, 'attemptId': getattr(args, 'attempt_id', None)}
+    if args.command == 'status':
+        return evidence.status(root, args.task_key)
+    if args.command == 'record-change':
+        return evidence.record_change(root, ref, _read_json(args.evidence), at=args.at)
+    if args.command == 'record-verification':
+        return evidence.record_verification(root, ref, _read_json(args.evidence), at=args.at)
+    if args.command == 'submit-for-review':
+        return evidence.submit_for_review(root, ref, at=args.at)
+    if args.command == 'record-review':
+        return evidence.record_review(root, ref, {
+            'verdict': args.verdict, 'reviewer': args.reviewer,
+            'reviewedHeadSha': args.reviewed_head, 'at': args.at or lifecycle.now_ms(),
+            'notes': args.notes}, at=args.at)
+    if args.command == 'record-merge':
+        return evidence.record_merge(root, ref, {
+            'merged': not args.not_merged, 'commit': args.commit,
+            'at': args.at or lifecycle.now_ms()}, at=args.at)
+    if args.command == 'record-intervention':
+        lifecycle.require(args.none or args.kind, 'intervention_kind_required')
+        if args.none:
+            lifecycle.record_intervention_none(root, ref, at=args.at)
+        else:
+            lifecycle.record_intervention(root, ref, {
+                'at': args.at or lifecycle.now_ms(), 'kind': args.kind,
+                'durationSeconds': args.duration_seconds,
+                'source': 'estimated' if args.estimated else 'recorded'}, at=args.at)
+        return lifecycle.status(root, args.task_key)
+    if args.command == 'fail':
+        return lifecycle.transition(root, ref, 'Failed', reason=args.reason,
+                                    detail=args.detail, at=args.at)
+    if args.command == 'cancel':
+        return lifecycle.transition(
+            root, ref, 'Cancelled', reason=args.reason, detail=args.detail,
+            evidence={'proof': args.proof}, termination=args.termination,
+            allow_auto_retry=args.allow_auto_retry, at=args.at)
+    if args.command == 'takeover':
+        return lifecycle.transition(root, ref, 'ManualTakeover', reason=args.reason,
+                                    detail=args.detail, at=args.at)
+    if args.command == 'release-claim':
+        return lifecycle.release_claim(root, args.task_key, args.reason, at=args.at)
+    raise lifecycle.LifecycleError('unknown_command', args.command)
+
+
+def _parser():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+
+    key = commands.add_parser('task-key', help='derive the ledger task key')
+    key.add_argument('--repo', required=True, help='explicit id:<repoId>')
+    key.add_argument('--issue', required=True, type=int)
+    key.add_argument('--host', required=True)
+    key.add_argument('--owner', required=True)
+    key.add_argument('--repo-name', required=True)
+
+    def record(name, help_text, with_evidence=True):
+        command = commands.add_parser(name, help=help_text)
+        command.add_argument('--state-dir', required=True)
+        command.add_argument('--task-key', required=True)
+        command.add_argument('--attempt-id', required=True)
+        if with_evidence:
+            command.add_argument('--evidence', required=True)
+        command.add_argument('--at', type=int)
+        return command
+
+    status_command = commands.add_parser('status', help='print the task ledger and gates')
+    status_command.add_argument('--state-dir', required=True)
+    status_command.add_argument('--task-key', required=True)
+
+    record('record-change', 'record change evidence and enter Validating')
+    record('record-verification', 'record one verification run')
+    review = record('record-review', 'record a review verdict', with_evidence=False)
+    review.add_argument('--verdict', required=True, choices=('accepted', 'rejected'))
+    review.add_argument('--reviewer', required=True)
+    review.add_argument('--reviewed-head', required=True)
+    review.add_argument('--notes')
+
+    submit = commands.add_parser('submit-for-review', help='gate Validating -> ReadyForReview')
+    submit.add_argument('--state-dir', required=True)
+    submit.add_argument('--task-key', required=True)
+    submit.add_argument('--attempt-id', required=True)
+    submit.add_argument('--at', type=int)
+
+    merge = commands.add_parser('record-merge', help='record merge state after review')
+    merge.add_argument('--state-dir', required=True)
+    merge.add_argument('--task-key', required=True)
+    merge.add_argument('--attempt-id', required=True)
+    state = merge.add_mutually_exclusive_group(required=True)
+    state.add_argument('--commit')
+    state.add_argument('--not-merged', action='store_true')
+    merge.add_argument('--at', type=int)
+
+    intervention = commands.add_parser('record-intervention', help='record human time')
+    intervention.add_argument('--state-dir', required=True)
+    intervention.add_argument('--task-key', required=True)
+    intervention.add_argument('--attempt-id', required=True)
+    intervention.add_argument('--kind', choices=('decision', 'review', 'takeover',
+                                                 'permission', 'rework'))
+    intervention.add_argument('--duration-seconds', type=float)
+    intervention.add_argument('--duration-unknown', action='store_true')
+    intervention.add_argument('--estimated', action='store_true')
+    intervention.add_argument('--none', action='store_true', help='explicit zero interventions')
+    intervention.add_argument('--at', type=int)
+
+    fail = commands.add_parser('fail', help='end the attempt as Failed')
+    fail.add_argument('--state-dir', required=True)
+    fail.add_argument('--task-key', required=True)
+    fail.add_argument('--attempt-id', required=True)
+    fail.add_argument('--reason', required=True)
+    fail.add_argument('--detail')
+    fail.add_argument('--at', type=int)
+
+    cancel = commands.add_parser('cancel', help='cancel after proving termination')
+    cancel.add_argument('--state-dir', required=True)
+    cancel.add_argument('--task-key', required=True)
+    cancel.add_argument('--attempt-id', required=True)
+    cancel.add_argument('--reason', required=True)
+    cancel.add_argument('--detail')
+    cancel.add_argument('--termination', required=True, choices=('exited', 'never_started'))
+    cancel.add_argument('--proof', required=True)
+    cancel.add_argument('--allow-auto-retry', action='store_true')
+    cancel.add_argument('--at', type=int)
+
+    takeover = commands.add_parser('takeover', help='hand the attempt to a human')
+    takeover.add_argument('--state-dir', required=True)
+    takeover.add_argument('--task-key', required=True)
+    takeover.add_argument('--attempt-id', required=True)
+    takeover.add_argument('--reason', required=True)
+    takeover.add_argument('--detail')
+    takeover.add_argument('--at', type=int)
+
+    release = commands.add_parser('release-claim', help='release an issue claim explicitly')
+    release.add_argument('--state-dir', required=True)
+    release.add_argument('--task-key', required=True)
+    release.add_argument('--reason', required=True)
+    release.add_argument('--at', type=int)
+    return parser
+
+
+def main(argv=None):
+    args = _parser().parse_args(argv)
+    try:
+        if getattr(args, 'duration_unknown', False):
+            args.duration_seconds = None
+        result = _run(args)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    except (lifecycle.LifecycleError, OSError, ValueError, TypeError, KeyError) as error:
+        code = getattr(error, 'code', None) or type(error).__name__
+        message = str(error) if isinstance(error, (lifecycle.LifecycleError, OSError)) \
+            else type(error).__name__
+        output = {'ok': False, 'error': {'code': code, 'message': message}}
+        if getattr(error, 'detail', None) is not None:
+            output['error']['detail'] = error.detail
+        print(json.dumps(output, ensure_ascii=False), file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -150,6 +150,7 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     "swarm/skills/worktree-delivery/": ("core.test_search_discipline_docs",
                                         "core.test_delivery_archive_docs"),
     "swarm/skills/incident-triage/": ("core.test_incident_triage_skill", "core.test_search_discipline_docs"),
+    "swarm/skills/orca-local-redeploy/": ("core.test_search_discipline_docs",),
     "swarm/skills/auto-evolve/": ("core.test_auto_evolve", "core.test_launch_delivery",
                                 "core.test_search_discipline_docs"),
     "swarm/tests/fixtures/launch-command/": ("core.test_launch_delivery",),

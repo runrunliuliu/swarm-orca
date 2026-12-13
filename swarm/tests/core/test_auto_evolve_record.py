@@ -1,0 +1,103 @@
+"""The record CLI: exit codes and the gate it refuses to bypass."""
+
+import contextlib
+import io
+import json
+import unittest
+
+import auto_evolve_record as record
+from auto_evolve_fixture import LifecycleCase, change, verification
+
+
+class RecordCliTests(LifecycleCase):
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = record.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def common(self, command, ref, **extra):
+        values = {'state-dir': str(self.root), 'task-key': ref['taskKey'],
+                  'attempt-id': ref['attemptId']}
+        values.update({key.replace('_', '-'): value for key, value in extra.items()
+                       if value is not None})
+        argv = [command]
+        for key, value in values.items():
+            if isinstance(value, bool):
+                if value:
+                    argv.append('--' + key)
+            else:
+                argv.extend(['--' + key, str(value)])
+        return argv
+
+    def evidence_file(self, name, value):
+        path = self.root / name
+        path.write_text(json.dumps(value))
+        return str(path)
+
+    def test_happy_path_and_merge_is_separate(self):
+        ref = self.running()
+        code, _, err = self.run_cli(*self.common(
+            'record-change', ref, evidence=self.evidence_file('change.json', change())))
+        self.assertEqual(code, 0, err)
+        code, _, err = self.run_cli(*self.common(
+            'record-verification', ref,
+            evidence=self.evidence_file('verification.json', verification())))
+        self.assertEqual(code, 0, err)
+        code, out, err = self.run_cli(*self.common('submit-for-review', ref))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['attempts'][0]['state'], 'ReadyForReview')
+        code, _, err = self.run_cli(*self.common(
+            'record-review', ref, verdict='accepted', reviewer='reviewer',
+            reviewed_head='c' * 40))
+        self.assertEqual(code, 0, err)
+        code, out, err = self.run_cli(*self.common('record-merge', ref, not_merged=True))
+        self.assertEqual(code, 0, err)
+        attempt = json.loads(out)['attempts'][0]
+        self.assertEqual(attempt['state'], 'Accepted')
+        self.assertEqual(attempt['completion']['review'], 'accepted')
+        self.assertIs(attempt['completion']['merged'], False)
+
+    def test_missing_verification_exits_nonzero_and_keeps_state(self):
+        ref = self.running()
+        self.assertEqual(self.run_cli(*self.common(
+            'record-change', ref, evidence=self.evidence_file('change.json', change())))[0], 0)
+        code, _, err = self.run_cli(*self.common('submit-for-review', ref))
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(err)['error']['code'], 'verification_missing')
+        code, out, _ = self.run_cli('status', '--state-dir', str(self.root),
+                                    '--task-key', ref['taskKey'])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)['attempts'][0]['state'], 'Validating')
+
+    def test_unknown_attempt_is_refused(self):
+        ref = self.running()
+        code, _, err = self.run_cli(*self.common(
+            'record-change', ref, attempt_id='missing-attempt',
+            evidence=self.evidence_file('change.json', change())))
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(err)['error']['code'], 'attempt_not_found')
+
+    def test_release_claim_reports_the_receipt(self):
+        ref = self.reserve()
+        code, out, err = self.run_cli('release-claim', '--state-dir', str(self.root),
+                                      '--task-key', ref['taskKey'], '--reason', 'manual')
+        self.assertEqual(code, 0, err)
+        self.assertIs(json.loads(out)['released'], True)
+
+    def test_task_key_matches_the_ledger_key(self):
+        ref = self.running()
+        code, out, _ = self.run_cli(
+            'task-key', '--repo', 'id:repo-test', '--issue', '123',
+            '--host', 'github.com', '--owner', 'example', '--repo-name', 'project')
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)['taskKey'], ref['taskKey'])
+
+    def test_unknown_command_is_a_refusal_not_a_crash(self):
+        code, _, err = self.run_cli('status', '--state-dir', 'relative', '--task-key', 'x')
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(err)['error']['code'], 'absolute_state_dir_required')
+
+
+if __name__ == '__main__':
+    unittest.main()

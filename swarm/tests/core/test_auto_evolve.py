@@ -27,6 +27,8 @@ finally:
     sys.path.remove(str(SCRIPTS))
 from rpc_transport import RpcError, call
 
+import auto_evolve_lifecycle as lifecycle
+
 
 def request():
     return {
@@ -54,9 +56,25 @@ def args(root, execute=False):
 def receipt(agent='pi', handle='term-agent-1'):
     """A create result that proves the requested agent owns the first terminal."""
     return {'ok': True, 'result': {
-        'worktree': {'id': 'repo-test::/workspace/issue-123-example', 'createdWithAgent': agent},
+        'worktree': {'id': 'repo-test::/workspace/issue-123-example',
+                     'path': '/workspace/issue-123-example',
+                     'branch': 'issue-123-example', 'head': 'a' * 40,
+                     'createdWithAgent': agent},
         'startupTerminal': {'spawned': True, 'handle': handle},
         'agentTerminalHandle': handle}}
+
+
+def recommendation_decision():
+    row = dict(candidateId='a', eligible=True, agent='pi', profile='default',
+               modelId='model', poolId='pool')
+    return {'ok': True, 'result': {
+        'mode': 'auto', 'selectedCandidateId': 'a', 'rankedCandidates': [row],
+        'poolSnapshots': {'pool': {
+            'poolId': 'pool', 'observedAt': 1000, 'source': 'live_quota',
+            'isStale': False, 'activeInFlight': 0,
+            'primaryWindow': {'usedPercent': 50, 'windowMinutes': 300,
+                              'resetsAt': 1_000_000, 'observedAt': 1000},
+            'secondaryWindow': None}}}}
 
 
 class AutoEvolvePolicyTests(unittest.TestCase):
@@ -187,9 +205,135 @@ class AutoEvolvePolicyTests(unittest.TestCase):
             self.assertTrue(path.with_suffix('.response.json').exists())
             params['clientMutationId'] = 'new-key-does-not-bypass'
             a.runtime_id = 'restarted-runtime'
-            with self.assertRaises(FileExistsError):
-                rpc.invoke(a, params, send)
+            second = rpc.invoke(a, params, send)
+            self.assertEqual(second['mode'], 'preview')
+            self.assertEqual(second['reason'], 'active_claim_held')
+            self.assertEqual(second['detail']['code'], 'claim_held')
             send.assert_called_once()
+
+    def test_task_key_matches_the_intent_key(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = args(Path(folder)), request()
+            identity = params['linkedTaskSourceContext']['providerIdentity']
+            self.assertEqual(
+                lifecycle.task_key(params['repo'], identity, params['linkedIssue']),
+                rpc.intent_path(a.state_dir, a.runtime_id, params).stem)
+
+    def test_ledger_unavailable_prevents_send(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a = args(Path(folder), True)
+            send = Mock()
+            with patch.object(rpc, 'lifecycle_module',
+                              side_effect=RpcError('ledger_unavailable: fixture')):
+                with self.assertRaisesRegex(RpcError, 'ledger_unavailable'):
+                    rpc.invoke(a, request(), send)
+            send.assert_not_called()
+            self.assertFalse(rpc.intent_path(a.state_dir, a.runtime_id, request()).exists())
+
+    def test_ledger_unavailable_stops_the_refill_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a = args(Path(folder), True)
+            a.auto_refill = True
+            send = Mock()
+            with patch.object(rpc, 'lifecycle_module',
+                              side_effect=RpcError('ledger_unavailable: fixture')):
+                with self.assertRaisesRegex(RpcError, 'ledger_unavailable'):
+                    rpc.invoke(a, request(), send)
+            send.assert_not_called()
+
+    def test_agent_not_started_is_recorded_as_unconfirmed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = args(Path(folder), True), request()
+            with self.assertRaises(rpc.AgentNotStarted):
+                rpc.invoke(a, params, Mock(return_value=receipt(agent='codex')))
+            ref = lifecycle.attempt_ref(params)
+            attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+            self.assertEqual(attempt['state'], 'Unconfirmed')
+            self.assertEqual(attempt['failure']['code'], 'agent_not_started')
+            self.assertEqual(attempt['occupancy']['issueClaim'], 'held')
+            self.assertEqual(attempt['worktree']['worktreeId'],
+                             'repo-test::/workspace/issue-123-example')
+            self.assertEqual(attempt['worktree']['terminalHandle'], 'term-agent-1')
+
+    def test_worktree_record_failure_keeps_the_agent_verdict(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = args(Path(folder), True), request()
+            with patch.object(lifecycle, 'record_worktree', side_effect=OSError('fixture')):
+                with self.assertRaises(rpc.AgentNotStarted):
+                    rpc.invoke(a, params, Mock(return_value=receipt(agent='codex')))
+            ref = lifecycle.attempt_ref(params)
+            attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+            self.assertEqual(attempt['state'], 'Unconfirmed')
+            self.assertEqual(attempt['failure']['code'], 'agent_not_started')
+
+    def test_delivery_and_identity_advance_the_attempt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = args(Path(folder), True), request()
+            a.auto_refill, a.status_timeout = True, 1
+            send = Mock(side_effect=[recommendation_decision(), receipt()])
+            result = rpc.invoke(a, params, send)
+            self.assertEqual(result['lifecycle']['state'], 'Starting')
+            ref = lifecycle.attempt_ref(params)
+            opening = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+            self.assertEqual(opening['state'], 'Starting')
+            self.assertEqual(opening['quota']['opening']['poolId'], 'pool')
+            self.assertEqual(opening['quota']['opening']['windows'][0]['windowMinutes'], 300)
+            self.assertEqual(opening['worktree']['worktreeId'],
+                             'repo-test::/workspace/issue-123-example')
+            self.assertEqual(opening['worktree']['path'], '/workspace/issue-123-example')
+            self.assertEqual(opening['worktree']['branch'], 'issue-123-example')
+            self.assertEqual(opening['worktree']['head'], 'a' * 40)
+            self.assertEqual(opening['worktree']['terminalHandle'], 'term-agent-1')
+            self.assertIsNone(rpc.record_delivery(a, params, {
+                'verdict': 'development_started', 'evidence': {'reason': 'turn-observed'}}))
+            outcome = {'ok': True, 'result': {'status': 'verified', 'poolId': 'pool'}}
+            rpc.verify_refill(a, params, result, Mock(return_value=outcome))
+            attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+            self.assertEqual(attempt['state'], 'Running')
+            self.assertEqual(attempt['identity']['status'], 'verified')
+            self.assertEqual(attempt['recommendation']['poolId'], 'pool')
+
+    def test_verified_identity_with_another_pool_is_unconfirmed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = args(Path(folder), True), request()
+            a.auto_refill, a.status_timeout = True, 1
+            result = rpc.invoke(a, params, Mock(side_effect=[
+                recommendation_decision(), receipt()]))
+            outcome = {'ok': True, 'result': {'status': 'verified', 'poolId': 'other'}}
+            with self.assertRaisesRegex(RpcError, 'identity_not_verified'):
+                rpc.verify_refill(a, params, result, Mock(return_value=outcome))
+            ref = lifecycle.attempt_ref(params)
+            attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+            self.assertEqual(attempt['state'], 'Unconfirmed')
+            self.assertEqual(attempt['failure']['code'], 'identity_mismatch')
+            self.assertIn('pool', attempt['failure']['detail'])
+
+    def test_launch_unconfirmed_is_recorded_before_the_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = args(Path(folder), True), request()
+            rpc.invoke(a, params, Mock(return_value=receipt()))
+            self.assertIsNone(rpc.mark_unconfirmed(a, params, 'launch_unconfirmed',
+                                                   'no-turn-observed'))
+            ref = lifecycle.attempt_ref(params)
+            attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+            self.assertEqual(attempt['state'], 'Unconfirmed')
+            self.assertEqual(attempt['failure']['code'], 'launch_unconfirmed')
+
+    def test_identity_mismatch_is_recorded_before_verify_refill_raises(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = args(Path(folder), True), request()
+            a.auto_refill, a.status_timeout = True, 1
+            result = rpc.invoke(a, params, Mock(side_effect=[
+                recommendation_decision(), receipt()]))
+            outcome = {'ok': True, 'result': {'status': 'mismatch', 'expectedPoolId': 'pool',
+                                              'observedPoolId': 'other'}}
+            with self.assertRaisesRegex(RpcError, 'identity_not_verified'):
+                rpc.verify_refill(a, params, result, Mock(return_value=outcome))
+            ref = lifecycle.attempt_ref(params)
+            attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+            self.assertEqual(attempt['state'], 'Unconfirmed')
+            self.assertEqual(attempt['failure']['code'], 'identity_mismatch')
+            self.assertEqual(attempt['occupancy']['issueClaim'], 'held')
 
     def test_unwritable_intent_stops_before_network(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -284,6 +428,11 @@ class AutoEvolvePolicyTests(unittest.TestCase):
             path = rpc.intent_path(a.state_dir, a.runtime_id, params)
             self.assertTrue(path.exists())
             self.assertFalse(path.with_suffix('.response.json').exists())
+            ref = lifecycle.attempt_ref(params)
+            attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+            self.assertEqual(attempt['state'], 'Unconfirmed')
+            self.assertEqual(attempt['failure']['code'], 'launch_outcome_unknown')
+            self.assertEqual(attempt['occupancy']['issueClaim'], 'held')
             with self.assertRaises(FileExistsError):
                 rpc.invoke(a, params, send)
             send.assert_called_once()
@@ -296,6 +445,11 @@ class AutoEvolvePolicyTests(unittest.TestCase):
             self.assertEqual(rpc.invoke(a, params, send), failure)
             path = rpc.intent_path(a.state_dir, a.runtime_id, params)
             self.assertEqual(json.loads(path.with_suffix('.response.json').read_text()), failure)
+            ref = lifecycle.attempt_ref(params)
+            attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+            self.assertEqual(attempt['state'], 'Unconfirmed')
+            self.assertEqual(attempt['failure']['code'], 'workspace_create_failed')
+            self.assertIsNone(attempt['worktree'])
             send.assert_called_once()
 
     def test_concurrent_intent_has_one_winner(self):
@@ -537,6 +691,32 @@ class AutoEvolveAgentReceiptTests(unittest.TestCase):
             output = json.loads(stream.getvalue())
             self.assertEqual(output['error']['code'], 'agent_not_started')
             self.assertIs(output['ok'], False)
+
+    def test_cli_records_launch_unconfirmed_before_reporting(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            params = root / 'params.json'
+            params.write_text(json.dumps(request()))
+            argv = ['rpc.py', '--metadata', '/fixture', '--runtime-id', 'runtime-test',
+                    '--method', 'worktree.create', '--params-file', str(params),
+                    '--execute', '--state-dir', str(root / 'intents')]
+            original = rpc.invoke
+            send = Mock(return_value=receipt())
+            stream = io.StringIO()
+            failure = rpc.LaunchUnconfirmed('launch_unconfirmed: fixture',
+                                            details={'reason': 'no-turn-observed'})
+            with patch.object(sys, 'argv', argv), \
+                    patch.object(rpc, 'invoke',
+                                 side_effect=lambda a, p: original(a, p, send)), \
+                    patch.object(rpc, 'confirm_delivery', side_effect=failure), \
+                    patch.object(sys, 'stderr', stream):
+                self.assertEqual(rpc.main(), 1)
+            self.assertEqual(json.loads(stream.getvalue())['error']['code'],
+                             'launch_unconfirmed')
+            ref = lifecycle.attempt_ref(request())
+            attempt = lifecycle.read_attempts(root / 'intents', ref['taskKey'])[0]
+            self.assertEqual(attempt['state'], 'Unconfirmed')
+            self.assertEqual(attempt['failure']['code'], 'launch_unconfirmed')
 
 
 class AutoEvolveTransportTests(unittest.TestCase):

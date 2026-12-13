@@ -1,0 +1,326 @@
+"""Lifecycle ledger: state edges, one claim, occupancy settlement and snapshots."""
+
+import json
+import unittest
+from pathlib import Path
+
+import auto_evolve_lifecycle as lifecycle
+from auto_evolve_fixture import LifecycleCase, snapshot, window
+
+
+class StateMachineTests(LifecycleCase):
+    """The design graph is the contract; an unlisted edge is a refusal."""
+
+    def test_edges_match_the_design_graph_exactly(self):
+        expected = {
+            'Candidate': {'Eligible'},
+            'Eligible': {'Reserved'},
+            'Reserved': {'Starting'},
+            'Starting': {'Running', 'Unconfirmed'},
+            'Running': {'Unconfirmed', 'NeedsDecision', 'Validating', 'Failed',
+                        'ManualTakeover', 'Cancelled'},
+            'Unconfirmed': {'Reconciling', 'ManualTakeover'},
+            'Reconciling': {'Running', 'Validating', 'Blocked', 'ManualTakeover', 'Cancelled'},
+            'Blocked': {'Reconciling', 'ManualTakeover', 'Cancelled'},
+            'NeedsDecision': {'Running', 'Blocked', 'ManualTakeover', 'Cancelled'},
+            'Validating': {'ReadyForReview', 'Failed'},
+            'ReadyForReview': {'Accepted', 'Rejected'},
+            'ManualTakeover': set(), 'Cancelled': set(), 'Failed': set(),
+            'Accepted': set(), 'Rejected': set(),
+        }
+        self.assertEqual({state: set(edges) for state, edges in lifecycle.EDGES.items()},
+                         expected)
+        self.assertEqual(set(lifecycle.EDGES), set(lifecycle.STATES))
+        self.assertEqual(set(lifecycle.TERMINAL_STATES),
+                         {'ManualTakeover', 'Cancelled', 'Failed', 'Accepted', 'Rejected'})
+
+    def test_unconfirmed_cannot_cancel_without_reconciliation(self):
+        ref = self.reserve()
+        lifecycle.starting(self.root, ref)
+        self.unconfirmed(ref)
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'transition_not_allowed'):
+            lifecycle.transition(self.root, ref, 'Cancelled', reason='never_started',
+                                 termination='never_started', evidence={'proof': 'x'})
+        lifecycle.transition(self.root, ref, 'Reconciling', reason='reconcile_started')
+        self.assertEqual(lifecycle.transition(self.root, ref, 'Cancelled',
+                                              reason='never_started',
+                                              termination='never_started',
+                                              evidence={'proof': 'x'})['state'], 'Cancelled')
+
+    def test_cancel_needs_a_termination_proof(self):
+        ref = self.running()
+        for termination, proof in ((None, 'ps'), ('exited', ''), ('unknown', 'ps')):
+            with self.subTest(termination=termination, proof=proof), \
+                    self.assertRaises(lifecycle.LifecycleError):
+                lifecycle.transition(self.root, ref, 'Cancelled', reason='stop',
+                                     termination=termination, evidence={'proof': proof})
+
+    def test_terminal_state_absorbs_no_further_transition(self):
+        ref = self.running()
+        lifecycle.transition(self.root, ref, 'Failed', reason='development_failed')
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'transition_not_allowed'):
+            lifecycle.transition(self.root, ref, 'Running', reason='resume')
+
+
+class ClaimAndOccupancyTests(LifecycleCase):
+    def test_claim_is_exclusive_and_survives_a_restart(self):
+        first = self.reserve('attempt-1')
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'claim_held'):
+            self.reserve('attempt-2')
+        holder = json.loads((self.root / 'ledger' / 'tasks' / first['taskKey']
+                             / 'claim.json').read_text())
+        self.assertEqual(holder['attemptId'], 'attempt-1')
+        self.assertEqual(self.attempt(first)['state'], 'Reserved')
+
+    def test_retry_needs_explicit_permission_not_just_a_free_claim(self):
+        first = self.running('attempt-1')
+        self.unconfirmed(first)
+        self.cancelled(first, allow_auto_retry=False)
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'retry_not_allowed'):
+            self.reserve('attempt-2')
+        lifecycle.release_claim(self.root, first['taskKey'], 'abandon')
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'retry_not_allowed'):
+            self.reserve('attempt-3')
+
+    def test_explicit_retry_permission_allows_one_new_attempt(self):
+        first = self.running('attempt-1')
+        self.unconfirmed(first)
+        self.cancelled(first, allow_auto_retry=True)
+        second = self.reserve('attempt-2')
+        self.assertEqual(self.attempt(second)['state'], 'Reserved')
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'claim_held'):
+            self.reserve('attempt-3')
+
+    def test_manual_takeover_blocks_auto_reclaim(self):
+        ref = self.running()
+        lifecycle.transition(self.root, ref, 'ManualTakeover', reason='human_takeover')
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'manual_hold'):
+            self.reserve('attempt-2')
+
+    def test_occupancy_table(self):
+        held = {'issueClaim': 'held', 'executionSlot': 'held', 'reservation': 'held',
+                'allowAutoRetry': None}
+        for state in ('Reserved', 'Starting', 'Running', 'Unconfirmed', 'Reconciling',
+                      'Blocked', 'NeedsDecision', 'Validating'):
+            with self.subTest(state=state):
+                self.assertEqual(lifecycle.occupancy_for(state), held)
+        for state in ('Candidate', 'Eligible'):
+            with self.subTest(state=state):
+                self.assertEqual(lifecycle.occupancy_for(state)['issueClaim'], 'none')
+        for state in ('ReadyForReview', 'Accepted'):
+            with self.subTest(state=state):
+                self.assertEqual(lifecycle.occupancy_for(state), {
+                    'issueClaim': 'held', 'executionSlot': 'released',
+                    'reservation': 'settled', 'allowAutoRetry': None})
+        self.assertEqual(lifecycle.occupancy_for('ManualTakeover'), {
+            'issueClaim': 'manual', 'executionSlot': 'released',
+            'reservation': 'released', 'allowAutoRetry': None})
+        for state in ('Cancelled', 'Failed', 'Rejected'):
+            with self.subTest(state=state):
+                self.assertEqual(lifecycle.occupancy_for(state), {
+                    'issueClaim': 'released', 'executionSlot': 'released',
+                    'reservation': 'released', 'allowAutoRetry': False})
+
+    def test_duplicate_terminal_transition_is_idempotent(self):
+        ref = self.running()
+        lifecycle.transition(self.root, ref, 'Failed', reason='development_failed')
+        duplicate = lifecycle.transition(self.root, ref, 'Failed', reason='development_failed')
+        self.assertIs(duplicate['duplicate'], True)
+        with self.assertRaisesRegex(lifecycle.LifecycleError,
+                                    'duplicate_transition_conflict'):
+            lifecycle.transition(self.root, ref, 'Failed', reason='another_reason')
+
+    def test_claim_release_is_a_receipt_not_a_counter(self):
+        ref = self.running()
+        lifecycle.transition(self.root, ref, 'Failed', reason='development_failed')
+        task_dir = self.root / 'ledger' / 'tasks' / ref['taskKey']
+        self.assertFalse((task_dir / 'claim.json').exists())
+        receipt = task_dir / 'releases' / 'attempt-1.json'
+        self.assertTrue(receipt.exists())
+        before = receipt.read_bytes()
+        self.assertEqual(lifecycle.release_claim(self.root, ref['taskKey'], 'again'),
+                         {'released': False, 'reason': 'claim_absent'})
+        self.assertEqual(receipt.read_bytes(), before)
+
+    def test_release_claim_returns_the_release_result(self):
+        ref = self.reserve()
+        result = lifecycle.release_claim(self.root, ref['taskKey'], 'manual')
+        self.assertIs(result['released'], True)
+        self.assertTrue(Path(result['receipt']).is_file())
+        self.assertFalse((self.root / 'ledger' / 'tasks' / ref['taskKey']
+                          / 'claim.json').exists())
+
+
+class SnapshotTests(LifecycleCase):
+    def test_window_reset_invalidates_the_delta_and_task_cost(self):
+        opening = snapshot(window(used=50, minutes=300, resets=1_000_000))
+        ref = self.reserve(quota=opening)
+        lifecycle.starting(self.root, ref)
+        lifecycle.record_delivery(self.root, ref, {'verdict': 'development_started'})
+        lifecycle.record_identity(self.root, ref, {
+            'ok': True, 'result': {'status': 'verified', 'poolId': 'pool'}})
+        lifecycle.record_snapshot(self.root, ref, 'closing', snapshot(
+            window(used=20, minutes=300, resets=1_000_000 + 300 * 60_000,
+                   observed=1_000_000 + 1)))
+        quota = self.attempt(ref)['quota']
+        self.assertEqual(quota['comparison']['status'], 'reset')
+        self.assertIsNone(quota['comparison']['windows'][0]['change'])
+        self.assertIsNone(quota['comparison']['taskCost']['value'])
+        self.assertEqual(quota['comparison']['taskCost']['reason'],
+                         'window_delta_not_attributable')
+
+    def test_same_window_delta_is_a_window_change_only(self):
+        opening = snapshot(window(used=50, minutes=300, resets=1_000_000, observed=1000))
+        closing = snapshot(window(used=55, minutes=300, resets=1_000_000, observed=2000))
+        comparison = lifecycle.compare_windows(lifecycle.normalize_snapshot(opening),
+                                               lifecycle.normalize_snapshot(closing))
+        self.assertEqual(comparison['status'], 'same')
+        self.assertEqual(comparison['windows'][0]['change']['deltaPercent'], 5)
+        self.assertEqual(comparison['windows'][0]['change']['interpretation'],
+                         'window_change_only')
+        self.assertIsNone(comparison['taskCost']['value'])
+
+    def test_missing_window_and_freshness_stay_unknown(self):
+        normalized = lifecycle.normalize_snapshot({'poolId': 'pool'})
+        self.assertTrue(normalized['windowsMissing'])
+        self.assertEqual(normalized['windows'], [])
+        for field in ('observedAt', 'isStale', 'localBudgetUsedPercent', 'activeInFlight'):
+            self.assertIsNone(normalized[field], field)
+        comparison = lifecycle.compare_windows(normalized, None)
+        self.assertEqual(comparison['status'], 'unknown')
+        self.assertIsNone(comparison['taskCost']['value'])
+
+    def test_opening_snapshot_keeps_window_bounds_and_freshness(self):
+        ref = self.reserve(quota=snapshot(window(used=50, minutes=300, resets=1_000_000,
+                                                 observed=1000)))
+        opening = self.attempt(ref)['quota']['opening']
+        self.assertEqual(opening['windows'][0]['startAt'], 1_000_000 - 300 * 60_000)
+        self.assertEqual(opening['windows'][0]['endAt'], 1_000_000)
+        self.assertIs(opening['isStale'], False)
+
+    def test_boolean_values_are_not_numbers(self):
+        normalized = lifecycle.normalize_snapshot(snapshot(
+            window(used=True, minutes=True, resets=True)))
+        window_row = normalized['windows'][0]
+        self.assertIsNone(window_row['startAt'])
+        self.assertIsNone(window_row['endAt'])
+        self.assertIsNone(window_row['usedPercent'])
+        self.assertIsNone(window_row['windowMinutes'])
+        self.assertIsNone(window_row['resetsAt'])
+        comparison = lifecycle.compare_windows(
+            lifecycle.normalize_snapshot(snapshot(window(used=True, minutes=300, resets=1000))),
+            lifecycle.normalize_snapshot(snapshot(window(used=True, minutes=300, resets=1000))))
+        self.assertIsNone(comparison['windows'][0]['change'])
+        ref = self.reserve()
+        lifecycle.record_intervention(self.root, ref, {
+            'at': 1, 'kind': 'review', 'durationSeconds': True, 'source': 'recorded'})
+        human = self.attempt(ref)['humanInterventions']
+        self.assertIsNone(human['durationSeconds'])
+        self.assertEqual(human['unknownEntries'], 1)
+        self.assertIs(human['complete'], False)
+
+
+class LedgerDurabilityTests(LifecycleCase):
+    def test_event_files_are_private_and_chain_linked(self):
+        ref = self.reserve()
+        task_dir = self.root / 'ledger' / 'tasks' / ref['taskKey']
+        files = sorted((task_dir / 'events').glob('*.json'))
+        self.assertGreaterEqual(len(files), 3)
+        previous = None
+        for index, path in enumerate(files, 1):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            event = json.loads(path.read_text())
+            self.assertEqual(event['seq'], index)
+            self.assertEqual(event['prev'], previous)
+            previous = lifecycle.digest(path.read_bytes())
+        self.assertEqual((task_dir / 'events').stat().st_mode & 0o777, 0o700)
+
+    def test_corrupt_or_missing_event_fails_closed(self):
+        ref = self.reserve()
+        task_dir = self.root / 'ledger' / 'tasks' / ref['taskKey']
+        files = sorted((task_dir / 'events').glob('*.json'))
+        files[1].write_bytes(b'not-json\n')
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'ledger_corrupt'):
+            lifecycle.read_attempts(self.root, ref['taskKey'])
+        files[1].unlink()
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'ledger_gap'):
+            lifecycle.read_attempts(self.root, ref['taskKey'])
+
+    def test_broken_chain_fails_closed(self):
+        ref = self.reserve()
+        task_dir = self.root / 'ledger' / 'tasks' / ref['taskKey']
+        files = sorted((task_dir / 'events').glob('*.json'))
+        event = json.loads(files[1].read_text())
+        event['prev'] = '0' * 64
+        files[1].write_text(json.dumps(event))
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'ledger_chain'):
+            lifecycle.read_attempts(self.root, ref['taskKey'])
+
+
+class ReplayScenarioTests(LifecycleCase):
+    def test_normal_handoff(self):
+        ref = self.running()
+        self.assertEqual(self.attempt(ref)['state'], 'Running')
+        self.assertEqual(self.attempt(ref)['occupancy']['issueClaim'], 'held')
+        self.assertEqual(self.attempt(ref)['identity']['status'], 'verified')
+        self.assertEqual(self.attempt(ref)['recommendation']['poolId'], 'pool')
+
+    def test_identity_mismatch_keeps_the_claim(self):
+        ref = self.reserve()
+        lifecycle.starting(self.root, ref)
+        lifecycle.record_delivery(self.root, ref, {'verdict': 'development_started'})
+        self.unconfirmed(ref)
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['state'], 'Unconfirmed')
+        self.assertEqual(attempt['failure']['code'], 'identity_mismatch')
+        self.assertEqual(attempt['occupancy'], {
+            'issueClaim': 'held', 'executionSlot': 'held', 'reservation': 'held',
+            'allowAutoRetry': None})
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'claim_held'):
+            self.reserve('attempt-2')
+
+    def test_verified_identity_with_another_pool_is_unconfirmed(self):
+        ref = self.reserve()
+        lifecycle.starting(self.root, ref)
+        lifecycle.record_delivery(self.root, ref, {'verdict': 'development_started'})
+        lifecycle.record_identity(self.root, ref, {
+            'ok': True, 'result': {'status': 'verified', 'poolId': 'other'}})
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['state'], 'Unconfirmed')
+        self.assertEqual(attempt['failure']['code'], 'identity_mismatch')
+        self.assertIn('pool', attempt['failure']['detail'])
+
+    def test_launch_unconfirmed_is_recorded_before_the_caller_reports(self):
+        ref = self.reserve()
+        lifecycle.starting(self.root, ref)
+        self.assertEqual(lifecycle.record_delivery(self.root, ref, {
+            'verdict': 'launch_unconfirmed',
+            'evidence': {'reason': 'no-turn-observed'}})['state'], 'Unconfirmed')
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['failure']['code'], 'launch_unconfirmed')
+        self.assertEqual(attempt['delivery']['reason'], 'no-turn-observed')
+
+    def test_cross_window_reset_never_becomes_cost(self):
+        ref = self.running()
+        lifecycle.record_snapshot(self.root, ref, 'closing', snapshot(
+            window(used=10, minutes=300, resets=2_000_000, observed=1_500_000)))
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['quota']['comparison']['status'], 'reset')
+        self.assertIsNone(attempt['quota']['comparison']['taskCost']['value'])
+        self.assertIsNone(attempt['completion']['merged'])
+
+    def test_multiple_attempts_have_one_active_claim(self):
+        first = self.running('attempt-1')
+        self.unconfirmed(first)
+        self.cancelled(first, allow_auto_retry=True)
+        second = self.reserve('attempt-2')
+        self.assertEqual(self.attempt(second)['state'], 'Reserved')
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'claim_held'):
+            self.reserve('attempt-3')
+        attempts = lifecycle.read_attempts(self.root, first['taskKey'])
+        self.assertEqual([row['attemptId'] for row in attempts],
+                         ['attempt-1', 'attempt-2'])
+
+
+if __name__ == '__main__':
+    unittest.main()

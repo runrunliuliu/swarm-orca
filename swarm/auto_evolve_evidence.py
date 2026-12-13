@@ -1,0 +1,264 @@
+"""Change, verification and review evidence for auto-evolve (AE-09).
+
+An attempt may only reach ReadyForReview when a verification for the current
+head passed. Accepted means the review accepted that head; it never implies the
+change was merged, and a missing merge record stays unknown rather than false.
+"""
+
+import json
+import re
+from pathlib import Path
+
+import auto_evolve_lifecycle as lifecycle
+
+SHA = re.compile(r'[0-9a-f]{40}')
+DIGEST = re.compile(r'[0-9a-f]{64}')
+VERDICTS = frozenset({'accepted', 'rejected'})
+
+
+def require(condition, code, detail=None):
+    if not condition:
+        raise lifecycle.LifecycleError(code, detail)
+
+
+def _attempt(root, ref):
+    rows = lifecycle.read_attempts(root, ref['taskKey'])
+    row = next((item for item in rows if item['attemptId'] == ref['attemptId']), None)
+    require(row is not None, 'attempt_not_found', ref['attemptId'])
+    return row
+
+
+def _relative(value, code):
+    require(isinstance(value, str) and value and not Path(value).is_absolute()
+            and all(part not in ('.', '..', '') for part in value.split('/')), code, value)
+    return value
+
+
+def validate_change(value, attempt_id):
+    require(isinstance(value, dict), 'change_evidence_invalid')
+    worktree = value.get('worktree')
+    require(isinstance(worktree, str) and Path(worktree).is_absolute(),
+            'change_worktree_absolute_required')
+    for field in ('baseSha', 'headSha'):
+        require(isinstance(value.get(field), str) and SHA.fullmatch(value[field]),
+                'change_sha_required', field)
+    paths = value.get('changedPaths')
+    require(isinstance(paths, list) and paths, 'change_paths_required')
+    normalized_paths = []
+    for item in paths:
+        require(isinstance(item, dict), 'change_path_invalid')
+        path = _relative(item.get('path'), 'change_path_invalid')
+        digest = item.get('sha256')
+        require(digest is None or (isinstance(digest, str) and DIGEST.fullmatch(digest)),
+                'change_path_digest_invalid', path)
+        normalized_paths.append({'path': path, **({'sha256': digest} if digest else {})})
+    require(isinstance(value.get('producedAt'), (int, float))
+            and not isinstance(value.get('producedAt'), bool), 'change_produced_at_required')
+    producer = value.get('producer')
+    require(isinstance(producer, dict) and producer.get('attemptId') == attempt_id,
+            'change_producer_mismatch')
+    check = value.get('worktreeCheck', 'not_checked')
+    require(check in ('verified', 'mismatch', 'not_checked'), 'change_worktree_check_invalid')
+    return {'worktree': worktree, 'baseSha': value['baseSha'], 'headSha': value['headSha'],
+            'changedPaths': normalized_paths, 'producedAt': value['producedAt'],
+            'producer': {'attemptId': attempt_id, 'agent': producer.get('agent')},
+            'worktreeCheck': check}
+
+
+def validate_verification(value):
+    require(isinstance(value, dict), 'verification_evidence_invalid')
+    require(isinstance(value.get('command'), str) and value['command'].strip(),
+            'verification_command_required')
+    require(isinstance(value.get('cwd'), str) and Path(value['cwd']).is_absolute(),
+            'verification_cwd_absolute_required')
+    started, finished = value.get('startedAt'), value.get('finishedAt')
+    require(isinstance(started, (int, float)) and not isinstance(started, bool)
+            and isinstance(finished, (int, float)) and not isinstance(finished, bool),
+            'verification_times_required')
+    require(finished >= started, 'verification_times_out_of_order')
+    exit_code = value.get('exitCode')
+    require(type(exit_code) is int, 'verification_exit_code_required')
+    passed = value.get('passed')
+    require(isinstance(passed, bool), 'verification_passed_required')
+    require(passed == (exit_code == 0), 'verification_passed_contradicts_exit_code')
+    require(isinstance(value.get('headSha'), str) and SHA.fullmatch(value['headSha']),
+            'verification_sha_required')
+    log = value.get('log')
+    normalized_log = None
+    if log is not None:
+        require(isinstance(log, dict), 'verification_log_invalid')
+        path = log.get('path')
+        require(isinstance(path, str) and Path(path).is_absolute(),
+                'verification_log_absolute_required')
+        expected = log.get('sha256')
+        require(isinstance(expected, str) and DIGEST.fullmatch(expected),
+                'verification_log_digest_required')
+        require(Path(path).is_file(), 'verification_log_missing', path)
+        require(lifecycle.digest(Path(path).read_bytes()) == expected,
+                'verification_log_changed', path)
+        normalized_log = {'path': path, 'sha256': expected}
+    scope = value.get('scope', 'unknown')
+    require(scope in ('targeted', 'full', 'unknown'), 'verification_scope_invalid')
+    return {'command': value['command'], 'cwd': value['cwd'], 'startedAt': started,
+            'finishedAt': finished, 'exitCode': exit_code, 'passed': passed,
+            'headSha': value['headSha'], 'log': normalized_log, 'scope': scope}
+
+
+def validate_review(value):
+    require(isinstance(value, dict), 'review_evidence_invalid')
+    require(value.get('verdict') in VERDICTS, 'review_verdict_required')
+    require(isinstance(value.get('reviewer'), str) and value['reviewer'].strip(),
+            'review_reviewer_required')
+    require(isinstance(value.get('reviewedHeadSha'), str)
+            and SHA.fullmatch(value['reviewedHeadSha']), 'review_head_required')
+    require(isinstance(value.get('at'), (int, float)) and not isinstance(value.get('at'), bool),
+            'review_time_required')
+    return {'verdict': value['verdict'], 'reviewer': value['reviewer'],
+            'reviewedHeadSha': value['reviewedHeadSha'], 'at': value['at'],
+            'notes': value.get('notes')}
+
+
+def validate_merge(value):
+    require(isinstance(value, dict) and isinstance(value.get('merged'), bool),
+            'merge_state_required')
+    if value['merged']:
+        require(isinstance(value.get('commit'), str) and SHA.fullmatch(value['commit']),
+                'merge_commit_required')
+    return {'merged': value['merged'], 'commit': value.get('commit'), 'at': value.get('at')}
+
+
+def _verified(task_dir, entry):
+    require(isinstance(entry, dict), 'evidence_missing')
+    path = Path(task_dir) / entry['path']
+    require(path.is_file(), 'evidence_missing', entry['path'])
+    raw = path.read_bytes()
+    require(lifecycle.digest(raw) == entry.get('sha256'), 'evidence_corrupt', entry['path'])
+    return json.loads(raw), entry['summary']
+
+
+def _verified_attempt(root, ref):
+    task_dir = root / 'ledger' / 'tasks' / ref['taskKey']
+    attempt = _attempt(root, ref)
+    change = attempt['evidence']['change']
+    verification = attempt['evidence']['verification']
+    change_value, change_summary = (_verified(task_dir, change) if change else (None, None))
+    verified_runs = []
+    for entry in verification:
+        value, summary = _verified(task_dir, entry)
+        verified_runs.append((value, summary))
+    return task_dir, attempt, change_value, change_summary, verified_runs
+
+
+def _latest_for_head(runs, head_sha):
+    matching = [summary for _, summary in runs if summary.get('headSha') == head_sha]
+    return matching[-1] if matching else None
+
+
+def ready_for_review(change_summary, runs):
+    if change_summary is None:
+        return False, 'change_evidence_required'
+    latest = _latest_for_head(runs, change_summary['headSha'])
+    if latest is None:
+        return False, ('verification_stale' if runs else 'verification_missing')
+    return (True, None) if latest.get('passed') else (False, 'verification_failed')
+
+
+def record_change(root, ref, value, *, at=None):
+    attempt = _attempt(root, ref)
+    require(attempt['state'] in ('Running', 'Reconciling', 'Validating'),
+            'change_state_not_allowed', attempt['state'])
+    normalized = validate_change(value, ref['attemptId'])
+    lifecycle.store_evidence(root, ref, 'change', normalized,
+                             {'headSha': normalized['headSha'], 'baseSha': normalized['baseSha'],
+                              'worktree': normalized['worktree'],
+                              'changedPathCount': len(normalized['changedPaths'])}, at=at)
+    if attempt['state'] != 'Validating':
+        lifecycle.transition(root, ref, 'Validating', reason='development_completed',
+                             evidence={'changeSha': normalized['headSha'],
+                                       'developmentCompleted': True}, at=at)
+    return status(root, ref['taskKey'])
+
+
+def record_verification(root, ref, value, *, at=None):
+    attempt = _attempt(root, ref)
+    require(attempt['state'] in ('Running', 'Reconciling', 'Validating'),
+            'verification_state_not_allowed', attempt['state'])
+    normalized = validate_verification(value)
+    lifecycle.store_evidence(root, ref, 'verification', normalized,
+                             {'headSha': normalized['headSha'],
+                              'passed': normalized['passed'],
+                              'exitCode': normalized['exitCode'],
+                              'command': normalized['command']}, at=at)
+    return status(root, ref['taskKey'])
+
+
+def submit_for_review(root, ref, *, at=None):
+    task_dir, attempt, _, change_summary, runs = _verified_attempt(root, ref)
+    require(attempt['state'] == 'Validating', 'review_state_not_allowed', attempt['state'])
+    ok, code = ready_for_review(change_summary, runs)
+    require(ok, code or 'verification_not_passed')
+    latest = _latest_for_head(runs, change_summary['headSha'])
+    lifecycle.transition(root, ref, 'ReadyForReview', reason='verification_passed',
+                         evidence={'changeSha': change_summary['headSha'],
+                                   'verificationSha': latest['headSha'],
+                                   'verificationPassed': True}, at=at)
+    return status(root, ref['taskKey'])
+
+
+def record_review(root, ref, value, *, at=None):
+    task_dir, attempt, _, change_summary, runs = _verified_attempt(root, ref)
+    require(attempt['state'] == 'ReadyForReview', 'review_state_not_allowed', attempt['state'])
+    normalized = validate_review(value)
+    require(change_summary is not None, 'change_evidence_required')
+    require(normalized['reviewedHeadSha'] == change_summary['headSha'], 'review_stale')
+    latest = _latest_for_head(runs, change_summary['headSha'])
+    passed = bool(latest and latest.get('passed'))
+    if normalized['verdict'] == 'accepted':
+        require(passed, 'verification_not_passed')
+    lifecycle.store_evidence(root, ref, 'review', normalized,
+                             {'verdict': normalized['verdict'],
+                              'reviewer': normalized['reviewer'],
+                              'reviewedHeadSha': normalized['reviewedHeadSha']}, at=at)
+    target = 'Accepted' if normalized['verdict'] == 'accepted' else 'Rejected'
+    lifecycle.transition(root, ref, target, reason='review_' + normalized['verdict'],
+                         evidence={'verdict': normalized['verdict'],
+                                   'reviewedHeadSha': normalized['reviewedHeadSha'],
+                                   'changeSha': change_summary['headSha'],
+                                   'verificationPassed': passed}, at=at)
+    return status(root, ref['taskKey'])
+
+
+def record_merge(root, ref, value, *, at=None):
+    attempt = _attempt(root, ref)
+    require(attempt['state'] == 'Accepted', 'merge_state_not_allowed', attempt['state'])
+    normalized = validate_merge(value)
+    lifecycle.store_evidence(root, ref, 'merge', normalized,
+                             {'merged': normalized['merged'], 'commit': normalized['commit']},
+                             at=at)
+    return status(root, ref['taskKey'])
+
+
+def status(root, task_key_value):
+    report = lifecycle.status(root, task_key_value)
+    task_dir = root / 'ledger' / 'tasks' / task_key_value
+    for attempt in report['attempts']:
+        change = attempt['evidence']['change']
+        runs = attempt['evidence']['verification']
+        change_summary = None
+        if change:
+            _, change_summary = _verified(task_dir, change)
+        verified_runs = []
+        for entry in runs:
+            verified_runs.append(_verified(task_dir, entry))
+        ok, code = ready_for_review(change_summary, verified_runs)
+        review = attempt['evidence']['review']
+        review_summary = _verified(task_dir, review)[1] if review else None
+        accepted = bool(ok and review_summary and review_summary.get('verdict') == 'accepted'
+                        and review_summary.get('reviewedHeadSha')
+                        == (change_summary or {}).get('headSha'))
+        attempt['gates'] = {
+            'readyForReview': {'ok': ok, 'code': code},
+            'accepted': {'ok': accepted,
+                         'code': None if accepted else (code or 'review_not_accepted')},
+        }
+    return report
