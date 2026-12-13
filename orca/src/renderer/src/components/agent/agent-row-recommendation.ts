@@ -3,6 +3,7 @@ import type {
   RankedCandidate
 } from '../../../../shared/agent-quota-routing-types'
 import type { TuiAgent } from '../../../../shared/tui-agent'
+import { quotaRoutingCandidateLaunchModel } from '../../../../shared/quota-routing-launch-model'
 import {
   formatPoolHintTooltip,
   type IndexedQuotaRecommendations
@@ -21,11 +22,7 @@ export type AgentRowRecommendation = {
 }
 
 export function recommendedLaunchModel(agent: TuiAgent, candidate: RankedCandidate): string {
-  // Why: a codex profile name is a TOML alias, not a model id; launching `-m <alias>` would fail.
-  if (candidate.modelId) {
-    return candidate.modelId
-  }
-  return agent === 'codex' ? 'default' : candidate.profile
+  return quotaRoutingCandidateLaunchModel(agent, candidate)
 }
 
 /** One source for every recommended-row surface: always `topCandidate`, never `byAgent` (which

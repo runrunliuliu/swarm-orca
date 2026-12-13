@@ -8,9 +8,9 @@ import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
 import {
   TASK_WORKBENCH_DELIVER_NO_AGENT_NOTICE,
-  launchTaskWorkbenchDeliver,
   revealTaskWorkbenchDeliverTab
 } from '@/lib/task-workbench/task-workbench-deliver-launch'
+import { submitTaskWorkbenchDeliver } from '@/lib/task-workbench/task-workbench-deliver-submit'
 import { useTaskWorkbenchDeliverAgentField } from '@/hooks/use-task-workbench-deliver-agent-field'
 import { TaskWorkbenchPendingAction } from './task-workbench-pending-action'
 import {
@@ -66,6 +66,15 @@ function deliveryKeys(key: string): string {
 
 function deliverKeys(key: string): string {
   return `auto.components.TaskWorkbenchDeliver.${key}`
+}
+
+const AGENT_UNAVAILABLE_NOTICE = {
+  key: deliverKeys('agentUnavailable'),
+  fallback: 'The selected agent is no longer available on this host; choose another.'
+}
+const MODEL_UNAVAILABLE_NOTICE = {
+  key: deliverKeys('modelUnavailable'),
+  fallback: 'The selected model is no longer available on this host; refresh and choose again.'
 }
 
 /**
@@ -211,7 +220,7 @@ export function TaskWorkbenchDelivery({
   // The agent picker and its per-agent model rows (issues #244, #250): the
   // hook describes the sync half at open so the panel mounts populated and
   // merges the executing host's configured models when the read lands.
-  const { agentField, refresh: refreshAgentField, close: closeAgentField } =
+  const { agentField, refresh: refreshAgentField, retry: retryAgentField, close: closeAgentField } =
     useTaskWorkbenchDeliverAgentField()
 
   // Why measured: the facts strip clips its children (`overflow-hidden` in
@@ -296,45 +305,43 @@ export function TaskWorkbenchDelivery({
     // live marker, so a real session is revealed (`already-delivering`) and a
     // stale name-only row still launches (K4).
     setSubmitting(true)
-    const result = launchTaskWorkbenchDeliver({
-      worktreeId: workspaceId,
-      targetBranch: value.targetBranch,
-      integrationMode: value.integrationMode,
-      mergePullRequest: value.mergePullRequest,
-      closeIssue: value.closeIssue,
-      ...(issueNumber === undefined ? {} : { issueNumber }),
-      archiveAfter: value.archiveAfter,
-      ...(value.agent === undefined ? {} : { agent: value.agent }),
-      ...(value.model === undefined ? {} : { model: value.model }),
-      ...(value.modelAgent === undefined ? {} : { modelAgent: value.modelAgent }),
-      source: 'task_page'
-    })
-    if (result.ok) {
-      closeConfirm()
-      return
-    }
-    if (result.reason === 'agent-unavailable' || result.reason === 'no-agent') {
-      // The panel stays open in both cases (issue #250): a stale pick re-reads
-      // the candidates so the reader can choose again, and the no-agent case
-      // keeps its guard while the shared terminal copy says why (F6).
-      if (result.reason === 'agent-unavailable') {
+    // Issue #289: the shared submit path re-validates an explicit model
+    // against the executing host's current candidates before launch — a
+    // candidate disabled or a config Reloaded while the panel was open
+    // refuses with `model-unavailable` so the reader re-picks, never a
+    // silent fallback to another model.
+    void submitTaskWorkbenchDeliver({
+      worktreeId: workspaceId, value, issueNumber, source: 'task_page'
+    }).then((result) => {
+      if (result.ok) {
+        closeConfirm()
+        return
+      }
+      if (result.reason === 'model-unavailable') {
         setSubmitting(false)
         refreshAgentField(workspaceId)
+        toast.error(translate(MODEL_UNAVAILABLE_NOTICE.key, MODEL_UNAVAILABLE_NOTICE.fallback))
+        return
       }
-      const copy =
-        result.reason === 'agent-unavailable'
-          ? {
-              key: deliverKeys('agentUnavailable'),
-              fallback: 'The selected agent is no longer available on this host; choose another.'
-            }
-          : TASK_WORKBENCH_DELIVER_NO_AGENT_NOTICE
-      toast.error(translate(copy.key, copy.fallback))
-      return
-    }
-    // A DELIVER session appeared between render and click (the documented
-    // reopen case): point at it instead of starting another one.
-    revealTaskWorkbenchDeliverTab(workspaceId)
-    closeConfirm()
+      if (result.reason === 'agent-unavailable' || result.reason === 'no-agent') {
+        // The panel stays open in both cases (issue #250): a stale pick
+        // re-reads the candidates so the reader can choose again, and the
+        // no-agent case keeps its guard while the shared terminal copy says
+        // why (F6).
+        if (result.reason === 'agent-unavailable') {
+          setSubmitting(false)
+          refreshAgentField(workspaceId)
+        }
+        const copy =
+          result.reason === 'agent-unavailable' ? AGENT_UNAVAILABLE_NOTICE : TASK_WORKBENCH_DELIVER_NO_AGENT_NOTICE
+        toast.error(translate(copy.key, copy.fallback))
+        return
+      }
+      // A DELIVER session appeared between render and click (the documented
+      // reopen case): point at it instead of starting another one.
+      revealTaskWorkbenchDeliverTab(workspaceId)
+      closeConfirm()
+    })
   }
 
   const targetWorkspace =
@@ -359,6 +366,7 @@ export function TaskWorkbenchDelivery({
         attention={projection.attention}
         {...(agentField === null ? {} : { agentField })}
         submitting={submitting}
+        onModelRetry={retryAgentField}
         onCancel={closeConfirm}
         onClose={closeConfirm}
         onSubmit={submitDeliver}

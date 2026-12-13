@@ -1,5 +1,6 @@
 import type {
   PoolWindowObservation,
+  QuotaRoutingCandidatesResult,
   QuotaRoutingRecommendOptions,
   QuotaRoutingStatus,
   RoutingDecisionSnapshot
@@ -8,6 +9,7 @@ import type {
 export type QuotaRoutingApi = {
   recommend: (options?: QuotaRoutingRecommendOptions) => Promise<RoutingDecisionSnapshot>
   getStatus: () => Promise<QuotaRoutingStatus>
+  listCandidates: () => Promise<QuotaRoutingCandidatesResult>
   reloadConfig: () => Promise<QuotaRoutingStatus>
   setPoolCooldown: (poolId: string, durationSec?: number, reason?: string) => Promise<boolean>
   clearPoolCooldown: (poolId: string) => Promise<boolean>

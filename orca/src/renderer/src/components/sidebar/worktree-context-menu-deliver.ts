@@ -16,11 +16,9 @@ import { resolveDashboardCardContext } from '@/components/dashboard/dashboard-ca
 import { dashboardRowBucketProjection } from '@/components/dashboard/dashboard-row-bucket'
 import type { DashboardAgentRow } from '@/components/dashboard/useDashboardData'
 import type { TaskWorkbenchDeliverConfirmValue } from '@/components/task-workbench/task-workbench-deliver-confirm'
-import {
-  describeTaskWorkbenchDeliverAgentField,
-  enrichTaskWorkbenchDeliverAgentField,
-  type TaskWorkbenchDeliverAgentField
-} from '@/lib/task-workbench/task-workbench-deliver-model-field'
+import { useTaskWorkbenchDeliverAgentField } from '@/hooks/use-task-workbench-deliver-agent-field'
+import { submitTaskWorkbenchDeliver } from '@/lib/task-workbench/task-workbench-deliver-submit'
+import { deliverConfirmPlacement } from './worktree-context-menu-deliver-placement'
 import {
   projectTaskWorkbenchDeliver,
   type TaskWorkbenchDeliverProjection
@@ -174,40 +172,6 @@ const DELIVER_REFUSED_NOTICE = {
   fallback: 'A working agent already owns this workspace; delivery waits for one writer.'
 }
 
-/** The confirmation panel's own box (440px wide) plus the viewport margin, and
- *  its designed height. Used only to keep the fixed-position panel on screen
- *  next to the right-click point; layout, never state. */
-const DELIVER_PANEL_WIDTH = 448
-const DELIVER_PANEL_HEIGHT = 380
-
-/**
- * Where the confirmation opens: at the point the reader right-clicked, flipped
- * above it when the panel would otherwise run off the bottom edge.
- *
- * Why fixed positioning: the panel is hosted next to the dropdown, inside the
- * virtualized sidebar list, whose scroll container clips absolute children —
- * the same reason the workbench host places its panel fixed against the entry
- * (`TaskWorkbenchDelivery.tsx`).
- */
-function deliverConfirmPlacement(
-  scope: HTMLElement | null,
-  point: { x: number; y: number }
-): CSSProperties | undefined {
-  if (!scope) {
-    return undefined
-  }
-  const bounds = scope.getBoundingClientRect()
-  const anchorX = bounds.left + point.x
-  const anchorY = bounds.top + point.y
-  const maxLeft = Math.max(8, window.innerWidth - DELIVER_PANEL_WIDTH)
-  const fitsBelow = anchorY + 4 + DELIVER_PANEL_HEIGHT <= window.innerHeight
-  return {
-    position: 'fixed',
-    left: Math.max(8, Math.min(anchorX, maxLeft)),
-    top: fitsBelow ? anchorY + 4 : Math.max(8, anchorY - DELIVER_PANEL_HEIGHT - 4)
-  }
-}
-
 /** The dropdown this row's entry lives in: whether it is open (the item is only
  *  rendered then), where the reader right-clicked (the confirmation opens there),
  *  and the two handles the command needs to close it and measure the row. */
@@ -227,12 +191,12 @@ export function useWorktreeContextMenuDeliver(
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [confirmStyle, setConfirmStyle] = useState<CSSProperties | undefined>(undefined)
-  // The agent picker and its per-agent model rows (issues #244, #250), read
-  // from the same light module the launcher resolves through — no launch
-  // graph on the row path. The token discards a stale host-config read after
-  // the panel closed or reopened.
-  const [agentField, setAgentField] = useState<TaskWorkbenchDeliverAgentField | null>(null)
-  const agentFieldTokenRef = useRef(0)
+  // The agent picker and its per-agent model rows (issues #244, #250, #289),
+  // through the same hook the task page uses — the light describe at open,
+  // then the executing host's quota-routing read. The hook's token discards
+  // a stale host answer after the panel closed, reopened or retried.
+  const { agentField, refresh: refreshAgentField, retry: retryAgentField, close: closeAgentField } =
+    useTaskWorkbenchDeliverAgentField()
   const active = menuOpen || confirmOpen
   const agentRows = useWorktreeAgentRows(worktree.id, active)
   // The same dashboard context the cards read, gated on `active` so a closed row
@@ -315,23 +279,14 @@ export function useWorktreeContextMenuDeliver(
   const openConfirm = useCallback(() => {
     setConfirmStyle(deliverConfirmPlacement(scopeRef.current, menuPoint))
     setSubmitting(false)
-    const token = ++agentFieldTokenRef.current
-    const field = describeTaskWorkbenchDeliverAgentField(worktree.id)
-    setAgentField(field)
-    if (field !== null) {
-      void enrichTaskWorkbenchDeliverAgentField(worktree.id, field).then((enriched) => {
-        if (agentFieldTokenRef.current === token) {
-          setAgentField(enriched)
-        }
-      })
-    }
+    refreshAgentField(worktree.id)
     setConfirmOpen(true)
-  }, [menuPoint, scopeRef, worktree.id])
+  }, [menuPoint, refreshAgentField, scopeRef, worktree.id])
   const handleDeliverCancel = useCallback(() => {
-    agentFieldTokenRef.current += 1
+    closeAgentField()
     setConfirmOpen(false)
     setSubmitting(false)
-  }, [])
+  }, [closeAgentField])
   const handleDeliver = useCallback(() => {
     const action = projection.action
     if (action.kind === 'none') {
@@ -376,8 +331,7 @@ export function useWorktreeContextMenuDeliver(
       // clicks in one tick from racing.
       setSubmitting(true)
       void loadDeliverLaunch().then(
-        ({
-          launchTaskWorkbenchDeliver,
+        async ({
           revealTaskWorkbenchDeliverTab,
           TASK_WORKBENCH_DELIVER_NO_AGENT_NOTICE
         }) => {
@@ -410,24 +364,26 @@ export function useWorktreeContextMenuDeliver(
             handleDeliverCancel()
             return
           }
-          const result = launchTaskWorkbenchDeliver({
-            worktreeId: worktree.id,
-            targetBranch: value.targetBranch,
-            integrationMode: value.integrationMode,
-            mergePullRequest: value.mergePullRequest,
-            // The menu is not a page: it carries no item number, so the issue
-            // close stays unauthorized here rather than guessing one from the
-            // worktree's link (§7.12 A3). The task page is where an issue is
-            // named.
-            closeIssue: value.closeIssue,
-            archiveAfter: value.archiveAfter,
-            ...(value.agent === undefined ? {} : { agent: value.agent }),
-            ...(value.model === undefined ? {} : { model: value.model }),
-            ...(value.modelAgent === undefined ? {} : { modelAgent: value.modelAgent }),
-            source: 'sidebar'
+          // Issue #289: the shared submit path re-validates an explicit
+          // model against the executing host's current candidates — a
+          // candidate disabled or a config Reloaded while the panel was open
+          // refuses with `model-unavailable`, never a silent fallback.
+          const result = await submitTaskWorkbenchDeliver({
+            worktreeId: worktree.id, value, source: 'sidebar'
           })
           if (result.ok) {
             handleDeliverCancel()
+            return
+          }
+          if (result.reason === 'model-unavailable') {
+            setSubmitting(false)
+            refreshAgentField(worktree.id)
+            toast.error(
+              translate(
+                'auto.components.TaskWorkbenchDeliver.modelUnavailable',
+                'The selected model is no longer available on this host; refresh and choose again.'
+              )
+            )
             return
           }
           if (result.reason === 'agent-unavailable') {
@@ -435,10 +391,7 @@ export function useWorktreeContextMenuDeliver(
             // Re-read the candidates and re-arm the form so the reader can
             // choose another agent instead of resubmitting the same pick.
             setSubmitting(false)
-            // Drop an in-flight open-time enrich so it cannot restore the list
-            // that still offers the unavailable agent.
-            agentFieldTokenRef.current += 1
-            setAgentField(describeTaskWorkbenchDeliverAgentField(worktree.id))
+            refreshAgentField(worktree.id)
             toast.error(
               translate(
                 'auto.components.TaskWorkbenchDeliver.agentUnavailable',
@@ -465,7 +418,7 @@ export function useWorktreeContextMenuDeliver(
         }
       )
     },
-    [handleDeliverCancel, submitting, worktree.id]
+    [handleDeliverCancel, refreshAgentField, submitting, worktree.id]
   )
 
   return {
@@ -474,6 +427,7 @@ export function useWorktreeContextMenuDeliver(
     deliverConfirmStyle: confirmStyle,
     deliverDefaultTargetBranch: defaultTargetBranch,
     deliverAgentField: agentField,
+    deliverModelRetry: retryAgentField,
     deliverProjection: projection,
     deliverSubmitting: submitting,
     handleDeliver,

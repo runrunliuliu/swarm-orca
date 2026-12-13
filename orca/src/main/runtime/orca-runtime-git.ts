@@ -41,6 +41,7 @@ export class RuntimeGitCommands {
   readonly cancelRuntimeGeneratePullRequestFields: RuntimeGitGenerationCommands['cancelRuntimeGeneratePullRequestFields']
   readonly discoverRuntimeCommitMessageModels: RuntimeGitGenerationCommands['discoverRuntimeCommitMessageModels']
   readonly readRuntimeAgentCustomModels: RuntimeGitGenerationCommands['readRuntimeAgentCustomModels']
+  readonly readRuntimeQuotaRoutingCandidates: RuntimeGitGenerationCommands['readRuntimeQuotaRoutingCandidates']
   readonly stageRuntimeGitPath: RuntimeGitStagingCommands['stageRuntimeGitPath']
   readonly unstageRuntimeGitPath: RuntimeGitStagingCommands['unstageRuntimeGitPath']
   readonly bulkStageRuntimeGitPaths: RuntimeGitStagingCommands['bulkStageRuntimeGitPaths']
@@ -90,6 +91,8 @@ export class RuntimeGitCommands {
       generation.discoverRuntimeCommitMessageModels.bind(generation)
     this.readRuntimeAgentCustomModels =
       generation.readRuntimeAgentCustomModels.bind(generation)
+    this.readRuntimeQuotaRoutingCandidates =
+      generation.readRuntimeQuotaRoutingCandidates.bind(generation)
     this.stageRuntimeGitPath = staging.stageRuntimeGitPath.bind(staging)
     this.unstageRuntimeGitPath = staging.unstageRuntimeGitPath.bind(staging)
     this.bulkStageRuntimeGitPaths = staging.bulkStageRuntimeGitPaths.bind(staging)

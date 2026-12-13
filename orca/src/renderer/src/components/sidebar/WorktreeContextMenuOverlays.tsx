@@ -51,6 +51,7 @@ export function WorktreeContextMenuOverlays({ model }: { model: WorktreeContextM
           attention={model.deliverProjection.attention}
           {...(model.deliverAgentField === null ? {} : { agentField: model.deliverAgentField })}
           submitting={model.deliverSubmitting}
+          onModelRetry={model.deliverModelRetry}
           onCancel={model.handleDeliverCancel}
           onClose={model.handleDeliverCancel}
           onSubmit={model.handleDeliverSubmit}

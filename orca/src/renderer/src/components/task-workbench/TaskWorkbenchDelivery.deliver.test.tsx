@@ -3,7 +3,7 @@
 import '@testing-library/jest-dom/vitest'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host'
 import type { DashboardCard } from '../../../../shared/dashboard-snapshot'
 import type {
@@ -32,13 +32,6 @@ import type {
 const launchModule = vi.hoisted(() => ({
   launchTaskWorkbenchDeliver: vi.fn(),
   revealTaskWorkbenchDeliverTab: vi.fn(),
-  // Issues #244/#250: the confirm's agent picker and model rows are described
-  // through these re-exports; these cases cover the entries, so the field
-  // stays absent.
-  describeTaskWorkbenchDeliverAgentField: vi.fn(() => null),
-  enrichTaskWorkbenchDeliverAgentField: vi.fn((_worktreeId: string, field: unknown) =>
-    Promise.resolve(field)
-  ),
   // The shared no-agent pair (F6) is a value import; the mock factory must
   // provide it. Pinned as the literal from SHARED-CONTEXT, like NO_AGENT_COPY.
   TASK_WORKBENCH_DELIVER_NO_AGENT_NOTICE: {
@@ -129,8 +122,6 @@ function renderRow(view: TaskWorkbenchView = makeView()): void {
 beforeEach(() => {
   launchModule.launchTaskWorkbenchDeliver.mockReset()
   launchModule.revealTaskWorkbenchDeliverTab.mockReset()
-  launchModule.describeTaskWorkbenchDeliverAgentField.mockReset().mockReturnValue(null)
-  launchModule.enrichTaskWorkbenchDeliverAgentField.mockClear()
   toastModule.error.mockReset()
 })
 
@@ -248,7 +239,7 @@ describe('task-workbench deliver entry — the confirmation', () => {
     expect(launchModule.launchTaskWorkbenchDeliver).not.toHaveBeenCalled()
   })
 
-  it('launches once with all three values and closes on success', () => {
+  it('launches once with all three values and closes on success', async () => {
     launchModule.launchTaskWorkbenchDeliver.mockReturnValue({ ok: true, tabId: 'tab-deliver' })
     renderRow(makeView({ targetBranchDefault: 'main' }))
 
@@ -260,7 +251,11 @@ describe('task-workbench deliver entry — the confirmation', () => {
     fireEvent.click(screen.getByTestId('task-workbench-deliver-archive-after'))
     fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
 
-    expect(launchModule.launchTaskWorkbenchDeliver).toHaveBeenCalledTimes(1)
+    // Issue #289: the submit path re-validates the model asynchronously
+    // before the launch, so the call lands a tick later.
+    await waitFor(() =>
+      expect(launchModule.launchTaskWorkbenchDeliver).toHaveBeenCalledTimes(1)
+    )
     // §7.11.3: the agent hosts in the delivered workspace, and the submission
     // carries all three values — nothing is defaulted again at the launch site.
     expect(launchModule.launchTaskWorkbenchDeliver).toHaveBeenCalledWith({
@@ -273,10 +268,12 @@ describe('task-workbench deliver entry — the confirmation', () => {
       archiveAfter: true,
       source: 'task_page'
     })
-    expect(screen.queryByTestId('task-workbench-deliver-confirm')).toBeNull()
+    await waitFor(() =>
+      expect(screen.queryByTestId('task-workbench-deliver-confirm')).toBeNull()
+    )
   })
 
-  it('never launches twice while a launch is pending', () => {
+  it('never launches twice while a launch is pending', async () => {
     // Why `no-agent`: it is the one failure that leaves the panel open, so the
     // second click lands on a live panel with the guard still on.
     launchModule.launchTaskWorkbenchDeliver.mockReturnValue({ ok: false, reason: 'no-agent' })
@@ -287,14 +284,15 @@ describe('task-workbench deliver entry — the confirmation', () => {
     fireEvent.click(submit)
     fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
 
-    expect(launchModule.launchTaskWorkbenchDeliver).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(launchModule.launchTaskWorkbenchDeliver).toHaveBeenCalledTimes(1)
+    )
     expect(screen.getByTestId('task-workbench-deliver-submit')).toBeDisabled()
     // The failure is visible, in the existing terminal copy — no new key.
-    expect(toastModule.error).toHaveBeenCalledTimes(1)
-    expect(toastModule.error).toHaveBeenCalledWith(NO_AGENT_COPY)
+    await waitFor(() => expect(toastModule.error).toHaveBeenCalledWith(NO_AGENT_COPY))
   })
 
-  it('re-arms the form when the picked agent went stale (issue #250)', () => {
+  it('re-arms the form when the picked agent went stale (issue #250)', async () => {
     launchModule.launchTaskWorkbenchDeliver.mockReturnValue({
       ok: false,
       reason: 'agent-unavailable'
@@ -306,14 +304,16 @@ describe('task-workbench deliver entry — the confirmation', () => {
 
     // The panel stays open and the submit is live again so the reader can
     // pick another agent; the notice is the new frozen sentence's fallback.
+    await waitFor(() =>
+      expect(toastModule.error).toHaveBeenCalledWith(
+        'The selected agent is no longer available on this host; choose another.'
+      )
+    )
     expect(screen.getByTestId('task-workbench-deliver-confirm')).toBeInTheDocument()
     expect(screen.getByTestId('task-workbench-deliver-submit')).toBeEnabled()
-    expect(toastModule.error).toHaveBeenCalledWith(
-      'The selected agent is no longer available on this host; choose another.'
-    )
   })
 
-  it('reveals the existing session when the launcher reports one', () => {
+  it('reveals the existing session when the launcher reports one', async () => {
     launchModule.launchTaskWorkbenchDeliver.mockReturnValue({
       ok: false,
       reason: 'already-delivering'
@@ -323,11 +323,17 @@ describe('task-workbench deliver entry — the confirmation', () => {
     fireEvent.click(screen.getByTestId('task-workbench-deliver-action'))
     fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
 
-    expect(launchModule.revealTaskWorkbenchDeliverTab).toHaveBeenCalledWith(WORKSPACE.worktreeId)
-    expect(screen.queryByTestId('task-workbench-deliver-confirm')).toBeNull()
+    await waitFor(() =>
+      expect(launchModule.revealTaskWorkbenchDeliverTab).toHaveBeenCalledWith(
+        WORKSPACE.worktreeId
+      )
+    )
+    await waitFor(() =>
+      expect(screen.queryByTestId('task-workbench-deliver-confirm')).toBeNull()
+    )
   })
 
-  it('falls back to the confirmation when a DELIVER name has no marker tab (K4)', () => {
+  it('falls back to the confirmation when a DELIVER name has no marker tab (K4)', async () => {
     // A plain `customTitle: 'DELIVER'` produces the conversation name without a
     // marker tab, so the projection says `open-terminal` and the reveal finds
     // nothing. The click must not be dead: the same confirmation opens, and the
@@ -345,7 +351,9 @@ describe('task-workbench deliver entry — the confirmation', () => {
 
     fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
 
-    expect(launchModule.launchTaskWorkbenchDeliver).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(launchModule.launchTaskWorkbenchDeliver).toHaveBeenCalledTimes(1)
+    )
     expect(launchModule.launchTaskWorkbenchDeliver).toHaveBeenCalledWith({
       worktreeId: WORKSPACE.worktreeId,
       targetBranch: 'main',
@@ -355,7 +363,9 @@ describe('task-workbench deliver entry — the confirmation', () => {
       archiveAfter: false,
       source: 'task_page'
     })
-    expect(screen.queryByTestId('task-workbench-deliver-confirm')).toBeNull()
+    await waitFor(() =>
+      expect(screen.queryByTestId('task-workbench-deliver-confirm')).toBeNull()
+    )
   })
   it('renders no attention row, because the projection has no such fact today', () => {
     renderRow(makeView({ targetBranchDefault: 'main' }))
@@ -498,7 +508,7 @@ describe('task-workbench deliver entry — the row keeps its own degradation rul
 
   // §7.12 A3: the close tick and the issue fact take their number from the view,
   // never from a URL or a guess.
-  it('carries the view’s tracker number into the scope and the launch', () => {
+  it('carries the view’s tracker number into the scope and the launch', async () => {
     launchModule.launchTaskWorkbenchDeliver.mockReturnValue({ ok: true, tabId: 'tab-deliver' })
     renderRow(
       makeView({
@@ -511,16 +521,18 @@ describe('task-workbench deliver entry — the row keeps its own degradation rul
     expect(screen.getByText('Close issue #412')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
 
-    expect(launchModule.launchTaskWorkbenchDeliver).toHaveBeenCalledWith({
-      worktreeId: WORKSPACE.worktreeId,
-      targetBranch: 'main',
-      integrationMode: 'pr',
-      mergePullRequest: true,
-      closeIssue: true,
-      issueNumber: 412,
-      archiveAfter: false,
-      source: 'task_page'
-    })
+    await waitFor(() =>
+      expect(launchModule.launchTaskWorkbenchDeliver).toHaveBeenCalledWith({
+        worktreeId: WORKSPACE.worktreeId,
+        targetBranch: 'main',
+        integrationMode: 'pr',
+        mergePullRequest: true,
+        closeIssue: true,
+        issueNumber: 412,
+        archiveAfter: false,
+        source: 'task_page'
+      })
+    )
   })
 })
 

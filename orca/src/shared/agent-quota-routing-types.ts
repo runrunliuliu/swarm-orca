@@ -196,6 +196,31 @@ export type QuotaRoutingPoolStatus = {
   snapshot: PoolRuntimeSnapshot
 }
 
+/** The launch-relevant slice of one routing candidate, projected for the
+ *  delivery dialog (issue #289): config order, unranked, enabled and disabled
+ *  alike. Deliberately excludes poolId, task tiers, affinity and capabilities —
+ *  the picker needs the launch identity, not the routing metadata. */
+export type QuotaRoutingCandidateEntry = {
+  candidateId: string
+  agent: string
+  profile: string
+  modelId?: string
+  enabled: boolean
+}
+
+/** Read-only candidate listing for the executing host. `loaded` covers a valid
+ *  config with zero candidates; `missing`/`invalid` mirror the config load
+ *  states; `unsupported` means the executing host cannot answer at all (old
+ *  runtime, undispatchable route) so callers take the #250 fallback;
+ *  `error` is a reachable host whose read failed — retryable, never a silent
+ *  fallback to another host's list. */
+export type QuotaRoutingCandidatesResult = {
+  status: 'loaded' | 'missing' | 'invalid' | 'unsupported' | 'error'
+  /** Short path-free reason; only meaningful for `invalid` and `error`. */
+  error?: string
+  candidates: QuotaRoutingCandidateEntry[]
+}
+
 export type QuotaRoutingStatus = {
   configPath: string
   configLoaded: boolean

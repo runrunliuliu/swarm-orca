@@ -22,7 +22,9 @@ import {
 } from '../text-generation/commit-message-text-generation'
 import { getPullRequestDraftContext } from '../text-generation/pull-request-context'
 import type { AgentCustomModelsRead } from '../../shared/agent-custom-models-config'
+import type { QuotaRoutingCandidatesResult } from '../../shared/agent-quota-routing-types'
 import { readAgentCustomModelsForRuntime } from './runtime-agent-custom-models'
+import { readQuotaRoutingCandidatesForRuntime } from './runtime-quota-routing-candidates'
 import {
   localGitOptionsForTarget,
   runtimeGitRouteForTarget,
@@ -296,5 +298,11 @@ export class RuntimeGitGenerationCommands {
     agent: string
   ): Promise<AgentCustomModelsRead> {
     return readAgentCustomModelsForRuntime(this.host, worktreeSelector, agent)
+  }
+
+  readRuntimeQuotaRoutingCandidates(
+    worktreeSelector: string
+  ): Promise<QuotaRoutingCandidatesResult> {
+    return readQuotaRoutingCandidatesForRuntime(this.host, worktreeSelector)
   }
 }

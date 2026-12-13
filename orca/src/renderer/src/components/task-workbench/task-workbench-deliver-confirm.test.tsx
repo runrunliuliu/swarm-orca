@@ -319,12 +319,18 @@ describe('task-workbench deliver confirm — three required inputs', () => {
 // each candidate's own model row.
 describe('task-workbench deliver confirm — the optional model field', () => {
   const CODEBUDDY_FIELD = {
+    agent: 'codebuddy' as const,
+    state: 'ready' as const,
+    source: 'quota-routing' as const,
     options: [
       { id: 'codebuddy-default', label: 'Default' },
       { id: 'custom-local:deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' }
     ]
   }
   const CODEX_FIELD = {
+    agent: 'codex' as const,
+    state: 'ready' as const,
+    source: 'quota-routing' as const,
     options: [
       { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol' },
       { id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra' }
@@ -345,17 +351,21 @@ describe('task-workbench deliver confirm — the optional model field', () => {
     expect(screen.queryByTestId('task-workbench-deliver-model')).toBeNull()
   })
 
-  it('prefills the persisted default and submits the trimmed choice', () => {
+  it('prefills the persisted default and submits the picked launch id', () => {
     const { onSubmit } = renderConfirm({
       defaultTargetBranch: 'main',
       agentField: AGENT_FIELD
     })
 
-    const input = screen.getByTestId('task-workbench-deliver-model')
-    expect(input).toHaveValue('codebuddy-default')
-    expect(screen.getByTestId('task-workbench-deliver-model-options')).toBeInTheDocument()
+    const select = screen.getByTestId('task-workbench-deliver-model')
+    expect(select).toHaveAttribute('data-value', 'codebuddy-default')
+    // "Agent default" is always the first option, ahead of the host's ids.
+    expect(screen.getByTestId('select-item-__orca_agent_default__')).toBeInTheDocument()
+    expect(
+      screen.getByTestId('select-item-custom-local:deepseek-v4.1-flash')
+    ).toBeInTheDocument()
 
-    fireEvent.change(input, { target: { value: '  custom-local:deepseek-v4.1-flash  ' } })
+    fireEvent.click(screen.getByTestId('select-item-custom-local:deepseek-v4.1-flash'))
     fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
 
     expect(onSubmit).toHaveBeenCalledWith(
@@ -367,15 +377,13 @@ describe('task-workbench deliver confirm — the optional model field', () => {
     )
   })
 
-  it('submits a blank model so the host can clear the persisted default', () => {
+  it('submits an empty model for "Agent default" so the host clears the persisted default', () => {
     const { onSubmit } = renderConfirm({
       defaultTargetBranch: 'main',
       agentField: AGENT_FIELD
     })
 
-    fireEvent.change(screen.getByTestId('task-workbench-deliver-model'), {
-      target: { value: '   ' }
-    })
+    fireEvent.click(screen.getByTestId('select-item-__orca_agent_default__'))
     fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
 
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ model: '' }))
@@ -400,6 +408,9 @@ describe('task-workbench deliver confirm — the agent picker', () => {
     resolvedAgent: 'codebuddy' as const,
     modelFields: {
       codebuddy: {
+        agent: 'codebuddy' as const,
+        state: 'ready' as const,
+        source: 'quota-routing' as const,
         options: [
           { id: 'codebuddy-default', label: 'Default' },
           { id: 'custom-local:deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' }
@@ -407,6 +418,9 @@ describe('task-workbench deliver confirm — the agent picker', () => {
         defaultModel: 'codebuddy-default'
       },
       codex: {
+        agent: 'codex' as const,
+        state: 'ready' as const,
+        source: 'quota-routing' as const,
         options: [{ id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol' }],
         defaultModel: 'gpt-5.6-sol'
       }
@@ -432,7 +446,10 @@ describe('task-workbench deliver confirm — the agent picker', () => {
       agentField: AGENT_FIELD
     })
 
-    expect(screen.getByTestId('task-workbench-deliver-model')).toHaveValue('codebuddy-default')
+    expect(screen.getByTestId('task-workbench-deliver-model')).toHaveAttribute(
+      'data-value',
+      'codebuddy-default'
+    )
 
     fireEvent.click(screen.getByTestId('select-item-codex'))
 
@@ -440,10 +457,14 @@ describe('task-workbench deliver confirm — the agent picker', () => {
       'data-value',
       'codex'
     )
-    expect(screen.getByTestId('task-workbench-deliver-model')).toHaveValue('gpt-5.6-sol')
-    const options = screen.getByTestId('task-workbench-deliver-model-options')
-    expect(options).toHaveTextContent('GPT-5.6 Sol')
-    expect(options).not.toHaveTextContent('DeepSeek V4.1 Flash')
+    expect(screen.getByTestId('task-workbench-deliver-model')).toHaveAttribute(
+      'data-value',
+      'gpt-5.6-sol'
+    )
+    expect(screen.getByTestId('select-item-gpt-5.6-sol')).toBeInTheDocument()
+    expect(
+      screen.queryByTestId('select-item-custom-local:deepseek-v4.1-flash')
+    ).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
     expect(onSubmit).toHaveBeenCalledWith(
@@ -470,6 +491,194 @@ describe('task-workbench deliver confirm — the agent picker', () => {
     renderConfirm({ defaultTargetBranch: 'main' })
 
     expect(screen.queryByTestId('task-workbench-deliver-agent')).toBeNull()
+  })
+})
+
+// Issue #289: the row's host-read states — loading offers nothing yet, error
+// keeps "Agent default" plus retry, and a late async answer never overwrites
+// a value the reader already picked.
+describe('task-workbench deliver confirm — the model row host states', () => {
+  const base = {
+    agents: ['codex'] as const,
+    resolvedAgent: 'codex' as const
+  }
+
+  it('keeps the model select disabled while the host read is in flight', () => {
+    const { onSubmit } = renderConfirm({
+      defaultTargetBranch: 'main',
+      agentField: {
+        ...base,
+        modelFields: {
+          codex: { agent: 'codex' as const, state: 'loading' as const, options: [] }
+        }
+      }
+    })
+
+    // The mocked Select disables its items while loading, and the trigger
+    // shows the loading placeholder — not a premature "Agent default".
+    expect(screen.getByTestId('select-item-__orca_agent_default__')).toBeDisabled()
+    expect(screen.getByText('Loading models…')).toBeInTheDocument()
+    // A submit during loading omits the model key: the launcher keeps the
+    // persisted default rather than clearing it on an unread answer.
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    const value = onSubmit.mock.calls[0][0]
+    expect(value).toMatchObject({ agent: 'codex' })
+    expect('model' in (value ?? {})).toBe(false)
+  })
+
+  it('states the read failure, offers retry and still submits "Agent default"', () => {
+    const onModelRetry = vi.fn<() => void>()
+    const { onSubmit } = renderConfirm({
+      defaultTargetBranch: 'main',
+      onModelRetry,
+      agentField: {
+        ...base,
+        modelFields: {
+          codex: { agent: 'codex' as const, state: 'error' as const, options: [] }
+        }
+      }
+    })
+
+    expect(screen.getByTestId('task-workbench-deliver-model-error')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-model-retry'))
+    expect(onModelRetry).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ model: '' }))
+  })
+
+  it('states why an empty ready list has no options', () => {
+    renderConfirm({
+      defaultTargetBranch: 'main',
+      agentField: {
+        ...base,
+        modelFields: {
+          codex: {
+            agent: 'codex' as const,
+            state: 'ready' as const,
+            source: 'quota-routing' as const,
+            options: [],
+            emptyReason: 'all-disabled' as const
+          }
+        }
+      }
+    })
+
+    expect(screen.getByTestId('task-workbench-deliver-model-empty')).toHaveTextContent(
+      'All candidates for this agent are disabled.'
+    )
+    // "Agent default" is still the one option.
+    expect(screen.getByTestId('select-item-__orca_agent_default__')).toBeInTheDocument()
+  })
+
+  it('backfills the verified default but never overwrites a manual pick', () => {
+    const field = (defaultModel?: string) => ({
+      ...base,
+      modelFields: {
+        codex: {
+          agent: 'codex' as const,
+          state: 'ready' as const,
+          source: 'quota-routing' as const,
+          options: [
+            { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol' },
+            { id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra' }
+          ],
+          ...(defaultModel ? { defaultModel } : {})
+        }
+      }
+    })
+    const { rerender } = render(
+      <TaskWorkbenchDeliverConfirm
+        heading="acme/web-app · feat/task-431"
+        defaultTargetBranch="main"
+        agentField={field()}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+        onClose={vi.fn()}
+      />
+    )
+
+    // The async answer lands with a verified default: backfill it.
+    rerender(
+      <TaskWorkbenchDeliverConfirm
+        heading="acme/web-app · feat/task-431"
+        defaultTargetBranch="main"
+        agentField={field('gpt-5.6-terra')}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+        onClose={vi.fn()}
+      />
+    )
+    expect(screen.getByTestId('task-workbench-deliver-model')).toHaveAttribute(
+      'data-value',
+      'gpt-5.6-terra'
+    )
+
+    // A manual pick latches: the next async answer must not move it.
+    fireEvent.click(screen.getByTestId('select-item-gpt-5.6-sol'))
+    rerender(
+      <TaskWorkbenchDeliverConfirm
+        heading="acme/web-app · feat/task-431"
+        defaultTargetBranch="main"
+        agentField={field('gpt-5.6-terra')}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+        onClose={vi.fn()}
+      />
+    )
+    expect(screen.getByTestId('task-workbench-deliver-model')).toHaveAttribute(
+      'data-value',
+      'gpt-5.6-sol'
+    )
+  })
+
+  it('resets a picked model to "Agent default" when a refresh drops it from the options', () => {
+    const field = (options: { id: string; label: string }[]) => ({
+      ...base,
+      modelFields: {
+        codex: {
+          agent: 'codex' as const,
+          state: 'ready' as const,
+          source: 'quota-routing' as const,
+          options
+        }
+      }
+    })
+    const props = {
+      heading: 'acme/web-app · feat/task-431',
+      defaultTargetBranch: 'main',
+      onSubmit: vi.fn(),
+      onCancel: vi.fn(),
+      onClose: vi.fn()
+    }
+    const { rerender } = render(
+      <TaskWorkbenchDeliverConfirm
+        {...props}
+        agentField={field([
+          { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol' },
+          { id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra' }
+        ])}
+      />
+    )
+
+    fireEvent.click(screen.getByTestId('select-item-gpt-5.6-sol'))
+    expect(screen.getByTestId('task-workbench-deliver-model')).toHaveAttribute(
+      'data-value',
+      'gpt-5.6-sol'
+    )
+
+    // The `model-unavailable` refresh lands with the picked id gone: holding
+    // it would render a blank Select, so the row falls back to the default.
+    rerender(
+      <TaskWorkbenchDeliverConfirm
+        {...props}
+        agentField={field([{ id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra' }])}
+      />
+    )
+    expect(screen.getByTestId('task-workbench-deliver-model')).toHaveAttribute(
+      'data-value',
+      '__orca_agent_default__'
+    )
   })
 })
 
