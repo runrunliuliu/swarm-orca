@@ -84,9 +84,7 @@ export function sendPtyDataToRenderer(
   }
   session.rendererInFlightTotalChars += charCount
   recordPtyRendererDeliveryPressure(session, id)
-  if (payload.data.includes('resets in')) {
-    getInstalledAgentQuotaRoutingService()?.ingestTerminalOutput(payload.data)
-  }
+  getInstalledAgentQuotaRoutingService()?.ingestTerminalOutput(id, payload.data)
   try {
     session.mainWindow.webContents.send('pty:data', payload)
   } catch (error) {

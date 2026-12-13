@@ -5,6 +5,7 @@ import type {
 } from '../../shared/agent-quota-routing-types'
 import type { RateLimitState } from '../../shared/rate-limit-types'
 import { DEFAULT_LAUNCH_RESERVATION_TTL_MS, PoolStateAggregator } from './pool-state-aggregator'
+import type { ObservedPoolWindowRecord } from './observed-window-cache'
 
 const NOW = 1_800_000_000_000
 
@@ -366,6 +367,49 @@ describe('pool-state-aggregator', () => {
     )
     expect(snapshots.shared_free.activeInFlight).toBe(0)
     expect(snapshots.codex_primary.activeInFlight).toBe(0)
+  })
+
+  it('marks observed windows attributed only for one shared non-empty source', () => {
+    const WINDOW_POOL: QuotaPoolConfig = {
+      poolId: 'devin_plan',
+      label: 'Devin Plan',
+      kind: 'window',
+      costTier: 'subscription',
+      maxConcurrency: 2,
+      defaultCooldownSec: 60
+    }
+    const observed = {
+      observedAt: NOW,
+      primaryWindow: { usedPercent: 50, windowMinutes: 1_440, resetsAt: NOW + 60_000 },
+      secondaryWindow: { usedPercent: 77, windowMinutes: 10_080, resetsAt: NOW + 120_000 }
+    }
+    const snapshotFor = (record: ObservedPoolWindowRecord) =>
+      new PoolStateAggregator({
+        getObservedWindow: (_poolId, _now) => record
+      }).collectSnapshots([WINDOW_POOL], [], NOW).devin_plan
+
+    // A pool with no rateLimitSource/softBudget must keep live_quota from the
+    // observed window — the trailing branch used to overwrite it.
+    const plain = snapshotFor(observed)
+    expect(plain.source).toBe('live_quota')
+    expect(plain.observationIsAttributed).toBe(false)
+
+    const same = snapshotFor({
+      ...observed,
+      primarySource: 'local|pty-1|sess-1',
+      secondarySource: 'local|pty-1|sess-1'
+    })
+    expect(same.observationIsAttributed).toBe(true)
+
+    const mixed = snapshotFor({
+      ...observed,
+      primarySource: 'local|pty-1|sess-1',
+      secondarySource: 'local|pty-2|sess-2'
+    })
+    expect(mixed.observationIsAttributed).toBe(false)
+
+    const partial = snapshotFor({ ...observed, primarySource: 'local|pty-1|sess-1' })
+    expect(partial.observationIsAttributed).toBe(false)
   })
 
   it('skips restoredUnconfirmed terminals so restarts never count stale working states', () => {

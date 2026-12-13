@@ -16,6 +16,10 @@ const ANSI_ESCAPE_RE = new RegExp(
   'g'
 )
 
+export function stripPtyAnsiEscapes(text: string): string {
+  return text.includes(ESC) ? text.replaceAll(ANSI_ESCAPE_RE, '') : text
+}
+
 // Matches Devin TUI startup banner, e.g. "Pro · 96% remaining (resets in 1d 23h)"
 const DEVIN_BANNER_RE =
   /\b(?:Pro|Team|Enterprise|Core)\s*[·•-]\s*(\d{1,3})%\s+remaining\s*\(resets in ([^)]+)\)/i
@@ -60,7 +64,7 @@ export function parseDevinUsageOutput(
   if (!chunk.includes('resets in')) {
     return null
   }
-  const clean = chunk.replaceAll(ANSI_ESCAPE_RE, '')
+  const clean = stripPtyAnsiEscapes(chunk)
   const result: DevinObservedWindows = {}
 
   const dailyMatch = DEVIN_DAILY_ROW_RE.exec(clean)
@@ -71,7 +75,8 @@ export function parseDevinUsageOutput(
       result.primaryWindow = {
         usedPercent: used,
         windowMinutes: DAILY_WINDOW_MINUTES,
-        resetsAt: now + durationMs
+        resetsAt: now + durationMs,
+        provenance: 'explicit'
       }
     }
   }
@@ -84,7 +89,8 @@ export function parseDevinUsageOutput(
       result.secondaryWindow = {
         usedPercent: used,
         windowMinutes: WEEKLY_WINDOW_MINUTES,
-        resetsAt: now + durationMs
+        resetsAt: now + durationMs,
+        provenance: 'explicit'
       }
     }
   }
@@ -98,7 +104,10 @@ export function parseDevinUsageOutput(
         result.secondaryWindow = {
           usedPercent: clampPercent(100 - remaining),
           windowMinutes: WEEKLY_WINDOW_MINUTES,
-          resetsAt: now + durationMs
+          resetsAt: now + durationMs,
+          // No period label: the weekly slot is a guess, so this can inform
+          // scoring but must never pass as the labelled weekly window.
+          provenance: 'summary'
         }
       }
     }

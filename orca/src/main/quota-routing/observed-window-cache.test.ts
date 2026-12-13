@@ -49,4 +49,136 @@ describe('observed-window-cache', () => {
     const allExpired = reader.getActiveRecord('devin_code_plan', NOW + 130_000)
     expect(allExpired).toBeNull()
   })
+
+  it('never lets an unlabelled summary displace or re-stamp an explicit window', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-window-cache-'))
+    tempDirs.push(dir)
+    const cache = new ObservedWindowCache(dir)
+
+    cache.record(
+      'devin_code_plan',
+      {
+        primaryWindow: {
+          usedPercent: 50,
+          windowMinutes: 1_440,
+          resetsAt: NOW + 60_000,
+          provenance: 'explicit'
+        },
+        secondaryWindow: {
+          usedPercent: 77,
+          windowMinutes: 10_080,
+          resetsAt: NOW + 120_000,
+          provenance: 'explicit'
+        }
+      },
+      NOW,
+      'local|pty-1|sess-1'
+    )
+
+    // A banner summary arrives later: same slot, lower trust rank.
+    cache.record(
+      'devin_code_plan',
+      {
+        secondaryWindow: {
+          usedPercent: 10,
+          windowMinutes: 10_080,
+          resetsAt: NOW + 300_000,
+          provenance: 'summary'
+        }
+      },
+      NOW + 60_000,
+      'local|pty-1|sess-1'
+    )
+
+    const active = cache.getActiveRecord('devin_code_plan', NOW + 60_000)
+    expect(active?.secondaryWindow).toMatchObject({ usedPercent: 77, observedAt: NOW })
+    expect(active?.secondarySource).toBe('local|pty-1|sess-1')
+  })
+
+  it('keeps per-slot sources so mixed origins cannot form a trusted pair', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-window-cache-'))
+    tempDirs.push(dir)
+    const cache = new ObservedWindowCache(dir)
+
+    cache.record(
+      'devin_code_plan',
+      {
+        primaryWindow: { usedPercent: 50, windowMinutes: 1_440, resetsAt: NOW + 60_000 }
+      },
+      NOW,
+      'local|pty-1|sess-1'
+    )
+    cache.record(
+      'devin_code_plan',
+      {
+        secondaryWindow: { usedPercent: 77, windowMinutes: 10_080, resetsAt: NOW + 120_000 }
+      },
+      NOW + 1_000
+    )
+
+    const active = cache.getActiveRecord('devin_code_plan', NOW + 2_000)
+    expect(active?.primarySource).toBe('local|pty-1|sess-1')
+    expect(active?.secondarySource).toBeUndefined()
+
+    // An unsourced explicit write must not displace the sourced one.
+    cache.record(
+      'devin_code_plan',
+      {
+        primaryWindow: { usedPercent: 90, windowMinutes: 1_440, resetsAt: NOW + 60_000 }
+      },
+      NOW + 3_000
+    )
+    const kept = cache.getActiveRecord('devin_code_plan', NOW + 4_000)
+    expect(kept?.primaryWindow?.usedPercent).toBe(50)
+    expect(kept?.primaryWindow?.observedAt).toBe(NOW)
+  })
+
+  it('lets a same-rank window from another verified source replace but keeps sources distinct', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-window-cache-'))
+    tempDirs.push(dir)
+    const cache = new ObservedWindowCache(dir)
+
+    cache.record(
+      'devin_code_plan',
+      { primaryWindow: { usedPercent: 50, windowMinutes: 1_440, resetsAt: NOW + 60_000 } },
+      NOW,
+      'local|pty-a|sess-a'
+    )
+    cache.record(
+      'devin_code_plan',
+      {
+        secondaryWindow: { usedPercent: 77, windowMinutes: 10_080, resetsAt: NOW + 120_000 }
+      },
+      NOW + 1_000,
+      'local|pty-b|sess-b'
+    )
+
+    const active = cache.getActiveRecord('devin_code_plan', NOW + 2_000)
+    // Both slots trusted but from DIFFERENT sources: the aggregator must see
+    // two distinct keys and refuse to call the pair attributed.
+    expect(active?.primarySource).toBe('local|pty-a|sess-a')
+    expect(active?.secondarySource).toBe('local|pty-b|sess-b')
+  })
+
+  it('never persists source keys: a reloaded record stays unattributed', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-window-cache-'))
+    tempDirs.push(dir)
+    const cache = new ObservedWindowCache(dir)
+
+    cache.record(
+      'devin_code_plan',
+      {
+        primaryWindow: { usedPercent: 50, windowMinutes: 1_440, resetsAt: NOW + 60_000 },
+        secondaryWindow: { usedPercent: 77, windowMinutes: 10_080, resetsAt: NOW + 120_000 }
+      },
+      NOW,
+      '[null,"pty-1","sess-1"]'
+    )
+
+    const reloaded = new ObservedWindowCache(dir).getActiveRecord('devin_code_plan', NOW + 1_000)
+    expect(reloaded?.primaryWindow?.usedPercent).toBe(50)
+    expect(reloaded?.secondaryWindow?.usedPercent).toBe(77)
+    expect(reloaded?.primarySource).toBeUndefined()
+    expect(reloaded?.secondarySource).toBeUndefined()
+  })
 })

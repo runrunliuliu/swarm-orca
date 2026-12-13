@@ -9,6 +9,13 @@ export type ObservedPoolWindowRecord = {
   observedAt: number
   primaryWindow: PoolWindowObservation | null
   secondaryWindow: PoolWindowObservation | null
+  /** Per-slot proof that the window was recorded from ONE verified PTY source
+   *  (ptyId + connection + provider session) resolved to THIS pool. Rescue
+   *  priority requires every stored window to carry the same non-empty key;
+   *  windows from different PTYs or sessions can never assemble a trusted
+   *  pair, and records written before this field stay unattributed. */
+  primarySource?: string
+  secondarySource?: string
 }
 
 export type ObservedWindowUpdate = {
@@ -18,7 +25,14 @@ export type ObservedWindowUpdate = {
 
 type PersistedWindowCache = {
   schemaVersion: 1
-  pools: Record<string, ObservedPoolWindowRecord>
+  pools: Record<
+    string,
+    {
+      observedAt: number
+      primaryWindow: PoolWindowObservation | null
+      secondaryWindow: PoolWindowObservation | null
+    }
+  >
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -44,7 +58,10 @@ function parseWindow(raw: unknown): PoolWindowObservation | null {
     ...(typeof raw.observedAt === 'number' ? { observedAt: raw.observedAt } : {}),
     usedPercent: Math.min(100, Math.max(0, raw.usedPercent)),
     windowMinutes: raw.windowMinutes,
-    resetsAt
+    resetsAt,
+    ...(raw.provenance === 'explicit' || raw.provenance === 'summary'
+      ? { provenance: raw.provenance }
+      : {})
   }
 }
 
@@ -59,6 +76,17 @@ function activeOrNull(
     return null
   }
   return window
+}
+
+// Trust rank for slot replacement: an explicitly labelled window always beats
+// an unlabelled summary, and sourced (verified PTY) evidence beats unsourced
+// within the same label kind. Lower-ranked incoming observations never
+// displace a better-trusted slot, so they cannot refresh its timestamp either.
+function slotRank(
+  window: PoolWindowObservation,
+  source: string | undefined
+): number {
+  return (window.provenance === 'summary' ? 0 : 2) + (source !== undefined ? 1 : 0)
 }
 
 export class ObservedWindowCache {
@@ -95,6 +123,8 @@ export class ObservedWindowCache {
       if (!primaryWindow && !secondaryWindow) {
         continue
       }
+      // Source keys are memory-only: a reloaded record can inform scoring but
+      // never regains rescue-level attribution.
       this.entries.set(poolId, {
         observedAt: entry.observedAt,
         primaryWindow,
@@ -104,9 +134,14 @@ export class ObservedWindowCache {
   }
 
   private saveToDisk(): void {
-    const pools: Record<string, ObservedPoolWindowRecord> = {}
+    const pools: PersistedWindowCache['pools'] = {}
     for (const [poolId, record] of this.entries.entries()) {
-      pools[poolId] = record
+      // Source keys stay memory-only and are never persisted.
+      pools[poolId] = {
+        observedAt: record.observedAt,
+        primaryWindow: record.primaryWindow,
+        secondaryWindow: record.secondaryWindow
+      }
     }
     const payload: PersistedWindowCache = { schemaVersion: 1, pools }
     try {
@@ -133,30 +168,74 @@ export class ObservedWindowCache {
     return {
       observedAt: record.observedAt,
       primaryWindow,
-      secondaryWindow
+      secondaryWindow,
+      ...(primaryWindow !== null && typeof record.primarySource === 'string'
+        ? { primarySource: record.primarySource }
+        : {}),
+      ...(secondaryWindow !== null && typeof record.secondarySource === 'string'
+        ? { secondarySource: record.secondarySource }
+        : {})
     }
   }
 
-  record(poolId: string, update: ObservedWindowUpdate, now = Date.now()): void {
+  record(
+    poolId: string,
+    update: ObservedWindowUpdate,
+    now = Date.now(),
+    sourceKey?: string
+  ): void {
     const existing = this.getActiveRecord(poolId, now)
-    const merge = (key: keyof ObservedWindowUpdate): PoolWindowObservation | null => {
-      const window = update[key]
-      if (window === undefined) {
-        return existing?.[key] ?? null
+    // Rank and storage must agree on what "sourced" means: an empty key is not.
+    const incomingSource = sourceKey !== undefined && sourceKey !== '' ? sourceKey : undefined
+    const mergeSlot = (
+      key: 'primaryWindow' | 'secondaryWindow'
+    ): {
+      window: PoolWindowObservation | null
+      source: string | undefined
+      changed: boolean
+    } => {
+      const sourceKeyName = key === 'primaryWindow' ? 'primarySource' : 'secondarySource'
+      const currentWindow = existing?.[key] ?? null
+      const currentSource = existing?.[sourceKeyName]
+      const incoming = update[key]
+      if (incoming === undefined) {
+        return { window: currentWindow, source: currentSource, changed: false }
       }
-      return window && { ...window, observedAt: now }
+      if (incoming === null) {
+        return {
+          window: null,
+          source: undefined,
+          changed: currentWindow !== null || currentSource !== undefined
+        }
+      }
+      if (
+        currentWindow !== null &&
+        slotRank(currentWindow, currentSource) > slotRank(incoming, incomingSource)
+      ) {
+        return { window: currentWindow, source: currentSource, changed: false }
+      }
+      return {
+        window: { ...incoming, observedAt: now },
+        source: incomingSource,
+        changed: true
+      }
     }
-    const nextPrimary = merge('primaryWindow')
-    const nextSecondary = merge('secondaryWindow')
-    if (!nextPrimary && !nextSecondary) {
+    const primary = mergeSlot('primaryWindow')
+    const secondary = mergeSlot('secondaryWindow')
+    if (!primary.changed && !secondary.changed) {
+      return
+    }
+    if (!primary.window && !secondary.window) {
       this.entries.delete(poolId)
       this.saveToDisk()
       return
     }
     this.entries.set(poolId, {
       observedAt: now,
-      primaryWindow: nextPrimary,
-      secondaryWindow: nextSecondary
+      primaryWindow: primary.window,
+      secondaryWindow: secondary.window,
+      ...(primary.source !== undefined ? { primarySource: primary.source } : {}),
+      ...(secondary.source !== undefined ? { secondarySource: secondary.source } : {})
     })
     this.saveToDisk()
   }
