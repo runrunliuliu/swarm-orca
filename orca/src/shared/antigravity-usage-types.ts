@@ -76,6 +76,11 @@ export type AntigravityUsageDailyPoint = {
 export type AntigravityUsageBreakdownRow = {
   key: string
   label: string
+  /** Quota-routing attribution from the *current* config — an inference, not history (issue #290). */
+  candidateId?: string | null
+  poolId?: string | null
+  identityMatch?: string | null
+
   sessions: number
   generations: number
   inputTokens: number

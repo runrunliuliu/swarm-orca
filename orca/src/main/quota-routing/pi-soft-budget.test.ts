@@ -168,3 +168,77 @@ describe('pi-soft-budget', () => {
     ).toEqual({ usedPercent: null, costSource: null })
   })
 })
+
+describe('pi-soft-budget providerFilter (issue #290)', () => {
+  const budget = {
+    window: 'daily' as const,
+    usageProvider: 'pi' as const,
+    modelFilter: 'model-x',
+    providerFilter: 'provider-a',
+    maxTokens: 1000
+  }
+
+  it('counts only the matching provider and never guesses unattributed rows in', () => {
+    const reader = makeReader([
+      makeRow({ model: 'model-x', provider: 'provider-a', totalTokens: 400, eventCount: 2 }),
+      makeRow({ model: 'model-x', provider: 'provider-b', totalTokens: 600, eventCount: 3 }),
+      makeRow({ model: 'model-x', provider: null, totalTokens: 100, eventCount: 1 })
+    ])
+    expect(readPiSoftBudgetUsage(budget, reader, NOW)).toEqual({
+      usedPercent: 40,
+      costSource: 'provider'
+    })
+  })
+
+  it('matches the model exactly under providerFilter — model-x-plus stays out', () => {
+    const reader = makeReader([
+      makeRow({ model: 'model-x', provider: 'provider-a', totalTokens: 400, eventCount: 2 }),
+      makeRow({ model: 'model-x-plus', provider: 'provider-a', totalTokens: 600, eventCount: 3 })
+    ])
+    expect(readPiSoftBudgetUsage(budget, reader, NOW)).toEqual({
+      usedPercent: 40,
+      costSource: 'provider'
+    })
+  })
+
+  it('reports unknown, not 0%, when only unattributed usage matches', () => {
+    const reader = makeReader([
+      makeRow({ model: 'model-x', provider: null, totalTokens: 50, eventCount: 1 })
+    ])
+    expect(readPiSoftBudgetUsage(budget, reader, NOW)).toEqual({
+      usedPercent: null,
+      costSource: 'unknown'
+    })
+    const otherProvider = makeReader([
+      makeRow({ model: 'model-x', provider: 'provider-b', totalTokens: 600, eventCount: 3 })
+    ])
+    // Usage proven to belong to another provider is a real zero for this pool.
+    expect(readPiSoftBudgetUsage(budget, otherProvider, NOW)).toEqual({
+      usedPercent: 0,
+      costSource: 'unknown'
+    })
+  })
+
+  it('keeps the legacy bare-filter substring behavior for old configs', () => {
+    const reader = makeReader([
+      makeRow({ model: 'model-x', provider: 'provider-a', totalTokens: 400 }),
+      makeRow({ model: 'model-x', provider: 'provider-b', totalTokens: 600 }),
+      makeRow({ model: 'other', provider: 'provider-a', totalTokens: 999 })
+    ])
+    expect(
+      readPiSoftBudgetUsage(
+        { window: 'daily', usageProvider: 'pi', modelFilter: 'model-x', maxTokens: 1000 },
+        reader,
+        NOW
+      )
+    ).toEqual({ usedPercent: 100, costSource: 'provider' })
+    // A `/` inside modelFilter is literal text, not a provider split.
+    expect(
+      readPiSoftBudgetUsage(
+        { window: 'daily', usageProvider: 'pi', modelFilter: 'provider-a/model-x', maxTokens: 1000 },
+        reader,
+        NOW
+      )
+    ).toEqual({ usedPercent: 0, costSource: 'unknown' })
+  })
+})

@@ -10,6 +10,7 @@ import { ClaudeUsageDailyChart } from './ClaudeUsageDailyChart'
 import { ClaudeUsageLoadingState } from './ClaudeUsageLoadingState'
 import { StatCard } from './StatCard'
 import { UsageBreakdownSection } from './UsageBreakdownSection'
+import { usageIdentityDetail } from './usage-identity-detail'
 import { UsageTrackingPaneShell, UsageFilterRadioGroup } from './UsageTrackingPaneShell'
 import { UsageRecentSessionsTable } from './UsageRecentSessionsTable'
 import { formatCost, formatTokens } from './usage-formatters'
@@ -309,7 +310,8 @@ export function AntigravityUsagePane(): React.JSX.Element {
               tokens: row.totalTokens,
               sessions: row.sessions,
               eventsOrTurns: row.generations,
-              estimatedCostUsd: row.estimatedCostUsd
+              estimatedCostUsd: row.estimatedCostUsd,
+              detail: usageIdentityDetail(row)
             }))}
             eventsOrTurns="events"
           />

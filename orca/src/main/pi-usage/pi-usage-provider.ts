@@ -71,6 +71,10 @@ export type PiUsageParsedTurn = {
    */
   turnKeyFromRecordId: boolean
   model: string | null
+  /** Provider the turn's own record (or the tracked `model_change`) named; null = not recorded. */
+  provider: string | null
+  /** Thinking level in effect for the turn, from `thinking_level_change`; null = not recorded. */
+  reasoningEffort: string | null
   cwd: string | null
   inputTokens: number
   cachedInputTokens: number
@@ -94,6 +98,8 @@ export type PiUsageParseContext = {
   sessionId: string
   sessionCwd: string | null
   currentModel: string | null
+  currentProvider: string | null
+  currentThinkingLevel: string | null
 }
 
 export type PiUsageProcessedFile = {
@@ -121,6 +127,15 @@ export type PiUsagePersistedFile = PiUsageProcessedFile & {
   sessionId: string
   sessionCwd: string | null
   currentModel: string | null
+  currentProvider: string | null
+  currentThinkingLevel: string | null
+  /**
+   * Marker for caches written after provider/effort dimensions shipped
+   * (issue #290). Files persisted before it lack the field entirely — distinct
+   * from an explicit `null`, which means "the log recorded none" — so the scan
+   * rebuilds those projections once instead of reusing provider-less rows.
+   */
+  identityDimensions?: 1
 }
 
 export type PiUsagePersistedState = {
@@ -201,6 +216,14 @@ export function parsePiUsageTurn(
   }
   if (parsed.type === 'model_change') {
     context.currentModel = extractString(parsed.modelId) ?? context.currentModel
+    // A model switch re-anchors the provider too: carrying the previous model's
+    // provider over would attribute this model's turns to the wrong supplier.
+    context.currentProvider = extractString(parsed.provider) ?? null
+    return null
+  }
+  if (parsed.type === 'thinking_level_change') {
+    context.currentThinkingLevel =
+      extractString(parsed.thinkingLevel) ?? context.currentThinkingLevel
     return null
   }
   if (parsed.type !== 'message' || !isJsonRecord(parsed.message)) {
@@ -241,6 +264,12 @@ export function parsePiUsageTurn(
     costUsd === null ? 'unknown' : cost?.totalFromProvider === true ? 'provider' : 'estimated'
 
   const recordId = extractString(parsed.id)
+  const model = extractString(message.model) ?? context.currentModel
+  const provider =
+    extractString(message.provider) ??
+    // The tracked provider belongs to `currentModel` only: a message naming a
+    // different model must not inherit the previous model's supplier.
+    (model !== null && model === context.currentModel ? context.currentProvider : null)
   return {
     sessionId: context.sessionId,
     timestamp,
@@ -253,7 +282,9 @@ export function parsePiUsageTurn(
     // Why the message's own model before the tracked one: one file can switch models
     // mid-session (`model_change`), and each turn must be priced under the model that
     // produced it instead of the last model the session ever used.
-    model: extractString(message.model) ?? context.currentModel,
+    model,
+    provider,
+    reasoningEffort: context.currentThinkingLevel,
     cwd: context.sessionCwd,
     inputTokens,
     cachedInputTokens,
@@ -284,7 +315,15 @@ function mergePiProjections(
 
 export type PiUsageFileParseOptions = {
   /** Verified resume point (offset + parse context) plus the projection to extend. */
-  resume?: Pick<PiUsagePersistedFile, 'parsedBytes' | 'sessionId' | 'sessionCwd' | 'currentModel'> & {
+  resume?: Pick<
+    PiUsagePersistedFile,
+    | 'parsedBytes'
+    | 'sessionId'
+    | 'sessionCwd'
+    | 'currentModel'
+    | 'currentProvider'
+    | 'currentThinkingLevel'
+  > & {
     previous: PiUsagePersistedFile
   }
   claimTurnKey?: (turnKey: string) => boolean
@@ -309,7 +348,9 @@ export async function parsePiUsageFile(
   const context: PiUsageParseContext = {
     sessionId: options.resume?.sessionId ?? ref.sessionId,
     sessionCwd: options.resume?.sessionCwd ?? ref.cwd,
-    currentModel: options.resume?.currentModel ?? null
+    currentModel: options.resume?.currentModel ?? null,
+    currentProvider: options.resume?.currentProvider ?? null,
+    currentThinkingLevel: options.resume?.currentThinkingLevel ?? null
   }
   const startOffset = options.resume?.parsedBytes ?? 0
   // A resumed file keeps its cached prefix, so a record id the prefix already owns must not be
@@ -372,7 +413,10 @@ export async function parsePiUsageFile(
     parseResumeState: await buildPiResumeState(filePath, parsedBytes, context),
     sessionId: context.sessionId,
     sessionCwd: context.sessionCwd,
-    currentModel: context.currentModel
+    currentModel: context.currentModel,
+    currentProvider: context.currentProvider,
+    currentThinkingLevel: context.currentThinkingLevel,
+    identityDimensions: 1
   }
 }
 
@@ -483,8 +527,14 @@ export async function scanPiUsageFiles(
       continue
     }
     const mustReclaimDeferred = lostOwner && previous.hasDeferredClaims
+    // Caches written before provider/effort dimensions lack the marker: their
+    // projections cannot be trusted for identity splits, so they are rebuilt
+    // once from the raw file — never resumed, never mtime-reused. A file that
+    // fails to re-read keeps its old totals through the usual failure path.
+    const needsIdentityRebuild = previous.identityDimensions !== 1
     if (
       !mustReclaimDeferred &&
+      !needsIdentityRebuild &&
       previous.mtimeMs === info.mtimeMs &&
       previous.size === info.size
     ) {
@@ -496,7 +546,7 @@ export async function scanPiUsageFiles(
     // replaced by a longer one, and resuming there would stitch a stale prefix onto different
     // records. `resolvePiResume` re-hashes the recorded head and boundary windows (and the
     // physical file id) and fails closed onto a full reparse.
-    if (!mustReclaimDeferred && grewInPlace) {
+    if (!mustReclaimDeferred && !needsIdentityRebuild && grewInPlace) {
       // A read failure while proving the prefix means "cannot resume", never "cannot scan": the
       // file is re-read instead, and a file that stays unreadable is reported by the parse below.
       const state = await resolvePiResume(path, previous).catch(() => null)
@@ -506,6 +556,8 @@ export async function scanPiUsageFiles(
           sessionId: state.sessionId,
           sessionCwd: state.sessionCwd,
           currentModel: state.currentModel,
+          currentProvider: state.currentProvider ?? null,
+          currentThinkingLevel: state.currentThinkingLevel ?? null,
           previous
         })
       }

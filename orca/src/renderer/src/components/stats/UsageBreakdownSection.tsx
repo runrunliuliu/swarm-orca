@@ -9,6 +9,8 @@ export type UsageBreakdownRow = {
   eventsOrTurns: number
   hasInferredPricing?: boolean
   estimatedCostUsd?: number | null
+  /** Extra attribution note (provider/pool/match basis), rendered after the counts. */
+  detail?: string
 }
 
 type UsageBreakdownSectionProps = {
@@ -57,6 +59,7 @@ export function UsageBreakdownSection({
               {row.estimatedCostUsd !== null && row.estimatedCostUsd !== undefined
                 ? ` • ${formatCost(row.estimatedCostUsd)}`
                 : ''}
+              {row.detail ? ` • ${row.detail}` : ''}
             </div>
           </div>
         ))}

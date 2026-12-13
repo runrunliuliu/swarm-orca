@@ -172,6 +172,9 @@ function validateSoftBudget(
   if (raw.modelFilter !== undefined && !isNonEmptyString(raw.modelFilter)) {
     errors.push(`${prefix}.softBudget.modelFilter must be a non-empty string`)
   }
+  if (raw.providerFilter !== undefined && !isNonEmptyString(raw.providerFilter)) {
+    errors.push(`${prefix}.softBudget.providerFilter must be a non-empty string`)
+  }
   if (raw.maxTokens !== undefined && !isPositiveFiniteNumber(raw.maxTokens)) {
     errors.push(`${prefix}.softBudget.maxTokens must be a positive number`)
   }
@@ -194,6 +197,9 @@ function validateSoftBudget(
     window: raw.window,
     usageProvider: raw.usageProvider,
     ...(isNonEmptyString(raw.modelFilter) ? { modelFilter: raw.modelFilter.trim() } : {}),
+    ...(isNonEmptyString(raw.providerFilter)
+      ? { providerFilter: raw.providerFilter.trim() }
+      : {}),
     ...(isPositiveFiniteNumber(raw.maxTokens) ? { maxTokens: raw.maxTokens } : {}),
     ...(isPositiveFiniteNumber(raw.maxCostUsd) ? { maxCostUsd: raw.maxCostUsd } : {})
   }

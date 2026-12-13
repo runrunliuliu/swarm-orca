@@ -10,6 +10,10 @@
  *   and the catalog handler reports the stored flag rather than inventing one.
  */
 import { basename, join } from 'node:path'
+import {
+  usageModelBreakdownKey,
+  usageModelIdentityKey
+} from '../usage/usage-rollup-records'
 import type {
   PiUsageBreakdownKind,
   PiUsageBreakdownRow,
@@ -86,7 +90,12 @@ export function normalizePiUsageState(state: PiUsagePersistedState): PiUsagePers
       parseResumeState: file.parseResumeState ?? null,
       sessionId: file.sessionId ?? '',
       sessionCwd: file.sessionCwd ?? null,
-      currentModel: file.currentModel ?? null
+      currentModel: file.currentModel ?? null,
+      currentProvider: file.currentProvider ?? null,
+      currentThinkingLevel: file.currentThinkingLevel ?? null,
+      // Passthrough, not `?? 1`: caches written before the marker must stay
+      // unmarked so the next scan rebuilds them once (issue #290).
+      identityDimensions: file.identityDimensions
     })),
     sessions: state.sessions ?? [],
     dailyAggregates: state.dailyAggregates ?? []
@@ -169,6 +178,25 @@ function scopedSessions(
   return filterUsageSessions(state.sessions, scope, range)
 }
 
+/** Display label for one model identity: `provider/model`, effort suffix when recorded. */
+export function piModelIdentityLabel(parts: {
+  model: string | null
+  provider?: string | null
+  reasoningEffort?: string | null
+}): string {
+  const base = parts.model ?? 'Unknown model'
+  const qualified = parts.provider ? `${parts.provider}/${base}` : base
+  return parts.reasoningEffort ? `${qualified} · ${parts.reasoningEffort}` : qualified
+}
+
+function piDailyModelIdentity(row: PiUsageDailyAggregate): string {
+  return usageModelIdentityKey({
+    model: row.model,
+    provider: row.provider,
+    reasoningEffort: row.reasoningEffort
+  })
+}
+
 export function buildPiUsageSummary(
   state: PiUsagePersistedState,
   scope: PiUsageScope,
@@ -177,15 +205,21 @@ export function buildPiUsageSummary(
   const daily = scopedDaily(state, scope, range)
   const sessions = scopedSessions(state, scope, range)
   const totals = emptyTotals()
-  const byModel = new Map<string, number>()
+  const byModel = new Map<string, { tokens: number; label: string }>()
   const byProject = new Map<string, number>()
   for (const row of daily) {
     addDailyRow(totals, row)
-    const modelLabel = row.model ?? 'Unknown model'
-    byModel.set(modelLabel, (byModel.get(modelLabel) ?? 0) + row.totalTokens)
+    const identity = piDailyModelIdentity(row)
+    const entry = byModel.get(identity) ?? {
+      tokens: 0,
+      label: piModelIdentityLabel(row)
+    }
+    entry.tokens += row.totalTokens
+    byModel.set(identity, entry)
     byProject.set(row.projectLabel, (byProject.get(row.projectLabel) ?? 0) + row.totalTokens)
   }
   const priced = totals.providerPricedTurns + totals.estimatedPricedTurns
+  const topModelEntry = [...byModel.values()].sort((a, b) => b.tokens - a.tokens)[0]
   return {
     scope,
     range,
@@ -200,7 +234,7 @@ export function buildPiUsageSummary(
     estimatedCostUsd: priced > 0 ? totals.costUsd : null,
     costSource: resolvePiCostSource(totals),
     hasUnpricedModels: totals.unpricedTurns > 0,
-    topModel: highestUsageKey(byModel),
+    topModel: topModelEntry?.label ?? null,
     topProject: highestUsageKey(byProject),
     hasAnyPiData: sessions.length > 0 || daily.length > 0
   }
@@ -243,7 +277,7 @@ function countSessionsPerKey(
   for (const session of sessions) {
     const keys =
       kind === 'model'
-        ? session.modelBreakdown.map((entry) => entry.modelKey)
+        ? session.modelBreakdown.map((entry) => usageModelBreakdownKey(entry))
         : session.locationBreakdown
             .filter((entry) => scope === 'all' || entry.worktreeId !== null)
             .map((entry) => entry.locationKey)
@@ -269,11 +303,21 @@ export function buildPiUsageBreakdown(
     return []
   }
   for (const dailyRow of daily) {
-    const key = kind === 'model' ? (dailyRow.model ?? 'unknown') : dailyRow.projectKey
-    const label = kind === 'model' ? (dailyRow.model ?? 'Unknown model') : dailyRow.projectLabel
+    const isModel = kind === 'model'
+    const key = isModel ? piDailyModelIdentity(dailyRow) : dailyRow.projectKey
+    const label = isModel
+      ? piModelIdentityLabel(dailyRow)
+      : dailyRow.projectLabel
     const existing = rows.get(key) ?? {
       key,
       label,
+      ...(isModel
+        ? {
+            model: dailyRow.model,
+            provider: dailyRow.provider ?? null,
+            reasoningEffort: dailyRow.reasoningEffort ?? null
+          }
+        : {}),
       sessions: 0,
       turns: 0,
       inputTokens: 0,

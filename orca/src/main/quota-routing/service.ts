@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { rankCandidates } from '../../shared/agent-quota-ranker'
 import type {
+  AgentCandidateConfig,
   AgentQuotaRoutingConfig,
   QuotaRoutingRecommendOptions,
   QuotaRoutingStatus,
@@ -49,6 +50,27 @@ export class AgentQuotaRoutingService {
 
   getConfigPath(): string {
     return resolveAgentQuotaRoutingConfigPath(this.userDataDir)
+  }
+
+  /**
+   * The loaded config's candidates, synchronously and without triggering any
+   * refresh or probe. Read-only attribution (e.g. usage stats joining observed
+   * models to pools) uses this; routing decisions still go through `recommend`.
+   */
+  getCandidates(): readonly AgentCandidateConfig[] {
+    return this.cachedConfig?.candidates ?? []
+  }
+
+  /**
+   * Read-only variant→family lookup for usage attribution (issue #290). Only
+   * Devin has a resolver today; other agents and cold caches return null, in
+   * which case attribution falls back to the recorded id alone.
+   */
+  resolveUsageModelFamily(agent: string, model: string): string | null {
+    if (agent !== 'devin' || !this.modelResolver) {
+      return null
+    }
+    return this.modelResolver.resolveModelFamily(model)
   }
 
   reloadConfig(): void {

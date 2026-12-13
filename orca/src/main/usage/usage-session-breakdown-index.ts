@@ -1,12 +1,13 @@
-import type {
-  UsageSession,
-  UsageLocationBreakdown,
-  UsageModelBreakdown,
-  UsageLocationModelBreakdown
+import {
+  usageModelBreakdownKey,
+  type UsageSession,
+  type UsageLocationBreakdown,
+  type UsageModelBreakdown,
+  type UsageLocationModelBreakdown
 } from './usage-rollup-records'
 
-export function usageLocationModelKey(locationKey: string, modelKey: string): string {
-  return JSON.stringify([locationKey, modelKey])
+export function usageLocationModelKey(locationKey: string, modelIdentity: string): string {
+  return JSON.stringify([locationKey, modelIdentity])
 }
 
 export function indexUsageSessionBreakdowns<TMetric>(session: UsageSession<TMetric>) {
@@ -19,12 +20,13 @@ export function indexUsageSessionBreakdowns<TMetric>(session: UsageSession<TMetr
     }
   }
   for (const entry of session.modelBreakdown) {
-    if (!models.has(entry.modelKey)) {
-      models.set(entry.modelKey, entry)
+    const key = usageModelBreakdownKey(entry)
+    if (!models.has(key)) {
+      models.set(key, entry)
     }
   }
   for (const entry of session.locationModelBreakdown) {
-    const key = usageLocationModelKey(entry.locationKey, entry.modelKey)
+    const key = usageLocationModelKey(entry.locationKey, usageModelBreakdownKey(entry))
     if (!locationModels.has(key)) {
       locationModels.set(key, entry)
     }

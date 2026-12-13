@@ -10,6 +10,7 @@ import {
 import { mergeUsageDailyAggregates, mergeUsageSessions } from './usage-rollup-merge'
 import {
   usageDailyAggregateKey,
+  usageEventModelKey,
   type UsageAttributedEventFields,
   type UsageDailyAggregate,
   type UsageLocationBreakdown,
@@ -59,6 +60,8 @@ export function createUsageEventAggregation<
     return {
       day: event.day,
       model: event.model,
+      provider: event.provider ?? null,
+      reasoningEffort: event.reasoningEffort ?? null,
       projectKey: event.projectKey,
       projectLabel: event.projectLabel,
       repoId: event.repoId,
@@ -114,7 +117,7 @@ export function createUsageEventAggregation<
     eventMetric: TMetric,
     index: UsageSessionBreakdownIndex<TMetric>['models']
   ): void {
-    const key = event.model ?? 'unknown'
+    const key = usageEventModelKey(event)
     const existing = index.get(key)
     if (existing) {
       existing.eventCount++
@@ -128,8 +131,10 @@ export function createUsageEventAggregation<
     }
 
     const entry: UsageModelBreakdown<TMetric> = {
-      modelKey: key,
+      modelKey: event.model ?? 'unknown',
       modelLabel: event.model ?? 'Unknown model',
+      provider: event.provider ?? null,
+      reasoningEffort: event.reasoningEffort ?? null,
       eventCount: 1,
       inputTokens: event.inputTokens,
       cachedInputTokens: event.cachedInputTokens,
@@ -149,7 +154,8 @@ export function createUsageEventAggregation<
     index: UsageSessionBreakdownIndex<TMetric>['locationModels']
   ): void {
     const modelKey = event.model ?? 'unknown'
-    const existing = index.get(usageLocationModelKey(event.projectKey, modelKey))
+    const modelIdentity = usageEventModelKey(event)
+    const existing = index.get(usageLocationModelKey(event.projectKey, modelIdentity))
     if (existing) {
       existing.eventCount++
       existing.inputTokens += event.inputTokens
@@ -165,6 +171,8 @@ export function createUsageEventAggregation<
       locationKey: event.projectKey,
       modelKey,
       modelLabel: event.model ?? 'Unknown model',
+      provider: event.provider ?? null,
+      reasoningEffort: event.reasoningEffort ?? null,
       repoId: event.repoId,
       worktreeId: event.worktreeId,
       eventCount: 1,
@@ -176,7 +184,7 @@ export function createUsageEventAggregation<
       ...eventMetric
     }
     target.push(entry)
-    index.set(usageLocationModelKey(event.projectKey, modelKey), entry)
+    index.set(usageLocationModelKey(event.projectKey, modelIdentity), entry)
   }
 
   function finalizeSessions(

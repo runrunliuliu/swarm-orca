@@ -6,6 +6,7 @@ import type {
 } from '../../../../shared/devin-usage-types'
 import { CodexUsageDailyChart } from './CodexUsageDailyChart'
 import { UsageBreakdownSection, type UsageBreakdownRow } from './UsageBreakdownSection'
+import { usageIdentityDetail } from './usage-identity-detail'
 import { UsageRecentSessionsTable } from './UsageRecentSessionsTable'
 import { translate } from '@/i18n/i18n'
 
@@ -23,7 +24,8 @@ function toBreakdownRows(rows: DevinUsageBreakdownRow[]): UsageBreakdownRow[] {
     label: row.label,
     tokens: row.totalTokens,
     sessions: row.sessions,
-    eventsOrTurns: row.events
+    eventsOrTurns: row.events,
+    detail: usageIdentityDetail(row)
   }))
 }
 

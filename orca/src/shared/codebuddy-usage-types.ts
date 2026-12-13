@@ -36,6 +36,11 @@ export type CodebuddyUsageDailyPoint = CodebuddyUsageTokenTotals & { day: string
 export type CodebuddyUsageBreakdownRow = CodebuddyUsageTokenTotals & {
   key: string
   label: string
+  /** Quota-routing attribution from the *current* config — an inference, not history (issue #290). */
+  candidateId?: string | null
+  poolId?: string | null
+  identityMatch?: string | null
+
   sessions: number
   events: number
 }
