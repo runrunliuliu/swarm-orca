@@ -1,9 +1,4 @@
 import { getAgentSessionOptionCatalog } from '../../../../shared/agent-session-option-catalog'
-import {
-  agentCustomModelLaunchId,
-  getAgentCustomModelConfigSource,
-  type AgentCustomModelsRead
-} from '../../../../shared/agent-custom-models-config'
 import { isTuiAgent } from '../../../../shared/tui-agent-config'
 import {
   normalizeDisabledTuiAgents,
@@ -11,16 +6,13 @@ import {
 } from '../../../../shared/tui-agent-selection'
 import { getConnectionId } from '@/lib/connection-context'
 import { resolveDefaultAgentForNewTab } from '@/lib/agent-tab-shortcuts'
-import {
-  discoverRuntimeCommitMessageModels,
-  readRuntimeAgentCustomModels
-} from '@/runtime/runtime-git-client'
 import { useAppStore } from '@/store'
 import type { TuiAgent } from '../../../../shared/tui-agent'
 
 /**
- * Which agent a Deliver launch will actually start, and the optional model
- * override the confirmation may offer for it (issue #244).
+ * Which agent a Deliver launch will actually start, and the synchronous half
+ * of the per-agent model row the confirmation offers (issues #244, #250,
+ * #289).
  *
  * Why a separate module from the launcher: the launcher pulls the whole agent
  * startup graph, and the sidebar mounts its delivery hook on every row — the
@@ -28,6 +20,11 @@ import type { TuiAgent } from '../../../../shared/tui-agent'
  * re-resolves the agent at submit time; this module answers the same question
  * earlier, for the form, from the same store slices and the same resolver, so
  * the two cannot drift into different agents.
+ *
+ * The asynchronous half — the executing host's quota-routing candidates or,
+ * on hosts without them, its configured/discovered models — lives in
+ * `task-workbench-deliver-model-read.ts` so this file stays the cheap,
+ * store-only description both delivery hosts can import on every row.
  */
 
 /** The agent `launchTaskWorkbenchDeliver` will pick for this workspace, or
@@ -70,125 +67,71 @@ export function describeTaskWorkbenchDeliverAgents(worktreeId: string): {
   }
 }
 
+/** Where a ready model row's options came from (issue #289): the executing
+ *  host's quota-routing candidates, or — on hosts without that config — its
+ *  own configured models and live catalog probe (#250). Never the built-in
+ *  catalog: the picker only offers what the executing host can launch. */
+export type TaskWorkbenchDeliverModelSource = 'quota-routing' | 'host-config'
+
+/** Why a ready row offers no model option besides "Agent default". */
+export type TaskWorkbenchDeliverModelEmptyReason =
+  /** The host's quota config has no candidate for this agent at all. */
+  | 'no-candidates'
+  /** Candidates exist but every one is disabled. */
+  | 'all-disabled'
+  /** Enabled candidates exist but none maps to a launchable model id. */
+  | 'unmapped'
+  /** The #250 fallback path found no configured or discovered models. */
+  | 'unavailable'
+
 export type TaskWorkbenchDeliverModelField = {
   /** The agent the field's options belong to. */
   agent: TuiAgent
-  /** Catalog model ids for that agent, plus the persisted override when it is
-   *  not a catalog id (catalogs pass unknown ids through at launch), plus the
-   *  executing host's own configured models (issue #250). */
+  /** `loading` until the executing host's read lands; `error` when the read
+   *  failed or the config is invalid — the row then offers only "Agent
+   *  default" plus a retry. */
+  state: 'loading' | 'ready' | 'error'
+  /** Launch ids the agent CLI accepts, deduped, config order. Empty while
+   *  loading or on error. */
   options: { id: string; label: string }[]
-  /** The persisted `deliveryModels[agent]` default, prefilled into the field. */
+  /** The persisted `deliveryModels[agent]` default — set only when it is a
+   *  member of the current `options`, so a Reload-deleted or re-mapped value
+   *  is never backfilled (issue #289). */
   defaultModel?: string
+  /** Present once `state` is `ready`. */
+  source?: TaskWorkbenchDeliverModelSource
+  /** Present when `ready` and `options` is empty. */
+  emptyReason?: TaskWorkbenchDeliverModelEmptyReason
 }
 
 /**
- * The model row for one agent, or null when that agent's launch cannot take a
- * model: no catalog model flag. The capability check is the catalog's own
- * `modelApply.launchArgs` — the same hook `launchAgentInNewTab` uses — so the
- * form never offers a value the launch would silently drop.
+ * The synchronous half of one agent's model row: present only when the
+ * agent's catalog applies a launch-time model flag (`modelApply.launchArgs`,
+ * the same hook `launchAgentInNewTab` uses), so the form never offers a value
+ * the launch would silently drop. Options stay empty and `state` stays
+ * `loading` until `enrichTaskWorkbenchDeliverAgentField` resolves — no static
+ * catalog ids or unverified persisted values are shown first (issue #289).
  */
 export function describeTaskWorkbenchDeliverModel(
   agent: TuiAgent
 ): TaskWorkbenchDeliverModelField | null {
-  const catalog = getAgentSessionOptionCatalog(agent)
-  if (!catalog?.modelApply.launchArgs) {
+  if (!getAgentSessionOptionCatalog(agent)?.modelApply.launchArgs) {
     return null
   }
-  const persisted = useAppStore.getState().settings?.deliveryModels?.[agent]?.trim()
-  const options = catalog.models.map((model) => ({ id: model.id, label: model.label }))
-  if (persisted && !options.some((option) => option.id === persisted)) {
-    options.push({ id: persisted, label: persisted })
-  }
-  return {
-    agent,
-    options,
-    ...(persisted ? { defaultModel: persisted } : {})
-  }
+  return { agent, state: 'loading', options: [] }
 }
 
-/** Everything the confirmation's agent row needs for one workspace (issue
- *  #250): the candidate list, the launcher's own resolution as the default,
- *  and each candidate's model field once the executing host's config has been
- *  read. `null` when no agent is detected on the host — the launcher's
- *  `no-agent` case, which needs no picker. */
+/** Everything the confirmation's agent row needs for one workspace (issues
+ *  #250, #289): the candidate list, the launcher's own resolution as the
+ *  default, and each candidate's model row in its initial `loading` state.
+ *  `null` when no agent is detected on the host — the launcher's `no-agent`
+ *  case, which needs no picker. */
 export type TaskWorkbenchDeliverAgentField = {
   agents: readonly TuiAgent[]
   resolvedAgent: TuiAgent | null
   modelFields: Partial<Record<TuiAgent, TaskWorkbenchDeliverModelField>>
 }
 
-function deliverRuntimeGitContext(worktreeId: string) {
-  const state = useAppStore.getState()
-  const connectionId = getConnectionId(worktreeId)
-  return {
-    settings: state.settings,
-    worktreeId,
-    worktreePath: state.getKnownWorktreeById?.(worktreeId)?.path ?? '',
-    ...(typeof connectionId === 'string' ? { connectionId } : {})
-  }
-}
-
-/** The executing host's own configured models for `agent`, already mapped to
- *  launch ids and display names. Only id + name cross the wire — the config's
- *  `apiKey`/`url` never leave the host. Empty for agents without a config
- *  source, an unreadable host, or no entries. */
-async function readTaskWorkbenchDeliverHostModels(
-  worktreeId: string,
-  agent: TuiAgent
-): Promise<{ id: string; label: string }[]> {
-  if (!getAgentCustomModelConfigSource(agent)) {
-    return []
-  }
-  try {
-    const read: AgentCustomModelsRead = await readRuntimeAgentCustomModels(
-      deliverRuntimeGitContext(worktreeId),
-      agent
-    )
-    if (!read.ok) {
-      return []
-    }
-    return read.models.map((model) => ({
-      id: agentCustomModelLaunchId(agent, model.id),
-      label: model.name
-    }))
-  } catch {
-    return []
-  }
-}
-
-/** The executing host's live model listing for `agent`, for catalogs that
- *  declare `listModels` — Devin's account catalog is the case that started
- *  this (issue #250 follow-up): it has no config file, so the probe is the
- *  only per-host source. Same degradation rule as the config read: a failed
- *  or empty probe leaves the seed and manual input untouched. */
-async function discoverTaskWorkbenchDeliverCatalogModels(
-  worktreeId: string,
-  agent: TuiAgent
-): Promise<{ id: string; label: string }[]> {
-  if (!getAgentSessionOptionCatalog(agent)?.listModels) {
-    return []
-  }
-  try {
-    const result = await discoverRuntimeCommitMessageModels(
-      deliverRuntimeGitContext(worktreeId),
-      agent
-    )
-    if (!result.success) {
-      return []
-    }
-    return result.models.map((model) => ({ id: model.id, label: model.label }))
-  } catch {
-    return []
-  }
-}
-
-/**
- * The synchronous half of the agent row: candidates, the launcher's own
- * resolution, and each candidate's catalog+persisted model field. Hosts call
- * this at open so the panel mounts with the picker already populated; the
- * executing host's configured models arrive later through
- * {@link enrichTaskWorkbenchDeliverAgentField} (issue #250).
- */
 export function describeTaskWorkbenchDeliverAgentField(
   worktreeId: string
 ): TaskWorkbenchDeliverAgentField | null {
@@ -204,64 +147,4 @@ export function describeTaskWorkbenchDeliverAgentField(
     }
   }
   return { agents, resolvedAgent, modelFields }
-}
-
-/**
- * The asynchronous half: one executing-host read per candidate that declares
- * config models, plus the live catalog probe for agents whose `listModels`
- * says the host owns the list, merged into the field's options. An `exclusive`
- * config source (Devin's pin file) replaces the options outright once it
- * yields rows.
- * A slow or unreachable host degrades to catalog ids + manual input — never
- * to a blocked form (issue #250 acceptance: missing/empty config still allows
- * default and manual entry). The result replaces `field`; callers apply it
- * only while the same confirmation is still open.
- */
-export async function enrichTaskWorkbenchDeliverAgentField(
-  worktreeId: string,
-  field: TaskWorkbenchDeliverAgentField
-): Promise<TaskWorkbenchDeliverAgentField> {
-  const modelFields = { ...field.modelFields }
-  await Promise.all(
-    field.agents.map(async (agent) => {
-      const base = modelFields[agent]
-      if (!base) {
-        return
-      }
-      const source = getAgentCustomModelConfigSource(agent)
-      const hostModels = await readTaskWorkbenchDeliverHostModels(worktreeId, agent)
-      // An exclusive source (Devin's pin file) IS the candidate list when it
-      // yields rows — the seed and the live probe are skipped entirely, so a
-      // pinned file never pays for a `models list` spawn it would discard.
-      if (source?.exclusive && hostModels.length > 0) {
-        const persisted = base.defaultModel
-        const options = [...hostModels]
-        if (persisted && !options.some((option) => option.id === persisted)) {
-          options.push({ id: persisted, label: persisted })
-        }
-        modelFields[agent] = {
-          agent: base.agent,
-          options,
-          ...(persisted ? { defaultModel: persisted } : {})
-        }
-        return
-      }
-      const discoveredModels = await discoverTaskWorkbenchDeliverCatalogModels(
-        worktreeId,
-        agent
-      )
-      const known = new Set(base.options.map((option) => option.id))
-      const extra = [...hostModels, ...discoveredModels].filter((model) => {
-        if (known.has(model.id)) {
-          return false
-        }
-        known.add(model.id)
-        return true
-      })
-      if (extra.length > 0) {
-        modelFields[agent] = { ...base, options: [...base.options, ...extra] }
-      }
-    })
-  )
-  return { ...field, modelFields }
 }

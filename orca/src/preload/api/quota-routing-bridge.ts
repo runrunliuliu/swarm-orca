@@ -1,6 +1,7 @@
 import { ipcRenderer } from 'electron'
 import type {
   PoolWindowObservation,
+  QuotaRoutingCandidatesResult,
   QuotaRoutingRecommendOptions,
   QuotaRoutingStatus,
   RoutingDecisionSnapshot
@@ -11,6 +12,8 @@ export const quotaRoutingApi = {
   recommend: (options?: QuotaRoutingRecommendOptions): Promise<RoutingDecisionSnapshot> =>
     ipcRenderer.invoke('quotaRouting:recommend', options),
   getStatus: (): Promise<QuotaRoutingStatus> => ipcRenderer.invoke('quotaRouting:getStatus'),
+  listCandidates: (): Promise<QuotaRoutingCandidatesResult> =>
+    ipcRenderer.invoke('quotaRouting:listCandidates'),
   reloadConfig: (): Promise<QuotaRoutingStatus> => ipcRenderer.invoke('quotaRouting:reloadConfig'),
   setPoolCooldown: (poolId: string, durationSec?: number, reason?: string): Promise<boolean> =>
     ipcRenderer.invoke('quotaRouting:setPoolCooldown', poolId, durationSec, reason),

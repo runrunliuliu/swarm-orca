@@ -12,6 +12,7 @@ import {
   TaskWorkbenchDeliverAgentRow,
   type TaskWorkbenchDeliverAgentField
 } from './task-workbench-deliver-agent-row'
+import { useTaskWorkbenchDeliverModelValue } from './task-workbench-deliver-model-value'
 
 /**
  * The delivery confirmation every entry opens (README §7.11.3 rules 2, 3, 6,
@@ -98,6 +99,8 @@ export type TaskWorkbenchDeliverConfirmProps = {
    *  button disabled for the rest of the panel's lifetime, so a second click
    *  cannot start a second agent. */
   submitting?: boolean
+  /** Re-runs the executing host's model read after a row error (#289). */
+  onModelRetry?: () => void
   onCancel: () => void
   onClose: () => void
   onSubmit: (value: TaskWorkbenchDeliverConfirmValue) => void
@@ -152,6 +155,7 @@ export function TaskWorkbenchDeliverConfirm({
   attention = NO_NOTICES,
   agentField,
   submitting = false,
+  onModelRetry,
   onCancel,
   onClose,
   onSubmit,
@@ -174,12 +178,8 @@ export function TaskWorkbenchDeliverConfirm({
   const [agent, setAgent] = React.useState<TuiAgent | undefined>(
     agentField?.resolvedAgent ?? undefined
   )
-  const [model, setModel] = React.useState(
-    () =>
-      (agent !== undefined
-        ? agentField?.modelFields[agent]?.defaultModel
-        : undefined) ?? ''
-  )
+  const { model, onModelChange: handleModelChange, onAgentPicked } =
+    useTaskWorkbenchDeliverModelValue(agentField, agent)
   const branchInputRef = React.useRef<HTMLInputElement | null>(null)
 
   // Escape closes like Cancel (README §7.11.3 rule 2 — a popover the reader can
@@ -222,7 +222,7 @@ export function TaskWorkbenchDeliverConfirm({
       return
     }
     setAgent(picked)
-    setModel(agentField?.modelFields[picked]?.defaultModel ?? '')
+    onAgentPicked(picked)
   }
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>): void => {
@@ -239,12 +239,14 @@ export function TaskWorkbenchDeliverConfirm({
       // `agent` is present whenever the picker has a selection — including the
       // launcher's own resolution, which the launcher re-validates at submit.
       ...(agent !== undefined ? { agent } : {}),
-      // The key is present only when the row rendered for the picked agent:
-      // absent tells the launcher "no field was offered" so it keeps the
-      // persisted default. `modelAgent` pins the namespace; the launcher
-      // re-resolves the agent at submit and drops a value that no longer
-      // belongs to it.
-      ...(selectedModelField && agent !== undefined
+      // The key is present only once the row's host read has resolved: while
+      // `loading` the launcher keeps the persisted default (the field was not
+      // really offered yet), and `ready`/`error` submit the reader's pick —
+      // `''` meaning "Agent default", which the launcher turns into no
+      // `--model` flag and clears the persisted override on success (#289).
+      ...(selectedModelField &&
+      selectedModelField.state !== 'loading' &&
+      agent !== undefined
         ? { model: model.trim(), modelAgent: agent }
         : {})
     })
@@ -355,7 +357,8 @@ export function TaskWorkbenchDeliverConfirm({
               model={model}
               submitting={submitting}
               onAgentChange={handleAgentChange}
-              onModelChange={setModel}
+              onModelChange={handleModelChange}
+              {...(onModelRetry ? { onModelRetry } : {})}
             />
           ) : null}
 

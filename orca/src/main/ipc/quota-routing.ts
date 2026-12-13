@@ -2,6 +2,7 @@ import { ipcMain } from 'electron'
 import { rankCandidates } from '../../shared/agent-quota-ranker'
 import type {
   PoolWindowObservation,
+  QuotaRoutingCandidatesResult,
   QuotaRoutingRecommendOptions,
   QuotaRoutingStatus,
   RoutingDecisionSnapshot
@@ -47,6 +48,13 @@ export function registerQuotaRoutingHandlers(): void {
   ipcMain.handle('quotaRouting:getStatus', (): Promise<QuotaRoutingStatus> => {
     const service = getInstalledAgentQuotaRoutingService()
     return service ? service.getStatus() : Promise.resolve(emptyStatus())
+  })
+
+  ipcMain.handle('quotaRouting:listCandidates', (): QuotaRoutingCandidatesResult => {
+    const service = getInstalledAgentQuotaRoutingService()
+    // No installed service means no routing config on this host — the same
+    // answer as a missing file, so callers take the #250 fallback.
+    return service ? service.listCandidates() : { status: 'missing', candidates: [] }
   })
 
   ipcMain.handle('quotaRouting:reloadConfig', (): Promise<QuotaRoutingStatus> => {

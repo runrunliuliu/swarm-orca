@@ -34,7 +34,11 @@ export type AgentCustomModelConfigSource = {
 export const CODEBUDDY_CUSTOM_MODEL_LAUNCH_PREFIX = 'custom-local:'
 
 export function agentCustomModelLaunchId(agent: string, id: string): string {
-  return agent === 'codebuddy' ? `${CODEBUDDY_CUSTOM_MODEL_LAUNCH_PREFIX}${id}` : id
+  // Idempotent: an id that already carries the prefix is a launch value, not a
+  // config id, and must not be prefixed twice.
+  return agent === 'codebuddy' && !id.startsWith(CODEBUDDY_CUSTOM_MODEL_LAUNCH_PREFIX)
+    ? `${CODEBUDDY_CUSTOM_MODEL_LAUNCH_PREFIX}${id}`
+    : id
 }
 
 /** Wire shape shared by the IPC handler, the runtime RPC method and the

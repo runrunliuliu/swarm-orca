@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { rankCandidates } from '../../shared/agent-quota-ranker'
 import type {
   AgentQuotaRoutingConfig,
+  QuotaRoutingCandidatesResult,
   QuotaRoutingRecommendOptions,
   QuotaRoutingStatus,
   RoutingDecisionSnapshot
@@ -14,6 +15,7 @@ import {
   type PoolStateAggregatorDeps
 } from './pool-state-aggregator'
 import {
+  AGENT_QUOTA_ROUTING_CONFIG_FILENAME,
   loadAgentQuotaRoutingConfig,
   resolveAgentQuotaRoutingConfigPath
 } from './routing-config'
@@ -122,6 +124,40 @@ export class AgentQuotaRoutingService {
       now,
       decisionId: `dec_${randomUUID()}`
     })
+  }
+
+  /** Read-only projection of the validated cached config for the delivery
+   *  dialog (issue #289): synchronous, no terminal prep, no usage collection,
+   *  no config regeneration, and no paths/pools/secrets — only the
+   *  launch-relevant candidate fields in config order. */
+  listCandidates(): QuotaRoutingCandidatesResult {
+    const config = this.cachedConfig
+    if (config) {
+      return {
+        status: 'loaded',
+        candidates: config.candidates.map((candidate) => ({
+          candidateId: candidate.candidateId,
+          agent: candidate.agent,
+          profile: candidate.profile,
+          ...(candidate.modelId !== undefined ? { modelId: candidate.modelId } : {}),
+          enabled: candidate.enabled
+        }))
+      }
+    }
+    if (this.configError !== null) {
+      return {
+        status: 'invalid',
+        // Load/validation messages can embed the config path; strip every
+        // local path before the reason crosses IPC or RPC.
+        error: this.configError
+          .split(this.getConfigPath())
+          .join(AGENT_QUOTA_ROUTING_CONFIG_FILENAME)
+          .split(this.userDataDir)
+          .join('~'),
+        candidates: []
+      }
+    }
+    return { status: 'missing', candidates: [] }
   }
 
   async getStatus(now = Date.now()): Promise<QuotaRoutingStatus> {

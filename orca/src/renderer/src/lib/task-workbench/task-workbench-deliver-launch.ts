@@ -34,17 +34,6 @@ export {
   type TaskWorkbenchDeliverSource
 }
 
-// Re-exported so the fact-row host keeps its single sanctioned edge into this
-// module (task-workbench-import-boundary.test.ts) while the sidebar reads the
-// same description from the light module directly.
-export {
-  describeTaskWorkbenchDeliverAgentField,
-  describeTaskWorkbenchDeliverModel,
-  enrichTaskWorkbenchDeliverAgentField,
-  type TaskWorkbenchDeliverAgentField,
-  type TaskWorkbenchDeliverModelField
-} from './task-workbench-deliver-model-field'
-
 /**
  * The one launch path behind both delivery entries (README §7.11.3 rule 1).
  *

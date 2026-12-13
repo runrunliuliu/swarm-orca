@@ -1,5 +1,5 @@
 import React from 'react'
-import { Input } from '@/components/ui/input'
+import { Button } from '@/components/ui/button'
 import {
   Select,
   SelectContent,
@@ -13,24 +13,32 @@ import type { TuiAgent } from '../../../../shared/tui-agent'
 
 /**
  * The confirmation's agent picker and its per-agent model row (issues #244,
- * #250).
+ * #250, #289).
  *
  * Why a separate file: the panel was already at its max-lines budget, and
  * these two rows are the only part that depends on which agent is picked.
  * Keeping them here also pins the rule they share — the model row always
- * belongs to the agent above it, so a value typed for one agent's namespace is
- * never offered under another.
+ * belongs to the agent above it, so a value picked for one agent's namespace
+ * is never offered under another.
  *
- * Nothing here reads a store or decides eligibility: the host describes the
- * field, the panel owns the picked value, and the launcher re-validates it.
+ * The model row is a Select, not free text (issue #289): the options are the
+ * executing host's quota-routing launch ids — or, on hosts without that
+ * config, its #250 configured/discovered models — plus the "Agent default"
+ * sentinel that submits as no `--model` at all. Loading, empty-reason,
+ * source and error states are stated under the row; nothing here reads a
+ * store or decides eligibility.
  */
 
-/** One agent's model row: the ids to offer and the persisted default to
- *  prefill. 'options' already include the executing host's configured models
- *  (issue #250); a missing entry means that agent takes no model override. */
+/** One agent's model row, mirroring `TaskWorkbenchDeliverModelField` in
+ *  `lib/task-workbench/task-workbench-deliver-model-field.ts` — redeclared
+ *  here so this props-in/callbacks-out file keeps no data-edge import. */
 export type TaskWorkbenchDeliverAgentModelField = {
+  agent: TuiAgent
+  state: 'loading' | 'ready' | 'error'
   options: readonly { id: string; label: string }[]
   defaultModel?: string
+  source?: 'quota-routing' | 'host-config'
+  emptyReason?: 'no-candidates' | 'all-disabled' | 'unmapped' | 'unavailable'
 }
 
 /** The agent picker's whole input: the executing host's detected-and-enabled
@@ -44,7 +52,33 @@ export type TaskWorkbenchDeliverAgentField = {
 
 const AGENT_LABEL_ID = 'task-workbench-deliver-agent-label'
 const MODEL_LABEL_ID = 'task-workbench-deliver-model-label'
-const MODEL_OPTIONS_ID = 'task-workbench-deliver-model-options'
+
+/** Radix Select cannot hold an empty-string item, so "Agent default" — which
+ *  submits as `''`, i.e. no `--model` flag — gets a sentinel that cannot
+ *  collide with a real launch id. */
+const AGENT_DEFAULT_VALUE = '__orca_agent_default__'
+
+const EMPTY_REASON_COPY: Record<
+  NonNullable<TaskWorkbenchDeliverAgentModelField['emptyReason']>,
+  { key: string; fallback: string }
+> = {
+  'no-candidates': {
+    key: 'modelEmptyNoCandidates',
+    fallback: 'No quota-routing candidates for this agent.'
+  },
+  'all-disabled': {
+    key: 'modelEmptyAllDisabled',
+    fallback: 'All candidates for this agent are disabled.'
+  },
+  unmapped: {
+    key: 'modelEmptyUnmapped',
+    fallback: 'Enabled candidates cannot be mapped to a launchable model.'
+  },
+  unavailable: {
+    key: 'modelEmptyUnavailable',
+    fallback: "This host reported no models for this agent."
+  }
+}
 
 type TaskWorkbenchDeliverAgentRowProps = {
   field: TaskWorkbenchDeliverAgentField
@@ -54,6 +88,8 @@ type TaskWorkbenchDeliverAgentRowProps = {
   submitting: boolean
   onAgentChange: (next: string) => void
   onModelChange: (next: string) => void
+  /** Re-runs the executing host's model read after an error (issue #289). */
+  onModelRetry?: () => void
 }
 
 export function TaskWorkbenchDeliverAgentRow({
@@ -62,9 +98,13 @@ export function TaskWorkbenchDeliverAgentRow({
   model,
   submitting,
   onAgentChange,
-  onModelChange
+  onModelChange,
+  onModelRetry
 }: TaskWorkbenchDeliverAgentRowProps): React.JSX.Element {
   const modelField = agent === undefined ? undefined : field.modelFields[agent]
+  const emptyReasonCopy = modelField?.emptyReason
+    ? EMPTY_REASON_COPY[modelField.emptyReason]
+    : undefined
   return (
     <>
       {/* Agent picker (issue #250): the executing host's detected-and-enabled
@@ -101,38 +141,112 @@ export function TaskWorkbenchDeliverAgentRow({
         </div>
       ) : null}
 
-      {/* Optional model override (issue #244): rendered only for the picked
-          agent whose catalog applies a launch-time model flag — its options
-          also carry the executing host's configured models (custom-local:*,
-          issue #250). It is a hand-off parameter, not a second required input:
-          empty means the agent's own default, and it never gates submit. The
-          datalist offers the ids while free text stays legal, because the
-          catalogs' unknownModelOptions make opaque ids launch-safe. */}
+      {/* Optional model override: rendered only for the picked agent whose
+          catalog applies a launch-time model flag. The Select offers the
+          executing host's launch ids plus "Agent default" (sentinel → '' →
+          no --model). While the host read is in flight the row is disabled;
+          an error keeps "Agent default" launchable and offers retry; an
+          empty ready list states why under the row. */}
       {modelField ? (
-        <div className="flex items-center gap-2">
-          <span id={MODEL_LABEL_ID} className="w-16 shrink-0 text-muted-foreground">
-            {translate('auto.components.TaskWorkbenchDeliver.model', 'Model')}
-          </span>
-          <Input
-            id="task-workbench-deliver-model"
-            data-testid="task-workbench-deliver-model"
-            aria-labelledby={MODEL_LABEL_ID}
-            list={MODEL_OPTIONS_ID}
-            value={model}
-            onChange={(event) => onModelChange(event.target.value)}
-            placeholder={translate(
-              'auto.components.TaskWorkbenchDeliver.modelPlaceholder',
-              'Agent default'
-            )}
-            className="h-7 flex-1"
-          />
-          <datalist id={MODEL_OPTIONS_ID} data-testid="task-workbench-deliver-model-options">
-            {modelField.options.map((option) => (
-              <option key={option.id} value={option.id}>
-                {option.label}
-              </option>
-            ))}
-          </datalist>
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2">
+            <span id={MODEL_LABEL_ID} className="w-16 shrink-0 text-muted-foreground">
+              {translate('auto.components.TaskWorkbenchDeliver.model', 'Model')}
+            </span>
+            <Select
+              value={
+                modelField.state === 'loading'
+                  ? ''
+                  : model === ''
+                    ? AGENT_DEFAULT_VALUE
+                    : model
+              }
+              onValueChange={(next) =>
+                onModelChange(next === AGENT_DEFAULT_VALUE ? '' : next)
+              }
+              disabled={submitting || modelField.state === 'loading'}
+            >
+              <SelectTrigger
+                id="task-workbench-deliver-model"
+                data-testid="task-workbench-deliver-model"
+                aria-labelledby={MODEL_LABEL_ID}
+                className="h-7 flex-1"
+              >
+                <SelectValue
+                  placeholder={translate(
+                    'auto.components.TaskWorkbenchDeliver.modelLoading',
+                    'Loading models…'
+                  )}
+                />
+              </SelectTrigger>
+              <SelectContent data-testid="task-workbench-deliver-model-options">
+                <SelectItem value={AGENT_DEFAULT_VALUE}>
+                  {translate(
+                    'auto.components.TaskWorkbenchDeliver.modelDefault',
+                    'Agent default'
+                  )}
+                </SelectItem>
+                {modelField.options.map((option) => (
+                  <SelectItem key={option.id} value={option.id}>
+                    {option.label === option.id ? (
+                      option.id
+                    ) : (
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate">{option.label}</span>
+                        <span className="truncate text-muted-foreground">{option.id}</span>
+                      </span>
+                    )}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {modelField.state === 'loading' ? null : modelField.state === 'error' ? (
+            <p className="flex items-center gap-2 pl-[4.5rem] text-[11px] text-muted-foreground">
+              <span data-testid="task-workbench-deliver-model-error">
+                {translate(
+                  'auto.components.TaskWorkbenchDeliver.modelReadError',
+                  "Could not read this host's model list."
+                )}
+              </span>
+              {onModelRetry ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  data-testid="task-workbench-deliver-model-retry"
+                  onClick={onModelRetry}
+                >
+                  {translate('auto.components.TaskWorkbenchDeliver.modelRetry', 'Retry')}
+                </Button>
+              ) : null}
+            </p>
+          ) : (
+            <>
+              {modelField.source === 'host-config' ? (
+                <p
+                  data-testid="task-workbench-deliver-model-source"
+                  className="pl-[4.5rem] text-[11px] text-muted-foreground"
+                >
+                  {translate(
+                    'auto.components.TaskWorkbenchDeliver.modelSourceHostConfig',
+                    "Models reported by this host's agent configuration."
+                  )}
+                </p>
+              ) : null}
+              {emptyReasonCopy ? (
+                <p
+                  data-testid="task-workbench-deliver-model-empty"
+                  className="pl-[4.5rem] text-[11px] text-muted-foreground"
+                >
+                  {translate(
+                    `auto.components.TaskWorkbenchDeliver.${emptyReasonCopy.key}`,
+                    emptyReasonCopy.fallback
+                  )}
+                </p>
+              ) : null}
+            </>
+          )}
         </div>
       ) : null}
     </>
