@@ -1,0 +1,547 @@
+"""Read-only auto-evolve candidate queue and plan (AE-04, AE-06).
+
+Every test is a frozen snapshot plus a fixed `at`; no Orca process, CLI or Agent
+starts. `LiveEntryTests` exercise the live entry through `FakeTransport` and
+assert that it only names read methods and writes nothing.
+"""
+
+import importlib.util
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+
+import auto_evolve_plan as planner
+
+SCRIPTS = Path(__file__).resolve().parents[2] / 'skills' / 'auto-evolve' / 'scripts'
+NOW = 1_700_000_000_000
+
+
+def authorization(**overrides):
+    value = {
+        'repo': 'id:repo-test',
+        'providerIdentity': {'provider': 'github', 'host': 'github.com',
+                             'owner': 'example', 'repo': 'project'},
+        'query': 'is:issue is:open label:agent-ready',
+        'labels': ['agent-ready'],
+        'excludeLabels': ['blocked'],
+        'priorityLabels': {'P0': ['p0'], 'P1': ['p1']},
+        'defaultPriority': 'P2',
+        'maxSnapshotAgeMs': 300_000,
+        'maxLaunchable': 1,
+        'concurrency': {'maxActive': 1, 'currentActive': 0},
+    }
+    value.update(overrides)
+    return value
+
+
+def issue(number, **overrides):
+    value = {
+        'number': number,
+        'title': 'Issue %d' % number,
+        'url': 'https://github.com/example/project/issues/%d' % number,
+        'state': 'open',
+        'labels': ['agent-ready'],
+        'body': 'Acceptance:\n- done',
+        'assignees': [],
+    }
+    value.update(overrides)
+    return value
+
+
+def quota(selected='a', **overrides):
+    value = {
+        'schemaVersion': 1,
+        'decisionId': 'decision-1',
+        'decidedAt': NOW - 1000,
+        'mode': 'auto',
+        'selectedCandidateId': selected,
+        'rankedCandidates': [
+            {'candidateId': 'a', 'agent': 'pi', 'profile': 'default', 'modelId': 'model',
+             'poolId': 'pool', 'eligible': True, 'skipReasons': [], 'summary': 'best'},
+            {'candidateId': 'b', 'agent': 'codex', 'profile': 'default', 'modelId': 'model2',
+             'poolId': 'pool2', 'eligible': True, 'skipReasons': [], 'summary': 'second'},
+        ],
+        'poolSnapshots': {
+            'pool': {'poolId': 'pool', 'observedAt': NOW - 1000, 'source': 'live_quota',
+                     'isStale': False, 'activeInFlight': 0,
+                     'admission': {'status': 'admitted'},
+                     'primaryWindow': None, 'secondaryWindow': None},
+            'pool2': {'poolId': 'pool2', 'observedAt': NOW - 1000, 'source': 'live_quota',
+                      'isStale': False, 'activeInFlight': 0,
+                      'admission': {'status': 'admitted'},
+                      'primaryWindow': None, 'secondaryWindow': None},
+        },
+    }
+    value.update(overrides)
+    return value
+
+
+def snapshot(**overrides):
+    value = {
+        'schemaVersion': 1,
+        'at': NOW,
+        'authorization': authorization(),
+        'issues': [issue(1)],
+        'pullRequests': [],
+        'worktrees': [],
+        'quotaDecision': quota(),
+        'coverage': {
+            'issues': {'truncated': False},
+            'pullRequests': {'queried': True},
+            'worktrees': {'truncated': False,
+                          'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}},
+        },
+    }
+    value.update(overrides)
+    return value
+
+
+def item(plan, number):
+    return next(row for row in plan['items'] if row['issue'] == number)
+
+
+class PlanFilterTests(unittest.TestCase):
+    def test_same_priority_fifo_and_priority_order(self):
+        plan = planner.build_plan(snapshot(issues=[issue(3), issue(1), issue(2)]))
+        self.assertEqual(plan['recommended']['issue'], 1)
+        self.assertEqual([row['issue'] for row in plan['items']], [1, 2, 3])
+        plan = planner.build_plan(snapshot(issues=[
+            issue(3, labels=['agent-ready', 'p1']),
+            issue(1, labels=['agent-ready', 'p1']),
+            issue(9, labels=['agent-ready', 'p0']),
+        ]))
+        self.assertEqual(plan['recommended']['issue'], 9)
+        self.assertEqual([row['issue'] for row in plan['items']], [9, 1, 3])
+
+    def test_existing_worktree_and_open_pull_request_are_excluded(self):
+        plan = planner.build_plan(snapshot(
+            issues=[issue(1), issue(2)],
+            worktrees=[{'id': 'repo-test::/w/issue-1', 'linkedIssue': 1}],
+            pullRequests=[{'number': 10, 'linkedIssues': [1], 'state': 'open'}]))
+        self.assertEqual(plan['recommended']['issue'], 2)
+        excluded = item(plan, 1)
+        self.assertEqual(excluded['state'], 'excluded')
+        self.assertIn('already_bound', [reason['code'] for reason in excluded['reasons']])
+        self.assertIn('existing_pull_request',
+                      [reason['code'] for reason in excluded['reasons']])
+
+    def test_duplicate_candidates_are_reported_once(self):
+        plan = planner.build_plan(snapshot(issues=[issue(1), issue(1, title='Duplicate')]))
+        self.assertEqual(plan['counts']['authorized'], 1)
+        self.assertEqual(plan['counts']['duplicates'], 1)
+        self.assertEqual(len(plan['items']), 1)
+        self.assertEqual(plan['duplicates'][0]['duplicateOf'], 1)
+
+    def test_open_dependency_waits_and_resolved_dependency_releases(self):
+        plan = planner.build_plan(snapshot(
+            issues=[issue(1, body='Depends on #2\n\nAcceptance:\n- done'), issue(2)]))
+        self.assertEqual(item(plan, 1)['state'], 'waiting')
+        self.assertIn('dependency_open', [reason['code'] for reason in item(plan, 1)['reasons']])
+        self.assertEqual(plan['recommended']['issue'], 2)
+        plan = planner.build_plan(snapshot(
+            issues=[issue(1, body='Depends on #2\n\nAcceptance:\n- done')],
+            dependencyStates={'2': 'closed'}))
+        self.assertEqual(item(plan, 1)['state'], 'eligible')
+        self.assertEqual(plan['recommended']['issue'], 1)
+
+    def test_unverified_dependency_waits(self):
+        plan = planner.build_plan(snapshot(
+            issues=[issue(1, body='Blocked by #99\n\nAcceptance:\n- done')]))
+        self.assertEqual(item(plan, 1)['state'], 'waiting')
+        self.assertIn('dependency_unverified',
+                      [reason['code'] for reason in item(plan, 1)['reasons']])
+
+    def test_acceptance_required_by_default(self):
+        plan = planner.build_plan(snapshot(issues=[issue(1, body='No criteria here')]))
+        self.assertEqual(item(plan, 1)['state'], 'excluded')
+        self.assertIn('acceptance_missing',
+                      [reason['code'] for reason in item(plan, 1)['reasons']])
+
+    def test_chinese_dependency_and_acceptance_heading(self):
+        body = '实施范围与验收标准\n- 完成\n\n依赖 #2'
+        plan = planner.build_plan(snapshot(issues=[issue(1, body=body), issue(2)]))
+        self.assertEqual(item(plan, 1)['state'], 'waiting')
+        self.assertIn('dependency_open', [reason['code'] for reason in item(plan, 1)['reasons']])
+        plan = planner.build_plan(snapshot(
+            issues=[issue(1, body=body)], dependencyStates={'2': 'closed'}))
+        self.assertEqual(item(plan, 1)['state'], 'eligible')
+        self.assertEqual(plan['recommended']['issue'], 1)
+
+    def test_excluded_and_missing_labels(self):
+        plan = planner.build_plan(snapshot(issues=[
+            issue(1, labels=['agent-ready', 'blocked']),
+            issue(2, labels=['other']),
+        ]))
+        self.assertEqual(item(plan, 1)['state'], 'excluded')
+        self.assertIn('excluded_label', [reason['code'] for reason in item(plan, 1)['reasons']])
+        self.assertEqual(item(plan, 2)['state'], 'excluded')
+        self.assertIn('missing_label', [reason['code'] for reason in item(plan, 2)['reasons']])
+
+    def test_unread_detail_waits_instead_of_failing_acceptance(self):
+        plan = planner.build_plan(snapshot(issues=[issue(1, body=None, detailUnavailable=True)]))
+        reasons = [reason['code'] for reason in item(plan, 1)['reasons']]
+        self.assertEqual(item(plan, 1)['state'], 'waiting')
+        self.assertIn('detail_unavailable', reasons)
+        self.assertNotIn('acceptance_missing', reasons)
+
+    def test_archived_worktree_does_not_exclude(self):
+        plan = planner.build_plan(snapshot(worktrees=[
+            {'id': 'repo-test::/w/issue-1', 'linkedIssue': 1, 'isArchived': True}]))
+        self.assertEqual(item(plan, 1)['state'], 'eligible')
+
+    def test_human_assignment_waits_without_auto_launch(self):
+        plan = planner.build_plan(snapshot(issues=[issue(1, assignees=['alice'])]))
+        self.assertEqual(item(plan, 1)['state'], 'waiting')
+        self.assertEqual(plan['launchable'], 0)
+        self.assertIsNone(plan['recommended'])
+
+
+class PlanQuotaTests(unittest.TestCase):
+    def test_expired_snapshot_holds_launch(self):
+        plan = planner.build_plan(snapshot(quotaDecision=quota(decidedAt=NOW - 300_001)))
+        self.assertEqual(plan['status'], 'blocked')
+        self.assertEqual(plan['launchable'], 0)
+        self.assertIn('snapshot_expired', [reason['code'] for reason in plan['reasons']])
+
+    def test_manual_activity_hold_yields_zero(self):
+        held = quota()
+        held['poolSnapshots']['pool']['admission'] = {
+            'status': 'held', 'reason': 'manual_activity', 'detail': 'human typing'}
+        plan = planner.build_plan(snapshot(quotaDecision=held))
+        self.assertEqual(plan['status'], 'waiting')
+        self.assertEqual(plan['launchable'], 0)
+        self.assertIsNone(plan['recommended'])
+        self.assertIn('pool_held', [reason['code'] for reason in plan['agents'][0]['reasons']])
+
+    def test_stale_pool_snapshot_holds_the_candidate(self):
+        stale = quota()
+        stale['poolSnapshots']['pool']['isStale'] = 1
+        plan = planner.build_plan(snapshot(quotaDecision=stale))
+        self.assertEqual(plan['launchable'], 0)
+        self.assertIn('pool_snapshot_stale',
+                      [reason['code'] for reason in plan['agents'][0]['reasons']])
+
+    def test_concurrency_full_yields_zero(self):
+        plan = planner.build_plan(snapshot(
+            authorization=authorization(
+                concurrency={'maxActive': 1, 'currentActive': 1})))
+        self.assertEqual(plan['launchable'], 0)
+        self.assertIsNone(plan['recommended'])
+        self.assertIn('concurrency_full', [reason['code'] for reason in plan['reasons']])
+
+    def test_zero_candidates_is_allowed(self):
+        plan = planner.build_plan(snapshot(issues=[]))
+        self.assertEqual(plan['status'], 'empty')
+        self.assertEqual(plan['launchable'], 0)
+        self.assertIsNone(plan['recommended'])
+        self.assertEqual(plan['counts']['authorized'], 0)
+
+    def test_quota_decision_must_be_auto(self):
+        with self.assertRaisesRegex(planner.PlanError, 'quota_decision_not_auto'):
+            planner.build_plan(snapshot(quotaDecision=quota(mode='advisory')))
+
+    def test_null_selection_does_not_self_select_an_agent(self):
+        plan = planner.build_plan(snapshot(quotaDecision=quota(selected=None)))
+        self.assertEqual(plan['launchable'], 0)
+        self.assertIsNone(plan['recommended'])
+        self.assertIn('no_admitted_agent', [reason['code'] for reason in plan['reasons']])
+
+    def test_selected_agent_must_be_admitted(self):
+        held = quota(selected='a')
+        held['poolSnapshots']['pool']['admission'] = {
+            'status': 'held', 'reason': 'window_insufficient', 'detail': '5h low'}
+        plan = planner.build_plan(snapshot(quotaDecision=held))
+        self.assertEqual(plan['launchable'], 0)
+        self.assertIsNone(plan['recommended'])
+        self.assertIn('no_admitted_agent', [reason['code'] for reason in plan['reasons']])
+
+    def test_worktree_scope_incomplete_blocks(self):
+        plan = planner.build_plan(snapshot(coverage={
+            'issues': {'truncated': False},
+            'pullRequests': {'queried': True},
+            'worktrees': {'truncated': True,
+                          'hostScope': {'hostIds': [], 'omittedHostIds': ['ssh:box']}},
+        }))
+        self.assertEqual(plan['status'], 'blocked')
+        self.assertEqual(plan['launchable'], 0)
+        self.assertIn('worktree_scope_incomplete',
+                      [reason['code'] for reason in plan['reasons']])
+
+
+class PlanReplayTests(unittest.TestCase):
+    def test_replay_is_deterministic(self):
+        first = planner.build_plan(snapshot(issues=[issue(3), issue(1), issue(2)]))
+        second = planner.build_plan(snapshot(issues=[issue(3), issue(1), issue(2)]))
+        self.assertEqual(first, second)
+        self.assertEqual(first['planDigest'], second['planDigest'])
+
+    def test_build_plan_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            previous = os.getcwd()
+            os.chdir(folder)
+            try:
+                planner.build_plan(snapshot())
+                self.assertEqual(list(Path(folder).iterdir()), [])
+            finally:
+                os.chdir(previous)
+
+    def test_snapshot_cli_replays_inner_or_emit_snapshot_document(self):
+        for document in (snapshot(issues=[issue(2), issue(1)]),
+                         {'snapshot': snapshot(issues=[issue(2), issue(1)]),
+                          'plan': {'ignored': True}}):
+            with self.subTest(document=list(document)), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 'snapshot.json'
+                path.write_text(json.dumps(document))
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(planner.main(['--snapshot', str(path)]), 0)
+                plan = json.loads(out.getvalue())
+                self.assertEqual(plan['recommended']['issue'], 1)
+                self.assertIs(plan['writes'], False)
+                self.assertEqual(plan['at'], NOW)
+
+
+class FakeTransport:
+    """Read-only transport double: records every call and serves one snapshot."""
+
+    def __init__(self, issues=None, details=None, worktrees=None, quota_decision=None,
+                 pr_states=None, pr_items=None, refuse_details=()):
+        self.calls = []
+        self.issues = [{'type': 'issue', 'number': 1, 'title': 'Issue 1',
+                        'url': 'https://github.com/example/project/issues/1',
+                        'state': 'open', 'labels': ['agent-ready'], 'assignees': []}] \
+            if issues is None else issues
+        self.details = details or {}
+        self.worktrees = worktrees or {'worktrees': [], 'truncated': False,
+                                      'hostScope': {'hostIds': ['local'],
+                                                    'omittedHostIds': []}}
+        self.quota = quota_decision or quota()
+        self.pr_states = pr_states or {}
+        self.pr_items = pr_items or []
+        self.refuse_details = set(refuse_details)
+
+    def __call__(self, metadata, runtime_id, method, params, timeout):
+        self.calls.append((method, params))
+        if method == 'status.get':
+            return {'ok': True, 'result': {'runtimeId': runtime_id}}
+        if method == 'github.listWorkItems':
+            return {'ok': True, 'result': {'items': self.issues + self.pr_items,
+                                           'errors': {}}}
+        if method == 'github.workItemDetails':
+            if params['number'] in self.refuse_details:
+                return {'ok': False, 'error': {'code': 'not_found'}}
+            return {'ok': True, 'result': self.details.get(params['number'], {
+                'body': 'Acceptance:\n- done', 'assignees': [], 'timelineItems': []})}
+        if method == 'worktree.list':
+            return {'ok': True, 'result': self.worktrees}
+        if method == 'github.workItem':
+            state = self.pr_states.get(params['number'])
+            if state is None:
+                return {'ok': False, 'error': {'code': 'not_found'}}
+            return {'ok': True, 'result': state}
+        if method == 'agent.quota.recommend':
+            return {'ok': True, 'result': self.quota}
+        raise AssertionError('unexpected method %s' % method)
+
+    def methods(self):
+        return [method for method, _ in self.calls]
+
+
+PR_ROW = {'type': 'pr', 'number': 10, 'title': 'PR',
+          'url': 'https://github.com/example/project/pull/10', 'state': 'open'}
+
+
+def cross_reference(number=10, repository='example/project'):
+    return {'event': 'cross-referenced',
+            'source': {'type': 'pr', 'number': number, 'title': 'PR',
+                       'url': 'https://github.com/example/project/pull/%d' % number,
+                       'repository': repository}}
+
+
+class LiveEntryTests(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(SCRIPTS))
+        try:
+            spec = importlib.util.spec_from_file_location('auto_evolve_plan_entry',
+                                                          SCRIPTS / 'plan.py')
+            self.entry = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(self.entry)
+        finally:
+            sys.path.remove(str(SCRIPTS))
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+
+    def live_args(self, **overrides):
+        auth = self.root / 'auth.json'
+        auth.write_text(json.dumps(authorization()))
+        args = SimpleNamespace(
+            metadata='/private/runtime.json', runtime_id='runtime-test',
+            authorization_file=str(auth), timeout=1, limit=20, page=1,
+            details_limit=10, worktree_limit=100, pr_limit=20)
+        for key, value in overrides.items():
+            setattr(args, key, value)
+        return args
+
+    def test_live_preview_uses_only_read_methods_and_writes_nothing(self):
+        transport = FakeTransport()
+        plan = self.entry.preview(self.live_args(), transport,
+                                  clock=lambda: 1_700_000_001.0)
+        self.assertEqual(plan['recommended']['issue'], 1)
+        self.assertEqual(plan['recommended']['agent'], 'pi')
+        self.assertIs(plan['writes'], False)
+        self.assertEqual(set(transport.methods()), {
+            'status.get', 'github.listWorkItems', 'github.workItemDetails',
+            'worktree.list', 'agent.quota.recommend'})
+        self.assertTrue(all(method in self.entry.READ_METHODS
+                            for method in transport.methods()))
+        self.assertEqual([path.name for path in self.root.iterdir()], ['auth.json'])
+
+    def test_expired_authorization_rejected_before_any_rpc(self):
+        transport = FakeTransport()
+        args = self.live_args()
+        Path(args.authorization_file).write_text(json.dumps(authorization(expiresAt=NOW)))
+        with self.assertRaisesRegex(self.entry.RpcError, 'authorization_expired'):
+            self.entry.collect_snapshot(args, transport, clock=lambda: 1_700_000_000.0)
+        self.assertEqual(transport.calls, [])
+
+    def test_body_dependency_is_not_queried_outside_authorization(self):
+        transport = FakeTransport(details={1: {
+            'body': '实施范围与验收标准\n- 完成\n\n依赖 #99',
+            'assignees': [], 'timelineItems': []}})
+        snapshot = self.entry.collect_snapshot(self.live_args(), transport,
+                                               clock=lambda: 1_700_000_001.0)
+        self.assertNotIn('github.workItem', transport.methods())
+        plan = planner.build_plan(snapshot)
+        self.assertEqual(item(plan, 1)['state'], 'waiting')
+        self.assertIn('dependency_unverified',
+                      [reason['code'] for reason in item(plan, 1)['reasons']])
+
+    def test_timeline_pr_keeps_explicit_link_and_checks_same_repo(self):
+        for repository, expected_excluded in (('example/project', True),
+                                              ('other/project', False)):
+            with self.subTest(repository=repository):
+                transport = FakeTransport(
+                    details={1: {'body': 'Acceptance:\n- done', 'assignees': [],
+                                 'timelineItems': [cross_reference(repository=repository)]}},
+                    pr_states={10: {'number': 10, 'state': 'open', 'title': 'PR',
+                                    'url': 'https://github.com/example/project/pull/10'}})
+                snapshot = self.entry.collect_snapshot(self.live_args(), transport,
+                                                       clock=lambda: 1_700_000_001.0)
+                plan = planner.build_plan(snapshot)
+                if expected_excluded:
+                    self.assertEqual(snapshot['pullRequests'][0]['linkedIssues'], [1])
+                    self.assertIn('existing_pull_request',
+                                  [reason['code'] for reason in item(plan, 1)['reasons']])
+                else:
+                    self.assertEqual(snapshot['pullRequests'], [])
+                    self.assertEqual(item(plan, 1)['state'], 'eligible')
+
+    def test_live_plan_time_is_taken_after_the_quota_decision(self):
+        times = iter([1_700_000_000.0, 1_700_000_001.0])
+        snapshot = self.entry.collect_snapshot(self.live_args(), FakeTransport(),
+                                               clock=lambda: next(times))
+        self.assertEqual(snapshot['at'], NOW + 1000)
+        plan = planner.build_plan(snapshot)
+        self.assertNotIn('snapshot_from_future',
+                         [reason['code'] for reason in plan['reasons']])
+        self.assertEqual(plan['status'], 'ready')
+
+    def test_same_pull_request_from_two_issues_merges_linked_issues(self):
+        transport = FakeTransport(
+            issues=[{'type': 'issue', 'number': number, 'title': 'Issue %d' % number,
+                     'url': 'https://github.com/example/project/issues/%d' % number,
+                     'state': 'open', 'labels': ['agent-ready'], 'assignees': []}
+                    for number in (1, 2)],
+            details={1: {'body': 'Acceptance:\n- done', 'assignees': [],
+                         'timelineItems': [cross_reference()]},
+                     2: {'body': 'Acceptance:\n- done', 'assignees': [],
+                         'timelineItems': [cross_reference()]}},
+            pr_states={10: {'number': 10, 'state': 'open', 'title': 'PR',
+                            'url': 'https://github.com/example/project/pull/10'}})
+        snapshot = self.entry.collect_snapshot(self.live_args(), transport,
+                                               clock=lambda: 1_700_000_001.0)
+        self.assertEqual(snapshot['pullRequests'][0]['linkedIssues'], [1, 2])
+        plan = planner.build_plan(snapshot)
+        for number in (1, 2):
+            self.assertIn('existing_pull_request',
+                          [reason['code'] for reason in item(plan, number)['reasons']])
+
+    def test_issues_past_the_detail_cap_enter_the_queue_as_unread(self):
+        transport = FakeTransport(
+            issues=[{'type': 'issue', 'number': number, 'title': 'Issue %d' % number,
+                     'url': 'https://github.com/example/project/issues/%d' % number,
+                     'state': 'open', 'labels': ['agent-ready'], 'assignees': []}
+                    for number in (1, 2)])
+        snapshot = self.entry.collect_snapshot(self.live_args(details_limit=1), transport,
+                                               clock=lambda: 1_700_000_001.0)
+        self.assertEqual([row['number'] for row in snapshot['issues']], [1, 2])
+        plan = planner.build_plan(snapshot)
+        self.assertEqual(plan['counts']['authorized'], 2)
+        self.assertEqual(item(plan, 2)['state'], 'waiting')
+        self.assertIn('detail_unavailable',
+                      [reason['code'] for reason in item(plan, 2)['reasons']])
+        self.assertTrue(plan['scope']['issues']['detailsTruncated'])
+
+    def test_refused_detail_waits_without_blocking_the_plan(self):
+        transport = FakeTransport(
+            issues=[{'type': 'issue', 'number': number, 'title': 'Issue %d' % number,
+                     'url': 'https://github.com/example/project/issues/%d' % number,
+                     'state': 'open', 'labels': ['agent-ready'], 'assignees': []}
+                    for number in (1, 2)],
+            refuse_details={1})
+        snapshot = self.entry.collect_snapshot(self.live_args(), transport,
+                                               clock=lambda: 1_700_000_001.0)
+        plan = planner.build_plan(snapshot)
+        self.assertEqual(plan['status'], 'ready')
+        self.assertEqual(item(plan, 1)['state'], 'waiting')
+        self.assertIn('detail_unavailable',
+                      [reason['code'] for reason in item(plan, 1)['reasons']])
+        self.assertEqual(plan['recommended']['issue'], 2)
+
+    def test_pr_state_reads_are_capped_and_unread_prs_still_exclude(self):
+        transport = FakeTransport(
+            details={1: {'body': 'Acceptance:\n- done', 'assignees': [],
+                         'timelineItems': [cross_reference(number) for number in (10, 11)]}},
+            pr_states={10: {'number': 10, 'state': 'open', 'title': 'PR',
+                            'url': 'https://github.com/example/project/pull/10'}})
+        snapshot = self.entry.collect_snapshot(self.live_args(pr_limit=1), transport,
+                                               clock=lambda: 1_700_000_001.0)
+        self.assertEqual(transport.methods().count('github.workItem'), 1)
+        self.assertEqual([row['state'] for row in snapshot['pullRequests']],
+                         ['open', 'unknown'])
+        plan = planner.build_plan(snapshot)
+        self.assertEqual(item(plan, 1)['state'], 'excluded')
+        self.assertIn('existing_pull_request',
+                      [reason['code'] for reason in item(plan, 1)['reasons']])
+
+    def test_plan_cli_replays_emit_snapshot_wrapper_and_applies_at(self):
+        path = self.root / 'snapshot.json'
+        path.write_text(json.dumps({'snapshot': snapshot(issues=[issue(1)]),
+                                    'plan': {'ignored': True}}))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(self.entry.main([
+                '--snapshot', str(path), '--at', str(NOW + 5000)]), 0)
+        plan = json.loads(out.getvalue())
+        self.assertEqual(plan['at'], NOW + 5000)
+        self.assertEqual(plan['recommended']['issue'], 1)
+
+    def test_live_refusal_is_json_and_creates_nothing(self):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(self.entry.main([
+                '--metadata', '/private/runtime.json', '--runtime-id', 'runtime-test',
+                '--authorization-file', str(self.root / 'missing.json')]), 1)
+        self.assertIn('ok', json.loads(err.getvalue()))
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -21,6 +21,7 @@ description: >-
 两种模式：
 
 - **preview**：用户只要求预览/推荐，或没有开工意图时，读取候选与现状并给出理由；不创建工作区、不启动 Agent。
+  可用 `scripts/plan.py` 生成只读计划（只发只读 RPC，不写文件）；保存快照后同一份输入可在固定时刻离线回放。
 - **execute**：“auto-evolve，解决一个 issue”“挑一个 issue 开工”已表达自主选题并启动开发的意图，
   不要求再说一遍“授权 execute”，也不逐 issue 再请示。仍须满足下列范围与政策约束；
   只要求“写/安装/优化这个 skill”不构成 execute 授权。脚本 `--execute` 也不是用户授权证明。
