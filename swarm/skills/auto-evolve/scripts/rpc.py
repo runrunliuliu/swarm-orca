@@ -5,8 +5,10 @@ Only worktree.create can mutate; preview is its default. A durable per-issue
 intent prevents repeat submissions from this tool's shared state directory.
 A successful create is still judged twice: a workspace without the requested
 agent's own terminal is agent_not_started, and a session that never publishes a
-turn is launch_unconfirmed. Neither is a success. This does not implement
-approval, global locking or a background scheduler.
+turn is launch_unconfirmed. Neither is a success. --execute also records the
+task, attempt, claim and launch verdict in the lifecycle ledger; a negative
+verdict is written before it is reported. This does not implement approval,
+global locking or a background scheduler.
 """
 import argparse
 import hashlib
@@ -286,7 +288,51 @@ def refill_candidate(args, params, transport):
     if (row.get('eligible') is not True or row.get('agent') != params['startupAgent']
             or not all(isinstance(row.get(key), str) and row[key].strip() for key in keys)):
         return None
-    return {key: row[key] for key in keys}
+    candidate = {key: row[key] for key in keys}
+    snapshots = decision.get('poolSnapshots')
+    snapshot = snapshots.get(candidate['poolId']) if isinstance(snapshots, dict) else None
+    return {'candidate': candidate, 'snapshot': snapshot,
+            'decisionId': decision.get('decisionId'), 'decidedAt': decision.get('decidedAt')}
+
+
+def lifecycle_module():
+    """Load the ledger beside the control plane; refuse execute when it is absent."""
+    code_root = Path(__file__).resolve().parents[3]
+    if str(code_root) not in sys.path:
+        sys.path.insert(0, str(code_root))
+    try:
+        import auto_evolve_lifecycle
+    except ImportError as error:
+        raise RpcError('ledger_unavailable: %s' % error)
+    return auto_evolve_lifecycle
+
+
+def lifecycle_authorization(args):
+    return {'version': getattr(args, 'authorization_version', None),
+            'source': 'auto_evolve_launch',
+            'launchMode': getattr(args, 'launch_mode', None) or 'unknown',
+            'writeScope': 'worktree', 'budget': None, 'deadline': None}
+
+
+def mark_unconfirmed(args, params, reason, detail=None):
+    """Persist a negative launch verdict before the caller reports it."""
+    try:
+        ledger = lifecycle_module()
+        ledger.mark_unconfirmed(Path(args.state_dir).resolve(), ledger.attempt_ref(params),
+                                reason, detail)
+        return None
+    except (OSError, ValueError, RpcError) as error:
+        return getattr(error, 'code', None) or type(error).__name__
+
+
+def record_delivery(args, params, delivery):
+    try:
+        ledger = lifecycle_module()
+        ledger.record_delivery(Path(args.state_dir).resolve(), ledger.attempt_ref(params),
+                               delivery)
+        return None
+    except (OSError, ValueError, RpcError) as error:
+        return getattr(error, 'code', None) or type(error).__name__
 
 
 def invoke(args, params, transport=call):
@@ -300,26 +346,72 @@ def invoke(args, params, transport=call):
         return {'mode': 'preview', 'sent': False, 'method': args.method, 'params': params}
     require(args.state_dir and Path(args.state_dir).is_absolute(), 'absolute_state_dir_required')
     root = Path(args.state_dir).resolve()
+    # Load the ledger before the recommendation read so a missing module refuses every
+    # --execute path, not only the ones that reach the mutating call.
+    ledger = lifecycle_module()
+    admission = None
     if refill:
-        candidate = refill_candidate(args, params, transport)
-        if not candidate:
+        admission = refill_candidate(args, params, transport)
+        if not admission:
             return {'mode': 'preview', 'sent': False, 'reason': 'no_verified_default_path'}
         params = {**params, 'launchSource': 'auto_evolve'}
     prepare_state_directory(root)
+    ref = ledger.attempt_ref(params)
+    task = ledger.task_record(params, authorization=lifecycle_authorization(args),
+                              baseline={'sha': params['baseBranch'], 'source': 'pinned_base'})
+    try:
+        ledger.reserve(root, ref, task, {
+            'origin': 'auto_refill' if refill else 'manual',
+            'runtimeId': args.runtime_id,
+            'recommendation': admission['candidate'] if admission else None,
+            'quotaOpening': admission['snapshot'] if admission else None})
+    except ledger.LifecycleError as error:
+        if error.code in ('claim_held', 'manual_hold'):
+            return {'mode': 'preview', 'sent': False, 'reason': 'active_claim_held',
+                    'detail': {'code': error.code, 'holder': error.detail}}
+        raise
     path = intent_path(root, args.runtime_id, params)
     intent = {'state': 'intent_outcome_unknown', 'runtimeId': args.runtime_id,
               'method': args.method, 'params': params}
-    if refill:
-        intent['recommendation'] = candidate
-    # Intent survives refusal, timeout, process crash and restart. Never auto-delete it.
+    if admission:
+        intent['recommendation'] = admission['candidate']
+    # The intent is the durable "about to send" marker, so it is written before the
+    # Starting event and the send; a duplicate re-entry still fails on this file.
     record_exclusive(path, intent)
-    response = transport(args.metadata, args.runtime_id, args.method, params, args.timeout)
+    started = ledger.starting(root, ref)
+    try:
+        response = transport(args.metadata, args.runtime_id, args.method, params, args.timeout)
+    except Exception as error:
+        # A transport failure may still have created a workspace: keep the claim and say so.
+        mark_unconfirmed(args, params, 'launch_outcome_unknown', type(error).__name__)
+        raise
     # The receipt is evidence even when it disproves the request; record it first, then judge it.
     record_exclusive(path.with_suffix('.response.json'), response)
-    if isinstance(response, dict) and response.get('ok') is not False:
-        require_agent_started(params, response)
-        if refill:
-            return {**response, 'recommendation': candidate}
+    if isinstance(response, dict) and response.get('ok') is False:
+        mark_unconfirmed(args, params, 'workspace_create_failed',
+                         str((response.get('error') or {}).get('code')))
+        return response
+    if isinstance(response, dict):
+        # Keep the created workspace reachable even if no development result ever arrives.
+        # A ledger write failure must not skip the agent verdict below.
+        try:
+            ledger.record_worktree(root, ref, response)
+            worktree_error = None
+        except (OSError, ValueError, RpcError) as error:
+            worktree_error = getattr(error, 'code', None) or type(error).__name__
+        try:
+            require_agent_started(params, response)
+        except AgentNotStarted as error:
+            mark_unconfirmed(args, params, 'agent_not_started', str(error))
+            raise
+        lifecycle = {'taskKey': ref['taskKey'], 'attemptId': ref['attemptId'],
+                     'state': started.get('state'),
+                     'worktreeRecorded': worktree_error is None,
+                     'worktreeError': worktree_error}
+        if admission:
+            return {**response, 'recommendation': admission['candidate'],
+                    'lifecycle': lifecycle}
+        return {**response, 'lifecycle': lifecycle}
     return response
 
 
@@ -329,11 +421,18 @@ def verify_refill(args, params, response, transport=call):
                         {'terminalHandle': handle}, args.status_timeout)
     path = intent_path(Path(args.state_dir).resolve(), args.runtime_id, params)
     record_exclusive(path.with_suffix('.identity.json'), outcome)
+    ledger_error = None
+    try:
+        ledger = lifecycle_module()
+        ledger.record_identity(Path(args.state_dir).resolve(), ledger.attempt_ref(params), outcome)
+    except (OSError, ValueError, RpcError) as error:
+        ledger_error = getattr(error, 'code', None) or type(error).__name__
     result = outcome.get('result')
     require(outcome.get('ok') is True and isinstance(result, dict)
             and result.get('status') == 'verified'
             and result.get('poolId') == response['recommendation']['poolId'],
-            'auto_launch_identity_not_verified')
+            'auto_launch_identity_not_verified' + (': ledger ' + ledger_error
+                                                   if ledger_error else ''))
     return result
 
 
@@ -369,6 +468,10 @@ def main():
                         help='Seconds between agent-status reads inside that window')
     parser.add_argument('--status-timeout', type=float, default=DEFAULT_STATUS_TIMEOUT,
                         help='Per-read timeout for one agent-status/pane read')
+    parser.add_argument('--authorization-version',
+                        help='Opaque authorization version recorded on the task; omit when unknown')
+    parser.add_argument('--launch-mode', choices=('single', 'swarm'),
+                        help='Launch form decided before this create; omit when unknown')
     args = parser.parse_args()
     params = None
     try:
@@ -381,10 +484,26 @@ def main():
         if args.method == 'worktree.create' and args.execute and result.get('ok') is True:
             # Judged after the receipt is recorded, so a negative verdict keeps its evidence
             # instead of becoming an unrecorded failure. Nothing is resent from here.
-            delivery = confirm_delivery(args, params, result)
+            try:
+                delivery = confirm_delivery(args, params, result)
+            except LaunchUnconfirmed as error:
+                # The attempt must not stay Starting once its launch is unconfirmed.
+                mark_unconfirmed(args, params, 'launch_unconfirmed', str(error))
+                raise
+            ledger_error = record_delivery(args, params, delivery)
             if args.auto_refill:
                 result['identity'] = verify_refill(args, params, result)
-            result = {**result, 'delivery': delivery}
+            ref = result.get('lifecycle', {})
+            try:
+                ledger = lifecycle_module()
+                state = ledger.attempt_state(Path(args.state_dir).resolve(),
+                                             ledger.attempt_ref(params))
+            except (OSError, ValueError, RpcError):
+                state = ref.get('state')
+            result = {**result, 'delivery': delivery,
+                      'lifecycle': {**ref, 'state': state,
+                                    'recorded': ledger_error is None,
+                                    'error': ledger_error}}
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result.get('ok', True) else 1
     except (OSError, ValueError, TypeError, KeyError) as error:

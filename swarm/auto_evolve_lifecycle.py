@@ -1,0 +1,919 @@
+"""Task, attempt and stage records for auto-evolve (AE-01).
+
+One task is one repository issue; one attempt is one launch. The ledger is a
+directory of immutable event files, so a crash leaves either the old state or a
+complete new event. The issue claim is an O_EXCL file: two launchers cannot both
+hold one issue, and a release is a receipt rather than a counter decrement.
+
+Quota snapshots keep the host's field names (`usedPercent`, `windowMinutes`,
+`resetsAt`, `isStale`). A missing value stays None: "unknown" is never written as
+zero, and a window delta is recorded as a window change only, never as task cost.
+"""
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+
+STATES = (
+    'Candidate', 'Eligible', 'Reserved', 'Starting', 'Running', 'Unconfirmed',
+    'Reconciling', 'Validating', 'NeedsDecision', 'Blocked', 'ManualTakeover',
+    'Cancelled', 'Failed', 'ReadyForReview', 'Accepted', 'Rejected',
+)
+TERMINAL_STATES = frozenset({'ManualTakeover', 'Cancelled', 'Failed', 'Accepted', 'Rejected'})
+ENTRY_STATES = frozenset({'Candidate', 'Eligible'})
+
+# Exactly the edges of development-plan.md M2. Unconfirmed has no direct
+# Cancelled edge: termination or "never started" is established in Reconciling
+# (or after new evidence in Blocked), and only then may the attempt be cancelled.
+EDGES = {
+    'Candidate': ('Eligible',),
+    'Eligible': ('Reserved',),
+    'Reserved': ('Starting',),
+    'Starting': ('Running', 'Unconfirmed'),
+    'Running': ('Unconfirmed', 'NeedsDecision', 'Validating', 'Failed',
+                'ManualTakeover', 'Cancelled'),
+    'Unconfirmed': ('Reconciling', 'ManualTakeover'),
+    'Reconciling': ('Running', 'Validating', 'Blocked', 'ManualTakeover', 'Cancelled'),
+    'Blocked': ('Reconciling', 'ManualTakeover', 'Cancelled'),
+    'NeedsDecision': ('Running', 'Blocked', 'ManualTakeover', 'Cancelled'),
+    'Validating': ('ReadyForReview', 'Failed'),
+    'ReadyForReview': ('Accepted', 'Rejected'),
+    'ManualTakeover': (),
+    'Cancelled': (),
+    'Failed': (),
+    'Accepted': (),
+    'Rejected': (),
+}
+
+EVENT_KINDS = frozenset({
+    'attempt-opened', 'transition', 'delivery', 'identity', 'worktree', 'snapshot',
+    'evidence', 'intervention', 'intervention-summary',
+})
+
+EVIDENCE_KINDS = frozenset({'change', 'verification', 'review', 'merge'})
+KNOWN_IDENTITY_STATUS = frozenset({'verified', 'mismatch', 'unverified', 'unknown_launch'})
+TASK_KEY = re.compile(r'[0-9a-f]{64}')
+SHA = re.compile(r'[0-9a-f]{40}')
+DELIVERY_STARTED = 'development_started'
+
+
+class LifecycleError(ValueError):
+    """A refused ledger operation; `code` is the stable refusal name."""
+
+    def __init__(self, code, detail=None):
+        self.code = code
+        self.detail = detail
+        super().__init__(code if detail is None else '%s: %s' % (code, detail))
+
+
+def require(condition, code, detail=None):
+    if not condition:
+        raise LifecycleError(code, detail)
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'),
+                      ensure_ascii=False, allow_nan=False).encode()
+
+
+def digest(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def _number(value):
+    """A real number; bool is an int subclass and must stay non-numeric here."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _numeric(value):
+    return value if _number(value) else None
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def _at(value):
+    return now_ms() if value is None else int(value)
+
+
+def _fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _private_dir(path):
+    path = Path(path)
+    require(not path.is_symlink(), 'ledger_symlink_refused', str(path))
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+def _write_new(path, value):
+    """Expose one complete immutable file; a crash leaves no partial final name."""
+    path = Path(path)
+    temporary = path.parent / ('.%s.%d.%d.tmp' % (path.name, os.getpid(), time.monotonic_ns()))
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(canonical(value) + b'\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, path)
+        _fsync_dir(path.parent)
+    finally:
+        if temporary.exists():
+            os.unlink(temporary)
+
+
+def _read(path):
+    return json.loads(Path(path).read_bytes())
+
+
+LOCK_RETRY_SECONDS = 2.0
+LOCK_RETRY_INTERVAL = 0.02
+
+
+@contextlib.contextmanager
+def _lock(task_dir):
+    fd = os.open(Path(task_dir) / '.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    deadline = time.monotonic() + LOCK_RETRY_SECONDS
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as error:
+                # A one-shot launcher may briefly overlap another writer; wait for the
+                # short critical section, but never hang behind a stuck holder.
+                if time.monotonic() >= deadline:
+                    raise LifecycleError('ledger_locked', str(task_dir)) from error
+                time.sleep(LOCK_RETRY_INTERVAL)
+        yield
+    finally:
+        os.close(fd)
+
+
+def task_key(repo, identity, issue):
+    """Same key as rpc.py's per-issue intent, so both name one task."""
+    key = json.dumps([repo, identity['host'].casefold(), identity['owner'].casefold(),
+                      identity['repo'].casefold(), issue], separators=(',', ':'))
+    return digest(key.encode())
+
+
+def attempt_ref(params):
+    identity = params['linkedTaskSourceContext']['providerIdentity']
+    return {'taskKey': task_key(params['repo'], identity, params['linkedIssue']),
+            'attemptId': params['clientMutationId']}
+
+
+def task_record(params, *, authorization=None, baseline=None, at=None):
+    identity = params['linkedTaskSourceContext']['providerIdentity']
+    return {
+        'schemaVersion': SCHEMA_VERSION,
+        'taskKey': attempt_ref(params)['taskKey'],
+        'repo': params['repo'],
+        'issue': params['linkedIssue'],
+        'issueUrl': params['linkedWorkItem']['url'],
+        'title': params['linkedWorkItem']['title'],
+        'projectId': params['linkedTaskSourceContext']['projectId'],
+        'hostId': params['linkedTaskSourceContext']['hostId'],
+        'providerIdentity': {key: identity[key] for key in ('provider', 'host', 'owner', 'repo')},
+        'authorization': authorization or {'version': None, 'source': 'unknown',
+                                          'launchMode': 'unknown', 'writeScope': 'worktree',
+                                          'budget': None, 'deadline': None},
+        'baseline': baseline or {'sha': params['baseBranch'], 'source': 'pinned_base'},
+        'createdAt': _at(at),
+    }
+
+
+def occupancy_for(state, allow_auto_retry=None):
+    """The three occupancy questions, settled by state (never by a counter)."""
+    if state in ENTRY_STATES:
+        return {'issueClaim': 'none', 'executionSlot': 'none', 'reservation': 'none',
+                'allowAutoRetry': None}
+    if state in {'Reserved', 'Starting', 'Running', 'Unconfirmed', 'Reconciling',
+                 'Blocked', 'NeedsDecision', 'Validating'}:
+        return {'issueClaim': 'held', 'executionSlot': 'held', 'reservation': 'held',
+                'allowAutoRetry': None}
+    if state in {'ReadyForReview', 'Accepted'}:
+        return {'issueClaim': 'held', 'executionSlot': 'released', 'reservation': 'settled',
+                'allowAutoRetry': None}
+    if state == 'ManualTakeover':
+        return {'issueClaim': 'manual', 'executionSlot': 'released', 'reservation': 'released',
+                'allowAutoRetry': None}
+    return {'issueClaim': 'released', 'executionSlot': 'released', 'reservation': 'released',
+            'allowAutoRetry': bool(allow_auto_retry)}
+
+
+def _events(task_dir):
+    events_dir = Path(task_dir) / 'events'
+    files = sorted(events_dir.glob('*.json'))
+    events, previous = [], None
+    for index, path in enumerate(files, 1):
+        require(path.name.startswith('%06d-' % index), 'ledger_gap', path.name)
+        raw = path.read_bytes()
+        try:
+            event = json.loads(raw)
+        except ValueError as error:
+            raise LifecycleError('ledger_corrupt', path.name) from error
+        require(event.get('seq') == index, 'ledger_gap', path.name)
+        require(path.name == '%06d-%s.json' % (index, event.get('kind')),
+                'ledger_corrupt', path.name)
+        require(event.get('prev') == previous, 'ledger_chain', path.name)
+        require(event.get('kind') in EVENT_KINDS, 'ledger_unknown_event', path.name)
+        events.append(event)
+        previous = digest(raw)
+    return events
+
+
+def _append_event(task_dir, kind, value):
+    events = _events(task_dir)
+    seq = len(events) + 1
+    previous = None
+    if events:
+        previous = digest((Path(task_dir) / 'events' / (
+            '%06d-%s.json' % (seq - 1, events[-1]['kind']))).read_bytes())
+    event = {'schemaVersion': SCHEMA_VERSION, 'seq': seq, 'kind': kind,
+             'prev': previous, **value}
+    _write_new(Path(task_dir) / 'events' / ('%06d-%s.json' % (seq, kind)), event)
+    return event
+
+
+def _attempt_state(events, attempt_id):
+    state = None
+    for event in events:
+        if event.get('attemptId') != attempt_id or event.get('kind') != 'transition':
+            continue
+        require(event.get('from') in (None, state), 'ledger_transition_history', attempt_id)
+        require(event.get('to') in EDGES, 'ledger_unknown_state', event.get('to'))
+        state = event['to']
+    return state
+
+
+def _attempt_origin(events, attempt_id):
+    for event in events:
+        if event.get('attemptId') == attempt_id and event.get('kind') == 'attempt-opened':
+            return event.get('origin')
+    return None
+
+
+def _attempt_recommendation(events, attempt_id):
+    for event in events:
+        if event.get('attemptId') == attempt_id and event.get('kind') == 'attempt-opened':
+            return event.get('recommendation')
+    return None
+
+
+def _last(events, attempt_id, kind):
+    found = None
+    for event in events:
+        if event.get('attemptId') == attempt_id and event.get('kind') == kind:
+            found = event
+    return found
+
+
+def _task_dir(root, task_key_value):
+    require(isinstance(task_key_value, str) and TASK_KEY.fullmatch(task_key_value),
+            'invalid_task_key')
+    return Path(root) / 'ledger' / 'tasks' / task_key_value
+
+
+def _existing_task_dir(root, task_key_value):
+    directory = _task_dir(root, task_key_value)
+    require(directory.is_dir(), 'task_not_found', task_key_value)
+    return directory
+
+
+def _ensure_task(root, task):
+    require(isinstance(task, dict) and TASK_KEY.fullmatch(str(task.get('taskKey'))),
+            'invalid_task_record')
+    directory = _task_dir(root, task['taskKey'])
+    for parent in (directory.parent, directory.parent.parent):
+        _private_dir(parent)
+    _private_dir(directory)
+    for child in ('events', 'releases', 'evidence'):
+        _private_dir(directory / child)
+    return directory
+
+
+def _ensure_task_document(directory, task):
+    """Write the task once; a concurrent first writer leaves one document."""
+    path = directory / 'task.json'
+    if path.exists():
+        existing = _read(path)
+        for field in ('repo', 'issue', 'projectId', 'hostId'):
+            require(existing.get(field) == task.get(field), 'task_identity_conflict', field)
+        require(existing.get('providerIdentity') == task.get('providerIdentity'),
+                'task_identity_conflict', 'providerIdentity')
+        return
+    _write_new(path, task)
+    for path in (directory, directory.parent, directory.parent.parent,
+                 directory.parent.parent.parent):
+        _fsync_dir(path)
+
+
+def _release_claim_locked(task_dir, attempt_id, at, reason):
+    claim_path = Path(task_dir) / 'claim.json'
+    if not claim_path.exists():
+        return {'released': False, 'reason': 'claim_absent'}
+    holder = _read(claim_path)
+    require(holder.get('attemptId') == attempt_id, 'claim_holder_mismatch', holder.get('attemptId'))
+    receipt = Path(task_dir) / 'releases' / ('%s.json' % attempt_id)
+    if not receipt.exists():
+        _write_new(receipt, {'schemaVersion': SCHEMA_VERSION, 'taskKey': Path(task_dir).name,
+                             'attemptId': attempt_id, 'at': _at(at), 'reason': reason})
+    claim_path.unlink()
+    _fsync_dir(task_dir)
+    return {'released': True, 'receipt': str(receipt)}
+
+
+def _manual_hold_locked(task_dir, attempt_id, at):
+    path = Path(task_dir) / 'manual-hold.json'
+    if path.exists():
+        return _read(path)
+    value = {'schemaVersion': SCHEMA_VERSION, 'taskKey': Path(task_dir).name,
+             'attemptId': attempt_id, 'at': _at(at)}
+    _write_new(path, value)
+    return value
+
+
+def acquire_claim(task_dir, attempt_id, at=None):
+    """One active claim per task; a holder may re-enter its own claim."""
+    hold = Path(task_dir) / 'manual-hold.json'
+    if hold.exists():
+        raise LifecycleError('manual_hold', _read(hold).get('attemptId'))
+    claim_path = Path(task_dir) / 'claim.json'
+    if claim_path.exists():
+        holder = _read(claim_path)
+        if holder.get('attemptId') == attempt_id:
+            return {'acquired': False, 'already': True, 'holder': holder}
+        raise LifecycleError('claim_held', holder.get('attemptId'))
+    value = {'schemaVersion': SCHEMA_VERSION, 'taskKey': Path(task_dir).name,
+             'attemptId': attempt_id, 'at': _at(at)}
+    try:
+        _write_new(claim_path, value)
+    except FileExistsError:
+        holder = _read(claim_path)
+        if holder.get('attemptId') == attempt_id:
+            return {'acquired': False, 'already': True, 'holder': holder}
+        raise LifecycleError('claim_held', holder.get('attemptId'))
+    return {'acquired': True, 'holder': value}
+
+
+def _latest_terminal(events):
+    last = None
+    for event in events:
+        if event.get('kind') == 'transition' and event.get('to') in TERMINAL_STATES:
+            last = event
+    return last
+
+
+def reserve(root, ref, task, attempt, *, at=None):
+    """Open the task, take the issue claim, then record Eligible -> Reserved."""
+    at = _at(at)
+    task_dir = _ensure_task(root, task)
+    with _lock(task_dir):
+        _ensure_task_document(task_dir, task)
+        events = _events(task_dir)
+        known = any(event.get('attemptId') == ref['attemptId']
+                    and event.get('kind') == 'attempt-opened' for event in events)
+        if (not known and not (task_dir / 'claim.json').exists()
+                and not attempt.get('retryAuthorized', False)):
+            previous = _latest_terminal(events)
+            if previous is not None and (previous.get('occupancy') or {}).get(
+                    'allowAutoRetry') is not True:
+                raise LifecycleError('retry_not_allowed', previous.get('attemptId'))
+        claim = acquire_claim(task_dir, ref['attemptId'], at)
+        if claim['acquired']:
+            _append_event(task_dir, 'attempt-opened', {
+                'attemptId': ref['attemptId'], 'at': at,
+                'origin': attempt.get('origin', 'manual'),
+                'runtimeId': attempt.get('runtimeId'),
+                'authorization': task.get('authorization'),
+                'baseline': task.get('baseline'),
+                'recommendation': attempt.get('recommendation'),
+                'quotaOpening': normalize_snapshot(attempt.get('quotaOpening')),
+            })
+            _append_event(task_dir, 'transition', {
+                'attemptId': ref['attemptId'], 'at': at, 'from': None, 'to': 'Eligible',
+                'reason': 'attempt_created', 'occupancy': occupancy_for('Eligible'),
+            })
+            _transition_locked(task_dir, _events(task_dir), ref, 'Reserved',
+                               reason='claim_acquired', at=at)
+        events = _events(task_dir)
+        return {'taskKey': ref['taskKey'], 'attemptId': ref['attemptId'],
+                'acquired': claim['acquired'], 'duplicate': claim.get('already', False),
+                'state': _attempt_state(events, ref['attemptId'])}
+
+
+def _guard(state, to, evidence, termination, reason):
+    evidence = evidence or {}
+    if to == 'Running' and state == 'Starting':
+        require(evidence.get('delivery') == DELIVERY_STARTED, 'delivery_not_started')
+        identity = evidence.get('identity') or {}
+        require(identity.get('status') in ('verified', 'not_applicable'),
+                'identity_not_verified', identity.get('status'))
+    if to == 'Running' and state == 'Reconciling':
+        require(isinstance(evidence.get('source'), str) and evidence['source'].strip(),
+                'reconcile_evidence_required')
+    if to == 'Validating':
+        require(isinstance(evidence.get('changeSha'), str)
+                and SHA.fullmatch(evidence['changeSha']), 'change_evidence_required')
+        require(evidence.get('developmentCompleted') is True, 'development_not_completed')
+    if to == 'ReadyForReview':
+        require(evidence.get('verificationPassed') is True, 'verification_not_passed')
+        require(evidence.get('changeSha') == evidence.get('verificationSha'),
+                'verification_stale')
+    if to == 'Accepted':
+        require(evidence.get('verdict') == 'accepted', 'review_not_accepted')
+        require(evidence.get('reviewedHeadSha') == evidence.get('changeSha'), 'review_stale')
+        require(evidence.get('verificationPassed') is True, 'verification_not_passed')
+    if to == 'Rejected':
+        require(evidence.get('verdict') == 'rejected', 'review_not_rejected')
+        require(evidence.get('reviewedHeadSha') == evidence.get('changeSha'), 'review_stale')
+    if to == 'Cancelled':
+        require(termination in ('exited', 'never_started'), 'termination_unproven', termination)
+        require(isinstance(evidence.get('proof'), str) and evidence['proof'].strip(),
+                'termination_proof_required')
+    if to in {'Unconfirmed', 'Blocked', 'Failed', 'Cancelled', 'Rejected'}:
+        require(isinstance(reason, str) and reason.strip(), 'reason_required', to)
+
+
+def _transition_locked(task_dir, events, ref, to, *, reason=None, detail=None,
+                       evidence=None, at=None, allow_auto_retry=None, termination=None):
+    state = _attempt_state(events, ref['attemptId'])
+    require(state is not None, 'attempt_not_found', ref['attemptId'])
+    if state == to:
+        last = _last(events, ref['attemptId'], 'transition')
+        if last is not None and last.get('reason') == reason:
+            return {'state': state, 'duplicate': True, 'occupancy': last.get('occupancy')}
+        raise LifecycleError('duplicate_transition_conflict', '%s->%s' % (state, to))
+    require(to in EDGES.get(state, ()), 'transition_not_allowed', '%s->%s' % (state, to))
+    _guard(state, to, evidence, termination, reason)
+    occupancy = occupancy_for(to, allow_auto_retry)
+    event = _append_event(task_dir, 'transition', {
+        'attemptId': ref['attemptId'], 'at': _at(at), 'from': state, 'to': to,
+        'reason': reason, 'detail': detail, 'evidence': evidence or {},
+        'termination': termination, 'occupancy': occupancy,
+    })
+    if occupancy['issueClaim'] == 'released':
+        _release_claim_locked(task_dir, ref['attemptId'], at, reason or to)
+    elif occupancy['issueClaim'] == 'manual':
+        _manual_hold_locked(task_dir, ref['attemptId'], at)
+    return {'state': to, 'occupancy': occupancy, 'event': event}
+
+
+def transition(root, ref, to, *, reason=None, detail=None, evidence=None, at=None,
+               allow_auto_retry=None, termination=None):
+    task_dir = _existing_task_dir(root, ref['taskKey'])
+    with _lock(task_dir):
+        return _transition_locked(task_dir, _events(task_dir), ref, to, reason=reason,
+                                  detail=detail, evidence=evidence, at=at,
+                                  allow_auto_retry=allow_auto_retry, termination=termination)
+
+
+def starting(root, ref, *, at=None):
+    return transition(root, ref, 'Starting', reason='intent_recorded', at=at)
+
+
+def normalize_identity(outcome):
+    """The host's post-launch verdict, with no invented observed identity."""
+    result = outcome.get('result') if isinstance(outcome, dict) else None
+    record = {'source': 'agent.quota.launchOutcome'}
+    if not isinstance(result, dict):
+        return {**record, 'status': 'unknown_launch', 'observedStatus': None}
+    status = result.get('status')
+    record['observedStatus'] = status
+    record['status'] = status if status in KNOWN_IDENTITY_STATUS else 'unrecognized'
+    if status == 'verified':
+        record['poolId'] = result.get('poolId')
+    elif status == 'mismatch':
+        record['expectedPoolId'] = result.get('expectedPoolId')
+        record['observedPoolId'] = result.get('observedPoolId')
+    return record
+
+
+def record_delivery(root, ref, receipt, *, at=None):
+    task_dir = _existing_task_dir(root, ref['taskKey'])
+    with _lock(task_dir):
+        _append_event(task_dir, 'delivery', {
+            'attemptId': ref['attemptId'], 'at': _at(at),
+            'verdict': receipt.get('verdict'),
+            'reason': (receipt.get('evidence') or {}).get('reason'),
+            'evidence': receipt.get('evidence'),
+        })
+    return _advance(root, ref)
+
+
+def record_identity(root, ref, outcome, *, at=None):
+    task_dir = _existing_task_dir(root, ref['taskKey'])
+    with _lock(task_dir):
+        _append_event(task_dir, 'identity', {
+            'attemptId': ref['attemptId'], 'at': _at(at),
+            'identity': normalize_identity(outcome),
+        })
+    return _advance(root, ref)
+
+
+def record_worktree(root, ref, response, *, at=None):
+    """Keep the created workspace reachable even when no development result arrives."""
+    result = response.get('result') if isinstance(response, dict) else None
+    if not isinstance(result, dict) or not isinstance(result.get('worktree'), dict):
+        return None
+    worktree = result['worktree']
+    terminal = result.get('startupTerminal')
+    handle = result.get('agentTerminalHandle')
+    if not isinstance(handle, str) and isinstance(terminal, dict):
+        handle = terminal.get('handle')
+    association = {
+        'worktreeId': worktree.get('id'),
+        'path': worktree.get('path'),
+        'branch': worktree.get('branch'),
+        'head': worktree.get('head'),
+        'createdWithAgent': worktree.get('createdWithAgent'),
+        'terminalHandle': handle if isinstance(handle, str) and handle.strip() else None,
+        'catalogVersion': result.get('catalogVersion'),
+    }
+    task_dir = _existing_task_dir(root, ref['taskKey'])
+    with _lock(task_dir):
+        _append_event(task_dir, 'worktree', {
+            'attemptId': ref['attemptId'], 'at': _at(at), 'worktree': association,
+        })
+    return association
+
+
+def _advance(root, ref):
+    """Move Starting to Running only when delivery and identity both prove it."""
+    task_dir = _existing_task_dir(root, ref['taskKey'])
+    with _lock(task_dir):
+        events = _events(task_dir)
+        state = _attempt_state(events, ref['attemptId'])
+        if state != 'Starting':
+            return {'state': state}
+        delivery = _last(events, ref['attemptId'], 'delivery')
+        identity = _last(events, ref['attemptId'], 'identity')
+        origin = _attempt_origin(events, ref['attemptId'])
+        recommendation = _attempt_recommendation(events, ref['attemptId'])
+        normalized = (identity or {}).get('identity')
+        if (normalized is not None and normalized.get('status') == 'verified'
+                and isinstance(recommendation, dict)
+                and normalized.get('poolId') != recommendation.get('poolId')):
+            _transition_locked(task_dir, events, ref, 'Unconfirmed',
+                               reason='identity_mismatch',
+                               detail='pool %s != %s' % (normalized.get('poolId'),
+                                                         recommendation.get('poolId')),
+                               evidence={'delivery': (delivery or {}).get('verdict'),
+                                         'identity': normalized})
+            return {'state': 'Unconfirmed'}
+        if normalized is not None and normalized.get('status') not in (
+                'verified', 'not_applicable'):
+            reason = ('identity_mismatch' if normalized.get('status') == 'mismatch'
+                      else 'identity_unverified')
+            _transition_locked(task_dir, events, ref, 'Unconfirmed', reason=reason,
+                               detail=normalized.get('observedStatus'),
+                               evidence={'delivery': (delivery or {}).get('verdict'),
+                                         'identity': normalized})
+            return {'state': 'Unconfirmed'}
+        if delivery is None:
+            return {'state': state}
+        if delivery.get('verdict') != DELIVERY_STARTED:
+            _transition_locked(task_dir, events, ref, 'Unconfirmed',
+                               reason='launch_unconfirmed',
+                               detail=delivery.get('reason'),
+                               evidence={'delivery': delivery.get('verdict'),
+                                         'identity': normalized})
+            return {'state': 'Unconfirmed'}
+        if origin == 'auto_refill' and normalized is None:
+            return {'state': state}
+        if normalized is None:
+            normalized = {'status': 'not_applicable'}
+        _transition_locked(task_dir, events, ref, 'Running', reason='launch_confirmed',
+                           evidence={'delivery': DELIVERY_STARTED, 'identity': normalized})
+        return {'state': 'Running'}
+
+
+def mark_unconfirmed(root, ref, reason, detail=None, *, at=None):
+    try:
+        return transition(root, ref, 'Unconfirmed', reason=reason, detail=detail, at=at)
+    except LifecycleError as error:
+        if error.code == 'transition_not_allowed':
+            current = attempt_state(root, ref)
+            if current in TERMINAL_STATES:
+                return {'state': current, 'refused': True}
+        raise
+
+
+def attempt_state(root, ref):
+    task_dir = _existing_task_dir(root, ref['taskKey'])
+    return _attempt_state(_events(task_dir), ref['attemptId'])
+
+
+def normalize_snapshot(snapshot):
+    """Keep the host's fields; absent numbers stay None, never zero."""
+    if not isinstance(snapshot, dict):
+        return None
+    windows = []
+    for slot, name in (('primaryWindow', 'primary'), ('secondaryWindow', 'secondary')):
+        window = snapshot.get(slot)
+        if not isinstance(window, dict):
+            continue
+        resets_at = _numeric(window.get('resetsAt'))
+        minutes = _numeric(window.get('windowMinutes'))
+        start_at = (resets_at - minutes * 60000
+                    if _number(resets_at) and _number(minutes)
+                    else None)
+        windows.append({
+            'slot': name,
+            'windowMinutes': minutes,
+            'usedPercent': _numeric(window.get('usedPercent')),
+            'observedAt': _numeric(window.get('observedAt')),
+            'resetsAt': resets_at,
+            'startAt': start_at,
+            'endAt': resets_at,
+            'provenance': window.get('provenance'),
+        })
+    return {
+        'poolId': snapshot.get('poolId'),
+        'observedAt': _numeric(snapshot.get('observedAt')),
+        'source': snapshot.get('source'),
+        'isStale': snapshot.get('isStale'),
+        'observationIsAttributed': snapshot.get('observationIsAttributed'),
+        'quotaError': snapshot.get('quotaError'),
+        'activeInFlight': _numeric(snapshot.get('activeInFlight')),
+        'admission': snapshot.get('admission'),
+        'localBudgetUsedPercent': _numeric(snapshot.get('localBudgetUsedPercent')),
+        'localBudgetCostSource': snapshot.get('localBudgetCostSource'),
+        'cooldownUntil': _numeric(snapshot.get('cooldownUntil')),
+        'cooldownReason': snapshot.get('cooldownReason'),
+        'recentErrorCount': _numeric(snapshot.get('recentErrorCount')),
+        'windows': windows,
+        'windowsMissing': not windows,
+    }
+
+
+def record_snapshot(root, ref, phase, snapshot, *, at=None):
+    require(phase in ('opening', 'closing'), 'invalid_snapshot_phase')
+    task_dir = _existing_task_dir(root, ref['taskKey'])
+    with _lock(task_dir):
+        _append_event(task_dir, 'snapshot', {
+            'attemptId': ref['attemptId'], 'at': _at(at), 'phase': phase,
+            'snapshot': normalize_snapshot(snapshot),
+        })
+
+
+def compare_windows(opening, closing):
+    """A window change is a window change, never a task cost."""
+    task_cost = {'value': None, 'reason': 'window_delta_not_attributable'}
+    if not opening or not closing or opening.get('windowsMissing') or closing.get('windowsMissing'):
+        return {'status': 'unknown', 'windows': [], 'taskCost': task_cost}
+    rows = []
+    for before in opening.get('windows') or []:
+        after = next((w for w in closing.get('windows') or []
+                      if w.get('windowMinutes') == before.get('windowMinutes')), None)
+        if after is None:
+            rows.append({'windowMinutes': before.get('windowMinutes'), 'status': 'missing',
+                         'change': None})
+            continue
+        if before.get('resetsAt') is None or after.get('resetsAt') is None:
+            status = 'unknown'
+        elif after['resetsAt'] != before['resetsAt']:
+            status = 'reset'
+        elif (after.get('observedAt') is not None
+              and after['observedAt'] >= before['resetsAt']):
+            status = 'reset'
+        else:
+            status = 'same'
+        change = None
+        if status == 'same' and _number(before.get('usedPercent')) \
+                and _number(after.get('usedPercent')):
+            change = {'deltaPercent': after['usedPercent'] - before['usedPercent'],
+                      'interpretation': 'window_change_only',
+                      'confounders': ['manual_activity', 'other_devices', 'observation_delay']}
+        rows.append({'windowMinutes': before.get('windowMinutes'), 'status': status,
+                     'change': change})
+    overall = 'reset' if any(row['status'] == 'reset' for row in rows) else (
+        'unknown' if any(row['status'] in ('unknown', 'missing') for row in rows) else 'same')
+    return {'status': overall, 'windows': rows, 'taskCost': task_cost}
+
+
+def store_evidence(root, ref, kind, value, summary, *, at=None):
+    require(kind in EVIDENCE_KINDS, 'invalid_evidence_kind')
+    task_dir = _existing_task_dir(root, ref['taskKey'])
+    with _lock(task_dir):
+        events = _events(task_dir)
+        entries = [event for event in events
+                   if event.get('attemptId') == ref['attemptId']
+                   and event.get('kind') == 'evidence'
+                   and event.get('evidenceKind') == kind]
+        raw = canonical(value) + b'\n'
+        sha = digest(raw)
+        if entries and entries[-1].get('sha256') == sha:
+            return {**entries[-1], 'duplicate': True}
+        directory = _private_dir(task_dir / 'evidence' / ref['attemptId'] / kind)
+        revision = len(list(directory.glob('*.json'))) + 1
+        path = directory / ('%04d.json' % revision)
+        _write_new(path, value)
+        event = _append_event(task_dir, 'evidence', {
+            'attemptId': ref['attemptId'], 'at': _at(at), 'evidenceKind': kind,
+            'revision': revision, 'path': path.relative_to(task_dir).as_posix(),
+            'sha256': sha, 'summary': summary,
+        })
+        return {**event, 'duplicate': False}
+
+
+def record_intervention(root, ref, entry, *, at=None):
+    task_dir = _existing_task_dir(root, ref['taskKey'])
+    with _lock(task_dir):
+        _append_event(task_dir, 'intervention', {
+            'attemptId': ref['attemptId'], 'at': _at(at), 'entry': entry,
+        })
+
+
+def record_intervention_none(root, ref, *, at=None):
+    task_dir = _existing_task_dir(root, ref['taskKey'])
+    with _lock(task_dir):
+        _append_event(task_dir, 'intervention-summary', {
+            'attemptId': ref['attemptId'], 'at': _at(at), 'count': 0,
+            'source': 'recorded',
+        })
+
+
+def release_claim(root, task_key_value, reason, *, at=None):
+    task_dir = _existing_task_dir(root, task_key_value)
+    with _lock(task_dir):
+        hold = task_dir / 'manual-hold.json'
+        if hold.exists():
+            hold.unlink()
+            _fsync_dir(task_dir)
+        claim_path = task_dir / 'claim.json'
+        if not claim_path.exists():
+            return {'released': False, 'reason': 'claim_absent'}
+        holder = _read(claim_path)
+        return _release_claim_locked(task_dir, holder['attemptId'], at, reason)
+
+
+def _fold(task_dir, events, attempt_id):
+    record = {
+        'attemptId': attempt_id, 'state': None, 'origin': None, 'runtimeId': None,
+        'authorization': None, 'baseline': None, 'recommendation': None,
+        'delivery': None, 'identity': None, 'worktree': None, 'timeline': {},
+        'occupancy': None,
+        'failure': None, 'transitions': [],
+        'quota': {'opening': None, 'closing': None},
+        'evidence': {'change': None, 'verification': [], 'review': None, 'merge': None},
+        'interventions': [], 'interventionSummary': None,
+    }
+    for event in events:
+        if event.get('attemptId') != attempt_id:
+            continue
+        kind = event.get('kind')
+        if kind == 'attempt-opened':
+            record.update(origin=event.get('origin'), runtimeId=event.get('runtimeId'),
+                          authorization=event.get('authorization'),
+                          baseline=event.get('baseline'),
+                          recommendation=event.get('recommendation'),
+                          quota={**record['quota'], 'opening': event.get('quotaOpening')})
+            record['timeline']['createdAt'] = event.get('at')
+        elif kind == 'transition':
+            record['state'] = event.get('to')
+            record['occupancy'] = event.get('occupancy')
+            record['transitions'].append({key: event.get(key) for key in
+                                          ('from', 'to', 'reason', 'detail', 'at')})
+            state = event.get('to')
+            if state == 'Starting':
+                record['timeline']['startedAt'] = event.get('at')
+            elif state == 'Validating':
+                record['timeline']['developmentCompletedAt'] = event.get('at')
+            elif state == 'ReadyForReview':
+                record['timeline']['validatedAt'] = event.get('at')
+            elif state in {'Accepted', 'Rejected'}:
+                record['timeline']['reviewedAt'] = event.get('at')
+            if state in TERMINAL_STATES:
+                record['timeline']['endedAt'] = event.get('at')
+            if state in {'Unconfirmed', 'Blocked', 'Failed', 'Cancelled', 'Rejected'}:
+                record['failure'] = {'state': state, 'code': event.get('reason'),
+                                     'detail': event.get('detail'), 'at': event.get('at')}
+        elif kind == 'delivery':
+            record['delivery'] = {'verdict': event.get('verdict'),
+                                  'reason': event.get('reason'),
+                                  'evidence': event.get('evidence'),
+                                  'at': event.get('at')}
+            record['timeline']['deliveredAt'] = event.get('at')
+        elif kind == 'identity':
+            record['identity'] = event.get('identity')
+        elif kind == 'worktree':
+            record['worktree'] = event.get('worktree')
+        elif kind == 'snapshot' and event.get('phase') in ('opening', 'closing'):
+            record['quota'][event['phase']] = event.get('snapshot')
+        elif kind == 'evidence':
+            entry = {'revision': event.get('revision'), 'path': event.get('path'),
+                     'sha256': event.get('sha256'), 'summary': event.get('summary'),
+                     'at': event.get('at')}
+            evidence_kind = event.get('evidenceKind')
+            if evidence_kind == 'verification':
+                record['evidence']['verification'].append(entry)
+            else:
+                record['evidence'][evidence_kind] = entry
+        elif kind == 'intervention':
+            record['interventions'].append(event.get('entry'))
+        elif kind == 'intervention-summary':
+            record['interventionSummary'] = {'count': event.get('count'),
+                                             'source': event.get('source'),
+                                             'at': event.get('at')}
+    return record
+
+
+def _completion(record):
+    change = record['evidence']['change']
+    change_sha = (change or {}).get('summary', {}).get('headSha')
+    verifications = record['evidence']['verification']
+    for_change = [entry for entry in verifications
+                  if entry.get('summary', {}).get('headSha') == change_sha]
+    if change_sha is None:
+        verification = 'missing'
+    elif for_change:
+        verification = 'passed' if for_change[-1]['summary'].get('passed') else 'failed'
+    else:
+        verification = 'stale' if verifications else 'missing'
+    review = record['evidence']['review']
+    review_state = (review or {}).get('summary', {}).get('verdict') or (
+        'pending' if record['state'] == 'ReadyForReview' else 'missing')
+    merge = record['evidence']['merge']
+    return {'development': change is not None, 'verification': verification,
+            'review': review_state,
+            'merged': (merge or {}).get('summary', {}).get('merged') if merge else None}
+
+
+def _human(record):
+    entries = record['interventions']
+    summary = record['interventionSummary']
+    if not entries and summary is None:
+        return {'count': None, 'durationSeconds': None, 'source': 'unknown', 'complete': False}
+    if not entries:
+        return {'count': 0, 'durationSeconds': 0.0, 'unknownEntries': 0, 'complete': True,
+                'source': (summary or {}).get('source', 'recorded')}
+    known = [entry.get('durationSeconds') for entry in entries
+             if _number(entry.get('durationSeconds'))]
+    unknown = [entry for entry in entries
+               if not _number(entry.get('durationSeconds'))]
+    source = 'estimated' if any(entry.get('source') == 'estimated' for entry in entries) \
+        else 'recorded'
+    return {'count': len(entries),
+            'durationSeconds': sum(known) if known else None,
+            'unknownEntries': len(unknown),
+            'complete': not unknown,
+            'source': source}
+
+
+def read_attempts(root, task_key_value):
+    task_dir = _existing_task_dir(root, task_key_value)
+    events = _events(task_dir)
+    attempts = []
+    for event in events:
+        if event.get('kind') == 'attempt-opened':
+            attempt_id = event.get('attemptId')
+            if any(row['attemptId'] == attempt_id for row in attempts):
+                continue
+            record = _fold(task_dir, events, attempt_id)
+            record['completion'] = _completion(record)
+            record['humanInterventions'] = _human(record)
+            opening = record['quota']['opening']
+            closing = record['quota']['closing']
+            record['quota']['comparison'] = compare_windows(opening, closing)
+            started = record['timeline'].get('startedAt')
+            ended = record['timeline'].get('endedAt')
+            record['timeline']['durationSeconds'] = (
+                (ended - started) / 1000 if isinstance(started, int) and isinstance(ended, int)
+                else None)
+            attempts.append(record)
+    return attempts
+
+
+def status(root, task_key_value):
+    task_dir = _existing_task_dir(root, task_key_value)
+    task = _read(task_dir / 'task.json')
+    claim = _read(task_dir / 'claim.json') if (task_dir / 'claim.json').exists() else None
+    hold = (_read(task_dir / 'manual-hold.json')
+            if (task_dir / 'manual-hold.json').exists() else None)
+    attempts = read_attempts(root, task_key_value)
+    diagnostics = []
+    if claim is not None:
+        holder = next((row for row in attempts if row['attemptId'] == claim.get('attemptId')),
+                      None)
+        if holder is None:
+            diagnostics.append({'code': 'claim_orphaned', 'attemptId': claim.get('attemptId')})
+        elif (holder.get('occupancy') or {}).get('issueClaim') == 'released':
+            diagnostics.append({'code': 'claim_stale', 'attemptId': claim.get('attemptId')})
+    return {'schemaVersion': SCHEMA_VERSION, 'task': task, 'claim': claim,
+            'manualHold': hold, 'attempts': attempts, 'diagnostics': diagnostics}

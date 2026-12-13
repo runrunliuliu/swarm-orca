@@ -1,0 +1,169 @@
+"""AE-09 evidence protocol: verification gates, review head, and merge is separate."""
+
+import json
+import unittest
+
+import auto_evolve_evidence as evidence
+import auto_evolve_lifecycle as lifecycle
+from auto_evolve_fixture import LifecycleCase, change, verification
+
+
+class EvidenceCase(LifecycleCase):
+    def validated(self):
+        ref = self.running()
+        evidence.record_change(self.root, ref, change())
+        return ref
+
+    def ready(self):
+        ref = self.validated()
+        evidence.record_verification(self.root, ref, verification())
+        evidence.submit_for_review(self.root, ref)
+        return ref
+
+    def assert_refused(self, code, call):
+        with self.assertRaises(lifecycle.LifecycleError) as caught:
+            call()
+        self.assertEqual(caught.exception.code, code)
+
+    def evidence_path(self, ref, kind, revision=1):
+        return (self.root / 'ledger' / 'tasks' / ref['taskKey'] / 'evidence'
+                / ref['attemptId'] / kind / ('%04d.json' % revision))
+
+
+class VerificationGateTests(EvidenceCase):
+    def test_missing_verification_cannot_enter_ready_for_review(self):
+        ref = self.validated()
+        self.assert_refused('verification_missing',
+                            lambda: evidence.submit_for_review(self.root, ref))
+        self.assertEqual(self.attempt(ref)['state'], 'Validating')
+        self.assertEqual(self.attempt(ref)['completion']['verification'], 'missing')
+
+    def test_failed_verification_cannot_enter_ready_for_review(self):
+        ref = self.validated()
+        evidence.record_verification(self.root, ref, verification(exit_code=1))
+        self.assert_refused('verification_failed',
+                            lambda: evidence.submit_for_review(self.root, ref))
+        self.assertEqual(self.attempt(ref)['state'], 'Validating')
+        self.assertEqual(self.attempt(ref)['completion']['verification'], 'failed')
+        lifecycle.transition(self.root, ref, 'Failed', reason='verification_failed')
+        self.assertEqual(self.attempt(ref)['state'], 'Failed')
+
+    def test_verification_for_another_head_is_stale(self):
+        ref = self.validated()
+        evidence.record_verification(self.root, ref, verification(head='d' * 40))
+        self.assert_refused('verification_stale',
+                            lambda: evidence.submit_for_review(self.root, ref))
+        self.assertEqual(self.attempt(ref)['state'], 'Validating')
+
+    def test_passed_verification_promotes_and_releases_the_slot(self):
+        ref = self.ready()
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['state'], 'ReadyForReview')
+        self.assertEqual(attempt['completion']['verification'], 'passed')
+        self.assertEqual(attempt['occupancy'], {
+            'issueClaim': 'held', 'executionSlot': 'released',
+            'reservation': 'settled', 'allowAutoRetry': None})
+        self.assertEqual(attempt['completion']['review'], 'pending')
+
+    def test_verification_contract_rejects_contradictions(self):
+        ref = self.validated()
+        cases = [
+            ('verification_passed_contradicts_exit_code',
+             verification(exit_code=0, passed=False)),
+            ('verification_cwd_absolute_required', verification(cwd='relative/path')),
+            ('verification_sha_required', verification(head='not-a-sha')),
+            ('verification_times_out_of_order', verification(finishedAt=1)),
+        ]
+        for code, value in cases:
+            with self.subTest(code=code):
+                self.assert_refused(code,
+                                    lambda: evidence.record_verification(self.root, ref, value))
+
+
+class ReviewGateTests(EvidenceCase):
+    def test_accepted_review_is_not_a_merge(self):
+        ref = self.ready()
+        evidence.record_review(self.root, ref, {
+            'verdict': 'accepted', 'reviewer': 'reviewer', 'reviewedHeadSha': 'c' * 40,
+            'at': 30})
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['state'], 'Accepted')
+        self.assertEqual(attempt['completion']['review'], 'accepted')
+        self.assertIsNone(attempt['completion']['merged'])
+        report = evidence.status(self.root, ref['taskKey'])
+        self.assertTrue(report['attempts'][0]['gates']['accepted']['ok'])
+
+    def test_merge_state_is_recorded_only_after_review(self):
+        ref = self.ready()
+        evidence.record_review(self.root, ref, {
+            'verdict': 'accepted', 'reviewer': 'reviewer', 'reviewedHeadSha': 'c' * 40,
+            'at': 30})
+        evidence.record_merge(self.root, ref, {'merged': False, 'at': 40})
+        self.assertIs(self.attempt(ref)['completion']['merged'], False)
+        evidence.record_merge(self.root, ref, {'merged': True, 'commit': 'd' * 40, 'at': 50})
+        self.assertIs(self.attempt(ref)['completion']['merged'], True)
+
+    def test_review_head_must_match_the_current_change(self):
+        ref = self.ready()
+        self.assert_refused('review_stale', lambda: evidence.record_review(self.root, ref, {
+            'verdict': 'accepted', 'reviewer': 'reviewer', 'reviewedHeadSha': 'e' * 40,
+            'at': 30}))
+        self.assertEqual(self.attempt(ref)['state'], 'ReadyForReview')
+
+    def test_rejected_review_ends_the_attempt_and_does_not_merge(self):
+        ref = self.ready()
+        evidence.record_review(self.root, ref, {
+            'verdict': 'rejected', 'reviewer': 'reviewer', 'reviewedHeadSha': 'c' * 40,
+            'at': 30, 'notes': 'needs rework'})
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['state'], 'Rejected')
+        self.assertEqual(attempt['failure']['code'], 'review_rejected')
+        self.assertIsNone(attempt['completion']['merged'])
+        self.assertEqual(attempt['occupancy']['issueClaim'], 'released')
+
+    def test_merge_cannot_be_recorded_for_a_rejected_attempt(self):
+        ref = self.ready()
+        evidence.record_review(self.root, ref, {
+            'verdict': 'rejected', 'reviewer': 'reviewer', 'reviewedHeadSha': 'c' * 40,
+            'at': 30})
+        self.assert_refused('merge_state_not_allowed',
+                            lambda: evidence.record_merge(self.root, ref,
+                                                          {'merged': False, 'at': 40}))
+
+
+class EvidenceIntegrityTests(EvidenceCase):
+    def test_change_producer_must_match_the_attempt(self):
+        ref = self.running()
+        self.assert_refused('change_producer_mismatch',
+                            lambda: evidence.record_change(self.root, ref,
+                                                           change(attempt='other')))
+
+    def test_corrupt_evidence_is_refused_before_gating(self):
+        ref = self.validated()
+        evidence.record_verification(self.root, ref, verification())
+        self.evidence_path(ref, 'change').write_bytes(b'not-json\n')
+        self.assert_refused('evidence_corrupt',
+                            lambda: evidence.submit_for_review(self.root, ref))
+
+    def test_duplicate_change_is_not_a_second_revision(self):
+        ref = self.running()
+        first = evidence.record_change(self.root, ref, change())
+        second = evidence.record_change(self.root, ref, change())
+        self.assertEqual(first['attempts'][0]['evidence']['change']['revision'], 1)
+        self.assertEqual(second['attempts'][0]['evidence']['change']['revision'], 1)
+        events = sorted((self.root / 'ledger' / 'tasks' / ref['taskKey'] / 'events')
+                        .glob('*.json'))
+        change_events = [json.loads(path.read_text()) for path in events]
+        self.assertEqual(len([event for event in change_events
+                              if event.get('evidenceKind') == 'change']), 1)
+
+    def test_unknown_verification_fields_stay_unknown(self):
+        ref = self.validated()
+        evidence.record_verification(self.root, ref, verification(scope='unknown'))
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['completion']['verification'], 'passed')
+        self.assertIsNone(attempt['humanInterventions']['count'])
+
+
+if __name__ == '__main__':
+    unittest.main()

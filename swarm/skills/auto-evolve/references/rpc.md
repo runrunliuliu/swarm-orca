@@ -195,6 +195,14 @@ fsync 目录及全部祖先（包含已存在的目录，覆盖上次准备失�
 只读核对后由操作者处理。不能删掉它、换目录、换 repo ID 或修改配置来“重试”。
 原生 clientMutationId 的去重不当成跨重启持久保证；本地 journal 也不替代原生事实。
 
+`--execute` 还在 `<state-dir>/ledger/tasks/<task-key>/` 维护任务账本：先以 O_EXCL 取得 claim，
+再写 intent 与 `Starting` 事件，最后发送；回执、送达与身份结论都落到同一个 attempt。已有其他
+attempt 持有 claim 时返回 `mode: preview, sent: false, reason: active_claim_held`（`detail.code`
+为 `claim_held` 或 `manual_hold`），不写 intent、不发送；换 `clientMutationId` 不能绕过。
+账本模块不可解析时 `--execute` 以 `ledger_unavailable` 拒绝。`--authorization-version` 与
+`--launch-mode single|swarm` 写入 task，缺省记 unknown。布局、状态与占用表见
+[生命周期记录](../../../docs/design/auto-evolve/lifecycle-records.md)。
+
 helper 仅校验有限字段、防意外写方法和同目录重复提交。**它不是安全沙箱、授权签发器或完整
 工作流引擎**：用户授权来源、候选资格、预算、单一启动者、host/source 一致性与实时已有绑定
 仍由 skill 执行者按 SKILL.md 核验。换脚本/直连 API 不会获得额外权限。
@@ -232,8 +240,14 @@ Agent 也可能已经启动。这时按固定顺序只读对账，不重提请�
 任一不满足：非 0 退出，错误码 `agent_not_started`，message 带具体判定（如 `no_agent_terminal_handle`、
 `agent_identity_mismatch`）。intent 与 `.response.json` 都保留，作为“已创建但未启动”的证据；
 不重试、不补发 prompt、不换 `clientMutationId`。这类结果就是半成功，报告里必须写成半成功。
+账本在报错前先写 `Starting → Unconfirmed`（reason `agent_not_started`），claim/slot/reservation
+保持保留。成功回执里的 `worktree.id`/`path`/`branch`/`head`、`createdWithAgent` 与
+`terminalHandle` 先作为 `worktree` 事件落账，再判 Agent；即使随后进入 `Unconfirmed`/`Failed`，
+也能从 attempt 反查已创建的工作区。
 
-原生失败（`ok: false`）照旧直接返回并退出非 0，不触发本断言，也不重试。
+原生失败（`ok: false`）照旧直接返回并退出非 0，不触发本断言，也不重试；账本先记
+`Starting → Unconfirmed`（reason `workspace_create_failed`）。`transport` 超时/断线同样先记
+`launch_outcome_unknown` 再抛出，保留 claim 与 intent。
 
 ### 送达断言：Agent 启动不等于任务送达
 
@@ -252,6 +266,8 @@ handle 与 `createdWithAgent` 只能证明进程起来了。
   `lastAgentStatus`/`lastReadError`/`launchOutputClass`，并写入 intent 旁边的
   `<intent>.delivery.json`。intent 与 `.response.json` 同样保留。
 - 禁止：不补发 prompt/Enter、不重开 agent、不删意图、不换 ID、不把窗口外的情况说成“未送达”。
+- 账本：报错前先写 `Starting → Unconfirmed`（reason `launch_unconfirmed`，带 receipt 与 reason），
+  claim/slot/reservation 保持保留。
 
 `launchOutputClass: shell-compatibility` 表示 pane 里有 bash-only 构造在 `sh`/`zsh` 下的报错
 （`shopt: … not found`、`bad substitution`）；它只是与 verdict 并列的旁证，不是送达失败的判据。
@@ -278,6 +294,38 @@ python3 -B "$SKILL_DIR/scripts/rpc.py" \
 即为“这次创建不是 skill 发出的”；`createdWithAgent` 与意图里的 `startupAgent` 不符也按未开工报告。
 该命令只读，不改绑定、不补 Agent。需要继续开工只能在单独授权下重新走完整 `worktree.create`。
 
+### 身份核验后的账本结论
+
+`agent.quota.launchOutcome` 为 `verified` 时 attempt 进入 `Running`；`mismatch`、`unverified`、
+`unknown_launch` 或不可识别的状态先写 `Starting → Unconfirmed`（reason `identity_mismatch` /
+`identity_unverified`），再按原语义报错。`verified` 但返回的 `poolId` 与推荐不一致同样记
+`identity_mismatch`，不进入 `Running`。claim/slot/reservation 保持保留；不重试、不换 ID。
+
+## 生命周期账本与记录命令
+
+账本只由 `--execute` 和 `auto_evolve_record.py` 写入；后者不发送 RPC：
+
+```bash
+python3 -B "$CODE_ROOT/auto_evolve_record.py" task-key --repo id:<repo-id> --issue 123 \
+  --host github.com --owner <owner> --repo-name <repo>
+python3 -B "$CODE_ROOT/auto_evolve_record.py" status --state-dir "$STATE_DIR" --task-key "$TASK_KEY"
+python3 -B "$CODE_ROOT/auto_evolve_record.py" record-change --state-dir "$STATE_DIR" \
+  --task-key "$TASK_KEY" --attempt-id "$ATTEMPT_ID" --evidence "$CHANGE_JSON"
+python3 -B "$CODE_ROOT/auto_evolve_record.py" record-verification --state-dir "$STATE_DIR" \
+  --task-key "$TASK_KEY" --attempt-id "$ATTEMPT_ID" --evidence "$VERIFICATION_JSON"
+python3 -B "$CODE_ROOT/auto_evolve_record.py" submit-for-review --state-dir "$STATE_DIR" \
+  --task-key "$TASK_KEY" --attempt-id "$ATTEMPT_ID"
+python3 -B "$CODE_ROOT/auto_evolve_record.py" record-review --state-dir "$STATE_DIR" \
+  --task-key "$TASK_KEY" --attempt-id "$ATTEMPT_ID" \
+  --verdict accepted --reviewer "$REVIEWER" --reviewed-head "$HEAD_SHA"
+```
+
+`submit-for-review` 只在当前 head 的最新验证通过时进入 `ReadyForReview`；缺失/失败/旧 head
+分别拒绝为 `verification_missing` / `verification_failed` / `verification_stale`。
+`Accepted` 不隐含 `merged`；合并用 `record-merge --commit <sha>` 或 `--not-merged` 单独记录。
+另有 `record-intervention`、`fail`、`cancel`、`takeover`、`release-claim`。拒绝时退出 1，
+stderr 为 `{ok:false,error:{code,message}}`。
+
 ## 源码核对入口（仅源码布局，不随控制平面产物发布）
 
 下列为仓库相对代码定位，不是运行时需要安装的依赖：
@@ -290,6 +338,8 @@ python3 -B "$SKILL_DIR/scripts/rpc.py" \
 - `orca/src/main/runtime/rpc/methods/worktree.ts`：创建/去重、show、createStatus。
 - `orca/src/shared/rpc-contract/worktree-params.ts`：task sparse mode 与 requiredPaths。
 - `orca/src/shared/task-source-context.ts`、`workspace-linked-item.ts`：绑定/source 结构。
+- `auto_evolve_lifecycle.py`、`auto_evolve_evidence.py`、`auto_evolve_record.py`：任务账本、
+  AE-09 证据门禁与记录 CLI（控制平面根下，和 `skills/` 同级）。
 
 ## 验证与已知边界
 
@@ -297,7 +347,8 @@ python3 -B "$SKILL_DIR/scripts/rpc.py" \
 
 ```bash
 env -u SWARM_WORKER_PROFILES -u RSI_CHECKER_TEST_ROOT \
-  PYTHONPATH=.:tests python3 -B -m unittest core.test_auto_evolve core.test_launch_delivery -v
+  PYTHONPATH=.:tests python3 -B -m unittest core.test_auto_evolve core.test_launch_delivery \
+  core.test_auto_evolve_lifecycle core.test_auto_evolve_evidence core.test_auto_evolve_record -v
 ```
 
 测试覆盖 preview 无副作用、写方法白名单、请求身份/sparse 校验、排他意图与未知结果、
@@ -306,7 +357,7 @@ env -u SWARM_WORKER_PROFILES -u RSI_CHECKER_TEST_ROOT \
 （bash-only 环境、吞掉 brief、透传 brief）、
 Unix framing/keepalive/响应身份、目录及父级同步顺序/失败拒绝发送、连接与发送共享总超时、
 启动形态判定（single/swarm/blocked 每条门、显式 4 与缺失/非法/越界拒绝、`cross_repo` 缺口、
-prompt 不放大授权）。
+prompt 不放大授权），以及账本的状态边/单一认领/占用结算/窗口重置/证据门禁。
 这些测试验证 syscall 顺序和模拟失败，不是实际主机断电或存储后端耐久性验收；也不证明真实
 Agent 收到任务、UI 显示一致、跨设备互斥或业务完成。
 真实创建 + 关联 + Agent 首轮任务的端到端验证需要单独获准的 issue/工作区/费用预算。
