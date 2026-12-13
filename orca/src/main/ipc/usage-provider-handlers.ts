@@ -1,5 +1,14 @@
 import { ipcMain } from 'electron'
-import type { UsageProviderCatalog, UsageProviderCatalogEntry } from '../../shared/pi-usage-types'
+import type {
+  PiUsageBreakdownKind,
+  PiUsageBreakdownRow,
+  PiUsageRange,
+  PiUsageScope,
+  UsageProviderCatalog,
+  UsageProviderCatalogEntry
+} from '../../shared/pi-usage-types'
+import { attributeUsageModel } from '../usage/usage-model-attribution'
+import { getInstalledAgentQuotaRoutingService } from '../quota-routing/service'
 import type { ClaudeUsageStore } from '../claude-usage/store'
 import type { CodexUsageStore } from '../codex-usage/store'
 import type { OpenCodeUsageStore } from '../opencode-usage/store'
@@ -155,13 +164,123 @@ function registerUsageProviderCatalogHandler(
   })
 }
 
+/**
+ * Issue #290: annotate model rows with the *current* routing config's
+ * candidate/pool attribution. This is explicitly an inference from today's
+ * config — the persisted usage rows keep only what the logs recorded, and a
+ * config change never rewrites history. Rows the resolver cannot place keep
+ * `identityMatch` ('none'/'ambiguous') instead of a guessed pool.
+ */
+type RoutingAttributedRow = {
+  key: string
+  candidateId?: string | null
+  poolId?: string | null
+  identityMatch?: string | null
+}
+
+/** The sentinel every provider's model breakdown uses for "no model recorded". */
+const UNRECORDED_MODEL_KEY = 'unknown'
+
+type ModelRowDimensions<Row> = {
+  rawModel?: (row: Row) => string | null
+  provider?: (row: Row) => string | null
+  reasoningEffort?: (row: Row) => string | null
+}
+
+function annotateModelRows<Row extends RoutingAttributedRow>(
+  agent: string,
+  rows: readonly Row[],
+  dimensions?: ModelRowDimensions<Row>
+): Row[] {
+  const service = getInstalledAgentQuotaRoutingService()
+  const candidates = service?.getCandidates() ?? []
+  if (!service || candidates.length === 0) {
+    return [...rows]
+  }
+  return rows.map((row) => {
+    const rawModel = dimensions?.rawModel
+      ? dimensions.rawModel(row)
+      : row.key === UNRECORDED_MODEL_KEY
+        ? null
+        : row.key
+    if (rawModel === null) {
+      return row
+    }
+    const attribution = attributeUsageModel({
+      agent,
+      rawModel,
+      provider: dimensions?.provider?.(row) ?? null,
+      reasoningEffort: dimensions?.reasoningEffort?.(row) ?? null,
+      candidates,
+      resolveFamily: (model) => service.resolveUsageModelFamily(agent, model)
+    })
+    return { ...row, ...attribution }
+  })
+}
+
+type AttributableUsageStore<Scope, Range, Kind, Row extends RoutingAttributedRow> = Omit<
+  UsageProviderHandlerStore<Scope, Range, Kind>,
+  'getSnapshot' | 'getBreakdown'
+> & {
+  getSnapshot: (
+    scope: Scope,
+    range: Range,
+    limit?: number
+  ) => { modelBreakdown: Row[] }
+  getBreakdown: (
+    scope: Scope,
+    range: Range,
+    kind: Kind
+  ) => Promise<Row[]> | Row[]
+}
+
+/**
+ * Wraps a usage store so `getSnapshot().modelBreakdown` and
+ * `getBreakdown(_, _, 'model')` carry routing attribution. Explicit method
+ * delegation keeps `this` bound — spreading a class instance would drop the
+ * prototype methods.
+ */
+function attributeStoreModelRows<
+  Scope,
+  Range,
+  Kind,
+  Row extends RoutingAttributedRow
+>(
+  agent: string,
+  store: AttributableUsageStore<Scope, Range, Kind, Row>,
+  dimensions?: ModelRowDimensions<Row>
+): UsageProviderHandlerStore<Scope, Range, Kind> {
+  return {
+    getScanState: () => store.getScanState(),
+    setEnabled: (enabled: boolean) => store.setEnabled(enabled),
+    refresh: (force?: boolean) => store.refresh(force),
+    getSnapshot: (scope, range, limit) => {
+      const snapshot = store.getSnapshot(scope, range, limit)
+      return {
+        ...snapshot,
+        modelBreakdown: annotateModelRows(agent, snapshot.modelBreakdown, dimensions)
+      }
+    },
+    getSummary: (scope, range) => store.getSummary(scope, range),
+    getDaily: (scope, range) => store.getDaily(scope, range),
+    getBreakdown: async (scope, range, kind) => {
+      const rows = await store.getBreakdown(scope, range, kind)
+      return String(kind) === 'model' ? annotateModelRows(agent, rows, dimensions) : rows
+    },
+    getRecentSessions: (scope, range, limit) => store.getRecentSessions(scope, range, limit)
+  }
+}
+
 export function registerUsageProviderHandlers(stores: UsageProviderStores): void {
   // Registration stays one call per store: each store's snapshot methods are typed to its own
   // scope/range pair, so a loop over the register could not call them without widening casts.
   // What the register does decide is the catalog: which providers exist, their order, and which
   // channel carries each one's scan state (see `scanStateSources`).
   registerProviderHandlers('claudeUsage', stores.claudeUsage)
-  registerProviderHandlers('codexUsage', stores.codexUsage)
+  registerProviderHandlers(
+    'codexUsage',
+    attributeStoreModelRows('codex', stores.codexUsage)
+  )
   registerProviderHandlers('openCodeUsage', stores.openCodeUsage)
   registerProviderHandlers('museUsage', stores.museUsage)
   // Why the installed instances instead of more `state.*Usage` arguments: the desktop's window
@@ -171,19 +290,36 @@ export function registerUsageProviderHandlers(stores: UsageProviderStores): void
   // stores simply omits their channels, and the catalog reports them as not enabled.
   const piUsage = getInstalledPiUsageStore()
   if (piUsage) {
-    registerProviderHandlers('piUsage', piUsage)
+    registerProviderHandlers<PiUsageScope, PiUsageRange, PiUsageBreakdownKind>(
+      'piUsage',
+      attributeStoreModelRows<PiUsageScope, PiUsageRange, PiUsageBreakdownKind, PiUsageBreakdownRow>(
+        'pi',
+        piUsage,
+        {
+          rawModel: (row) => row.model ?? null,
+          provider: (row) => row.provider ?? null,
+          reasoningEffort: (row) => row.reasoningEffort ?? null
+        }
+      )
+    )
   }
   const antigravityUsage = getInstalledAntigravityUsageStore()
   if (antigravityUsage) {
-    registerProviderHandlers('antigravityUsage', antigravityUsage)
+    registerProviderHandlers(
+      'antigravityUsage',
+      attributeStoreModelRows('antigravity', antigravityUsage)
+    )
   }
   const devinUsage = getInstalledDevinUsageStore()
   if (devinUsage) {
-    registerProviderHandlers('devinUsage', devinUsage)
+    registerProviderHandlers('devinUsage', attributeStoreModelRows('devin', devinUsage))
   }
   const codebuddyUsage = getInstalledCodebuddyUsageStore()
   if (codebuddyUsage) {
-    registerProviderHandlers('codebuddyUsage', codebuddyUsage)
+    registerProviderHandlers(
+      'codebuddyUsage',
+      attributeStoreModelRows('codebuddy', codebuddyUsage)
+    )
   }
   // One inventory, keyed the way the register names its channels; the catalog reads scan state
   // through it, so this is the only place that has to know which stores exist.

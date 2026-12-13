@@ -27,6 +27,14 @@ export type QuotaPoolSoftBudgetConfig = {
   window: 'daily' | 'weekly' | 'monthly'
   usageProvider: SoftBudgetUsageProvider
   modelFilter?: string
+  /**
+   * Provider the budget is scoped to (issue #290). Only meaningful for `pi`,
+   * whose usage records carry a provider: when set, rows must match this
+   * provider exactly and rows without a recorded provider stay unattributed
+   * instead of being counted or shown as zero. `modelFilter` keeps its
+   * substring meaning; a `/` inside it is literal, never a provider split.
+   */
+  providerFilter?: string
   maxTokens?: number
   maxCostUsd?: number
 }

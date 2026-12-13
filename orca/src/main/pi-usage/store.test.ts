@@ -136,8 +136,8 @@ describe('PiUsageStore', () => {
     expect(mixedSummary.estimatedCostUsd).toBeCloseTo(0.00154 + 0.0024 + 0.0002 + 0.0003, 12)
     const byModel = await mixedStore.getBreakdown('orca', 'all', 'model')
     expect(byModel.map((row) => [row.label, row.costSource]).sort()).toEqual([
-      ['model-alpha', 'mixed'],
-      ['model-delta', 'estimated']
+      ['example/model-alpha · medium', 'mixed'],
+      ['example/model-delta', 'estimated']
     ])
   })
 
@@ -273,5 +273,45 @@ describe('PiUsageStore: a file it could not read', () => {
     await store.refresh(true)
     expect(store.getScanState().lastScanError).toBeNull()
     expect(store.getSnapshot('orca', 'all').summary.totalTokens).toBe(6100 + 390)
+  })
+})
+
+describe('PiUsageStore: model identity rows (issue #290)', () => {
+  it('splits same-name models by provider and keeps the unattributed group', async () => {
+    const agentDir = mkdtempSync(join(tmpdir(), 'orca-pi-usage-identity-'))
+    tempDirs.push(agentDir)
+    const groupDir = join(agentDir, 'sessions', '--home-example-work-repo-alpha--')
+    mkdirSync(groupDir, { recursive: true })
+    const turn = (id: string, providerField: string, tokens: number): string =>
+      `{"type":"message","id":"${id}","parentId":null,"timestamp":"2026-03-02T00:00:0${id.length}.000Z","message":{"role":"assistant",${providerField}"model":"model-x","usage":{"input":${tokens},"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0,"totalTokens":${tokens}}}}`
+    writeFileSync(
+      join(groupDir, '2026-03-02T00-00-00-000Z_sess-identity.jsonl'),
+      [
+        '{"type":"session","version":3,"id":"sess-identity","timestamp":"2026-03-02T00:00:00.000Z","cwd":"/home/example/work/repo-alpha"}',
+        turn('a1', '"provider":"provider-a",', 100),
+        turn('b1', '"provider":"provider-b",', 200),
+        turn('u1', '', 50),
+        ''
+      ].join('\n')
+    )
+    process.env.PI_CODING_AGENT_DIR = agentDir
+    makeUserDataDir()
+    const store = createStore()
+    await store.setEnabled(true)
+    await store.refresh(true)
+
+    const rows = await store.getBreakdown('orca', 'all', 'model')
+    expect(rows).toHaveLength(3)
+    const byProvider = new Map(rows.map((row) => [row.provider ?? null, row]))
+    expect(byProvider.get('provider-a')).toMatchObject({
+      label: 'provider-a/model-x',
+      model: 'model-x',
+      totalTokens: 100
+    })
+    expect(byProvider.get('provider-b')?.totalTokens).toBe(200)
+    expect(byProvider.get(null)).toMatchObject({ label: 'model-x', totalTokens: 50 })
+    expect(rows.reduce((sum, row) => sum + row.totalTokens, 0)).toBe(350)
+    // Session counts use the same identity key as the daily rows.
+    expect(rows.every((row) => row.sessions === 1)).toBe(true)
   })
 })

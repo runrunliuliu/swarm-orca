@@ -570,3 +570,170 @@ describe('pi usage scan: resumed append', () => {
     expect(second.processedFiles[0]?.parsedBytes).toBe(replacement.length)
   })
 })
+
+/**
+ * Issue #290: the same model name under two providers must stay two identities
+ * end to end — session breakdown, daily rows, and the unattributed third case.
+ */
+describe('pi usage scan: provider identity', () => {
+  const SESSION = 'sess-providers'
+  const header = SESSION_HEADER.replace('sess-temp', SESSION)
+  const FILE = `--home-example-work-repo-alpha--/2026-02-02T00-00-00-000Z_${SESSION}.jsonl`
+
+  function usageTurn(id: string, provider: string | null, tokens: number): string {
+    const providerField = provider === null ? '' : `"provider":"${provider}",`
+    return turnLine(
+      id,
+      `{"role":"assistant",${providerField}"model":"model-x","usage":{"input":${tokens},"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0,"totalTokens":${tokens}}}`
+    )
+  }
+
+  it('keeps provider-a 100, provider-b 200 and unrecorded 50 as three identities', async () => {
+    const agentDir = writeAgentDir({
+      [FILE]: [
+        header,
+        '{"type":"thinking_level_change","id":"tl-1","parentId":null,"timestamp":"2026-02-02T00:00:00.200Z","thinkingLevel":"high"}',
+        usageTurn('p1', 'provider-a', 100),
+        usageTurn('p2', 'provider-b', 200),
+        usageTurn('p3', null, 50),
+        ''
+      ].join('\n')
+    })
+
+    const result = await scanPiUsageFiles(WORKTREES, [], { agentDirs: [agentDir] })
+    const session = sessionById(result.sessions, SESSION)
+    expect(session.totalTokens).toBe(350)
+    expect(session.modelBreakdown).toHaveLength(3)
+    const byProvider = new Map(
+      session.modelBreakdown.map((entry) => [entry.provider, entry])
+    )
+    expect(byProvider.get('provider-a')?.totalTokens).toBe(100)
+    expect(byProvider.get('provider-b')?.totalTokens).toBe(200)
+    expect(byProvider.get(null)?.totalTokens).toBe(50)
+    // The thinking level recorded mid-file rides on the turns after it.
+    expect(byProvider.get('provider-b')?.reasoningEffort).toBe('high')
+    expect(byProvider.get('provider-a')?.reasoningEffort).toBe('high')
+
+    const dayRows = result.dailyAggregates.filter((row) => row.model === 'model-x')
+    expect(dayRows).toHaveLength(3)
+    expect(dayRows.reduce((sum, row) => sum + row.totalTokens, 0)).toBe(350)
+    expect(new Set(dayRows.map((row) => row.provider))).toEqual(
+      new Set(['provider-a', 'provider-b', null])
+    )
+  })
+
+  it('does not carry a provider across a message that names a different model', async () => {
+    const agentDir = writeAgentDir({
+      [FILE]: [
+        header,
+        '{"type":"model_change","id":"mc-1","parentId":null,"timestamp":"2026-02-02T00:00:00.100Z","provider":"provider-a","modelId":"model-1"}',
+        turnLine(
+          'm1',
+          '{"role":"assistant","usage":{"input":10,"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0,"totalTokens":10}}'
+        ),
+        turnLine(
+          'm2',
+          '{"role":"assistant","model":"model-2","usage":{"input":20,"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0,"totalTokens":20}}'
+        ),
+        ''
+      ].join('\n')
+    })
+
+    const session = sessionById(
+      (await scanPiUsageFiles(WORKTREES, [], { agentDirs: [agentDir] })).sessions,
+      SESSION
+    )
+    const byModel = new Map(session.modelBreakdown.map((entry) => [entry.modelKey, entry]))
+    expect(byModel.get('model-1')?.provider).toBe('provider-a')
+    // model-2 was never announced by a model_change, so provider-a must not leak onto it.
+    expect(byModel.get('model-2')?.provider).toBeNull()
+  })
+
+  it('resumes an append with the provider context intact', async () => {
+    const inherited = (id: string, tokens: number): string =>
+      turnLine(
+        id,
+        `{"role":"assistant","content":[{"type":"text","text":"<redacted-assistant>${'x'.repeat(160)}"}],"usage":{"input":${tokens},"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0,"totalTokens":${tokens}}}`
+      )
+    const prefixIds = Array.from({ length: 48 }, (_, index) => `r-${index}`)
+    const agentDir = writeAgentDir({
+      [FILE]: [
+        header,
+        '{"type":"model_change","id":"mc-1","parentId":null,"timestamp":"2026-02-02T00:00:00.100Z","provider":"provider-a","modelId":"model-x"}',
+        ...prefixIds.map((id) => inherited(id, 10)),
+        ''
+      ].join('\n')
+    })
+    const absolutePath = join(agentDir, 'sessions', FILE)
+
+    const first = await scanPiUsageFiles(WORKTREES, [], { agentDirs: [agentDir] })
+    expect(first.processedFiles[0]?.parseResumeState).not.toBeNull()
+    expect(first.processedFiles[0]?.currentProvider).toBe('provider-a')
+
+    // The appended tail names no provider or model; the resumed context supplies both.
+    writeFileSync(
+      absolutePath,
+      `${readFileSync(absolutePath, 'utf-8')}${inherited('r-new', 20)}\n`
+    )
+    const second = await scanPiUsageFiles(WORKTREES, first.processedFiles, {
+      agentDirs: [agentDir]
+    })
+    const session = sessionById(second.sessions, SESSION)
+    expect(session.eventCount).toBe(prefixIds.length + 1)
+    expect(session.modelBreakdown).toHaveLength(1)
+    expect(session.modelBreakdown[0]?.provider).toBe('provider-a')
+    expect(session.modelBreakdown[0]?.totalTokens).toBe(prefixIds.length * 10 + 20)
+  })
+
+  it('rebuilds a pre-#290 cache once instead of reusing provider-less rows', async () => {
+    const agentDir = writeAgentDir({
+      [FILE]: [
+        header,
+        usageTurn('p1', 'provider-a', 100),
+        usageTurn('p2', 'provider-b', 200),
+        usageTurn('p3', null, 50),
+        ''
+      ].join('\n')
+    })
+
+    const first = await scanPiUsageFiles(WORKTREES, [], { agentDirs: [agentDir] })
+    expect(first.processedFiles[0]?.identityDimensions).toBe(1)
+
+    // Simulate the v2 cache written before provider/effort dimensions: same
+    // mtime/size, no marker, provider fields stripped from the projections.
+    const legacy = first.processedFiles[0]!
+    const { identityDimensions: _marker, ...withoutMarker } = legacy
+    const legacyFile = {
+      ...withoutMarker,
+      sessions: legacy.sessions.map((session) => ({
+        ...session,
+        modelBreakdown: session.modelBreakdown.map((entry) => {
+          const { provider: _p, reasoningEffort: _e, ...rest } = entry
+          return rest
+        }),
+        locationModelBreakdown: session.locationModelBreakdown.map((entry) => {
+          const { provider: _p, reasoningEffort: _e, ...rest } = entry
+          return rest
+        })
+      })),
+      dailyAggregates: legacy.dailyAggregates.map((row) => {
+        const { provider: _p, reasoningEffort: _e, ...rest } = row
+        return rest
+      })
+    }
+
+    // Unchanged file on disk: mtime reuse must NOT keep the stale projection.
+    const second = await scanPiUsageFiles(WORKTREES, [legacyFile], {
+      agentDirs: [agentDir]
+    })
+    const session = sessionById(second.sessions, SESSION)
+    expect(session.modelBreakdown).toHaveLength(3)
+    expect(second.processedFiles[0]?.identityDimensions).toBe(1)
+
+    // And the rebuilt cache is now stable: a third scan reuses, not reparses.
+    const third = await scanPiUsageFiles(WORKTREES, second.processedFiles, {
+      agentDirs: [agentDir]
+    })
+    expect(sessionById(third.sessions, SESSION).modelBreakdown).toHaveLength(3)
+  })
+})

@@ -1,6 +1,11 @@
 import { useEffect } from 'react'
 import { Activity, Brain, Coins, DatabaseZap, FolderKanban, Sparkles, Upload } from 'lucide-react'
-import type { PiUsageCostSource, PiUsageRange, PiUsageScope } from '../../../../shared/pi-usage-types'
+import type {
+  PiUsageCostSource,
+  PiUsageRange,
+  PiUsageScope
+} from '../../../../shared/pi-usage-types'
+import { usageIdentityDetail } from './usage-identity-detail'
 import { useAppStore } from '../../store'
 import { ClaudeUsageDailyChart } from './ClaudeUsageDailyChart'
 import { ClaudeUsageLoadingState } from './ClaudeUsageLoadingState'
@@ -266,7 +271,8 @@ export function PiUsagePane(): React.JSX.Element {
               sessions: row.sessions,
               eventsOrTurns: row.turns,
               hasInferredPricing: row.costSource === 'estimated',
-              estimatedCostUsd: row.estimatedCostUsd
+              estimatedCostUsd: row.estimatedCostUsd,
+              detail: usageIdentityDetail(row)
             }))}
             eventsOrTurns="turns"
           />

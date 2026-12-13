@@ -35,6 +35,11 @@ export type DevinUsageDailyPoint = DevinUsageTokenTotals & { day: string }
 export type DevinUsageBreakdownRow = DevinUsageTokenTotals & {
   key: string
   label: string
+  /** Quota-routing attribution from the *current* config — an inference, not history (issue #290). */
+  candidateId?: string | null
+  poolId?: string | null
+  identityMatch?: string | null
+
   sessions: number
   events: number
 }

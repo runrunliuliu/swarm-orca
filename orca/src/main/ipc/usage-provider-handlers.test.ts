@@ -47,7 +47,7 @@ function createUsage() {
     })),
     setEnabled: vi.fn(),
     refresh: vi.fn(),
-    getSnapshot: vi.fn(),
+    getSnapshot: vi.fn(() => ({ modelBreakdown: [] })),
     getSummary: vi.fn(),
     getDaily: vi.fn(),
     getBreakdown: vi.fn(),

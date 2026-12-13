@@ -74,6 +74,15 @@ export type PiUsageDailyPoint = {
 export type PiUsageBreakdownRow = {
   key: string
   label: string
+  /** Raw observed model name (pi's short model id), when the row is a model row. */
+  model?: string | null
+  /** Provider the usage records named; null/absent = the source did not record one. */
+  provider?: string | null
+  reasoningEffort?: string | null
+  /** Quota-routing attribution from the *current* config — an inference, not history. */
+  candidateId?: string | null
+  poolId?: string | null
+  identityMatch?: string | null
   sessions: number
   turns: number
   inputTokens: number

@@ -39,6 +39,9 @@ export type PiUsageParseResumeState = {
   sessionId: string
   sessionCwd: string | null
   currentModel: string | null
+  /** Optional: caches written before provider tracking lack them and resume with null. */
+  currentProvider?: string | null
+  currentThinkingLevel?: string | null
 }
 
 function isUsableResumeState(
@@ -74,7 +77,9 @@ export async function buildPiResumeState(
     physicalFileId: await readPhysicalFileId(filePath),
     sessionId: context.sessionId,
     sessionCwd: context.sessionCwd,
-    currentModel: context.currentModel
+    currentModel: context.currentModel,
+    currentProvider: context.currentProvider,
+    currentThinkingLevel: context.currentThinkingLevel
   }
 }
 

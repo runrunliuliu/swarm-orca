@@ -59,9 +59,17 @@ export function readPiSoftBudgetUsage(
   const scanDay = formatCalendarDay(new Date(scanState.lastScanCompletedAt))
   const scanIsFreshAndClean = scanDay >= todayKey && scanState.lastScanError === null
   const modelNeedle = budget.modelFilter?.trim().toLowerCase() ?? null
+  // `providerFilter` is the precise path (issue #290): the row's recorded
+  // provider must equal it exactly, so two suppliers' same-name models never
+  // share a budget. Without it the legacy substring match on the model name
+  // applies unchanged — a `/` inside `modelFilter` stays literal.
+  const providerNeedle = budget.providerFilter?.trim().toLowerCase() ?? null
 
   let turns = 0
   let totalTokens = 0
+  // In-window rows that could belong to this budget's provider but never
+  // recorded one. They are neither counted nor proof of zero usage.
+  let unattributedTurns = 0
   const metric: PiUsageMetric = {
     cacheWriteTokens: 0,
     costUsd: 0,
@@ -74,7 +82,22 @@ export function readPiSoftBudgetUsage(
     if (row.day < cutoffDay || row.day > todayKey) {
       continue
     }
-    if (modelNeedle) {
+    if (providerNeedle) {
+      const model = row.model?.toLowerCase() ?? ''
+      // Exact, not substring: `model-x-plus` must not leak into a `model-x`
+      // budget once the provider path is precise about identity (issue #290).
+      const modelMatches = modelNeedle === null || model === modelNeedle
+      if (!modelMatches) {
+        continue
+      }
+      if (row.provider == null) {
+        unattributedTurns += row.eventCount
+        continue
+      }
+      if (row.provider.toLowerCase() !== providerNeedle) {
+        continue
+      }
+    } else if (modelNeedle) {
       const model = row.model?.toLowerCase() ?? ''
       if (!model.includes(modelNeedle)) {
         continue
@@ -89,6 +112,11 @@ export function readPiSoftBudgetUsage(
     metric.unpricedTurns += row.unpricedTurns
   }
 
+  if (turns === 0 && providerNeedle !== null && unattributedTurns > 0) {
+    // Matching-model usage exists but none recorded a provider: it may belong to
+    // this pool, so "0% used" would be a guess. Report unknown, not zero.
+    return { usedPercent: null, costSource: 'unknown' }
+  }
   if (turns === 0 && !scanIsFreshAndClean) {
     // Only a clean scan covering today proves zero usage; stale or failed scans stay unknown.
     return { usedPercent: null, costSource: null }

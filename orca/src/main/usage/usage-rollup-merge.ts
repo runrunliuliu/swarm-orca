@@ -6,6 +6,7 @@ import {
 } from './usage-session-breakdown-index'
 import {
   usageDailyAggregateKey,
+  usageModelBreakdownKey,
   type UsageDailyAggregate,
   type UsageMetricFold,
   type UsageSession
@@ -68,7 +69,8 @@ export function mergeUsageSessions<TMetric extends object>(
     }
 
     for (const model of session.modelBreakdown) {
-      const existingModel = breakdowns.models.get(model.modelKey)
+      const modelIdentity = usageModelBreakdownKey(model)
+      const existingModel = breakdowns.models.get(modelIdentity)
       if (existingModel) {
         existingModel.eventCount += model.eventCount
         existingModel.inputTokens += model.inputTokens
@@ -80,14 +82,16 @@ export function mergeUsageSessions<TMetric extends object>(
       } else {
         const copy = { ...model }
         existing.modelBreakdown.push(copy)
-        breakdowns.models.set(model.modelKey, copy)
+        breakdowns.models.set(modelIdentity, copy)
       }
     }
 
     for (const locationModel of session.locationModelBreakdown) {
-      const existingLocationModel = breakdowns.locationModels.get(
-        usageLocationModelKey(locationModel.locationKey, locationModel.modelKey)
+      const locationModelIdentity = usageLocationModelKey(
+        locationModel.locationKey,
+        usageModelBreakdownKey(locationModel)
       )
+      const existingLocationModel = breakdowns.locationModels.get(locationModelIdentity)
       if (existingLocationModel) {
         existingLocationModel.eventCount += locationModel.eventCount
         existingLocationModel.inputTokens += locationModel.inputTokens
@@ -99,10 +103,7 @@ export function mergeUsageSessions<TMetric extends object>(
       } else {
         const copy = { ...locationModel }
         existing.locationModelBreakdown.push(copy)
-        breakdowns.locationModels.set(
-          usageLocationModelKey(locationModel.locationKey, locationModel.modelKey),
-          copy
-        )
+        breakdowns.locationModels.set(locationModelIdentity, copy)
       }
     }
   }

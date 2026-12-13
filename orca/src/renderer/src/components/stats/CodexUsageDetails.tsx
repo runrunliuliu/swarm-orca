@@ -6,6 +6,7 @@ import type {
 } from '../../../../shared/codex-usage-types'
 import { CodexUsageDailyChart } from './CodexUsageDailyChart'
 import { UsageBreakdownSection } from './UsageBreakdownSection'
+import { usageIdentityDetail } from './usage-identity-detail'
 import { UsageRecentSessionsTable } from './UsageRecentSessionsTable'
 import { translate } from '@/i18n/i18n'
 
@@ -39,7 +40,8 @@ export function CodexUsageDetails({
             tokens: row.totalTokens,
             sessions: row.sessions,
             eventsOrTurns: row.events,
-            hasInferredPricing: row.hasInferredPricing
+            hasInferredPricing: row.hasInferredPricing,
+            detail: usageIdentityDetail(row)
           }))}
           eventsOrTurns="events"
         />
