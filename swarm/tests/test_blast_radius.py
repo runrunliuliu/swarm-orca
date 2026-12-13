@@ -103,6 +103,7 @@ class PathPolicyTests(unittest.TestCase):
         with patch.object(self.blast, "changed_paths", return_value=paths):
             selection, skipped, removed, unmapped = self.blast.select("HEAD")
         self.assertEqual(selection, {path: {"core.test_auto_evolve": "path",
+                                            "core.test_auto_evolve_plan": "path",
                                             "core.test_launch_delivery": "path",
                                             GUARD_MODULE: "path"}
                                       for path in paths})

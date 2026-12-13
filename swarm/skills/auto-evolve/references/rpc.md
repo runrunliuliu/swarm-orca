@@ -207,6 +207,43 @@ helper 仅校验有限字段、防意外写方法和同目录重复提交。**�
 工作流引擎**：用户授权来源、候选资格、预算、单一启动者、host/source 一致性与实时已有绑定
 仍由 skill 执行者按 SKILL.md 核验。换脚本/直连 API 不会获得额外权限。
 
+### 只读计划预览与固定时刻回放（AE-04/AE-06）
+
+`scripts/plan.py` 只发只读 RPC，读取授权 issue、`github.workItemDetails`、`worktree.list` 和
+`agent.quota.recommend`（`{"mode":"auto"}`，不带 `clientMutationId`，因此只复用准入结论、不绑定启动），
+再交给控制平面的 `auto_evolve_plan.build_plan`。它不创建工作区、不启动 Agent、不写文件。
+
+```bash
+# 只读预览：授权范围只来自 authorization-file，没有 --repo/--query 覆盖
+python3 -B "$SKILL_DIR/scripts/plan.py" \
+  --metadata "$METADATA_PATH" --runtime-id "$RUNTIME_ID" \
+  --authorization-file "$PRIVATE_DIR/plan-authorization.json"
+
+# 需要保存快照时，把 {snapshot, plan} 打到 stdout，由调用方重定向到私有位置
+python3 -B "$SKILL_DIR/scripts/plan.py" ... --emit-snapshot > "$PRIVATE_DIR/plan-snapshot.json"
+
+# 固定时刻离线回放：不连接 runtime，--at 只允许与 --snapshot 同用
+python3 -B "$SKILL_DIR/scripts/plan.py" --snapshot "$PRIVATE_DIR/plan-snapshot.json" --at <ms>
+```
+
+授权文件至少包含 `repo`（`id:<repo-id>`）、`query`、`providerIdentity`，以及可选的
+`labels`/`excludeLabels`/`excludeIssues`、`priorityLabels`/`defaultPriority`、
+`requireAcceptance`（默认 `true`）、`expiresAt`、`maxSnapshotAgeMs`、`maxLaunchable`、
+`concurrency: {maxActive, currentActive}` 和 `dependencyStates`。`expiresAt` 在首个 RPC 前用真实
+时钟检查；正文里的 `依赖 #N` 不会被当成查询授权，未在 `dependencyStates` 里核实的依赖只让候选等待。
+`selectedCandidateId` 为 `null` 时不自行挑选 Agent。`--at` 只用于回放；live 的最终时刻在配额读取后
+才确定，避免把 host 的 `decidedAt` 误判成未来快照。
+
+读取上限都是显式参数：`--details-limit`（默认 20）之外的 issue 仍进队列，但记为
+`detail_unavailable` 等待，不会把队列前缀当成整个队列；`--pr-limit`（默认 20）之外的关联 PR 不读
+状态，保留 `unknown`（`unknown` 按未关闭处理，因此仍排除候选，不会漏掉已有 PR）。单个
+`github.workItemDetails` 被拒只让该 issue 等待，不阻塞整份计划；只有 `worktree.list` 截断、缺 host
+或 PR 列表标记为未查询时才 `blocked`。
+
+**已知边界（AE-04 的已有工作区判断）**：`worktree.list` 受工作区可见性来源设置过滤，运行时不返回
+被隐藏的工作区，也没有「隐藏了多少」的字段。被隐藏的绑定在这个快照里无法被证明，plan 只能对列出的
+工作区做排除；预览不因此视为已确认未绑定，真实启动仍按 SKILL.md 的实时绑定核验。
+
 ### 客户端超时后的只读对账
 
 `--timeout` 到点（`runtime_timeout`）、`runtime_eof`、断线或回执身份不匹配，都只证明**这次等待**
@@ -338,8 +375,8 @@ stderr 为 `{ok:false,error:{code,message}}`。
 - `orca/src/main/runtime/rpc/methods/worktree.ts`：创建/去重、show、createStatus。
 - `orca/src/shared/rpc-contract/worktree-params.ts`：task sparse mode 与 requiredPaths。
 - `orca/src/shared/task-source-context.ts`、`workspace-linked-item.ts`：绑定/source 结构。
-- `auto_evolve_lifecycle.py`、`auto_evolve_evidence.py`、`auto_evolve_record.py`：任务账本、
-  AE-09 证据门禁与记录 CLI（控制平面根下，和 `skills/` 同级）。
+- `auto_evolve_lifecycle.py`、`auto_evolve_evidence.py`、`auto_evolve_record.py`、`auto_evolve_plan.py`：
+  任务账本、AE-09 证据门禁与记录 CLI、AE-04/AE-06 只读候选队列与计划（控制平面根下，和 `skills/` 同级）。
 
 ## 验证与已知边界
 
@@ -348,7 +385,8 @@ stderr 为 `{ok:false,error:{code,message}}`。
 ```bash
 env -u SWARM_WORKER_PROFILES -u RSI_CHECKER_TEST_ROOT \
   PYTHONPATH=.:tests python3 -B -m unittest core.test_auto_evolve core.test_launch_delivery \
-  core.test_auto_evolve_lifecycle core.test_auto_evolve_evidence core.test_auto_evolve_record -v
+  core.test_auto_evolve_lifecycle core.test_auto_evolve_evidence core.test_auto_evolve_record \
+  core.test_auto_evolve_plan -v
 ```
 
 测试覆盖 preview 无副作用、写方法白名单、请求身份/sparse 校验、排他意图与未知结果、
@@ -358,6 +396,8 @@ env -u SWARM_WORKER_PROFILES -u RSI_CHECKER_TEST_ROOT \
 Unix framing/keepalive/响应身份、目录及父级同步顺序/失败拒绝发送、连接与发送共享总超时、
 启动形态判定（single/swarm/blocked 每条门、显式 4 与缺失/非法/越界拒绝、`cross_repo` 缺口、
 prompt 不放大授权），以及账本的状态边/单一认领/占用结算/窗口重置/证据门禁。
+只读计划另测优先级/FIFO、去重、已有工作区与 PR、依赖与验收筛选、配额/人工活动/并发门、
+明细与 PR 读取上限、单条明细失败不阻塞，以及固定时刻回放与 `planDigest` 的确定性。
 这些测试验证 syscall 顺序和模拟失败，不是实际主机断电或存储后端耐久性验收；也不证明真实
 Agent 收到任务、UI 显示一致、跨设备互斥或业务完成。
 真实创建 + 关联 + Agent 首轮任务的端到端验证需要单独获准的 issue/工作区/费用预算。
