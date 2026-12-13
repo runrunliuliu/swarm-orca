@@ -272,9 +272,21 @@ export class PoolStateAggregator {
           primaryWindow = observed.primaryWindow
           secondaryWindow = observed.secondaryWindow
           isStale = now - observed.observedAt > DEFAULT_OBSERVED_WINDOW_STALE_MS
-          // Recorded from passive terminal scraping without PTY attribution: usable for scoring,
-          // never trustworthy enough to grant rescue priority.
-          observationIsAttributed = false
+          // Trusted for rescue priority only when EVERY stored window carries
+          // the SAME non-empty PTY source key (ptyId + connection + session);
+          // windows scraped from different terminals or sessions can score but
+          // never assemble a trusted dual window for P0.
+          const presentSources = [
+            observed.primaryWindow !== null ? observed.primarySource : undefined,
+            observed.secondaryWindow !== null ? observed.secondarySource : undefined
+          ].filter((source): source is string => typeof source === 'string' && source !== '')
+          const windowCount = [observed.primaryWindow, observed.secondaryWindow].filter(
+            (window) => window !== null
+          ).length
+          observationIsAttributed =
+            windowCount > 0 &&
+            presentSources.length === windowCount &&
+            new Set(presentSources).size === 1
         }
       }
 
@@ -288,8 +300,6 @@ export class PoolStateAggregator {
         localBudgetUsedPercent = reading.usedPercent
         localBudgetCostSource = reading.costSource
         source = reading.usedPercent !== null ? 'local_budget' : 'unknown'
-      } else if (!pool.rateLimitSource && !pool.softBudget) {
-        source = 'cooldown_only'
       }
 
       // AE-05: advance the manual-activity state machine only on fresh,

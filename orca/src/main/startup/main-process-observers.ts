@@ -34,6 +34,7 @@ import {
   collectActiveAgentTerminals,
   DevinAgentModelResolver
 } from '../quota-routing/agent-model-resolver'
+import { createPtyAgentTerminalResolver } from '../quota-routing/pty-agent-evidence'
 import { installRepoMaintenanceIdleGate } from '../repo-maintenance-idle-gate'
 import {
   createTaskRecordsUsageSource,
@@ -255,7 +256,10 @@ export function initializeMainProcessObservers(): void {
             ? rows[0]
             : null
         return row ? { agent: row.agentType ?? null, model: row.model ?? null } : null
-      }
+      },
+      getPtyAgentTerminal: createPtyAgentTerminalResolver((paneKey) =>
+        agentHookServer.getStatusSnapshotForPane(paneKey)
+      )
     })
   )
   // Task records settle a worktree's usage before its row is deleted (issue

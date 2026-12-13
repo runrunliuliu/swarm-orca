@@ -223,12 +223,16 @@ async function startOrcadRuntime(
   const { DevinAgentModelResolver, collectActiveAgentTerminals } = await import(
     '../quota-routing/agent-model-resolver'
   )
+  const { createPtyAgentTerminalResolver } = await import('../quota-routing/pty-agent-evidence')
   const agentModelResolver = new DevinAgentModelResolver()
   installAgentQuotaRoutingService(
     new AgentQuotaRoutingService({
       userDataDir: runtimeUserDataPath,
       agentModelResolver,
-      getActiveAgentTerminals: () => collectActiveAgentTerminals(agentHookServer.getStatusSnapshot())
+      getActiveAgentTerminals: () => collectActiveAgentTerminals(agentHookServer.getStatusSnapshot()),
+      getPtyAgentTerminal: createPtyAgentTerminalResolver((paneKey) =>
+        agentHookServer.getStatusSnapshotForPane(paneKey)
+      )
     })
   )
 

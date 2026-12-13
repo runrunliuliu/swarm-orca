@@ -123,6 +123,11 @@ export type PoolWindowObservation = {
   usedPercent: number
   windowMinutes: number
   resetsAt: number | null
+  /** 'summary' marks an unlabelled aggregate (e.g. a Devin startup banner with
+   *  no Daily/Weekly period tag): usable for scoring, but it can never satisfy
+   *  a labelled-window requirement such as rescue priority. Absent = the window
+   *  came from an explicitly labelled observation. */
+  provenance?: 'explicit' | 'summary'
 }
 
 export type PoolRuntimeSnapshot = {

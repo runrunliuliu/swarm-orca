@@ -16,10 +16,13 @@ describe('devin-usage-banner-parser', () => {
   it('parses Devin startup banner remaining percentage and reset duration', () => {
     const chunk = '\u001B[32m Pro · 96% remaining (resets in 1d 23h)\u001B[0m\n'
     const parsed = parseDevinUsageOutput(chunk, NOW)
+    // The banner carries no period label, so it is a summary, never the
+    // labelled weekly window.
     expect(parsed?.secondaryWindow).toEqual({
       usedPercent: 4,
       windowMinutes: 10_080,
-      resetsAt: NOW + 47 * 60 * 60 * 1000
+      resetsAt: NOW + 47 * 60 * 60 * 1000,
+      provenance: 'summary'
     })
   })
 
@@ -33,12 +36,14 @@ describe('devin-usage-banner-parser', () => {
     expect(parsed?.primaryWindow).toEqual({
       usedPercent: 1,
       windowMinutes: 1_440,
-      resetsAt: NOW + (23 * 60 + 6) * 60 * 1000
+      resetsAt: NOW + (23 * 60 + 6) * 60 * 1000,
+      provenance: 'explicit'
     })
     expect(parsed?.secondaryWindow).toEqual({
       usedPercent: 4,
       windowMinutes: 10_080,
-      resetsAt: NOW + 47 * 60 * 60 * 1000
+      resetsAt: NOW + 47 * 60 * 60 * 1000,
+      provenance: 'explicit'
     })
   })
 
