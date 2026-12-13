@@ -5,6 +5,7 @@ import type {
   AgentQuotaRoutingConfig
 } from '../../shared/agent-quota-routing-types'
 import { validateAgentQuotaRoutingConfig } from './routing-config'
+import type { DefaultLaunchIdentity } from './default-launch-path'
 import { parseTomlTableHeaderPath } from '../codex/config-toml-key-path'
 import {
   createTomlLineScanState,
@@ -156,4 +157,21 @@ export function mergeCodexRoutingConfig(
     throw new Error(`Invalid merged routing config: ${result.errors.join('; ')}`)
   }
   return result.config
+}
+
+// The generator uses the model as the no-profile row's profile, not a named profile.
+export function readCodexDefaultLaunchIdentity(dir: string): DefaultLaunchIdentity | null {
+  try {
+    if (process.env.CODEX_HOME && process.env.CODEX_HOME !== dir) {
+      return null
+    }
+    const { defaults, profiles } = readCodexRoutingProfiles(dir)
+    const model = defaults.model
+    if (!model || profiles.some((profile) => profile.model === model || profile.name === model)) {
+      return null
+    }
+    return { profile: model, modelId: model }
+  } catch {
+    return null
+  }
 }

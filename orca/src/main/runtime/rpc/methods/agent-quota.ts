@@ -1,5 +1,6 @@
 import { rankCandidates } from '../../../../shared/agent-quota-ranker'
 import {
+  AgentQuotaLaunchOutcomeParams,
   AgentQuotaListCandidatesParams,
   AgentQuotaRecommendParams
 } from '../../../../shared/rpc-contract/agent-quota-params'
@@ -13,7 +14,9 @@ export const AGENT_QUOTA_METHODS = [
     handler: (params) => {
       const options = {
         taskTier: params.taskTier,
-        requiredCapabilities: params.requiredCapabilities
+        requiredCapabilities: params.requiredCapabilities,
+        mode: params.mode,
+        clientMutationId: params.clientMutationId
       }
       const service = getInstalledAgentQuotaRoutingService()
       if (!service) {
@@ -28,7 +31,20 @@ export const AGENT_QUOTA_METHODS = [
     // of this host's routes (local, WSL, nested SSH) owns it.
     name: 'agent.quota.listCandidates',
     params: AgentQuotaListCandidatesParams,
-    handler: (params, { runtime }) =>
-      runtime.readRuntimeQuotaRoutingCandidates(params.worktree)
+    handler: (params, { runtime }) => runtime.readRuntimeQuotaRoutingCandidates(params.worktree)
+  }),
+  defineMethod({
+    // AE-02 post-launch check: the auto-evolve caller names the terminal the
+    // gate approved; the host reads the real status row itself — a pool or
+    // model mismatch disables that launch path for later auto requests.
+    name: 'agent.quota.launchOutcome',
+    params: AgentQuotaLaunchOutcomeParams,
+    handler: (params) => {
+      const service = getInstalledAgentQuotaRoutingService()
+      if (!service) {
+        return { status: 'unknown_launch' }
+      }
+      return service.autoEvolve.recordLaunchOutcome({ terminalHandle: params.terminalHandle })
+    }
   })
 ]

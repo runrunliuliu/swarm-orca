@@ -20,7 +20,14 @@ import {
 } from './pi-soft-budget'
 import { bindProviderWindows, isProviderSampleFresh } from './pool-provider-windows'
 import {
-  resolvePoolIdForTerminal,
+  advancePoolActivityState,
+  evaluatePoolAdmission,
+  initialPoolActivityState,
+  type PoolActivityState
+} from './pool-admission'
+import type { PoolActivityEvidence } from './pool-activity-evidence'
+import {
+  countPoolTerminals,
   type ActiveAgentTerminal,
   type PoolModelResolver
 } from './pool-terminal-attribution'
@@ -37,6 +44,9 @@ export type PoolStateAggregatorDeps = {
   getCodebuddyUsageReader?: () => TokenUsageCacheReader | null
   getObservedWindow?: (poolId: string, now: number) => ObservedPoolWindowRecord | null
   getActiveAgentTerminals?: () => readonly ActiveAgentTerminal[]
+  /** AE-05 manual-activity evidence. Absent means the host cannot prove
+   *  human/non-auto activity for ANY pool — configured pools must hold. */
+  getPoolActivityEvidence?: () => PoolActivityEvidence
   agentModelResolver?: PoolModelResolver
   reservationTtlMs?: number
   staleThresholdMs?: number
@@ -86,6 +96,7 @@ export class PoolStateAggregator {
   private readonly cooldowns = new Map<string, CooldownEntry>()
   private readonly reservations = new Map<string, ReservationEntry[]>()
   private readonly errorCounts = new Map<string, number>()
+  private readonly activityStates = new Map<string, PoolActivityState>()
   private readonly reservationTtlMs: number
   private readonly staleThresholdMs: number
 
@@ -124,6 +135,7 @@ export class PoolStateAggregator {
     this.cooldowns.delete(poolId)
     this.reservations.delete(poolId)
     this.errorCounts.delete(poolId)
+    this.activityStates.delete(poolId)
   }
 
   prunePools(validPoolIds: ReadonlySet<string>): void {
@@ -140,6 +152,11 @@ export class PoolStateAggregator {
     for (const poolId of this.errorCounts.keys()) {
       if (!validPoolIds.has(poolId)) {
         this.errorCounts.delete(poolId)
+      }
+    }
+    for (const poolId of this.activityStates.keys()) {
+      if (!validPoolIds.has(poolId)) {
+        this.activityStates.delete(poolId)
       }
     }
   }
@@ -186,19 +203,15 @@ export class PoolStateAggregator {
     const devinUsageReader = this.deps.getDevinUsageReader?.() ?? null
     const codebuddyUsageReader = this.deps.getCodebuddyUsageReader?.() ?? null
     const activeTerminals = this.deps.getActiveAgentTerminals?.() ?? []
+    const activityEvidence = pools.some((pool) => pool.admission)
+      ? this.deps.getPoolActivityEvidence?.()
+      : undefined
 
-    const terminalCountsByPool = new Map<string, number>()
-    for (const terminal of activeTerminals) {
-      if (terminal.restoredUnconfirmed === true) {
-        continue
-      }
-      const poolId = resolvePoolIdForTerminal(terminal, candidates, this.deps.agentModelResolver)
-      if (!poolId) {
-        continue
-      }
-      terminalCountsByPool.set(poolId, (terminalCountsByPool.get(poolId) ?? 0) + 1)
-    }
-
+    const terminalCountsByPool = countPoolTerminals(
+      activeTerminals,
+      candidates,
+      this.deps.agentModelResolver
+    )
     const snapshots: Record<string, PoolRuntimeSnapshot> = {}
 
     for (const pool of pools) {
@@ -289,7 +302,22 @@ export class PoolStateAggregator {
         source = reading.usedPercent !== null ? 'local_budget' : 'unknown'
       }
 
-      snapshots[pool.poolId] = {
+      // AE-05: advance the manual-activity state machine only on fresh,
+      // available evidence; a missing observation holds via `activity === null`.
+      let activityState: PoolActivityState | null = null
+      const observed = activityEvidence
+        ? (activityEvidence.byPool.get(pool.poolId) ?? {
+            evidenceAvailable: !activityEvidence.poolsWithUnattributedRows.has(pool.poolId),
+            nonAutoAgentActive: false,
+            lastManualInputAt: null
+          })
+        : undefined
+      if (observed?.evidenceAvailable) {
+        const prev = this.activityStates.get(pool.poolId) ?? initialPoolActivityState()
+        activityState = advancePoolActivityState(prev, observed, now)
+        this.activityStates.set(pool.poolId, activityState)
+      }
+      const snapshot: PoolRuntimeSnapshot = {
         poolId: pool.poolId,
         observedAt,
         source,
@@ -305,6 +333,10 @@ export class PoolStateAggregator {
         cooldownReason: cooldown?.reason ?? null,
         recentErrorCount
       }
+      if (pool.admission) {
+        snapshot.admission = evaluatePoolAdmission(pool, snapshot, activityState, now)
+      }
+      snapshots[pool.poolId] = snapshot
     }
 
     return snapshots

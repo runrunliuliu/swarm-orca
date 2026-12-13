@@ -4,6 +4,7 @@ import { AgentAwakeService } from '../agent-awake-service'
 import { normalizeComputerAwakeMode } from '../../shared/computer-awake-mode'
 import { registerSystemResumeBroadcast } from '../system-resume-broadcast'
 import { agentHookServer } from '../agent-hooks/server'
+import { isAgentStatusHooksEnabledForAgent } from '../agent-hooks/managed-agent-hook-controls'
 import { installHookStatusSessionTabsRepublish } from '../agent-hooks/hook-status-session-tabs-republish'
 import { initTelemetry, track } from '../telemetry/client'
 import { setCodexTrustGrantTelemetry } from '../codex/codex-trust-grant-telemetry'
@@ -24,8 +25,11 @@ import { initDevinUsagePath, installDevinUsageStore } from '../devin-usage/store
 import { initCodebuddyUsagePath, installCodebuddyUsageStore } from '../codebuddy-usage/store'
 import {
   AgentQuotaRoutingService,
+  getInstalledAgentQuotaRoutingService,
   installAgentQuotaRoutingService
 } from '../quota-routing/service'
+import { collectPoolActivityEvidence } from '../quota-routing/pool-activity-evidence'
+import { readCodexDefaultLaunchIdentity } from '../quota-routing/codex-routing-profiles'
 import {
   collectActiveAgentTerminals,
   DevinAgentModelResolver
@@ -208,6 +212,51 @@ export function initializeMainProcessObservers(): void {
       }),
       getActiveAgentTerminals: () =>
         collectActiveAgentTerminals(agentHookServer.getStatusSnapshot()),
+      // AE-05: per-pool manual-activity evidence for auto-evolve admission.
+      // Remote (SSH) rows have no local PTY facts, so their input is
+      // unobservable and the affected pools hold rather than guess.
+      getPoolActivityEvidence: () =>
+        collectPoolActivityEvidence({
+          getStatusRows: () => agentHookServer.getStatusSnapshot(),
+          getCandidates: () => getInstalledAgentQuotaRoutingService()?.getCandidates() ?? [],
+          modelResolver: agentModelResolver,
+          isAutoEvolveRow: (row) =>
+            getInstalledAgentQuotaRoutingService()?.autoEvolve.isAutoEvolveLaunchHandle(
+              row.terminalHandle
+            ) ?? false,
+          getLastDrivingInputAt: (row) => {
+            const runtime = state.runtime
+            const handle = row.terminalHandle
+            if (!runtime || !handle || row.connectionId) {
+              return undefined
+            }
+            const ptyId = runtime.findPtyIdForTerminalHandle(handle)
+            if (!ptyId) {
+              return undefined
+            }
+            return runtime.terminalRunFacts.readLastDrivingInputAt(ptyId)
+          }
+        }),
+      // AE-02: independent default evidence (re-read per call) and the host's
+      // own status row for post-launch identity — never client claims.
+      readDefaultLaunchIdentity: (agent) =>
+        agent === 'codex' &&
+        state.runtime &&
+        state.codexRuntimeHome?.isHostSystemDefaultRealHome() &&
+        state.rateLimits?.getProviderRuntime('codex') === 'host' &&
+        isAgentStatusHooksEnabledForAgent(store.getSettings(), 'codex')
+          ? readCodexDefaultLaunchIdentity(join(app.getPath('home'), '.codex'))
+          : null,
+      findAgentStatusRow: (terminalHandle) => {
+        const rows = agentHookServer
+          .getStatusSnapshot()
+          .filter((entry) => entry.terminalHandle === terminalHandle)
+        const row =
+          rows.length === 1 && !rows[0].restoredUnconfirmed && !rows[0].connectionId
+            ? rows[0]
+            : null
+        return row ? { agent: row.agentType ?? null, model: row.model ?? null } : null
+      },
       getPtyAgentTerminal: createPtyAgentTerminalResolver((paneKey) =>
         agentHookServer.getStatusSnapshotForPane(paneKey)
       )

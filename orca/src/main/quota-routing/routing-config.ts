@@ -6,13 +6,16 @@ import type {
   QuotaCostTier,
   QuotaPoolConfig,
   QuotaPoolKind,
-  QuotaPoolOffPeakDiscount,
-  QuotaPoolRateLimitSource,
-  QuotaPoolSoftBudgetConfig,
-  QuotaRateLimitProvider,
-  SoftBudgetUsageProvider,
   TaskTier
 } from '../../shared/agent-quota-routing-types'
+import {
+  isRecord,
+  isNonEmptyString,
+  validateRateLimitSource,
+  validateSoftBudget,
+  validateOffPeakDiscount,
+  validateAdmission
+} from './pool-config-validation'
 
 export const AGENT_QUOTA_ROUTING_CONFIG_FILENAME = 'agent-quota-routing.json'
 
@@ -27,30 +30,6 @@ const VALID_COST_TIERS: ReadonlySet<string> = new Set<QuotaCostTier>([
   'credits'
 ])
 const VALID_TASK_TIERS: ReadonlySet<string> = new Set<TaskTier>(['light', 'standard', 'heavy'])
-const VALID_RATE_LIMIT_PROVIDERS: ReadonlySet<string> = new Set<QuotaRateLimitProvider>([
-  'codex',
-  'antigravity',
-  'gemini',
-  'claude',
-  'cursor',
-  'grok',
-  'kimi',
-  'minimax',
-  'opencode-go',
-  'zcode'
-])
-const VALID_BUDGET_WINDOWS: ReadonlySet<string> = new Set<QuotaPoolSoftBudgetConfig['window']>([
-  'daily',
-  'weekly',
-  'monthly'
-])
-const VALID_SOFT_BUDGET_PROVIDERS: ReadonlySet<string> = new Set<SoftBudgetUsageProvider>([
-  'pi',
-  'devin',
-  'codebuddy'
-])
-const UTC_TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
-
 export type RoutingConfigValidationResult =
   | { ok: true; config: AgentQuotaRoutingConfig }
   | { ok: false; errors: string[] }
@@ -60,24 +39,12 @@ export type RoutingConfigLoadResult =
   | { status: 'missing'; configPath: string; config: null; error: null }
   | { status: 'invalid'; configPath: string; config: null; error: string }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0
-}
-
 function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1
 }
 
 function isNonNegativeFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
-}
-
-function isPositiveFiniteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
 
 function isQuotaPoolKind(value: unknown): value is QuotaPoolKind {
@@ -92,160 +59,11 @@ function isTaskTier(value: unknown): value is TaskTier {
   return typeof value === 'string' && VALID_TASK_TIERS.has(value)
 }
 
-function isQuotaRateLimitProvider(value: unknown): value is QuotaRateLimitProvider {
-  return typeof value === 'string' && VALID_RATE_LIMIT_PROVIDERS.has(value)
-}
-
-function isBudgetWindow(value: unknown): value is QuotaPoolSoftBudgetConfig['window'] {
-  return typeof value === 'string' && VALID_BUDGET_WINDOWS.has(value)
-}
-
-function isSoftBudgetUsageProvider(value: unknown): value is SoftBudgetUsageProvider {
-  return typeof value === 'string' && VALID_SOFT_BUDGET_PROVIDERS.has(value)
-}
-
-function isUtcTimeString(value: unknown): value is string {
-  return typeof value === 'string' && UTC_TIME_RE.test(value)
-}
-
 function getErrnoCode(error: unknown): string | null {
   if (isRecord(error) && typeof error.code === 'string') {
     return error.code
   }
   return null
-}
-
-function validateRateLimitSource(
-  raw: unknown,
-  prefix: string,
-  errors: string[]
-): QuotaPoolRateLimitSource | undefined {
-  if (raw === undefined) {
-    return undefined
-  }
-  if (!isRecord(raw)) {
-    errors.push(`${prefix}.rateLimitSource must be an object`)
-    return undefined
-  }
-  if (!isQuotaRateLimitProvider(raw.provider)) {
-    errors.push(`${prefix}.rateLimitSource.provider is invalid`)
-    return undefined
-  }
-  const source: QuotaPoolRateLimitSource = {
-    provider: raw.provider
-  }
-  if (raw.runtime !== undefined) {
-    if (raw.runtime !== 'host' && raw.runtime !== 'wsl') {
-      errors.push(`${prefix}.rateLimitSource.runtime must be "host" or "wsl"`)
-    } else {
-      source.runtime = raw.runtime
-    }
-  }
-  if (raw.bucket !== undefined) {
-    if (!isNonEmptyString(raw.bucket)) {
-      errors.push(`${prefix}.rateLimitSource.bucket must be a non-empty string`)
-    } else {
-      source.bucket = raw.bucket.trim()
-    }
-  }
-  return source
-}
-
-function validateSoftBudget(
-  raw: unknown,
-  prefix: string,
-  errors: string[]
-): QuotaPoolSoftBudgetConfig | undefined {
-  if (raw === undefined) {
-    return undefined
-  }
-  if (!isRecord(raw)) {
-    errors.push(`${prefix}.softBudget must be an object`)
-    return undefined
-  }
-  if (!isBudgetWindow(raw.window)) {
-    errors.push(`${prefix}.softBudget.window must be "daily", "weekly", or "monthly"`)
-  }
-  if (!isSoftBudgetUsageProvider(raw.usageProvider)) {
-    errors.push(`${prefix}.softBudget.usageProvider must be "pi", "devin", or "codebuddy"`)
-  }
-  if (raw.modelFilter !== undefined && !isNonEmptyString(raw.modelFilter)) {
-    errors.push(`${prefix}.softBudget.modelFilter must be a non-empty string`)
-  }
-  if (raw.providerFilter !== undefined && !isNonEmptyString(raw.providerFilter)) {
-    errors.push(`${prefix}.softBudget.providerFilter must be a non-empty string`)
-  }
-  if (raw.maxTokens !== undefined && !isPositiveFiniteNumber(raw.maxTokens)) {
-    errors.push(`${prefix}.softBudget.maxTokens must be a positive number`)
-  }
-  if (raw.maxCostUsd !== undefined && !isPositiveFiniteNumber(raw.maxCostUsd)) {
-    errors.push(`${prefix}.softBudget.maxCostUsd must be a positive number`)
-  }
-  if (raw.maxTokens === undefined && raw.maxCostUsd === undefined) {
-    errors.push(`${prefix}.softBudget must specify at least one of maxTokens or maxCostUsd`)
-  }
-  if (
-    (raw.usageProvider === 'devin' || raw.usageProvider === 'codebuddy') &&
-    raw.maxTokens === undefined
-  ) {
-    errors.push(`${prefix}.softBudget.maxTokens is required for "${raw.usageProvider}"`)
-  }
-  if (!isBudgetWindow(raw.window) || !isSoftBudgetUsageProvider(raw.usageProvider)) {
-    return undefined
-  }
-  return {
-    window: raw.window,
-    usageProvider: raw.usageProvider,
-    ...(isNonEmptyString(raw.modelFilter) ? { modelFilter: raw.modelFilter.trim() } : {}),
-    ...(isNonEmptyString(raw.providerFilter)
-      ? { providerFilter: raw.providerFilter.trim() }
-      : {}),
-    ...(isPositiveFiniteNumber(raw.maxTokens) ? { maxTokens: raw.maxTokens } : {}),
-    ...(isPositiveFiniteNumber(raw.maxCostUsd) ? { maxCostUsd: raw.maxCostUsd } : {})
-  }
-}
-
-function validateOffPeakDiscount(
-  raw: unknown,
-  prefix: string,
-  errors: string[]
-): QuotaPoolOffPeakDiscount | undefined {
-  if (raw === undefined) {
-    return undefined
-  }
-  if (!isRecord(raw)) {
-    errors.push(`${prefix}.offPeakDiscount must be an object`)
-    return undefined
-  }
-  if (!isUtcTimeString(raw.startUtc)) {
-    errors.push(`${prefix}.offPeakDiscount.startUtc must be "HH:MM" in 24h UTC`)
-  }
-  if (!isUtcTimeString(raw.endUtc)) {
-    errors.push(`${prefix}.offPeakDiscount.endUtc must be "HH:MM" in 24h UTC`)
-  }
-  if (
-    typeof raw.discountMultiplier !== 'number' ||
-    !Number.isFinite(raw.discountMultiplier) ||
-    raw.discountMultiplier <= 0 ||
-    raw.discountMultiplier >= 1
-  ) {
-    errors.push(`${prefix}.offPeakDiscount.discountMultiplier must be a number in (0, 1)`)
-  }
-  if (
-    !isUtcTimeString(raw.startUtc) ||
-    !isUtcTimeString(raw.endUtc) ||
-    typeof raw.discountMultiplier !== 'number' ||
-    !Number.isFinite(raw.discountMultiplier) ||
-    raw.discountMultiplier <= 0 ||
-    raw.discountMultiplier >= 1
-  ) {
-    return undefined
-  }
-  return {
-    startUtc: raw.startUtc,
-    endUtc: raw.endUtc,
-    discountMultiplier: raw.discountMultiplier
-  }
 }
 
 export function validateAgentQuotaRoutingConfig(raw: unknown): RoutingConfigValidationResult {
@@ -303,6 +121,7 @@ export function validateAgentQuotaRoutingConfig(raw: unknown): RoutingConfigVali
     const rateLimitSource = validateRateLimitSource(entry.rateLimitSource, prefix, errors)
     const softBudget = validateSoftBudget(entry.softBudget, prefix, errors)
     const offPeakDiscount = validateOffPeakDiscount(entry.offPeakDiscount, prefix, errors)
+    const admission = validateAdmission(entry.admission, prefix, errors)
 
     poolIds.add(poolId)
     if (
@@ -321,7 +140,8 @@ export function validateAgentQuotaRoutingConfig(raw: unknown): RoutingConfigVali
         defaultCooldownSec: entry.defaultCooldownSec,
         ...(rateLimitSource ? { rateLimitSource } : {}),
         ...(softBudget ? { softBudget } : {}),
-        ...(offPeakDiscount ? { offPeakDiscount } : {})
+        ...(offPeakDiscount ? { offPeakDiscount } : {}),
+        ...(admission ? { admission } : {})
       })
     }
   }

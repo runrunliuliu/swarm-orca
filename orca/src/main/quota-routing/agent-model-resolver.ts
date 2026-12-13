@@ -7,10 +7,7 @@ import {
 } from '../../shared/devin-model-list-probe'
 import { readDevinSessionIndex, type DevinSessionIndex } from '../devin-usage/devin-session-index'
 import { resolveDevinUsageRoots } from '../devin-usage/devin-usage-paths'
-import type {
-  ActiveAgentTerminal,
-  PoolModelResolver
-} from './pool-terminal-attribution'
+import type { ActiveAgentTerminal, PoolModelResolver } from './pool-terminal-attribution'
 
 // Why: Devin lifecycle hooks carry no `model` field, so quota-routing
 // attribution joins the hook row's `providerSession.id` against the local
@@ -82,6 +79,8 @@ export function collectActiveAgentTerminals(
       profile: row.model ?? null,
       providerSessionId: row.providerSession?.id ?? null,
       connectionId: row.connectionId ?? null,
+      paneKey: row.paneKey ?? null,
+      terminalHandle: row.terminalHandle ?? null,
       ...(row.restoredUnconfirmed === true ? { restoredUnconfirmed: true } : {})
     })
   }
@@ -179,14 +178,11 @@ export class DevinAgentModelResolver implements AgentModelResolver {
   private hasExactCandidate(model: string, candidates: readonly AgentCandidateConfig[]): boolean {
     return candidates.some(
       (candidate) =>
-        candidate.agent === 'devin' &&
-        (candidate.profile === model || candidate.modelId === model)
+        candidate.agent === 'devin' && (candidate.profile === model || candidate.modelId === model)
     )
   }
 
-  private ensureSessionIndexRefresh(
-    needy: readonly ActiveAgentTerminal[]
-  ): Promise<void> | null {
+  private ensureSessionIndexRefresh(needy: readonly ActiveAgentTerminal[]): Promise<void> | null {
     const now = this.now()
     const index = this.sessionIndex
     const needsRefresh =

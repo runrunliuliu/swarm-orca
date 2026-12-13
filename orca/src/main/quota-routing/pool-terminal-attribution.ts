@@ -8,6 +8,10 @@ export type ActiveAgentTerminal = {
   providerSessionId?: string | null
   /** SSH connection the status arrived on; null means local transport. */
   connectionId?: string | null
+  /** Pane/terminal identity carried for activity-evidence joins (AE-05); not
+   *  used for pool attribution. */
+  paneKey?: string | null
+  terminalHandle?: string | null
   /** Hydrated nonterminal state not yet confirmed by a live hook; never counts
    *  as in-flight. */
   restoredUnconfirmed?: boolean
@@ -49,8 +53,7 @@ export function resolvePoolIdForTerminal(
   if (matchingAgent.length === 0) {
     return null
   }
-  const reportedModel =
-    terminal.profile ?? modelResolver?.resolveTerminalModel(terminal) ?? null
+  const reportedModel = terminal.profile ?? modelResolver?.resolveTerminalModel(terminal) ?? null
   if (reportedModel) {
     const direct = exactPoolIdsForModel(reportedModel, matchingAgent)
     if (direct.size > 0) {
@@ -78,4 +81,33 @@ export function resolvePoolIdForTerminal(
     return defaultMatches[0].poolId
   }
   return null
+}
+
+export function countPoolTerminals(
+  activeTerminals: readonly ActiveAgentTerminal[],
+  candidates: readonly AgentCandidateConfig[],
+  resolver?: PoolModelResolver
+) {
+  const terminalCountsByPool = new Map<string, number>()
+  const seen = new Set<string>()
+  for (const terminal of activeTerminals) {
+    if (terminal.restoredUnconfirmed === true) {
+      continue
+    }
+    const poolId = resolvePoolIdForTerminal(terminal, candidates, resolver)
+    if (!poolId) {
+      continue
+    }
+    const handle = terminal.terminalHandle ?? terminal.paneKey
+    if (handle) {
+      const key = JSON.stringify([poolId, terminal.connectionId, handle])
+      if (seen.has(key)) {
+        continue
+      }
+      seen.add(key)
+    }
+    terminalCountsByPool.set(poolId, (terminalCountsByPool.get(poolId) ?? 0) + 1)
+  }
+
+  return terminalCountsByPool
 }

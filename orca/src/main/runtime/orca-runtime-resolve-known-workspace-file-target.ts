@@ -154,6 +154,17 @@ export class OrcaRuntimeWithResolveKnownWorkspaceFileTarget extends OrcaRuntimeW
     })
   }
 
+  /** Reverse lookup for evidence joins (quota activity feed): which PTY a
+   *  terminal handle is bound to, or null. O(terminals) per call. */
+  findPtyIdForTerminalHandle(handle: string): string | null {
+    for (const [ptyId, candidate] of this.handleByPtyId) {
+      if (candidate === handle) {
+        return ptyId
+      }
+    }
+    return null
+  }
+
   registerPreAllocatedHandleForPty(ptyId: string, handle: string): void {
     if (this.pendingPtyHandleReplacementFences.get(ptyId)?.staleHandles.has(handle)) {
       // The provider can replay the old env handle after announcing a new

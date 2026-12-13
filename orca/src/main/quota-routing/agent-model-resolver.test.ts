@@ -2,10 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentCandidateConfig } from '../../shared/agent-quota-routing-types'
 import type { AgentStatusIpcPayload } from '../../shared/agent-status-ipc-payload'
 import type { DevinSessionIndex } from '../devin-usage/devin-session-index'
-import {
-  collectActiveAgentTerminals,
-  DevinAgentModelResolver
-} from './agent-model-resolver'
+import { collectActiveAgentTerminals, DevinAgentModelResolver } from './agent-model-resolver'
 import type { ActiveAgentTerminal } from './pool-state-aggregator'
 
 const DEVIN_CANDIDATES: AgentCandidateConfig[] = [
@@ -28,10 +25,7 @@ const NEEDY_TERMINAL: ActiveAgentTerminal = {
 
 function sessionIndex(entries: Record<string, string | null>): DevinSessionIndex {
   return new Map(
-    Object.entries(entries).map(([id, model]) => [
-      id,
-      { workingDirectory: null, model }
-    ])
+    Object.entries(entries).map(([id, model]) => [id, { workingDirectory: null, model }])
   )
 }
 
@@ -74,7 +68,12 @@ describe('collectActiveAgentTerminals', () => {
   it('keeps working/blocked rows with agentType and carries session facts', () => {
     const rows = [
       row({ agentType: 'devin', providerSession: { key: 'session_id', id: 'shade-aries' } }),
-      row({ agentType: 'codex', model: 'gpt-6.2-sol', state: 'blocked' }),
+      row({
+        agentType: 'codex',
+        model: 'gpt-6.2-sol',
+        state: 'blocked',
+        terminalHandle: 'term_test'
+      }),
       row({ agentType: 'claude', state: 'done' }),
       row({ state: 'working' }),
       row({ agentType: 'devin', restoredUnconfirmed: true })
@@ -84,14 +83,25 @@ describe('collectActiveAgentTerminals', () => {
         agent: 'devin',
         profile: null,
         providerSessionId: 'shade-aries',
+        paneKey: 'tab:leaf',
+        terminalHandle: null,
         connectionId: null
       },
-      { agent: 'codex', profile: 'gpt-6.2-sol', providerSessionId: null, connectionId: null },
+      {
+        agent: 'codex',
+        profile: 'gpt-6.2-sol',
+        providerSessionId: null,
+        connectionId: null,
+        paneKey: 'tab:leaf',
+        terminalHandle: 'term_test'
+      },
       {
         agent: 'devin',
         profile: null,
         providerSessionId: null,
         connectionId: null,
+        paneKey: 'tab:leaf',
+        terminalHandle: null,
         restoredUnconfirmed: true
       }
     ])
@@ -142,8 +152,18 @@ describe('DevinAgentModelResolver', () => {
     })
     const skipped: ActiveAgentTerminal[] = [
       { agent: 'devin', providerSessionId: 'shade-aries', connectionId: 'ssh-1' },
-      { agent: 'devin', providerSessionId: 'shade-aries', connectionId: null, restoredUnconfirmed: true },
-      { agent: 'devin', profile: 'swe-2-flash', providerSessionId: 'shade-aries', connectionId: null },
+      {
+        agent: 'devin',
+        providerSessionId: 'shade-aries',
+        connectionId: null,
+        restoredUnconfirmed: true
+      },
+      {
+        agent: 'devin',
+        profile: 'swe-2-flash',
+        providerSessionId: 'shade-aries',
+        connectionId: null
+      },
       { agent: 'codex', providerSessionId: 'abc', connectionId: null }
     ]
 
@@ -172,9 +192,7 @@ describe('DevinAgentModelResolver', () => {
   })
 
   it('merges concurrent prepares into one index refresh', async () => {
-    const readSessionIndex = vi.fn(() =>
-      sessionIndex({ 'shade-aries': 'swe-2-flash-medium' })
-    )
+    const readSessionIndex = vi.fn(() => sessionIndex({ 'shade-aries': 'swe-2-flash-medium' }))
     const probeModelCatalog = vi.fn(async () => new Map([['swe-2-flash-medium', 'swe-2-flash']]))
     const resolver = new DevinAgentModelResolver({
       cliRoot: '/nonexistent-devin-root',

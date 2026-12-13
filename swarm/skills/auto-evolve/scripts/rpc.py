@@ -266,8 +266,33 @@ def record_exclusive(path, value):
     sync_directory(path.parent)
 
 
+def refill_candidate(args, params, transport):
+    """Bind this mutation to the host's verified default, never change the requested agent."""
+    response = transport(args.metadata, args.runtime_id, 'agent.quota.recommend',
+                         {'mode': 'auto', 'clientMutationId': params['clientMutationId']},
+                         args.status_timeout)
+    require(response.get('ok') is True, 'quota_recommendation_refused')
+    decision = response.get('result')
+    require(isinstance(decision, dict) and decision.get('mode') == 'auto',
+            'auto_admission_unavailable')
+    candidates = decision.get('rankedCandidates')
+    require(isinstance(candidates, list), 'invalid_quota_recommendation')
+    matches = [row for row in candidates if isinstance(row, dict)
+               and row.get('candidateId') == decision.get('selectedCandidateId')]
+    if len(matches) != 1:
+        return None
+    row = matches[0]
+    keys = ('candidateId', 'agent', 'profile', 'modelId', 'poolId')
+    if (row.get('eligible') is not True or row.get('agent') != params['startupAgent']
+            or not all(isinstance(row.get(key), str) and row[key].strip() for key in keys)):
+        return None
+    return {key: row[key] for key in keys}
+
+
 def invoke(args, params, transport=call):
     validate(args.method, params)
+    refill = getattr(args, 'auto_refill', False)
+    require(not refill or args.method == 'worktree.create', 'refill_requires_create')
     if args.method in READ_METHODS:
         require(not args.execute, '--execute is only for worktree.create')
         return transport(args.metadata, args.runtime_id, args.method, params, args.timeout)
@@ -275,10 +300,17 @@ def invoke(args, params, transport=call):
         return {'mode': 'preview', 'sent': False, 'method': args.method, 'params': params}
     require(args.state_dir and Path(args.state_dir).is_absolute(), 'absolute_state_dir_required')
     root = Path(args.state_dir).resolve()
+    if refill:
+        candidate = refill_candidate(args, params, transport)
+        if not candidate:
+            return {'mode': 'preview', 'sent': False, 'reason': 'no_verified_default_path'}
+        params = {**params, 'launchSource': 'auto_evolve'}
     prepare_state_directory(root)
     path = intent_path(root, args.runtime_id, params)
     intent = {'state': 'intent_outcome_unknown', 'runtimeId': args.runtime_id,
               'method': args.method, 'params': params}
+    if refill:
+        intent['recommendation'] = candidate
     # Intent survives refusal, timeout, process crash and restart. Never auto-delete it.
     record_exclusive(path, intent)
     response = transport(args.metadata, args.runtime_id, args.method, params, args.timeout)
@@ -286,7 +318,23 @@ def invoke(args, params, transport=call):
     record_exclusive(path.with_suffix('.response.json'), response)
     if isinstance(response, dict) and response.get('ok') is not False:
         require_agent_started(params, response)
+        if refill:
+            return {**response, 'recommendation': candidate}
     return response
+
+
+def verify_refill(args, params, response, transport=call):
+    handle = require_agent_started(params, response)
+    outcome = transport(args.metadata, args.runtime_id, 'agent.quota.launchOutcome',
+                        {'terminalHandle': handle}, args.status_timeout)
+    path = intent_path(Path(args.state_dir).resolve(), args.runtime_id, params)
+    record_exclusive(path.with_suffix('.identity.json'), outcome)
+    result = outcome.get('result')
+    require(outcome.get('ok') is True and isinstance(result, dict)
+            and result.get('status') == 'verified'
+            and result.get('poolId') == response['recommendation']['poolId'],
+            'auto_launch_identity_not_verified')
+    return result
 
 
 def record_evidence(path, value):
@@ -312,6 +360,8 @@ def main():
     parser.add_argument('--params-file', required=True, help='JSON object; task data stays out of shell argv')
     parser.add_argument('--timeout', type=float, default=60)
     parser.add_argument('--execute', action='store_true')
+    parser.add_argument('--auto-refill', action='store_true',
+                        help='Require automatic refill admission and host-observed launch identity')
     parser.add_argument('--state-dir', help='Private, persistent, shared across invocations of this launcher')
     parser.add_argument('--delivery-timeout', type=float, default=DEFAULT_DELIVERY_TIMEOUT,
                         help='Read-only window for observing that the brief started a turn')
@@ -328,10 +378,12 @@ def main():
         require(0 < args.status_timeout <= 600, 'invalid_status_timeout')
         params = json.loads(Path(args.params_file).read_text())
         result = invoke(args, params)
-        if args.method == 'worktree.create' and args.execute and result.get('ok') is not False:
+        if args.method == 'worktree.create' and args.execute and result.get('ok') is True:
             # Judged after the receipt is recorded, so a negative verdict keeps its evidence
             # instead of becoming an unrecorded failure. Nothing is resent from here.
             delivery = confirm_delivery(args, params, result)
+            if args.auto_refill:
+                result['identity'] = verify_refill(args, params, result)
             result = {**result, 'delivery': delivery}
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result.get('ok', True) else 1

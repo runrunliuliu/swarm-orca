@@ -27,6 +27,7 @@ import {
   WorktreeCreateStatusParams
 } from './worktree-schemas'
 import { WORKTREE_CATALOG_METHODS } from './worktree-catalog-methods'
+import { admitAutoEvolve } from './worktree-auto-evolve'
 
 export const WORKTREE_METHODS = [
   ...WORKTREE_CATALOG_METHODS,
@@ -104,6 +105,8 @@ export const WORKTREE_METHODS = [
         // Why: provenance tokens are reserved before creation so retries can recover,
         // but failed create attempts must release the reservation for a safe retry.
         try {
+          const checkReceipt =
+            params.launchSource === 'auto_evolve' ? await admitAutoEvolve(params, repo) : null
           const result = await runtime.createManagedWorktree(
             buildManagedWorktreeCreateArgs(
               params,
@@ -119,6 +122,7 @@ export const WORKTREE_METHODS = [
             )
           )
           finishAutomationWorkspaceProvenanceRequest(params.automationProvenanceRequest)
+          checkReceipt?.(result)
           // Why stamped here: the create's change notification has bumped the generation, so this
           // names the catalog that contains the new worktree.
           const stamped = { ...result, catalogVersion: getLocalWorktreeCatalogVersion(repo.id) }
