@@ -116,6 +116,12 @@ export function buildSkippedSummary(
         return 'quota exhausted'
       case 'unknown_disallowed_in_auto':
         return 'quota unknown (blocked in auto)'
+      case 'pool_admission_held':
+        return snapshot?.admission?.status === 'held'
+          ? snapshot.admission.detail
+          : 'missing pool policy'
+      default:
+        return reason.replaceAll('_', ' ')
     }
   })
   return labels.join(' · ')

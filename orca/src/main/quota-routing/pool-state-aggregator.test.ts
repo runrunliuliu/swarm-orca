@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type {
-  AgentCandidateConfig,
-  QuotaPoolConfig
-} from '../../shared/agent-quota-routing-types'
+import type { AgentCandidateConfig, QuotaPoolConfig } from '../../shared/agent-quota-routing-types'
 import type { RateLimitState } from '../../shared/rate-limit-types'
 import { DEFAULT_LAUNCH_RESERVATION_TTL_MS, PoolStateAggregator } from './pool-state-aggregator'
 
@@ -85,7 +82,11 @@ function makeRateLimitState(overrides: Partial<RateLimitState> = {}): RateLimitS
 describe('pool-state-aggregator', () => {
   it('aggregates active terminals across distinct agents sharing one poolId', () => {
     const aggregator = new PoolStateAggregator({
-      getActiveAgentTerminals: () => [{ agent: 'codebuddy' }, { agent: 'pi', profile: 'proxy' }]
+      getActiveAgentTerminals: () => [
+        { agent: 'codebuddy', terminalHandle: 'same' },
+        { agent: 'codebuddy', terminalHandle: 'same' },
+        { agent: 'pi', profile: 'proxy' }
+      ]
     })
 
     const snapshots = aggregator.collectSnapshots([SHARED_POOL, CODEX_POOL], CANDIDATES, NOW)
@@ -161,8 +162,11 @@ describe('pool-state-aggregator', () => {
     expect(fresh.primaryWindow?.usedPercent).toBe(35)
     expect(fresh.secondaryWindow?.usedPercent).toBe(20)
 
-    const stale = aggregator.collectSnapshots([CODEX_POOL], CANDIDATES, NOW + 45 * 60_000)
-      .codex_primary
+    const stale = aggregator.collectSnapshots(
+      [CODEX_POOL],
+      CANDIDATES,
+      NOW + 45 * 60_000
+    ).codex_primary
     expect(stale.source).toBe('live_quota')
     expect(stale.isStale).toBe(true)
 

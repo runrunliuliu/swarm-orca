@@ -10,11 +10,10 @@ import type {
 } from '../../shared/agent-quota-routing-types'
 import { parseDevinUsageOutput } from './devin-usage-banner-parser'
 import type { AgentModelResolver } from './agent-model-resolver'
+import type { DefaultLaunchIdentity } from './default-launch-path'
+import { AutoEvolveLaunches } from './auto-evolve-launches'
 import { ObservedWindowCache, type ObservedWindowUpdate } from './observed-window-cache'
-import {
-  PoolStateAggregator,
-  type PoolStateAggregatorDeps
-} from './pool-state-aggregator'
+import { PoolStateAggregator, type PoolStateAggregatorDeps } from './pool-state-aggregator'
 import {
   AGENT_QUOTA_ROUTING_CONFIG_FILENAME,
   loadAgentQuotaRoutingConfig,
@@ -24,6 +23,14 @@ import {
 export type AgentQuotaRoutingServiceDeps = Omit<PoolStateAggregatorDeps, 'agentModelResolver'> & {
   userDataDir: string
   agentModelResolver?: AgentModelResolver
+  /** AE-02: independent re-read of what a no-override launch actually runs
+   *  for this agent; null means unverifiable and auto requests refuse. */
+  readDefaultLaunchIdentity?: (agent: string) => DefaultLaunchIdentity | null
+  /** AE-02 post-launch: the host's own status row for a terminal handle —
+   *  the reported agent/model, never client-supplied claims. */
+  findAgentStatusRow?: (
+    terminalHandle: string
+  ) => { agent: string | null; model: string | null } | null
 }
 
 export class AgentQuotaRoutingService {
@@ -35,17 +42,22 @@ export class AgentQuotaRoutingService {
   private cachedConfig: AgentQuotaRoutingConfig | null = null
   private configError: string | null = null
   private configLoaded = false
-
+  readonly autoEvolve: AutoEvolveLaunches
   constructor(deps: AgentQuotaRoutingServiceDeps) {
     this.userDataDir = deps.userDataDir
     this.getActiveAgentTerminals = deps.getActiveAgentTerminals
     this.modelResolver = deps.agentModelResolver
+    this.autoEvolve = new AutoEvolveLaunches(
+      () => this.cachedConfig,
+      (id) => this.aggregator.recordError(id),
+      deps.readDefaultLaunchIdentity,
+      deps.findAgentStatusRow
+    )
     this.windowCache = new ObservedWindowCache(deps.userDataDir)
     this.aggregator = new PoolStateAggregator({
       ...deps,
       getObservedWindow:
-        deps.getObservedWindow ??
-        ((poolId, now) => this.windowCache.getActiveRecord(poolId, now))
+        deps.getObservedWindow ?? ((poolId, now) => this.windowCache.getActiveRecord(poolId, now))
     })
     this.reloadConfig()
   }
@@ -118,6 +130,14 @@ export class AgentQuotaRoutingService {
     options: QuotaRoutingRecommendOptions = {},
     now = Date.now()
   ): Promise<RoutingDecisionSnapshot> {
+    await this.prepareActiveTerminals()
+    return this.rankPrepared(options, now)
+  }
+
+  private rankPrepared(
+    options: QuotaRoutingRecommendOptions,
+    now: number
+  ): RoutingDecisionSnapshot {
     const config = this.cachedConfig
     if (!config) {
       return rankCandidates({
@@ -133,19 +153,47 @@ export class AgentQuotaRoutingService {
       })
     }
 
-    await this.prepareActiveTerminals()
     const snapshots = this.aggregator.collectSnapshots(config.pools, config.candidates, now)
-    return rankCandidates({
+    const mode = options.mode ?? 'advisory'
+    const decision = rankCandidates({
       pools: config.pools,
       candidates: config.candidates,
       poolSnapshots: snapshots,
       taskTier: options.taskTier,
       requiredCapabilities: options.requiredCapabilities,
-      mode: options.mode ?? 'advisory',
+      mode,
       allowUnknownInAuto: options.allowUnknownInAuto,
+      ...(mode === 'auto'
+        ? { launchGateSkipReasons: this.autoEvolve.launchGateSkipReasons() }
+        : {}),
       now,
       decisionId: `dec_${randomUUID()}`
     })
+    this.autoEvolve.bind(options, decision, now)
+    return decision
+  }
+
+  async takeAutoEvolveRecommendation(clientMutationId: string | undefined, now = Date.now()) {
+    const entry = this.autoEvolve.take(clientMutationId, now)
+    if (!entry) {
+      return null
+    }
+    await this.prepareActiveTerminals()
+    // No await between the final quota check and reservation: concurrent creates share headroom.
+    this.reloadConfig()
+    const decision = this.rankPrepared({ mode: 'auto' }, now)
+    const current = decision.rankedCandidates.find((row) => row.candidateId === entry.candidateId)
+    if (
+      !current?.eligible ||
+      current.agent !== entry.agent ||
+      current.profile !== entry.profile ||
+      current.modelId !== entry.modelId ||
+      current.poolId !== entry.poolId
+    ) {
+      return null
+    }
+    this.reserveLaunch(entry.poolId, now)
+    return entry
   }
 
   /** Read-only projection of the validated cached config for the delivery
@@ -212,7 +260,12 @@ export class AgentQuotaRoutingService {
     }
   }
 
-  setPoolCooldown(poolId: string, durationSec?: number, reason = 'manual', now = Date.now()): boolean {
+  setPoolCooldown(
+    poolId: string,
+    durationSec?: number,
+    reason = 'manual',
+    now = Date.now()
+  ): boolean {
     const pool = this.cachedConfig?.pools.find((entry) => entry.poolId === poolId)
     if (!pool) {
       return false

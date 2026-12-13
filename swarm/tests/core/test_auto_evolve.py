@@ -81,6 +81,44 @@ class AutoEvolvePolicyTests(unittest.TestCase):
             self.assertEqual(list(root.iterdir()), [])
             transport.assert_not_called()
 
+    def test_refill_requires_unique_complete_authorized_recommendation_before_intent(self):
+        row = dict(candidateId='a', eligible=True, agent='pi', profile='default',
+                   modelId='model', poolId='pool')
+        for rows in ([], [row, row], [dict(row, modelId=None)], [dict(row, agent='other')]):
+            with self.subTest(rows=rows), tempfile.TemporaryDirectory() as folder:
+                a = args(Path(folder), True)
+                a.auto_refill, a.status_timeout = True, 1
+                send = Mock(return_value={'ok': True, 'result': {
+                    'mode': 'auto', 'selectedCandidateId': 'a', 'rankedCandidates': rows}})
+                result = rpc.invoke(a, request(), send)
+                self.assertEqual(result['mode'], 'preview')
+                self.assertFalse(Path(a.state_dir).exists())
+                self.assertEqual(send.call_count, 1)
+
+    def test_refill_binds_mutation_and_requires_host_identity_after_create(self):
+        row = dict(candidateId='a', eligible=True, agent='pi', profile='default',
+                   modelId='model', poolId='pool')
+        for status in ('verified', 'mismatch', 'unverified'):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as folder:
+                a, params = args(Path(folder), True), request()
+                a.auto_refill, a.status_timeout = True, 1
+                outcome = {'ok': True, 'result': {'status': status, 'poolId': 'pool'}}
+                send = Mock(side_effect=[{'ok': True, 'result': {
+                    'mode': 'auto', 'selectedCandidateId': 'a', 'rankedCandidates': [row]}},
+                    receipt(), outcome])
+                response = rpc.invoke(a, params, send)
+                if status == 'verified':
+                    self.assertEqual(rpc.verify_refill(a, params, response, send), outcome['result'])
+                else:
+                    with self.assertRaisesRegex(RpcError, 'identity_not_verified'):
+                        rpc.verify_refill(a, params, response, send)
+                self.assertEqual([call.args[2:4] for call in send.call_args_list], [
+                    ('agent.quota.recommend', {'mode': 'auto', 'clientMutationId': params['clientMutationId']}),
+                    ('worktree.create', dict(params, launchSource='auto_evolve')),
+                    ('agent.quota.launchOutcome', {'terminalHandle': 'term-agent-1'})])
+                path = rpc.intent_path(a.state_dir, a.runtime_id, params)
+                self.assertEqual(json.loads(path.with_suffix('.identity.json').read_text()), outcome)
+
     def test_unknown_and_other_mutation_methods_denied(self):
         for method in ('terminal.create', 'terminal.send', 'repo.update', 'github.updateIssue', 'bogus'):
             with self.subTest(method=method), self.assertRaises(RpcError):

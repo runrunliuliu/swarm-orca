@@ -36,7 +36,11 @@ import {
 } from './accounts-params'
 import { PrepareCodexForWslPaneParams } from './agent-hooks-params'
 import { AgentLaunch, AgentLaunchReplay } from './agent-launch-params'
-import { AgentQuotaListCandidatesParams, AgentQuotaRecommendParams } from './agent-quota-params'
+import {
+  AgentQuotaLaunchOutcomeParams,
+  AgentQuotaListCandidatesParams,
+  AgentQuotaRecommendParams
+} from './agent-quota-params'
 import { CreateAgentSessionParams, EnsureAgentSessionParams } from './agent-session-params'
 import {
   AiVaultListSessionsParams,
@@ -596,6 +600,7 @@ export const RPC_PARAMS_BY_METHOD = {
   'accounts.unsubscribe': AccountsUnsubscribeParams,
   'agent.launch': AgentLaunch,
   'agent.launchReplay': AgentLaunchReplay,
+  'agent.quota.launchOutcome': AgentQuotaLaunchOutcomeParams,
   'agent.quota.listCandidates': AgentQuotaListCandidatesParams,
   'agent.quota.recommend': AgentQuotaRecommendParams,
   'agentHooks.prepareCodexForWslPane': PrepareCodexForWslPaneParams,

@@ -48,6 +48,31 @@ export type QuotaPoolOffPeakDiscount = {
   discountMultiplier: number
 }
 
+/** One necessary window's admission rule (auto-evolve AE-05). The rule binds
+ *  by `windowMinutes` — the observed window period — never by the
+ *  primary/secondary slot, so a provider that swaps which window it reports
+ *  first cannot smuggle a short window past a long-window reserve. The check
+ *  is `remaining >= userReservePercent + taskBufferPercent +
+ *  inFlight × inFlightTaskPercent`. */
+export type QuotaPoolAdmissionWindow = {
+  /** Expected window period in minutes; must equal the observed window's
+   *  `windowMinutes` exactly or the window counts as missing. */
+  windowMinutes: number
+  /** Percent of the window reserved for human work; admission fails below it plus buffers. */
+  userReservePercent: number
+  /** Per-task consumption buffer in percentage points, including verification cost. */
+  taskBufferPercent: number
+  /** Estimated unreflected consumption per in-flight task; defaults to taskBufferPercent. */
+  inFlightTaskPercent?: number
+}
+
+/** Per-pool admission gate (auto-evolve AE-05). Pools without `admission`
+ *  rank normally for advisory requests, but auto-evolve requests are held:
+ *  an auto launch cannot prove quota safety on an unconfigured pool. */
+export type QuotaPoolAdmissionConfig = {
+  windows: QuotaPoolAdmissionWindow[]
+}
+
 export type QuotaPoolConfig = {
   /** Explicit pool identifier distinguishing accounts/channels (e.g. codex_primary, codebuddy_intl_free_ds). */
   poolId: string
@@ -60,6 +85,7 @@ export type QuotaPoolConfig = {
   rateLimitSource?: QuotaPoolRateLimitSource
   softBudget?: QuotaPoolSoftBudgetConfig
   offPeakDiscount?: QuotaPoolOffPeakDiscount
+  admission?: QuotaPoolAdmissionConfig
 }
 
 export type AgentCandidateConfig = {
@@ -119,11 +145,32 @@ export type PoolRuntimeSnapshot = {
   localBudgetCostSource?: LocalBudgetCostSource | null
   /** Active terminals in this pool plus short-lived launch reservations. */
   activeInFlight: number
+  /** Auto-evolve admission verdict; absent when the pool configures no gate. */
+  admission?: PoolAdmissionVerdict
   /** Unix ms timestamp when cooldown ends, or null if not cooled down. */
   cooldownUntil: number | null
   cooldownReason: string | null
   recentErrorCount: number
 }
+
+/** Why a pool is held from auto-evolve refill: quota windows failing the
+ *  reserve+buffer+in-flight rule, unobserved/stale quota data, or recent
+ *  manual activity still inside its cooldown. */
+export type PoolAdmissionVerdict =
+  | { status: 'admitted' }
+  | { status: 'held'; reason: PoolAdmissionHoldReason; detail: string }
+
+export type PoolAdmissionHoldReason =
+  | 'quota_unobserved'
+  | 'window_missing'
+  | 'window_stale'
+  | 'window_insufficient'
+  | 'manual_activity'
+  | 'manual_cooldown'
+  /** Auto requests cannot prove quota safety: no admission config, or the
+   *  host cannot supply manual-activity evidence for this pool. */
+  | 'admission_unconfigured'
+  | 'activity_unverified'
 
 export type CandidateSkipReason =
   | 'disabled'
@@ -134,6 +181,11 @@ export type CandidateSkipReason =
   | 'pool_concurrency_full'
   | 'pool_exhausted'
   | 'unknown_disallowed_in_auto'
+  | 'pool_admission_held'
+  | 'launch_path_unverified'
+  | 'launch_path_mismatch'
+  | 'launch_pool_ambiguous'
+  | 'launch_path_disabled'
 
 export type CandidateScoreBreakdown = {
   costTierScore: number
@@ -189,6 +241,9 @@ export type QuotaRoutingRecommendOptions = {
   requiredCapabilities?: string[]
   mode?: RoutingMode
   allowUnknownInAuto?: boolean
+  /** Auto-evolve only: binds the selected quadruple to this mutation id so a
+   *  later `worktree.create` reuses the recommendation instead of re-ranking. */
+  clientMutationId?: string
 }
 
 export type QuotaRoutingPoolStatus = {

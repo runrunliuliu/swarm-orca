@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentModelResolver } from './agent-model-resolver'
+import type { ProviderRateLimits } from '../../shared/rate-limit-types'
+import { createEmptyRateLimitState } from '../../shared/rate-limit-state-factory'
 import type { ActiveAgentTerminal } from './pool-state-aggregator'
 import { AgentQuotaRoutingService } from './service'
 
@@ -290,10 +292,214 @@ describe('AgentQuotaRoutingService listCandidates', () => {
 
     const reloaded = service.listCandidates()
     expect(reloaded.status).toBe('loaded')
-    expect(reloaded.candidates.map((candidate) => candidate.candidateId)).toEqual([
-      'codex:default'
-    ])
+    expect(reloaded.candidates.map((candidate) => candidate.candidateId)).toEqual(['codex:default'])
     expect(getActiveAgentTerminals).not.toHaveBeenCalled()
     expect(prepare).not.toHaveBeenCalled()
+  })
+})
+
+describe('AgentQuotaRoutingService auto-evolve admission and launch binding', () => {
+  let userDataDir: string | null = null
+  const NOW = Date.now()
+
+  afterEach(() => {
+    if (userDataDir) {
+      rmSync(userDataDir, { recursive: true, force: true })
+      userDataDir = null
+    }
+  })
+
+  const AUTO_CONFIG = {
+    schemaVersion: 1,
+    pools: [
+      {
+        poolId: 'codex_pool',
+        label: 'Codex',
+        kind: 'window',
+        costTier: 'subscription',
+        maxConcurrency: 2,
+        defaultCooldownSec: 60,
+        rateLimitSource: { provider: 'codex' },
+        admission: {
+          windows: [
+            { windowMinutes: 300, userReservePercent: 30, taskBufferPercent: 15 },
+            { windowMinutes: 10080, userReservePercent: 30, taskBufferPercent: 8 }
+          ]
+        }
+      }
+    ],
+    candidates: [
+      {
+        candidateId: 'codex:default',
+        agent: 'codex',
+        profile: 'default',
+        modelId: 'gpt-5.2-codex',
+        poolId: 'codex_pool',
+        enabled: true,
+        allowedTaskTiers: ['light', 'standard', 'heavy'],
+        taskAffinity: {}
+      }
+    ]
+  }
+
+  const codexLimits: ProviderRateLimits = {
+    provider: 'codex',
+    session: {
+      usedPercent: 50,
+      windowMinutes: 300,
+      resetsAt: NOW + 3_600_000,
+      resetDescription: null
+    },
+    weekly: {
+      usedPercent: 50,
+      windowMinutes: 10080,
+      resetsAt: NOW + 86_400_000,
+      resetDescription: null
+    },
+    updatedAt: NOW,
+    error: null,
+    status: 'ok'
+  }
+
+  const limits = () => createEmptyRateLimitState({ codex: codexLimits })
+
+  function makeAutoService(
+    overrides: {
+      config?: unknown
+      defaultModel?: () => string | null
+      statusRow?: () => { agent: string | null; model: string | null } | null
+    } = {}
+  ) {
+    userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
+    writeFileSync(
+      join(userDataDir, 'agent-quota-routing.json'),
+      JSON.stringify(overrides.config ?? AUTO_CONFIG)
+    )
+    return new AgentQuotaRoutingService({
+      userDataDir,
+      getRateLimitState: limits,
+      getPoolActivityEvidence: () => ({
+        byPool: new Map(),
+        poolsWithUnattributedRows: new Set()
+      }),
+      readDefaultLaunchIdentity: (agent) =>
+        agent === 'codex'
+          ? {
+              profile: 'default',
+              modelId: overrides.defaultModel ? overrides.defaultModel() : 'gpt-5.2-codex'
+            }
+          : null,
+      findAgentStatusRow: overrides.statusRow
+    })
+  }
+
+  it('binds the selected quadruple to clientMutationId for mode:auto', async () => {
+    const service = makeAutoService()
+    const decision = await service.recommend({ mode: 'auto', clientMutationId: 'mut-1' }, NOW)
+    expect(decision.selectedCandidateId).toBe('codex:default')
+    expect(decision.mode).toBe('auto')
+    const bound = await service.takeAutoEvolveRecommendation('mut-1', NOW)
+    expect(bound).toMatchObject({
+      agent: 'codex',
+      profile: 'default',
+      modelId: 'gpt-5.2-codex',
+      candidateId: 'codex:default',
+      poolId: 'codex_pool'
+    })
+    expect(await service.takeAutoEvolveRecommendation('mut-1', NOW)).toBeNull()
+  })
+
+  it('reserves the last window buffer before another concurrent create can spend it', async () => {
+    const service = makeAutoService()
+    const ids = ['first', 'second']
+    for (const clientMutationId of ids) {
+      const decision = await service.recommend({ mode: 'auto', clientMutationId }, NOW)
+      expect(decision.selectedCandidateId).toBe('codex:default')
+    }
+    const launches = await Promise.all(
+      ids.map((id) => service.takeAutoEvolveRecommendation(id, NOW + 1))
+    )
+    expect(launches.filter(Boolean)).toHaveLength(1)
+  })
+
+  it('rejects a bound launch when defaults drift between ranking and create', async () => {
+    let model = 'gpt-5.2-codex'
+    const service = makeAutoService({ defaultModel: () => model })
+    const decision = await service.recommend({ mode: 'auto', clientMutationId: 'mut-1' }, NOW)
+    expect(decision.selectedCandidateId).toBe('codex:default')
+    model = 'another-model'
+    expect(await service.takeAutoEvolveRecommendation('mut-1', NOW + 1)).toBeNull()
+  })
+
+  it('holds auto requests on pools without admission config while advisory still ranks', async () => {
+    const config = {
+      ...AUTO_CONFIG,
+      pools: AUTO_CONFIG.pools.map(({ admission: _admission, ...pool }) => pool)
+    }
+    const service = makeAutoService({ config })
+    const auto = await service.recommend({ mode: 'auto' }, NOW)
+    expect(auto.selectedCandidateId).toBeNull()
+    expect(auto.rankedCandidates[0]?.skipReasons).toContain('pool_admission_held')
+    const advisory = await service.recommend({}, NOW)
+    expect(advisory.selectedCandidateId).toBe('codex:default')
+  })
+
+  it('holds auto requests when manual-activity evidence is unavailable', async () => {
+    userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
+    writeFileSync(join(userDataDir, 'agent-quota-routing.json'), JSON.stringify(AUTO_CONFIG))
+    const service = new AgentQuotaRoutingService({
+      userDataDir,
+      getRateLimitState: limits,
+      readDefaultLaunchIdentity: () => ({ profile: 'default', modelId: 'gpt-5.2-codex' })
+      // no getPoolActivityEvidence: the host cannot prove quiet
+    })
+    const decision = await service.recommend({ mode: 'auto' }, NOW)
+    expect(decision.selectedCandidateId).toBeNull()
+    expect(decision.rankedCandidates[0]?.skipReasons).toContain('pool_admission_held')
+  })
+
+  it('verifies post-launch identity from the host status row and disables on mismatch', async () => {
+    let statusRow: { agent: string | null; model: string | null } | null = {
+      agent: 'codex',
+      model: 'gpt-5.2-codex'
+    }
+    const service = makeAutoService({ statusRow: () => statusRow })
+    service.autoEvolve.noteAutoEvolveLaunch({
+      agent: 'codex',
+      terminalHandle: 'term_1',
+      candidateId: 'codex:default',
+      poolId: 'codex_pool',
+      profile: 'default',
+      modelId: 'gpt-5.2-codex',
+      now: NOW
+    })
+    expect(service.autoEvolve.recordLaunchOutcome({ terminalHandle: 'term_1', now: NOW })).toEqual({
+      status: 'verified',
+      poolId: 'codex_pool'
+    })
+
+    // A second launch whose status row reports a different agent mismatches
+    // and disables the path for every later auto request.
+    service.autoEvolve.noteAutoEvolveLaunch({
+      agent: 'codex',
+      terminalHandle: 'term_2',
+      candidateId: 'codex:default',
+      poolId: 'codex_pool',
+      profile: 'default',
+      modelId: 'gpt-5.2-codex',
+      now: NOW
+    })
+    statusRow = { agent: 'claude', model: 'gpt-5.2-codex' }
+    expect(
+      service.autoEvolve.recordLaunchOutcome({ terminalHandle: 'term_2', now: NOW })
+    ).toMatchObject({
+      status: 'mismatch'
+    })
+    const decision = await service.recommend({ mode: 'auto' }, NOW)
+    expect(decision.selectedCandidateId).toBeNull()
+    expect(decision.rankedCandidates[0]?.skipReasons).toContain('launch_path_disabled')
+    // Advisory ranking is unaffected by the disabled auto path.
+    const advisory = await service.recommend({}, NOW)
+    expect(advisory.selectedCandidateId).toBe('codex:default')
   })
 })

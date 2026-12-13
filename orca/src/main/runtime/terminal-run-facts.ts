@@ -37,6 +37,9 @@ type TerminalRunRecord = {
   firstUserInputAt: number | null
   inputSequence: number
   lastInputAt: number | null
+  /** Last `driving`-kind input only; `launch` bytes (startup commands, drafts)
+   *  never count as a person touching the run. */
+  lastDrivingInputAt: number | null
   observedSince: number
 }
 
@@ -61,6 +64,7 @@ export class TerminalRunFactsRegister {
       firstUserInputAt: null,
       inputSequence: 0,
       lastInputAt: null,
+      lastDrivingInputAt: null,
       observedSince: Date.now()
     })
   }
@@ -76,10 +80,20 @@ export class TerminalRunFactsRegister {
     if (run) {
       run.inputSequence += 1
       run.lastInputAt = now
-      if (inputKind === 'driving' && run.firstUserInputAt === null) {
-        run.firstUserInputAt = now
+      if (inputKind === 'driving') {
+        run.lastDrivingInputAt = now
+        if (run.firstUserInputAt === null) {
+          run.firstUserInputAt = now
+        }
       }
     }
+  }
+
+  /** Latest person/driver input observed for this PTY, or null. Deliberately
+   *  not incarnation-fenced: a stale timestamp only widens the manual-activity
+   *  window, which is the safe direction for quota admission. */
+  readLastDrivingInputAt(ptyId: string): number | null | undefined {
+    return this.runsByPtyId.get(ptyId)?.lastDrivingInputAt
   }
 
   /** No input history is claimed for an adopted process or an unknown incarnation. */

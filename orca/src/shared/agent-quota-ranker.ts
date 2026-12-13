@@ -22,6 +22,10 @@ export type RankCandidatesInput = {
   requiredCapabilities?: readonly string[]
   mode?: RoutingMode
   allowUnknownInAuto?: boolean
+  /** AE-02 launch-path gate results keyed by candidateId, computed by the
+   *  service for `mode: 'auto'` requests only. Advisory ranking never sees
+   *  them, so ordinary recommendations are unaffected. */
+  launchGateSkipReasons?: ReadonlyMap<string, CandidateSkipReason>
   now?: number
   decisionId?: string
 }
@@ -126,6 +130,21 @@ export function rankCandidates(input: RankCandidatesInput): RoutingDecisionSnaps
       }
       if (mode === 'auto' && !allowUnknownInAuto && snapshot.source === 'unknown') {
         skipReasons.push('unknown_disallowed_in_auto')
+      }
+      // Generic auto scoring predates refill. Only the host supplies launch gates.
+      if (
+        mode === 'auto' &&
+        input.launchGateSkipReasons &&
+        (!pool.admission || snapshot.admission?.status !== 'admitted')
+      ) {
+        skipReasons.push('pool_admission_held')
+      }
+    }
+    // AE-02: the verified-default-path gate applies to auto requests only.
+    if (mode === 'auto') {
+      const gateReason = input.launchGateSkipReasons?.get(candidate.candidateId)
+      if (gateReason) {
+        skipReasons.push(gateReason)
       }
     }
 
