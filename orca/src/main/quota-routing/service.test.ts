@@ -102,6 +102,192 @@ describe('AgentQuotaRoutingService devin in-flight', () => {
   })
 })
 
+describe('AgentQuotaRoutingService ingestTerminalOutput attribution', () => {
+  const NOW = 1_800_000_000_000
+  let userDataDir: string | null = null
+
+  afterEach(() => {
+    if (userDataDir) {
+      rmSync(userDataDir, { recursive: true, force: true })
+      userDataDir = null
+    }
+  })
+
+  const PANEL = [
+    'Daily   ■■■ 50% used · resets in 2h 10m',
+    'Weekly  ■■■ 77% used · resets in 2h 10m'
+  ].join('\n')
+
+  function devinTerminal(sessionId: string): ActiveAgentTerminal {
+    return {
+      agent: 'devin',
+      profile: 'swe-2-flash',
+      providerSessionId: sessionId,
+      connectionId: null
+    }
+  }
+
+  function makeWindowService(getPtyAgentTerminal?: (ptyId: string) => ActiveAgentTerminal | null) {
+    userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
+    writeFileSync(
+      join(userDataDir, 'agent-quota-routing.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        pools: [
+          {
+            poolId: 'devin_plan',
+            label: 'Devin Plan',
+            kind: 'window',
+            costTier: 'subscription',
+            maxConcurrency: 2,
+            defaultCooldownSec: 60
+          }
+        ],
+        candidates: [
+          {
+            candidateId: 'devin:plan-flash',
+            agent: 'devin',
+            profile: 'swe-2-flash',
+            poolId: 'devin_plan',
+            enabled: true,
+            allowedTaskTiers: ['light', 'standard'],
+            taskAffinity: { standard: 80 }
+          }
+        ]
+      })
+    )
+    return new AgentQuotaRoutingService({ userDataDir, getPtyAgentTerminal })
+  }
+
+  function priorityOf(service: AgentQuotaRoutingService) {
+    return service
+      .recommend({ taskTier: 'standard' }, NOW)
+      .then((decision) => ({
+        snapshot: decision.poolSnapshots.devin_plan,
+        candidate: decision.rankedCandidates.find((c) => c.candidateId === 'devin:plan-flash')
+      }))
+  }
+
+  it('attributes a verified Devin PTY panel to its pool and reaches P0', async () => {
+    const service = makeWindowService((ptyId) =>
+      ptyId === 'pty-devin' ? devinTerminal('sess-1') : null
+    )
+
+    expect(service.ingestTerminalOutput('pty-devin', PANEL, NOW)).toBe(true)
+
+    const { snapshot, candidate } = await priorityOf(service)
+    expect(snapshot?.source).toBe('live_quota')
+    expect(snapshot?.observationIsAttributed).toBe(true)
+    expect(candidate?.priority?.level).toBe('P0')
+    expect(candidate?.priority).toMatchObject({ windowMinutes: 10_080 })
+  })
+
+  it('keeps unattributed PTY output out of P0', async () => {
+    const service = makeWindowService(() => null)
+
+    expect(service.ingestTerminalOutput('pty-shell', PANEL, NOW)).toBe(true)
+
+    const { snapshot, candidate } = await priorityOf(service)
+    expect(snapshot?.source).toBe('live_quota')
+    expect(snapshot?.observationIsAttributed).toBe(false)
+    expect(candidate?.priority?.level).not.toBe('P0')
+  })
+
+  it('does not let an unattributed PTY\'s weekly complete a verified daily into P0', async () => {
+    const service = makeWindowService((ptyId) =>
+      ptyId === 'pty-devin' ? devinTerminal('sess-1') : null
+    )
+
+    service.ingestTerminalOutput('pty-devin', 'Daily   ■■■ 50% used · resets in 2h 10m\n', NOW)
+    service.ingestTerminalOutput('pty-shell', 'Weekly  ■■■ 77% used · resets in 2h 10m\n', NOW)
+
+    const { snapshot, candidate } = await priorityOf(service)
+    expect(snapshot?.primaryWindow?.usedPercent).toBe(50)
+    expect(snapshot?.secondaryWindow?.usedPercent).toBe(77)
+    // One slot verified, one scraped: the pair is not a trusted dual window.
+    expect(snapshot?.observationIsAttributed).toBe(false)
+    expect(candidate?.priority?.level).not.toBe('P0')
+  })
+
+  it('refuses P0 when two verified PTYs each contribute one window', async () => {
+    const service = makeWindowService((ptyId) =>
+      ptyId === 'pty-a'
+        ? devinTerminal('sess-a')
+        : ptyId === 'pty-b'
+          ? { ...devinTerminal('sess-b') }
+          : null
+    )
+
+    service.ingestTerminalOutput('pty-a', 'Daily   ■■■ 50% used · resets in 2h 10m\n', NOW)
+    service.ingestTerminalOutput('pty-b', 'Weekly  ■■■ 77% used · resets in 2h 10m\n', NOW)
+
+    const { snapshot, candidate } = await priorityOf(service)
+    expect(snapshot?.primaryWindow?.usedPercent).toBe(50)
+    expect(snapshot?.secondaryWindow?.usedPercent).toBe(77)
+    // Both slots carry a source, but DIFFERENT ones: not one trusted session.
+    expect(snapshot?.observationIsAttributed).toBe(false)
+    expect(candidate?.priority?.level).not.toBe('P0')
+  })
+
+  it('refuses P0 across a provider session switch on the same PTY', async () => {
+    let sessionId = 'sess-1'
+    const service = makeWindowService((ptyId) =>
+      ptyId === 'pty-devin' ? devinTerminal(sessionId) : null
+    )
+
+    service.ingestTerminalOutput('pty-devin', 'Daily   ■■■ 50% used · resets in 2h 10m\n', NOW)
+    sessionId = 'sess-2'
+    service.ingestTerminalOutput('pty-devin', 'Weekly  ■■■ 77% used · resets in 2h 10m\n', NOW + 1_000)
+
+    const decision = await service.recommend({ taskTier: 'standard' }, NOW + 1_000)
+    const snapshot = decision.poolSnapshots.devin_plan
+    expect(snapshot?.observationIsAttributed).toBe(false)
+    const candidate = decision.rankedCandidates.find((c) => c.candidateId === 'devin:plan-flash')
+    expect(candidate?.priority?.level).not.toBe('P0')
+  })
+
+  it('reassembles a row split before any quota hint and binds the session first', async () => {
+    const service = makeWindowService((ptyId) =>
+      ptyId === 'pty-devin' ? devinTerminal('sess-1') : null
+    )
+
+    // Bind the identity even when only the start of the label has arrived.
+    expect(service.ingestTerminalOutput('pty-devin', 'Da', NOW)).toBe(false)
+    expect(
+      service.ingestTerminalOutput(
+        'pty-devin',
+        'ily   ■■■ 50% used · resets in 2h 10m\n',
+        NOW + 1
+      )
+    ).toBe(true)
+
+    const decision = await service.recommend({ taskTier: 'standard' }, NOW + 1)
+    const snapshot = decision.poolSnapshots.devin_plan
+    expect(snapshot?.primaryWindow).toMatchObject({ usedPercent: 50, observedAt: NOW + 1 })
+    expect(snapshot?.observationIsAttributed).toBe(true)
+  })
+
+  it('does not re-stamp observedAt when an unterminated tail completes or a summary follows', async () => {
+    const service = makeWindowService((ptyId) =>
+      ptyId === 'pty-devin' ? devinTerminal('sess-1') : null
+    )
+
+    // No trailing newline: the weekly row parses from the pending tail.
+    expect(service.ingestTerminalOutput('pty-devin', PANEL, NOW)).toBe(true)
+    // The completing newline re-parses identical content: nothing re-emitted.
+    expect(service.ingestTerminalOutput('pty-devin', '\n', NOW + 1_000)).toBe(false)
+    // An unlabelled banner summary is lower trust and cannot displace the
+    // explicit weekly nor refresh either window's timestamp.
+    service.ingestTerminalOutput('pty-devin', 'Pro · 50% remaining (resets in 1d 2h)\n', NOW + 2_000)
+
+    const decision = await service.recommend({ taskTier: 'standard' }, NOW + 2_000)
+    const snapshot = decision.poolSnapshots.devin_plan
+    expect(snapshot?.primaryWindow?.observedAt).toBe(NOW)
+    expect(snapshot?.secondaryWindow?.observedAt).toBe(NOW)
+    expect(snapshot?.secondaryWindow?.usedPercent).toBe(77)
+  })
+})
+
 describe('AgentQuotaRoutingService listCandidates', () => {
   let userDataDir: string | null = null
 

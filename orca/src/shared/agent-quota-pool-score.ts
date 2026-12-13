@@ -56,8 +56,10 @@ function poolPriority(
   if (snapshot.observationIsAttributed === false) {
     return fallback
   }
+  // Unlabelled summaries (e.g. a Devin banner with no period tag) inform
+  // scoring but can never satisfy a labelled-window rescue requirement.
   const windows = [snapshot.primaryWindow, snapshot.secondaryWindow].filter(
-    (w): w is PoolWindowObservation => w !== null
+    (w): w is PoolWindowObservation => w !== null && w.provenance !== 'summary'
   )
   if (
     requiresDailyAndWeekly &&
