@@ -4,6 +4,7 @@ import { AgentAwakeService } from '../agent-awake-service'
 import { normalizeComputerAwakeMode } from '../../shared/computer-awake-mode'
 import { registerSystemResumeBroadcast } from '../system-resume-broadcast'
 import { agentHookServer } from '../agent-hooks/server'
+import { buildPaneLivenessProbe } from '../agent-hooks/pane-liveness-probe-install'
 import { isAgentStatusHooksEnabledForAgent } from '../agent-hooks/managed-agent-hook-controls'
 import { installHookStatusSessionTabsRepublish } from '../agent-hooks/hook-status-session-tabs-republish'
 import { initTelemetry, track } from '../telemetry/client'
@@ -178,6 +179,10 @@ export function initializeMainProcessObservers(): void {
   const devinUsage = installDevinUsageStore(store)
   initCodebuddyUsagePath(app.getPath('userData'))
   const codebuddyUsage = installCodebuddyUsageStore(store)
+  const paneLivenessProbe = buildPaneLivenessProbe({
+    getRuntime: () => state.runtime,
+    getStore: () => state.store
+  })
   const agentModelResolver = new DevinAgentModelResolver()
   installAgentQuotaRoutingService(
     new AgentQuotaRoutingService({
@@ -235,7 +240,8 @@ export function initializeMainProcessObservers(): void {
               return undefined
             }
             return runtime.terminalRunFacts.readLastDrivingInputAt(ptyId)
-          }
+          },
+          getPaneLiveness: paneLivenessProbe
         }),
       // AE-02: independent default evidence (re-read per call) and the host's
       // own status row for post-launch identity — never client claims.
