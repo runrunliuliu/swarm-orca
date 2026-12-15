@@ -1,0 +1,561 @@
+"""AE-10 operator bridge: takeover, cancel, decisions, review, report, CLI."""
+
+import contextlib
+import io
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+import auto_evolve_cli
+import auto_evolve_evidence as evidence
+import auto_evolve_lifecycle as lifecycle
+import auto_evolve_ops as ops
+import auto_evolve_scheduler as scheduler
+from auto_evolve_fixture import (LifecycleCase, change, params, snapshot as quota_snapshot,
+                                 verification, window)
+from auto_evolve_plan_fixture import NOW, issue, snapshot
+
+HOUR = 3_600_000
+
+
+class OpsCase(LifecycleCase):
+    def setUp(self):
+        super().setUp()
+        self.at = NOW
+        data = snapshot(at=NOW, issues=[issue(123)])
+        routing = data['quotaDecision']
+        routing['decidedAt'] = NOW
+        pool = routing['poolSnapshots']['pool']
+        pool.update(observedAt=NOW, observationIsAttributed=True,
+                    primaryWindow=window(20, 300, NOW + HOUR, NOW),
+                    secondaryWindow=window(60, 10080, NOW + 24 * HOUR, NOW))
+        self.identity = data['authorization']['providerIdentity']
+        self.store = scheduler.open_store(self.root, clock=lambda: self.at)
+        self.auth = self.store.authorize(
+            repo='id:repo-test', runtime_id='runtime-test',
+            deadline_at=NOW + 12 * HOUR, provider_identity=self.identity)
+
+    def ledger_attempt(self, attempt='attempt-1', number=123, state='Running'):
+        request = params(attempt, number)
+        ref = lifecycle.attempt_ref(request)
+        lifecycle.reserve(self.root, ref, lifecycle.task_record(request), {
+            'origin': 'auto_refill', 'runtimeId': 'runtime-test',
+            'recommendation': {'candidateId': 'pi:default', 'agent': 'pi',
+                               'profile': 'default', 'modelId': 'model',
+                               'poolId': 'pool'},
+            'quotaOpening': quota_snapshot(window()), 'retryAuthorized': False})
+        if state in ('Starting', 'Running'):
+            lifecycle.starting(self.root, ref)
+        if state == 'Running':
+            lifecycle.record_delivery(self.root, ref, {
+                'verdict': 'development_started',
+                'evidence': {'reason': 'turn-observed'}})
+            lifecycle.record_identity(self.root, ref, {
+                'ok': True, 'result': {'status': 'verified', 'poolId': 'pool'}})
+        return ref
+
+    def scheduler_reserve(self, attempt='attempt-1', number=123):
+        request = params(attempt, number)
+        ref = lifecycle.attempt_ref(request)
+        return self.store.reserve(
+            attempt_id=attempt,
+            request={'repo': 'id:repo-test', 'providerIdentity': self.identity,
+                     'runtimeId': 'runtime-test', 'issue': number, 'poolId': 'pool',
+                     'attemptId': attempt, 'authId': self.auth['authId']},
+            issue=number, task_key=ref['taskKey'], pool_id='pool')
+
+    def paired(self, attempt='attempt-1', number=123, state='Running'):
+        """One attempt mirrored on both stores at the same state."""
+        ref = self.ledger_attempt(attempt, number, state)
+        self.scheduler_reserve(attempt, number)
+        self.store.start(attempt)
+        if state == 'Running':
+            self.store.settle(attempt, 'Running', evidence={
+                'delivery': lifecycle.DELIVERY_STARTED,
+                'identity': {'status': 'verified', 'poolId': 'pool'}})
+        return ref
+
+    def reconcile_facts(self, attempt, process_state='never_started'):
+        return {'runtimeId': 'runtime-test', 'attemptId': attempt,
+                'workspace': {'matches': True},
+                'terminal': {'agentRunning': False},
+                'delivery': {'verdict': 'unknown'},
+                'process': {'state': process_state, 'proof': 'audit-log'},
+                'development': {'completed': False}}
+
+    def review_ready(self, attempt='attempt-1'):
+        ref = self.paired(attempt)
+        evidence.record_change(self.root, ref, change(attempt=attempt))
+        evidence.record_verification(self.root, ref, verification())
+        evidence.submit_for_review(self.root, ref)
+        self.store.settle(attempt, 'Validating', evidence={
+            'changeSha': 'c' * 40, 'developmentCompleted': True})
+        self.store.settle(attempt, 'ReadyForReview', evidence={
+            'verificationPassed': True, 'changeSha': 'c' * 40,
+            'verificationSha': 'c' * 40})
+        return ref
+
+    def ledger_state(self, ref):
+        return self.attempt(ref)['state']
+
+    def scheduler_state(self, attempt):
+        return self.store.attempt(attempt)['state']
+
+
+class TakeoverTests(OpsCase):
+    def test_repeated_takeover_releases_once_and_pauses_pool_once(self):
+        ref = self.paired()
+        attempt = ref['attemptId']
+        for _ in range(2):
+            result = ops.takeover(self.root, attempt, process='unknown',
+                                  reason='operator request', at=self.at)
+            self.assertTrue(result['ok'])
+        row = self.store.attempt(attempt)
+        self.assertEqual((row['claim'], row['slot'], row['reservation']),
+                         ('manual', 'released', 'released'))
+        self.assertEqual(self.ledger_state(ref), 'ManualTakeover')
+        report = lifecycle.status(self.root, ref['taskKey'])
+        self.assertIsNotNone(report['manualHold'])
+        stops = [s for s in self.store.active_stops()
+                 if (s['scope'], s['target']) == ('pool', 'pool')]
+        self.assertEqual(len(stops), 1)
+        self.assertEqual(self.store.authorization()['startsUsed'], 1)
+        transitions = [t for t in self.attempt(ref)['transitions']
+                       if t['to'] == 'ManualTakeover']
+        self.assertEqual(len(transitions), 1)
+
+    def test_takeover_unknown_attempt_refused(self):
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.takeover(self.root, 'missing', process='exited',
+                         reason='x', at=self.at)
+        self.assertEqual(caught.exception.code, 'attempt_not_found')
+
+
+class CancelTests(OpsCase):
+    def test_cancel_requires_proof_and_facts(self):
+        ref = self.paired('attempt-1', state='Starting')
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.cancel(self.root, 'attempt-1', termination='exited', proof='',
+                       reason='stop', at=self.at)
+        self.assertEqual(caught.exception.code, 'termination_proof_required')
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.cancel(self.root, 'attempt-1', termination='never_started',
+                       proof='audit', reason='stop', at=self.at)
+        self.assertEqual(caught.exception.code, 'reconcile_facts_required')
+        self.assertEqual(self.scheduler_state('attempt-1'), 'Starting')
+        self.assertEqual(self.ledger_state(ref), 'Starting')
+
+    def test_cancel_exited_settles_both_sides_once(self):
+        ref = self.paired()
+        result = ops.cancel(self.root, 'attempt-1', termination='exited',
+                            proof='exit-receipt', reason='operator stop',
+                            at=self.at)
+        self.assertTrue(result['cancelled'])
+        self.assertEqual(self.scheduler_state('attempt-1'), 'Cancelled')
+        self.assertEqual(self.ledger_state(ref), 'Cancelled')
+        row = self.store.attempt('attempt-1')
+        self.assertEqual(row['allowAutoRetry'], False)
+        self.assertEqual(self.store.authorization()['startsUsed'], 1)
+        releases = list((self.root / 'ledger' / 'tasks' / ref['taskKey']
+                         / 'releases').glob('*.json'))
+        self.assertEqual(len(releases), 1)
+
+        again = ops.cancel(self.root, 'attempt-1', termination='exited',
+                           proof='exit-receipt', reason='operator stop',
+                           at=self.at)
+        self.assertTrue(again['cancelled'])
+        self.assertEqual(len(list((self.root / 'ledger' / 'tasks'
+                                   / ref['taskKey'] / 'releases').glob('*.json'))), 1)
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.cancel(self.root, 'attempt-1', termination='exited',
+                       proof='exit-receipt', reason='operator stop',
+                       allow_auto_retry=True, at=self.at)
+        self.assertEqual(caught.exception.code, 'cancel_conflict')
+
+        with self.assertRaises(scheduler.SchedulerError) as caught:
+            self.scheduler_reserve('attempt-2')
+        self.assertEqual(caught.exception.code, 'retry_not_allowed')
+
+    def test_cancel_never_started_refunds_and_still_requires_readmission(self):
+        ref = self.paired('attempt-1', number=123, state='Starting')
+        result = ops.cancel(self.root, 'attempt-1', termination='never_started',
+                            proof='audit-log', reason='launch never sent',
+                            facts=self.reconcile_facts('attempt-1'), at=self.at)
+        self.assertTrue(result['cancelled'])
+        self.assertEqual(self.scheduler_state('attempt-1'), 'Cancelled')
+        self.assertEqual(self.ledger_state(ref), 'Cancelled')
+        self.assertTrue(self.store.attempt('attempt-1')['refunded'])
+        self.assertEqual(self.store.authorization()['startsUsed'], 0)
+
+        # Default allowAutoRetry=False blocks automatic re-admission.
+        with self.assertRaises(scheduler.SchedulerError) as caught:
+            self.scheduler_reserve('attempt-2')
+        self.assertEqual(caught.exception.code, 'retry_not_allowed')
+
+    def test_explicit_retry_permission_still_passes_full_admission(self):
+        ref = self.paired('attempt-1', number=124)
+        ops.cancel(self.root, 'attempt-1', termination='exited',
+                   proof='exit-receipt', reason='operator stop',
+                   allow_auto_retry=True, at=self.at)
+        row = self.scheduler_reserve('attempt-2', number=124)
+        self.assertEqual(row['state'], 'Reserved')
+        self.assertEqual(self.store.authorization()['startsUsed'], 2)
+
+    def test_cancel_unconfirmed_requires_reconcile_proof(self):
+        ref = self.paired('attempt-1', state='Starting')
+        lifecycle.transition(self.root, ref, 'Unconfirmed',
+                             reason='launch_outcome_unknown')
+        self.store.settle('attempt-1', 'Unconfirmed',
+                          reason='launch_outcome_unknown')
+        # exited facts cannot prove never_started and vice versa.
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.cancel(self.root, 'attempt-1', termination='never_started',
+                       proof='audit', reason='stop',
+                       facts=self.reconcile_facts('attempt-1', 'exited'),
+                       at=self.at)
+        self.assertEqual(caught.exception.code, 'termination_contradicted')
+        self.assertEqual(self.scheduler_state('attempt-1'), 'Unconfirmed')
+        self.assertEqual(self.ledger_state(ref), 'Unconfirmed')
+
+
+    def test_never_started_cancel_refused_after_started_history(self):
+        ref = self.paired()
+        ops.request_decision(self.root, 'attempt-1', question='q?', at=self.at)
+        lifecycle.transition(self.root, ref, 'Blocked', reason='decision_expired')
+        self.store.settle('attempt-1', 'Blocked', reason='decision_expired')
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.cancel(self.root, 'attempt-1', termination='never_started',
+                       proof='audit-log', reason='stop',
+                       facts=self.reconcile_facts('attempt-1'), at=self.at)
+        self.assertEqual(caught.exception.code, 'termination_contradicted')
+        self.assertEqual(self.scheduler_state('attempt-1'), 'Blocked')
+        self.assertEqual(self.ledger_state(ref), 'Blocked')
+        self.assertEqual(self.store.authorization()['startsUsed'], 1)
+
+    def test_never_started_cancel_refuses_running_facts_before_mutation(self):
+        ref = self.paired('attempt-1', state='Starting')
+        facts = self.reconcile_facts('attempt-1')
+        facts['terminal']['agentRunning'] = True
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.cancel(self.root, 'attempt-1', termination='never_started',
+                       proof='audit-log', reason='stop', facts=facts, at=self.at)
+        self.assertEqual(caught.exception.code, 'termination_contradicted')
+        self.assertEqual(self.scheduler_state('attempt-1'), 'Starting')
+        self.assertEqual(self.ledger_state(ref), 'Starting')
+
+    def test_never_started_cancel_refuses_verified_identity_facts(self):
+        ref = self.paired('attempt-1', state='Starting')
+        facts = self.reconcile_facts('attempt-1')
+        facts['delivery']['identity'] = {'status': 'verified', 'poolId': 'pool'}
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.cancel(self.root, 'attempt-1', termination='never_started',
+                       proof='audit-log', reason='stop', facts=facts, at=self.at)
+        self.assertEqual(caught.exception.code, 'termination_contradicted')
+        self.assertEqual(self.scheduler_state('attempt-1'), 'Starting')
+        self.assertEqual(self.ledger_state(ref), 'Starting')
+
+    def test_exited_cancel_refuses_completed_development_before_mutation(self):
+        ref = self.paired('attempt-1', state='Starting')
+        facts = self.reconcile_facts('attempt-1', process_state='exited')
+        facts['delivery']['identity'] = {'status': 'verified', 'poolId': 'pool'}
+        facts['development']['completed'] = True
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.cancel(self.root, 'attempt-1', termination='exited',
+                       proof='audit-log', reason='stop', facts=facts, at=self.at)
+        self.assertEqual(caught.exception.code, 'cancel_state_not_allowed')
+        self.assertEqual(self.scheduler_state('attempt-1'), 'Starting')
+        self.assertEqual(self.ledger_state(ref), 'Starting')
+
+
+class DecisionTests(OpsCase):
+    def test_decide_resumes_only_the_original_stage(self):
+        ref = self.paired()
+        ops.request_decision(self.root, 'attempt-1', question='which approach?',
+                             options=['a', 'b'], valid_until=NOW + HOUR, at=self.at)
+        self.assertEqual(self.scheduler_state('attempt-1'), 'NeedsDecision')
+        self.assertEqual(self.ledger_state(ref), 'NeedsDecision')
+        pending = self.attempt(ref)['transitions'][-1]
+        self.assertEqual(pending['detail']['question'], 'which approach?')
+        self.assertTrue(pending['detail']['conditions']['authId'])
+
+        ops.decide(self.root, 'attempt-1', choice='a', decided_by='operator', at=self.at)
+        self.assertEqual(self.scheduler_state('attempt-1'), 'Running')
+        self.assertEqual(self.ledger_state(ref), 'Running')
+        self.assertEqual(len(self.store.attempts()), 1)
+        self.assertEqual(len(lifecycle.read_attempts(self.root, ref['taskKey'])), 1)
+
+        # Repeating the decision is an idempotent completion, not a new stage.
+        ops.decide(self.root, 'attempt-1', choice='a', decided_by='operator', at=self.at)
+        self.assertEqual(self.ledger_state(ref), 'Running')
+        self.assertEqual(len(lifecycle.read_attempts(self.root, ref['taskKey'])), 1)
+
+    def test_expired_decision_falls_back_to_blocked(self):
+        ref = self.paired()
+        ops.request_decision(self.root, 'attempt-1', question='q?',
+                             valid_until=NOW + 1000, at=self.at)
+        ops.decide(self.root, 'attempt-1', choice='a', decided_by='operator',
+                   at=NOW + 2000)
+        self.assertEqual(self.scheduler_state('attempt-1'), 'Blocked')
+        self.assertEqual(self.ledger_state(ref), 'Blocked')
+        last = self.attempt(ref)['transitions'][-1]
+        self.assertEqual(last['reason'], 'decision_expired')
+
+    def test_changed_conditions_fall_back_to_blocked(self):
+        ref = self.paired()
+        ops.request_decision(self.root, 'attempt-1', question='q?', at=self.at)
+        self.at += 13 * HOUR
+        self.store.authorize(repo='id:repo-test', runtime_id='runtime-test',
+                             deadline_at=self.at + HOUR,
+                             provider_identity=self.identity)
+        ops.decide(self.root, 'attempt-1', choice='a', decided_by='operator',
+                   at=self.at)
+        self.assertEqual(self.scheduler_state('attempt-1'), 'Blocked')
+        self.assertEqual(self.ledger_state(ref), 'Blocked')
+        last = self.attempt(ref)['transitions'][-1]
+        self.assertEqual(last['reason'], 'decision_conditions_changed')
+
+    def test_condition_absent_at_request_then_appearing_blocks(self):
+        other = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, other)
+        request = params('attempt-1', 123)
+        ref = lifecycle.attempt_ref(request)
+        lifecycle.reserve(other, ref, lifecycle.task_record(request), {
+            'origin': 'auto_refill', 'runtimeId': 'runtime-test',
+            'recommendation': {'candidateId': 'pi:default', 'agent': 'pi',
+                               'profile': 'default', 'modelId': 'model',
+                               'poolId': 'pool'},
+            'quotaOpening': quota_snapshot(window()), 'retryAuthorized': False})
+        lifecycle.starting(other, ref)
+        lifecycle.record_delivery(other, ref, {
+            'verdict': 'development_started',
+            'evidence': {'reason': 'turn-observed'}})
+        lifecycle.record_identity(other, ref, {
+            'ok': True, 'result': {'status': 'verified', 'poolId': 'pool'}})
+        ops.request_decision(other, 'attempt-1', question='q?', at=self.at)
+        recorded = lifecycle.read_attempts(other, ref['taskKey'])[0]
+        self.assertIsNone(
+            recorded['transitions'][-1]['detail']['conditions']['authId'])
+        scheduler.open_store(other, clock=lambda: self.at).authorize(
+            repo='id:repo-test', runtime_id='runtime-test',
+            deadline_at=NOW + 12 * HOUR, provider_identity=self.identity)
+        ops.decide(other, 'attempt-1', choice='a', decided_by='operator', at=self.at)
+        recorded = lifecycle.read_attempts(other, ref['taskKey'])[0]
+        self.assertEqual(recorded['state'], 'Blocked')
+        self.assertEqual(recorded['transitions'][-1]['reason'],
+                         'decision_conditions_changed')
+
+    def test_decide_without_pending_decision_refused(self):
+        self.paired()
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.decide(self.root, 'attempt-1', choice='a', decided_by='operator',
+                       at=self.at)
+        self.assertEqual(caught.exception.code, 'decision_state_invalid')
+
+
+class ReviewTests(OpsCase):
+    def test_review_settles_once_and_rejects_conflicts(self):
+        ref = self.review_ready()
+        result = ops.record_review(self.root, 'attempt-1', verdict='accepted',
+                                   reviewer='reviewer', reviewed_head='c' * 40,
+                                   at=self.at)
+        self.assertTrue(result['ok'])
+        self.assertEqual(self.scheduler_state('attempt-1'), 'Accepted')
+        self.assertEqual(self.ledger_state(ref), 'Accepted')
+        row = self.store.attempt('attempt-1')
+        self.assertEqual((row['slot'], row['reservation']), ('released', 'settled'))
+        self.assertEqual(row['claim'], 'held')
+
+        again = ops.record_review(self.root, 'attempt-1', verdict='accepted',
+                                  reviewer='reviewer', reviewed_head='c' * 40,
+                                  at=self.at)
+        self.assertTrue(again['ok'])
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.record_review(self.root, 'attempt-1', verdict='rejected',
+                              reviewer='reviewer', reviewed_head='c' * 40, at=self.at)
+        self.assertEqual(caught.exception.code, 'review_conflict')
+        accepted = [t for t in self.attempt(ref)['transitions']
+                    if t['to'] == 'Accepted']
+        self.assertEqual(len(accepted), 1)
+        self.assertEqual(len(self.store.attempts()), 1)
+
+    def test_review_rejected_releases_slot(self):
+        ref = self.review_ready()
+        ops.record_review(self.root, 'attempt-1', verdict='rejected',
+                          reviewer='reviewer', reviewed_head='c' * 40, at=self.at)
+        self.assertEqual(self.scheduler_state('attempt-1'), 'Rejected')
+        self.assertEqual(self.ledger_state(ref), 'Rejected')
+        row = self.store.attempt('attempt-1')
+        self.assertEqual((row['claim'], row['slot'], row['reservation']),
+                         ('released', 'released', 'released'))
+
+
+class PauseResumeTests(OpsCase):
+    def test_resume_requires_fresh_matching_facts(self):
+        self.store.pause(scope='global', code='user_pause',
+                         reason='operator request', at=self.at)
+        facts = ops.collect_facts(self.root, at=self.at)
+        stale = dict(facts, authorization={'repo': 'id:other', 'runtimeId': 'x'})
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.resume(self.root, scope='global', actor='op', reason='checked',
+                       recovery_basis='fresh read', facts=stale, at=self.at)
+        self.assertEqual(caught.exception.code, 'resume_facts_mismatch')
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.resume(self.root, scope='global', actor='op', reason='checked',
+                       recovery_basis='fresh read', facts=facts,
+                       at=self.at + ops.FACTS_MAX_AGE_MS + 1)
+        self.assertEqual(caught.exception.code, 'facts_stale')
+        result = ops.resume(self.root, scope='global', actor='op',
+                            reason='checked', recovery_basis='fresh read',
+                            facts=facts, at=self.at)
+        self.assertTrue(result['resumed'])
+        self.assertEqual(self.store.active_stops(), [])
+
+    def test_pause_dedupes_and_persists_across_restart(self):
+        first = ops.pause(self.root, scope='pool', target='pool',
+                          reason='operator request', at=self.at)
+        second = ops.pause(self.root, scope='pool', target='pool',
+                           reason='operator request', at=self.at)
+        self.assertFalse(first['duplicate'])
+        self.assertTrue(second['duplicate'])
+        reopened = scheduler.open_store(self.root, clock=lambda: self.at)
+        self.assertEqual(len(reopened.active_stops()), 1)
+
+
+class StatusReportTests(OpsCase):
+    def test_status_merges_both_stores_and_reports_mismatch(self):
+        ref = self.paired()
+        status = ops.collect_status(self.root)
+        entry = next(row for row in status['tasks']
+                     if row['taskKey'] == ref['taskKey'])
+        self.assertEqual(entry['state'], 'Running')
+        self.assertFalse(entry['stateMismatch'])
+        # A ledger-only attempt surfaces without a state mismatch.
+        self.ledger_attempt('attempt-9', number=125)
+        merged = ops.collect_status(self.root)['tasks']
+        self.assertTrue(any(row['ledgerState'] is not None
+                            and row['schedulerState'] is None for row in merged))
+        self.assertFalse(any(row.get('stateMismatch') for row in merged))
+
+    def test_report_lists_sections_and_pr_only_when_linked(self):
+        self.review_ready()
+        report = ops.morning_report(self.root, at=self.at)
+        self.assertIn('## 待审（1）', report)
+        self.assertIn('验证 `passed`', report)
+        self.assertIn('验证证据 `ledger/tasks/', report)
+        self.assertIn('变更证据 `ledger/tasks/', report)
+        self.assertIn('已开工 1/', report)
+        self.assertNotIn('[PR #', report)
+
+        linked = snapshot(at=NOW, pullRequests=[{
+            'number': 7, 'title': 'Fix', 'state': 'open',
+            'url': 'https://github.com/example/project/pull/7',
+            'linkedIssues': [123]}])
+        report = ops.morning_report(self.root, snapshot=linked, at=self.at)
+        self.assertIn('[PR #7](https://github.com/example/project/pull/7)', report)
+
+    def test_decision_wait_reminders_never_extend_authorization(self):
+        ref = self.paired()
+        ops.request_decision(self.root, 'attempt-1', question='q?', at=self.at)
+        early = ops.morning_report(self.root, at=NOW + 13 * HOUR)
+        self.assertIn('≥12小时', early)
+        self.assertNotIn('≥24小时', early)
+        late = ops.morning_report(self.root, at=NOW + 25 * HOUR)
+        self.assertIn('≥24小时', late)
+
+        # A reopened store (process restart) keeps waiting and the deadline.
+        reopened = scheduler.open_store(self.root, clock=lambda: NOW + 37 * HOUR)
+        self.assertEqual(reopened.attempt('attempt-1')['state'], 'NeedsDecision')
+        later = ops.morning_report(self.root, at=NOW + 37 * HOUR)
+        self.assertIn('≥24小时', later)
+        authorization = reopened.status()['authorization']
+        self.assertEqual(authorization['deadlineAt'], NOW + 12 * HOUR)
+        self.assertEqual(self.ledger_state(ref), 'NeedsDecision')
+
+        ops.decide(self.root, 'attempt-1', choice='a', decided_by='operator',
+                   at=self.at)
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.decide(self.root, 'attempt-1', choice='b', decided_by='operator',
+                       at=self.at)
+        self.assertEqual(caught.exception.code, 'decision_conflict')
+
+    def test_report_handles_scheduler_only_ready_for_review(self):
+        self.scheduler_reserve()
+        self.store.start('attempt-1')
+        self.store.settle('attempt-1', 'Running', evidence={
+            'delivery': lifecycle.DELIVERY_STARTED,
+            'identity': {'status': 'verified', 'poolId': 'pool'}})
+        self.store.settle('attempt-1', 'Validating', evidence={
+            'changeSha': 'c' * 40, 'developmentCompleted': True})
+        self.store.settle('attempt-1', 'ReadyForReview', evidence={
+            'verificationPassed': True, 'changeSha': 'c' * 40,
+            'verificationSha': 'c' * 40})
+        status = ops.collect_status(self.root)
+        entry = status['tasks'][0]
+        self.assertIsNone(entry['ledgerState'])
+        self.assertEqual(entry['schedulerState'], 'ReadyForReview')
+        report = ops.morning_report(self.root, at=self.at)
+        self.assertIn('#123', report)
+        self.assertIn('账本记录缺失', report)
+
+    def test_report_without_scheduler_store_is_ledger_only(self):
+        other = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, other)
+        request = params('attempt-1', 123)
+        ref = lifecycle.attempt_ref(request)
+        lifecycle.reserve(other, ref, lifecycle.task_record(request), {
+            'origin': 'auto_refill', 'runtimeId': 'runtime-test',
+            'recommendation': {'poolId': 'pool'},
+            'quotaOpening': quota_snapshot(window()),
+            'retryAuthorized': False})
+        lifecycle.starting(other, ref)
+        status = ops.collect_status(other)
+        self.assertFalse(status['scheduler']['present'])
+        entry = status['tasks'][0]
+        self.assertEqual(entry['state'], entry['ledgerState'])
+        self.assertIsNone(entry['schedulerState'])
+        report = ops.morning_report(other, at=self.at)
+        self.assertIn('# Auto Evolve · 晨报', report)
+        self.assertIn('授权：无活动授权', report)
+
+
+class CliTests(OpsCase):
+    def run_cli(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = auto_evolve_cli.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_cli_status_takeover_report_and_error(self):
+        ref = self.paired()
+        code, out, _ = self.run_cli(['status', '--state-dir', str(self.root)])
+        self.assertEqual(code, 0)
+        status = json.loads(out)
+        self.assertTrue(status['scheduler']['present'])
+        self.assertTrue(any(row['taskKey'] == ref['taskKey']
+                            for row in status['tasks']))
+
+        code, out, err = self.run_cli([
+            'takeover', '--state-dir', str(self.root),
+            '--attempt-id', 'attempt-1', '--process', 'exited',
+            '--reason', 'operator', '--at', str(self.at)])
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out)['ok'])
+        self.assertEqual(self.ledger_state(ref), 'ManualTakeover')
+
+        code, out, _ = self.run_cli(['report', '--state-dir', str(self.root),
+                                     '--at', str(self.at)])
+        self.assertEqual(code, 0)
+        self.assertIn('# Auto Evolve · 晨报', out)
+        self.assertIn('## 人工接管（1）', out)
+
+        code, _, err = self.run_cli([
+            'decide', '--state-dir', str(self.root), '--attempt-id', 'attempt-1',
+            '--choice', 'a', '--decided-by', 'operator', '--at', str(self.at)])
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(err)['ok'], False)
+
+
+if __name__ == '__main__':
+    unittest.main()

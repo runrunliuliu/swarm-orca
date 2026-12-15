@@ -1,0 +1,1121 @@
+"""Human operations bridging the per-task ledger and the scheduler store (AE-10).
+
+Every mutating operation touches two stores that share no transaction: the
+per-task file ledger (:mod:`auto_evolve_lifecycle` / :mod:`auto_evolve_evidence`)
+and the scheduler's SQLite store (:mod:`auto_evolve_scheduler`). The ordering
+rule is:
+
+* evidence-gated writes (review, decisions) go **ledger first, scheduler
+  mirror second** — the ledger holds the gate (head match, verification), and
+  the scheduler settlement evidence is derived from the ledger record;
+* occupancy-gated writes (takeover, cancel) go **scheduler first, ledger
+  mirror second** — the scheduler holds the stricter proof (termination,
+  ``ever_started``, refund).
+
+Both sides are idempotent, so a mid-operation failure leaves a reported
+partial state that a repeated command completes: never a second release, a
+second claim, a second review transition or a second attempt. A state
+divergence between the two stores is reported as ``state_mismatch`` in
+``collect_status``/``morning_report``; it is never silently resolved.
+
+This module sends no RPC, creates no worktree and never merges or closes an
+issue. ``swarm/`` stays standard-library only.
+"""
+
+import json
+from pathlib import Path
+
+import auto_evolve_evidence as evidence
+import auto_evolve_lifecycle as lifecycle
+import auto_evolve_plan as planner
+import auto_evolve_scheduler as scheduler
+
+SCHEMA_VERSION = 1
+
+# A facts document older than this cannot re-check a resume or a decision.
+FACTS_MAX_AGE_MS = 5 * 60 * 1000
+CLOCK_SKEW_MS = 60 * 1000
+
+# development-plan.md §3.2 / AE-10: decision waits are timed from the
+# NeedsDecision transition and reminders never extend the authorization.
+DECISION_REMINDER_MS = 12 * 60 * 60 * 1000
+DECISION_ESCALATION_MS = 24 * 60 * 60 * 1000
+
+NEVER_STARTED_LEDGER_STATES = frozenset(
+    {'Reserved', 'Starting', 'Unconfirmed', 'Reconciling', 'Blocked'})
+DECISION_REASONS = {'decision_resolved': 'Running',
+                    'decision_expired': 'Blocked',
+                    'decision_conditions_changed': 'Blocked'}
+HUMAN_ATTENTION_STATES = frozenset(
+    {'ReadyForReview', 'NeedsDecision', 'Blocked'})
+
+REPORT_SECTIONS = (
+    ('review', '待审'),
+    ('decision', '待决策'),
+    ('blocked', '阻塞与对账'),
+    ('takeover', '人工接管'),
+    ('failed', '失败与终态'),
+    ('accepted', '已接受'),
+    ('running', '进行中'),
+)
+
+_STATE_SECTION = {
+    'ReadyForReview': 'review',
+    'NeedsDecision': 'decision',
+    'Blocked': 'blocked', 'Unconfirmed': 'blocked', 'Reconciling': 'blocked',
+    'Starting': 'blocked',
+    'ManualTakeover': 'takeover',
+    'Failed': 'failed', 'Rejected': 'failed', 'Cancelled': 'failed',
+    'Accepted': 'accepted',
+    'Running': 'running', 'Validating': 'running', 'Reserved': 'running',
+    'Eligible': 'running', 'Candidate': 'running',
+}
+
+
+class OpsError(ValueError):
+    """A refused operator action; ``code`` is the stable refusal name."""
+
+    def __init__(self, code, detail=None):
+        self.code = code
+        self.detail = detail
+        super().__init__(code if detail is None else '%s: %s' % (code, detail))
+
+
+def require(condition, code, detail=None):
+    if not condition:
+        raise OpsError(code, detail)
+
+
+def _text(value, code):
+    require(isinstance(value, str) and bool(value.strip()), code, value)
+    return value
+
+
+def _resolve_at(value):
+    return lifecycle.now_ms() if value is None else int(value)
+
+
+def state_root(value):
+    root = Path(value)
+    lifecycle.require(root.is_absolute(), 'absolute_state_dir_required')
+    return root.resolve()
+
+
+def _store(root, *, required=False, at=None):
+    """Open the scheduler store only when its database already exists.
+
+    Read paths must not fabricate an empty scheduler database beside a
+    ledger-only state directory; mutating paths that need stops pass
+    ``required=True`` and fail with ``scheduler_store_missing``.
+    """
+    database = root / scheduler.STORE_RELATIVE
+    if not database.is_file():
+        if required:
+            raise OpsError('scheduler_store_missing', str(database))
+        return None
+    moment = _resolve_at(at)
+    return scheduler.open_store(root, clock=lambda: moment)
+
+
+def _ledger_keys(root):
+    tasks_root = root / 'ledger' / 'tasks'
+    if not tasks_root.is_dir():
+        return []
+    return [path.name for path in sorted(tasks_root.iterdir())
+            if path.is_dir() and lifecycle.TASK_KEY.fullmatch(path.name)]
+
+
+def _ledger_reports(root):
+    return {key: lifecycle.status(root, key) for key in _ledger_keys(root)}
+
+
+def _ledger_attempt(root, attempt_id, task_key=None):
+    """(task_key, folded attempt) for one attempt id, or (None, None).
+
+    Ledger corruption propagates: a damaged event chain fails closed rather
+    than letting an operator act on a partial view.
+    """
+    keys = [task_key] if task_key is not None else _ledger_keys(root)
+    for key in keys:
+        try:
+            attempts = lifecycle.read_attempts(root, key)
+        except lifecycle.LifecycleError as error:
+            if error.code == 'task_not_found':
+                continue
+            raise
+        for record in attempts:
+            if record['attemptId'] == attempt_id:
+                return key, record
+    return None, None
+
+
+def _resolve(root, store, attempt_id, task_key=None):
+    attempt_id = _text(attempt_id, 'attempt_id_required')
+    row = store.attempt(attempt_id) if store is not None else None
+    if task_key is not None and row is not None \
+            and row['taskKey'] != task_key:
+        raise OpsError('task_key_mismatch',
+                       {'scheduler': row['taskKey'], 'given': task_key})
+    ledger_key, ledger_attempt = _ledger_attempt(root, attempt_id, task_key)
+    if row is not None and ledger_key is not None and row['taskKey'] != ledger_key:
+        raise OpsError('task_key_mismatch',
+                       {'scheduler': row['taskKey'], 'ledger': ledger_key})
+    key = task_key or (row['taskKey'] if row is not None else ledger_key)
+    require(row is not None or ledger_attempt is not None,
+            'attempt_not_found', attempt_id)
+    return {'store': store, 'scheduler': row, 'taskKey': key,
+            'ledgerKey': ledger_key, 'ledger': ledger_attempt}
+
+
+def _ref(task_key, attempt_id):
+    return {'taskKey': task_key, 'attemptId': attempt_id}
+
+
+def _outcome(attempt_id, ctx, *, ledger=None, scheduler_result=None, **extra):
+    return {'ok': True, 'attemptId': attempt_id, 'taskKey': ctx['taskKey'],
+            'ledger': ledger, 'scheduler': scheduler_result, **extra}
+
+
+# ------------------------------------------------------------------ takeover
+
+
+def takeover(state_dir, attempt_id, *, process, reason, detail=None,
+             task_key=None, at=None):
+    """Hand the attempt to a human on both stores.
+
+    The scheduler settles ``ManualTakeover`` first (releasing the slot and
+    reservation, keeping the claim ``manual`` and pausing the pool when the
+    original process is not proven exited); the ledger then records the same
+    terminal state and its ``manual-hold.json``. Repeating the command is a
+    duplicate on both sides and never releases twice.
+    """
+    require(process in ('running', 'exited', 'unknown'), 'takeover_process_invalid',
+            process)
+    reason = _text(reason, 'takeover_reason_required')
+    at = _resolve_at(at)
+    root = state_root(state_dir)
+    store = _store(root, at=at)
+    ctx = _resolve(root, store, attempt_id, task_key)
+
+    row = ctx['scheduler']
+    if row is not None:
+        require(row['state'] == 'ManualTakeover'
+                or 'ManualTakeover' in lifecycle.EDGES.get(row['state'], ()),
+                'transition_not_allowed', '%s->ManualTakeover' % row['state'])
+    lattempt = ctx['ledger']
+    if lattempt is not None and lattempt['state'] != 'ManualTakeover':
+        require('ManualTakeover' in lifecycle.EDGES.get(lattempt['state'], ()),
+                'transition_not_allowed',
+                '%s->ManualTakeover' % lattempt['state'])
+
+    scheduler_result = None
+    if row is not None:
+        scheduler_result = store.takeover(
+            attempt_id, reason=reason, process=process,
+            evidence={'detail': detail} if detail else None, at=at)
+    ledger_result = None
+    if lattempt is not None:
+        if lattempt['state'] == 'ManualTakeover':
+            ledger_result = {'state': 'ManualTakeover', 'duplicate': True}
+        else:
+            ledger_result = lifecycle.transition(
+                root, _ref(ctx['taskKey'], attempt_id), 'ManualTakeover',
+                reason=reason, detail=detail, at=at)
+    return _outcome(attempt_id, ctx, ledger=ledger_result,
+                    scheduler_result=scheduler_result, process=process)
+
+
+# ------------------------------------------------------------------- cancel
+
+
+def _path_to_cancelled(state):
+    """Ordered ledger targets ending at Cancelled, or a refusal.
+
+    ``Unconfirmed``/``Reconciling`` are the reconciliation hops the design
+    graph requires before a cancellation is proven; greedy preference for
+    ``Reconciling`` then ``Unconfirmed`` matches every reachable state.
+    """
+    if state == 'Cancelled':
+        return []
+    if state in lifecycle.TERMINAL_STATES:
+        raise OpsError('cancel_state_not_allowed', state)
+    path, current, seen = [], state, {state}
+    while current != 'Cancelled':
+        edges = lifecycle.EDGES.get(current, ())
+        following = 'Cancelled' if 'Cancelled' in edges else next(
+            (target for target in ('Reconciling', 'Unconfirmed')
+             if target in edges), None)
+        if following is None:
+            raise OpsError('cancel_state_not_allowed', '%s->Cancelled' % state)
+        path.append(following)
+        current = following
+        if current in seen:
+            raise OpsError('cancel_state_not_allowed', state)
+        seen.add(current)
+    return path
+
+
+def _cancel_preflight(ctx, termination, allow_auto_retry):
+    """Prove both stores can reach Cancelled before either is mutated.
+
+    An attempt already ``Cancelled`` on a side is an idempotent duplicate
+    only when the recorded termination and retry permission match the
+    request; a different request is a ``cancel_conflict``, never a silent
+    second settlement.
+    """
+    row, lattempt = ctx['scheduler'], ctx['ledger']
+    if termination == 'never_started':
+        require(row is None or (not row.get('everStarted')
+                                and row.get('identityStatus') != 'verified'
+                                and not row.get('worktree')),
+                'termination_contradicted', 'scheduler')
+        require(lattempt is None or not lifecycle.attempt_proven_started(lattempt),
+                'termination_contradicted', 'ledger')
+    sched_action = None
+    if row is not None:
+        state = row['state']
+        if state == 'Cancelled':
+            require(row.get('termination') == termination
+                    and bool(row.get('allowAutoRetry')) == allow_auto_retry,
+                    'cancel_conflict',
+                    {'termination': row.get('termination'),
+                     'allowAutoRetry': row.get('allowAutoRetry')})
+        elif state == 'Reserved':
+            require(termination == 'never_started', 'termination_contradicted',
+                    termination)
+            sched_action = 'abort'
+        elif termination == 'never_started':
+            require(state in scheduler.RECONCILE_STATES,
+                    'cancel_state_not_allowed', state)
+            sched_action = 'reconcile'
+        elif state in ('Starting', 'Unconfirmed'):
+            sched_action = 'reconcile'
+        elif 'Cancelled' in lifecycle.EDGES.get(state, ()):
+            sched_action = 'settle'
+        else:
+            raise OpsError('cancel_state_not_allowed', '%s->Cancelled' % state)
+    ledger_path = None
+    if lattempt is not None:
+        state = lattempt['state']
+        if state == 'Cancelled':
+            last = _last_transition(lattempt, 'Cancelled') or {}
+            recorded = last.get('termination')
+            recorded_retry = (lattempt.get('occupancy') or {}).get('allowAutoRetry')
+            require((recorded is None or recorded == termination)
+                    and (recorded_retry is None
+                         or bool(recorded_retry) == allow_auto_retry),
+                    'cancel_conflict',
+                    {'termination': recorded, 'allowAutoRetry': recorded_retry})
+            ledger_path = []
+        else:
+            if termination == 'never_started':
+                require(state in NEVER_STARTED_LEDGER_STATES,
+                        'cancel_state_not_allowed', state)
+            if state == 'Reserved':
+                require(termination == 'never_started',
+                        'termination_contradicted', termination)
+            ledger_path = _path_to_cancelled(state)
+    return sched_action, ledger_path
+
+
+def _reconcile_facts(row, facts, termination):
+    require(isinstance(facts, dict), 'reconcile_facts_required')
+    for key in ('workspace', 'terminal', 'delivery', 'process', 'development'):
+        require(isinstance(facts.get(key), dict), 'reconcile_facts_required', key)
+    process = facts['process']
+    observed = process.get('state')
+    require(observed in ('exited', 'never_started'),
+            'reconcile_facts_required', observed)
+    require(observed == termination, 'termination_contradicted',
+            {'requested': termination, 'observed': observed})
+    require(isinstance(process.get('proof'), str) and process['proof'].strip(),
+            'termination_proof_required')
+    if facts['terminal'].get('agentRunning') is True:
+        raise OpsError('termination_contradicted', 'agentRunning')
+    if facts['development'].get('completed') is True:
+        if termination == 'never_started':
+            raise OpsError('termination_contradicted', 'completed')
+        raise OpsError('cancel_state_not_allowed', 'development_completed')
+    if termination == 'never_started':
+        if facts['delivery'].get('verdict') == lifecycle.DELIVERY_STARTED:
+            raise OpsError('termination_contradicted', 'delivery')
+        identity = facts['delivery'].get('identity') or facts.get('identity') or {}
+        if isinstance(identity, dict) and identity.get('status') == 'verified':
+            raise OpsError('termination_contradicted', 'identity')
+        if facts['workspace'].get('agentStarted') is True:
+            raise OpsError('termination_contradicted', 'agentStarted')
+    merged = dict(facts)
+    expected = {'attemptId': row['attemptId'],
+                'runtimeId': (row.get('request') or {}).get('runtimeId')}
+    for key, value in expected.items():
+        if key in merged:
+            require(merged[key] == value, 'reconcile_identity_mismatch', key)
+        merged[key] = value
+    return merged
+
+
+def _cancel_scheduler(store, row, *, termination, proof, reason, detail,
+                      allow_auto_retry, facts, at):
+    state = row['state']
+    if state == 'Reserved':
+        return store.abort_reservation(row['attemptId'], reason=reason, proof=proof,
+                                       allow_auto_retry=allow_auto_retry, at=at)
+    if termination == 'never_started' or state in ('Starting', 'Unconfirmed'):
+        return store.reconcile(row['attemptId'],
+                               _reconcile_facts(row, facts, termination),
+                               allow_auto_retry=allow_auto_retry, at=at)
+    return store.settle(row['attemptId'], 'Cancelled', reason=reason, detail=detail,
+                        evidence={'proof': proof}, termination=termination,
+                        allow_auto_retry=allow_auto_retry, at=at)
+
+
+def _cancel_ledger(root, ref, state, *, termination, proof, reason, detail,
+                   allow_auto_retry, at):
+    result = None
+    for target in _path_to_cancelled(state):
+        if target == 'Cancelled':
+            result = lifecycle.transition(
+                root, ref, 'Cancelled', reason=reason, detail=detail,
+                evidence={'proof': proof}, termination=termination,
+                allow_auto_retry=allow_auto_retry, at=at)
+        elif target == 'Unconfirmed':
+            result = lifecycle.transition(
+                root, ref, 'Unconfirmed', reason='launch_outcome_unknown', at=at)
+        else:
+            result = lifecycle.transition(
+                root, ref, 'Reconciling', reason='reconcile_started', at=at)
+    return result or {'state': 'Cancelled', 'duplicate': True}
+
+
+def cancel(state_dir, attempt_id, *, termination, proof, reason,
+           allow_auto_retry=False, facts=None, task_key=None, at=None):
+    """Cancel one attempt only with proven termination or never-started.
+
+    ``exited`` needs ``--proof``; ``never_started`` additionally needs
+    ``--facts`` (the reconcile document naming the original runtime/attempt
+    and ``process.state``/``proof``). The scheduler refunds a verified
+    never-started start; ``allow_auto_retry`` stays ``False`` unless the
+    operator passes it explicitly, and a later start still passes full
+    admission. Releasing the claim never triggers a retry by itself.
+    """
+    require(termination in ('exited', 'never_started'),
+            'termination_unproven', termination)
+    proof = _text(proof, 'termination_proof_required')
+    reason = _text(reason, 'cancel_reason_required')
+    require(type(allow_auto_retry) is bool, 'retry_authorization_invalid')
+    at = _resolve_at(at)
+    root = state_root(state_dir)
+    store = _store(root, at=at)
+    ctx = _resolve(root, store, attempt_id, task_key)
+    sched_action, ledger_path = _cancel_preflight(ctx, termination,
+                                                allow_auto_retry)
+    if sched_action == 'reconcile':
+        require(isinstance(facts, dict), 'reconcile_facts_required')
+        facts = _reconcile_facts(ctx['scheduler'], facts, termination)
+
+    scheduler_result = None
+    if ctx['scheduler'] is not None and sched_action is not None:
+        scheduler_result = _cancel_scheduler(
+            store, ctx['scheduler'], termination=termination, proof=proof,
+            reason=reason, detail=None, allow_auto_retry=allow_auto_retry,
+            facts=facts, at=at)
+    elif ctx['scheduler'] is not None:
+        scheduler_result = {'attemptId': attempt_id, 'state': 'Cancelled',
+                            'duplicate': True}
+    if scheduler_result is not None:
+        require(scheduler_result.get('state') == 'Cancelled',
+                'cancel_not_confirmed', scheduler_result.get('state'))
+    cancelled = scheduler_result is None \
+        or scheduler_result.get('state') == 'Cancelled'
+
+    ledger_result = None
+    if cancelled and ctx['ledger'] is not None:
+        if ctx['ledger']['state'] == 'Cancelled':
+            ledger_result = {'state': 'Cancelled', 'duplicate': True}
+        else:
+            ledger_result = _cancel_ledger(
+                root, _ref(ctx['taskKey'], attempt_id), ctx['ledger']['state'],
+                termination=termination, proof=proof, reason=reason, detail=None,
+                allow_auto_retry=allow_auto_retry, at=at)
+    return _outcome(attempt_id, ctx, ledger=ledger_result,
+                    scheduler_result=scheduler_result, cancelled=cancelled,
+                    termination=termination, allowAutoRetry=allow_auto_retry)
+
+
+# ------------------------------------------------------------------ review
+
+
+def _latest_verification_entry(attempt, head_sha):
+    latest = None
+    evidence_block = (attempt or {}).get('evidence') or {}
+    for entry in evidence_block.get('verification') or []:
+        if (entry.get('summary') or {}).get('headSha') == head_sha:
+            latest = entry
+    return latest
+
+
+def _latest_verification_summary(attempt, head_sha):
+    entry = _latest_verification_entry(attempt, head_sha)
+    return (entry or {}).get('summary')
+
+
+def _review_evidence(attempt, verdict, reviewed_head):
+    change = attempt['evidence']['change']
+    change_sha = (change or {}).get('summary', {}).get('headSha')
+    latest = _latest_verification_summary(attempt, change_sha) \
+        if change_sha else None
+    return {'verdict': verdict, 'reviewedHeadSha': reviewed_head,
+            'changeSha': change_sha,
+            'verificationPassed': bool(latest and latest.get('passed'))}
+
+
+def record_review(state_dir, attempt_id, *, verdict, reviewer, reviewed_head,
+                  notes=None, task_key=None, at=None):
+    """Register an Accepted/Rejected review on both stores, once.
+
+    The ledger gate (current head, latest verification still passed) runs
+    first; the scheduler settlement evidence is derived from the ledger
+    record, never from caller-supplied claims. A second call is refused by
+    the ledger state — or, after a partial first call, completes only the
+    scheduler side for the identical verdict and head.
+    """
+    require(verdict in evidence.VERDICTS, 'review_verdict_required', verdict)
+    reviewer = _text(reviewer, 'review_reviewer_required')
+    reviewed_head = _text(reviewed_head, 'review_head_required')
+    at = _resolve_at(at)
+    root = state_root(state_dir)
+    store = _store(root, at=at)
+    ctx = _resolve(root, store, attempt_id, task_key)
+    require(ctx['ledger'] is not None, 'ledger_attempt_required', attempt_id)
+    target = 'Accepted' if verdict == 'accepted' else 'Rejected'
+    row = ctx['scheduler']
+    lattempt = ctx['ledger']
+    if lattempt['state'] in ('Accepted', 'Rejected'):
+        review = lattempt['evidence']['review'] or {}
+        summary = review.get('summary') or {}
+        require(summary.get('verdict') == verdict
+                and summary.get('reviewedHeadSha') == reviewed_head,
+                'review_conflict', lattempt['state'])
+        ledger_result = {'state': lattempt['state'], 'duplicate': True}
+    else:
+        if row is not None:
+            require(row['state'] == target
+                    or target in lifecycle.EDGES.get(row['state'], ()),
+                    'transition_not_allowed', '%s->%s' % (row['state'], target))
+        ledger_result = evidence.record_review(
+            root, _ref(ctx['taskKey'], attempt_id),
+            {'verdict': verdict, 'reviewer': reviewer,
+             'reviewedHeadSha': reviewed_head, 'at': at, 'notes': notes}, at=at)
+        _, lattempt = _ledger_attempt(root, attempt_id, ctx['taskKey'])
+
+    scheduler_result = None
+    if row is not None:
+        if row['state'] == target:
+            scheduler_result = {'attemptId': attempt_id, 'state': target,
+                                'duplicate': True}
+        else:
+            scheduler_result = store.settle(
+                attempt_id, target, reason='review_' + verdict,
+                evidence=_review_evidence(lattempt, verdict, reviewed_head), at=at)
+    return _outcome(attempt_id, ctx, ledger=ledger_result,
+                    scheduler_result=scheduler_result, verdict=verdict)
+
+
+# --------------------------------------------------------------- decisions
+
+
+def _decision_conditions(root, ctx):
+    """Ledger-recorded facts a later ``decide`` re-checks for drift."""
+    attempt = ctx['ledger'] or {}
+    change = attempt.get('evidence', {}).get('change') or {}
+    worktree = attempt.get('worktree') or {}
+    baseline = attempt.get('baseline') or {}
+    auth = ctx['store'].authorization() if ctx['store'] is not None else None
+    return {'changeHeadSha': (change.get('summary') or {}).get('headSha'),
+            'worktreeHead': worktree.get('head'),
+            'baselineSha': baseline.get('sha'),
+            'authId': auth['authId'] if auth else None}
+
+
+def _last_transition(attempt, to=None):
+    found = None
+    for event in attempt.get('transitions') or []:
+        if to is None or event.get('to') == to:
+            found = event
+    return found
+
+
+def _decision_expired(detail, at):
+    valid_until = (detail or {}).get('validUntil')
+    return _number(valid_until) and at >= valid_until
+
+
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _conditions_changed(root, ctx, conditions, at):
+    """True when a captured condition no longer matches the ledger/store."""
+    if not conditions:
+        return False
+    current = _decision_conditions(root, ctx)
+    for key in ('changeHeadSha', 'worktreeHead', 'baselineSha', 'authId'):
+        if current.get(key) != conditions.get(key):
+            return True
+    return False
+
+
+def request_decision(state_dir, attempt_id, *, question, options=None,
+                     valid_until=None, task_key=None, at=None):
+    """Move Running -> NeedsDecision and record the pending question.
+
+    The transition detail captures the question, options, a validity bound
+    and the ledger-recorded conditions (change head, worktree head, baseline,
+    authorization id) that ``decide`` re-checks. Entering the state is what
+    starts the cross-session wait shown by the morning report.
+    """
+    question = _text(question, 'decision_question_required')
+    if options is not None:
+        require(isinstance(options, list)
+                and all(isinstance(item, str) and item.strip() for item in options),
+                'decision_options_invalid')
+    if valid_until is not None:
+        require(type(valid_until) is int and valid_until > 0,
+                'decision_valid_until_invalid')
+    at = _resolve_at(at)
+    root = state_root(state_dir)
+    store = _store(root, at=at)
+    ctx = _resolve(root, store, attempt_id, task_key)
+    require(ctx['ledger'] is not None, 'ledger_attempt_required', attempt_id)
+
+    row = ctx['scheduler']
+    lattempt = ctx['ledger']
+    state = lattempt['state']
+    detail = {'question': question, 'options': options or [],
+              'conditions': _decision_conditions(root, ctx),
+              'validUntil': valid_until, 'requestedAt': at}
+    if state == 'NeedsDecision':
+        prior = (_last_transition(lattempt, 'NeedsDecision') or {}).get('detail') or {}
+        require(prior.get('question') == question, 'decision_pending',
+                prior.get('question'))
+        ledger_result = {'state': state, 'duplicate': True}
+    else:
+        require(state == 'Running', 'decision_state_invalid', state)
+        if row is not None:
+            require(row['state'] == 'NeedsDecision'
+                    or 'NeedsDecision' in lifecycle.EDGES.get(row['state'], ()),
+                    'transition_not_allowed',
+                    '%s->NeedsDecision' % row['state'])
+        ledger_result = lifecycle.transition(
+            root, _ref(ctx['taskKey'], attempt_id), 'NeedsDecision',
+            reason='decision_requested', detail=detail, at=at)
+
+    scheduler_result = None
+    if row is not None:
+        if row['state'] == 'Running':
+            scheduler_result = store.settle(
+                attempt_id, 'NeedsDecision', reason='decision_requested',
+                detail=detail, at=at)
+        else:
+            scheduler_result = {'state': row['state'], 'duplicate': True}
+    return _outcome(attempt_id, ctx, ledger=ledger_result,
+                    scheduler_result=scheduler_result)
+
+
+def _load_facts(value):
+    if isinstance(value, dict):
+        document = value
+    else:
+        document = json.loads(Path(value).read_text())
+    require(isinstance(document, dict), 'facts_object_required')
+    return document
+
+
+def _check_facts(document, at):
+    require(document.get('schemaVersion') == SCHEMA_VERSION,
+            'facts_schema_unsupported', document.get('schemaVersion'))
+    collected = document.get('collectedAt')
+    require(type(collected) is int, 'facts_collected_at_required')
+    age = at - collected
+    require(-CLOCK_SKEW_MS <= age <= FACTS_MAX_AGE_MS, 'facts_stale', age)
+    return lifecycle.digest(lifecycle.canonical(document))
+
+
+def _facts_recheck(authorization, document, at):
+    digest_value = _check_facts(document, at)
+    doc_auth = document.get('authorization')
+    if authorization is None:
+        matched = doc_auth is None
+    else:
+        matched = isinstance(doc_auth, dict) \
+            and doc_auth.get('repo') == authorization['repo'] \
+            and doc_auth.get('runtimeId') == authorization['runtimeId']
+    require(matched, 'resume_facts_mismatch')
+    return {'ok': True, 'collectedAt': document['collectedAt'],
+            'factsDigest': digest_value}
+
+
+def decide(state_dir, attempt_id, *, choice, decided_by, facts=None,
+           task_key=None, at=None):
+    """Resolve a pending decision: resume Running or fall back to Blocked.
+
+    The decision only ever returns the attempt to ``Running`` (the stage it
+    paused from) — it never creates a second attempt. An expired validity or
+    a changed recorded condition (head, baseline, authorization) resolves to
+    ``Blocked`` instead, where reconciliation or takeover takes over.
+    """
+    choice = _text(choice, 'decision_choice_required')
+    decided_by = _text(decided_by, 'decision_decided_by_required')
+    at = _resolve_at(at)
+    root = state_root(state_dir)
+    store = _store(root, at=at)
+    ctx = _resolve(root, store, attempt_id, task_key)
+    require(ctx['ledger'] is not None, 'ledger_attempt_required', attempt_id)
+    facts_digest = _check_facts(_load_facts(facts), at) if facts is not None else None
+
+    lattempt = ctx['ledger']
+    state = lattempt['state']
+    row = ctx['scheduler']
+    resolution = None
+    if state == 'NeedsDecision':
+        request = _last_transition(lattempt, 'NeedsDecision') or {}
+        request_detail = request.get('detail') or {}
+        expired = _decision_expired(request_detail, at)
+        changed = _conditions_changed(root, ctx, request_detail.get('conditions'), at)
+        if expired:
+            target, reason = 'Blocked', 'decision_expired'
+        elif changed:
+            target, reason = 'Blocked', 'decision_conditions_changed'
+        else:
+            target, reason = 'Running', 'decision_resolved'
+        decision = {'choice': choice, 'decidedBy': decided_by,
+                    'question': request_detail.get('question'),
+                    'checks': {'expired': expired, 'conditionsChanged': changed},
+                    'factsDigest': facts_digest, 'at': at}
+        if row is not None:
+            require(row['state'] == target
+                    or target in lifecycle.EDGES.get(row['state'], ()),
+                    'transition_not_allowed', '%s->%s' % (row['state'], target))
+        ledger_result = lifecycle.transition(
+            root, _ref(ctx['taskKey'], attempt_id), target, reason=reason,
+            detail=decision, at=at)
+        resolution = (target, reason, decision)
+    else:
+        last = (lattempt.get('transitions') or [None])[-1]
+        if last is not None and last.get('reason') in DECISION_REASONS:
+            prior = last.get('detail') or {}
+            require(prior.get('choice') == choice, 'decision_conflict',
+                    {'recorded': prior.get('choice'), 'given': choice})
+            resolution = (DECISION_REASONS[last['reason']], last['reason'], prior)
+            ledger_result = {'state': state, 'duplicate': True,
+                             'resolution': resolution[0]}
+        else:
+            raise OpsError('decision_state_invalid', state)
+
+    scheduler_result = None
+    if row is not None and resolution is not None:
+        target, reason, detail = resolution
+        if row['state'] == target:
+            scheduler_result = {'attemptId': attempt_id, 'state': target,
+                                'duplicate': True}
+        else:
+            scheduler_result = store.settle(
+                attempt_id, target, reason=reason, detail=detail, at=at)
+    return _outcome(attempt_id, ctx, ledger=ledger_result,
+                    scheduler_result=scheduler_result, choice=choice)
+
+
+# ------------------------------------------------------------ pause / resume
+
+
+def pause(state_dir, *, scope, target='', code='user_pause', reason,
+          evidence=None, recovery_basis=None, at=None):
+    """Persist a scheduler stop; the first trigger wins, repeats dedupe."""
+    at = _resolve_at(at)
+    root = state_root(state_dir)
+    store = _store(root, required=True, at=at)
+    return store.pause(scope=scope, target=target or '', code=code, reason=reason,
+                       evidence=evidence, recovery_basis=recovery_basis, at=at)
+
+
+def resume(state_dir, *, scope, target='', actor, reason, recovery_basis,
+           facts, at=None):
+    """Clear one stop only after a fresh facts re-read.
+
+    ``facts`` must be a document produced by :func:`collect_facts` moments
+    ago; the recheck verifies freshness and that the authorization's repo and
+    runtime still match. Clearing a stop never extends the authorization —
+    the next ``tick`` re-runs every admission check regardless.
+    """
+    at = _resolve_at(at)
+    root = state_root(state_dir)
+    store = _store(root, required=True, at=at)
+    document = _load_facts(facts)
+    authorization = store.authorization()
+
+    def recheck():
+        return _facts_recheck(authorization, document, at)
+
+    return store.resume(scope=scope, target=target or '', actor=actor,
+                        reason=reason, recovery_basis=recovery_basis,
+                        recheck=recheck, at=at)
+
+
+# --------------------------------------------------------- read-only views
+
+
+def collect_facts(state_dir, *, at=None):
+    """A fresh read-only snapshot for resume rechecks and operator review."""
+    at = _resolve_at(at)
+    root = state_root(state_dir)
+    store = _store(root, at=at)
+    scheduler_status = store.status() if store is not None else None
+    return {'schemaVersion': SCHEMA_VERSION, 'collectedAt': at,
+            'stateDir': str(root),
+            'authorization': (scheduler_status or {}).get('authorization'),
+            'scheduler': {'present': store is not None,
+                          'status': scheduler_status},
+            'ledger': {'present': bool(_ledger_keys(root)),
+                       'tasks': _ledger_reports(root)}}
+
+
+def collect_status(state_dir):
+    """Merge scheduler attempts and ledger tasks into one honest view.
+
+    ``state`` prefers the scheduler row (the scheduling authority); when both
+    stores know the attempt and disagree, ``stateMismatch`` is set and the
+    divergence is listed in ``diagnostics`` instead of being papered over.
+    """
+    root = state_root(state_dir)
+    store = _store(root)
+    scheduler_status = store.status() if store is not None else None
+    reports = _ledger_reports(root)
+
+    by_task = {}
+    for row in (scheduler_status or {}).get('attempts') or []:
+        by_task.setdefault(row['taskKey'], []).append(row)
+
+    keys = sorted(set(by_task) | set(reports))
+    entries, diagnostics = [], []
+    for key in keys:
+        rows = by_task.get(key, [])
+        srow = rows[-1] if rows else None
+        report = reports.get(key) or {}
+        lattempts = report.get('attempts') or []
+        lattempt = lattempts[-1] if lattempts else None
+        task = report.get('task') or {}
+        scheduler_state = srow['state'] if srow else None
+        ledger_state = lattempt['state'] if lattempt else None
+        mismatch = scheduler_state is not None and ledger_state is not None \
+            and scheduler_state != ledger_state
+        if mismatch:
+            diagnostics.append({'code': 'state_mismatch', 'taskKey': key,
+                                'scheduler': scheduler_state,
+                                'ledger': ledger_state})
+        for item in report.get('diagnostics') or []:
+            diagnostics.append({'taskKey': key, **item})
+        entries.append({
+            'taskKey': key,
+            'issue': (srow or {}).get('issue', task.get('issue')),
+            'repo': (srow or {}).get('repo', task.get('repo')),
+            'title': task.get('title'),
+            'issueUrl': task.get('issueUrl'),
+            'state': scheduler_state if srow is not None else ledger_state,
+            'schedulerState': scheduler_state,
+            'ledgerState': ledger_state,
+            'stateMismatch': mismatch,
+            'scheduler': srow,
+            'ledger': lattempt,
+            'occupancy': ({'issueClaim': srow['claim'],
+                           'executionSlot': srow['slot'],
+                           'reservation': srow['reservation']}
+                          if srow is not None else (lattempt or {}).get('occupancy')),
+            'attemptCount': {'scheduler': len(rows), 'ledger': len(lattempts)},
+        })
+    return {'schemaVersion': SCHEMA_VERSION, 'stateDir': str(root),
+            'scheduler': {'present': store is not None,
+                          'status': scheduler_status},
+            'ledger': {'present': bool(reports), 'tasks': reports},
+            'tasks': entries, 'diagnostics': diagnostics}
+
+
+# ------------------------------------------------------------- morning report
+
+
+def _pull_request_index(document):
+    """issue number -> linked pull requests, from a plan snapshot document."""
+    if not isinstance(document, dict):
+        return {}
+    snapshot = document.get('snapshot') \
+        if isinstance(document.get('snapshot'), dict) else document
+    index = {}
+    for pr in snapshot.get('pullRequests') or []:
+        if not isinstance(pr, dict):
+            continue
+        linked = pr.get('linkedIssues')
+        if linked is None:
+            linked = sorted({int(match.group(1)) for match in
+                             planner.PR_REFERENCE.finditer(pr.get('body') or '')})
+        for number in linked:
+            if type(number) is int and number > 0:
+                index.setdefault(number, []).append({
+                    'number': pr.get('number'), 'title': pr.get('title'),
+                    'url': pr.get('url'), 'state': pr.get('state')})
+    return index
+
+
+def _iso(ms):
+    if not _number(ms):
+        return '未知'
+    import datetime
+    return datetime.datetime.fromtimestamp(
+        ms / 1000, tz=datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+
+
+def _duration(ms):
+    if not _number(ms) or ms < 0:
+        return '未知'
+    minutes = int(ms // 60000)
+    days, minutes = divmod(minutes, 24 * 60)
+    hours, minutes = divmod(minutes, 60)
+    if days:
+        return '%d天%d小时' % (days, hours)
+    if hours:
+        return '%d小时%d分' % (hours, minutes)
+    return '%d分' % max(minutes, 1)
+
+
+def _worktree_text(attempt):
+    worktree = (attempt or {}).get('worktree') or {}
+    path = worktree.get('path')
+    if not path:
+        return None
+    branch = worktree.get('branch')
+    return '`%s`%s' % (path, '（%s）' % branch if branch else '')
+
+
+def _pr_text(prs, issue):
+    links = []
+    for pr in (prs or {}).get(issue) or []:
+        number, url = pr.get('number'), pr.get('url')
+        if not (type(number) is int and isinstance(url, str) and url):
+            continue
+        state = pr.get('state')
+        suffix = '（%s）' % state if state and state != 'open' else ''
+        links.append('[PR #%d](%s)%s' % (number, url, suffix))
+    return ' · '.join(links) if links else ''
+
+
+def _issue_text(entry):
+    issue, title, url = entry.get('issue'), entry.get('title'), entry.get('issueUrl')
+    label = '#%s %s' % (issue, title) if title else '#%s' % issue
+    if isinstance(url, str) and url:
+        return '[%s](%s)' % (label, url)
+    return label
+
+
+def _attempt_id(entry):
+    scheduler_row = entry.get('scheduler') or {}
+    ledger = entry.get('ledger') or {}
+    attempt_id = scheduler_row.get('attemptId') or ledger.get('attemptId')
+    return '`%s`' % attempt_id[:8] if attempt_id else 'attempt 未知'
+
+
+def _evidence_dir(entry):
+    ledger = entry.get('ledger') or {}
+    task_key = entry.get('taskKey')
+    attempt_id = ledger.get('attemptId')
+    change = (ledger.get('evidence') or {}).get('change')
+    if not (task_key and attempt_id and change):
+        return None
+    return 'ledger/tasks/%s/%s' % (task_key, change.get('path', ''))
+
+
+def _entry_lines(entry, prs, at):
+    """One markdown bullet for the entry's current state, or None."""
+    state = entry.get('state')
+    section = _STATE_SECTION.get(state)
+    if section is None:
+        return None
+    ledger = entry.get('ledger') or {}
+    scheduler_row = entry.get('scheduler') or {}
+    head = [_issue_text(entry), _attempt_id(entry)]
+    worktree = _worktree_text(ledger) or _worktree_text(scheduler_row)
+    if worktree:
+        head.append('工作区 %s' % worktree)
+    pr = _pr_text(prs, entry.get('issue'))
+
+    if section == 'review':
+        if not ledger:
+            return '- %s — 账本记录缺失' % ' · '.join(head)
+        change = (ledger.get('evidence') or {}).get('change') or {}
+        head_sha = (change.get('summary') or {}).get('headSha')
+        verification = _latest_verification_summary(ledger, head_sha)
+        verification_entry = _latest_verification_entry(ledger, head_sha)
+        evidence_dir = _evidence_dir(entry)
+        parts = []
+        if verification:
+            parts.append('验证 `%s` @ `%s`（%s）' % (
+                'passed' if verification.get('passed') else 'failed',
+                str(verification.get('headSha') or '')[:12],
+                verification.get('command') or '命令未知'))
+        if verification_entry and verification_entry.get('path'):
+            parts.append('验证证据 `ledger/tasks/%s/%s`' % (
+                entry.get('taskKey'), verification_entry['path']))
+        if evidence_dir:
+            parts.append('变更证据 `%s`' % evidence_dir)
+        if pr:
+            parts.append(pr)
+        return '- %s — %s' % (' · '.join(head), ' · '.join(parts))
+
+    if section == 'decision':
+        request = _last_transition(ledger, 'NeedsDecision') or {}
+        detail = request.get('detail') or {}
+        entered = request.get('at')
+        waited = at - entered if _number(entered) else None
+        parts = ['等待 %s' % _duration(waited)]
+        question = detail.get('question')
+        parts.append('问题：%s' % question if question else '问题未记录')
+        if waited is not None and waited >= DECISION_ESCALATION_MS:
+            parts.append('**已等待 ≥24小时：自动推进持续暂停，可接管或安全取消**')
+        elif waited is not None and waited >= DECISION_REMINDER_MS:
+            parts.append('**已等待 ≥12小时**')
+        valid_until = detail.get('validUntil')
+        if _number(valid_until):
+            parts.append('有效期 %s%s' % (
+                _iso(valid_until),
+                '（已过，将转 Blocked）' if at >= valid_until else ''))
+        if pr:
+            parts.append(pr)
+        return '- %s — %s' % (' · '.join(head), ' · '.join(parts))
+
+    if section == 'blocked':
+        failure = ledger.get('failure') or {}
+        reason = failure.get('code') or scheduler_row.get('lastReason') \
+            or scheduler_row.get('launchReason')
+        detail = failure.get('detail')
+        parts = [str(reason) if reason else '原因未知']
+        if detail:
+            parts.append(str(detail))
+        if pr:
+            parts.append(pr)
+        return '- %s — %s' % (' · '.join(head), ' · '.join(parts))
+
+    if section == 'takeover':
+        transition = _last_transition(ledger, 'ManualTakeover') or {}
+        reason = transition.get('reason')
+        parts = ['人工持有']
+        if reason:
+            parts.append(str(reason))
+        if pr:
+            parts.append(pr)
+        return '- %s — %s' % (' · '.join(head), ' · '.join(parts))
+
+    if section == 'failed':
+        failure = ledger.get('failure') or {}
+        parts = []
+        if failure.get('code'):
+            parts.append('%s：%s' % (failure['state'], failure['code']))
+        elif scheduler_row.get('lastReason'):
+            parts.append(str(scheduler_row['lastReason']))
+        if (ledger.get('occupancy') or {}).get('allowAutoRetry') is False \
+                or scheduler_row.get('allowAutoRetry') is False:
+            parts.append('allowAutoRetry=false')
+        if failure.get('detail'):
+            parts.append(str(failure['detail']))
+        if pr:
+            parts.append(pr)
+        return '- %s — %s' % (' · '.join(head), ' · '.join(parts) or '无记录原因')
+
+    if section == 'accepted':
+        merge = (ledger.get('evidence') or {}).get('merge') or {}
+        merged = (merge.get('summary') or {}).get('merged')
+        parts = ['审查已接受']
+        if merged is True:
+            parts.append('已合并 `%s`' % str((merge.get('summary') or {}).get('commit'))[:12])
+        elif merged is False:
+            parts.append('未合并')
+        if pr:
+            parts.append(pr)
+        return '- %s — %s' % (' · '.join(head), ' · '.join(parts))
+
+    # running
+    parts = [str(state)]
+    pool = scheduler_row.get('poolId') or (ledger.get('recommendation') or {}).get('poolId')
+    if pool:
+        parts.append('池 `%s`' % pool)
+    started = (ledger.get('timeline') or {}).get('startedAt')
+    if _number(started):
+        parts.append('已运行 %s' % _duration(at - started))
+    if pr:
+        parts.append(pr)
+    return '- %s — %s' % (' · '.join(head), ' · '.join(parts))
+
+
+def morning_report(state_dir, *, snapshot=None, at=None):
+    """Render the Markdown morning report; pure read, no writes.
+
+    Sections follow development-plan.md AE-10: starts used, pause reasons,
+    pending review, pending decisions with cross-session wait and 12h/24h
+    reminders, blocked/unconfirmed work, failures and takeovers — each with
+    its workspace and verification evidence, and a PR link only when the
+    supplied plan snapshot actually links one.
+    """
+    at = _resolve_at(at)
+    status = collect_status(state_dir)
+    prs = _pull_request_index(snapshot)
+    grouped = {name: [] for name, _ in REPORT_SECTIONS}
+    for entry in status['tasks']:
+        section = _STATE_SECTION.get(entry.get('state'))
+        if section is None:
+            continue
+        line = _entry_lines(entry, prs, at)
+        if line is not None:
+            grouped[section].append(line)
+
+    scheduler_status = ((status.get('scheduler') or {}).get('status')) or {}
+    authorization = scheduler_status.get('authorization')
+    attention = sum(1 for entry in status['tasks']
+                    if entry.get('state') in HUMAN_ATTENTION_STATES)
+
+    lines = ['# Auto Evolve · 晨报', '']
+    lines.append('- 生成：%s（state-dir `%s`）' % (_iso(at), status['stateDir']))
+    if authorization:
+        deadline = authorization.get('deadlineAt')
+        deadline_text = _iso(deadline)
+        if _number(deadline):
+            deadline_text += '（剩余 %s）' % _duration(deadline - at) \
+                if at < deadline else '（已过期）'
+        lines.append('- 授权：`%s` @ `%s` · 已开工 %s/%s · 截止 %s' % (
+            authorization.get('repo'), authorization.get('runtimeId'),
+            authorization.get('startsUsed'), authorization.get('maxStarts'),
+            deadline_text))
+    else:
+        lines.append('- 授权：无活动授权')
+    stops = scheduler_status.get('stops') or []
+    if stops:
+        lines.append('- 暂停：%d 项' % len(stops))
+        for stop in stops:
+            scope = '%s/%s' % (stop.get('scope'), stop.get('target') or '—') \
+                if stop.get('target') else stop.get('scope')
+            lines.append('  - `%s` %s：%s（触发于 %s，已 %s）' % (
+                scope, stop.get('code'), stop.get('reason'),
+                _iso(stop.get('triggeredAt')),
+                _duration(at - stop['triggeredAt'])
+                if _number(stop.get('triggeredAt')) else '未知'))
+    else:
+        lines.append('- 暂停：无')
+    lines.append('- 人工积压：%d/%d（待审 + 待决策 + 阻塞，按任务去重；通知不计入）'
+                 % (attention, scheduler.HUMAN_BACKLOG_LIMIT))
+    mismatched = [d for d in status['diagnostics']
+                  if d.get('code') == 'state_mismatch']
+    if mismatched:
+        lines.append('- 警告：%d 个任务两侧状态不一致，已在 `status` 中列出' % len(mismatched))
+    lines.append('')
+
+    for name, title in REPORT_SECTIONS:
+        rows = grouped[name]
+        lines.append('## %s（%d）' % (title, len(rows)))
+        lines.extend(rows or ['- 无'])
+        lines.append('')
+    return '\n'.join(lines).rstrip() + '\n'

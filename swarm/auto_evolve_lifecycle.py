@@ -35,7 +35,9 @@ ENTRY_STATES = frozenset({'Candidate', 'Eligible'})
 EDGES = {
     'Candidate': ('Eligible',),
     'Eligible': ('Reserved',),
-    'Reserved': ('Starting',),
+    # Reserved -> Cancelled records a proven never-started reservation (AE-10);
+    # the termination/proof guard below still applies.
+    'Reserved': ('Starting', 'Cancelled'),
     'Starting': ('Running', 'Unconfirmed'),
     'Running': ('Unconfirmed', 'NeedsDecision', 'Validating', 'Failed',
                 'ManualTakeover', 'Cancelled'),
@@ -62,6 +64,11 @@ KNOWN_IDENTITY_STATUS = frozenset({'verified', 'mismatch', 'unverified', 'unknow
 TASK_KEY = re.compile(r'[0-9a-f]{64}')
 SHA = re.compile(r'[0-9a-f]{40}')
 DELIVERY_STARTED = 'development_started'
+# States that can only be reached after a confirmed launch; their presence in
+# an attempt's history proves the attempt actually started.
+PROVEN_STARTED_STATES = frozenset({
+    'Running', 'Validating', 'ReadyForReview', 'NeedsDecision', 'Accepted', 'Rejected',
+})
 
 
 class LifecycleError(ValueError):
@@ -417,6 +424,38 @@ def reserve(root, ref, task, attempt, *, at=None):
                 'state': _attempt_state(events, ref['attemptId'])}
 
 
+def _event_proves_start(event):
+    kind = event.get('kind')
+    if kind == 'transition':
+        return event.get('to') in PROVEN_STARTED_STATES
+    if kind == 'delivery':
+        return event.get('verdict') == DELIVERY_STARTED
+    if kind == 'worktree':
+        return bool(event.get('worktree'))
+    if kind == 'identity':
+        identity = event.get('identity') or {}
+        return isinstance(identity, dict) and identity.get('status') == 'verified'
+    return False
+
+
+def _events_proven_started(events, attempt_id):
+    return any(event.get('attemptId') == attempt_id and _event_proves_start(event)
+               for event in events)
+
+
+def attempt_proven_started(record):
+    """True when a folded attempt's history proves the launch actually started."""
+    if any((row or {}).get('to') in PROVEN_STARTED_STATES
+           for row in record.get('transitions') or []):
+        return True
+    if (record.get('delivery') or {}).get('verdict') == DELIVERY_STARTED:
+        return True
+    if record.get('worktree'):
+        return True
+    identity = record.get('identity') or {}
+    return isinstance(identity, dict) and identity.get('status') == 'verified'
+
+
 def _guard(state, to, evidence, termination, reason):
     evidence = evidence or {}
     if to == 'Running' and state == 'Starting':
@@ -446,6 +485,9 @@ def _guard(state, to, evidence, termination, reason):
         require(termination in ('exited', 'never_started'), 'termination_unproven', termination)
         require(isinstance(evidence.get('proof'), str) and evidence['proof'].strip(),
                 'termination_proof_required')
+        if state == 'Reserved':
+            # A reservation that never reached Starting cannot have exited.
+            require(termination == 'never_started', 'termination_contradicted', termination)
     if to in {'Unconfirmed', 'Blocked', 'Failed', 'Cancelled', 'Rejected'}:
         require(isinstance(reason, str) and reason.strip(), 'reason_required', to)
 
@@ -461,6 +503,9 @@ def _transition_locked(task_dir, events, ref, to, *, reason=None, detail=None,
         raise LifecycleError('duplicate_transition_conflict', '%s->%s' % (state, to))
     require(to in EDGES.get(state, ()), 'transition_not_allowed', '%s->%s' % (state, to))
     _guard(state, to, evidence, termination, reason)
+    if (to == 'Cancelled' and termination == 'never_started'
+            and _events_proven_started(events, ref['attemptId'])):
+        raise LifecycleError('started_cannot_be_never_started', ref['attemptId'])
     occupancy = occupancy_for(to, allow_auto_retry)
     event = _append_event(task_dir, 'transition', {
         'attemptId': ref['attemptId'], 'at': _at(at), 'from': state, 'to': to,
@@ -789,7 +834,8 @@ def _fold(task_dir, events, attempt_id):
             record['state'] = event.get('to')
             record['occupancy'] = event.get('occupancy')
             record['transitions'].append({key: event.get(key) for key in
-                                          ('from', 'to', 'reason', 'detail', 'at')})
+                                          ('from', 'to', 'reason', 'detail', 'at',
+                                           'termination')})
             state = event.get('to')
             if state == 'Starting':
                 record['timeline']['startedAt'] = event.get('at')

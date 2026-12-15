@@ -104,6 +104,6 @@ class LifecycleCase(unittest.TestCase):
         if lifecycle.attempt_state(self.root, ref) != 'Unconfirmed':
             self.unconfirmed(ref)
         lifecycle.transition(self.root, ref, 'Reconciling', reason='reconcile_started')
-        lifecycle.transition(self.root, ref, 'Cancelled', reason='never_started',
-                             termination='never_started', evidence={'proof': 'no terminal'},
+        lifecycle.transition(self.root, ref, 'Cancelled', reason='exited',
+                             termination='exited', evidence={'proof': 'exit receipt'},
                              allow_auto_retry=allow_auto_retry)

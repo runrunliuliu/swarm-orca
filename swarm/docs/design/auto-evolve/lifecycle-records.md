@@ -45,7 +45,7 @@
 | --- | --- |
 | Candidate | Eligible |
 | Eligible | Reserved |
-| Reserved | Starting |
+| Reserved | Starting, Cancelled |
 | Starting | Running, Unconfirmed |
 | Running | Unconfirmed, NeedsDecision, Validating, Failed, ManualTakeover, Cancelled |
 | Unconfirmed | Reconciling, ManualTakeover |
@@ -57,7 +57,9 @@
 | ManualTakeover / Cancelled / Failed / Accepted / Rejected | 终态，无出边 |
 
 `Unconfirmed` 没有直达 `Cancelled` 的边：先经 `Reconciling`（或新证据回到 `Reconciling`）核实
-终止或从未启动。未列出的边一律拒绝；终态再转换拒绝。`Cancelled` 必须带
+终止或从未启动。`Reserved → Cancelled` 只接受 `termination: never_started` 与证明
+（AE-10 安全取消尚未发出的预留）；`exited` 在该状态被 `termination_contradicted` 拒绝。
+未列出的边一律拒绝；终态再转换拒绝。`Cancelled` 必须带
 `termination: exited|never_started` 与证据引用。原生 `ok:false` 或 transport 失败先记
 `Starting → Unconfirmed`（`workspace_create_failed` / `launch_outcome_unknown`），保留 claim。
 
@@ -157,3 +159,48 @@ python3 -B "$CODE_ROOT/auto_evolve_record.py" record-review --state-dir "$STATE_
 
 该接口供受控环境调用。它复用逐任务账本的状态与占用规则，适配器负责传入原任务的证据和结算结果。
 SQLite 与第 1 节的文件账本没有跨库事务。当前未接入真实创建 RPC、定时触发器或无人值守试点。
+
+## 9. 人工操作桥接与晨报（AE-10）
+
+`auto_evolve_ops.py` 是账本（第 1 节文件账本 + 证据）与调度器（第 8 节 SQLite）之间的
+人工操作桥；`auto_evolve_cli.py` 是其命令行入口。两库之间没有跨库事务，约定为：
+
+- **证据门禁写（review、decision）账本先行、调度器镜像**：审查 head 匹配与
+  verification 门禁以账本为准，调度器 settle 的证据由账本记录派生，不接受调用方另给。
+- **占用门禁写（takeover、cancel）调度器先行、账本镜像**：终止证明、
+  `ever_started` 与开工退款以调度器为准。
+- 两侧各自幂等：重复接管、重复审查、重复取消返回 duplicate，绝不二次释放；
+  任一侧失败留下可重跑的部分状态，重跑同一命令补齐另一侧。
+- 两侧状态不一致不静默：`status`/`report` 以 `state_mismatch` 诊断列出，
+  不替操作者挑边。
+- 调度器库不存在时只读路径照常工作（`scheduler.present=false`）；
+  pause/resume 强制要求库存在（`scheduler_store_missing`），否则 stop 无处持久化。
+
+操作语义：
+
+- `takeover --process running|exited|unknown`：转 `ManualTakeover`，释放槽位与预留、
+  认领转 `manual`；`process != exited` 且非重复时暂停该 attempt 的池。
+- `cancel --termination exited|never_started --proof ...`：`exited` 需证明；
+  `never_started` 还需 `--facts` 对账文档（原 runtimeId/attemptId 与
+  `process.state`/`proof`），调度器侧走 `reconcile` 退款，账本侧按状态图
+  经 `Unconfirmed`/`Reconciling` 落到 `Cancelled`。`--allow-auto-retry`
+  显式为真才记录允许重试；之后重新开工仍须过 reserve + tick 全部准入。
+  账本侧仅 `Reserved/Starting/Unconfirmed/Reconciling/Blocked` 接受
+  `never_started`；已证实跑过的状态拒绝。
+- `request-decision` / `decide`：`Running → NeedsDecision` 记录问题、选项、
+  `validUntil` 与账本侧条件（change head、worktree head、baseline、authId）。
+  `decide` 重读账本：仍待决且未过期、条件未变 → 回 `Running`（只恢复原阶段，
+  不新建 attempt）；过期 → `Blocked(decision_expired)`，条件变化 →
+  `Blocked(decision_conditions_changed)`。
+- `resume`：必须携带 `facts` 命令刚采集的文档，recheck 校验 `collectedAt`
+  新鲜度（≤5 分钟）与授权 repo/runtimeId 一致；恢复只清 stop，
+  下一轮 tick 仍走全部准入，授权时限不因此延长。
+- `review --verdict accepted|rejected`：账本门禁（head 匹配、最新 verification
+  仍 passed）先行，调度器镜像 Accepted/Rejected；重复同判定为 duplicate，
+  异判定 `review_conflict`。
+
+`report` 生成 Markdown 晨报：开工数与授权时限、逐条暂停原因、待审（工作区、
+最新 passed verification、账本内证据路径）、待决策（跨会话等待时长、
+≥12h/≥24h 提醒——提醒只展示，绝不延长 `deadlineAt`）、阻塞/对账、
+人工接管、失败与终态、进行中。`--snapshot` 传 AE-06 冻结快照时，仅当其中
+`pullRequests.linkedIssues` 关联该 Issue 才附 PR 链接；无 PR 不出链接。
