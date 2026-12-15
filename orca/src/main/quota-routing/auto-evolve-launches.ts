@@ -97,37 +97,34 @@ export class AutoEvolveLaunches {
       if (options.clientMutationId) {
         this.autoRecommendations.delete(options.clientMutationId)
       }
+      const explicit = options.autoEvolveCandidate
       const candidate = config.candidates.find(
         (entry) => entry.candidateId === decision.selectedCandidateId
       )
-      if (candidate) {
-        const explicit = options.autoEvolveCandidate
-        if (explicit) {
-          if (!matchesSelection(candidate, explicit)) {
-            return
-          }
-          decision.autoEvolveCandidate = { ...explicit }
+      // AE-15: echo even when admission holds the selection (issue #302).
+      if (explicit) {
+        decision.autoEvolveCandidate = { ...explicit }
+      }
+      const bindable = candidate && (!explicit || matchesSelection(candidate, explicit))
+      if (!bindable || !options.clientMutationId) {
+        return
+      }
+      this.autoRecommendations.set(options.clientMutationId, {
+        ...(explicit ? { explicit: { ...explicit } } : {}),
+        clientMutationId: options.clientMutationId,
+        agent: candidate.agent,
+        profile: candidate.profile,
+        modelId: candidate.modelId ?? null,
+        candidateId: candidate.candidateId,
+        poolId: candidate.poolId,
+        at: now
+      })
+      while (this.autoRecommendations.size > AUTO_RECOMMENDATION_LIMIT) {
+        const oldest = this.autoRecommendations.keys().next().value
+        if (oldest === undefined) {
+          break
         }
-        if (!options.clientMutationId) {
-          return
-        }
-        this.autoRecommendations.set(options.clientMutationId, {
-          ...(explicit ? { explicit: { ...explicit } } : {}),
-          clientMutationId: options.clientMutationId,
-          agent: candidate.agent,
-          profile: candidate.profile,
-          modelId: candidate.modelId ?? null,
-          candidateId: candidate.candidateId,
-          poolId: candidate.poolId,
-          at: now
-        })
-        while (this.autoRecommendations.size > AUTO_RECOMMENDATION_LIMIT) {
-          const oldest = this.autoRecommendations.keys().next().value
-          if (oldest === undefined) {
-            break
-          }
-          this.autoRecommendations.delete(oldest)
-        }
+        this.autoRecommendations.delete(oldest)
       }
     }
   }
