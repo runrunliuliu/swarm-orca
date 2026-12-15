@@ -15,7 +15,7 @@ class StateMachineTests(LifecycleCase):
         expected = {
             'Candidate': {'Eligible'},
             'Eligible': {'Reserved'},
-            'Reserved': {'Starting'},
+            'Reserved': {'Starting', 'Cancelled'},
             'Starting': {'Running', 'Unconfirmed'},
             'Running': {'Unconfirmed', 'NeedsDecision', 'Validating', 'Failed',
                         'ManualTakeover', 'Cancelled'},
@@ -37,7 +37,8 @@ class StateMachineTests(LifecycleCase):
     def test_unconfirmed_cannot_cancel_without_reconciliation(self):
         ref = self.reserve()
         lifecycle.starting(self.root, ref)
-        self.unconfirmed(ref)
+        lifecycle.transition(self.root, ref, 'Unconfirmed',
+                             reason='launch_outcome_unknown')
         with self.assertRaisesRegex(lifecycle.LifecycleError, 'transition_not_allowed'):
             lifecycle.transition(self.root, ref, 'Cancelled', reason='never_started',
                                  termination='never_started', evidence={'proof': 'x'})
@@ -54,6 +55,16 @@ class StateMachineTests(LifecycleCase):
                     self.assertRaises(lifecycle.LifecycleError):
                 lifecycle.transition(self.root, ref, 'Cancelled', reason='stop',
                                      termination=termination, evidence={'proof': proof})
+
+    def test_cancel_never_started_refused_after_running_history(self):
+        ref = self.running()
+        lifecycle.transition(self.root, ref, 'NeedsDecision', reason='decision_requested')
+        lifecycle.transition(self.root, ref, 'Blocked', reason='decision_expired')
+        with self.assertRaisesRegex(lifecycle.LifecycleError,
+                                    'started_cannot_be_never_started'):
+            lifecycle.transition(self.root, ref, 'Cancelled', reason='stop',
+                                 termination='never_started', evidence={'proof': 'audit'})
+        self.assertEqual(self.attempt(ref)['state'], 'Blocked')
 
     def test_terminal_state_absorbs_no_further_transition(self):
         ref = self.running()

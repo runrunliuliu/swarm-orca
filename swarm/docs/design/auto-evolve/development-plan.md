@@ -85,6 +85,7 @@ stateDiagram-v2
     Candidate --> Eligible
     Eligible --> Reserved
     Reserved --> Starting
+    Reserved --> Cancelled : 已证实从未启动
     Starting --> Running : 已证实开始开发
     Starting --> Unconfirmed : 超时或身份不明
     Running --> Unconfirmed : 失联或长期无可信进展

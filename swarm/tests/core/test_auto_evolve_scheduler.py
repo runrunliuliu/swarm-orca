@@ -168,6 +168,30 @@ class SchedulerTests(LifecycleCase):
         with self.assertRaisesRegex(scheduler.SchedulerError, 'retry_not_allowed'):
             self.pending(1)
 
+    def test_reconcile_never_started_refused_when_facts_prove_start(self):
+        attempt = self.pending(1)
+        with self.assertRaisesRegex(scheduler.SchedulerError,
+                                    'started_cannot_be_never_started'):
+            self.store().reconcile(attempt, {
+                'runtimeId': 'runtime-test', 'attemptId': attempt,
+                'workspace': {'matches': True},
+                'terminal': {'agentRunning': True},
+                'process': {'state': 'never_started', 'proof': 'audit'}})
+        self.assertEqual(self.store().attempt(attempt)['state'], 'Reconciling')
+        self.assertEqual(self.store().authorization()['startsUsed'], 1)
+
+    def test_reconcile_never_started_refused_when_identity_verified(self):
+        attempt = self.pending(1)
+        with self.assertRaisesRegex(scheduler.SchedulerError,
+                                    'started_cannot_be_never_started'):
+            self.store().reconcile(attempt, {
+                'runtimeId': 'runtime-test', 'attemptId': attempt,
+                'workspace': {'matches': True},
+                'delivery': {'identity': {'status': 'verified', 'poolId': 'pool'}},
+                'process': {'state': 'never_started', 'proof': 'audit'}})
+        self.assertEqual(self.store().attempt(attempt)['state'], 'Reconciling')
+        self.assertEqual(self.store().authorization()['startsUsed'], 1)
+
     def test_takeover_cannot_refund_an_unconfirmed_launch(self):
         attempt = self.pending(1)
         with self.assertRaises(scheduler.SchedulerError):

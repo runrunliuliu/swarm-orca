@@ -740,29 +740,37 @@ class SchedulerStore:
             return {**_attempt_row(self._attempt_locked(connection, attempt_id)),
                     'duplicate': False}
 
-    def abort_reservation(self, attempt_id, *, reason, proof, at=None):
+    def abort_reservation(self, attempt_id, *, reason, proof, allow_auto_retry=None,
+                          at=None):
         """Release a reservation whose launch was never sent.
 
-        The design graph has no Reserved -> Cancelled edge because a normal
-        reservation proceeds to Starting. When ``start`` re-checks a newly
-        persisted stop or an expired authorization, the launch call was not
-        made, so this scheduler-level abort releases claim/slot/reservation and
-        refunds the counted start. It is only valid in Reserved and records the
-        proof; it never applies to an attempt with a launch receipt.
+        ``Reserved -> Cancelled`` exists in the design graph only for a proven
+        ``never_started``; a plain ``settle`` still cannot refund the counted
+        start, so this scheduler-level abort is the path that releases
+        claim/slot/reservation *and* refunds it. When ``start`` re-checks a
+        newly persisted stop or an expired authorization, the launch call was
+        not made, so this abort applies. It is only valid in Reserved and
+        records the proof; it never applies to an attempt with a launch
+        receipt.
         """
         reason = _text(reason, 'abort_reason_required')
         proof = _text(proof, 'abort_proof_required')
+        require(allow_auto_retry is None or type(allow_auto_retry) is bool,
+                'retry_authorization_invalid')
         at = _at(at, self.clock)
         with self._transaction(write=True) as connection:
             row = self._attempt_locked(connection, attempt_id)
             require(row['state'] == 'Reserved', 'abort_state_not_allowed', row['state'])
             require(not row['ever_started'], 'abort_after_start_refused')
-            occupancy = lifecycle.occupancy_for('Cancelled')
+            occupancy = lifecycle.occupancy_for('Cancelled', allow_auto_retry)
             connection.execute(
                 '''UPDATE attempts SET state = 'Cancelled', claim = 'released',
                        slot = 'released', reservation = 'released',
-                       termination = 'never_started', last_reason = ?, updated_at = ?
-                   WHERE attempt_id = ?''', (reason, at, attempt_id))
+                       allow_auto_retry = ?, termination = 'never_started',
+                       last_reason = ?, updated_at = ?
+                   WHERE attempt_id = ?''',
+                (None if allow_auto_retry is None else int(bool(allow_auto_retry)),
+                 reason, at, attempt_id))
             refunded = False
             if row['counted'] and not row['refunded']:
                 connection.execute(
@@ -903,9 +911,16 @@ class SchedulerStore:
 
     # --------------------------------------------------------- reconciliation
 
-    def reconcile(self, attempt_id, facts, *, at=None):
-        """Fold read-only evidence tied to the original runtime and attempt."""
+    def reconcile(self, attempt_id, facts, *, allow_auto_retry=None, at=None):
+        """Fold read-only evidence tied to the original runtime and attempt.
+
+        ``allow_auto_retry`` is only forwarded to a resulting ``Cancelled``
+        transition; it records the operator's explicit retry permission and
+        never bypasses the next admission round.
+        """
         require(isinstance(facts, dict), 'reconcile_facts_invalid')
+        require(allow_auto_retry is None or type(allow_auto_retry) is bool,
+                'retry_authorization_invalid')
         workspace, terminal, delivery, process, development = (
             facts.get(key, {}) for key in
             ('workspace', 'terminal', 'delivery', 'process', 'development'))
@@ -936,9 +951,17 @@ class SchedulerStore:
             verified = self._verify_identity(connection, row, identity, at)
             delivered = delivery.get('verdict') == lifecycle.DELIVERY_STARTED
             completed = development.get('completed') is True
-            running = terminal.get('agentRunning') is True or process.get('state') == 'running'
+            termination = process.get('state')
+            proof = process.get('proof')
+            running = terminal.get('agentRunning') is True or termination == 'running'
+            identity_verified = identity.get('status') == 'verified'
             started = (row['ever_started'] or running or delivered or completed
+                       or identity_verified or bool(known)
                        or workspace.get('agentStarted') is True)
+            if termination == 'never_started' and started:
+                # A start is already proven by the store or these facts; never
+                # reclassify it as a proven never-started cancellation.
+                raise SchedulerError('started_cannot_be_never_started', attempt_id)
             if started:
                 connection.execute('UPDATE attempts SET ever_started = 1 WHERE attempt_id = ?',
                                    (attempt_id,))
@@ -951,8 +974,6 @@ class SchedulerStore:
                 actions.append({'from': state, 'to': to, 'reason': reason})
                 state = to
 
-            termination = process.get('state')
-            proof = process.get('proof')
             can_cancel = (isinstance(proof, str) and proof.strip() and not running
                           and (termination == 'exited' or
                                (termination == 'never_started' and not started)))
@@ -966,7 +987,8 @@ class SchedulerStore:
                     'changeSha': development.get('changeSha'), 'developmentCompleted': True})
             elif state == 'Reconciling' and can_cancel and not completed:
                 go('Cancelled', termination, evidence={'proof': proof},
-                   termination=termination, refund_verified=True)
+                   termination=termination, refund_verified=True,
+                   allow_auto_retry=allow_auto_retry)
             elif state == 'Reconciling' and verified and (running or delivered):
                 go('Running', 'reconcile_confirmed',
                    evidence={'source': 'original attempt', 'identity': identity})
