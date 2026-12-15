@@ -30,6 +30,8 @@ export type PoolActivityEvidenceDeps = {
    *  `presence: 'absent'` proves a pane cannot take manual input; every other
    *  answer — and a missing probe — stays on the conservative input check. */
   getPaneLiveness?: AgentHookPaneLivenessProbe
+  /** A handle can outlive PTY teardown, or still name a terminal under a different pane key. */
+  hasTerminalHandleBinding?: (handle: string) => boolean | undefined
 }
 
 function toTerminal(row: AgentStatusIpcPayload): ActiveAgentTerminal {
@@ -103,12 +105,13 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
     if (!auto && ACTIVE_STATES.has(row.state)) {
       entry.nonAutoAgentActive = true
     }
-    // Persistence strips handles, so only skip input checks when the pane is also absent.
+    // A missing input record alone never proves teardown.
     if (
       row.state === 'done' &&
       row.connectionId === null &&
-      !row.terminalHandle &&
-      deps.getPaneLiveness?.(row.paneKey).presence === 'absent'
+      !row.structuredHost &&
+      deps.getPaneLiveness?.(row.paneKey).presence === 'absent' &&
+      (!row.terminalHandle || deps.hasTerminalHandleBinding?.(row.terminalHandle) === false)
     ) {
       continue
     }

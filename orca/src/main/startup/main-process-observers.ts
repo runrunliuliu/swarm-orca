@@ -24,18 +24,9 @@ import { initPiUsagePath, installPiUsageStore } from '../pi-usage/store'
 import { initAntigravityUsagePath, installAntigravityUsageStore } from '../antigravity-usage/store'
 import { initDevinUsagePath, installDevinUsageStore } from '../devin-usage/store'
 import { initCodebuddyUsagePath, installCodebuddyUsageStore } from '../codebuddy-usage/store'
-import {
-  AgentQuotaRoutingService,
-  getInstalledAgentQuotaRoutingService,
-  installAgentQuotaRoutingService
-} from '../quota-routing/service'
-import { collectPoolActivityEvidence } from '../quota-routing/pool-activity-evidence'
+import { installAgentQuotaRoutingService } from '../quota-routing/service'
 import { readCodexDefaultLaunchIdentity } from '../quota-routing/codex-routing-profiles'
-import {
-  collectActiveAgentTerminals,
-  DevinAgentModelResolver
-} from '../quota-routing/agent-model-resolver'
-import { createPtyAgentTerminalResolver } from '../quota-routing/pty-agent-evidence'
+import { createHostQuotaRoutingService } from '../quota-routing/host-quota-routing'
 import { installRepoMaintenanceIdleGate } from '../repo-maintenance-idle-gate'
 import {
   createTaskRecordsUsageSource,
@@ -183,11 +174,12 @@ export function initializeMainProcessObservers(): void {
     getRuntime: () => state.runtime,
     getStore: () => state.store
   })
-  const agentModelResolver = new DevinAgentModelResolver()
   installAgentQuotaRoutingService(
-    new AgentQuotaRoutingService({
+    createHostQuotaRoutingService({
       userDataDir: app.getPath('userData'),
-      agentModelResolver,
+      hooks: agentHookServer,
+      getRuntime: () => state.runtime,
+      getPaneLiveness: paneLivenessProbe,
       getRateLimitState: () => state.rateLimits?.getState() ?? null,
       getProviderRuntime: (provider) => state.rateLimits?.getProviderRuntime(provider) ?? null,
       getPiUsageReader: () => piUsage,
@@ -215,34 +207,6 @@ export function initializeMainProcessObservers(): void {
         },
         getCachedDailyAggregates: () => codebuddyUsage.getCachedDailyAggregates()
       }),
-      getActiveAgentTerminals: () =>
-        collectActiveAgentTerminals(agentHookServer.getStatusSnapshot()),
-      // AE-05: per-pool manual-activity evidence for auto-evolve admission.
-      // Remote (SSH) rows have no local PTY facts, so their input is
-      // unobservable and the affected pools hold rather than guess.
-      getPoolActivityEvidence: () =>
-        collectPoolActivityEvidence({
-          getStatusRows: () => agentHookServer.getStatusSnapshot(),
-          getCandidates: () => getInstalledAgentQuotaRoutingService()?.getCandidates() ?? [],
-          modelResolver: agentModelResolver,
-          isAutoEvolveRow: (row) =>
-            getInstalledAgentQuotaRoutingService()?.autoEvolve.isAutoEvolveLaunchHandle(
-              row.terminalHandle
-            ) ?? false,
-          getLastDrivingInputAt: (row) => {
-            const runtime = state.runtime
-            const handle = row.terminalHandle
-            if (!runtime || !handle || row.connectionId) {
-              return undefined
-            }
-            const ptyId = runtime.findPtyIdForTerminalHandle(handle)
-            if (!ptyId) {
-              return undefined
-            }
-            return runtime.terminalRunFacts.readLastDrivingInputAt(ptyId)
-          },
-          getPaneLiveness: paneLivenessProbe
-        }),
       // AE-02: independent default evidence (re-read per call) and the host's
       // own status row for post-launch identity — never client claims.
       readDefaultLaunchIdentity: (agent, profile) =>
@@ -262,11 +226,7 @@ export function initializeMainProcessObservers(): void {
             ? rows[0]
             : null
         return row ? { agent: row.agentType ?? null, model: row.model ?? null } : null
-      },
-      getPtyAgentTerminal: createPtyAgentTerminalResolver(
-        (paneKey) => agentHookServer.getStatusSnapshotForPane(paneKey),
-        (ptyId) => state.runtime?.getPtyLiveAgent(ptyId) ?? null
-      )
+      }
     })
   )
   // Task records settle a worktree's usage before its row is deleted (issue

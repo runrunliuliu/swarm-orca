@@ -154,6 +154,24 @@ export class OrcaRuntimeWithResolveKnownWorkspaceFileTarget extends OrcaRuntimeW
     })
   }
 
+  /** A renderer or incarnation alias can survive a gap in the direct PTY map. */
+  hasTerminalHandleBinding(handle: string): boolean {
+    if (this.handles.has(handle) || this.findPtyIdForTerminalHandle(handle) !== null) {
+      return true
+    }
+    for (const candidate of this.handleByLeafKey.values()) {
+      if (candidate === handle) {
+        return true
+      }
+    }
+    for (const record of this.handleByPtyIncarnation.values()) {
+      if (record.handle === handle) {
+        return true
+      }
+    }
+    return false
+  }
+
   /** Reverse lookup for evidence joins (quota activity feed): which PTY a
    *  terminal handle is bound to, or null. O(terminals) per call. */
   findPtyIdForTerminalHandle(handle: string): string | null {

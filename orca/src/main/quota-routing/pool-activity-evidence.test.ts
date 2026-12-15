@@ -67,9 +67,12 @@ describe('collectPoolActivityEvidence', () => {
     { connectionId: 'ssh' },
     { state: 'waiting' },
     { terminalHandle: 'term-live' },
+    { structuredHost: 'owned' as const },
     { restoredUnconfirmed: true }
   ] as const)('keeps unobservable rows conservative with %o', (fields) => {
-    const pools = collect([historical, { ...historical, ...fields }])
+    const pools = collect([historical, { ...historical, ...fields }], {
+      hasTerminalHandleBinding: () => true
+    })
     expect(pools.get('a')?.evidenceAvailable).toBe(false)
   })
 

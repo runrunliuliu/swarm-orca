@@ -127,7 +127,7 @@ async function startOrcadRuntime(
   // Why importable here: the singleton's module tree never reaches Electron, and orcad supplies
   // its persistence and endpoint paths explicitly below.
   const { agentHookServer } = await import('../agent-hooks/server')
-  const { installPaneLivenessProbe } = await import('../agent-hooks/pane-liveness-probe-install')
+  const { installOrcadQuotaRouting } = await import('./orcad-quota-routing')
   const { isAgentStatusHooksEnabled } = await import('../agent-hooks/managed-agent-hook-controls')
   const { installHookStatusSessionTabsRepublish } =
     await import('../agent-hooks/hook-status-session-tabs-republish')
@@ -213,32 +213,10 @@ async function startOrcadRuntime(
   })
   // Why a holder: the listener binds before the runtime exists, so the probe reads it late (#182).
   let paneRuntime: InstanceType<typeof OrcaRuntimeService> | null = null
-  installPaneLivenessProbe({ getRuntime: () => paneRuntime, getStore: () => profileStore })
+  installOrcadQuotaRouting(runtimeUserDataPath, profileStore, () => paneRuntime)
   if (isAgentStatusHooksEnabled(profileStore.getSettings())) {
     await agentHookServer.start({ env: 'production', userDataPath: runtimeUserDataPath })
   }
-  const { AgentQuotaRoutingService, installAgentQuotaRoutingService } = await import(
-    '../quota-routing/service'
-  )
-  const { DevinAgentModelResolver, collectActiveAgentTerminals } = await import(
-    '../quota-routing/agent-model-resolver'
-  )
-  const { createPtyAgentTerminalResolver } = await import('../quota-routing/pty-agent-evidence')
-  const agentModelResolver = new DevinAgentModelResolver()
-  let runtimeForQuotaEvidence: {
-    getPtyLiveAgent(ptyId: string): { agent: string; connectionId: string | null } | null
-  } | null = null
-  installAgentQuotaRoutingService(
-    new AgentQuotaRoutingService({
-      userDataDir: runtimeUserDataPath,
-      agentModelResolver,
-      getActiveAgentTerminals: () => collectActiveAgentTerminals(agentHookServer.getStatusSnapshot()),
-      getPtyAgentTerminal: createPtyAgentTerminalResolver(
-        (paneKey) => agentHookServer.getStatusSnapshotForPane(paneKey),
-        (ptyId) => runtimeForQuotaEvidence?.getPtyLiveAgent(ptyId) ?? null
-      )
-    })
-  )
 
   // Why before the runtime and the PTY handlers: `setLocalPtyProvider` installs the daemon
   // adapter as THE local provider, and the registry's contract is that it lands before
@@ -309,7 +287,6 @@ async function startOrcadRuntime(
 
   recordRuntime(runtime)
   paneRuntime = runtime
-  runtimeForQuotaEvidence = runtime
   const releaseStartup = successor ? fencePlannedRestartStartup(runtime) : undefined
   if (successor) {
     runtime.setOrchestrationDb(successor.db, { deferStartupEffects: true })

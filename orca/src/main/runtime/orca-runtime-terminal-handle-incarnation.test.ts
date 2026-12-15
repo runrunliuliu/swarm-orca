@@ -81,6 +81,20 @@ describe('runtime terminal handle incarnation fencing', () => {
     expect(inspectProcess).toHaveBeenCalledWith(PTY_ID, { expectedIncarnationId: 'incarnation-1' })
   })
 
+  it('keeps a handle reported as bound while its direct map entry is gone', async () => {
+    const { runtime } = makeRuntime()
+    const handle = runtime.preAllocateHandleForPty(PTY_ID)
+    register(runtime, 'incarnation-1')
+    syncGraph(runtime)
+    expect(runtime.hasTerminalHandleBinding(handle)).toBe(true)
+    expect(runtime.hasTerminalHandleBinding('term_unknown')).toBe(false)
+
+    // Renderer reload leaves the direct handle map but retains the incarnation alias.
+    expect(runtime.markRendererReloading(1)).not.toBeNull()
+    expect(runtime.hasTerminalHandleBinding(handle)).toBe(true)
+    expect(runtime.hasTerminalHandleBinding('term_unknown')).toBe(false)
+  })
+
   it('preserves a direct handle while the PTY incarnation is unchanged', async () => {
     const { runtime } = makeRuntime()
     const handle = runtime.preAllocateHandleForPty(PTY_ID)
