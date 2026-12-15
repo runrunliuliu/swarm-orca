@@ -18149,6 +18149,123 @@
           "8681d21ae6": "image",
           "ec5953474b": "(not loaded)"
         }
+      },
+      "auto-evolve-center": {
+        "stream": {
+          "decisions": "Decisions",
+          "reviews": "Reviews",
+          "notifications": "Notifications",
+          "all": "All",
+          "rule": "Only choices that change the next action land here; quota waits and routine progress stay in Notifications.",
+          "emptyDecisions": "No pending decisions. Quiet moments stay in Notifications.",
+          "emptyReviews": "No deliveries awaiting review.",
+          "reviewNote": "Accepted means the review passed — it never merges or deploys automatically.",
+          "emptyNotifications": "No notifications."
+        },
+        "unconfigured": "Auto Evolve is not configured on this host.",
+        "loadError": "Failed to load.",
+        "loading": "Loading Auto Evolve…",
+        "entry": {
+          "tasks": "All tasks",
+          "decisions": "Decisions",
+          "reviews": "Reviews",
+          "evolve": "Auto Evolve"
+        },
+        "runStrip": {
+          "single": "One task at a time per project",
+          "exceptions": "Does not apply after a baseline change, pause, authorization change or budget overrun.",
+          "title": "Auto Evolve",
+          "paused": "paused",
+          "running": "running",
+          "authorization": "authorized",
+          "remaining": "remaining",
+          "needsHuman": "needs you",
+          "openDecisions": "Review {{count}} pending",
+          "pause": "Pause new tasks"
+        },
+        "rail": {
+          "guardrails": "Authorization & guardrails",
+          "noRuns": "No active authorization reported.",
+          "progress": "Starts used",
+          "unlimited": "uncapped",
+          "remaining": "Remaining authorization",
+          "humanBacklog": "Needs human",
+          "pausedRuns": "Paused runs",
+          "policies": "Explicit policies",
+          "revokeHint": "revocable anytime",
+          "noPolicies": "No persisted policies yet.",
+          "policyMeta": "v{{version}} · {{scope}} · {{projects}}",
+          "expiredAt": "expired {{time}}",
+          "expiresIn": "expires in {{time}}",
+          "revoke": "Revoke"
+        },
+        "drawer": {
+          "scopeOnceDesc": "Resume the blocked tasks once; writes no policy.",
+          "scopeProjectDesc": "Record an explicit policy for {{projects}}.",
+          "scopeAllDesc": "Record a policy across every currently authorized project ({{count}}).",
+          "scopeDenyDesc": "Forbid this option from now on; queued work is re-checked.",
+          "blocked": "Blocking {{count}}",
+          "validFor": "Valid for {{time}}",
+          "evidenceTitle": "1. Facts, evidence and pre-resume checks",
+          "rollback": "Rollback: {{value}}",
+          "recheckHint": "baseline / authorization / budget",
+          "checksLegend": "Green dot: baseline unchanged, authorization valid, budget within limits. Each task is re-verified independently before it resumes.",
+          "choiceTitle": "2. Choose an option",
+          "deniedBadge": "Denied by policy",
+          "scopeTitle": "3. Decision scope",
+          "denyPreviewTitle": "4. Deny-rule preview (recorded on confirm)",
+          "policyPreviewTitle": "4. Explicit policy preview (effective on confirm)",
+          "matchCondition": "Match",
+          "applicableProjects": "Projects",
+          "allowedAction": "Action",
+          "denyAction": "Forbid this option; queued work is re-checked.",
+          "policyAction": "Apply “{{choice}}” after re-checking authorization, slots and budget.",
+          "expiry": "Expires",
+          "boundary": "Boundary: confirming resumes the original stage only — it never triggers a second create and never approves migration, merge or deploy on its own. No response is not consent.",
+          "cancel": "Cancel",
+          "notReadyHint": "Pre-resume recheck has not passed for any affected task.",
+          "confirming": "Confirming…",
+          "confirmOnce": "Confirm decision",
+          "confirmPolicy": "Confirm and save policy"
+        },
+        "card": {
+          "expired": "Expired",
+          "recommended": "Rec.",
+          "benefit": "Benefit: {{value}}",
+          "cost": "Cost: {{value}}",
+          "risk": "Risk: {{value}}",
+          "blocked": "Blocking {{count}}",
+          "notReady": "Recheck pending",
+          "validFor": "Valid for {{time}} · each task re-verified",
+          "blockedTasks": "Blocked:",
+          "head": "head",
+          "choose": "Choose…",
+          "details": "Evidence & rollback"
+        },
+        "type": {
+          "product": "Product",
+          "technical": "Technical",
+          "permission": "Permission",
+          "resource": "Resource",
+          "delivery": "Delivery"
+        },
+        "scope": {
+          "once": "This time only",
+          "project": "Allow for this project from now on",
+          "all": "Allow for all authorized projects",
+          "deny": "Never allow this option"
+        },
+        "item": {
+          "baseline": "baseline",
+          "authorization": "authorization",
+          "budget": "budget"
+        },
+        "review": {
+          "accept": "Accept",
+          "reject": "Send back",
+          "notReady": "Recheck pending — verdicts stay available once facts are fresh."
+        },
+        "centerUnavailable": "Auto Evolve center is not configured on this host."
       }
     },
     "i18n": {

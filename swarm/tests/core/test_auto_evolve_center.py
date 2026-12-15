@@ -1,0 +1,126 @@
+"""Exercise the decision center against real temporary M2 ledgers and stores."""
+
+from unittest.mock import patch
+
+import auto_evolve_center as center
+import auto_evolve_lifecycle as lifecycle
+import auto_evolve_ops as ops
+from auto_evolve_plan_fixture import NOW
+from core.test_auto_evolve_ops import OpsCase
+
+
+class CenterTests(OpsCase):
+    def call(self, action='snapshot', **request):
+        return center.execute(getattr(self, 'roots', [self.root]), dict(request, action=action),
+                              now=lambda: self.at)
+
+    def pending(self, case=None):
+        case = case or self
+        ops.request_decision(case.root, 'attempt-1', question='Which design?',
+                             options=['a', 'b'], valid_until=NOW + 1000, at=self.at)
+
+    def confirm(self, scope, **overrides):
+        request = dict(scope=scope, choice='a', confirmed=True,
+                       ids=[item['id'] for item in self.call()['items']])
+        return self.call('decide', **{**request, **overrides})
+
+    def test_group_rechecks_each_head_and_rejects_replayed_preview(self):
+        other = OpsCase()
+        other.setUp()
+        self.addCleanup(other.doCleanups)
+        self.roots = [self.root, other.root]
+        self.paired()
+        ref = other.paired()
+        self.pending()
+        self.pending(other)
+        items = self.call()['items']
+        self.assertEqual(len({i['decision']['key'] for i in items}), 1)
+        ids = [i['id'] for i in items]
+        lifecycle.record_worktree(other.root, ref, {'result': {'worktree': {'head': 'd' * 40}}})
+        view = self.confirm('all', ids=ids)
+        self.assertEqual([i['state'] for i in view['items']], ['Running', 'NeedsDecision'])
+        with self.assertRaisesRegex(ops.OpsError, 'stale_decision'):
+            self.confirm('all', ids=ids)
+        self.assertEqual(len(self.call()['policies']), 1)
+
+    def test_partial_apply_still_records_history(self):
+        other = OpsCase()
+        other.setUp()
+        self.addCleanup(other.doCleanups)
+        self.roots = [self.root, other.root]
+        self.paired()
+        other.paired()
+        self.pending()
+        self.pending(other)
+        ids = [item['id'] for item in self.call()['items']]
+        original = ops.decide
+        calls = []
+
+        def decide_once(root, attempt_id, **kwargs):
+            calls.append(attempt_id)
+            if len(calls) == 2:
+                raise ops.OpsError('transition_not_allowed')
+            return original(root, attempt_id, **kwargs)
+
+        with patch.object(ops, 'decide', side_effect=decide_once):
+            view = self.confirm('all', ids=ids)
+        self.assertEqual(sorted(item['state'] for item in view['items']),
+                         ['NeedsDecision', 'Running'])
+        self.assertEqual(len(view['policies']), 1)
+
+    def test_project_policy_applies_only_until_revoked(self):
+        self.paired()
+        self.pending()
+        with self.assertRaisesRegex(ops.OpsError, 'confirmation_required'):
+            self.confirm('project', confirmed=False)
+        policy = self.confirm('project')['policies'][0]
+        self.pending()
+        self.assertEqual(self.call('recheck')['items'][0]['state'], 'Running')
+        self.pending()
+        old = self.call()['items'][0]['id']
+        self.call('revoke', id=policy['id'])
+        with self.assertRaisesRegex(ops.OpsError, 'stale_decision'):
+            self.confirm('once', ids=[old])
+        self.assertEqual(self.call('recheck')['items'][0]['state'], 'NeedsDecision')
+
+    def test_deny_never_resumes_and_once_does_not_persist_permission(self):
+        self.paired()
+        self.pending()
+        self.confirm('deny')
+        with self.assertRaisesRegex(ops.OpsError, 'policy_denied'):
+            self.confirm('once')
+        self.assertEqual(self.confirm('once', choice='b')['items'][0]['state'], 'Running')
+        self.pending()
+        self.assertEqual(self.call('recheck')['items'][0]['state'], 'NeedsDecision')
+
+    def test_pause_and_expiry_fail_closed(self):
+        self.paired()
+        self.pending()
+        preview = self.call()['items'][0]
+        self.call('pause')
+        with self.assertRaises(ops.OpsError):
+            self.confirm('all', ids=[preview['id']])
+        self.at += 1000
+        self.assertEqual(self.call()['items'][0]['kind'], 'notification')
+        self.assertEqual(self.scheduler_state('attempt-1'), 'NeedsDecision')
+
+    def test_verified_low_risk_review_is_not_a_merge(self):
+        self.review_ready(risk='low')
+        item = self.call()['items'][0]
+        self.assertEqual(item['kind'], 'review')
+        result = self.call('review', id=item['id'], verdict='accepted')
+        self.assertEqual(result['items'][0]['state'], 'Accepted')
+
+    def test_missing_risk_is_not_low(self):
+        self.review_ready()
+        self.assertEqual(self.call()['items'][0]['kind'], 'notification')
+
+    def test_changed_evidence_cannot_be_reviewed_from_an_old_card(self):
+        ref = self.review_ready(risk='low')
+        preview = self.call()['items'][0]
+        verification = self.attempt(ref)['evidence']['verification'][-1]
+        path = self.root / 'ledger' / 'tasks' / ref['taskKey'] / verification['path']
+        path.write_text('{}')
+        with self.assertRaisesRegex(ops.OpsError, 'stale_review'):
+            self.call('review', id=preview['id'], verdict='accepted')
+        self.assertEqual(self.scheduler_state('attempt-1'), 'ReadyForReview')

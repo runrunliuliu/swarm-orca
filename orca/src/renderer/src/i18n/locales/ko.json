@@ -17294,6 +17294,123 @@
         "heading": "워크스페이스",
         "workspaceCount": "{{value0}}",
         "showMore": "워크스페이스 {{value0}}개 더 보기"
+      },
+      "auto-evolve-center": {
+        "stream": {
+          "decisions": "결정",
+          "reviews": "리뷰",
+          "notifications": "알림",
+          "all": "전체",
+          "rule": "다음 작업을 바꾸는 선택만 여기에 도착합니다. 쿼터 대기와 일상적인 진행 상황은 알림에 남습니다.",
+          "emptyDecisions": "대기 중인 결정이 없습니다. 조용한 시간은 알림에 남습니다.",
+          "emptyReviews": "리뷰를 기다리는 전달이 없습니다.",
+          "reviewNote": "수락은 리뷰 통과를 의미합니다 — 자동으로 병합하거나 배포하지 않습니다.",
+          "emptyNotifications": "알림이 없습니다."
+        },
+        "unconfigured": "이 호스트에 Auto Evolve가 구성되어 있지 않습니다.",
+        "loadError": "로드에 실패했습니다.",
+        "loading": "Auto Evolve 로드 중…",
+        "entry": {
+          "tasks": "모든 작업",
+          "decisions": "결정",
+          "reviews": "리뷰",
+          "evolve": "Auto Evolve"
+        },
+        "type": {
+          "product": "제품",
+          "technical": "기술",
+          "permission": "권한",
+          "resource": "리소스",
+          "delivery": "전달"
+        },
+        "scope": {
+          "once": "이번만",
+          "project": "이 프로젝트에서 앞으로 허용",
+          "all": "모든 승인된 프로젝트에서 허용",
+          "deny": "이 옵션을 앞으로 허용하지 않음"
+        },
+        "card": {
+          "benefit": "이점: {{value}}",
+          "blocked": "{{count}}개 차단 중",
+          "blockedTasks": "차단됨:",
+          "choose": "선택…",
+          "cost": "비용: {{value}}",
+          "details": "근거 및 롤백",
+          "expired": "만료됨",
+          "head": "HEAD",
+          "notReady": "재확인 대기",
+          "recommended": "추천",
+          "risk": "위험: {{value}}",
+          "validFor": "{{time}} 동안 유효 · 각 작업은 개별적으로 재검증됩니다"
+        },
+        "item": {
+          "baseline": "기준선",
+          "authorization": "권한",
+          "budget": "예산"
+        },
+        "review": {
+          "accept": "수락",
+          "reject": "반려",
+          "notReady": "재확인 대기 — 최신 사실이 확보되면 판정할 수 있습니다."
+        },
+        "runStrip": {
+          "single": "프로젝트별 한 번에 한 작업",
+          "exceptions": "기준 변경, 일시 중지, 승인 변경 또는 예산 초과 시에는 적용되지 않습니다.",
+          "title": "Auto Evolve",
+          "paused": "일시 중지됨",
+          "running": "실행 중",
+          "authorization": "승인됨",
+          "remaining": "남음",
+          "needsHuman": "확인 필요",
+          "openDecisions": "{{count}}개 검토",
+          "pause": "새 작업 일시 중지"
+        },
+        "centerUnavailable": "이 호스트에 Auto Evolve 센터가 구성되어 있지 않습니다.",
+        "drawer": {
+          "allowedAction": "작업",
+          "applicableProjects": "프로젝트",
+          "blocked": "{{count}}개 차단 중",
+          "boundary": "경계: 확인하면 원래 단계만 재개됩니다 — 두 번째 생성을 유발하지 않으며 마이그레이션, 병합 또는 배포를 자동으로 승인하지 않습니다. 응답하지 않는 것은 동의가 아닙니다.",
+          "cancel": "취소",
+          "checksLegend": "녹색 점: 기준선 변경 없음, 권한 유효, 예산 한도 내. 각 작업은 재개 전에 개별적으로 재검증됩니다.",
+          "choiceTitle": "2. 옵션 선택",
+          "confirmOnce": "결정 확인",
+          "confirmPolicy": "확인하고 정책 저장",
+          "confirming": "확인 중…",
+          "deniedBadge": "정책에 의해 거부됨",
+          "denyAction": "이 옵션을 금지합니다. 대기 중인 작업은 다시 확인됩니다.",
+          "denyPreviewTitle": "4. 거부 규칙 미리보기(확인 시 기록됨)",
+          "evidenceTitle": "1. 사실, 근거 및 재개 전 확인",
+          "expiry": "만료",
+          "matchCondition": "일치 조건",
+          "notReadyHint": "영향받는 작업의 재개 전 재확인이 아직 통과하지 않았습니다.",
+          "policyAction": "권한, 슬롯 및 예산을 다시 확인한 후 “{{choice}}”를 적용합니다.",
+          "policyPreviewTitle": "4. 명시적 정책 미리보기(확인 시 적용)",
+          "recheckHint": "기준선 / 권한 / 예산",
+          "rollback": "롤백: {{value}}",
+          "scopeAllDesc": "현재 승인된 모든 프로젝트({{count}}개)에 정책을 기록합니다.",
+          "scopeDenyDesc": "앞으로 이 옵션을 금지합니다. 대기 중인 작업은 다시 확인됩니다.",
+          "scopeOnceDesc": "차단된 작업을 한 번만 재개합니다. 정책은 기록되지 않습니다.",
+          "scopeProjectDesc": "{{projects}}에 명시적 정책을 기록합니다.",
+          "scopeTitle": "3. 결정 범위",
+          "validFor": "{{time}} 동안 유효"
+        },
+        "rail": {
+          "expiredAt": "{{time}}에 만료됨",
+          "expiresIn": "{{time}} 후 만료",
+          "guardrails": "권한 및 가드레일",
+          "humanBacklog": "사람 확인 필요",
+          "noPolicies": "아직 저장된 정책이 없습니다.",
+          "noRuns": "보고된 활성 권한이 없습니다.",
+          "pausedRuns": "일시 중지된 실행",
+          "policies": "명시적 정책",
+          "policyMeta": "v{{version}} · {{scope}} · {{projects}}",
+          "progress": "사용된 시작 수",
+          "remaining": "남은 권한",
+          "revoke": "취소",
+          "revokeHint": "언제든 취소 가능",
+          "unlimited": "제한 없음"
+        }
       }
     },
     "i18n": {

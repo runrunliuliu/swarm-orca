@@ -14960,6 +14960,123 @@
         "heading": "Espacios de trabajo",
         "workspaceCount": "{{value0}}",
         "showMore": "Mostrar {{value0}} espacios de trabajo más"
+      },
+      "auto-evolve-center": {
+        "stream": {
+          "decisions": "Decisiones",
+          "reviews": "Revisiones",
+          "notifications": "Notificaciones",
+          "all": "Todas",
+          "rule": "Solo las opciones que cambian la próxima acción aparecen aquí; las esperas de cuota y el progreso rutinario van a Notificaciones.",
+          "emptyDecisions": "No hay decisiones pendientes. Los momentos tranquilos quedan en Notificaciones.",
+          "emptyReviews": "No hay entregas pendientes de revisión.",
+          "reviewNote": "Aceptar significa que la revisión pasó — nunca fusiona ni despliega automáticamente.",
+          "emptyNotifications": "Sin notificaciones."
+        },
+        "unconfigured": "Auto Evolve no está configurado en este equipo.",
+        "loadError": "Error al cargar.",
+        "loading": "Cargando Auto Evolve…",
+        "entry": {
+          "tasks": "Todas las tareas",
+          "decisions": "Decisiones",
+          "reviews": "Revisiones",
+          "evolve": "Auto Evolve"
+        },
+        "type": {
+          "product": "Producto",
+          "technical": "Técnico",
+          "permission": "Permiso",
+          "resource": "Recurso",
+          "delivery": "Entrega"
+        },
+        "scope": {
+          "once": "Solo esta vez",
+          "project": "Permitir para este proyecto de ahora en adelante",
+          "all": "Permitir para todos los proyectos autorizados",
+          "deny": "No permitir nunca esta opción"
+        },
+        "card": {
+          "benefit": "Beneficio: {{value}}",
+          "blocked": "Bloqueando {{count}}",
+          "blockedTasks": "Bloqueadas:",
+          "choose": "Elegir…",
+          "cost": "Coste: {{value}}",
+          "details": "Evidencia y reversión",
+          "expired": "Caducada",
+          "head": "HEAD",
+          "notReady": "Revisión pendiente",
+          "recommended": "Rec.",
+          "risk": "Riesgo: {{value}}",
+          "validFor": "Válida durante {{time}} · cada tarea se vuelve a verificar"
+        },
+        "item": {
+          "baseline": "línea base",
+          "authorization": "autorización",
+          "budget": "presupuesto"
+        },
+        "review": {
+          "accept": "Aceptar",
+          "reject": "Devolver",
+          "notReady": "Revisión pendiente — los veredictos siguen disponibles cuando los datos se actualicen."
+        },
+        "runStrip": {
+          "single": "Una tarea a la vez por proyecto",
+          "exceptions": "No se aplica si cambia la base o la autorización, se pausa el trabajo o se supera el presupuesto.",
+          "title": "Auto Evolve",
+          "paused": "en pausa",
+          "running": "en curso",
+          "authorization": "autorizado",
+          "remaining": "restante",
+          "needsHuman": "te necesita",
+          "openDecisions": "Revisar {{count}} pendientes",
+          "pause": "Pausar tareas nuevas"
+        },
+        "centerUnavailable": "El centro de Auto Evolve no está configurado en este equipo.",
+        "drawer": {
+          "allowedAction": "Acción",
+          "applicableProjects": "Proyectos",
+          "blocked": "Bloqueando {{count}}",
+          "boundary": "Límite: confirmar reanuda solo la etapa original — nunca dispara una segunda creación ni aprueba migración, fusión o despliegue por sí solo. No responder no es consentimiento.",
+          "cancel": "Cancelar",
+          "checksLegend": "Punto verde: línea base sin cambios, autorización válida, presupuesto dentro de los límites. Cada tarea se vuelve a verificar antes de reanudarse.",
+          "choiceTitle": "2. Elige una opción",
+          "confirmOnce": "Confirmar decisión",
+          "confirmPolicy": "Confirmar y guardar política",
+          "confirming": "Confirmando…",
+          "deniedBadge": "Denegada por política",
+          "denyAction": "Prohibir esta opción; el trabajo en cola se vuelve a comprobar.",
+          "denyPreviewTitle": "4. Vista previa de la regla de denegación (se registra al confirmar)",
+          "evidenceTitle": "1. Hechos, evidencia y comprobaciones previas a la reanudación",
+          "expiry": "Caduca",
+          "matchCondition": "Coincidencia",
+          "notReadyHint": "La comprobación previa a la reanudación aún no ha pasado para ninguna tarea afectada.",
+          "policyAction": "Aplicar “{{choice}}” tras volver a comprobar autorización, espacios y presupuesto.",
+          "policyPreviewTitle": "4. Vista previa de la política explícita (efectiva al confirmar)",
+          "recheckHint": "línea base / autorización / presupuesto",
+          "rollback": "Reversión: {{value}}",
+          "scopeAllDesc": "Registrar una política para todos los proyectos autorizados actualmente ({{count}}).",
+          "scopeDenyDesc": "Prohibir esta opción de ahora en adelante; el trabajo en cola se vuelve a comprobar.",
+          "scopeOnceDesc": "Reanudar las tareas bloqueadas una sola vez; no escribe ninguna política.",
+          "scopeProjectDesc": "Registrar una política explícita para {{projects}}.",
+          "scopeTitle": "3. Ámbito de la decisión",
+          "validFor": "Válida durante {{time}}"
+        },
+        "rail": {
+          "expiredAt": "caducada {{time}}",
+          "expiresIn": "caduca en {{time}}",
+          "guardrails": "Autorización y límites",
+          "humanBacklog": "Necesita persona",
+          "noPolicies": "Aún no hay políticas guardadas.",
+          "noRuns": "No hay autorización activa notificada.",
+          "pausedRuns": "Ejecuciones en pausa",
+          "policies": "Políticas explícitas",
+          "policyMeta": "v{{version}} · {{scope}} · {{projects}}",
+          "progress": "Inicios usados",
+          "remaining": "Autorización restante",
+          "revoke": "Revocar",
+          "revokeHint": "se puede revocar en cualquier momento",
+          "unlimited": "sin límite"
+        }
       }
     },
     "i18n": {

@@ -1,0 +1,244 @@
+"""Cross-project decision center. Only explicit commands mutate the M2 stores."""
+
+import argparse
+import hashlib
+import json
+import sqlite3
+import sys
+from contextlib import closing
+
+import auto_evolve_evidence as evidence
+import auto_evolve_ops as ops
+from auto_evolve_ops import require
+
+
+def _digest(*values):
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+def _item(root, entry, status, revision, at):
+    attempt = entry['ledger'] or {}
+    row = entry['scheduler'] or {}
+    auth = status.get('authorization') or {}
+    change = ((attempt.get('evidence') or {}).get('change') or {}).get('summary') or {}
+    head = change.get('headSha') or ''
+    event = ops._last_transition(attempt) or {}
+    detail = event.get('detail') or {}
+    captured = detail.get('conditions') or {}
+    paired = bool(row and attempt and row['attemptId'] == attempt['attemptId']
+                  and not entry['stateMismatch'])
+    baseline = (attempt.get('baseline') or {}).get('sha')
+    item = {
+        'id': _digest(str(root), entry['taskKey'], attempt.get('attemptId'),
+                      len(attempt.get('transitions', [])), event, head, revision),
+        'repo': entry['repo'] or '', 'issue': entry['issue'] or 0,
+        'title': entry['title'] or '', 'state': entry['state'],
+        'kind': 'notification', 'head': head,
+        'reason': 'state_mismatch' if entry['stateMismatch'] else
+                  row.get('lastReason') or event.get('reason') or entry['state'],
+        'baselineOk': bool(baseline and captured.get('baselineSha') == baseline
+                           and captured.get('changeHeadSha') == (head or None)
+                           and captured.get('worktreeHead') == (attempt.get('worktree') or {}).get('head')),
+        'authorizationOk': bool(paired and auth and auth['deadlineAt'] > at
+                                and auth['repo'] == entry['repo']
+                                and auth['runtimeId'] == attempt['runtimeId']
+                                and auth['authId'] == row['authId'] == captured.get('authId')
+                                and not status['stops']),
+        # A resume consumes its original start; M2 has no meter for custom budgets.
+        'budgetOk': bool(auth and auth['budget'] is None
+                         and auth['startsUsed'] <= auth['maxStarts']
+                         and row.get('reservation') == 'held' and row.get('counted')),
+    }
+    if not paired:
+        return item
+    if entry['state'] == 'ReadyForReview':
+        if head and change.get('risk') == 'low':
+            try:
+                ready = evidence.status(root, entry['taskKey'])['attempts'][-1]
+                if ready['attemptId'] == attempt['attemptId'] and ready['gates']['readyForReview']['ok']:
+                    item['kind'] = 'review'
+                    item['verificationCommand'] = ops._latest_verification_summary(ready, head)['command']
+            except (ValueError, OSError):
+                item['reason'] = 'evidence_unavailable'
+    elif entry['state'] == 'NeedsDecision' and event.get('reason') == 'decision_requested':
+        options = detail.get('options') or []
+        deadline = detail.get('validUntil') or auth.get('deadlineAt', 0)
+        if deadline <= at:
+            item['reason'] = 'decision_expired'
+        elif len(set(options)) >= 2 and detail.get('question'):
+            card = detail.get('card') or {}
+            item['kind'] = 'decision'
+            item['decision'] = {
+                **{name: card.get(name, '') for name in (
+                    'type', 'impact', 'recommended', 'consequence', 'evidence',
+                    'rollback', 'reversibility')},
+                'comparison': card.get('comparison', {}),
+                'key': _digest(detail['question'], options, card),
+                'question': detail['question'], 'options': options, 'validUntil': deadline,
+            }
+    return item
+
+
+def _snapshot(roots, history, at):
+    sources = [(root, ops.collect_status(root)) for root in roots]
+    runs, items, targets, grants = [], [], {}, {}
+    for root, source in sources:
+        status = source['scheduler']['status'] or {}
+        auth = status.get('authorization')
+        if auth:
+            runs.append({**{key: auth[key] for key in
+                            ('repo', 'startsUsed', 'maxStarts', 'deadlineAt')},
+                         'paused': bool(status['stops'])})
+            if auth['deadlineAt'] > at and not status['stops']:
+                grants[auth['authId']] = auth
+    # Pin the set shown in the scope preview, not just the clicked task.
+    revision = _digest(sorted(grants), len(history))
+    revoked = {event['revokes'] for event in history if 'revokes' in event}
+    policies = [dict(event, revoked=event['id'] in revoked) for event in history
+                if event.get('scope') in ('project', 'all', 'deny')]
+    for root, source in sources:
+        for entry in source['tasks']:
+            item = _item(root, entry, source['scheduler']['status'] or {}, revision, at)
+            row = entry['scheduler'] or {}
+            targets[item['id']] = (root, row.get('attemptId'), row.get('authId'))
+            items.append(item)
+    return {'runs': runs, 'items': items, 'policies': policies}, targets, grants
+
+
+def _ready(item):
+    return all(item[key] for key in ('baselineOk', 'authorizationOk', 'budgetOk'))
+
+
+def _matching(policies, key, grant, at):
+    return [p for p in policies if not p['revoked'] and p['expiresAt'] > at
+            and p['key'] == key and grant in p['grants']]
+
+
+def _apply(roots, request, history, now):
+    at = now()
+    view, targets, grants = _snapshot(roots, history, at)
+    action = request['action']
+    policies = view['policies']
+    if action == 'revoke':
+        require(any(p['id'] == request['id'] and not p['revoked'] for p in policies),
+                'policy_not_active')
+        return {'revokes': request['id'], 'at': at}
+    items = {item['id']: item for item in view['items']}
+    if action == 'review':
+        item = items.get(request['id'])
+        require(item and item['kind'] == 'review', 'stale_review')
+        root, attempt, _ = targets[item['id']]
+        ops.record_review(root, attempt, verdict=request['verdict'], reviewer='operator',
+                          reviewed_head=item['head'], at=at)
+        return None
+
+    decisions = [item for item in items.values() if item['kind'] == 'decision']
+    event = None
+    if action == 'decide':
+        ids = request['ids']
+        scope = request['scope']
+        choice = request['choice']
+        require(request.get('confirmed') is True and scope in ('once', 'project', 'all', 'deny'),
+                'confirmation_required')
+        require(isinstance(ids, list) and all(isinstance(i, str) for i in ids), 'invalid_selection')
+        selected = [item for item in decisions if item['id'] in ids]
+        require(selected and len(selected) == len(ids)
+                and len({item['decision']['key'] for item in selected}) == 1,
+                'stale_decision')
+        card = selected[0]['decision']
+        require(choice in card['options'] and any(map(_ready, selected)), 'decision_not_ready')
+        repos = {item['repo'] for item in selected}
+        require(scope != 'project' or len(repos) == 1, 'project_scope_mismatch')
+        selected_grants = {targets[i['id']][2] for i in selected}
+        allowed = {key: auth for key, auth in grants.items()
+                   if scope in ('all', 'deny') or key in selected_grants}
+        event = {'id': _digest(ids, choice, scope), 'version': len(history) + 1,
+                 'at': at, 'ids': ids, 'key': card['key'], 'question': card['question'],
+                 'scope': scope, 'choice': choice, 'grants': sorted(allowed),
+                 'projects': sorted({auth['repo'] for auth in allowed.values()}),
+                 'expiresAt': min([item['decision']['validUntil'] for item in selected]
+                                  + [auth['deadlineAt'] for auth in allowed.values()])}
+        if scope == 'deny':
+            return event
+        for grant in selected_grants:
+            require(not any(p['scope'] == 'deny' and p['choice'] == choice
+                            for p in _matching(policies, card['key'], grant, at)), 'policy_denied')
+    else:
+        require(action == 'recheck', 'unknown_action')
+        selected = [i for i in decisions if _matching(
+            policies, i['decision']['key'], targets[i['id']][2], at)]
+
+    applied = []
+    for original in selected:
+        # Re-read each task independently; a stale sibling never borrows a good check.
+        at = now()
+        root, attempt, grant = targets[original['id']]
+        source = ops.collect_status(root)
+        entry = next((e for e in source['tasks']
+                      if (e['scheduler'] or {}).get('attemptId') == attempt), None)
+        if not entry:
+            continue
+        item = _item(root, entry, source['scheduler']['status'] or {},
+                     _digest(sorted(grants), len(history)), at)
+        if item['id'] != original['id'] or item['kind'] != 'decision' or not _ready(item):
+            continue
+        matching = _matching(policies, item['decision']['key'], grant, at)
+        denied = {p['choice'] for p in matching if p['scope'] == 'deny'}
+        if event:
+            if event['expiresAt'] <= at:
+                continue
+            actor = 'operator'
+        else:
+            choices = {p['choice'] for p in matching if p['scope'] != 'deny'}
+            if len(choices) != 1 or choices & denied:
+                continue
+            choice = choices.pop()
+            actor = 'policy:' + next(p['id'] for p in matching if p['choice'] == choice)
+        try:
+            ops.decide(root, attempt, choice=choice, decided_by=actor, at=at)
+        except ops.OpsError:
+            # A sibling can change between the re-read and commit; leave it
+            # pending, keep already-applied items, and still record history.
+            continue
+        applied.append(item['id'])
+    if event:
+        require(applied, 'decision_not_ready')
+        event['applied'] = applied
+    return event
+
+
+def execute(state_dirs, request, *, now=ops.lifecycle.now_ms):
+    roots = list(dict.fromkeys(ops.state_root(path) for path in state_dirs))
+    require(roots and all(root.is_dir() for root in roots), 'state_dir_missing')
+    action = request['action']
+    if action == 'pause':
+        for root in roots:
+            if ops._store(root) is not None:
+                ops.pause(root, scope='global', reason='decision_center', at=now())
+    # The first configured state directory owns the shared, append-only history.
+    path = roots[0] / 'decision-center.sqlite3'
+    writing = action not in ('snapshot', 'pause')
+    if not writing and not path.exists():
+        return _snapshot(roots, [], now())[0]
+    with closing(sqlite3.connect(path)) as db, db:
+        if writing:
+            db.execute('CREATE TABLE IF NOT EXISTS history (event TEXT NOT NULL)')
+            db.execute('BEGIN IMMEDIATE')
+        history = [json.loads(row[0]) for row in db.execute('SELECT event FROM history ORDER BY rowid')]
+        if writing:
+            event = _apply(roots, request, history, now)
+            if event:
+                db.execute('INSERT INTO history VALUES (?)', (json.dumps(event),))
+                history.append(event)
+        return _snapshot(roots, history, now())[0]
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--state-dir', action='append', required=True)
+    parser.add_argument('--request', required=True)
+    args = parser.parse_args()
+    try:
+        print(json.dumps(execute(args.state_dir, json.loads(args.request))))
+    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
+        sys.exit(str(exc))

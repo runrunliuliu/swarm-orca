@@ -17294,6 +17294,123 @@
         "heading": "ワークスペース",
         "workspaceCount": "{{value0}}",
         "showMore": "残り {{value0}} 件のワークスペースを表示"
+      },
+      "auto-evolve-center": {
+        "stream": {
+          "decisions": "決定",
+          "reviews": "レビュー",
+          "notifications": "通知",
+          "all": "すべて",
+          "rule": "次のアクションを変える選択だけがここに届きます。クォータ待ちや通常の進捗は通知に入ります。",
+          "emptyDecisions": "保留中の決定はありません。静かな時間は通知に入ります。",
+          "emptyReviews": "レビュー待ちのデリバリーはありません。",
+          "reviewNote": "承認はレビュー通過を意味します — 自動でマージやデプロイは行われません。",
+          "emptyNotifications": "通知はありません。"
+        },
+        "unconfigured": "このホストでは Auto Evolve が設定されていません。",
+        "loadError": "読み込みに失敗しました。",
+        "loading": "Auto Evolve を読み込み中…",
+        "entry": {
+          "tasks": "すべてのタスク",
+          "decisions": "決定",
+          "reviews": "レビュー",
+          "evolve": "Auto Evolve"
+        },
+        "type": {
+          "product": "プロダクト",
+          "technical": "テクニカル",
+          "permission": "権限",
+          "resource": "リソース",
+          "delivery": "デリバリー"
+        },
+        "scope": {
+          "once": "今回のみ",
+          "project": "このプロジェクトで今後許可",
+          "all": "すべての承認済みプロジェクトで許可",
+          "deny": "このオプションを今後許可しない"
+        },
+        "card": {
+          "benefit": "効果：{{value}}",
+          "blocked": "ブロック中 {{count}}",
+          "blockedTasks": "ブロック中：",
+          "choose": "選択…",
+          "cost": "コスト：{{value}}",
+          "details": "エビデンスとロールバック",
+          "expired": "期限切れ",
+          "head": "HEAD",
+          "notReady": "再確認待ち",
+          "recommended": "推奨",
+          "risk": "リスク：{{value}}",
+          "validFor": "有効期限 {{time}} · 各タスクは個別に再検証されます"
+        },
+        "item": {
+          "baseline": "ベースライン",
+          "authorization": "認可",
+          "budget": "予算"
+        },
+        "review": {
+          "accept": "承認",
+          "reject": "差し戻し",
+          "notReady": "再確認待ち — 最新の事実が揃えば判定できます。"
+        },
+        "runStrip": {
+          "single": "各プロジェクトで同時に1件まで",
+          "exceptions": "ベースラインの変更、一時停止、承認の変更、予算超過時は適用されません。",
+          "title": "Auto Evolve",
+          "paused": "一時停止中",
+          "running": "実行中",
+          "authorization": "認可済み",
+          "remaining": "残り",
+          "needsHuman": "要対応",
+          "openDecisions": "{{count}} 件を確認",
+          "pause": "新規タスクを一時停止"
+        },
+        "centerUnavailable": "このホストでは Auto Evolve センターが設定されていません。",
+        "drawer": {
+          "allowedAction": "アクション",
+          "applicableProjects": "プロジェクト",
+          "blocked": "ブロック中 {{count}}",
+          "boundary": "境界：確認すると元のステージのみ再開します — 2 回目の作成を引き起こすことはなく、マイグレーション・マージ・デプロイを自動で承認することもありません。回答しないことは同意ではありません。",
+          "cancel": "キャンセル",
+          "checksLegend": "緑の点：ベースライン不変、認可有効、予算は上限内。各タスクは再開前に個別に再検証されます。",
+          "choiceTitle": "2. オプションを選択",
+          "confirmOnce": "決定を確定",
+          "confirmPolicy": "確定してポリシーを保存",
+          "confirming": "確定中…",
+          "deniedBadge": "ポリシーにより拒否済み",
+          "denyAction": "このオプションを禁止します。キュー内の作業は再確認されます。",
+          "denyPreviewTitle": "4. 拒否ルールのプレビュー（確定時に記録）",
+          "evidenceTitle": "1. 事実・エビデンス・再開前チェック",
+          "expiry": "有効期限",
+          "matchCondition": "一致条件",
+          "notReadyHint": "影響を受けるタスクの再開前再確認がまだ通っていません。",
+          "policyAction": "認可・スロット・予算を再確認したうえで「{{choice}}」を適用します。",
+          "policyPreviewTitle": "4. 明示ポリシーのプレビュー（確定時に有効）",
+          "recheckHint": "ベースライン / 認可 / 予算",
+          "rollback": "ロールバック：{{value}}",
+          "scopeAllDesc": "現在認可されているすべてのプロジェクト（{{count}} 件）にポリシーを記録します。",
+          "scopeDenyDesc": "今後このオプションを禁止します。キュー内の作業は再確認されます。",
+          "scopeOnceDesc": "ブロックされたタスクを一度だけ再開します。ポリシーは記録されません。",
+          "scopeProjectDesc": "{{projects}} に明示ポリシーを記録します。",
+          "scopeTitle": "3. 決定の範囲",
+          "validFor": "有効期限 {{time}}"
+        },
+        "rail": {
+          "expiredAt": "{{time}} に期限切れ",
+          "expiresIn": "{{time}} 後に期限切れ",
+          "guardrails": "認可とガードレール",
+          "humanBacklog": "要対応",
+          "noPolicies": "保存済みポリシーはまだありません。",
+          "noRuns": "有効な認可は報告されていません。",
+          "pausedRuns": "一時停止中の実行",
+          "policies": "明示ポリシー",
+          "policyMeta": "v{{version}} · {{scope}} · {{projects}}",
+          "progress": "使用済み開始数",
+          "remaining": "残り認可",
+          "revoke": "取り消し",
+          "revokeHint": "いつでも取り消せます",
+          "unlimited": "上限なし"
+        }
       }
     },
     "i18n": {

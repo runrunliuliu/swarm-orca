@@ -23,6 +23,7 @@ import { registerStatsHandlers } from '../stats'
 import { registerMemoryHandlers } from '../memory'
 import { registerRateLimitHandlers } from '../rate-limits'
 import { registerQuotaRoutingHandlers } from '../quota-routing'
+import { registerAutoEvolveCenterHandlers } from '../auto-evolve-center'
 import { registerRuntimeHandlers } from '../runtime'
 import { registerRuntimeEnvironmentHandlers } from '../runtime-environments'
 import { registerEphemeralVmHandlers } from '../ephemeral-vm'
@@ -156,6 +157,7 @@ export function registerCoreHandlers(
   registerCursorAccountHandlers()
   registerRateLimitHandlers(rateLimits, codexAccounts)
   registerQuotaRoutingHandlers()
+  registerAutoEvolveCenterHandlers()
   registerGitHubHandlers(store, stats)
   registerGitLabHandlers(store)
   registerHostedReviewHandlers(store, stats)

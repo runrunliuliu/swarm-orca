@@ -85,9 +85,9 @@ class OpsCase(LifecycleCase):
                 'process': {'state': process_state, 'proof': 'audit-log'},
                 'development': {'completed': False}}
 
-    def review_ready(self, attempt='attempt-1'):
+    def review_ready(self, attempt='attempt-1', **change_fields):
         ref = self.paired(attempt)
-        evidence.record_change(self.root, ref, change(attempt=attempt))
+        evidence.record_change(self.root, ref, change(attempt=attempt, **change_fields))
         evidence.record_verification(self.root, ref, verification())
         evidence.submit_for_review(self.root, ref)
         self.store.settle(attempt, 'Validating', evidence={
@@ -290,6 +290,27 @@ class DecisionTests(OpsCase):
         ops.decide(self.root, 'attempt-1', choice='a', decided_by='operator', at=self.at)
         self.assertEqual(self.ledger_state(ref), 'Running')
         self.assertEqual(len(lifecycle.read_attempts(self.root, ref['taskKey'])), 1)
+
+    def test_repeated_decision_request_requires_same_options_and_card(self):
+        self.paired()
+        card = {'type': 'technical', 'impact': 'two tasks', 'recommended': 'a',
+                'consequence': 'stays blocked', 'evidence': 'tests',
+                'rollback': 'revert', 'reversibility': 'reversible',
+                'comparison': {option: {'benefit': 'b', 'cost': 'c', 'risk': 'r'}
+                               for option in ('a', 'b')}}
+        kwargs = dict(question='which?', options=['a', 'b'], valid_until=NOW + HOUR,
+                      card=card, at=self.at)
+        ops.request_decision(self.root, 'attempt-1', **kwargs)
+        repeat = ops.request_decision(self.root, 'attempt-1', **kwargs)
+        self.assertTrue(repeat['ledger']['duplicate'])
+        with self.assertRaisesRegex(ops.OpsError, 'decision_pending'):
+            ops.request_decision(self.root, 'attempt-1', **{
+                **kwargs, 'options': ['a', 'c'],
+                'card': {**card, 'comparison': {'a': card['comparison']['a'],
+                                               'c': card['comparison']['a']}}})
+        with self.assertRaisesRegex(ops.OpsError, 'decision_pending'):
+            ops.request_decision(self.root, 'attempt-1', **{
+                **kwargs, 'card': {**card, 'impact': 'one task'}})
 
     def test_expired_decision_falls_back_to_blocked(self):
         ref = self.paired()

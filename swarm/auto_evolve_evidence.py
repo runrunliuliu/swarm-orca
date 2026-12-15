@@ -58,11 +58,12 @@ def validate_change(value, attempt_id):
     require(isinstance(producer, dict) and producer.get('attemptId') == attempt_id,
             'change_producer_mismatch')
     check = value.get('worktreeCheck', 'not_checked')
+    require(value.get('risk') in (None, 'low', 'medium', 'high'), 'change_risk_invalid')
     require(check in ('verified', 'mismatch', 'not_checked'), 'change_worktree_check_invalid')
     return {'worktree': worktree, 'baseSha': value['baseSha'], 'headSha': value['headSha'],
             'changedPaths': normalized_paths, 'producedAt': value['producedAt'],
             'producer': {'attemptId': attempt_id, 'agent': producer.get('agent')},
-            'worktreeCheck': check}
+            'worktreeCheck': check, **({'risk': value['risk']} if value.get('risk') else {})}
 
 
 def validate_verification(value):
@@ -171,6 +172,7 @@ def record_change(root, ref, value, *, at=None):
     lifecycle.store_evidence(root, ref, 'change', normalized,
                              {'headSha': normalized['headSha'], 'baseSha': normalized['baseSha'],
                               'worktree': normalized['worktree'],
+                              **({'risk': normalized['risk']} if 'risk' in normalized else {}),
                               'changedPathCount': len(normalized['changedPaths'])}, at=at)
     if attempt['state'] != 'Validating':
         lifecycle.transition(root, ref, 'Validating', reason='development_completed',

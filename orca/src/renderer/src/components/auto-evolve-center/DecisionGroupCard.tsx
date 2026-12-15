@@ -1,0 +1,186 @@
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { translate } from '@/i18n/i18n'
+import type { AutoEvolveDecisionScope } from '../../../../shared/auto-evolve-center-types'
+import type { DecisionGroup } from './auto-evolve-center-model'
+import { decisionGroupActionable, formatCenterRemaining } from './auto-evolve-center-model'
+
+export function decisionTypeLabel(type: string): string {
+  switch (type) {
+    case 'product':
+      return translate('auto.components.auto-evolve-center.type.product', 'Product')
+    case 'technical':
+      return translate('auto.components.auto-evolve-center.type.technical', 'Technical')
+    case 'permission':
+      return translate('auto.components.auto-evolve-center.type.permission', 'Permission')
+    case 'resource':
+      return translate('auto.components.auto-evolve-center.type.resource', 'Resource')
+    case 'delivery':
+      return translate('auto.components.auto-evolve-center.type.delivery', 'Delivery')
+    default:
+      return type
+  }
+}
+
+function scopeLabel(scope: AutoEvolveDecisionScope): string {
+  switch (scope) {
+    case 'once':
+      return translate('auto.components.auto-evolve-center.scope.once', 'This time only')
+    case 'project':
+      return translate(
+        'auto.components.auto-evolve-center.scope.project',
+        'Allow for this project from now on'
+      )
+    case 'all':
+      return translate(
+        'auto.components.auto-evolve-center.scope.all',
+        'Allow for all authorized projects'
+      )
+    case 'deny':
+      return translate('auto.components.auto-evolve-center.scope.deny', 'Never allow this option')
+  }
+}
+
+export { scopeLabel }
+
+/**
+ * One aggregated decision card (design §8.1 fig.2): same `decision.key` items
+ * share one answer; each affected task is re-verified independently by the
+ * backend before it resumes.
+ */
+export function DecisionGroupCard({
+  group,
+  now,
+  pending,
+  onOpenDetail
+}: {
+  group: DecisionGroup
+  now: number
+  pending: boolean
+  onOpenDetail: (choice: string | null) => void
+}): React.JSX.Element {
+  const { decision } = group
+  const actionable = decisionGroupActionable(group, now)
+  const expired = group.validUntil <= now
+  const recommended = decision.recommended
+  return (
+    <article
+      data-testid="decision-group-card"
+      data-decision-key={group.key}
+      className="flex flex-col gap-2.5 rounded-lg bg-card px-4 py-3.5 shadow-[inset_0_0_0_1px_var(--border)]"
+    >
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge variant="outline">{decisionTypeLabel(decision.type)}</Badge>
+        <Badge variant="secondary">
+          {translate('auto.components.auto-evolve-center.card.blocked', 'Blocking {{count}}', {
+            count: group.items.length
+          })}
+        </Badge>
+        {decision.reversibility ? <Badge variant="outline">{decision.reversibility}</Badge> : null}
+        {expired ? (
+          <Badge variant="destructive">
+            {translate('auto.components.auto-evolve-center.card.expired', 'Expired')}
+          </Badge>
+        ) : !actionable ? (
+          <Badge variant="secondary">
+            {translate('auto.components.auto-evolve-center.card.notReady', 'Recheck pending')}
+          </Badge>
+        ) : null}
+        <span className="ml-auto text-[11px] tabular-nums text-muted-foreground">
+          {translate(
+            'auto.components.auto-evolve-center.card.validFor',
+            'Valid for {{time}} · each task re-verified',
+            { time: formatCenterRemaining(Math.max(0, group.validUntil - now)) }
+          )}
+        </span>
+      </div>
+      <h3 className="text-sm font-semibold text-foreground">{decision.question}</h3>
+      {decision.consequence ? (
+        <p className="text-xs text-muted-foreground">{decision.consequence}</p>
+      ) : null}
+      {decision.options.length > 0 ? (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {decision.options.map((option) => {
+            const comparison = decision.comparison?.[option]
+            const isRecommended = option === recommended
+            return (
+              <button
+                key={option}
+                type="button"
+                disabled={pending || expired}
+                onClick={() => onOpenDetail(option)}
+                className="flex flex-col gap-1 rounded-md bg-muted/40 px-3 py-2 text-left shadow-[inset_0_0_0_1px_var(--border)] transition-colors hover:bg-muted/70 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  {option}
+                  {isRecommended ? (
+                    <Badge variant="secondary">
+                      {translate('auto.components.auto-evolve-center.card.recommended', 'Rec.')}
+                    </Badge>
+                  ) : null}
+                </span>
+                {comparison ? (
+                  <span className="text-[11px] leading-snug text-muted-foreground">
+                    {[
+                      comparison.benefit &&
+                        translate(
+                          'auto.components.auto-evolve-center.card.benefit',
+                          'Benefit: {{value}}',
+                          { value: comparison.benefit }
+                        ),
+                      comparison.cost &&
+                        translate(
+                          'auto.components.auto-evolve-center.card.cost',
+                          'Cost: {{value}}',
+                          { value: comparison.cost }
+                        ),
+                      comparison.risk &&
+                        translate(
+                          'auto.components.auto-evolve-center.card.risk',
+                          'Risk: {{value}}',
+                          { value: comparison.risk }
+                        )
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                ) : null}
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+        <span>{translate('auto.components.auto-evolve-center.card.blockedTasks', 'Blocked:')}</span>
+        {group.items.map((item) => (
+          <span
+            key={item.id}
+            className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-foreground/80"
+            title={item.title}
+          >
+            {item.repo}
+            {item.issue ? `#${item.issue}` : ''}
+          </span>
+        ))}
+        {group.items[0]?.head ? (
+          <span className="ml-auto font-mono">
+            {translate('auto.components.auto-evolve-center.card.head', 'head')}{' '}
+            {group.items[0].head.slice(0, 8)}
+          </span>
+        ) : null}
+      </div>
+      <div className="flex items-center gap-2 border-t border-border/60 pt-2">
+        <Button
+          size="sm"
+          disabled={pending || !actionable}
+          onClick={() => onOpenDetail(decision.recommended || decision.options[0] || null)}
+        >
+          {translate('auto.components.auto-evolve-center.card.choose', 'Choose…')}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => onOpenDetail(null)}>
+          {translate('auto.components.auto-evolve-center.card.details', 'Evidence & rollback')}
+        </Button>
+      </div>
+    </article>
+  )
+}

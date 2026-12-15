@@ -1,10 +1,17 @@
 import type { TaskPageComposerActionsModel } from '@/components/use-task-page-composer-actions'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { translate } from '@/i18n/i18n'
 import { Button } from '@/components/ui/button'
 import { TaskListView } from './TaskListView'
 import { TaskPageListChrome } from './ListChrome'
 import { TaskPageContent } from './Content'
+import { AutoEvolveCenterPage } from '../auto-evolve-center/AutoEvolveCenterPage'
+import { AutoEvolveEntryBar } from '../auto-evolve-center/AutoEvolveEntryBar'
+import {
+  streamForTab,
+  type AutoEvolveCenterTab
+} from '../auto-evolve-center/auto-evolve-center-tabs'
+import { useAutoEvolveCenter } from '../auto-evolve-center/use-auto-evolve-center'
 
 /** The padded column the list card lives in. The rendered harness imports this
  *  constant so a fixture cannot drift from the page. */
@@ -24,6 +31,15 @@ export function TaskPageFrame({
   const search = searches[model.taskSource] ?? ''
   const setSearch = (query: string): void =>
     setSearches((previous) => ({ ...previous, [model.taskSource]: query }))
+  // The Auto Evolve center is host-level: its entry must not depend on which
+  // task provider is selected or available (issue #281).
+  const autoEvolve = useAutoEvolveCenter()
+  const [autoEvolveTab, setAutoEvolveTab] = useState<AutoEvolveCenterTab>('tasks')
+  useEffect(() => {
+    if (!autoEvolve.available && autoEvolveTab !== 'tasks') {
+      setAutoEvolveTab('tasks')
+    }
+  }, [autoEvolve.available, autoEvolveTab])
   const available =
     !model.taskPageListChromeHidden &&
     ((model.taskSource === 'github' && model.githubMode === 'items') ||
@@ -48,28 +64,39 @@ export function TaskPageFrame({
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {/* Why: pt-1.5 (6px) aligns this 32px icon cluster's center with the sidebar Tasks row, 22px below the titlebar. */}
       <div className={TASK_PAGE_COLUMN_CLASS}>
-        <TaskPageListChrome
-          model={model}
-          search={available && all ? { search, setSearch } : undefined}
-          tabs={
-            available &&
-            views.map((view) => (
-              <Button
-                key={view.id}
-                size="sm"
-                variant={view.selected ? 'secondary' : 'ghost'}
-                aria-pressed={view.selected}
-                onClick={view.select}
-              >
-                {view.label}
-              </Button>
-            ))
-          }
-        />
-        {available && all ? (
-          <TaskListView model={model} search={search} key={model.taskSource} />
+        <AutoEvolveEntryBar model={autoEvolve} tab={autoEvolveTab} onTabChange={setAutoEvolveTab} />
+        {autoEvolveTab !== 'tasks' ? (
+          <AutoEvolveCenterPage
+            key={autoEvolveTab}
+            model={autoEvolve}
+            initialStream={streamForTab(autoEvolveTab)}
+          />
         ) : (
-          <TaskPageContent model={model} />
+          <>
+            <TaskPageListChrome
+              model={model}
+              search={available && all ? { search, setSearch } : undefined}
+              tabs={
+                available &&
+                views.map((view) => (
+                  <Button
+                    key={view.id}
+                    size="sm"
+                    variant={view.selected ? 'secondary' : 'ghost'}
+                    aria-pressed={view.selected}
+                    onClick={view.select}
+                  >
+                    {view.label}
+                  </Button>
+                ))
+              }
+            />
+            {available && all ? (
+              <TaskListView model={model} search={search} key={model.taskSource} />
+            ) : (
+              <TaskPageContent model={model} />
+            )}
+          </>
         )}
       </div>
     </div>

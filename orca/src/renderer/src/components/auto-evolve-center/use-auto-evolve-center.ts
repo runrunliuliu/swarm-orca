@@ -1,0 +1,190 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { toast } from 'sonner'
+import { translate } from '@/i18n/i18n'
+import type {
+  AutoEvolveCenterRequest,
+  AutoEvolveCenterResult,
+  AutoEvolveCenterSnapshot,
+  AutoEvolveDecisionScope
+} from '../../../../shared/auto-evolve-center-types'
+
+const POLL_INTERVAL_MS = 15_000
+const CLOCK_TICK_MS = 5_000
+
+export type AutoEvolveCenterStatus = 'loading' | 'ready' | 'unconfigured' | 'error'
+
+export type AutoEvolveCenterModel = {
+  available: boolean
+  status: AutoEvolveCenterStatus
+  snapshot: AutoEvolveCenterSnapshot | null
+  error: string | null
+  now: number
+  pending: ReadonlySet<string>
+  refresh: () => Promise<void>
+  pause: () => Promise<boolean>
+  decide: (ids: string[], choice: string, scope: AutoEvolveDecisionScope) => Promise<boolean>
+  review: (id: string, verdict: 'accepted' | 'rejected') => Promise<boolean>
+  revoke: (id: string) => Promise<boolean>
+}
+
+function centerApi(): NonNullable<Window['api']>['autoEvolveCenter'] | undefined {
+  return window.api?.autoEvolveCenter
+}
+
+async function callCenter(
+  request: AutoEvolveCenterRequest
+): Promise<AutoEvolveCenterResult | null> {
+  const api = centerApi()
+  if (!api) {
+    return null
+  }
+  return api.request(request)
+}
+
+function applyResult(
+  result: AutoEvolveCenterResult | null,
+  setStatus: (status: AutoEvolveCenterStatus) => void,
+  setSnapshot: (snapshot: AutoEvolveCenterSnapshot | null) => void,
+  setError: (error: string | null) => void
+): boolean {
+  if (result === null) {
+    setStatus('unconfigured')
+    setSnapshot(null)
+    return false
+  }
+  if (result.status === 'unconfigured') {
+    setStatus('unconfigured')
+    setSnapshot(null)
+    return false
+  }
+  setStatus('ready')
+  setSnapshot(result.snapshot)
+  setError(null)
+  return true
+}
+
+/**
+ * Loads and mutates the Auto Evolve decision center through the local preload
+ * bridge. Every mutation returns a fresh snapshot; a failed or stale request
+ * still triggers a refresh so the UI never acts on data the backend rejected.
+ */
+export function useAutoEvolveCenter(): AutoEvolveCenterModel {
+  const [status, setStatus] = useState<AutoEvolveCenterStatus>('loading')
+  const [snapshot, setSnapshot] = useState<AutoEvolveCenterSnapshot | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [now, setNow] = useState(() => Date.now())
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
+  const pendingRef = useRef<Set<string>>(new Set())
+
+  const refresh = useCallback(async () => {
+    try {
+      const result = await callCenter({ action: 'snapshot' })
+      applyResult(result, setStatus, setSnapshot, setError)
+    } catch (cause) {
+      setStatus('error')
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }, [])
+
+  const configured = status !== 'unconfigured'
+  useEffect(() => {
+    if (!configured) {
+      return
+    }
+    void refresh()
+    const poll = window.setInterval(() => void refresh(), POLL_INTERVAL_MS)
+    const tick = window.setInterval(() => setNow(Date.now()), CLOCK_TICK_MS)
+    const onVisible = (): void => {
+      if (document.visibilityState === 'visible') {
+        void refresh()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(poll)
+      window.clearInterval(tick)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [configured, refresh])
+
+  const runAction = useCallback(
+    async (key: string, request: AutoEvolveCenterRequest): Promise<boolean> => {
+      // Duplicate clicks and overlapping actions on the same target are dropped
+      // here; the backend additionally re-verifies every item before mutating.
+      if (pendingRef.current.has(key) || centerApi() === undefined) {
+        return false
+      }
+      // Update the ref synchronously: two clicks inside one frame must not both
+      // pass the check before React flushes the state update.
+      pendingRef.current.add(key)
+      setPending(new Set(pendingRef.current))
+      try {
+        const result = await callCenter(request)
+        const ok = applyResult(result, setStatus, setSnapshot, setError)
+        if (!ok) {
+          toast.error(
+            translate(
+              'auto.components.auto-evolve-center.centerUnavailable',
+              'Auto Evolve center is not configured on this host.'
+            )
+          )
+        }
+        return ok
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause)
+        setError(message)
+        toast.error(message)
+        // The request may have partially applied; re-read before offering retry.
+        await refresh()
+        return false
+      } finally {
+        pendingRef.current.delete(key)
+        setPending(new Set(pendingRef.current))
+      }
+    },
+    [refresh]
+  )
+
+  const pause = useCallback(() => runAction('pause', { action: 'pause' }), [runAction])
+  const decide = useCallback(
+    (ids: string[], choice: string, scope: AutoEvolveDecisionScope) =>
+      // Keyed by the affected set only: a second choice/scope on the same group
+      // while one is in flight is a duplicate submission, not a new action.
+      runAction(`decide:${[...ids].sort().join(',')}`, {
+        action: 'decide',
+        ids,
+        choice,
+        scope,
+        confirmed: true
+      }),
+    [runAction]
+  )
+  const review = useCallback(
+    // Accept and reject share one pending key: a verdict flip mid-flight is a
+    // duplicate submission, not a second review.
+    (id: string, verdict: 'accepted' | 'rejected') =>
+      runAction(`review:${id}`, { action: 'review', id, verdict }),
+    [runAction]
+  )
+  const revoke = useCallback(
+    (id: string) => runAction(`revoke:${id}`, { action: 'revoke', id }),
+    [runAction]
+  )
+
+  return useMemo(
+    () => ({
+      available: configured,
+      status,
+      snapshot,
+      error,
+      now,
+      pending,
+      refresh,
+      pause,
+      decide,
+      review,
+      revoke
+    }),
+    [configured, status, snapshot, error, now, pending, refresh, pause, decide, review, revoke]
+  )
+}
