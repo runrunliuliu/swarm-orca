@@ -565,8 +565,12 @@ def _conditions_changed(root, ctx, conditions, at):
     return False
 
 
+def previous_card(detail):
+    return detail.get('card')
+
+
 def request_decision(state_dir, attempt_id, *, question, options=None,
-                     valid_until=None, task_key=None, at=None):
+                     valid_until=None, task_key=None, at=None, card=None):
     """Move Running -> NeedsDecision and record the pending question.
 
     The transition detail captures the question, options, a validity bound
@@ -594,9 +598,22 @@ def request_decision(state_dir, attempt_id, *, question, options=None,
     detail = {'question': question, 'options': options or [],
               'conditions': _decision_conditions(root, ctx),
               'validUntil': valid_until, 'requestedAt': at}
+    if card is not None:
+        require(isinstance(card, dict) and card.get('recommended') in (options or [])
+                and isinstance(card.get('comparison'), dict), 'decision_card_invalid')
+        for field in ('type', 'impact', 'consequence', 'evidence', 'rollback', 'reversibility'):
+            _text(card.get(field), 'decision_card_invalid')
+        for option in options:
+            comparison = card['comparison'].get(option)
+            require(isinstance(comparison, dict), 'decision_card_invalid')
+            for field in ('benefit', 'cost', 'risk'):
+                _text(comparison.get(field), 'decision_card_invalid')
+        detail['card'] = card
     if state == 'NeedsDecision':
         prior = (_last_transition(lattempt, 'NeedsDecision') or {}).get('detail') or {}
-        require(prior.get('question') == question, 'decision_pending',
+        require(prior.get('question') == question
+                and (prior.get('options') or []) == detail['options']
+                and previous_card(prior) == detail.get('card'), 'decision_pending',
                 prior.get('question'))
         ledger_result = {'state': state, 'duplicate': True}
     else:

@@ -1,0 +1,186 @@
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { translate } from '@/i18n/i18n'
+import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-center-types'
+import {
+  activePolicies,
+  formatCenterRemaining,
+  formatCenterTimestamp,
+  runSummary
+} from './auto-evolve-center-model'
+import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
+import { scopeLabel } from './DecisionGroupCard'
+
+function RunMetric({
+  label,
+  value
+}: {
+  label: React.ReactNode
+  value: React.ReactNode
+}): React.JSX.Element {
+  return (
+    <div className="flex items-center justify-between gap-3 text-[11.5px]">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="font-medium tabular-nums text-foreground/90">{value}</span>
+    </div>
+  )
+}
+
+/** Right rail: live authorization guardrails plus persisted explicit policies. */
+export function CenterRail({
+  model,
+  snapshot
+}: {
+  model: AutoEvolveCenterModel
+  snapshot: AutoEvolveCenterSnapshot
+}): React.JSX.Element {
+  const { now, pending, revoke } = model
+  const summary = runSummary(snapshot.runs, now)
+  const { active, expired } = activePolicies(snapshot.policies, now)
+  const humanPending = snapshot.items.filter(
+    (item) => item.kind === 'decision' || item.kind === 'review'
+  ).length
+
+  return (
+    <aside className="flex min-w-0 flex-col gap-3" data-testid="auto-evolve-rail">
+      <section className="flex flex-col gap-2 rounded-lg bg-card px-4 py-3 shadow-[inset_0_0_0_1px_var(--border)]">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-semibold text-foreground">
+            {translate(
+              'auto.components.auto-evolve-center.rail.guardrails',
+              'Authorization & guardrails'
+            )}
+          </h3>
+          <Badge variant={summary.liveCount > 0 ? 'secondary' : 'outline'}>
+            {summary.liveCount > 0
+              ? translate('auto.components.auto-evolve-center.runStrip.running', 'running')
+              : translate('auto.components.auto-evolve-center.runStrip.paused', 'paused')}
+          </Badge>
+        </div>
+        {snapshot.runs.length === 0 ? (
+          <p className="text-[11px] text-muted-foreground">
+            {translate(
+              'auto.components.auto-evolve-center.rail.noRuns',
+              'No active authorization reported.'
+            )}
+          </p>
+        ) : (
+          <>
+            <RunMetric
+              label={translate('auto.components.auto-evolve-center.rail.progress', 'Starts used')}
+              value={
+                summary.max > 0
+                  ? `${summary.used} / ${summary.max}`
+                  : translate('auto.components.auto-evolve-center.rail.unlimited', 'uncapped')
+              }
+            />
+            <RunMetric
+              label={translate(
+                'auto.components.auto-evolve-center.rail.remaining',
+                'Remaining authorization'
+              )}
+              value={
+                summary.remainingMs !== null ? formatCenterRemaining(summary.remainingMs) : '—'
+              }
+            />
+            <RunMetric
+              label={translate(
+                'auto.components.auto-evolve-center.rail.humanBacklog',
+                'Needs human'
+              )}
+              value={humanPending}
+            />
+            <RunMetric
+              label={translate('auto.components.auto-evolve-center.rail.pausedRuns', 'Paused runs')}
+              value={`${summary.pausedCount} / ${snapshot.runs.length}`}
+            />
+            {snapshot.runs.map((run) => (
+              <RunMetric
+                key={run.repo}
+                label={<span className="font-mono">{run.repo}</span>}
+                value={`${run.startsUsed}/${run.maxStarts} · ${
+                  run.paused
+                    ? translate('auto.components.auto-evolve-center.runStrip.paused', 'paused')
+                    : formatCenterRemaining(Math.max(0, run.deadlineAt - now))
+                }`}
+              />
+            ))}
+          </>
+        )}
+      </section>
+
+      <section className="flex flex-col gap-2 rounded-lg bg-card px-4 py-3 shadow-[inset_0_0_0_1px_var(--border)]">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-semibold text-foreground">
+            {translate('auto.components.auto-evolve-center.rail.policies', 'Explicit policies')}
+          </h3>
+          <span className="text-[10px] text-muted-foreground">
+            {translate('auto.components.auto-evolve-center.rail.revokeHint', 'revocable anytime')}
+          </span>
+        </div>
+        {active.length === 0 && expired.length === 0 ? (
+          <p className="text-[11px] text-muted-foreground">
+            {translate(
+              'auto.components.auto-evolve-center.rail.noPolicies',
+              'No persisted policies yet.'
+            )}
+          </p>
+        ) : (
+          <ul className="flex flex-col gap-1.5">
+            {[...active, ...expired].map((policy) => {
+              const isExpired = expired.includes(policy)
+              const busy = pending.has(`revoke:${policy.id}`)
+              return (
+                <li
+                  key={policy.id}
+                  className="flex flex-col gap-1 rounded-md bg-muted/30 px-2.5 py-2 shadow-[inset_0_0_0_1px_var(--border)]"
+                >
+                  <span className="text-[11.5px] font-medium leading-snug text-foreground/90">
+                    {policy.question} · {policy.choice}
+                  </span>
+                  <span className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] text-muted-foreground">
+                    <span>
+                      {translate(
+                        'auto.components.auto-evolve-center.rail.policyMeta',
+                        'v{{version}} · {{scope}} · {{projects}}',
+                        {
+                          version: policy.version,
+                          scope: scopeLabel(policy.scope),
+                          projects: policy.projects.join(', ') || '—'
+                        }
+                      )}
+                    </span>
+                    <span className="tabular-nums">
+                      {isExpired
+                        ? translate(
+                            'auto.components.auto-evolve-center.rail.expiredAt',
+                            'expired {{time}}',
+                            { time: formatCenterTimestamp(policy.expiresAt) }
+                          )
+                        : translate(
+                            'auto.components.auto-evolve-center.rail.expiresIn',
+                            'expires in {{time}}',
+                            { time: formatCenterRemaining(policy.expiresAt - now) }
+                          )}
+                    </span>
+                  </span>
+                  {!isExpired ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="self-start"
+                      disabled={busy}
+                      onClick={() => void revoke(policy.id)}
+                    >
+                      {translate('auto.components.auto-evolve-center.rail.revoke', 'Revoke')}
+                    </Button>
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </section>
+    </aside>
+  )
+}

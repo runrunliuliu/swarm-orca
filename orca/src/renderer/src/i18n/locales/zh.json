@@ -17737,6 +17737,123 @@
         "workspaceCount": "{{value0}}",
         "showMore": "再显示 {{value0}} 个工作区",
         "notWired": "此版本暂不支持"
+      },
+      "auto-evolve-center": {
+        "stream": {
+          "decisions": "决策",
+          "reviews": "审查",
+          "notifications": "通知",
+          "all": "全部",
+          "rule": "只有会改变下一步动作的选择才会出现在这里；配额等待与常规进度归入通知。",
+          "emptyDecisions": "暂无待处理决策。安静时段归入通知。",
+          "emptyReviews": "暂无待审查的交付。",
+          "reviewNote": "接受表示审查通过——并不会自动合并或部署。",
+          "emptyNotifications": "暂无通知。"
+        },
+        "unconfigured": "此主机未配置 Auto Evolve。",
+        "loadError": "加载失败。",
+        "loading": "正在加载 Auto Evolve…",
+        "entry": {
+          "tasks": "全部任务",
+          "decisions": "决策",
+          "reviews": "审查",
+          "evolve": "Auto Evolve"
+        },
+        "type": {
+          "product": "产品",
+          "technical": "技术",
+          "permission": "权限",
+          "resource": "资源",
+          "delivery": "交付"
+        },
+        "scope": {
+          "once": "仅本次",
+          "project": "允许本项目以后使用",
+          "all": "允许用于所有已授权项目",
+          "deny": "永不允许此选项"
+        },
+        "card": {
+          "benefit": "收益：{{value}}",
+          "blocked": "阻塞 {{count}} 项",
+          "blockedTasks": "已阻塞：",
+          "choose": "选择…",
+          "cost": "代价：{{value}}",
+          "details": "证据与回滚",
+          "expired": "已过期",
+          "head": "HEAD",
+          "notReady": "待复核",
+          "recommended": "推荐",
+          "risk": "风险：{{value}}",
+          "validFor": "有效期 {{time}} · 每个任务都会重新校验"
+        },
+        "item": {
+          "baseline": "基线",
+          "authorization": "授权",
+          "budget": "预算"
+        },
+        "review": {
+          "accept": "接受",
+          "reject": "退回",
+          "notReady": "待复核——事实更新后仍可给出结论。"
+        },
+        "runStrip": {
+          "single": "每个项目单并发",
+          "exceptions": "基线变化、暂停、授权变化或预算超限时不适用。",
+          "title": "Auto Evolve",
+          "paused": "已暂停",
+          "running": "运行中",
+          "authorization": "已授权",
+          "remaining": "剩余",
+          "needsHuman": "待你处理",
+          "openDecisions": "查看 {{count}} 项待处理",
+          "pause": "暂停新任务"
+        },
+        "centerUnavailable": "此主机未配置 Auto Evolve 中心。",
+        "drawer": {
+          "allowedAction": "动作",
+          "applicableProjects": "项目",
+          "blocked": "阻塞 {{count}} 项",
+          "boundary": "边界：确认仅恢复原阶段——不会触发第二次创建，也不会自动批准迁移、合并或部署。未回应不视为同意。",
+          "cancel": "取消",
+          "checksLegend": "绿点：基线未变、授权有效、预算在限额内。每个任务恢复前都会独立重新校验。",
+          "choiceTitle": "2. 选择一个选项",
+          "confirmOnce": "确认决策",
+          "confirmPolicy": "确认并保存策略",
+          "confirming": "确认中…",
+          "deniedBadge": "已被策略拒绝",
+          "denyAction": "禁止此选项；排队任务将重新检查。",
+          "denyPreviewTitle": "4. 拒绝规则预览（确认后记录）",
+          "evidenceTitle": "1. 事实、证据与恢复前检查",
+          "expiry": "到期",
+          "matchCondition": "匹配",
+          "notReadyHint": "受影响任务的恢复前复核尚未全部通过。",
+          "policyAction": "在重新校验授权、槽位与预算后应用“{{choice}}”。",
+          "policyPreviewTitle": "4. 显式策略预览（确认后生效）",
+          "recheckHint": "基线 / 授权 / 预算",
+          "rollback": "回滚：{{value}}",
+          "scopeAllDesc": "为当前所有已授权项目记录一条策略（{{count}} 个）。",
+          "scopeDenyDesc": "从现在起禁止此选项；排队任务将重新检查。",
+          "scopeOnceDesc": "仅恢复被阻塞的任务一次；不写入策略。",
+          "scopeProjectDesc": "为 {{projects}} 记录一条显式策略。",
+          "scopeTitle": "3. 决策范围",
+          "validFor": "有效期 {{time}}"
+        },
+        "rail": {
+          "expiredAt": "已于 {{time}} 到期",
+          "expiresIn": "{{time}} 后到期",
+          "guardrails": "授权与护栏",
+          "humanBacklog": "待人工",
+          "noPolicies": "暂无已保存的策略。",
+          "noRuns": "未上报有效授权。",
+          "pausedRuns": "已暂停运行",
+          "policies": "显式策略",
+          "policyMeta": "v{{version}} · {{scope}} · {{projects}}",
+          "progress": "已用启动次数",
+          "remaining": "剩余授权",
+          "revoke": "撤销",
+          "revokeHint": "可随时撤销",
+          "unlimited": "不限"
+        }
       }
     },
     "i18n": {

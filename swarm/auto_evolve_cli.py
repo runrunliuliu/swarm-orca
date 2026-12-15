@@ -54,6 +54,7 @@ def _run(args):
         return ops.request_decision(
             args.state_dir, args.attempt_id, question=args.question,
             options=options, valid_until=args.valid_until,
+            card=json.loads(args.card) if args.card else None,
             task_key=args.task_key, at=args.at)
     if command == 'decide':
         facts = json.loads(Path(args.facts).read_text()) if args.facts else None
@@ -130,6 +131,7 @@ def _parser():
     request = attempt('request-decision', 'record a pending decision')
     request.add_argument('--question', required=True)
     request.add_argument('--options', help='comma-separated choices')
+    request.add_argument('--card', help='decision center context as JSON')
     request.add_argument('--valid-until', type=int,
                          help='decision validity bound (ms)')
 

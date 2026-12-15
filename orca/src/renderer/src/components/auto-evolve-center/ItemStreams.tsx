@@ -1,0 +1,157 @@
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { translate } from '@/i18n/i18n'
+import type { AutoEvolveItem } from '../../../../shared/auto-evolve-center-types'
+import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
+
+export function ItemChecks({ item }: { item: AutoEvolveItem }): React.JSX.Element {
+  const checks: { ok: boolean; label: string }[] = [
+    {
+      ok: item.baselineOk,
+      label: translate('auto.components.auto-evolve-center.item.baseline', 'baseline')
+    },
+    {
+      ok: item.authorizationOk,
+      label: translate('auto.components.auto-evolve-center.item.authorization', 'authorization')
+    },
+    {
+      ok: item.budgetOk,
+      label: translate('auto.components.auto-evolve-center.item.budget', 'budget')
+    }
+  ]
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {checks.map((check) => (
+        <Badge key={check.label} variant={check.ok ? 'secondary' : 'destructive'}>
+          {check.ok ? '✓' : '✕'} {check.label}
+        </Badge>
+      ))}
+    </span>
+  )
+}
+
+function ItemTitle({ item }: { item: AutoEvolveItem }): React.JSX.Element {
+  return (
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+      <span className="truncate text-[13px] font-medium text-foreground">{item.title}</span>
+      <span className="font-mono text-[10px] text-muted-foreground">
+        {item.repo}
+        {item.issue ? `#${item.issue}` : ''}
+      </span>
+      {item.head ? (
+        <span className="font-mono text-[10px] text-muted-foreground/70">
+          {item.head.slice(0, 8)}
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
+/** Reviews stream: low-risk verified deliveries awaiting an accept/reject. */
+export function ReviewStream({
+  model,
+  items
+}: {
+  model: AutoEvolveCenterModel
+  items: AutoEvolveItem[]
+}): React.JSX.Element {
+  const { pending, review } = model
+  if (items.length === 0) {
+    return (
+      <p className="rounded-md border border-dashed border-border/70 px-4 py-6 text-center text-xs text-muted-foreground">
+        {translate(
+          'auto.components.auto-evolve-center.stream.emptyReviews',
+          'No deliveries awaiting review.'
+        )}
+      </p>
+    )
+  }
+  return (
+    <div className="flex flex-col gap-2" data-testid="review-stream">
+      <p className="text-[11px] text-muted-foreground">
+        {translate(
+          'auto.components.auto-evolve-center.stream.reviewNote',
+          'Accepted means the review passed — it never merges or deploys automatically.'
+        )}
+      </p>
+      {items.map((item) => {
+        const busy = pending.has(`review:${item.id}`)
+        // Review is bound to a verified head, not permission to resume execution.
+        const ready = Boolean(item.head)
+        return (
+          <article
+            key={item.id}
+            data-testid="review-item"
+            className="flex flex-col gap-1.5 rounded-lg bg-card px-4 py-3 shadow-[inset_0_0_0_1px_var(--border)]"
+          >
+            <ItemTitle item={item} />
+            <div className="flex flex-wrap items-center gap-2">
+              <code className="break-all text-xs text-muted-foreground">
+                {item.verificationCommand || item.reason}
+              </code>
+            </div>
+            <div className="flex items-center gap-2 border-t border-border/50 pt-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy || !ready}
+                onClick={() => void review(item.id, 'accepted')}
+              >
+                {translate('auto.components.auto-evolve-center.review.accept', 'Accept')}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => void review(item.id, 'rejected')}
+              >
+                {translate('auto.components.auto-evolve-center.review.reject', 'Send back')}
+              </Button>
+              {!ready ? (
+                <span className="text-[11px] text-muted-foreground">
+                  {translate(
+                    'auto.components.auto-evolve-center.review.notReady',
+                    'Recheck pending — verdicts stay available once facts are fresh.'
+                  )}
+                </span>
+              ) : null}
+            </div>
+          </article>
+        )
+      })}
+    </div>
+  )
+}
+
+/** Notifications stream: informational only — nothing here requires an answer. */
+export function NotificationStream({ items }: { items: AutoEvolveItem[] }): React.JSX.Element {
+  if (items.length === 0) {
+    return (
+      <p className="rounded-md border border-dashed border-border/70 px-4 py-6 text-center text-xs text-muted-foreground">
+        {translate(
+          'auto.components.auto-evolve-center.stream.emptyNotifications',
+          'No notifications.'
+        )}
+      </p>
+    )
+  }
+  return (
+    <ul className="flex flex-col gap-1.5" data-testid="notification-stream">
+      {items.map((item) => (
+        <li
+          key={item.id}
+          className="flex items-start gap-2 rounded-md bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
+        >
+          <span
+            className="mt-1.5 size-1.5 flex-none rounded-full bg-muted-foreground/50"
+            aria-hidden
+          />
+          <span className="min-w-0">
+            <ItemTitle item={item} />
+            <span className="mt-0.5 block truncate">{item.reason}</span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}

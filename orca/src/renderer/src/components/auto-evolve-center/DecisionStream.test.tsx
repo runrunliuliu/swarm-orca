@@ -1,0 +1,159 @@
+// @vitest-environment happy-dom
+
+import '@testing-library/jest-dom/vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type {
+  AutoEvolveCenterSnapshot,
+  AutoEvolveDecision,
+  AutoEvolveItem
+} from '../../../../shared/auto-evolve-center-types'
+import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
+import { DecisionStream } from './DecisionStream'
+
+const NOW = Date.now()
+
+function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCenterModel {
+  return {
+    available: true,
+    status: 'ready',
+    snapshot: null,
+    error: null,
+    now: NOW,
+    pending: new Set<string>(),
+    refresh: vi.fn(async () => {}),
+    pause: vi.fn(async () => true),
+    decide: vi.fn(async () => true),
+    review: vi.fn(async () => true),
+    revoke: vi.fn(async () => true),
+    ...overrides
+  }
+}
+
+function makeDecision(overrides: Partial<AutoEvolveDecision> = {}): AutoEvolveDecision {
+  return {
+    key: 'k1',
+    question: 'Pick a lane?',
+    options: ['fast', 'safe'],
+    validUntil: NOW + 60_000,
+    type: 'technical',
+    impact: '',
+    recommended: 'safe',
+    comparison: {},
+    consequence: '',
+    evidence: 'facts',
+    rollback: '',
+    reversibility: '',
+    ...overrides
+  }
+}
+
+function makeDecisionItem(id: string, overrides: Partial<AutoEvolveItem> = {}): AutoEvolveItem {
+  return {
+    id,
+    repo: 'repo-a',
+    issue: 1,
+    title: `Task ${id}`,
+    state: 'blocked',
+    kind: 'decision',
+    reason: 'needs choice',
+    head: 'abc123',
+    baselineOk: true,
+    authorizationOk: true,
+    budgetOk: true,
+    decision: makeDecision(),
+    ...overrides
+  }
+}
+
+function makeSnapshot(items: AutoEvolveItem[]): AutoEvolveCenterSnapshot {
+  return {
+    runs: [{ repo: 'repo-a', startsUsed: 0, maxStarts: 5, deadlineAt: NOW + 3_600_000, paused: false }],
+    items,
+    policies: []
+  }
+}
+
+afterEach(cleanup)
+
+describe('DecisionStream drawer', () => {
+  it('submits the item ids frozen when the drawer opened, not a refreshed group', async () => {
+    const model = makeModel()
+    const { rerender } = render(
+      <DecisionStream model={model} snapshot={makeSnapshot([makeDecisionItem('i1'), makeDecisionItem('i2')])} />
+    )
+
+    // Open the drawer through an option card (freezes ids i1+i2).
+    fireEvent.click(screen.getByRole('button', { name: /fast/ }))
+    await screen.findByTestId('decision-detail-sheet')
+
+    // A poll lands mid-review: the same decision.key gains a third member.
+    rerender(
+      <DecisionStream
+        model={model}
+        snapshot={makeSnapshot([
+          makeDecisionItem('i1'),
+          makeDecisionItem('i2'),
+          makeDecisionItem('i3')
+        ])}
+      />
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm decision' }))
+    await waitFor(() => expect(model.decide).toHaveBeenCalledTimes(1))
+    expect(model.decide).toHaveBeenCalledWith(['i1', 'i2'], 'fast', 'once')
+  })
+
+  it('disables confirm when a poll makes every frozen member unready', async () => {
+    const model = makeModel()
+    const { rerender } = render(
+      <DecisionStream model={model} snapshot={makeSnapshot([makeDecisionItem('i1')])} />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /fast/ }))
+    await screen.findByTestId('decision-detail-sheet')
+    expect(screen.getByRole('button', { name: 'Confirm decision' })).toBeEnabled()
+
+    rerender(
+      <DecisionStream
+        model={model}
+        snapshot={makeSnapshot([
+          makeDecisionItem('i1', { baselineOk: false, authorizationOk: false, budgetOk: false })
+        ])}
+      />
+    )
+    expect(screen.getByRole('button', { name: 'Confirm decision' })).toBeDisabled()
+  })
+
+  it('keeps confirm disabled for an expired group', async () => {
+    const model = makeModel({ now: NOW + 120_000 })
+    render(
+      <DecisionStream
+        model={model}
+        snapshot={makeSnapshot([
+          makeDecisionItem('i1', { decision: makeDecision({ validUntil: NOW + 60_000 }) })
+        ])}
+      />
+    )
+    // Expired groups cannot open the drawer through option cards.
+    expect(screen.getByRole('button', { name: /fast/ })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Evidence & rollback' }))
+    await screen.findByTestId('decision-detail-sheet')
+    expect(screen.getByRole('button', { name: 'Confirm decision' })).toBeDisabled()
+  })
+
+  it('keeps confirm disabled while every member fails the pre-resume recheck', async () => {
+    const model = makeModel()
+    render(
+      <DecisionStream
+        model={model}
+        snapshot={makeSnapshot([
+          makeDecisionItem('i1', { baselineOk: false, authorizationOk: false, budgetOk: false })
+        ])}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Evidence & rollback' }))
+    await screen.findByTestId('decision-detail-sheet')
+    expect(screen.getByRole('button', { name: 'Confirm decision' })).toBeDisabled()
+    expect(model.decide).not.toHaveBeenCalled()
+  })
+})

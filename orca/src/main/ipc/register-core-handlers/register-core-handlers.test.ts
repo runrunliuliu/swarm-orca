@@ -42,6 +42,7 @@ const {
   setTrustedClipboardRendererWebContentsIdMock,
   registerRateLimitHandlersMock,
   registerQuotaRoutingHandlersMock,
+  registerAutoEvolveCenterHandlersMock,
   registerBrowserHandlersMock,
   setAgentBrowserBridgeRefMock,
   setTrustedBrowserRendererWebContentsIdMock,
@@ -109,6 +110,7 @@ const {
   setTrustedClipboardRendererWebContentsIdMock: vi.fn(),
   registerRateLimitHandlersMock: vi.fn(),
   registerQuotaRoutingHandlersMock: vi.fn(),
+  registerAutoEvolveCenterHandlersMock: vi.fn(),
   registerBrowserHandlersMock: vi.fn(),
   setAgentBrowserBridgeRefMock: vi.fn(),
   setTrustedBrowserRendererWebContentsIdMock: vi.fn(),
@@ -298,6 +300,10 @@ vi.mock('../rate-limits', () => ({
 vi.mock('../quota-routing', () => ({
   registerQuotaRoutingHandlers: registerQuotaRoutingHandlersMock
 }))
+vi.mock('../auto-evolve-center', () => ({
+  registerAutoEvolveCenterHandlers: registerAutoEvolveCenterHandlersMock
+}))
+vi.mock('../incidents', () => ({ registerIncidentHandlers: vi.fn() }))
 
 vi.mock('../runtime', () => ({
   registerRuntimeHandlers: registerRuntimeHandlersMock
@@ -444,6 +450,7 @@ describe('registerCoreHandlers', () => {
     setTrustedClipboardRendererWebContentsIdMock.mockReset()
     registerRateLimitHandlersMock.mockReset()
     registerQuotaRoutingHandlersMock.mockReset()
+    registerAutoEvolveCenterHandlersMock.mockReset()
     registerBrowserHandlersMock.mockReset()
     setAgentBrowserBridgeRefMock.mockReset()
     setTrustedBrowserRendererWebContentsIdMock.mockReset()
@@ -543,6 +550,7 @@ describe('registerCoreHandlers', () => {
     expect(registerCursorAccountHandlersMock).toHaveBeenCalled()
     expect(registerRateLimitHandlersMock).toHaveBeenCalledWith(rateLimits, codexAccounts)
     expect(registerQuotaRoutingHandlersMock).toHaveBeenCalledTimes(1)
+    expect(registerAutoEvolveCenterHandlersMock).toHaveBeenCalledTimes(1)
     expect(registerGitHubHandlersMock).toHaveBeenCalledWith(store, stats)
     expect(registerLinearHandlersMock).toHaveBeenCalled()
     expect(registerJiraHandlersMock).toHaveBeenCalled()

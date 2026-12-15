@@ -204,3 +204,28 @@ SQLite 与第 1 节的文件账本没有跨库事务。当前未接入真实创�
 ≥12h/≥24h 提醒——提醒只展示，绝不延长 `deadlineAt`）、阻塞/对账、
 人工接管、失败与终态、进行中。`--snapshot` 传 AE-06 冻结快照时，仅当其中
 `pullRequests.linkedIssues` 关联该 Issue 才附 PR 链接；无 PR 不出链接。
+
+## 10. M3 决策中心
+
+桌面主进程从 `ORCA_AUTO_EVOLVE_CENTER` 读取受信任的 `auto_evolve_center.py`
+绝对路径，`ORCA_AUTO_EVOLVE_STATE_DIRS` 按系统路径分隔符列出同一执行主机上已有的
+M2 状态目录。首个目录持有 `decision-center.sqlite3` 追加历史，配置时保持首项固定；
+不要指向未受信任的项目代码或把远端状态目录当成本机目录。等价的只读调用：
+
+```sh
+python3 -B auto_evolve_center.py --state-dir "$STATE_A" --state-dir "$STATE_B" \
+  --request '{"action":"snapshot"}'
+```
+
+- `request-decision` 的 `--card` 接受 JSON 对象：`type`、`impact`、`recommended`
+  （必须是选项之一）、`consequence`、`evidence`、`rollback`、`reversibility` 为文本，
+  `comparison` 以选项为键，每项含 `benefit`、`cost`、`risk`。旧记录缺失的文本不推断。
+  相同问题、选项和卡片上下文才共用决定。只有一个选项、已过期或两库不一致的记录不允许直接批准。
+- 变更证据可带 `risk`（`low`、`medium`、`high`）。仅显式 `low` 且同一 head 最新验证通过的
+  `ReadyForReview` 进入审查，其他记录仍可在通知和原 CLI 检查。接受只登记审查。
+- 确认前后用 M2 账本的基线、工作区 head、变更 head、授权和已计费预留逐项复核，
+  不探测远端 Git。额外自定义预算没有用量计量时拒绝恢复。暂停、授权集合变化或撤销使旧确认失效。
+  单次选择不成为策略；允许、禁止仅绑定当时的授权 ID，最迟在相关授权或决策最早到期时失效。
+- 调度调用方可在处理待决队列时显式传 `--request '{"action":"recheck"}'`；
+  仅唯一匹配、无禁止且逐项复核通过的选项可恢复原阶段。快照不触发执行。撤销后返回重新读取的
+  队列，后续复核不再使用已撤销策略，不倒退已经恢复的任务。跨库部分成功仍按第 9 节对账。

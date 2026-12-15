@@ -17393,6 +17393,123 @@
         "heading": "Espaces de travail",
         "workspaceCount": "{{value0}}",
         "showMore": "Afficher {{value0}} espaces de travail de plus"
+      },
+      "auto-evolve-center": {
+        "stream": {
+          "decisions": "Décisions",
+          "reviews": "Révisions",
+          "notifications": "Notifications",
+          "all": "Toutes",
+          "rule": "Seules les options qui changent la prochaine action arrivent ici ; les attentes de quota et la progression courante restent dans Notifications.",
+          "emptyDecisions": "Aucune décision en attente. Les moments calmes restent dans Notifications.",
+          "emptyReviews": "Aucune livraison en attente de révision.",
+          "reviewNote": "Accepter signifie que la révision est passée — cela ne fusionne ni ne déploie jamais automatiquement.",
+          "emptyNotifications": "Aucune notification."
+        },
+        "unconfigured": "Auto Evolve n'est pas configuré sur cet hôte.",
+        "loadError": "Échec du chargement.",
+        "loading": "Chargement d'Auto Evolve…",
+        "entry": {
+          "tasks": "Toutes les tâches",
+          "decisions": "Décisions",
+          "reviews": "Révisions",
+          "evolve": "Auto Evolve"
+        },
+        "type": {
+          "product": "Produit",
+          "technical": "Technique",
+          "permission": "Autorisation",
+          "resource": "Ressource",
+          "delivery": "Livraison"
+        },
+        "scope": {
+          "once": "Cette fois uniquement",
+          "project": "Autoriser pour ce projet à l'avenir",
+          "all": "Autoriser pour tous les projets autorisés",
+          "deny": "Ne jamais autoriser cette option"
+        },
+        "card": {
+          "benefit": "Bénéfice : {{value}}",
+          "blocked": "Bloque {{count}}",
+          "blockedTasks": "Bloquées :",
+          "choose": "Choisir…",
+          "cost": "Coût : {{value}}",
+          "details": "Preuves et retour arrière",
+          "expired": "Expirée",
+          "head": "HEAD",
+          "notReady": "Revérification en attente",
+          "recommended": "Rec.",
+          "risk": "Risque : {{value}}",
+          "validFor": "Valide pendant {{time}} · chaque tâche est revérifiée"
+        },
+        "item": {
+          "baseline": "base de référence",
+          "authorization": "autorisation",
+          "budget": "budget"
+        },
+        "review": {
+          "accept": "Accepter",
+          "reject": "Renvoyer",
+          "notReady": "Revérification en attente — les verdicts restent disponibles une fois les faits actualisés."
+        },
+        "runStrip": {
+          "single": "Une tâche à la fois par projet",
+          "exceptions": "Ne s’applique pas en cas de changement de base ou d’autorisation, de pause ou de dépassement du budget.",
+          "title": "Auto Evolve",
+          "paused": "en pause",
+          "running": "en cours",
+          "authorization": "autorisé",
+          "remaining": "restant",
+          "needsHuman": "vous attend",
+          "openDecisions": "Examiner {{count}} en attente",
+          "pause": "Suspendre les nouvelles tâches"
+        },
+        "centerUnavailable": "Le centre Auto Evolve n'est pas configuré sur cet hôte.",
+        "drawer": {
+          "allowedAction": "Action",
+          "applicableProjects": "Projets",
+          "blocked": "Bloque {{count}}",
+          "boundary": "Limite : confirmer ne reprend que l'étape d'origine — cela ne déclenche jamais une seconde création et n'approuve ni migration, ni fusion, ni déploiement à lui seul. Ne pas répondre n'est pas un consentement.",
+          "cancel": "Annuler",
+          "checksLegend": "Point vert : base de référence inchangée, autorisation valide, budget dans les limites. Chaque tâche est revérifiée avant de reprendre.",
+          "choiceTitle": "2. Choisir une option",
+          "confirmOnce": "Confirmer la décision",
+          "confirmPolicy": "Confirmer et enregistrer la politique",
+          "confirming": "Confirmation…",
+          "deniedBadge": "Refusée par la politique",
+          "denyAction": "Interdire cette option ; le travail en file est revérifié.",
+          "denyPreviewTitle": "4. Aperçu de la règle de refus (enregistrée à la confirmation)",
+          "evidenceTitle": "1. Faits, preuves et vérifications avant reprise",
+          "expiry": "Expire",
+          "matchCondition": "Correspondance",
+          "notReadyHint": "La revérification avant reprise n'est pas encore passée pour une tâche concernée.",
+          "policyAction": "Appliquer « {{choice}} » après avoir revérifié autorisation, créneaux et budget.",
+          "policyPreviewTitle": "4. Aperçu de la politique explicite (effective à la confirmation)",
+          "recheckHint": "base de référence / autorisation / budget",
+          "rollback": "Retour arrière : {{value}}",
+          "scopeAllDesc": "Enregistrer une politique pour tous les projets actuellement autorisés ({{count}}).",
+          "scopeDenyDesc": "Interdire cette option dorénavant ; le travail en file est revérifié.",
+          "scopeOnceDesc": "Reprendre les tâches bloquées une seule fois ; n’écrit aucune politique.",
+          "scopeProjectDesc": "Enregistrer une politique explicite pour {{projects}}.",
+          "scopeTitle": "3. Portée de la décision",
+          "validFor": "Valide pendant {{time}}"
+        },
+        "rail": {
+          "expiredAt": "expirée {{time}}",
+          "expiresIn": "expire dans {{time}}",
+          "guardrails": "Autorisation et garde-fous",
+          "humanBacklog": "Nécessite un humain",
+          "noPolicies": "Aucune politique enregistrée pour l'instant.",
+          "noRuns": "Aucune autorisation active signalée.",
+          "pausedRuns": "Exécutions en pause",
+          "policies": "Politiques explicites",
+          "policyMeta": "v{{version}} · {{scope}} · {{projects}}",
+          "progress": "Démarrages utilisés",
+          "remaining": "Autorisation restante",
+          "revoke": "Révoquer",
+          "revokeHint": "révocable à tout moment",
+          "unlimited": "sans limite"
+        }
       }
     },
     "i18n": {
