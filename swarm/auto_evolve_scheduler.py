@@ -1,0 +1,1514 @@
+"""Persistent single-writer scheduler, claim reconciliation and breakers (AE-07/08/11).
+
+This module is the cross-task scheduling authority that the per-task lifecycle
+ledger cannot provide. It keeps one SQLite database under
+``<state-dir>/scheduler/state.sqlite3`` and answers three questions in one
+transaction before any external call:
+
+* which task may claim an issue (one active claim per task),
+* which attempt holds the single execution slot and quota reservation,
+* how many starts this night's authorization has consumed.
+
+Occupancy is written and committed *before* the injected launch adapter runs.
+A timeout, lost receipt or unknown launch identity therefore leaves the claim,
+slot and reservation held: the caller must reconcile against the original
+workspace, terminal and delivery evidence instead of sending a second launch
+with a new id.
+
+The state machine and occupancy table are reused from
+:mod:`auto_evolve_lifecycle` (``EDGES``, ``TERMINAL_STATES``,
+``occupancy_for``). Candidate selection and admission reuse
+:func:`auto_evolve_plan.build_plan` on a frozen snapshot; this module never
+reads the network, starts an Agent or writes to the public repository.
+
+The launch adapter is a callable ``launch(request) -> outcome``. ``request`` is
+a plain dict (attempt id, issue, repo, provider identity, agent/profile/model/
+pool, authorization version). ``outcome`` may be a normalised mapping with
+``status`` in ``started / unconfirmed / unknown / failed / never_started`` or a
+raw ``worktree.create`` receipt; :func:`normalize_launch_outcome` turns both
+into the same shape. Tests inject a fake adapter; this module contains no RPC.
+"""
+
+import contextlib
+import fcntl
+import json
+import os
+import sqlite3
+import uuid
+from pathlib import Path
+
+import auto_evolve_lifecycle as lifecycle
+import auto_evolve_plan as planner
+
+SCHEMA_VERSION = 1
+
+STORE_RELATIVE = Path('scheduler') / 'state.sqlite3'
+
+# Pilot limits from development-plan.md M2: at most 12 hours and 5 starts per
+# explicitly enabled night, whichever comes first. A smaller limit is allowed;
+# a larger one is a refused authorization, not a silently clamped one.
+AUTHORIZATION_MAX_MS = 12 * 60 * 60 * 1000
+DEFAULT_MAX_STARTS = 5
+MAX_STARTS = 5
+
+# development-plan.md §3.2 breaker thresholds.
+HUMAN_BACKLOG_LIMIT = 3
+CONSECUTIVE_FAILURE_LIMIT = 2
+RECONCILE_BLOCK_AFTER_MS = 15 * 60 * 1000
+
+STOP_SCOPES = frozenset({'global', 'pool', 'repo', 'path', 'user'})
+STOP_CODES = frozenset({
+    'human_backlog', 'consecutive_failures', 'duplicate_start',
+    'human_activity', 'user_pause', 'authorization_expired', 'config_mismatch',
+    'pool_snapshot_missing', 'pool_snapshot_stale', 'pool_snapshot_expired',
+    'pool_snapshot_from_future', 'pool_held', 'admission_unverified',
+    'quota_skip', 'quota_candidate_ineligible', 'pool_cooldown',
+    'takeover_process_unknown', 'reconcile_blocked',
+    'window_missing', 'window_unknown', 'window_below_reserve',
+    'in_flight_unattributed', 'snapshot_expired', 'snapshot_from_future',
+})
+
+POOL_STOP_CODES = frozenset({
+    'pool_snapshot_missing', 'pool_snapshot_stale', 'pool_snapshot_expired',
+    'pool_snapshot_from_future', 'pool_held', 'admission_unverified',
+    'pool_cooldown',
+})
+
+# development-plan.md §3.1: every necessary window must satisfy
+# `remaining >= user reserve + this launch's buffer`. The pilot's example uses
+# 30% reserve and 15/5 point buffers for the 5h/7d windows. A smaller
+# authorization scope may override them, but a missing window is a stop, never
+# a zero.
+DEFAULT_REQUIRED_WINDOWS = ((300, 15), (10080, 5))
+DEFAULT_RESERVE_PERCENT = 30.0
+DEFAULT_MAX_SNAPSHOT_AGE_MS = 5 * 60 * 1000
+CLOCK_SKEW_MS = 60 * 1000
+
+FAILURE_STATES = frozenset({'Failed', 'Rejected'})
+SUCCESS_STATES = frozenset({'Accepted', 'ReadyForReview'})
+RECONCILE_STATES = frozenset({'Starting', 'Unconfirmed', 'Reconciling', 'Blocked'})
+
+LAUNCH_STATUSES = frozenset({'started', 'unconfirmed', 'unknown', 'failed',
+                             'never_started', 'development_completed'})
+
+class SchedulerError(ValueError):
+    """A refused scheduler operation; ``code`` is the stable refusal name."""
+
+    def __init__(self, code, detail=None):
+        self.code = code
+        self.detail = detail
+        super().__init__(code if detail is None else '%s: %s' % (code, detail))
+
+
+def require(condition, code, detail=None):
+    if not condition:
+        raise SchedulerError(code, detail)
+
+
+def _at(value, clock):
+    return clock() if value is None else int(value)
+
+
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _integer(value, code, *, minimum=None, maximum=None):
+    require(type(value) is int, code, value)
+    if minimum is not None:
+        require(value >= minimum, code, value)
+    if maximum is not None:
+        require(value <= maximum, code, value)
+    return value
+
+
+def _normalize_scope(value):
+    """The authorization's window/buffer policy; defaults are the pilot's."""
+    if value is None:
+        return {'requiredWindows': [minutes for minutes, _ in DEFAULT_REQUIRED_WINDOWS],
+                'reservePercent': DEFAULT_RESERVE_PERCENT,
+                'buffers': {str(minutes): buffer
+                            for minutes, buffer in DEFAULT_REQUIRED_WINDOWS}}
+    require(isinstance(value, dict), 'authorization_scope_invalid')
+    windows = value.get('requiredWindows', [m for m, _ in DEFAULT_REQUIRED_WINDOWS])
+    require(isinstance(windows, list) and windows, 'authorization_scope_invalid')
+    normalized_windows = [_integer(item, 'authorization_scope_invalid', minimum=1)
+                          for item in windows]
+    reserve = value.get('reservePercent', DEFAULT_RESERVE_PERCENT)
+    require(_number(reserve) and 0 <= reserve <= 100, 'authorization_scope_invalid', reserve)
+    buffers = value.get('buffers', {})
+    require(isinstance(buffers, dict), 'authorization_scope_invalid')
+    normalized_buffers = {}
+    for minutes in normalized_windows:
+        buffer = buffers.get(str(minutes), buffers.get(minutes))
+        if buffer is None:
+            buffer = dict(DEFAULT_REQUIRED_WINDOWS).get(minutes, 0)
+        require(_number(buffer) and 0 <= buffer <= 100, 'authorization_scope_invalid', buffer)
+        normalized_buffers[str(minutes)] = float(buffer)
+    return {'requiredWindows': normalized_windows, 'reservePercent': float(reserve),
+            'buffers': normalized_buffers}
+
+
+def _text(value, code):
+    require(isinstance(value, str) and bool(value.strip()), code, value)
+    return value
+
+
+def _private_dir(path):
+    path = Path(path)
+    require(not path.is_symlink(), 'scheduler_symlink_refused', str(path))
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+def _fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _json(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
+
+
+def _load(value):
+    if value is None:
+        return None
+    return json.loads(value)
+
+
+def _provider_identity(value):
+    require(isinstance(value, dict), 'authorization_provider_identity_invalid')
+    return {key: _text(value.get(key), 'authorization_provider_identity_invalid')
+            for key in ('provider', 'host', 'owner', 'repo')}
+
+
+def task_key_for(repo, provider_identity, issue):
+    return lifecycle.task_key(repo, provider_identity, issue)
+
+
+def normalize_launch_outcome(value):
+    """One shape for a fake adapter, a raw RPC receipt or an exception result.
+
+    The mapping never invents a successful start. A raw ``ok:false`` receipt is
+    ``failed`` but still retains occupancy; a receipt without delivery evidence
+    is ``unconfirmed``; an adapter that raised is ``unknown``. ``never_started``
+    is only returned when the adapter explicitly says so *and* carries proof.
+    """
+    if value is None:
+        return {'status': 'unknown', 'reason': 'launch_outcome_unknown',
+                'worktree': None, 'identity': None, 'delivery': None,
+                'proof': None, 'evidence': None}
+    require(isinstance(value, dict), 'launch_outcome_invalid')
+    if 'status' in value:
+        status = value.get('status')
+        require(status in LAUNCH_STATUSES, 'launch_outcome_invalid', status)
+        outcome = {'status': status,
+                   'reason': value.get('reason'),
+                   'worktree': value.get('worktree'),
+                   'identity': value.get('identity'),
+                   'delivery': value.get('delivery'),
+                   'proof': value.get('proof'),
+                   'evidence': value.get('evidence')}
+        if status == 'never_started':
+            require(isinstance(outcome['proof'], str) and outcome['proof'].strip(),
+                    'never_started_proof_required')
+        return outcome
+    if value.get('ok') is False:
+        error = value.get('error') or {}
+        return {'status': 'failed', 'reason': error.get('code') or 'workspace_create_failed',
+                'worktree': None, 'identity': None, 'delivery': None,
+                'proof': None, 'evidence': value}
+    result = value.get('result')
+    if not isinstance(result, dict):
+        return {'status': 'unknown', 'reason': 'launch_outcome_unknown',
+                'worktree': None, 'identity': None, 'delivery': None,
+                'proof': None, 'evidence': value}
+    worktree = result.get('worktree') if isinstance(result.get('worktree'), dict) else None
+    if worktree and result.get('agentTerminalHandle'):
+        worktree = {**worktree, 'agentTerminalHandle': result['agentTerminalHandle']}
+    delivery = result.get('delivery')
+    verdict = delivery.get('verdict') if isinstance(delivery, dict) else None
+    identity = result.get('identity') if isinstance(result.get('identity'), dict) else None
+    status = 'started' if verdict == 'development_started' else 'unconfirmed'
+    delivery = delivery if isinstance(delivery, dict) else {}
+    return {'status': status, 'reason': (delivery or {}).get('reason'),
+            'worktree': worktree, 'identity': identity, 'delivery': delivery,
+            'proof': None, 'evidence': value}
+
+
+def build_launch_request(authorization, recommended, issue, attempt_id):
+    """The plain request handed to the injected launch adapter."""
+    require(isinstance(authorization, dict), 'authorization_missing')
+    require(isinstance(recommended, dict), 'recommended_candidate_missing')
+    issue = _integer(issue, 'issue_required', minimum=1)
+    return {
+        'attemptId': attempt_id,
+        'taskKey': lifecycle.task_key(authorization['repo'],
+                                      authorization['providerIdentity'], issue),
+        'repo': authorization['repo'],
+        'providerIdentity': authorization['providerIdentity'],
+        'runtimeId': authorization['runtimeId'],
+        'issue': issue,
+        'title': recommended.get('title'),
+        'url': recommended.get('url'),
+        'agent': recommended.get('agent'),
+        'profile': recommended.get('profile'),
+        'modelId': recommended.get('modelId'),
+        'poolId': recommended.get('poolId'),
+        'launchMode': authorization['launchMode'],
+        'authorizationVersion': authorization.get('version'),
+        'authId': authorization['authId'],
+        'origin': 'auto_refill',
+    }
+
+
+def _max_snapshot_age(snapshot):
+    authorization = snapshot.get('authorization') or {}
+    value = authorization.get('maxSnapshotAgeMs', DEFAULT_MAX_SNAPSHOT_AGE_MS)
+    return value if _number(value) and value > 0 else DEFAULT_MAX_SNAPSHOT_AGE_MS
+
+
+def _backlog_count(connection, items, repo=None):
+    # Count pending local work even when the caller's inbox is incomplete.
+    # Scope local attempts to one repo so issue numbers from another repository
+    # neither collide with nor inflate this authorization's backlog.
+    query = ("SELECT issue, task_key FROM attempts WHERE state IN "
+             "('ReadyForReview', 'NeedsDecision', 'Blocked')")
+    params = ()
+    if repo is not None:
+        query += ' AND repo = ?'
+        params = (repo,)
+    rows = connection.execute(query, params)
+    local = {row['issue']: row['task_key'] for row in rows}
+    keys = set(local.values())
+    require(isinstance(items, list), 'human_backlog_invalid')
+    for item in items:
+        if isinstance(item, dict):
+            if item.get('notification') is True or item.get('kind') == 'notification':
+                continue
+            item = item.get('taskKey') or item.get('task') or item.get('issue')
+        require(type(item) in (str, int) and bool(item), 'human_backlog_invalid')
+        keys.add(local.get(item, item))
+    return len(keys)
+
+
+def _pool_windows(pool):
+    if isinstance(pool.get('windows'), list):
+        return pool['windows']
+    normalized = lifecycle.normalize_snapshot(pool)
+    return (normalized or {}).get('windows') or []
+
+
+def _pool_snapshot(snapshot, pool_id):
+    quota = snapshot.get('quotaDecision') or {}
+    pools = quota.get('poolSnapshots') or {}
+    if not isinstance(pools, dict):
+        return None
+    value = pools.get(pool_id)
+    return value if isinstance(value, dict) else None
+
+
+def _plan_summary(plan):
+    return {'status': plan.get('status'), 'launchable': plan.get('launchable'),
+            'recommended': plan.get('recommended'),
+            'reasons': plan.get('reasons')}
+
+
+def _window_reasons(pool, scope, at, max_age):
+    """The 5h/7d necessary-window check, independent of the plan's admission."""
+    require(isinstance(pool, dict), 'pool_snapshot_invalid')
+    scope = scope or _normalize_scope(None)
+    reasons = []
+    if pool.get('isStale') is not False:
+        reasons.append({'code': 'pool_snapshot_stale'})
+    observed = pool.get('observedAt')
+    if not _number(observed):
+        reasons.append({'code': 'pool_snapshot_missing'})
+    else:
+        if observed > at:
+            reasons.append({'code': 'pool_snapshot_from_future', 'observedAt': observed})
+        elif at - observed > max_age:
+            reasons.append({'code': 'pool_snapshot_expired', 'observedAt': observed})
+    cooldown = pool.get('cooldownUntil')
+    if _number(cooldown) and cooldown > at:
+        reasons.append({'code': 'pool_cooldown', 'cooldownUntil': cooldown})
+    admission = pool.get('admission')
+    if not isinstance(admission, dict):
+        reasons.append({'code': 'admission_unverified'})
+    elif admission.get('status') == 'held':
+        reasons.append({'code': 'pool_held', 'detail': admission.get('reason')})
+    elif admission.get('status') != 'admitted':
+        reasons.append({'code': 'admission_unverified'})
+    in_flight = pool.get('activeInFlight')
+    if (not _number(in_flight) or in_flight != 0
+            or pool.get('observationIsAttributed') is not True):
+        reasons.append({'code': 'in_flight_unattributed', 'activeInFlight': in_flight})
+    windows = _pool_windows(pool)
+    by_minutes = {row.get('windowMinutes'): row for row in windows
+                  if isinstance(row, dict)}
+    reserve = scope['reservePercent']
+    buffers = scope['buffers']
+    for minutes in scope['requiredWindows']:
+        row = by_minutes.get(minutes)
+        if row is None:
+            reasons.append({'code': 'window_missing', 'windowMinutes': minutes})
+            continue
+        used = row.get('usedPercent')
+        observed = row.get('observedAt')
+        resets = row.get('resetsAt')
+        if (not _number(used) or not 0 <= used <= 100 or not _number(observed)
+                or not 0 <= at - observed <= max_age or not _number(resets) or resets <= at):
+            reasons.append({'code': 'window_unknown', 'windowMinutes': minutes})
+            continue
+        remaining = 100 - used
+        required = reserve + buffers[str(minutes)]
+        if remaining < required:
+            reasons.append({'code': 'window_below_reserve', 'windowMinutes': minutes,
+                            'remainingPercent': remaining,
+                            'requiredPercent': required})
+    return reasons
+
+
+class SchedulerStore:
+    """One private SQLite store; every mutating method is a single transaction."""
+
+    def __init__(self, state_dir, *, clock=lifecycle.now_ms):
+        self.state_dir = Path(state_dir)
+        require(self.state_dir.is_absolute(), 'absolute_state_dir_required')
+        self.state_dir = self.state_dir.resolve()
+        self.clock = clock
+        self.directory = _private_dir(self.state_dir / STORE_RELATIVE.parent)
+        self.path = self.directory / STORE_RELATIVE.name
+        require(not self.path.is_symlink(), 'scheduler_symlink_refused', str(self.path))
+        self._initialize()
+
+    # ------------------------------------------------------------------ store
+
+    def _connect(self):
+        connection = sqlite3.connect(str(self.path), timeout=2.0, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        connection.execute('PRAGMA busy_timeout = 2000')
+        connection.execute('PRAGMA foreign_keys = ON')
+        connection.execute('PRAGMA synchronous = FULL')
+        return connection
+
+    def _initialize(self):
+        existed = self.path.exists()
+        connection = self._connect()
+        try:
+            connection.executescript(_SCHEMA)
+            row = connection.execute(
+                'SELECT value FROM meta WHERE key = ?', ('schemaVersion',)).fetchone()
+            if row is None:
+                connection.execute('INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)',
+                                   ('schemaVersion', str(SCHEMA_VERSION)))
+            else:
+                require(int(row['value']) == SCHEMA_VERSION,
+                        'scheduler_schema_unsupported', row['value'])
+        finally:
+            connection.close()
+        if not existed:
+            _fsync_dir(self.directory)
+            _fsync_dir(self.directory.parent)
+
+    @contextlib.contextmanager
+    def _transaction(self, write=False):
+        connection = self._connect()
+        try:
+            connection.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
+            try:
+                yield connection
+            except BaseException:
+                connection.execute('ROLLBACK')
+                raise
+            connection.execute('COMMIT')
+        finally:
+            connection.close()
+
+    def _event(self, connection, kind, *, attempt_id=None, at=None, **detail):
+        connection.execute(
+            'INSERT INTO events(at, kind, attempt_id, detail) VALUES (?, ?, ?, ?)',
+            (_at(at, self.clock), kind, attempt_id, _json(detail)))
+
+    # ----------------------------------------------------------- authorization
+
+    def _active_authorization(self, connection):
+        return connection.execute(
+            'SELECT * FROM authorizations WHERE status = ? ORDER BY granted_at DESC LIMIT 1',
+            ('active',)).fetchone()
+
+    def _expire_due(self, connection, at):
+        row = self._active_authorization(connection)
+        if row is not None and at >= row['deadline_at']:
+            connection.execute(
+                'UPDATE authorizations SET status = ?, updated_at = ? WHERE auth_id = ?',
+                ('expired', at, row['auth_id']))
+            self._event(connection, 'authorization-expired', at=at,
+                        authId=row['auth_id'], deadlineAt=row['deadline_at'])
+            return True
+        return False
+
+    def authorize(self, *, repo, provider_identity, runtime_id, deadline_at,
+                  max_starts=DEFAULT_MAX_STARTS, version=None, source='operator',
+                  launch_mode='single', write_scope='worktree', budget=None, scope=None,
+                  at=None):
+        """Record one explicit night authorization; never renews an old one.
+
+        This pilot is single-agent only. ``launch_mode`` must be ``single``; a
+        swarm or unknown mode is refused rather than recorded as a different
+        execution shape. ``runtime_id`` binds the night to the original runtime
+        so a later tick cannot silently run on another one.
+        """
+        repo = _text(repo, 'authorization_repo_required')
+        require(repo.startswith('id:') and len(repo) > 3, 'explicit_repo_id_required', repo)
+        identity = _provider_identity(provider_identity)
+        runtime_id = _text(runtime_id, 'runtime_identity_required')
+        at = _at(at, self.clock)
+        deadline_at = _integer(deadline_at, 'authorization_deadline_required', minimum=0)
+        require(deadline_at > at, 'authorization_deadline_in_past', deadline_at)
+        require(deadline_at - at <= AUTHORIZATION_MAX_MS,
+                'authorization_too_long', deadline_at - at)
+        max_starts = _integer(max_starts, 'authorization_max_starts_invalid',
+                              minimum=1, maximum=MAX_STARTS)
+        require(launch_mode == 'single', 'authorization_single_only', launch_mode)
+        require(write_scope == 'worktree', 'authorization_write_scope_invalid', write_scope)
+        normalized_scope = _normalize_scope(scope)
+        auth_id = uuid.uuid4().hex
+        value = {
+            'authId': auth_id, 'version': version, 'source': source, 'repo': repo,
+            'providerIdentity': identity, 'runtimeId': runtime_id,
+            'launchMode': launch_mode, 'writeScope': write_scope, 'budget': budget,
+            'grantedAt': at, 'deadlineAt': deadline_at, 'maxStarts': max_starts,
+            'startsUsed': 0, 'scope': normalized_scope,
+        }
+        with self._transaction(write=True) as connection:
+            self._expire_due(connection, at)
+            if self._active_authorization(connection) is not None:
+                raise SchedulerError('authorization_active', auth_id)
+            connection.execute(
+                '''INSERT INTO authorizations(
+                       auth_id, version, source, repo, provider_identity, runtime_id,
+                       launch_mode, write_scope, budget, granted_at, deadline_at,
+                       max_starts, starts_used, status, scope, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?, ?, ?)''',
+                (auth_id, version, source, repo, _json(identity), runtime_id,
+                 launch_mode, write_scope, None if budget is None else _json(budget), at,
+                 deadline_at, max_starts, _json(normalized_scope), at, at))
+            connection.execute(
+                '''UPDATE stops SET active = 0, cleared_at = ?, cleared_by = 'authorize',
+                       clear_reason = 'new explicit authorization', clear_evidence = ?
+                   WHERE scope = 'global' AND code = 'authorization_expired' AND active = 1''',
+                (at, _json({'authId': auth_id})))
+            self._event(connection, 'authorized', at=at, **value)
+        return value
+
+    def authorization(self):
+        at = self.clock()
+        with self._transaction(write=True) as connection:
+            self._expire_due(connection, at)
+            row = self._active_authorization(connection)
+            return _authorization_row(row) if row is not None else None
+
+    # ------------------------------------------------------------- stops
+
+    def _pause_locked(self, connection, *, scope, target='', code, reason,
+                      evidence=None, recovery_basis=None, at=None):
+        existing = connection.execute(
+            'SELECT * FROM stops WHERE scope = ? AND target = ? AND active = 1',
+            (scope, target)).fetchone()
+        if existing is not None:
+            if existing['code'] != code:
+                self._event(connection, 'additional-stop', scope=scope, target=target,
+                            code=code, reason=reason, evidence=evidence, at=at)
+            return {**_stop_row(existing), 'duplicate': True}
+        cursor = connection.execute(
+            '''INSERT INTO stops(scope, target, code, reason, evidence,
+                                 recovery_basis, active, triggered_at)
+               VALUES (?, ?, ?, ?, ?, ?, 1, ?)''',
+            (scope, target, code, reason, None if evidence is None else _json(evidence),
+             recovery_basis, at))
+        stop = connection.execute('SELECT * FROM stops WHERE stop_id = ?',
+                                  (cursor.lastrowid,)).fetchone()
+        self._event(connection, 'paused', at=at, stop=_stop_row(stop))
+        return {**_stop_row(stop), 'duplicate': False}
+
+    def pause(self, *, scope, target='', code, reason, evidence=None,
+              recovery_basis=None, at=None):
+        """Persist a stop. The first trigger is kept; repeats are duplicates."""
+        require(scope in STOP_SCOPES, 'stop_scope_invalid', scope)
+        require(code in STOP_CODES, 'stop_code_invalid', code)
+        reason = _text(reason, 'stop_reason_required')
+        target = target or ''
+        if scope != 'global':
+            require(bool(target), 'stop_target_required', scope)
+        at = _at(at, self.clock)
+        with self._transaction(write=True) as connection:
+            return self._pause_locked(connection, scope=scope, target=target, code=code,
+                                      reason=reason, evidence=evidence,
+                                      recovery_basis=recovery_basis, at=at)
+
+    def resume(self, *, scope, target='', actor, reason, recovery_basis,
+               recheck, at=None):
+        """Clear one stop only after an explicit actor and a positive re-read.
+
+        ``recheck`` is required and must return ``True`` or a mapping whose
+        ``ok`` is exactly ``True``. A raw fact mapping, ``{'ok': False}`` or an
+        elapsed time is not recovery evidence.
+        """
+        require(scope in STOP_SCOPES, 'stop_scope_invalid', scope)
+        require(callable(recheck), 'resume_recheck_required', scope)
+        actor = _text(actor, 'resume_actor_required')
+        reason = _text(reason, 'resume_reason_required')
+        recovery_basis = _text(recovery_basis, 'resume_recovery_basis_required')
+        target = target or ''
+        at = _at(at, self.clock)
+        with self._transaction(write=True) as connection:
+            stop = connection.execute(
+                'SELECT * FROM stops WHERE scope = ? AND target = ? AND active = 1',
+                (scope, target)).fetchone()
+            if stop is None:
+                return {'resumed': False, 'reason': 'no_active_stop',
+                        'scope': scope, 'target': target}
+            evidence = recheck()
+            require(evidence is True or (isinstance(evidence, dict)
+                                         and evidence.get('ok') is True),
+                    'resume_recheck_failed', scope)
+            connection.execute(
+                '''UPDATE stops SET active = 0, cleared_at = ?, cleared_by = ?,
+                       clear_reason = ?, clear_evidence = ?, recovery_basis = ?
+                   WHERE stop_id = ?''',
+                (at, actor, reason,
+                 None if evidence is True else _json(evidence), recovery_basis,
+                 stop['stop_id']))
+            self._event(connection, 'resumed', at=at, code=stop['code'], scope=scope, target=target,
+                        actor=actor, reason=reason, recoveryBasis=recovery_basis,
+                        recheck=evidence)
+            return {'resumed': True, 'scope': scope, 'target': target,
+                    'actor': actor, 'recoveryBasis': recovery_basis,
+                    'recheck': evidence}
+
+    def active_stops(self):
+        with self._transaction() as connection:
+            rows = connection.execute(
+                'SELECT * FROM stops WHERE active = 1 ORDER BY stop_id').fetchall()
+            return [_stop_row(row) for row in rows]
+
+    def _blocking_stop(self, connection, *, pool_id=None, repo=None, path=None):
+        rows = connection.execute(
+            'SELECT * FROM stops WHERE active = 1 ORDER BY stop_id').fetchall()
+        for row in rows:
+            if row['scope'] == 'global':
+                return _stop_row(row)
+            if row['scope'] == 'user':
+                return _stop_row(row)
+            if row['scope'] == 'pool' and pool_id is not None and row['target'] == pool_id:
+                return _stop_row(row)
+            if row['scope'] == 'repo' and repo is not None and row['target'] == repo:
+                return _stop_row(row)
+            if row['scope'] == 'path' and path is not None and row['target'] == path:
+                return _stop_row(row)
+        return None
+
+    # --------------------------------------------------- claim / slot / start
+
+    def _attempt_locked(self, connection, attempt_id):
+        row = connection.execute('SELECT * FROM attempts WHERE attempt_id = ?',
+                                 (attempt_id,)).fetchone()
+        require(row is not None, 'attempt_not_found', attempt_id)
+        return row
+
+    def _latest_terminal_locked(self, connection, task_key):
+        placeholders = ','.join('?' for _ in lifecycle.TERMINAL_STATES)
+        return connection.execute(
+            'SELECT * FROM attempts WHERE task_key = ? AND state IN (%s) '
+            'ORDER BY rowid DESC LIMIT 1' % placeholders,
+            (task_key, *sorted(lifecycle.TERMINAL_STATES))).fetchone()
+
+    def reserve(self, *, attempt_id, request, issue, task_key, pool_id,
+                origin='auto_refill', retry_authorized=False, at=None):
+        """Atomically claim the issue, the single slot and the reservation.
+
+        The transaction commits before the caller may launch. A second task
+        cannot take the slot, a second attempt cannot take the claim, and the
+        start counter increments in the same commit. ``retry_authorized`` only
+        overrides a previous terminal attempt's missing ``allowAutoRetry``; it
+        never bypasses an active claim.
+        """
+        attempt_id = _text(attempt_id, 'attempt_id_required')
+        require(isinstance(request, dict), 'launch_request_required')
+        require(type(retry_authorized) is bool, 'retry_authorization_invalid')
+        issue = _integer(issue, 'issue_required', minimum=1)
+        task_key = _text(task_key, 'task_key_required')
+        require(lifecycle.TASK_KEY.fullmatch(task_key), 'invalid_task_key', task_key)
+        pool_id = _text(pool_id, 'pool_id_required')
+        at = _at(at, self.clock)
+        repo = _text(request.get('repo'), 'launch_repo_required')
+        with self._transaction(write=True) as connection:
+            self._expire_due(connection, at)
+            auth = self._active_authorization(connection)
+            require(auth is not None, 'authorization_missing')
+            if at >= auth['deadline_at']:
+                raise SchedulerError('authorization_expired', auth['deadline_at'])
+            if auth['starts_used'] >= auth['max_starts']:
+                raise SchedulerError('start_limit_reached', auth['starts_used'])
+            require(auth['repo'] == repo, 'repo_not_authorized', repo)
+            authorized_identity = _load(auth['provider_identity'])
+            require(request.get('authId', auth['auth_id']) == auth['auth_id']
+                    and request.get('runtimeId') == auth['runtime_id']
+                    and request.get('attemptId') == attempt_id
+                    and request.get('poolId') == pool_id, 'request_identity_mismatch')
+            require(not connection.execute('SELECT 1 FROM attempts WHERE attempt_id = ?',
+                                           (attempt_id,)).fetchone(), 'attempt_id_reused')
+            require(request.get('providerIdentity') == authorized_identity,
+                    'provider_identity_mismatch')
+            require(request.get('issue', issue) == issue, 'issue_identity_mismatch')
+            expected_task_key = lifecycle.task_key(auth['repo'], authorized_identity, issue)
+            require(task_key == expected_task_key, 'task_key_identity_mismatch',
+                    {'expected': expected_task_key, 'observed': task_key})
+            stop = self._blocking_stop(connection, pool_id=pool_id, repo=repo)
+            if stop is not None:
+                raise SchedulerError('scheduler_paused', stop)
+            held = connection.execute(
+                "SELECT attempt_id FROM attempts WHERE slot = 'held' "
+                "OR reservation = 'held' LIMIT 1").fetchone()
+            if held is not None:
+                raise SchedulerError('concurrency_full', held['attempt_id'])
+            claim = connection.execute(
+                "SELECT attempt_id FROM attempts WHERE task_key = ? "
+                "AND claim IN ('held', 'manual') LIMIT 1", (task_key,)).fetchone()
+            if claim is not None:
+                raise SchedulerError('claim_held', claim['attempt_id'])
+            terminal = self._latest_terminal_locked(connection, task_key)
+            if (terminal is not None and not retry_authorized
+                    and not terminal['allow_auto_retry']):
+                raise SchedulerError('retry_not_allowed', terminal['attempt_id'])
+            connection.execute(
+                '''INSERT INTO attempts(
+                       attempt_id, auth_id, task_key, issue, repo, origin, state,
+                       claim, slot, reservation, allow_auto_retry, counted, refunded,
+                       ever_started, pool_id, request, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'Reserved', 'held', 'held', 'held',
+                           NULL, 1, 0, 0, ?, ?, ?, ?)''',
+                (attempt_id, auth['auth_id'], task_key, issue, repo, origin, pool_id,
+                 _json(request), at, at))
+            connection.execute(
+                'UPDATE authorizations SET starts_used = starts_used + 1, '
+                'updated_at = ? WHERE auth_id = ?', (at, auth['auth_id']))
+            self._event(connection, 'reserved', attempt_id=attempt_id, at=at,
+                        taskKey=task_key, issue=issue, poolId=pool_id,
+                        authId=auth['auth_id'])
+            return _attempt_row(self._attempt_locked(connection, attempt_id))
+
+    def start(self, attempt_id, *, at=None):
+        """Re-check authorization and stops, then move Reserved -> Starting.
+
+        The reservation already consumed a start, but the launch call must not
+        proceed if the night expired, the runtime/repo changed or a breaker was
+        persisted between reserve and start. The held occupancy is left for the
+        caller to settle; it is not released here.
+        """
+        at = _at(at, self.clock)
+        with self._transaction(write=True) as connection:
+            row = self._attempt_locked(connection, attempt_id)
+            if row['state'] == 'Starting':
+                return {**_attempt_row(row), 'duplicate': True}
+            require(row['state'] == 'Reserved', 'transition_not_allowed',
+                    '%s->Starting' % row['state'])
+            self._expire_due(connection, at)
+            auth = self._active_authorization(connection)
+            require(auth is not None, 'authorization_missing')
+            require(row['auth_id'] == auth['auth_id'], 'authorization_changed')
+            require(at >= auth['granted_at'], 'authorization_not_yet_active')
+            require(at < auth['deadline_at'], 'authorization_expired',
+                    auth['deadline_at'])
+            require(auth['starts_used'] <= auth['max_starts'],
+                    'start_limit_reached', auth['starts_used'])
+            require(auth['repo'] == row['repo'], 'repo_not_authorized', row['repo'])
+            stop = self._blocking_stop(connection, pool_id=row['pool_id'],
+                                       repo=row['repo'])
+            if stop is not None:
+                raise SchedulerError('scheduler_paused', stop)
+            connection.execute(
+                "UPDATE attempts SET state = 'Starting', last_reason = ?, "
+                'updated_at = ? WHERE attempt_id = ?',
+                ('intent_recorded', at, attempt_id))
+            self._event(connection, 'started', attempt_id=attempt_id, at=at,
+                        reason='intent_recorded', authId=auth['auth_id'])
+            return {**_attempt_row(self._attempt_locked(connection, attempt_id)),
+                    'duplicate': False}
+
+    def abort_reservation(self, attempt_id, *, reason, proof, at=None):
+        """Release a reservation whose launch was never sent.
+
+        The design graph has no Reserved -> Cancelled edge because a normal
+        reservation proceeds to Starting. When ``start`` re-checks a newly
+        persisted stop or an expired authorization, the launch call was not
+        made, so this scheduler-level abort releases claim/slot/reservation and
+        refunds the counted start. It is only valid in Reserved and records the
+        proof; it never applies to an attempt with a launch receipt.
+        """
+        reason = _text(reason, 'abort_reason_required')
+        proof = _text(proof, 'abort_proof_required')
+        at = _at(at, self.clock)
+        with self._transaction(write=True) as connection:
+            row = self._attempt_locked(connection, attempt_id)
+            require(row['state'] == 'Reserved', 'abort_state_not_allowed', row['state'])
+            require(not row['ever_started'], 'abort_after_start_refused')
+            occupancy = lifecycle.occupancy_for('Cancelled')
+            connection.execute(
+                '''UPDATE attempts SET state = 'Cancelled', claim = 'released',
+                       slot = 'released', reservation = 'released',
+                       termination = 'never_started', last_reason = ?, updated_at = ?
+                   WHERE attempt_id = ?''', (reason, at, attempt_id))
+            refunded = False
+            if row['counted'] and not row['refunded']:
+                connection.execute(
+                    'UPDATE authorizations SET starts_used = '
+                    'CASE WHEN starts_used > 0 THEN starts_used - 1 ELSE 0 END, '
+                    'updated_at = ? WHERE auth_id = ?', (at, row['auth_id']))
+                connection.execute('UPDATE attempts SET refunded = 1 '
+                                   'WHERE attempt_id = ?', (attempt_id,))
+                refunded = True
+            self._event(connection, 'aborted', attempt_id=attempt_id, at=at,
+                        reason=reason, proof=proof, refunded=refunded)
+            return {'attemptId': attempt_id, 'state': 'Cancelled',
+                    'occupancy': occupancy, 'refunded': refunded,
+                    'duplicate': False}
+
+    # ------------------------------------------------------------- settlement
+
+    def _settle_locked(self, connection, attempt_id, to, *, reason=None, detail=None,
+                       evidence=None, allow_auto_retry=None, termination=None, at=None,
+                       refund_verified=False):
+        row = self._attempt_locked(connection, attempt_id)
+        current = row['state']
+        require(allow_auto_retry is None or type(allow_auto_retry) is bool,
+                'retry_authorization_invalid')
+        if current == to:
+            if (row['last_reason'] == reason and row['termination'] == termination
+                    and row['allow_auto_retry'] == allow_auto_retry):
+                return {'attemptId': attempt_id, 'from': current, 'state': to,
+                        'occupancy': lifecycle.occupancy_for(
+                            to, row['allow_auto_retry']),
+                        'refunded': False, 'duplicate': True}
+            raise SchedulerError('duplicate_transition_conflict',
+                                 '%s->%s' % (current, to))
+        require(to in lifecycle.EDGES.get(current, ()), 'transition_not_allowed',
+                '%s->%s' % (current, to))
+        # A termination proof belongs to Cancelled only. Accepting it on
+        # ManualTakeover/Failed/Rejected used to reach the refund branch without
+        # the Cancelled evidence gate.
+        require(termination is None or to == 'Cancelled',
+                'termination_only_for_cancelled', to)
+        require(termination != 'never_started' or refund_verified,
+                'never_started_requires_reconciliation', attempt_id)
+        try:
+            lifecycle._guard(current, to, evidence, termination, reason)
+        except lifecycle.LifecycleError as error:
+            raise SchedulerError(error.code, error.detail) from error
+        occupancy = lifecycle.occupancy_for(to, allow_auto_retry)
+        started = bool(row['ever_started']) or to in ('Running', 'Validating') or (
+            (evidence or {}).get('delivery') == lifecycle.DELIVERY_STARTED)
+        if to == 'Cancelled' and termination == 'never_started' and started:
+            # A confirmed start cannot be refunded as "never started", even if a
+            # caller supplies that termination later.
+            raise SchedulerError('started_cannot_be_never_started', attempt_id)
+        identity = (evidence or {}).get('identity')
+        identity_status = (identity or {}).get('status') if isinstance(identity, dict) else None
+        connection.execute(
+            '''UPDATE attempts SET state = ?, claim = ?, slot = ?, reservation = ?,
+                   allow_auto_retry = ?, ever_started = ?, termination = ?,
+                   identity_status = COALESCE(?, identity_status),
+                   launch_reason = ?, last_reason = ?, updated_at = ?
+               WHERE attempt_id = ?''',
+            (to, occupancy['issueClaim'], occupancy['executionSlot'],
+             occupancy['reservation'],
+             None if allow_auto_retry is None else int(bool(allow_auto_retry)),
+             int(started), termination, identity_status,
+             reason if to in {'Unconfirmed', 'Failed', 'Cancelled', 'Rejected',
+                              'Blocked'} else row['launch_reason'],
+             reason, at, attempt_id))
+        refunded = False
+        if (to == 'Cancelled' and termination == 'never_started'
+                and not started and row['counted'] and not row['refunded']):
+            connection.execute(
+                'UPDATE authorizations SET starts_used = '
+                'CASE WHEN starts_used > 0 THEN starts_used - 1 ELSE 0 END, '
+                'updated_at = ? WHERE auth_id = ?', (at, row['auth_id']))
+            connection.execute('UPDATE attempts SET refunded = 1 WHERE attempt_id = ?',
+                               (attempt_id,))
+            refunded = True
+        self._event(connection, 'settled', attempt_id=attempt_id, at=at,
+                    fromState=current, toState=to, reason=reason, detail=detail,
+                    evidence=evidence or {}, termination=termination,
+                    occupancy=occupancy, refunded=refunded)
+        return {'attemptId': attempt_id, 'from': current, 'state': to,
+                'occupancy': occupancy, 'refunded': refunded, 'duplicate': False}
+
+    def settle(self, attempt_id, to, *, reason=None, detail=None, evidence=None,
+               allow_auto_retry=None, termination=None, at=None):
+        """Idempotent occupancy settlement; the second identical call is a no-op."""
+        require(to in lifecycle.STATES, 'unknown_state', to)
+        require(to != 'Starting', 'use_start_with_authorization_check')
+        if to == 'ManualTakeover':
+            require(termination is None, 'termination_only_for_cancelled')
+            return self.takeover(attempt_id, reason=reason, process='unknown',
+                                 evidence=evidence, at=at)
+        at = _at(at, self.clock)
+        with self._transaction(write=True) as connection:
+            return self._settle_locked(
+                connection, attempt_id, to, reason=reason, detail=detail,
+                evidence=evidence, allow_auto_retry=allow_auto_retry,
+                termination=termination, at=at)
+
+    def record_launch(self, attempt_id, outcome, *, at=None):
+        """Keep the workspace/identity receipt and mark a confirmed start.
+
+        ``everStarted`` only ever moves to true. A workspace receipt means the
+        attempt is not proven never-started, so a later ``never_started`` refund
+        is refused rather than reclassifying the launch.
+        """
+        normalized = normalize_launch_outcome(outcome)
+        at = _at(at, self.clock)
+        with self._transaction(write=True) as connection:
+            row = self._attempt_locked(connection, attempt_id)
+            identity = normalized.get('identity')
+            identity_status = (identity or {}).get('status') \
+                if isinstance(identity, dict) else row['identity_status']
+            worktree = normalized.get('worktree')
+            known = _load(row['worktree']) or {}
+            if known and worktree and any(
+                    known.get(key) and worktree.get(key) != known[key]
+                    for key in ('id', 'agentTerminalHandle')):
+                self._pause_locked(connection, scope='global', code='duplicate_start',
+                                   reason='conflicting launch receipts',
+                                   evidence={'attemptId': attempt_id}, at=at)
+                return _attempt_row(self._attempt_locked(connection, attempt_id))
+            started = bool(row['ever_started']) or normalized['status'] in (
+                'started', 'development_completed') or identity_status == 'verified' \
+                or isinstance(worktree, dict)
+            connection.execute(
+                '''UPDATE attempts SET worktree = COALESCE(?, worktree),
+                       identity_status = COALESCE(?, identity_status),
+                       launch_reason = COALESCE(?, launch_reason),
+                       ever_started = ?, updated_at = ? WHERE attempt_id = ?''',
+                (None if worktree is None else _json(worktree), identity_status,
+                 normalized.get('reason'), int(started), at, attempt_id))
+            self._event(connection, 'launch-receipt', attempt_id=attempt_id, at=at,
+                        outcome=normalized)
+            return _attempt_row(self._attempt_locked(connection, attempt_id))
+
+    # --------------------------------------------------------- reconciliation
+
+    def reconcile(self, attempt_id, facts, *, at=None):
+        """Fold read-only evidence tied to the original runtime and attempt."""
+        require(isinstance(facts, dict), 'reconcile_facts_invalid')
+        workspace, terminal, delivery, process, development = (
+            facts.get(key, {}) for key in
+            ('workspace', 'terminal', 'delivery', 'process', 'development'))
+        require(all(isinstance(v, dict) for v in
+                    (workspace, terminal, delivery, process, development)),
+                'reconcile_facts_invalid')
+        at = _at(at, self.clock)
+        with self._transaction(write=True) as connection:
+            row = self._attempt_locked(connection, attempt_id)
+            require(row['state'] in RECONCILE_STATES, 'reconcile_state_not_allowed')
+            request = _load(row['request'])
+            require(facts.get('runtimeId') == request['runtimeId']
+                    and facts.get('attemptId') == attempt_id
+                    and workspace.get('matches') is not False,
+                    'reconcile_identity_mismatch')
+            known = _load(row['worktree']) or {}
+            for source in (workspace, terminal, delivery, process, development):
+                require(source.get('attemptId', attempt_id) == attempt_id and
+                        source.get('runtimeId', request['runtimeId']) == request['runtimeId'],
+                        'reconcile_identity_mismatch')
+            if known.get('id'):
+                require(workspace.get('id') == known['id'], 'workspace_identity_mismatch')
+            if known.get('agentTerminalHandle'):
+                require(terminal.get('handle') == known['agentTerminalHandle'],
+                        'terminal_identity_mismatch')
+            identity = delivery.get('identity') or facts.get('identity') or {}
+            require(isinstance(identity, dict), 'reconcile_facts_invalid')
+            verified = self._verify_identity(connection, row, identity, at)
+            delivered = delivery.get('verdict') == lifecycle.DELIVERY_STARTED
+            completed = development.get('completed') is True
+            running = terminal.get('agentRunning') is True or process.get('state') == 'running'
+            started = (row['ever_started'] or running or delivered or completed
+                       or workspace.get('agentStarted') is True)
+            if started:
+                connection.execute('UPDATE attempts SET ever_started = 1 WHERE attempt_id = ?',
+                                   (attempt_id,))
+            state = row['state']
+            actions = []
+
+            def go(to, reason, **kwargs):
+                nonlocal state
+                self._settle_locked(connection, attempt_id, to, reason=reason, at=at, **kwargs)
+                actions.append({'from': state, 'to': to, 'reason': reason})
+                state = to
+
+            termination = process.get('state')
+            proof = process.get('proof')
+            can_cancel = (isinstance(proof, str) and proof.strip() and not running
+                          and (termination == 'exited' or
+                               (termination == 'never_started' and not started)))
+            if state == 'Starting':
+                go('Unconfirmed', 'launch_outcome_unknown')
+            if state == 'Unconfirmed' or (state == 'Blocked' and
+                                          (can_cancel or (verified and started))):
+                go('Reconciling', 'reconcile_started')
+            if state == 'Reconciling' and verified and completed:
+                go('Validating', 'development_completed', evidence={
+                    'changeSha': development.get('changeSha'), 'developmentCompleted': True})
+            elif state == 'Reconciling' and can_cancel and not completed:
+                go('Cancelled', termination, evidence={'proof': proof},
+                   termination=termination, refund_verified=True)
+            elif state == 'Reconciling' and verified and (running or delivered):
+                go('Running', 'reconcile_confirmed',
+                   evidence={'source': 'original attempt', 'identity': identity})
+            elif state == 'Reconciling' and (facts.get('unresolved') is True or
+                                             at - row['updated_at'] >= RECONCILE_BLOCK_AFTER_MS):
+                go('Blocked', 'reconcile_blocked')
+            result = _attempt_row(self._attempt_locked(connection, attempt_id))
+            return {**result, 'actions': actions}
+
+    def _verify_identity(self, connection, row, identity, at):
+        request = _load(row['request'])
+        if identity.get('status') == 'mismatch' or any(
+                key in identity and identity[key] != request.get(key)
+                for key in ('agent', 'profile', 'modelId', 'poolId')):
+            self._pause_locked(connection, scope='pool', target=row['pool_id'],
+                               code='config_mismatch', reason='launch identity mismatch',
+                               evidence=identity, at=at)
+            return False
+        return identity.get('status') == 'verified' and identity.get('poolId') == row['pool_id']
+
+    def takeover(self, attempt_id, *, reason, process, pool_id=None, evidence=None,
+                 at=None):
+        """Hand the attempt to a human; an unknown original process pauses its pool."""
+        require(process in ('running', 'exited', 'unknown'), 'takeover_process_invalid',
+                process)
+        reason = _text(reason, 'takeover_reason_required')
+        at = _at(at, self.clock)
+        with self._transaction(write=True) as connection:
+            row = self._attempt_locked(connection, attempt_id)
+            require(pool_id in (None, row['pool_id']), 'pool_identity_mismatch')
+            result = self._settle_locked(
+                connection, attempt_id, 'ManualTakeover', reason=reason,
+                evidence=evidence, at=at)
+            paused = None
+            if process != 'exited' and not result['duplicate']:
+                paused = self._pause_locked(
+                    connection, scope='pool', target=row['pool_id'],
+                    code='takeover_process_unknown' if process == 'unknown' else 'human_activity',
+                    reason='manual takeover: ' + process, evidence=evidence, at=at)
+            return {**result, 'process': process, 'stop': paused}
+
+    # ------------------------------------------------------------- round
+
+    def _consecutive_failures_locked(self, connection):
+        count = 0
+        decided = set()
+        for row in connection.execute(
+                "SELECT attempt_id, kind, detail FROM events WHERE kind IN ('settled','resumed') "
+                "ORDER BY seq DESC"):
+            detail = _load(row['detail'])
+            if row['kind'] == 'resumed':
+                if detail.get('code') == 'consecutive_failures':
+                    break
+                continue
+            if row['attempt_id'] in decided:
+                continue
+            state = detail.get('toState')
+            if state in SUCCESS_STATES:
+                break
+            if state in FAILURE_STATES:
+                decided.add(row['attempt_id'])
+                count += 1
+                if count >= CONSECUTIVE_FAILURE_LIMIT:
+                    break
+        return count
+
+    def _evaluate_stops(self, facts, *, at, repo=None):
+        with self._transaction(write=True) as connection:
+            if facts.get('duplicateStart') is True:
+                self._pause_locked(connection, scope='global', code='duplicate_start',
+                                   reason='duplicate start observed',
+                                   evidence=facts.get('duplicateStartEvidence'), at=at)
+            backlog = facts.get('humanBacklog', [])
+            count = _backlog_count(connection, backlog, repo=repo)
+            if count >= HUMAN_BACKLOG_LIMIT:
+                self._pause_locked(
+                    connection, scope='global', code='human_backlog',
+                    reason='human backlog %d >= %d' % (count, HUMAN_BACKLOG_LIMIT),
+                    evidence=backlog, at=at)
+            failures = self._consecutive_failures_locked(connection)
+            if failures >= CONSECUTIVE_FAILURE_LIMIT:
+                self._pause_locked(
+                    connection, scope='global', code='consecutive_failures',
+                    reason='%d consecutive failures/rejections' % failures, at=at)
+            activity = facts.get('humanActivity') or {}
+            if isinstance(activity, dict) and activity.get('active') is True:
+                scope = activity.get('scope') if activity.get('scope') in STOP_SCOPES \
+                    else 'global'
+                target = activity.get('target') or ''
+                if scope != 'global' and not target:
+                    scope, target = 'global', ''
+                self._pause_locked(
+                    connection, scope=scope, target=target, code='human_activity',
+                    reason=activity.get('reason') or 'human activity', evidence=activity,
+                    at=at)
+            user = facts.get('userPause') or {}
+            if isinstance(user, dict) and user.get('active') is True:
+                scope = user.get('scope') if user.get('scope') in STOP_SCOPES else 'user'
+                target = user.get('target') or ''
+                if scope != 'global' and not target:
+                    scope, target = 'user', 'operator'
+                self._pause_locked(
+                    connection, scope=scope, target=target, code='user_pause',
+                    reason=user.get('reason') or 'user paused refill', evidence=user,
+                    at=at)
+            mismatch = facts.get('configMismatch')
+            if mismatch:
+                scope = 'path' if isinstance(mismatch, dict) and mismatch.get('target') \
+                    else 'global'
+                target = mismatch.get('target') if scope == 'path' else ''
+                self._pause_locked(
+                    connection, scope=scope, target=target, code='config_mismatch',
+                    reason='actual launch configuration mismatch', evidence=mismatch,
+                    at=at)
+
+    def _evaluate_plan_stops(self, plan, *, at):
+        with self._transaction(write=True) as connection:
+            for reason in plan.get('reasons') or []:
+                code = reason.get('code')
+                if code in ('snapshot_expired', 'snapshot_from_future', 'authorization_expired'):
+                    self._pause_locked(connection, scope='global', code=code,
+                                       reason=code, evidence=reason, at=at)
+            for agent in plan.get('agents') or []:
+                pool_id = agent.get('poolId')
+                if not pool_id:
+                    continue
+                for reason in agent.get('reasons') or []:
+                    code = reason.get('code')
+                    if code in POOL_STOP_CODES:
+                        self._pause_locked(
+                            connection, scope='pool', target=pool_id, code=code,
+                            reason=code, evidence=reason, at=at)
+                        break
+
+    def _settle_phase(self, facts, *, at):
+        settled = []
+        attempt_facts = facts.get('attempts') or {}
+        require(isinstance(attempt_facts, dict), 'attempt_facts_invalid')
+        for attempt_id, value in attempt_facts.items():
+            row = self.attempt(attempt_id)
+            if row is None or row['state'] not in RECONCILE_STATES:
+                continue
+            settled.append(self.reconcile(attempt_id, value, at=at))
+        settlements = facts.get('settlements') or []
+        require(isinstance(settlements, list), 'settlements_invalid')
+        for item in settlements:
+            require(isinstance(item, dict) and item.get('attemptId') and item.get('to'),
+                    'settlement_invalid', item)
+            settled.append(self.settle(
+                item['attemptId'], item['to'], reason=item.get('reason'),
+                detail=item.get('detail'), evidence=item.get('evidence'),
+                allow_auto_retry=item.get('allowAutoRetry'),
+                termination=item.get('termination'), at=item.get('at', at)))
+        return settled
+
+    def _blocking_stop_for(self, pool_id, repo=None):
+        with self._transaction() as connection:
+            return self._blocking_stop(connection, pool_id=pool_id, repo=repo)
+
+    def _apply_outcome(self, attempt_id, outcome, *, at):
+        status = outcome['status']
+        if status in ('started', 'development_completed'):
+            identity = outcome.get('identity') or {}
+            with self._transaction(write=True) as connection:
+                row = self._attempt_locked(connection, attempt_id)
+                verified = isinstance(identity, dict) and self._verify_identity(
+                    connection, row, identity, at)
+            if not verified:
+                return self.settle(
+                    attempt_id, 'Unconfirmed', reason='identity_unverified',
+                    detail=identity.get('status') if isinstance(identity, dict) else None,
+                    evidence={'identity': identity}, at=at)
+            self.settle(attempt_id, 'Running', reason='launch_confirmed',
+                        evidence={'delivery': lifecycle.DELIVERY_STARTED,
+                                  'identity': identity}, at=at)
+            if status == 'development_completed':
+                evidence = outcome.get('evidence') or {}
+                change_sha = evidence.get('changeSha') if isinstance(evidence, dict) \
+                    else None
+                require(isinstance(change_sha, str) and lifecycle.SHA.fullmatch(change_sha),
+                        'change_evidence_required')
+                return self.settle(
+                    attempt_id, 'Validating', reason='development_completed',
+                    evidence={'changeSha': change_sha,
+                              'developmentCompleted': True}, at=at)
+            return {'attemptId': attempt_id, 'state': 'Running', 'refunded': False,
+                    'occupancy': lifecycle.occupancy_for('Running')}
+        if status == 'never_started':
+            row = self.attempt(attempt_id)
+            if row['everStarted']:
+                return self.settle(attempt_id, 'Unconfirmed',
+                                   reason='never_started_contradicted', at=at)
+            self.settle(attempt_id, 'Unconfirmed', reason='launch_outcome_unknown', at=at)
+            self.settle(attempt_id, 'Reconciling', reason='reconcile_started', at=at)
+            with self._transaction(write=True) as connection:
+                return self._settle_locked(
+                    connection, attempt_id, 'Cancelled', reason='never_started',
+                    evidence={'proof': outcome['proof']}, termination='never_started',
+                    at=at, refund_verified=True)
+        reason = outcome.get('reason') or {
+            'unconfirmed': 'launch_unconfirmed', 'unknown': 'launch_outcome_unknown',
+            'failed': 'workspace_create_failed'}.get(status, 'launch_outcome_unknown')
+        return self.settle(attempt_id, 'Unconfirmed', reason=reason,
+                           evidence={'delivery': outcome.get('delivery')}, at=at)
+
+    def tick(self, snapshot, *, launch, runtime_id, facts=None, attempt_id=None,
+             retry_authorized=False):
+        # The writer lease spans fact collection and delivery. A second trigger
+        # must not settle an in-progress call as never-started. Process exit
+        # releases the lease, while SQLite retains all uncertain reservations.
+        fd = os.open(self.directory / 'writer.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+                     0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return {'action': 'no_launch', 'reason': 'writer_busy'}
+            return self._round(snapshot, launch, runtime_id, facts, attempt_id, retry_authorized)
+        finally:
+            os.close(fd)
+
+    def _round(self, snapshot, launch, runtime_id, facts, attempt_id, retry_authorized):
+        """One refill round: settle, refresh, re-check, then launch at most one.
+
+        ``snapshot`` may be a frozen mapping or a callable returning one; a
+        callable is invoked *after* settlement so the plan is rebuilt from fresh
+        facts. ``facts`` may also be a callable. The round verifies the real
+        clock against the snapshot's ``at``, the authorization's original
+        repo/provider/runtime, the 5h/7d windows and buffers, and every persisted
+        stop before reserving. ``launch`` is the injected adapter; this module
+        never sends RPC itself.
+        """
+        require(callable(launch), 'launch_adapter_required')
+        facts = facts() if callable(facts) else (facts or {})
+        require(isinstance(facts, dict), 'tick_facts_invalid')
+        auth = self.authorization()
+        if auth and runtime_id != auth['runtimeId']:
+            stop = self.pause(scope='global', code='config_mismatch',
+                              reason='runtime differs from authorization')
+            return {'action': 'paused', 'reason': 'runtime_identity_mismatch', 'stop': stop}
+        settled = self._settle_phase(facts, at=self.clock())
+        self._evaluate_stops(facts, at=self.clock(), repo=auth['repo'] if auth else None)
+
+        fresh = snapshot() if callable(snapshot) else snapshot
+        require(isinstance(fresh, dict), 'snapshot_required')
+        now = self.clock()
+        snapshot_at = fresh.get('at')
+        require(type(snapshot_at) is int and snapshot_at >= 0, 'snapshot_time_required')
+        max_age = _max_snapshot_age(fresh)
+        at = now
+        if snapshot_at > now + CLOCK_SKEW_MS or now - snapshot_at > max_age:
+            code = 'snapshot_expired' if now > snapshot_at else 'snapshot_from_future'
+            stop = self.pause(scope='global', code=code, reason=code, at=at)
+            return {'action': 'paused', 'reason': code, 'stop': stop, 'settled': settled}
+        if auth is None:
+            stop = self.pause(scope='global', code='authorization_expired',
+                              reason='no active authorization', at=at)
+            return {'action': 'paused', 'reason': 'authorization_missing',
+                    'stop': stop, 'settled': settled, 'at': at}
+        snapshot_auth = fresh.get('authorization') or {}
+        if (snapshot_auth.get('repo') != auth['repo']
+                or snapshot_auth.get('providerIdentity') != auth['providerIdentity']):
+            stop = self.pause(
+                scope='global', code='config_mismatch',
+                reason='snapshot repo/provider differs from authorization',
+                evidence={'snapshot': snapshot_auth, 'authorization': auth}, at=at)
+            return {'action': 'paused', 'reason': 'authorization_identity_mismatch',
+                    'stop': stop, 'settled': settled, 'at': at}
+        if at < auth['grantedAt'] or at >= auth['deadlineAt']:
+            stop = self.pause(scope='global', code='authorization_expired',
+                              reason='night authorization expired', at=at)
+            return {'action': 'paused', 'reason': 'authorization_expired',
+                    'stop': stop, 'settled': settled, 'at': at}
+        if auth['startsUsed'] >= auth['maxStarts']:
+            return {'action': 'no_launch', 'reason': 'start_limit_reached',
+                    'settled': settled, 'at': at}
+
+        # Keep claimed issues in the dependency graph, but never let one
+        # permanently hide the next eligible item in the queue.
+        latest = {row['issue']: row for row in self.attempts() if row['repo'] == auth['repo']}
+        excluded = set(snapshot_auth.get('excludeIssues', []))
+        excluded.update(number for number, row in latest.items()
+                        if row['claim'] != 'released' or
+                        not (row['allowAutoRetry'] or retry_authorized))
+        policy = {**snapshot_auth, 'excludeIssues': sorted(excluded)}
+        plan = planner.build_plan({**fresh, 'at': now, 'authorization': policy})
+        self._evaluate_plan_stops(plan, at=at)
+        recommended = plan.get('recommended')
+        pool_id = recommended.get('poolId') if isinstance(recommended, dict) else None
+        stop = self._blocking_stop_for(pool_id, repo=auth['repo'])
+        if stop is not None:
+            return {'action': 'paused', 'reason': stop['code'], 'stop': stop,
+                    'plan': _plan_summary(plan), 'settled': settled, 'at': at}
+        if (plan.get('status') != 'ready' or plan.get('launchable', 0) <= 0
+                or not isinstance(recommended, dict)):
+            reasons = plan.get('reasons') or []
+            return {'action': 'no_launch',
+                    'reason': reasons[0]['code'] if reasons else 'no_candidate',
+                    'plan': _plan_summary(plan), 'settled': settled, 'at': at}
+
+        pool_snapshot = _pool_snapshot(fresh, pool_id)
+        if pool_snapshot is None:
+            stop = self.pause(scope='pool', target=pool_id,
+                              code='pool_snapshot_missing',
+                              reason='recommended pool snapshot missing', at=at)
+            return {'action': 'paused', 'reason': 'pool_snapshot_missing',
+                    'stop': stop, 'plan': _plan_summary(plan), 'settled': settled,
+                    'at': at}
+        window_reasons = _window_reasons(pool_snapshot, auth['scope'], at, max_age)
+        if window_reasons:
+            code = window_reasons[0]['code']
+            stop = self.pause(scope='pool', target=pool_id, code=code,
+                              reason='necessary window/buffer check failed',
+                              evidence={'reasons': window_reasons}, at=at)
+            return {'action': 'paused', 'reason': code, 'stop': stop,
+                    'reasons': window_reasons, 'plan': _plan_summary(plan),
+                    'settled': settled, 'at': at}
+
+        issue = recommended['issue']
+        task_key = lifecycle.task_key(auth['repo'], auth['providerIdentity'], issue)
+        attempt_id = attempt_id or uuid.uuid4().hex
+        request = build_launch_request(auth, recommended, issue, attempt_id)
+        request['reservation'] = auth['scope']['buffers']
+        try:
+            self.reserve(attempt_id=attempt_id, request=request, issue=issue,
+                         task_key=task_key, pool_id=pool_id,
+                         retry_authorized=retry_authorized, at=at)
+        except SchedulerError as error:
+            return {'action': 'no_launch', 'reason': error.code,
+                    'detail': error.detail, 'plan': _plan_summary(plan),
+                    'settled': settled, 'at': at}
+        try:
+            if self.clock() >= (snapshot_auth.get('expiresAt') or auth['deadlineAt']):
+                raise SchedulerError('authorization_expired')
+            self.start(attempt_id)
+        except SchedulerError as error:
+            aborted = self.abort_reservation(
+                attempt_id, reason='start_refused_' + error.code,
+                proof='launch_not_sent:' + error.code, at=at)
+            return {'action': 'no_launch', 'reason': error.code,
+                    'detail': error.detail, 'attemptId': attempt_id,
+                    'aborted': aborted, 'settled': settled, 'at': at}
+
+        try:
+            outcome = launch(request)
+        except Exception as error:
+            outcome = {'status': 'unknown', 'reason': 'launch_outcome_unknown',
+                       'evidence': {'error': type(error).__name__}}
+        try:
+            normalized = normalize_launch_outcome(outcome)
+        except SchedulerError:
+            normalized = normalize_launch_outcome(None)
+        self.record_launch(attempt_id, normalized, at=at)
+        final = self._apply_outcome(attempt_id, normalized, at=at)
+        return {'action': 'launched', 'reason': final['state'],
+                'attemptId': attempt_id, 'state': final['state'],
+                'refunded': final.get('refunded', False),
+                'occupancy': final.get('occupancy'), 'launch': normalized,
+                'plan': _plan_summary(plan), 'settled': settled,
+                'authorization': self.authorization(), 'at': at}
+
+    # ------------------------------------------------------------- reads
+
+    def attempts(self):
+        with self._transaction() as connection:
+            rows = connection.execute(
+                'SELECT * FROM attempts ORDER BY rowid').fetchall()
+            return [_attempt_row(row) for row in rows]
+
+    def attempt(self, attempt_id):
+        with self._transaction() as connection:
+            row = connection.execute('SELECT * FROM attempts WHERE attempt_id = ?',
+                                     (attempt_id,)).fetchone()
+            return _attempt_row(row) if row is not None else None
+
+    def events(self):
+        with self._transaction() as connection:
+            rows = connection.execute('SELECT * FROM events ORDER BY seq').fetchall()
+            return [{'seq': row['seq'], 'at': row['at'], 'kind': row['kind'],
+                     'attemptId': row['attempt_id'], 'detail': _load(row['detail'])}
+                    for row in rows]
+
+    def status(self):
+        with self._transaction() as connection:
+            auth = self._active_authorization(connection)
+            attempts = [_attempt_row(row) for row in connection.execute(
+                'SELECT * FROM attempts ORDER BY rowid').fetchall()]
+            stops = [_stop_row(row) for row in connection.execute(
+                'SELECT * FROM stops WHERE active = 1 ORDER BY stop_id').fetchall()]
+            return {
+                'schemaVersion': SCHEMA_VERSION,
+                'store': str(self.path),
+                'authorization': _authorization_row(auth) if auth is not None else None,
+                'attempts': attempts,
+                'stops': stops,
+                'occupancy': {
+                    'activeClaims': sum(row['claim'] in ('held', 'manual') for row in attempts),
+                    'heldSlots': sum(row['slot'] == 'held' for row in attempts),
+                    'heldReservations': sum(row['reservation'] == 'held'
+                                            for row in attempts),
+                },
+                'counts': {
+                    'attempts': len(attempts),
+                    'terminal': sum(row['state'] in lifecycle.TERMINAL_STATES
+                                    for row in attempts),
+                },
+            }
+
+
+# ---------------------------------------------------------------- row shapes
+
+def _authorization_row(row):
+    return {
+        'authId': row['auth_id'], 'version': row['version'], 'source': row['source'],
+        'repo': row['repo'], 'providerIdentity': _load(row['provider_identity']),
+        'runtimeId': row['runtime_id'],
+        'launchMode': row['launch_mode'], 'writeScope': row['write_scope'],
+        'budget': _load(row['budget']), 'grantedAt': row['granted_at'],
+        'deadlineAt': row['deadline_at'], 'maxStarts': row['max_starts'],
+        'startsUsed': row['starts_used'], 'status': row['status'],
+        'scope': _load(row['scope']),
+    }
+
+
+def _stop_row(row):
+    return {
+        'stopId': row['stop_id'], 'scope': row['scope'], 'target': row['target'],
+        'code': row['code'], 'reason': row['reason'], 'evidence': _load(row['evidence']),
+        'recoveryBasis': row['recovery_basis'], 'active': bool(row['active']),
+        'triggeredAt': row['triggered_at'], 'clearedAt': row['cleared_at'],
+        'clearedBy': row['cleared_by'], 'clearReason': row['clear_reason'],
+        'clearEvidence': _load(row['clear_evidence']),
+    }
+
+
+def _attempt_row(row):
+    return {
+        'attemptId': row['attempt_id'], 'authId': row['auth_id'],
+        'taskKey': row['task_key'], 'issue': row['issue'], 'repo': row['repo'],
+        'origin': row['origin'], 'state': row['state'], 'claim': row['claim'],
+        'slot': row['slot'], 'reservation': row['reservation'],
+        'allowAutoRetry': (None if row['allow_auto_retry'] is None
+                           else bool(row['allow_auto_retry'])),
+        'counted': bool(row['counted']), 'refunded': bool(row['refunded']),
+        'everStarted': bool(row['ever_started']), 'termination': row['termination'],
+        'identityStatus': row['identity_status'], 'launchReason': row['launch_reason'],
+        'lastReason': row['last_reason'], 'poolId': row['pool_id'],
+        'worktree': _load(row['worktree']),
+        'request': _load(row['request']), 'createdAt': row['created_at'],
+        'updatedAt': row['updated_at'],
+    }
+
+
+_SCHEMA = '''
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS authorizations (
+    auth_id TEXT PRIMARY KEY,
+    version TEXT,
+    source TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    provider_identity TEXT NOT NULL,
+    runtime_id TEXT NOT NULL,
+    launch_mode TEXT NOT NULL,
+    write_scope TEXT NOT NULL,
+    budget TEXT,
+    granted_at INTEGER NOT NULL,
+    deadline_at INTEGER NOT NULL,
+    max_starts INTEGER NOT NULL,
+    starts_used INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    scope TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_authorization
+    ON authorizations(status) WHERE status = 'active';
+
+CREATE TABLE IF NOT EXISTS attempts (
+    attempt_id TEXT PRIMARY KEY,
+    auth_id TEXT NOT NULL,
+    task_key TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    repo TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    state TEXT NOT NULL,
+    claim TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    reservation TEXT NOT NULL,
+    allow_auto_retry INTEGER,
+    counted INTEGER NOT NULL DEFAULT 0,
+    refunded INTEGER NOT NULL DEFAULT 0,
+    ever_started INTEGER NOT NULL DEFAULT 0,
+    termination TEXT,
+    identity_status TEXT,
+    launch_reason TEXT,
+    last_reason TEXT,
+    pool_id TEXT,
+    worktree TEXT,
+    request TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (auth_id) REFERENCES authorizations(auth_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_claim_per_task
+    ON attempts(task_key) WHERE claim IN ('held', 'manual');
+CREATE UNIQUE INDEX IF NOT EXISTS one_held_slot
+    ON attempts(slot) WHERE slot = 'held';
+CREATE UNIQUE INDEX IF NOT EXISTS one_held_reservation
+    ON attempts(reservation) WHERE reservation = 'held';
+
+CREATE TABLE IF NOT EXISTS stops (
+    stop_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    code TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    evidence TEXT,
+    recovery_basis TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    triggered_at INTEGER NOT NULL,
+    cleared_at INTEGER,
+    cleared_by TEXT,
+    clear_reason TEXT,
+    clear_evidence TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_stop
+    ON stops(scope, target) WHERE active = 1;
+
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    attempt_id TEXT,
+    detail TEXT NOT NULL
+);
+'''
+
+
+def open_store(state_dir, *, clock=lifecycle.now_ms):
+    """Open the private scheduler store; the directory must be absolute."""
+    return SchedulerStore(state_dir, clock=clock)
