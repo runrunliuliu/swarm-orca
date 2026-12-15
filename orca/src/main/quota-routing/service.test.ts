@@ -3,8 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentModelResolver } from './agent-model-resolver'
-import type { ProviderRateLimits } from '../../shared/rate-limit-types'
-import { createEmptyRateLimitState } from '../../shared/rate-limit-state-factory'
+import { AUTO_CONFIG, autoLimits } from './auto-admission-fixture'
 import type { ActiveAgentTerminal } from './pool-state-aggregator'
 import { AgentQuotaRoutingService, RESIZE_INGEST_SUPPRESSION_MS } from './service'
 import { readCodexDefaultLaunchIdentity } from './codex-routing-profiles'
@@ -576,59 +575,7 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
     }
   })
 
-  const AUTO_CONFIG = {
-    schemaVersion: 1,
-    pools: [
-      {
-        poolId: 'codex_pool',
-        label: 'Codex',
-        kind: 'window',
-        costTier: 'subscription',
-        maxConcurrency: 2,
-        defaultCooldownSec: 60,
-        rateLimitSource: { provider: 'codex' },
-        admission: {
-          windows: [
-            { windowMinutes: 300, userReservePercent: 30, taskBufferPercent: 15 },
-            { windowMinutes: 10080, userReservePercent: 30, taskBufferPercent: 8 }
-          ]
-        }
-      }
-    ],
-    candidates: [
-      {
-        candidateId: 'codex:default',
-        agent: 'codex',
-        profile: 'default',
-        modelId: 'gpt-5.2-codex',
-        poolId: 'codex_pool',
-        enabled: true,
-        allowedTaskTiers: ['light', 'standard', 'heavy'],
-        taskAffinity: {}
-      }
-    ]
-  }
-
-  const codexLimits: ProviderRateLimits = {
-    provider: 'codex',
-    session: {
-      usedPercent: 50,
-      windowMinutes: 300,
-      resetsAt: NOW + 3_600_000,
-      resetDescription: null
-    },
-    weekly: {
-      usedPercent: 50,
-      windowMinutes: 10080,
-      resetsAt: NOW + 86_400_000,
-      resetDescription: null
-    },
-    updatedAt: NOW,
-    error: null,
-    status: 'ok'
-  }
-
-  const limits = () => createEmptyRateLimitState({ codex: codexLimits })
+  const limits = () => autoLimits(NOW)
 
   function makeAutoService(
     overrides: {
