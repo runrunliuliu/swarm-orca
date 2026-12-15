@@ -5,6 +5,7 @@ import { ptyOwnership } from '../provider/ownership-state'
 import { ptySizes } from '../delivery/visibility-state'
 import { rendererSerializerReadiness } from '../pane/serializer-state'
 import { getProviderForPty, localProvider } from '../provider/registry'
+import { getInstalledAgentQuotaRoutingService } from '../../../quota-routing/service'
 import { inspectPtyProviderProcess } from '../../../providers/pty-process-inspection'
 import type { PtyRuntimeControllerDeps } from './controller-deps'
 import {
@@ -248,6 +249,7 @@ export function resizePtyFromRuntimeController(ptyId: string, cols: number, rows
   try {
     getProviderForPty(ptyId).resize(ptyId, cols, rows)
     ptySizes.set(ptyId, { cols, rows })
+    getInstalledAgentQuotaRoutingService()?.noteTerminalResize(ptyId)
     return true
   } catch {
     return false

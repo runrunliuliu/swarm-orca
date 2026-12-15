@@ -1,4 +1,5 @@
 import { getPtyIpc } from '../../pty-host-bindings'
+import { getInstalledAgentQuotaRoutingService } from '../../../quota-routing/service'
 import type {
   PtyDeliveryWriteOff,
   PtyRendererDeliveryHealthReply,
@@ -61,6 +62,7 @@ export function installPtyResizeVisibilityIpc(session: PtyIpcSession): void {
       return
     }
     ptySizes.set(args.id, { cols: args.cols, rows: args.rows })
+    getInstalledAgentQuotaRoutingService()?.noteTerminalResize(args.id)
     runtime?.onExternalPtyResize(args.id, args.cols, args.rows)
   })
 

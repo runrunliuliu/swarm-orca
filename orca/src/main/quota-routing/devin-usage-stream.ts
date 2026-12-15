@@ -103,6 +103,12 @@ export class DevinUsageStreamTracker {
     return this.pendingBySource.has(sourceKey) || this.emissionBySource.has(sourceKey)
   }
 
+  /** Drops only the buffered trailing partial line for a source (e.g. on PTY
+   *  resize) while preserving its verified identity and emitted signatures. */
+  clearPending(sourceKey: string): void {
+    this.pendingBySource.delete(sourceKey)
+  }
+
   /** Binds the verified source identity (connection + provider session) BEFORE
    *  a chunk is fed. Any transition — unknown→verified, verified→unknown, or a
    *  different connection/session — drops the buffered tail and emitted state

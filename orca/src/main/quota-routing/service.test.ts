@@ -6,7 +6,7 @@ import type { AgentModelResolver } from './agent-model-resolver'
 import type { ProviderRateLimits } from '../../shared/rate-limit-types'
 import { createEmptyRateLimitState } from '../../shared/rate-limit-state-factory'
 import type { ActiveAgentTerminal } from './pool-state-aggregator'
-import { AgentQuotaRoutingService } from './service'
+import { AgentQuotaRoutingService, RESIZE_INGEST_SUPPRESSION_MS } from './service'
 
 const CONFIG = {
   schemaVersion: 1,
@@ -184,10 +184,36 @@ describe('AgentQuotaRoutingService ingestTerminalOutput attribution', () => {
     expect(candidate?.priority).toMatchObject({ windowMinutes: 10_080 })
   })
 
-  it('keeps unattributed PTY output out of P0', async () => {
-    const service = makeWindowService(() => null)
+  it('ignores unverified shell, non-Devin, and restoredUnconfirmed PTY output', async () => {
+    const service = makeWindowService((ptyId) => {
+      if (ptyId === 'pty-restored') {
+        return { ...devinTerminal('sess-old'), restoredUnconfirmed: true }
+      }
+      if (ptyId === 'pty-codex') {
+        return { agent: 'codex', profile: 'gpt-6.3-astra', providerSessionId: 'c-1', connectionId: null }
+      }
+      return null
+    })
 
-    expect(service.ingestTerminalOutput('pty-shell', PANEL, NOW)).toBe(true)
+    expect(service.ingestTerminalOutput('pty-shell', PANEL, NOW)).toBe(false)
+    expect(service.ingestTerminalOutput('pty-restored', PANEL, NOW)).toBe(false)
+    expect(service.ingestTerminalOutput('pty-codex', PANEL, NOW)).toBe(false)
+
+    const { snapshot, candidate } = await priorityOf(service)
+    expect(snapshot?.source).not.toBe('live_quota')
+    expect(snapshot?.primaryWindow).toBeNull()
+    expect(snapshot?.secondaryWindow).toBeNull()
+    expect(candidate?.priority?.level).not.toBe('P0')
+  })
+
+  it('keeps a verified Devin PTY whose model has no window pool out of P0', async () => {
+    const service = makeWindowService((ptyId) =>
+      ptyId === 'pty-devin-unmapped'
+        ? { ...devinTerminal('sess-free'), profile: 'unknown-model' }
+        : null
+    )
+
+    expect(service.ingestTerminalOutput('pty-devin-unmapped', PANEL, NOW)).toBe(true)
 
     const { snapshot, candidate } = await priorityOf(service)
     expect(snapshot?.source).toBe('live_quota')
@@ -195,20 +221,57 @@ describe('AgentQuotaRoutingService ingestTerminalOutput attribution', () => {
     expect(candidate?.priority?.level).not.toBe('P0')
   })
 
-  it('does not let an unattributed PTY\'s weekly complete a verified daily into P0', async () => {
+  it('does not let an unmapped Devin PTY\'s weekly complete a verified daily into P0', async () => {
     const service = makeWindowService((ptyId) =>
-      ptyId === 'pty-devin' ? devinTerminal('sess-1') : null
+      ptyId === 'pty-devin'
+        ? devinTerminal('sess-1')
+        : ptyId === 'pty-devin-unmapped'
+          ? { ...devinTerminal('sess-free'), profile: 'unknown-model' }
+          : null
     )
 
     service.ingestTerminalOutput('pty-devin', 'Daily   ■■■ 50% used · resets in 2h 10m\n', NOW)
-    service.ingestTerminalOutput('pty-shell', 'Weekly  ■■■ 77% used · resets in 2h 10m\n', NOW)
+    service.ingestTerminalOutput('pty-devin-unmapped', 'Weekly  ■■■ 77% used · resets in 2h 10m\n', NOW)
 
     const { snapshot, candidate } = await priorityOf(service)
     expect(snapshot?.primaryWindow?.usedPercent).toBe(50)
     expect(snapshot?.secondaryWindow?.usedPercent).toBe(77)
-    // One slot verified, one scraped: the pair is not a trusted dual window.
+    // One slot verified, one unmapped: the pair is not a trusted dual window.
     expect(snapshot?.observationIsAttributed).toBe(false)
     expect(candidate?.priority?.level).not.toBe('P0')
+  })
+
+  it('suppresses resize repaint bursts and clears partial lines until the suppression window ends', async () => {
+    const service = makeWindowService((ptyId) =>
+      ptyId === 'pty-devin' ? devinTerminal('sess-1') : null
+    )
+
+    // Partial line before resize must be discarded on resize.
+    expect(service.ingestTerminalOutput('pty-devin', 'Da', NOW)).toBe(false)
+    service.noteTerminalResize('pty-devin', NOW + 10)
+
+    // Historical /usage repainted during SIGWINCH burst is ignored.
+    expect(service.ingestTerminalOutput('pty-devin', PANEL, NOW + 10 + 500)).toBe(false)
+    expect((await priorityOf(service)).snapshot?.primaryWindow).toBeNull()
+
+    // Fragment after suppression ends does not glue onto the pre-resize 'Da'.
+    const afterSuppression = NOW + 10 + RESIZE_INGEST_SUPPRESSION_MS
+    expect(
+      service.ingestTerminalOutput(
+        'pty-devin',
+        'ily   ■■■ 50% used · resets in 2h 10m\n',
+        afterSuppression
+      )
+    ).toBe(false)
+
+    // Fresh /usage after the suppression window is accepted normally.
+    expect(service.ingestTerminalOutput('pty-devin', PANEL, afterSuppression + 1)).toBe(true)
+    const decision = await service.recommend({ taskTier: 'standard' }, afterSuppression + 1)
+    const snapshot = decision.poolSnapshots.devin_plan
+    const candidate = decision.rankedCandidates.find((c) => c.candidateId === 'devin:plan-flash')
+    expect(snapshot?.primaryWindow).toMatchObject({ usedPercent: 50, observedAt: afterSuppression + 1 })
+    expect(snapshot?.secondaryWindow).toMatchObject({ usedPercent: 77, observedAt: afterSuppression + 1 })
+    expect(candidate?.priority?.level).toBe('P0')
   })
 
   it('refuses P0 when two verified PTYs each contribute one window', async () => {

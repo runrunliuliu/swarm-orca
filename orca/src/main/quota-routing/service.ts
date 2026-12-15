@@ -41,10 +41,14 @@ export type AgentQuotaRoutingServiceDeps = Omit<PoolStateAggregatorDeps, 'agentM
   getPtyAgentTerminal?: (ptyId: string) => ActiveAgentTerminal | null
 }
 
+export const RESIZE_INGEST_SUPPRESSION_MS = 1_500
+const MAX_TRACKED_RESIZES = 256
+
 export class AgentQuotaRoutingService {
   private readonly aggregator: PoolStateAggregator
   private readonly windowCache: ObservedWindowCache
   private readonly usageTracker = new DevinUsageStreamTracker()
+  private readonly recentResizeAtByPty = new Map<string, number>()
   private readonly userDataDir: string
   private readonly getActiveAgentTerminals: PoolStateAggregatorDeps['getActiveAgentTerminals']
   private readonly getPtyAgentTerminal: AgentQuotaRoutingServiceDeps['getPtyAgentTerminal']
@@ -311,16 +315,40 @@ export class AgentQuotaRoutingService {
     return true
   }
 
+  /** Notes a PTY resize so immediate SIGWINCH TUI repaints of historical
+   *  scrollback (including stale `/usage` panels) are not re-parsed as fresh
+   *  quota observations with `Date.now()` timestamps. */
+  noteTerminalResize(ptyId: string, now = Date.now()): void {
+    this.recentResizeAtByPty.delete(ptyId)
+    this.recentResizeAtByPty.set(ptyId, now)
+    while (this.recentResizeAtByPty.size > MAX_TRACKED_RESIZES) {
+      const oldest = this.recentResizeAtByPty.keys().next().value
+      if (oldest === undefined) {
+        break
+      }
+      this.recentResizeAtByPty.delete(oldest)
+    }
+    this.usageTracker.clearPending(ptyId)
+  }
+
   /** Passively captures Devin quota banners/usage panels from existing PTY output (zero polling).
-   *  `ptyId` carries the spawn-time pane evidence: a verified Devin PTY records
-   *  attributed windows into exactly its resolved pool under a source key of
-   *  ptyId + connection + provider session, so only windows observed from ONE
-   *  verified session can ever satisfy rescue priority. Anything else stays
-   *  unattributed and can score but never reach P0. */
+   *  `ptyId` carries the spawn-time pane evidence: only a verified live Devin PTY
+   *  (never a shell, another agent, or a `restoredUnconfirmed` terminal restored
+   *  across an Orca restart) may write observations. When its model resolves to a
+   *  window pool, windows are tagged with ptyId + connection + provider session so
+   *  only ONE verified session can satisfy rescue priority (P0); verified Devin
+   *  PTYs whose pool cannot be resolved still inform scoring without reaching P0. */
   ingestTerminalOutput(ptyId: string, chunk: string, now = Date.now()): boolean {
     const config = this.cachedConfig
-    if (!config) {
+    if (!config || !this.getPtyAgentTerminal) {
       return false
+    }
+    const resizedAt = this.recentResizeAtByPty.get(ptyId)
+    if (resizedAt !== undefined) {
+      if (now >= resizedAt && now - resizedAt < RESIZE_INGEST_SUPPRESSION_MS) {
+        return false
+      }
+      this.recentResizeAtByPty.delete(ptyId)
     }
     // Bind the verified identity (connection + provider session) BEFORE the
     // chunk is fed once this PTY shows quota-looking bytes, so unknown→verified,
@@ -334,22 +362,23 @@ export class AgentQuotaRoutingService {
     }
     let terminal: ActiveAgentTerminal | null = null
     let sessionId: string | null = null
-    if (this.getPtyAgentTerminal) {
-      const resolved = this.getPtyAgentTerminal(ptyId)
-      if (
-        resolved !== null &&
-        resolved.agent === 'devin' &&
-        resolved.restoredUnconfirmed !== true &&
-        typeof resolved.providerSessionId === 'string' &&
-        resolved.providerSessionId !== ''
-      ) {
-        terminal = resolved
-        sessionId = resolved.providerSessionId
-      }
-      this.usageTracker.noteIdentity(
-        ptyId,
-        sessionId === null ? null : JSON.stringify([terminal?.connectionId ?? null, sessionId])
-      )
+    const resolved = this.getPtyAgentTerminal(ptyId)
+    if (
+      resolved !== null &&
+      resolved.agent === 'devin' &&
+      resolved.restoredUnconfirmed !== true &&
+      typeof resolved.providerSessionId === 'string' &&
+      resolved.providerSessionId !== ''
+    ) {
+      terminal = resolved
+      sessionId = resolved.providerSessionId
+    }
+    this.usageTracker.noteIdentity(
+      ptyId,
+      sessionId === null ? null : JSON.stringify([terminal?.connectionId ?? null, sessionId])
+    )
+    if (terminal === null || sessionId === null) {
+      return false
     }
 
     const hit = this.usageTracker.push(ptyId, chunk, now)
@@ -361,31 +390,30 @@ export class AgentQuotaRoutingService {
       ...(hit.secondaryWindow ? { secondaryWindow: hit.secondaryWindow } : {})
     }
 
-    if (terminal !== null && sessionId !== null) {
-      const poolId = resolvePoolIdForTerminal(terminal, config.candidates, this.modelResolver)
-      const pool = poolId ? config.pools.find((entry) => entry.poolId === poolId) : undefined
-      if (pool?.kind === 'window') {
-        const sourceKey = JSON.stringify([
-          terminal.connectionId ?? null,
-          ptyId,
-          sessionId
-        ])
-        this.windowCache.record(pool.poolId, update, now, sourceKey)
-        return true
-      }
+    const poolId = resolvePoolIdForTerminal(terminal, config.candidates, this.modelResolver)
+    const pool = poolId ? config.pools.find((entry) => entry.poolId === poolId) : undefined
+    if (pool?.kind === 'window') {
+      const sourceKey = JSON.stringify([
+        terminal.connectionId ?? null,
+        ptyId,
+        sessionId
+      ])
+      this.windowCache.record(pool.poolId, update, now, sourceKey)
+      return true
     }
 
-    // Unverified PTYs and Devin terminals whose pool cannot be resolved keep
-    // the legacy unattributed broadcast: scoring signal only, never P0.
+    // Verified live Devin PTYs whose current model does not map to a window pool
+    // (e.g. a free-model session running `/usage`, or a cold model cache) still
+    // update Devin window pools as an unattributed scoring signal, never P0.
     const devinPoolIds = new Set(
       config.candidates
         .filter((candidate) => candidate.enabled && candidate.agent === 'devin')
         .map((candidate) => candidate.poolId)
     )
     let recorded = false
-    for (const pool of config.pools) {
-      if (pool.kind === 'window' && devinPoolIds.has(pool.poolId)) {
-        this.windowCache.record(pool.poolId, update, now)
+    for (const candidatePool of config.pools) {
+      if (candidatePool.kind === 'window' && devinPoolIds.has(candidatePool.poolId)) {
+        this.windowCache.record(candidatePool.poolId, update, now)
         recorded = true
       }
     }
