@@ -207,6 +207,53 @@ helper 仅校验有限字段、防意外写方法和同目录重复提交。**�
 工作流引擎**：用户授权来源、候选资格、预算、单一启动者、host/source 一致性与实时已有绑定
 仍由 skill 执行者按 SKILL.md 核验。换脚本/直连 API 不会获得额外权限。
 
+### 显式候选：Profile/Model 透传（AE-15）
+
+操作者显式指定 Agent 配置时，`worktree.create` params 增加 `autoEvolveCandidate`，或改用
+`--candidate-file <json>`（文件内容即该对象；两者同给必须逐字段一致，否则
+`candidate_conflict`）。候选是精确五字段、全部非空字符串：
+
+```json
+{"candidateId":"<host-candidate-id>","agent":"<approved-agent-id>",
+ "profile":"<named-profile>","modelId":"<unique-model-id>","poolId":"<pool-id>"}
+```
+
+`modelId` 必填（不是 `null`），多一个或少一个字段都按 `invalid_auto_evolve_candidate`
+拒绝。显式候选**必须**配 `--auto-refill`：不带 refill 的 execute/preview 带候选都以
+`candidate_requires_auto_refill` 拒绝。默认路径（无候选）契约不变。
+
+链路三段核验，缺一即拒绝、绝不回退默认排序：
+
+1. `agent.quota.recommend`：params 为 `{"mode":"auto","clientMutationId":<同一ID>,
+   "autoEvolveCandidate":<候选>}`。result 必须有 `autoEvolveCandidate` 回显同值五字段
+   （新主机支持证明；旧端忽略字段 → `explicit_candidate_unsupported`），且
+   `selectedCandidateId == candidateId`（否则 `explicit_candidate_not_selected`），
+   `rankedCandidates` 中该 ID 恰一行、`eligible`、agent 与请求的 `startupAgent` 一致、
+   五字段与请求一致（否则 `explicit_candidate_not_admitted` /
+   `explicit_candidate_mismatch`）。
+2. `worktree.create`：在 refill 的固定请求上由脚本内部添加 `launchSource: "auto_evolve"`
+   （不在 `CREATE_FIELDS` 用户可填集合内，用户给 `launchSource` 按
+   `unsupported_create_fields` 拒绝）与 `autoEvolveCandidate`。result 的 `launchReceipt`
+   必须回显同五字段；缺失/形状非法/值不符时抛 `LaunchReceiptMismatch`（`.code`
+   恒为 `launch_receipt_mismatch`，message 分别为 `launch_receipt_missing` /
+   `launch_receipt_invalid` / 不符），账本先记 `Unconfirmed` 再抛出。
+3. `agent.quota.launchOutcome`：`status: verified` 且 `poolId` 匹配之外，显式路径还要求
+   result 回显同五字段，缺任一字段按 `auto_launch_identity_not_verified` 拒绝，账本记
+   `identity_mismatch`。
+
+计划预览（`scripts/plan.py`）在授权文件给 `explicitCandidate` 时，向 recommend 只发
+`{"mode":"auto","autoEvolveCandidate":<候选>}`（不带 `clientMutationId`，不绑定启动）；
+形状校验与主机回显确认都在 `auto_evolve_plan.build_plan`：无回显
+`explicit_candidate_unsupported`、回显不同值或 selected 行五字段不符
+`explicit_candidate_mismatch`，`recommended` 带 `selection: "explicit"`。执行时仍走上面
+refill 链路重新核验。
+
+Codex 的显式 profile 由主机实现：`codex --profile <name>` 只认独立的
+`<name>.config.toml`，其中 `model` 需唯一；legacy `[profiles.*]` 段不能单独使用。
+当前仅支持本地 Codex 显式启动。模型不能与默认模型或其他 Profile 共用，不能切换到
+其他供应商；宿主会拒绝自定义启动命令或环境覆盖。实际 Profile 由终端钩子报告的
+Agent、模型与宿主配置唯一反查，并非钩子直接报告。无法唯一归属时停止该路径。
+
 ### 只读计划预览与固定时刻回放（AE-04/AE-06）
 
 `scripts/plan.py` 只发只读 RPC，读取授权 issue、`github.workItemDetails`、`worktree.list` 和
@@ -336,7 +383,10 @@ python3 -B "$SKILL_DIR/scripts/rpc.py" \
 `agent.quota.launchOutcome` 为 `verified` 时 attempt 进入 `Running`；`mismatch`、`unverified`、
 `unknown_launch` 或不可识别的状态先写 `Starting → Unconfirmed`（reason `identity_mismatch` /
 `identity_unverified`），再按原语义报错。`verified` 但返回的 `poolId` 与推荐不一致同样记
-`identity_mismatch`，不进入 `Running`。claim/slot/reservation 保持保留；不重试、不换 ID。
+`identity_mismatch`，不进入 `Running`。显式候选（attempt 带 `explicitCandidate`）额外要求
+verified result 回显全部五字段（`candidateId`/`agent`/`profile`/`modelId`/`poolId`）且与
+recommendation 一致，缺任一字段或值不同同样记 `identity_mismatch`（detail 列出不一致字段）。
+claim/slot/reservation 保持保留；不重试、不换 ID。
 
 ## 生命周期账本与记录命令
 
@@ -398,6 +448,10 @@ Unix framing/keepalive/响应身份、目录及父级同步顺序/失败拒绝�
 prompt 不放大授权），以及账本的状态边/单一认领/占用结算/窗口重置/证据门禁。
 只读计划另测优先级/FIFO、去重、已有工作区与 PR、依赖与验收筛选、配额/人工活动/并发门、
 明细与 PR 读取上限、单条明细失败不阻塞，以及固定时刻回放与 `planDigest` 的确定性。
+AE-15 另测显式候选：plan 的主机回显确认/拒绝与同 agent 双 profile 切换、rpc 的
+recommend 回显/selected/eligible/字段一致性核验、`launchReceipt` 三种拒绝、
+`--candidate-file` 冲突与 preview 展示、launchOutcome 五字段核验，以及 lifecycle 的
+explicit 五字段身份核验。
 这些测试验证 syscall 顺序和模拟失败，不是实际主机断电或存储后端耐久性验收；也不证明真实
 Agent 收到任务、UI 显示一致、跨设备互斥或业务完成。
 真实创建 + 关联 + Agent 首轮任务的端到端验证需要单独获准的 issue/工作区/费用预算。

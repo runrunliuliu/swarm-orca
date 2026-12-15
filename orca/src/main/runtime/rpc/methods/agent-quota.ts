@@ -13,6 +13,7 @@ export const AGENT_QUOTA_METHODS = [
     params: AgentQuotaRecommendParams,
     handler: (params) => {
       const options = {
+        autoEvolveCandidate: params.autoEvolveCandidate,
         taskTier: params.taskTier,
         requiredCapabilities: params.requiredCapabilities,
         mode: params.mode,
@@ -44,6 +45,7 @@ export const AGENT_QUOTA_METHODS = [
       if (!service) {
         return { status: 'unknown_launch' }
       }
+      service.reloadConfig()
       return service.autoEvolve.recordLaunchOutcome({ terminalHandle: params.terminalHandle })
     }
   })

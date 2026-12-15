@@ -1,7 +1,19 @@
 import { z } from 'zod'
 
+const launchSlug = z.string().max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)
+export const AutoEvolveCandidateParam = z
+  .object({
+    candidateId: z.string().min(1).max(256),
+    agent: z.literal('codex'),
+    profile: launchSlug,
+    modelId: launchSlug,
+    poolId: z.string().min(1).max(256)
+  })
+  .strict()
+
 export const AgentQuotaRecommendParams = z
   .object({
+    autoEvolveCandidate: AutoEvolveCandidateParam.optional(),
     taskTier: z.enum(['light', 'standard', 'heavy']).optional(),
     requiredCapabilities: z.array(z.string().min(1).max(128)).max(64).optional(),
     // 'auto' is the auto-evolve request: admission gates, launch-path
@@ -14,6 +26,7 @@ export const AgentQuotaRecommendParams = z
     clientMutationId: z.string().min(1).max(128).optional()
   })
   .strict()
+  .refine((p) => !p.autoEvolveCandidate || p.mode === 'auto')
 
 export const AgentQuotaListCandidatesParams = z
   .object({

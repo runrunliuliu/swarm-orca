@@ -28,9 +28,8 @@ import {
 export type AgentQuotaRoutingServiceDeps = Omit<PoolStateAggregatorDeps, 'agentModelResolver'> & {
   userDataDir: string
   agentModelResolver?: AgentModelResolver
-  /** AE-02: independent re-read of what a no-override launch actually runs
-   *  for this agent; null means unverifiable and auto requests refuse. */
-  readDefaultLaunchIdentity?: (agent: string) => DefaultLaunchIdentity | null
+  /** Independent host evidence for the default or a requested named profile. */
+  readDefaultLaunchIdentity?: (agent: string, profile?: string) => DefaultLaunchIdentity | null
   /** AE-02 post-launch: the host's own status row for a terminal handle —
    *  the reported agent/model, never client-supplied claims. */
   findAgentStatusRow?: (
@@ -179,7 +178,9 @@ export class AgentQuotaRoutingService {
       mode,
       allowUnknownInAuto: options.allowUnknownInAuto,
       ...(mode === 'auto'
-        ? { launchGateSkipReasons: this.autoEvolve.launchGateSkipReasons() }
+        ? {
+            launchGateSkipReasons: this.autoEvolve.launchGateSkipReasons(options.autoEvolveCandidate)
+          }
         : {}),
       now,
       decisionId: `dec_${randomUUID()}`
@@ -196,7 +197,7 @@ export class AgentQuotaRoutingService {
     await this.prepareActiveTerminals()
     // No await between the final quota check and reservation: concurrent creates share headroom.
     this.reloadConfig()
-    const decision = this.rankPrepared({ mode: 'auto' }, now)
+    const decision = this.rankPrepared({ mode: 'auto', autoEvolveCandidate: entry.explicit }, now)
     const current = decision.rankedCandidates.find((row) => row.candidateId === entry.candidateId)
     if (
       !current?.eligible ||

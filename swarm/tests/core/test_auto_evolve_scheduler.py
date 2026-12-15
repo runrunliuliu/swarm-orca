@@ -306,6 +306,51 @@ class SchedulerTests(LifecycleCase):
             self.store().reconcile(attempt, facts)
         self.assertEqual(self.store().attempt(attempt)['slot'], 'held')
 
+    def test_explicit_recovery_needs_original_receipt_and_full_identity(self):
+        selection = dict(candidateId='a', agent='codex', profile='fast',
+                         modelId='example-fast', poolId='pool')
+        quota = self.data['quotaDecision']
+        quota['rankedCandidates'][0].update(selection)
+        quota['autoEvolveCandidate'] = self.data['authorization']['explicitCandidate'] = selection
+
+        def launch(request):
+            self.calls.append(request)
+            return {'ok': True, 'result': {'launchReceipt': selection},
+                    'identity': {'status': 'verified', 'poolId': 'pool'},
+                    'delivery': {'verdict': 'development_started'}}
+
+        result = self.tick(launch=launch)
+        self.assertEqual(self.calls[0]['autoEvolveCandidate'], selection)
+        self.assertEqual(result['state'], 'Unconfirmed')
+        self.assertEqual(self.tick()['action'], 'paused')
+        self.assertEqual(len(self.calls), 1)
+        attempt = result['attemptId']
+        facts = dict(runtimeId='runtime-test', attemptId=attempt, launchReceipt=selection,
+                     terminal={'agentRunning': True}, identity={'status': 'verified', 'poolId': 'pool'})
+        self.assertEqual(self.store().reconcile(attempt, facts)['state'], 'Reconciling')
+        facts['identity'].update(selection)
+        self.assertEqual(self.store().reconcile(attempt, facts)['state'], 'Running')
+
+    def test_explicit_recovery_cannot_substitute_a_facts_receipt(self):
+        selection = dict(candidateId='a', agent='codex', profile='fast',
+                         modelId='example-fast', poolId='pool')
+        quota = self.data['quotaDecision']
+        quota['rankedCandidates'][0].update(selection)
+        quota['autoEvolveCandidate'] = self.data['authorization']['explicitCandidate'] = selection
+
+        def launch(request):
+            self.calls.append(request)
+            return {'ok': True, 'result': {}, 'identity': dict(selection, status='verified'),
+                    'delivery': {'verdict': 'development_started'}}
+
+        result = self.tick(launch=launch)
+        self.assertEqual(result['state'], 'Unconfirmed')
+        attempt = result['attemptId']
+        facts = dict(runtimeId='runtime-test', attemptId=attempt, launchReceipt=selection,
+                     terminal={'agentRunning': True},
+                     identity=dict(selection, status='verified'))
+        self.assertEqual(self.store().reconcile(attempt, facts)['state'], 'Reconciling')
+
     def test_human_activity_stops_selected_pool_across_restart(self):
         self.tick(facts={'humanActivity': {'active': True, 'scope': 'pool', 'target': 'pool'}})
         self.assertEqual(self.tick()['reason'], 'human_activity')

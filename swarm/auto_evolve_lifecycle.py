@@ -61,6 +61,9 @@ EVENT_KINDS = frozenset({
 
 EVIDENCE_KINDS = frozenset({'change', 'verification', 'review', 'merge'})
 KNOWN_IDENTITY_STATUS = frozenset({'verified', 'mismatch', 'unverified', 'unknown_launch'})
+# AE-15: an explicit-candidate launch is confirmed only when the host's
+# verified identity echoes all five requested fields.
+LAUNCH_IDENTITY_FIELDS = ('candidateId', 'agent', 'profile', 'modelId', 'poolId')
 TASK_KEY = re.compile(r'[0-9a-f]{64}')
 SHA = re.compile(r'[0-9a-f]{40}')
 DELIVERY_STARTED = 'development_started'
@@ -268,20 +271,6 @@ def _attempt_state(events, attempt_id):
     return state
 
 
-def _attempt_origin(events, attempt_id):
-    for event in events:
-        if event.get('attemptId') == attempt_id and event.get('kind') == 'attempt-opened':
-            return event.get('origin')
-    return None
-
-
-def _attempt_recommendation(events, attempt_id):
-    for event in events:
-        if event.get('attemptId') == attempt_id and event.get('kind') == 'attempt-opened':
-            return event.get('recommendation')
-    return None
-
-
 def _last(events, attempt_id, kind):
     found = None
     for event in events:
@@ -410,6 +399,7 @@ def reserve(root, ref, task, attempt, *, at=None):
                 'authorization': task.get('authorization'),
                 'baseline': task.get('baseline'),
                 'recommendation': attempt.get('recommendation'),
+                'explicitCandidate': attempt.get('explicitCandidate'),
                 'quotaOpening': normalize_snapshot(attempt.get('quotaOpening')),
             })
             _append_event(task_dir, 'transition', {
@@ -543,6 +533,9 @@ def normalize_identity(outcome):
     record['status'] = status if status in KNOWN_IDENTITY_STATUS else 'unrecognized'
     if status == 'verified':
         record['poolId'] = result.get('poolId')
+        for key in ('candidateId', 'agent', 'profile', 'modelId'):
+            if result.get(key) is not None:
+                record[key] = result.get(key)
     elif status == 'mismatch':
         record['expectedPoolId'] = result.get('expectedPoolId')
         record['observedPoolId'] = result.get('observedPoolId')
@@ -608,16 +601,35 @@ def _advance(root, ref):
             return {'state': state}
         delivery = _last(events, ref['attemptId'], 'delivery')
         identity = _last(events, ref['attemptId'], 'identity')
-        origin = _attempt_origin(events, ref['attemptId'])
-        recommendation = _attempt_recommendation(events, ref['attemptId'])
+        opened = _last(events, ref['attemptId'], 'attempt-opened') or {}
+        origin = opened.get('origin')
+        recommendation = opened.get('recommendation')
         normalized = (identity or {}).get('identity')
-        if (normalized is not None and normalized.get('status') == 'verified'
-                and isinstance(recommendation, dict)
-                and normalized.get('poolId') != recommendation.get('poolId')):
+        explicit = opened.get('explicitCandidate') is True
+        mismatch = False
+        detail = None
+        if normalized is not None and normalized.get('status') == 'verified':
+            if explicit:
+                # An explicit candidate is confirmed only by a verified identity
+                # echoing all five requested fields; a missing recommendation
+                # or any absent/different field is a mismatch, not a pass.
+                differing = [key for key in LAUNCH_IDENTITY_FIELDS
+                             if not isinstance(recommendation, dict)
+                             or not recommendation.get(key)
+                             or normalized.get(key) != recommendation.get(key)]
+                mismatch = bool(differing)
+                if mismatch:
+                    detail = 'identity differs from recommendation: ' \
+                        + ','.join(differing)
+            elif isinstance(recommendation, dict):
+                mismatch = normalized.get('poolId') != recommendation.get('poolId')
+                if mismatch:
+                    detail = 'pool %s != %s' % (normalized.get('poolId'),
+                                                recommendation.get('poolId'))
+        if mismatch:
             _transition_locked(task_dir, events, ref, 'Unconfirmed',
                                reason='identity_mismatch',
-                               detail='pool %s != %s' % (normalized.get('poolId'),
-                                                         recommendation.get('poolId')),
+                               detail=detail,
                                evidence={'delivery': (delivery or {}).get('verdict'),
                                          'identity': normalized})
             return {'state': 'Unconfirmed'}
@@ -812,6 +824,7 @@ def _fold(task_dir, events, attempt_id):
     record = {
         'attemptId': attempt_id, 'state': None, 'origin': None, 'runtimeId': None,
         'authorization': None, 'baseline': None, 'recommendation': None,
+        'explicitCandidate': None,
         'delivery': None, 'identity': None, 'worktree': None, 'timeline': {},
         'occupancy': None,
         'failure': None, 'transitions': [],
@@ -828,6 +841,7 @@ def _fold(task_dir, events, attempt_id):
                           authorization=event.get('authorization'),
                           baseline=event.get('baseline'),
                           recommendation=event.get('recommendation'),
+                          explicitCandidate=event.get('explicitCandidate'),
                           quota={**record['quota'], 'opening': event.get('quotaOpening')})
             record['timeline']['createdAt'] = event.get('at')
         elif kind == 'transition':

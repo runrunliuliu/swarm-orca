@@ -91,6 +91,7 @@ RECONCILE_STATES = frozenset({'Starting', 'Unconfirmed', 'Reconciling', 'Blocked
 LAUNCH_STATUSES = frozenset({'started', 'unconfirmed', 'unknown', 'failed',
                              'never_started', 'development_completed'})
 
+
 class SchedulerError(ValueError):
     """A refused scheduler operation; ``code`` is the stable refusal name."""
 
@@ -211,7 +212,8 @@ def normalize_launch_outcome(value):
                    'identity': value.get('identity'),
                    'delivery': value.get('delivery'),
                    'proof': value.get('proof'),
-                   'evidence': value.get('evidence')}
+                   'evidence': value.get('evidence'),
+                   **({'launchReceipt': value['launchReceipt']} if 'launchReceipt' in value else {})}
         if status == 'never_started':
             require(isinstance(outcome['proof'], str) and outcome['proof'].strip(),
                     'never_started_proof_required')
@@ -229,14 +231,20 @@ def normalize_launch_outcome(value):
     worktree = result.get('worktree') if isinstance(result.get('worktree'), dict) else None
     if worktree and result.get('agentTerminalHandle'):
         worktree = {**worktree, 'agentTerminalHandle': result['agentTerminalHandle']}
-    delivery = result.get('delivery')
+    delivery = value.get('delivery')
+    if delivery is None:
+        delivery = result.get('delivery')
     verdict = delivery.get('verdict') if isinstance(delivery, dict) else None
-    identity = result.get('identity') if isinstance(result.get('identity'), dict) else None
+    identity = value.get('identity')
+    if identity is None:
+        identity = result.get('identity')
+    identity = identity if isinstance(identity, dict) else None
     status = 'started' if verdict == 'development_started' else 'unconfirmed'
     delivery = delivery if isinstance(delivery, dict) else {}
     return {'status': status, 'reason': (delivery or {}).get('reason'),
             'worktree': worktree, 'identity': identity, 'delivery': delivery,
-            'proof': None, 'evidence': value}
+            'proof': None, 'evidence': value,
+            **({'launchReceipt': result['launchReceipt']} if 'launchReceipt' in result else {})}
 
 
 def build_launch_request(authorization, recommended, issue, attempt_id):
@@ -254,6 +262,8 @@ def build_launch_request(authorization, recommended, issue, attempt_id):
         'issue': issue,
         'title': recommended.get('title'),
         'url': recommended.get('url'),
+        **({'autoEvolveCandidate': {key: recommended[key] for key in planner.CANDIDATE_FIELDS}}
+           if recommended.get('selection') == 'explicit' else {}),
         'agent': recommended.get('agent'),
         'profile': recommended.get('profile'),
         'modelId': recommended.get('modelId'),
@@ -644,6 +654,13 @@ class SchedulerStore:
         task_key = _text(task_key, 'task_key_required')
         require(lifecycle.TASK_KEY.fullmatch(task_key), 'invalid_task_key', task_key)
         pool_id = _text(pool_id, 'pool_id_required')
+        if 'autoEvolveCandidate' in request:
+            explicit = request['autoEvolveCandidate']
+            require(isinstance(explicit, dict) and set(explicit) == planner.CANDIDATE_KEYS
+                    and all(isinstance(v, str) and v.strip() for v in explicit.values())
+                    and all(explicit[k] == request.get(k)
+                            for k in ('agent', 'profile', 'modelId', 'poolId')),
+                    'request_identity_mismatch')
         at = _at(at, self.clock)
         repo = _text(request.get('repo'), 'launch_repo_required')
         with self._transaction(write=True) as connection:
@@ -790,7 +807,7 @@ class SchedulerStore:
 
     def _settle_locked(self, connection, attempt_id, to, *, reason=None, detail=None,
                        evidence=None, allow_auto_retry=None, termination=None, at=None,
-                       refund_verified=False):
+                       refund_verified=False, launch_verified=False):
         row = self._attempt_locked(connection, attempt_id)
         current = row['state']
         require(allow_auto_retry is None or type(allow_auto_retry) is bool,
@@ -806,6 +823,9 @@ class SchedulerStore:
                                  '%s->%s' % (current, to))
         require(to in lifecycle.EDGES.get(current, ()), 'transition_not_allowed',
                 '%s->%s' % (current, to))
+        if (current in ('Starting', 'Reconciling') and to in ('Running', 'Validating')
+                and _load(row['request']).get('autoEvolveCandidate')):
+            require(launch_verified, 'explicit_launch_evidence_required')
         # A termination proof belongs to Cancelled only. Accepting it on
         # ManualTakeover/Failed/Rejected used to reach the refund branch without
         # the Cancelled evidence gate.
@@ -948,7 +968,24 @@ class SchedulerStore:
                         'terminal_identity_mismatch')
             identity = delivery.get('identity') or facts.get('identity') or {}
             require(isinstance(identity, dict), 'reconcile_facts_invalid')
-            verified = self._verify_identity(connection, row, identity, at)
+            receipt = facts.get('launchReceipt')
+            if request.get('autoEvolveCandidate'):
+                # An explicit launch is confirmed only by the receipt recorded on
+                # the original launch; reconciliation cannot supply a missing one.
+                recorded = connection.execute(
+                    "SELECT detail FROM events WHERE attempt_id = ? AND kind = 'launch-receipt' "
+                    "ORDER BY seq LIMIT 1", (attempt_id,)).fetchone()
+                original = None
+                if recorded:
+                    outcome = _load(recorded['detail']).get('outcome') or {}
+                    original = outcome.get('launchReceipt')
+                if original is None:
+                    receipt = None
+                elif receipt is not None and receipt != original:
+                    receipt = None
+                else:
+                    receipt = original
+            verified = self._verify_identity(connection, row, identity, at, receipt)
             delivered = delivery.get('verdict') == lifecycle.DELIVERY_STARTED
             completed = development.get('completed') is True
             termination = process.get('state')
@@ -970,7 +1007,8 @@ class SchedulerStore:
 
             def go(to, reason, **kwargs):
                 nonlocal state
-                self._settle_locked(connection, attempt_id, to, reason=reason, at=at, **kwargs)
+                self._settle_locked(connection, attempt_id, to, reason=reason, at=at,
+                                    launch_verified=verified, **kwargs)
                 actions.append({'from': state, 'to': to, 'reason': reason})
                 state = to
 
@@ -998,8 +1036,17 @@ class SchedulerStore:
             result = _attempt_row(self._attempt_locked(connection, attempt_id))
             return {**result, 'actions': actions}
 
-    def _verify_identity(self, connection, row, identity, at):
-        request = _load(row['request'])
+    def _verify_identity(self, connection, row, identity, at, receipt):
+        request = _load(row['request']) or {}
+        explicit = request.get('autoEvolveCandidate')
+        if explicit:
+            if (receipt == explicit and identity.get('status') == 'verified'
+                    and all(identity.get(key) == value for key, value in explicit.items())):
+                return True
+            self._pause_locked(connection, scope='pool', target=row['pool_id'],
+                               code='config_mismatch', reason='explicit launch not verified',
+                               evidence={'launchReceipt': receipt, 'identity': identity}, at=at)
+            return False
         if identity.get('status') == 'mismatch' or any(
                 key in identity and identity[key] != request.get(key)
                 for key in ('agent', 'profile', 'modelId', 'poolId')):
@@ -1151,19 +1198,22 @@ class SchedulerStore:
     def _apply_outcome(self, attempt_id, outcome, *, at):
         status = outcome['status']
         if status in ('started', 'development_completed'):
-            identity = outcome.get('identity') or {}
+            identity = outcome.get('identity')
+            identity = identity if isinstance(identity, dict) else {}
+            receipt = outcome.get('launchReceipt')
             with self._transaction(write=True) as connection:
                 row = self._attempt_locked(connection, attempt_id)
-                verified = isinstance(identity, dict) and self._verify_identity(
-                    connection, row, identity, at)
+                verified = self._verify_identity(connection, row, identity, at, receipt)
+                if verified:
+                    self._settle_locked(connection, attempt_id, 'Running', at=at,
+                                        reason='launch_confirmed', launch_verified=True,
+                                        evidence={'delivery': lifecycle.DELIVERY_STARTED,
+                                                  'identity': identity})
             if not verified:
                 return self.settle(
                     attempt_id, 'Unconfirmed', reason='identity_unverified',
-                    detail=identity.get('status') if isinstance(identity, dict) else None,
-                    evidence={'identity': identity}, at=at)
-            self.settle(attempt_id, 'Running', reason='launch_confirmed',
-                        evidence={'delivery': lifecycle.DELIVERY_STARTED,
-                                  'identity': identity}, at=at)
+                    detail=identity.get('status'),
+                    evidence={'identity': identity, 'launchReceipt': receipt}, at=at)
             if status == 'development_completed':
                 evidence = outcome.get('evidence') or {}
                 change_sha = evidence.get('changeSha') if isinstance(evidence, dict) \

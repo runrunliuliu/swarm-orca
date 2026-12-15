@@ -180,7 +180,12 @@ def collect_snapshot(args, transport=call, clock=time.time):
     # Dependencies parsed from an issue body are not an authorization to query
     # those numbers. Only an explicit authorization-provided state map is used.
     dependency_states = authorization.get('dependencyStates') or {}
-    quota = _read(transport, args, 'agent.quota.recommend', {'mode': 'auto'})
+    recommend_params = {'mode': 'auto'}
+    explicit = planner.explicit_candidate(authorization.get('explicitCandidate'))
+    if explicit is not None:
+        # Preview has no mutation id and cannot bind a later create.
+        recommend_params['autoEvolveCandidate'] = explicit
+    quota = _read(transport, args, 'agent.quota.recommend', recommend_params)
     at = int(clock() * 1000)
 
     coverage = {

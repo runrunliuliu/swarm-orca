@@ -3,6 +3,7 @@ import type { z } from 'zod'
 import type { WorktreeCreate } from './worktree-create-schemas'
 import type { OrcaRuntimeService } from '../../orca-runtime'
 import { getInstalledAgentQuotaRoutingService } from '../../../quota-routing/service'
+import { matchesSelection } from '../../../quota-routing/auto-evolve-launches'
 
 export async function admitAutoEvolve(
   params: z.infer<typeof WorktreeCreate>,
@@ -17,32 +18,50 @@ export async function admitAutoEvolve(
     params.startupDraft ||
     (params.createdWithAgent && params.createdWithAgent !== params.startupAgent)
   ) {
-    throw new Error('auto_evolve requires an unmodified local default launch')
+    throw new Error('auto_evolve requires a host-built local launch')
   }
   const recommendation = await quota?.takeAutoEvolveRecommendation(params.clientMutationId)
-  if (
-    !params.startupAgent ||
-    !quota ||
-    !recommendation ||
-    recommendation.agent !== params.startupAgent
-  ) {
+  if (!quota || !recommendation) {
     throw new Error(
       'auto_evolve launch refused: no verified quota recommendation bound to this clientMutationId'
     )
   }
 
-  return (result: Awaited<ReturnType<OrcaRuntimeService['createManagedWorktree']>>) => {
+  const explicit = recommendation.explicit
+  const requested = params.autoEvolveCandidate
+  const disable = () =>
+    quota.autoEvolve.disableAutoEvolvePath(recommendation.candidateId, recommendation.poolId)
+  if (
+    recommendation.agent !== params.startupAgent ||
+    (explicit ? !requested || !matchesSelection(explicit, requested) : requested !== undefined)
+  ) {
+    disable()
+    throw new Error('auto_evolve selection differs from the bound recommendation')
+  }
+  const checkReceipt = (
+    result: Awaited<ReturnType<OrcaRuntimeService['createManagedWorktree']>>
+  ) => {
     if (
       result.worktree.createdWithAgent !== recommendation.agent ||
       !result.startupTerminal?.spawned ||
       !result.startupTerminal.handle
     ) {
-      quota.autoEvolve.disableAutoEvolvePath(recommendation.candidateId, recommendation.poolId)
-    } else {
-      quota.autoEvolve.noteAutoEvolveLaunch({
-        ...recommendation,
-        terminalHandle: result.startupTerminal.handle
-      })
+      disable()
+      return undefined
     }
+    quota.autoEvolve.noteAutoEvolveLaunch({
+      ...recommendation,
+      terminalHandle: result.startupTerminal.handle
+    })
+    return explicit
+  }
+  return {
+    checkReceipt,
+    ...(explicit
+      ? {
+          startupAgentArgs: `--profile ${explicit.profile} --model ${explicit.modelId}`,
+          onFailure: disable
+        }
+      : {})
   }
 }

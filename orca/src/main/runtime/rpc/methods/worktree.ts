@@ -105,27 +105,36 @@ export const WORKTREE_METHODS = [
         // Why: provenance tokens are reserved before creation so retries can recover,
         // but failed create attempts must release the reservation for a safe retry.
         try {
-          const checkReceipt =
+          const admission =
             params.launchSource === 'auto_evolve' ? await admitAutoEvolve(params, repo) : null
-          const result = await runtime.createManagedWorktree(
-            buildManagedWorktreeCreateArgs(
-              params,
-              {
-                automationProvenance,
-                cliProvenance: buildCliWorkspaceProvenance(params.cliProvenanceRequest, {
-                  startupAgent: params.startupAgent ?? params.createdWithAgent,
-                  createdAt: Date.now()
-                }),
-                creatorProvenance: resolveRpcWorkspaceCreatorProvenance(context)
-              },
-              context.clientKind ? { clientKind: context.clientKind } : {}
-            )
+          const args = buildManagedWorktreeCreateArgs(
+            params,
+            {
+              automationProvenance,
+              cliProvenance: buildCliWorkspaceProvenance(params.cliProvenanceRequest, {
+                startupAgent: params.startupAgent ?? params.createdWithAgent,
+                createdAt: Date.now()
+              }),
+              creatorProvenance: resolveRpcWorkspaceCreatorProvenance(context)
+            },
+            context.clientKind ? { clientKind: context.clientKind } : {}
           )
+          if (admission?.startupAgentArgs) {
+            args.startupAgentArgs = admission.startupAgentArgs
+          }
+          const result = await runtime.createManagedWorktree(args).catch((error) => {
+            admission?.onFailure?.()
+            throw error
+          })
           finishAutomationWorkspaceProvenanceRequest(params.automationProvenanceRequest)
-          checkReceipt?.(result)
+          const launchReceipt = admission?.checkReceipt(result)
           // Why stamped here: the create's change notification has bumped the generation, so this
           // names the catalog that contains the new worktree.
-          const stamped = { ...result, catalogVersion: getLocalWorktreeCatalogVersion(repo.id) }
+          const stamped = {
+            ...result,
+            ...(launchReceipt ? { launchReceipt } : {}),
+            catalogVersion: getLocalWorktreeCatalogVersion(repo.id)
+          }
           // Why: agent callers need a stable dispatch target without traversing
           // terminal-list layout duplicates after creating the worktree.
           return params.startupAgent && result.startupTerminal?.handle

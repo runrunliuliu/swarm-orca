@@ -62,13 +62,14 @@ class LifecycleCase(unittest.TestCase):
         self.root = Path(folder.name)
 
     def reserve(self, attempt='attempt-1', origin='auto_refill', quota=None,
-                retry_authorized=False):
+                retry_authorized=False, explicit=False):
         request = params(attempt)
         ref = lifecycle.attempt_ref(request)
         lifecycle.reserve(self.root, ref, lifecycle.task_record(request), {
             'origin': origin, 'runtimeId': 'runtime-test',
             'recommendation': {'candidateId': 'pi:default', 'agent': 'pi',
                                'profile': 'default', 'modelId': 'model', 'poolId': 'pool'},
+            'explicitCandidate': explicit,
             'quotaOpening': quota if quota is not None else snapshot(window()),
             'retryAuthorized': retry_authorized})
         return ref

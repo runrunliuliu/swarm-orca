@@ -301,6 +301,54 @@ class ReplayScenarioTests(LifecycleCase):
         self.assertEqual(attempt['failure']['code'], 'identity_mismatch')
         self.assertIn('pool', attempt['failure']['detail'])
 
+    FULL_IDENTITY = {'candidateId': 'pi:default', 'agent': 'pi', 'profile': 'default',
+                     'modelId': 'model', 'poolId': 'pool'}
+
+    def explicit_starting(self, identity):
+        ref = self.reserve(explicit=True)
+        lifecycle.starting(self.root, ref)
+        lifecycle.record_delivery(self.root, ref,
+                                  {'verdict': 'development_started'})
+        lifecycle.record_identity(self.root, ref,
+                                  {'ok': True, 'result': {'status': 'verified',
+                                                          **identity}})
+        return self.attempt(ref)
+
+    def test_explicit_candidate_verified_identity_runs(self):
+        attempt = self.explicit_starting(dict(self.FULL_IDENTITY))
+        self.assertEqual(attempt['state'], 'Running')
+
+    def test_explicit_candidate_missing_model_id_is_unconfirmed(self):
+        identity = dict(self.FULL_IDENTITY)
+        identity.pop('modelId')
+        attempt = self.explicit_starting(identity)
+        self.assertEqual(attempt['state'], 'Unconfirmed')
+        self.assertEqual(attempt['failure']['code'], 'identity_mismatch')
+        self.assertIn('modelId', attempt['failure']['detail'])
+
+    def test_explicit_candidate_missing_profile_is_unconfirmed(self):
+        identity = dict(self.FULL_IDENTITY)
+        identity.pop('profile')
+        attempt = self.explicit_starting(identity)
+        self.assertEqual(attempt['state'], 'Unconfirmed')
+        self.assertEqual(attempt['failure']['code'], 'identity_mismatch')
+        self.assertIn('profile', attempt['failure']['detail'])
+
+    def test_explicit_candidate_missing_pool_is_unconfirmed(self):
+        identity = dict(self.FULL_IDENTITY)
+        identity.pop('poolId')
+        attempt = self.explicit_starting(identity)
+        self.assertEqual(attempt['state'], 'Unconfirmed')
+        self.assertEqual(attempt['failure']['code'], 'identity_mismatch')
+        self.assertIn('poolId', attempt['failure']['detail'])
+
+    def test_explicit_candidate_rejects_a_different_profile(self):
+        identity = {**self.FULL_IDENTITY, 'profile': 'other'}
+        attempt = self.explicit_starting(identity)
+        self.assertEqual(attempt['state'], 'Unconfirmed')
+        self.assertEqual(attempt['failure']['code'], 'identity_mismatch')
+        self.assertIn('profile', attempt['failure']['detail'])
+
     def test_launch_unconfirmed_is_recorded_before_the_caller_reports(self):
         ref = self.reserve()
         lifecycle.starting(self.root, ref)
