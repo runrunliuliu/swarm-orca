@@ -1,0 +1,347 @@
+"""Controlled refill rounds with a real temporary ledger and no live launch."""
+
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import auto_evolve_scheduler as scheduler
+from auto_evolve_fixture import LifecycleCase, window
+from auto_evolve_plan_fixture import NOW, issue, snapshot
+
+
+def queue(*numbers, at=NOW):
+    data = snapshot(at=at, issues=[issue(n) for n in numbers])
+    routing = data['quotaDecision']
+    routing['decidedAt'] = at
+    pool = routing['poolSnapshots']['pool']
+    pool.update(observedAt=at, observationIsAttributed=True,
+                primaryWindow=window(20, 300, at + 3_600_000, at),
+                secondaryWindow=window(60, 10080, at + 86_400_000, at))
+    return data
+
+
+class SchedulerTests(LifecycleCase):
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+        self.at = NOW
+        self.data = queue(1, 2)
+        self.grant = dict(repo='id:repo-test', runtime_id='runtime-test',
+                          deadline_at=NOW + 12 * 3_600_000,
+                          provider_identity=self.data['authorization']['providerIdentity'])
+        self.store().authorize(**self.grant)
+
+    def store(self):
+        return scheduler.open_store(self.root, clock=lambda: self.at)
+
+    def launch(self, request):
+        self.calls.append(request)
+        return {'status': 'started', 'identity': {'status': 'verified', 'poolId': 'pool'},
+                'delivery': {'verdict': 'development_started'}}
+
+    def tick(self, **kwargs):
+        return self.store().tick(lambda: self.data, runtime_id='runtime-test',
+                                 launch=kwargs.pop('launch', self.launch), **kwargs)
+
+    def test_pilot_bounds(self):
+        for invalid in [dict(max_starts=6), dict(deadline_at=self.grant['deadline_at'] + 1),
+                        dict(launch_mode='swarm')]:
+            with self.subTest(invalid=invalid), self.assertRaises(scheduler.SchedulerError):
+                scheduler.open_store(self.root / 'invalid', clock=lambda: NOW).authorize(
+                    **{**self.grant, **invalid})
+
+    def test_restart_and_negative_recheck_cannot_clear_pause(self):
+        self.store().pause(scope='global', code='user_pause', reason='operator request')
+        resume = dict(scope='global', actor='operator', reason='checked',
+                      recovery_basis='fresh observation')
+        for recheck in (None, lambda: {'ok': False}):
+            with self.assertRaises(scheduler.SchedulerError):
+                self.store().resume(**resume, recheck=recheck)
+        self.tick()
+        self.assertFalse(self.calls)
+        self.store().resume(**resume, recheck=lambda: {'ok': True})
+        self.tick()
+        self.assertEqual(len(self.calls), 1)
+
+    def test_concurrent_triggers_and_restart_do_not_resend(self):
+        gate = Barrier(2)
+
+        def trigger():
+            gate.wait(timeout=5)
+            self.tick()
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            futures = [workers.submit(trigger) for _ in range(2)]
+            for result in futures:
+                result.result(timeout=10)
+        self.assertEqual(len(self.calls), 1)
+        self.data = queue(3)
+        self.tick()
+        self.assertEqual(len(self.calls), 1)
+
+    def test_missing_or_insufficient_long_window(self):
+        for secondary in [None, window(66, 10080, NOW + 86_400_000, NOW)]:
+            with self.subTest(secondary=secondary):
+                self.data['quotaDecision']['poolSnapshots']['pool']['secondaryWindow'] = secondary
+                self.assertEqual(self.tick()['action'], 'paused')
+                self.assertFalse(self.calls)
+                self.store().resume(scope='pool', target='pool', actor='operator',
+                                    reason='check again', recovery_basis='new pool facts',
+                                    recheck=lambda: True)
+
+    def test_expiration_with_fresh_candidates(self):
+        self.at += 12 * 3_600_000
+        self.data = queue(2, at=self.at)
+        self.tick()
+        self.assertFalse(self.calls)
+
+    def test_lost_receipt_keeps_every_reservation(self):
+        def timeout(request):
+            self.calls.append(request)
+            self.pre_launch, = self.store().attempts()
+            raise TimeoutError
+
+        self.tick(launch=timeout)
+        self.assertEqual(self.pre_launch['state'], 'Starting')
+        self.data = queue(3)
+        self.tick()
+        self.assertEqual(len(self.calls), 1)
+        row, = self.store().attempts()
+        self.assertEqual([row[k] for k in ('claim', 'slot', 'reservation')], ['held'] * 3)
+        self.assertEqual(self.store().authorization()['startsUsed'], 1)
+
+    def test_takeover_keeps_manual_claim_and_pauses_unknown_process(self):
+        self.tick()
+        attempt, = self.store().attempts()
+        for _ in range(2):
+            self.store().takeover(attempt['attemptId'], process='unknown', reason='operator')
+        row, = self.store().attempts()
+        self.assertEqual((row['claim'], row['slot'], row['reservation']),
+                         ('manual', 'released', 'released'))
+        self.assertEqual(self.store().authorization()['startsUsed'], 1)
+        self.data = queue(2)
+        self.tick()
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn(('pool', 'pool'), [(s['scope'], s['target'])
+                                         for s in self.store().active_stops()])
+
+    def pending(self, number):
+        store = self.store()
+        repo = self.grant['repo']
+        identity = self.grant['provider_identity']
+        key = scheduler.task_key_for(repo, identity, number)
+        attempt = 'attempt-%d' % (len(store.attempts()) + 1)
+        request = dict(repo=repo, providerIdentity=identity, runtimeId='runtime-test',
+                       issue=number, poolId='pool', attemptId=attempt)
+        store.reserve(attempt_id=attempt, request=request, issue=number, task_key=key,
+                      pool_id='pool')
+        store.start(attempt)
+        store.settle(attempt, 'Unconfirmed', reason='lost_receipt')
+        store.settle(attempt, 'Reconciling')
+        return attempt
+
+    def test_refund_requires_proof_and_is_idempotent(self):
+        attempt = self.pending(1)
+        cancel = dict(reason='never_started', termination='never_started')
+        with self.assertRaises(scheduler.SchedulerError):
+            self.store().settle(attempt, 'Cancelled', **cancel)
+        with self.assertRaisesRegex(scheduler.SchedulerError,
+                                    'never_started_requires_reconciliation'):
+            self.store().settle(attempt, 'Cancelled', evidence={'proof': 'audit'}, **cancel)
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'reconcile_identity_mismatch'):
+            self.store().reconcile(attempt, {
+                'runtimeId': 'other-runtime', 'attemptId': attempt,
+                'process': {'state': 'never_started', 'proof': 'audit'}})
+        self.store().reconcile(attempt, {
+            'runtimeId': 'runtime-test', 'attemptId': attempt,
+            'process': {'state': 'never_started'}})
+        self.assertEqual(self.store().authorization()['startsUsed'], 1)
+        self.assertEqual(self.store().attempt(attempt)['slot'], 'held')
+        self.store().reconcile(attempt, {
+            'runtimeId': 'runtime-test', 'attemptId': attempt,
+            'process': {'state': 'never_started', 'proof': 'audit'}})
+        self.assertEqual(self.store().authorization()['startsUsed'], 0)
+        self.assertTrue(self.store().attempt(attempt)['refunded'])
+        for _ in range(2):
+            self.store().settle(attempt, 'Cancelled', evidence={'proof': 'audit'}, **cancel)
+        self.assertEqual(self.store().authorization()['startsUsed'], 0)
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'retry_not_allowed'):
+            self.pending(1)
+
+    def test_takeover_cannot_refund_an_unconfirmed_launch(self):
+        attempt = self.pending(1)
+        with self.assertRaises(scheduler.SchedulerError):
+            self.store().settle(attempt, 'ManualTakeover', termination='never_started')
+        self.assertEqual(self.store().authorization()['startsUsed'], 1)
+
+    def test_five_exited_attempts_exhaust_grant(self):
+        for number in range(1, 6):
+            attempt = self.pending(number)
+            self.store().settle(attempt, 'Cancelled', reason='stopped', termination='exited',
+                                evidence={'proof': 'exit receipt'})
+        self.assertEqual(self.store().authorization()['startsUsed'], 5)
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'start_limit_reached'):
+            self.pending(6)
+
+    def test_foreign_runtime_cannot_release_or_confirm_attempt(self):
+        attempt = self.pending(1)
+        for runtime, original in [('other', attempt), ('runtime-test', 'other')]:
+            with self.subTest(runtime=runtime, original=original):
+                with self.assertRaises(scheduler.SchedulerError):
+                    self.store().reconcile(attempt, {
+                        'runtimeId': runtime, 'attemptId': original,
+                        'process': {'state': 'never_started', 'proof': 'foreign audit'}})
+                self.assertEqual(self.store().attempt(attempt)['slot'], 'held')
+        self.store().reconcile(attempt, {
+            'runtimeId': 'runtime-test', 'attemptId': attempt,
+            'workspace': {'found': True, 'matches': True},
+            'terminal': {'agentRunning': True},
+            'delivery': {'verdict': 'development_started',
+                         'identity': {'status': 'verified', 'poolId': 'pool'}}})
+        self.assertEqual(self.store().attempt(attempt)['state'], 'Running')
+        with self.assertRaises(scheduler.SchedulerError):
+            self.store().settle(attempt, 'Cancelled', reason='contradiction',
+                                termination='never_started', evidence={'proof': 'audit'})
+
+    def test_review_releases_slot_but_keeps_claim(self):
+        attempt = self.pending(1)
+        self.store().settle(attempt, 'Validating', evidence={
+            'developmentCompleted': True, 'changeSha': 'c' * 40})
+        for _ in range(2):
+            self.store().settle(attempt, 'ReadyForReview', evidence={
+                'verificationPassed': True, 'changeSha': 'c' * 40, 'verificationSha': 'c' * 40})
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'claim_held'):
+            self.pending(1)
+        self.pending(2)
+        self.assertEqual(self.store().attempt(attempt)['reservation'], 'settled')
+
+    def test_settlement_precedes_refresh_and_backlog_is_distinct(self):
+        attempt = self.pending(1)
+        self.store().settle(attempt, 'Validating', evidence={
+            'developmentCompleted': True, 'changeSha': 'c' * 40})
+
+        def refresh():
+            self.assertEqual(self.store().attempt(attempt)['state'], 'ReadyForReview')
+            return self.data
+
+        facts = {'settlements': [dict(attemptId=attempt, to='ReadyForReview', evidence={
+            'changeSha': 'c' * 40, 'verificationSha': 'c' * 40, 'verificationPassed': True})],
+            'humanBacklog': [1, 1, 3, {'kind': 'notification', 'issue': 4}]}
+        self.store().tick(refresh, launch=self.launch, facts=facts, runtime_id='runtime-test')
+        self.assertEqual([r['issue'] for r in self.calls], [2])
+        self.tick(facts={'humanBacklog': [3, 4]})
+        self.assertEqual(self.store().active_stops()[0]['code'], 'human_backlog')
+
+    def test_duplicate_start_trips_global_breaker_across_restart(self):
+        self.tick(facts={'duplicateStart': True})
+        self.assertEqual(self.tick()['reason'], 'duplicate_start')
+        self.assertFalse(self.calls)
+
+    def test_failure_streak_requires_explicit_recovery(self):
+        for number in (1, 2):
+            attempt = self.pending(number)
+            self.store().settle(attempt, 'Running', evidence={'source': 'verified'})
+            self.store().settle(attempt, 'Failed', reason='test failed')
+        self.data = queue(3)
+        self.assertEqual(self.tick()['reason'], 'consecutive_failures')
+        self.store().resume(scope='global', actor='operator', reason='reviewed failures',
+                            recovery_basis='new candidate', recheck=lambda: True)
+        self.tick()
+        self.assertEqual(len(self.calls), 1)
+
+    def test_crash_after_intent_recovers_only_original_attempt(self):
+        def crash(request):
+            self.calls.append(request)
+            raise SystemExit
+
+        with self.assertRaises(SystemExit):
+            self.tick(launch=crash)
+        request, = self.calls
+        attempt = request['attemptId']
+        facts = {'attemptId': attempt, 'runtimeId': request['runtimeId'],
+                 'workspace': {'found': True, 'matches': True},
+                 'terminal': {'agentRunning': True}}
+        self.tick(facts={'attempts': {attempt: facts}})
+        self.assertEqual(self.store().attempt(attempt)['state'], 'Reconciling')
+        facts['delivery'] = {'verdict': 'development_started',
+                             'identity': {'status': 'verified', 'poolId': 'pool'}}
+        self.tick(facts={'attempts': {attempt: facts}})
+        self.assertEqual(self.store().attempt(attempt)['state'], 'Running')
+        self.assertEqual(len(self.calls), 1)
+
+    def test_receipt_binds_workspace_and_terminal(self):
+        result = self.tick(launch=lambda _: {'ok': True, 'result': {
+            'worktree': {'id': 'repo-test::/fixture'}, 'agentTerminalHandle': 'fixture',
+            'delivery': {'verdict': 'development_started'}}})
+        self.assertEqual(result['state'], 'Unconfirmed')
+        attempt = result['attemptId']
+        facts = {'runtimeId': 'runtime-test', 'attemptId': attempt,
+                 'workspace': {'id': 'repo-test::/fixture'}, 'terminal': {'handle': 'other'},
+                 'process': {'state': 'exited', 'proof': 'other process'}}
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'terminal_identity_mismatch'):
+            self.store().reconcile(attempt, facts)
+        self.assertEqual(self.store().attempt(attempt)['slot'], 'held')
+
+    def test_human_activity_stops_selected_pool_across_restart(self):
+        self.tick(facts={'humanActivity': {'active': True, 'scope': 'pool', 'target': 'pool'}})
+        self.assertEqual(self.tick()['reason'], 'human_activity')
+        self.assertFalse(self.calls)
+
+    def test_skipped_candidate_does_not_pause_pool(self):
+        self.data['quotaDecision']['rankedCandidates'][1].update(
+            eligible=False, skipReasons=['quota_exhausted'])
+        result = self.tick()
+        self.assertEqual(result['action'], 'launched')
+        self.assertEqual(self.store().active_stops(), [])
+
+    def test_path_scoped_stop_matches_only_its_path(self):
+        self.store().pause(scope='path', target='/some/worktree', code='config_mismatch',
+                           reason='path mismatch')
+        self.assertEqual(self.tick()['action'], 'launched')
+        self.assertEqual(len(self.calls), 1)
+
+    def test_repo_scoped_stop_targets_authorized_repo(self):
+        self.store().pause(scope='repo', target='id:other-repo', code='config_mismatch',
+                           reason='other repo')
+        self.assertEqual(self.tick()['action'], 'launched')
+
+    def test_new_night_authorization_replaces_expired_stop(self):
+        self.at += 12 * 3_600_000
+        self.data = queue(2, at=self.at)
+        self.assertEqual(self.tick()['reason'], 'authorization_missing')
+        self.assertTrue(any(stop['code'] == 'authorization_expired'
+                            for stop in self.store().active_stops()))
+        self.store().authorize(**{**self.grant, 'deadline_at': self.at + 3_600_000})
+        self.assertTrue(self.store().authorization())
+        self.tick()
+        self.assertEqual(len(self.calls), 1)
+        self.assertFalse(any(stop['code'] == 'authorization_expired'
+                             for stop in self.store().active_stops()))
+
+    def test_backlog_count_is_scoped_to_authorized_repo(self):
+        store = self.store()
+        auth_id = store.authorization()['authId']
+        identity = self.grant['provider_identity']
+        rows = [('id:repo-test', 1), ('id:repo-test', 2), ('id:other-repo', 3)]
+        connection = sqlite3.connect(str(store.path))
+        try:
+            for index, (repo, issue) in enumerate(rows):
+                key = scheduler.task_key_for(repo, identity, issue)
+                connection.execute(
+                    '''INSERT INTO attempts(
+                           attempt_id, auth_id, task_key, issue, repo, origin, state,
+                           claim, slot, reservation, counted, refunded, ever_started,
+                           pool_id, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, 'auto_refill', 'ReadyForReview',
+                               'held', 'released', 'settled', 1, 0, 0, 'pool', ?, ?)''',
+                    ('hist-%d' % index, auth_id, key, issue, repo, NOW, NOW))
+            connection.commit()
+        finally:
+            connection.close()
+        self.data = queue(1, 2, 4)
+        result = self.tick(facts={'humanBacklog': []})
+        # Two pending tasks in the authorized repo stay below the limit of 3;
+        # the third pending task belongs to another repo and is not counted.
+        self.assertEqual(result['action'], 'launched')
+        self.assertFalse(any(stop['code'] == 'human_backlog'
+                             for stop in self.store().active_stops()))

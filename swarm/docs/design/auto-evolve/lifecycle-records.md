@@ -130,3 +130,30 @@ python3 -B "$CODE_ROOT/auto_evolve_record.py" record-review --state-dir "$STATE_
 
 另有 `record-merge`、`record-intervention`、`fail`、`cancel`、`takeover`、`release-claim`。
 命令输出 JSON；拒绝时退出 1，stderr 为 `{ok:false,error:{code,message}}`。
+
+## 8. 受控调度与对账（AE-07、AE-08、AE-11）
+
+`auto_evolve_scheduler.open_store(state_dir)` 在同一私有目录的
+`scheduler/state.sqlite3` 保存跨任务授权、认领、槽位、资源预留、暂停和事件。
+同一执行环境的所有触发器须使用同一个目录。单写者文件锁覆盖整轮调度，SQLite 事务在调用启动适配器前
+提交认领、预留和开工计数。进程退出释放文件锁，数据库中的占用仍保留。
+
+- 每晚显式调用 `authorize` 绑定仓库、GitHub 身份、运行环境、截止时间和开工上限。
+  最长 12 小时，最多 5 次。重启、暂停与恢复沿用原授权。
+- 每次 `tick(snapshot, launch=..., runtime_id=..., facts=...)` 最多调用一次启动适配器。
+  先用 `facts` 中的 `attempts` 和 `settlements` 对账结算，再调用 `snapshot()` 刷新候选与池。
+  输入沿用 AE-06 的计划快照，额外要求池归因可信、必要窗口齐全且未过期。
+  默认检查 5 小时和 7 天窗口，各保留 30%，单次缓冲分别为 15 和 5 个百分点。
+- 适配器按原 `runtimeId` 和 `attemptId` 采集工作区、终端、投递和进程证据。
+  已知工作区 ID 和终端句柄必须匹配。无回执或身份不明时保留占用，禁止换 ID 重发。
+  在 `Reserved` 阶段确认尚未发出请求可用 `abort_reservation` 退回名额。已发出请求时，
+  只有经 `reconcile` 按原运行环境和尝试核对未启动后（或启动回执明确为带证明的
+  `never_started`）才能退回名额；直接 `settle` 的未启动取消会被拒绝。
+- `humanBacklog` 传任务标识列表，与本地待审、待决策和阻塞任务去重。
+  `humanActivity`、`userPause`、`duplicateStart` 和 `configMismatch` 提供外部暂停事实。
+  用 `status()` 检查在途占用及暂停范围，用 `events()` 查询恢复依据。
+  `resume` 要求操作者、原因、恢复依据和重查回调，回调须返回 `True` 或 `{"ok": true}`。
+  恢复后下一轮仍须通过全部准入检查。
+
+该接口供受控环境调用。它复用逐任务账本的状态与占用规则，适配器负责传入原任务的证据和结算结果。
+SQLite 与第 1 节的文件账本没有跨库事务。当前未接入真实创建 RPC、定时触发器或无人值守试点。
