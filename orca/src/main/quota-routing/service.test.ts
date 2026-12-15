@@ -634,6 +634,10 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
     overrides: {
       config?: unknown
       defaultModel?: () => string | null
+      launchIdentity?: (
+        agent: string,
+        profile?: string
+      ) => { profile: string; modelId: string | null } | null
       statusRow?: () => { agent: string | null; model: string | null } | null
     } = {}
   ) {
@@ -649,17 +653,19 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
         byPool: new Map(),
         poolsWithUnattributedRows: new Set()
       }),
-      readDefaultLaunchIdentity: (agent, profile) => {
-        if (profile && userDataDir) {
-          return readCodexDefaultLaunchIdentity(userDataDir, profile)
-        }
-        return agent === 'codex'
-          ? {
-              profile: 'default',
-              modelId: overrides.defaultModel ? overrides.defaultModel() : 'gpt-5.2-codex'
-            }
-          : null
-      },
+      readDefaultLaunchIdentity:
+        overrides.launchIdentity ??
+        ((agent, profile) => {
+          if (profile && userDataDir) {
+            return readCodexDefaultLaunchIdentity(userDataDir, profile)
+          }
+          return agent === 'codex'
+            ? {
+                profile: 'default',
+                modelId: overrides.defaultModel ? overrides.defaultModel() : 'gpt-5.2-codex'
+              }
+            : null
+        }),
       findAgentStatusRow: overrides.statusRow
     })
   }
@@ -778,6 +784,32 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
     expect(auto.rankedCandidates[0]?.skipReasons).toContain('pool_admission_held')
     const advisory = await service.recommend({}, NOW)
     expect(advisory.selectedCandidateId).toBe('codex:default')
+  })
+
+  it('echoes an explicit candidate the admission hold keeps unselected', async () => {
+    const explicit = {
+      candidateId: 'codex:default',
+      agent: 'codex',
+      profile: 'default',
+      modelId: 'gpt-5.2-codex',
+      poolId: 'codex_pool'
+    }
+    const service = makeAutoService({
+      launchIdentity: () => ({ profile: 'default', modelId: 'gpt-5.2-codex' }),
+      config: {
+        ...AUTO_CONFIG,
+        pools: AUTO_CONFIG.pools.map(({ admission: _admission, ...pool }) => pool)
+      }
+    })
+    const decision = await service.recommend(
+      { mode: 'auto', clientMutationId: 'held-1', autoEvolveCandidate: explicit },
+      NOW
+    )
+    expect(decision.selectedCandidateId).toBeNull()
+    expect(decision.autoEvolveCandidate).toEqual(explicit)
+    expect(decision.rankedCandidates[0]?.skipReasons).toContain('pool_admission_held')
+    // No selection means nothing binds: the mutation id stays unspent.
+    expect(await service.takeAutoEvolveRecommendation('held-1', NOW)).toBeNull()
   })
 
   it('holds auto requests when manual-activity evidence is unavailable', async () => {

@@ -278,6 +278,30 @@ class PlanExplicitCandidateTests(unittest.TestCase):
                 self.assertIn('explicit_candidate_mismatch',
                               [reason['code'] for reason in plan['reasons']])
 
+    def test_echoed_explicit_with_null_selection_reports_the_real_hold(self):
+        # Issue #302: a host that echoes the accepted candidate but admits no
+        # row must surface the admission reasons, not claim the host lacks
+        # AE-15 support or that the echo mismatched.
+        decision = quota(selected=None, autoEvolveCandidate=dict(self.CANDIDATE_A))
+        decision['rankedCandidates'][0].update(
+            eligible=False, skipReasons=['pool_admission_held'], summary='held')
+        decision['poolSnapshots']['pool']['admission'] = {
+            'status': 'held', 'reason': 'manual_activity', 'detail': 'typing'}
+        plan = planner.build_plan(snapshot(
+            authorization=authorization(explicitCandidate=dict(self.CANDIDATE_A)),
+            quotaDecision=decision))
+        codes = [reason['code'] for reason in plan['reasons']]
+        self.assertNotIn('explicit_candidate_unsupported', codes)
+        self.assertNotIn('explicit_candidate_mismatch', codes)
+        self.assertIn('no_admitted_agent', codes)
+        self.assertEqual(plan['launchable'], 0)
+        self.assertIsNone(plan['recommended'])
+        agent = plan['agents'][0]
+        self.assertFalse(agent['admitted'])
+        agent_codes = [reason['code'] for reason in agent['reasons']]
+        self.assertIn('quota_skip', agent_codes)
+        self.assertIn('pool_held', agent_codes)
+
     def test_explicit_candidate_shape_is_validated(self):
         for bad in ({'candidateId': 'a'},
                     {**self.CANDIDATE_A, 'modelId': None},
