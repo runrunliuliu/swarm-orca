@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron'
+import { app, ipcMain } from 'electron'
 import {
   executeAutoEvolveCenterRequest,
   parseAutoEvolveCenterRequest
@@ -8,6 +8,10 @@ import {
 // entry point keeps the action whitelist in exactly one place.
 export function registerAutoEvolveCenterHandlers(): void {
   ipcMain.handle('autoEvolveCenter:request', (_event, request: unknown) => {
-    return executeAutoEvolveCenterRequest(parseAutoEvolveCenterRequest(request))
+    return executeAutoEvolveCenterRequest(
+      parseAutoEvolveCenterRequest(request),
+      process.env,
+      app.getPath('userData')
+    )
   })
 }

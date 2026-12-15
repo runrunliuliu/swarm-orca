@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  AUTO_EVOLVE_CENTER_CONFIG_FILENAME,
   executeAutoEvolveCenterRequest,
   parseAutoEvolveCenterRequest,
   resolveAutoEvolveCenterConfig
@@ -33,6 +34,57 @@ describe('resolveAutoEvolveCenterConfig', () => {
     })
     expect(config).toEqual({ scriptPath: '/abs/center.py', stateDirs: ['/state/a', '/state/b'] })
   })
+
+  it('falls back to auto-evolve-center.json in userDataDir and lets env override it', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-cfg-'))
+    cleanup.push(dir)
+    expect(resolveAutoEvolveCenterConfig({}, dir)).toBeNull()
+
+    const configPath = path.join(dir, AUTO_EVOLVE_CENTER_CONFIG_FILENAME)
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        scriptPath: '/abs/from-file.py',
+        stateDirs: ['/state/a', '/state/b', '/state/a']
+      })
+    )
+    expect(resolveAutoEvolveCenterConfig({}, dir)).toEqual({
+      scriptPath: '/abs/from-file.py',
+      stateDirs: ['/state/a', '/state/b']
+    })
+    expect(
+      resolveAutoEvolveCenterConfig(
+        {
+          ORCA_AUTO_EVOLVE_CENTER: '/abs/from-env.py',
+          ORCA_AUTO_EVOLVE_STATE_DIRS: '/state/env'
+        },
+        dir
+      )
+    ).toEqual({
+      scriptPath: '/abs/from-env.py',
+      stateDirs: ['/state/env']
+    })
+  })
+
+  it('rejects malformed or relative auto-evolve-center.json configs', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-bad-'))
+    cleanup.push(dir)
+    const configPath = path.join(dir, AUTO_EVOLVE_CENTER_CONFIG_FILENAME)
+
+    await writeFile(configPath, 'not json')
+    expect(() => resolveAutoEvolveCenterConfig({}, dir)).toThrow('not valid JSON')
+
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        scriptPath: 'relative/center.py',
+        stateDirs: ['/state/a']
+      })
+    )
+    expect(() => resolveAutoEvolveCenterConfig({}, dir)).toThrow('absolute scriptPath')
+  })
 })
 
 describe('parseAutoEvolveCenterRequest', () => {
@@ -57,5 +109,25 @@ describe('executeAutoEvolveCenterRequest', () => {
     await expect(executeAutoEvolveCenterRequest({ action: 'snapshot' }, env)).rejects.toThrow(
       'malformed snapshot output'
     )
+  })
+
+  it('executes using auto-evolve-center.json when env vars are absent', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-exec-'))
+    cleanup.push(dir)
+    const script = path.join(dir, 'center.py')
+    await writeFile(
+      script,
+      'import json\nprint(json.dumps({"runs": [], "items": [], "policies": []}))\n'
+    )
+    await writeFile(
+      path.join(dir, AUTO_EVOLVE_CENTER_CONFIG_FILENAME),
+      JSON.stringify({
+        schemaVersion: 1,
+        scriptPath: script,
+        stateDirs: [dir]
+      })
+    )
+    const result = await executeAutoEvolveCenterRequest({ action: 'snapshot' }, {}, dir)
+    expect(result).toEqual({ status: 'ok', snapshot: { runs: [], items: [], policies: [] } })
   })
 })
