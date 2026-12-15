@@ -26,36 +26,41 @@ The main measure is **effective improvements per hour of human work** (`accepted
 
 ![Auto Evolve Closed-Loop Architecture](docs/assets/auto-evolve-architecture-en.png)
 
-#### Core Innovations
+#### Key Innovations: Auto Software Evolution & Agent Swarm
 
-Most coding agents answer one question: can the model write a patch? Auto Evolve also covers what happens when that job runs unattended — when to start, how to check the result, and how to avoid using the user's quota.
+`swarm-orca` moves beyond one-shot "prompt-to-PR" coding bots by combining **unattended Auto Software Evolution** with **bounded Agent Swarm orchestration** under deterministic system guardrails:
 
-| Area | Typical coding agent | swarm-orca |
+1. **Closed-Loop Auto Software Evolution (Capped at L2 Autonomy)**
+   * Continuously turns GitHub issues, CI regressions, runtime logs, and agent failure telemetry into prioritized backlog items, developing and verifying fixes overnight inside isolated Git worktrees for morning human review.
+   * **Code-enforced safety, not prompt promises**: An atomic task ledger (`O_EXCL` claim locks + hash-chained events) prevents duplicate launches; `workspace_created`, `agent_started`, and `development_started` (turn observed) are verified independently; and `ReadyForReview` strictly requires passing tests on the exact commit `HEAD`. The system can fix its own recurring bugs under L2 boundaries, but cannot self-approve, raise its own permissions, or auto-merge.
+2. **Quota-Aware Multi-Window Scheduling & Human Coexistence**
+   * Evaluates `5h`, `24h`, and `7d` rolling provider windows together, protects a user reserve buffer, prioritizes expiring quota, and enforces a **10-minute human-activity cooldown** on shared pools so background evolution never starves interactive coding.
+3. **Shadow Planner Benchmarked Against a Deterministic Baseline**
+   * Priority/FIFO rules control real dispatch by default. An LLM **Shadow Planner** runs read-only alongside it and only earns scheduling authority after proving better accepted-fixes-per-human-hour than the rule baseline.
+4. **Dual-Mode Agent Swarm: Cost-Justified Escalation**
+   * **Single-by-default**: A deterministic launch decider (`single` / `swarm` / `blocked`) avoids spawning multi-agent swarms for simple fixes, escalating only when parallel roles, fork-join DAGs, or multi-repo boundaries justify coordination cost.
+   * **Two complementary Swarm engines**:
+     * *Supervised Coordinator Swarm*: Externally signed `start-grant` authorization, bounded `max_workers`, event-driven mailbox/pane waits (eliminating sleep-polling), and single-writer integration.
+     * *Peer Swarm (Non-LLM Controller)*: A deterministic scheduler (`peer_runner.py`) dispatching parallel worker waves with an optional shared Board and reproducible `E1` controlled trials (team vs. best-of-N).
+5. **Human Decisions → Reusable Policies**
+   * Blocking product or architecture questions route to a structured **Decisions Inbox** without halting unrelated tasks; one human answer can be saved as an explicit, revocable policy for future runs.
+
+| Capability | Typical Coding Agent | swarm-orca (Auto Evolve + Agent Swarm) |
 | :--- | :--- | :--- |
-| **Metric** | Lines of code, issues closed, or tokens spent. | Accepted fixes per human hour. Formatting-only changes do not count. |
-| **Quota** | One monthly budget; a background job can use it up before the user's own work. | Checks 5h/24h/7d windows, keeps a reserve for the user, and pauses new work for 10 minutes after human input on the same pool. |
-| **Launch check** | An exited process is treated as a finished task. | Records three facts separately: worktree created, agent started, and a turn observed (`development_started`). `ReadyForReview` requires tests passing on the current HEAD. |
-| **Planning** | The LLM decides what to run. | A priority/FIFO queue decides by default. A read-only Shadow Planner is compared against it and can change the queue only after it performs better. |
-| **Decisions** | The same design question is asked again for every task. | Questions go to a Decisions inbox. One answer can be saved as a policy and revoked later. |
-| **Agent count** | Several agents start even for small tasks. | One agent by default. A `Swarm` Coordinator starts only for parallel roles or a fork-join DAG. |
+| **Evolution Loop** | One-shot patch from a single user prompt. | Continuous overnight issue digestion, verification, and morning review queue measured by **accepted fixes per human hour**. |
+| **Multi-Agent Swarm** | Fixed multi-agent fan-out even for trivial edits. | **Single-by-default**; escalates on DAG/role proof to either a **Supervised Coordinator** or a **non-LLM Peer Swarm**. |
+| **Quota & Coexistence** | Flat monthly cap; background jobs exhaust daytime rate limits. | **Multi-window admission (`5h`/`24h`/`7d`)** + user reserve + **10m human-activity cooldown** on shared pools. |
+| **Reliability & Verification** | Process exit treated as completion; duplicate retries on timeout. | **Atomic `O_EXCL` ledger** + read-only `Reconciling` + decoupled launch facts + `HEAD`-matched test proof before `ReadyForReview`. |
+| **Planning & Control** | LLM freely picks tasks and guesses design ambiguities. | **Deterministic FIFO + Shadow Planner A/B eval**; design ambiguities pause in **Decisions Inbox** and persist as policies. |
 
-#### Key Architectural Pillars
+#### Graduated Autonomy Levels
 
-1. **Decoupled Facts & Evidence-Based Lifecycle**:
-   * *Workspace created*, *Agent started*, and *Turn observed* (`development_started`) are treated as three independent verifiable facts. A workspace existing does not imply the agent started; an agent process exiting does not imply the task succeeded.
-   * Moving to `ReadyForReview` strictly requires an immutable verification test report matching the latest git commit head.
-2. **Quota-Aware Admission & Human Work Preservation**:
-   * Multi-window quota tracking (e.g., 5h, 24h, 7d rolling windows).
-   * Background autonomous runs only consume surplus capacity and strictly honor user reserve buffers (`userReserve + taskBuffer + inFlight`).
-   * **Human Cooldown**: If human input or active interactive agents are detected within the last 10 minutes on the same pool, autonomous refill immediately pauses and waits for at least 2 minutes of continuous quiet.
-3. **Atomic Task Ledger & Safe Reconciling**:
-   * Uses POSIX `O_EXCL` file locks and hash-chained immutable event logs (`task.json`, `claim.json`, `events/`).
-   * In the event of timeouts, transport drops, or crashes, the system transitions to `Reconciling` for read-only state reconciliation rather than blindly retrying or deleting intent records.
-4. **Graduated Autonomy (Capped at L2)**:
-   * **L0 (Observe)**: Telemetry and candidate discovery.
-   * **L1 (Recommend)**: Generate shadow plans and suggestions for human approval.
-   * **L2 (Develop - Current Cap)**: Autonomously claim, write code, run verification, and submit for review.
-   * **L3/L4 (Deliver/Operate)**: Automated merge, deployment, and operation require separate explicit policies. Auto Evolve cannot unilaterally elevate its own permissions or bypass independent review.
+| Level | Scope | Policy |
+| :--- | :--- | :--- |
+| **L0 Observe** | Telemetry & issue discovery | Default for self-evolution rules |
+| **L1 Recommend** | Shadow planning & risk review | Required for new features, schema/architecture, migrations |
+| **L2 Develop *(Cap)*** | Claim issue, implement, verify, open review | Current ceiling for unattended execution |
+| **L3 / L4 Deliver & Operate** | Merge, release, monitor, rollback | Requires separate explicit authorization; never self-granted |
 
 ---
 
@@ -123,35 +128,41 @@ tests/run_offline.sh                # Full deterministic regression suite
 
 ![Auto Evolve 自进化软件闭环架构图](docs/assets/auto-evolve-architecture-zh.png)
 
-#### 核心创新点
+#### 核心创新：自进化软件（Auto Evolve）与 Agent Swarm
 
-多数 Coding Agent 只回答一个问题：模型能不能写出补丁。Auto Evolve 还处理无人值守时的几个后续问题：何时开工、如何验证结果、如何不占用用户配额。
+`swarm-orca` 不止步于“单次 Prompt 生成 PR”，而是将**无人值守的软件自进化闭环**与**受控的 Agent Swarm 编排**结合起来，用确定性工程护栏约束不可靠的 LLM 执行者：
 
-| 方面 | 常见 Coding Agent | swarm-orca |
+1. **闭环自进化软件（自治上限锁定在 L2）**
+   * 持续从 GitHub Issues、CI 回归、运行日志与 Agent 报错信号中整理高价值候选，夜间在物理隔离的 Git worktree 中自主开发、自测，并提交早晨审查队列。
+   * **用代码而非提示词约束安全边界**：通过 `O_EXCL` 排他锁与哈希链事件账本防止并发重复开工；独立核验 `workspace_created`、`agent_started` 与 `development_started`（捕获到 turn）三个事实；进入 `ReadyForReview` 必须绑定当前 commit `HEAD` 的测试通过证据。系统可以在 L2 权限内修复自身复现故障，但无法自我审批、提权或自动合并。
+2. **多窗口配额准入与人类开发共存**
+   * 同时检查 `5h` / `24h` / `7d` 多个滚动额度窗口，严格保留用户预留份额并优先消耗临近重置的余量；一旦检测到同资源池近 10 分钟内有人工交互，立即暂停后台补单，确保绝不抢占白天正常开发额度。
+3. **确定性基线 + Shadow Planner 对照评估**
+   * 默认由可复现的优先级/FIFO 规则负责实际调度；LLM **Shadow Planner** 在旁路只读运行并与规则队列做同窗对比，只有在实际证明能提升“每人工小时有效修复数”后，才逐步获得队列排序权。
+4. **双模式 Agent Swarm 编排（按收益按需升级）**
+   * **默认单 Agent**：由确定性启动决策器（`single` / `swarm` / `blocked`）把关，简单任务绝不盲目拉起多 Agent 闲聊；仅当存在权限互斥角色（如独立审查）、分叉-汇合 DAG 或多仓边界时才升级为 Swarm。
+   * **两套互补的 Swarm 执行引擎**：
+     * *Strict Coordinator Swarm*：由外部签发 `start-grant` 授权、严格限制 `max_workers`、基于 mailbox 与终端事件驱动交接（替代 `sleep` 轮询），保持单写者合入。
+     * *Peer Swarm（无 LLM 控制器）*：确定性调度器（`peer_runner.py`）按波次并发派发 Worker，支持可选共享 Board 及可复现的 `E1` 对照试验（多 Agent 团队 vs. best-of-N）。
+5. **人工决策转显式策略**
+   * 阻塞单个任务的产品或架构分歧汇总至 **Decisions 收件箱**（不影响其他独立任务继续推进）；人工只需回答一次，即可保存为作用域明确且随时可撤销的显式策略。
+
+| 能力维度 | 常见 Coding Agent | swarm-orca（Auto Evolve + Agent Swarm） |
 | :--- | :--- | :--- |
-| **指标** | 代码行数、关闭的 issue 数或 Token 消耗量。 | 每人工小时被接受的修复数。只做格式改动的提交不计入。 |
-| **配额** | 只有一个月度预算，后台任务可能在用户自己开工前先把它用完。 | 检查 5h/24h/7d 窗口，为用户保留额度；同一资源池有人工输入后暂停补单 10 分钟。 |
-| **启动核验** | 进程退出就算任务完成。 | 分开记录三个事实：worktree 已创建、agent 已启动、观察到 turn（`development_started`）。进入 `ReadyForReview` 需要当前 HEAD 上测试通过。 |
-| **规划** | 由 LLM 决定执行哪些任务。 | 默认按优先级/FIFO 队列取单。Shadow Planner 只读运行，只有对比结果更好时才改变队列。 |
-| **决策** | 同一个设计问题每项任务都要再问一次。 | 问题进入 Decisions 收件箱。一次回答可保存为策略，之后可撤销。 |
-| **Agent 数量** | 小任务也会启动多个 agent。 | 默认一个 agent。只有并行角色或分叉-汇合 DAG 才启动 `Swarm` Coordinator。 |
+| **演进模式** | 单次 Prompt 驱动的一锤子补丁。 | 夜间持续消化待办、验证并汇入待审队列，以**每人工小时被接受修复数**衡量有效产出。 |
+| **多 Agent 协作** | 无论任务大小直接扇出多 Agent 群聊。 | **默认单 Agent**；仅在 DAG/角色互斥成立时按需升级为 **Supervised Coordinator** 或**无 LLM Peer Swarm**。 |
+| **配额与共存** | 单一月度总预算，后台容易打满白天限流。 | **多窗口联合准入（`5h`/`24h`/`7d`）** + 用户预留 + 同池 **10 分钟人类活动暂停冷却**。 |
+| **可靠性与核验** | 进程退出即视为完成；超时盲目重试。 | **原子 `O_EXCL` 账本** + 超时只读 `Reconciling` 对账 + 三事实独立核验 + 绑定 `HEAD` 的测试门禁。 |
+| **规划与治理** | LLM 自主挑题并对模糊需求擅自拍板。 | **确定性 FIFO + Shadow Planner 对照评估**；设计分歧暂停在 **Decisions 收件箱**并可保存为策略。 |
 
-#### 关键工程设计原则
+#### 分级自治边界
 
-1. **事实独立性与证据链（Decoupled Facts & Evidence-Based）**：
-   * 严格切分事实边界：**工作区创建**、**Agent 创建**、**开发真正开始（上报交互 Turn）** 是三个完全独立的事实。创建成功不等于开始开发，进程退出更不等于任务完成。
-   * 进入待审状态（`ReadyForReview`）必须持有**针对当前代码 Head 的完整测试通过凭据**，严防未经自测的变更流入审查环节。
-2. **多窗口配额准入与人工优先避让（Quota-Aware Admission）**：
-   * 实时感知供应商的多窗口额度限制（如 5 小时、24 小时、7 天滚动窗口），保障人工预留垫片（`userReserve + taskBuffer + inFlight`）。
-   * **人工避让冷却**：若检测到同资源池在最近 10 分钟内有人工输入或活跃交互终端，自动暂停后台补单，并在连续静默至少 2 分钟后方可重新核验准入，确保绝不影响白天的正常开发。
-3. **原子账本与崩溃安全对账（Atomic Ledger & Reconciling）**：
-   * 状态记录在私有目录，基于 `O_EXCL` 文件排他锁和哈希链事件机制，避免多进程重复认领和并发竞态。
-   * 发生网络抖动、超时或进程异常时，系统不盲目重试，而是进入 `Reconciling` 只读对账状态，核对实际工作区与终端事实。
-4. **分级自治护栏（最高限定 L2）**：
-   * **L0（观察）**：仅收集线索与度量指标。
-   * **L1（建议）**：提供推荐方案与影子计划供人工决策。
-   * **L2（自主开发 - 当前上限）**：在授权范围内领题、编码、测试并提交待审。
-   * **L3/L4（自动合并与运维）**：涉及自动合入主分支、发版部署等操作必须单独严格授权。系统绝无自我提权、自我扩权或规避审查的能力。
+| 等级 | 权限范围 | 约束策略 |
+| :--- | :--- | :--- |
+| **L0 Observe** | 运行观测与问题发现 | 自进化规则本身的默认边界 |
+| **L1 Recommend** | 影子规划与方案建议 | 适用于新功能、核心架构与数据迁移 |
+| **L2 Develop（当前上限）** | 领题、隔离开发、测试验证并交审 | 无人值守自动执行的最高边界 |
+| **L3 / L4 Deliver & Operate** | 自动合并、发布、监控与回滚 | 必须单独显式授权；系统绝不能自我提权 |
 
 ---
 
