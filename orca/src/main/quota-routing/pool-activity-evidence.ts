@@ -1,4 +1,5 @@
 import type { AgentStatusIpcPayload } from '../../shared/agent-status-ipc-payload'
+import type { AgentHookPaneLivenessProbe } from '../../shared/agent-hook-pane-identity'
 import type { AgentCandidateConfig } from '../../shared/agent-quota-routing-types'
 import type { PoolActivityObservation } from './pool-admission'
 import {
@@ -25,6 +26,10 @@ export type PoolActivityEvidenceDeps = {
    *  when observable-and-quiet, or undefined when THIS row's input cannot be
    *  observed (missing handle, remote PTY, no local facts). */
   getLastDrivingInputAt?: (row: AgentStatusIpcPayload) => number | null | undefined
+  /** Pane liveness by paneKey (the same probe the hook ingest uses). Only
+   *  `presence: 'absent'` proves a pane cannot take manual input; every other
+   *  answer — and a missing probe — stays on the conservative input check. */
+  getPaneLiveness?: AgentHookPaneLivenessProbe
 }
 
 function toTerminal(row: AgentStatusIpcPayload): ActiveAgentTerminal {
@@ -97,6 +102,15 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
     }
     if (!auto && ACTIVE_STATES.has(row.state)) {
       entry.nonAutoAgentActive = true
+    }
+    // Persistence strips handles, so only skip input checks when the pane is also absent.
+    if (
+      row.state === 'done' &&
+      row.connectionId === null &&
+      !row.terminalHandle &&
+      deps.getPaneLiveness?.(row.paneKey).presence === 'absent'
+    ) {
+      continue
     }
     const lastInput = deps.getLastDrivingInputAt?.(row)
     if (lastInput === undefined) {
