@@ -95,6 +95,8 @@ tests/run_offline.sh                # Full deterministic regression suite
 
 ### 4. Milestones
 
+> **Current status:** The **M0–M2 building blocks are implemented with offline regression coverage** — task ledger, quota-aware planning, single-writer scheduler with claims/breakers, evaluation gates, and the operator CLI (AE-01–AE-11, plus AE-15). The unattended overnight pilot and **live acceptance have not yet been run**, so treat these as implemented-but-not-live-validated. **M3–M5 remain design proposals.**
+
 * **M0**: Immutable Task Ledger & Verifiable Lifecycle Evidence.
 * **M1**: Read-only Simulation & Shadow Planning.
 * **M2**: Single-Agent Autonomous Development to Review Queue (Initial Pilot).
@@ -188,6 +190,8 @@ tests/run_offline.sh                # 全量确定性测试套件
 ---
 
 ### 4. 实施里程碑
+
+> **当前进度：** **M0–M2 的实现单元已落地并具备离线回归覆盖** —— 任务账本、配额感知规划、单写者调度（认领与熔断恢复）、验收证据门禁、操作 CLI 与晨报（AE-01–AE-11 及 AE-15）。**无人值守夜间试点与真实在线验收尚未执行**，因此这些能力属于「已实现、未做实机验收」。**M3–M5 仍为设计提案。**
 
 * **M0 · 追溯与账本**：确立 Task/Attempt 数据模型与不可变事实证据链。
 * **M1 · 只读模拟调度**：建立影子规划器（Shadow Planner），验证智能规划对比 FIFO 队列的净收益。
