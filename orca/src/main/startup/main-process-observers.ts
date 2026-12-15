@@ -257,8 +257,9 @@ export function initializeMainProcessObservers(): void {
             : null
         return row ? { agent: row.agentType ?? null, model: row.model ?? null } : null
       },
-      getPtyAgentTerminal: createPtyAgentTerminalResolver((paneKey) =>
-        agentHookServer.getStatusSnapshotForPane(paneKey)
+      getPtyAgentTerminal: createPtyAgentTerminalResolver(
+        (paneKey) => agentHookServer.getStatusSnapshotForPane(paneKey),
+        (ptyId) => state.runtime?.getPtyLiveAgent(ptyId) ?? null
       )
     })
   )

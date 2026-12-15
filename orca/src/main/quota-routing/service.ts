@@ -363,21 +363,20 @@ export class AgentQuotaRoutingService {
     let terminal: ActiveAgentTerminal | null = null
     let sessionId: string | null = null
     const resolved = this.getPtyAgentTerminal(ptyId)
-    if (
-      resolved !== null &&
-      resolved.agent === 'devin' &&
-      resolved.restoredUnconfirmed !== true &&
-      typeof resolved.providerSessionId === 'string' &&
-      resolved.providerSessionId !== ''
-    ) {
+    if (resolved !== null && resolved.agent === 'devin' && resolved.restoredUnconfirmed !== true) {
       terminal = resolved
-      sessionId = resolved.providerSessionId
+      sessionId =
+        typeof resolved.providerSessionId === 'string' && resolved.providerSessionId !== ''
+          ? resolved.providerSessionId
+          : null
     }
     this.usageTracker.noteIdentity(
       ptyId,
-      sessionId === null ? null : JSON.stringify([terminal?.connectionId ?? null, sessionId])
+      terminal === null
+        ? null
+        : JSON.stringify([terminal.connectionId ?? null, sessionId ?? 'pre-prompt'])
     )
-    if (terminal === null || sessionId === null) {
+    if (terminal === null) {
       return false
     }
 
@@ -390,16 +389,18 @@ export class AgentQuotaRoutingService {
       ...(hit.secondaryWindow ? { secondaryWindow: hit.secondaryWindow } : {})
     }
 
-    const poolId = resolvePoolIdForTerminal(terminal, config.candidates, this.modelResolver)
-    const pool = poolId ? config.pools.find((entry) => entry.poolId === poolId) : undefined
-    if (pool?.kind === 'window') {
-      const sourceKey = JSON.stringify([
-        terminal.connectionId ?? null,
-        ptyId,
-        sessionId
-      ])
-      this.windowCache.record(pool.poolId, update, now, sourceKey)
-      return true
+    if (sessionId !== null) {
+      const poolId = resolvePoolIdForTerminal(terminal, config.candidates, this.modelResolver)
+      const pool = poolId ? config.pools.find((entry) => entry.poolId === poolId) : undefined
+      if (pool?.kind === 'window') {
+        const sourceKey = JSON.stringify([
+          terminal.connectionId ?? null,
+          ptyId,
+          sessionId
+        ])
+        this.windowCache.record(pool.poolId, update, now, sourceKey)
+        return true
+      }
     }
 
     // Verified live Devin PTYs whose current model does not map to a window pool

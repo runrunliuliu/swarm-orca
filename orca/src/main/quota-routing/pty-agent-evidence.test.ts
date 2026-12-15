@@ -89,4 +89,40 @@ describe('createPtyAgentTerminalResolver', () => {
 
     expect(resolve('pty-unregistered')).toBeNull()
   })
+
+  it('falls back to live Devin PTY identity before the first prompt creates a hook row', () => {
+    rememberPaneKeyForPty('pty-1', PANE_A)
+    const resolve = createPtyAgentTerminalResolver(
+      () => [],
+      (ptyId) => (ptyId === 'pty-1' ? { agent: 'devin', connectionId: null } : null)
+    )
+
+    expect(resolve('pty-1')).toEqual({
+      agent: 'devin',
+      profile: null,
+      providerSessionId: null,
+      connectionId: null
+    })
+  })
+
+  it('prefers a restoredUnconfirmed hook row over the pre-prompt live agent fallback', () => {
+    rememberPaneKeyForPty('pty-1', PANE_A)
+    const resolve = createPtyAgentTerminalResolver(
+      () => [
+        row({
+          agentType: 'devin',
+          receivedAt: 2_000,
+          providerSession: { key: 'session_id', id: 'sess-old' },
+          restoredUnconfirmed: true
+        })
+      ],
+      () => ({ agent: 'devin', connectionId: null })
+    )
+
+    expect(resolve('pty-1')).toMatchObject({
+      agent: 'devin',
+      providerSessionId: 'sess-old',
+      restoredUnconfirmed: true
+    })
+  })
 })

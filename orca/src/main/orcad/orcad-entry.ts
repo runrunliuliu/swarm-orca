@@ -225,13 +225,17 @@ async function startOrcadRuntime(
   )
   const { createPtyAgentTerminalResolver } = await import('../quota-routing/pty-agent-evidence')
   const agentModelResolver = new DevinAgentModelResolver()
+  let runtimeForQuotaEvidence: {
+    getPtyLiveAgent(ptyId: string): { agent: string; connectionId: string | null } | null
+  } | null = null
   installAgentQuotaRoutingService(
     new AgentQuotaRoutingService({
       userDataDir: runtimeUserDataPath,
       agentModelResolver,
       getActiveAgentTerminals: () => collectActiveAgentTerminals(agentHookServer.getStatusSnapshot()),
-      getPtyAgentTerminal: createPtyAgentTerminalResolver((paneKey) =>
-        agentHookServer.getStatusSnapshotForPane(paneKey)
+      getPtyAgentTerminal: createPtyAgentTerminalResolver(
+        (paneKey) => agentHookServer.getStatusSnapshotForPane(paneKey),
+        (ptyId) => runtimeForQuotaEvidence?.getPtyLiveAgent(ptyId) ?? null
       )
     })
   )
@@ -305,6 +309,7 @@ async function startOrcadRuntime(
 
   recordRuntime(runtime)
   paneRuntime = runtime
+  runtimeForQuotaEvidence = runtime
   const releaseStartup = successor ? fencePlannedRestartStartup(runtime) : undefined
   if (successor) {
     runtime.setOrchestrationDb(successor.db, { deferStartupEffects: true })

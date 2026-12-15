@@ -165,6 +165,14 @@ export class OrcaRuntimeWithResolveKnownWorkspaceFileTarget extends OrcaRuntimeW
     return null
   }
 
+  /** Live agent identity for a tracked PTY from foreground/launch evidence,
+   *  used by passive quota capture before the first user prompt fires a hook. */
+  getPtyLiveAgent(ptyId: string): { agent: string; connectionId: string | null } | null {
+    const pty = this.ptysById.get(ptyId)
+    const agent = pty?.foregroundAgent ?? pty?.launchAgent ?? null
+    return agent ? { agent, connectionId: pty?.connectionId ?? null } : null
+  }
+
   registerPreAllocatedHandleForPty(ptyId: string, handle: string): void {
     if (this.pendingPtyHandleReplacementFences.get(ptyId)?.staleHandles.has(handle)) {
       // The provider can replay the old env handle after announcing a new

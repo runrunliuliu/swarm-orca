@@ -10,8 +10,13 @@ import type { ActiveAgentTerminal } from './pool-terminal-attribution'
 
 export type PaneStatusRowsReader = (paneKey: string) => readonly AgentStatusIpcPayload[]
 
+export type PtyLiveAgentReader = (
+  ptyId: string
+) => { agent: string; connectionId: string | null } | null
+
 export function createPtyAgentTerminalResolver(
-  getPaneStatusRows: PaneStatusRowsReader
+  getPaneStatusRows: PaneStatusRowsReader,
+  getPtyLiveAgent?: PtyLiveAgentReader
 ): (ptyId: string) => ActiveAgentTerminal | null {
   return (ptyId) => {
     const paneKey = ptyPaneKey.get(ptyId)
@@ -27,15 +32,29 @@ export function createPtyAgentTerminalResolver(
         best = row
       }
     }
-    if (best === null || best.agentType === undefined) {
+    if (best !== null && best.agentType !== undefined) {
+      return {
+        agent: best.agentType,
+        profile: best.model ?? null,
+        providerSessionId: best.providerSession?.id ?? null,
+        connectionId: best.connectionId ?? null,
+        ...(best.restoredUnconfirmed === true ? { restoredUnconfirmed: true } : {})
+      }
+    }
+    // Pre-prompt fallback: a freshly launched Devin TUI has no hook status row
+    // until the user's first prompt (SessionStart is intentionally not a status
+    // row), yet the user may run `/usage` immediately. Only consulted when no
+    // hook row exists for the pane (so a `restoredUnconfirmed` or non-Devin
+    // hook row still takes precedence).
+    const live = getPtyLiveAgent?.(ptyId) ?? null
+    if (!live || live.agent !== 'devin') {
       return null
     }
     return {
-      agent: best.agentType,
-      profile: best.model ?? null,
-      providerSessionId: best.providerSession?.id ?? null,
-      connectionId: best.connectionId ?? null,
-      ...(best.restoredUnconfirmed === true ? { restoredUnconfirmed: true } : {})
+      agent: live.agent,
+      profile: null,
+      providerSessionId: null,
+      connectionId: live.connectionId
     }
   }
 }

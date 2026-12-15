@@ -206,6 +206,23 @@ describe('AgentQuotaRoutingService ingestTerminalOutput attribution', () => {
     expect(candidate?.priority?.level).not.toBe('P0')
   })
 
+  it('captures /usage from a pre-prompt live Devin PTY as unattributed live_quota (not P0)', async () => {
+    const service = makeWindowService((ptyId) =>
+      ptyId === 'pty-devin-fresh'
+        ? { agent: 'devin', profile: null, providerSessionId: null, connectionId: null }
+        : null
+    )
+
+    expect(service.ingestTerminalOutput('pty-devin-fresh', PANEL, NOW)).toBe(true)
+
+    const { snapshot, candidate } = await priorityOf(service)
+    expect(snapshot?.source).toBe('live_quota')
+    expect(snapshot?.primaryWindow?.usedPercent).toBe(50)
+    expect(snapshot?.secondaryWindow?.usedPercent).toBe(77)
+    expect(snapshot?.observationIsAttributed).toBe(false)
+    expect(candidate?.priority?.level).not.toBe('P0')
+  })
+
   it('keeps a verified Devin PTY whose model has no window pool out of P0', async () => {
     const service = makeWindowService((ptyId) =>
       ptyId === 'pty-devin-unmapped'
