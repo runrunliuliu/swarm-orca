@@ -24,50 +24,20 @@ The North Star metric is: **Effective improvements gained per human hour investe
 
 #### System Architecture
 
-```mermaid
-flowchart TB
-    subgraph User["User Governance"]
-        Goals["Goals & Direction"] --- Policy["Authorization & Budget"]
-        Inbox["Decisions & Reviews Inbox"]
-    end
+![Auto Evolve Closed-Loop Architecture](docs/assets/auto-evolve-architecture-en.png)
 
-    subgraph Intelligence["Continuous Intelligence"]
-        Discovery["Issue Discovery\n(Issues, CI, Logs, Agent Telemetry)"] --> Planner["Shadow Planner\n(Hypothesis & Ranking)"]
-        Retro["Retrospective\n(Failure clustering & Analysis)"] --> Discovery
-        Retro --> Planner
-    end
+#### Core Innovations
 
-    subgraph Control["Deterministic Control Plane"]
-        Queue["Candidate Queue"] --> Admission["Quota-Aware Admission\n(Multi-window, Human Cooldown)"]
-        Ledger["Atomic Ledger & Claims\n(O_EXCL, Task / Attempt)"] --> Admission
-        Admission --> Routing["Quota Routing & Ranking"]
-        Routing --> Scheduler["Scheduler & Reservation"]
-        Scheduler --> Ledger
-    end
+Most coding agents focus only on *"can the LLM write a patch?"*. Auto Evolve addresses the harder engineering reality: **how to run unattended overnight software evolution safely, verify results rigorously, and protect human developer quotas and attention.**
 
-    subgraph Execution["Sandboxed Execution"]
-        Launch["Launch Decider\n(Single vs. Swarm vs. Blocked)"]
-        Single["Single Agent Worktree"]
-        Team["Swarm Coordinator + Workers"]
-        Verify["Deterministic Verification\n(Tests, Evidence, Proof-of-turn)"]
-        
-        Launch --> Single
-        Launch -.Explicit Swarm Auth.-> Team
-        Single --> Verify
-        Team --> Verify
-    end
-
-    Goals --> Queue
-    Policy --> Admission
-    Queue --> Planner
-    Planner -.Shadow Plan Comparison.-> Compare["Cost/Benefit Benchmark"]
-    Discovery -.Verified & Approved.-> Queue
-    Scheduler --> Launch
-    Verify --> Inbox
-    Inbox -->|"Re-checked Resume"| Admission
-    Verify --> Retro
-    Verify --> Compare
-```
+| Dimension | Conventional Coding Agents | **swarm-orca (Auto Evolve)** |
+| :--- | :--- | :--- |
+| **North Star Metric** | Line count, issue count, or token burn (easily gamed by trivial refactors). | **Effective improvements per human hour**: Measures whether unattended runs genuinely save human review and rework time. |
+| **Quota & Human Coexistence** | Flat monthly budgets that burst and trigger 429 rate-limits during daytime work. | **Multi-window surplus admission + 10m human cooldown**: Monitors 5h/24h/7d windows and pauses immediately if human activity is detected on the same pool. |
+| **Decoupled Facts & Anti-Spoofing** | Treats process exit as "done", causing false positives when agents stall or tests silently fail. | **Independent verifiable facts**: Separates *workspace created*, *agent started*, and *turn observed* (`development_started`), requiring HEAD-matched test proof for `ReadyForReview`. |
+| **Shadow Planner Benchmarking** | Blindly trusts LLM task planners, introducing planning hallucinations and extra token waste. | **Deterministic FIFO baseline + Shadow Planner A/B eval**: Planner runs read-only in the background and only earns dispatch authority after proving net gain. |
+| **Decision Sedimentation** | Repeatedly interrupts humans with identical edge cases or guesses risky product behaviors. | **Decisions Inbox → Explicit Policy**: Structured 30-second decision cards let users resolve blockers once and persist them as reusable, revocable policies. |
+| **Rational Launch Decider** | Multi-agent hype—spawns agent swarms for simple tasks, burning tokens on coordination chatter. | **Single-by-default**: Only escalates to a `Swarm` Coordinator when fork-join DAGs, mutually exclusive roles, or cross-repo needs prove critical-path speedup. |
 
 #### Key Architectural Pillars
 
@@ -149,50 +119,20 @@ tests/run_offline.sh                # Full deterministic regression suite
 
 #### 架构总览
 
-```mermaid
-flowchart TB
-    subgraph User["用户治理 User Governance"]
-        Goals["演进目标与优先级"] --- Policy["授权边界与硬预算"]
-        Inbox["决策中心 Decisions & 待审队列 Reviews"]
-    end
+![Auto Evolve 自进化软件闭环架构图](docs/assets/auto-evolve-architecture-zh.png)
 
-    subgraph Intelligence["持续规划与洞察 Continuous Intelligence"]
-        Discovery["线索发现 Discovery\n(GitHub Issues, CI回归, 日志, Agent报错)"] --> Planner["影子规划器 Shadow Planner\n(生成候选方案与价值评估)"]
-        Retro["任务复盘 Retrospective\n(故障聚类与运行瓶颈诊断)"] --> Discovery
-        Retro --> Planner
-    end
+#### 核心创新点
 
-    subgraph Control["确定性控制平面 Deterministic Control Plane"]
-        Queue["候选池队列"] --> Admission["配额感知准入 Admission\n(多窗口检查, 人工避让与冷却)"]
-        Ledger["原子账本与认领 Ledger\n(POSIX O_EXCL, 不可篡改事件链)"] --> Admission
-        Admission --> Routing["配额路由与候选排名 Quota Routing"]
-        Routing --> Scheduler["原子认领与资源预留 Scheduler"]
-        Scheduler --> Ledger
-    end
+市面上绝大多数 Coding Agent 仍停留在“单次 Prompt 写代码”阶段，而 Auto Evolve 重点解决的是**无人值守条件下如何安全演进、如何不挤占人类配额、如何防止系统“自欺欺人”**的深层工程难题：
 
-    subgraph Execution["沙箱开发与验证 Sandboxed Execution"]
-        Launch["启动形态决策\n(Single 单Agent / Swarm 多Agent / Blocked)"]
-        Single["单 Agent 独立 Worktree"]
-        Team["Swarm Coordinator 协作编排"]
-        Verify["确定性闭环验收\n(测试用例, Turn交付证明, 证据链)"]
-        
-        Launch --> Single
-        Launch -.显式Swarm授权.-> Team
-        Single --> Verify
-        Team --> Verify
-    end
-
-    Goals --> Queue
-    Policy --> Admission
-    Queue --> Planner
-    Planner -.影子计划对比.-> Compare["收益与规划成本对照基准"]
-    Discovery -.核实复现并获准.-> Queue
-    Scheduler --> Launch
-    Verify --> Inbox
-    Inbox -->|"复核事实后恢复"| Admission
-    Verify --> Retro
-    Verify --> Compare
-```
+| 创新维度 | 传统 Coding Agent / 自动化工作流 | **swarm-orca (Auto Evolve) 的创新解法** |
+| :--- | :--- | :--- |
+| **北极星度量标准** | 追求代码行数、开单数或 Token 消耗量（极易被无意义的格式重构刷量）。 | **单位人工投入小时的有效改进数**：衡量后台跑完一夜后，人类早晨审查与返工的综合成本是否真正降低。 |
+| **多窗口配额与人类避让** | 仅配置月度总预算，容易短时打满限流，导致人类白天开发频繁遭遇 429 阻塞。 | **多窗口盈余准入 + 10 分钟人类避让冷却**：实时校验 5h/24h/7d 滚动窗口；一旦监测到同资源池有人类活动，立即暂停补单并静默冷却。 |
+| **四事实解耦与防伪证据链** | 将“进程退出”等同于“任务完成”，频繁出现空工作区或自测失败的假阳性交付。 | **严格事实隔离与强校验**：独立验证*建区*、*起 Agent* 与*捕获交互 Turn*；进入待审（`ReadyForReview`）必须附带当前 commit HEAD 的测试通过证明。 |
+| **影子规划与 AB 对照** | 盲目迷信 LLM 全局规划，带来严重的规划幻觉和额外 Token 损耗。 | **确定性队列垫底 + 影子规划（Shadow Planner）**：主路径采用可复现的优先级/FIFO 规则，Planner 在后台只读对比，证明跑赢规则后才放权。 |
+| **决策沉淀为显式策略** | 遇到设计分歧反复打断人工，或擅自改动默认行为引入破坏性变更。 | **决策中心（Decisions Inbox）→ 策略沉淀**：结构化卡片聚合同类分歧，用户 30 秒做出一次判断即可沉淀为可复用、可随时撤销的显式策略。 |
+| **理性启动形态决策** | 滥用多智能体（Multi-Agent Hype），简单任务也拉起一堆 Agent 互相聊天消耗算力。 | **默认单 Agent，按收益按需升级**：仅当存在分叉-汇合 DAG、权限互斥角色或跨仓需求且论证了关键路径收益时，才升级为 `Swarm` 编排。 |
 
 #### 关键工程设计原则
 
