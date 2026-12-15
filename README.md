@@ -20,7 +20,7 @@
 The core vision of **Auto Evolve** is not merely "generating code with LLMs", but enabling software to **autonomously detect issues, plan improvements, implement and verify changes in isolated sandboxes, and submit them for review** under user-defined policies, budgets, and quota constraints without interfering with human development.
 
 #### Core Metric
-The North Star metric is: **Effective improvements gained per human hour invested** (`accepted and un-reverted improvements / human hours`).
+The main measure is **effective improvements per hour of human work** (`accepted and un-reverted improvements / human hours`).
 
 #### System Architecture
 
@@ -28,16 +28,16 @@ The North Star metric is: **Effective improvements gained per human hour investe
 
 #### Core Innovations
 
-Most coding agents focus only on *"can the LLM write a patch?"*. Auto Evolve addresses the harder engineering reality: **how to run unattended overnight software evolution safely, verify results rigorously, and protect human developer quotas and attention.**
+Most coding agents answer one question: can the model write a patch? Auto Evolve also covers what happens when that job runs unattended — when to start, how to check the result, and how to avoid using the user's quota.
 
-| Dimension | Conventional Coding Agents | **swarm-orca (Auto Evolve)** |
+| Area | Typical coding agent | swarm-orca |
 | :--- | :--- | :--- |
-| **North Star Metric** | Line count, issue count, or token burn (easily gamed by trivial refactors). | **Effective improvements per human hour**: Measures whether unattended runs genuinely save human review and rework time. |
-| **Quota & Human Coexistence** | Flat monthly budgets that burst and trigger 429 rate-limits during daytime work. | **Multi-window surplus admission + 10m human cooldown**: Monitors 5h/24h/7d windows and pauses immediately if human activity is detected on the same pool. |
-| **Decoupled Facts & Anti-Spoofing** | Treats process exit as "done", causing false positives when agents stall or tests silently fail. | **Independent verifiable facts**: Separates *workspace created*, *agent started*, and *turn observed* (`development_started`), requiring HEAD-matched test proof for `ReadyForReview`. |
-| **Shadow Planner Benchmarking** | Blindly trusts LLM task planners, introducing planning hallucinations and extra token waste. | **Deterministic FIFO baseline + Shadow Planner A/B eval**: Planner runs read-only in the background and only earns dispatch authority after proving net gain. |
-| **Decision Sedimentation** | Repeatedly interrupts humans with identical edge cases or guesses risky product behaviors. | **Decisions Inbox → Explicit Policy**: Structured 30-second decision cards let users resolve blockers once and persist them as reusable, revocable policies. |
-| **Rational Launch Decider** | Multi-agent hype—spawns agent swarms for simple tasks, burning tokens on coordination chatter. | **Single-by-default**: Only escalates to a `Swarm` Coordinator when fork-join DAGs, mutually exclusive roles, or cross-repo needs prove critical-path speedup. |
+| **Metric** | Lines of code, issues closed, or tokens spent. | Accepted fixes per human hour. Formatting-only changes do not count. |
+| **Quota** | One monthly budget; a background job can use it up before the user's own work. | Checks 5h/24h/7d windows, keeps a reserve for the user, and pauses new work for 10 minutes after human input on the same pool. |
+| **Launch check** | An exited process is treated as a finished task. | Records three facts separately: worktree created, agent started, and a turn observed (`development_started`). `ReadyForReview` requires tests passing on the current HEAD. |
+| **Planning** | The LLM decides what to run. | A priority/FIFO queue decides by default. A read-only Shadow Planner is compared against it and can change the queue only after it performs better. |
+| **Decisions** | The same design question is asked again for every task. | Questions go to a Decisions inbox. One answer can be saved as a policy and revoked later. |
+| **Agent count** | Several agents start even for small tasks. | One agent by default. A `Swarm` Coordinator starts only for parallel roles or a fork-join DAG. |
 
 #### Key Architectural Pillars
 
@@ -116,8 +116,8 @@ tests/run_offline.sh                # Full deterministic regression suite
 
 **Auto Evolve** 的核心愿景不仅是“让大模型生成代码”，而是探索**如何让软件系统在用户预设的治理目标、授权边界与预算限制下，自主发现自身缺陷、规划改进路线、在物理隔离的沙箱中完成编码和验证，并交付审查**，同时确保后台自动化工作绝不挤占人类开发者的资源与注意力。
 
-#### 核心北极星指标
-**用户每投入一小时，软件获得了多少有效改进**（`被接受且未撤销的有效交付数 / 用户投入的人工小时数`）。
+#### 核心指标
+**每人工小时的有效改进数**（`被接受且未撤销的有效交付数 / 用户投入的人工小时数`）。
 
 #### 架构总览
 
@@ -125,16 +125,16 @@ tests/run_offline.sh                # Full deterministic regression suite
 
 #### 核心创新点
 
-市面上绝大多数 Coding Agent 仍停留在“单次 Prompt 写代码”阶段，而 Auto Evolve 重点解决的是**无人值守条件下如何安全演进、如何不挤占人类配额、如何防止系统“自欺欺人”**的深层工程难题：
+多数 Coding Agent 只回答一个问题：模型能不能写出补丁。Auto Evolve 还处理无人值守时的几个后续问题：何时开工、如何验证结果、如何不占用用户配额。
 
-| 创新维度 | 传统 Coding Agent / 自动化工作流 | **swarm-orca (Auto Evolve) 的创新解法** |
+| 方面 | 常见 Coding Agent | swarm-orca |
 | :--- | :--- | :--- |
-| **北极星度量标准** | 追求代码行数、开单数或 Token 消耗量（极易被无意义的格式重构刷量）。 | **单位人工投入小时的有效改进数**：衡量后台跑完一夜后，人类早晨审查与返工的综合成本是否真正降低。 |
-| **多窗口配额与人类避让** | 仅配置月度总预算，容易短时打满限流，导致人类白天开发频繁遭遇 429 阻塞。 | **多窗口盈余准入 + 10 分钟人类避让冷却**：实时校验 5h/24h/7d 滚动窗口；一旦监测到同资源池有人类活动，立即暂停补单并静默冷却。 |
-| **四事实解耦与防伪证据链** | 将“进程退出”等同于“任务完成”，频繁出现空工作区或自测失败的假阳性交付。 | **严格事实隔离与强校验**：独立验证*建区*、*起 Agent* 与*捕获交互 Turn*；进入待审（`ReadyForReview`）必须附带当前 commit HEAD 的测试通过证明。 |
-| **影子规划与 AB 对照** | 盲目迷信 LLM 全局规划，带来严重的规划幻觉和额外 Token 损耗。 | **确定性队列垫底 + 影子规划（Shadow Planner）**：主路径采用可复现的优先级/FIFO 规则，Planner 在后台只读对比，证明跑赢规则后才放权。 |
-| **决策沉淀为显式策略** | 遇到设计分歧反复打断人工，或擅自改动默认行为引入破坏性变更。 | **决策中心（Decisions Inbox）→ 策略沉淀**：结构化卡片聚合同类分歧，用户 30 秒做出一次判断即可沉淀为可复用、可随时撤销的显式策略。 |
-| **理性启动形态决策** | 滥用多智能体（Multi-Agent Hype），简单任务也拉起一堆 Agent 互相聊天消耗算力。 | **默认单 Agent，按收益按需升级**：仅当存在分叉-汇合 DAG、权限互斥角色或跨仓需求且论证了关键路径收益时，才升级为 `Swarm` 编排。 |
+| **指标** | 代码行数、关闭的 issue 数或 Token 消耗量。 | 每人工小时被接受的修复数。只做格式改动的提交不计入。 |
+| **配额** | 只有一个月度预算，后台任务可能在用户自己开工前先把它用完。 | 检查 5h/24h/7d 窗口，为用户保留额度；同一资源池有人工输入后暂停补单 10 分钟。 |
+| **启动核验** | 进程退出就算任务完成。 | 分开记录三个事实：worktree 已创建、agent 已启动、观察到 turn（`development_started`）。进入 `ReadyForReview` 需要当前 HEAD 上测试通过。 |
+| **规划** | 由 LLM 决定执行哪些任务。 | 默认按优先级/FIFO 队列取单。Shadow Planner 只读运行，只有对比结果更好时才改变队列。 |
+| **决策** | 同一个设计问题每项任务都要再问一次。 | 问题进入 Decisions 收件箱。一次回答可保存为策略，之后可撤销。 |
+| **Agent 数量** | 小任务也会启动多个 agent。 | 默认一个 agent。只有并行角色或分叉-汇合 DAG 才启动 `Swarm` Coordinator。 |
 
 #### 关键工程设计原则
 
