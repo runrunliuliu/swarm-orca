@@ -194,12 +194,119 @@ class PlanQuotaTests(unittest.TestCase):
                       [reason['code'] for reason in plan['reasons']])
 
 
+class PlanExplicitCandidateTests(unittest.TestCase):
+    """AE-15: explicit Profile/Model is confirmed by the host, never re-picked."""
+
+    CANDIDATE_A = {'candidateId': 'a', 'agent': 'pi', 'profile': 'default',
+                   'modelId': 'model', 'poolId': 'pool'}
+    CANDIDATE_B = {'candidateId': 'b', 'agent': 'pi', 'profile': 'other',
+                   'modelId': 'model-x', 'poolId': 'pool'}
+    # One agent, two named Codex TOML profiles on the same pool.
+    PROFILE_A = {'candidateId': 'a', 'agent': 'codex', 'profile': 'alpha',
+                 'modelId': 'gpt-x', 'poolId': 'pool'}
+    PROFILE_B = {'candidateId': 'b', 'agent': 'codex', 'profile': 'beta',
+                 'modelId': 'gpt-y', 'poolId': 'pool'}
+    PROFILE_ROWS = [
+        {**PROFILE_A, 'eligible': True, 'skipReasons': [], 'summary': 'first'},
+        {**PROFILE_B, 'eligible': True, 'skipReasons': [], 'summary': 'second'},
+    ]
+
+    def explicit_snapshot(self, candidate=None, decision=None):
+        candidate = self.CANDIDATE_A if candidate is None else candidate
+        decision = quota(autoEvolveCandidate=dict(candidate)) \
+            if decision is None else decision
+        return snapshot(
+            authorization=authorization(explicitCandidate=dict(candidate)),
+            quotaDecision=decision)
+
+    def test_confirmed_explicit_candidate_is_recommended(self):
+        plan = planner.build_plan(self.explicit_snapshot())
+        self.assertEqual(plan['status'], 'ready')
+        self.assertEqual(plan['launchable'], 1)
+        recommended = plan['recommended']
+        self.assertEqual({key: recommended[key] for key in planner.CANDIDATE_FIELDS},
+                         self.CANDIDATE_A)
+        self.assertEqual(recommended['selection'], 'explicit')
+
+    def test_explicit_switch_between_profiles_of_one_agent(self):
+        # The host ranks the requested path: asking for the beta profile makes
+        # the host select candidate b even though the default ranking prefers a.
+        switched = quota(selected='b', rankedCandidates=[dict(row) for row in
+                                                        self.PROFILE_ROWS])
+        switched['autoEvolveCandidate'] = dict(self.PROFILE_B)
+        plan = planner.build_plan(snapshot(
+            authorization=authorization(explicitCandidate=dict(self.PROFILE_B)),
+            quotaDecision=switched))
+        self.assertEqual(plan['recommended']['candidateId'], 'b')
+        self.assertEqual(plan['recommended']['profile'], 'beta')
+        self.assertEqual(plan['recommended']['modelId'], 'gpt-y')
+        self.assertEqual(plan['recommended']['selection'], 'explicit')
+        default = planner.build_plan(snapshot(quotaDecision=quota(
+            selected='a', rankedCandidates=[dict(row) for row in self.PROFILE_ROWS])))
+        self.assertEqual(default['recommended']['candidateId'], 'a')
+        self.assertEqual(default['recommended']['profile'], 'alpha')
+        self.assertNotIn('selection', default['recommended'])
+
+    def test_missing_echo_is_unsupported_not_a_fallback(self):
+        decision = quota()  # old host: no autoEvolveCandidate on the result
+        plan = planner.build_plan(snapshot(
+            authorization=authorization(explicitCandidate=dict(self.CANDIDATE_A)),
+            quotaDecision=decision))
+        self.assertEqual(plan['launchable'], 0)
+        self.assertIsNone(plan['recommended'])
+        self.assertIn('explicit_candidate_unsupported',
+                      [reason['code'] for reason in plan['reasons']])
+
+    def test_explicit_mismatch_is_refused_without_a_repick(self):
+        # An echo of a different candidate than authorized, or an echo that
+        # matches the request while the admitted selection is another row:
+        # the explicit path is not confirmed either way.
+        cases = (
+            (dict(self.CANDIDATE_A),
+             quota(autoEvolveCandidate=dict(self.CANDIDATE_B))),
+            (dict(self.CANDIDATE_B),
+             {**quota(selected='a'),
+              'autoEvolveCandidate': dict(self.CANDIDATE_B)}),
+        )
+        for explicit, decision in cases:
+            with self.subTest(selected=decision['selectedCandidateId']):
+                plan = planner.build_plan(snapshot(
+                    authorization=authorization(explicitCandidate=explicit),
+                    quotaDecision=decision))
+                self.assertEqual(plan['launchable'], 0)
+                self.assertIsNone(plan['recommended'])
+                self.assertIn('explicit_candidate_mismatch',
+                              [reason['code'] for reason in plan['reasons']])
+
+    def test_explicit_candidate_shape_is_validated(self):
+        for bad in ({'candidateId': 'a'},
+                    {**self.CANDIDATE_A, 'modelId': None},
+                    {**self.CANDIDATE_A, 'modelId': ''},
+                    {**self.CANDIDATE_A, 'extra': 'x'},
+                    'candidate-a'):
+            with self.subTest(bad=bad), self.assertRaises(planner.PlanError):
+                planner.build_plan(snapshot(
+                    authorization=authorization(explicitCandidate=bad)))
+
+
 class PlanReplayTests(unittest.TestCase):
     def test_replay_is_deterministic(self):
         first = planner.build_plan(snapshot(issues=[issue(3), issue(1), issue(2)]))
         second = planner.build_plan(snapshot(issues=[issue(3), issue(1), issue(2)]))
         self.assertEqual(first, second)
         self.assertEqual(first['planDigest'], second['planDigest'])
+
+    def test_default_path_omits_explicit_keys_from_normalization(self):
+        # AE-15 must not perturb the pre-AE-15 normalized shape: absent keys keep
+        # inputDigest/planDigest identical to the baseline on the default path.
+        normalized = planner.normalize_snapshot(snapshot())
+        self.assertNotIn('explicitCandidate', normalized['authorization'])
+        self.assertNotIn('autoEvolveCandidate', normalized['quotaDecision'])
+        explicit = planner.normalize_snapshot(snapshot(
+            authorization=authorization(
+                explicitCandidate=dict(PlanExplicitCandidateTests.CANDIDATE_A))))
+        self.assertEqual(explicit['authorization']['explicitCandidate'],
+                         PlanExplicitCandidateTests.CANDIDATE_A)
 
     def test_build_plan_writes_nothing(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -89,6 +89,18 @@ export class OrcaRuntimeWithCreateManagedWorktree extends OrcaRuntimeWithGetWork
           )
         : null
     const effectiveStartup = args.startup ?? agentStartup?.startup ?? draftStartup?.startup
+    if (args.startupLaunchSource === 'auto_evolve' && args.startupAgentArgs !== undefined) {
+      const launch = agentStartup?.startup.launchConfig
+      if (
+        agentStartup?.agent !== 'codex' ||
+        !launch ||
+        launch.agentArgs !== args.startupAgentArgs ||
+        createSettings.agentCmdOverrides?.codex ||
+        Object.keys(launch.agentEnv).length
+      ) {
+        throw new Error('Cannot verify explicit auto_evolve launch settings')
+      }
+    }
     const effectiveStartupFollowup = agentStartup?.followup
     const effectiveCreatedWithAgent = args.startup
       ? args.createdWithAgent

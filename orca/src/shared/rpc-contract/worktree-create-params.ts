@@ -6,6 +6,7 @@ import { RUNTIME_NAVIGATION_TARGETS } from '../runtime-navigation'
 import { sleepingAgentLaunchConfigSchema } from '../workspace-session-sleeping-agents'
 import { isTuiAgent } from '../tui-agent-config'
 import { LaunchSourceParam } from './launch-source-param'
+import { AutoEvolveCandidateParam } from './agent-quota-params'
 import {
   OptionalBoolean,
   OptionalFiniteNumber,
@@ -109,6 +110,7 @@ export const WorktreeCreate = z
     startupPrompt: OptionalString,
     // Which surface asked for the agent the host launches from `startupAgent` or `startupDraft`.
     launchSource: LaunchSourceParam.optional(),
+    autoEvolveCandidate: AutoEvolveCandidateParam.optional(),
     // Why: task-driven mobile creates need desktop parity: the host chooses
     // the same default/detected agent and drafts the linked issue/PR URL into it.
     startupDraft: OptionalString,
@@ -123,6 +125,9 @@ export const WorktreeCreate = z
     cliProvenanceRequest: CliWorkspaceProvenanceRequest.optional()
   })
   .superRefine((params, ctx) => {
+    if (params.autoEvolveCandidate && params.launchSource !== 'auto_evolve') {
+      ctx.addIssue({ code: 'custom', message: 'Explicit quota selection requires auto_evolve' })
+    }
     assertLinkedWorkItemSourceContextMatch(params, ctx)
     if ((params.parentWorkspace || params.parentWorktree) && params.noParent === true) {
       ctx.addIssue({

@@ -1,5 +1,6 @@
 import type {
   AgentCandidateConfig,
+  AutoEvolveCandidate,
   AgentQuotaRoutingConfig,
   CandidateSkipReason,
   RoutingDecisionSnapshot,
@@ -10,9 +11,12 @@ import {
   evaluateLaunchPathGate,
   type DefaultLaunchIdentity
 } from './default-launch-path'
+import { resolvePoolIdForTerminal } from './pool-terminal-attribution'
+
 /** The quadruple `recommend(mode:'auto')` bound to a clientMutationId; the
  *  matching `worktree.create` must realize THIS selection, not re-rank. */
 export type AutoEvolveRecommendation = {
+  explicit?: AutoEvolveCandidate
   clientMutationId: string
   agent: string
   profile: string
@@ -23,6 +27,7 @@ export type AutoEvolveRecommendation = {
 }
 
 export type AutoEvolveLaunchOutcome =
+  | ({ status: 'verified' } & AutoEvolveCandidate)
   | { status: 'verified'; poolId: string }
   | { status: 'mismatch'; expectedPoolId: string; observedPoolId: string | null }
   | { status: 'unverified' }
@@ -33,6 +38,7 @@ const AUTO_RECOMMENDATION_TTL_MS = 5 * 60_000
 const AUTO_RECOMMENDATION_LIMIT = 256
 
 type PendingAutoLaunch = {
+  explicit?: AutoEvolveCandidate
   agent: string
   profile: string
   modelId: string | null
@@ -41,15 +47,28 @@ type PendingAutoLaunch = {
   at: number
 }
 
+export function matchesSelection(
+  candidate: AgentCandidateConfig | AutoEvolveCandidate,
+  selection: AutoEvolveCandidate
+) {
+  return (
+    candidate.candidateId === selection.candidateId &&
+    candidate.agent === selection.agent &&
+    candidate.profile === selection.profile &&
+    candidate.modelId === selection.modelId &&
+    candidate.poolId === selection.poolId
+  )
+}
+
 export class AutoEvolveLaunches {
-  /** AE-02: default-path candidates whose post-launch identity mismatched;
+  /** Launch candidates whose receipt or post-launch identity failed verification;
    *  every later auto request filters them before ranking. In-memory for P0 —
    *  a restart re-verifies from scratch rather than trusting stale bans. */
   private readonly disabledLaunchCandidateIds = new Set<string>()
   private readonly pendingAutoLaunches = new Map<string, PendingAutoLaunch>()
   private readonly autoRecommendations = new Map<string, AutoEvolveRecommendation>()
   private readonly readDefaultLaunchIdentity:
-    | ((agent: string) => DefaultLaunchIdentity | null)
+    | ((agent: string, profile?: string) => DefaultLaunchIdentity | null)
     | undefined
   private readonly findAgentStatusRow:
     | ((terminalHandle: string) => { agent: string | null; model: string | null } | null)
@@ -74,13 +93,26 @@ export class AutoEvolveLaunches {
     }
     // AE-02: an auto recommendation carrying a clientMutationId binds the
     // selected quadruple; the matching worktree.create reuses it verbatim.
-    if (options.mode === 'auto' && options.clientMutationId) {
-      this.autoRecommendations.delete(options.clientMutationId)
+    if (options.mode === 'auto') {
+      if (options.clientMutationId) {
+        this.autoRecommendations.delete(options.clientMutationId)
+      }
       const candidate = config.candidates.find(
         (entry) => entry.candidateId === decision.selectedCandidateId
       )
       if (candidate) {
+        const explicit = options.autoEvolveCandidate
+        if (explicit) {
+          if (!matchesSelection(candidate, explicit)) {
+            return
+          }
+          decision.autoEvolveCandidate = { ...explicit }
+        }
+        if (!options.clientMutationId) {
+          return
+        }
         this.autoRecommendations.set(options.clientMutationId, {
+          ...(explicit ? { explicit: { ...explicit } } : {}),
           clientMutationId: options.clientMutationId,
           agent: candidate.agent,
           profile: candidate.profile,
@@ -117,12 +149,27 @@ export class AutoEvolveLaunches {
    *  `mode: 'auto'` ranking. The default identity is re-read from the agent's
    *  own configuration on every call — drift between recommend and create is
    *  caught by the quadruple binding, not by re-ranking. */
-  launchGateSkipReasons(): ReadonlyMap<string, CandidateSkipReason> {
+  launchGateSkipReasons(explicit?: AutoEvolveCandidate): ReadonlyMap<string, CandidateSkipReason> {
     const gates = new Map<string, CandidateSkipReason>()
     const identities = new Map<string, DefaultLaunchIdentity | null>()
-    for (const candidate of this.getConfig()?.candidates ?? []) {
+    const awaitingProof = new Set(
+      [...this.pendingAutoLaunches.values()].filter((p) => p.explicit).map((p) => p.candidateId)
+    )
+    const candidates = this.getConfig()?.candidates ?? []
+    for (const candidate of candidates) {
+      if (awaitingProof.has(candidate.candidateId)) {
+        gates.set(candidate.candidateId, 'launch_path_unverified')
+        continue
+      }
+      if (explicit && (candidate.agent !== 'codex' || !matchesSelection(candidate, explicit))) {
+        gates.set(candidate.candidateId, 'launch_path_unverified')
+        continue
+      }
       if (!identities.has(candidate.agent)) {
-        identities.set(candidate.agent, this.readDefaultLaunchIdentity?.(candidate.agent) ?? null)
+        identities.set(
+          candidate.agent,
+          this.readDefaultLaunchIdentity?.(candidate.agent, explicit?.profile) ?? null
+        )
       }
       const reason = evaluateLaunchPathGate({
         candidate,
@@ -133,7 +180,12 @@ export class AutoEvolveLaunches {
         gates.set(candidate.candidateId, reason)
       } else if (
         !this.hasUniqueSource(candidate) ||
-        this.uniquePath(candidate.agent, candidate.modelId) !== candidate
+        this.uniquePath(candidate.agent, candidate.modelId) !== candidate ||
+        (explicit &&
+          resolvePoolIdForTerminal(
+            { agent: candidate.agent, profile: candidate.modelId },
+            candidates
+          ) !== candidate.poolId)
       ) {
         gates.set(candidate.candidateId, 'launch_pool_ambiguous')
       }
@@ -173,6 +225,7 @@ export class AutoEvolveLaunches {
    *  check and the AE-05 activity feed can recognize its terminal. Called by
    *  the worktree.create handler after a successful create. */
   noteAutoEvolveLaunch(record: {
+    explicit?: AutoEvolveCandidate
     agent: string
     terminalHandle: string
     candidateId: string
@@ -183,6 +236,7 @@ export class AutoEvolveLaunches {
   }): void {
     const now = record.now ?? Date.now()
     this.pendingAutoLaunches.set(record.terminalHandle, {
+      explicit: record.explicit,
       agent: record.agent,
       profile: record.profile,
       modelId: record.modelId,
@@ -217,8 +271,15 @@ export class AutoEvolveLaunches {
     }
     const config = this.getConfig()
     const row = this.findAgentStatusRow?.(params.terminalHandle) ?? null
+    const unverified = () => {
+      if (pending.explicit) {
+        this.disableAutoEvolvePath(pending.candidateId, pending.poolId)
+        this.pendingAutoLaunches.delete(params.terminalHandle)
+      }
+      return { status: 'unverified' } as const
+    }
     if (!config || !row) {
-      return { status: 'unverified' }
+      return unverified()
     }
     const verdict = evaluateLaunchIdentity({
       observedAgent: row.agent,
@@ -229,16 +290,42 @@ export class AutoEvolveLaunches {
         modelId: pending.modelId
       },
       resolvePoolId: (agent, model) => {
+        if (pending.explicit) {
+          return resolvePoolIdForTerminal({ agent, profile: model }, config.candidates)
+        }
         const path = this.uniquePath(agent, model)
         return path?.profile === pending.profile ? path.poolId : null
       }
     })
     if (verdict.status === 'verified') {
+      if (pending.explicit) {
+        const path = this.uniquePath(pending.agent, pending.explicit.modelId)
+        const identity = this.readDefaultLaunchIdentity?.(pending.agent, pending.profile)
+        if (
+          !path ||
+          !matchesSelection(path, pending.explicit) ||
+          !this.hasUniqueSource(path) ||
+          identity?.profile !== path.profile ||
+          !row.model ||
+          identity.modelId !== row.model
+        ) {
+          return unverified()
+        }
+        this.pendingAutoLaunches.delete(params.terminalHandle)
+        return {
+          status: 'verified',
+          agent: path.agent,
+          profile: identity.profile,
+          modelId: row.model,
+          candidateId: path.candidateId,
+          poolId: verdict.poolId
+        }
+      }
       this.pendingAutoLaunches.delete(params.terminalHandle)
       return { status: 'verified', poolId: verdict.poolId }
     }
     if (verdict.status === 'unverified') {
-      return { status: 'unverified' }
+      return unverified()
     }
     this.disableAutoEvolvePath(pending.candidateId, pending.poolId)
     this.pendingAutoLaunches.delete(params.terminalHandle)

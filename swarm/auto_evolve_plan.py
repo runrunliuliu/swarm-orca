@@ -27,6 +27,12 @@ SCHEMA_VERSION = 1
 PRIORITY_ORDER = ('P0', 'P1', 'P2', 'P3')
 RESOLVED_DEPENDENCY_STATES = frozenset({'closed', 'merged'})
 
+# AE-15: an explicit launch candidate is exactly these five fields, all
+# non-empty strings. The host ranks the requested path itself; this module
+# only checks the host's selection against the operator's named candidate.
+CANDIDATE_FIELDS = lifecycle.LAUNCH_IDENTITY_FIELDS
+CANDIDATE_KEYS = frozenset(CANDIDATE_FIELDS)
+
 DEPENDENCY = re.compile(
     r'(?:depends\s+on|blocked\s+by|requires|after|依赖(?:于)?)\s*:?\s*'
     r'(?:(?:[A-Za-z0-9_.-]+)/(?:[A-Za-z0-9_.-]+))?#(\d+)', re.IGNORECASE)
@@ -144,6 +150,16 @@ def has_acceptance(value):
     return isinstance(body, str) and bool(ACCEPTANCE.search(body))
 
 
+def explicit_candidate(value):
+    """The operator's explicit Profile/Model choice, or None for the default path."""
+    if value is None:
+        return None
+    require(isinstance(value, dict), 'explicit_candidate_invalid')
+    require(set(value) == CANDIDATE_KEYS, 'explicit_candidate_fields', sorted(value))
+    return {key: _text(value.get(key), 'explicit_candidate_invalid')
+            for key in CANDIDATE_FIELDS}
+
+
 def _normalize_authorization(value):
     require(isinstance(value, dict), 'authorization_object_required')
     concurrency = value.get('concurrency') or {}
@@ -157,7 +173,7 @@ def _normalize_authorization(value):
     order = _string_list(value.get('priorityOrder', list(PRIORITY_ORDER)),
                          'authorization_priority_order_invalid')
     require(order, 'authorization_priority_order_invalid')
-    return {
+    normalized = {
         'repo': _optional_text(value.get('repo'), 'authorization_repo_invalid'),
         'providerIdentity': _provider_identity(value.get('providerIdentity')),
         'query': _optional_text(value.get('query'), 'authorization_query_invalid'),
@@ -187,6 +203,12 @@ def _normalize_authorization(value):
         'writeScope': _text(value.get('writeScope', 'worktree'),
                             'authorization_write_scope_invalid'),
     }
+    # AE-15: the key exists only on the explicit path so the default path keeps
+    # the pre-AE-15 normalized shape (and its inputDigest) unchanged.
+    explicit = explicit_candidate(value.get('explicitCandidate'))
+    if explicit is not None:
+        normalized['explicitCandidate'] = explicit
+    return normalized
 
 
 def _normalize_issue(value, index):
@@ -345,7 +367,7 @@ def _normalize_quota(value):
         require(isinstance(normalized, dict), 'quota_pool_snapshot_invalid', pool_id)
         normalized['poolId'] = normalized.get('poolId') or pool_id
         pools[pool_id] = normalized
-    return {
+    normalized = {
         'decisionId': _optional_text(value.get('decisionId'), 'quota_decision_id_invalid'),
         'decidedAt': decided_at,
         'selectedCandidateId': _optional_text(value.get('selectedCandidateId'),
@@ -353,6 +375,13 @@ def _normalize_quota(value):
         'rankedCandidates': candidates,
         'poolSnapshots': pools,
     }
+    # AE-15: the host's echo of a requested autoEvolveCandidate, kept raw;
+    # build_plan compares it field-by-field with the authorized choice. Like
+    # authorization.explicitCandidate, the key is omitted on the default path
+    # so its digest stays identical to the pre-AE-15 baseline.
+    if value.get('autoEvolveCandidate') is not None:
+        normalized['autoEvolveCandidate'] = value.get('autoEvolveCandidate')
+    return normalized
 
 
 def normalize_snapshot(value):
@@ -449,8 +478,9 @@ def _select_agent(quota, now, max_age):
     # admitted row here would invent a recommendation the host did not make.
     selected = None
     if selected_id is not None:
-        selected = next((row for row in evaluated
-                         if row['candidateId'] == selected_id and row['admitted']), None)
+        matches = [row for row in evaluated if row['candidateId'] == selected_id]
+        if len(matches) == 1 and matches[0]['admitted']:
+            selected = matches[0]
     return evaluated, selected
 
 
@@ -624,6 +654,15 @@ def build_plan(value):
 
     eligible = [item for item in items if item['state'] == 'eligible']
     agents, selected_agent = _select_agent(quota, at, authorization['maxSnapshotAgeMs'])
+    explicit = authorization.get('explicitCandidate')
+    if explicit is not None:
+        # The echo negotiates support; only the host can select an admitted row.
+        echo = quota.get('autoEvolveCandidate')
+        if not isinstance(echo, dict) or set(echo) != CANDIDATE_KEYS:
+            waiting.append(_reason('explicit_candidate_unsupported'))
+        elif echo != explicit or (selected_agent is not None and any(
+                selected_agent[key] != explicit[key] for key in CANDIDATE_FIELDS)):
+            waiting.append(_reason('explicit_candidate_mismatch'))
     if selected_agent is None and not blocking:
         waiting.append(_reason('no_admitted_agent'))
 
@@ -645,6 +684,7 @@ def build_plan(value):
             'modelId': selected_agent['modelId'],
             'poolId': selected_agent['poolId'],
             'reason': 'highest_priority_fifo_with_admitted_agent',
+            **({'selection': 'explicit'} if explicit else {}),
         }
 
     plan_reasons = blocking + waiting

@@ -239,13 +239,13 @@ export function initializeMainProcessObservers(): void {
         }),
       // AE-02: independent default evidence (re-read per call) and the host's
       // own status row for post-launch identity — never client claims.
-      readDefaultLaunchIdentity: (agent) =>
+      readDefaultLaunchIdentity: (agent, profile) =>
         agent === 'codex' &&
         state.runtime &&
         state.codexRuntimeHome?.isHostSystemDefaultRealHome() &&
         state.rateLimits?.getProviderRuntime('codex') === 'host' &&
         isAgentStatusHooksEnabledForAgent(store.getSettings(), 'codex')
-          ? readCodexDefaultLaunchIdentity(join(app.getPath('home'), '.codex'))
+          ? readCodexDefaultLaunchIdentity(join(app.getPath('home'), '.codex'), profile)
           : null,
       findAgentStatusRow: (terminalHandle) => {
         const rows = agentHookServer

@@ -43,7 +43,14 @@ CREATE_FIELDS = frozenset({
     'repo', 'name', 'baseBranch', 'linkedIssue', 'linkedWorkItem',
     'linkedTaskSourceContext', 'startupAgent', 'startupPrompt',
     'clientMutationId', 'noParent', 'setupDecision', 'activate', 'sparseCheckout',
+    'autoEvolveCandidate',
 })
+
+# AE-15: an explicit launch candidate is exactly these five fields, all
+# non-empty strings. It travels on agent.quota.recommend and worktree.create
+# only when the operator named a configuration; the default path never sends it.
+CANDIDATE_FIELDS = ('candidateId', 'agent', 'profile', 'modelId', 'poolId')
+CANDIDATE_KEYS = frozenset(CANDIDATE_FIELDS)
 
 
 class AgentNotStarted(RpcError):
@@ -62,9 +69,28 @@ class LaunchUnconfirmed(RpcError):
     code = 'launch_unconfirmed'
 
 
+class LaunchReceiptMismatch(RpcError):
+    """The create receipt's launchReceipt does not echo the explicit candidate.
+
+    The workspace and agent may exist, but the launched configuration is not the
+    one that was authorized; this is recorded as unconfirmed and never retried.
+    """
+    code = 'launch_receipt_mismatch'
+
+
 def require(condition, message):
     if not condition:
         raise RpcError(message)
+
+
+def validate_candidate(value):
+    """Exactly the five non-empty candidate fields, normalized, or a refusal."""
+    require(isinstance(value, dict), 'invalid_auto_evolve_candidate')
+    require(set(value) == CANDIDATE_KEYS, 'invalid_auto_evolve_candidate')
+    candidate = {key: value[key] for key in CANDIDATE_FIELDS}
+    require(all(isinstance(item, str) and item.strip() for item in candidate.values()),
+            'invalid_auto_evolve_candidate')
+    return candidate
 
 
 def validate(method, params):
@@ -73,6 +99,8 @@ def validate(method, params):
     if method != 'worktree.create':
         return
     require(not (params.keys() - CREATE_FIELDS), 'unsupported_create_fields')
+    if 'autoEvolveCandidate' in params:
+        validate_candidate(params['autoEvolveCandidate'])
     for field in ('repo', 'name', 'baseBranch', 'startupAgent', 'startupPrompt', 'clientMutationId'):
         require(isinstance(params.get(field), str) and params[field].strip(), f'missing_{field}')
     repo = params['repo']
@@ -203,6 +231,31 @@ def read_launch_output(args, handle, transport=call):
     return '\n'.join(tail)
 
 
+def require_launch_receipt(params, response):
+    """The create receipt must echo the explicit candidate, or refuse.
+
+    Only checked when the request carried ``autoEvolveCandidate``: the default
+    path keeps the old receipt contract. A missing or different ``launchReceipt``
+    means the host launched something other than the authorized configuration.
+    """
+    candidate = params.get('autoEvolveCandidate')
+    if candidate is None:
+        return None
+    result = response.get('result') if isinstance(response, dict) else None
+    receipt = result.get('launchReceipt') if isinstance(result, dict) else None
+    if not isinstance(receipt, dict):
+        raise LaunchReceiptMismatch('launch_receipt_missing')
+    try:
+        observed = validate_candidate(receipt)
+    except RpcError:
+        raise LaunchReceiptMismatch('launch_receipt_invalid')
+    if observed != candidate:
+        raise LaunchReceiptMismatch(
+            'launch_receipt_mismatch',
+            details={'expected': candidate, 'observed': observed})
+    return observed
+
+
 def confirm_delivery(args, params, response, transport=call, clock=time.monotonic,
                      sleep=time.sleep):
     """Prove the brief entered the launched session, or refuse to call it a start.
@@ -268,30 +321,57 @@ def record_exclusive(path, value):
     sync_directory(path.parent)
 
 
-def refill_candidate(args, params, transport):
-    """Bind this mutation to the host's verified default, never change the requested agent."""
+def _pool_snapshot_of(decision, pool_id):
+    snapshots = decision.get('poolSnapshots')
+    snapshot = snapshots.get(pool_id) if isinstance(snapshots, dict) else None
+    return snapshot
+
+
+def refill_candidate(args, params, transport, candidate=None):
+    """Bind this mutation to the host's verified selection, never change the agent.
+
+    With ``candidate`` (AE-15 explicit Profile/Model) the same mutation id goes
+    out together with ``autoEvolveCandidate``; the host must echo the identical
+    five fields on the result or this is an old host that cannot honor the
+    explicit path — never a silent fallback to the default ranking. The host
+    also has to keep the named candidate eligible in ``rankedCandidates``.
+    """
+    recommend_params = {'mode': 'auto',
+                        'clientMutationId': params['clientMutationId']}
+    if candidate is not None:
+        recommend_params['autoEvolveCandidate'] = candidate
     response = transport(args.metadata, args.runtime_id, 'agent.quota.recommend',
-                         {'mode': 'auto', 'clientMutationId': params['clientMutationId']},
-                         args.status_timeout)
+                         recommend_params, args.status_timeout)
     require(response.get('ok') is True, 'quota_recommendation_refused')
     decision = response.get('result')
     require(isinstance(decision, dict) and decision.get('mode') == 'auto',
             'auto_admission_unavailable')
     candidates = decision.get('rankedCandidates')
     require(isinstance(candidates, list), 'invalid_quota_recommendation')
+    if candidate is not None:
+        # The host must have selected exactly this candidate: the echo proves
+        # support, selectedCandidateId proves it is the host's own ranking, and
+        # the selected row must pass the same eligibility checks as the default
+        # path before the five fields are compared. No local re-pick, no fallback.
+        try:
+            echoed = validate_candidate(decision.get('autoEvolveCandidate'))
+        except RpcError:
+            raise RpcError('explicit_candidate_unsupported')
+        require(echoed == candidate, 'explicit_candidate_mismatch')
+        require(decision.get('selectedCandidateId') == candidate['candidateId'],
+                'explicit_candidate_not_selected')
     matches = [row for row in candidates if isinstance(row, dict)
                and row.get('candidateId') == decision.get('selectedCandidateId')]
-    if len(matches) != 1:
-        return None
-    row = matches[0]
-    keys = ('candidateId', 'agent', 'profile', 'modelId', 'poolId')
+    row = matches[0] if len(matches) == 1 else {}
     if (row.get('eligible') is not True or row.get('agent') != params['startupAgent']
-            or not all(isinstance(row.get(key), str) and row[key].strip() for key in keys)):
+            or not all(isinstance(row.get(key), str) and row[key].strip()
+                       for key in CANDIDATE_FIELDS)):
+        require(candidate is None, 'explicit_candidate_not_admitted')
         return None
-    candidate = {key: row[key] for key in keys}
-    snapshots = decision.get('poolSnapshots')
-    snapshot = snapshots.get(candidate['poolId']) if isinstance(snapshots, dict) else None
-    return {'candidate': candidate, 'snapshot': snapshot,
+    selected = {key: row[key] for key in CANDIDATE_FIELDS}
+    require(candidate is None or selected == candidate, 'explicit_candidate_mismatch')
+    return {'candidate': selected, 'explicit': candidate is not None,
+            'snapshot': _pool_snapshot_of(decision, selected['poolId']),
             'decisionId': decision.get('decisionId'), 'decidedAt': decision.get('decidedAt')}
 
 
@@ -339,11 +419,24 @@ def invoke(args, params, transport=call):
     validate(args.method, params)
     refill = getattr(args, 'auto_refill', False)
     require(not refill or args.method == 'worktree.create', 'refill_requires_create')
+    candidate = None
+    if 'autoEvolveCandidate' in params:
+        candidate = validate_candidate(params['autoEvolveCandidate'])
+    candidate_file = getattr(args, 'candidate_file', None)
+    if candidate_file:
+        require(refill, 'candidate_requires_auto_refill')
+        filed = validate_candidate(json.loads(Path(candidate_file).read_text()))
+        require(candidate is None or candidate == filed, 'candidate_conflict')
+        candidate = filed
+    require(candidate is None or refill, 'candidate_requires_auto_refill')
     if args.method in READ_METHODS:
         require(not args.execute, '--execute is only for worktree.create')
         return transport(args.metadata, args.runtime_id, args.method, params, args.timeout)
     if not args.execute:
-        return {'mode': 'preview', 'sent': False, 'method': args.method, 'params': params}
+        shown = {**params, 'autoEvolveCandidate': candidate} \
+            if candidate is not None else params
+        return {'mode': 'preview', 'sent': False, 'method': args.method,
+                'params': shown}
     require(args.state_dir and Path(args.state_dir).is_absolute(), 'absolute_state_dir_required')
     root = Path(args.state_dir).resolve()
     # Load the ledger before the recommendation read so a missing module refuses every
@@ -351,10 +444,12 @@ def invoke(args, params, transport=call):
     ledger = lifecycle_module()
     admission = None
     if refill:
-        admission = refill_candidate(args, params, transport)
+        admission = refill_candidate(args, params, transport, candidate=candidate)
         if not admission:
             return {'mode': 'preview', 'sent': False, 'reason': 'no_verified_default_path'}
         params = {**params, 'launchSource': 'auto_evolve'}
+        if candidate is not None:
+            params = {**params, 'autoEvolveCandidate': candidate}
     prepare_state_directory(root)
     ref = ledger.attempt_ref(params)
     task = ledger.task_record(params, authorization=lifecycle_authorization(args),
@@ -364,6 +459,7 @@ def invoke(args, params, transport=call):
             'origin': 'auto_refill' if refill else 'manual',
             'runtimeId': args.runtime_id,
             'recommendation': admission['candidate'] if admission else None,
+            'explicitCandidate': bool(admission and admission.get('explicit')),
             'quotaOpening': admission['snapshot'] if admission else None})
     except ledger.LifecycleError as error:
         if error.code in ('claim_held', 'manual_hold'):
@@ -404,12 +500,18 @@ def invoke(args, params, transport=call):
         except AgentNotStarted as error:
             mark_unconfirmed(args, params, 'agent_not_started', str(error))
             raise
+        try:
+            require_launch_receipt(params, response)
+        except LaunchReceiptMismatch as error:
+            mark_unconfirmed(args, params, 'launch_receipt_mismatch', str(error))
+            raise
         lifecycle = {'taskKey': ref['taskKey'], 'attemptId': ref['attemptId'],
                      'state': started.get('state'),
                      'worktreeRecorded': worktree_error is None,
                      'worktreeError': worktree_error}
         if admission:
             return {**response, 'recommendation': admission['candidate'],
+                    'explicitCandidate': admission.get('explicit') is True,
                     'lifecycle': lifecycle}
         return {**response, 'lifecycle': lifecycle}
     return response
@@ -433,6 +535,14 @@ def verify_refill(args, params, response, transport=call):
             and result.get('poolId') == response['recommendation']['poolId'],
             'auto_launch_identity_not_verified' + (': ledger ' + ledger_error
                                                    if ledger_error else ''))
+    if response.get('explicitCandidate') is True:
+        # AE-15: a verified identity on the explicit path must echo all five
+        # requested fields; a partial or different identity is not a match.
+        expected = response['recommendation']
+        require(all(result.get(key) == expected.get(key)
+                    for key in CANDIDATE_FIELDS),
+                'auto_launch_identity_not_verified' + (
+                    ': ledger ' + ledger_error if ledger_error else ''))
     return result
 
 
@@ -461,6 +571,9 @@ def main():
     parser.add_argument('--execute', action='store_true')
     parser.add_argument('--auto-refill', action='store_true',
                         help='Require automatic refill admission and host-observed launch identity')
+    parser.add_argument('--candidate-file',
+                        help='JSON file with the explicit five-field autoEvolveCandidate '
+                             '(candidateId/agent/profile/modelId/poolId); requires --auto-refill')
     parser.add_argument('--state-dir', help='Private, persistent, shared across invocations of this launcher')
     parser.add_argument('--delivery-timeout', type=float, default=DEFAULT_DELIVERY_TIMEOUT,
                         help='Read-only window for observing that the brief started a turn')

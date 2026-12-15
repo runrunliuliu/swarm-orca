@@ -1,12 +1,13 @@
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentModelResolver } from './agent-model-resolver'
 import type { ProviderRateLimits } from '../../shared/rate-limit-types'
 import { createEmptyRateLimitState } from '../../shared/rate-limit-state-factory'
 import type { ActiveAgentTerminal } from './pool-state-aggregator'
 import { AgentQuotaRoutingService, RESIZE_INGEST_SUPPRESSION_MS } from './service'
+import { readCodexDefaultLaunchIdentity } from './codex-routing-profiles'
 
 const CONFIG = {
   schemaVersion: 1,
@@ -648,16 +649,85 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
         byPool: new Map(),
         poolsWithUnattributedRows: new Set()
       }),
-      readDefaultLaunchIdentity: (agent) =>
-        agent === 'codex'
+      readDefaultLaunchIdentity: (agent, profile) => {
+        if (profile && userDataDir) {
+          return readCodexDefaultLaunchIdentity(userDataDir, profile)
+        }
+        return agent === 'codex'
           ? {
               profile: 'default',
               modelId: overrides.defaultModel ? overrides.defaultModel() : 'gpt-5.2-codex'
             }
-          : null,
+          : null
+      },
       findAgentStatusRow: overrides.statusRow
     })
   }
+
+  it('pins a named profile without fallback and rechecks independent evidence on create and outcome', async () => {
+    const explicit = {
+      candidateId: 'codex:fast',
+      agent: 'codex',
+      profile: 'fast',
+      modelId: 'example-fast',
+      poolId: 'codex_pool'
+    }
+    const service = makeAutoService({
+      statusRow: () => ({ agent: 'codex', model: explicit.modelId }),
+      config: {
+        ...AUTO_CONFIG,
+        candidates: [...AUTO_CONFIG.candidates, { ...AUTO_CONFIG.candidates[0], ...explicit }]
+      }
+    })
+    const options = {
+      mode: 'auto' as const,
+      clientMutationId: 'named',
+      autoEvolveCandidate: explicit
+    }
+    const dir = dirname(service.getConfigPath())
+    const profileFile = (name: string) => join(dir, `${name}.config.toml`)
+    vi.stubEnv('CODEX_HOME', dir)
+    try {
+      expect((await service.recommend(options, NOW)).selectedCandidateId).toBeNull()
+      writeFileSync(profileFile('fast'), 'model = "unsupported"')
+      expect((await service.recommend(options, NOW)).selectedCandidateId).toBeNull()
+      writeFileSync(profileFile('fast'), 'model = "example-fast"')
+      expect((await service.recommend(options, NOW)).autoEvolveCandidate).toEqual(explicit)
+      writeFileSync(profileFile('second'), 'model = "example-fast"')
+      expect(await service.takeAutoEvolveRecommendation('named', NOW)).toBeNull()
+      writeFileSync(profileFile('second'), 'model = "example-deep"')
+      await service.recommend(options, NOW)
+      const bound = await service.takeAutoEvolveRecommendation('named', NOW)
+      if (!bound) {
+        throw new Error('Expected a verified named profile')
+      }
+      const terminalHandle = 'term_named'
+      service.autoEvolve.noteAutoEvolveLaunch({ ...bound, terminalHandle })
+      writeFileSync(profileFile('fast'), 'model = "changed"')
+      expect(service.autoEvolve.recordLaunchOutcome({ terminalHandle })).toEqual({
+        status: 'unverified'
+      })
+      writeFileSync(profileFile('fast'), 'model = "example-fast"')
+      expect(service.autoEvolve.launchGateSkipReasons(explicit).get(explicit.candidateId)).toBe(
+        'launch_path_disabled'
+      )
+      // Named profiles need a standalone file, the default provider, and a unique model.
+      writeFileSync(join(dir, 'config.toml'), 'model = "example-default"')
+      writeFileSync(profileFile('fast'), 'model = "example-default"')
+      expect(readCodexDefaultLaunchIdentity(dir, 'fast')).toBeNull()
+      writeFileSync(
+        join(dir, 'config.toml'),
+        'model = "example-default"\nmodel_provider = "other"'
+      )
+      writeFileSync(profileFile('fast'), 'model = "example-fast"')
+      expect(readCodexDefaultLaunchIdentity(dir, 'fast')).toBeNull()
+      writeFileSync(join(dir, 'config.toml'), '[profiles.fast]\nmodel = "example-fast"')
+      rmSync(profileFile('fast'))
+      expect(readCodexDefaultLaunchIdentity(dir, 'fast')).toBeNull()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
 
   it('binds the selected quadruple to clientMutationId for mode:auto', async () => {
     const service = makeAutoService()

@@ -4,14 +4,20 @@ import type { OrcaRuntimeService } from '../../orca-runtime'
 import { WORKTREE_METHODS } from './worktree'
 
 const disablePath = vi.hoisted(() => vi.fn())
+const named = {
+  candidateId: 'codex:fast',
+  agent: 'codex',
+  profile: 'fast',
+  modelId: 'example-fast',
+  poolId: 'monthly'
+}
 vi.mock('../../../quota-routing/service', () => ({
   getInstalledAgentQuotaRoutingService: () => ({
-    takeAutoEvolveRecommendation: async () => ({
-      agent: 'codex',
-      candidateId: 'default',
-      poolId: 'monthly'
-    }),
-    autoEvolve: { disableAutoEvolvePath: disablePath }
+    takeAutoEvolveRecommendation: async (id: string) =>
+      id === 'named'
+        ? { ...named, explicit: named }
+        : { agent: 'codex', candidateId: 'default', poolId: 'monthly' },
+    autoEvolve: { disableAutoEvolvePath: disablePath, noteAutoEvolveLaunch: vi.fn() }
   })
 }))
 
@@ -58,6 +64,39 @@ describe('worktree.create launch source', () => {
     })
     expect(response).toMatchObject({ ok: true, result: receipt })
     expect(disablePath).toHaveBeenCalledWith('default', 'monthly')
+  })
+
+  it('launches only the bound selection and withholds its receipt on a missing spawn', async () => {
+    const { dispatcher, runtime } = setup({
+      worktree: { id: 'wt-1', createdWithAgent: 'codex' },
+      startupTerminal: { spawned: true, handle: 'term_test' }
+    })
+    const request = {
+      id: 'req-3',
+      authToken: 'tok',
+      method: 'worktree.create',
+      params: {
+        repo: 'repo-1',
+        name: 'refill',
+        startupAgent: 'codex',
+        launchSource: 'auto_evolve',
+        clientMutationId: 'named',
+        autoEvolveCandidate: named
+      }
+    }
+    const changed = { ...request.params, autoEvolveCandidate: { ...named, profile: 'other' } }
+    expect(await dispatcher.dispatch({ ...request, params: changed })).toMatchObject({ ok: false })
+    expect(runtime.createManagedWorktree).not.toHaveBeenCalled()
+    expect(await dispatcher.dispatch(request)).toMatchObject({
+      ok: true,
+      result: { launchReceipt: named }
+    })
+    expect(runtime.createManagedWorktree).toHaveBeenCalledWith(
+      expect.objectContaining({ startupAgentArgs: '--profile fast --model example-fast' })
+    )
+    const missing = await setup().dispatcher.dispatch(request)
+    expect(missing).toMatchObject({ ok: true })
+    expect(missing).not.toHaveProperty('result.launchReceipt')
   })
 
   it('hands the surface that asked for a startup agent to the runtime', async () => {

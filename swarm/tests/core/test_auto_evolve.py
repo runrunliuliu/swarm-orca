@@ -480,6 +480,171 @@ class AutoEvolvePolicyTests(unittest.TestCase):
 SKILL_DIR = SCRIPTS.parent
 
 
+class AutoEvolveExplicitCandidateTests(unittest.TestCase):
+    """AE-15: explicit Profile/Model travels recommend -> create -> outcome."""
+
+    CANDIDATE = {'candidateId': 'a', 'agent': 'pi', 'profile': 'default',
+                 'modelId': 'model', 'poolId': 'pool'}
+    OTHER = {'candidateId': 'b', 'agent': 'pi', 'profile': 'other',
+             'modelId': 'model-x', 'poolId': 'pool'}
+
+    def explicit_params(self):
+        params = request()
+        params['autoEvolveCandidate'] = dict(self.CANDIDATE)
+        return params
+
+    def explicit_decision(self, candidate=None, selected='a', rows=None):
+        decision = recommendation_decision()
+        result = decision['result']
+        result['autoEvolveCandidate'] = dict(self.CANDIDATE if candidate is None else candidate)
+        result['selectedCandidateId'] = selected
+        if rows is not None:
+            result['rankedCandidates'] = rows
+        return decision
+
+    def explicit_receipt(self, launch_receipt=None):
+        response = receipt()
+        if launch_receipt is not False:
+            response['result']['launchReceipt'] = dict(
+                self.CANDIDATE if launch_receipt is None else launch_receipt)
+        return response
+
+    def refill_args(self, folder):
+        a = args(Path(folder), True)
+        a.auto_refill, a.status_timeout = True, 1
+        return a
+
+    def test_explicit_path_sends_candidate_and_verifies_identity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = self.refill_args(folder), self.explicit_params()
+            send = Mock(side_effect=[self.explicit_decision(), self.explicit_receipt()])
+            result = rpc.invoke(a, params, send)
+            self.assertIs(result['explicitCandidate'], True)
+            self.assertEqual(result['recommendation'], self.CANDIDATE)
+            recommend_params = send.call_args_list[0].args[3]
+            self.assertEqual(recommend_params['autoEvolveCandidate'], self.CANDIDATE)
+            self.assertEqual(recommend_params['clientMutationId'],
+                             params['clientMutationId'])
+            create_params = send.call_args_list[1].args[3]
+            self.assertEqual(create_params['autoEvolveCandidate'], self.CANDIDATE)
+            self.assertEqual(create_params['launchSource'], 'auto_evolve')
+            self.assertNotIn('launchSource', params)
+            rpc.record_delivery(a, params, {'verdict': 'development_started'})
+            outcome = {'ok': True, 'result': {'status': 'verified', 'poolId': 'pool',
+                                              **self.CANDIDATE}}
+            verified = rpc.verify_refill(a, params, result, Mock(return_value=outcome))
+            self.assertEqual(verified['profile'], 'default')
+            ref = lifecycle.attempt_ref(params)
+            attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+            self.assertEqual(attempt['state'], 'Running')
+            self.assertIs(attempt.get('explicitCandidate'), True)
+
+    def test_explicit_old_host_without_echo_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = self.refill_args(folder), self.explicit_params()
+            send = Mock(return_value=recommendation_decision())
+            with self.assertRaisesRegex(RpcError, 'explicit_candidate_unsupported'):
+                rpc.invoke(a, params, send)
+            self.assertEqual(send.call_count, 1)
+            self.assertFalse(Path(a.state_dir).exists())
+
+    def test_explicit_echo_mismatch_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = self.refill_args(folder), self.explicit_params()
+            send = Mock(return_value=self.explicit_decision(candidate=self.OTHER))
+            with self.assertRaisesRegex(RpcError, 'explicit_candidate_mismatch'):
+                rpc.invoke(a, params, send)
+            self.assertEqual(send.call_count, 1)
+
+    def test_explicit_candidate_not_selected_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = self.refill_args(folder), self.explicit_params()
+            send = Mock(return_value=self.explicit_decision(selected='b'))
+            with self.assertRaisesRegex(RpcError, 'explicit_candidate_not_selected'):
+                rpc.invoke(a, params, send)
+
+    def test_explicit_selected_row_field_mismatch_is_refused(self):
+        row = dict(self.CANDIDATE, eligible=True, profile='other')
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = self.refill_args(folder), self.explicit_params()
+            send = Mock(return_value=self.explicit_decision(rows=[row]))
+            with self.assertRaisesRegex(RpcError, 'explicit_candidate_mismatch'):
+                rpc.invoke(a, params, send)
+
+    def test_explicit_ineligible_row_is_refused(self):
+        row = dict(self.CANDIDATE, eligible=False)
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = self.refill_args(folder), self.explicit_params()
+            send = Mock(return_value=self.explicit_decision(rows=[row]))
+            with self.assertRaisesRegex(RpcError, 'explicit_candidate_not_admitted'):
+                rpc.invoke(a, params, send)
+
+    def test_launch_receipt_must_echo_the_candidate(self):
+        for receipt_value, code in ((False, 'launch_receipt_missing'),
+                                    (self.OTHER, 'launch_receipt_mismatch'),
+                                    ({'candidateId': 'a'}, 'launch_receipt_invalid')):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as folder:
+                a, params = self.refill_args(folder), self.explicit_params()
+                send = Mock(side_effect=[self.explicit_decision(),
+                                         self.explicit_receipt(receipt_value)])
+                with self.assertRaises(rpc.LaunchReceiptMismatch) as caught:
+                    rpc.invoke(a, params, send)
+                self.assertEqual(str(caught.exception), code)
+                ref = lifecycle.attempt_ref(params)
+                attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+                self.assertEqual(attempt['state'], 'Unconfirmed')
+                self.assertEqual(attempt['failure']['code'], 'launch_receipt_mismatch')
+
+    def test_explicit_identity_requires_all_five_fields(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = self.refill_args(folder), self.explicit_params()
+            result = rpc.invoke(a, params, Mock(side_effect=[
+                self.explicit_decision(), self.explicit_receipt()]))
+            partial = {'ok': True, 'result': {'status': 'verified', 'poolId': 'pool'}}
+            with self.assertRaisesRegex(RpcError, 'auto_launch_identity_not_verified'):
+                rpc.verify_refill(a, params, result, Mock(return_value=partial))
+            ref = lifecycle.attempt_ref(params)
+            attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+            self.assertEqual(attempt['state'], 'Unconfirmed')
+            self.assertEqual(attempt['failure']['code'], 'identity_mismatch')
+
+    def test_candidate_requires_auto_refill_and_file_must_agree(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            a, params = args(root, True), self.explicit_params()
+            send = Mock()
+            with self.assertRaisesRegex(RpcError, 'candidate_requires_auto_refill'):
+                rpc.invoke(a, params, send)
+            send.assert_not_called()
+            a = self.refill_args(folder)
+            filed = root / 'candidate.json'
+            filed.write_text(json.dumps(self.OTHER))
+            a.candidate_file = str(filed)
+            with self.assertRaisesRegex(RpcError, 'candidate_conflict'):
+                rpc.invoke(a, params, send)
+            send.assert_not_called()
+            filed.write_text(json.dumps(self.CANDIDATE))
+            a.candidate_file = str(filed)
+            result = rpc.invoke(a, params, Mock(side_effect=[
+                self.explicit_decision(), self.explicit_receipt()]))
+            self.assertIs(result['explicitCandidate'], True)
+
+    def test_preview_shows_the_actual_candidate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a = args(Path(folder))
+            a.auto_refill = True
+            result = rpc.invoke(a, self.explicit_params(), Mock())
+            self.assertEqual(result['mode'], 'preview')
+            self.assertEqual(result['params']['autoEvolveCandidate'], self.CANDIDATE)
+
+    def test_launch_source_is_not_a_user_field(self):
+        params = request()
+        params['launchSource'] = 'auto_evolve'
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(RpcError, 'unsupported_create_fields'):
+                rpc.invoke(args(Path(folder)), params, Mock())
+
+
 class AutoEvolveBytecodeHygieneTests(unittest.TestCase):
     """A runtime run must not leave bytes inside the skill artifact (issue #201).
 

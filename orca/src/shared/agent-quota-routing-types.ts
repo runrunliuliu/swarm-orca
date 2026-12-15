@@ -229,7 +229,12 @@ export type RankedCandidate = {
   summary: string
 }
 
+export type AutoEvolveCandidate = Required<
+  Pick<AgentCandidateConfig, 'candidateId' | 'agent' | 'profile' | 'modelId' | 'poolId'>
+>
+
 export type RoutingDecisionSnapshot = {
+  autoEvolveCandidate?: AutoEvolveCandidate
   schemaVersion: 1
   decisionId: string
   decidedAt: number
@@ -242,6 +247,7 @@ export type RoutingDecisionSnapshot = {
 }
 
 export type QuotaRoutingRecommendOptions = {
+  autoEvolveCandidate?: AutoEvolveCandidate
   taskTier?: TaskTier
   requiredCapabilities?: string[]
   mode?: RoutingMode

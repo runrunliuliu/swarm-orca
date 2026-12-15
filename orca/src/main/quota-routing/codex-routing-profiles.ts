@@ -7,6 +7,7 @@ import type {
 import { validateAgentQuotaRoutingConfig } from './routing-config'
 import type { DefaultLaunchIdentity } from './default-launch-path'
 import { parseTomlTableHeaderPath } from '../codex/config-toml-key-path'
+import { readCodexTopLevelModelProvider } from '../codex/codex-model-provider-config'
 import {
   createTomlLineScanState,
   getTomlTableHeader,
@@ -15,13 +16,14 @@ import {
   updateTomlLineScanState
 } from '../codex/config-toml-line-scan'
 
-type Settings = { model?: string; effort?: string }
+type Settings = { model?: string; effort?: string; provider?: string }
 
 function readSettings(file: string, legacy?: Map<string, Settings>): Settings {
-  const root: Settings = {}
+  const contents = readFileSync(file, 'utf8')
+  const root: Settings = { provider: readCodexTopLevelModelProvider(contents) ?? undefined }
   let target: Settings | undefined = root
   let state = createTomlLineScanState()
-  for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+  for (const line of contents.split(/\r?\n/)) {
     const structural = isTomlStructuralLine(state)
     state = updateTomlLineScanState(state, line)
     if (!structural) {
@@ -56,13 +58,15 @@ function readCodexRoutingProfiles(dir: string) {
   const base = join(dir, 'config.toml')
   const defaults = existsSync(base) ? readSettings(base, entries) : {}
   const suffix = '.config.toml'
+  const standalone = new Set<string>()
   const files = existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []
   for (const file of files.sort((a, b) => a.name.localeCompare(b.name))) {
     if (!file.isFile() || !file.name.endsWith(suffix)) {
       continue
     }
     const name = file.name.slice(0, -suffix.length).trim()
-    if (name) {
+    if (name && file.name === `${name}${suffix}`) {
+      standalone.add(name)
       entries.set(name, readSettings(join(dir, file.name)))
     }
   }
@@ -70,7 +74,7 @@ function readCodexRoutingProfiles(dir: string) {
   const profiles = Array.from(entries)
     .filter(([, settings]) => settings.model || settings.effort)
     .map(([name, settings]) => ({ name, ...defaults, ...settings }))
-  return { defaults, profiles }
+  return { defaults, profiles, standalone }
 }
 
 export function codexRoutingCandidates(
@@ -160,12 +164,32 @@ export function mergeCodexRoutingConfig(
 }
 
 // The generator uses the model as the no-profile row's profile, not a named profile.
-export function readCodexDefaultLaunchIdentity(dir: string): DefaultLaunchIdentity | null {
+export function readCodexDefaultLaunchIdentity(
+  dir: string,
+  namedProfile?: string
+): DefaultLaunchIdentity | null {
   try {
     if (process.env.CODEX_HOME && process.env.CODEX_HOME !== dir) {
       return null
     }
-    const { defaults, profiles } = readCodexRoutingProfiles(dir)
+    const { defaults, profiles, standalone } = readCodexRoutingProfiles(dir)
+    if (namedProfile !== undefined) {
+      const selected = profiles.find((entry) => entry.name === namedProfile)
+      const model = selected?.model
+      // Hooks expose only the model. A shared model cannot prove which profile ran.
+      if (
+        !standalone.has(namedProfile) ||
+        (defaults.provider ?? 'openai') !== 'openai' ||
+        (selected?.provider ?? 'openai') !== 'openai' ||
+        !model ||
+        model === 'default' ||
+        model === defaults.model ||
+        profiles.filter((entry) => entry.model === model).length !== 1
+      ) {
+        return null
+      }
+      return { profile: namedProfile, modelId: model }
+    }
     const model = defaults.model
     if (!model || profiles.some((profile) => profile.model === model || profile.name === model)) {
       return null
