@@ -44,11 +44,16 @@ Tests need not all fail on the old version to be useful.
 
 Inspect actual dependencies and documented test environments before assuming packages are missing.
 Do not download, install or replace dependency links silently. Reuse only verified compatible inputs.
-Obtain independent review of the actual change and fix findings before integration. Apply
+Obtain independent review of the actual change and fix findings before integration. Scope the
+review to problems **introduced by this diff that affect correctness or safety in production**;
+pre-existing issues, style and docs wording are non-blocking — report them, do not fix them
+before merging. Run the review **once**: fix the blocking findings, then re-run the tests and
+deliver without a second review round unless the fix itself is large or risky. Apply
 [test-discipline](../test-discipline/SKILL.md) both during review **and whenever adding or updating
 tests to fix review findings** (not as a one-off cleanup pass): check test proportionality
 alongside coverage and remove or consolidate redundant tests (static tables/copy/pass-through glue,
-mirrored suites, or cross-layer duplicate assertions) before landing.
+mirrored suites, or cross-layer duplicate assertions) before landing — a ratio observation alone
+does not block.
 
 UI-level evidence is a separate contract, not a screenshot script: `tests/e2e` publishes it through
 the shared capture helper (`captureEvidence` / `startScenarioEvidence`, enabled by
