@@ -39,6 +39,9 @@ READ_METHODS = frozenset({
 DEFAULT_DELIVERY_TIMEOUT = 120.0
 DEFAULT_DELIVERY_POLL = 2.0
 DEFAULT_STATUS_TIMEOUT = 30.0
+# Short window for the post-launch model/status row to land (issue #317). It is
+# separate from the delivery window: the brief is already proven delivered.
+DEFAULT_IDENTITY_TIMEOUT = 30.0
 CREATE_FIELDS = frozenset({
     'repo', 'name', 'baseBranch', 'linkedIssue', 'linkedWorkItem',
     'linkedTaskSourceContext', 'startupAgent', 'startupPrompt',
@@ -76,6 +79,15 @@ class LaunchReceiptMismatch(RpcError):
     one that was authorized; this is recorded as unconfirmed and never retried.
     """
     code = 'launch_receipt_mismatch'
+
+
+class LaunchIdentityPending(RpcError):
+    """Identity evidence has not landed inside the window (issue #317).
+
+    Distinct from a verified-path failure: the attempt is Unconfirmed with its
+    claim held, and reconciliation keeps polling instead of pausing the pool.
+    """
+    code = 'identity_unverified'
 
 
 def require(condition, message):
@@ -538,13 +550,19 @@ def verify_refill(args, params, response, transport=call, clock=time.monotonic,
                   sleep=time.sleep):
     handle = require_agent_started(params, response)
     # The host's model/status row lands seconds after the turn starts; `pending`
-    # means evidence is not ready yet, so poll inside the delivery window and
-    # record only the terminal verdict (issue #317).
-    deadline = clock() + getattr(args, 'delivery_timeout', DEFAULT_DELIVERY_TIMEOUT)
+    # means evidence is not ready yet, so poll inside a delivery window of its
+    # own and record only the terminal verdict (issue #317). The window bounds
+    # both retry start times and each read's timeout.
+    deadline = clock() + getattr(args, 'identity_timeout', DEFAULT_IDENTITY_TIMEOUT)
     poll = getattr(args, 'delivery_poll', DEFAULT_DELIVERY_POLL)
+    outcome = None
     while True:
+        remaining = deadline - clock()
+        if outcome is not None and remaining <= 0:
+            break
+        timeout = min(args.status_timeout, remaining) if remaining > 0 else args.status_timeout
         outcome = transport(args.metadata, args.runtime_id, 'agent.quota.launchOutcome',
-                            {'terminalHandle': handle}, args.status_timeout)
+                            {'terminalHandle': handle}, timeout)
         result = outcome.get('result') if isinstance(outcome, dict) else None
         if not isinstance(result, dict) or result.get('status') != 'pending':
             break
@@ -561,6 +579,13 @@ def verify_refill(args, params, response, transport=call, clock=time.monotonic,
     except (OSError, ValueError, RpcError) as error:
         ledger_error = getattr(error, 'code', None) or type(error).__name__
     result = outcome.get('result')
+    if (outcome.get('ok') is True and isinstance(result, dict)
+            and result.get('status') == 'pending'):
+        # Window exhausted with no terminal verdict: absent evidence is not a
+        # mismatch, so this does not disable the path or pause the pool.
+        raise LaunchIdentityPending(
+            'identity_not_verified: pending evidence past the delivery window'
+            + (': ledger ' + ledger_error if ledger_error else ''))
     require(outcome.get('ok') is True and isinstance(result, dict)
             and result.get('status') == 'verified'
             and result.get('poolId') == response['recommendation']['poolId'],
@@ -610,6 +635,8 @@ def main():
                         help='Read-only window for observing that the brief started a turn')
     parser.add_argument('--delivery-poll', type=float, default=DEFAULT_DELIVERY_POLL,
                         help='Seconds between agent-status reads inside that window')
+    parser.add_argument('--identity-timeout', type=float, default=DEFAULT_IDENTITY_TIMEOUT,
+                        help='Read-only window for the launchOutcome pending evidence to land')
     parser.add_argument('--status-timeout', type=float, default=DEFAULT_STATUS_TIMEOUT,
                         help='Per-read timeout for one agent-status/pane read')
     parser.add_argument('--authorization-version',
@@ -622,6 +649,7 @@ def main():
         require(0 < args.timeout <= 600, 'invalid_timeout')
         require(0 < args.delivery_timeout <= 3600, 'invalid_delivery_timeout')
         require(0 < args.delivery_poll <= 300, 'invalid_delivery_poll')
+        require(0 < args.identity_timeout <= 3600, 'invalid_identity_timeout')
         require(0 < args.status_timeout <= 600, 'invalid_status_timeout')
         params = json.loads(Path(args.params_file).read_text())
         result = invoke(args, params)

@@ -874,7 +874,7 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
         now: NOW
       })
     ).toEqual({ status: 'pending' })
-    // Awaiting proof, not disabled: the candidate is still launchable.
+    // Pending consumes nothing: the path is not disabled, only awaiting proof.
     expect(service.autoEvolve.launchGateSkipReasons(explicit).get(explicit.candidateId)).toBe(
       'launch_path_unverified'
     )

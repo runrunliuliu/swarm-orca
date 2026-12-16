@@ -240,9 +240,11 @@ helper 仅校验有限字段、防意外写方法和同目录重复提交。**�
 3. `agent.quota.launchOutcome`：`status: verified` 且 `poolId` 匹配之外，显式路径还要求
    result 回显同五字段，缺任一字段按 `auto_launch_identity_not_verified` 拒绝，账本记
    `identity_mismatch`。终端的 model/status 行落盘有数秒延迟，主机在证据未就绪时返回
-   `pending`（不消费待核验记录、不禁用路径）；客户端在 `--delivery-timeout` 窗口内按
-   `--delivery-poll` 轮询，仅终态（`verified`/`mismatch`/`unverified`/`unknown_launch`/超时）
-   才记录并判定，超时仍为 `pending` 时按 `identity_unverified` 记 `Unconfirmed`。
+   `pending`（不消费待核验记录、不禁用路径）；客户端在独立的 `--identity-timeout` 窗口内按
+   `--delivery-poll` 轮询（窗口同时约束重试起点与单次读超时），仅终态
+   （`verified`/`mismatch`/`unverified`/`unknown_launch`/超时）才记录并判定。窗口耗尽仍为
+   `pending` 时按 `identity_unverified` 记 `Unconfirmed`，这是证据未就绪而非错配：不暂停池，
+   claim/slot/reservation 保持保留，对账继续等待真实终态。
 
 计划预览（`scripts/plan.py`）在授权文件给 `explicitCandidate` 时，向 recommend 只发
 `{"mode":"auto","autoEvolveCandidate":<候选>}`（不带 `clientMutationId`，不绑定启动）；
@@ -346,6 +348,8 @@ handle 与 `createdWithAgent` 只能证明进程起来了。
   正证据是 `working`/`permission`（一个 turn 在跑）。PTY 存在、TUI 空闲、界面有文本都不算。
 - 窗口：`--delivery-timeout`（默认 120s，上限 3600）、`--delivery-poll`（默认 2s）、
   单次读超时 `--status-timeout`（默认 30s）。每次读都独立超时，读不到/读不懂不算 turn。
+  启动后身份核验的 `pending` 轮询使用独立窗口 `--identity-timeout`（默认 30s，上限 3600），
+  与 delivery 窗口分开计，不消耗授权时间预算。
 - 判负：非 0 退出，错误码 `launch_unconfirmed`，`error.details.reason` 为
   `no-turn-observed`（agent 在跑、也发布过状态，但没有 turn）、`agent-not-running`（前台不是 agent）、
   `status-unavailable`（读不到状态、agent 在跑但从不发布 `status`，或 handle 不一致）。
@@ -385,7 +389,8 @@ python3 -B "$SKILL_DIR/scripts/rpc.py" \
 
 `agent.quota.launchOutcome` 为 `verified` 时 attempt 进入 `Running`；`mismatch`、`unverified`、
 `unknown_launch`、窗口耗尽仍为 `pending` 或不可识别的状态先写 `Starting → Unconfirmed`
-（reason `identity_mismatch` / `identity_unverified`），再按原语义报错。`verified` 但返回的 `poolId` 与推荐不一致同样记
+（reason `identity_mismatch` / `identity_unverified`），再按原语义报错；只有真实错配
+（`mismatch`、或显式路径缺字段/字段不符）才暂停池，`pending` 超时不暂停。`verified` 但返回的 `poolId` 与推荐不一致同样记
 `identity_mismatch`，不进入 `Running`。显式候选（attempt 带 `explicitCandidate`）额外要求
 verified result 回显全部五字段（`candidateId`/`agent`/`profile`/`modelId`/`poolId`）且与
 recommendation 一致，缺任一字段或值不同同样记 `identity_mismatch`（detail 列出不一致字段）。
