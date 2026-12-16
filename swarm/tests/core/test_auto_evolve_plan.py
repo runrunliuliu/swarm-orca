@@ -524,6 +524,26 @@ class LiveEntryTests(unittest.TestCase):
             self.assertIn('existing_pull_request',
                           [reason['code'] for reason in item(plan, number)['reasons']])
 
+    def test_issue_record_freezes_comment_fields(self):
+        transport = FakeTransport(details={1: {
+            'body': 'Acceptance:\n- done', 'assignees': [], 'timelineItems': [],
+            'comments': [{'id': 5, 'author': 'alice', 'body': 'hi',
+                          'createdAt': '2026-12-01T00:00:00Z',
+                          'url': 'https://github.com/example/project/issues/1#issuecomment-5',
+                          'reactions': [{'content': '+1'}], 'isBot': False},
+                         'not-a-dict']}})
+        snapshot = self.entry.collect_snapshot(self.live_args(), transport,
+                                               clock=lambda: 1_700_000_001.0)
+        self.assertEqual(snapshot['issues'][0]['comments'], [
+            {'author': 'alice', 'body': 'hi', 'createdAt': '2026-12-01T00:00:00Z',
+             'url': 'https://github.com/example/project/issues/1#issuecomment-5'}])
+        # The extra frozen field must not perturb the normalized plan input.
+        self.assertEqual(planner.build_plan(snapshot)['inputDigest'],
+                         planner.build_plan(
+                             {**snapshot, 'issues': [
+                                 {k: v for k, v in snapshot['issues'][0].items()
+                                  if k != 'comments'}]})['inputDigest'])
+
     def test_issues_past_the_detail_cap_enter_the_queue_as_unread(self):
         transport = FakeTransport(
             issues=[{'type': 'issue', 'number': number, 'title': 'Issue %d' % number,
