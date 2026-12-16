@@ -238,6 +238,24 @@ class TickTests(LifecycleCase):
         self.assertEqual(self.run_tick('--execute')['result']['reason'], 'authorization_missing')
         self.assertFalse(self.creates or self.store.attempts())
 
+    def test_explicit_pending_identity_reconciles_without_pausing(self):
+        self.authorize()
+        candidate = self.explicit()
+        self.identity = {'status': 'pending'}
+        report = self.run_tick('--execute')['result']
+        self.assertEqual(report['state'], 'Unconfirmed')
+        self.assertEqual(report['launch']['reason'], 'identity_unverified')
+        # Pending past the window is absent evidence, not a contradiction: the
+        # claim stays held and the pool keeps launching (issue #317).
+        self.assertEqual(self.store.active_stops(), [])
+        self.check_state('Unconfirmed')
+        self.calls.clear()
+        self.identity = dict(candidate, status='verified', poolId='pool')
+        self.run_tick('--execute')
+        self.check_state('Running')
+        self.assertEqual(self.store.active_stops(), [])
+        self.assertEqual(len(self.creates), 1)
+
     def test_unrelated_pool_stop_does_not_block_admitted_pool(self):
         self.authorize()
         self.store.pause(scope='pool', target='other-pool',

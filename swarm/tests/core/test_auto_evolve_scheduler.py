@@ -400,6 +400,54 @@ class SchedulerTests(LifecycleCase):
         facts['identity'].update(selection)
         self.assertEqual(self.store().reconcile(attempt, facts)['state'], 'Running')
 
+    def test_explicit_pending_identity_reconciles_without_pausing_the_pool(self):
+        selection = dict(candidateId='a', agent='codex', profile='fast',
+                         modelId='example-fast', poolId='pool')
+        quota = self.data['quotaDecision']
+        quota['rankedCandidates'][0].update(selection)
+        quota['autoEvolveCandidate'] = self.data['authorization']['explicitCandidate'] = selection
+
+        def launch(request):
+            self.calls.append(request)
+            return {'ok': True, 'result': {'launchReceipt': selection},
+                    'identity': {'status': 'pending'},
+                    'delivery': {'verdict': 'development_started'}}
+
+        result = self.tick(launch=launch)
+        self.assertEqual(result['state'], 'Unconfirmed')
+        attempt = result['attemptId']
+        # Pending evidence is not a verdict: no pause, the attempt keeps
+        # reconciling until the status row lands (issue #317).
+        facts = dict(runtimeId='runtime-test', attemptId=attempt, launchReceipt=selection,
+                     terminal={'agentRunning': True}, identity={'status': 'pending'})
+        self.assertEqual(self.store().reconcile(attempt, facts)['state'], 'Reconciling')
+        self.assertEqual(self.store().active_stops(), [])
+        facts['identity'] = dict(selection, status='verified')
+        self.assertEqual(self.store().reconcile(attempt, facts)['state'], 'Running')
+
+    def test_explicit_pending_with_contradicting_receipt_still_pauses_the_pool(self):
+        selection = dict(candidateId='a', agent='codex', profile='fast',
+                         modelId='example-fast', poolId='pool')
+        quota = self.data['quotaDecision']
+        quota['rankedCandidates'][0].update(selection)
+        quota['autoEvolveCandidate'] = self.data['authorization']['explicitCandidate'] = selection
+
+        def launch(request):
+            self.calls.append(request)
+            return {'ok': True, 'result': {'launchReceipt': selection},
+                    'identity': {'status': 'pending'},
+                    'delivery': {'verdict': 'development_started'}}
+
+        attempt = self.tick(launch=launch)['attemptId']
+        # A receipt that contradicts the original is independent evidence of a
+        # configuration problem; pending identity cannot excuse it.
+        facts = dict(runtimeId='runtime-test', attemptId=attempt,
+                     launchReceipt=dict(selection, modelId='other'),
+                     terminal={'agentRunning': True}, identity={'status': 'pending'})
+        self.assertEqual(self.store().reconcile(attempt, facts)['state'], 'Reconciling')
+        self.assertEqual([stop['code'] for stop in self.store().active_stops()],
+                         ['config_mismatch'])
+
     def test_explicit_recovery_cannot_substitute_a_facts_receipt(self):
         selection = dict(candidateId='a', agent='codex', profile='fast',
                          modelId='example-fast', poolId='pool')

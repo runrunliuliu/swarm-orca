@@ -30,7 +30,7 @@ export type AutoEvolveLaunchOutcome =
   | ({ status: 'verified' } & AutoEvolveCandidate)
   | { status: 'verified'; poolId: string }
   | { status: 'mismatch'; expectedPoolId: string; observedPoolId: string | null }
-  | { status: 'unverified' }
+  | { status: 'pending' | 'unverified' }
   | { status: 'unknown_launch' }
 
 const AUTO_LAUNCH_HANDLE_LIMIT = 512
@@ -275,12 +275,15 @@ export class AutoEvolveLaunches {
       }
       return { status: 'unverified' } as const
     }
-    if (!config || !row) {
+    // No config or pinned model can never verify; a missing status row is
+    // pending evidence, not a failed launch — keep the record for a later
+    // poll (issue #317).
+    if (!config || !pending.modelId) {
       return unverified()
     }
     const verdict = evaluateLaunchIdentity({
-      observedAgent: row.agent,
-      observedModel: row.model,
+      observedAgent: row?.agent ?? null,
+      observedModel: row?.model ?? null,
       expected: {
         agent: pending.agent,
         poolId: pending.poolId,
@@ -295,6 +298,7 @@ export class AutoEvolveLaunches {
       }
     })
     if (verdict.status === 'verified') {
+      const observedModel = row?.model ?? null
       if (pending.explicit) {
         const path = this.uniquePath(pending.agent, pending.explicit.modelId)
         const identity = this.readDefaultLaunchIdentity?.(pending.agent, pending.profile)
@@ -303,8 +307,8 @@ export class AutoEvolveLaunches {
           !matchesSelection(path, pending.explicit) ||
           !this.hasUniqueSource(path) ||
           identity?.profile !== path.profile ||
-          !row.model ||
-          identity.modelId !== row.model
+          !observedModel ||
+          identity.modelId !== observedModel
         ) {
           return unverified()
         }
@@ -313,7 +317,7 @@ export class AutoEvolveLaunches {
           status: 'verified',
           agent: path.agent,
           profile: identity.profile,
-          modelId: row.model,
+          modelId: observedModel,
           candidateId: path.candidateId,
           poolId: verdict.poolId
         }
@@ -322,7 +326,9 @@ export class AutoEvolveLaunches {
       return { status: 'verified', poolId: verdict.poolId }
     }
     if (verdict.status === 'unverified') {
-      return unverified()
+      // Observed fields missing or pool attribution unresolved: evidence is
+      // still landing, not contradicted — retryable, record kept.
+      return { status: 'pending' }
     }
     this.disableAutoEvolvePath(pending.candidateId, pending.poolId)
     this.pendingAutoLaunches.delete(params.terminalHandle)

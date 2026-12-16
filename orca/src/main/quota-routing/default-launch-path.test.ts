@@ -106,6 +106,19 @@ describe('evaluateLaunchIdentity', () => {
     ).toEqual({ status: 'unverified' })
   })
 
+  it('mismatches on a known contradictory model even before the agent row lands', () => {
+    // A present-but-different model is a contradiction; only absent evidence is
+    // pending (issue #317).
+    expect(
+      evaluateLaunchIdentity({
+        observedAgent: null,
+        observedModel: 'gpt-5.1-codex',
+        expected,
+        resolvePoolId
+      })
+    ).toMatchObject({ status: 'mismatch' })
+  })
+
   it('mismatches on a different agent or a model attributing to another pool', () => {
     expect(
       evaluateLaunchIdentity({

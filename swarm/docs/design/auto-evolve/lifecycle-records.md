@@ -93,7 +93,8 @@
   只有 `same` 才记录 `windowChange.deltaPercent`，并标 `interpretation: window_change_only`。
 - `taskCost` 永远 `{value: null, reason: window_delta_not_attributable}`；窗口差值不推定任务成本。
 - 实际身份只记录宿主 `agent.quota.launchOutcome` 的结论：`verified` 带 `poolId`，
-  `mismatch` 带 expected/observed pool，其余为未知；不伪造观测到的 agent/model。
+  `mismatch` 带 expected/observed pool，`pending` 表示 model/status 证据未就绪（可重试，
+  不消费待核验记录、不暂停池），其余为未知；不伪造观测到的 agent/model。
 - 人工干预 `count`/`durationSeconds` 未记录时为 `null`；显式 `--none` 才是 0。
 
 ## 6. 证据 schema（AE-09）
@@ -176,7 +177,10 @@ python3 -B auto_evolve_tick.py --state-dir "$STATE_DIR" \
 工作区、PR、配额和授权，`plan` 含每项理由及 `inputDigest`，`reconciliation` 保存对账观察。
 用 `python3 -B skills/auto-evolve/scripts/plan.py --snapshot "$SNAPSHOT"` 回放。
 预演按原身份核对工作区和终端，止于 `terminal.agentStatus`。宿主的
-`agent.quota.launchOutcome` 会消耗待核验记录，故只在执行模式调用。
+`agent.quota.launchOutcome` 在终态（非 `pending`）时消费待核验记录，故只在执行模式调用；
+`pending` 只是证据未就绪的可重试应答：主机保留待核验记录、不禁用路径，客户端在独立窗口内
+轮询（参考 `references/rpc.md`），窗口耗尽仍为 `pending` 记 `Unconfirmed` 且不暂停池。
+显式路径下原始 `launchReceipt` 与请求不符时，`pending` 不是豁免：矛盾回执照常暂停池。
 预览中的推荐仅说明计划准入，实际启动还要通过持久授权、占用、暂停和二次配额检查。
 
 真实启动需另有明确授权。操作者先在同一目录通过

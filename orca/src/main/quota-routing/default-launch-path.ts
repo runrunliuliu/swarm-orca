@@ -69,13 +69,19 @@ export function evaluateLaunchIdentity(params: {
   if (params.observedAgent !== null && params.observedAgent !== expected.agent) {
     return { status: 'mismatch', expectedPoolId: expected.poolId, observedPoolId: null }
   }
+  // A present-but-different model is a real contradiction even while the agent
+  // row is still missing: fail closed instead of treating it as pending.
+  if (params.observedModel && expected.modelId && params.observedModel !== expected.modelId) {
+    const observedPoolId =
+      params.observedAgent === expected.agent
+        ? params.resolvePoolId(expected.agent, params.observedModel)
+        : null
+    return { status: 'mismatch', expectedPoolId: expected.poolId, observedPoolId }
+  }
   if (!params.observedAgent || !params.observedModel || !expected.modelId) {
     return { status: 'unverified' }
   }
   const observedPoolId = params.resolvePoolId(expected.agent, params.observedModel)
-  if (params.observedModel !== expected.modelId) {
-    return { status: 'mismatch', expectedPoolId: expected.poolId, observedPoolId }
-  }
   if (observedPoolId === null) {
     return { status: 'unverified' }
   }

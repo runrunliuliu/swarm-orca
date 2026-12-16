@@ -218,8 +218,9 @@ class Round:
             facts['identity'] = identity = previous
             facts['identitySource'] = 'ledger'
         if row['state'] == 'Running':
-            if 'identity' not in facts:
-                # A failed read is an unknown observation, not a negative verdict.
+            if 'identity' not in facts or identity.get('status') == 'pending':
+                # A failed read or not-yet-landed evidence is an unknown
+                # observation, not a negative verdict.
                 return
             explicit = row['request'].get('autoEvolveCandidate') or {}
             if (identity.get('status') == 'verified' and identity.get('poolId') == row['poolId']
@@ -339,7 +340,8 @@ class Round:
             delivery = rpc.confirm_delivery(args, params, response, self.transport,
                                             self.monotonic, self.sleep)
             rpc.require(not rpc.record_delivery(args, params, delivery), 'delivery_record_failed')
-            identity = rpc.verify_refill(args, params, response, self.transport)
+            identity = rpc.verify_refill(args, params, response, self.transport,
+                                          self.monotonic, self.sleep)
             rpc.require(all(identity.get(k, request[k]) == request[k]
                             for k in ('agent', 'profile', 'modelId')), 'identity_mismatch')
             rpc.require(ledger.attempt_state(self.root, ledger.attempt_ref(params)) == 'Running',
@@ -354,6 +356,9 @@ class Round:
             if isinstance(error, (rpc.AgentNotStarted, rpc.LaunchReceiptMismatch)):
                 response = json.loads(path.with_suffix('.response.json').read_text())
             result = response.get('result') or {}
+            # A pending window expiry is absent evidence, not a contradiction:
+            # the attempt stays Unconfirmed with its claim and the pool open, so
+            # reconciliation can still verify it (issue #317).
             if reason.startswith(('identity_mismatch', 'auto_launch_identity_not_verified',
                                   'launch_receipt_mismatch')):
                 self.store.pause(scope='pool', target=request['poolId'],
@@ -386,7 +391,8 @@ def run(argv=None, *, transport=call, clock=ledger.now_ms, monotonic=time.monoto
     parser.set_defaults(execute=False, timeout=60, limit=50, page=1, details_limit=20,
                         pr_limit=20, worktree_limit=100, status_timeout=rpc.DEFAULT_STATUS_TIMEOUT,
                         delivery_timeout=rpc.DEFAULT_DELIVERY_TIMEOUT,
-                        delivery_poll=rpc.DEFAULT_DELIVERY_POLL)
+                        delivery_poll=rpc.DEFAULT_DELIVERY_POLL,
+                        identity_timeout=rpc.DEFAULT_IDENTITY_TIMEOUT)
     return Round(parser.parse_args(argv), transport, clock, monotonic, sleep).run()
 
 
