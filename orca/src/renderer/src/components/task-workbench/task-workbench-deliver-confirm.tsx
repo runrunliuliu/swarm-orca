@@ -13,6 +13,7 @@ import {
   type TaskWorkbenchDeliverAgentField
 } from './task-workbench-deliver-agent-row'
 import { useTaskWorkbenchDeliverModelValue } from './task-workbench-deliver-model-value'
+import { useTaskWorkbenchDeliverConfirmFit } from '@/hooks/use-task-workbench-deliver-confirm-fit'
 
 /**
  * The delivery confirmation every entry opens (README §7.11.3 rules 2, 3, 6,
@@ -181,6 +182,8 @@ export function TaskWorkbenchDeliverConfirm({
   const { model, onModelChange: handleModelChange, onAgentPicked } =
     useTaskWorkbenchDeliverModelValue(agentField, agent)
   const branchInputRef = React.useRef<HTMLInputElement | null>(null)
+  const panelRef = React.useRef<HTMLDivElement | null>(null)
+  const fittedTop = useTaskWorkbenchDeliverConfirmFit(panelRef, style?.top)
 
   // Escape closes like Cancel (README §7.11.3 rule 2 — a popover the reader can
   // dismiss without hunting for the mouse). Listening on the window keeps that
@@ -254,15 +257,16 @@ export function TaskWorkbenchDeliverConfirm({
 
   return (
     <div
+      ref={panelRef}
       data-testid="task-workbench-deliver-confirm"
-      style={style}
+      style={fittedTop === undefined ? style : { ...style, top: fittedTop }}
       className={cn(
-        'z-[60] flex w-[440px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-lg border border-black/14 bg-[rgba(255,255,255,0.94)] text-popover-foreground shadow-[0_16px_36px_rgba(0,0,0,0.24),inset_0_1px_0_rgba(255,255,255,0.14)] backdrop-blur-2xl dark:border-white/14 dark:bg-[rgba(0,0,0,0.86)] dark:shadow-[0_20px_44px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.04)]',
+        'z-[60] flex max-h-[calc(100vh-1rem)] w-[440px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-lg border border-black/14 bg-[rgba(255,255,255,0.94)] text-popover-foreground shadow-[0_16px_36px_rgba(0,0,0,0.24),inset_0_1px_0_rgba(255,255,255,0.14)] backdrop-blur-2xl dark:border-white/14 dark:bg-[rgba(0,0,0,0.86)] dark:shadow-[0_20px_44px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.04)]',
         className
       )}
     >
-      <form onSubmit={handleSubmit} className="flex flex-col">
-        <div className="flex items-center gap-2 border-b border-border/50 px-3 py-2">
+      <form onSubmit={handleSubmit} className="flex min-h-0 flex-col">
+        <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-3 py-2">
           <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-foreground">
             {translate(confirmKeys('confirmHeading'), 'Deliver {{value0}}', { value0: heading })}
           </span>
@@ -279,7 +283,7 @@ export function TaskWorkbenchDeliverConfirm({
           </Button>
         </div>
 
-        <div className="flex flex-col gap-2 px-3 py-2 text-[12px]">
+        <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 py-2 text-[12px]">
           {/* Row 1: the one input that can block the launch. */}
           <div className="flex items-center gap-2">
             <span id={BRANCH_LABEL_ID} className="w-16 shrink-0 text-muted-foreground">
@@ -490,7 +494,7 @@ export function TaskWorkbenchDeliverConfirm({
           ) : null}
         </div>
 
-        <div className="flex items-center justify-end gap-1.5 border-t border-border/50 px-3 py-2">
+        <div className="flex shrink-0 items-center justify-end gap-1.5 border-t border-border/50 px-3 py-2">
           <Button
             type="button"
             variant="ghost"
