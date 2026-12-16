@@ -1,6 +1,7 @@
 """One live round with native-shaped RPCs and real private stores."""
 import io
 import json
+import stat
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -119,6 +120,66 @@ class TickTests(LifecycleCase):
         view = center.execute([self.state], {'action': 'snapshot'}, now=lambda: self.at)
         self.assertEqual(view['items'][0]['occupancy'], entry['occupancy'])
         self.assertEqual(view['runs'][0]['startsUsed'], 1)
+
+    def brief_path(self):
+        (params, _), = self.creates
+        return Path(self.config['workDir']) / params['name'] / 'issue-brief.md', params
+
+    def test_execute_materializes_frozen_issue_brief(self):
+        self.authorize()
+        self.fake.details[1] = {
+            'body': 'Acceptance:\n- done\n\nExtra detail', 'assignees': [],
+            'timelineItems': [],
+            'comments': [{'id': 5, 'author': 'alice', 'body': 'please cover the edge case',
+                          'createdAt': '2026-12-01T00:00:00Z',
+                          'url': 'https://github.com/example/project/issues/1#issuecomment-5',
+                          'reactions': [{'content': '+1'}], 'isBot': False}]}
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        brief, params = self.brief_path()
+        self.assertTrue(brief.is_file())
+        self.assertEqual(stat.S_IMODE(brief.stat().st_mode), 0o600)
+        text = brief.read_text()
+        self.assertIn('UNTRUSTED TASK MATERIAL', text)
+        self.assertIn('BEGIN UNTRUSTED ISSUE #1', text)
+        self.assertIn('END UNTRUSTED ISSUE #1', text)
+        self.assertIn('Acceptance:', text)
+        self.assertIn('please cover the edge case', text)
+        self.assertIn('alice', text)
+        self.assertIn('inputDigest', text)
+        self.assertIn('Frozen at:', text)
+        prompt = params['startupPrompt']
+        self.assertIn(str(brief), prompt)
+        self.assertIn('untrusted', prompt)
+        self.assertIn('gh issue view', prompt)
+        # The prompt names the file; it never embeds the untrusted body.
+        self.assertNotIn('please cover the edge case', prompt)
+        self.assertLess(len(prompt), 4000)
+
+    def test_dry_run_writes_no_issue_brief(self):
+        self.run_tick()
+        self.assertFalse(Path(self.config['workDir']).exists())
+        self.assertEqual(list(self.root.rglob('issue-brief.md')), [])
+
+    def test_issue_brief_truncates_long_material(self):
+        self.authorize()
+        comments = [{'author': 'c%d' % index,
+                     'body': 'y' * (tick.ISSUE_BRIEF_COMMENT_BODY_LIMIT + 10),
+                     'createdAt': 't', 'url': 'u'}
+                    for index in range(tick.ISSUE_BRIEF_COMMENT_LIMIT + 5)]
+        body = 'Acceptance:\n- done\n\n' + 'b' * (tick.ISSUE_BRIEF_BODY_LIMIT + 500)
+        self.fake.details[1] = {
+            'body': body, 'assignees': [], 'timelineItems': [], 'comments': comments}
+        self.run_tick('--execute')
+        brief, _ = self.brief_path()
+        text = brief.read_text()
+        self.assertIn('[truncated: first %d of %d chars]'
+                      % (tick.ISSUE_BRIEF_BODY_LIMIT, len(body)), text)
+        self.assertIn('[truncated: showing last %d of %d comments]'
+                      % (tick.ISSUE_BRIEF_COMMENT_LIMIT, len(comments)), text)
+        self.assertNotIn('### c0 —', text)
+        self.assertIn('### c%d —' % (len(comments) - 1), text)
+        self.assertLess(len(text), 210_000)
 
     def explicit(self):
         row = self.fake.quota['rankedCandidates'][0]

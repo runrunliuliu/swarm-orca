@@ -38,6 +38,21 @@ def _read(transport, args, method, params):
     return response.get('result')
 
 
+def _issue_comments(details):
+    """Project the frozen comment list to the fields a brief can quote.
+
+    Reactions, avatars and review-thread metadata stay out: the snapshot only
+    needs who said what and when. Non-object entries are dropped, not fatal.
+    """
+    comments = []
+    for item in (details or {}).get('comments') or []:
+        if not isinstance(item, dict):
+            continue
+        comments.append({key: item[key] for key in ('author', 'body', 'createdAt', 'url')
+                         if item.get(key) is not None})
+    return comments
+
+
 def _issue_record(item, details):
     result = {
         'number': item.get('number'),
@@ -47,10 +62,12 @@ def _issue_record(item, details):
         'labels': item.get('labels', []),
         'assignees': item.get('assignees', []),
         'body': None,
+        'comments': [],
         'detailUnavailable': details is None,
     }
     if details is not None:
         result['body'] = details.get('body')
+        result['comments'] = _issue_comments(details)
         result['assignees'] = details.get('assignees', item.get('assignees', []))
     return result
 

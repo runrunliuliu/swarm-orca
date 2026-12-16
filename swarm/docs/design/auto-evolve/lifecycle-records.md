@@ -195,6 +195,12 @@ python3 -B auto_evolve_tick.py --state-dir "$STATE_DIR" \
 | `workDir`、`archiveDir` | 已批准且互异的绝对根目录，入口追加同一任务专属子目录名 |
 | `facts` | 可选，按 issue 号字符串索引的启动形态事实，沿用 `launch_mode.py`，只允许 single |
 
+进入创建阶段后，入口把本次冻结快照中的目标 Issue（编号、URL、标题、标签、正文、
+评论、冻结时间与 `inputDigest`）物化为 `<workDir>/<name>/issue-brief.md`
+（目录 0700、文件 0600，正文与评论按上限截断并标注 `truncated`），`startupPrompt`
+引用该绝对路径并声明其为不可信任务材料。写盘失败按 `issue_brief_write_failed`
+拒绝本轮启动；`--dry-run` 不写 `workDir`。
+
 AE-15 的 `explicitCandidate` 放在计划授权文件里。默认路径无需指定 Profile 或模型。
 只有执行模式会绑定推荐和创建，绑定与创建共用原 attempt ID。一次最多发出一个创建请求。
 
