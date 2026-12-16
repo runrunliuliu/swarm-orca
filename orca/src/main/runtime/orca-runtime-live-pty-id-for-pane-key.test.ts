@@ -66,6 +66,25 @@ describe('getLivePtyIdForPaneKey', () => {
     expect(runtime.getLivePtyIdForPaneKey(paneKey)).toBeNull()
   })
 
+  it('accepts a full-scope local-only inventory with connectionId null as answered', async () => {
+    const runtime = makeRuntime(true)
+    const paneKey = makePaneKey('tab-1', LEAF_ID)
+    const internals = runtime as unknown as {
+      refreshPtyWorktreeRecordsWithControllerInventory: (
+        worktrees: unknown[],
+        targetWorktreeId: string | null,
+        deadline: number | undefined,
+        connectionId: string | null
+      ) => Promise<unknown>
+    }
+
+    expect(runtime.getLivePtyIdForPaneKey(paneKey)).toBeUndefined()
+
+    await internals.refreshPtyWorktreeRecordsWithControllerInventory([], null, undefined, null)
+
+    expect(runtime.getLivePtyIdForPaneKey(paneKey)).toBeNull()
+  })
+
   it('returns null without a pty controller — there is no inventory to wait for', () => {
     const runtime = makeRuntime(false)
 

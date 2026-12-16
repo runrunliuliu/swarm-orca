@@ -5,7 +5,9 @@ import { LOCAL_EXECUTION_HOST_ID, type ExecutionHostId } from '../../shared/exec
 
 export class OrcaRuntimeWithRefreshPtyWorktreeRecordsFromController extends OrcaRuntimeWithRecordPtyWorktree {
   /** Records that a full-scope local inventory answered; a worktree-scoped or
-   *  remote refresh cannot vouch for panes it never visited (#312). */
+   *  remote refresh cannot vouch for panes it never visited (#312). Both an
+   *  aggregate (undefined) and a local-only (null) full inventory cover every
+   *  local workspace. */
   protected noteCompletedLocalControllerInventory(
     targetWorktreeId: string | null,
     connectionId: string | null | undefined,
@@ -13,7 +15,7 @@ export class OrcaRuntimeWithRefreshPtyWorktreeRecordsFromController extends Orca
   ): void {
     if (
       targetWorktreeId === null &&
-      connectionId === undefined &&
+      (connectionId === undefined || connectionId === null) &&
       queriedHostIds.has(LOCAL_EXECUTION_HOST_ID)
     ) {
       this.localControllerInventoryCompleted = true

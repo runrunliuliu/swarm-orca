@@ -41,6 +41,9 @@ type TerminalRunRecord = {
    *  never count as a person touching the run. */
   lastDrivingInputAt: number | null
   observedSince: number
+  /** A placeholder planted by controller-inventory adoption, not a real spawn
+   *  commit; a later real commit for the same incarnation still replaces it. */
+  plantedByAdoption: boolean
 }
 
 /** Main's per-process facts about one PTY run, keyed by the incarnation they describe. */
@@ -51,9 +54,11 @@ export class TerminalRunFactsRegister {
    *  incarnation a commit cannot be told from a new process, so it starts clean. */
   recordSpawnCommit(commit: TerminalSpawnCommit, expectedSourceBinding?: unknown): void {
     const incarnationId = commit.incarnationId ?? null
+    const existing = this.runsByPtyId.get(commit.id)
     if (
       incarnationId !== null &&
-      this.runsByPtyId.get(commit.id)?.incarnationId === incarnationId
+      existing?.incarnationId === incarnationId &&
+      !existing.plantedByAdoption
     ) {
       return
     }
@@ -65,7 +70,8 @@ export class TerminalRunFactsRegister {
       inputSequence: 0,
       lastInputAt: null,
       lastDrivingInputAt: null,
-      observedSince: Date.now()
+      observedSince: Date.now(),
+      plantedByAdoption: false
     })
   }
 
@@ -84,7 +90,8 @@ export class TerminalRunFactsRegister {
       inputSequence: 0,
       lastInputAt: null,
       lastDrivingInputAt: null,
-      observedSince: Date.now()
+      observedSince: Date.now(),
+      plantedByAdoption: true
     })
   }
 

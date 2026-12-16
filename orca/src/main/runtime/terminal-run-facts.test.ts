@@ -57,6 +57,16 @@ describe('terminal run facts', () => {
     expect(facts.readInputFence('pty-1', 'inc-1')?.complete).toBe(false)
   })
 
+  it('lets a real spawn commit replace an adoption-planted record for the same incarnation', () => {
+    const facts = new TerminalRunFactsRegister()
+
+    facts.ensureRunFacts('pty-1', 'inc-1')
+    facts.recordSpawnCommit({ id: 'pty-1', incarnationId: 'inc-1' })
+
+    expect(facts.read('pty-1', 'inc-1')).toEqual({ freshSpawn: true, firstUserInputAt: null })
+    expect(facts.readInputFence('pty-1', 'inc-1')?.complete).toBe(true)
+  })
+
   it('never reads a reattached process as fresh', () => {
     const facts = new TerminalRunFactsRegister()
 
