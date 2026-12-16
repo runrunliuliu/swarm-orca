@@ -51,10 +51,16 @@ import { makePaneKey } from '../../../shared/stable-pane-id'
 import { toWebTerminalSurfaceTabId } from '../../../shared/terminal-surface-id'
 import { deriveGeneratedTabTitle } from '../../../shared/agent-tab-title'
 import { getDefaultSettings } from '../../../shared/constants'
+import { STALE_WORKING_TITLE_TIMEOUT_MS } from '../../../shared/terminal-output-side-effects'
 import type { AppState } from '../store/types'
+import { useAppStore } from '../store'
+import { resolveTerminalTabActivityStatus } from '../components/tab-bar/terminal-tab-activity-status'
+import { applyWebSessionTabsStorePatch } from './web-session-tabs-sync/store-patch'
+import { decideWebSessionTabsSnapshot } from './web-session-tabs-sync/tracking-decisions'
 import { createTestStore, makeWorktree, seedStore } from '../store/slices/store-test-helpers'
 import {
   markRendererOwnedAgentStatusWrite,
+  markRendererOwnedWorkingTitle,
   registerRendererOwnedAgentStatusPane,
   resetRendererOwnedAgentStatusPanesForTests
 } from '../components/terminal-pane/renderer-owned-agent-status-registry'
@@ -98,6 +104,7 @@ function makeHostSnapshot(args: {
   snapshotVersion: number
   hostNow: number
   includeAgentStatus: boolean
+  title?: string
   agentStatusOverrides?: Partial<AgentStatusEntry>
 }): RuntimeMobileSessionTabsResult {
   return {
@@ -113,7 +120,7 @@ function makeHostSnapshot(args: {
         id: HOST_SURFACE_ID,
         // Host has no generated title for this pane, so its resolved surface
         // title is the plain default (frame B in the screenshots).
-        title: 'Terminal',
+        title: args.title ?? 'Terminal',
         parentTabId: HOST_TAB_ID,
         leafId: LEAF_ID,
         isActive: true,
@@ -155,6 +162,17 @@ function applyHostSnapshot(
   store.setState(patch as Partial<AppState>)
 }
 
+function applyLiveHostSnapshot(store: TestStore, snapshot: RuntimeMobileSessionTabsResult): void {
+  vi.mocked(useAppStore.setState).mockImplementation(store.setState)
+  vi.mocked(useAppStore.getState).mockImplementation(store.getState)
+  const decision = decideWebSessionTabsSnapshot(snapshot, ENV)
+  applyWebSessionTabsStorePatch(
+    (state) => applyWebSessionTabsSnapshot(state, snapshot, ENV),
+    { frames: [{ environmentId: ENV, worktreeId: WT, decision }] },
+    snapshot
+  )
+}
+
 /**
  * Byte-identical replay of what the client renderer does for a remote pane on
  * a Claude status OSC (pty-connection.ts handleRendererOwnedAgentStatus with
@@ -162,7 +180,12 @@ function applyHostSnapshot(
  * undefined, so updatedAt is the CLIENT's Date.now().
  */
 /** Returns the pane's release, as pty-connection holds it for dispose(). */
-function replayClientOscWorking(store: TestStore, clientNow: number): () => void {
+function replayClientOscWorking(
+  store: TestStore,
+  clientNow: number,
+  agentType: AgentStatusEntry['agentType'] = 'claude',
+  prompt: string = CLIENT_PROMPT
+): () => void {
   vi.setSystemTime(clientNow)
   // Exactly what pty-connection does for a remote pane: claim the pane once at
   // transport creation, then prove the claim on every byte-derived status.
@@ -172,8 +195,8 @@ function replayClientOscWorking(store: TestStore, clientNow: number): () => void
     .getState()
     .setAgentStatus(
       MIRROR_PANE_KEY,
-      { state: 'working', prompt: CLIENT_PROMPT, agentType: 'claude' },
-      'claude',
+      { state: 'working', prompt, agentType },
+      agentType,
       undefined,
       { tabId: MIRROR_TAB_ID, worktreeId: WT }
     )
@@ -276,6 +299,8 @@ describe('remote-paired pane: host snapshot mirror vs client byte-derived status
   })
 
   afterEach(() => {
+    vi.mocked(useAppStore.setState).mockReset()
+    vi.mocked(useAppStore.getState).mockReset()
     vi.useRealTimers()
     resetRendererOwnedAgentStatusPanesForTests()
   })
@@ -417,6 +442,147 @@ describe('remote-paired pane: host snapshot mirror vs client byte-derived status
   // The fence must be narrow: it only holds while THIS renderer is proving it
   // owns the pane's bytes, and it never hides host-only state classes.
   describe('authority handback', () => {
+    it.each([-3_600_000, 3_600_000])(
+      'settles host completion after OSC quiet with %i ms host clock skew',
+      async (skew) => {
+        const store = seedPairedClientStore()
+        replayClientOscWorking(store, T0, 'pi')
+        applyLiveHostSnapshot(
+          store,
+          makeHostSnapshot({
+            snapshotVersion: 1,
+            hostNow: T0 + skew,
+            includeAgentStatus: true,
+            title: 'π - session - workspace',
+            agentStatusOverrides: { agentType: 'pi' }
+          })
+        )
+
+        const halfWindow = STALE_WORKING_TITLE_TIMEOUT_MS / 2
+        await vi.advanceTimersByTimeAsync(halfWindow)
+        markRendererOwnedWorkingTitle(MIRROR_PANE_KEY)
+        await vi.advanceTimersByTimeAsync(halfWindow + 1)
+        expect(store.getState().agentStatusByPaneKey[MIRROR_PANE_KEY]?.state).toBe('working')
+        await vi.advanceTimersByTimeAsync(halfWindow)
+        expect(store.getState().agentStatusByPaneKey[MIRROR_PANE_KEY]?.state).toBe('done')
+      }
+    )
+
+    it('renews the quiet window on a same-turn client OSC repaint, then settles', async () => {
+      const store = seedPairedClientStore()
+      replayClientOscWorking(store, T0, 'pi')
+      applyLiveHostSnapshot(
+        store,
+        makeHostSnapshot({
+          snapshotVersion: 1,
+          hostNow: T0,
+          includeAgentStatus: true,
+          agentStatusOverrides: { agentType: 'pi' }
+        })
+      )
+      const halfWindow = STALE_WORKING_TITLE_TIMEOUT_MS / 2
+      await vi.advanceTimersByTimeAsync(halfWindow)
+      replayClientOscWorking(store, T0 + halfWindow, 'pi')
+      await vi.advanceTimersByTimeAsync(halfWindow)
+      expect(store.getState().agentStatusByPaneKey[MIRROR_PANE_KEY]?.state).toBe('working')
+      await vi.advanceTimersByTimeAsync(halfWindow + 1)
+      expect(store.getState().agentStatusByPaneKey[MIRROR_PANE_KEY]?.state).toBe('done')
+    })
+
+    it('abandons a deferred completion when a newer client prompt arrives', async () => {
+      const store = seedPairedClientStore()
+      replayClientOscWorking(store, T0, 'pi')
+      applyLiveHostSnapshot(
+        store,
+        makeHostSnapshot({
+          snapshotVersion: 1,
+          hostNow: T0,
+          includeAgentStatus: true,
+          agentStatusOverrides: { agentType: 'pi' }
+        })
+      )
+      await vi.advanceTimersByTimeAsync(STALE_WORKING_TITLE_TIMEOUT_MS / 2)
+      replayClientOscWorking(store, T0 + STALE_WORKING_TITLE_TIMEOUT_MS / 2, 'pi', 'next turn')
+      await vi.advanceTimersByTimeAsync(STALE_WORKING_TITLE_TIMEOUT_MS + 1)
+      const entry = store.getState().agentStatusByPaneKey[MIRROR_PANE_KEY]
+      expect(entry?.state).toBe('working')
+      expect(entry?.mirroredEvidenceReceivedAt).toBeUndefined()
+    })
+
+    it('discards deferred completion when a newer host frame reports work', async () => {
+      const store = seedPairedClientStore()
+      replayClientOscWorking(store, T0)
+      applyLiveHostSnapshot(
+        store,
+        makeHostSnapshot({ snapshotVersion: 1, hostNow: T0, includeAgentStatus: true })
+      )
+      applyLiveHostSnapshot(
+        store,
+        makeHostSnapshot({
+          snapshotVersion: 2,
+          hostNow: T0 + 1,
+          includeAgentStatus: true,
+          agentStatusOverrides: { state: 'working' }
+        })
+      )
+      await vi.advanceTimersByTimeAsync(STALE_WORKING_TITLE_TIMEOUT_MS + 1)
+      expect(store.getState().agentStatusByPaneKey[MIRROR_PANE_KEY]?.state).toBe('working')
+    })
+
+    it('uses the host pane title for the dot while a background pane keeps an old spinner', () => {
+      const store = seedPairedClientStore()
+      const idle = 'π - session - workspace'
+      const spinner = `⠋ ${idle}`
+      const activity = () => {
+        const state = store.getState()
+        const tab = state.tabsByWorktree[WT]!.find(({ id }) => id === MIRROR_TAB_ID)!
+        return resolveTerminalTabActivityStatus({
+          tab,
+          agentStatusByPaneKey: state.agentStatusByPaneKey,
+          agentStatusEpoch: state.agentStatusEpoch,
+          ptyIdsByTabId: state.ptyIdsByTabId,
+          terminalLayout: state.terminalLayoutsByTabId[MIRROR_TAB_ID],
+          runtimePaneTitlesByTabId: { [MIRROR_TAB_ID]: { 1: 'Terminal', 71: spinner } }
+        })
+      }
+      applyHostSnapshot(
+        store,
+        makeHostSnapshot({
+          snapshotVersion: 1,
+          hostNow: T0,
+          includeAgentStatus: false,
+          title: spinner
+        }),
+        T0
+      )
+      expect(activity()).toBe('working')
+
+      applyHostSnapshot(
+        store,
+        makeHostSnapshot({
+          snapshotVersion: 2,
+          hostNow: T0,
+          includeAgentStatus: false,
+          title: idle
+        }),
+        T0
+      )
+      expect(activity()).not.toBe('working')
+
+      applyHostSnapshot(
+        store,
+        makeHostSnapshot({
+          snapshotVersion: 3,
+          hostNow: T0,
+          includeAgentStatus: true,
+          title: idle,
+          agentStatusOverrides: { agentType: 'pi' }
+        }),
+        T0
+      )
+      expect(activity()).toBe('done')
+    })
+
     it('does not fence a pane that claimed authority but never wrote byte-derived status', () => {
       const store = seedPairedClientStore()
       registerRendererOwnedAgentStatusPane(MIRROR_PANE_KEY, ENV)
@@ -490,7 +656,7 @@ describe('remote-paired pane: host snapshot mirror vs client byte-derived status
       ).toBe(false)
     })
 
-    it('lets a host permission block pierce the fence (hook-HTTP-only on the host)', () => {
+    it.each(['blocked', 'working'] as const)('lets a host %s prompt pierce the fence', (state) => {
       const store = seedPairedClientStore()
       replayClientOscWorking(store, T0 + 500)
 
@@ -499,20 +665,20 @@ describe('remote-paired pane: host snapshot mirror vs client byte-derived status
         store,
         makeHostSnapshot({
           snapshotVersion: 2,
-          hostNow: blockedAt,
+          hostNow: blockedAt - 3_600_000,
           includeAgentStatus: true,
           agentStatusOverrides: {
-            state: 'blocked',
-            prompt: 'Allow Bash(rm -rf)?',
-            interactivePrompt: 'Allow Bash(rm -rf)?'
+            state,
+            prompt: 'Allow command?',
+            interactivePrompt: 'Allow command?'
           }
         }),
         blockedAt
       )
 
       const entry = store.getState().agentStatusByPaneKey[MIRROR_PANE_KEY]
-      expect(entry?.state).toBe('blocked')
-      expect(entry?.interactivePrompt).toBe('Allow Bash(rm -rf)?')
+      expect(entry?.state).toBe(state)
+      expect(entry?.interactivePrompt).toBe('Allow command?')
     })
 
     it('adopts host monitoring metadata without replacing client-owned byte status', () => {

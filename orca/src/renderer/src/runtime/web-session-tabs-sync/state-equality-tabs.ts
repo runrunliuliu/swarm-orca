@@ -6,6 +6,7 @@ import type {
 import type { RuntimeBrowserPlacement } from '../../../../shared/runtime-browser-placement'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
 import { sameRuntimeBrowserPlacement } from '../../../../shared/runtime-browser-placement'
+import { isDecorativeAgentTitleFrameChange } from '../../../../shared/agent-decorative-title-signature'
 import { sameStringArray } from './state-equality-core'
 
 export function terminalTabEqual(a: TerminalTab, b: TerminalTab): boolean {
@@ -28,8 +29,28 @@ export function terminalTabEqual(a: TerminalTab, b: TerminalTab): boolean {
     a.generation === b.generation &&
     a.shellOverride === b.shellOverride &&
     a.launchAgent === b.launchAgent &&
+    sameMirroredPaneTitles(a, b) &&
     sameMirroredAgentPanesWithoutStatus(a, b) &&
     a.pendingActivationSpawn === b.pendingActivationSpawn
+  )
+}
+
+function sameMirroredPaneTitles(a: TerminalTab, b: TerminalTab): boolean {
+  const left = a.mirroredPaneTitlesByLeafId
+  const right = b.mirroredPaneTitlesByLeafId
+  if (left === undefined || right === undefined) {
+    return left === right
+  }
+  const leaves = Object.entries(left)
+  return (
+    leaves.length === Object.keys(right).length &&
+    leaves.every(([leaf, before]) => {
+      const after = right[leaf]
+      return (
+        after !== undefined &&
+        (before === after || isDecorativeAgentTitleFrameChange(before, after))
+      )
+    })
   )
 }
 

@@ -99,6 +99,8 @@ export type TerminalTab = {
    *  hook status overrides this once the agent does anything. Plain terminals
    *  and manually-started agents omit it. */
   launchAgent?: TuiAgent
+  /** Ready host surfaces' titles, keyed by stable leaf for mirrored tab activity. */
+  mirroredPaneTitlesByLeafId?: Readonly<Record<string, string>>
   /** Transient host-snapshot navigation hints, never agent status or persisted evidence. */
   mirroredAgentPanesWithoutStatus?: {
     leafId: string

@@ -71,6 +71,10 @@ export function hostAgentStatusPiercesClientAuthority(entry: AgentStatusEntry): 
   return entry.state === 'blocked' || entry.interactivePrompt != null
 }
 
+export function hostAgentStatusEndsClientTurn(entry: AgentStatusEntry): boolean {
+  return entry.state === 'done' && !entry.restoredUnconfirmed && !entry.sessionBoundary
+}
+
 /** True while this renderer's own byte-derived status owns the pane: it claimed
  *  the pane at transport creation and wrote status from bytes. The claim is
  *  released on pane teardown, which is how the host takes the pane back. */
@@ -78,7 +82,11 @@ export function isClientOwnedAgentStatus(
   paneKey: string,
   existing: AgentStatusEntry | undefined
 ): existing is AgentStatusEntry {
-  return existing !== undefined && isClientAuthoritativeAgentStatusPane(paneKey)
+  return (
+    existing !== undefined &&
+    existing.mirroredEvidenceReceivedAt === undefined &&
+    isClientAuthoritativeAgentStatusPane(paneKey)
+  )
 }
 
 /** Owned AND still fresh — the arbitration rule for a pane the host also has an

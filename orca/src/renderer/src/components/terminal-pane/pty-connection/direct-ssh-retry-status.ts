@@ -170,12 +170,17 @@ export function installDirectSshRetryStatus(session: ConnectPanePtySession): voi
     // Why: proves the claim — only a pane that really produced byte-derived
     // status may fence the host mirror out of its store key.
     markRendererOwnedAgentStatusWrite(session.cacheKey)
+    // A mirrored row's wall clock belongs to the host. A fresh local OSC can start the next turn.
+    const timing =
+      currentState.agentStatusByPaneKey[session.cacheKey]?.mirroredEvidenceReceivedAt !== undefined
+        ? { allowOlderTimestamp: true }
+        : undefined
     if (session.launchToken) {
       currentState.setAgentStatus(
         session.cacheKey,
         observedStatusPayload,
         statusTitle,
-        undefined,
+        timing,
         routing,
         {
           launchToken: session.launchToken
@@ -186,7 +191,7 @@ export function installDirectSshRetryStatus(session: ConnectPanePtySession): voi
         session.cacheKey,
         observedStatusPayload,
         statusTitle,
-        undefined,
+        timing,
         routing
       )
     }

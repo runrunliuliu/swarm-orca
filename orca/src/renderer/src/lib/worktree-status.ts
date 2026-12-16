@@ -58,7 +58,7 @@ const STATUS_LABELS: Record<WorktreeStatus, string> = {
 }
 
 export function getWorktreeStatus(
-  tabs: readonly Pick<TerminalTab, 'id' | 'title' | 'launchAgent'>[],
+  tabs: readonly Pick<TerminalTab, 'id' | 'title' | 'launchAgent' | 'mirroredPaneTitlesByLeafId'>[],
   browserTabs: readonly { id: string }[],
   ptyIdsByTabId: Record<string, string[]>,
   runtimePaneTitlesByTabId: Record<string, Record<number, string>> = {},
@@ -200,12 +200,21 @@ function paneIdentifiesAgent(args: {
 }
 
 function tabHasStatus(
-  tab: Pick<TerminalTab, 'id' | 'title' | 'launchAgent'>,
+  tab: Pick<TerminalTab, 'id' | 'title' | 'launchAgent' | 'mirroredPaneTitlesByLeafId'>,
   runtimePaneTitlesByTabId: Record<string, Record<number, string>>,
   status: 'permission' | 'working',
   options: WorktreeStatusHeuristicOptions
 ): boolean {
   const freshPaneIds = options.agentStatusPaneIdsByTabId?.[tab.id]
+  if (status === 'working' && tab.mirroredPaneTitlesByLeafId !== undefined) {
+    // A parked mirror can keep its last local OSC frame after the host has published idle.
+    return Object.entries(tab.mirroredPaneTitlesByLeafId).some(
+      ([leafId, title]) =>
+        !freshPaneIds?.has(leafId) &&
+        classifyTitleActivity(title) === 'working' &&
+        titleStatusIsAgentAttributable(title, tab.launchAgent)
+    )
+  }
   const permissionPaneIds = suppressingPaneIds(tab.id, status, options)
   const paneTitles = runtimePaneTitlesByTabId[tab.id]
   if (paneTitles && Object.keys(paneTitles).length > 0) {
@@ -299,7 +308,7 @@ export function getWorktreeStatusLabel(status: WorktreeStatus): string {
  * `hasRetainedDone`/`hasRetainedFailed` are retained-agent snapshots scoped to this worktreeId.
  */
 export function resolveWorktreeStatus(args: {
-  tabs: readonly Pick<TerminalTab, 'id' | 'title' | 'launchAgent'>[]
+  tabs: readonly Pick<TerminalTab, 'id' | 'title' | 'launchAgent' | 'mirroredPaneTitlesByLeafId'>[]
   browserTabs: readonly { id: string }[]
   ptyIdsByTabId: Record<string, string[]>
   runtimePaneTitlesByTabId?: Record<string, Record<number, string>>
