@@ -104,7 +104,6 @@ describe('advisory pool rescue', () => {
   })
 
   it.each([
-    [300, 30, 70],
     [1440, 240, 75],
     [10080, 1440, 80]
   ])('enforces both inclusive thresholds for %i minutes', (windowMinutes, minutes, used) => {
@@ -127,7 +126,7 @@ describe('advisory pool rescue', () => {
     expect(level(NOW, used)).toBe('P2')
   })
 
-  it('rescues a 7d pool with 17h left and 37% remaining ahead of a full pool in advisory mode', () => {
+  it('rescues a 7d pool ahead of a 5h+7d pool whose short window is expiring', () => {
     const pools = [makePool({ poolId: 'expiring_7d' }), makePool({ poolId: 'full_pool' })]
     const candidates = [
       makeCandidate({
@@ -165,6 +164,12 @@ describe('advisory pool rescue', () => {
             poolId: 'full_pool',
             primaryWindow: {
               observedAt: NOW,
+              windowMinutes: 300,
+              usedPercent: 10,
+              resetsAt: NOW + 20 * 60_000
+            },
+            secondaryWindow: {
+              observedAt: NOW,
               windowMinutes: 10080,
               usedPercent: 7,
               resetsAt: NOW + 6 * 24 * 3_600_000
@@ -182,6 +187,7 @@ describe('advisory pool rescue', () => {
       effectiveRemainingPercent: 37
     })
     expect(second.breakdown?.quantizedScore).toBeGreaterThan(first.breakdown?.quantizedScore ?? 0)
+    expect(second.priority?.level).toBe('P1')
     // P0 suppresses urgencyWindow in summary so UI/CLI priority banners do not duplicate the reset countdown.
     expect(first.summary).not.toContain('7d resets in')
 

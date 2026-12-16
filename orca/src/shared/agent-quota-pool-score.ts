@@ -33,8 +33,8 @@ function windowQuotaRemaining(window: PoolWindowObservation): number {
   return clamp(1 - window.usedPercent / 100, 0, 1)
 }
 
+// P0 rescues long-cycle quota only; short windows stay in ordinary scoring.
 const RESCUE_LIMITS = new Map([
-  [300, { minutes: 30, minimum: 30 }],
   [1440, { minutes: 240, minimum: 25 }],
   [10080, { minutes: 1440, minimum: 20 }]
 ])
