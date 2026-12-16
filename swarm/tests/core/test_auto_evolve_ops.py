@@ -28,7 +28,7 @@ class OpsCase(LifecycleCase):
         routing = data['quotaDecision']
         routing['decidedAt'] = NOW
         pool = routing['poolSnapshots']['pool']
-        pool.update(observedAt=NOW, observationIsAttributed=True,
+        pool.update(observedAt=NOW,
                     primaryWindow=window(20, 300, NOW + HOUR, NOW),
                     secondaryWindow=window(60, 10080, NOW + 24 * HOUR, NOW))
         self.identity = data['authorization']['providerIdentity']

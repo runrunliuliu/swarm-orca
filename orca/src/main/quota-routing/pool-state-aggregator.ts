@@ -254,6 +254,11 @@ export class PoolStateAggregator {
           observedAt = bound.observedAt
           primaryWindow = bound.primary
           secondaryWindow = bound.secondary
+          // A live provider sample is first-party attributed by construction;
+          // make that explicit instead of relying on an absent field.
+          if (bound.source === 'live_quota') {
+            observationIsAttributed = true
+          }
           isStale =
             bound.source === 'live_quota' &&
             !isProviderSampleFresh(providerLimits, now, this.staleThresholdMs)

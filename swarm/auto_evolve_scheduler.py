@@ -353,8 +353,14 @@ def _window_reasons(pool, scope, at, max_age):
     elif admission.get('status') != 'admitted':
         reasons.append({'code': 'admission_unverified'})
     in_flight = pool.get('activeInFlight')
+    attributed = pool.get('observationIsAttributed', True)
+    # Older hosts omit observationIsAttributed on first-party live_quota pools;
+    # only an absent key is inferred as True, while any explicit non-bool value
+    # is refused. Non-live sources are never accepted as attributed against
+    # in-flight activity; admission failures are already reported above.
     if (not _number(in_flight) or in_flight != 0
-            or pool.get('observationIsAttributed') is not True):
+            or pool.get('source') != 'live_quota'
+            or attributed is not True):
         reasons.append({'code': 'in_flight_unattributed', 'activeInFlight': in_flight})
     windows = _pool_windows(pool)
     by_minutes = {row.get('windowMinutes'): row for row in windows

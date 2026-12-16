@@ -14,7 +14,7 @@ def queue(*numbers, at=NOW):
     routing = data['quotaDecision']
     routing['decidedAt'] = at
     pool = routing['poolSnapshots']['pool']
-    pool.update(observedAt=at, observationIsAttributed=True,
+    pool.update(observedAt=at,
                 primaryWindow=window(20, 300, at + 3_600_000, at),
                 secondaryWindow=window(60, 10080, at + 86_400_000, at))
     return data
@@ -49,6 +49,75 @@ class SchedulerTests(LifecycleCase):
             with self.subTest(invalid=invalid), self.assertRaises(scheduler.SchedulerError):
                 scheduler.open_store(self.root / 'invalid', clock=lambda: NOW).authorize(
                     **{**self.grant, **invalid})
+
+    def _tick_fresh_case(self, name, mutate=None):
+        root = self.root / name
+        data = queue(1, 2)
+        pool = data['quotaDecision']['poolSnapshots']['pool']
+        if mutate is not None:
+            mutate(pool)
+        store = scheduler.open_store(root, clock=lambda: self.at)
+        store.authorize(**self.grant)
+        calls = []
+
+        def launch(request):
+            calls.append(request)
+            return {'status': 'started',
+                    'identity': {'status': 'verified', 'poolId': 'pool'},
+                    'delivery': {'verdict': 'development_started'}}
+
+        result = store.tick(lambda: data, runtime_id='runtime-test', launch=launch)
+        return result, calls, store
+
+    def _active_stop_keys(self, store):
+        return {(stop['scope'], stop['target'], stop['code']) for stop in store.active_stops()}
+
+    def test_attribution_gate_accepts_missing_key_and_explicit_true(self):
+        missing = object()
+        for name, value in (('missing', missing), ('explicit-true', True)):
+            with self.subTest(attribution=name):
+                def mutate(pool, value=value):
+                    pool.pop('observationIsAttributed', None)
+                    if value is not missing:
+                        pool['observationIsAttributed'] = value
+
+                result, calls, store = self._tick_fresh_case(name, mutate)
+                self.assertEqual(result['action'], 'launched')
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(self._active_stop_keys(store), set())
+
+    def test_attribution_gate_rejects_explicit_invalid_and_untrusted_snapshots(self):
+        cases = (
+            ('null', lambda pool: pool.update(observationIsAttributed=None)),
+            ('zero', lambda pool: pool.update(observationIsAttributed=0)),
+            ('one', lambda pool: pool.update(observationIsAttributed=1)),
+            ('string-false', lambda pool: pool.update(observationIsAttributed='false')),
+            ('explicit-false', lambda pool: pool.update(observationIsAttributed=False)),
+            ('active-in-flight', lambda pool: pool.update(activeInFlight=1)),
+            ('non-live-source', lambda pool: pool.update(source='local_budget')),
+        )
+        for name, mutate in cases:
+            with self.subTest(case=name):
+                result, calls, store = self._tick_fresh_case(name, mutate)
+                self.assertEqual((result['action'], result['reason']),
+                                 ('paused', 'in_flight_unattributed'))
+                self.assertEqual(calls, [])
+                self.assertIn(('pool', 'pool', 'in_flight_unattributed'),
+                              self._active_stop_keys(store))
+
+    def test_held_or_missing_admission_blocks_in_plan_with_pool_stop(self):
+        cases = (
+            ('held', lambda pool: pool.update(
+                admission={'status': 'held', 'reason': 'manual_activity'}), 'pool_held'),
+            ('missing-admission', lambda pool: pool.pop('admission', None),
+             'admission_unverified'),
+        )
+        for name, mutate, code in cases:
+            with self.subTest(case=name):
+                result, calls, store = self._tick_fresh_case(name, mutate)
+                self.assertEqual(result['action'], 'no_launch')
+                self.assertEqual(calls, [])
+                self.assertIn(('pool', 'pool', code), self._active_stop_keys(store))
 
     def test_restart_and_negative_recheck_cannot_clear_pause(self):
         self.store().pause(scope='global', code='user_pause', reason='operator request')
