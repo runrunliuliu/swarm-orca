@@ -217,6 +217,18 @@ python3 -B auto_evolve_cli.py report --state-dir "$STATE_DIR" --snapshot "$SNAPS
 AE-15 丢失原始启动回执时，后续身份读数不能替代回执。对账无法配对两库时保留占用，
 按 `reconciliation` 和 `status` 人工核查。Center 的 `stateDirs` 指向同一目录即可。
 
+完成态自动结算（issue #320）：`--execute` 的对账在尝试回合结束（agent `idle`/`done`
+或无 agent 进程）且身份已证实时，读取启动时写入 scheduler request 的
+`settle.{archiveDir,baseBranch}`，由 tick 自行计算 change 证据（worktree `HEAD`、
+相对基线变更文件）并按第 6 节门禁记录 verification、推进
+`Running → Validating → ReadyForReview`，释放执行槽位与预留、保留 claim。
+归档契约是 `<archiveDir>/<name>/verification.json`（记录数组或单条/`verifications`
+对象），字段同第 6 节 verification，`headSha` 必须等于当前 `HEAD`，日志文件留在
+归档目录内并按 SHA256 只读回读。缺失、哈希不符、`exitCode != 0`、head 过期或归档
+损坏按原因记 `Failed` 并同样释放占用（`allowAutoRetry` 为 false）；观测失败（git、
+工作区、settle 上下文缺失）保持 `Running`。`--dry-run` 只在 `reconciliation[].completion`
+输出同一预演结论，不写任何一侧。
+
 ## 9. 人工操作桥接与晨报（AE-10）
 
 `auto_evolve_ops.py` 是账本（第 1 节文件账本 + 证据）与调度器（第 8 节 SQLite）之间的
