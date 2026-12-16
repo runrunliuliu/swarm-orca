@@ -38,6 +38,8 @@ Traditional AI coding tools wait for a human prompt every time. **Auto Evolve** 
 
 Not every task needs a crowd of agents chatting. `swarm-orca` provides four collaboration modes—from single-agent execution to structured swarms—so coordination overhead matches task complexity:
 
+![Agent Swarm Collaboration Modes & Architecture](docs/assets/agent-swarm-modes-en.png)
+
 | Mode | Best For | How It Works |
 | :--- | :--- | :--- |
 | **Single Agent** *(Default)* | Clear, scoped fixes and straightforward edits | Runs directly in an isolated worktree with zero multi-agent overhead. |
@@ -148,6 +150,8 @@ tests/run_offline.sh                # Full deterministic regression suite
 ### 2. Agent Swarm：按任务匹配的多种协作模式
 
 并不是所有任务都需要“拉一群 Agent 群聊”。`swarm-orca` 提供从轻量到重型的四种协作模式，按任务结构按需选用：
+
+![Agent Swarm 协作模式与编排架构](docs/assets/agent-swarm-modes-zh.png)
 
 | 协作模式 | 适用场景 | 运作方式 |
 | :--- | :--- | :--- |
