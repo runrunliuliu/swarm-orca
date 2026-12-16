@@ -224,6 +224,8 @@ export class OrcaRuntimeWithResolveKnownWorkspaceFileTarget extends OrcaRuntimeW
     incarnationId?: string,
     options: { exactRestoredSurface?: boolean } = {}
   ): void {
+    // Adopted PTYs have no spawn commit; plant facts so driving input stays observable (#312).
+    this.terminalRunFacts.ensureRunFacts(ptyId, incarnationId ?? null)
     const trimmed = handle?.trim()
     if (!trimmed || !trimmed.startsWith('term_')) {
       return

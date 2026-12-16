@@ -19,8 +19,7 @@ export function installOrcadQuotaRouting(
     createHostQuotaRoutingService({
       userDataDir,
       hooks: agentHookServer,
-      getRuntime,
-      getPaneLiveness
+      getRuntime
     })
   )
 }

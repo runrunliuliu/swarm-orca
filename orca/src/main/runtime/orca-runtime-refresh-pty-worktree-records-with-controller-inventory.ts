@@ -305,6 +305,9 @@ export class OrcaRuntimeWithRefreshPtyWorktreeRecordsWithControllerInventory ext
       connectionId
     })
     this.pruneDisconnectedPtyRecords()
+    // Why: evidence joins treat "no connected PTY" as proof of death only after
+    // a full-scope local inventory has registered every live PTY once (#312).
+    this.noteCompletedLocalControllerInventory(targetWorktreeId, connectionId, queriedHostIds)
     return {
       livePtyIds: targetWorktreeId ? selectedLivePtyIds : allLivePtyIds,
       allLivePtyIds,

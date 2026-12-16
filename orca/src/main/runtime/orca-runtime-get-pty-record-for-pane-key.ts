@@ -71,6 +71,27 @@ export class OrcaRuntimeWithGetPtyRecordForPaneKey extends OrcaRuntimeWithPruneM
     return { launchToken: pty.launchToken ?? null, worktreeId: pty.worktreeId }
   }
 
+  /**
+   * The connected PTY's id for a pane, or null when the runtime positively
+   * knows none is connected, or undefined when it cannot answer yet — the
+   * cross-restart liveness anchor for evidence joins that cannot trust a
+   * persisted terminalHandle (hydration strips it; daemon takeover re-mints
+   * it). Read-only like `getLivePaneAgentIdentity`: no handle minting, no
+   * mailbox repoints.
+   */
+  getLivePtyIdForPaneKey(paneKey: string): string | null | undefined {
+    const pty = this.getPtyRecordForPaneKey(paneKey)
+    if (pty?.connected) {
+      return pty.ptyId
+    }
+    // Before the first completed local inventory an empty registry cannot prove
+    // a daemon-kept PTY died — "cannot answer", not "none".
+    if (this.ptyController?.listProcesses && !this.localControllerInventoryCompleted) {
+      return undefined
+    }
+    return null
+  }
+
   protected getPaneKeyForTerminalHandle(handle: string): string | null {
     const livePty = this.getLivePtyForHandle(handle)
     if (livePty?.pty.paneKey) {

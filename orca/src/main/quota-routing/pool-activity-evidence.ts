@@ -1,5 +1,4 @@
 import type { AgentStatusIpcPayload } from '../../shared/agent-status-ipc-payload'
-import type { AgentHookPaneLivenessProbe } from '../../shared/agent-hook-pane-identity'
 import type { AgentCandidateConfig } from '../../shared/agent-quota-routing-types'
 import type { PoolActivityObservation } from './pool-admission'
 import {
@@ -22,16 +21,15 @@ export type PoolActivityEvidenceDeps = {
    *  auto rows keep contributing input evidence while never counting as a
    *  non-auto agent. */
   isAutoEvolveRow?: (row: AgentStatusIpcPayload) => boolean
-  /** Latest `driving`-kind input for the row's terminal: a timestamp, null
-   *  when observable-and-quiet, or undefined when THIS row's input cannot be
-   *  observed (missing handle, remote PTY, no local facts). */
-  getLastDrivingInputAt?: (row: AgentStatusIpcPayload) => number | null | undefined
-  /** Pane liveness by paneKey (the same probe the hook ingest uses). Only
-   *  `presence: 'absent'` proves a pane cannot take manual input; every other
-   *  answer — and a missing probe — stays on the conservative input check. */
-  getPaneLiveness?: AgentHookPaneLivenessProbe
-  /** A handle can outlive PTY teardown, or still name a terminal under a different pane key. */
-  hasTerminalHandleBinding?: (handle: string) => boolean | undefined
+  /** The connected PTY holding the row's pane, or null when the runtime
+   *  positively knows none does, or undefined when it cannot answer yet.
+   *  paneKey — not the volatile terminalHandle, which persistence strips and
+   *  daemon takeover re-mints — is the cross-restart anchor. */
+  getLivePtyIdForPaneKey?: (paneKey: string) => string | null | undefined
+  /** Latest `driving`-kind input for a live PTY: a timestamp, null when
+   *  observable-and-quiet, or undefined when THIS pty's input cannot be
+   *  observed (no local facts, remote PTY). */
+  getLastDrivingInputAt?: (ptyId: string) => number | null | undefined
 }
 
 function toTerminal(row: AgentStatusIpcPayload): ActiveAgentTerminal {
@@ -86,6 +84,19 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
     if (!row.agentType) {
       continue
     }
+    // Local pane rows answer liveness before attribution: a pane with no
+    // connected PTY is history — dead pane, archived worktree, closed record —
+    // so it must neither mark its agent's pools unattributed nor create an
+    // empty evidence entry. Remote (SSH) and structured-session rows have no
+    // local pane PTY to anchor and stay on the conservative path below.
+    const localPaneRow = row.connectionId === null && row.structuredHost === undefined
+    let livePtyId: string | null | undefined
+    if (localPaneRow) {
+      livePtyId = deps.getLivePtyIdForPaneKey?.(row.paneKey)
+      if (livePtyId === null) {
+        continue
+      }
+    }
     const terminal = toTerminal(row)
     const ambiguous = !terminal.profile && (poolsByAgent.get(row.agentType)?.size ?? 0) > 1
     const poolId =
@@ -105,17 +116,11 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
     if (!auto && ACTIVE_STATES.has(row.state)) {
       entry.nonAutoAgentActive = true
     }
-    // A missing input record alone never proves teardown.
-    if (
-      row.state === 'done' &&
-      row.connectionId === null &&
-      !row.structuredHost &&
-      deps.getPaneLiveness?.(row.paneKey).presence === 'absent' &&
-      (!row.terminalHandle || deps.hasTerminalHandleBinding?.(row.terminalHandle) === false)
-    ) {
+    if (typeof livePtyId !== 'string') {
+      entry.allObservable = false
       continue
     }
-    const lastInput = deps.getLastDrivingInputAt?.(row)
+    const lastInput = deps.getLastDrivingInputAt?.(livePtyId)
     if (lastInput === undefined) {
       entry.allObservable = false
     } else if (lastInput !== null) {

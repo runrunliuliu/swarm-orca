@@ -1,4 +1,3 @@
-import type { AgentHookPaneLivenessProbe } from '../../shared/agent-hook-pane-identity'
 import type { AgentHookServer } from '../agent-hooks/server'
 import { collectActiveAgentTerminals, DevinAgentModelResolver } from './agent-model-resolver'
 import { collectPoolActivityEvidence } from './pool-activity-evidence'
@@ -7,25 +6,25 @@ import { AgentQuotaRoutingService, type AgentQuotaRoutingServiceDeps } from './s
 
 type QuotaRuntime = {
   getPtyLiveAgent: PtyLiveAgentReader
-  findPtyIdForTerminalHandle(handle: string): string | null
-  hasTerminalHandleBinding(handle: string): boolean
+  getLivePtyIdForPaneKey(paneKey: string): string | null | undefined
   terminalRunFacts: { readLastDrivingInputAt(ptyId: string): number | null | undefined }
 }
 
 type HostQuotaRoutingServiceOptions = Omit<
   AgentQuotaRoutingServiceDeps,
-  'agentModelResolver' | 'getActiveAgentTerminals' | 'getPtyAgentTerminal' | 'getPoolActivityEvidence'
+  | 'agentModelResolver'
+  | 'getActiveAgentTerminals'
+  | 'getPtyAgentTerminal'
+  | 'getPoolActivityEvidence'
 > & {
   hooks: Pick<AgentHookServer, 'getStatusSnapshot' | 'getStatusSnapshotForPane'>
   getRuntime: () => QuotaRuntime | null | undefined
-  getPaneLiveness: AgentHookPaneLivenessProbe
 }
 
 /** Desktop and orcad must evaluate the same terminal evidence, including after a restart. */
 export function createHostQuotaRoutingService({
   hooks,
   getRuntime,
-  getPaneLiveness,
   ...deps
 }: HostQuotaRoutingServiceOptions): AgentQuotaRoutingService {
   const agentModelResolver = new DevinAgentModelResolver()
@@ -43,16 +42,13 @@ export function createHostQuotaRoutingService({
         getCandidates: () => service.getCandidates(),
         modelResolver: agentModelResolver,
         isAutoEvolveRow: (row) => service.autoEvolve.isAutoEvolveLaunchHandle(row.terminalHandle),
-        getPaneLiveness,
-        hasTerminalHandleBinding: (handle) => getRuntime()?.hasTerminalHandleBinding(handle),
-        getLastDrivingInputAt: (row) => {
+        getLivePtyIdForPaneKey: (paneKey) => {
           const runtime = getRuntime()
-          if (!runtime || !row.terminalHandle || row.connectionId) {
-            return undefined
-          }
-          const ptyId = runtime.findPtyIdForTerminalHandle(row.terminalHandle)
-          return ptyId ? runtime.terminalRunFacts.readLastDrivingInputAt(ptyId) : undefined
-        }
+          // No runtime yet cannot answer — undefined keeps the pool held.
+          return runtime ? runtime.getLivePtyIdForPaneKey(paneKey) : undefined
+        },
+        getLastDrivingInputAt: (ptyId) =>
+          getRuntime()?.terminalRunFacts.readLastDrivingInputAt(ptyId)
       })
   })
   return service

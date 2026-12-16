@@ -190,6 +190,10 @@ export class OrcaRuntimeWithPreservedBranchCleanup extends OrcaRuntimeWithTermin
 
   protected ptyControllerInventorySequence = 0
 
+  /** Set once an aggregate controller inventory has observed the local host;
+   *  until then an empty `ptysById` cannot prove a daemon-kept PTY is dead. */
+  protected localControllerInventoryCompleted = false
+
   protected ptyControllerAggregateInventoryGeneration = 0
 
   protected ptyControllerInventoryGenerationByProvider = new Map<string, number>()
