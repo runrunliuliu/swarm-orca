@@ -7,6 +7,7 @@ import { AgentHookServer } from '../agent-hooks/server'
 import { TerminalRunFactsRegister } from '../runtime/terminal-run-facts'
 import { makePaneKey } from '../../shared/stable-pane-id'
 import { createHostQuotaRoutingService } from './host-quota-routing'
+import { MANUAL_INPUT_PENDING_MS } from './pool-admission'
 
 it('rebinds hydrated done rows to the surviving PTY by paneKey after restart', async () => {
   const NOW = Date.now()
@@ -25,10 +26,12 @@ it('rebinds hydrated done rows to the surviving PTY by paneKey after restart', a
   // The daemon-kept PTY the GUI took back over: live by paneKey, with real run
   // facts — the hydrated row's stripped terminalHandle is never consulted.
   let livePtyId: string | null | undefined = null
+  let lastOutputAt: number | null = null
   const runFacts = new TerminalRunFactsRegister()
   const runtime = {
     getPtyLiveAgent: () => null,
     getLivePtyIdForPaneKey: () => livePtyId,
+    getLastOutputAt: () => lastOutputAt,
     terminalRunFacts: runFacts
   }
   const service = createHostQuotaRoutingService({
@@ -41,7 +44,7 @@ it('rebinds hydrated done rows to the surviving PTY by paneKey after restart', a
     },
     getRuntime: () => runtime
   })
-  const recommend = () => service.recommend({ mode: 'auto' }, NOW)
+  const recommend = (now = NOW) => service.recommend({ mode: 'auto' }, now)
   const unverified = { status: 'held', reason: 'activity_unverified' }
   try {
     server.ingestTerminalStatus({
@@ -63,9 +66,10 @@ it('rebinds hydrated done rows to the surviving PTY by paneKey after restart', a
     // Inventory adoption plants the record; observable and quiet → admitted.
     runFacts.ensureRunFacts('pty-survivor', 'inc-1')
     expect((await recommend()).selectedCandidateId).toBe('codex:default')
-    // Observable manual input → manual-activity hold, not activity_unverified.
-    runFacts.recordInput('pty-survivor', 'driving', 'ls\r', NOW - 60_000)
-    expect((await recommend()).poolSnapshots.codex_pool.admission).toMatchObject({
+    // Live output after input keeps the pool active beyond the startup grace period.
+    runFacts.recordInput('pty-survivor', 'driving', 'ls\r', NOW)
+    lastOutputAt = NOW + MANUAL_INPUT_PENDING_MS
+    expect((await recommend(lastOutputAt)).poolSnapshots.codex_pool.admission).toMatchObject({
       status: 'held',
       reason: 'manual_activity'
     })

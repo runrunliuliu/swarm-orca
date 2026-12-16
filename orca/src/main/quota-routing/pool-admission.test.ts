@@ -6,7 +6,8 @@ import {
   evaluatePoolAdmission,
   initialPoolActivityState,
   MANUAL_IDLE_COOLDOWN_MS,
-  MANUAL_INPUT_WINDOW_MS
+  MANUAL_INPUT_PENDING_MS,
+  MANUAL_OUTPUT_QUIET_MS
 } from './pool-admission'
 
 const NOW = 1_800_000_000_000
@@ -136,42 +137,76 @@ describe('evaluatePoolAdmission', () => {
 })
 
 describe('manual activity state machine', () => {
-  it('holds during the input window, then cools down from the later quiet point', () => {
-    const lastInput = NOW - 5 * 60_000 // inside the 10min window
+  it.each([null, NOW - 1, NOW])(
+    'releases input without later output (%s) after grace and cooldown',
+    (outputAt) => {
+      const state = { ...initialPoolActivityState(), ptyActivity: [{ inputAt: NOW, outputAt }] }
+      const quietAt = NOW + MANUAL_INPUT_PENDING_MS
+      const eligibleAt = quietAt + MANUAL_IDLE_COOLDOWN_MS
+      expect(evaluateManualActivity(state, quietAt - 1)).toEqual({
+        held: true,
+        reason: 'manual_activity',
+        until: null
+      })
+      expect(evaluateManualActivity(state, quietAt)).toEqual({
+        held: true,
+        reason: 'manual_cooldown',
+        until: eligibleAt
+      })
+      expect(evaluateManualActivity(state, eligibleAt).held).toBe(false)
+    }
+  )
+
+  it('extends activity with each new output and cools down from the last quiet point', () => {
+    const observe = (outputAt: number) => ({
+      nonAutoAgentActive: false,
+      ptyActivity: [{ inputAt: NOW, outputAt }]
+    })
+    const firstOutput = NOW + 1
     let state = advancePoolActivityState(
       initialPoolActivityState(),
-      { nonAutoAgentActive: false, lastManualInputAt: lastInput },
-      NOW
+      observe(firstOutput),
+      firstOutput
     )
-    expect(evaluateManualActivity(state, NOW)).toMatchObject({
+    const latestOutput = firstOutput + MANUAL_OUTPUT_QUIET_MS - 1
+    expect(evaluateManualActivity(state, latestOutput).reason).toBe('manual_activity')
+    state = advancePoolActivityState(state, observe(latestOutput), latestOutput)
+    const quietAt = latestOutput + MANUAL_OUTPUT_QUIET_MS
+    expect(evaluateManualActivity(state, quietAt - 1).reason).toBe('manual_activity')
+    expect(evaluateManualActivity(state, quietAt)).toEqual({
       held: true,
-      reason: 'manual_activity'
+      reason: 'manual_cooldown',
+      until: quietAt + MANUAL_IDLE_COOLDOWN_MS
     })
-    // Input window ends at lastInput+10m; cooldown eligible 2m after that.
-    const eligibleAt = lastInput + MANUAL_INPUT_WINDOW_MS + MANUAL_IDLE_COOLDOWN_MS
-    state = advancePoolActivityState(
-      state,
-      { nonAutoAgentActive: false, lastManualInputAt: lastInput },
-      eligibleAt - 1
-    )
-    expect(evaluateManualActivity(state, eligibleAt - 1).held).toBe(true)
-    expect(evaluateManualActivity(state, eligibleAt)).toMatchObject({ held: false })
-    const interrupted = advancePoolActivityState(
-      state,
-      { nonAutoAgentActive: false, lastManualInputAt: eligibleAt - 1 },
-      eligibleAt
-    )
-    expect(evaluateManualActivity(interrupted, eligibleAt).held).toBe(true)
-    expect(evaluateManualActivity(interrupted, eligibleAt - 1 + 12 * 60_000).held).toBe(false)
   })
 
-  it('recomputes cooldown from max(last input + window, non-auto agent end) + 2min', () => {
+  it('cannot corroborate input with output from a different PTY', () => {
+    const now = NOW + MANUAL_INPUT_PENDING_MS + MANUAL_IDLE_COOLDOWN_MS
+    const state = {
+      ...initialPoolActivityState(),
+      ptyActivity: [
+        { inputAt: NOW, outputAt: null },
+        { inputAt: null, outputAt: now }
+      ]
+    }
+    expect(evaluateManualActivity(state, now).held).toBe(false)
+  })
+
+  it('drops the quiet point of a PTY missing from the latest observation', () => {
+    const facts = { nonAutoAgentActive: false, ptyActivity: [{ inputAt: NOW, outputAt: NOW + 1 }] }
+    const state = advancePoolActivityState(initialPoolActivityState(), facts, NOW + 1)
+    const now = NOW + 2
+    const gone = advancePoolActivityState(state, { ...facts, ptyActivity: [] }, now)
+    expect(evaluateManualActivity(gone, now).held).toBe(false)
+  })
+
+  it('uses the agent end for cooldown when it follows the PTY quiet point', () => {
     // Agent ended recently; input is older. Cooldown must wait for the agent end.
     const agentEnd = NOW - 60_000
     const state = {
       nonAutoAgentActive: false,
       nonAutoAgentEndedAt: agentEnd,
-      lastManualInputAt: NOW - 30 * 60_000
+      ptyActivity: [{ inputAt: NOW - 30 * 60_000, outputAt: null }]
     }
     const eligibleAt = agentEnd + MANUAL_IDLE_COOLDOWN_MS
     expect(evaluateManualActivity(state, eligibleAt - 1)).toMatchObject({
@@ -185,7 +220,7 @@ describe('manual activity state machine', () => {
     const state = {
       nonAutoAgentActive: true,
       nonAutoAgentEndedAt: null,
-      lastManualInputAt: NOW - 60 * 60_000
+      ptyActivity: []
     }
     expect(evaluateManualActivity(state, NOW)).toMatchObject({
       held: true,
@@ -196,13 +231,13 @@ describe('manual activity state machine', () => {
   it('stamps the agent end at the first observation where it is gone', () => {
     const active = advancePoolActivityState(
       initialPoolActivityState(),
-      { nonAutoAgentActive: true, lastManualInputAt: null },
+      { nonAutoAgentActive: true, ptyActivity: [] },
       NOW - 1000
     )
     expect(active.nonAutoAgentActive).toBe(true)
     const gone = advancePoolActivityState(
       active,
-      { nonAutoAgentActive: false, lastManualInputAt: null },
+      { nonAutoAgentActive: false, ptyActivity: [] },
       NOW
     )
     expect(gone.nonAutoAgentEndedAt).toBe(NOW)

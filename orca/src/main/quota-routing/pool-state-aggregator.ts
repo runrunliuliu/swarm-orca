@@ -314,7 +314,7 @@ export class PoolStateAggregator {
         ? (activityEvidence.byPool.get(pool.poolId) ?? {
             evidenceAvailable: !activityEvidence.poolsWithUnattributedRows.has(pool.poolId),
             nonAutoAgentActive: false,
-            lastManualInputAt: null
+            ptyActivity: []
           })
         : undefined
       if (observed?.evidenceAvailable) {

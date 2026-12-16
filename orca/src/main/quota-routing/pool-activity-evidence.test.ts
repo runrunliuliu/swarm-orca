@@ -37,32 +37,38 @@ function collect(rows: AgentStatusIpcPayload[], overrides: Partial<PoolActivityE
     getCandidates: () => [candidate],
     getLivePtyIdForPaneKey: () => null,
     getLastDrivingInputAt: () => undefined,
+    getLastOutputAt: () => null,
     ...overrides
   }).byPool
 }
 
 describe('collectPoolActivityEvidence', () => {
-  it('reads driving input through the live PTY, not the stripped terminalHandle', () => {
+  it('pairs timestamps by live PTY, including on auto-evolve rows', () => {
     // GUI restart takeover: the hydrated done row has no terminalHandle, but its
     // paneKey still resolves to the surviving daemon PTY.
     const hydrated = { ...historical, paneKey: 'live-pane' }
-    const pools = collect([hydrated], {
-      getLivePtyIdForPaneKey: (paneKey) => (paneKey === 'live-pane' ? 'pty-1' : null),
-      getLastDrivingInputAt: (ptyId) => (ptyId === 'pty-1' ? 500 : undefined)
+    const auto = { ...historical, paneKey: 'auto-pane', state: 'working' as const }
+    const pools = collect([hydrated, auto], {
+      isAutoEvolveRow: (row) => row === auto,
+      getLivePtyIdForPaneKey: (paneKey) => (paneKey === 'live-pane' ? 'pty-1' : 'pty-2'),
+      getLastDrivingInputAt: (ptyId) => (ptyId === 'pty-1' ? 500 : 300),
+      getLastOutputAt: (ptyId) => (ptyId === 'pty-1' ? null : 400)
     })
     expect(pools.get('a')).toEqual({
       evidenceAvailable: true,
       nonAutoAgentActive: false,
-      lastManualInputAt: 500
+      ptyActivity: [
+        { inputAt: 500, outputAt: null },
+        { inputAt: 300, outputAt: 400 }
+      ]
     })
   })
 
-  it('holds the pool when a live PTY has no observable input facts', () => {
-    const live = { ...historical, paneKey: 'live-pane' }
-    const pools = collect([live], {
-      getLivePtyIdForPaneKey: () => 'pty-1',
-      getLastDrivingInputAt: () => undefined
-    })
+  it.each([
+    { getLastDrivingInputAt: () => undefined, getLastOutputAt: () => 600 },
+    { getLastDrivingInputAt: () => 500, getLastOutputAt: () => undefined }
+  ])('holds when either live PTY timestamp is unobservable', (readers) => {
+    const pools = collect([historical], { getLivePtyIdForPaneKey: () => 'pty-1', ...readers })
     expect(pools.get('a')?.evidenceAvailable).toBe(false)
   })
 
@@ -151,9 +157,9 @@ describe('collectPoolActivityEvidence', () => {
     expect(collect([stale]).get('a')).toBeUndefined()
   })
 
-  it('retains active manual agents on live panes alongside dead history', () => {
-    const working = { ...historical, state: 'working' as const, paneKey: 'live-pane' }
-    const pools = collect([working, historical], {
+  it.each(['working', 'blocked'] as const)('counts a live non-auto %s agent as active', (state) => {
+    const live = { ...historical, state, paneKey: 'live-pane' }
+    const pools = collect([live, historical], {
       getLivePtyIdForPaneKey: (paneKey) => (paneKey === 'live-pane' ? 'pty-1' : null),
       getLastDrivingInputAt: () => null
     })

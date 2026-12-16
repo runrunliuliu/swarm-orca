@@ -7,6 +7,7 @@ import { AgentQuotaRoutingService, type AgentQuotaRoutingServiceDeps } from './s
 type QuotaRuntime = {
   getPtyLiveAgent: PtyLiveAgentReader
   getLivePtyIdForPaneKey(paneKey: string): string | null | undefined
+  getLastOutputAt(ptyId: string): number | null | undefined
   terminalRunFacts: { readLastDrivingInputAt(ptyId: string): number | null | undefined }
 }
 
@@ -48,7 +49,8 @@ export function createHostQuotaRoutingService({
           return runtime ? runtime.getLivePtyIdForPaneKey(paneKey) : undefined
         },
         getLastDrivingInputAt: (ptyId) =>
-          getRuntime()?.terminalRunFacts.readLastDrivingInputAt(ptyId)
+          getRuntime()?.terminalRunFacts.readLastDrivingInputAt(ptyId),
+        getLastOutputAt: (ptyId) => getRuntime()?.getLastOutputAt(ptyId)
       })
   })
   return service

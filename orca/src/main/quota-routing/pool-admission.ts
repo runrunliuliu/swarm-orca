@@ -10,36 +10,41 @@ import type {
 // Two serial questions per pool: is manual work touching it, and does every
 // necessary window still hold reserve + buffer + in-flight headroom.
 
-/** Manual-input recency that marks a pool human-active (pilot suggestion). */
-export const MANUAL_INPUT_WINDOW_MS = 10 * 60_000
+/** Grace period for turn startup and hook delivery after driving input. */
+export const MANUAL_INPUT_PENDING_MS = 75_000
+export const MANUAL_OUTPUT_QUIET_MS = 2 * 60_000
 /** Continuous idle time required after the last activity before re-checking. */
 export const MANUAL_IDLE_COOLDOWN_MS = 2 * 60_000
 
-export type PoolActivityState = {
+export type PtyActivityTimestamps = {
+  inputAt: number | null
+  outputAt: number | null
+}
+
+type PoolActivityFacts = {
   nonAutoAgentActive: boolean
+  ptyActivity: readonly PtyActivityTimestamps[]
+}
+
+export type PoolActivityState = PoolActivityFacts & {
   nonAutoAgentEndedAt: number | null
-  lastManualInputAt: number | null
 }
 
 /** One collect-cycle observation for a pool, supplied by the host's activity
  *  evidence feed. `evidenceAvailable: false` means the host could not prove
  *  either fact — auto requests must treat that as closed, never as quiet. */
-export type PoolActivityObservation = {
+export type PoolActivityObservation = PoolActivityFacts & {
   evidenceAvailable: boolean
-  nonAutoAgentActive: boolean
-  lastManualInputAt: number | null
 }
 
 export function initialPoolActivityState(): PoolActivityState {
-  return { nonAutoAgentActive: false, nonAutoAgentEndedAt: null, lastManualInputAt: null }
+  return { nonAutoAgentActive: false, nonAutoAgentEndedAt: null, ptyActivity: [] }
 }
 
-/** Fold one observation into the tracked state. A non-auto agent that was
- *  active and now is not stamps the end time at this observation — the closest
- *  provable bound, since absence of a row is the only exit evidence. */
+/** The first quiet hook observation bounds when non-auto activity ended. */
 export function advancePoolActivityState(
   state: PoolActivityState,
-  observed: { nonAutoAgentActive: boolean; lastManualInputAt: number | null },
+  observed: PoolActivityFacts,
   now: number
 ): PoolActivityState {
   const endedAt =
@@ -47,10 +52,8 @@ export function advancePoolActivityState(
   return {
     nonAutoAgentActive: observed.nonAutoAgentActive,
     nonAutoAgentEndedAt: endedAt,
-    lastManualInputAt:
-      observed.lastManualInputAt === null
-        ? state.lastManualInputAt
-        : Math.max(state.lastManualInputAt ?? 0, observed.lastManualInputAt)
+    // A PTY that disappears from the latest observation stops contributing.
+    ptyActivity: observed.ptyActivity
   }
 }
 
@@ -62,26 +65,26 @@ export function evaluateManualActivity(
   state: PoolActivityState,
   now: number
 ): { held: boolean; reason: 'manual_activity' | 'manual_cooldown' | null; until: number | null } {
-  const inputQuietAt =
-    state.lastManualInputAt !== null ? state.lastManualInputAt + MANUAL_INPUT_WINDOW_MS : null
-  if ((inputQuietAt !== null && now < inputQuietAt) || state.nonAutoAgentActive) {
+  if (state.nonAutoAgentActive) {
     return { held: true, reason: 'manual_activity', until: null }
   }
-  // Exit the active state only after BOTH serial conditions hold: no input
-  // inside the window AND no non-auto agent active. The idle cooldown then
-  // runs from the later of the two quiet points.
-  const quietPoints: number[] = []
-  if (inputQuietAt !== null) {
-    quietPoints.push(inputQuietAt)
+  let quietAt = state.nonAutoAgentEndedAt
+  for (const { inputAt, outputAt } of state.ptyActivity) {
+    if (inputAt === null) {
+      continue
+    }
+    const pendingUntil = inputAt + MANUAL_INPUT_PENDING_MS
+    const ptyQuietAt =
+      outputAt !== null && outputAt > inputAt
+        ? Math.max(pendingUntil, outputAt + MANUAL_OUTPUT_QUIET_MS)
+        : pendingUntil
+    if (now < ptyQuietAt) {
+      return { held: true, reason: 'manual_activity', until: null }
+    }
+    quietAt = quietAt === null ? ptyQuietAt : Math.max(quietAt, ptyQuietAt)
   }
-  if (state.nonAutoAgentEndedAt !== null) {
-    quietPoints.push(state.nonAutoAgentEndedAt)
-  }
-  if (quietPoints.length === 0) {
-    return { held: false, reason: null, until: null }
-  }
-  const eligibleAt = Math.max(...quietPoints) + MANUAL_IDLE_COOLDOWN_MS
-  if (now < eligibleAt) {
+  const eligibleAt = quietAt === null ? null : quietAt + MANUAL_IDLE_COOLDOWN_MS
+  if (eligibleAt !== null && now < eligibleAt) {
     return { held: true, reason: 'manual_cooldown', until: eligibleAt }
   }
   return { held: false, reason: null, until: null }

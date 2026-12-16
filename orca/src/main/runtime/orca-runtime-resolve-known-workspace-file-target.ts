@@ -191,6 +191,10 @@ export class OrcaRuntimeWithResolveKnownWorkspaceFileTarget extends OrcaRuntimeW
     return agent ? { agent, connectionId: pty?.connectionId ?? null } : null
   }
 
+  getLastOutputAt(ptyId: string): number | null | undefined {
+    return this.ptysById.get(ptyId)?.lastOutputAt
+  }
+
   registerPreAllocatedHandleForPty(ptyId: string, handle: string): void {
     if (this.pendingPtyHandleReplacementFences.get(ptyId)?.staleHandles.has(handle)) {
       // The provider can replay the old env handle after announcing a new
