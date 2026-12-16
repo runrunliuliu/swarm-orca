@@ -160,6 +160,7 @@ describe('pool-state-aggregator', () => {
     const fresh = aggregator.collectSnapshots([CODEX_POOL], CANDIDATES, NOW).codex_primary
     expect(fresh.source).toBe('live_quota')
     expect(fresh.isStale).toBe(false)
+    expect(fresh.observationIsAttributed).toBe(true)
     expect(fresh.primaryWindow?.usedPercent).toBe(35)
     expect(fresh.secondaryWindow?.usedPercent).toBe(20)
 
