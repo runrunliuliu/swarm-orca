@@ -1,6 +1,6 @@
 import type { AgentStatusIpcPayload } from '../../shared/agent-status-ipc-payload'
 import type { AgentCandidateConfig } from '../../shared/agent-quota-routing-types'
-import type { PoolActivityObservation } from './pool-admission'
+import type { PoolActivityObservation, PtyActivityTimestamps } from './pool-admission'
 import {
   resolvePoolIdForTerminal,
   type ActiveAgentTerminal,
@@ -8,8 +8,7 @@ import {
 } from './pool-terminal-attribution'
 
 // Auto-evolve AE-05 activity evidence: joins hook-status rows to quota pools
-// and reports, per pool, whether a non-auto-evolve agent is active and when a
-// person last drove one of its terminals.
+// and reports non-auto-evolve agent activity and paired timestamps per live PTY.
 
 export type PoolActivityEvidenceDeps = {
   /** Raw hook-status rows (all states — idle terminals still take manual input). */
@@ -18,7 +17,7 @@ export type PoolActivityEvidenceDeps = {
   modelResolver?: PoolModelResolver
   /** True when the row's terminal was launched through the auto-evolve gate.
    *  Its agent run is not "manual", but a person can still type into it — so
-   *  auto rows keep contributing input evidence while never counting as a
+   *  auto rows keep contributing PTY evidence while never counting as a
    *  non-auto agent. */
   isAutoEvolveRow?: (row: AgentStatusIpcPayload) => boolean
   /** The connected PTY holding the row's pane, or null when the runtime
@@ -30,6 +29,8 @@ export type PoolActivityEvidenceDeps = {
    *  observable-and-quiet, or undefined when THIS pty's input cannot be
    *  observed (no local facts, remote PTY). */
   getLastDrivingInputAt?: (ptyId: string) => number | null | undefined
+  /** Latest live output, null before any output, or undefined if unobservable. */
+  getLastOutputAt?: (ptyId: string) => number | null | undefined
 }
 
 function toTerminal(row: AgentStatusIpcPayload): ActiveAgentTerminal {
@@ -60,7 +61,7 @@ export type PoolActivityEvidence = {
  *  entry when at least one status row attributes to it; pools with no
  *  attributed terminal report `evidenceAvailable: true` with quiet facts —
  *  no agent terminal means no observable agent input on that pool. A pool
- *  whose attributed rows cannot all be input-observed, or that an
+ *  whose attributed rows cannot all be observed, or that an
  *  unattributed row of the same agent could touch, reports
  *  `evidenceAvailable: false` — auto admission treats that as closed. */
 export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): PoolActivityEvidence {
@@ -77,7 +78,7 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
 
   const evidence = new Map<
     string,
-    { nonAutoAgentActive: boolean; lastManualInputAt: number | null; allObservable: boolean }
+    { nonAutoAgentActive: boolean; ptyActivity: PtyActivityTimestamps[]; allObservable: boolean }
   >()
   const unattributedAgents = new Set<string>()
   for (const row of deps.getStatusRows()) {
@@ -110,7 +111,7 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
     const auto = deps.isAutoEvolveRow?.(row) === true
     let entry = evidence.get(poolId)
     if (!entry) {
-      entry = { nonAutoAgentActive: false, lastManualInputAt: null, allObservable: true }
+      entry = { nonAutoAgentActive: false, ptyActivity: [], allObservable: true }
       evidence.set(poolId, entry)
     }
     if (!auto && ACTIVE_STATES.has(row.state)) {
@@ -120,11 +121,12 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
       entry.allObservable = false
       continue
     }
-    const lastInput = deps.getLastDrivingInputAt?.(livePtyId)
-    if (lastInput === undefined) {
+    const inputAt = deps.getLastDrivingInputAt?.(livePtyId)
+    const outputAt = deps.getLastOutputAt?.(livePtyId)
+    if (inputAt === undefined || outputAt === undefined) {
       entry.allObservable = false
-    } else if (lastInput !== null) {
-      entry.lastManualInputAt = Math.max(entry.lastManualInputAt ?? 0, lastInput)
+    } else {
+      entry.ptyActivity.push({ inputAt, outputAt })
     }
   }
 
@@ -142,7 +144,7 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
     byPool.set(poolId, {
       evidenceAvailable: (entry?.allObservable ?? true) && !poolsWithUnattributedRows.has(poolId),
       nonAutoAgentActive: entry?.nonAutoAgentActive ?? false,
-      lastManualInputAt: entry?.lastManualInputAt ?? null
+      ptyActivity: entry?.ptyActivity ?? []
     })
   }
   return { byPool, poolsWithUnattributedRows }
