@@ -335,6 +335,80 @@ class AutoEvolvePolicyTests(unittest.TestCase):
             self.assertEqual(attempt['failure']['code'], 'identity_mismatch')
             self.assertEqual(attempt['occupancy']['issueClaim'], 'held')
 
+    def pending_clock(self):
+        now = [0.0]
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        return lambda: now[0], sleep, sleeps
+
+    def test_pending_identity_is_polled_until_a_terminal_verdict(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = args(Path(folder), True), request()
+            a.auto_refill, a.status_timeout = True, 1
+            a.delivery_timeout, a.delivery_poll = 10, 2
+            result = rpc.invoke(a, params, Mock(side_effect=[
+                recommendation_decision(), receipt()]))
+            rpc.record_delivery(a, params, {'verdict': 'development_started'})
+            pending = {'ok': True, 'result': {'status': 'pending'}}
+            verified = {'ok': True, 'result': {'status': 'verified', 'poolId': 'pool'}}
+            send = Mock(side_effect=[pending, pending, verified])
+            clock, sleep, sleeps = self.pending_clock()
+            identity = rpc.verify_refill(a, params, result, send, clock=clock, sleep=sleep)
+            self.assertEqual(identity, verified['result'])
+            self.assertEqual(send.call_count, 3)
+            self.assertEqual(sleeps, [2, 2])
+            # Only the terminal verdict is recorded; pending polls leave no trace.
+            path = rpc.intent_path(a.state_dir, a.runtime_id, params)
+            self.assertEqual(json.loads(path.with_suffix('.identity.json').read_text()), verified)
+            ref = lifecycle.attempt_ref(params)
+            attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+            self.assertEqual(attempt['state'], 'Running')
+
+    def test_pending_then_mismatch_fails_once_without_more_polling(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = args(Path(folder), True), request()
+            a.auto_refill, a.status_timeout = True, 1
+            a.delivery_timeout, a.delivery_poll = 10, 2
+            result = rpc.invoke(a, params, Mock(side_effect=[
+                recommendation_decision(), receipt()]))
+            pending = {'ok': True, 'result': {'status': 'pending'}}
+            mismatch = {'ok': True, 'result': {'status': 'mismatch',
+                                               'expectedPoolId': 'pool',
+                                               'observedPoolId': 'other'}}
+            send = Mock(side_effect=[pending, mismatch])
+            clock, sleep, _ = self.pending_clock()
+            with self.assertRaisesRegex(RpcError, 'identity_not_verified'):
+                rpc.verify_refill(a, params, result, send, clock=clock, sleep=sleep)
+            self.assertEqual(send.call_count, 2)
+            ref = lifecycle.attempt_ref(params)
+            attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+            self.assertEqual(attempt['state'], 'Unconfirmed')
+            self.assertEqual(attempt['failure']['code'], 'identity_mismatch')
+
+    def test_pending_past_the_window_is_unconfirmed_with_the_pending_record(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = args(Path(folder), True), request()
+            a.auto_refill, a.status_timeout = True, 1
+            a.delivery_timeout, a.delivery_poll = 5, 2
+            result = rpc.invoke(a, params, Mock(side_effect=[
+                recommendation_decision(), receipt()]))
+            pending = {'ok': True, 'result': {'status': 'pending'}}
+            send = Mock(return_value=pending)
+            clock, sleep, sleeps = self.pending_clock()
+            with self.assertRaisesRegex(RpcError, 'identity_not_verified'):
+                rpc.verify_refill(a, params, result, send, clock=clock, sleep=sleep)
+            self.assertEqual(sleeps, [2, 2, 1])
+            ref = lifecycle.attempt_ref(params)
+            attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+            self.assertEqual(attempt['state'], 'Unconfirmed')
+            self.assertEqual(attempt['failure']['code'], 'identity_unverified')
+            self.assertEqual(attempt['identity']['status'], 'pending')
+            self.assertEqual(attempt['occupancy']['issueClaim'], 'held')
+
     def test_unwritable_intent_stops_before_network(self):
         with tempfile.TemporaryDirectory() as folder:
             a = args(Path(folder), True)

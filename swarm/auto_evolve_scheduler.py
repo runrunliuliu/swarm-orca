@@ -1055,9 +1055,12 @@ class SchedulerStore:
             if (receipt == explicit and identity.get('status') == 'verified'
                     and all(identity.get(key) == value for key, value in explicit.items())):
                 return True
-            self._pause_locked(connection, scope='pool', target=row['pool_id'],
-                               code='config_mismatch', reason='explicit launch not verified',
-                               evidence={'launchReceipt': receipt, 'identity': identity}, at=at)
+            if identity.get('status') != 'pending':
+                # `pending` is absent evidence, not a verdict: keep reconciling
+                # instead of pausing the pool on a not-yet-landed status row.
+                self._pause_locked(connection, scope='pool', target=row['pool_id'],
+                                   code='config_mismatch', reason='explicit launch not verified',
+                                   evidence={'launchReceipt': receipt, 'identity': identity}, at=at)
             return False
         if identity.get('status') == 'mismatch' or any(
                 key in identity and identity[key] != request.get(key)

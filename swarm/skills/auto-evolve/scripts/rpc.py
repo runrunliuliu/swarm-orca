@@ -534,10 +534,24 @@ def _send_create(args, params, transport, admission):
     return response
 
 
-def verify_refill(args, params, response, transport=call):
+def verify_refill(args, params, response, transport=call, clock=time.monotonic,
+                  sleep=time.sleep):
     handle = require_agent_started(params, response)
-    outcome = transport(args.metadata, args.runtime_id, 'agent.quota.launchOutcome',
-                        {'terminalHandle': handle}, args.status_timeout)
+    # The host's model/status row lands seconds after the turn starts; `pending`
+    # means evidence is not ready yet, so poll inside the delivery window and
+    # record only the terminal verdict (issue #317).
+    deadline = clock() + getattr(args, 'delivery_timeout', DEFAULT_DELIVERY_TIMEOUT)
+    poll = getattr(args, 'delivery_poll', DEFAULT_DELIVERY_POLL)
+    while True:
+        outcome = transport(args.metadata, args.runtime_id, 'agent.quota.launchOutcome',
+                            {'terminalHandle': handle}, args.status_timeout)
+        result = outcome.get('result') if isinstance(outcome, dict) else None
+        if not isinstance(result, dict) or result.get('status') != 'pending':
+            break
+        remaining = deadline - clock()
+        if remaining <= 0:
+            break
+        sleep(min(poll, remaining))
     path = intent_path(Path(args.state_dir).resolve(), args.runtime_id, params)
     record_exclusive(path.with_suffix('.identity.json'), outcome)
     ledger_error = None

@@ -218,8 +218,9 @@ class Round:
             facts['identity'] = identity = previous
             facts['identitySource'] = 'ledger'
         if row['state'] == 'Running':
-            if 'identity' not in facts:
-                # A failed read is an unknown observation, not a negative verdict.
+            if 'identity' not in facts or identity.get('status') == 'pending':
+                # A failed read or not-yet-landed evidence is an unknown
+                # observation, not a negative verdict.
                 return
             explicit = row['request'].get('autoEvolveCandidate') or {}
             if (identity.get('status') == 'verified' and identity.get('poolId') == row['poolId']
@@ -339,7 +340,8 @@ class Round:
             delivery = rpc.confirm_delivery(args, params, response, self.transport,
                                             self.monotonic, self.sleep)
             rpc.require(not rpc.record_delivery(args, params, delivery), 'delivery_record_failed')
-            identity = rpc.verify_refill(args, params, response, self.transport)
+            identity = rpc.verify_refill(args, params, response, self.transport,
+                                          self.monotonic, self.sleep)
             rpc.require(all(identity.get(k, request[k]) == request[k]
                             for k in ('agent', 'profile', 'modelId')), 'identity_mismatch')
             rpc.require(ledger.attempt_state(self.root, ledger.attempt_ref(params)) == 'Running',

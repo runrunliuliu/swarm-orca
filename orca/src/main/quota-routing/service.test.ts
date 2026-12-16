@@ -817,4 +817,66 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
     const advisory = await service.recommend({}, NOW)
     expect(advisory.selectedCandidateId).toBe('codex:default')
   })
+
+  it('reports pending while the status row has not landed and keeps the launch record', async () => {
+    let statusRow: { agent: string | null; model: string | null } | null = null
+    const service = makeAutoService({ statusRow: () => statusRow })
+    service.autoEvolve.noteAutoEvolveLaunch({
+      agent: 'codex',
+      terminalHandle: 'term_pending',
+      candidateId: 'codex:default',
+      poolId: 'codex_pool',
+      profile: 'default',
+      modelId: 'gpt-5.2-codex',
+      now: NOW
+    })
+    expect(
+      service.autoEvolve.recordLaunchOutcome({ terminalHandle: 'term_pending', now: NOW })
+    ).toEqual({ status: 'pending' })
+    // The record survives: a later poll verifies once the row lands.
+    statusRow = { agent: 'codex', model: 'gpt-5.2-codex' }
+    expect(
+      service.autoEvolve.recordLaunchOutcome({ terminalHandle: 'term_pending', now: NOW })
+    ).toEqual({ status: 'verified', poolId: 'codex_pool' })
+    expect(
+      service.autoEvolve.recordLaunchOutcome({ terminalHandle: 'term_pending', now: NOW })
+    ).toEqual({ status: 'unknown_launch' })
+  })
+
+  it('keeps an explicit launch pending instead of disabling the path early', async () => {
+    const explicit = {
+      candidateId: 'codex:fast',
+      agent: 'codex',
+      profile: 'fast',
+      modelId: 'example-fast',
+      poolId: 'codex_pool'
+    }
+    const service = makeAutoService({
+      statusRow: () => null,
+      config: {
+        ...AUTO_CONFIG,
+        candidates: [...AUTO_CONFIG.candidates, { ...AUTO_CONFIG.candidates[0], ...explicit }]
+      }
+    })
+    service.autoEvolve.noteAutoEvolveLaunch({
+      explicit,
+      agent: 'codex',
+      terminalHandle: 'term_explicit_pending',
+      candidateId: explicit.candidateId,
+      poolId: explicit.poolId,
+      profile: explicit.profile,
+      modelId: explicit.modelId,
+      now: NOW
+    })
+    expect(
+      service.autoEvolve.recordLaunchOutcome({
+        terminalHandle: 'term_explicit_pending',
+        now: NOW
+      })
+    ).toEqual({ status: 'pending' })
+    // Awaiting proof, not disabled: the candidate is still launchable.
+    expect(service.autoEvolve.launchGateSkipReasons(explicit).get(explicit.candidateId)).toBe(
+      'launch_path_unverified'
+    )
+  })
 })

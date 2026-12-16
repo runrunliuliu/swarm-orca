@@ -60,7 +60,8 @@ EVENT_KINDS = frozenset({
 })
 
 EVIDENCE_KINDS = frozenset({'change', 'verification', 'review', 'merge'})
-KNOWN_IDENTITY_STATUS = frozenset({'verified', 'mismatch', 'unverified', 'unknown_launch'})
+KNOWN_IDENTITY_STATUS = frozenset(
+    {'verified', 'mismatch', 'unverified', 'pending', 'unknown_launch'})
 # AE-15: an explicit-candidate launch is confirmed only when the host's
 # verified identity echoes all five requested fields.
 LAUNCH_IDENTITY_FIELDS = ('candidateId', 'agent', 'profile', 'modelId', 'poolId')

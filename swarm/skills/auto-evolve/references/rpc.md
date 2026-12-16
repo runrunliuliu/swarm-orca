@@ -239,7 +239,10 @@ helper 仅校验有限字段、防意外写方法和同目录重复提交。**�
    `launch_receipt_invalid` / 不符），账本先记 `Unconfirmed` 再抛出。
 3. `agent.quota.launchOutcome`：`status: verified` 且 `poolId` 匹配之外，显式路径还要求
    result 回显同五字段，缺任一字段按 `auto_launch_identity_not_verified` 拒绝，账本记
-   `identity_mismatch`。
+   `identity_mismatch`。终端的 model/status 行落盘有数秒延迟，主机在证据未就绪时返回
+   `pending`（不消费待核验记录、不禁用路径）；客户端在 `--delivery-timeout` 窗口内按
+   `--delivery-poll` 轮询，仅终态（`verified`/`mismatch`/`unverified`/`unknown_launch`/超时）
+   才记录并判定，超时仍为 `pending` 时按 `identity_unverified` 记 `Unconfirmed`。
 
 计划预览（`scripts/plan.py`）在授权文件给 `explicitCandidate` 时，向 recommend 只发
 `{"mode":"auto","autoEvolveCandidate":<候选>}`（不带 `clientMutationId`，不绑定启动）；
@@ -381,8 +384,8 @@ python3 -B "$SKILL_DIR/scripts/rpc.py" \
 ### 身份核验后的账本结论
 
 `agent.quota.launchOutcome` 为 `verified` 时 attempt 进入 `Running`；`mismatch`、`unverified`、
-`unknown_launch` 或不可识别的状态先写 `Starting → Unconfirmed`（reason `identity_mismatch` /
-`identity_unverified`），再按原语义报错。`verified` 但返回的 `poolId` 与推荐不一致同样记
+`unknown_launch`、窗口耗尽仍为 `pending` 或不可识别的状态先写 `Starting → Unconfirmed`
+（reason `identity_mismatch` / `identity_unverified`），再按原语义报错。`verified` 但返回的 `poolId` 与推荐不一致同样记
 `identity_mismatch`，不进入 `Running`。显式候选（attempt 带 `explicitCandidate`）额外要求
 verified result 回显全部五字段（`candidateId`/`agent`/`profile`/`modelId`/`poolId`）且与
 recommendation 一致，缺任一字段或值不同同样记 `identity_mismatch`（detail 列出不一致字段）。
