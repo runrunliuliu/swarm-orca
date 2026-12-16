@@ -6,6 +6,7 @@ import type { AgentModelResolver } from './agent-model-resolver'
 import { AUTO_CONFIG, autoLimits } from './auto-admission-fixture'
 import type { ActiveAgentTerminal } from './pool-state-aggregator'
 import { AgentQuotaRoutingService, RESIZE_INGEST_SUPPRESSION_MS } from './service'
+import { findAgentStatusRowForHandle } from './auto-evolve-launches'
 import { readCodexDefaultLaunchIdentity } from './codex-routing-profiles'
 
 const CONFIG = {
@@ -878,5 +879,41 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
     expect(service.autoEvolve.launchGateSkipReasons(explicit).get(explicit.candidateId)).toBe(
       'launch_path_unverified'
     )
+  })
+
+  it('matches hook status rows by paneKey when terminalHandle is omitted, without cross-binding', () => {
+    const paneKey = 'tab-1:leaf-1'
+    expect(
+      findAgentStatusRowForHandle(
+        [{ paneKey, agentType: 'codex', model: 'gpt-6.2-sol', connectionId: null }],
+        'term_launched',
+        paneKey
+      )
+    ).toEqual({ agent: 'codex', model: 'gpt-6.2-sol' })
+
+    // A row explicitly bound to another handle must not match via paneKey.
+    expect(
+      findAgentStatusRowForHandle(
+        [{ terminalHandle: 'term_other', paneKey, agentType: 'codex', model: 'gpt-6.2-sol' }],
+        'term_launched',
+        paneKey
+      )
+    ).toBeNull()
+
+    // Restored-unconfirmed and remote rows stay rejected.
+    expect(
+      findAgentStatusRowForHandle(
+        [{ paneKey, agentType: 'codex', model: 'gpt-6.2-sol', restoredUnconfirmed: true }],
+        'term_launched',
+        paneKey
+      )
+    ).toBeNull()
+    expect(
+      findAgentStatusRowForHandle(
+        [{ paneKey, agentType: 'codex', model: 'gpt-6.2-sol', connectionId: 'ssh:host' }],
+        'term_launched',
+        paneKey
+      )
+    ).toBeNull()
   })
 })

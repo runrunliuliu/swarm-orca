@@ -33,6 +33,35 @@ export type AutoEvolveLaunchOutcome =
   | { status: 'pending' | 'unverified' }
   | { status: 'unknown_launch' }
 
+export type AgentStatusRowLike = {
+  terminalHandle?: string | null
+  paneKey?: string | null
+  restoredUnconfirmed?: boolean
+  connectionId?: string | null
+  agentType?: string | null
+  model?: string | null
+}
+
+/** Matches a hook status row to a launched terminal handle, falling back to the
+ *  handle's live paneKey when the hook row omits terminalHandle. Refuses rows
+ *  bound to a different handle, remote rows, restored-unconfirmed rows, and
+ *  ambiguous multi-row matches. */
+export function findAgentStatusRowForHandle(
+  snapshot: readonly AgentStatusRowLike[],
+  terminalHandle: string,
+  paneKey: string | null
+): { agent: string | null; model: string | null } | null {
+  const rows = snapshot.filter((entry) => {
+    if (entry.terminalHandle) {
+      return entry.terminalHandle === terminalHandle
+    }
+    return paneKey !== null && entry.paneKey === paneKey
+  })
+  const row =
+    rows.length === 1 && !rows[0].restoredUnconfirmed && !rows[0].connectionId ? rows[0] : null
+  return row ? { agent: row.agentType ?? null, model: row.model ?? null } : null
+}
+
 const AUTO_LAUNCH_HANDLE_LIMIT = 512
 const AUTO_RECOMMENDATION_TTL_MS = 5 * 60_000
 const AUTO_RECOMMENDATION_LIMIT = 256

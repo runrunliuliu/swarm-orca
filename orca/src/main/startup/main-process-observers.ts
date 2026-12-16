@@ -24,6 +24,7 @@ import { initAntigravityUsagePath, installAntigravityUsageStore } from '../antig
 import { initDevinUsagePath, installDevinUsageStore } from '../devin-usage/store'
 import { initCodebuddyUsagePath, installCodebuddyUsageStore } from '../codebuddy-usage/store'
 import { installAgentQuotaRoutingService } from '../quota-routing/service'
+import { findAgentStatusRowForHandle } from '../quota-routing/auto-evolve-launches'
 import { readCodexDefaultLaunchIdentity } from '../quota-routing/codex-routing-profiles'
 import { createHostQuotaRoutingService } from '../quota-routing/host-quota-routing'
 import { installRepoMaintenanceIdleGate } from '../repo-maintenance-idle-gate'
@@ -211,16 +212,12 @@ export function initializeMainProcessObservers(): void {
         isAgentStatusHooksEnabledForAgent(store.getSettings(), 'codex')
           ? readCodexDefaultLaunchIdentity(join(app.getPath('home'), '.codex'), profile)
           : null,
-      findAgentStatusRow: (terminalHandle) => {
-        const rows = agentHookServer
-          .getStatusSnapshot()
-          .filter((entry) => entry.terminalHandle === terminalHandle)
-        const row =
-          rows.length === 1 && !rows[0].restoredUnconfirmed && !rows[0].connectionId
-            ? rows[0]
-            : null
-        return row ? { agent: row.agentType ?? null, model: row.model ?? null } : null
-      }
+      findAgentStatusRow: (terminalHandle) =>
+        findAgentStatusRowForHandle(
+          agentHookServer.getStatusSnapshot(),
+          terminalHandle,
+          state.runtime?.getPaneKeyForTerminalHandle(terminalHandle) ?? null
+        )
     })
   )
   // Task records settle a worktree's usage before its row is deleted (issue

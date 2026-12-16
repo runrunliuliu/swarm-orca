@@ -92,7 +92,7 @@ export class OrcaRuntimeWithGetPtyRecordForPaneKey extends OrcaRuntimeWithPruneM
     return null
   }
 
-  protected getPaneKeyForTerminalHandle(handle: string): string | null {
+  getPaneKeyForTerminalHandle(handle: string): string | null {
     const livePty = this.getLivePtyForHandle(handle)
     if (livePty?.pty.paneKey) {
       return livePty.pty.paneKey
