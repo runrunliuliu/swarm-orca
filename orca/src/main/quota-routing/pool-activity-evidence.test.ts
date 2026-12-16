@@ -16,6 +16,11 @@ const candidate: AgentCandidateConfig = {
   taskAffinity: {}
 }
 
+const twoPoolCandidates: AgentCandidateConfig[] = [
+  candidate,
+  { ...candidate, candidateId: 'devin:b', profile: 'b', poolId: 'b' }
+]
+
 const historical: AgentStatusIpcPayload = {
   paneKey: 'old-pane',
   connectionId: null,
@@ -30,17 +35,20 @@ function collect(rows: AgentStatusIpcPayload[], overrides: Partial<PoolActivityE
   return collectPoolActivityEvidence({
     getStatusRows: () => rows,
     getCandidates: () => [candidate],
-    getPaneLiveness: () => ({ presence: 'absent' }),
+    getLivePtyIdForPaneKey: () => null,
     getLastDrivingInputAt: () => undefined,
     ...overrides
   }).byPool
 }
 
 describe('collectPoolActivityEvidence', () => {
-  it('ignores detached history while retaining input from a done terminal with a handle', () => {
-    const attached = { ...historical, paneKey: 'stale-key', terminalHandle: 'term-live' }
-    const pools = collect([historical, attached], {
-      getLastDrivingInputAt: (row) => (row.terminalHandle === 'term-live' ? 500 : undefined)
+  it('reads driving input through the live PTY, not the stripped terminalHandle', () => {
+    // GUI restart takeover: the hydrated done row has no terminalHandle, but its
+    // paneKey still resolves to the surviving daemon PTY.
+    const hydrated = { ...historical, paneKey: 'live-pane' }
+    const pools = collect([hydrated], {
+      getLivePtyIdForPaneKey: (paneKey) => (paneKey === 'live-pane' ? 'pty-1' : null),
+      getLastDrivingInputAt: (ptyId) => (ptyId === 'pty-1' ? 500 : undefined)
     })
     expect(pools.get('a')).toEqual({
       evidenceAvailable: true,
@@ -49,49 +57,105 @@ describe('collectPoolActivityEvidence', () => {
     })
   })
 
-  it.each([
-    { presence: 'live' },
-    { presence: 'unconfirmed', reason: 'tab_without_live_pty' },
-    { presence: 'unknown' }
-  ] as const)('requires input evidence for a $presence pane', (liveness) => {
-    const pools = collect([historical], { getPaneLiveness: () => liveness })
+  it('holds the pool when a live PTY has no observable input facts', () => {
+    const live = { ...historical, paneKey: 'live-pane' }
+    const pools = collect([live], {
+      getLivePtyIdForPaneKey: () => 'pty-1',
+      getLastDrivingInputAt: () => undefined
+    })
     expect(pools.get('a')?.evidenceAvailable).toBe(false)
   })
 
-  it('stays conservative when no pane liveness probe is supplied', () => {
-    const pools = collect([historical], { getPaneLiveness: undefined })
+  it('treats rows whose pane has no live PTY as history, archived worktree included', () => {
+    // No byPool entry at all: the aggregator reads an absent pool as quiet.
+    const pools = collect([historical, { ...historical, paneKey: 'archived-pane' }])
+    expect(pools.get('a')).toBeUndefined()
+  })
+
+  it('skips dead rows before attribution, so they cannot poison pools', () => {
+    // Model-less dead done row across two pools of one agent: history, not
+    // unattributed evidence — neither pool is held.
+    const pools = collect([historical], { getCandidates: () => twoPoolCandidates })
+    expect(pools.get('a')).toBeUndefined()
+    expect(pools.get('b')).toBeUndefined()
+    // A hydrated working row is restoredUnconfirmed; on a dead pane it is
+    // still just history.
+    const stale = { ...historical, state: 'working' as const, restoredUnconfirmed: true }
+    expect(collect([stale]).get('a')).toBeUndefined()
+  })
+
+  it.each(['pty-1', undefined] as const)(
+    'still holds unattributed live or unanswerable rows (livePtyId=%s)',
+    (livePtyId) => {
+      const live = { ...historical, paneKey: 'live-pane' }
+      const pools = collect([live], {
+        getCandidates: () => twoPoolCandidates,
+        getLivePtyIdForPaneKey: () => livePtyId,
+        getLastDrivingInputAt: () => null
+      })
+      for (const id of ['a', 'b']) {
+        expect(pools.get(id)?.evidenceAvailable).toBe(false)
+      }
+    }
+  )
+
+  it('keeps restoredUnconfirmed rows conservative while their pane is live', () => {
+    const row = {
+      ...historical,
+      state: 'working' as const,
+      restoredUnconfirmed: true,
+      paneKey: 'live-pane'
+    }
+    const pools = collect([row], {
+      getLivePtyIdForPaneKey: () => 'pty-1',
+      getLastDrivingInputAt: () => null
+    })
     expect(pools.get('a')?.evidenceAvailable).toBe(false)
+  })
+
+  it('still observes input for an archived worktree that kept a live PTY', () => {
+    const live = { ...historical, paneKey: 'archived-but-live' }
+    const pools = collect([live], {
+      getLivePtyIdForPaneKey: () => 'pty-1',
+      getLastDrivingInputAt: () => null
+    })
+    expect(pools.get('a')).toMatchObject({ evidenceAvailable: true })
+    const unobservable = collect([live], {
+      getLivePtyIdForPaneKey: () => 'pty-1',
+      getLastDrivingInputAt: () => undefined
+    })
+    expect(unobservable.get('a')?.evidenceAvailable).toBe(false)
+  })
+
+  it('stays conservative when the live-PTY registry cannot answer', () => {
+    const pools = collect([historical], { getLivePtyIdForPaneKey: () => undefined })
+    expect(pools.get('a')?.evidenceAvailable).toBe(false)
+    const noProbe = collect([historical], { getLivePtyIdForPaneKey: undefined })
+    expect(noProbe.get('a')?.evidenceAvailable).toBe(false)
   })
 
   it.each([
     { connectionId: 'ssh' },
-    { state: 'waiting' },
-    { terminalHandle: 'term-live' },
     { structuredHost: 'owned' as const },
     { restoredUnconfirmed: true }
   ] as const)('keeps unobservable rows conservative with %o', (fields) => {
     const pools = collect([historical, { ...historical, ...fields }], {
-      hasTerminalHandleBinding: () => true
+      getLivePtyIdForPaneKey: () => 'pty-1',
+      getLastDrivingInputAt: () => null
     })
     expect(pools.get('a')?.evidenceAvailable).toBe(false)
   })
 
-  it('holds all plausible pools when history lacks a model', () => {
-    const pools = collect([historical], {
-      getCandidates: () => [
-        candidate,
-        { ...candidate, candidateId: 'devin:b', profile: 'b', poolId: 'b' }
-      ]
-    })
-    for (const id of ['a', 'b']) {
-      expect(pools.get(id)?.evidenceAvailable).toBe(false)
-    }
+  it("does not count a dead pane's stale active row as manual activity", () => {
+    const stale = { ...historical, state: 'working' as const }
+    expect(collect([stale]).get('a')).toBeUndefined()
   })
 
-  it('retains active manual agents alongside detached history', () => {
-    const working = { ...historical, state: 'working' as const, terminalHandle: 'term-live' }
+  it('retains active manual agents on live panes alongside dead history', () => {
+    const working = { ...historical, state: 'working' as const, paneKey: 'live-pane' }
     const pools = collect([working, historical], {
-      getLastDrivingInputAt: (row) => (row.terminalHandle ? null : undefined)
+      getLivePtyIdForPaneKey: (paneKey) => (paneKey === 'live-pane' ? 'pty-1' : null),
+      getLastDrivingInputAt: () => null
     })
     expect(pools.get('a')).toMatchObject({ evidenceAvailable: true, nonAutoAgentActive: true })
   })

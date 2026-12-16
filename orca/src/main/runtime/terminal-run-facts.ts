@@ -69,6 +69,25 @@ export class TerminalRunFactsRegister {
     })
   }
 
+  /** Controller-inventory adoption meets a live PTY main never saw committed.
+   *  Without a record its later driving input would be dropped, so adoption
+   *  plants a `reattach`-origin record — but only when none exists: an existing
+   *  record's facts and incarnation always win. */
+  ensureRunFacts(ptyId: string, incarnationId: string | null): void {
+    if (this.runsByPtyId.has(ptyId)) {
+      return
+    }
+    this.runsByPtyId.set(ptyId, {
+      incarnationId,
+      spawnOrigin: 'reattach',
+      firstUserInputAt: null,
+      inputSequence: 0,
+      lastInputAt: null,
+      lastDrivingInputAt: null,
+      observedSince: Date.now()
+    })
+  }
+
   /** The one record point both write funnels call just before the provider write, because input
    *  such as `exit` can end the process before the write returns. The payload check backs up a
    *  writer that labels a reply or focus report as driving. */

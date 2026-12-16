@@ -4,7 +4,6 @@ import { AgentAwakeService } from '../agent-awake-service'
 import { normalizeComputerAwakeMode } from '../../shared/computer-awake-mode'
 import { registerSystemResumeBroadcast } from '../system-resume-broadcast'
 import { agentHookServer } from '../agent-hooks/server'
-import { buildPaneLivenessProbe } from '../agent-hooks/pane-liveness-probe-install'
 import { isAgentStatusHooksEnabledForAgent } from '../agent-hooks/managed-agent-hook-controls'
 import { installHookStatusSessionTabsRepublish } from '../agent-hooks/hook-status-session-tabs-republish'
 import { initTelemetry, track } from '../telemetry/client'
@@ -170,16 +169,11 @@ export function initializeMainProcessObservers(): void {
   const devinUsage = installDevinUsageStore(store)
   initCodebuddyUsagePath(app.getPath('userData'))
   const codebuddyUsage = installCodebuddyUsageStore(store)
-  const paneLivenessProbe = buildPaneLivenessProbe({
-    getRuntime: () => state.runtime,
-    getStore: () => state.store
-  })
   installAgentQuotaRoutingService(
     createHostQuotaRoutingService({
       userDataDir: app.getPath('userData'),
       hooks: agentHookServer,
       getRuntime: () => state.runtime,
-      getPaneLiveness: paneLivenessProbe,
       getRateLimitState: () => state.rateLimits?.getState() ?? null,
       getProviderRuntime: (provider) => state.rateLimits?.getProviderRuntime(provider) ?? null,
       getPiUsageReader: () => piUsage,

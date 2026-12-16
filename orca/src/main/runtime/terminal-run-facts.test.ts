@@ -45,6 +45,18 @@ describe('terminal run facts', () => {
     expect(facts.read('pty-1', 'inc-1')).toEqual({ freshSpawn: false, firstUserInputAt: null })
   })
 
+  it('plants an adopted run once and never disturbs an existing record', () => {
+    const facts = new TerminalRunFactsRegister()
+
+    facts.ensureRunFacts('pty-1', 'inc-1')
+    facts.recordInput('pty-1', 'driving', 'ls\r', 100)
+    facts.ensureRunFacts('pty-1', 'inc-2')
+
+    expect(facts.readLastDrivingInputAt('pty-1')).toBe(100)
+    expect(facts.read('pty-1', 'inc-1')).toEqual({ freshSpawn: false, firstUserInputAt: 100 })
+    expect(facts.readInputFence('pty-1', 'inc-1')?.complete).toBe(false)
+  })
+
   it('never reads a reattached process as fresh', () => {
     const facts = new TerminalRunFactsRegister()
 
