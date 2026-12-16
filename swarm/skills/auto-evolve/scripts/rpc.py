@@ -363,7 +363,8 @@ def refill_candidate(args, params, transport, candidate=None):
     matches = [row for row in candidates if isinstance(row, dict)
                and row.get('candidateId') == decision.get('selectedCandidateId')]
     row = matches[0] if len(matches) == 1 else {}
-    if (row.get('eligible') is not True or row.get('agent') != params['startupAgent']
+    if (row.get('eligible') is not True or row.get('skipReasons')
+            or row.get('agent') != params['startupAgent']
             or not all(isinstance(row.get(key), str) and row[key].strip()
                        for key in CANDIDATE_FIELDS)):
         require(candidate is None, 'explicit_candidate_not_admitted')
@@ -438,18 +439,34 @@ def invoke(args, params, transport=call):
         return {'mode': 'preview', 'sent': False, 'method': args.method,
                 'params': shown}
     require(args.state_dir and Path(args.state_dir).is_absolute(), 'absolute_state_dir_required')
-    root = Path(args.state_dir).resolve()
     # Load the ledger before the recommendation read so a missing module refuses every
     # --execute path, not only the ones that reach the mutating call.
-    ledger = lifecycle_module()
+    lifecycle_module()
     admission = None
     if refill:
         admission = refill_candidate(args, params, transport, candidate=candidate)
         if not admission:
             return {'mode': 'preview', 'sent': False, 'reason': 'no_verified_default_path'}
+    return _send_create(args, params, transport, admission)
+
+
+def _send_create(args, params, transport, admission):
+    """Commit a validated create after invoke or the single-tick admission check."""
+    require(args.execute and args.method == 'worktree.create', 'execute_required')
+    validate(args.method, params)
+    require(args.state_dir and Path(args.state_dir).is_absolute(), 'absolute_state_dir_required')
+    root = Path(args.state_dir).resolve()
+    ledger = lifecycle_module()
+    refill = getattr(args, 'auto_refill', False)
+    require(bool(admission) == refill, 'refill_admission_required')
+    if 'autoEvolveCandidate' in params:
+        require(admission and admission.get('explicit')
+                and admission['candidate'] == params['autoEvolveCandidate'],
+                'explicit_candidate_mismatch')
+    if admission:
         params = {**params, 'launchSource': 'auto_evolve'}
-        if candidate is not None:
-            params = {**params, 'autoEvolveCandidate': candidate}
+        if admission.get('explicit'):
+            params['autoEvolveCandidate'] = admission['candidate']
     prepare_state_directory(root)
     ref = ledger.attempt_ref(params)
     task = ledger.task_record(params, authorization=lifecycle_authorization(args),

@@ -158,7 +158,54 @@ python3 -B "$CODE_ROOT/auto_evolve_record.py" record-review --state-dir "$STATE_
   恢复后下一轮仍须通过全部准入检查。
 
 该接口供受控环境调用。它复用逐任务账本的状态与占用规则，适配器负责传入原任务的证据和结算结果。
-SQLite 与第 1 节的文件账本没有跨库事务。当前未接入真实创建 RPC、定时触发器或无人值守试点。
+SQLite 与第 1 节的文件账本没有跨库事务。单轮入口不会注册定时触发器。
+
+### 8.1 手动运行一轮
+
+在 owner runtime 本机使用显式的 metadata、runtime ID 和[计划授权文件](../../../skills/auto-evolve/references/rpc.md)。
+同一 profile 共用一个 checkout 外、当前用户独占的绝对路径（权限 0700）。
+以下命令从控制平面代码根运行。输出含私有事实，只能在私有环境保留。
+
+```bash
+python3 -B auto_evolve_tick.py --state-dir "$STATE_DIR" \
+  --metadata "$METADATA_PATH" --runtime-id "$RUNTIME_ID" \
+  --authorization-file "$PLAN_AUTH"
+```
+
+默认 `--dry-run` 只写 `snapshot-<随机串>.json`。其中 `snapshot` 保存本次读取的全部候选、覆盖范围、
+工作区、PR、配额和授权，`plan` 含每项理由及 `inputDigest`，`reconciliation` 保存对账观察。
+用 `python3 -B skills/auto-evolve/scripts/plan.py --snapshot "$SNAPSHOT"` 回放。
+预演按原身份核对工作区和终端，止于 `terminal.agentStatus`。宿主的
+`agent.quota.launchOutcome` 会消耗待核验记录，故只在执行模式调用。
+预览中的推荐仅说明计划准入，实际启动还要通过持久授权、占用、暂停和二次配额检查。
+
+真实启动需另有明确授权。操作者先在同一目录通过
+`open_store(state_dir).authorize(repo=..., provider_identity=..., runtime_id=..., deadline_at=..., max_starts=...)`
+保存授权，截止时间是 Unix 毫秒。入口不会签发或续期。核对仓库来源、政策、可见性、
+默认终端和 single 资格后，在私有 `--launch-file` JSON 中提供以下字段。
+
+| 字段 | 内容 |
+| --- | --- |
+| `baseBranch`、`projectId` | 已确认的完整 40 位 SHA 和项目 ID，仓库有 `projectHostSetupId` 时一并给出 |
+| `startupAgent`、`startupPrompt` | 获准的 Agent 和交接正文，含政策入口、任务范围、测试、停止与回报要求 |
+| `workDir`、`archiveDir` | 已批准且互异的绝对根目录，入口追加同一任务专属子目录名 |
+| `facts` | 可选，按 issue 号字符串索引的启动形态事实，沿用 `launch_mode.py`，只允许 single |
+
+AE-15 的 `explicitCandidate` 放在计划授权文件里。默认路径无需指定 Profile 或模型。
+只有执行模式会绑定推荐和创建，绑定与创建共用原 attempt ID。一次最多发出一个创建请求。
+
+```bash
+python3 -B auto_evolve_tick.py --state-dir "$STATE_DIR" \
+  --metadata "$METADATA_PATH" --runtime-id "$RUNTIME_ID" \
+  --authorization-file "$PLAN_AUTH" --launch-file "$HANDOFF" --execute
+python3 -B auto_evolve_cli.py status --state-dir "$STATE_DIR"
+python3 -B auto_evolve_cli.py report --state-dir "$STATE_DIR" --snapshot "$SNAPSHOT"
+```
+
+查看 `result.action`、`result.reason` 和 `result.state`。启动结果为 `Unconfirmed` 时退出 1，
+保持原意图、认领、槽位和预留。再次执行按原身份对账，不能通过换 ID 或删除意图重试。
+AE-15 丢失原始启动回执时，后续身份读数不能替代回执。对账无法配对两库时保留占用，
+按 `reconciliation` 和 `status` 人工核查。Center 的 `stateDirs` 指向同一目录即可。
 
 ## 9. 人工操作桥接与晨报（AE-10）
 

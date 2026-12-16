@@ -35,6 +35,7 @@ export type AutoEvolveItem = {
   issue: number
   title: string
   state: string
+  occupancy?: { issueClaim: string; executionSlot: string; reservation: string }
   kind: AutoEvolveItemKind
   reason: string
   head: string
@@ -76,6 +77,7 @@ export type AutoEvolvePolicy = {
 
 export type AutoEvolveCenterSnapshot = {
   runs: AutoEvolveRun[]
+  stops?: { repo: string; code: string }[]
   items: AutoEvolveItem[]
   policies: AutoEvolvePolicy[]
 }

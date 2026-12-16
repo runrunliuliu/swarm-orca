@@ -385,20 +385,26 @@ def _window_reasons(pool, scope, at, max_age):
 class SchedulerStore:
     """One private SQLite store; every mutating method is a single transaction."""
 
-    def __init__(self, state_dir, *, clock=lifecycle.now_ms):
+    def __init__(self, state_dir, *, clock=lifecycle.now_ms, read_only=False):
         self.state_dir = Path(state_dir)
         require(self.state_dir.is_absolute(), 'absolute_state_dir_required')
         self.state_dir = self.state_dir.resolve()
         self.clock = clock
-        self.directory = _private_dir(self.state_dir / STORE_RELATIVE.parent)
+        self.read_only = read_only
+        self.directory = self.state_dir / STORE_RELATIVE.parent
+        require(not self.directory.is_symlink(), 'scheduler_symlink_refused')
+        if not read_only:
+            _private_dir(self.directory)
         self.path = self.directory / STORE_RELATIVE.name
         require(not self.path.is_symlink(), 'scheduler_symlink_refused', str(self.path))
-        self._initialize()
+        if not read_only:
+            self._initialize()
 
     # ------------------------------------------------------------------ store
 
     def _connect(self):
-        connection = sqlite3.connect(str(self.path), timeout=2.0, isolation_level=None)
+        target = self.path.as_uri() + '?mode=ro' if self.read_only else str(self.path)
+        connection = sqlite3.connect(target, uri=self.read_only, timeout=2.0, isolation_level=None)
         connection.row_factory = sqlite3.Row
         connection.execute('PRAGMA busy_timeout = 2000')
         connection.execute('PRAGMA foreign_keys = ON')
@@ -1245,7 +1251,7 @@ class SchedulerStore:
                            evidence={'delivery': outcome.get('delivery')}, at=at)
 
     def tick(self, snapshot, *, launch, runtime_id, facts=None, attempt_id=None,
-             retry_authorized=False):
+             retry_authorized=False, prepare=None):
         # The writer lease spans fact collection and delivery. A second trigger
         # must not settle an in-progress call as never-started. Process exit
         # releases the lease, while SQLite retains all uncertain reservations.
@@ -1256,11 +1262,11 @@ class SchedulerStore:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return {'action': 'no_launch', 'reason': 'writer_busy'}
-            return self._round(snapshot, launch, runtime_id, facts, attempt_id, retry_authorized)
+            return self._round(snapshot, launch, runtime_id, facts, attempt_id, retry_authorized, prepare)
         finally:
             os.close(fd)
 
-    def _round(self, snapshot, launch, runtime_id, facts, attempt_id, retry_authorized):
+    def _round(self, snapshot, launch, runtime_id, facts, attempt_id, retry_authorized, prepare):
         """One refill round: settle, refresh, re-check, then launch at most one.
 
         ``snapshot`` may be a frozen mapping or a callable returning one; a
@@ -1363,6 +1369,15 @@ class SchedulerStore:
         request = build_launch_request(auth, recommended, issue, attempt_id)
         request['reservation'] = auth['scope']['buffers']
         try:
+            # A live adapter can bind quota and validate the handoff under the
+            # writer lease. Refusals here consume neither claim nor start.
+            if prepare is not None:
+                if any(row['slot'] == 'held' or row['reservation'] == 'held'
+                       for row in self.attempts()):
+                    raise SchedulerError('concurrency_full')
+                prepare(request, auth, recommended)
+                at = self.clock()
+                require(at - snapshot_at <= max_age, 'snapshot_expired')
             self.reserve(attempt_id=attempt_id, request=request, issue=issue,
                          task_key=task_key, pool_id=pool_id,
                          retry_authorized=retry_authorized, at=at)
@@ -1423,6 +1438,11 @@ class SchedulerStore:
 
     def status(self):
         with self._transaction() as connection:
+            if self.read_only:
+                version = connection.execute(
+                    "SELECT value FROM meta WHERE key = 'schemaVersion'").fetchone()
+                require(version and int(version['value']) == SCHEMA_VERSION,
+                        'scheduler_schema_unsupported')
             auth = self._active_authorization(connection)
             attempts = [_attempt_row(row) for row in connection.execute(
                 'SELECT * FROM attempts ORDER BY rowid').fetchall()]

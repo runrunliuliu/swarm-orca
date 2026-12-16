@@ -107,6 +107,11 @@ export function CenterRail({
             ))}
           </>
         )}
+        {snapshot.stops?.map((stop, index) => (
+          <p key={index} className="break-words text-xs text-muted-foreground">
+            {stop.repo} · {stop.code}
+          </p>
+        ))}
       </section>
 
       <section className="flex flex-col gap-2 rounded-lg bg-card px-4 py-3 shadow-[inset_0_0_0_1px_var(--border)]">

@@ -101,7 +101,7 @@ describe('NotificationStream', () => {
       />
     )
     expect(screen.getByText('Quota wait')).toBeInTheDocument()
-    expect(screen.getByText('waiting for pool capacity')).toBeInTheDocument()
+    expect(screen.getByText('delivered · waiting for pool capacity')).toBeInTheDocument()
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 })

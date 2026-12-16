@@ -148,7 +148,19 @@ export function NotificationStream({ items }: { items: AutoEvolveItem[] }): Reac
           />
           <span className="min-w-0">
             <ItemTitle item={item} />
-            <span className="mt-0.5 block truncate">{item.reason}</span>
+            <span className="mt-0.5 block truncate">
+              {item.state} · {item.reason}
+            </span>
+            {item.occupancy && (
+              <span className="mt-0.5 block">
+                {translate('auto.components.auto-evolve-center.claim', 'Claim')}{' '}
+                {item.occupancy.issueClaim} ·{' '}
+                {translate('auto.components.auto-evolve-center.slot', 'Slot')}{' '}
+                {item.occupancy.executionSlot} ·{' '}
+                {translate('auto.components.auto-evolve-center.reservation', 'Reservation')}{' '}
+                {item.occupancy.reservation}
+              </span>
+            )}
           </span>
         </li>
       ))}
