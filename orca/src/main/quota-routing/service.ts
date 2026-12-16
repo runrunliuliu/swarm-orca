@@ -41,6 +41,9 @@ export type AgentQuotaRoutingServiceDeps = Omit<PoolStateAggregatorDeps, 'agentM
 export const DEVIN_QUOTA_PROBE_INTERVAL_MS = 20 * 60 * 1000
 // First-party probe evidence: one hidden `devin` session per run, so both
 // slots share this key and the pair counts as one attributed observation.
+// Only valid when exactly one Devin window pool exists: the hidden CLI
+// measures the default account, so with several window pools the account
+// mapping is ambiguous and the evidence stays unattributed.
 const DEVIN_QUOTA_PROBE_SOURCE = 'devin-quota-prober'
 
 export class AgentQuotaRoutingService {
@@ -415,8 +418,10 @@ export class AgentQuotaRoutingService {
     if (update.primaryWindow === undefined && update.secondaryWindow === undefined) {
       return false
     }
-    for (const poolId of this.devinWindowPoolIds()) {
-      this.windowCache.record(poolId, update, now, DEVIN_QUOTA_PROBE_SOURCE)
+    const poolIds = this.devinWindowPoolIds()
+    const sourceKey = poolIds.length === 1 ? DEVIN_QUOTA_PROBE_SOURCE : undefined
+    for (const poolId of poolIds) {
+      this.windowCache.record(poolId, update, now, sourceKey)
     }
     return true
   }

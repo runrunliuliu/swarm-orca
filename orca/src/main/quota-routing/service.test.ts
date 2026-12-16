@@ -183,6 +183,43 @@ describe('AgentQuotaRoutingService devin quota probe', () => {
     expect(candidate?.priority?.level).toBe('P0')
   })
 
+  it('does not attribute one account-level probe across multiple Devin window pools', async () => {
+    const service = makeProbeService(async () => PROBE_WINDOWS, {
+      schemaVersion: 1,
+      pools: [
+        { ...WINDOW_CONFIG.pools[0] },
+        {
+          poolId: 'devin_plan_b',
+          label: 'Devin Plan B',
+          kind: 'window',
+          costTier: 'subscription',
+          maxConcurrency: 2,
+          defaultCooldownSec: 60
+        }
+      ],
+      candidates: [
+        ...WINDOW_CONFIG.candidates,
+        {
+          candidateId: 'devin:plan-b-flash',
+          agent: 'devin',
+          profile: 'swe-2-flash',
+          poolId: 'devin_plan_b',
+          enabled: true,
+          allowedTaskTiers: ['light', 'standard'],
+          taskAffinity: { standard: 80 }
+        }
+      ]
+    })
+
+    await expect(service.refreshDevinQuotaWindows(NOW)).resolves.toBe(true)
+
+    const decision = await service.recommend({ taskTier: 'standard' }, NOW + 1_000)
+    for (const poolId of ['devin_plan', 'devin_plan_b']) {
+      expect(decision.poolSnapshots[poolId]?.source).toBe('live_quota')
+      expect(decision.poolSnapshots[poolId]?.observationIsAttributed).toBe(false)
+    }
+  })
+
   it('degrades to false and writes nothing when the probe fails', async () => {
     const service = makeProbeService(async () => null)
 
