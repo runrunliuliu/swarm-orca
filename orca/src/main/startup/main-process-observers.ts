@@ -175,6 +175,7 @@ export function initializeMainProcessObservers(): void {
       userDataDir: app.getPath('userData'),
       hooks: agentHookServer,
       getRuntime: () => state.runtime,
+      getNetworkProxySettings: () => store.getSettings(),
       getRateLimitState: () => state.rateLimits?.getState() ?? null,
       getProviderRuntime: (provider) => state.rateLimits?.getProviderRuntime(provider) ?? null,
       getPiUsageReader: () => piUsage,

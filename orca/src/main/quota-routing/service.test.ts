@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentModelResolver } from './agent-model-resolver'
 import { AUTO_CONFIG, autoLimits } from './auto-admission-fixture'
 import type { ActiveAgentTerminal } from './pool-state-aggregator'
-import { AgentQuotaRoutingService, RESIZE_INGEST_SUPPRESSION_MS } from './service'
+import { AgentQuotaRoutingService } from './service'
 import { findAgentStatusRowForHandle } from './auto-evolve-launches'
 import { readCodexDefaultLaunchIdentity } from './codex-routing-profiles'
 
@@ -105,7 +105,7 @@ describe('AgentQuotaRoutingService devin in-flight', () => {
   })
 })
 
-describe('AgentQuotaRoutingService ingestTerminalOutput attribution', () => {
+describe('AgentQuotaRoutingService devin quota probe', () => {
   const NOW = 1_800_000_000_000
   let userDataDir: string | null = null
 
@@ -116,258 +116,226 @@ describe('AgentQuotaRoutingService ingestTerminalOutput attribution', () => {
     }
   })
 
-  const PANEL = [
-    'Daily   ■■■ 50% used · resets in 2h 10m',
-    'Weekly  ■■■ 77% used · resets in 2h 10m'
-  ].join('\n')
-
-  function devinTerminal(sessionId: string): ActiveAgentTerminal {
-    return {
-      agent: 'devin',
-      profile: 'swe-2-flash',
-      providerSessionId: sessionId,
-      connectionId: null
+  const PROBE_WINDOWS = {
+    primaryWindow: {
+      usedPercent: 35,
+      windowMinutes: 1_440,
+      resetsAt: NOW + 3_600_000,
+      provenance: 'explicit' as const
+    },
+    secondaryWindow: {
+      usedPercent: 45,
+      windowMinutes: 10_080,
+      resetsAt: NOW + 86_400_000,
+      provenance: 'explicit' as const
     }
   }
 
-  function makeWindowService(getPtyAgentTerminal?: (ptyId: string) => ActiveAgentTerminal | null) {
+  const WINDOW_CONFIG = {
+    schemaVersion: 1,
+    pools: [
+      {
+        poolId: 'devin_plan',
+        label: 'Devin Plan',
+        kind: 'window',
+        costTier: 'subscription',
+        maxConcurrency: 2,
+        defaultCooldownSec: 60
+      }
+    ],
+    candidates: [
+      {
+        candidateId: 'devin:plan-flash',
+        agent: 'devin',
+        profile: 'swe-2-flash',
+        poolId: 'devin_plan',
+        enabled: true,
+        allowedTaskTiers: ['light', 'standard'],
+        taskAffinity: { standard: 80 }
+      }
+    ]
+  }
+
+  function makeProbeService(
+    probe: ((signal: AbortSignal) => Promise<typeof PROBE_WINDOWS | null>) | undefined,
+    config: unknown = WINDOW_CONFIG
+  ) {
     userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
-    writeFileSync(
-      join(userDataDir, 'agent-quota-routing.json'),
-      JSON.stringify({
-        schemaVersion: 1,
-        pools: [
-          {
-            poolId: 'devin_plan',
-            label: 'Devin Plan',
-            kind: 'window',
-            costTier: 'subscription',
-            maxConcurrency: 2,
-            defaultCooldownSec: 60
-          }
-        ],
-        candidates: [
-          {
-            candidateId: 'devin:plan-flash',
-            agent: 'devin',
-            profile: 'swe-2-flash',
-            poolId: 'devin_plan',
-            enabled: true,
-            allowedTaskTiers: ['light', 'standard'],
-            taskAffinity: { standard: 80 }
-          }
-        ]
-      })
-    )
-    return new AgentQuotaRoutingService({ userDataDir, getPtyAgentTerminal })
-  }
-
-  function priorityOf(service: AgentQuotaRoutingService) {
-    return service
-      .recommend({ taskTier: 'standard' }, NOW)
-      .then((decision) => ({
-        snapshot: decision.poolSnapshots.devin_plan,
-        candidate: decision.rankedCandidates.find((c) => c.candidateId === 'devin:plan-flash')
-      }))
-  }
-
-  it('attributes a verified Devin PTY panel to its pool and reaches P0', async () => {
-    const service = makeWindowService((ptyId) =>
-      ptyId === 'pty-devin' ? devinTerminal('sess-1') : null
-    )
-
-    expect(service.ingestTerminalOutput('pty-devin', PANEL, NOW)).toBe(true)
-
-    const { snapshot, candidate } = await priorityOf(service)
-    expect(snapshot?.source).toBe('live_quota')
-    expect(snapshot?.observationIsAttributed).toBe(true)
-    expect(candidate?.priority?.level).toBe('P0')
-    expect(candidate?.priority).toMatchObject({ windowMinutes: 10_080 })
-  })
-
-  it('ignores unverified shell, non-Devin, and restoredUnconfirmed PTY output', async () => {
-    const service = makeWindowService((ptyId) => {
-      if (ptyId === 'pty-restored') {
-        return { ...devinTerminal('sess-old'), restoredUnconfirmed: true }
-      }
-      if (ptyId === 'pty-codex') {
-        return { agent: 'codex', profile: 'gpt-6.3-astra', providerSessionId: 'c-1', connectionId: null }
-      }
-      return null
+    writeFileSync(join(userDataDir, 'agent-quota-routing.json'), JSON.stringify(config))
+    return new AgentQuotaRoutingService({
+      userDataDir,
+      probeDevinQuotaWindows: probe,
+      devinQuotaProbeIntervalMs: 60_000
     })
+  }
 
-    expect(service.ingestTerminalOutput('pty-shell', PANEL, NOW)).toBe(false)
-    expect(service.ingestTerminalOutput('pty-restored', PANEL, NOW)).toBe(false)
-    expect(service.ingestTerminalOutput('pty-codex', PANEL, NOW)).toBe(false)
+  it('records probe windows as attributed explicit evidence reaching P0', async () => {
+    const service = makeProbeService(async () => PROBE_WINDOWS)
 
-    const { snapshot, candidate } = await priorityOf(service)
-    expect(snapshot?.source).not.toBe('live_quota')
-    expect(snapshot?.primaryWindow).toBeNull()
-    expect(snapshot?.secondaryWindow).toBeNull()
-    expect(candidate?.priority?.level).not.toBe('P0')
-  })
-
-  it('captures /usage from a pre-prompt live Devin PTY as unattributed live_quota (not P0)', async () => {
-    const service = makeWindowService((ptyId) =>
-      ptyId === 'pty-devin-fresh'
-        ? { agent: 'devin', profile: null, providerSessionId: null, connectionId: null }
-        : null
-    )
-
-    expect(service.ingestTerminalOutput('pty-devin-fresh', PANEL, NOW)).toBe(true)
-
-    const { snapshot, candidate } = await priorityOf(service)
-    expect(snapshot?.source).toBe('live_quota')
-    expect(snapshot?.primaryWindow?.usedPercent).toBe(50)
-    expect(snapshot?.secondaryWindow?.usedPercent).toBe(77)
-    expect(snapshot?.observationIsAttributed).toBe(false)
-    expect(candidate?.priority?.level).not.toBe('P0')
-  })
-
-  it('keeps a verified Devin PTY whose model has no window pool out of P0', async () => {
-    const service = makeWindowService((ptyId) =>
-      ptyId === 'pty-devin-unmapped'
-        ? { ...devinTerminal('sess-free'), profile: 'unknown-model' }
-        : null
-    )
-
-    expect(service.ingestTerminalOutput('pty-devin-unmapped', PANEL, NOW)).toBe(true)
-
-    const { snapshot, candidate } = await priorityOf(service)
-    expect(snapshot?.source).toBe('live_quota')
-    expect(snapshot?.observationIsAttributed).toBe(false)
-    expect(candidate?.priority?.level).not.toBe('P0')
-  })
-
-  it('does not let an unmapped Devin PTY\'s weekly complete a verified daily into P0', async () => {
-    const service = makeWindowService((ptyId) =>
-      ptyId === 'pty-devin'
-        ? devinTerminal('sess-1')
-        : ptyId === 'pty-devin-unmapped'
-          ? { ...devinTerminal('sess-free'), profile: 'unknown-model' }
-          : null
-    )
-
-    service.ingestTerminalOutput('pty-devin', 'Daily   ■■■ 50% used · resets in 2h 10m\n', NOW)
-    service.ingestTerminalOutput('pty-devin-unmapped', 'Weekly  ■■■ 77% used · resets in 2h 10m\n', NOW)
-
-    const { snapshot, candidate } = await priorityOf(service)
-    expect(snapshot?.primaryWindow?.usedPercent).toBe(50)
-    expect(snapshot?.secondaryWindow?.usedPercent).toBe(77)
-    // One slot verified, one unmapped: the pair is not a trusted dual window.
-    expect(snapshot?.observationIsAttributed).toBe(false)
-    expect(candidate?.priority?.level).not.toBe('P0')
-  })
-
-  it('suppresses resize repaint bursts and clears partial lines until the suppression window ends', async () => {
-    const service = makeWindowService((ptyId) =>
-      ptyId === 'pty-devin' ? devinTerminal('sess-1') : null
-    )
-
-    // Partial line before resize must be discarded on resize.
-    expect(service.ingestTerminalOutput('pty-devin', 'Da', NOW)).toBe(false)
-    service.noteTerminalResize('pty-devin', NOW + 10)
-
-    // Historical /usage repainted during SIGWINCH burst is ignored.
-    expect(service.ingestTerminalOutput('pty-devin', PANEL, NOW + 10 + 500)).toBe(false)
-    expect((await priorityOf(service)).snapshot?.primaryWindow).toBeNull()
-
-    // Fragment after suppression ends does not glue onto the pre-resize 'Da'.
-    const afterSuppression = NOW + 10 + RESIZE_INGEST_SUPPRESSION_MS
-    expect(
-      service.ingestTerminalOutput(
-        'pty-devin',
-        'ily   ■■■ 50% used · resets in 2h 10m\n',
-        afterSuppression
-      )
-    ).toBe(false)
-
-    // Fresh /usage after the suppression window is accepted normally.
-    expect(service.ingestTerminalOutput('pty-devin', PANEL, afterSuppression + 1)).toBe(true)
-    const decision = await service.recommend({ taskTier: 'standard' }, afterSuppression + 1)
-    const snapshot = decision.poolSnapshots.devin_plan
-    const candidate = decision.rankedCandidates.find((c) => c.candidateId === 'devin:plan-flash')
-    expect(snapshot?.primaryWindow).toMatchObject({ usedPercent: 50, observedAt: afterSuppression + 1 })
-    expect(snapshot?.secondaryWindow).toMatchObject({ usedPercent: 77, observedAt: afterSuppression + 1 })
-    expect(candidate?.priority?.level).toBe('P0')
-  })
-
-  it('refuses P0 when two verified PTYs each contribute one window', async () => {
-    const service = makeWindowService((ptyId) =>
-      ptyId === 'pty-a'
-        ? devinTerminal('sess-a')
-        : ptyId === 'pty-b'
-          ? { ...devinTerminal('sess-b') }
-          : null
-    )
-
-    service.ingestTerminalOutput('pty-a', 'Daily   ■■■ 50% used · resets in 2h 10m\n', NOW)
-    service.ingestTerminalOutput('pty-b', 'Weekly  ■■■ 77% used · resets in 2h 10m\n', NOW)
-
-    const { snapshot, candidate } = await priorityOf(service)
-    expect(snapshot?.primaryWindow?.usedPercent).toBe(50)
-    expect(snapshot?.secondaryWindow?.usedPercent).toBe(77)
-    // Both slots carry a source, but DIFFERENT ones: not one trusted session.
-    expect(snapshot?.observationIsAttributed).toBe(false)
-    expect(candidate?.priority?.level).not.toBe('P0')
-  })
-
-  it('refuses P0 across a provider session switch on the same PTY', async () => {
-    let sessionId = 'sess-1'
-    const service = makeWindowService((ptyId) =>
-      ptyId === 'pty-devin' ? devinTerminal(sessionId) : null
-    )
-
-    service.ingestTerminalOutput('pty-devin', 'Daily   ■■■ 50% used · resets in 2h 10m\n', NOW)
-    sessionId = 'sess-2'
-    service.ingestTerminalOutput('pty-devin', 'Weekly  ■■■ 77% used · resets in 2h 10m\n', NOW + 1_000)
+    await expect(service.refreshDevinQuotaWindows(NOW)).resolves.toBe(true)
 
     const decision = await service.recommend({ taskTier: 'standard' }, NOW + 1_000)
     const snapshot = decision.poolSnapshots.devin_plan
-    expect(snapshot?.observationIsAttributed).toBe(false)
-    const candidate = decision.rankedCandidates.find((c) => c.candidateId === 'devin:plan-flash')
-    expect(candidate?.priority?.level).not.toBe('P0')
-  })
-
-  it('reassembles a row split before any quota hint and binds the session first', async () => {
-    const service = makeWindowService((ptyId) =>
-      ptyId === 'pty-devin' ? devinTerminal('sess-1') : null
-    )
-
-    // Bind the identity even when only the start of the label has arrived.
-    expect(service.ingestTerminalOutput('pty-devin', 'Da', NOW)).toBe(false)
-    expect(
-      service.ingestTerminalOutput(
-        'pty-devin',
-        'ily   ■■■ 50% used · resets in 2h 10m\n',
-        NOW + 1
-      )
-    ).toBe(true)
-
-    const decision = await service.recommend({ taskTier: 'standard' }, NOW + 1)
-    const snapshot = decision.poolSnapshots.devin_plan
-    expect(snapshot?.primaryWindow).toMatchObject({ usedPercent: 50, observedAt: NOW + 1 })
+    expect(snapshot?.source).toBe('live_quota')
     expect(snapshot?.observationIsAttributed).toBe(true)
+    expect(snapshot?.primaryWindow).toMatchObject({ usedPercent: 35, observedAt: NOW })
+    const candidate = decision.rankedCandidates.find((c) => c.candidateId === 'devin:plan-flash')
+    expect(candidate?.priority?.level).toBe('P0')
   })
 
-  it('does not re-stamp observedAt when an unterminated tail completes or a summary follows', async () => {
-    const service = makeWindowService((ptyId) =>
-      ptyId === 'pty-devin' ? devinTerminal('sess-1') : null
-    )
+  it('does not attribute one account-level probe across multiple Devin window pools', async () => {
+    const service = makeProbeService(async () => PROBE_WINDOWS, {
+      schemaVersion: 1,
+      pools: [
+        { ...WINDOW_CONFIG.pools[0] },
+        {
+          poolId: 'devin_plan_b',
+          label: 'Devin Plan B',
+          kind: 'window',
+          costTier: 'subscription',
+          maxConcurrency: 2,
+          defaultCooldownSec: 60
+        }
+      ],
+      candidates: [
+        ...WINDOW_CONFIG.candidates,
+        {
+          candidateId: 'devin:plan-b-flash',
+          agent: 'devin',
+          profile: 'swe-2-flash',
+          poolId: 'devin_plan_b',
+          enabled: true,
+          allowedTaskTiers: ['light', 'standard'],
+          taskAffinity: { standard: 80 }
+        }
+      ]
+    })
 
-    // No trailing newline: the weekly row parses from the pending tail.
-    expect(service.ingestTerminalOutput('pty-devin', PANEL, NOW)).toBe(true)
-    // The completing newline re-parses identical content: nothing re-emitted.
-    expect(service.ingestTerminalOutput('pty-devin', '\n', NOW + 1_000)).toBe(false)
-    // An unlabelled banner summary is lower trust and cannot displace the
-    // explicit weekly nor refresh either window's timestamp.
-    service.ingestTerminalOutput('pty-devin', 'Pro · 50% remaining (resets in 1d 2h)\n', NOW + 2_000)
+    await expect(service.refreshDevinQuotaWindows(NOW)).resolves.toBe(true)
+
+    const decision = await service.recommend({ taskTier: 'standard' }, NOW + 1_000)
+    for (const poolId of ['devin_plan', 'devin_plan_b']) {
+      expect(decision.poolSnapshots[poolId]?.source).toBe('live_quota')
+      expect(decision.poolSnapshots[poolId]?.observationIsAttributed).toBe(false)
+    }
+  })
+
+  it('degrades to false and writes nothing when the probe fails', async () => {
+    const service = makeProbeService(async () => null)
+
+    await expect(service.refreshDevinQuotaWindows(NOW)).resolves.toBe(false)
+
+    const decision = await service.recommend({ taskTier: 'standard' }, NOW + 1_000)
+    expect(decision.poolSnapshots.devin_plan?.source).not.toBe('live_quota')
+  })
+
+  it('serializes concurrent probes into a single run', async () => {
+    const resolvers: ((value: typeof PROBE_WINDOWS) => void)[] = []
+    const probe = vi.fn(
+      () =>
+        new Promise<typeof PROBE_WINDOWS>((resolve) => {
+          resolvers.push(resolve)
+        })
+    )
+    const service = makeProbeService(probe)
+
+    const first = service.refreshDevinQuotaWindows(NOW)
+    const second = service.refreshDevinQuotaWindows(NOW + 1)
+    expect(probe).toHaveBeenCalledTimes(1)
+
+    resolvers[0]?.(PROBE_WINDOWS)
+    await expect(first).resolves.toBe(true)
+    await expect(second).resolves.toBe(true)
+  })
+
+  it('kicks an on-demand probe from recommend only while data is stale', async () => {
+    const probe = vi.fn(async () => PROBE_WINDOWS)
+    const service = makeProbeService(probe)
+
+    const decisionPromise = service.recommend({ taskTier: 'standard' }, NOW)
+    // The kick fires synchronously; the record lands once the probe resolves.
+    expect(probe).toHaveBeenCalledTimes(1)
+    await service.refreshDevinQuotaWindows(NOW)
+    await decisionPromise
+
+    // Fresh data plus the interval guard: no second probe on the next read.
+    await service.recommend({ taskTier: 'standard' }, NOW + 1_000)
+    expect(probe).toHaveBeenCalledTimes(1)
+
+    const snapshot = (await service.recommend({ taskTier: 'standard' }, NOW + 2_000)).poolSnapshots
+      .devin_plan
+    expect(snapshot?.source).toBe('live_quota')
+  })
+
+  it('never probes when no enabled Devin candidate backs a window pool', async () => {
+    const probe = vi.fn(async () => PROBE_WINDOWS)
+    const service = makeProbeService(probe, {
+      schemaVersion: 1,
+      pools: [
+        {
+          poolId: 'devin_plan',
+          label: 'Devin Plan',
+          kind: 'window',
+          costTier: 'subscription',
+          maxConcurrency: 2,
+          defaultCooldownSec: 60
+        }
+      ],
+      candidates: [
+        {
+          candidateId: 'devin:plan-flash',
+          agent: 'devin',
+          profile: 'swe-2-flash',
+          poolId: 'devin_plan',
+          enabled: false,
+          allowedTaskTiers: ['light', 'standard'],
+          taskAffinity: { standard: 80 }
+        }
+      ]
+    })
+
+    await service.recommend({ taskTier: 'standard' }, NOW)
+    await expect(service.refreshDevinQuotaWindows(NOW)).resolves.toBe(false)
+    expect(probe).not.toHaveBeenCalled()
+  })
+
+  it('probe evidence displaces an unsourced explicit write but not vice versa', async () => {
+    const service = makeProbeService(async () => PROBE_WINDOWS)
+
+    // An unattributed manual write ranks below the probe's sourced explicit.
+    service.recordObservedWindow(
+      'devin_plan',
+      {
+        primaryWindow: {
+          usedPercent: 90,
+          windowMinutes: 1_440,
+          resetsAt: NOW + 3_600_000,
+          provenance: 'explicit'
+        }
+      },
+      NOW - 1_000
+    )
+    await service.refreshDevinQuotaWindows(NOW)
+
+    // A later unsourced write cannot displace the sourced probe slot.
+    service.recordObservedWindow(
+      'devin_plan',
+      {
+        primaryWindow: {
+          usedPercent: 10,
+          windowMinutes: 1_440,
+          resetsAt: NOW + 3_600_000,
+          provenance: 'explicit'
+        }
+      },
+      NOW + 1_000
+    )
 
     const decision = await service.recommend({ taskTier: 'standard' }, NOW + 2_000)
     const snapshot = decision.poolSnapshots.devin_plan
-    expect(snapshot?.primaryWindow?.observedAt).toBe(NOW)
-    expect(snapshot?.secondaryWindow?.observedAt).toBe(NOW)
-    expect(snapshot?.secondaryWindow?.usedPercent).toBe(77)
+    expect(snapshot?.primaryWindow?.usedPercent).toBe(35)
+    expect(snapshot?.secondaryWindow?.usedPercent).toBe(45)
+    expect(snapshot?.observationIsAttributed).toBe(true)
   })
 })
 
@@ -669,10 +637,7 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
       writeFileSync(join(dir, 'config.toml'), 'model = "example-default"')
       writeFileSync(profileFile('fast'), 'model = "example-default"')
       expect(readCodexDefaultLaunchIdentity(dir, 'fast')).toBeNull()
-      writeFileSync(
-        join(dir, 'config.toml'),
-        'model = "example-default"\nmodel_provider = "other"'
-      )
+      writeFileSync(join(dir, 'config.toml'), 'model = "example-default"\nmodel_provider = "other"')
       writeFileSync(profileFile('fast'), 'model = "example-fast"')
       expect(readCodexDefaultLaunchIdentity(dir, 'fast')).toBeNull()
       writeFileSync(join(dir, 'config.toml'), '[profiles.fast]\nmodel = "example-fast"')

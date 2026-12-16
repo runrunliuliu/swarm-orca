@@ -8,17 +8,12 @@ import type {
   QuotaRoutingStatus,
   RoutingDecisionSnapshot
 } from '../../shared/agent-quota-routing-types'
-import { DevinUsageStreamTracker, chunkMayCarryQuota } from './devin-usage-stream'
+import type { DevinObservedWindows } from './devin-usage-banner-parser'
 import type { AgentModelResolver } from './agent-model-resolver'
 import type { DefaultLaunchIdentity } from './default-launch-path'
 import { AutoEvolveLaunches } from './auto-evolve-launches'
 import { ObservedWindowCache, type ObservedWindowUpdate } from './observed-window-cache'
-import {
-  PoolStateAggregator,
-  type ActiveAgentTerminal,
-  type PoolStateAggregatorDeps
-} from './pool-state-aggregator'
-import { resolvePoolIdForTerminal } from './pool-terminal-attribution'
+import { PoolStateAggregator, type PoolStateAggregatorDeps } from './pool-state-aggregator'
 import {
   AGENT_QUOTA_ROUTING_CONFIG_FILENAME,
   loadAgentQuotaRoutingConfig,
@@ -35,22 +30,35 @@ export type AgentQuotaRoutingServiceDeps = Omit<PoolStateAggregatorDeps, 'agentM
   findAgentStatusRow?: (
     terminalHandle: string
   ) => { agent: string | null; model: string | null } | null
-  /** Resolves the agent a live PTY is running from spawn-time pane evidence
-   *  (ptyId → paneKey → hook status row), never from terminal text. */
-  getPtyAgentTerminal?: (ptyId: string) => ActiveAgentTerminal | null
+  /** Active Devin quota probe (issue #310): a hidden PTY `devin` session that
+   *  answers `/usage`. Absent disables probing entirely. */
+  probeDevinQuotaWindows?: (signal: AbortSignal) => Promise<DevinObservedWindows | null>
+  /** Minimum spacing between probe runs; also the staleness horizon that lets
+   *  a routing read kick an on-demand probe. */
+  devinQuotaProbeIntervalMs?: number
 }
 
-export const RESIZE_INGEST_SUPPRESSION_MS = 1_500
-const MAX_TRACKED_RESIZES = 256
+export const DEVIN_QUOTA_PROBE_INTERVAL_MS = 20 * 60 * 1000
+// First-party probe evidence: one hidden `devin` session per run, so both
+// slots share this key and the pair counts as one attributed observation.
+// Only valid when exactly one Devin window pool exists: the hidden CLI
+// measures the default account, so with several window pools the account
+// mapping is ambiguous and the evidence stays unattributed.
+const DEVIN_QUOTA_PROBE_SOURCE = 'devin-quota-prober'
 
 export class AgentQuotaRoutingService {
   private readonly aggregator: PoolStateAggregator
   private readonly windowCache: ObservedWindowCache
-  private readonly usageTracker = new DevinUsageStreamTracker()
-  private readonly recentResizeAtByPty = new Map<string, number>()
+  private devinProbeTimer: ReturnType<typeof setInterval> | null = null
+  private devinProbeInFlight: Promise<boolean> | null = null
+  private devinProbeAbort: AbortController | null = null
+  private lastDevinProbeAt = 0
+  private readonly devinProbeIntervalMs: number
+  private readonly probeDevinQuotaWindows:
+    | ((signal: AbortSignal) => Promise<DevinObservedWindows | null>)
+    | undefined
   private readonly userDataDir: string
   private readonly getActiveAgentTerminals: PoolStateAggregatorDeps['getActiveAgentTerminals']
-  private readonly getPtyAgentTerminal: AgentQuotaRoutingServiceDeps['getPtyAgentTerminal']
   private readonly modelResolver: AgentModelResolver | undefined
   private cachedConfig: AgentQuotaRoutingConfig | null = null
   private configError: string | null = null
@@ -59,8 +67,9 @@ export class AgentQuotaRoutingService {
   constructor(deps: AgentQuotaRoutingServiceDeps) {
     this.userDataDir = deps.userDataDir
     this.getActiveAgentTerminals = deps.getActiveAgentTerminals
-    this.getPtyAgentTerminal = deps.getPtyAgentTerminal
     this.modelResolver = deps.agentModelResolver
+    this.probeDevinQuotaWindows = deps.probeDevinQuotaWindows
+    this.devinProbeIntervalMs = deps.devinQuotaProbeIntervalMs ?? DEVIN_QUOTA_PROBE_INTERVAL_MS
     this.autoEvolve = new AutoEvolveLaunches(
       () => this.cachedConfig,
       (id) => this.aggregator.recordError(id),
@@ -144,6 +153,7 @@ export class AgentQuotaRoutingService {
     options: QuotaRoutingRecommendOptions = {},
     now = Date.now()
   ): Promise<RoutingDecisionSnapshot> {
+    this.kickDevinQuotaProbe(now)
     await this.prepareActiveTerminals()
     return this.rankPrepared(options, now)
   }
@@ -179,7 +189,9 @@ export class AgentQuotaRoutingService {
       allowUnknownInAuto: options.allowUnknownInAuto,
       ...(mode === 'auto'
         ? {
-            launchGateSkipReasons: this.autoEvolve.launchGateSkipReasons(options.autoEvolveCandidate)
+            launchGateSkipReasons: this.autoEvolve.launchGateSkipReasons(
+              options.autoEvolveCandidate
+            )
           }
         : {}),
       now,
@@ -260,6 +272,7 @@ export class AgentQuotaRoutingService {
       }
     }
 
+    this.kickDevinQuotaProbe(now)
     await this.prepareActiveTerminals()
     const snapshots = this.aggregator.collectSnapshots(config.pools, config.candidates, now)
     return {
@@ -316,110 +329,122 @@ export class AgentQuotaRoutingService {
     return true
   }
 
-  /** Notes a PTY resize so immediate SIGWINCH TUI repaints of historical
-   *  scrollback (including stale `/usage` panels) are not re-parsed as fresh
-   *  quota observations with `Date.now()` timestamps. */
-  noteTerminalResize(ptyId: string, now = Date.now()): void {
-    this.recentResizeAtByPty.delete(ptyId)
-    this.recentResizeAtByPty.set(ptyId, now)
-    while (this.recentResizeAtByPty.size > MAX_TRACKED_RESIZES) {
-      const oldest = this.recentResizeAtByPty.keys().next().value
-      if (oldest === undefined) {
-        break
-      }
-      this.recentResizeAtByPty.delete(oldest)
-    }
-    this.usageTracker.clearPending(ptyId)
-  }
-
-  /** Passively captures Devin quota banners/usage panels from existing PTY output (zero polling).
-   *  `ptyId` carries the spawn-time pane evidence: only a verified live Devin PTY
-   *  (never a shell, another agent, or a `restoredUnconfirmed` terminal restored
-   *  across an Orca restart) may write observations. When its model resolves to a
-   *  window pool, windows are tagged with ptyId + connection + provider session so
-   *  only ONE verified session can satisfy rescue priority (P0); verified Devin
-   *  PTYs whose pool cannot be resolved still inform scoring without reaching P0. */
-  ingestTerminalOutput(ptyId: string, chunk: string, now = Date.now()): boolean {
+  /** Window-kind pools backed by at least one enabled Devin candidate — the
+   *  only pools probe evidence may write (the account-level `/usage` panel
+   *  cannot be attributed to a finer pool). */
+  private devinWindowPoolIds(): string[] {
     const config = this.cachedConfig
-    if (!config || !this.getPtyAgentTerminal) {
-      return false
+    if (!config) {
+      return []
     }
-    const resizedAt = this.recentResizeAtByPty.get(ptyId)
-    if (resizedAt !== undefined) {
-      if (now >= resizedAt && now - resizedAt < RESIZE_INGEST_SUPPRESSION_MS) {
-        return false
-      }
-      this.recentResizeAtByPty.delete(ptyId)
-    }
-    // Bind the verified identity (connection + provider session) BEFORE the
-    // chunk is fed once this PTY shows quota-looking bytes, so unknown→verified,
-    // verified→unknown and connection/session transitions drop the buffered
-    // tail instead of gluing fragments across identities. Quota-irrelevant
-    // chunks on untracked PTYs skip the pane lookup entirely.
-    const needsIdentity =
-      this.usageTracker.isTracking(ptyId) || chunkMayCarryQuota(chunk)
-    if (!needsIdentity) {
-      return false
-    }
-    let terminal: ActiveAgentTerminal | null = null
-    let sessionId: string | null = null
-    const resolved = this.getPtyAgentTerminal(ptyId)
-    if (resolved !== null && resolved.agent === 'devin' && resolved.restoredUnconfirmed !== true) {
-      terminal = resolved
-      sessionId =
-        typeof resolved.providerSessionId === 'string' && resolved.providerSessionId !== ''
-          ? resolved.providerSessionId
-          : null
-    }
-    this.usageTracker.noteIdentity(
-      ptyId,
-      terminal === null
-        ? null
-        : JSON.stringify([terminal.connectionId ?? null, sessionId ?? 'pre-prompt'])
-    )
-    if (terminal === null) {
-      return false
-    }
-
-    const hit = this.usageTracker.push(ptyId, chunk, now)
-    if (!hit) {
-      return false
-    }
-    const update: ObservedWindowUpdate = {
-      ...(hit.primaryWindow ? { primaryWindow: hit.primaryWindow } : {}),
-      ...(hit.secondaryWindow ? { secondaryWindow: hit.secondaryWindow } : {})
-    }
-
-    if (sessionId !== null) {
-      const poolId = resolvePoolIdForTerminal(terminal, config.candidates, this.modelResolver)
-      const pool = poolId ? config.pools.find((entry) => entry.poolId === poolId) : undefined
-      if (pool?.kind === 'window') {
-        const sourceKey = JSON.stringify([
-          terminal.connectionId ?? null,
-          ptyId,
-          sessionId
-        ])
-        this.windowCache.record(pool.poolId, update, now, sourceKey)
-        return true
-      }
-    }
-
-    // Verified live Devin PTYs whose current model does not map to a window pool
-    // (e.g. a free-model session running `/usage`, or a cold model cache) still
-    // update Devin window pools as an unattributed scoring signal, never P0.
     const devinPoolIds = new Set(
       config.candidates
         .filter((candidate) => candidate.enabled && candidate.agent === 'devin')
         .map((candidate) => candidate.poolId)
     )
-    let recorded = false
-    for (const candidatePool of config.pools) {
-      if (candidatePool.kind === 'window' && devinPoolIds.has(candidatePool.poolId)) {
-        this.windowCache.record(candidatePool.poolId, update, now)
-        recorded = true
-      }
+    return config.pools
+      .filter((pool) => pool.kind === 'window' && devinPoolIds.has(pool.poolId))
+      .map((pool) => pool.poolId)
+  }
+
+  private devinProbeTargetsStale(now: number): boolean {
+    const poolIds = this.devinWindowPoolIds()
+    if (poolIds.length === 0) {
+      return false
     }
-    return recorded
+    return poolIds.some((poolId) => {
+      const record = this.windowCache.getActiveRecord(poolId, now)
+      return record === null || now - record.observedAt >= this.devinProbeIntervalMs
+    })
+  }
+
+  /** Fire-and-forget probe kick for routing reads: serialized, interval-bound,
+   *  and only when a Devin window pool lacks fresh observed data. */
+  private kickDevinQuotaProbe(now: number): void {
+    if (!this.probeDevinQuotaWindows || this.devinProbeInFlight !== null) {
+      return
+    }
+    if (now - this.lastDevinProbeAt < this.devinProbeIntervalMs) {
+      return
+    }
+    if (!this.devinProbeTargetsStale(now)) {
+      return
+    }
+    void this.refreshDevinQuotaWindows(now).catch(() => {})
+  }
+
+  /** Runs one serialized probe and records its windows on every Devin window
+   *  pool. Failures degrade to `false` — probing never blocks or breaks
+   *  routing. */
+  async refreshDevinQuotaWindows(now = Date.now()): Promise<boolean> {
+    const probe = this.probeDevinQuotaWindows
+    if (!probe || this.devinWindowPoolIds().length === 0) {
+      return false
+    }
+    if (this.devinProbeInFlight !== null) {
+      return this.devinProbeInFlight
+    }
+    const abort = new AbortController()
+    this.devinProbeAbort = abort
+    this.lastDevinProbeAt = now
+    const run = (async (): Promise<boolean> => {
+      try {
+        const windows = await probe(abort.signal)
+        if (abort.signal.aborted || !windows) {
+          return false
+        }
+        return this.recordDevinProbeWindows(windows, now)
+      } catch {
+        return false
+      } finally {
+        if (this.devinProbeAbort === abort) {
+          this.devinProbeAbort = null
+        }
+        this.devinProbeInFlight = null
+      }
+    })()
+    this.devinProbeInFlight = run
+    return run
+  }
+
+  private recordDevinProbeWindows(windows: DevinObservedWindows, now: number): boolean {
+    const update: ObservedWindowUpdate = {}
+    if (windows.primaryWindow !== undefined) {
+      update.primaryWindow = windows.primaryWindow
+    }
+    if (windows.secondaryWindow !== undefined) {
+      update.secondaryWindow = windows.secondaryWindow
+    }
+    if (update.primaryWindow === undefined && update.secondaryWindow === undefined) {
+      return false
+    }
+    const poolIds = this.devinWindowPoolIds()
+    const sourceKey = poolIds.length === 1 ? DEVIN_QUOTA_PROBE_SOURCE : undefined
+    for (const poolId of poolIds) {
+      this.windowCache.record(poolId, update, now, sourceKey)
+    }
+    return true
+  }
+
+  /** Periodic probe cadence (issue #310); reads also kick one on demand when
+   *  the observed data is stale, so the first `recommend`/`getStatus` after a
+   *  cold start already refreshes the cache. */
+  startDevinQuotaProbing(intervalMs = this.devinProbeIntervalMs): void {
+    if (!this.probeDevinQuotaWindows || this.devinProbeTimer !== null) {
+      return
+    }
+    this.devinProbeTimer = setInterval(() => {
+      void this.refreshDevinQuotaWindows().catch(() => {})
+    }, intervalMs)
+    this.devinProbeTimer.unref()
+  }
+
+  stopDevinQuotaProbing(): void {
+    if (this.devinProbeTimer !== null) {
+      clearInterval(this.devinProbeTimer)
+      this.devinProbeTimer = null
+    }
+    this.devinProbeAbort?.abort()
   }
 }
 

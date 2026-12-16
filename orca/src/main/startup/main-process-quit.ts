@@ -34,6 +34,7 @@ import { shouldQuitWhenAllWindowsClosed } from './window-all-closed-quit-policy'
 import { mainProcessState as state } from './main-process-state'
 import { isDevParentShutdownRequested } from './configure-process'
 import { getCanonicalUserDataPath } from '../persistence'
+import { getInstalledAgentQuotaRoutingService } from '../quota-routing/service'
 
 // Why: will-quit fires twice — first pass preventDefaults and runs teardown; second pass exits.
 let daemonDisconnectDone = false
@@ -83,6 +84,7 @@ function installBeforeQuitHandler(): void {
     state.repoMaintenanceShutdown = awaitPackedRefsLockRelease()
     // Why: defer PTY cleanup to will-quit so the renderer captures scrollback before PTY-exit events unmount TerminalPane (dropping its capture callbacks).
     state.rateLimits?.stop()
+    getInstalledAgentQuotaRoutingService()?.stopDevinQuotaProbing()
     // Why safe on a vetoed quit: background history GC is idempotent and re-scheduled next launch,
     // so abandoning the walk here only costs one deferred sweep, never a half-applied prune.
     cancelHistoryGc()
