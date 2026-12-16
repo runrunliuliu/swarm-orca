@@ -14,6 +14,7 @@ import auto_evolve_lifecycle as lifecycle
 SHA = re.compile(r'[0-9a-f]{40}')
 DIGEST = re.compile(r'[0-9a-f]{64}')
 VERDICTS = frozenset({'accepted', 'rejected'})
+LOG_DIGEST_LIMIT = 256 * 1024 * 1024
 
 
 def require(condition, code, detail=None):
@@ -95,6 +96,8 @@ def validate_verification(value):
         require(isinstance(expected, str) and DIGEST.fullmatch(expected),
                 'verification_log_digest_required')
         require(Path(path).is_file(), 'verification_log_missing', path)
+        require(Path(path).stat().st_size <= LOG_DIGEST_LIMIT,
+                'verification_log_too_large', path)
         require(lifecycle.digest(Path(path).read_bytes()) == expected,
                 'verification_log_changed', path)
         normalized_log = {'path': path, 'sha256': expected}

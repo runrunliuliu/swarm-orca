@@ -1,7 +1,9 @@
 """One live round with native-shaped RPCs and real private stores."""
+import hashlib
 import io
 import json
 import stat
+import subprocess
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -50,6 +52,7 @@ class TickTests(LifecycleCase):
             self.creates.append((params, timeout))
             self.tree = dict(id=terminal['worktreeId'], repoId='repo-test',
                              createdWithAgent=params['startupAgent'],
+                             path=str(self.wt_path) if getattr(self, 'wt_path', None) else None,
                              linkedWorkItem=params['linkedWorkItem'],
                              linkedTaskSourceContext=params['linkedTaskSourceContext'])
             self.fake.worktrees['worktrees'] = [self.tree]
@@ -325,3 +328,236 @@ class TickTests(LifecycleCase):
         self.assertEqual(report['result']['action'], 'launched')
         self.check_state('Running')
         self.assertEqual(len(self.creates), 1)
+
+    # ------------------------------------------------------ completion settle
+
+    def git(self, cwd, *args):
+        return subprocess.run(['git', '-C', str(cwd), *args], check=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def make_repo(self):
+        wt = self.root / 'wt' / 'repo'
+        wt.mkdir(parents=True)
+        self.git(wt, 'init', '-q')
+        self.git(wt, 'config', 'user.email', 'test@example.com')
+        self.git(wt, 'config', 'user.name', 'Test')
+        (wt / 'base.txt').write_text('base\n')
+        self.git(wt, 'add', 'base.txt')
+        self.git(wt, 'commit', '-qm', 'base')
+        base = self.git(wt, 'rev-parse', 'HEAD').stdout.decode().strip()
+        return wt, base
+
+    def head(self, wt):
+        return self.git(wt, 'rev-parse', 'HEAD').stdout.decode().strip()
+
+    def launched(self):
+        self.authorize(starts=1)
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        params, _ = self.creates[0]
+        return params
+
+    def archive_dir(self, params):
+        return Path(self.config['archiveDir']) / params['name']
+
+    def write_change(self, wt):
+        (wt / 'change.txt').write_text('change\n')
+        self.git(wt, 'add', 'change.txt')
+        self.git(wt, 'commit', '-qm', 'change')
+        return self.head(wt)
+
+    def write_verification(self, adir, wt, head, *, exit_code=0, head_sha=None,
+                           log_sha=None, raw=None):
+        adir.mkdir(parents=True, exist_ok=True)
+        if raw is not None:
+            (adir / 'verification.json').write_text(raw)
+            return
+        log = adir / 'verify.log'
+        log.write_text('verification output\n')
+        record = {'command': 'tests/run_offline.sh', 'cwd': str(wt),
+                  'startedAt': 10, 'finishedAt': 20, 'exitCode': exit_code,
+                  'passed': exit_code == 0, 'headSha': head_sha or head,
+                  'log': {'path': str(log),
+                          'sha256': log_sha or hashlib.sha256(log.read_bytes()).hexdigest()},
+                  'scope': 'targeted'}
+        (adir / 'verification.json').write_text(json.dumps([record]))
+
+    def settle_ready(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.status = 'idle'
+        return wt, head
+
+    def entry(self):
+        entry, = tick.ops.collect_status(self.state)['tasks']
+        return entry
+
+    def test_completion_settles_ready_for_review(self):
+        wt, head = self.settle_ready()
+        report = self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'held',
+                                              'executionSlot': 'released',
+                                              'reservation': 'settled'})
+        completion = report['reconciliation'][0]['completion']
+        self.assertEqual(completion['verdict'], 'ready')
+        self.assertEqual(completion['settled'], 'ReadyForReview')
+        self.assertEqual(completion['headSha'], head)
+        self.assertEqual(completion['changedPathCount'], 1)
+        # The prompt carried the archive contract before launch.
+        self.assertIn('verification.json', self.creates[0][0]['startupPrompt'])
+        # Ledger evidence gates agree, and a repeat round is a no-op.
+        gates = tick.evidence.status(self.state, entry['taskKey'])['attempts'][-1]
+        self.assertEqual(gates['state'], 'ReadyForReview')
+        self.assertTrue(gates['gates']['readyForReview']['ok'])
+        again = self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        self.assertEqual(len(self.creates), 1)
+        # Morning report 待审 and the decision-center Reviews item are visible.
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main(['report', '--state-dir', str(self.state)]), 0)
+        self.assertIn('待审（1）', output.getvalue())
+        self.assertIn('#1', output.getvalue())
+        view = center.execute([self.state], {'action': 'snapshot'}, now=lambda: self.at)
+        item = view['items'][0]
+        self.assertEqual(item['kind'], 'review')
+        self.assertEqual(item['head'], head)
+        self.assertTrue(item['verificationCommand'])
+
+    def test_completion_missing_archive_fails(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        self.write_change(wt)
+        self.status = 'idle'
+        self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']), ('Failed', 'Failed'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'released',
+                                              'executionSlot': 'released',
+                                              'reservation': 'released'})
+        self.assertEqual(entry['scheduler']['lastReason'], 'archive_missing')
+        self.assertFalse(entry['ledger']['evidence']['change'])
+
+    def test_completion_bad_log_hash_fails(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        head = self.write_change(wt)
+        adir = self.archive_dir(params)
+        adir.mkdir(parents=True)
+        log = adir / 'verify.log'
+        log.write_text('real output\n')
+        log_sha = hashlib.sha256(log.read_bytes()).hexdigest()
+        log.write_text('tampered output\n')
+        self.write_verification(adir, wt, head, log_sha=log_sha)
+        self.status = 'idle'
+        self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Failed')
+        self.assertEqual(entry['scheduler']['lastReason'], 'verification_log_changed')
+
+    def test_completion_failed_exit_code_fails(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head, exit_code=1)
+        self.status = 'idle'
+        self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Failed')
+        self.assertEqual(entry['scheduler']['lastReason'], 'verification_failed')
+
+    def test_completion_stale_head_fails(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, self.head(wt),
+                                head_sha='0' * 40)
+        self.status = 'idle'
+        self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Failed')
+        self.assertEqual(entry['scheduler']['lastReason'], 'verification_stale')
+
+    def test_completion_dry_run_previews_without_writes(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, self.head(wt))
+        self.status = 'idle'
+        report = self.run_tick()
+        completion = report['reconciliation'][0]['completion']
+        self.assertEqual(completion['verdict'], 'ready')
+        self.assertNotIn('settled', completion)
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Running')
+        self.assertIsNone(entry['ledger']['evidence']['change'])
+        self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+
+    def test_completion_recovers_when_scheduler_settle_fails_midway(self):
+        wt, head = self.settle_ready()
+        cls = type(self.store)
+        real_settle = cls.settle
+        failed = []
+
+        def flaky(store_self, aid, to, **kwargs):
+            if to == 'Validating' and not failed:
+                failed.append(to)
+                raise tick.scheduler.SchedulerError('injected_settle_failure')
+            return real_settle(store_self, aid, to, **kwargs)
+
+        patcher = patch.object(cls, 'settle', flaky)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        report = self.run_tick('--execute')
+        completion = report['reconciliation'][0]['completion']
+        # The ledger finished; only the scheduler mirror is behind.
+        self.assertEqual(completion['settled'], 'ReadyForReview')
+        self.assertEqual(completion['settledError'], 'injected_settle_failure')
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Running')
+        self.assertEqual(entry['ledgerState'], 'ReadyForReview')
+        # The next round finishes the mirror without redoing ledger writes.
+        self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+
+    def test_completion_permission_status_is_not_ended(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, self.head(wt))
+        self.status = 'permission'
+        report = self.run_tick('--execute')
+        self.assertNotIn('completion', report['reconciliation'][0])
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    def test_completion_turn_still_running_does_nothing(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, self.head(wt))
+        # status stays 'working': the archive exists but the turn has not ended.
+        report = self.run_tick('--execute')
+        self.assertNotIn('completion', report['reconciliation'][0])
+        self.assertEqual(self.entry()['schedulerState'], 'Running')

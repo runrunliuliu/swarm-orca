@@ -315,6 +315,23 @@ Coordinator agent，`startupPrompt` 用 `scripts/launch_mode.py` 的 `plan_launc
    合并与否则用 `record-merge`。不知道 task key 时先用 `task-key` 子命令按 repo/issue 派生。
    拒绝时命令退出 1，stderr 是 `{ok:false,error:{code,message}}`。
 
+   `auto_evolve_tick.py --execute` 的对账阶段也会自动完成这条链（issue #320）：当尝试的
+   终端回合结束（agent `idle`/`done` 或无 agent 进程）时，tick 读取该尝试启动时持久化的
+   私有归档目录 `<archiveDir>/<name>/` 与 worktree 真实 git 状态（`HEAD`、相对基线的
+   变更文件列表，自行计算 change 证据，不信任 Agent 声明），并按 AE-09 门禁把账本与
+   scheduler 从 `Running → Validating → ReadyForReview`，同时释放执行槽位与配额预留、
+   保留 issue claim 防重。归档契约：`verification.json` 为验证记录数组（或单条、
+   `{"verifications": [...]}`），每条含 `command`、`cwd`（绝对）、`startedAt`/`finishedAt`
+   （epoch ms）、`exitCode`、`passed`（必须等于 `exitCode==0`）、`headSha`（worktree 的
+   `git rev-parse HEAD`）、可选 `log: {path, sha256}` 与 `scope`；日志文件须留在归档目录内，
+   `sha256` 为日志字节的小写十六进制摘要。tick 对日志做只读哈希回读（不加全局 `sync`），
+   核对 `headSha` 与当前 HEAD 一致；验证缺失、哈希不匹配、`exitCode != 0`、head 过期或
+   归档损坏一律拒绝进入 `ReadyForReview`，按原因记 `Failed` 并释放槽位与预留
+   （`allowAutoRetry` 保持 false，不自动重试）。观测本身失败（git 不可用、工作区缺失、
+   缺 settle 上下文）保持 `Running` 等待下轮或人工，不误判失败。`--dry-run` 只在
+   `reconciliation` 里输出同一份 `completion` 预演结论，不写账本、不改 scheduler、
+   不释放占用；重复对账幂等，不重复写证据、不二次释放。
+
 请求超时、EOF、断线、结果与身份不匹配、创建后启动报错，一律可能已有副作用：保留意图，
 用原 runtime 的 `worktree.list/show/createStatus` 与终端事实对账。对账顺序固定为
 `worktree.list` → `worktree.show` → `terminal.list` → `terminal.show` → `terminal.agentStatus`；
