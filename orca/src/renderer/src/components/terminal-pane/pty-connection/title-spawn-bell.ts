@@ -9,6 +9,8 @@ import {
 import { canCommandCodeOutputOwnPane } from '../command-code-output-ownership'
 import { resolveCompatibleAgentTypeForOwner } from '../../../../../shared/agent-title-owner'
 import { rendererAgentStatusObservations } from '@/lib/renderer-agent-status-observations'
+import { classifyTitleActivity } from '@/lib/pane-agent-evidence'
+import { markRendererOwnedWorkingTitle } from '../renderer-owned-agent-status-registry'
 
 import type { ConnectPanePtySession } from './connect-pane-pty-session'
 
@@ -31,6 +33,13 @@ export function installTitleSpawnBell(session: ConnectPanePtySession): void {
       userGpuMode: useAppStore.getState().settings?.terminalGpuAcceleration ?? 'auto'
     })
     const paneTitle = decision.displayTitle
+    if (
+      session.runtimeEnvironmentId &&
+      !meta?.staleWorkingTitleClear &&
+      classifyTitleActivity(rawTitle) === 'working'
+    ) {
+      markRendererOwnedWorkingTitle(session.cacheKey)
+    }
     session.manager.setPaneGpuRendering(session.pane.id, decision.rendererPolicy.gpuEnabled)
     session.deps.setRuntimePaneTitle(session.deps.tabId, session.pane.id, paneTitle)
     // Why: a stale-derived cleared title comes from main's unthrottled 3s

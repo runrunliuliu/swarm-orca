@@ -6,6 +6,7 @@ import { normalizeTurnCompletedAtField } from '../../../../shared/agent-status-f
 import { isClientAuthoritativeAgentStatusPane } from '@/components/terminal-pane/renderer-owned-agent-status-registry'
 import { observeAgentHookCompletionForNotification } from '@/hooks/agent-hook-completion-notifications'
 import { remapHostAgentStatus } from './agent-status-primitives'
+import { scheduleMirroredCompletionSettles } from './mirrored-completion-settle'
 import { agentStatusEntryEqual } from './state-equality-core'
 import {
   HOST_WORKING_CLIENT_BOUNDARY_LIMIT,
@@ -28,6 +29,11 @@ export function applyWebSessionTabsStorePatch(
   let mirroredAgentStatusChanged = false
   // Zustand commits before notifying subscribers, so a completed producer has landed even if a subscriber throws.
   let patchCommitted = false
+  const snapshots = agentStatusSnapshots
+    ? Array.isArray(agentStatusSnapshots)
+      ? agentStatusSnapshots
+      : [agentStatusSnapshots]
+    : []
   const acceptedNotificationStatuses: {
     paneKey: string
     worktreeId: string
@@ -43,11 +49,8 @@ export function applyWebSessionTabsStorePatch(
   ): WebSessionTabsSyncState | Partial<WebSessionTabsSyncState> => {
     const patch = buildPatch(state)
     mirroredAgentStatusChanged = patch !== state && Object.hasOwn(patch, 'agentStatusByPaneKey')
-    if (agentStatusSnapshots) {
+    if (snapshots.length > 0) {
       const nextAgentStatuses = patch.agentStatusByPaneKey ?? state.agentStatusByPaneKey
-      const snapshots = Array.isArray(agentStatusSnapshots)
-        ? agentStatusSnapshots
-        : [agentStatusSnapshots]
       for (const snapshot of snapshots) {
         for (const surface of snapshot.tabs) {
           if (surface.type !== 'terminal') {
@@ -162,6 +165,13 @@ export function applyWebSessionTabsStorePatch(
   try {
     if (mirroredAgentStatusChanged) {
       useAppStore.getState().scheduleAgentStatusFreshness()
+    }
+    if (snapshots.length > 0) {
+      scheduleMirroredCompletionSettles(
+        snapshots,
+        hostMirrorVerdict.frames,
+        allowCompletionNotification
+      )
     }
     for (const status of acceptedNotificationStatuses) {
       observeAgentHookCompletionForNotification(status)

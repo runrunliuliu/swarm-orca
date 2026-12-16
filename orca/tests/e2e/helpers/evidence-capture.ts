@@ -6,7 +6,7 @@ import {
   type Recording,
   type RecordingArtifact
 } from './sim-remote/recorder'
-import { writeEvidencePackage } from './sim-remote/evidence-package'
+import { writeEvidencePackage, type CaseResult } from './sim-remote/evidence-package'
 import { startElectronRecording } from './electron-screencast'
 
 export function evidenceCaptureEnabled(): boolean {
@@ -133,6 +133,9 @@ export type ScenarioEvidence = {
     command: string
     notCaptured: string[]
     note?: string
+    /** Defaults to 'passed'; a scenario that captured its failure state still
+     *  publishes an honest manifest instead of claiming a pass. */
+    result?: CaseResult
   }): Promise<{ dir: string; manifestPath: string } | null>
   /** Stops the recording without publishing a package; for a failed scenario's `finally`. */
   abort(): Promise<void>
@@ -216,7 +219,7 @@ export async function startScenarioEvidence(args: {
           cases: [
             {
               name: finishArgs.slug,
-              result: 'passed',
+              result: finishArgs.result ?? 'passed',
               ...(finishArgs.note ? { note: finishArgs.note } : {})
             }
           ]

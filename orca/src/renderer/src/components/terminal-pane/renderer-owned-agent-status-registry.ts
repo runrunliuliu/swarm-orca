@@ -9,9 +9,12 @@
  * transport creation); the first byte-derived write proves it, so a mirrored
  * pane that never produced status keeps ceding to the host.
  */
+import { STALE_WORKING_TITLE_TIMEOUT_MS } from '../../../../shared/terminal-output-side-effects'
+
 type RendererOwnedAgentStatusPane = {
   environmentId: string
   hasClientWrite: boolean
+  lastOscAt?: number
 }
 
 const panesByPaneKey = new Map<string, RendererOwnedAgentStatusPane>()
@@ -26,7 +29,8 @@ export function registerRendererOwnedAgentStatusPane(
   // pane moved to another runtime environment (then its bytes are a new stream).
   const entry: RendererOwnedAgentStatusPane = {
     environmentId,
-    hasClientWrite: existing?.environmentId === environmentId && existing.hasClientWrite
+    hasClientWrite: existing?.environmentId === environmentId && existing.hasClientWrite,
+    lastOscAt: existing?.environmentId === environmentId ? existing.lastOscAt : undefined
   }
   panesByPaneKey.set(paneKey, entry)
   // Why identity-checked: a replacement mount registers before the superseded
@@ -42,10 +46,26 @@ export function registerRendererOwnedAgentStatusPane(
 
 export function markRendererOwnedAgentStatusWrite(paneKey: string): void {
   const existing = panesByPaneKey.get(paneKey)
-  if (!existing || existing.hasClientWrite) {
+  if (!existing) {
     return
   }
   existing.hasClientWrite = true
+  existing.lastOscAt = performance.now()
+}
+
+export function markRendererOwnedWorkingTitle(paneKey: string): void {
+  const existing = panesByPaneKey.get(paneKey)
+  if (existing) {
+    existing.lastOscAt = performance.now()
+  }
+}
+
+/** Reuse the OSC title quiet window, measured entirely on the receiver. */
+export function rendererOwnedAgentStatusQuietDelay(paneKey: string, environmentId: string): number {
+  const entry = panesByPaneKey.get(paneKey)
+  return entry?.environmentId === environmentId && entry.lastOscAt !== undefined
+    ? Math.max(0, entry.lastOscAt + STALE_WORKING_TITLE_TIMEOUT_MS - performance.now())
+    : 0
 }
 
 /** True once this renderer both claimed the pane and actually wrote its status. */

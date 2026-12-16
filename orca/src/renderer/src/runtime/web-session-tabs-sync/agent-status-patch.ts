@@ -5,6 +5,7 @@ import {
 import { agentEntryCompletionAt } from '../../../../shared/agent-completion-time'
 import { agentMainAgentVerdict } from '../../../../shared/agent-main-agent-verdict'
 import { normalizeCompatibleAgentStatusEntryForOwner } from '../../../../shared/agent-title-owner'
+import { rendererOwnedAgentStatusQuietDelay } from '@/components/terminal-pane/renderer-owned-agent-status-registry'
 import { isWebTerminalSurfaceTabId, toWebTerminalSurfaceTabId } from '../web-runtime-session'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
 import type {
@@ -17,6 +18,7 @@ import {
   isClientOwnedAgentStatus,
   isMirroredAgentStatusOwnedBy,
   isFencedClientAgentStatus,
+  hostAgentStatusEndsClientTurn,
   hostAgentStatusPiercesClientAuthority,
   isMirroredAgentPaneKeyForTabs,
   batchAgentPaneKeysForTabs,
@@ -51,6 +53,7 @@ function withMirroredEvidenceReceipt(
 ): AgentStatusEntry {
   const receivedAt =
     existing?.mirroredEvidenceReceivedAt !== undefined &&
+    existing.connectionId === entry.connectionId &&
     agentStatusAuthorityObservedAt(existing) === agentStatusAuthorityObservedAt(entry)
       ? existing.mirroredEvidenceReceivedAt
       : now
@@ -112,21 +115,24 @@ export function buildMirroredAgentStatusPatch(
       existing,
       now
     )
-    // Why: keep fresher OSC state while taking remapped ownership metadata from the authoritative host snapshot.
-    const hostIdentityPredatesCurrentTurn =
+    // Only observations from the same host clock can be ordered by their timestamps.
+    const sameHostClock =
+      existing?.mirroredEvidenceReceivedAt !== undefined &&
+      existing.connectionId === entry.connectionId
+    const hostCompletionMayBelongToEarlierTurn =
       existing !== undefined &&
       entry.state === 'done' &&
       existing.state !== 'done' &&
-      existing.stateStartedAt > entry.stateStartedAt
-    // Why: cross-machine wall clocks are not comparable, so the host frame could
-    // outrank live client status forever; a proven client writer keeps its own
-    // state (still adopting the host's identity fields below) unless the host
-    // carries a state class the client's bytes can never see.
+      (!sameHostClock || existing.stateStartedAt > entry.stateStartedAt)
+    // Hook-only prompts win immediately. A completed turn waits for the receiver's OSC quiet window.
     const clientOwnsEntry =
-      isFencedClientAgentStatus(entry.paneKey, existing, now) &&
-      !hostAgentStatusPiercesClientAuthority(entry)
+      !hostAgentStatusPiercesClientAuthority(entry) &&
+      (hostAgentStatusEndsClientTurn(entry) && existing?.state === 'working'
+        ? isClientOwnedAgentStatus(entry.paneKey, existing) &&
+          rendererOwnedAgentStatusQuietDelay(entry.paneKey, environmentId) > 0
+        : isFencedClientAgentStatus(entry.paneKey, existing, now))
     const nextEntry =
-      existing && (clientOwnsEntry || existing.updatedAt > entry.updatedAt)
+      existing && (clientOwnsEntry || (sameHostClock && existing.updatedAt > entry.updatedAt))
         ? {
             ...normalizeCompatibleAgentStatusEntryForOwner(existing, entry.agentType),
             ...(clientOwnsEntry && existing.state === 'working' && entry.state === 'working'
@@ -137,15 +143,15 @@ export function buildMirroredAgentStatusPatch(
             tabId: entry.tabId,
             providerSession:
               existing.providerSession ??
-              (hostIdentityPredatesCurrentTurn ? undefined : entry.providerSession),
+              (hostCompletionMayBelongToEarlierTurn ? undefined : entry.providerSession),
             // Why: hook-only content the byte pipeline can never see, and every OSC
             // write blanks it, so a fenced pane's message line stayed empty forever
             // (#12906). Host-first unlike providerSession: only the host can mint one.
             lastAssistantMessage:
-              (hostIdentityPredatesCurrentTurn ? undefined : entry.lastAssistantMessage) ??
+              (hostCompletionMayBelongToEarlierTurn ? undefined : entry.lastAssistantMessage) ??
               existing.lastAssistantMessage,
             lastAssistantMessageIsToolOutput:
-              hostIdentityPredatesCurrentTurn || entry.lastAssistantMessage === undefined
+              hostCompletionMayBelongToEarlierTurn || entry.lastAssistantMessage === undefined
                 ? existing.lastAssistantMessageIsToolOutput
                 : entry.lastAssistantMessageIsToolOutput
           }
