@@ -174,6 +174,9 @@ const AutoEvolveItemSchema = z.object({
   issue: z.number(),
   title: z.string(),
   state: z.string(),
+  occupancy: z
+    .object({ issueClaim: z.string(), executionSlot: z.string(), reservation: z.string() })
+    .optional(),
   kind: z.enum(['decision', 'review', 'notification']),
   reason: z.string(),
   head: z.string(),
@@ -209,6 +212,7 @@ const AutoEvolvePolicySchema = z.object({
 
 const AutoEvolveCenterSnapshotSchema = z.object({
   runs: z.array(AutoEvolveRunSchema),
+  stops: z.array(z.object({ repo: z.string(), code: z.string() })).optional(),
   items: z.array(AutoEvolveItemSchema),
   policies: z.array(AutoEvolvePolicySchema)
 })

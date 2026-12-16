@@ -804,8 +804,8 @@ def collect_status(state_dir):
     divergence is listed in ``diagnostics`` instead of being papered over.
     """
     root = state_root(state_dir)
-    store = _store(root)
-    scheduler_status = store.status() if store is not None else None
+    scheduler_status = (scheduler.SchedulerStore(root, read_only=True).status()
+                        if (root / scheduler.STORE_RELATIVE).is_file() else None)
     reports = _ledger_reports(root)
 
     by_task = {}
@@ -850,7 +850,7 @@ def collect_status(state_dir):
             'attemptCount': {'scheduler': len(rows), 'ledger': len(lattempts)},
         })
     return {'schemaVersion': SCHEMA_VERSION, 'stateDir': str(root),
-            'scheduler': {'present': store is not None,
+            'scheduler': {'present': scheduler_status is not None,
                           'status': scheduler_status},
             'ledger': {'present': bool(reports), 'tasks': reports},
             'tasks': entries, 'diagnostics': diagnostics}
@@ -1109,6 +1109,10 @@ def morning_report(state_dir, *, snapshot=None, at=None):
             deadline_text))
     else:
         lines.append('- 授权：无活动授权')
+    occupancy = scheduler_status.get('occupancy')
+    if occupancy:
+        lines.append('- 占用：认领 %(activeClaims)s，执行槽 %(heldSlots)s，配额预留 %(heldReservations)s'
+                     % occupancy)
     stops = scheduler_status.get('stops') or []
     if stops:
         lines.append('- 暂停：%d 项' % len(stops))

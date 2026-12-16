@@ -130,7 +130,7 @@ def collect_snapshot(args, transport=call, clock=time.time):
         if checked_at >= expires_at:
             raise RpcError('authorization_expired')
 
-    _read(transport, args, 'status.get', {})
+    status = _read(transport, args, 'status.get', {})
     listing = _read(transport, args, 'github.listWorkItems',
                     {'repo': repo, 'query': query, 'limit': args.limit,
                      'page': args.page, 'noCache': True})
@@ -204,6 +204,7 @@ def collect_snapshot(args, transport=call, clock=time.time):
     }
     return {
         'schemaVersion': planner.SCHEMA_VERSION,
+        'capabilities': (status or {}).get('capabilities', []),
         'at': at,
         'authorization': authorization,
         'issues': issue_records,

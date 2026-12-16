@@ -23,7 +23,7 @@ def _item(root, entry, status, revision, at):
     change = ((attempt.get('evidence') or {}).get('change') or {}).get('summary') or {}
     head = change.get('headSha') or ''
     event = ops._last_transition(attempt) or {}
-    detail = event.get('detail') or {}
+    detail = event.get('detail') if isinstance(event.get('detail'), dict) else {}
     captured = detail.get('conditions') or {}
     paired = bool(row and attempt and row['attemptId'] == attempt['attemptId']
                   and not entry['stateMismatch'])
@@ -33,6 +33,7 @@ def _item(root, entry, status, revision, at):
                       len(attempt.get('transitions', [])), event, head, revision),
         'repo': entry['repo'] or '', 'issue': entry['issue'] or 0,
         'title': entry['title'] or '', 'state': entry['state'],
+        **({'occupancy': entry['occupancy']} if entry.get('occupancy') else {}),
         'kind': 'notification', 'head': head,
         'reason': 'state_mismatch' if entry['stateMismatch'] else
                   row.get('lastReason') or event.get('reason') or entry['state'],
@@ -82,9 +83,12 @@ def _item(root, entry, status, revision, at):
 def _snapshot(roots, history, at):
     sources = [(root, ops.collect_status(root)) for root in roots]
     runs, items, targets, grants = [], [], {}, {}
+    stops = []
     for root, source in sources:
         status = source['scheduler']['status'] or {}
         auth = status.get('authorization')
+        stops.extend({'repo': (auth or {}).get('repo', ''), 'code': stop['code']}
+                     for stop in status.get('stops', []))
         if auth:
             runs.append({**{key: auth[key] for key in
                             ('repo', 'startsUsed', 'maxStarts', 'deadlineAt')},
@@ -102,7 +106,7 @@ def _snapshot(roots, history, at):
             row = entry['scheduler'] or {}
             targets[item['id']] = (root, row.get('attemptId'), row.get('authId'))
             items.append(item)
-    return {'runs': runs, 'items': items, 'policies': policies}, targets, grants
+    return {'runs': runs, 'items': items, 'policies': policies, 'stops': stops}, targets, grants
 
 
 def _ready(item):
