@@ -31,6 +31,18 @@ CAPABILITIES = {'worktree.create-idempotency.v1', 'task-source-context.v1',
 ACTIVE = {'Starting', 'Unconfirmed', 'Reconciling', 'Running'}
 
 
+def blocking_stops(stops, request):
+    result = []
+    for stop in stops:
+        scope = stop.get('scope')
+        if scope == 'repo' and stop.get('target') != request['repo']:
+            continue
+        if scope == 'pool' and stop.get('target') != request['poolId']:
+            continue
+        result.append(stop)
+    return result
+
+
 def complete(listing):
     scope = listing.get('hostScope') or {}
     return (listing.get('truncated') is False and 'local' in scope.get('hostIds', [])
@@ -257,7 +269,7 @@ class Round:
 
     def prepare(self, request, auth, recommended):
         scheduler.require(not self.held, 'active_claim_held')
-        stops = self.store.active_stops()
+        stops = blocking_stops(self.store.active_stops(), request)
         if stops:
             raise scheduler.SchedulerError(stops[0]['code'])
         scheduler.require(self.args.launch_file, 'launch_file_required')
@@ -317,7 +329,8 @@ class Round:
                         and self.clock() < min(expires, current['deadlineAt'])
                         and current['startsUsed'] <= current['maxStarts']
                         and self.store.attempt(request['attemptId'])['state'] == 'Starting'
-                        and not self.store.active_stops(), 'launch_gate_changed')
+                        and not blocking_stops(self.store.active_stops(), request),
+                        'launch_gate_changed')
             return self.transport(metadata, runtime, method, payload, timeout)
 
         try:

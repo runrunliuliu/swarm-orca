@@ -237,3 +237,12 @@ class TickTests(LifecycleCase):
         self.at += 60000
         self.assertEqual(self.run_tick('--execute')['result']['reason'], 'authorization_missing')
         self.assertFalse(self.creates or self.store.attempts())
+
+    def test_unrelated_pool_stop_does_not_block_admitted_pool(self):
+        self.authorize()
+        self.store.pause(scope='pool', target='other-pool',
+                         code='admission_unverified', reason='other pool unconfigured')
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.check_state('Running')
+        self.assertEqual(len(self.creates), 1)
