@@ -1,11 +1,11 @@
 import type { AgentHookServer } from '../agent-hooks/server'
+import type { NetworkProxySettings } from '../../shared/network-proxy'
 import { collectActiveAgentTerminals, DevinAgentModelResolver } from './agent-model-resolver'
 import { collectPoolActivityEvidence } from './pool-activity-evidence'
-import { createPtyAgentTerminalResolver, type PtyLiveAgentReader } from './pty-agent-evidence'
+import { probeDevinQuotaWindows } from './devin-quota-prober'
 import { AgentQuotaRoutingService, type AgentQuotaRoutingServiceDeps } from './service'
 
 type QuotaRuntime = {
-  getPtyLiveAgent: PtyLiveAgentReader
   getLivePtyIdForPaneKey(paneKey: string): string | null | undefined
   getLastOutputAt(ptyId: string): number | null | undefined
   terminalRunFacts: { readLastDrivingInputAt(ptyId: string): number | null | undefined }
@@ -13,30 +13,34 @@ type QuotaRuntime = {
 
 type HostQuotaRoutingServiceOptions = Omit<
   AgentQuotaRoutingServiceDeps,
-  | 'agentModelResolver'
-  | 'getActiveAgentTerminals'
-  | 'getPtyAgentTerminal'
-  | 'getPoolActivityEvidence'
+  'agentModelResolver' | 'getActiveAgentTerminals' | 'getPoolActivityEvidence'
 > & {
-  hooks: Pick<AgentHookServer, 'getStatusSnapshot' | 'getStatusSnapshotForPane'>
+  hooks: Pick<AgentHookServer, 'getStatusSnapshot'>
   getRuntime: () => QuotaRuntime | null | undefined
+  /** Proxy env for the hidden Devin probe PTY; absent probes run unauthenticated-proxy. */
+  getNetworkProxySettings?: () => NetworkProxySettings
 }
 
 /** Desktop and orcad must evaluate the same terminal evidence, including after a restart. */
 export function createHostQuotaRoutingService({
   hooks,
   getRuntime,
+  getNetworkProxySettings,
   ...deps
 }: HostQuotaRoutingServiceOptions): AgentQuotaRoutingService {
   const agentModelResolver = new DevinAgentModelResolver()
   const service: AgentQuotaRoutingService = new AgentQuotaRoutingService({
     ...deps,
     agentModelResolver,
+    probeDevinQuotaWindows:
+      deps.probeDevinQuotaWindows ??
+      ((signal) =>
+        probeDevinQuotaWindows({
+          signal,
+          userDataPath: deps.userDataDir,
+          networkProxySettings: getNetworkProxySettings?.() ?? null
+        })),
     getActiveAgentTerminals: () => collectActiveAgentTerminals(hooks.getStatusSnapshot()),
-    getPtyAgentTerminal: createPtyAgentTerminalResolver(
-      (paneKey) => hooks.getStatusSnapshotForPane(paneKey),
-      (ptyId) => getRuntime()?.getPtyLiveAgent(ptyId) ?? null
-    ),
     getPoolActivityEvidence: () =>
       collectPoolActivityEvidence({
         getStatusRows: () => hooks.getStatusSnapshot(),
@@ -53,5 +57,6 @@ export function createHostQuotaRoutingService({
         getLastOutputAt: (ptyId) => getRuntime()?.getLastOutputAt(ptyId)
       })
   })
+  service.startDevinQuotaProbing()
   return service
 }

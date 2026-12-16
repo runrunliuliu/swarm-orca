@@ -29,7 +29,6 @@ it('rebinds hydrated done rows to the surviving PTY by paneKey after restart', a
   let lastOutputAt: number | null = null
   const runFacts = new TerminalRunFactsRegister()
   const runtime = {
-    getPtyLiveAgent: () => null,
     getLivePtyIdForPaneKey: () => livePtyId,
     getLastOutputAt: () => lastOutputAt,
     terminalRunFacts: runFacts
@@ -39,10 +38,11 @@ it('rebinds hydrated done rows to the surviving PTY by paneKey after restart', a
     getRateLimitState: () => autoLimits(NOW),
     readDefaultLaunchIdentity: () => ({ profile: 'default', modelId: 'gpt-5.2-codex' }),
     hooks: {
-      getStatusSnapshot: () => server.getStatusSnapshot(),
-      getStatusSnapshotForPane: (key) => server.getStatusSnapshotForPane(key)
+      getStatusSnapshot: () => server.getStatusSnapshot()
     },
-    getRuntime: () => runtime
+    getRuntime: () => runtime,
+    // Keep routing reads hermetic: the host default would spawn a real `devin` PTY.
+    probeDevinQuotaWindows: async () => null
   })
   const recommend = (now = NOW) => service.recommend({ mode: 'auto' }, now)
   const unverified = { status: 'held', reason: 'activity_unverified' }

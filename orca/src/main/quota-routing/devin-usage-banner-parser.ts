@@ -24,6 +24,11 @@ export function stripPtyAnsiEscapes(text: string): string {
 const DEVIN_BANNER_RE =
   /\b(?:Pro|Team|Enterprise|Core)\s*[·•-]\s*(\d{1,3})%\s+remaining\s*\(resets in ([^)]+)\)/i
 
+/** True once the startup banner has painted — the prober's "TUI is ready" signal. */
+export function devinUsageBannerSeen(cleanText: string): boolean {
+  return DEVIN_BANNER_RE.test(cleanText)
+}
+
 // Matches Devin TUI /usage panel rows, e.g. "Daily ■■■ 1% used · resets in 23h 6m"
 const DEVIN_DAILY_ROW_RE =
   /\bDaily\b[^\n\r]{0,60}?(\d{1,3})%\s+used\s*[·•-]\s*resets in ([0-9dhm\s]+)/i
