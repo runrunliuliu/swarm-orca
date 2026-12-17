@@ -87,6 +87,41 @@ export function collectActiveAgentTerminals(
   return active
 }
 
+/** Every online status row pool-activity evidence could attribute — all
+ *  states, including `done` idle terminals, because evidence reads the full
+ *  snapshot while in-flight counting only sees working/blocked. Local pane
+ *  rows whose PTY is positively dead (`=== null`) are history and skipped,
+ *  mirroring collectPoolActivityEvidence; `undefined` (cannot answer) and
+ *  remote/structured rows stay so a cold cache still warms for them. */
+export function collectModelResolverTerminals(
+  rows: readonly AgentStatusIpcPayload[],
+  getLivePtyIdForPaneKey?: (paneKey: string) => string | null | undefined
+): ActiveAgentTerminal[] {
+  const terminals: ActiveAgentTerminal[] = []
+  for (const row of rows) {
+    if (!row.agentType) {
+      continue
+    }
+    if (
+      row.connectionId === null &&
+      row.structuredHost === undefined &&
+      getLivePtyIdForPaneKey?.(row.paneKey) === null
+    ) {
+      continue
+    }
+    terminals.push({
+      agent: row.agentType,
+      profile: row.model ?? null,
+      providerSessionId: row.providerSession?.id ?? null,
+      connectionId: row.connectionId ?? null,
+      paneKey: row.paneKey ?? null,
+      terminalHandle: row.terminalHandle ?? null,
+      ...(row.restoredUnconfirmed === true ? { restoredUnconfirmed: true } : {})
+    })
+  }
+  return terminals
+}
+
 function isDevinBackfillCandidate(terminal: ActiveAgentTerminal): boolean {
   return (
     terminal.agent === 'devin' &&

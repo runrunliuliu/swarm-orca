@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentCandidateConfig } from '../../shared/agent-quota-routing-types'
 import type { AgentStatusIpcPayload } from '../../shared/agent-status-ipc-payload'
 import type { DevinSessionIndex } from '../devin-usage/devin-session-index'
-import { collectActiveAgentTerminals, DevinAgentModelResolver } from './agent-model-resolver'
+import {
+  collectActiveAgentTerminals,
+  collectModelResolverTerminals,
+  DevinAgentModelResolver
+} from './agent-model-resolver'
 import type { ActiveAgentTerminal } from './pool-state-aggregator'
 
 const DEVIN_CANDIDATES: AgentCandidateConfig[] = [
@@ -104,6 +108,69 @@ describe('collectActiveAgentTerminals', () => {
         terminalHandle: null,
         restoredUnconfirmed: true
       }
+    ])
+  })
+})
+
+describe('collectModelResolverTerminals', () => {
+  function row(overrides: Partial<AgentStatusIpcPayload>): AgentStatusIpcPayload {
+    return {
+      state: 'done',
+      prompt: '',
+      paneKey: 'tab:leaf',
+      connectionId: null,
+      receivedAt: 1,
+      stateStartedAt: 1,
+      ...overrides
+    }
+  }
+
+  it('keeps every online state, including done idle rows in-flight counting drops', () => {
+    const rows = [
+      row({ agentType: 'devin', providerSession: { key: 'session_id', id: 'shade-aries' } }),
+      row({ agentType: 'codex', model: 'gpt-6.2-sol', state: 'working' }),
+      row({ state: 'done' })
+    ]
+    expect(collectModelResolverTerminals(rows)).toEqual([
+      {
+        agent: 'devin',
+        profile: null,
+        providerSessionId: 'shade-aries',
+        connectionId: null,
+        paneKey: 'tab:leaf',
+        terminalHandle: null
+      },
+      {
+        agent: 'codex',
+        profile: 'gpt-6.2-sol',
+        providerSessionId: null,
+        connectionId: null,
+        paneKey: 'tab:leaf',
+        terminalHandle: null
+      }
+    ])
+  })
+
+  it('skips only local pane rows whose PTY is positively dead', () => {
+    const rows = [
+      row({ agentType: 'devin', paneKey: 'dead-pane' }),
+      row({ agentType: 'devin', paneKey: 'live-pane' }),
+      row({ agentType: 'devin', paneKey: 'unknown-pane' }),
+      row({ agentType: 'devin', paneKey: 'ssh-pane', connectionId: 'ssh-1' }),
+      row({
+        agentType: 'devin',
+        paneKey: 'structured-pane',
+        structuredHost: 'owned'
+      })
+    ]
+    const liveness = (paneKey: string) =>
+      paneKey === 'dead-pane' ? null : paneKey === 'live-pane' ? 'pty-1' : undefined
+    const terminals = collectModelResolverTerminals(rows, liveness)
+    expect(terminals.map((terminal) => terminal.paneKey)).toEqual([
+      'live-pane',
+      'unknown-pane',
+      'ssh-pane',
+      'structured-pane'
     ])
   })
 })

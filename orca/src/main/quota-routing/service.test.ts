@@ -2,7 +2,12 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentModelResolver } from './agent-model-resolver'
+import {
+  collectModelResolverTerminals,
+  type AgentModelResolver
+} from './agent-model-resolver'
+import { collectPoolActivityEvidence } from './pool-activity-evidence'
+import type { AgentStatusIpcPayload } from '../../shared/agent-status-ipc-payload'
 import { AUTO_CONFIG, autoLimits } from './auto-admission-fixture'
 import type { ProviderRateLimits } from '../../shared/rate-limit-types'
 import { createEmptyRateLimitState } from '../../shared/rate-limit-state-factory'
@@ -107,6 +112,153 @@ describe('AgentQuotaRoutingService devin in-flight', () => {
 
     terminals = []
     expect((await service.getStatus()).pools[0]?.snapshot.activeInFlight).toBe(0)
+  })
+})
+
+describe('AgentQuotaRoutingService model-resolver warm terminals', () => {
+  const NOW = Date.now()
+  let userDataDir: string | null = null
+
+  afterEach(() => {
+    if (userDataDir) {
+      rmSync(userDataDir, { recursive: true, force: true })
+      userDataDir = null
+    }
+  })
+
+  // Two devin pools so a model-less row is genuinely ambiguous without the
+  // resolver; both read the codex windows so admission's only gate is the
+  // manual-activity evidence.
+  const TWO_DEVIN_POOL_CONFIG = {
+    schemaVersion: 1,
+    pools: ['devin_free', 'devin_plan'].map((poolId) => ({
+      poolId,
+      label: poolId,
+      kind: 'window',
+      costTier: 'subscription',
+      maxConcurrency: 2,
+      defaultCooldownSec: 60,
+      rateLimitSource: { provider: 'codex' },
+      admission: {
+        windows: [
+          { windowMinutes: 300, userReservePercent: 30, taskBufferPercent: 15 },
+          { windowMinutes: 10080, userReservePercent: 30, taskBufferPercent: 8 }
+        ]
+      }
+    })),
+    candidates: [
+      {
+        candidateId: 'devin:free-flash',
+        agent: 'devin',
+        profile: 'swe-2-flash',
+        poolId: 'devin_free',
+        enabled: true,
+        allowedTaskTiers: ['standard'],
+        taskAffinity: {}
+      },
+      {
+        candidateId: 'devin:plan-max',
+        agent: 'devin',
+        profile: 'swe-2-max',
+        poolId: 'devin_plan',
+        enabled: true,
+        allowedTaskTiers: ['standard'],
+        taskAffinity: {}
+      }
+    ]
+  }
+
+  // Every Devin terminal is an idle `done` row with no `model` — the exact
+  // post-restart shape that starved the resolver caches.
+  const DONE_ROWS: AgentStatusIpcPayload[] = [
+    {
+      paneKey: 'pane-done',
+      connectionId: null,
+      agentType: 'devin',
+      state: 'done',
+      prompt: '',
+      receivedAt: NOW,
+      stateStartedAt: NOW,
+      providerSession: { key: 'session_id', id: 'sess-done-1' }
+    }
+  ]
+
+  function coldResolver() {
+    let warmed = false
+    const prepare = vi.fn<AgentModelResolver['prepare']>(async () => {
+      warmed = true
+    })
+    const resolver: AgentModelResolver = {
+      prepare,
+      resolveTerminalModel: (terminal) =>
+        warmed && terminal.providerSessionId === 'sess-done-1' ? 'swe-2-flash-medium' : null,
+      resolveModelFamily: (model) =>
+        warmed && model === 'swe-2-flash-medium' ? 'swe-2-flash' : null
+    }
+    return { resolver, prepare }
+  }
+
+  function makeWarmedService(withModelResolverTerminals: boolean) {
+    userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
+    writeFileSync(
+      join(userDataDir, 'agent-quota-routing.json'),
+      JSON.stringify(TWO_DEVIN_POOL_CONFIG)
+    )
+    const { resolver, prepare } = coldResolver()
+    let service!: AgentQuotaRoutingService
+    service = new AgentQuotaRoutingService({
+      userDataDir,
+      getRateLimitState: () => autoLimits(NOW),
+      // In-flight counting still sees only working/blocked: done rows are
+      // not active terminals.
+      getActiveAgentTerminals: () => [],
+      ...(withModelResolverTerminals
+        ? {
+            getModelResolverTerminals: () =>
+              collectModelResolverTerminals(DONE_ROWS, () => 'pty-done')
+          }
+        : {}),
+      agentModelResolver: resolver,
+      getPoolActivityEvidence: () =>
+        collectPoolActivityEvidence({
+          getStatusRows: () => DONE_ROWS,
+          getCandidates: () => service.getCandidates(),
+          modelResolver: resolver,
+          getLivePtyIdForPaneKey: () => 'pty-done',
+          getLastDrivingInputAt: () => null,
+          getLastOutputAt: () => null
+        })
+    })
+    return { service, prepare }
+  }
+
+  it('warms the resolver from idle done rows so auto mode attributes devin pools', async () => {
+    const { service, prepare } = makeWarmedService(true)
+
+    const decision = await service.recommend({ mode: 'auto' }, NOW)
+
+    expect(prepare).toHaveBeenCalledTimes(1)
+    expect(prepare.mock.calls[0]?.[0]).toEqual([
+      expect.objectContaining({ agent: 'devin', providerSessionId: 'sess-done-1' })
+    ])
+    for (const poolId of ['devin_free', 'devin_plan']) {
+      expect(decision.poolSnapshots[poolId]?.activeInFlight).toBe(0)
+      expect(decision.poolSnapshots[poolId]?.admission).toMatchObject({ status: 'admitted' })
+    }
+  })
+
+  it('stays fail-closed on the active-terminals fallback when no wider feed is wired', async () => {
+    const { service, prepare } = makeWarmedService(false)
+
+    const decision = await service.recommend({ mode: 'auto' }, NOW)
+
+    expect(prepare).not.toHaveBeenCalled()
+    for (const poolId of ['devin_free', 'devin_plan']) {
+      expect(decision.poolSnapshots[poolId]?.admission).toMatchObject({
+        status: 'held',
+        reason: 'activity_unverified'
+      })
+    }
   })
 })
 

@@ -1,6 +1,10 @@
 import type { AgentHookServer } from '../agent-hooks/server'
 import type { NetworkProxySettings } from '../../shared/network-proxy'
-import { collectActiveAgentTerminals, DevinAgentModelResolver } from './agent-model-resolver'
+import {
+  collectActiveAgentTerminals,
+  collectModelResolverTerminals,
+  DevinAgentModelResolver
+} from './agent-model-resolver'
 import { AntigravityModelCatalogResolver } from './antigravity-model-catalog'
 import { collectPoolActivityEvidence } from './pool-activity-evidence'
 import { probeDevinQuotaWindows } from './devin-quota-prober'
@@ -14,7 +18,10 @@ type QuotaRuntime = {
 
 type HostQuotaRoutingServiceOptions = Omit<
   AgentQuotaRoutingServiceDeps,
-  'agentModelResolver' | 'getActiveAgentTerminals' | 'getPoolActivityEvidence'
+  | 'agentModelResolver'
+  | 'getActiveAgentTerminals'
+  | 'getModelResolverTerminals'
+  | 'getPoolActivityEvidence'
 > & {
   hooks: Pick<AgentHookServer, 'getStatusSnapshot'>
   getRuntime: () => QuotaRuntime | null | undefined
@@ -44,6 +51,15 @@ export function createHostQuotaRoutingService({
           networkProxySettings: getNetworkProxySettings?.() ?? null
         })),
     getActiveAgentTerminals: () => collectActiveAgentTerminals(hooks.getStatusSnapshot()),
+    // Idle `done` rows still feed activity evidence, so the model caches must
+    // warm for them too; dead local panes are skipped exactly as evidence
+    // collection skips them.
+    getModelResolverTerminals: () =>
+      collectModelResolverTerminals(hooks.getStatusSnapshot(), (paneKey) => {
+        const runtime = getRuntime()
+        // No runtime yet cannot answer — undefined keeps the row conservative.
+        return runtime ? runtime.getLivePtyIdForPaneKey(paneKey) : undefined
+      }),
     getPoolActivityEvidence: () =>
       collectPoolActivityEvidence({
         getStatusRows: () => hooks.getStatusSnapshot(),

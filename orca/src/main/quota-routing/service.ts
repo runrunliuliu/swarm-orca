@@ -26,6 +26,10 @@ import {
 export type AgentQuotaRoutingServiceDeps = Omit<PoolStateAggregatorDeps, 'agentModelResolver'> & {
   userDataDir: string
   agentModelResolver?: AgentModelResolver
+  /** Online rows (every state, including `done`) whose models feed
+   *  pool-activity attribution — wider than `getActiveAgentTerminals`, which
+   *  counts in-flight only. Absent falls back to `getActiveAgentTerminals`. */
+  getModelResolverTerminals?: PoolStateAggregatorDeps['getActiveAgentTerminals']
   /** Independent host evidence for the default or a requested named profile.
    *  The third argument is the warmed `agy models` catalog snapshot, only
    *  meaningful for antigravity. */
@@ -74,6 +78,9 @@ export class AgentQuotaRoutingService {
     | undefined
   private readonly userDataDir: string
   private readonly getActiveAgentTerminals: PoolStateAggregatorDeps['getActiveAgentTerminals']
+  private readonly getModelResolverTerminals:
+    | PoolStateAggregatorDeps['getActiveAgentTerminals']
+    | undefined
   private readonly modelResolver: AgentModelResolver | undefined
   private readonly antigravityCatalogResolver:
     | AgentQuotaRoutingServiceDeps['antigravityCatalog']
@@ -86,6 +93,7 @@ export class AgentQuotaRoutingService {
   constructor(deps: AgentQuotaRoutingServiceDeps) {
     this.userDataDir = deps.userDataDir
     this.getActiveAgentTerminals = deps.getActiveAgentTerminals
+    this.getModelResolverTerminals = deps.getModelResolverTerminals
     this.modelResolver = deps.agentModelResolver
     this.findAgentStatusRow = deps.findAgentStatusRow
     this.probeDevinQuotaWindows = deps.probeDevinQuotaWindows
@@ -235,12 +243,16 @@ export class AgentQuotaRoutingService {
 
   /** Cold-cache correctness: a status/recommend read awaits one bounded,
    *  merged refresh of the Devin model caches before snapshots are collected,
-   *  so the first page open already sees nonzero in-flight counts. */
+   *  so the first page open already sees nonzero in-flight counts. The wider
+   *  `getModelResolverTerminals` feed matters when every Devin terminal is
+   *  idle `done`: in-flight counting sees none, but activity evidence still
+   *  needs their models resolved or every devin pool stays unattributed. */
   private async prepareActiveTerminals(): Promise<void> {
-    if (!this.modelResolver || !this.getActiveAgentTerminals) {
+    if (!this.modelResolver) {
       return
     }
-    const terminals = this.getActiveAgentTerminals()
+    const terminals =
+      this.getModelResolverTerminals?.() ?? this.getActiveAgentTerminals?.() ?? []
     if (terminals.length === 0) {
       return
     }
