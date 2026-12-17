@@ -582,6 +582,7 @@ import {
   SkillUploadCommitRequestSchema
 } from '../skill-upload-session-contract'
 import { TaskRecordsRemoteQuerySchema } from '../task-records-remote'
+import { TaskWorkbenchDeliverArchiveRootParams } from '../task-workbench-deliver-archive'
 
 // Why: the host parses params with these schemas, so a client that matches this map
 // matches the dispatcher. Clients must import it for types only — parsing a params
@@ -1193,6 +1194,7 @@ export const RPC_PARAMS_BY_METHOD = {
   'stats.summary': null,
   'status.get': null,
   'taskRecords.get': TaskRecordsRemoteQuerySchema,
+  'taskWorkbench.deliverArchiveRoot': TaskWorkbenchDeliverArchiveRootParams,
   'terminal.adoptOrphans': TerminalAdoptOrphans,
   'terminal.agentStatus': TerminalHandle,
   'terminal.clearBuffer': TerminalHandle,

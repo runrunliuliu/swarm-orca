@@ -51,6 +51,7 @@ import { AGENT_HOOK_METHODS } from './agent-hooks'
 import { AGENT_QUOTA_METHODS } from './agent-quota'
 import { AGENT_LAUNCH_METHODS } from './agent-launch'
 import { TASK_RECORD_METHODS } from './task-records'
+import { TASK_WORKBENCH_DELIVER_METHODS } from './task-workbench-deliver'
 
 // Why: a flat manifest keeps registration order explicit and provides one
 // grep-point for "what methods does the RPC server expose?" — useful when
@@ -68,6 +69,7 @@ export const ALL_RPC_METHODS = [
   ...STRUCTURED_AGENT_SESSION_METHODS,
   ...AGENT_LAUNCH_METHODS,
   ...TASK_RECORD_METHODS,
+  ...TASK_WORKBENCH_DELIVER_METHODS,
   ...TERMINAL_METHODS,
   ...TERMINAL_ORPHAN_METHODS,
   ...BROWSER_CORE_METHODS,

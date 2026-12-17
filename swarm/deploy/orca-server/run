@@ -68,12 +68,17 @@ if [ -n "${ORCA_WORKTREE_ADD_TIMEOUT_MS:-}" ]; then
   worktree_add_timeout_env="ORCA_WORKTREE_ADD_TIMEOUT_MS=$ORCA_WORKTREE_ADD_TIMEOUT_MS"
 fi
 
-# Why the archive root is forwarded too: it is deployment input (§M8-4), and while this file having it
-# exported is not enough — a name the `env` line below does not list never reaches orcad, so evidence
-# stayed archive_pending forever with nothing saying why. Unset stays unset (no archive on this host).
+# Why the archive roots are forwarded too: they are deployment input (§M8-4, issue #328), and while
+# this file having them exported is not enough — a name the `env` line below does not list never
+# reaches orcad. ORCA_RETROSPECTIVE_ARCHIVE_ROOT is the task-workbench `<archive root>` (the
+# retrospective index and the delivery evidence archive share it); unset stays unset on both.
 archive_root_env=""
 if [ -n "${ORCA_INCIDENT_ARCHIVE_ROOT:-}" ]; then
   archive_root_env="ORCA_INCIDENT_ARCHIVE_ROOT=$ORCA_INCIDENT_ARCHIVE_ROOT"
+fi
+retrospective_archive_root_env=""
+if [ -n "${ORCA_RETROSPECTIVE_ARCHIVE_ROOT:-}" ]; then
+  retrospective_archive_root_env="ORCA_RETROSPECTIVE_ARCHIVE_ROOT=$ORCA_RETROSPECTIVE_ARCHIVE_ROOT"
 fi
 
 # Keep the service's optional policy path intact across sudo's environment reset.
@@ -91,7 +96,7 @@ exec sudo -n -H -u "$ORCAD_SERVICE_USER" env \
   ORCA_USER_DATA="$ORCA_USER_DATA" \
   ORCA_VERSION="$ORCA_VERSION" ORCA_APP_VERSION="$ORCA_APP_VERSION" \
   ORCA_BACKGROUND_LAUNCH=1 \
-  $gh_env $worktree_add_timeout_env $archive_root_env "$@" \
+  $gh_env $worktree_add_timeout_env $archive_root_env $retrospective_archive_root_env "$@" \
   "$artifact/bun-runtime" "$artifact/orcad.js" \
   --bind "$ORCAD_BIND" --port "$ORCAD_PORT" \
   --pairing-address "$ORCAD_PAIRING_ADDRESS" --json

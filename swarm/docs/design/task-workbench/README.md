@@ -1230,6 +1230,9 @@ ORCA_BACKGROUND_LAUNCH=1 node tests/tools/task-workbench-rendered/run.mjs --all 
 
 #### 7.12.3 「交付后归档」改为交给交付 agent 执行（issue #49，2026-11-20）
 
+本节的「交付后归档」只控制工作区的 `isArchived`。交付证据另行登记，Deliver 从工作区的执行主机
+读取归档根（#328），详见 [Deliver 证据归档根](../../../deploy/orca-server/README.md#deliver-证据归档根)。
+
 §7.12 的 D2 把归档搬到了 renderer：勾选后记一个内存意图，由挂在 **issue 详情 → Orca tab** 的
 `useTaskWorkbenchDeliverArchive` 在观察到 `completed` ∧ merged 后执行一次。实测（PR #48 那次交付）
 勾了归档却没有归档：交付会话正常跑完、指令里的归档提醒也在，但意图只活在渲染进程内存里，

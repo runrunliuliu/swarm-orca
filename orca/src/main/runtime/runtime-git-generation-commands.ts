@@ -23,7 +23,9 @@ import {
 import { getPullRequestDraftContext } from '../text-generation/pull-request-context'
 import type { AgentCustomModelsRead } from '../../shared/agent-custom-models-config'
 import type { QuotaRoutingCandidatesResult } from '../../shared/agent-quota-routing-types'
+import type { TaskWorkbenchDeliverArchiveRootResult } from '../../shared/task-workbench-deliver-archive'
 import { readAgentCustomModelsForRuntime } from './runtime-agent-custom-models'
+import { readDeliverArchiveRootForRuntime } from './runtime-deliver-archive-root'
 import { readQuotaRoutingCandidatesForRuntime } from './runtime-quota-routing-candidates'
 import {
   localGitOptionsForTarget,
@@ -304,5 +306,11 @@ export class RuntimeGitGenerationCommands {
     worktreeSelector: string
   ): Promise<QuotaRoutingCandidatesResult> {
     return readQuotaRoutingCandidatesForRuntime(this.host, worktreeSelector)
+  }
+
+  readRuntimeDeliverArchiveRoot(
+    worktreeSelector: string
+  ): Promise<TaskWorkbenchDeliverArchiveRootResult> {
+    return readDeliverArchiveRootForRuntime(this.host, worktreeSelector)
   }
 }

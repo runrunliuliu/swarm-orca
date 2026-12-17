@@ -29,6 +29,28 @@ sudo ./restart --check
 `restart --check` 会报告：`sv status`、**安装的 run 与 git 里的是否逐字节相同**、env 文件是否可读、
 指针与 `.orca-build.json` 是否一致、`orca --version --json` 是否与指针一致。它不需要服务已重启。
 
+## Deliver 证据归档根
+
+Task Workbench 发起 Deliver 时，按工作区路由向**执行主机**查询 `ORCA_RETROSPECTIVE_ARCHIVE_ROOT`。
+每台主机配置一个已存在的绝对目录，例如 `/srv/orca/archives`。交付证据登记在根下的
+`index.jsonl`，复盘使用同一根下的 `retrospective-index.jsonl`。配对远端执行时要配置远端
+`orcad`，客户端的本地设置不会传过去。
+
+- **macOS 桌面端本地执行**：在登录用户的图形会话中运行
+  `launchctl setenv ORCA_RETROSPECTIVE_ARCHIVE_ROOT /srv/orca/archives`，经授权完全退出并重新打开 Orca。
+  重新登录后需再次设置。要持久化，可用启动脚本在启动 Orca 进程前导出该变量。
+- **Linux orcad**：在 `/etc/orca-server.env`（或 `ORCA_SERVER_ENV_FILE` 指定的文件）中写入
+  `ORCA_RETROSPECTIVE_ARCHIVE_ROOT=/srv/orca/archives`。当前 `run` 脚本按空白分词，路径请勿含空格。
+  用 `sudo ./restart --check` 核对已安装的 `run`，获准后按下文步骤重启服务。
+
+**验证**：在一次已授权的 Deliver 中检查交付指令是否包含预期的 `Evidence archive root: <绝对路径>`。
+未配置、路径为相对路径、目录不存在或查询失败时，指令要求在 `Unfinished` 报告缺口，禁止猜路径。
+路径校验不检查写权限。实际登记结果按 [worktree-delivery §5](../../skills/worktree-delivery/SKILL.md)
+反查，工作区的 `isArchived` 只表示工作区已归档。
+
+若派发材料已批准具体的 `archiveDir`，交付前先核对该目录。当前查询只读取主机配置，
+不会按任务自动切换根目录或迁移历史证据。两者冲突时先向派发方确认，避免重复登记。
+
 ## 产物解析顺序（fail-closed）
 
 1. `$ORCA_BUILD_POINTER_PATH`（默认 `/opt/orca/current`）存在 → 用它的真实路径（`readlink -f`）。
