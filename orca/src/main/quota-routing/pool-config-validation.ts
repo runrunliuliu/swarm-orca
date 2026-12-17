@@ -150,19 +150,75 @@ export function validateSoftBudget(
 export function validateAdmission(
   raw: unknown,
   prefix: string,
-  errors: string[]
+  errors: string[],
+  poolHasSoftBudget = false
 ): QuotaPoolAdmissionConfig | undefined {
   if (raw === undefined) {
     return undefined
   }
-  if (!isRecord(raw) || !Array.isArray(raw.windows) || raw.windows.length === 0) {
-    errors.push(`${prefix}.admission must be an object with a non-empty windows array`)
+  if (!isRecord(raw)) {
+    errors.push(`${prefix}.admission must be an object`)
     return undefined
+  }
+  let softBudget: QuotaPoolAdmissionConfig['softBudget']
+  if (raw.softBudget !== undefined) {
+    if (!poolHasSoftBudget) {
+      errors.push(`${prefix}.admission.softBudget requires the pool to configure softBudget`)
+    }
+    const sb = raw.softBudget
+    const sp = `${prefix}.admission.softBudget`
+    if (!isRecord(sb)) {
+      errors.push(`${sp} must be an object`)
+    } else {
+      const maxUsed = sb.maxUsedPercent
+      const inFlight = sb.inFlightTaskPercent
+      let valid = true
+      if (
+        typeof maxUsed !== 'number' ||
+        !Number.isFinite(maxUsed) ||
+        maxUsed <= 0 ||
+        maxUsed > 100
+      ) {
+        errors.push(`${sp}.maxUsedPercent must be a number in (0, 100]`)
+        valid = false
+      }
+      if (
+        typeof inFlight !== 'number' ||
+        !Number.isFinite(inFlight) ||
+        inFlight < 0 ||
+        inFlight > 100
+      ) {
+        errors.push(`${sp}.inFlightTaskPercent must be a number in [0, 100]`)
+        valid = false
+      }
+      if (valid && typeof maxUsed === 'number' && typeof inFlight === 'number') {
+        softBudget = { maxUsedPercent: maxUsed, inFlightTaskPercent: inFlight }
+      }
+    }
+  }
+  // A present-but-invalid windows value is an error even when softBudget
+  // alone would satisfy the admission contract.
+  const windowsRaw = Array.isArray(raw.windows) ? raw.windows : []
+  const hasWindows = windowsRaw.length > 0
+  if (raw.windows !== undefined && !hasWindows) {
+    errors.push(`${prefix}.admission.windows must be a non-empty array when present`)
+  }
+  // A snapshot is either live-quota or local-budget, never both, so a pool
+  // carrying both rules could never be admitted. Reject the combination.
+  if (hasWindows && softBudget) {
+    errors.push(`${prefix}.admission must specify either windows or softBudget, not both`)
+  }
+  if (!hasWindows && !softBudget) {
+    errors.push(`${prefix}.admission must specify a non-empty windows array and/or softBudget`)
+    return undefined
+  }
+  if (!hasWindows) {
+    return softBudget ? { softBudget } : undefined
   }
   const seen = new Set<number>()
   const windows: QuotaPoolAdmissionWindow[] = []
-  for (let i = 0; i < raw.windows.length; i += 1) {
-    const entry = raw.windows[i]
+  for (let i = 0; i < windowsRaw.length; i += 1) {
+    const entry = windowsRaw[i]
     const wp = `${prefix}.admission.windows[${i}]`
     if (!isRecord(entry)) {
       errors.push(`${wp} must be an object`)
@@ -222,8 +278,8 @@ export function validateAdmission(
       ...(inFlightTaskPercent !== undefined ? { inFlightTaskPercent } : {})
     })
   }
-  if (errors.length > 0 || windows.length === 0) {
-    return undefined
+  if (windows.length === 0) {
+    return softBudget ? { softBudget } : undefined
   }
   return { windows }
 }

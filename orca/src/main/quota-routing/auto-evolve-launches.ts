@@ -12,6 +12,7 @@ import {
   type DefaultLaunchIdentity
 } from './default-launch-path'
 import { resolvePoolIdForTerminal } from './pool-terminal-attribution'
+import type { AntigravityModelCatalog } from './antigravity-model-catalog'
 
 /** The quadruple `recommend(mode:'auto')` bound to a clientMutationId; the
  *  matching `worktree.create` must realize THIS selection, not re-rank. */
@@ -40,17 +41,36 @@ export type AgentStatusRowLike = {
   connectionId?: string | null
   agentType?: string | null
   model?: string | null
+  /** Provider-owned session id for post-launch model joins (e.g. Devin's
+   *  sessions.db, CodeBuddy's session JSONL). Hook rows carry it as
+   *  `providerSession.id`; `providerSessionId` is the flattened test seam. */
+  providerSession?: { id?: string | null } | null
+  providerSessionId?: string | null
 }
 
 /** Matches a hook status row to a launched terminal handle, falling back to the
  *  handle's live paneKey when the hook row omits terminalHandle. Refuses rows
  *  bound to a different handle, remote rows, restored-unconfirmed rows, and
  *  ambiguous multi-row matches. */
+export type AgentStatusRowMatch = {
+  agent?: string | null
+  model?: string | null
+  providerSessionId?: string | null
+  connectionId?: string | null
+  paneKey?: string | null
+  terminalHandle?: string | null
+}
+
+/** Resolves the model a launched agent actually runs when the hook status row
+ *  does not carry one (Devin via sessions.db, CodeBuddy via session JSONL).
+ *  Wired by the host; absent means those agents stay `pending`/`unverified`. */
+export type LaunchedModelResolver = (agent: string, row: AgentStatusRowMatch) => string | null
+
 export function findAgentStatusRowForHandle(
   snapshot: readonly AgentStatusRowLike[],
   terminalHandle: string,
   paneKey: string | null
-): { agent: string | null; model: string | null } | null {
+): AgentStatusRowMatch | null {
   const rows = snapshot.filter((entry) => {
     if (entry.terminalHandle) {
       return entry.terminalHandle === terminalHandle
@@ -59,7 +79,16 @@ export function findAgentStatusRowForHandle(
   })
   const row =
     rows.length === 1 && !rows[0].restoredUnconfirmed && !rows[0].connectionId ? rows[0] : null
-  return row ? { agent: row.agentType ?? null, model: row.model ?? null } : null
+  return row
+    ? {
+        agent: row.agentType ?? null,
+        model: row.model ?? null,
+        providerSessionId: row.providerSession?.id ?? row.providerSessionId ?? null,
+        connectionId: row.connectionId ?? null,
+        paneKey: row.paneKey ?? null,
+        terminalHandle: row.terminalHandle ?? null
+      }
+    : null
 }
 
 const AUTO_LAUNCH_HANDLE_LIMIT = 512
@@ -97,11 +126,17 @@ export class AutoEvolveLaunches {
   private readonly pendingAutoLaunches = new Map<string, PendingAutoLaunch>()
   private readonly autoRecommendations = new Map<string, AutoEvolveRecommendation>()
   private readonly readDefaultLaunchIdentity:
-    | ((agent: string, profile?: string) => DefaultLaunchIdentity | null)
+    | ((
+        agent: string,
+        profile?: string,
+        antigravityCatalog?: AntigravityModelCatalog | null
+      ) => DefaultLaunchIdentity | null)
     | undefined
+  private readonly getAntigravityCatalog: (() => AntigravityModelCatalog | null) | undefined
   private readonly findAgentStatusRow:
-    | ((terminalHandle: string) => { agent: string | null; model: string | null } | null)
+    | ((terminalHandle: string) => AgentStatusRowMatch | null)
     | undefined
+  private readonly resolveLaunchedModel: LaunchedModelResolver | undefined
   /** Exempt the run from manual activity, never exempt its interactive input. */
   private readonly autoEvolveTerminalHandles = new Map<string, number>()
 
@@ -109,10 +144,20 @@ export class AutoEvolveLaunches {
     private readonly getConfig: () => AgentQuotaRoutingConfig | null,
     private readonly recordError: (id: string) => void,
     readDefault: AutoEvolveLaunches['readDefaultLaunchIdentity'],
-    findRow: AutoEvolveLaunches['findAgentStatusRow']
+    findRow: AutoEvolveLaunches['findAgentStatusRow'],
+    resolveModel?: LaunchedModelResolver,
+    getAntigravityCatalog?: AutoEvolveLaunches['getAntigravityCatalog']
   ) {
     this.readDefaultLaunchIdentity = readDefault
     this.findAgentStatusRow = findRow
+    this.resolveLaunchedModel = resolveModel
+    this.getAntigravityCatalog = getAntigravityCatalog
+  }
+
+  /** The warmed `agy models` catalog snapshot; null until the host's bounded
+   *  probe lands, which keeps every antigravity identity read fail-closed. */
+  private antigravityCatalog(): AntigravityModelCatalog | null {
+    return this.getAntigravityCatalog?.() ?? null
   }
 
   bind(options: QuotaRoutingRecommendOptions, decision: RoutingDecisionSnapshot, now: number) {
@@ -187,19 +232,16 @@ export class AutoEvolveLaunches {
         gates.set(candidate.candidateId, 'launch_path_unverified')
         continue
       }
-      if (explicit && (candidate.agent !== 'codex' || !matchesSelection(candidate, explicit))) {
+      // An explicit selection is honored for any agent the launch-spec
+      // registry can verify; unmatched quadruples and agents without
+      // independent identity evidence stay `launch_path_unverified`.
+      if (explicit && !matchesSelection(candidate, explicit)) {
         gates.set(candidate.candidateId, 'launch_path_unverified')
         continue
       }
-      if (!identities.has(candidate.agent)) {
-        identities.set(
-          candidate.agent,
-          this.readDefaultLaunchIdentity?.(candidate.agent, explicit?.profile) ?? null
-        )
-      }
       const reason = evaluateLaunchPathGate({
         candidate,
-        identity: identities.get(candidate.agent) ?? null,
+        identity: this.launchIdentity(candidate, identities),
         disabledCandidateIds: this.disabledLaunchCandidateIds
       })
       if (reason) {
@@ -219,17 +261,107 @@ export class AutoEvolveLaunches {
     return gates
   }
 
+  /** Asks the host what a bare (no-override) launch runs — the same evidence
+   *  a default launch needs. */
+  private bareLaunchIdentity(agent: string): DefaultLaunchIdentity | null {
+    return this.readDefaultLaunchIdentity?.(agent, undefined, this.antigravityCatalog()) ?? null
+  }
+
+  /** The candidate's own launch selector resolves to its verified identity.
+   *  A Codex row that names its default model but is NOT a named profile (the
+   *  generator's no-override row) is realized by the bare launch, so the bare
+   *  identity verifies it — and only a bare identity whose profile IS the
+   *  candidate's profile. Named profiles are read directly by the host
+   *  identity reader, which never substitutes a same-named model. */
+  private launchIdentity(
+    candidate: AgentCandidateConfig,
+    identities: Map<string, DefaultLaunchIdentity | null>
+  ): DefaultLaunchIdentity | null {
+    const profile = candidate.profile === 'default' ? undefined : candidate.profile
+    const key = `${candidate.agent} ${profile ?? ''}`
+    if (!identities.has(key)) {
+      let identity =
+        this.readDefaultLaunchIdentity?.(candidate.agent, profile, this.antigravityCatalog()) ??
+        null
+      if (!identity && profile !== undefined) {
+        const bare = this.bareLaunchIdentity(candidate.agent)
+        identity = bare?.profile === profile ? bare : null
+      }
+      identities.set(key, identity)
+    }
+    return identities.get(key) ?? null
+  }
+
+  /** The candidate's pool must be the ONLY pool whose quota evidence can
+   *  attribute to it — otherwise the observed windows/budget could belong to
+   *  a sibling pool and the launch would spend the wrong account. Pools with
+   *  a `rateLimitSource` are unique per (provider, runtime, bucket); pools
+   *  without one fall back to a unique `softBudget` scope. Anything else —
+   *  including multiple same-scope pools — stays ambiguous and fail-closed. */
   private hasUniqueSource(candidate: AgentCandidateConfig): boolean {
     const pools = this.getConfig()?.pools ?? []
-    const source = pools.find((pool) => pool.poolId === candidate.poolId)?.rateLimitSource
+    const pool = pools.find((entry) => entry.poolId === candidate.poolId)
+    const source = pool?.rateLimitSource
+    if (source) {
+      return (
+        source.provider === candidate.agent &&
+        source.runtime !== 'wsl' &&
+        pools.filter(
+          (entry) =>
+            entry.rateLimitSource?.provider === source.provider &&
+            entry.rateLimitSource.bucket === source.bucket
+        ).length === 1
+      )
+    }
+    // Devin window pools are fed by the active `/usage` PTY probe, which the
+    // service only attributes when exactly one Devin window pool exists —
+    // mirror that here so devin_code_plan is not held as ambiguous.
+    if (candidate.agent === 'devin' && pool?.kind === 'window' && !pool.rateLimitSource) {
+      const devinWindowPools = pools.filter(
+        (entry) =>
+          entry.kind === 'window' &&
+          (this.getConfig()?.candidates ?? []).some(
+            (c) => c.enabled && c.agent === 'devin' && c.poolId === entry.poolId
+          )
+      )
+      return devinWindowPools.length === 1 && devinWindowPools[0].poolId === candidate.poolId
+    }
+    const soft = pool?.softBudget
+    if (!soft || soft.usageProvider !== candidate.agent) {
+      return false
+    }
+    // The measured budget must cover THIS candidate's model, otherwise the
+    // observed usage belongs to a sibling model and the launch would spend an
+    // unobserved budget. Match with the usage reader's own semantics (pi
+    // matches an exact provider and exact model; token readers match a model
+    // substring), evaluated against the candidate's launch selector.
+    const selector = candidate.profile === 'default' ? (candidate.modelId ?? '') : candidate.profile
+    const providerFilter = soft.providerFilter?.trim().toLowerCase() ?? null
+    const modelFilter = soft.modelFilter?.trim().toLowerCase() ?? null
+    if (soft.usageProvider === 'pi') {
+      const slash = selector.indexOf('/')
+      const provider = slash > 0 ? selector.slice(0, slash).toLowerCase() : null
+      const model = slash > 0 ? selector.slice(slash + 1).toLowerCase() : selector.toLowerCase()
+      if (providerFilter !== null) {
+        if (provider !== providerFilter) {
+          return false
+        }
+        if (modelFilter !== null && model !== modelFilter) {
+          return false
+        }
+      } else if (modelFilter !== null && !model.includes(modelFilter)) {
+        return false
+      }
+    } else if (modelFilter !== null && !selector.toLowerCase().includes(modelFilter)) {
+      return false
+    }
     return (
-      !!source &&
-      source.provider === candidate.agent &&
-      source.runtime !== 'wsl' &&
       pools.filter(
-        (pool) =>
-          pool.rateLimitSource?.provider === source.provider &&
-          pool.rateLimitSource.bucket === source.bucket
+        (entry) =>
+          entry.softBudget !== undefined &&
+          entry.softBudget.usageProvider === soft.usageProvider &&
+          (entry.softBudget.providerFilter ?? '') === (soft.providerFilter ?? '') &&
+          (entry.softBudget.modelFilter ?? '') === (soft.modelFilter ?? '')
       ).length === 1
     )
   }
@@ -285,6 +417,13 @@ export class AutoEvolveLaunches {
     return typeof terminalHandle === 'string' && this.autoEvolveTerminalHandles.has(terminalHandle)
   }
 
+  /** Read-only peek at a pending launch for bounded async preparation
+   *  (e.g. warming the Devin sessions.db resolver before the synchronous
+   *  outcome check). */
+  peekPendingLaunch(terminalHandle: string): PendingAutoLaunch | null {
+    return this.pendingAutoLaunches.get(terminalHandle) ?? null
+  }
+
   /** Post-launch verification (AE-02): the host reads the agent status row
    *  for the terminal itself — the caller only names the handle. The observed
    *  agent/model must attribute back to the admitted pool AND match the
@@ -297,6 +436,11 @@ export class AutoEvolveLaunches {
     }
     const config = this.getConfig()
     const row = this.findAgentStatusRow?.(params.terminalHandle) ?? null
+    // Hooks may omit the model (Devin, CodeBuddy): fall back to the host's
+    // provider-session evidence join. Still null means evidence has not
+    // landed — pending, not failed.
+    const observedModel =
+      row?.model ?? (row ? (this.resolveLaunchedModel?.(pending.agent, row) ?? null) : null)
     const unverified = () => {
       if (pending.explicit) {
         this.disableAutoEvolvePath(pending.candidateId, pending.poolId)
@@ -312,7 +456,7 @@ export class AutoEvolveLaunches {
     }
     const verdict = evaluateLaunchIdentity({
       observedAgent: row?.agent ?? null,
-      observedModel: row?.model ?? null,
+      observedModel,
       expected: {
         agent: pending.agent,
         poolId: pending.poolId,
@@ -327,12 +471,26 @@ export class AutoEvolveLaunches {
       }
     })
     if (verdict.status === 'verified') {
-      const observedModel = row?.model ?? null
       if (pending.explicit) {
         const path = this.uniquePath(pending.agent, pending.explicit.modelId)
-        const identity = this.readDefaultLaunchIdentity?.(pending.agent, pending.profile)
+        if (!path) {
+          return unverified()
+        }
+        // Same identity resolution as admission: the generated Codex
+        // no-override row is realized by the bare launch identity.
+        const profile = pending.profile === 'default' ? undefined : pending.profile
+        const direct =
+          this.readDefaultLaunchIdentity?.(pending.agent, profile, this.antigravityCatalog()) ??
+          null
+        const identity =
+          direct ??
+          (profile !== undefined
+            ? (() => {
+                const bare = this.bareLaunchIdentity(pending.agent)
+                return bare?.profile === profile ? bare : null
+              })()
+            : null)
         if (
-          !path ||
           !matchesSelection(path, pending.explicit) ||
           !this.hasUniqueSource(path) ||
           identity?.profile !== path.profile ||

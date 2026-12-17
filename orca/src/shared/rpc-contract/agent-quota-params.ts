@@ -1,10 +1,16 @@
 import { z } from 'zod'
 
-const launchSlug = z.string().max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)
+// `/` is allowed for pi's `provider/model` launch selector (issue #324).
+const launchSlug = z
+  .string()
+  .max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/)
 export const AutoEvolveCandidateParam = z
   .object({
     candidateId: z.string().min(1).max(256),
-    agent: z.literal('codex'),
+    // Any agent slug; the host's launch-spec registry fails closed for agents
+    // without independently verifiable launch identity.
+    agent: z.string().min(1).max(64),
     profile: launchSlug,
     modelId: launchSlug,
     poolId: z.string().min(1).max(256)

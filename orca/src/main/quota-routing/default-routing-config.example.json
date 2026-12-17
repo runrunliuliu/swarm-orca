@@ -83,6 +83,12 @@
         "usageProvider": "pi",
         "modelFilter": "deepseek-reasoner",
         "maxCostUsd": 5
+      },
+      "admission": {
+        "softBudget": {
+          "maxUsedPercent": 90,
+          "inFlightTaskPercent": 5
+        }
       }
     }
   ],
@@ -105,6 +111,7 @@
       "candidateId": "antigravity:default",
       "agent": "antigravity",
       "profile": "default",
+      "modelId": "gemini-4-neon-medium",
       "poolId": "antigravity_code_plan",
       "enabled": true,
       "allowedTaskTiers": ["light", "standard", "heavy"],
@@ -119,6 +126,7 @@
       "candidateId": "devin:swe-2-flash",
       "agent": "devin",
       "profile": "swe-2-flash",
+      "modelId": "swe-2-flash-medium",
       "poolId": "devin_free_models",
       "enabled": true,
       "allowedTaskTiers": ["light", "standard"],
@@ -132,6 +140,7 @@
       "candidateId": "devin:default",
       "agent": "devin",
       "profile": "default",
+      "modelId": "gemini-4-neon-medium",
       "poolId": "devin_code_plan",
       "enabled": true,
       "allowedTaskTiers": ["light", "standard", "heavy"],
@@ -143,9 +152,10 @@
       "capabilities": ["code", "review"]
     },
     {
-      "candidateId": "codebuddy:intl-free-ds",
+      "candidateId": "codebuddy:deepseek-v4-1-flash",
       "agent": "codebuddy",
-      "profile": "intl-free-ds",
+      "profile": "deepseek-v4.1-flash",
+      "modelId": "deepseek-v4.1-flash",
       "poolId": "codebuddy_intl_free_ds",
       "enabled": true,
       "allowedTaskTiers": ["light", "standard"],
@@ -156,9 +166,10 @@
       "capabilities": ["code"]
     },
     {
-      "candidateId": "pi:proxy-codebuddy-intl",
+      "candidateId": "pi:proxy-deepseek-v4-1-flash",
       "agent": "pi",
-      "profile": "proxy-codebuddy-intl",
+      "profile": "rapidproxy/deepseek-v4.1-flash",
+      "modelId": "rapidproxy/deepseek-v4.1-flash",
       "poolId": "codebuddy_intl_free_ds",
       "enabled": true,
       "allowedTaskTiers": ["light", "standard"],
@@ -169,9 +180,10 @@
       "capabilities": ["code"]
     },
     {
-      "candidateId": "codebuddy:cn-credits",
+      "candidateId": "codebuddy:cn-deepseek-v4-1-flash",
       "agent": "codebuddy",
-      "profile": "cn-credits",
+      "profile": "deepseek-v4.1-flash-cn",
+      "modelId": "deepseek-v4.1-flash-cn",
       "poolId": "codebuddy_cn_credits",
       "enabled": true,
       "allowedTaskTiers": ["light", "standard", "heavy"],
@@ -183,9 +195,10 @@
       "capabilities": ["code", "review"]
     },
     {
-      "candidateId": "pi:deepseek-official",
+      "candidateId": "pi:deepseek-deepseek-reasoner",
       "agent": "pi",
-      "profile": "deepseek-official",
+      "profile": "deepseek/deepseek-reasoner",
+      "modelId": "deepseek/deepseek-reasoner",
       "poolId": "deepseek_official_api",
       "enabled": true,
       "allowedTaskTiers": ["light", "standard", "heavy"],

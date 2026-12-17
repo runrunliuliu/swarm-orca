@@ -1,13 +1,18 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentModelResolver } from './agent-model-resolver'
 import { AUTO_CONFIG, autoLimits } from './auto-admission-fixture'
+import type { ProviderRateLimits } from '../../shared/rate-limit-types'
+import { createEmptyRateLimitState } from '../../shared/rate-limit-state-factory'
 import type { ActiveAgentTerminal } from './pool-state-aggregator'
 import { AgentQuotaRoutingService } from './service'
-import { findAgentStatusRowForHandle } from './auto-evolve-launches'
+import type { PiUsageCacheReader } from './pi-soft-budget'
+import { findAgentStatusRowForHandle, type AgentStatusRowMatch } from './auto-evolve-launches'
 import { readCodexDefaultLaunchIdentity } from './codex-routing-profiles'
+import { readAutoEvolveLaunchIdentity } from './auto-evolve-agent-specs'
+import type { AntigravityModelCatalog } from './antigravity-model-catalog'
 
 const CONFIG = {
   schemaVersion: 1,
@@ -552,9 +557,17 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
       defaultModel?: () => string | null
       launchIdentity?: (
         agent: string,
-        profile?: string
+        profile?: string,
+        antigravityCatalog?: AntigravityModelCatalog | null
       ) => { profile: string; modelId: string | null } | null
-      statusRow?: () => { agent: string | null; model: string | null } | null
+      statusRow?: (terminalHandle: string) => AgentStatusRowMatch | null
+      modelResolver?: AgentModelResolver
+      piUsageReader?: PiUsageCacheReader | null
+      antigravityCatalog?: {
+        prepare(): Promise<void>
+        getCatalog(): AntigravityModelCatalog | null
+      }
+      rateLimits?: () => ReturnType<typeof autoLimits>
     } = {}
   ) {
     userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
@@ -564,7 +577,7 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
     )
     return new AgentQuotaRoutingService({
       userDataDir,
-      getRateLimitState: limits,
+      getRateLimitState: overrides.rateLimits ?? limits,
       getPoolActivityEvidence: () => ({
         byPool: new Map(),
         poolsWithUnattributedRows: new Set()
@@ -582,7 +595,10 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
               }
             : null
         }),
-      findAgentStatusRow: overrides.statusRow
+      findAgentStatusRow: overrides.statusRow,
+      agentModelResolver: overrides.modelResolver,
+      antigravityCatalog: overrides.antigravityCatalog,
+      getPiUsageReader: () => overrides.piUsageReader ?? null
     })
   }
 
@@ -809,6 +825,58 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
     ).toEqual({ status: 'unknown_launch' })
   })
 
+  it('verifies the generated codex no-override row through the bare identity', async () => {
+    // The generator emits this row only when no named profile claims the
+    // model; admission and the explicit outcome check both resolve it through
+    // the bare launch identity rather than a same-named --profile.
+    const explicit = {
+      candidateId: 'codex:gpt-5.2-codex',
+      agent: 'codex',
+      profile: 'gpt-5.2-codex',
+      modelId: 'gpt-5.2-codex',
+      poolId: 'codex_pool'
+    }
+    const service = makeAutoService({
+      config: {
+        ...AUTO_CONFIG,
+        candidates: [{ ...AUTO_CONFIG.candidates[0], ...explicit }]
+      },
+      launchIdentity: (agent, profile) => {
+        if (agent !== 'codex') {
+          return null
+        }
+        // Bare identity (no profile) is the default model; a named 'fast'
+        // profile has its own model. Any other named profile does not exist
+        // and must not be inferred from a matching model name.
+        if (profile === undefined) {
+          return { profile: 'gpt-5.2-codex', modelId: 'gpt-5.2-codex' }
+        }
+        return profile === 'fast' ? { profile: 'fast', modelId: 'example-fast' } : null
+      },
+      statusRow: () => ({ agent: 'codex', model: 'gpt-5.2-codex' })
+    })
+    service.autoEvolve.noteAutoEvolveLaunch({
+      explicit,
+      agent: 'codex',
+      terminalHandle: 'term_default_row',
+      candidateId: explicit.candidateId,
+      poolId: explicit.poolId,
+      profile: explicit.profile,
+      modelId: explicit.modelId,
+      now: NOW
+    })
+    expect(
+      service.autoEvolve.recordLaunchOutcome({ terminalHandle: 'term_default_row', now: NOW })
+    ).toEqual({
+      status: 'verified',
+      agent: 'codex',
+      profile: 'gpt-5.2-codex',
+      modelId: 'gpt-5.2-codex',
+      candidateId: 'codex:gpt-5.2-codex',
+      poolId: 'codex_pool'
+    })
+  })
+
   it('keeps an explicit launch pending instead of disabling the path early', async () => {
     const explicit = {
       candidateId: 'codex:fast',
@@ -854,7 +922,7 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
         'term_launched',
         paneKey
       )
-    ).toEqual({ agent: 'codex', model: 'gpt-6.2-sol' })
+    ).toMatchObject({ agent: 'codex', model: 'gpt-6.2-sol' })
 
     // A row explicitly bound to another handle must not match via paneKey.
     expect(
@@ -880,5 +948,588 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
         paneKey
       )
     ).toBeNull()
+  })
+
+  const DEVIN_WINDOW_CONFIG = {
+    schemaVersion: 1,
+    pools: [
+      {
+        poolId: 'devin_pool',
+        label: 'Devin',
+        kind: 'window',
+        costTier: 'subscription',
+        maxConcurrency: 2,
+        defaultCooldownSec: 60,
+        softBudget: { window: 'monthly', usageProvider: 'devin', maxTokens: 1000 }
+      }
+    ],
+    candidates: [
+      {
+        candidateId: 'devin:swe-2-flash',
+        agent: 'devin',
+        profile: 'swe-2-flash',
+        modelId: 'swe-2-flash-medium',
+        poolId: 'devin_pool',
+        enabled: true,
+        allowedTaskTiers: ['light', 'standard', 'heavy'],
+        taskAffinity: {}
+      }
+    ]
+  }
+
+  const devinLaunchIdentity = (agent: string) =>
+    agent === 'devin' ? { profile: 'swe-2-flash', modelId: 'swe-2-flash-medium' } : null
+
+  it('verifies a devin launch outcome through the sessions.db model resolver', async () => {
+    const prepare = vi.fn(async () => {})
+    const service = makeAutoService({
+      config: DEVIN_WINDOW_CONFIG,
+      launchIdentity: devinLaunchIdentity,
+      statusRow: () => ({ agent: 'devin', providerSessionId: 'sess-1' }),
+      modelResolver: {
+        resolveTerminalModel: () => 'swe-2-flash-medium',
+        resolveModelFamily: () => null,
+        prepare
+      }
+    })
+    service.autoEvolve.noteAutoEvolveLaunch({
+      agent: 'devin',
+      profile: 'swe-2-flash',
+      modelId: 'swe-2-flash-medium',
+      candidateId: 'devin:swe-2-flash',
+      poolId: 'devin_pool',
+      terminalHandle: 'term_devin'
+    })
+    await service.prepareAutoEvolveLaunchOutcome('term_devin')
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(service.autoEvolve.recordLaunchOutcome({ terminalHandle: 'term_devin' })).toEqual({
+      status: 'verified',
+      poolId: 'devin_pool'
+    })
+  })
+
+  it('keeps a devin launch pending while the model resolver has no evidence', async () => {
+    const service = makeAutoService({
+      config: DEVIN_WINDOW_CONFIG,
+      launchIdentity: devinLaunchIdentity,
+      statusRow: () => ({ agent: 'devin', providerSessionId: 'sess-1' }),
+      modelResolver: {
+        resolveTerminalModel: () => null,
+        resolveModelFamily: () => null,
+        prepare: async () => {}
+      }
+    })
+    service.autoEvolve.noteAutoEvolveLaunch({
+      agent: 'devin',
+      profile: 'swe-2-flash',
+      modelId: 'swe-2-flash-medium',
+      candidateId: 'devin:swe-2-flash',
+      poolId: 'devin_pool',
+      terminalHandle: 'term_devin_pending'
+    })
+    expect(
+      service.autoEvolve.recordLaunchOutcome({ terminalHandle: 'term_devin_pending' })
+    ).toEqual({ status: 'pending' })
+  })
+
+  it('holds devin window candidates ambiguous when two devin window pools exist', async () => {
+    const twoPools = {
+      ...DEVIN_WINDOW_CONFIG,
+      pools: [
+        ...DEVIN_WINDOW_CONFIG.pools,
+        {
+          ...DEVIN_WINDOW_CONFIG.pools[0],
+          poolId: 'devin_pool_b',
+          label: 'Devin B'
+        }
+      ],
+      candidates: [
+        ...DEVIN_WINDOW_CONFIG.candidates,
+        {
+          ...DEVIN_WINDOW_CONFIG.candidates[0],
+          candidateId: 'devin:pool-b',
+          poolId: 'devin_pool_b'
+        }
+      ]
+    }
+    const service = makeAutoService({
+      config: twoPools,
+      launchIdentity: devinLaunchIdentity
+    })
+    const gates = service.autoEvolve.launchGateSkipReasons()
+    expect(gates.get('devin:swe-2-flash')).toBe('launch_pool_ambiguous')
+    expect(gates.get('devin:pool-b')).toBe('launch_pool_ambiguous')
+  })
+
+  it('verifies each candidate against its own profile so devin siblings can rank', () => {
+    // devin_free_models (rate_limit_only + softBudget scope A) and
+    // devin_code_plan (the single devin window pool) are different pools with
+    // different evidence; both candidates verify against their own profile.
+    const config = {
+      schemaVersion: 1,
+      pools: [
+        {
+          poolId: 'devin_free',
+          label: 'Devin Free',
+          kind: 'rate_limit_only',
+          costTier: 'free',
+          maxConcurrency: 2,
+          defaultCooldownSec: 60,
+          softBudget: {
+            window: 'daily',
+            usageProvider: 'devin',
+            maxTokens: 1000,
+            modelFilter: 'swe-2-flash'
+          }
+        },
+        {
+          poolId: 'devin_plan',
+          label: 'Devin Plan',
+          kind: 'window',
+          costTier: 'subscription',
+          maxConcurrency: 2,
+          defaultCooldownSec: 60,
+          softBudget: { window: 'monthly', usageProvider: 'devin', maxTokens: 2000 }
+        }
+      ],
+      candidates: [
+        {
+          candidateId: 'devin:free-flash',
+          agent: 'devin',
+          profile: 'swe-2-flash',
+          modelId: 'swe-2-flash-medium',
+          poolId: 'devin_free',
+          enabled: true,
+          allowedTaskTiers: ['light', 'standard'],
+          taskAffinity: {}
+        },
+        {
+          candidateId: 'devin:plan-neon',
+          agent: 'devin',
+          profile: 'gemini-4-neon',
+          modelId: 'gemini-4-neon-medium',
+          poolId: 'devin_plan',
+          enabled: true,
+          allowedTaskTiers: ['light', 'standard', 'heavy'],
+          taskAffinity: {}
+        },
+        {
+          candidateId: 'devin:mystery',
+          agent: 'devin',
+          profile: 'not-configured',
+          modelId: 'mystery-variant',
+          poolId: 'devin_free',
+          enabled: true,
+          allowedTaskTiers: ['light'],
+          taskAffinity: {}
+        }
+      ]
+    }
+    const service = makeAutoService({
+      config,
+      launchIdentity: (agent, profile) => {
+        if (agent !== 'devin' || !profile) {
+          return null
+        }
+        const variants: Record<string, string> = {
+          'swe-2-flash': 'swe-2-flash-medium',
+          'gemini-4-neon': 'gemini-4-neon-medium'
+        }
+        return variants[profile] ? { profile, modelId: variants[profile] } : null
+      }
+    })
+    const gates = service.autoEvolve.launchGateSkipReasons()
+    expect(gates.get('devin:free-flash')).toBeUndefined()
+    expect(gates.get('devin:plan-neon')).toBeUndefined()
+    expect(gates.get('devin:mystery')).toBe('launch_path_unverified')
+  })
+
+  it('ranks two verified pi candidates on soft-budget pools and binds the winner', async () => {
+    const day = new Date(NOW).toLocaleDateString('en-CA')
+    const piRow = (provider: string, model: string, totalTokens: number) => ({
+      day,
+      model,
+      provider,
+      projectKey: 'p',
+      projectLabel: 'p',
+      repoId: null,
+      worktreeId: null,
+      eventCount: 1,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+      reasoningOutputTokens: 0,
+      totalTokens,
+      cacheWriteTokens: 0,
+      costUsd: 0,
+      providerPricedTurns: 0,
+      estimatedPricedTurns: 0,
+      unpricedTurns: 0
+    })
+    const pool = (poolId: string, providerFilter: string) => ({
+      poolId,
+      label: poolId,
+      kind: 'rate_limit_only',
+      costTier: 'free',
+      maxConcurrency: 2,
+      defaultCooldownSec: 60,
+      softBudget: {
+        window: 'daily',
+        usageProvider: 'pi',
+        maxTokens: 1000,
+        providerFilter
+      },
+      admission: { softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 } }
+    })
+    const candidate = (
+      candidateId: string,
+      selector: string,
+      poolId: string,
+      affinity: number
+    ) => ({
+      candidateId,
+      agent: 'pi',
+      profile: selector,
+      modelId: selector,
+      poolId,
+      enabled: true,
+      allowedTaskTiers: ['light', 'standard'],
+      taskAffinity: { standard: affinity }
+    })
+    const config = {
+      schemaVersion: 1,
+      pools: [pool('pi_pool_a', 'prov-a'), pool('pi_pool_b', 'prov-b')],
+      candidates: [
+        candidate('pi:a-model', 'prov-a/model-x', 'pi_pool_a', 80),
+        candidate('pi:b-model', 'prov-b/model-y', 'pi_pool_b', 80)
+      ]
+    }
+    const service = makeAutoService({
+      config,
+      launchIdentity: (agent, profile) =>
+        agent === 'pi' && profile ? { profile, modelId: profile } : null,
+      piUsageReader: {
+        getScanState: () => ({
+          enabled: true,
+          lastScanCompletedAt: NOW,
+          lastScanError: null,
+          hasAnyPiData: true
+        }),
+        getCachedDailyAggregates: () => [
+          piRow('prov-a', 'model-x', 100),
+          piRow('prov-b', 'model-y', 200)
+        ]
+      }
+    })
+
+    const gates = service.autoEvolve.launchGateSkipReasons()
+    expect(gates.get('pi:a-model')).toBeUndefined()
+    expect(gates.get('pi:b-model')).toBeUndefined()
+
+    // Equal affinity: pool_a sits at 10% soft-budget use vs pool_b's 20%,
+    // so quota ranking picks the cheaper pool.
+    const decision = await service.recommend({ mode: 'auto', clientMutationId: 'mut-pi' }, NOW)
+    expect(decision.selectedCandidateId).toBe('pi:a-model')
+    const bound = await service.takeAutoEvolveRecommendation('mut-pi', NOW)
+    expect(bound).toMatchObject({
+      agent: 'pi',
+      profile: 'prov-a/model-x',
+      modelId: 'prov-a/model-x',
+      candidateId: 'pi:a-model',
+      poolId: 'pi_pool_a'
+    })
+  })
+
+  it('holds a soft-budget pool whose candidate is outside the measured budget scope', () => {
+    const day = new Date(NOW).toLocaleDateString('en-CA')
+    const config = {
+      schemaVersion: 1,
+      pools: [
+        {
+          poolId: 'pi_pool_a',
+          label: 'Pi A',
+          kind: 'rate_limit_only',
+          costTier: 'free',
+          maxConcurrency: 2,
+          defaultCooldownSec: 60,
+          // The budget measures provider A only; a provider-b candidate would
+          // spend a budget nothing observes, so the gate must hold it.
+          softBudget: {
+            window: 'daily',
+            usageProvider: 'pi',
+            maxTokens: 1000,
+            providerFilter: 'prov-a'
+          },
+          admission: { softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 } }
+        }
+      ],
+      candidates: [
+        {
+          candidateId: 'pi:b-model',
+          agent: 'pi',
+          profile: 'prov-b/model-y',
+          modelId: 'prov-b/model-y',
+          poolId: 'pi_pool_a',
+          enabled: true,
+          allowedTaskTiers: ['light', 'standard'],
+          taskAffinity: {}
+        }
+      ]
+    }
+    const service = makeAutoService({
+      config,
+      launchIdentity: (agent, profile) =>
+        agent === 'pi' && profile ? { profile, modelId: profile } : null,
+      piUsageReader: {
+        getScanState: () => ({
+          enabled: true,
+          lastScanCompletedAt: NOW,
+          lastScanError: null,
+          hasAnyPiData: true
+        }),
+        getCachedDailyAggregates: () => [
+          {
+            day,
+            model: 'model-x',
+            provider: 'prov-a',
+            projectKey: 'p',
+            projectLabel: 'p',
+            repoId: null,
+            worktreeId: null,
+            eventCount: 1,
+            inputTokens: 0,
+            cachedInputTokens: 0,
+            outputTokens: 0,
+            reasoningOutputTokens: 0,
+            totalTokens: 1,
+            cacheWriteTokens: 0,
+            costUsd: 0,
+            providerPricedTurns: 0,
+            estimatedPricedTurns: 0,
+            unpricedTurns: 0
+          }
+        ]
+      }
+    })
+    expect(service.autoEvolve.launchGateSkipReasons().get('pi:b-model')).toBe(
+      'launch_pool_ambiguous'
+    )
+  })
+
+  const AGY_CATALOG: AntigravityModelCatalog = {
+    slugs: new Set(['gemini-4-neon-medium', 'gemini-4-neon-high']),
+    labelToSlug: new Map([
+      ['Gemini 4 Neon (Medium)', 'gemini-4-neon-medium'],
+      ['Gemini 4 Neon (High)', 'gemini-4-neon-high']
+    ])
+  }
+
+  const AGY_POOL = {
+    poolId: 'antigravity_code_plan',
+    label: 'Antigravity',
+    kind: 'window',
+    costTier: 'subscription',
+    maxConcurrency: 2,
+    defaultCooldownSec: 60,
+    rateLimitSource: { provider: 'antigravity' },
+    admission: {
+      windows: [
+        { windowMinutes: 300, userReservePercent: 30, taskBufferPercent: 15 },
+        { windowMinutes: 10080, userReservePercent: 30, taskBufferPercent: 8 }
+      ]
+    }
+  }
+
+  const agyCandidate = (
+    candidateId: string,
+    profile: string,
+    modelId: string,
+    affinity: number
+  ) => ({
+    candidateId,
+    agent: 'antigravity',
+    profile,
+    modelId,
+    poolId: 'antigravity_code_plan',
+    enabled: true,
+    allowedTaskTiers: ['light', 'standard', 'heavy'],
+    taskAffinity: { standard: affinity }
+  })
+
+  const AGY_CONFIG = {
+    schemaVersion: 1,
+    pools: [AGY_POOL],
+    candidates: [
+      agyCandidate('antigravity:default', 'default', 'gemini-4-neon-medium', 80),
+      agyCandidate('antigravity:neon-high', 'gemini-4-neon-high', 'gemini-4-neon-high', 90)
+    ]
+  }
+
+  function agyLimits(now: number) {
+    const limits: ProviderRateLimits = {
+      provider: 'antigravity',
+      session: {
+        usedPercent: 50,
+        windowMinutes: 300,
+        resetsAt: now + 3_600_000,
+        resetDescription: null
+      },
+      weekly: {
+        usedPercent: 50,
+        windowMinutes: 10080,
+        resetsAt: now + 86_400_000,
+        resetDescription: null
+      },
+      updatedAt: now,
+      error: null,
+      status: 'ok'
+    }
+    return createEmptyRateLimitState({ antigravity: limits })
+  }
+
+  /** Fixture `~/.gemini/antigravity-cli` root: settings.json model label plus
+   *  per-conversation transcript.jsonl files under brain/<id>/. */
+  function agyHostFixture(): { root: string; settingsDir: string; dataRoot: string } {
+    const root = mkdtempSync(join(tmpdir(), 'agy-host-'))
+    const settingsDir = join(root, 'cli')
+    mkdirSync(settingsDir, { recursive: true })
+    writeFileSync(
+      join(settingsDir, 'settings.json'),
+      JSON.stringify({ model: 'Gemini 4 Neon (Medium)' })
+    )
+    return { root, settingsDir, dataRoot: join(root, 'data') }
+  }
+
+  function writeAgyTranscript(dataRoot: string, conversationId: string, model: string): void {
+    const logsDir = join(dataRoot, 'brain', conversationId, '.system_generated', 'logs')
+    mkdirSync(logsDir, { recursive: true })
+    writeFileSync(
+      join(logsDir, 'transcript.jsonl'),
+      [
+        JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'hi' }),
+        JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', model })
+      ].join('\n')
+    )
+  }
+
+  function agyLaunchIdentity(settingsDir: string) {
+    return (agent: string, profile?: string, catalog?: AntigravityModelCatalog | null) =>
+      agent === 'antigravity'
+        ? readAutoEvolveLaunchIdentity(
+            'antigravity',
+            profile,
+            { antigravityDir: settingsDir },
+            catalog ?? null
+          )
+        : null
+  }
+
+  it('warms the agy catalog and ranks verified antigravity candidates', async () => {
+    const { root, settingsDir } = agyHostFixture()
+    try {
+      const prepare = vi.fn(async () => {})
+      const service = makeAutoService({
+        config: AGY_CONFIG,
+        launchIdentity: agyLaunchIdentity(settingsDir),
+        rateLimits: () => agyLimits(NOW),
+        antigravityCatalog: { prepare, getCatalog: () => AGY_CATALOG }
+      })
+      const gates = service.autoEvolve.launchGateSkipReasons()
+      expect(gates.get('antigravity:default')).toBeUndefined()
+      expect(gates.get('antigravity:neon-high')).toBeUndefined()
+
+      const decision = await service.recommend({ mode: 'auto', clientMutationId: 'mut-agy' }, NOW)
+      expect(prepare).toHaveBeenCalled()
+      // Equal quota: the higher-affinity named slug wins over the default row.
+      expect(decision.selectedCandidateId).toBe('antigravity:neon-high')
+      const bound = await service.takeAutoEvolveRecommendation('mut-agy', NOW)
+      expect(bound).toMatchObject({
+        agent: 'antigravity',
+        profile: 'gemini-4-neon-high',
+        modelId: 'gemini-4-neon-high',
+        candidateId: 'antigravity:neon-high',
+        poolId: 'antigravity_code_plan'
+      })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps antigravity candidates gated when the catalog never warms', async () => {
+    const { root, settingsDir } = agyHostFixture()
+    try {
+      const service = makeAutoService({
+        config: AGY_CONFIG,
+        launchIdentity: agyLaunchIdentity(settingsDir),
+        rateLimits: () => agyLimits(NOW)
+        // no antigravityCatalog dep: getCatalog() is always null
+      })
+      await service.recommend({ mode: 'auto' }, NOW)
+      const gates = service.autoEvolve.launchGateSkipReasons()
+      expect(gates.get('antigravity:default')).toBe('launch_path_unverified')
+      expect(gates.get('antigravity:neon-high')).toBe('launch_path_unverified')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('verifies an antigravity launch outcome through the conversation transcript', async () => {
+    const { root, settingsDir, dataRoot } = agyHostFixture()
+    writeAgyTranscript(dataRoot, 'conv-ok', 'gemini-4-neon-medium')
+    writeAgyTranscript(dataRoot, 'conv-bad', 'gemini-4-neon-high')
+    vi.stubEnv('ANTIGRAVITY_DATA_DIR', dataRoot)
+    const conversations: Record<string, string> = {
+      term_agy_ok: 'conv-ok',
+      term_agy_bad: 'conv-bad'
+    }
+    try {
+      const service = makeAutoService({
+        config: {
+          ...AGY_CONFIG,
+          candidates: [AGY_CONFIG.candidates[0]]
+        },
+        launchIdentity: agyLaunchIdentity(settingsDir),
+        rateLimits: () => agyLimits(NOW),
+        statusRow: (terminalHandle) => {
+          const conversationId = conversations[terminalHandle]
+          return conversationId ? { agent: 'antigravity', providerSessionId: conversationId } : null
+        },
+        antigravityCatalog: {
+          prepare: async () => {},
+          getCatalog: () => AGY_CATALOG
+        }
+      })
+      const note = (terminalHandle: string) =>
+        service.autoEvolve.noteAutoEvolveLaunch({
+          agent: 'antigravity',
+          profile: 'default',
+          modelId: 'gemini-4-neon-medium',
+          candidateId: 'antigravity:default',
+          poolId: 'antigravity_code_plan',
+          terminalHandle
+        })
+      note('term_agy_ok')
+      await service.prepareAutoEvolveLaunchOutcome('term_agy_ok')
+      expect(service.autoEvolve.recordLaunchOutcome({ terminalHandle: 'term_agy_ok' })).toEqual({
+        status: 'verified',
+        poolId: 'antigravity_code_plan'
+      })
+
+      // A transcript reporting a different slug is a real contradiction:
+      // mismatch, and the path is disabled for every later auto request.
+      note('term_agy_bad')
+      await service.prepareAutoEvolveLaunchOutcome('term_agy_bad')
+      expect(service.autoEvolve.recordLaunchOutcome({ terminalHandle: 'term_agy_bad' })).toEqual({
+        status: 'mismatch',
+        expectedPoolId: 'antigravity_code_plan',
+        observedPoolId: null
+      })
+      expect(service.autoEvolve.launchGateSkipReasons().get('antigravity:default')).toBe(
+        'launch_path_disabled'
+      )
+    } finally {
+      vi.unstubAllEnvs()
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })

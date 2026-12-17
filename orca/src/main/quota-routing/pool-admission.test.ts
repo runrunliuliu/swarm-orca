@@ -243,3 +243,104 @@ describe('manual activity state machine', () => {
     expect(gone.nonAutoAgentEndedAt).toBe(NOW)
   })
 })
+
+describe('evaluatePoolAdmission softBudget ceiling (issue #324)', () => {
+  const SOFT_POOL = pool({
+    kind: 'credits',
+    rateLimitSource: undefined,
+    admission: { softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 } },
+    softBudget: { window: 'daily', usageProvider: 'pi', maxCostUsd: 5 }
+  })
+
+  function softSnapshot(overrides: Partial<PoolRuntimeSnapshot> = {}): PoolRuntimeSnapshot {
+    return snapshot({
+      source: 'local_budget',
+      primaryWindow: null,
+      secondaryWindow: null,
+      localBudgetUsedPercent: 40,
+      localBudgetFreshness: 'fresh',
+      ...overrides
+    })
+  }
+
+  it('admits below the ceiling and counts in-flight tasks', () => {
+    expect(evaluatePoolAdmission(SOFT_POOL, softSnapshot(), QUIET, NOW)).toEqual({
+      status: 'admitted'
+    })
+    // 40% used + 10 in-flight × 5% = 90% → at the ceiling, held.
+    expect(
+      evaluatePoolAdmission(SOFT_POOL, softSnapshot({ activeInFlight: 10 }), QUIET, NOW)
+    ).toMatchObject({ status: 'held', reason: 'soft_budget_exhausted' })
+    expect(
+      evaluatePoolAdmission(SOFT_POOL, softSnapshot({ localBudgetUsedPercent: 95 }), QUIET, NOW)
+    ).toMatchObject({ status: 'held', reason: 'soft_budget_exhausted' })
+  })
+
+  it('fails closed without a usage reading, pool budget, or fresh observation', () => {
+    expect(
+      evaluatePoolAdmission(SOFT_POOL, softSnapshot({ localBudgetUsedPercent: null }), QUIET, NOW)
+    ).toMatchObject({ status: 'held', reason: 'quota_unobserved' })
+    const noPoolBudget = pool({
+      ...SOFT_POOL,
+      softBudget: undefined
+    })
+    expect(evaluatePoolAdmission(noPoolBudget, softSnapshot(), QUIET, NOW)).toMatchObject({
+      status: 'held',
+      reason: 'quota_unobserved'
+    })
+    expect(
+      evaluatePoolAdmission(SOFT_POOL, softSnapshot({ isStale: true }), QUIET, NOW)
+    ).toMatchObject({ status: 'held', reason: 'window_stale' })
+    expect(
+      evaluatePoolAdmission(SOFT_POOL, softSnapshot({ observedAt: NOW + 1 }), QUIET, NOW)
+    ).toMatchObject({ status: 'held', reason: 'quota_unobserved' })
+  })
+
+  it('keeps manual-activity checks ahead of the budget ceiling', () => {
+    const busy = {
+      nonAutoAgentActive: true,
+      nonAutoAgentEndedAt: null,
+      ptyActivity: []
+    }
+    expect(evaluatePoolAdmission(SOFT_POOL, softSnapshot(), busy, NOW)).toMatchObject({
+      status: 'held',
+      reason: 'manual_activity'
+    })
+    expect(evaluatePoolAdmission(SOFT_POOL, softSnapshot(), null, NOW)).toMatchObject({
+      status: 'held',
+      reason: 'activity_unverified'
+    })
+  })
+
+  it('holds a soft-budget ceiling whose usage scan is stale or unverified', () => {
+    expect(
+      evaluatePoolAdmission(SOFT_POOL, softSnapshot({ localBudgetFreshness: 'stale' }), QUIET, NOW)
+    ).toMatchObject({ status: 'held', reason: 'window_stale' })
+    expect(
+      evaluatePoolAdmission(
+        SOFT_POOL,
+        softSnapshot({ localBudgetFreshness: 'unverified' }),
+        QUIET,
+        NOW
+      )
+    ).toMatchObject({ status: 'held', reason: 'quota_unobserved' })
+    // A snapshot built without the freshness field cannot prove a fresh scan.
+    const legacy = softSnapshot()
+    delete legacy.localBudgetFreshness
+    expect(evaluatePoolAdmission(SOFT_POOL, legacy, QUIET, NOW)).toMatchObject({
+      status: 'held',
+      reason: 'quota_unobserved'
+    })
+  })
+
+  it('defensively holds an admission config with no rule', () => {
+    const empty = pool({
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: a legacy config can still carry an empty admission object at runtime; the type now requires one rule.
+      admission: {} as unknown as QuotaPoolConfig['admission']
+    })
+    expect(evaluatePoolAdmission(empty, softSnapshot(), QUIET, NOW)).toMatchObject({
+      status: 'held',
+      reason: 'admission_unconfigured'
+    })
+  })
+})

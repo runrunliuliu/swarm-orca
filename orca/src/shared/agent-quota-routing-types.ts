@@ -66,12 +66,35 @@ export type QuotaPoolAdmissionWindow = {
   inFlightTaskPercent?: number
 }
 
+/** Soft-budget ceiling admission for pools without real percentage windows
+ *  (`rate_limit_only`/`credits`, issue #324). The pool's configured
+ *  `softBudget` yields `localBudgetUsedPercent`; admission holds once the
+ *  used percentage plus the in-flight estimate reaches `maxUsedPercent`.
+ *  A missing reading or an unconfigured pool budget never admits. */
+export type QuotaPoolAdmissionSoftBudget = {
+  /** Ceiling on `localBudgetUsedPercent` including the in-flight estimate. */
+  maxUsedPercent: number
+  /** Estimated budget consumption per in-flight task, in percentage points. */
+  inFlightTaskPercent: number
+}
+
 /** Per-pool admission gate (auto-evolve AE-05). Pools without `admission`
  *  rank normally for advisory requests, but auto-evolve requests are held:
- *  an auto launch cannot prove quota safety on an unconfigured pool. */
-export type QuotaPoolAdmissionConfig = {
-  windows: QuotaPoolAdmissionWindow[]
-}
+ *  an auto launch cannot prove quota safety on an unconfigured pool.
+ *  A pool carries ONE of the two rules: a snapshot is either live-quota or
+ *  local-budget, never both, so a config combining them could not be admitted
+ *  at all and is rejected by validation. */
+export type QuotaPoolAdmissionConfig =
+  | {
+      /** Percentage-window rules for a live-quota pool. */
+      windows: QuotaPoolAdmissionWindow[]
+      softBudget?: undefined
+    }
+  | {
+      /** Soft-budget ceiling rule for a pool without observable windows. */
+      softBudget: QuotaPoolAdmissionSoftBudget
+      windows?: undefined
+    }
 
 export type QuotaPoolConfig = {
   /** Explicit pool identifier distinguishing accounts/channels (e.g. codex_primary, codebuddy_intl_free_ds). */
@@ -146,6 +169,10 @@ export type PoolRuntimeSnapshot = {
   secondaryWindow: PoolWindowObservation | null
   /** Local soft-budget usage percentage (0-100+); null when disabled or no data (never 0). */
   localBudgetUsedPercent: number | null
+  /** Freshness of the usage scan behind `localBudgetUsedPercent`: 'fresh' only
+   *  when the scan completed today with no error. Absent on snapshots built
+   *  before this field — admission treats an absent value as unknown. */
+  localBudgetFreshness?: 'fresh' | 'stale' | 'unverified'
   /** Provenance of the local soft-budget cost figure when available. */
   localBudgetCostSource?: LocalBudgetCostSource | null
   /** Active terminals in this pool plus short-lived launch reservations. */
@@ -176,6 +203,8 @@ export type PoolAdmissionHoldReason =
    *  host cannot supply manual-activity evidence for this pool. */
   | 'admission_unconfigured'
   | 'activity_unverified'
+  /** The soft-budget ceiling (or its in-flight projection) was reached. */
+  | 'soft_budget_exhausted'
 
 export type CandidateSkipReason =
   | 'disabled'
