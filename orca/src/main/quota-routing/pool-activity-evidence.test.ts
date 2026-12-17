@@ -5,6 +5,7 @@ import {
   collectPoolActivityEvidence,
   type PoolActivityEvidenceDeps
 } from './pool-activity-evidence'
+import type { PoolModelResolver } from './pool-terminal-attribution'
 
 const candidate: AgentCandidateConfig = {
   candidateId: 'devin:a',
@@ -19,6 +20,11 @@ const candidate: AgentCandidateConfig = {
 const twoPoolCandidates: AgentCandidateConfig[] = [
   candidate,
   { ...candidate, candidateId: 'devin:b', profile: 'b', poolId: 'b' }
+]
+
+const twoDevinPoolCandidates: AgentCandidateConfig[] = [
+  { ...candidate, candidateId: 'devin:flash', profile: 'swe-2-flash', poolId: 'flash' },
+  { ...candidate, candidateId: 'devin:plan', profile: 'devin-code-plan', poolId: 'plan' }
 ]
 
 const historical: AgentStatusIpcPayload = {
@@ -164,5 +170,85 @@ describe('collectPoolActivityEvidence', () => {
       getLastDrivingInputAt: () => null
     })
     expect(pools.get('a')).toMatchObject({ evidenceAvailable: true, nonAutoAgentActive: true })
+  })
+
+  describe('model-less rows on a multi-pool agent', () => {
+    // Devin hooks never carry `model`; attribution must come from the resolver.
+    const liveModelLessRow = { ...historical, paneKey: 'live-pane' }
+    const poolsWithResolver = (modelResolver: PoolModelResolver | undefined) =>
+      collect([liveModelLessRow], {
+        getCandidates: () => twoDevinPoolCandidates,
+        modelResolver,
+        getLivePtyIdForPaneKey: () => 'pty-1',
+        getLastDrivingInputAt: () => null,
+        getLastOutputAt: () => null
+      })
+
+    it.each([
+      {
+        name: 'an exact model match',
+        resolver: {
+          resolveTerminalModel: () => 'swe-2-flash',
+          resolveModelFamily: () => null
+        }
+      },
+      {
+        name: 'a variant resolved through its family',
+        resolver: {
+          resolveTerminalModel: () => 'swe-2-flash-medium',
+          resolveModelFamily: (model: string) =>
+            model === 'swe-2-flash-medium' ? 'swe-2-flash' : null
+        }
+      }
+    ])('attributes the row via $name', ({ resolver }) => {
+      const pools = poolsWithResolver(resolver)
+      expect(pools.get('flash')?.evidenceAvailable).toBe(true)
+      // The sibling pool is quiet by observation, not held by the row.
+      expect(pools.get('plan')).toBeUndefined()
+    })
+
+    it.each([
+      { name: 'no resolver is wired', resolver: undefined },
+      {
+        name: 'the resolver finds no model',
+        resolver: { resolveTerminalModel: () => null, resolveModelFamily: () => null }
+      },
+      {
+        name: 'the resolved model matches no pool',
+        resolver: {
+          resolveTerminalModel: () => 'unknown-model',
+          resolveModelFamily: () => null
+        }
+      },
+      {
+        name: 'the resolved family matches no pool',
+        resolver: {
+          resolveTerminalModel: () => 'swe-2-flash-medium',
+          resolveModelFamily: () => 'unmapped-family'
+        }
+      }
+    ])('stays fail-closed when $name', ({ resolver }) => {
+      const pools = poolsWithResolver(resolver)
+      for (const id of ['flash', 'plan']) {
+        expect(pools.get(id)?.evidenceAvailable).toBe(false)
+      }
+    })
+
+    it('stays fail-closed for a model-less restoredUnconfirmed row even when the resolver matches', () => {
+      const row = { ...liveModelLessRow, restoredUnconfirmed: true }
+      const pools = collect([row], {
+        getCandidates: () => twoDevinPoolCandidates,
+        modelResolver: {
+          resolveTerminalModel: () => 'swe-2-flash',
+          resolveModelFamily: () => null
+        },
+        getLivePtyIdForPaneKey: () => 'pty-1',
+        getLastDrivingInputAt: () => null,
+        getLastOutputAt: () => null
+      })
+      for (const id of ['flash', 'plan']) {
+        expect(pools.get(id)?.evidenceAvailable).toBe(false)
+      }
+    })
   })
 })

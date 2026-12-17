@@ -99,6 +99,13 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
       }
     }
     const terminal = toTerminal(row)
+    // Hooks that never carry a model (Devin) can still resolve one through the
+    // session-index resolver; only then is a multi-pool agent's row ambiguous.
+    // Backfilling profile here also keeps resolvePoolIdForTerminal from
+    // resolving the same terminal twice.
+    if (!terminal.profile) {
+      terminal.profile = deps.modelResolver?.resolveTerminalModel(terminal) ?? null
+    }
     const ambiguous = !terminal.profile && (poolsByAgent.get(row.agentType)?.size ?? 0) > 1
     const poolId =
       ambiguous || row.restoredUnconfirmed
