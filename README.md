@@ -48,9 +48,16 @@ Not every task needs a crowd of agents chatting. `swarm-orca` provides four coll
 | **Peer Swarm** *(Non-LLM Controller)* | Parallel exploration and controlled evaluation | Removes the LLM manager: a deterministic scheduler dispatches waves of peer workers (with an optional shared Board), enabling parallel solution search and reproducible team vs. best-of-N comparisons. |
 
 #### Engineering Foundation for Reliable Swarms
+* **Provider-Centric Over Role-Playing**: Mechanical role bots that mimic human company titles (e.g., "Product Manager Bot" vs. "QA Bot") suffer from artificial prompt lobotomy and cascading hallucinations. `swarm-orca` delegates intelligence to underlying providers (Claude, Codex, Pi, CodeBuddy) and routes by capability and quota profiles, retiring personas while preserving strict cryptographic and execution identity.
+* **Dedicated Inter-Provider Communication Bus**: Rather than passing unverified natural language strings, `swarm-orca` features an industrial-grade communication layer between heterogeneous providers:
+  - **Durable Mailboxes & Generation Fencing**: SQLite-backed message persistence with consumer generation fencing (`consumer_fenced`), preventing stale zombie turns after restarts.
+  - **Native Blocking Wait**: Replaces brittle `sleep` polling with non-polling pane handoff primitives (`orchestration check --wait`, inotify `wait_for_file.py`, and `tui-idle` state turns).
+  - **Idempotent Mutation Receipts**: Machine-readable send warnings (`enqueue_only`, `legacy_terminal_recipient`) and atomic receipts ensure reconciliation rather than blind retries upon timeout.
 * **Server-Enforced Boundaries**: Externally issued **Start Grants** (`run-create --grant`, separating issuer from executor) enforce concurrency limits (`max_workers`) and repository scope in server-side transactions rather than prompt instructions.
 * **Event-Driven & Recoverable**: Mailbox and terminal state events replace `sleep` polling, allowing runs to pause, reconcile, and resume cleanly.
 * **Task-Centric Isolation**: Every independent modification task binds to its own Git worktree so parallel agents never clobber each other.
+
+> 📖 **Deep Dive**: For full rationale on why company-role bots fail in serious engineering and how our inter-provider bus works, see our research article: [The Illusion of Role Bots and the Value of Providers: Why We Built a Heterogeneous Communication Bus](https://runrunliuliu.github.io/swarm-orca-site/research/role-bots-vs-provider-bus/).
 
 ---
 
@@ -161,9 +168,16 @@ tests/run_offline.sh                # Full deterministic regression suite
 | **对等并行（Peer Swarm）** | 开放式多方案探索、效果对照实验 | 去掉大模型“包工头”，由确定性调度器按波次拉起多个同级 Worker 并行探索（可选共享信息板 Board），支持可复现的团队 vs. best-of-N 对照。 |
 
 #### 支撑多 Agent 稳定落地的工程底座
+* **以 Provider 为中心，摒弃虚假“角色扮演”**：将软件公司岗位（“产品经理 Bot”、“测试 Bot”）机械映射为一组提示词的做法，本质上是对全能模型的“人为降智”与传话链幻觉级联。`swarm-orca` 主张将智能交还给异构 Provider（Claude、Codex、Pi、CodeBuddy），按计算认知特性与配额窗口动态路由，退役虚拟人设，只保留硬约束的权限与执行身份。
+* **专为异构 Provider 设计的对端通信总线**：针对多 Agent 协作极易在超时与中断中死锁的痛点，项目专门构建了跨 Provider 的工业级通信基础设施：
+  - **持久化信箱与代际隔离**：基于 SQLite 事务的信箱分发（Mailbox），内置消费者代际围栏（`consumer_fenced`），Provider 崩溃重启后自动熔断前代残留消息，杜绝脏状态污染。
+  - **原生阻塞替代 `sleep` 轮询**：告别写脚本盲目 `sleep` 的低效等待，提供三层对端事件原语（`orchestration check --wait`、inotify 文件发布 `wait_for_file.py` 与终端 `tui-idle` 状态回环）。
+  - **原子回执与防盲提**：跨端通信提供机器可读的投递语义警告（`enqueue_only`、`legacy_terminal_recipient`）与全局唯一幂等回执，确保“超时只对账，绝不盲重试”。
 * **权限与并发硬约束**：通过外部签发的启动凭据（Start Grant，`run-create --grant`，签发者 ≠ 执行者），在服务端事务中校验并发上限（`max_workers`）与仓库边界，而不是靠 Prompt 软约束。
 * **事件驱动与可恢复**：基于消息信箱与终端状态事件推进交接（告别 `sleep` 轮询），任务中断后可对账续跑。
 * **任务级工作区隔离**：以独立修改任务为单位绑定专属 Git worktree，多 Agent 并行互不污染。
+
+> 📖 **深度解读**：关于为什么岗位映射型角色 Bot 缺乏工程价值、以及底层通信总线的具体实现细节，详见技术长文：[角色 Bot 的幻觉与 Provider 的价值：为什么我们转向异构通信总线](https://runrunliuliu.github.io/swarm-orca-site/research/role-bots-vs-provider-bus/)。
 
 ---
 
