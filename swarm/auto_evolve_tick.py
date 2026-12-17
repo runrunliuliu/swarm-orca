@@ -103,7 +103,8 @@ def create_params(request, auth, config):
               "records, each with command, cwd (absolute), startedAt/finishedAt "
               "(epoch ms), exitCode, passed (must equal exitCode==0), headSha "
               "(`git rev-parse HEAD` in the worktree), optional log "
-              "{path, sha256} and scope. Keep every log file inside the archive "
+              '{path, sha256} and scope ("targeted", "full", or "unknown"). '
+              "Keep every log file inside the archive "
               "directory; sha256 is the lowercase hex digest of the log bytes. "
               "The next tick re-reads and re-hashes them read-only; missing, "
               "stale or mismatched evidence fails the attempt instead of "
