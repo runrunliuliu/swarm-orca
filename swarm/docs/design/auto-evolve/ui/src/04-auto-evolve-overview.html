@@ -1,0 +1,627 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<link rel="stylesheet" href="./base.css" />
+<style>
+  .ae-header {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 22px 10px;
+    background: rgba(255, 255, 255, 0.015);
+  }
+  .ae-title {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 15.5px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .ae-reason {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .ae-stats {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .ae-stats span b { color: var(--fg); font-weight: 650; margin-left: 4px; }
+  .ae-stats .ok b { color: var(--accent); }
+  .ae-stats .info b { color: var(--info); }
+
+  .subtabs {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 22px;
+    border-bottom: 1px solid var(--line);
+  }
+  .subtab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px 9px;
+    font-size: 12.5px;
+    color: var(--muted);
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+  }
+  .subtab.active {
+    color: var(--fg);
+    font-weight: 600;
+    border-bottom-color: var(--accent);
+  }
+
+  .body-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 316px;
+    gap: 16px;
+    padding: 14px 22px 16px;
+    overflow: hidden;
+  }
+
+  .left-col {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  /* Compact inbox bar when decisions = 0 */
+  .inbox-strip {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 14px;
+    border-radius: var(--radius);
+    background: linear-gradient(90deg, rgba(96, 165, 250, 0.08), rgba(255, 255, 255, 0.02));
+    box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.24);
+    font-size: 12px;
+    color: var(--fg-soft);
+  }
+  .inbox-strip .muted-note { color: var(--muted); font-size: 11.5px; }
+  .inbox-strip .actions { margin-left: auto; display: flex; gap: 6px; }
+
+  /* Section card */
+  .panel {
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .panel-head .sub {
+    font-size: 11.5px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+
+  /* Runs list */
+  .run-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 172px 72px 136px;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .run-row:last-child { border-bottom: none; }
+  .run-row.highlight { background: rgba(96, 165, 250, 0.04); }
+
+  .run-main {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .run-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--fg);
+    min-width: 0;
+  }
+  .run-title .num { color: var(--muted); font-weight: 500; flex: none; }
+  .run-title .t-text {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .run-sub {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--muted);
+    min-width: 0;
+  }
+  .run-sub .pill { flex: none; white-space: nowrap; }
+  .run-sub .meta {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .run-model {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 11.5px;
+    min-width: 0;
+  }
+  .run-model .m-id { color: var(--fg-soft); font-weight: 550; }
+  .run-model .m-pool { color: var(--muted-2); font-size: 11px; }
+
+  .run-time {
+    font-size: 11.5px;
+    color: var(--muted);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .run-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  /* Morning report summary */
+  .report-body {
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .kpi-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+  .kpi {
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.022);
+    box-shadow: inset 0 0 0 1px var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .kpi .k-label { font-size: 11px; color: var(--muted); }
+  .kpi .k-val { font-size: 15px; font-weight: 650; color: var(--fg); font-variant-numeric: tabular-nums; }
+  .kpi .k-val.green { color: var(--accent); }
+  .kpi .k-val.blue { color: var(--info); }
+
+  .report-bullets {
+    margin: 0;
+    padding-left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--fg-soft);
+  }
+  .report-bullets li span { color: var(--muted); }
+
+  /* Right rail */
+  .rail {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+  .rcard {
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .rcard-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .kv {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    gap: 8px;
+  }
+  .kv .k { color: var(--muted); }
+  .kv .v { color: var(--fg-soft); font-variant-numeric: tabular-nums; font-weight: 500; }
+
+  .pool-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .pool-item {
+    padding: 7px 9px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.022);
+    box-shadow: inset 0 0 0 1px var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .pool-top {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+  }
+  .pool-top .p-name { font-weight: 600; color: var(--fg-soft); }
+  .pool-top .p-status { margin-left: auto; font-size: 11px; }
+  .pool-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .mini-link {
+    font-size: 11px;
+    color: var(--info);
+    font-weight: 550;
+  }
+  .pill.sm { height: 20px; padding: 0 7px; font-size: 10.5px; }
+  .btn.xs { height: 22px; padding: 0 8px; font-size: 11px; border-radius: 5px; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- Left Sidebar -->
+  <aside class="sidebar">
+    <div class="win-dots">
+      <span></span><span></span><span></span>
+      <div class="brand">ORCA</div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-item">
+        <span class="ico">☰</span>
+        <span>任务 (Tasks)</span>
+        <span class="badge muted">12</span>
+      </div>
+      <div class="nav-item nav-sub active">
+        <span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>
+        <span>Auto Evolve</span>
+        <span class="badge blue">1</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">◫</span>
+        <span>工作区 (Workspaces)</span>
+        <span class="badge muted">8</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">⚡</span>
+        <span>自动化 (Automations)</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">◎</span>
+        <span>配额路由 (Quota)</span>
+        <span class="badge green" style="white-space:nowrap">2 池</span>
+      </div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-label">项目仓库</div>
+      <div class="nav-item"><span class="ico">●</span><span>swarm-orca</span><span class="badge blue">1</span></div>
+      <div class="nav-item"><span class="ico">○</span><span>orca-web</span></div>
+    </div>
+
+    <div class="sidebar-footer">
+      <div class="quota-mini">
+        <span>devin_free_models</span>
+        <span class="tnum" style="color:var(--accent)">已准入</span>
+      </div>
+      <div class="bar"><i style="width:75%"></i></div>
+      <div class="quota-mini" style="font-size:10.5px;color:var(--muted-2)">
+        <span>本地预算已用 25%</span>
+        <span>0/2 活跃</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Content -->
+  <main class="main">
+    <!-- Unified topbar: no duplicate 决策/审查 tabs -->
+    <header class="topbar">
+      <div class="page-title">任务</div>
+      <nav class="tabs">
+        <div class="tab">全部任务</div>
+        <div class="tab active"><span class="dot green"></span>Auto Evolve</div>
+      </nav>
+      <div class="topbar-right">
+        <div class="btn sm">查看晨报</div>
+        <div class="btn sm">↻ 立即 Tick</div>
+        <div class="btn sm primary">续期授权</div>
+      </div>
+    </header>
+
+    <!-- Clear status + reason -->
+    <section class="ae-header">
+      <div class="ae-title">
+        <span>Auto Evolve</span>
+        <span class="pill neutral"><span class="dot amber" style="width:6px;height:6px;border-radius:50%"></span>本轮已达上限 · 1 / 1</span>
+      </div>
+      <span class="ae-reason">单并发 · worktree 隔离 · 续期后自动恢复补位</span>
+      <div class="ae-stats">
+        <span class="ok">已验收<b>2</b></span>
+        <span class="info">待审查<b>1</b></span>
+        <span>待决策<b>0</b></span>
+        <span>执行中<b>0</b></span>
+      </div>
+    </section>
+
+    <!-- Single-layer Auto Evolve subtabs -->
+    <nav class="subtabs">
+      <div class="subtab active">概览</div>
+      <div class="subtab">决策 <span class="badge muted">0</span></div>
+      <div class="subtab">审查 <span class="badge blue">1</span></div>
+      <div class="subtab">通知 <span class="badge muted">3</span></div>
+      <div class="subtab">策略</div>
+    </nav>
+
+    <!-- 2-column body -->
+    <div class="body-grid">
+      <!-- Left: Hero overview -->
+      <div class="left-col">
+        <!-- Compact inbox strip instead of empty 70% box -->
+        <div class="inbox-strip">
+          <span class="pill blue sm">待审查 1</span>
+          <span><b>#331</b> 已完成离线验证并归档，等待独立审查确认</span>
+          <span class="muted-note">· 待处理决策 0（安静时段已归入通知）</span>
+          <div class="actions">
+            <div class="btn xs primary">去审查 →</div>
+          </div>
+        </div>
+
+        <!-- Recent Runs & Deliveries -->
+        <section class="panel">
+          <div class="panel-head">
+            <span>近期运行与交付</span>
+            <span class="sub">按最近活动排序 · 项目 swarm-orca</span>
+          </div>
+
+          <div class="run-row highlight">
+            <div class="run-main">
+              <div class="run-title">
+                <span class="num mono">#331</span>
+                <span class="t-text">优化 Auto Evolve Center 信息架构与可读性</span>
+              </div>
+              <div class="run-sub">
+                <span class="pill blue sm">待审查</span>
+                <span class="meta">测试 95/95 通过 · 证据已回读 · 10 分钟前</span>
+              </div>
+            </div>
+            <div class="run-model">
+              <span class="m-id mono">devin:swe-2-flash</span>
+              <span class="m-pool mono">devin_free_models</span>
+            </div>
+            <div class="run-time">9m 12s</div>
+            <div class="run-actions">
+              <div class="btn xs">报告</div>
+              <div class="btn xs primary">审查</div>
+            </div>
+          </div>
+
+          <div class="run-row">
+            <div class="run-main">
+              <div class="run-title">
+                <span class="num mono">#307</span>
+                <span class="t-text">fix(orca): renderer 启动即崩 —— shared rpc-contract 引用 node:path</span>
+              </div>
+              <div class="run-sub">
+                <span class="pill green sm">已合入</span>
+                <span class="meta">PR #330 · 93 测试通过 · 零人工介入 · 今天 17:17</span>
+              </div>
+            </div>
+            <div class="run-model">
+              <span class="m-id mono">devin:swe-2-flash</span>
+              <span class="m-pool mono">devin_free_models</span>
+            </div>
+            <div class="run-time">7m 04s</div>
+            <div class="run-actions">
+              <div class="btn xs">PR #330</div>
+              <div class="btn xs">报告</div>
+            </div>
+          </div>
+
+          <div class="run-row">
+            <div class="run-main">
+              <div class="run-title">
+                <span class="num mono">#315</span>
+                <span class="t-text">fix(quota-routing): manual-activity 持池增加 PTY 输出佐证</span>
+              </div>
+              <div class="run-sub">
+                <span class="pill green sm">已合入</span>
+                <span class="meta">PR #325 · 162 测试通过 · 已归档 · 昨天 19:42</span>
+              </div>
+            </div>
+            <div class="run-model">
+              <span class="m-id mono">codex:fast</span>
+              <span class="m-pool mono">codex_code_plan</span>
+            </div>
+            <div class="run-time">14m 18s</div>
+            <div class="run-actions">
+              <div class="btn xs">PR #325</div>
+              <div class="btn xs">报告</div>
+            </div>
+          </div>
+
+          <div class="run-row">
+            <div class="run-main">
+              <div class="run-title">
+                <span class="num mono">#277</span>
+                <span class="t-text">feat(auto-evolve): Agent 失败聚类与内部问题主动发现</span>
+              </div>
+              <div class="run-sub">
+                <span class="pill neutral sm">排队中</span>
+                <span class="meta">等待下一轮授权 · 预计选用 devin:swe-2-flash</span>
+              </div>
+            </div>
+            <div class="run-model">
+              <span class="m-id mono" style="color:var(--muted)">待分配</span>
+              <span class="m-pool mono">devin_free_models</span>
+            </div>
+            <div class="run-time">—</div>
+            <div class="run-actions">
+              <div class="btn xs">查看 Issue</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Morning Report Summary -->
+        <section class="panel">
+          <div class="panel-head">
+            <span>晨报摘要</span>
+            <div style="display:flex;align-items:center;gap:10px">
+              <span class="sub">最近 24 小时</span>
+              <div class="btn xs">展开完整 Markdown</div>
+            </div>
+          </div>
+          <div class="report-body">
+            <div class="kpi-row">
+              <div class="kpi"><span class="k-label">已合入交付</span><span class="k-val green">2</span></div>
+              <div class="kpi"><span class="k-label">待人工审查</span><span class="k-val blue">1</span></div>
+              <div class="kpi"><span class="k-label">平均开发耗时</span><span class="k-val">10.2m</span></div>
+              <div class="kpi"><span class="k-label">零人工介入率</span><span class="k-val">100%</span></div>
+            </div>
+            <ul class="report-bullets">
+              <li><b>#307</b> 已通过 <span>devin:swe-2-flash</span> 自动修复并经 PR #330 合入，工作区已非破坏性归档、会话已释放。</li>
+              <li><b>#331</b> 验证通过等待审查；审查完成后可点击右上角「续期授权」继续自动处理队列中的 <b>#277</b>。</li>
+            </ul>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Rail: Human-readable Auth + Per-Pool Guardrails -->
+      <aside class="rail">
+        <div class="rcard">
+          <div class="rcard-head">
+            <span>本轮授权</span>
+            <span class="pill neutral sm">1 / 1 已用完</span>
+          </div>
+          <div class="kv"><span class="k">授权项目</span><span class="v mono">runrunliuliu/swarm-orca</span></div>
+          <div class="kv"><span class="k">并发与隔离</span><span class="v">单并发 · worktree</span></div>
+          <div class="kv"><span class="k">剩余有效期</span><span class="v">3h 40m</span></div>
+          <div class="kv"><span class="k">失败熔断</span><span class="v">0 / 2 次</span></div>
+        </div>
+
+        <div class="rcard">
+          <div class="rcard-head">
+            <span>配额池准入与护栏</span>
+            <span class="sub" style="font-size:11px;color:var(--muted);font-weight:400">按 pool 展示</span>
+          </div>
+          <div class="pool-list">
+            <div class="pool-item">
+              <div class="pool-top">
+                <span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>
+                <span class="p-name mono">devin_free_models</span>
+                <span class="p-status" style="color:var(--accent)">已准入</span>
+              </div>
+              <div class="pool-sub">
+                <span>本地预算已用 25% · 0/2 活跃</span>
+                <span>首选</span>
+              </div>
+            </div>
+
+            <div class="pool-item">
+              <div class="pool-top">
+                <span class="dot amber" style="width:6px;height:6px;border-radius:50%"></span>
+                <span class="p-name mono">codex_code_plan</span>
+                <span class="p-status" style="color:var(--attention)">已暂停</span>
+              </div>
+              <div class="pool-sub">
+                <span>人工接管暂停 · 7d 剩 59%</span>
+                <span class="mini-link">复检恢复</span>
+              </div>
+            </div>
+
+            <div class="pool-item">
+              <div class="pool-top">
+                <span class="dot blue" style="width:6px;height:6px;border-radius:50%"></span>
+                <span class="p-name mono">antigravity_code_plan</span>
+                <span class="p-status" style="color:var(--info)">礼让中</span>
+              </div>
+              <div class="pool-sub">
+                <span>检测到手动活跃会话</span>
+                <span>自动解除</span>
+              </div>
+            </div>
+
+            <div class="pool-item">
+              <div class="pool-top">
+                <span class="dot" style="width:6px;height:6px;border-radius:50%;background:var(--muted-2)"></span>
+                <span class="p-name mono">devin_code_plan</span>
+                <span class="p-status" style="color:var(--muted)">保守拦截</span>
+              </div>
+              <div class="pool-sub">
+                <span>订阅配额观测未归因</span>
+                <span>fail-closed</span>
+              </div>
+            </div>
+
+            <div class="pool-item">
+              <div class="pool-top">
+                <span class="dot" style="width:6px;height:6px;border-radius:50%;background:var(--muted-2)"></span>
+                <span class="p-name mono">codebuddy_intl_free</span>
+                <span class="p-status" style="color:var(--muted)">活动未核验</span>
+              </div>
+              <div class="pool-sub">
+                <span>跨池 agent 缺少模型解析</span>
+                <span>fail-closed</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="rcard">
+          <div class="rcard-head">
+            <span>显式策略</span>
+            <span style="font-size:11px;color:var(--muted);font-weight:400">可随时撤销</span>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted)">暂无已保存的策略；重复出现的同类决策可一键转为策略。</div>
+        </div>
+      </aside>
+    </div>
+
+    <div class="watermark" style="position:fixed;right:22px;bottom:10px;font-size:11px;color:var(--muted-2)">图 4 / 4 · Auto Evolve 概览与配额池护栏（#331 提案）</div>
+  </main>
+</div>
+</body>
+</html>
