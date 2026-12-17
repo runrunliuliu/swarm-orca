@@ -1,0 +1,119 @@
+// @vitest-environment happy-dom
+
+import '@testing-library/jest-dom/vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type {
+  AutoEvolveCenterSnapshot,
+  AutoEvolveItem
+} from '../../../../shared/auto-evolve-center-types'
+import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
+import { CenterOverview } from './CenterOverview'
+
+const NOW = Date.now()
+
+function makeModel(snapshot: AutoEvolveCenterSnapshot): AutoEvolveCenterModel {
+  return {
+    available: true,
+    status: 'ready',
+    snapshot,
+    error: null,
+    now: NOW,
+    pending: new Set<string>(),
+    refresh: vi.fn(async () => {}),
+    pause: vi.fn(async () => true),
+    decide: vi.fn(async () => true),
+    review: vi.fn(async () => true),
+    revoke: vi.fn(async () => true)
+  }
+}
+
+function makeItem(overrides: Partial<AutoEvolveItem> = {}): AutoEvolveItem {
+  return {
+    id: 'item-1',
+    repo: 'id:repo-uuid',
+    project: 'example/project',
+    issue: 331,
+    title: 'Overview readability',
+    state: 'ReadyForReview',
+    kind: 'review',
+    reason: 'low-risk verified delivery',
+    head: 'feedface1234',
+    poolId: 'pool-a',
+    agent: 'devin',
+    modelId: 'swe-2-flash',
+    activityAt: NOW - 60_000,
+    durationMs: 552_000,
+    interventions: 0,
+    baselineOk: true,
+    authorizationOk: true,
+    budgetOk: true,
+    ...overrides
+  }
+}
+
+function makeSnapshot(overrides: Partial<AutoEvolveCenterSnapshot> = {}): AutoEvolveCenterSnapshot {
+  return { runs: [], items: [], policies: [], ...overrides }
+}
+
+afterEach(cleanup)
+
+describe('CenterOverview', () => {
+  it('shows recent runs with model, pool, duration and state even with no decisions', () => {
+    const snapshot = makeSnapshot({
+      items: [
+        makeItem(),
+        makeItem({
+          id: 'item-2',
+          issue: 307,
+          title: 'Merged fix',
+          state: 'Accepted',
+          kind: 'notification',
+          merged: true,
+          activityAt: NOW - 3_600_000,
+          agent: 'codex',
+          modelId: 'gpt-5',
+          poolId: 'pool-b',
+          durationMs: 120_000
+        })
+      ],
+      report: {
+        generatedAt: NOW - 30_000,
+        reports: [{ repo: 'id:repo-uuid', project: 'example/project', markdown: '# Auto Evolve · 晨报\n- ok' }]
+      }
+    })
+    const onOpenStream = vi.fn()
+    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={onOpenStream} />)
+
+    expect(screen.getAllByText('Overview readability').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Awaiting review').length).toBeGreaterThan(0)
+    expect(screen.getByText('devin:swe-2-flash')).toBeInTheDocument()
+    expect(screen.getByText('pool-a')).toBeInTheDocument()
+    expect(screen.getByText('9m 12s')).toBeInTheDocument()
+    expect(screen.getByText('Merged')).toBeInTheDocument()
+    expect(screen.getByText(/晨报/)).toBeInTheDocument()
+    // The project label replaces the raw repo id in run rows.
+    expect(screen.getAllByText('example/project').length).toBeGreaterThan(0)
+    expect(screen.queryByText('id:repo-uuid')).not.toBeInTheDocument()
+  })
+
+  it('highlights pending work and deep-links into the right stream', () => {
+    const snapshot = makeSnapshot({ items: [makeItem()] })
+    const onOpenStream = vi.fn()
+    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={onOpenStream} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open pending' }))
+    expect(onOpenStream).toHaveBeenCalledWith('reviews')
+  })
+
+  it('collapses to a quiet note and still lists history when nothing is pending', () => {
+    const snapshot = makeSnapshot({
+      items: [makeItem({ kind: 'notification', state: 'Accepted' })]
+    })
+    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={vi.fn()} />)
+    expect(
+      screen.getByText(/No pending decisions or reviews/)
+    ).toBeInTheDocument()
+    expect(screen.getByText('Overview readability')).toBeInTheDocument()
+  })
+})

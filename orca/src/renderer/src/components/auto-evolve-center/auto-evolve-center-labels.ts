@@ -1,0 +1,98 @@
+import { translate } from '@/i18n/i18n'
+import type { AutoEvolveStop } from '../../../../shared/auto-evolve-center-types'
+
+/** Where a guardrail stop applies; pool stops name their poolId as the target. */
+export function stopScopeLabel(stop: AutoEvolveStop): string {
+  const target = stop.target || ''
+  switch (stop.scope) {
+    case 'pool':
+      return target
+        ? translate('auto.components.auto-evolve-center.stop.pool', 'Pool {{target}}', {
+            target
+          })
+        : translate('auto.components.auto-evolve-center.stop.poolAny', 'Pool')
+    case 'repo':
+      return stop.project ||
+        target ||
+        translate('auto.components.auto-evolve-center.stop.project', 'Project')
+    case 'path':
+      return target
+        ? translate('auto.components.auto-evolve-center.stop.path', 'Path {{target}}', { target })
+        : translate('auto.components.auto-evolve-center.stop.pathAny', 'Path')
+    case 'user':
+      return translate('auto.components.auto-evolve-center.stop.user', 'User')
+    case 'global':
+      return translate('auto.components.auto-evolve-center.stop.global', 'All projects')
+    default:
+      return stop.scope || translate('auto.components.auto-evolve-center.stop.any', 'Stop')
+  }
+}
+
+const STOP_CODE_LABELS: Record<string, string> = {
+  human_backlog: 'Human backlog limit',
+  consecutive_failures: 'Consecutive failures',
+  duplicate_start: 'Duplicate start',
+  human_activity: 'Human activity detected',
+  user_pause: 'Paused by user',
+  authorization_expired: 'Authorization expired',
+  config_mismatch: 'Launch config mismatch',
+  pool_snapshot_missing: 'Pool snapshot missing',
+  pool_snapshot_stale: 'Pool snapshot stale',
+  pool_snapshot_expired: 'Pool snapshot expired',
+  pool_snapshot_from_future: 'Pool snapshot from future',
+  pool_held: 'Pool held',
+  admission_unverified: 'Admission unverified',
+  quota_skip: 'Quota skip',
+  quota_candidate_ineligible: 'Quota candidate ineligible',
+  pool_cooldown: 'Pool cooldown',
+  takeover_process_unknown: 'Takeover with unknown process',
+  reconcile_blocked: 'Reconcile blocked',
+  window_missing: 'Quota window missing',
+  window_unknown: 'Quota window unknown',
+  window_below_reserve: 'Quota window below reserve',
+  in_flight_unattributed: 'In-flight unattributed',
+  snapshot_expired: 'Snapshot expired',
+  snapshot_from_future: 'Snapshot from future'
+}
+
+/** Readable stop cause; unknown codes degrade to their underscored text. */
+export function stopCodeLabel(code: string): string {
+  return STOP_CODE_LABELS[code] ?? code.replace(/_/g, ' ')
+}
+
+/** Human label for a task state; unknown states pass through unchanged. */
+export function itemStateLabel(state: string): string {
+  switch (state) {
+    case 'Eligible':
+    case 'Candidate':
+    case 'Reserved':
+      return translate('auto.components.auto-evolve-center.state.queued', 'Queued')
+    case 'Starting':
+    case 'Running':
+      return translate('auto.components.auto-evolve-center.state.running', 'Running')
+    case 'Validating':
+      return translate('auto.components.auto-evolve-center.state.validating', 'Validating')
+    case 'ReadyForReview':
+      return translate('auto.components.auto-evolve-center.state.readyForReview', 'Awaiting review')
+    case 'NeedsDecision':
+      return translate('auto.components.auto-evolve-center.state.needsDecision', 'Needs decision')
+    case 'Accepted':
+      return translate('auto.components.auto-evolve-center.state.accepted', 'Accepted')
+    case 'Rejected':
+      return translate('auto.components.auto-evolve-center.state.rejected', 'Rejected')
+    case 'Failed':
+      return translate('auto.components.auto-evolve-center.state.failed', 'Failed')
+    case 'Blocked':
+      return translate('auto.components.auto-evolve-center.state.blocked', 'Blocked')
+    case 'Unconfirmed':
+      return translate('auto.components.auto-evolve-center.state.unconfirmed', 'Unconfirmed')
+    case 'Reconciling':
+      return translate('auto.components.auto-evolve-center.state.reconciling', 'Reconciling')
+    case 'ManualTakeover':
+      return translate('auto.components.auto-evolve-center.state.manualTakeover', 'Taken over')
+    case 'Cancelled':
+      return translate('auto.components.auto-evolve-center.state.cancelled', 'Cancelled')
+    default:
+      return state
+  }
+}

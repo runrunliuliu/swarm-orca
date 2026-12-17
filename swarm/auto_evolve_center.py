@@ -16,6 +16,53 @@ def _digest(*values):
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
+def _project_label(repo, identity):
+    """Human-readable project name; falls back to a short repo id, never a bare UUID."""
+    if isinstance(identity, dict):
+        owner, name = identity.get('owner'), identity.get('repo')
+        if owner and name:
+            return '%s/%s' % (owner, name)
+    repo = repo or ''
+    if repo.startswith('id:'):
+        repo = repo[3:]
+    return repo[:12] + '…' if len(repo) > 13 else repo
+
+
+def _item_display(entry):
+    """Read-only display fields for the overview: who ran it, on which pool,
+    for how long, and how it ended. Missing facts stay empty, never guessed."""
+    row = entry.get('scheduler') or {}
+    ledger = entry.get('ledger') or {}
+    request = row.get('request') or {}
+    recommendation = ledger.get('recommendation') or {}
+    timeline = ledger.get('timeline') or {}
+    merge = ((ledger.get('evidence') or {}).get('merge') or {}).get('summary') or {}
+    stamps = [row.get('createdAt'), row.get('updatedAt'),
+              timeline.get('createdAt'), timeline.get('startedAt'),
+              timeline.get('developmentCompletedAt'), timeline.get('validatedAt'),
+              timeline.get('reviewedAt'), timeline.get('endedAt'),
+              timeline.get('deliveredAt')]
+    activity = [value for value in stamps if isinstance(value, (int, float))]
+    started, ended = timeline.get('startedAt'), timeline.get('endedAt')
+    duration = timeline.get('durationSeconds')
+    if not isinstance(duration, (int, float)) and isinstance(started, (int, float)) \
+            and isinstance(ended, (int, float)):
+        duration = (ended - started) / 1000
+    return {
+        'project': _project_label(entry.get('repo'), entry.get('providerIdentity')),
+        'issueUrl': entry.get('issueUrl') or '',
+        'poolId': row.get('poolId') or recommendation.get('poolId') or '',
+        'agent': request.get('agent') or recommendation.get('agent') or '',
+        'modelId': request.get('modelId') or recommendation.get('modelId') or '',
+        'startedAt': started if isinstance(started, (int, float)) else None,
+        'activityAt': max(activity) if activity else None,
+        'durationMs': int(duration * 1000) if isinstance(duration, (int, float)) else None,
+        'merged': merge.get('merged') if isinstance(merge.get('merged'), bool) else None,
+        'mergeCommit': merge.get('commit') or '',
+        'interventions': ((ledger.get('humanInterventions') or {}).get('count')),
+    }
+
+
 def _item(root, entry, status, revision, at):
     attempt = entry['ledger'] or {}
     row = entry['scheduler'] or {}
@@ -33,6 +80,7 @@ def _item(root, entry, status, revision, at):
                       len(attempt.get('transitions', [])), event, head, revision),
         'repo': entry['repo'] or '', 'issue': entry['issue'] or 0,
         'title': entry['title'] or '', 'state': entry['state'],
+        **_item_display(entry),
         **({'occupancy': entry['occupancy']} if entry.get('occupancy') else {}),
         'kind': 'notification', 'head': head,
         'reason': 'state_mismatch' if entry['stateMismatch'] else
@@ -87,11 +135,17 @@ def _snapshot(roots, history, at):
     for root, source in sources:
         status = source['scheduler']['status'] or {}
         auth = status.get('authorization')
-        stops.extend({'repo': (auth or {}).get('repo', ''), 'code': stop['code']}
+        repo = (auth or {}).get('repo', '')
+        project = _project_label(repo, (auth or {}).get('providerIdentity'))
+        stops.extend({'repo': repo, 'project': project, 'code': stop.get('code', ''),
+                      'scope': stop.get('scope', ''), 'target': stop.get('target', ''),
+                      'reason': stop.get('reason', ''),
+                      'triggeredAt': stop.get('triggeredAt')}
                      for stop in status.get('stops', []))
         if auth:
             runs.append({**{key: auth[key] for key in
                             ('repo', 'startsUsed', 'maxStarts', 'deadlineAt')},
+                         'project': project,
                          'paused': bool(status['stops'])})
             if auth['deadlineAt'] > at and not status['stops']:
                 grants[auth['authId']] = auth
@@ -106,7 +160,21 @@ def _snapshot(roots, history, at):
             row = entry['scheduler'] or {}
             targets[item['id']] = (root, row.get('attemptId'), row.get('authId'))
             items.append(item)
-    return {'runs': runs, 'items': items, 'policies': policies, 'stops': stops}, targets, grants
+    reports = []
+    for root, source in sources:
+        # A report failure must not take down the whole snapshot; the overview
+        # simply shows no morning-report section for that root.
+        try:
+            markdown = ops.morning_report(root, at=at, status=source)
+        except (ValueError, OSError, KeyError, TypeError):
+            continue
+        auth = ((source['scheduler']['status'] or {}).get('authorization')) or {}
+        repo = auth.get('repo') or ''
+        reports.append({'repo': repo,
+                        'project': _project_label(repo, auth.get('providerIdentity')),
+                        'markdown': markdown})
+    return {'runs': runs, 'items': items, 'policies': policies, 'stops': stops,
+            'report': {'generatedAt': at, 'reports': reports}}, targets, grants
 
 
 def _ready(item):

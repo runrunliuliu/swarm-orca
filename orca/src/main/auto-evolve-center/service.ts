@@ -181,6 +181,17 @@ const AutoEvolveItemSchema = z.object({
   reason: z.string(),
   head: z.string(),
   verificationCommand: z.string().optional(),
+  project: z.string().optional(),
+  issueUrl: z.string().optional(),
+  poolId: z.string().optional(),
+  agent: z.string().optional(),
+  modelId: z.string().optional(),
+  startedAt: z.number().nullable().optional(),
+  activityAt: z.number().nullable().optional(),
+  durationMs: z.number().nullable().optional(),
+  merged: z.boolean().nullable().optional(),
+  mergeCommit: z.string().optional(),
+  interventions: z.number().nullable().optional(),
   baselineOk: z.boolean(),
   authorizationOk: z.boolean(),
   budgetOk: z.boolean(),
@@ -189,6 +200,7 @@ const AutoEvolveItemSchema = z.object({
 
 const AutoEvolveRunSchema = z.object({
   repo: z.string(),
+  project: z.string().optional(),
   startsUsed: z.number(),
   maxStarts: z.number(),
   deadlineAt: z.number(),
@@ -210,11 +222,29 @@ const AutoEvolvePolicySchema = z.object({
   revoked: z.boolean()
 })
 
+const AutoEvolveStopSchema = z.object({
+  repo: z.string(),
+  project: z.string().optional(),
+  code: z.string(),
+  scope: z.string().optional(),
+  target: z.string().optional(),
+  reason: z.string().optional(),
+  triggeredAt: z.number().nullable().optional()
+})
+
+const AutoEvolveCenterReportSchema = z.object({
+  generatedAt: z.number(),
+  reports: z.array(
+    z.object({ repo: z.string(), project: z.string(), markdown: z.string() })
+  )
+})
+
 const AutoEvolveCenterSnapshotSchema = z.object({
   runs: z.array(AutoEvolveRunSchema),
-  stops: z.array(z.object({ repo: z.string(), code: z.string() })).optional(),
+  stops: z.array(AutoEvolveStopSchema).optional(),
   items: z.array(AutoEvolveItemSchema),
-  policies: z.array(AutoEvolvePolicySchema)
+  policies: z.array(AutoEvolvePolicySchema),
+  report: AutoEvolveCenterReportSchema.optional()
 })
 
 function parseSnapshot(value: unknown): AutoEvolveCenterSnapshot | null {

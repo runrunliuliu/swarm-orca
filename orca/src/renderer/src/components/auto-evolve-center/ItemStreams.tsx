@@ -2,6 +2,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import type { AutoEvolveItem } from '../../../../shared/auto-evolve-center-types'
+import { itemProject } from './auto-evolve-center-model'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 export function ItemChecks({ item }: { item: AutoEvolveItem }): React.JSX.Element {
@@ -35,7 +36,7 @@ function ItemTitle({ item }: { item: AutoEvolveItem }): React.JSX.Element {
     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
       <span className="truncate text-[13px] font-medium text-foreground">{item.title}</span>
       <span className="font-mono text-[10px] text-muted-foreground">
-        {item.repo}
+        {itemProject(item)}
         {item.issue ? `#${item.issue}` : ''}
       </span>
       {item.head ? (

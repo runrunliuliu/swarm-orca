@@ -7,9 +7,9 @@ import { TaskPageListChrome } from './ListChrome'
 import { TaskPageContent } from './Content'
 import { AutoEvolveCenterPage } from '../auto-evolve-center/AutoEvolveCenterPage'
 import { AutoEvolveEntryBar } from '../auto-evolve-center/AutoEvolveEntryBar'
-import {
-  streamForTab,
-  type AutoEvolveCenterTab
+import type {
+  AutoEvolveCenterTab,
+  AutoEvolveCenterView
 } from '../auto-evolve-center/auto-evolve-center-tabs'
 import { useAutoEvolveCenter } from '../auto-evolve-center/use-auto-evolve-center'
 
@@ -35,6 +35,13 @@ export function TaskPageFrame({
   // task provider is selected or available (issue #281).
   const autoEvolve = useAutoEvolveCenter()
   const [autoEvolveTab, setAutoEvolveTab] = useState<AutoEvolveCenterTab>('tasks')
+  // The single Auto Evolve entry lands on its overview; the run strip can
+  // deep-link into a stream, and re-entering the tab returns to the overview.
+  const [evolveView, setEvolveView] = useState<AutoEvolveCenterView>('overview')
+  const onAutoEvolveTabChange = (tab: AutoEvolveCenterTab, view?: AutoEvolveCenterView): void => {
+    setAutoEvolveTab(tab)
+    setEvolveView(view ?? 'overview')
+  }
   useEffect(() => {
     if (!autoEvolve.available && autoEvolveTab !== 'tasks') {
       setAutoEvolveTab('tasks')
@@ -64,13 +71,13 @@ export function TaskPageFrame({
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {/* Why: pt-1.5 (6px) aligns this 32px icon cluster's center with the sidebar Tasks row, 22px below the titlebar. */}
       <div className={TASK_PAGE_COLUMN_CLASS}>
-        <AutoEvolveEntryBar model={autoEvolve} tab={autoEvolveTab} onTabChange={setAutoEvolveTab} />
-        {autoEvolveTab !== 'tasks' ? (
-          <AutoEvolveCenterPage
-            key={autoEvolveTab}
-            model={autoEvolve}
-            initialStream={streamForTab(autoEvolveTab)}
-          />
+        <AutoEvolveEntryBar
+          model={autoEvolve}
+          tab={autoEvolveTab}
+          onTabChange={onAutoEvolveTabChange}
+        />
+        {autoEvolveTab === 'evolve' ? (
+          <AutoEvolveCenterPage model={autoEvolve} view={evolveView} onViewChange={setEvolveView} />
         ) : (
           <>
             <TaskPageListChrome

@@ -4,7 +4,8 @@ import type {
   AutoEvolveDecisionScope,
   AutoEvolveItem,
   AutoEvolvePolicy,
-  AutoEvolveRun
+  AutoEvolveRun,
+  AutoEvolveStop
 } from '../../../../shared/auto-evolve-center-types'
 
 export type DecisionGroup = {
@@ -194,6 +195,134 @@ export function formatCenterRemaining(ms: number): string {
 
 export function formatCenterTimestamp(epochMs: number): string {
   return new Date(epochMs).toLocaleString()
+}
+
+/** "just now" / "5m ago" / "3h ago" / "2d ago" for the overview's activity column. */
+export function formatCenterAge(at: number, now: number): string {
+  const elapsed = Math.max(0, now - at)
+  const minutes = Math.floor(elapsed / 60_000)
+  if (minutes < 1) {
+    return 'just now'
+  }
+  if (minutes < 60) {
+    return `${minutes}m ago`
+  }
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) {
+    return `${hours}h ago`
+  }
+  return `${Math.floor(hours / 24)}d ago`
+}
+
+/** Compact run duration: "45s", "9m 12s", "1h 4m". */
+export function formatCenterDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.round(ms / 1000))
+  if (totalSec < 60) {
+    return `${totalSec}s`
+  }
+  const minutes = Math.floor(totalSec / 60)
+  const sec = totalSec % 60
+  if (minutes < 60) {
+    return sec > 0 ? `${minutes}m ${sec}s` : `${minutes}m`
+  }
+  const hours = Math.floor(minutes / 60)
+  const remMin = minutes % 60
+  return remMin > 0 ? `${hours}h ${remMin}m` : `${hours}h`
+}
+
+/** The label a human recognizes: `owner/repo` when the backend resolved it,
+ *  otherwise the raw repo id (already shortened backend-side when it is `id:`). */
+export function itemProject(item: Pick<AutoEvolveItem, 'project' | 'repo'>): string {
+  return item.project || item.repo
+}
+
+export function runProject(run: Pick<AutoEvolveRun, 'project' | 'repo'>): string {
+  return run.project || run.repo
+}
+
+/** Newest-first slice for the overview's recent runs & deliveries panel. */
+export function recentCenterItems(
+  items: readonly AutoEvolveItem[],
+  limit = 8
+): AutoEvolveItem[] {
+  return [...items]
+    .sort((a, b) => (b.activityAt ?? b.startedAt ?? 0) - (a.activityAt ?? a.startedAt ?? 0))
+    .slice(0, limit)
+}
+
+export type CenterRunState = {
+  kind: 'none' | 'running' | 'paused' | 'exhausted' | 'expired'
+  /** First reported stop, when the pause has a recorded cause. */
+  stop?: AutoEvolveStop
+}
+
+/** The single headline reason for the run strip: no authorization, expired,
+ *  paused (with its first stop), round limit reached, or running. `maxStarts`
+ *  of 0 is uncapped, matching the rail's "uncapped" display. */
+export function centerRunState(
+  runs: readonly AutoEvolveRun[],
+  stops: readonly AutoEvolveStop[] | undefined,
+  now: number
+): CenterRunState {
+  if (runs.length === 0) {
+    return { kind: 'none' }
+  }
+  const unexpired = runs.filter((run) => run.deadlineAt > now)
+  if (unexpired.length === 0) {
+    return { kind: 'expired' }
+  }
+  const live = unexpired.filter((run) => !run.paused)
+  if (live.length === 0) {
+    return { kind: 'paused', stop: stops?.[0] }
+  }
+  const hasCapacity = live.some((run) => run.maxStarts === 0 || run.startsUsed < run.maxStarts)
+  return { kind: hasCapacity ? 'running' : 'exhausted' }
+}
+
+/** One row per distinct (scope, target, code): several state dirs can report
+ *  the same pool stop and the rail must not show identical duplicate lines. */
+export function uniqueStops(stops: readonly AutoEvolveStop[] | undefined): AutoEvolveStop[] {
+  const seen = new Set<string>()
+  const unique: AutoEvolveStop[] = []
+  for (const stop of stops ?? []) {
+    const key = [stop.scope ?? '', stop.target ?? '', stop.code, stop.repo].join('|')
+    if (!seen.has(key)) {
+      seen.add(key)
+      unique.push(stop)
+    }
+  }
+  return unique
+}
+
+export type CenterReportKpis = {
+  delivered: number
+  pendingReview: number
+  avgDurationMs: number | null
+  /** Share of attempts with a recorded zero human interventions, 0-100. */
+  zeroTouchPercent: number | null
+}
+
+/** KPI tiles for the morning-report panel, derived from the same snapshot. */
+export function reportKpis(snapshot: AutoEvolveCenterSnapshot): CenterReportKpis {
+  const items = snapshot.items
+  const delivered = items.filter((item) => item.state === 'Accepted' || item.merged === true)
+    .length
+  const pendingReview = items.filter((item) => item.kind === 'review').length
+  const durations = items
+    .map((item) => item.durationMs)
+    .filter((ms): ms is number => typeof ms === 'number' && ms > 0)
+  const interventions = items
+    .map((item) => item.interventions)
+    .filter((count): count is number => typeof count === 'number')
+  return {
+    delivered,
+    pendingReview,
+    avgDurationMs: durations.length > 0 ? durations.reduce((a, b) => a + b, 0) / durations.length : null,
+    zeroTouchPercent:
+      interventions.length > 0
+        ? Math.round((interventions.filter((count) => count === 0).length / interventions.length) * 100)
+        : null
+  }
 }
 
 /** Aggregate guardrail numbers for the run strip: authorization progress is
