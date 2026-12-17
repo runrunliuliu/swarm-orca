@@ -17806,7 +17806,10 @@
           "remaining": "剩余",
           "needsHuman": "待你处理",
           "openDecisions": "查看 {{count}} 项待处理",
-          "pause": "暂停新任务"
+          "pause": "暂停新任务",
+          "expired": "授权已过期",
+          "pausedBecause": "已暂停 · {{reason}}",
+          "exhausted": "本轮额度已用完"
         },
         "centerUnavailable": "此主机未配置 Auto Evolve 中心。",
         "drawer": {
@@ -17853,6 +17856,57 @@
           "revoke": "撤销",
           "revokeHint": "可随时撤销",
           "unlimited": "不限"
+        },
+        "view": {
+          "overview": "概览"
+        },
+        "overview": {
+          "merged": "已合并",
+          "action": {
+            "review": "审查",
+            "decide": "决策"
+          },
+          "pendingBadge": "{{count}} 项待你处理",
+          "openPending": "查看待处理",
+          "quiet": "暂无待处理的决策或审查——常规进度归入通知。",
+          "recentRuns": "近期运行与交付",
+          "recentRunsSub": "按最近活动排序",
+          "noRuns": "暂无 Auto Evolve 任务记录。",
+          "report": "晨报",
+          "generatedAgo": "生成于 {{age}}",
+          "kpiDelivered": "已交付",
+          "kpiPendingReview": "待审查",
+          "kpiAvgDuration": "平均时长",
+          "kpiZeroTouch": "零干预",
+          "noReport": "所配置状态目录暂无晨报。"
+        },
+        "claim": "认领",
+        "slot": "槽位",
+        "reservation": "预留",
+        "stop": {
+          "pool": "资源池 {{target}}",
+          "poolAny": "资源池",
+          "project": "项目",
+          "path": "路径 {{target}}",
+          "pathAny": "路径",
+          "user": "用户",
+          "global": "所有项目",
+          "any": "停止"
+        },
+        "state": {
+          "queued": "排队中",
+          "running": "运行中",
+          "validating": "验证中",
+          "readyForReview": "待审查",
+          "needsDecision": "待决策",
+          "accepted": "已接受",
+          "rejected": "已退回",
+          "failed": "失败",
+          "blocked": "已阻塞",
+          "unconfirmed": "未确认",
+          "reconciling": "对账中",
+          "manualTakeover": "已接管",
+          "cancelled": "已取消"
         }
       }
     },
