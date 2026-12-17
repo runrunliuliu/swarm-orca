@@ -128,6 +128,7 @@ def _normalize_scope(value):
     if value is None:
         return {'requiredWindows': [minutes for minutes, _ in DEFAULT_REQUIRED_WINDOWS],
                 'reservePercent': DEFAULT_RESERVE_PERCENT,
+                'localBudgetBuffer': 0.0,
                 'buffers': {str(minutes): buffer
                             for minutes, buffer in DEFAULT_REQUIRED_WINDOWS}}
     require(isinstance(value, dict), 'authorization_scope_invalid')
@@ -146,7 +147,11 @@ def _normalize_scope(value):
             buffer = dict(DEFAULT_REQUIRED_WINDOWS).get(minutes, 0)
         require(_number(buffer) and 0 <= buffer <= 100, 'authorization_scope_invalid', buffer)
         normalized_buffers[str(minutes)] = float(buffer)
+    local_buffer = value.get('localBudgetBuffer', 0)
+    require(_number(local_buffer) and 0 <= local_buffer <= 100,
+            'authorization_scope_invalid', local_buffer)
     return {'requiredWindows': normalized_windows, 'reservePercent': float(reserve),
+            'localBudgetBuffer': float(local_buffer),
             'buffers': normalized_buffers}
 
 
@@ -327,6 +332,29 @@ def _plan_summary(plan):
             'reasons': plan.get('reasons')}
 
 
+def _local_budget_reasons(pool, scope):
+    """Fail-closed check for `local_budget` pools: no subscription windows, only
+    a fresh local usage scan behind `localBudgetUsedPercent`."""
+    reasons = []
+    in_flight = pool.get('activeInFlight')
+    attributed = pool.get('observationIsAttributed', True)
+    if not _number(in_flight) or in_flight != 0 or attributed is not True:
+        reasons.append({'code': 'in_flight_unattributed', 'activeInFlight': in_flight})
+    if pool.get('localBudgetFreshness') != 'fresh':
+        reasons.append({'code': 'window_unknown', 'detail': 'local_budget_freshness'})
+    used = pool.get('localBudgetUsedPercent')
+    if not _number(used) or not 0 <= used <= 100:
+        reasons.append({'code': 'window_unknown', 'detail': 'local_budget_used_percent'})
+    else:
+        remaining = 100 - used
+        required = scope['reservePercent'] + scope.get('localBudgetBuffer', 0)
+        if remaining < required:
+            reasons.append({'code': 'window_below_reserve',
+                            'remainingPercent': remaining,
+                            'requiredPercent': required})
+    return reasons
+
+
 def _window_reasons(pool, scope, at, max_age):
     """The 5h/7d necessary-window check, independent of the plan's admission."""
     require(isinstance(pool, dict), 'pool_snapshot_invalid')
@@ -352,6 +380,8 @@ def _window_reasons(pool, scope, at, max_age):
         reasons.append({'code': 'pool_held', 'detail': admission.get('reason')})
     elif admission.get('status') != 'admitted':
         reasons.append({'code': 'admission_unverified'})
+    if pool.get('source') == 'local_budget':
+        return reasons + _local_budget_reasons(pool, scope)
     in_flight = pool.get('activeInFlight')
     attributed = pool.get('observationIsAttributed', True)
     # Older hosts omit observationIsAttributed on first-party live_quota pools;

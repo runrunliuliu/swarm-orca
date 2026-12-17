@@ -94,7 +94,7 @@ class SchedulerTests(LifecycleCase):
             ('string-false', lambda pool: pool.update(observationIsAttributed='false')),
             ('explicit-false', lambda pool: pool.update(observationIsAttributed=False)),
             ('active-in-flight', lambda pool: pool.update(activeInFlight=1)),
-            ('non-live-source', lambda pool: pool.update(source='local_budget')),
+            ('unknown-source', lambda pool: pool.update(source='unknown')),
         )
         for name, mutate in cases:
             with self.subTest(case=name):
@@ -104,6 +104,70 @@ class SchedulerTests(LifecycleCase):
                 self.assertEqual(calls, [])
                 self.assertIn(('pool', 'pool', 'in_flight_unattributed'),
                               self._active_stop_keys(store))
+
+    @staticmethod
+    def _local_budget_pool(pool, **overrides):
+        pool.update({'source': 'local_budget', 'primaryWindow': None,
+                     'secondaryWindow': None, 'localBudgetUsedPercent': 24.72,
+                     'localBudgetFreshness': 'fresh', **overrides})
+
+    def test_local_budget_pool_launches_when_fresh_and_within_reserve(self):
+        result, calls, store = self._tick_fresh_case(
+            'local-budget-ok', self._local_budget_pool)
+        self.assertEqual(result['action'], 'launched')
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self._active_stop_keys(store), set())
+
+    def test_local_budget_pool_fail_closed_cases(self):
+        cases = (
+            ('stale-freshness', lambda pool: self._local_budget_pool(
+                pool, localBudgetFreshness='stale'), 'window_unknown'),
+            ('unverified-freshness', lambda pool: self._local_budget_pool(
+                pool, localBudgetFreshness='unverified'), 'window_unknown'),
+            ('missing-freshness', lambda pool: (
+                self._local_budget_pool(pool), pool.pop('localBudgetFreshness')),
+             'window_unknown'),
+            ('missing-used', lambda pool: self._local_budget_pool(
+                pool, localBudgetUsedPercent=None), 'window_unknown'),
+            ('invalid-used', lambda pool: self._local_budget_pool(
+                pool, localBudgetUsedPercent='high'), 'window_unknown'),
+            ('out-of-range-used', lambda pool: self._local_budget_pool(
+                pool, localBudgetUsedPercent=101), 'window_unknown'),
+            ('bool-used', lambda pool: self._local_budget_pool(
+                pool, localBudgetUsedPercent=True), 'window_unknown'),
+            ('over-reserve', lambda pool: self._local_budget_pool(
+                pool, localBudgetUsedPercent=80.0), 'window_below_reserve'),
+            ('active-in-flight', lambda pool: self._local_budget_pool(
+                pool, activeInFlight=1), 'in_flight_unattributed'),
+            ('unattributed', lambda pool: self._local_budget_pool(
+                pool, observationIsAttributed=False), 'in_flight_unattributed'),
+        )
+        for name, mutate, code in cases:
+            with self.subTest(case=name):
+                result, calls, store = self._tick_fresh_case(name, mutate)
+                self.assertEqual((result['action'], result['reason']), ('paused', code))
+                self.assertEqual(calls, [])
+                self.assertIn(('pool', 'pool', code), self._active_stop_keys(store))
+
+    def test_local_budget_buffer_tightens_reserve(self):
+        root = self.root / 'local-budget-buffer'
+        data = queue(1)
+        self._local_budget_pool(data['quotaDecision']['poolSnapshots']['pool'],
+                                localBudgetUsedPercent=40.0)
+        store = scheduler.open_store(root, clock=lambda: self.at)
+        store.authorize(**self.grant, scope={'localBudgetBuffer': 40})
+        calls = []
+
+        def launch(request):
+            calls.append(request)
+            return {'status': 'started',
+                    'identity': {'status': 'verified', 'poolId': 'pool'},
+                    'delivery': {'verdict': 'development_started'}}
+
+        result = store.tick(lambda: data, runtime_id='runtime-test', launch=launch)
+        self.assertEqual((result['action'], result['reason']),
+                         ('paused', 'window_below_reserve'))
+        self.assertEqual(calls, [])
 
     def test_held_or_missing_admission_blocks_in_plan_with_pool_stop(self):
         cases = (
