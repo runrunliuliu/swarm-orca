@@ -1,4 +1,5 @@
 import type { TuiAgent } from '../../../../shared/tui-agent'
+import { readTaskWorkbenchDeliverArchiveRoot } from '@/runtime/runtime-deliver-archive-root-client'
 import { validateTaskWorkbenchDeliverModel } from './task-workbench-deliver-model-read'
 import type {
   TaskWorkbenchDeliverIntegrationMode,
@@ -59,6 +60,10 @@ export async function submitTaskWorkbenchDeliver(args: {
       return { ok: false, reason: 'model-unavailable' }
     }
   }
+  // Issue #328: the executing host's read-only archiveRoot answer, injected
+  // only when it returns a path; null/unsupported/error omits the key so the
+  // instruction keeps its fail-closed "no archive root supplied" branch.
+  const archiveRoot = await readTaskWorkbenchDeliverArchiveRoot(args.worktreeId)
   const { launchTaskWorkbenchDeliver } = await import('./task-workbench-deliver-launch')
   const input: TaskWorkbenchDeliverInput = {
     worktreeId: args.worktreeId,
@@ -68,6 +73,7 @@ export async function submitTaskWorkbenchDeliver(args: {
     closeIssue: value.closeIssue,
     archiveAfter: value.archiveAfter,
     ...(args.issueNumber === undefined ? {} : { issueNumber: args.issueNumber }),
+    ...(archiveRoot === null ? {} : { archiveRoot }),
     ...(value.agent === undefined ? {} : { agent: value.agent }),
     ...(value.model === undefined ? {} : { model: value.model }),
     ...(value.modelAgent === undefined ? {} : { modelAgent: value.modelAgent }),

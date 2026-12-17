@@ -6,11 +6,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // silently starting another model or falling back to the default.
 const mocks = vi.hoisted(() => ({
   validateTaskWorkbenchDeliverModel: vi.fn(),
-  launchTaskWorkbenchDeliver: vi.fn()
+  launchTaskWorkbenchDeliver: vi.fn(),
+  readTaskWorkbenchDeliverArchiveRoot: vi.fn()
 }))
 
 vi.mock('./task-workbench-deliver-model-read', () => ({
   validateTaskWorkbenchDeliverModel: mocks.validateTaskWorkbenchDeliverModel
+}))
+
+vi.mock('@/runtime/runtime-deliver-archive-root-client', () => ({
+  readTaskWorkbenchDeliverArchiveRoot: mocks.readTaskWorkbenchDeliverArchiveRoot
 }))
 
 vi.mock('./task-workbench-deliver-launch', () => ({
@@ -32,6 +37,7 @@ const BASE = {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.validateTaskWorkbenchDeliverModel.mockResolvedValue(true)
+  mocks.readTaskWorkbenchDeliverArchiveRoot.mockResolvedValue(null)
   mocks.launchTaskWorkbenchDeliver.mockReturnValue({
     ok: true,
     tabId: 'tab-1',
@@ -112,6 +118,24 @@ describe('submitTaskWorkbenchDeliver', () => {
       'devin',
       'swe-2-flash-medium'
     )
+  })
+
+  it('injects the host-verified archiveRoot into the launch input (issue #328)', async () => {
+    mocks.readTaskWorkbenchDeliverArchiveRoot.mockResolvedValue('/archive/root')
+
+    await submitTaskWorkbenchDeliver({ ...BASE, value: { ...BASE, agent: 'codex' } })
+
+    expect(mocks.readTaskWorkbenchDeliverArchiveRoot).toHaveBeenCalledWith(BASE.worktreeId)
+    expect(mocks.launchTaskWorkbenchDeliver).toHaveBeenCalledWith(
+      expect.objectContaining({ archiveRoot: '/archive/root' })
+    )
+  })
+
+  it('omits archiveRoot entirely when the host reports none configured', async () => {
+    await submitTaskWorkbenchDeliver({ ...BASE, value: { ...BASE, agent: 'codex' } })
+
+    const input = mocks.launchTaskWorkbenchDeliver.mock.calls[0][0]
+    expect('archiveRoot' in input).toBe(false)
   })
 
   it('propagates the launcher refusal reasons unchanged', async () => {
