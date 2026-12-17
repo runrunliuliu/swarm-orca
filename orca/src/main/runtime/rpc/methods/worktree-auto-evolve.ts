@@ -4,6 +4,10 @@ import type { WorktreeCreate } from './worktree-create-schemas'
 import type { OrcaRuntimeService } from '../../orca-runtime'
 import { getInstalledAgentQuotaRoutingService } from '../../../quota-routing/service'
 import { matchesSelection } from '../../../quota-routing/auto-evolve-launches'
+import {
+  autoEvolveLaunchAgentArgs,
+  hasAutoEvolveLaunchSpec
+} from '../../../quota-routing/auto-evolve-agent-specs'
 
 export async function admitAutoEvolve(
   params: z.infer<typeof WorktreeCreate>,
@@ -55,13 +59,25 @@ export async function admitAutoEvolve(
     })
     return explicit
   }
+  // Every bound recommendation that pins a model launches with the per-agent
+  // args the spec registry builds — explicit selections and auto-selected
+  // candidates alike, so the launched model is the verified one rather than
+  // whatever the agent's own default happens to be. An explicit selection or
+  // a pinned candidate that cannot produce args fails closed.
+  const modelId = recommendation.modelId ?? null
+  const startupAgentArgs =
+    modelId !== null && hasAutoEvolveLaunchSpec(recommendation.agent)
+      ? autoEvolveLaunchAgentArgs(recommendation.agent, {
+          profile: recommendation.profile,
+          modelId
+        })
+      : null
+  if ((explicit || modelId !== null) && startupAgentArgs === null) {
+    disable()
+    throw new Error(`auto_evolve has no verifiable launch args for agent ${recommendation.agent}`)
+  }
   return {
     checkReceipt,
-    ...(explicit
-      ? {
-          startupAgentArgs: `--profile ${explicit.profile} --model ${explicit.modelId}`,
-          onFailure: disable
-        }
-      : {})
+    ...(startupAgentArgs !== null ? { startupAgentArgs, onFailure: disable } : {})
   }
 }

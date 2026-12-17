@@ -313,6 +313,61 @@ class PlanExplicitCandidateTests(unittest.TestCase):
                     authorization=authorization(explicitCandidate=bad)))
 
 
+class PlanMultiAgentAutoSelectionTests(unittest.TestCase):
+    """Issue #324: auto selection is agent-agnostic — the host's selected
+    candidate drives the launch whatever agent or pool it names, with no
+    explicitCandidate and no local re-pick."""
+
+    AGENTS = ('devin', 'pi', 'codebuddy')
+
+    def _decision(self, agent, selected='a'):
+        rows = [
+            {'candidateId': 'a', 'agent': agent, 'profile': 'prof-a',
+             'modelId': 'model-a', 'poolId': 'pool',
+             'eligible': True, 'skipReasons': [], 'summary': 'first'},
+            {'candidateId': 'b', 'agent': 'codex', 'profile': 'default',
+             'modelId': 'model-b', 'poolId': 'pool2',
+             'eligible': True, 'skipReasons': [], 'summary': 'second'},
+        ]
+        return quota(selected=selected, rankedCandidates=rows)
+
+    def test_host_selected_agent_is_recommended_without_explicit(self):
+        for agent in self.AGENTS:
+            with self.subTest(agent=agent):
+                plan = planner.build_plan(snapshot(quotaDecision=self._decision(agent)))
+                self.assertEqual(plan['status'], 'ready')
+                recommended = plan['recommended']
+                self.assertEqual(recommended['agent'], agent)
+                self.assertEqual(recommended['candidateId'], 'a')
+                self.assertEqual(recommended['poolId'], 'pool')
+                self.assertEqual(
+                    {key: recommended[key] for key in planner.CANDIDATE_FIELDS},
+                    {'candidateId': 'a', 'agent': agent, 'profile': 'prof-a',
+                     'modelId': 'model-a', 'poolId': 'pool'})
+                self.assertNotIn('selection', recommended)
+
+    def test_cross_pool_switch_follows_the_selected_candidate_pool(self):
+        # Selected on pool2 while pool's admission is held: only the selected
+        # pool's admission gates the launch.
+        decision = self._decision('devin', selected='b')
+        decision['poolSnapshots']['pool']['admission'] = {
+            'status': 'held', 'reason': 'manual_activity', 'detail': 'typing'}
+        plan = planner.build_plan(snapshot(quotaDecision=decision))
+        self.assertEqual(plan['recommended']['poolId'], 'pool2')
+        self.assertEqual(plan['recommended']['agent'], 'codex')
+
+        # And the mirror: the selected pool held yields no admitted agent even
+        # though the other pool is clean.
+        held = self._decision('devin', selected='b')
+        held['poolSnapshots']['pool2']['admission'] = {
+            'status': 'held', 'reason': 'manual_activity', 'detail': 'typing'}
+        blocked = planner.build_plan(snapshot(quotaDecision=held))
+        self.assertEqual(blocked['launchable'], 0)
+        self.assertIsNone(blocked['recommended'])
+        self.assertIn('no_admitted_agent',
+                      [reason['code'] for reason in blocked['reasons']])
+
+
 class PlanReplayTests(unittest.TestCase):
     def test_replay_is_deterministic(self):
         first = planner.build_plan(snapshot(issues=[issue(3), issue(1), issue(2)]))

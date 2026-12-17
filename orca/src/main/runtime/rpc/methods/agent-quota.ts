@@ -40,12 +40,15 @@ export const AGENT_QUOTA_METHODS = [
     // model mismatch disables that launch path for later auto requests.
     name: 'agent.quota.launchOutcome',
     params: AgentQuotaLaunchOutcomeParams,
-    handler: (params) => {
+    handler: async (params) => {
       const service = getInstalledAgentQuotaRoutingService()
       if (!service) {
         return { status: 'unknown_launch' }
       }
       service.reloadConfig()
+      // Bounded async prepare (e.g. Devin sessions.db) before the synchronous
+      // outcome read; agents without it simply stay pending.
+      await service.prepareAutoEvolveLaunchOutcome(params.terminalHandle)
       return service.autoEvolve.recordLaunchOutcome({ terminalHandle: params.terminalHandle })
     }
   })

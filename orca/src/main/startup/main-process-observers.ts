@@ -25,7 +25,8 @@ import { initDevinUsagePath, installDevinUsageStore } from '../devin-usage/store
 import { initCodebuddyUsagePath, installCodebuddyUsageStore } from '../codebuddy-usage/store'
 import { installAgentQuotaRoutingService } from '../quota-routing/service'
 import { findAgentStatusRowForHandle } from '../quota-routing/auto-evolve-launches'
-import { readCodexDefaultLaunchIdentity } from '../quota-routing/codex-routing-profiles'
+import { readAutoEvolveLaunchIdentity } from '../quota-routing/auto-evolve-agent-specs'
+import { isTuiAgent } from '../../shared/tui-agent-config'
 import { createHostQuotaRoutingService } from '../quota-routing/host-quota-routing'
 import { installRepoMaintenanceIdleGate } from '../repo-maintenance-idle-gate'
 import {
@@ -203,16 +204,26 @@ export function initializeMainProcessObservers(): void {
         },
         getCachedDailyAggregates: () => codebuddyUsage.getCachedDailyAggregates()
       }),
-      // AE-02: independent default evidence (re-read per call) and the host's
-      // own status row for post-launch identity — never client claims.
-      readDefaultLaunchIdentity: (agent, profile) =>
-        agent === 'codex' &&
-        state.runtime &&
-        state.codexRuntimeHome?.isHostSystemDefaultRealHome() &&
-        state.rateLimits?.getProviderRuntime('codex') === 'host' &&
-        isAgentStatusHooksEnabledForAgent(store.getSettings(), 'codex')
-          ? readCodexDefaultLaunchIdentity(join(app.getPath('home'), '.codex'), profile)
-          : null,
+      // AE-02/AE-15 (issue #324): independent default evidence (re-read per
+      // call) for every agent with a launch spec — agents without unique
+      // verifiable evidence return null and stay launch_path_unverified.
+      readDefaultLaunchIdentity: (agent, profile, antigravityCatalog) => {
+        if (
+          !isTuiAgent(agent) ||
+          !state.runtime ||
+          !isAgentStatusHooksEnabledForAgent(store.getSettings(), agent)
+        ) {
+          return null
+        }
+        if (
+          agent === 'codex' &&
+          (!state.codexRuntimeHome?.isHostSystemDefaultRealHome() ||
+            state.rateLimits?.getProviderRuntime('codex') !== 'host')
+        ) {
+          return null
+        }
+        return readAutoEvolveLaunchIdentity(agent, profile, {}, antigravityCatalog ?? null)
+      },
       findAgentStatusRow: (terminalHandle) =>
         findAgentStatusRowForHandle(
           agentHookServer.getStatusSnapshot(),

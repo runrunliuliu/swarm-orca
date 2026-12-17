@@ -121,7 +121,12 @@ export function validateAgentQuotaRoutingConfig(raw: unknown): RoutingConfigVali
     const rateLimitSource = validateRateLimitSource(entry.rateLimitSource, prefix, errors)
     const softBudget = validateSoftBudget(entry.softBudget, prefix, errors)
     const offPeakDiscount = validateOffPeakDiscount(entry.offPeakDiscount, prefix, errors)
-    const admission = validateAdmission(entry.admission, prefix, errors)
+    const admission = validateAdmission(
+      entry.admission,
+      prefix,
+      errors,
+      entry.softBudget !== undefined
+    )
 
     poolIds.add(poolId)
     if (

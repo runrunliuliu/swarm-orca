@@ -85,6 +85,26 @@ function isDevinFreeModel(model: string): boolean {
   return lower.startsWith('swe-2')
 }
 
+/** Devin family→variant map from `~/.config/devin/config.json`. The launch
+ *  spec pins the variant UID (`--model <variant>`), so a candidate is only
+ *  verifiable when its family has a configured preferred variant. */
+function readDevinPreferredVariants(home: string): ReadonlyMap<string, string> {
+  const config = readJsonFile(join(home, '.config', 'devin', 'config.json'))
+  const preferred = new Map<string, string>()
+  if (
+    isRecord(config) &&
+    isRecord(config.agent) &&
+    isRecord(config.agent.preferred_family_models)
+  ) {
+    for (const [family, variant] of Object.entries(config.agent.preferred_family_models)) {
+      if (typeof family === 'string' && typeof variant === 'string' && variant.trim()) {
+        preferred.set(family, variant.trim())
+      }
+    }
+  }
+  return preferred
+}
+
 function pushPoolOnce(pools: QuotaPoolConfig[], pool: QuotaPoolConfig): void {
   if (!pools.some((entry) => entry.poolId === pool.poolId)) {
     pools.push(pool)
@@ -159,7 +179,12 @@ export function generateAgentQuotaRoutingConfig(
   // 3. Devin (~/.config/devin/models.json) — isolated from proxy pools
   const devinModelsRaw = readJsonFile(join(home, '.config', 'devin', 'models.json'))
   const devinModels = isRecord(devinModelsRaw) ? extractModelIds(devinModelsRaw.models) : []
+  const devinVariants = readDevinPreferredVariants(home)
   for (const model of devinModels) {
+    // The variant UID is the verifiable modelId; a family without a
+    // configured preferred variant stays advisory-only (gate fails closed).
+    const variant = devinVariants.get(model)
+    const modelIdField = variant ? { modelId: variant } : {}
     if (isDevinFreeModel(model)) {
       pushPoolOnce(pools, {
         poolId: 'devin_free_models',
@@ -173,6 +198,7 @@ export function generateAgentQuotaRoutingConfig(
         candidateId: `devin:${slugifyProfile(model)}`,
         agent: 'devin',
         profile: model,
+        ...modelIdField,
         poolId: 'devin_free_models',
         enabled: true,
         allowedTaskTiers: ['light', 'standard'],
@@ -197,6 +223,7 @@ export function generateAgentQuotaRoutingConfig(
         candidateId: `devin:${slugifyProfile(model)}`,
         agent: 'devin',
         profile: model,
+        ...modelIdField,
         poolId: 'devin_code_plan',
         enabled: true,
         ...devinModelDefaults(model)
@@ -221,6 +248,7 @@ export function generateAgentQuotaRoutingConfig(
         candidateId: `codebuddy:${slugifyProfile(model)}`,
         agent: 'codebuddy',
         profile: model,
+        modelId: model,
         poolId: 'codebuddy_intl_free',
         enabled: true,
         allowedTaskTiers: ['light', 'standard'],
@@ -254,10 +282,12 @@ export function generateAgentQuotaRoutingConfig(
         defaultCooldownSec: 120
       })
       for (const model of models) {
+        const selector = `${providerKey}/${model}`
         pushCandidateOnce(candidates, {
           candidateId: `pi:proxy-${slugifyProfile(model)}`,
           agent: 'pi',
-          profile: `${providerKey}/${model}`,
+          profile: selector,
+          modelId: selector,
           poolId,
           enabled: true,
           allowedTaskTiers: ['light', 'standard'],
@@ -293,12 +323,19 @@ export function generateAgentQuotaRoutingConfig(
         usageProvider: 'pi',
         modelFilter: defaultModel,
         maxCostUsd: 5
+      },
+      // Soft-budget ceiling admission (issue #324): auto launches hold once
+      // projected usage reaches 90% of the configured budget.
+      admission: {
+        softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 }
       }
     })
+    const officialSelector = `deepseek/${defaultModel}`
     pushCandidateOnce(candidates, {
       candidateId: `pi:official-${slugifyProfile(defaultModel)}`,
       agent: 'pi',
-      profile: `deepseek/${defaultModel}`,
+      profile: officialSelector,
+      modelId: officialSelector,
       poolId: 'deepseek_official_api',
       enabled: true,
       allowedTaskTiers: ['light', 'standard', 'heavy'],

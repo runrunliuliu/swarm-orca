@@ -14,10 +14,33 @@ export type PiUsageCacheReader = {
   getCachedDailyAggregates: () => readonly PiUsageDailyAggregate[]
 }
 
+/** How much the usage scan behind a local-budget reading can be trusted right
+ *  now: 'fresh' only when it completed today with no error, 'stale' when it is
+ *  from an earlier day or carries a scan error, and 'unverified' when the scan
+ *  never completed / is disabled. Admission holds anything not 'fresh'. */
+export type LocalBudgetScanFreshness = 'fresh' | 'stale' | 'unverified'
+
+export function classifyLocalBudgetScanFreshness(
+  scanState: Pick<PiUsageScanState, 'enabled' | 'lastScanCompletedAt' | 'lastScanError'>,
+  now = Date.now()
+): LocalBudgetScanFreshness {
+  if (!scanState.enabled || scanState.lastScanCompletedAt === null) {
+    return 'unverified'
+  }
+  if (scanState.lastScanError !== null) {
+    return 'stale'
+  }
+  const todayKey = formatCalendarDay(new Date(now))
+  const scanDay = formatCalendarDay(new Date(scanState.lastScanCompletedAt))
+  return scanDay >= todayKey ? 'fresh' : 'stale'
+}
+
 export type PiSoftBudgetReading = {
   /** 0-100+ consumed percentage, or null when unavailable/unknown (never 0 for unknown). */
   usedPercent: number | null
   costSource: LocalBudgetCostSource | null
+  /** Freshness of the scan the figure came from; always set when read. */
+  scanFreshness?: LocalBudgetScanFreshness
 }
 
 const WINDOW_DAYS: Record<QuotaPoolSoftBudgetConfig['window'], number> = {
@@ -47,11 +70,12 @@ export function readPiSoftBudgetUsage(
   now = Date.now()
 ): PiSoftBudgetReading {
   if (!reader) {
-    return { usedPercent: null, costSource: null }
+    return { usedPercent: null, costSource: null, scanFreshness: 'unverified' }
   }
   const scanState = reader.getScanState()
+  const scanFreshness = classifyLocalBudgetScanFreshness(scanState, now)
   if (!scanState.enabled || scanState.lastScanCompletedAt === null || !scanState.hasAnyPiData) {
-    return { usedPercent: null, costSource: null }
+    return { usedPercent: null, costSource: null, scanFreshness }
   }
 
   const todayKey = formatCalendarDay(new Date(now))
@@ -115,15 +139,14 @@ export function readPiSoftBudgetUsage(
   if (turns === 0 && providerNeedle !== null && unattributedTurns > 0) {
     // Matching-model usage exists but none recorded a provider: it may belong to
     // this pool, so "0% used" would be a guess. Report unknown, not zero.
-    return { usedPercent: null, costSource: 'unknown' }
+    return { usedPercent: null, costSource: 'unknown', scanFreshness }
   }
   if (turns === 0 && !scanIsFreshAndClean) {
     // Only a clean scan covering today proves zero usage; stale or failed scans stay unknown.
-    return { usedPercent: null, costSource: null }
+    return { usedPercent: null, costSource: null, scanFreshness }
   }
 
-  const costSource: LocalBudgetCostSource =
-    turns === 0 ? 'unknown' : resolvePiCostSource(metric)
+  const costSource: LocalBudgetCostSource = turns === 0 ? 'unknown' : resolvePiCostSource(metric)
 
   const ratios: number[] = []
   if (budget.maxTokens !== undefined && budget.maxTokens > 0) {
@@ -142,12 +165,13 @@ export function readPiSoftBudgetUsage(
   }
 
   if (ratios.length === 0) {
-    return { usedPercent: null, costSource }
+    return { usedPercent: null, costSource, scanFreshness }
   }
 
   return {
     usedPercent: Math.round(Math.max(...ratios) * 100) / 100,
-    costSource
+    costSource,
+    scanFreshness
   }
 }
 
@@ -174,11 +198,12 @@ export function readTokenSoftBudgetUsage(
   now = Date.now()
 ): PiSoftBudgetReading {
   if (!reader || budget.maxTokens === undefined || budget.maxTokens <= 0) {
-    return { usedPercent: null, costSource: null }
+    return { usedPercent: null, costSource: null, scanFreshness: 'unverified' }
   }
   const scanState = reader.getScanState()
+  const scanFreshness = classifyLocalBudgetScanFreshness(scanState, now)
   if (!scanState.enabled || scanState.lastScanCompletedAt === null || !scanState.hasAnyData) {
-    return { usedPercent: null, costSource: null }
+    return { usedPercent: null, costSource: null, scanFreshness }
   }
 
   const todayKey = formatCalendarDay(new Date(now))
@@ -204,11 +229,12 @@ export function readTokenSoftBudgetUsage(
   }
 
   if (turns === 0 && !scanIsFreshAndClean) {
-    return { usedPercent: null, costSource: null }
+    return { usedPercent: null, costSource: null, scanFreshness }
   }
 
   return {
     usedPercent: Math.round((totalTokens / budget.maxTokens) * 100 * 100) / 100,
-    costSource: null
+    costSource: null,
+    scanFreshness
   }
 }

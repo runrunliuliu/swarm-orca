@@ -1,6 +1,7 @@
 import type { AgentHookServer } from '../agent-hooks/server'
 import type { NetworkProxySettings } from '../../shared/network-proxy'
 import { collectActiveAgentTerminals, DevinAgentModelResolver } from './agent-model-resolver'
+import { AntigravityModelCatalogResolver } from './antigravity-model-catalog'
 import { collectPoolActivityEvidence } from './pool-activity-evidence'
 import { probeDevinQuotaWindows } from './devin-quota-prober'
 import { AgentQuotaRoutingService, type AgentQuotaRoutingServiceDeps } from './service'
@@ -29,9 +30,11 @@ export function createHostQuotaRoutingService({
   ...deps
 }: HostQuotaRoutingServiceOptions): AgentQuotaRoutingService {
   const agentModelResolver = new DevinAgentModelResolver()
+  const antigravityCatalog = new AntigravityModelCatalogResolver()
   const service: AgentQuotaRoutingService = new AgentQuotaRoutingService({
     ...deps,
     agentModelResolver,
+    antigravityCatalog,
     probeDevinQuotaWindows:
       deps.probeDevinQuotaWindows ??
       ((signal) =>

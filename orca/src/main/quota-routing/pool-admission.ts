@@ -131,6 +131,19 @@ export function evaluatePoolAdmission(
   if (!config) {
     return { status: 'admitted' }
   }
+  // A config object with neither rule can never prove quota safety.
+  if (!config.windows?.length && !config.softBudget) {
+    return held('admission_unconfigured', `pool ${pool.poolId} admission has no rule`)
+  }
+  // A snapshot observes either live-quota windows or a local budget, never
+  // both, so a pool carrying both rules is an unsatisfiable configuration
+  // (rejected by validation too). Fail closed rather than half-evaluate it.
+  if (config.windows?.length && config.softBudget) {
+    return held(
+      'admission_unconfigured',
+      `pool ${pool.poolId} admission mixes window and soft-budget rules`
+    )
+  }
   if (activity === null) {
     return held('activity_unverified', `pool ${pool.poolId} has no manual-activity evidence`)
   }
@@ -141,52 +154,97 @@ export function evaluatePoolAdmission(
       `pool ${pool.poolId} manual activity hold${manual.until !== null ? ` until ${manual.until}` : ''}`
     )
   }
-  if (snapshot.source !== 'live_quota' || snapshot.isStale || !(snapshot.observedAt <= now)) {
-    return held(
-      snapshot.isStale ? 'window_stale' : 'quota_unobserved',
-      `pool ${pool.poolId} quota observation is ${snapshot.isStale ? 'stale' : snapshot.source}`
-    )
-  }
-  // Passive-scraped windows carry no PTY-to-agent attribution; auto refill
-  // must not spend a human's quota on unattributed numbers.
-  if (snapshot.observationIsAttributed === false) {
-    return held('quota_unobserved', `pool ${pool.poolId} quota observation is unattributed`)
-  }
-  for (const rule of config.windows) {
-    const matched = matchWindowByPeriod(snapshot, rule)
-    if ('missing' in matched) {
+  if (config.windows && config.windows.length > 0) {
+    if (snapshot.source !== 'live_quota' || snapshot.isStale || !(snapshot.observedAt <= now)) {
       return held(
-        'window_missing',
-        `pool ${pool.poolId} has no single observed window of ${rule.windowMinutes}min`
+        snapshot.isStale ? 'window_stale' : 'quota_unobserved',
+        `pool ${pool.poolId} quota observation is ${snapshot.isStale ? 'stale' : snapshot.source}`
       )
     }
-    const window = matched.window
-    if (
-      (window.resetsAt !== null && !(window.resetsAt > now)) ||
-      (window.observedAt !== undefined && window.observedAt !== snapshot.observedAt)
-    ) {
+    // Passive-scraped windows carry no PTY-to-agent attribution; auto refill
+    // must not spend a human's quota on unattributed numbers.
+    if (snapshot.observationIsAttributed === false) {
+      return held('quota_unobserved', `pool ${pool.poolId} quota observation is unattributed`)
+    }
+    for (const rule of config.windows) {
+      const matched = matchWindowByPeriod(snapshot, rule)
+      if ('missing' in matched) {
+        return held(
+          'window_missing',
+          `pool ${pool.poolId} has no single observed window of ${rule.windowMinutes}min`
+        )
+      }
+      const window = matched.window
+      if (
+        (window.resetsAt !== null && !(window.resetsAt > now)) ||
+        (window.observedAt !== undefined && window.observedAt !== snapshot.observedAt)
+      ) {
+        return held(
+          'window_stale',
+          `pool ${pool.poolId} needs a fresh ${rule.windowMinutes}min window`
+        )
+      }
+      if (
+        !Number.isFinite(window.usedPercent) ||
+        window.usedPercent < 0 ||
+        window.usedPercent > 100
+      ) {
+        return held('quota_unobserved', `pool ${pool.poolId} invalid window consumption`)
+      }
+      const inFlightPerTask = rule.inFlightTaskPercent ?? rule.taskBufferPercent
+      const required =
+        rule.userReservePercent + rule.taskBufferPercent + snapshot.activeInFlight * inFlightPerTask
+      const remaining = 100 - window.usedPercent
+      if (remaining < required) {
+        return held(
+          'window_insufficient',
+          `pool ${pool.poolId} ${rule.windowMinutes}min window remaining ${remaining.toFixed(1)}% ` +
+            `< reserve ${rule.userReservePercent}% + buffer ${rule.taskBufferPercent}% ` +
+            `+ in-flight ${snapshot.activeInFlight}×${inFlightPerTask}%`
+        )
+      }
+    }
+  }
+  const soft = config.softBudget
+  if (soft) {
+    // The ceiling is only as good as the pool budget behind it: a pool whose
+    // softBudget was removed, or whose usage cache went stale, cannot admit.
+    if (!pool.softBudget) {
       return held(
-        'window_stale',
-        `pool ${pool.poolId} needs a fresh ${rule.windowMinutes}min window`
+        'quota_unobserved',
+        `pool ${pool.poolId} admission softBudget has no pool softBudget`
       )
     }
-    if (
-      !Number.isFinite(window.usedPercent) ||
-      window.usedPercent < 0 ||
-      window.usedPercent > 100
-    ) {
-      return held('quota_unobserved', `pool ${pool.poolId} invalid window consumption`)
-    }
-    const inFlightPerTask = rule.inFlightTaskPercent ?? rule.taskBufferPercent
-    const required =
-      rule.userReservePercent + rule.taskBufferPercent + snapshot.activeInFlight * inFlightPerTask
-    const remaining = 100 - window.usedPercent
-    if (remaining < required) {
+    if (snapshot.isStale || !(snapshot.observedAt <= now)) {
       return held(
-        'window_insufficient',
-        `pool ${pool.poolId} ${rule.windowMinutes}min window remaining ${remaining.toFixed(1)}% ` +
-          `< reserve ${rule.userReservePercent}% + buffer ${rule.taskBufferPercent}% ` +
-          `+ in-flight ${snapshot.activeInFlight}×${inFlightPerTask}%`
+        snapshot.isStale ? 'window_stale' : 'quota_unobserved',
+        `pool ${pool.poolId} soft-budget observation is ${snapshot.isStale ? 'stale' : snapshot.source}`
+      )
+    }
+    const used = snapshot.localBudgetUsedPercent
+    // No soft-budget reading — or no configured pool budget behind it —
+    // never admits; the ceiling cannot be proven from nothing.
+    if (used === null || !Number.isFinite(used) || used < 0) {
+      return held('quota_unobserved', `pool ${pool.poolId} has no soft-budget usage reading`)
+    }
+    // The ceiling is only as good as the usage reading behind it: a usage scan
+    // that failed or does not cover today could be holding a stale low value.
+    if (snapshot.localBudgetFreshness === 'stale') {
+      return held('window_stale', `pool ${pool.poolId} soft-budget usage scan is stale`)
+    }
+    if (snapshot.localBudgetFreshness !== 'fresh') {
+      return held(
+        'quota_unobserved',
+        `pool ${pool.poolId} soft-budget usage scan freshness is unknown`
+      )
+    }
+    const projected = used + snapshot.activeInFlight * soft.inFlightTaskPercent
+    if (projected >= soft.maxUsedPercent) {
+      return held(
+        'soft_budget_exhausted',
+        `pool ${pool.poolId} soft budget projected ${projected.toFixed(1)}% ` +
+          `>= ceiling ${soft.maxUsedPercent}% ` +
+          `(used ${used.toFixed(1)}% + in-flight ${snapshot.activeInFlight}×${soft.inFlightTaskPercent}%)`
       )
     }
   }

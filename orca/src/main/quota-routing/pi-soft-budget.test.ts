@@ -50,13 +50,13 @@ function makeReader(
 describe('pi-soft-budget', () => {
   it('returns null (never 0) when pi usage store is unavailable or disabled', () => {
     const budget = { window: 'daily' as const, usageProvider: 'pi' as const, maxCostUsd: 5 }
-    expect(readPiSoftBudgetUsage(budget, null, NOW)).toEqual({
+    expect(readPiSoftBudgetUsage(budget, null, NOW)).toMatchObject({
       usedPercent: null,
       costSource: null
     })
     expect(
       readPiSoftBudgetUsage(budget, makeReader([makeRow()], { enabled: false }), NOW)
-    ).toEqual({
+    ).toMatchObject({
       usedPercent: null,
       costSource: null
     })
@@ -74,7 +74,7 @@ describe('pi-soft-budget', () => {
       reader,
       NOW
     )
-    expect(reading).toEqual({ usedPercent: 50, costSource: 'provider' })
+    expect(reading).toMatchObject({ usedPercent: 50, costSource: 'provider' })
   })
 
   it('returns null usedPercent when matching turns exist but all are unpriced', () => {
@@ -94,7 +94,7 @@ describe('pi-soft-budget', () => {
       reader,
       NOW
     )
-    expect(reading).toEqual({ usedPercent: null, costSource: 'unknown' })
+    expect(reading).toMatchObject({ usedPercent: null, costSource: 'unknown' })
   })
 
   it('returns null instead of 0% when last scan predates the active window or $0 priced turns mix with unpriced turns', () => {
@@ -107,7 +107,7 @@ describe('pi-soft-budget', () => {
         staleScanReader,
         NOW
       )
-    ).toEqual({ usedPercent: null, costSource: null })
+    ).toMatchObject({ usedPercent: null, costSource: null })
 
     const failedScanReader = makeReader([makeRow({ day: '2026-12-01' })], {
       lastScanCompletedAt: NOW - 1_000,
@@ -119,7 +119,7 @@ describe('pi-soft-budget', () => {
         failedScanReader,
         NOW
       )
-    ).toEqual({ usedPercent: null, costSource: null })
+    ).toMatchObject({ usedPercent: null, costSource: null })
 
     const mixedZeroReader = makeReader([
       makeRow({
@@ -136,7 +136,7 @@ describe('pi-soft-budget', () => {
         mixedZeroReader,
         NOW
       )
-    ).toEqual({ usedPercent: null, costSource: 'mixed' })
+    ).toMatchObject({ usedPercent: null, costSource: 'mixed' })
   })
 
   it('computes token-based soft budget for devin and codebuddy and returns null when scan is missing', () => {
@@ -158,14 +158,14 @@ describe('pi-soft-budget', () => {
         reader,
         NOW
       )
-    ).toEqual({ usedPercent: 50, costSource: null })
+    ).toMatchObject({ usedPercent: 50, costSource: null })
     expect(
       readTokenSoftBudgetUsage(
         { window: 'monthly', usageProvider: 'codebuddy', maxTokens: 1_000_000 },
         null,
         NOW
       )
-    ).toEqual({ usedPercent: null, costSource: null })
+    ).toMatchObject({ usedPercent: null, costSource: null })
   })
 })
 
@@ -184,7 +184,7 @@ describe('pi-soft-budget providerFilter (issue #290)', () => {
       makeRow({ model: 'model-x', provider: 'provider-b', totalTokens: 600, eventCount: 3 }),
       makeRow({ model: 'model-x', provider: null, totalTokens: 100, eventCount: 1 })
     ])
-    expect(readPiSoftBudgetUsage(budget, reader, NOW)).toEqual({
+    expect(readPiSoftBudgetUsage(budget, reader, NOW)).toMatchObject({
       usedPercent: 40,
       costSource: 'provider'
     })
@@ -195,7 +195,7 @@ describe('pi-soft-budget providerFilter (issue #290)', () => {
       makeRow({ model: 'model-x', provider: 'provider-a', totalTokens: 400, eventCount: 2 }),
       makeRow({ model: 'model-x-plus', provider: 'provider-a', totalTokens: 600, eventCount: 3 })
     ])
-    expect(readPiSoftBudgetUsage(budget, reader, NOW)).toEqual({
+    expect(readPiSoftBudgetUsage(budget, reader, NOW)).toMatchObject({
       usedPercent: 40,
       costSource: 'provider'
     })
@@ -205,7 +205,7 @@ describe('pi-soft-budget providerFilter (issue #290)', () => {
     const reader = makeReader([
       makeRow({ model: 'model-x', provider: null, totalTokens: 50, eventCount: 1 })
     ])
-    expect(readPiSoftBudgetUsage(budget, reader, NOW)).toEqual({
+    expect(readPiSoftBudgetUsage(budget, reader, NOW)).toMatchObject({
       usedPercent: null,
       costSource: 'unknown'
     })
@@ -213,7 +213,7 @@ describe('pi-soft-budget providerFilter (issue #290)', () => {
       makeRow({ model: 'model-x', provider: 'provider-b', totalTokens: 600, eventCount: 3 })
     ])
     // Usage proven to belong to another provider is a real zero for this pool.
-    expect(readPiSoftBudgetUsage(budget, otherProvider, NOW)).toEqual({
+    expect(readPiSoftBudgetUsage(budget, otherProvider, NOW)).toMatchObject({
       usedPercent: 0,
       costSource: 'unknown'
     })
@@ -231,14 +231,19 @@ describe('pi-soft-budget providerFilter (issue #290)', () => {
         reader,
         NOW
       )
-    ).toEqual({ usedPercent: 100, costSource: 'provider' })
+    ).toMatchObject({ usedPercent: 100, costSource: 'provider' })
     // A `/` inside modelFilter is literal text, not a provider split.
     expect(
       readPiSoftBudgetUsage(
-        { window: 'daily', usageProvider: 'pi', modelFilter: 'provider-a/model-x', maxTokens: 1000 },
+        {
+          window: 'daily',
+          usageProvider: 'pi',
+          modelFilter: 'provider-a/model-x',
+          maxTokens: 1000
+        },
         reader,
         NOW
       )
-    ).toEqual({ usedPercent: 0, costSource: 'unknown' })
+    ).toMatchObject({ usedPercent: 0, costSource: 'unknown' })
   })
 })

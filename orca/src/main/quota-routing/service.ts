@@ -11,7 +11,10 @@ import type {
 import type { DevinObservedWindows } from './devin-usage-banner-parser'
 import type { AgentModelResolver } from './agent-model-resolver'
 import type { DefaultLaunchIdentity } from './default-launch-path'
-import { AutoEvolveLaunches } from './auto-evolve-launches'
+import { AutoEvolveLaunches, type AgentStatusRowMatch } from './auto-evolve-launches'
+import { readCodebuddySessionModel } from '../codebuddy-usage/codebuddy-session-model'
+import { readAntigravitySessionModel } from '../antigravity-usage/antigravity-session-model'
+import type { AntigravityModelCatalog } from './antigravity-model-catalog'
 import { ObservedWindowCache, type ObservedWindowUpdate } from './observed-window-cache'
 import { PoolStateAggregator, type PoolStateAggregatorDeps } from './pool-state-aggregator'
 import {
@@ -23,19 +26,31 @@ import {
 export type AgentQuotaRoutingServiceDeps = Omit<PoolStateAggregatorDeps, 'agentModelResolver'> & {
   userDataDir: string
   agentModelResolver?: AgentModelResolver
-  /** Independent host evidence for the default or a requested named profile. */
-  readDefaultLaunchIdentity?: (agent: string, profile?: string) => DefaultLaunchIdentity | null
+  /** Independent host evidence for the default or a requested named profile.
+   *  The third argument is the warmed `agy models` catalog snapshot, only
+   *  meaningful for antigravity. */
+  readDefaultLaunchIdentity?: (
+    agent: string,
+    profile?: string,
+    antigravityCatalog?: AntigravityModelCatalog | null
+  ) => DefaultLaunchIdentity | null
   /** AE-02 post-launch: the host's own status row for a terminal handle —
-   *  the reported agent/model, never client-supplied claims. */
-  findAgentStatusRow?: (
-    terminalHandle: string
-  ) => { agent: string | null; model: string | null } | null
+   *  the reported agent/model plus provider-session join keys, never
+   *  client-supplied claims. */
+  findAgentStatusRow?: (terminalHandle: string) => AgentStatusRowMatch | null
   /** Active Devin quota probe (issue #310): a hidden PTY `devin` session that
    *  answers `/usage`. Absent disables probing entirely. */
   probeDevinQuotaWindows?: (signal: AbortSignal) => Promise<DevinObservedWindows | null>
   /** Minimum spacing between probe runs; also the staleness horizon that lets
    *  a routing read kick an on-demand probe. */
   devinQuotaProbeIntervalMs?: number
+  /** Bounded `agy models` catalog cache (issue #324): warmed only while
+   *  enabled antigravity candidates exist; absent leaves every antigravity
+   *  launch identity fail-closed. */
+  antigravityCatalog?: {
+    prepare(): Promise<void>
+    getCatalog(): AntigravityModelCatalog | null
+  }
 }
 
 export const DEVIN_QUOTA_PROBE_INTERVAL_MS = 20 * 60 * 1000
@@ -60,6 +75,10 @@ export class AgentQuotaRoutingService {
   private readonly userDataDir: string
   private readonly getActiveAgentTerminals: PoolStateAggregatorDeps['getActiveAgentTerminals']
   private readonly modelResolver: AgentModelResolver | undefined
+  private readonly antigravityCatalogResolver:
+    | AgentQuotaRoutingServiceDeps['antigravityCatalog']
+    | undefined
+  private readonly findAgentStatusRow: AgentQuotaRoutingServiceDeps['findAgentStatusRow']
   private cachedConfig: AgentQuotaRoutingConfig | null = null
   private configError: string | null = null
   private configLoaded = false
@@ -68,13 +87,17 @@ export class AgentQuotaRoutingService {
     this.userDataDir = deps.userDataDir
     this.getActiveAgentTerminals = deps.getActiveAgentTerminals
     this.modelResolver = deps.agentModelResolver
+    this.findAgentStatusRow = deps.findAgentStatusRow
     this.probeDevinQuotaWindows = deps.probeDevinQuotaWindows
     this.devinProbeIntervalMs = deps.devinQuotaProbeIntervalMs ?? DEVIN_QUOTA_PROBE_INTERVAL_MS
+    this.antigravityCatalogResolver = deps.antigravityCatalog
     this.autoEvolve = new AutoEvolveLaunches(
       () => this.cachedConfig,
       (id) => this.aggregator.recordError(id),
       deps.readDefaultLaunchIdentity,
-      deps.findAgentStatusRow
+      deps.findAgentStatusRow,
+      (agent, row) => this.resolveLaunchedModel(agent, row),
+      () => this.antigravityCatalogResolver?.getCatalog() ?? null
     )
     this.windowCache = new ObservedWindowCache(deps.userDataDir)
     this.aggregator = new PoolStateAggregator({
@@ -96,6 +119,65 @@ export class AgentQuotaRoutingService {
    */
   getCandidates(): readonly AgentCandidateConfig[] {
     return this.cachedConfig?.candidates ?? []
+  }
+
+  /** Post-launch model evidence for agents whose hook rows omit `model`
+   *  (issue #324): Devin joins sessions.db through the bounded resolver;
+   *  CodeBuddy reads the session transcript's `providerData.model`. Anything
+   *  else stays null — the outcome then reports pending/unverified. */
+  private resolveLaunchedModel(agent: string, row: AgentStatusRowMatch): string | null {
+    if (agent === 'devin' && this.modelResolver) {
+      return this.modelResolver.resolveTerminalModel({
+        agent: 'devin',
+        profile: null,
+        providerSessionId: row.providerSessionId,
+        connectionId: row.connectionId,
+        paneKey: row.paneKey,
+        terminalHandle: row.terminalHandle
+      })
+    }
+    if (agent === 'codebuddy' && row.providerSessionId) {
+      return readCodebuddySessionModel(row.providerSessionId)
+    }
+    if (agent === 'antigravity' && row.providerSessionId) {
+      return readAntigravitySessionModel(row.providerSessionId)
+    }
+    return null
+  }
+
+  /** Bounded async preparation before the synchronous launch-outcome check:
+   *  Devin's sessions.db index and variant catalog are warmed only when a
+   *  pending auto launch actually needs them; an antigravity pending launch
+   *  warms the `agy models` catalog its explicit identity re-check reads. */
+  async prepareAutoEvolveLaunchOutcome(terminalHandle: string): Promise<void> {
+    const pending = this.autoEvolve.peekPendingLaunch(terminalHandle)
+    if (!pending) {
+      return
+    }
+    if (pending.agent === 'antigravity') {
+      await this.antigravityCatalogResolver?.prepare()
+      return
+    }
+    if (pending.agent !== 'devin' || !this.modelResolver) {
+      return
+    }
+    const row = this.findAgentStatusRow?.(terminalHandle) ?? null
+    if (!row?.providerSessionId || row.model) {
+      return
+    }
+    await this.modelResolver.prepare(
+      [
+        {
+          agent: 'devin',
+          profile: null,
+          providerSessionId: row.providerSessionId,
+          connectionId: row.connectionId,
+          paneKey: row.paneKey,
+          terminalHandle: row.terminalHandle
+        }
+      ],
+      this.cachedConfig?.candidates ?? []
+    )
   }
 
   /**
@@ -135,6 +217,22 @@ export class AgentQuotaRoutingService {
     this.configError = result.error
   }
 
+  /** Warm the `agy models` catalog only while an enabled antigravity
+   *  candidate exists — the launch gate reads it synchronously afterwards. */
+  private async prepareAntigravityCatalog(): Promise<void> {
+    if (!this.antigravityCatalogResolver) {
+      return
+    }
+    if (
+      !(this.cachedConfig?.candidates ?? []).some(
+        (candidate) => candidate.enabled && candidate.agent === 'antigravity'
+      )
+    ) {
+      return
+    }
+    await this.antigravityCatalogResolver.prepare()
+  }
+
   /** Cold-cache correctness: a status/recommend read awaits one bounded,
    *  merged refresh of the Devin model caches before snapshots are collected,
    *  so the first page open already sees nonzero in-flight counts. */
@@ -155,6 +253,7 @@ export class AgentQuotaRoutingService {
   ): Promise<RoutingDecisionSnapshot> {
     this.kickDevinQuotaProbe(now)
     await this.prepareActiveTerminals()
+    await this.prepareAntigravityCatalog()
     return this.rankPrepared(options, now)
   }
 
@@ -207,6 +306,7 @@ export class AgentQuotaRoutingService {
       return null
     }
     await this.prepareActiveTerminals()
+    await this.prepareAntigravityCatalog()
     // No await between the final quota check and reservation: concurrent creates share headroom.
     this.reloadConfig()
     const decision = this.rankPrepared({ mode: 'auto', autoEvolveCandidate: entry.explicit }, now)

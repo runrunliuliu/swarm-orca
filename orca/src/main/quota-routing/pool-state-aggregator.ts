@@ -228,6 +228,7 @@ export class PoolStateAggregator {
       let primaryWindow: PoolWindowObservation | null = null
       let secondaryWindow: PoolWindowObservation | null = null
       let localBudgetUsedPercent: number | null = null
+      let localBudgetFreshness: PoolRuntimeSnapshot['localBudgetFreshness'] = undefined
       let localBudgetCostSource: PoolRuntimeSnapshot['localBudgetCostSource'] = null
 
       if (pool.rateLimitSource) {
@@ -304,6 +305,7 @@ export class PoolStateAggregator {
               : readTokenSoftBudgetUsage(pool.softBudget, codebuddyUsageReader, now)
         localBudgetUsedPercent = reading.usedPercent
         localBudgetCostSource = reading.costSource
+        localBudgetFreshness = reading.scanFreshness ?? 'unverified'
         source = reading.usedPercent !== null ? 'local_budget' : 'unknown'
       }
 
@@ -332,6 +334,7 @@ export class PoolStateAggregator {
         primaryWindow,
         secondaryWindow,
         localBudgetUsedPercent,
+        ...(localBudgetFreshness !== undefined ? { localBudgetFreshness } : {}),
         ...(localBudgetCostSource !== null ? { localBudgetCostSource } : {}),
         activeInFlight,
         cooldownUntil: cooldown?.until ?? null,

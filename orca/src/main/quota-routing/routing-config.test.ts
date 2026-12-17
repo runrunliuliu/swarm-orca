@@ -33,8 +33,8 @@ describe('routing-config', () => {
       (candidate) => candidate.poolId === 'codebuddy_intl_free_ds'
     )
     expect(sharedCandidates.map((candidate) => candidate.candidateId)).toEqual([
-      'codebuddy:intl-free-ds',
-      'pi:proxy-codebuddy-intl'
+      'codebuddy:deepseek-v4-1-flash',
+      'pi:proxy-deepseek-v4-1-flash'
     ])
   })
 
@@ -162,6 +162,110 @@ describe('routing-config', () => {
     expect(invalid.ok).toBe(false)
     if (!invalid.ok) {
       expect(invalid.errors.some((error) => error.includes('modelId'))).toBe(true)
+    }
+  })
+
+  it('validates admission softBudget ceilings and requires a pool softBudget', () => {
+    const softPool = {
+      poolId: 'pi_credits',
+      label: 'Pi Credits',
+      kind: 'credits',
+      costTier: 'credits',
+      maxConcurrency: 2,
+      defaultCooldownSec: 120,
+      softBudget: { window: 'daily', usageProvider: 'pi', maxCostUsd: 5 }
+    }
+    const ok = validateAgentQuotaRoutingConfig({
+      schemaVersion: 1,
+      pools: [
+        {
+          ...softPool,
+          admission: { softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 } }
+        }
+      ],
+      candidates: []
+    })
+    expect(ok.ok).toBe(true)
+    if (ok.ok) {
+      expect(ok.config.pools[0].admission?.softBudget).toEqual({
+        maxUsedPercent: 90,
+        inFlightTaskPercent: 5
+      })
+    }
+
+    // admission.softBudget without a pool softBudget is rejected.
+    const noPoolBudget = validateAgentQuotaRoutingConfig({
+      schemaVersion: 1,
+      pools: [
+        {
+          poolId: 'pi_credits',
+          label: 'Pi Credits',
+          kind: 'credits',
+          costTier: 'credits',
+          maxConcurrency: 2,
+          defaultCooldownSec: 120,
+          admission: { softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 } }
+        }
+      ],
+      candidates: []
+    })
+    expect(noPoolBudget.ok).toBe(false)
+    if (!noPoolBudget.ok) {
+      expect(
+        noPoolBudget.errors.some((error) => error.includes('requires the pool to configure'))
+      ).toBe(true)
+    }
+
+    // A present-but-empty windows array is an error even with softBudget set.
+    const badWindows = validateAgentQuotaRoutingConfig({
+      schemaVersion: 1,
+      pools: [
+        {
+          ...softPool,
+          admission: {
+            windows: [],
+            softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 }
+          }
+        }
+      ],
+      candidates: []
+    })
+    expect(badWindows.ok).toBe(false)
+    if (!badWindows.ok) {
+      expect(badWindows.errors.some((error) => error.includes('windows'))).toBe(true)
+    }
+
+    // Out-of-range ceilings and a missing in-flight estimate are rejected.
+    const badCeiling = validateAgentQuotaRoutingConfig({
+      schemaVersion: 1,
+      pools: [
+        {
+          ...softPool,
+          admission: { softBudget: { maxUsedPercent: 120, inFlightTaskPercent: 5 } }
+        }
+      ],
+      candidates: []
+    })
+    expect(badCeiling.ok).toBe(false)
+
+    // A snapshot is either live-quota or local-budget, so mixing both rules
+    // could never be admitted: validation rejects the combination.
+    const bothRules = validateAgentQuotaRoutingConfig({
+      schemaVersion: 1,
+      pools: [
+        {
+          ...softPool,
+          admission: {
+            windows: [{ windowMinutes: 300, userReservePercent: 30, taskBufferPercent: 15 }],
+            softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 }
+          }
+        }
+      ],
+      candidates: []
+    })
+    expect(bothRules.ok).toBe(false)
+    if (!bothRules.ok) {
+      expect(bothRules.errors.some((error) => error.includes('not both'))).toBe(true)
     }
   })
 })
