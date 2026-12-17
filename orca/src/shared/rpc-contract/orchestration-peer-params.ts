@@ -1,9 +1,6 @@
-import { isAbsolute } from 'node:path'
 import { z } from 'zod'
-import {
-  PEER_TRIAL_LIST_MAX_LIMIT,
-  PEER_TRIAL_SCHEMA_VERSION
-} from '../peer-trial'
+import { isRuntimePathAbsolute } from '../cross-platform-path'
+import { PEER_TRIAL_LIST_MAX_LIMIT, PEER_TRIAL_SCHEMA_VERSION } from '../peer-trial'
 import { PeerTrialRuntimeSchema } from '../peer-trial-runtime-schema'
 
 /**
@@ -22,7 +19,10 @@ const AbsolutePath = z
   .string()
   .min(1)
   .max(4096)
-  .refine((value) => isAbsolute(value), 'expected an absolute path on the execution host')
+  .refine(
+    (value) => isRuntimePathAbsolute(value),
+    'expected an absolute path on the execution host'
+  )
 
 export const PeerTrialRefSchema = z.object({ path: AbsolutePath, sha256: Sha256Hex }).strict()
 
