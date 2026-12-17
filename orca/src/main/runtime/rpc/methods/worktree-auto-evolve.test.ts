@@ -75,10 +75,10 @@ describe('admitAutoEvolve per-agent launch args (issue #324)', () => {
 
   it.each([
     ['codex', '--profile prof --model mod'],
-    ['devin', '--model mod'],
+    ['devin', '--permission-mode bypass --respect-workspace-trust false --model mod'],
     ['pi', '--model prof'],
-    ['codebuddy', '--model custom-local:mod'],
-    ['antigravity', '--model mod']
+    ['codebuddy', '--dangerously-skip-permissions --model custom-local:mod'],
+    ['antigravity', '--dangerously-skip-permissions --model mod']
   ])('builds %s startupAgentArgs from the bound recommendation', async (agent, args) => {
     const explicit = explicitCandidate(agent)
     takeAutoEvolveRecommendation.mockResolvedValue(boundRecommendation(agent, explicit))
@@ -110,15 +110,25 @@ describe('admitAutoEvolve per-agent launch args (issue #324)', () => {
   it.each([
     ['codex', 'default', 'gpt-5.2-codex', '--model gpt-5.2-codex'],
     ['codex', 'fast', 'example-fast', '--profile fast --model example-fast'],
-    ['devin', 'swe-2-flash', 'swe-2-flash-medium', '--model swe-2-flash-medium'],
+    [
+      'devin',
+      'swe-2-flash',
+      'swe-2-flash-medium',
+      '--permission-mode bypass --respect-workspace-trust false --model swe-2-flash-medium'
+    ],
     ['pi', 'prov/model-x', 'prov/model-x', '--model prov/model-x'],
     [
       'codebuddy',
       'deepseek-v4.1-flash',
       'deepseek-v4.1-flash',
-      '--model custom-local:deepseek-v4.1-flash'
+      '--dangerously-skip-permissions --model custom-local:deepseek-v4.1-flash'
     ],
-    ['antigravity', 'gemini-4-neon-medium', 'gemini-4-neon-medium', '--model gemini-4-neon-medium']
+    [
+      'antigravity',
+      'gemini-4-neon-medium',
+      'gemini-4-neon-medium',
+      '--dangerously-skip-permissions --model gemini-4-neon-medium'
+    ]
   ])(
     'pins startupAgentArgs from a bound auto recommendation (%s %s)',
     async (agent, profile, modelId, args) => {

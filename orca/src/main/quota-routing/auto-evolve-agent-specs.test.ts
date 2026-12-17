@@ -33,16 +33,16 @@ describe('autoEvolveLaunchAgentArgs', () => {
       '--profile p --model m'
     )
     expect(autoEvolveLaunchAgentArgs('devin', { profile: 'fam', modelId: 'var' })).toBe(
-      '--model var'
+      '--permission-mode bypass --respect-workspace-trust false --model var'
     )
     expect(autoEvolveLaunchAgentArgs('pi', { profile: 'prov/mod', modelId: 'prov/mod' })).toBe(
       '--model prov/mod'
     )
     expect(autoEvolveLaunchAgentArgs('codebuddy', { profile: 'm', modelId: 'm' })).toBe(
-      '--model custom-local:m'
+      '--dangerously-skip-permissions --model custom-local:m'
     )
     expect(autoEvolveLaunchAgentArgs('antigravity', { profile: 'm', modelId: 'm' })).toBe(
-      '--model m'
+      '--dangerously-skip-permissions --model m'
     )
   })
 

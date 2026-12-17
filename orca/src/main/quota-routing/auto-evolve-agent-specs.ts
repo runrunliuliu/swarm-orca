@@ -3,55 +3,17 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 import type { DefaultLaunchIdentity } from './default-launch-path'
 import type { AntigravityModelCatalog } from './antigravity-model-catalog'
-import { agentCustomModelLaunchId } from '../../shared/agent-custom-models-config'
 import { readCodexDefaultLaunchIdentity } from './codex-routing-profiles'
 import { resolveAntigravityDataRootDir } from '../antigravity-usage/antigravity-conversation-db'
+
+export { autoEvolveLaunchAgentArgs } from './auto-evolve-launch-args'
+export type { AutoEvolveLaunchCandidate } from './auto-evolve-launch-args'
 
 // Auto-evolve AE-15 extended to non-Codex agents (issue #324). Each agent
 // gets an explicit launch-arg builder and an independent pre-launch identity
 // reader rooted at the agent's own config files. Anything without unique
 // verifiable evidence returns null and stays `launch_path_unverified` —
 // never a weaker pass.
-
-export type AutoEvolveLaunchCandidate = {
-  profile: string
-  modelId: string
-}
-
-/** Explicit `--` args appended to the agent launch for an auto-evolve
- *  candidate, or null when the agent has no verifiable explicit launch. */
-export function autoEvolveLaunchAgentArgs(
-  agent: string,
-  candidate: AutoEvolveLaunchCandidate
-): string | null {
-  switch (agent) {
-    case 'codex':
-      // Only the reserved 'default' marker means a bare launch. A named profile
-      // keeps its --profile flag even when its name equals its model, because
-      // the profile's own config can still differ from the bare default.
-      return candidate.profile === 'default'
-        ? `--model ${candidate.modelId}`
-        : `--profile ${candidate.profile} --model ${candidate.modelId}`
-    case 'devin':
-      // modelId is the resolved variant UID; devin --model accepts it directly,
-      // bypassing family→variant resolution so the launched model is pinned.
-      return `--model ${candidate.modelId}`
-    case 'pi':
-      // profile is the `provider/model` selector pi --model expects; a
-      // 'default' row carries the selector in modelId instead.
-      return `--model ${candidate.profile === 'default' ? candidate.modelId : candidate.profile}`
-    case 'codebuddy':
-      // models.json entries launch as `custom-local:<id>` (see
-      // agentCustomModelLaunchId); the observed hook/session model is the raw id.
-      return `--model ${agentCustomModelLaunchId('codebuddy', candidate.modelId)}`
-    case 'antigravity':
-      // agy --model takes the catalog slug; the identity reader guarantees
-      // modelId is one before this arg is ever built.
-      return `--model ${candidate.modelId}`
-    default:
-      return null
-  }
-}
 
 /** Agents with an explicit auto-evolve launch-arg spec. Unregistered agents
  *  return false — they can never produce verifiable launch args and stay
