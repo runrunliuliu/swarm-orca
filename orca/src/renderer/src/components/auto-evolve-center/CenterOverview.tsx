@@ -1,5 +1,5 @@
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
 import type {
   AutoEvolveCenterSnapshot,
@@ -17,31 +17,20 @@ import {
 import { itemStateLabel } from './auto-evolve-center-labels'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
-const ACTIVE_STATES = new Set([
-  'Eligible',
-  'Candidate',
-  'Reserved',
-  'Starting',
-  'Running',
-  'Validating',
-  'Reconciling',
-  'Unconfirmed'
-])
-
-function stateBadgeVariant(state: string): 'secondary' | 'default' | 'outline' | 'destructive' {
+function statePillClass(state: string): string {
   if (state === 'Accepted') {
-    return 'secondary'
+    return 'ae-pill--success'
   }
-  if (state === 'ReadyForReview' || state === 'NeedsDecision') {
-    return 'default'
+  if (state === 'ReadyForReview') {
+    return 'ae-pill--info'
+  }
+  if (state === 'NeedsDecision') {
+    return 'ae-pill--warning'
   }
   if (['Failed', 'Rejected', 'Blocked'].includes(state)) {
-    return 'destructive'
+    return 'ae-pill--danger'
   }
-  if (ACTIVE_STATES.has(state)) {
-    return 'outline'
-  }
-  return 'secondary'
+  return 'ae-pill--neutral'
 }
 
 function modelLabel(item: AutoEvolveItem): string {
@@ -70,7 +59,13 @@ function RunRow({
         ? { stream: 'decisions' as const, key: 'decide' }
         : null
   return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5">
+    <li
+      className={cn(
+        'flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5',
+        action?.key === 'review' && 'ae-row--pending',
+        action?.key === 'decide' && 'ae-row--decision'
+      )}
+    >
       <div className="flex min-w-0 flex-1 basis-64 flex-col gap-0.5">
         <span className="flex min-w-0 items-center gap-2">
           <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
@@ -78,13 +73,15 @@ function RunRow({
           </span>
           <span className="truncate text-[13px] font-medium text-foreground">{item.title}</span>
           {item.merged === true ? (
-            <Badge variant="secondary">
+            <span className="ae-pill ae-pill--success">
               {translate('auto.components.auto-evolve-center.overview.merged', 'Merged')}
-            </Badge>
+            </span>
           ) : null}
         </span>
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
-          <Badge variant={stateBadgeVariant(item.state)}>{itemStateLabel(item.state)}</Badge>
+          <span className={cn('ae-pill', statePillClass(item.state))}>
+            {itemStateLabel(item.state)}
+          </span>
           <span className="truncate">{item.reason}</span>
           <span className="text-muted-foreground/70">{itemProject(item)}</span>
           {activityAt !== null ? (
@@ -102,7 +99,11 @@ function RunRow({
           : '—'}
       </span>
       {action ? (
-        <Button size="xs" variant="secondary" onClick={() => onOpenStream(action.stream)}>
+        <Button
+          size="xs"
+          variant={action.key === 'review' ? 'default' : 'secondary'}
+          onClick={() => onOpenStream(action.stream)}
+        >
           {action.key === 'review'
             ? translate('auto.components.auto-evolve-center.overview.action.review', 'Review')
             : translate('auto.components.auto-evolve-center.overview.action.decide', 'Decide')}
@@ -127,6 +128,9 @@ export function CenterOverview({
   const { now } = model
   const streams = partitionCenterItems(snapshot)
   const pendingCount = streams.decisionGroups.length + streams.reviews.length
+  // The strip takes the color of where its button actually lands: reviews win
+  // when both are pending, decisions-only falls back to amber.
+  const hasReviews = streams.reviews.length > 0
   const firstPending = streams.reviews[0] ?? streams.decisionGroups[0]?.items[0]
   const recent = recentCenterItems(snapshot.items, 8)
   const kpis = reportKpis(snapshot)
@@ -135,14 +139,19 @@ export function CenterOverview({
   return (
     <div className="flex flex-col gap-3" data-testid="auto-evolve-overview">
       {pendingCount > 0 ? (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-border/50 bg-muted/30 px-3 py-2 text-xs">
-          <Badge variant="default">
+        <div
+          className={cn(
+            'ae-pending flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 text-xs',
+            !hasReviews && 'ae-pending--decision'
+          )}
+        >
+          <span className={cn('ae-pill', hasReviews ? 'ae-pill--info' : 'ae-pill--warning')}>
             {translate(
               'auto.components.auto-evolve-center.overview.pendingBadge',
               '{{count}} need you',
               { count: pendingCount }
             )}
-          </Badge>
+          </span>
           {firstPending ? (
             <span className="min-w-0 flex-1 truncate text-foreground/90">
               <span className="font-mono text-[11px] text-muted-foreground">
@@ -153,7 +162,7 @@ export function CenterOverview({
           ) : null}
           <Button
             size="xs"
-            variant="secondary"
+            variant="default"
             onClick={() => onOpenStream(streams.reviews.length > 0 ? 'reviews' : 'decisions')}
           >
             {translate('auto.components.auto-evolve-center.overview.openPending', 'Open pending')}
@@ -168,8 +177,8 @@ export function CenterOverview({
         </p>
       )}
 
-      <section className="flex flex-col overflow-hidden rounded-lg bg-card shadow-[inset_0_0_0_1px_var(--border)]">
-        <header className="flex items-center justify-between border-b border-border/60 px-4 py-2">
+      <section className="ae-card flex flex-col overflow-hidden">
+        <header className="ae-hairline-b flex items-center justify-between px-4 py-2">
           <h3 className="text-xs font-semibold text-foreground">
             {translate(
               'auto.components.auto-evolve-center.overview.recentRuns',
@@ -191,7 +200,7 @@ export function CenterOverview({
             )}
           </p>
         ) : (
-          <ul className="flex flex-col divide-y divide-border/50">
+          <ul className="ae-rows flex flex-col">
             {recent.map((item) => (
               <RunRow key={item.id} item={item} now={now} onOpenStream={onOpenStream} />
             ))}
@@ -199,7 +208,7 @@ export function CenterOverview({
         )}
       </section>
 
-      <section className="flex flex-col gap-2 rounded-lg bg-card px-4 py-3 shadow-[inset_0_0_0_1px_var(--border)]">
+      <section className="ae-card flex flex-col gap-2 px-4 py-3">
         <header className="flex items-center justify-between">
           <h3 className="text-xs font-semibold text-foreground">
             {translate('auto.components.auto-evolve-center.overview.report', 'Morning report')}
@@ -220,7 +229,8 @@ export function CenterOverview({
               [
                 'delivered',
                 translate('auto.components.auto-evolve-center.overview.kpiDelivered', 'Delivered'),
-                kpis.delivered
+                kpis.delivered,
+                '[color:var(--status-success)]'
               ],
               [
                 'pendingReview',
@@ -228,7 +238,8 @@ export function CenterOverview({
                   'auto.components.auto-evolve-center.overview.kpiPendingReview',
                   'Awaiting review'
                 ),
-                kpis.pendingReview
+                kpis.pendingReview,
+                '[color:var(--ae-info)]'
               ],
               [
                 'avgDuration',
@@ -236,7 +247,8 @@ export function CenterOverview({
                   'auto.components.auto-evolve-center.overview.kpiAvgDuration',
                   'Avg duration'
                 ),
-                kpis.avgDurationMs !== null ? formatCenterDuration(kpis.avgDurationMs) : '—'
+                kpis.avgDurationMs !== null ? formatCenterDuration(kpis.avgDurationMs) : '—',
+                ''
               ],
               [
                 'zeroTouch',
@@ -244,16 +256,24 @@ export function CenterOverview({
                   'auto.components.auto-evolve-center.overview.kpiZeroTouch',
                   'Zero-touch'
                 ),
-                kpis.zeroTouchPercent !== null ? `${kpis.zeroTouchPercent}%` : '—'
+                kpis.zeroTouchPercent !== null ? `${kpis.zeroTouchPercent}%` : '—',
+                ''
               ]
             ] as const
-          ).map(([key, label, value]) => (
+          ).map(([key, label, value, valueClass]) => (
             <div
               key={key}
-              className="flex flex-col gap-0.5 rounded-md bg-muted/30 px-2.5 py-1.5 shadow-[inset_0_0_0_1px_var(--border)]"
+              className="ae-inner flex flex-col gap-0.5 rounded-md px-2.5 py-1.5"
             >
               <span className="text-[10.5px] text-muted-foreground">{label}</span>
-              <span className="text-sm font-semibold tabular-nums text-foreground">{value}</span>
+              <span
+                className={cn(
+                  'text-sm font-semibold tabular-nums text-foreground',
+                  valueClass
+                )}
+              >
+                {value}
+              </span>
             </div>
           ))}
         </div>
@@ -265,7 +285,7 @@ export function CenterOverview({
             )}
           </p>
         ) : (
-          <div className="scrollbar-sleek flex max-h-56 flex-col gap-2 overflow-y-auto rounded-md bg-muted/20 p-2.5">
+          <div className="scrollbar-sleek ae-inner flex max-h-56 flex-col gap-2 overflow-y-auto rounded-md p-2.5">
             {reports.map((report, index) => (
               <div key={report.repo || index} className="flex flex-col gap-1">
                 {reports.length > 1 ? (

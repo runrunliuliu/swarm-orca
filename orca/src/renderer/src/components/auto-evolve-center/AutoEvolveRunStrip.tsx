@@ -70,7 +70,7 @@ export function AutoEvolveRunStrip({
     <div
       data-testid="auto-evolve-run-strip"
       className={cn(
-        'flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border/50 bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground',
+        'ae-strip flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-3 py-1.5 text-xs text-muted-foreground',
         compact && 'px-2 py-1'
       )}
     >
@@ -78,12 +78,22 @@ export function AutoEvolveRunStrip({
         <span
           className={cn(
             'size-2 rounded-full',
-            state.kind === 'running' ? 'bg-status-success' : 'bg-muted-foreground/50'
+            state.kind === 'running'
+              ? 'bg-status-success'
+              : state.kind === 'paused' || state.kind === 'exhausted'
+                ? 'bg-status-warning'
+                : 'bg-muted-foreground/50'
           )}
           aria-hidden
         />
         {translate('auto.components.auto-evolve-center.runStrip.title', 'Auto Evolve')}
-        <span className="text-muted-foreground">{runStateText(state.kind, stopReason)}</span>
+        {state.kind === 'none' ? (
+          <span className="text-muted-foreground">{runStateText(state.kind, stopReason)}</span>
+        ) : (
+          <span className="ae-pill ae-pill--neutral ae-pill--wrap">
+            {runStateText(state.kind, stopReason)}
+          </span>
+        )}
       </span>
       <span>
         {translate(

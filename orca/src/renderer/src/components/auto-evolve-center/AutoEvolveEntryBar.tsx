@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import { AutoEvolveRunStrip } from './AutoEvolveRunStrip'
 import { partitionCenterItems } from './auto-evolve-center-model'
+import './auto-evolve-center.css'
 
 const TABS: readonly AutoEvolveCenterTab[] = ['tasks', 'evolve']
 
@@ -45,33 +46,38 @@ export function AutoEvolveEntryBar({
   }
   const streams = partitionCenterItems(snapshot)
   const pending = streams.decisionGroups.length + streams.reviews.length
+  // Badge follows the same target rule as the overview strip: reviews keep the
+  // blue, a decisions-only backlog reads amber.
+  const pendingTone = streams.reviews.length > 0 ? 'ae-pill--info' : 'ae-pill--warning'
   const counts: Record<AutoEvolveCenterTab, number | null> = {
     tasks: null,
     evolve: pending
   }
   return (
-    <div className="flex flex-col gap-1.5" data-testid="auto-evolve-entry-bar">
+    <div className="ae-scope flex flex-col gap-1.5" data-testid="auto-evolve-entry-bar">
       <div className="flex flex-wrap items-center gap-1">
         {TABS.map((id) => {
           const count = counts[id]
+          const selected = tab === id
           return (
             <button
               key={id}
               type="button"
-              aria-pressed={tab === id}
+              aria-pressed={selected}
               onClick={() => onTabChange(id)}
               className={cn(
-                'inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors',
-                tab === id
-                  ? 'bg-muted text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground'
+                '-mb-px inline-flex h-7 items-center gap-1.5 border-b-2 px-2.5 text-xs transition-colors',
+                selected
+                  ? 'border-foreground font-medium text-foreground'
+                  : 'border-transparent text-muted-foreground hover:text-foreground'
               )}
             >
+              {id === 'evolve' && selected ? (
+                <span className="size-1.5 rounded-full bg-status-success" aria-hidden />
+              ) : null}
               {tabLabel(id)}
               {count !== null && count > 0 ? (
-                <span className="rounded-full bg-muted px-1.5 text-[10px] tabular-nums text-muted-foreground">
-                  {count}
-                </span>
+                <span className={cn('ae-pill ae-pill--xs', pendingTone)}>{count}</span>
               ) : null}
             </button>
           )

@@ -1,4 +1,3 @@
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-center-types'
@@ -14,6 +13,16 @@ import {
 import { stopCodeLabel, stopScopeLabel } from './auto-evolve-center-labels'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import { scopeLabel } from './DecisionGroupCard'
+
+function runStatePillClass(kind: ReturnType<typeof centerRunState>['kind']): string {
+  if (kind === 'running') {
+    return 'ae-pill--success'
+  }
+  if (kind === 'paused' || kind === 'exhausted') {
+    return 'ae-pill--warning'
+  }
+  return 'ae-pill--neutral'
+}
 
 function RunMetric({
   label,
@@ -48,7 +57,7 @@ export function CenterRail({
 
   return (
     <aside className="flex min-w-0 flex-col gap-3" data-testid="auto-evolve-rail">
-      <section className="flex flex-col gap-2 rounded-lg bg-card px-4 py-3 shadow-[inset_0_0_0_1px_var(--border)]">
+      <section className="ae-card flex flex-col gap-2 px-4 py-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold text-foreground">
             {translate(
@@ -56,7 +65,7 @@ export function CenterRail({
               'Authorization & guardrails'
             )}
           </h3>
-          <Badge variant={runState.kind === 'running' ? 'secondary' : 'outline'}>
+          <span className={`ae-pill ${runStatePillClass(runState.kind)}`}>
             {runState.kind === 'running'
               ? translate('auto.components.auto-evolve-center.runStrip.running', 'running')
               : runState.kind === 'exhausted'
@@ -66,7 +75,7 @@ export function CenterRail({
                   : runState.kind === 'none'
                     ? translate('auto.components.auto-evolve-center.rail.noRuns', 'No active authorization reported.')
                     : translate('auto.components.auto-evolve-center.runStrip.paused', 'paused')}
-          </Badge>
+          </span>
         </div>
         {snapshot.runs.length === 0 ? (
           <p className="text-[11px] text-muted-foreground">
@@ -121,7 +130,7 @@ export function CenterRail({
         {uniqueStops(snapshot.stops).map((stop, index) => (
           <div
             key={`${stop.scope}-${stop.target}-${stop.code}-${index}`}
-            className="flex flex-col gap-0.5 rounded-md bg-muted/30 px-2.5 py-1.5 shadow-[inset_0_0_0_1px_var(--border)]"
+            className="ae-inner flex flex-col gap-0.5 rounded-md px-2.5 py-1.5"
           >
             <span className="flex flex-wrap items-center gap-x-1.5 text-xs text-foreground/90">
               <span className="font-medium">{stopScopeLabel(stop)}</span>
@@ -135,7 +144,7 @@ export function CenterRail({
         ))}
       </section>
 
-      <section className="flex flex-col gap-2 rounded-lg bg-card px-4 py-3 shadow-[inset_0_0_0_1px_var(--border)]">
+      <section className="ae-card flex flex-col gap-2 px-4 py-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold text-foreground">
             {translate('auto.components.auto-evolve-center.rail.policies', 'Explicit policies')}
@@ -159,7 +168,7 @@ export function CenterRail({
               return (
                 <li
                   key={policy.id}
-                  className="flex flex-col gap-1 rounded-md bg-muted/30 px-2.5 py-2 shadow-[inset_0_0_0_1px_var(--border)]"
+                  className="ae-inner flex flex-col gap-1 rounded-md px-2.5 py-2"
                 >
                   <span className="text-[11.5px] font-medium leading-snug text-foreground/90">
                     {policy.question} · {policy.choice}

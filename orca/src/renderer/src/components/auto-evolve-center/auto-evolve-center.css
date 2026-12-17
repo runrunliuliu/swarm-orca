@@ -1,0 +1,117 @@
+/*
+ * Auto Evolve center paint (design-04 mockup): the mockup's neutral surface is
+ * a foreground-tinted overlay so one set of values reads in both themes, and
+ * its info blue has no semantic token in main.css — it lives here, scoped to
+ * .ae-scope, rather than adding a global color. Components keep Tailwind for
+ * layout/spacing; anything painted with these vars uses the classes below.
+ */
+.ae-scope {
+  --ae-surface: color-mix(in srgb, var(--foreground) 2.6%, transparent);
+  --ae-surface-inner: color-mix(in srgb, var(--foreground) 2.2%, transparent);
+  --ae-ring: color-mix(in srgb, var(--foreground) 8.5%, transparent);
+  --ae-line: color-mix(in srgb, var(--foreground) 6.5%, transparent);
+  --ae-info: #2563eb;
+  /* --status-warning is too light for small text on its own tint in light
+     theme; deepen only the text, keep the shared hue for bg/border. */
+  --ae-warning-text: color-mix(in srgb, var(--status-warning) 65%, var(--foreground));
+}
+.dark .ae-scope {
+  --ae-info: #60a5fa;
+  --ae-warning-text: var(--status-warning);
+}
+
+.ae-card {
+  border-radius: var(--radius);
+  background: var(--ae-surface);
+  box-shadow: inset 0 0 0 1px var(--ae-ring);
+}
+
+.ae-inner {
+  background: var(--ae-surface-inner);
+  box-shadow: inset 0 0 0 1px var(--ae-line);
+}
+
+.ae-hairline-b {
+  border-bottom: 1px solid var(--ae-line);
+}
+
+.ae-rows > * + * {
+  border-top: 1px solid var(--ae-line);
+}
+
+.ae-strip {
+  background: var(--ae-surface);
+  box-shadow: inset 0 0 0 1px var(--ae-line);
+}
+
+.ae-pending {
+  border-radius: var(--radius);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ae-info) 8%, transparent),
+    color-mix(in srgb, var(--foreground) 2%, transparent)
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ae-info) 24%, transparent);
+}
+.ae-pending--decision {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--status-warning) 8%, transparent),
+    color-mix(in srgb, var(--foreground) 2%, transparent)
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--status-warning) 24%, transparent);
+}
+
+.ae-row--pending {
+  background: color-mix(in srgb, var(--ae-info) 4%, transparent);
+}
+.ae-row--decision {
+  background: color-mix(in srgb, var(--status-warning) 4%, transparent);
+}
+
+.ae-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+}
+.ae-pill--xs {
+  height: 16px;
+  padding: 0 5px;
+  font-size: 10px;
+}
+.ae-pill--wrap {
+  white-space: normal;
+}
+.ae-pill--success {
+  color: var(--status-success);
+  background: var(--status-success-background);
+  border-color: var(--status-success-border);
+}
+.ae-pill--info {
+  color: var(--ae-info);
+  background: color-mix(in srgb, var(--ae-info) 10%, transparent);
+  border-color: color-mix(in srgb, var(--ae-info) 30%, transparent);
+}
+.ae-pill--warning {
+  color: var(--ae-warning-text);
+  background: var(--status-warning-background);
+  border-color: var(--status-warning-border);
+}
+.ae-pill--danger {
+  color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+  border-color: color-mix(in srgb, var(--destructive) 25%, transparent);
+}
+.ae-pill--neutral {
+  color: var(--muted-foreground);
+  background: var(--ae-surface-inner);
+  border-color: var(--ae-line);
+}

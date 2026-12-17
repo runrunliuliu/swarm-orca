@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   AutoEvolveCenterSnapshot,
+  AutoEvolveDecision,
   AutoEvolveItem
 } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
@@ -48,6 +49,24 @@ function makeItem(overrides: Partial<AutoEvolveItem> = {}): AutoEvolveItem {
     baselineOk: true,
     authorizationOk: true,
     budgetOk: true,
+    ...overrides
+  }
+}
+
+function makeDecision(overrides: Partial<AutoEvolveDecision> = {}): AutoEvolveDecision {
+  return {
+    key: 'key-1',
+    question: 'Pick a lane?',
+    options: ['fast', 'safe'],
+    validUntil: NOW + 60_000,
+    type: 'technical',
+    impact: 'slower',
+    recommended: 'safe',
+    comparison: {},
+    consequence: '',
+    evidence: '',
+    rollback: '',
+    reversibility: '',
     ...overrides
   }
 }
@@ -97,23 +116,44 @@ describe('CenterOverview', () => {
     expect(screen.queryByText('id:repo-uuid')).not.toBeInTheDocument()
   })
 
-  it('highlights pending work and deep-links into the right stream', () => {
-    const snapshot = makeSnapshot({ items: [makeItem()] })
-    const onOpenStream = vi.fn()
-    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={onOpenStream} />)
+  const review = makeItem()
+  const decision = makeItem({
+    id: 'decision-1',
+    issue: 300,
+    state: 'NeedsDecision',
+    kind: 'decision',
+    decision: makeDecision()
+  })
 
+  it.each([
+    { items: [review], target: 'reviews', tone: 'info' },
+    { items: [decision], target: 'decisions', tone: 'warning' },
+    { items: [decision, review], target: 'reviews', tone: 'info' }
+  ])('matches the pending strip to $target for $items.length item(s)', ({ items, target, tone }) => {
+    const snapshot = makeSnapshot({ items })
+    const onOpenStream = vi.fn()
+    const { container } = render(
+      <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={onOpenStream} />
+    )
+    const strip = container.querySelector('.ae-pending')
+    expect(strip?.querySelector('.ae-pill')).toHaveClass(`ae-pill--${tone}`)
+    expect(strip?.classList.contains('ae-pending--decision')).toBe(target === 'decisions')
+    for (const item of items) {
+      const row = screen.getAllByText(`#${item.issue}`).find((el) => el.closest('li'))?.closest('li')
+      expect(row).toHaveClass(item.kind === 'review' ? 'ae-row--pending' : 'ae-row--decision')
+    }
     fireEvent.click(screen.getByRole('button', { name: 'Open pending' }))
-    expect(onOpenStream).toHaveBeenCalledWith('reviews')
+    expect(onOpenStream).toHaveBeenCalledWith(target)
   })
 
   it('collapses to a quiet note and still lists history when nothing is pending', () => {
     const snapshot = makeSnapshot({
-      items: [makeItem({ kind: 'notification', state: 'Accepted' })]
+      items: [makeItem({ kind: 'notification', state: 'NeedsDecision', reason: 'decision_expired' })]
     })
     render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={vi.fn()} />)
     expect(
       screen.getByText(/No pending decisions or reviews/)
     ).toBeInTheDocument()
-    expect(screen.getByText('Overview readability')).toBeInTheDocument()
+    expect(screen.getByRole('listitem')).not.toHaveClass('ae-row--decision')
   })
 })

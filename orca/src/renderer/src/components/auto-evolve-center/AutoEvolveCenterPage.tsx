@@ -9,6 +9,7 @@ import { CenterRail } from './CenterRail'
 import { CenterOverview } from './CenterOverview'
 import { AutoEvolveRunStrip } from './AutoEvolveRunStrip'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
+import './auto-evolve-center.css'
 
 const STREAMS: readonly AutoEvolveCenterStream[] = ['decisions', 'reviews', 'notifications']
 const VIEWS: readonly AutoEvolveCenterView[] = ['overview', ...STREAMS]
@@ -86,7 +87,7 @@ function CenterBody({
   }
   return (
     <div
-      className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden"
+      className="ae-scope flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden"
       data-testid="auto-evolve-center"
     >
       <AutoEvolveRunStrip
@@ -94,7 +95,7 @@ function CenterBody({
         onOpenDecisions={() => onViewChange(streams.reviews.length > 0 ? 'reviews' : 'decisions')}
       />
       <nav
-        className="flex items-center gap-1 border-b border-border/60"
+        className="ae-hairline-b flex items-center gap-1"
         aria-label={translate('auto.components.auto-evolve-center.runStrip.title', 'Auto Evolve')}
       >
         {VIEWS.map((id) => {
@@ -109,13 +110,22 @@ function CenterBody({
               className={cn(
                 '-mb-px inline-flex h-8 items-center gap-1.5 border-b-2 px-2.5 text-xs transition-colors',
                 selected
-                  ? 'border-foreground font-medium text-foreground'
+                  ? 'border-status-success font-medium text-foreground'
                   : 'border-transparent text-muted-foreground hover:text-foreground'
               )}
             >
               {viewLabel(id)}
               {count !== null && count > 0 ? (
-                <span className="rounded-full bg-muted px-1.5 text-[10px] tabular-nums text-muted-foreground">
+                <span
+                  className={cn(
+                    'ae-pill ae-pill--xs',
+                    id === 'reviews'
+                      ? 'ae-pill--info'
+                      : id === 'decisions'
+                        ? 'ae-pill--warning'
+                        : 'ae-pill--neutral'
+                  )}
+                >
                   {count}
                 </span>
               ) : null}
