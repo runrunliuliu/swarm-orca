@@ -40,6 +40,21 @@ export type AutoEvolveItem = {
   reason: string
   head: string
   verificationCommand?: string
+  /** Human-readable project label (`owner/repo`); falls back to a short repo id. */
+  project?: string
+  issueUrl?: string
+  poolId?: string
+  agent?: string
+  modelId?: string
+  /** Epoch ms. */
+  startedAt?: number | null
+  /** Latest observed activity, epoch ms — the overview's sort key. */
+  activityAt?: number | null
+  durationMs?: number | null
+  merged?: boolean | null
+  mergeCommit?: string
+  /** Recorded human-intervention count; null means unknown. */
+  interventions?: number | null
   /** Pre-resume recheck flags; a decision is only answerable while all hold. */
   baselineOk: boolean
   authorizationOk: boolean
@@ -49,11 +64,25 @@ export type AutoEvolveItem = {
 
 export type AutoEvolveRun = {
   repo: string
+  /** Human-readable project label (`owner/repo`); falls back to a short repo id. */
+  project?: string
   startsUsed: number
   maxStarts: number
   /** Epoch ms. */
   deadlineAt: number
   paused: boolean
+}
+
+export type AutoEvolveStop = {
+  repo: string
+  project?: string
+  code: string
+  /** 'global' | 'pool' | 'repo' | 'path' | 'user' — pool stops carry the poolId in `target`. */
+  scope?: string
+  target?: string
+  reason?: string
+  /** Epoch ms the stop was triggered. */
+  triggeredAt?: number | null
 }
 
 export type AutoEvolvePolicyScope = 'project' | 'all' | 'deny'
@@ -75,11 +104,18 @@ export type AutoEvolvePolicy = {
   revoked: boolean
 }
 
+export type AutoEvolveCenterReport = {
+  /** Epoch ms the report was generated. */
+  generatedAt: number
+  reports: { repo: string; project: string; markdown: string }[]
+}
+
 export type AutoEvolveCenterSnapshot = {
   runs: AutoEvolveRun[]
-  stops?: { repo: string; code: string }[]
+  stops?: AutoEvolveStop[]
   items: AutoEvolveItem[]
   policies: AutoEvolvePolicy[]
+  report?: AutoEvolveCenterReport
 }
 
 export type AutoEvolveCenterRequest =

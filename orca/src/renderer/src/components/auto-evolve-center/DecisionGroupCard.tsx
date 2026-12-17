@@ -3,7 +3,11 @@ import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import type { AutoEvolveDecisionScope } from '../../../../shared/auto-evolve-center-types'
 import type { DecisionGroup } from './auto-evolve-center-model'
-import { decisionGroupActionable, formatCenterRemaining } from './auto-evolve-center-model'
+import {
+  decisionGroupActionable,
+  formatCenterRemaining,
+  itemProject
+} from './auto-evolve-center-model'
 
 export function decisionTypeLabel(type: string): string {
   switch (type) {
@@ -158,7 +162,7 @@ export function DecisionGroupCard({
             className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-foreground/80"
             title={item.title}
           >
-            {item.repo}
+            {itemProject(item)}
             {item.issue ? `#${item.issue}` : ''}
           </span>
         ))}

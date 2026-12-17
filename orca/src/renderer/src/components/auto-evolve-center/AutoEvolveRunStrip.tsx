@@ -3,12 +3,44 @@ import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
-import { formatCenterRemaining, partitionCenterItems, runSummary } from './auto-evolve-center-model'
+import {
+  centerRunState,
+  formatCenterRemaining,
+  partitionCenterItems,
+  runSummary
+} from './auto-evolve-center-model'
+import { stopCodeLabel, stopScopeLabel } from './auto-evolve-center-labels'
+
+function runStateText(
+  kind: ReturnType<typeof centerRunState>['kind'],
+  stopReason: string | null
+): string {
+  switch (kind) {
+    case 'none':
+      return translate(
+        'auto.components.auto-evolve-center.rail.noRuns',
+        'No active authorization reported.'
+      )
+    case 'expired':
+      return translate('auto.components.auto-evolve-center.runStrip.expired', 'authorization expired')
+    case 'paused':
+      return stopReason
+        ? translate('auto.components.auto-evolve-center.runStrip.pausedBecause', 'paused · {{reason}}', {
+            reason: stopReason
+          })
+        : translate('auto.components.auto-evolve-center.runStrip.paused', 'paused')
+    case 'exhausted':
+      return translate('auto.components.auto-evolve-center.runStrip.exhausted', 'round limit reached')
+    case 'running':
+      return translate('auto.components.auto-evolve-center.runStrip.running', 'running')
+  }
+}
 
 /**
- * Compact Auto Evolve status strip (design §8.1 fig.1/2): authorization
- * progress, remaining authorization time, pause state and one-click pause.
- * Renders nothing until a snapshot arrives; unconfigured hosts hide it entirely.
+ * Compact Auto Evolve status strip (design §8.1 fig.1/2/4): the headline run
+ * state with its primary reason, authorization progress, remaining time,
+ * pending count and one-click pause. Renders nothing until a snapshot arrives;
+ * unconfigured hosts hide it entirely.
  */
 export function AutoEvolveRunStrip({
   model,
@@ -24,7 +56,11 @@ export function AutoEvolveRunStrip({
     return null
   }
   const summary = runSummary(snapshot.runs, now)
-  const paused = summary.liveCount === 0
+  const state = centerRunState(snapshot.runs, snapshot.stops, now)
+  const pauseable = state.kind === 'running'
+  const stopReason = state.stop
+    ? `${stopScopeLabel(state.stop)} · ${stopCodeLabel(state.stop.code)}`
+    : null
   const pendingPause = pending.has('pause')
   const streams = partitionCenterItems(snapshot)
   const decisionCount = streams.decisionGroups.length
@@ -42,21 +78,12 @@ export function AutoEvolveRunStrip({
         <span
           className={cn(
             'size-2 rounded-full',
-            paused ? 'bg-muted-foreground/50' : 'bg-status-success'
+            state.kind === 'running' ? 'bg-status-success' : 'bg-muted-foreground/50'
           )}
           aria-hidden
         />
         {translate('auto.components.auto-evolve-center.runStrip.title', 'Auto Evolve')}
-        <span className="text-muted-foreground">
-          {snapshot.runs.length === 0
-            ? translate(
-                'auto.components.auto-evolve-center.rail.noRuns',
-                'No active authorization reported.'
-              )
-            : paused
-              ? translate('auto.components.auto-evolve-center.runStrip.paused', 'paused')
-              : translate('auto.components.auto-evolve-center.runStrip.running', 'running')}
-        </span>
+        <span className="text-muted-foreground">{runStateText(state.kind, stopReason)}</span>
       </span>
       <span>
         {translate(
@@ -87,16 +114,16 @@ export function AutoEvolveRunStrip({
         </span>
       ) : null}
       <span className="ml-auto flex items-center gap-1.5">
-        {onOpenDecisions && decisionCount > 0 ? (
+        {onOpenDecisions && decisionCount + reviewCount > 0 ? (
           <Button size="xs" variant="secondary" onClick={onOpenDecisions}>
             {translate(
               'auto.components.auto-evolve-center.runStrip.openDecisions',
               'Review {{count}} pending',
-              { count: decisionCount }
+              { count: decisionCount + reviewCount }
             )}
           </Button>
         ) : null}
-        {!paused ? (
+        {pauseable ? (
           <Button size="xs" variant="ghost" disabled={pendingPause} onClick={() => void pause()}>
             <PauseCircle className="size-3.5" />
             {translate('auto.components.auto-evolve-center.runStrip.pause', 'Pause new tasks')}

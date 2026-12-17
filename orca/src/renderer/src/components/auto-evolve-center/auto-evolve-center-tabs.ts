@@ -1,11 +1,6 @@
-export type AutoEvolveCenterTab = 'tasks' | 'decisions' | 'reviews' | 'evolve'
+export type AutoEvolveCenterTab = 'tasks' | 'evolve'
 
 export type AutoEvolveCenterStream = 'decisions' | 'reviews' | 'notifications'
 
-/** Which center stream a top-bar tab should open on. */
-export function streamForTab(tab: AutoEvolveCenterTab): AutoEvolveCenterStream {
-  if (tab === 'reviews') {
-    return 'reviews'
-  }
-  return 'decisions'
-}
+/** The single Auto Evolve entry's internal view: overview first, streams on demand. */
+export type AutoEvolveCenterView = 'overview' | AutoEvolveCenterStream

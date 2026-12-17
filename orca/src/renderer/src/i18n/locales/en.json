@@ -4610,7 +4610,11 @@
           "unknownModel": "Unknown",
           "neverScanned": "Not scanned yet",
           "updatedAt": "Updated {{time}}",
-          "costNotRecorded": "—"
+          "costNotRecorded": "—",
+          "providerNotRecorded": "provider not recorded",
+          "poolFromConfig": "pool {{value0}} (current config)",
+          "multipleCandidates": "multiple candidates match",
+          "noRoutingMatch": "no routing match"
         },
         "CodebuddyUsagePane": {
           "recentSessionsDescription": "Most recent local CodeBuddy sessions in this scope.",
@@ -18181,7 +18185,10 @@
           "remaining": "remaining",
           "needsHuman": "needs you",
           "openDecisions": "Review {{count}} pending",
-          "pause": "Pause new tasks"
+          "pause": "Pause new tasks",
+          "expired": "authorization expired",
+          "pausedBecause": "paused · {{reason}}",
+          "exhausted": "round limit reached"
         },
         "rail": {
           "guardrails": "Authorization & guardrails",
@@ -18265,7 +18272,58 @@
           "reject": "Send back",
           "notReady": "Recheck pending — verdicts stay available once facts are fresh."
         },
-        "centerUnavailable": "Auto Evolve center is not configured on this host."
+        "centerUnavailable": "Auto Evolve center is not configured on this host.",
+        "view": {
+          "overview": "Overview"
+        },
+        "overview": {
+          "merged": "Merged",
+          "action": {
+            "review": "Review",
+            "decide": "Decide"
+          },
+          "pendingBadge": "{{count}} need you",
+          "openPending": "Open pending",
+          "quiet": "No pending decisions or reviews — routine progress stays in Notifications.",
+          "recentRuns": "Recent runs & deliveries",
+          "recentRunsSub": "Newest activity first",
+          "noRuns": "No Auto Evolve tasks recorded yet.",
+          "report": "Morning report",
+          "generatedAgo": "generated {{age}}",
+          "kpiDelivered": "Delivered",
+          "kpiPendingReview": "Awaiting review",
+          "kpiAvgDuration": "Avg duration",
+          "kpiZeroTouch": "Zero-touch",
+          "noReport": "No morning report available for the configured state directories."
+        },
+        "claim": "Claim",
+        "slot": "Slot",
+        "reservation": "Reservation",
+        "stop": {
+          "pool": "Pool {{target}}",
+          "poolAny": "Pool",
+          "project": "Project",
+          "path": "Path {{target}}",
+          "pathAny": "Path",
+          "user": "User",
+          "global": "All projects",
+          "any": "Stop"
+        },
+        "state": {
+          "queued": "Queued",
+          "running": "Running",
+          "validating": "Validating",
+          "readyForReview": "Awaiting review",
+          "needsDecision": "Needs decision",
+          "accepted": "Accepted",
+          "rejected": "Rejected",
+          "failed": "Failed",
+          "blocked": "Blocked",
+          "unconfirmed": "Unconfirmed",
+          "reconciling": "Reconciling",
+          "manualTakeover": "Taken over",
+          "cancelled": "Cancelled"
+        }
       }
     },
     "i18n": {

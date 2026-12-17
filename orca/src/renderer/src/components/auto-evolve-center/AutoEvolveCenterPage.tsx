@@ -1,19 +1,22 @@
-import { useState } from 'react'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-center-types'
-import type { AutoEvolveCenterStream } from './auto-evolve-center-tabs'
+import type { AutoEvolveCenterStream, AutoEvolveCenterView } from './auto-evolve-center-tabs'
 import { partitionCenterItems } from './auto-evolve-center-model'
 import { DecisionStream } from './DecisionStream'
 import { NotificationStream, ReviewStream } from './ItemStreams'
 import { CenterRail } from './CenterRail'
+import { CenterOverview } from './CenterOverview'
 import { AutoEvolveRunStrip } from './AutoEvolveRunStrip'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 const STREAMS: readonly AutoEvolveCenterStream[] = ['decisions', 'reviews', 'notifications']
+const VIEWS: readonly AutoEvolveCenterView[] = ['overview', ...STREAMS]
 
-function streamLabel(stream: AutoEvolveCenterStream): string {
-  switch (stream) {
+function viewLabel(view: AutoEvolveCenterView): string {
+  switch (view) {
+    case 'overview':
+      return translate('auto.components.auto-evolve-center.view.overview', 'Overview')
     case 'decisions':
       return translate('auto.components.auto-evolve-center.stream.decisions', 'Decisions')
     case 'reviews':
@@ -24,19 +27,21 @@ function streamLabel(stream: AutoEvolveCenterStream): string {
 }
 
 /**
- * Auto Evolve decision center (design §8.1 fig.2/3): Decisions / Reviews /
- * Notifications streams over the live snapshot, with the guardrail + policy
- * rail. `initialStream` lets the Tasks-page tabs deep-link into a stream.
+ * Auto Evolve center (design §8.1 fig.2/3/4): an Overview landing view plus
+ * Decisions / Reviews / Notifications streams over the live snapshot, with the
+ * guardrail + policy rail. `view`/`onViewChange` are controlled so the
+ * tasks-page entry bar can deep-link straight into a stream.
  */
 export function AutoEvolveCenterPage({
   model,
-  initialStream = 'decisions'
+  view,
+  onViewChange
 }: {
   model: AutoEvolveCenterModel
-  initialStream?: AutoEvolveCenterStream
+  view: AutoEvolveCenterView
+  onViewChange: (view: AutoEvolveCenterView) => void
 }): React.JSX.Element {
   const { status, snapshot, error } = model
-  const [stream, setStream] = useState<AutoEvolveCenterStream>(initialStream)
 
   if (status === 'unconfigured') {
     return (
@@ -57,19 +62,21 @@ export function AutoEvolveCenterPage({
       </div>
     )
   }
-  return <CenterBody model={model} snapshot={snapshot} stream={stream} setStream={setStream} />
+  return (
+    <CenterBody model={model} snapshot={snapshot} view={view} onViewChange={onViewChange} />
+  )
 }
 
 function CenterBody({
   model,
   snapshot,
-  stream,
-  setStream
+  view,
+  onViewChange
 }: {
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
-  stream: AutoEvolveCenterStream
-  setStream: (stream: AutoEvolveCenterStream) => void
+  view: AutoEvolveCenterView
+  onViewChange: (view: AutoEvolveCenterView) => void
 }): React.JSX.Element {
   const streams = partitionCenterItems(snapshot)
   const counts: Record<AutoEvolveCenterStream, number> = {
@@ -82,20 +89,23 @@ function CenterBody({
       className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden"
       data-testid="auto-evolve-center"
     >
-      <AutoEvolveRunStrip model={model} />
+      <AutoEvolveRunStrip
+        model={model}
+        onOpenDecisions={() => onViewChange(streams.reviews.length > 0 ? 'reviews' : 'decisions')}
+      />
       <nav
         className="flex items-center gap-1 border-b border-border/60"
         aria-label={translate('auto.components.auto-evolve-center.runStrip.title', 'Auto Evolve')}
       >
-        {STREAMS.map((id) => {
-          const count = counts[id]
-          const selected = stream === id
+        {VIEWS.map((id) => {
+          const count = id === 'overview' ? null : counts[id]
+          const selected = view === id
           return (
             <button
               key={id}
               type="button"
               aria-pressed={selected}
-              onClick={() => setStream(id)}
+              onClick={() => onViewChange(id)}
               className={cn(
                 '-mb-px inline-flex h-8 items-center gap-1.5 border-b-2 px-2.5 text-xs transition-colors',
                 selected
@@ -103,24 +113,23 @@ function CenterBody({
                   : 'border-transparent text-muted-foreground hover:text-foreground'
               )}
             >
-              {streamLabel(id)}
-              <span
-                className={cn(
-                  'rounded-full px-1.5 text-[10px] tabular-nums',
-                  count > 0 ? 'bg-muted text-foreground' : 'text-muted-foreground/60'
-                )}
-              >
-                {count}
-              </span>
+              {viewLabel(id)}
+              {count !== null && count > 0 ? (
+                <span className="rounded-full bg-muted px-1.5 text-[10px] tabular-nums text-muted-foreground">
+                  {count}
+                </span>
+              ) : null}
             </button>
           )
         })}
       </nav>
       <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto lg:grid lg:grid-cols-[minmax(0,1fr)_280px] lg:overflow-hidden">
         <div className="scrollbar-sleek shrink-0 pr-1 lg:min-h-0 lg:overflow-y-auto">
-          {stream === 'decisions' ? (
+          {view === 'overview' ? (
+            <CenterOverview model={model} snapshot={snapshot} onOpenStream={onViewChange} />
+          ) : view === 'decisions' ? (
             <DecisionStream model={model} snapshot={snapshot} />
-          ) : stream === 'reviews' ? (
+          ) : view === 'reviews' ? (
             <ReviewStream model={model} items={streams.reviews} />
           ) : (
             <NotificationStream items={streams.notifications} />

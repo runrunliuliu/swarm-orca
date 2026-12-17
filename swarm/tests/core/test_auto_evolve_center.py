@@ -3,6 +3,7 @@
 from unittest.mock import patch
 
 import auto_evolve_center as center
+import auto_evolve_evidence as evidence
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_ops as ops
 from auto_evolve_plan_fixture import NOW
@@ -114,6 +115,37 @@ class CenterTests(OpsCase):
     def test_missing_risk_is_not_low(self):
         self.review_ready()
         self.assertEqual(self.call()['items'][0]['kind'], 'notification')
+
+    def test_snapshot_carries_display_fields_and_per_pool_stops(self):
+        ref = self.review_ready(risk='low')
+        ops.record_review(self.root, 'attempt-1', verdict='accepted',
+                          reviewer='operator', reviewed_head='c' * 40, at=self.at)
+        evidence.record_merge(self.root, ref, {'merged': True, 'commit': 'd' * 40},
+                              at=self.at)
+        self.store.pause(scope='pool', target='pool', code='admission_unverified',
+                         reason='admission check failed', at=self.at)
+        self.store.pause(scope='pool', target='other-pool', code='pool_cooldown',
+                         reason='cooling down', at=self.at)
+        view = self.call()
+        item = view['items'][0]
+        self.assertEqual(item['project'], 'example/project')
+        self.assertEqual(item['poolId'], 'pool')
+        self.assertEqual(item['agent'], 'pi')
+        self.assertEqual(item['modelId'], 'model')
+        self.assertTrue(item['issueUrl'].endswith('/issues/123'))
+        self.assertIsNotNone(item['activityAt'])
+        self.assertIsNotNone(item['durationMs'])
+        self.assertIs(item['merged'], True)
+        self.assertEqual(item['mergeCommit'], 'd' * 40)
+        self.assertEqual(view['runs'][0]['project'], 'example/project')
+        stops = {(stop['scope'], stop['target'], stop['code']) for stop in view['stops']}
+        self.assertIn(('pool', 'pool', 'admission_unverified'), stops)
+        self.assertIn(('pool', 'other-pool', 'pool_cooldown'), stops)
+        pool_stop = next(stop for stop in view['stops'] if stop['target'] == 'pool')
+        self.assertEqual(pool_stop['reason'], 'admission check failed')
+        self.assertIsNotNone(pool_stop['triggeredAt'])
+        self.assertIn('晨报', view['report']['reports'][0]['markdown'])
+        self.assertEqual(view['report']['reports'][0]['project'], 'example/project')
 
     def test_changed_evidence_cannot_be_reviewed_from_an_old_card(self):
         ref = self.review_ready(risk='low')

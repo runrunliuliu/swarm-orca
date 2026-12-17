@@ -4,22 +4,28 @@ import type {
   AutoEvolveDecision,
   AutoEvolveItem,
   AutoEvolvePolicy,
-  AutoEvolveRun
+  AutoEvolveRun,
+  AutoEvolveStop
 } from '../../../../shared/auto-evolve-center-types'
 import {
   activePolicies,
+  centerRunState,
   decisionGroupActionable,
   deniedChoices,
   eligibleRuns,
+  formatCenterAge,
+  formatCenterDuration,
   formatCenterRemaining,
   groupDecisionItems,
   itemReady,
   partitionCenterItems,
   policyPreview,
+  recentCenterItems,
+  reportKpis,
   runSummary,
-  scopeAvailability
+  scopeAvailability,
+  uniqueStops
 } from './auto-evolve-center-model'
-import { streamForTab } from './auto-evolve-center-tabs'
 
 const NOW = 1_000_000
 
@@ -311,11 +317,115 @@ describe('runSummary / formatting', () => {
   })
 })
 
-describe('streamForTab', () => {
-  it('maps entry tabs onto center streams', () => {
-    expect(streamForTab('tasks')).toBe('decisions')
-    expect(streamForTab('decisions')).toBe('decisions')
-    expect(streamForTab('reviews')).toBe('reviews')
-    expect(streamForTab('evolve')).toBe('decisions')
+describe('recentCenterItems', () => {
+  it('sorts by latest activity and respects the limit', () => {
+    const items = [
+      makeItem({ id: 'old', activityAt: NOW - 10_000 }),
+      makeItem({ id: 'new', activityAt: NOW }),
+      makeItem({ id: 'mid', startedAt: NOW - 5_000 }),
+      makeItem({ id: 'none' })
+    ]
+    expect(recentCenterItems(items).map((item) => item.id)).toEqual([
+      'new',
+      'mid',
+      'old',
+      'none'
+    ])
+    expect(recentCenterItems(items, 2).map((item) => item.id)).toEqual(['new', 'mid'])
+  })
+})
+
+describe('centerRunState', () => {
+  const stop = (overrides: Partial<AutoEvolveStop> = {}): AutoEvolveStop => ({
+    repo: 'repo-a',
+    code: 'admission_unverified',
+    scope: 'pool',
+    target: 'pool-a',
+    reason: 'admission check failed',
+    ...overrides
+  })
+
+  it('reports none without runs and expired when every deadline passed', () => {
+    expect(centerRunState([], [], NOW).kind).toBe('none')
+    expect(centerRunState([makeRun({ deadlineAt: NOW - 1 })], [], NOW).kind).toBe('expired')
+  })
+
+  it('reports running while a live run still has start capacity', () => {
+    expect(centerRunState([makeRun({ startsUsed: 1, maxStarts: 2 })], [], NOW).kind).toBe(
+      'running'
+    )
+    // maxStarts 0 is uncapped.
+    expect(centerRunState([makeRun({ startsUsed: 9, maxStarts: 0 })], [], NOW).kind).toBe(
+      'running'
+    )
+  })
+
+  it('reports exhausted when every live run used its round', () => {
+    const state = centerRunState(
+      [makeRun({ startsUsed: 2, maxStarts: 2 }), makeRun({ repo: 'repo-b', startsUsed: 1, maxStarts: 1 })],
+      [],
+      NOW
+    )
+    expect(state.kind).toBe('exhausted')
+  })
+
+  it('reports paused with the first stop as the reason', () => {
+    const state = centerRunState(
+      [makeRun({ paused: true })],
+      [stop(), stop({ target: 'pool-b', code: 'pool_cooldown' })],
+      NOW
+    )
+    expect(state.kind).toBe('paused')
+    expect(state.stop?.target).toBe('pool-a')
+  })
+})
+
+describe('uniqueStops', () => {
+  it('collapses identical scope/target/code rows across state dirs', () => {
+    const stops: AutoEvolveStop[] = [
+      { repo: 'repo-a', code: 'admission_unverified', scope: 'pool', target: 'pool-a' },
+      { repo: 'repo-a', code: 'admission_unverified', scope: 'pool', target: 'pool-a' },
+      { repo: 'repo-a', code: 'pool_cooldown', scope: 'pool', target: 'pool-b' }
+    ]
+    expect(uniqueStops(stops)).toHaveLength(2)
+    expect(uniqueStops(undefined)).toEqual([])
+  })
+})
+
+describe('reportKpis', () => {
+  it('counts deliveries, pending reviews, average duration and zero-touch share', () => {
+    const kpis = reportKpis(
+      makeSnapshot({
+        items: [
+          makeItem({ id: 'a', kind: 'notification', state: 'Accepted', durationMs: 60_000, interventions: 0 }),
+          makeItem({ id: 'b', kind: 'review', state: 'ReadyForReview', durationMs: 120_000, interventions: 0 }),
+          makeItem({ id: 'c', kind: 'notification', state: 'Running', durationMs: 180_000, interventions: 2 }),
+          makeItem({ id: 'd', kind: 'notification', state: 'Failed', merged: true, interventions: null })
+        ]
+      })
+    )
+    expect(kpis.delivered).toBe(2)
+    expect(kpis.pendingReview).toBe(1)
+    expect(kpis.avgDurationMs).toBe(120_000)
+    // Three recorded counts (0, 0, 2); the null is unknown, not zero.
+    expect(kpis.zeroTouchPercent).toBe(67)
+  })
+
+  it('reports null averages when no durations or intervention counts exist', () => {
+    const kpis = reportKpis(makeSnapshot({ items: [makeItem()] }))
+    expect(kpis.avgDurationMs).toBeNull()
+    expect(kpis.zeroTouchPercent).toBeNull()
+  })
+})
+
+describe('formatCenterAge / formatCenterDuration', () => {
+  it('formats ages and durations compactly', () => {
+    expect(formatCenterAge(NOW - 30_000, NOW)).toBe('just now')
+    expect(formatCenterAge(NOW - 5 * 60_000, NOW)).toBe('5m ago')
+    expect(formatCenterAge(NOW - 3 * 3_600_000, NOW)).toBe('3h ago')
+    expect(formatCenterAge(NOW - 50 * 3_600_000, NOW)).toBe('2d ago')
+    expect(formatCenterDuration(45_000)).toBe('45s')
+    expect(formatCenterDuration(552_000)).toBe('9m 12s')
+    expect(formatCenterDuration(3_840_000)).toBe('1h 4m')
   })
 })

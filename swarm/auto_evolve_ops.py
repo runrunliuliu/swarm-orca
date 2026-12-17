@@ -837,6 +837,8 @@ def collect_status(state_dir):
             'repo': (srow or {}).get('repo', task.get('repo')),
             'title': task.get('title'),
             'issueUrl': task.get('issueUrl'),
+            'providerIdentity': ((srow or {}).get('request') or {}).get('providerIdentity')
+                               or task.get('providerIdentity'),
             'state': scheduler_state if srow is not None else ledger_state,
             'schedulerState': scheduler_state,
             'ledgerState': ledger_state,
@@ -1069,8 +1071,11 @@ def _entry_lines(entry, prs, at):
     return '- %s — %s' % (' · '.join(head), ' · '.join(parts))
 
 
-def morning_report(state_dir, *, snapshot=None, at=None):
+def morning_report(state_dir, *, snapshot=None, at=None, status=None):
     """Render the Markdown morning report; pure read, no writes.
+
+    ``status`` lets a caller that already ran :func:`collect_status` reuse the
+    same read instead of scanning the ledger twice (the decision center does).
 
     Sections follow development-plan.md AE-10: starts used, pause reasons,
     pending review, pending decisions with cross-session wait and 12h/24h
@@ -1079,7 +1084,7 @@ def morning_report(state_dir, *, snapshot=None, at=None):
     supplied plan snapshot actually links one.
     """
     at = _resolve_at(at)
-    status = collect_status(state_dir)
+    status = status if status is not None else collect_status(state_dir)
     prs = _pull_request_index(snapshot)
     grouped = {name: [] for name, _ in REPORT_SECTIONS}
     for entry in status['tasks']:

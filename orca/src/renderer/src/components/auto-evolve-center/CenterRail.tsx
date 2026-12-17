@@ -6,8 +6,12 @@ import {
   activePolicies,
   formatCenterRemaining,
   formatCenterTimestamp,
-  runSummary
+  runProject,
+  runSummary,
+  centerRunState,
+  uniqueStops
 } from './auto-evolve-center-model'
+import { stopCodeLabel, stopScopeLabel } from './auto-evolve-center-labels'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import { scopeLabel } from './DecisionGroupCard'
 
@@ -36,6 +40,7 @@ export function CenterRail({
 }): React.JSX.Element {
   const { now, pending, revoke } = model
   const summary = runSummary(snapshot.runs, now)
+  const runState = centerRunState(snapshot.runs, snapshot.stops, now)
   const { active, expired } = activePolicies(snapshot.policies, now)
   const humanPending = snapshot.items.filter(
     (item) => item.kind === 'decision' || item.kind === 'review'
@@ -51,10 +56,16 @@ export function CenterRail({
               'Authorization & guardrails'
             )}
           </h3>
-          <Badge variant={summary.liveCount > 0 ? 'secondary' : 'outline'}>
-            {summary.liveCount > 0
+          <Badge variant={runState.kind === 'running' ? 'secondary' : 'outline'}>
+            {runState.kind === 'running'
               ? translate('auto.components.auto-evolve-center.runStrip.running', 'running')
-              : translate('auto.components.auto-evolve-center.runStrip.paused', 'paused')}
+              : runState.kind === 'exhausted'
+                ? translate('auto.components.auto-evolve-center.runStrip.exhausted', 'round limit reached')
+                : runState.kind === 'expired'
+                  ? translate('auto.components.auto-evolve-center.runStrip.expired', 'authorization expired')
+                  : runState.kind === 'none'
+                    ? translate('auto.components.auto-evolve-center.rail.noRuns', 'No active authorization reported.')
+                    : translate('auto.components.auto-evolve-center.runStrip.paused', 'paused')}
           </Badge>
         </div>
         {snapshot.runs.length === 0 ? (
@@ -97,7 +108,7 @@ export function CenterRail({
             {snapshot.runs.map((run) => (
               <RunMetric
                 key={run.repo}
-                label={<span className="font-mono">{run.repo}</span>}
+                label={runProject(run)}
                 value={`${run.startsUsed}/${run.maxStarts} · ${
                   run.paused
                     ? translate('auto.components.auto-evolve-center.runStrip.paused', 'paused')
@@ -107,10 +118,20 @@ export function CenterRail({
             ))}
           </>
         )}
-        {snapshot.stops?.map((stop, index) => (
-          <p key={index} className="break-words text-xs text-muted-foreground">
-            {stop.repo} · {stop.code}
-          </p>
+        {uniqueStops(snapshot.stops).map((stop, index) => (
+          <div
+            key={`${stop.scope}-${stop.target}-${stop.code}-${index}`}
+            className="flex flex-col gap-0.5 rounded-md bg-muted/30 px-2.5 py-1.5 shadow-[inset_0_0_0_1px_var(--border)]"
+          >
+            <span className="flex flex-wrap items-center gap-x-1.5 text-xs text-foreground/90">
+              <span className="font-medium">{stopScopeLabel(stop)}</span>
+              <span className="text-muted-foreground">·</span>
+              <span>{stopCodeLabel(stop.code)}</span>
+            </span>
+            {stop.reason ? (
+              <span className="break-words text-[11px] text-muted-foreground">{stop.reason}</span>
+            ) : null}
+          </div>
         ))}
       </section>
 
