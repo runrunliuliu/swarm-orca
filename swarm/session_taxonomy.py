@@ -168,12 +168,28 @@ def test_scope(command):
     return None
 
 
+#: Argument names that name the thing a wait/poll call observes (a cell, a task, a query).
+#: Recorded facts only: whichever key the source used, the value is kept verbatim so the
+#: efficiency collector can key polling series on a real object instead of a brand name.
+OBJECT_ARGUMENT_KEYS = ("cell_id", "target", "object_id", "query_id")
+
+
+def poll_object(arguments):
+    block = arguments if isinstance(arguments, dict) else {}
+    for key in OBJECT_ARGUMENT_KEYS:
+        value = block.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
 def annotate_call(call, arguments=None):
     """Attach the per-call facts to a parsed call, in the one place both modules agree on."""
     call["search_terms"] = search_terms(call.get("name"), arguments, call.get("command"))
     call["test_scope"] = (test_scope(call.get("command")) if call.get("kind") == "test" else None)
     call["read_target"] = (read_target(call.get("name"), arguments, call.get("command"))
                            if call.get("kind") == "read" else None)
+    call["poll_object"] = poll_object(arguments)
     return call
 
 
@@ -582,7 +598,35 @@ def _classify_git(rest):
     return "read"
 
 TOOLS_CALL = re.compile(r"tools\.([A-Za-z_][A-Za-z0-9_]*)\(")
-CMD_IN_TEXT = re.compile(r'"cmd"\s*:\s*"((?:[^"\\]|\\.)*)"')
+# `cmd` appears both as a JSON-style `"cmd": "..."` key and as a bare `cmd:` key whose
+# value is a double-quoted, single-quoted or no-interpolation backtick string. Anything
+# else (an identifier, a call, `${...}`/`$(...)` interpolation) is dynamic: the script is
+# never executed or guessed, so those yield no command at all.
+CMD_IN_TEXT = re.compile(
+    r'(?<![A-Za-z0-9_$])["\']?cmd["\']?\s*:\s*'
+    r'(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\'|`([^`]*)`)'
+    r'(?=\s*[,}\)])')
+
+
+def _script_command(text):
+    """The static `cmd:` literal inside one `tools.<Name>(...)` window, or None.
+
+    Returns the decoded command text, not the grouping key: classification needs the
+    whole string, `_command_key` is applied by the caller that stores the key."""
+    match = CMD_IN_TEXT.search(text)
+    if not match:
+        return None
+    quoted, single, backtick = match.groups()
+    if backtick is not None:
+        if '${' in backtick or '$(' in backtick:
+            return None
+        return backtick
+    raw = quoted if quoted is not None else single
+    if raw is None:
+        return None
+    if single is not None:
+        raw = raw.replace("\\'", "'")
+    return raw.encode().decode("unicode_escape", "ignore")
 
 
 def _command_key(command):
@@ -606,9 +650,7 @@ def _custom_call_commands(text):
     text = text if isinstance(text, str) else ""
     found = []
     for match in TOOLS_CALL.finditer(text):
-        command = CMD_IN_TEXT.search(text[match.end():match.end() + 600])
-        found.append(_command_key(command.group(1).encode().decode("unicode_escape", "ignore"))
-                     if command else None)
+        found.append(_command_key(_script_command(text[match.end():match.end() + 600])))
     return found
 
 
@@ -621,9 +663,9 @@ def _custom_call_kinds(name, text):
     for match in TOOLS_CALL.finditer(text):
         inner = match.group(1)
         arguments = {}
-        command = CMD_IN_TEXT.search(text[match.end():match.end() + 600])
+        command = _script_command(text[match.end():match.end() + 600])
         if command:
-            arguments["command"] = command.group(1).encode().decode("unicode_escape", "ignore")
+            arguments["command"] = command
         found.append((inner.lower(), classify_tool(inner, arguments)))
     if not found:
         return [((name or "").lower(), classify_tool(name, {}))]

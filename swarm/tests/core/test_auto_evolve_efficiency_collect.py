@@ -64,8 +64,10 @@ class SessionCollectionTests(unittest.TestCase):
         self.assertEqual(reads[0]['clockSource'], 'epoch_ms')
         # Content digest is not stored by the source: named missing, never 0.
         self.assertIn('contentDigest', reads[0]['missing'])
-        # Recorded outcome gives a progress digest; basis is documented.
-        self.assertIsNotNone(reads[0]['progressDigest'])
+        # An exit code alone is not progress evidence: without an attributable
+        # output digest the progress digest stays unknown.
+        self.assertIsNone(reads[0]['progressDigest'])
+        self.assertIn('progressDigest', reads[0]['missing'])
         self.assertEqual(reads[0]['detail']['progressBasis'],
                          'recorded_outcome')
         # Session usage lands once, session-scoped, recorded.
@@ -99,6 +101,51 @@ class SessionCollectionTests(unittest.TestCase):
         # Two identical reads without content digest → pending, not hit.
         result = detect.detect('duplicate_read', document)
         self.assertEqual(result['status'], 'pending_verification')
+
+    def test_paired_output_digest_feeds_content_and_progress(self):
+        digest = 'd' * 64
+        calls = [dict(call, output_digest=digest)
+                 for call in session()['tool_calls']]
+        document = collect.collect_sessions(
+            [session(tool_calls=calls)], task_key='t' * 64)
+        reads = [s for s in document['attempts'][0]['steps']
+                 if s['kind'] == 'tool']
+        self.assertEqual(reads[0]['contentDigest'], digest)
+        self.assertEqual(reads[1]['contentDigest'], digest)
+        self.assertIsNotNone(reads[0]['progressDigest'])
+        self.assertNotIn('contentDigest', reads[0]['missing'])
+        self.assertNotIn('progressDigest', reads[0]['missing'])
+        self.assertEqual(reads[0]['detail']['progressBasis'],
+                         'recorded_output')
+        # Two identical reads, same digest, no write → verified duplicate.
+        result = detect.detect('duplicate_read', document)
+        self.assertEqual(result['status'], 'hit')
+
+    def test_shared_output_call_keeps_digests_unknown(self):
+        calls = [dict(call, shared_output=True, output_digest=None,
+                      exit_code=None, ok=None, result_at=None)
+                 for call in session()['tool_calls']]
+        document = collect.collect_sessions(
+            [session(tool_calls=calls)], task_key='t' * 64)
+        reads = [s for s in document['attempts'][0]['steps']
+                 if s['kind'] == 'tool']
+        self.assertTrue(all(s['detail']['sharedOutput'] for s in reads))
+        self.assertTrue(all(s['contentDigest'] is None for s in reads))
+        self.assertTrue(all(s['progressDigest'] is None for s in reads))
+        result = detect.detect('duplicate_read', document)
+        self.assertEqual(result['status'], 'pending_verification')
+
+    def test_poll_object_backfills_step_object(self):
+        calls = [dict(session()['tool_calls'][0], kind='exec_other',
+                      name='wait', command=None, read_target=None,
+                      poll_object='cell-9', output_digest='e' * 64)]
+        document = collect.collect_sessions(
+            [session(tool_calls=calls)], task_key='t' * 64)
+        step = next(s for s in document['attempts'][0]['steps']
+                    if s['kind'] == 'tool')
+        self.assertEqual(step['object'], 'cell-9')
+        self.assertTrue(step['detail']['query'])
+        self.assertIsNotNone(step['progressDigest'])
 
     def test_usage_unknown_when_not_recorded(self):
         document = collect.collect_sessions(

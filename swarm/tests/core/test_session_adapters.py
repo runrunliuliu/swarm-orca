@@ -442,3 +442,208 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual([gap["kind"] for gap in session["gaps"]], ["malformed_line"])
 
 
+
+class CodexAndEnvelopeTests(unittest.TestCase):
+    """Real codex rollouts: bare `cmd:` script keys, exec output envelopes, shared results."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def rollout_with(self, records, name="rollout-codex.jsonl"):
+        return write_jsonl(self.root / "codex" / "2026" / "12" / "18" / name, records)
+
+    def exec_pair(self, ordinal, call_id, script, output_text, at=1002):
+        return [
+            {"timestamp": iso(at), "ordinal": ordinal, "type": "response_item",
+             "payload": {"type": "custom_tool_call", "name": "exec", "call_id": call_id,
+                         "input": script}},
+            {"timestamp": iso(at + 1), "ordinal": ordinal + 1, "type": "response_item",
+             "payload": {"type": "custom_tool_call_output", "call_id": call_id,
+                         "output": [{"type": "input_text", "text": output_text}]}},
+        ]
+
+    def base(self):
+        return rollout(agent="codex")
+
+    def test_codex_is_a_first_class_rollout_agent(self):
+        self.assertIn("codex", adapters.AGENTS)
+        self.assertEqual(adapters.CONTRACTS["codex"], "codex-jsonl-v1")
+        self.assertEqual(adapters.TURN_SEMANTICS["codex"], "per_task_started")
+        records = self.base()
+        records.insert(2, {"timestamp": iso(1002), "ordinal": 50, "type": "response_item",
+                           "payload": {"type": "additional_tools", "tools": []}})
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        self.assertEqual(session["agent"], "codex")
+        self.assertEqual(session["contract"], "codex-jsonl-v1")
+        self.assertNotIn("response_item/additional_tools",
+                         [gap.get("record_type") for gap in session["gaps"]
+                          if gap["kind"] == "unknown_record_type"])
+
+    def test_bare_cmd_key_forms_are_extracted(self):
+        scripts = [
+            ('await tools.exec_command({cmd:"cat src/x.py"});', "cat src/x.py"),
+            ("await tools.exec_command({cmd:'cat src/y.py'});", "cat src/y.py"),
+            ("await tools.exec_command({cmd:`cat src/z.py`});", "cat src/z.py"),
+            ('await tools.exec_command({cmd:"a" + b});', None),
+            ("await tools.exec_command({cmd: load('run.sh')});", None),
+            ("await tools.exec_command({cmd:`echo ${HOME}`});", None),
+            ("await tools.exec_command({cmd:`echo $(pwd)`});", None),
+        ]
+        records = self.base()
+        ordinal = 50
+        for position, (script, expected) in enumerate(scripts):
+            records.extend(self.exec_pair(ordinal, f"e{position}", script,
+                                          "out", at=1010 + position))
+            ordinal += 2
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        commands = [call.get("command") for call in session["tool_calls"]
+                    if call.get("name") == "exec_command"]
+        self.assertEqual(len(commands), len(scripts))
+        for command, (_, expected) in zip(commands, scripts):
+            if expected is None:
+                self.assertIsNone(command)
+            else:
+                self.assertTrue(command.startswith(expected.split()[0])
+                                or expected in command, command)
+
+    def test_shared_script_output_is_not_attributed(self):
+        script = ('await Promise.allSettled([tools.exec_command({cmd:"cat a"}),'
+                  'tools.exec_command({cmd:"cat b"})]);')
+        records = self.base()
+        records.extend(self.exec_pair(50, "shared-1", script, "combined out"))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        inner = [call for call in session["tool_calls"]
+                 if call.get("name") == "exec_command"]
+        self.assertEqual(len(inner), 2)
+        self.assertTrue(all(call["call_id"] is None for call in inner))
+        self.assertTrue(all(call["shared_output"] for call in inner))
+        self.assertTrue(all(call["exit_code"] is None for call in inner))
+        self.assertTrue(all(call["output_digest"] is None for call in inner))
+
+    def test_single_script_pairs_output_and_digest(self):
+        records = self.base()
+        records.extend(self.exec_pair(50, "one-1",
+                                      'await tools.exec_command({cmd:"cat src/x.py"});',
+                                      "line one\nline two"))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        call = next(c for c in session["tool_calls"]
+                    if c.get("name") == "exec_command")
+        self.assertEqual(call["call_id"], "one-1")
+        self.assertFalse(call["shared_output"])
+        self.assertIsNotNone(call["output_digest"])
+        self.assertIsNotNone(call["result_at"])
+
+    def test_exec_envelope_wall_time_is_not_content(self):
+        records = self.base()
+        records.extend(self.exec_pair(50, "w1",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      "Script completed\nWall time 1.2 seconds\nOutput:\nsame body"))
+        records.extend(self.exec_pair(52, "w2",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      "Script completed\nWall time 9.9 seconds\nOutput:\nsame body"))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        digests = [c["output_digest"] for c in session["tool_calls"]
+                   if c.get("name") == "exec_command"]
+        self.assertEqual(len(digests), 2)
+        self.assertIsNotNone(digests[0])
+        self.assertEqual(digests[0], digests[1])
+
+    def test_chunk_envelope_and_running_status(self):
+        done = json.dumps({"chunk_id": "ab12", "exit_code": 0,
+                            "output": "chunk body", "wall_time_seconds": 1.5})
+        running = json.dumps({"chunk_id": "cd34", "session_id": "s",
+                               "output": "partial", "wall_time_seconds": 0.4})
+        records = self.base()
+        records.extend(self.exec_pair(50, "c1",
+                                      'await tools.exec_command({cmd:"cat f"});', done))
+        records.extend(self.exec_pair(52, "c2",
+                                      'await tools.exec_command({cmd:"cat f"});', running))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        calls = [c for c in session["tool_calls"] if c.get("name") == "exec_command"]
+        self.assertEqual(calls[0]["exit_code"], 0)
+        self.assertIsNotNone(calls[0]["output_digest"])
+        # A running chunk has no verdict and digests content+status, not chunk ids.
+        self.assertIsNone(calls[1]["exit_code"])
+        self.assertIsNotNone(calls[1]["output_digest"])
+        self.assertNotEqual(calls[0]["output_digest"], calls[1]["output_digest"])
+
+    def test_failed_truncated_and_empty_outputs_have_no_digest(self):
+        records = self.base()
+        records.extend(self.exec_pair(50, "f1",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      "Script completed\nOutput:\nboom\nProcess exited with code 1"))
+        records.extend(self.exec_pair(52, "f2",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      "Warning: truncated output (original token count: 9000)\npartial"))
+        records.extend(self.exec_pair(54, "f3",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      "Script completed\nWall time 0.1 seconds\nOutput:\n"))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        calls = [c for c in session["tool_calls"] if c.get("name") == "exec_command"]
+        self.assertTrue(all(c["output_digest"] is None for c in calls))
+
+    def test_wait_call_records_its_poll_object(self):
+        records = self.base()
+        records.append({"timestamp": iso(1010), "ordinal": 60, "type": "response_item",
+                        "payload": {"type": "function_call", "name": "wait", "call_id": "w1",
+                                    "arguments": json.dumps({"cell_id": "cell-9",
+                                                              "yield_time_ms": 500})}})
+        records.append({"timestamp": iso(1011), "ordinal": 61, "type": "response_item",
+                        "payload": {"type": "function_call_output", "call_id": "w1",
+                                    "output": [{"type": "input_text",
+                                                "text": "Script running with cell ID 9\n"
+                                                        "Wall time 0.5 seconds\nOutput:\nstill waiting\n"}]}})
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        call = next(c for c in session["tool_calls"] if c.get("name") == "wait")
+        self.assertEqual(call["poll_object"], "cell-9")
+        self.assertIsNotNone(call["output_digest"])
+
+    def test_pi_result_text_is_hashed_verbatim(self):
+        import hashlib
+        text = "Script completed\nWall time 1.0 seconds\nOutput:\nlooks like a wrapper"
+        path = write_jsonl(self.root / "pi" / "s.jsonl", pi_session(tool_output=text))
+        session = adapters.parse_pi(str(path))
+        call = session["tool_calls"][0]
+        self.assertEqual(call["output_digest"],
+                         hashlib.sha256(text.encode()).hexdigest())
+
+    def test_nested_exec_envelope_ignores_timing_and_chunk_id(self):
+        # Measured real shape: `Script <state>` head, then `Output:` carrying a JSON
+        # chunk whose chunk_id/wall_time_seconds change every run. Only the inner
+        # output text is content.
+        def wrapped(chunk_id, wall, code, inner):
+            chunk = json.dumps({"chunk_id": chunk_id, "exit_code": code,
+                                "output": inner, "wall_time_seconds": wall})
+            return "Script completed\nWall time %s seconds\nOutput:\n%s" % (wall, chunk)
+        records = self.base()
+        records.extend(self.exec_pair(50, "n1",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      wrapped("aa11", 1.0, 0, "same body")))
+        records.extend(self.exec_pair(52, "n2",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      wrapped("bb22", 8.8, 0, "same body")))
+        records.extend(self.exec_pair(54, "n3",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      wrapped("cc33", 2.0, 1, "same body")))
+        records.extend(self.exec_pair(56, "n4",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      wrapped("dd44", 3.0, 0, "")))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        calls = [c for c in session["tool_calls"] if c.get("name") == "exec_command"]
+        self.assertEqual(calls[0]["output_digest"], calls[1]["output_digest"])
+        self.assertIsNotNone(calls[0]["output_digest"])
+        # Inner exit_code=1 is a failure: no content identity. Empty inner output
+        # cannot be replaced by a status marker: no digest either.
+        self.assertIsNone(calls[2]["output_digest"])
+        self.assertIsNone(calls[3]["output_digest"])

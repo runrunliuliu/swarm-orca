@@ -6,6 +6,7 @@ parser cannot see is reported as a gap or a capability limit, never as a zero.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -26,16 +27,19 @@ KNOWN_ROLLOUT_RECORDS = frozenset({"session_meta", "event_msg", "response_item",
                                    "trae_retained_context_checkpoint"})
 KNOWN_RESPONSE_ITEMS = frozenset({"message", "function_call", "function_call_output",
                                   "custom_tool_call", "custom_tool_call_output", "agent_message",
-                                  "reasoning", "trae_extra_info"})
+                                  "reasoning", "trae_extra_info", "additional_tools"})
 KNOWN_EVENT_MESSAGES = frozenset({"item_completed", "token_count", "thread_settings_applied",
                                   "task_started", "task_complete", "turn_aborted"})
 # Antigravity writes a step stream, not an event stream: a user request, then planner steps.
 KNOWN_AGY_RECORDS = frozenset({"USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "SYSTEM_MESSAGE"})
 
-AGENTS = ("trae", "pi", "codex-ark", "agy")
+AGENTS = ("trae", "pi", "codex", "codex-ark", "agy")
 CONTRACTS = {
     "trae": "trae-jsonl-rollout-v1",
     "pi": "pi-transcript-v3",
+    # `codex` and `codex-ark` share the rollout envelope; the agent name, not the contract,
+    # says which store wrote it.
+    "codex": "codex-jsonl-v1",
     "codex-ark": "codex-jsonl-v1",
     "agy": "antigravity-transcript-v1",
 }
@@ -48,6 +52,7 @@ CONTRACTS = {
 TURN_SEMANTICS = {
     "pi": "per_user_message",
     "trae": "per_task_started",
+    "codex": "per_task_started",
     "codex-ark": "per_task_started",
     # USER_INPUT opens the turn; the planner steps that follow extend it rather than adding turns.
     "agy": "per_user_request",
@@ -92,6 +97,110 @@ def _keep_dispatch_text(session, line, text):
     if len(body) < len(text):
         session["dispatch_text_truncated"] = True
     kept.append({"line": line, "text": body})
+
+
+#: An explicitly truncated result cannot prove two reads saw the same content.
+TRUNCATED_OUTPUT = re.compile(r"(?i)\btruncated output\b")
+#: The codex exec wrapper heads every result with a status line and a volatile
+#: `Wall time N seconds`; the real output sits after an `Output:` line. A running
+#: script reports `Script running with cell ID ...` and no exit verdict.
+SCRIPT_HEADER = re.compile(r"^Script (completed|running)\b", re.IGNORECASE)
+WRAPPER_HEAD = re.compile(
+    r"^\s*(?:Script (?:completed|running)\b.*|Wall time\b.*|Chunk ID\b.*)\s*$",
+    re.IGNORECASE)
+
+
+def _unwrap_exec_part(text):
+    """Peel rollout exec envelopes → ``(content, statuses, failed)``.
+
+    Envelopes nest: a ``Script <state>`` head can carry a JSON chunk after
+    ``Output:``, and a chunk's ``output`` can itself be wrapped again. Peel until
+    plain content remains (bounded), collecting every status seen and failing on
+    any inner non-zero ``exit_code``. Plain text is returned untouched."""
+    statuses = []
+    failed = False
+    current = text
+    for _ in range(4):
+        nxt = None
+        stripped = current.strip()
+        if stripped.startswith("{"):
+            try:
+                obj = json.loads(stripped)
+            except ValueError:
+                obj = None
+            if (isinstance(obj, dict) and isinstance(obj.get("output"), str)
+                    and ("chunk_id" in obj or "wall_time_seconds" in obj)):
+                code = obj.get("exit_code")
+                if isinstance(code, int) and code != 0:
+                    failed = True
+                # A chunk without `exit_code` is a still-running snapshot.
+                statuses.append("running" if "exit_code" not in obj else "completed")
+                nxt = obj["output"]
+        if nxt is None:
+            lines = current.split("\n")
+            head = lines[0].strip() if lines else ""
+            if SCRIPT_HEADER.match(head):
+                statuses.append("running" if "running" in head.lower() else "completed")
+                idx = next((i for i, line in enumerate(lines)
+                            if line.strip() == "Output:"), None)
+                if idx is not None:
+                    nxt = "\n".join(lines[idx + 1:])
+                else:
+                    # Header without the Output: marker: drop only wrapper head lines.
+                    cut = 0
+                    while cut < len(lines) and WRAPPER_HEAD.match(lines[cut]):
+                        cut += 1
+                    nxt = "\n".join(lines[cut:])
+        if nxt is None or nxt == current:
+            break
+        current = nxt
+    return current, statuses, failed
+
+
+def _output_digest(texts, output, *, failed=False, envelope=False):
+    """SHA-256 of the paired result text, or None when content identity is not provable.
+
+    Only set on a call whose result record was paired by id. It stays None — unknown,
+    never a guess — when the output is empty, the call failed (non-zero exit / tool
+    error), the source says it truncated the output, or nothing attributable remains.
+    ``envelope`` unwraps the rollout exec wrapper recursively (status/chunk/timing
+    metadata is not content, and status alone never substitutes for content);
+    plain transcript text is hashed verbatim, never trimmed."""
+    if failed:
+        return None
+    parts = ([part for part in texts if isinstance(part, str)]
+             if isinstance(texts, list)
+             else [output] if isinstance(output, str) else [])
+    if not parts:
+        return None
+    if TRUNCATED_OUTPUT.search("\n".join(parts)):
+        return None
+    bodies, statuses = [], set()
+    for part in parts:
+        if envelope:
+            content, part_statuses, part_failed = _unwrap_exec_part(part)
+            if part_failed:
+                return None
+            bodies.append(content)
+            statuses.update(part_statuses)
+        else:
+            bodies.append(part)
+    body = "\n".join(bodies).strip("\n")
+    if not body.strip():
+        return None
+    material = body
+    if statuses:
+        material += "\n" + "\n".join(
+            "[exec-status:%s]" % status for status in sorted(statuses))
+    return hashlib.sha256(material.encode("utf-8", "replace")).hexdigest()
+
+
+def _call_failed(call):
+    """A positively failed call: tool-reported error or a non-zero exit verdict."""
+    if call.get("ok") is False:
+        return True
+    code = call.get("exit_code")
+    return isinstance(code, int) and code != 0
 
 
 def _glob_rejection(text, line, call, timestamp, next_record):
@@ -190,6 +299,9 @@ def parse_pi(path, issue=None):
                         entry["result_line"] = index
                         entry["result_at"] = _iso(record.get("timestamp"))
                         entry["output_markers"] = output_markers(texts, index, entry["ok"])
+                        entry["output_digest"] = _output_digest(
+                            texts, output,
+                            failed=_call_failed(entry) or bool(call.get("isError")))
                         if _dispatch_check(entry.get("command")):
                             _keep_dispatch_text(session, index, output)
                         if rejection := _glob_rejection(
@@ -370,15 +482,21 @@ def parse_codex_rollout(path, agent, issue=None):
             # corpus. Reading only `function_call` silently drops that traffic.
             inner_calls = _custom_call_kinds(payload.get("name"), payload.get("input"))
             inner_commands = _custom_call_commands(payload.get("input"))
+            # A script that runs several tools produces ONE output record for all of them:
+            # it cannot be attributed to any single inner call, so none of them may claim the
+            # call_id (pairing, duration and output digest stay honestly unknown).
+            shared = len(inner_calls) > 1
             for position, (inner_name, canonical) in enumerate(inner_calls):
                 tools[canonical] = tools.get(canonical, 0) + 1
                 calls.append(annotate_call({
                     "line": index, "index": len(calls) + 1, "kind": canonical,
                     "name": inner_name,
-                    "call_id": (payload.get("call_id") or payload.get("id")) if position == 0 else None,
+                    "call_id": ((payload.get("call_id") or payload.get("id"))
+                                if position == 0 and not shared else None),
                     "command": inner_commands[position] if position < len(inner_commands) else None,
                     "timestamp": _iso(record.get("timestamp")),
-                    "exit_code": None, "ok": None}))
+                    "exit_code": None, "ok": None,
+                    "shared_output": shared}))
                 if canonical == "edit" and first_edit is None:
                     first_edit = len(calls)
         elif stream == ("response_item", "agent_message"):
@@ -423,6 +541,8 @@ def parse_codex_rollout(path, agent, issue=None):
                         call["result_line"] = index
                         call["result_at"] = _iso(record.get("timestamp"))
                         call["output_markers"] = output_markers(texts, index, call.get("ok"))
+                        call["output_digest"] = _output_digest(
+                            texts, output, envelope=True, failed=_call_failed(call))
                         if _dispatch_check(call.get("command")):
                             _keep_dispatch_text(session, index,
                                                 " ".join(texts) if isinstance(texts, list) else output)
@@ -488,6 +608,9 @@ def _finish(session, issue=None):
         # A marker list states "nothing was printed" for an adapter with no output text (agy), which
         # `blind_rules` is what distinguishes from "nothing matched".
         call.setdefault("output_markers", [])
+        call.setdefault("output_digest", None)
+        call.setdefault("shared_output", False)
+        call.setdefault("poll_object", None)
     session.setdefault("tool_calls_by_kind", {})
     session.setdefault("usage", {"known": False, "counter_semantics": "absent",
                                  "total_tokens": None, "input": None, "cached_input": None,

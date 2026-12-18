@@ -14,13 +14,14 @@ Two approved sources, both read-only and both normalized through the same
   real, per-call read/poll evidence is absent and stays ``unknown``.
 
 Nothing here invents a value: a field the source does not record stays
-``None`` and is named in the step's ``missing`` list. Content digests of read
-output and progress digests beyond the recorded call outcome are not stored
-by the sources, so duplicate-read and polling candidates built from these
-traces land in ``pending_verification`` — the honest answer, not a fixture.
+``None`` and is named in the step's ``missing`` list. Where the adapter paired
+a result record it also stores ``output_digest`` (content hash of that call's
+own output, withheld on failure/truncation/shared output); reads and polls
+built on top of it are verifiable, everything else stays ``unknown``.
 """
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -80,13 +81,37 @@ def _read_scope(call):
 
 
 def _progress_digest(call):
-    """Digest of the *recorded outcome* only — the strongest progress signal
-    the session stores. Absent a paired result there is no digest."""
-    if call.get('result_at') is None and call.get('exit_code') is None \
-            and call.get('ok') is None:
+    """Digest of the *paired result content* plus its recorded outcome.
+
+    An exit code alone is not progress evidence — two polls that print different
+    status but share a verdict are not "unchanged". Without an attributable
+    output digest the honest answer is unknown (None), never a guess."""
+    output_digest = call.get('output_digest')
+    if output_digest is None:
         return None
-    return _digest_of({'exitCode': call.get('exit_code'),
+    return _digest_of({'output': output_digest,
+                       'exitCode': call.get('exit_code'),
                        'ok': call.get('ok')})
+
+
+#: Tools whose name alone says "observe someone else's progress". An `exec_other`
+#: call only counts as a query when the name or the command says status/check/wait —
+#: a repeated identical search or ordinary command with the same output is not polling.
+POLL_TOOL_NAMES = frozenset({'wait', 'poll', 'check', 'status', 'await', 'watch'})
+STATUS_QUERY = re.compile(r'\b(?:check|checks|status|poll|wait|watch)\b', re.I)
+
+
+def _is_query(call):
+    kind = call.get('kind')
+    if kind == 'orchestration':
+        return True
+    if kind != 'exec_other':
+        return False
+    name = (call.get('name') or '').strip().lower()
+    if name in POLL_TOOL_NAMES:
+        return True
+    command = call.get('command')
+    return bool(command and STATUS_QUERY.search(command))
 
 
 def _missing(step):
@@ -113,8 +138,10 @@ def _tool_step(call, writes_covered, seq):
         'callIndex': call.get('index'),
         'testScope': call.get('test_scope'),
         'searchTerms': call.get('search_terms') or [],
-        'query': call.get('kind') in ('orchestration', 'exec_other', 'search'),
-        'progressBasis': 'recorded_outcome',
+        'query': _is_query(call),
+        'progressBasis': ('recorded_output' if call.get('output_digest')
+                          else 'recorded_outcome'),
+        'sharedOutput': bool(call.get('shared_output')),
         'writesCovered': writes_covered,
     }
     read_target = call.get('read_target')
@@ -127,14 +154,18 @@ def _tool_step(call, writes_covered, seq):
             detail['exec'] = {'start': at,
                               'end': iso_to_ms(call.get('result_at')),
                               'clockSource': 'epoch_ms'}
+    # contentDigest describes read content: only a read-kind call with an
+    # attributable paired output earns one; anything else stays unknown.
+    content_digest = (call.get('output_digest')
+                      if call.get('kind') == 'read' else None)
     step = {
         'seq': seq, 'at': at, 'kind': 'tool',
         'tool': call.get('name') or call.get('kind') or 'unknown',
-        'object': (call.get('read_target') or {}).get('path')
-                  if isinstance(call.get('read_target'), dict)
-                  else call.get('command'),
+        'object': ((call.get('read_target') or {}).get('path')
+                   if isinstance(call.get('read_target'), dict)
+                   else None) or call.get('command') or call.get('poll_object'),
         'readScope': _read_scope(call),
-        'contentDigest': None,
+        'contentDigest': content_digest,
         'writes': {'covered': writes_covered, 'records': None},
         'progressDigest': _progress_digest(call),
         'tokens': None,

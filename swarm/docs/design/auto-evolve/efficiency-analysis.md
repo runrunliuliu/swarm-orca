@@ -11,7 +11,7 @@
 | --- | --- |
 | `auto_evolve_efficiency.py` | §1 开销还原：单任务六维报告（time / tokens_cost / tools / decisions / collaboration / human），同单调钟区间并集、跨钟不可比、按归属分桶的 token、重试计入原任务、重复上报只计一次；观测与推断分字段，缺证据记 named gap |
 | `auto_evolve_efficiency_detect.py` | §2 检测器 `duplicate_read.v1`、`no_progress_poll.v1`（K 为版本化策略参数，未设只报计数）；可比基线 `build_baseline`（五个可比键缺一即 incomparable，不足样本只作观察） |
-| `auto_evolve_efficiency_collect.py` | 只读采集：`session_adapters`/`session_retrospective` 解析记录 → 逐调用 trace；`build_facts` JSON → 粗粒度 trace（只有回合区间与会话用量，逐调用证据按构造缺失）；字段源不记录即 `None` 进 `missing`，绝不填值 |
+| `auto_evolve_efficiency_collect.py` | 只读采集：`session_adapters`/`session_retrospective` 解析记录 → 逐调用 trace；`build_facts` JSON → 粗粒度 trace（只有回合区间与会话用量，逐调用证据按构造缺失）；字段源不记录即 `None` 进 `missing`，绝不填值。适配层对五个原生格式（pi / codex / codex-ark / trae / agy）只做调用-结果配对与字段提取：`custom_tool_call` 脚本按裸键 `cmd:` 静态字面量（双引号/单引号/无插值反引号）取命令，动态包装（`load`/`eval`/插值）不执行不猜；一条脚本多调用共享一个结果记录时不归属任何内层调用；配对成功的调用记录 `output_digest`（失败、截断、空输出、共享输出均不给），rollout 侧递归剥离 `Script <state>`/`Wall time`/JSON chunk 信封，pi 正文逐字哈希不裁剪；`wait` 类调用的 `cell_id` 等参数记为 `poll_object` 供轮询对象键控，轮询判定要求状态查询语义（orchestration 或 check/status/wait 命令），普通 exec_other/搜索不算 |
 | `auto_evolve_efficiency_review.py` | §3 两轮独立审核 bundle（round1 无草稿字段，沿用 `ReviewSession` 隔离）、版本化效率策略（周期/主指标/单位/下限）、保守净收益核算、发布前程序化门禁 `publish_gate`/`evaluate_gates`/`gate_and_publish`、`EfficiencyPublisher` 在真实入口重算 admission 并注入共享 `Publisher` 的 `efficiency_gate` |
 | `auto_evolve_efficiency_verify.py` | §4 改动前后验证：同任务集或声明可比组、绝对/相对变化、质量门（验收/固定测试/一次通过率/返工/回归）、新成本计入；质量回归判 `quality_failed`，证据不足判 `unverified`，绝不宣称净收益 |
 | `auto_evolve_efficiency_replay.py` | 可回放离线报告与合成夹具数据集：逐案分析 + 双检测器 + 反例核对 + draftWorthy 汇总，确定性输出 |
