@@ -16,7 +16,8 @@ from session_records import (_as_dict, _bytes, _content_parts, _content_texts, _
                             _json_arg, _read_lines, _seconds, _sorted_counts, file_sha256,
                             output_markers)
 from session_taxonomy import (SHELL_TOOLS, annotate_call, classify_tool, _command_key,
-                              _custom_call_commands, _custom_call_kinds)
+                              _custom_call_commands, _custom_call_escalations,
+                              _custom_call_kinds)
 
 
 KNOWN_PI_RECORDS = frozenset({"session", "model_change", "thinking_level_change", "custom",
@@ -186,14 +187,19 @@ def _output_facts(texts, output, *, failed=False, envelope=False):
     stays ``None`` — unknown, never a guess — when the output is empty, the
     call or an inner envelope reports failure, the source says it truncated
     the output, or nothing attributable remains. ``bytes`` (UTF-8 length of
-    the *unwrapped* output text, envelope JSON/chunk metadata excluded) and
-    ``wall_ms`` (the tool's own measured wall clock) are recorded whenever
-    the source stored them — failure, truncation and empty bodies do not
-    suppress the measurement, they only suppress the content identity.
-    ``envelope`` unwraps the rollout exec wrapper recursively; plain
-    transcript text is measured verbatim."""
+    the *unwrapped* output text, envelope JSON/chunk metadata excluded).
+    ``wall_ms`` is the *first* envelope's own reported duration in record
+    order — the outer report — and ``inner_wall_ms`` the largest later or
+    deeper reading. A multi-part result (a ``Script`` head followed by
+    several independent JSON chunks) contributes its head's wall once as the
+    outer figure; every chunk wall after it is inner, so inner durations are
+    never re-added to the outer total. The two measure different spans and
+    are kept apart; neither is derived into a precise interval — they are
+    durations anchored at the call, not start/end pairs. ``envelope`` unwraps
+    the rollout exec wrapper recursively; plain transcript text is measured
+    verbatim."""
     facts = {'digest': None, 'bytes': None, 'truncated': None, 'wall_ms': None,
-             'statuses': []}
+             'inner_wall_ms': None, 'statuses': []}
     parts = ([part for part in texts if isinstance(part, str)]
              if isinstance(texts, list)
              else [output] if isinstance(output, str) else [])
@@ -216,7 +222,14 @@ def _output_facts(texts, output, *, failed=False, envelope=False):
     body = "\n".join(bodies).strip("\n")
     facts['bytes'] = len(body.encode("utf-8", "replace"))
     if walls:
-        facts['wall_ms'] = int(max(walls) * 1000)
+        # Peel order within a part is outer→inner and parts keep record
+        # order, so walls[0] is the outermost report of the whole result.
+        # Everything after it — deeper peels and later parts' chunks — is an
+        # inner reading of the same output: reported, never summed into the
+        # outer figure (nested envelopes can also re-report one span).
+        facts['wall_ms'] = int(walls[0] * 1000)
+        if len(walls) > 1:
+            facts['inner_wall_ms'] = int(max(walls[1:]) * 1000)
     # Digest gating is unchanged and strict: no identity on failure,
     # truncation or empty attributable content.
     if failed or inner_failed or truncated or not body.strip():
@@ -376,6 +389,7 @@ def parse_pi(path, issue=None):
                         entry["recorded_output_bytes"] = facts["bytes"]
                         entry["output_truncated"] = facts["truncated"]
                         entry["tool_wall_ms"] = facts["wall_ms"]
+                        entry["inner_tool_wall_ms"] = facts["inner_wall_ms"]
                         entry["outcome"] = _call_outcome(entry, facts["statuses"])
                         if _dispatch_check(entry.get("command")):
                             _keep_dispatch_text(session, index, output)
@@ -557,6 +571,7 @@ def parse_codex_rollout(path, agent, issue=None):
             # corpus. Reading only `function_call` silently drops that traffic.
             inner_calls = _custom_call_kinds(payload.get("name"), payload.get("input"))
             inner_commands = _custom_call_commands(payload.get("input"))
+            inner_escalations = _custom_call_escalations(payload.get("input"))
             # A script that runs several tools produces ONE output record for all of them:
             # it cannot be attributed to any single inner call. The script call itself keeps
             # the call_id so the shared result is measured once on the outer call
@@ -588,7 +603,13 @@ def parse_codex_rollout(path, agent, issue=None):
                     "timestamp": _iso(record.get("timestamp")),
                     "exit_code": None, "ok": None,
                     "shared_output": shared,
-                    "measurement_scope": "inner" if shared else "call"}))
+                    "measurement_scope": "inner" if shared else "call",
+                    # Parsed inside this call's own argument span only — a
+                    # sandbox_permissions flag on a sibling inner call in the
+                    # same script never leaks across the boundary.
+                    "requires_escalation": (inner_escalations[position]
+                                            if position < len(inner_escalations)
+                                            else False)}))
                 if canonical == "edit" and first_edit is None:
                     first_edit = len(calls)
         elif stream == ("response_item", "agent_message"):
@@ -639,6 +660,7 @@ def parse_codex_rollout(path, agent, issue=None):
                         call["recorded_output_bytes"] = facts["bytes"]
                         call["output_truncated"] = facts["truncated"]
                         call["tool_wall_ms"] = facts["wall_ms"]
+                        call["inner_tool_wall_ms"] = facts["inner_wall_ms"]
                         call["outcome"] = _call_outcome(call, facts["statuses"])
                         if _dispatch_check(call.get("command")):
                             _keep_dispatch_text(session, index,
@@ -716,6 +738,7 @@ def _finish(session, issue=None):
         call.setdefault("parent_call_id", None)
         call.setdefault("measurement_scope", "call")
         call.setdefault("tool_wall_ms", None)
+        call.setdefault("inner_tool_wall_ms", None)
         call.setdefault("requires_escalation", False)
     session.setdefault("tool_calls_by_kind", {})
     session.setdefault("usage", {"known": False, "counter_semantics": "absent",

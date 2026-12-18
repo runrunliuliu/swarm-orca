@@ -742,3 +742,106 @@ class CodexAndEnvelopeTests(unittest.TestCase):
         # cannot be replaced by a status marker: no digest either.
         self.assertIsNone(calls[2]["output_digest"])
         self.assertIsNone(calls[3]["output_digest"])
+
+    def test_outer_and_inner_wall_times_stay_separate(self):
+        # Measured real shape (#161): the script head reports its own short
+        # duration while the inner chunk carries the command's real wall time.
+        # The outer figure feeds tool_wall_ms; the inner one is recorded
+        # separately and never re-added to the outer total.
+        chunk = json.dumps({"chunk_id": "zz9", "exit_code": 0,
+                            "output": "inner body", "wall_time_seconds": 227.79})
+        output = ("Script completed\nWall time 0.3 seconds\nOutput:\n" + chunk)
+        records = self.base()
+        records.extend(self.exec_pair(50, "wall-1",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      output))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        call = next(c for c in session["tool_calls"]
+                    if c.get("call_id") == "wall-1")
+        self.assertEqual(call["tool_wall_ms"], 300)
+        self.assertEqual(call["inner_tool_wall_ms"], 227_790)
+        self.assertEqual(call["recorded_output_bytes"], len("inner body".encode()))
+
+    def test_multi_part_output_keeps_only_first_wall_as_outer(self):
+        # Measured real shape (#161 4th result): 7 content parts — a Script
+        # head reporting 0.3s, then independent JSON chunks each carrying the
+        # command's 227.79s. Only the head's wall is the outer report; every
+        # chunk wall is inner and must not re-enter the outer total.
+        chunk = json.dumps({"chunk_id": "c", "exit_code": 0,
+                            "output": "piece", "wall_time_seconds": 227.79})
+        parts = (["Script completed\nWall time 0.3 seconds\nOutput:\n"] +
+                 [chunk] * 6)
+        records = self.base()
+        records.append({"timestamp": iso(1002), "ordinal": 50,
+                        "type": "response_item",
+                        "payload": {"type": "custom_tool_call", "name": "exec",
+                                    "call_id": "mp-1",
+                                    "input": 'await tools.exec_command({cmd:"cat f"});'}})
+        records.append({"timestamp": iso(1003), "ordinal": 51,
+                        "type": "response_item",
+                        "payload": {"type": "custom_tool_call_output",
+                                    "call_id": "mp-1",
+                                    "output": [{"type": "input_text", "text": p}
+                                               for p in parts]}})
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        call = next(c for c in session["tool_calls"] if c.get("call_id") == "mp-1")
+        self.assertEqual(call["tool_wall_ms"], 300)
+        self.assertEqual(call["inner_tool_wall_ms"], 227_790)
+
+    def test_sandbox_permissions_maps_per_call_boundary(self):
+        # `sandbox_permissions` sits inside one inner call's own argument
+        # span — here ~800 chars past the call head, beyond any fixed window —
+        # and must not leak onto the neighbouring call in the same script.
+        padding = "x" * 800
+        script = (
+            'await tools.exec_command({cmd:"cat a"});'
+            'await tools.exec_command({cmd:"cat b", note:"' + padding + '",'
+            ' sandbox_permissions:"require_escalated"});'
+            'await tools.exec_command({cmd:"cat c"});')
+        records = self.base()
+        records.extend(self.exec_pair(50, "esc-1", script, "done"))
+        # A plain function_call argument maps the same way.
+        records.append({"timestamp": iso(1010), "ordinal": 60, "type": "response_item",
+                        "payload": {"type": "function_call", "name": "exec_command",
+                                    "call_id": "esc-2",
+                                    "arguments": json.dumps(
+                                        {"cmd": "cat d",
+                                         "sandbox_permissions": "require_escalated"})}})
+        records.append({"timestamp": iso(1011), "ordinal": 61, "type": "response_item",
+                        "payload": {"type": "function_call_output", "call_id": "esc-2",
+                                    "output": [{"type": "input_text", "text": "ok"}]}})
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        inner = [c for c in session["tool_calls"]
+                 if c.get("measurement_scope") == "inner"]
+        self.assertEqual(len(inner), 3)
+        self.assertFalse(inner[0]["requires_escalation"])
+        self.assertTrue(inner[1]["requires_escalation"])
+        self.assertFalse(inner[2]["requires_escalation"])
+        plain = next(c for c in session["tool_calls"] if c.get("call_id") == "esc-2")
+        self.assertTrue(plain["requires_escalation"])
+        # The request is a recorded parameter — never an approval verdict.
+        self.assertIsNone(plain.get("approved_by"))
+
+    def test_sandbox_permissions_ignores_strings_and_variables(self):
+        # Negative cases measured on real traces: the words inside a cmd
+        # string literal are payload text, and an unquoted identifier is a
+        # variable reference — neither is a recorded escalation request.
+        script = (
+            'await tools.exec_command({cmd:\'echo sandbox_permissions: "require_escalated"\'});'
+            'await tools.exec_command({cmd:"cat b", sandbox_permissions: require_escalated});'
+            'await tools.exec_command({cmd:"cat c", require_escalated: needApproval});'
+            'await tools.exec_command({cmd:"cat d", require_escalated: true});')
+        records = self.base()
+        records.extend(self.exec_pair(50, "esc-neg", script, "done"))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        inner = [c for c in session["tool_calls"]
+                 if c.get("measurement_scope") == "inner"]
+        self.assertEqual(len(inner), 4)
+        self.assertFalse(inner[0]["requires_escalation"])
+        self.assertFalse(inner[1]["requires_escalation"])
+        self.assertFalse(inner[2]["requires_escalation"])
+        self.assertTrue(inner[3]["requires_escalation"])

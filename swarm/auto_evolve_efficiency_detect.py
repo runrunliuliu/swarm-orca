@@ -422,8 +422,9 @@ def _detect_long_wait(document, policy):
     evidence tier — ``explicit_sleep_wait`` (a wait/sleep the record names),
     ``permission_request`` (a recorded escalation parameter — a *request*,
     never proof of human approval), ``long_low_output`` (long duration with
-    little recorded output — builds and tests land here legitimately) and
-    ``unexplained_duration`` (long with nothing else to say). The detector
+    little *recorded* output — builds and tests land here legitimately) and
+    ``unexplained_duration`` (long with nothing else to say, *including* an
+    unrecorded output size: unknown bytes are not zero bytes). The detector
     aggregates per attempt, allows interleaved steps, and always answers
     ``observed``/``insufficient_evidence`` — low-output work is labelled, not
     condemned.
@@ -470,10 +471,13 @@ def _detect_long_wait(document, policy):
                         or bool(polling.get('normalWait')))
             permission = bool(detail.get('requiresEscalation'))
             out_bytes = detail.get('recordedOutputBytes')
+            # Only a *recorded* small output earns long_low_output; unknown
+            # bytes (None) fall through to unexplained_duration — a missing
+            # measurement is not evidence of a quiet call. A recorded 0 still
+            # counts as low output.
             low_output_hit = (isinstance(out_bytes, (int, float))
                               and not isinstance(out_bytes, bool)
-                              and out_bytes < low_output) \
-                or out_bytes is None
+                              and out_bytes < low_output)
             long_duration = isinstance(duration, (int, float)) \
                 and not isinstance(duration, bool) and duration >= min_wait
             if explicit:

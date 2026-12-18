@@ -152,6 +152,7 @@ def _tool_step(call, writes_covered, seq):
         'outputTruncated': call.get('output_truncated'),
         'outcome': call.get('outcome') or 'unknown',
         'toolWallMs': call.get('tool_wall_ms'),
+        'innerToolWallMs': call.get('inner_tool_wall_ms'),
         'requiresEscalation': bool(call.get('requires_escalation')),
     }
     read_target = call.get('read_target')

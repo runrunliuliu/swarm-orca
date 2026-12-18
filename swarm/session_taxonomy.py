@@ -176,6 +176,11 @@ OBJECT_ARGUMENT_KEYS = ("cell_id", "target", "object_id", "query_id")
 #: parameter the agent passed, not proof a human approved anything — the efficiency
 #: observer labels it `permission_request`, never `human_approval`.
 ESCALATION_ARGUMENTS = ("require_escalated", "escalate", "need_approval", "request_approval")
+#: Sandbox permission argument names whose ``require_escalated`` value records the same
+#: kind of request. Kept separate from the boolean flags because the value is an enum,
+#: not a truthy flag — matching is on the parsed argument, never a substring scan.
+SANDBOX_PERMISSION_KEYS = ("sandbox_permissions", "sandboxPermissions")
+SANDBOX_ESCALATED = "require_escalated"
 
 
 def poll_object(arguments):
@@ -194,7 +199,11 @@ def annotate_call(call, arguments=None):
     call["read_target"] = (read_target(call.get("name"), arguments, call.get("command"))
                            if call.get("kind") == "read" else None)
     call["poll_object"] = poll_object(arguments)
-    call["requires_escalation"] = _truthy_flag(arguments, ESCALATION_ARGUMENTS)
+    # A caller may pre-set the flag (script-inner calls carry it per call); recorded
+    # arguments only ever add to it, never clear it.
+    call["requires_escalation"] = bool(call.get("requires_escalation")) \
+        or _truthy_flag(arguments, ESCALATION_ARGUMENTS) \
+        or _sandbox_escalated(arguments)
     return call
 
 
@@ -204,6 +213,16 @@ def _truthy_flag(block, keys):
         value = args.get(key)
         if value is True or (isinstance(value, str) and value.strip().lower()
                              in ("true", "1", "yes")):
+            return True
+    return False
+
+
+def _sandbox_escalated(block):
+    """``sandbox_permissions: "require_escalated"`` on a parsed argument dict."""
+    args = block if isinstance(block, dict) else {}
+    for key in SANDBOX_PERMISSION_KEYS:
+        value = args.get(key)
+        if isinstance(value, str) and value.strip().lower() == SANDBOX_ESCALATED:
             return True
     return False
 
@@ -661,12 +680,135 @@ def _command_key(command):
     return text[:400]
 
 
-def _custom_call_commands(text):
+def _call_span_end(text, start):
+    """Index just past the ``)`` closing the call whose ``(`` sits before ``start``.
+
+    ``start`` is the position right after ``tools.<Name>(``. The scan is
+    quote-aware (single, double and backtick strings, backslash escapes) so a
+    paren inside a string literal cannot end the span early, and there is no
+    fixed character window: a static argument 800+ chars into the call is still
+    inside its own boundary, and a key belonging to the *next* ``tools.X(...)``
+    call is never attributed to this one. An unbalanced script returns the end
+    of the text — syntactically the rest is inside the unclosed call."""
+    depth = 1
+    quote = None
+    escaped = False
+    index = start
+    while index < len(text):
+        char = text[index]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif char in "\"'`":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    return len(text)
+
+
+def _custom_call_spans(text):
+    """``(match, argument_text)`` per ``tools.<Name>(`` occurrence — the argument
+    text stops at that call's own closing paren, never at a fixed window."""
     text = text if isinstance(text, str) else ""
-    found = []
-    for match in TOOLS_CALL.finditer(text):
-        found.append(_command_key(_script_command(text[match.end():match.end() + 600])))
-    return found
+    return [(match, text[match.end():_call_span_end(text, match.end())])
+            for match in TOOLS_CALL.finditer(text)]
+
+
+def _custom_call_commands(text):
+    return [_command_key(_script_command(span))
+            for _, span in _custom_call_spans(text)]
+
+
+#: Static escalation arguments inside a script call's own argument span:
+#: ``sandbox_permissions``/``sandboxPermissions`` whose value is the
+#: ``require_escalated`` enum, or a truthy ``require_escalated`` flag. Parsed
+#: per call boundary — a flag on one inner call never marks its neighbour.
+SCRIPT_ESCALATION = re.compile(
+    r'(?<![A-Za-z0-9_$])["\']?'
+    r'(sandbox_permissions|sandboxPermissions|require_escalated|requireEscalated)'
+    r'["\']?\s*:\s*'
+    r'(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\'|`([^`]*)`'
+    r'|([A-Za-z_$][\w$]*|true|false|null|[0-9]+(?:\.[0-9]+)?))')
+
+
+def _string_ranges(text):
+    """``(start, end)`` of every quoted literal — single, double, backtick.
+
+    Used to keep argument matching out of string interiors: ``cmd:"echo
+    sandbox_permissions: ..."`` is command *text*, not an argument."""
+    ranges = []
+    quote = None
+    escaped = False
+    start = 0
+    for index, char in enumerate(text):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                ranges.append((start, index + 1))
+                quote = None
+        elif char in "\"'`":
+            quote = char
+            start = index
+    if quote is not None:
+        ranges.append((start, len(text)))
+    return ranges
+
+
+def _inside_ranges(position, ranges):
+    return any(start < position < end for start, end in ranges)
+
+
+def _script_escalation(span):
+    ranges = _string_ranges(span)
+    for match in SCRIPT_ESCALATION.finditer(span):
+        # A key *inside* a string literal is payload text (e.g. a cmd echoing
+        # the words), not an argument. ``match.start()`` sits on the opening
+        # quote for a quoted key, so ``start < pos`` keeps `"key":` valid.
+        if _inside_ranges(match.start(), ranges):
+            continue
+        key, quoted, single, backtick, bare = match.groups()
+        if key.startswith("sandbox"):
+            # Only a quoted string literal can carry the enum value; a bare
+            # identifier is a variable reference — dynamic, never guessed.
+            literal = quoted if quoted is not None else (
+                single if single is not None else backtick)
+            if literal is None or "${" in literal:
+                continue
+            if literal.strip().strip("\"'`").strip().lower() == SANDBOX_ESCALATED:
+                return True
+        else:
+            if bare is not None:
+                # Bare code: only the JS boolean/number literals count; any
+                # other identifier is a variable — dynamic, not a flag.
+                if bare.strip() not in ("true", "1"):
+                    continue
+            else:
+                literal = quoted if quoted is not None else (
+                    single if single is not None else backtick)
+                if literal is None or "${" in literal:
+                    continue
+                if literal.strip().strip("\"'`").strip().lower() \
+                        not in ("true", "1", "yes"):
+                    continue
+            return True
+    return False
+
+
+def _custom_call_escalations(text):
+    """Per-inner-call escalation flags, parallel to ``_custom_call_commands``."""
+    return [_script_escalation(span) for _, span in _custom_call_spans(text)]
 
 
 def _custom_call_kinds(name, text):
@@ -675,10 +817,10 @@ def _custom_call_kinds(name, text):
     runs three commands is three calls - counting the wrapper once would understate the work."""
     text = text if isinstance(text, str) else ""
     found = []
-    for match in TOOLS_CALL.finditer(text):
+    for match, span in _custom_call_spans(text):
         inner = match.group(1)
         arguments = {}
-        command = _script_command(text[match.end():match.end() + 600])
+        command = _script_command(span)
         if command:
             arguments["command"] = command
         found.append((inner.lower(), classify_tool(inner, arguments)))

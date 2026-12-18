@@ -201,7 +201,7 @@ class TimeAttributionTests(unittest.TestCase):
             ['dimensions']['time']
         self.assertEqual(attempt['toolCallUnionMs']['epoch_ms'], 1_506_314)
         self.assertEqual(attempt['toolExecutionCumulativeMs'], 46_000)
-        self.assertEqual(attempt['toolExecutionUnionMs']['epoch_ms'], 46_000)
+        self.assertEqual(attempt['toolExecutionUnionEstimateMs']['epoch_ms'], 46_000)
         self.assertEqual(attempt['toolCallCumulativeMs'], 1_506_314)
 
     def test_same_source_different_clock_id_never_merges(self):
@@ -281,6 +281,42 @@ class ObservationCoverageTests(unittest.TestCase):
         agent = report['observation']['byAgent']['agent']
         self.assertEqual(agent['attempts'], 1)
         self.assertEqual(agent['fields']['recordedOutputBytes']['known'], 1)
+
+    def test_unknown_outcome_is_not_known_coverage(self):
+        document = trace_for([
+            step(1, 'attempt-opened', 0),
+            tool(2, 0, 'exec', detail={'outcome': 'ok'}),
+            tool(3, 5, 'exec', detail={'outcome': 'unknown'}),
+            tool(4, 10, 'exec', detail={'measurementScope': 'inner'}),
+            step(5, 'transition', 15, to='Accepted'),
+        ])
+        report = efficiency.analyze(document)
+        coverage = report['observation']['fieldCoverage']
+        # 'unknown' is the absence of a verdict, not a measurement.
+        self.assertEqual(coverage['outcome'], {'known': 1, 'total': 3})
+        # Scope split: the shared-script inner action is its own population —
+        # it must not blend into the outer measurable calls' coverage.
+        scope = report['observation']['scopeCoverage']['outcome']
+        self.assertEqual(scope['call']['total'], 2)
+        self.assertEqual(scope['call']['known'], 1)
+        self.assertEqual(scope['inner'], {'known': 0, 'total': 1})
+
+    def test_inner_wall_clock_is_cumulative_only(self):
+        document = trace_for([
+            step(1, 'attempt-opened', 0),
+            tool(2, 0, 'exec', durationMs=100,
+                 detail={'toolWallMs': 300, 'innerToolWallMs': 227_790}),
+            tool(3, 100, 'exec', durationMs=50,
+                 detail={'toolWallMs': 200}),
+            step(4, 'transition', 150, to='Accepted'),
+        ])
+        time_dim = efficiency.analyze(document)['attempts'][0] \
+            ['dimensions']['time']
+        self.assertEqual(time_dim['toolExecutionCumulativeMs'], 500)
+        self.assertEqual(time_dim['toolExecutionInnerCumulativeMs'], 227_790)
+        # The inner reading is a duration, not an interval — no union is
+        # fabricated from it.
+        self.assertNotIn('toolExecutionInnerUnionMs', time_dim)
 
 
 class DimensionSeparationTests(unittest.TestCase):

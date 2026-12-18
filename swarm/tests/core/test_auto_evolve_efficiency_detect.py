@@ -305,6 +305,19 @@ class ObserverDetectorTests(unittest.TestCase):
         self.assertEqual(by_tier['unexplained_duration'], 0)
         self.assertEqual(result['counts']['events'], 4)
 
+    def test_long_wait_unknown_bytes_is_unexplained_not_low_output(self):
+        doc = observer_doc([
+            # Long call, output size never recorded → unexplained, not "quiet".
+            {'tool': 'exec', 'detail': {'durationMs': 90_000}},
+            # Long call, recorded zero bytes → genuinely low output.
+            {'tool': 'exec', 'detail': {'durationMs': 90_000,
+                                        'recordedOutputBytes': 0}},
+        ])
+        result = detect.detect('long_wait_or_sleep', doc)
+        by_tier = result['counts']['byTier']
+        self.assertEqual(by_tier['unexplained_duration'], 1)
+        self.assertEqual(by_tier['long_low_output'], 1)
+
     def test_observers_never_become_candidates(self):
         # Even a forged 'hit' status on an observer id is dropped by the
         # candidate gate — the建单 isolation is structural, not cosmetic.

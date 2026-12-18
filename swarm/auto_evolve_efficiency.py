@@ -155,8 +155,12 @@ def _time_for_attempt(attempt):
       span, includes tool waits and gaps).
     * ``toolCallUnionMs``: union of call-issued→result-returned intervals.
     * ``toolExecution*Ms``: the tool's own measured wall clock
-      (``detail.toolWallMs``), anchored at the call's end for the union —
-      an approximation of *when* it ran, while the cumulative figure is exact.
+      (``detail.toolWallMs``, the *outermost* envelope's reported duration),
+      anchored at the call's end for the union — an approximation of *when*
+      it ran, while the cumulative figure is exact. A deeper envelope's own
+      reading (``detail.innerToolWallMs``) is cumulative-only: nested
+      envelopes can re-report the same span, so it is never unioned or added
+      to the outer figure.
     * ``nonToolSpanMs``: turn coverage minus tool-call coverage — the span
       the record cannot attribute to a tool call. It is **not** "model
       inference time"; across clock keys it stays unknown.
@@ -169,6 +173,8 @@ def _time_for_attempt(attempt):
     tool_call_cumulative = 0
     tool_wall_cumulative = 0
     tool_wall_seen = False
+    inner_wall_cumulative = 0
+    inner_wall_seen = False
     for key, rows in sorted(groups.items(),
                             key=lambda item: (item[0][0], item[0][1] or '')):
         label = _clock_label(key)
@@ -192,6 +198,10 @@ def _time_for_attempt(attempt):
                 if _number(wall) and wall >= 0:
                     tool_wall_seen = True
                     tool_wall_cumulative += wall
+                inner_wall = (step.get('detail') or {}).get('innerToolWallMs')
+                if _number(inner_wall) and inner_wall >= 0:
+                    inner_wall_seen = True
+                    inner_wall_cumulative += inner_wall
             if interval['clockKey'] != key:
                 continue
             if is_turn:
@@ -227,6 +237,9 @@ def _time_for_attempt(attempt):
                   for key, rows in sorted(
                       by_clock_exec.items(),
                       key=lambda item: (item[0][0], item[0][1] or ''))}
+    # Wall-clock "union": a duration anchored backwards from the call's end is
+    # a *placement estimate*, not a measured interval — reported under an
+    # explicit Estimate name so it can never pass as observation.
     wall_union = {}
     for key, rows in groups.items():
         intervals = []
@@ -260,7 +273,9 @@ def _time_for_attempt(attempt):
         'toolCallUnionMs': exec_union,
         'toolCallCumulativeMs': tool_call_cumulative or None,
         'toolExecutionCumulativeMs': tool_wall_cumulative if tool_wall_seen else None,
-        'toolExecutionUnionMs': wall_union or None,
+        'toolExecutionInnerCumulativeMs': (inner_wall_cumulative
+                                           if inner_wall_seen else None),
+        'toolExecutionUnionEstimateMs': wall_union or None,
         'turnUnionMs': (single['turnUnionMs'] if comparable else
                         {label: row['turnUnionMs']
                          for label, row in per_source.items()}),
@@ -568,6 +583,10 @@ def analyze(trace_doc):
                           for row in time_rows)
     wall_seen = any(row.get('toolExecutionCumulativeMs') is not None
                     for row in time_rows)
+    inner_wall_cumulative = sum(row.get('toolExecutionInnerCumulativeMs') or 0
+                                for row in time_rows)
+    inner_wall_seen = any(row.get('toolExecutionInnerCumulativeMs') is not None
+                          for row in time_rows)
     call_cumulative_seen = any(row.get('toolCallCumulativeMs') is not None
                                for row in time_rows)
     time_status = ('unknown' if not clock_sources else
@@ -578,23 +597,42 @@ def analyze(trace_doc):
     # observation channel actually recorded — the honest capability summary
     # that lets a reviewer see *what is measured* before trusting a number.
     coverage_fields = ('recordedOutputBytes', 'outputTruncated', 'outcome',
-                       'durationMs', 'exitCode', 'toolWallMs', 'readScope',
-                       'contentDigest')
+                       'durationMs', 'exitCode', 'toolWallMs',
+                       'innerToolWallMs', 'readScope', 'contentDigest')
+
+    def _field_known(step, field):
+        if field == 'readScope':
+            return bool(step.get('readScope'))
+        if field == 'contentDigest':
+            return bool(step.get('contentDigest'))
+        value = (step.get('detail') or {}).get(field)
+        if field == 'outcome':
+            # The literal 'unknown' is the absence of a verdict, not a
+            # measurement — it must not count as known coverage.
+            return value is not None and value != 'unknown'
+        return value is not None
 
     def _step_coverage(steps):
         tool_steps = [step for step in steps if step.get('kind') == 'tool']
         result = {}
         for field in coverage_fields:
-            if field == 'readScope':
-                known = sum(1 for step in tool_steps if step.get('readScope'))
-            elif field == 'contentDigest':
-                known = sum(1 for step in tool_steps
-                            if step.get('contentDigest'))
-            else:
-                known = sum(1 for step in tool_steps
-                            if (step.get('detail') or {}).get(field) is not None)
+            known = sum(1 for step in tool_steps if _field_known(step, field))
             result[field] = {'known': known, 'total': len(tool_steps)}
         return result
+
+    def _scope_coverage(steps):
+        """Same fields split by ``measurementScope``: outer measurable calls
+        (``call``/``script``) vs unpaired actions inside a shared-output script
+        (``inner``) — the two populations must not blur into one number."""
+        result = {field: {} for field in coverage_fields}
+        for step in (s for s in steps if s.get('kind') == 'tool'):
+            scope = (step.get('detail') or {}).get('measurementScope') or 'call'
+            for field in coverage_fields:
+                bucket = result[field].setdefault(scope, {'known': 0, 'total': 0})
+                bucket['total'] += 1
+                if _field_known(step, field):
+                    bucket['known'] += 1
+        return {field: scopes for field, scopes in result.items() if scopes}
 
     def _merge_coverage(rows):
         merged = {field: {'known': 0, 'total': 0} for field in coverage_fields}
@@ -606,6 +644,21 @@ def analyze(trace_doc):
 
     field_coverage = _merge_coverage(
         [_step_coverage(source.get('steps') or [])
+         for source in kept_sources])
+
+    def _merge_scope_coverage(rows):
+        merged = {}
+        for row in rows:
+            for field, scopes in row.items():
+                for scope, counts in scopes.items():
+                    bucket = merged.setdefault(field, {}).setdefault(
+                        scope, {'known': 0, 'total': 0})
+                    bucket['known'] += counts['known']
+                    bucket['total'] += counts['total']
+        return merged
+
+    scope_coverage = _merge_scope_coverage(
+        [_scope_coverage(source.get('steps') or [])
          for source in kept_sources])
     agent_coverage = {}
     for report, source in zip(attempts, kept_sources):
@@ -663,13 +716,16 @@ def analyze(trace_doc):
                                          if call_cumulative_seen else None),
                 'toolExecutionCumulativeMs': (wall_cumulative
                                               if wall_seen else None),
-                'toolExecutionUnionMs': (
+                'toolExecutionInnerCumulativeMs': (inner_wall_cumulative
+                                                    if inner_wall_seen
+                                                    else None),
+                'toolExecutionUnionEstimateMs': (
                     {label: sum((row['dimensions']['time']
-                                 .get('toolExecutionUnionMs') or {})
+                                 .get('toolExecutionUnionEstimateMs') or {})
                                 .get(label, 0) or 0 for row in attempts)
                      for label in sorted({l for row in attempts
                                           for l in (row['dimensions']['time']
-                                                    .get('toolExecutionUnionMs')
+                                                    .get('toolExecutionUnionEstimateMs')
                                                     or {})})}
                     or None),
                 'nonToolSpanMs': (
@@ -692,8 +748,11 @@ def analyze(trace_doc):
                                 'toolExecutionCumulativeMs':
                                     row['dimensions']['time']
                                     .get('toolExecutionCumulativeMs'),
-                                'toolExecutionUnionMs': row['dimensions']['time']
-                                .get('toolExecutionUnionMs'),
+                                'toolExecutionInnerCumulativeMs':
+                                    row['dimensions']['time']
+                                    .get('toolExecutionInnerCumulativeMs'),
+                                'toolExecutionUnionEstimateMs': row['dimensions']['time']
+                                .get('toolExecutionUnionEstimateMs'),
                                 'nonToolSpanMs': row['dimensions']['time']
                                 .get('nonToolSpanMs'),
                                 'executionUnionMs': row['dimensions']['time']
@@ -723,6 +782,7 @@ def analyze(trace_doc):
         # Counts only — the analysis layer names no brands.
         'observation': {
             'fieldCoverage': field_coverage,
+            'scopeCoverage': scope_coverage,
             'byAgent': agent_coverage,
         },
     }
