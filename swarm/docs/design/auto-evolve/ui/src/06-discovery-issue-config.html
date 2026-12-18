@@ -1,0 +1,758 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<link rel="stylesheet" href="./base.css" />
+<style>
+  .ae-header {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 22px 9px;
+    background: rgba(255, 255, 255, 0.015);
+  }
+  .ae-title {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 15.5px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .ae-reason {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .ae-stats {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .ae-stats span b { color: var(--fg); font-weight: 650; margin-left: 4px; }
+  .ae-stats .ok b { color: var(--accent); }
+  .ae-stats .warn b { color: var(--attention); }
+
+  .subtabs {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 22px;
+    border-bottom: 1px solid var(--line);
+  }
+  .subtab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px 9px;
+    font-size: 12.5px;
+    color: var(--muted);
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    white-space: nowrap;
+  }
+  .subtab.active {
+    color: var(--fg);
+    font-weight: 600;
+    border-bottom-color: var(--accent);
+  }
+
+  .body-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 14px;
+    padding: 12px 22px 14px;
+    overflow: hidden;
+  }
+  .left-col {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .left-col::-webkit-scrollbar { width: 8px; }
+  .left-col::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 4px; }
+
+  .panel {
+    flex: none;
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 13px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .panel-head .sub {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .panel-body {
+    padding: 10px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  /* Toggle switch */
+  .tgl {
+    position: relative;
+    width: 30px;
+    height: 17px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    box-shadow: inset 0 0 0 1px var(--ring-strong);
+    flex: none;
+  }
+  .tgl::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: #c9c9cf;
+    transition: none;
+  }
+  .tgl.on {
+    background: var(--accent-bg);
+    box-shadow: inset 0 0 0 1px var(--accent-ring);
+  }
+  .tgl.on::after {
+    left: 15px;
+    background: var(--accent);
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 26px;
+  }
+  .row .grow { flex: 1; min-width: 0; }
+  .row .label {
+    font-size: 12px;
+    font-weight: 550;
+    color: var(--fg);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .row .label .hint {
+    font-size: 10.5px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+
+  .field {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 25px;
+    padding: 0 8px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.04);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    font-size: 11.5px;
+    color: var(--fg-soft);
+    white-space: nowrap;
+  }
+  .field .caret { color: var(--muted-2); font-size: 10px; }
+  .field.amber {
+    background: var(--attention-bg);
+    box-shadow: inset 0 0 0 1px var(--attention-ring);
+    color: var(--attention);
+  }
+
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 14px;
+  }
+  .grid-3 {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 8px 14px;
+  }
+  .fitem {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .fitem .k {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--muted-2);
+    letter-spacing: 0.02em;
+  }
+  .fitem .v {
+    font-size: 12px;
+    color: var(--fg);
+    font-weight: 550;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Cost table */
+  .cost-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+  }
+  .cost-cell {
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.025);
+    box-shadow: inset 0 0 0 1px var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .cost-cell .ck { font-size: 10.5px; color: var(--muted); }
+  .cost-cell .cv {
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+  }
+  .cost-cell .cv small { font-size: 10px; font-weight: 400; color: var(--muted-2); margin-left: 2px; }
+
+  .note {
+    font-size: 11px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+  .note b { color: var(--fg-soft); font-weight: 550; }
+  .note .calc {
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: 10.5px;
+    color: var(--info);
+    background: var(--info-bg);
+    box-shadow: inset 0 0 0 1px var(--info-ring);
+    border-radius: 5px;
+    padding: 4px 7px;
+    display: inline-block;
+    margin-top: 2px;
+  }
+
+  .check-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .check-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--fg-soft);
+  }
+  .check-box {
+    width: 13px;
+    height: 13px;
+    border-radius: 3.5px;
+    background: var(--accent-bg);
+    box-shadow: inset 0 0 0 1px var(--accent-ring);
+    color: var(--accent);
+    font-size: 9.5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+
+  .sess-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    padding: 3px 0;
+  }
+  .sess-row .agent { width: 58px; font-weight: 600; color: var(--fg-soft); }
+  .sess-row .dirs {
+    flex: 1;
+    min-width: 0;
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sess-row .dirs.miss { color: var(--attention); }
+  .sess-row .st { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+
+  .divider {
+    height: 1px;
+    background: var(--line);
+    margin: 2px 0;
+  }
+
+  /* Right rail */
+  .rail {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .rail::-webkit-scrollbar { width: 8px; }
+  .rail::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 4px; }
+  .rcard {
+    flex: none;
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    padding: 10px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .rcard-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .kv {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+  }
+  .kv .k { color: var(--muted); }
+  .kv .v { color: var(--fg-soft); font-weight: 550; font-variant-numeric: tabular-nums; }
+  .kv .v.ok { color: var(--accent); }
+  .kv .v.warn { color: var(--attention); }
+
+  .run-row {
+    display: grid;
+    grid-template-columns: 52px minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 11px;
+  }
+  .run-row:last-child { border-bottom: none; }
+  .run-row .agent { font-weight: 600; color: var(--fg-soft); }
+  .run-row .what { color: var(--muted); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .run-row .num { color: var(--fg); font-weight: 650; font-variant-numeric: tabular-nums; }
+
+  .verify-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    font-size: 11px;
+    color: var(--fg-soft);
+    line-height: 1.35;
+  }
+  .verify-item .mark { flex: none; margin-top: 1px; }
+  .verify-item .mark.ok { color: var(--accent); }
+  .verify-item .mark.warn { color: var(--attention); }
+  .verify-item .mark.bad { color: var(--danger); }
+  .verify-item .sub { display: block; font-size: 10px; color: var(--muted); }
+
+  .pill.sm { height: 19px; padding: 0 6px; font-size: 10.5px; }
+  .btn.xs { height: 22px; padding: 0 8px; font-size: 11px; border-radius: 5px; }
+  .issue-link {
+    color: var(--info);
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: 10.5px;
+    text-decoration: none;
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="win-dots">
+      <span></span><span></span><span></span>
+      <div class="brand">ORCA</div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-item">
+        <span class="ico">☰</span>
+        <span>任务 (Tasks)</span>
+        <span class="badge muted">12</span>
+      </div>
+      <div class="nav-item nav-sub active">
+        <span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>
+        <span>Auto Evolve</span>
+        <span class="badge blue">2</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">◫</span>
+        <span>工作区 (Workspaces)</span>
+        <span class="badge muted">8</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">⚡</span>
+        <span>自动化 (Automations)</span>
+        <span class="badge green" style="white-space:nowrap">1 任务</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">◎</span>
+        <span>配额路由 (Quota)</span>
+        <span class="badge green" style="white-space:nowrap">2 池</span>
+      </div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-label">项目仓库</div>
+      <div class="repo-row" style="background:rgba(255,255,255,0.05);color:var(--fg)">
+        <span class="ico" style="color:var(--accent)">●</span>
+        <span style="font-weight:600">swarm-orca</span>
+        <span class="badge blue" style="margin-left:auto;font-size:10px">发现已授权</span>
+      </div>
+      <div class="repo-row">
+        <span class="ico">○</span>
+        <span>orca-web</span>
+        <span class="badge muted" style="margin-left:auto;font-size:10px">未配置</span>
+      </div>
+    </div>
+
+    <div class="sidebar-footer">
+      <div class="quota-mini">
+        <span>devin_free_models</span>
+        <span class="tnum" style="color:var(--accent)">已准入</span>
+      </div>
+      <div class="bar"><i style="width:75%"></i></div>
+      <div class="quota-mini" style="font-size:10.5px;color:var(--muted-2)">
+        <span>提单额度 今日 1/2</span>
+        <span>UTC 00:00 重置</span>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="page-title">任务</div>
+      <nav class="tabs">
+        <div class="tab">全部任务</div>
+        <div class="tab active"><span class="dot green"></span>Auto Evolve</div>
+      </nav>
+      <div class="topbar-right">
+        <div class="btn sm">导出只读快照</div>
+        <div class="btn sm">恢复默认值</div>
+        <div class="btn sm">验证配置</div>
+        <div class="btn sm primary">保存配置</div>
+      </div>
+    </header>
+
+    <section class="ae-header">
+      <div class="ae-title">
+        <span>自动发现与提单</span>
+        <span class="pill green"><span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>授权有效 · 未暂停</span>
+      </div>
+      <span class="ae-reason">配置来源：本机私有 auto-evolve-host.json · live 节点 · 与 #339 runner 同一契约</span>
+      <div class="ae-stats">
+        <span class="ok">今日提单<b>1 / 2</b></span>
+        <span>授权到期<b>2027-03-18</b></span>
+        <span class="warn">审核器<b>1 项待确认</b></span>
+      </div>
+    </section>
+
+    <nav class="subtabs">
+      <div class="subtab">概览</div>
+      <div class="subtab">决策 <span class="badge muted">0</span></div>
+      <div class="subtab">审查 <span class="badge blue">1</span></div>
+      <div class="subtab">通知 <span class="badge muted">3</span></div>
+      <div class="subtab">目标 <span class="badge green">v3</span></div>
+      <div class="subtab active">发现与提单 <span class="badge green">已开启</span></div>
+      <div class="subtab">策略</div>
+    </nav>
+
+    <div class="body-grid">
+      <div class="left-col">
+        <!-- 授权与总开关 -->
+        <section class="panel">
+          <div class="panel-head">
+            <span>授权与总开关</span>
+            <span class="sub">自动提单授权独立于自动开发授权 · 续期需显式操作</span>
+          </div>
+          <div class="panel-body">
+            <div class="row">
+              <div class="grow">
+                <div class="label">目标仓库<span class="hint">提单只允许进入白名单仓库</span></div>
+              </div>
+              <span class="field mono">runrunliuliu/swarm-orca <span class="caret">▾</span></span>
+            </div>
+            <div class="divider"></div>
+            <div class="row">
+              <div class="tgl on"></div>
+              <div class="grow">
+                <div class="label">自动提单总开关<span class="hint">关闭后仅执行只读挖掘（--dry-run），不产生任何外部写入</span></div>
+              </div>
+              <span class="pill green sm">已开启 · 首次授权 90 天</span>
+            </div>
+            <div class="row">
+              <div class="tgl"></div>
+              <div class="grow">
+                <div class="label">全局暂停<span class="hint">暂停或授权失效后禁止新发布；恢复不补发错过的单</span></div>
+              </div>
+              <span class="pill neutral sm">未暂停</span>
+            </div>
+            <div class="divider"></div>
+            <div class="row">
+              <div class="grow">
+                <div class="label">授权有效期<span class="hint">2027-03-18 到期 · 打开页面、保存无关字段、恢复默认值均不延长</span></div>
+              </div>
+              <span class="field">剩余 90 天 <span class="caret">▾</span></span>
+              <div class="btn xs amber">续期授权…</div>
+            </div>
+            <div class="row">
+              <div class="grow">
+                <div class="label">今日共享额度<span class="hint">故障与效率合计 · UTC 日界重置 · 故障优先占用</span></div>
+              </div>
+              <div style="width:120px"><div class="bar"><i style="width:50%"></i></div></div>
+              <span class="pill blue sm tnum">1 / 2 单</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 发现类型 -->
+        <section class="panel">
+          <div class="panel-head">
+            <span>发现类型与限额</span>
+            <span class="sub">两个子开关共享每日额度 · 新单强制 needs-triage</span>
+          </div>
+          <div class="panel-body">
+            <div class="row">
+              <div class="tgl on"></div>
+              <div class="grow">
+                <div class="label">故障分析（AE-13）<span class="hint">Trace 与账本聚类 → 脱敏草稿 → 两轮独立审核 → 受控提单</span></div>
+              </div>
+              <span class="field">最近运行 12 分钟前</span>
+            </div>
+            <div class="row">
+              <div class="tgl on"></div>
+              <div class="grow">
+                <div class="label">效率收益（AE-16）<span class="hint">纯观察器只进报告不建单；可建单检测器须过净收益门槛</span></div>
+              </div>
+              <span class="field">最近运行 12 分钟前</span>
+            </div>
+            <div class="row">
+              <div class="grow">
+                <div class="label">每日合计上限<span class="hint">两个类型共用，故障优先</span></div>
+              </div>
+              <span class="field tnum">2 单/日 <span class="caret">▾</span></span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 独立审核 -->
+        <section class="panel">
+          <div class="panel-head">
+            <span>独立审核（Reviewer）</span>
+            <span class="sub">复用 Orca Agent / 模型选择器 · 遵守 #339 JSON I/O 与版本绑定</span>
+          </div>
+          <div class="panel-body">
+            <div class="grid-3">
+              <div class="fitem">
+                <span class="k">AGENT</span>
+                <span class="field">Codex <span class="caret">▾</span></span>
+              </div>
+              <div class="fitem">
+                <span class="k">模型</span>
+                <span class="field">跟随 Agent 默认 <span class="caret">▾</span></span>
+              </div>
+              <div class="fitem">
+                <span class="k">推理强度</span>
+                <span class="field">High <span class="caret">▾</span></span>
+              </div>
+            </div>
+            <div class="grid-3">
+              <div class="fitem">
+                <span class="k">单轮超时</span>
+                <span class="field tnum">300 秒 <span class="caret">▾</span></span>
+              </div>
+              <div class="fitem">
+                <span class="k">审核轮次</span>
+                <span class="field tnum">固定 2 轮</span>
+              </div>
+              <div class="fitem">
+                <span class="k">最大修改次数</span>
+                <span class="field tnum">2 次 · 每次重新审核</span>
+              </div>
+            </div>
+            <div class="note">
+              round1 仅传任务要求与可核验证据（<b>不含</b>草稿正文、作者、评分）；round2 绑定
+              <span class="mono">draftDigest + evidenceVersion + baselineSha</span>。超时 / 非法输出 / 证据失效一律转
+              <b>manual_pending</b>，不放行发布。不可用的模型或推理强度在此明确提示。
+            </div>
+          </div>
+        </section>
+
+        <!-- 效率收益策略 -->
+        <section class="panel">
+          <div class="panel-head">
+            <span>效率收益策略</span>
+            <span class="sub">版本化策略 · 执行端强制落实 · 未知成本不按零处理</span>
+          </div>
+          <div class="panel-body">
+            <div class="grid-3">
+              <div class="fitem">
+                <span class="k">评估周期</span>
+                <span class="field tnum">7 天 <span class="caret">▾</span></span>
+              </div>
+              <div class="fitem">
+                <span class="k">主指标</span>
+                <span class="field">时间 <span class="caret">▾</span></span>
+              </div>
+              <div class="fitem">
+                <span class="k">每周最低净收益</span>
+                <span class="field tnum">30 分钟 <span class="caret">▾</span></span>
+              </div>
+            </div>
+            <div class="cost-grid">
+              <div class="cost-cell"><span class="ck">开发成本/项</span><span class="cv tnum">30<small>分钟</small></span></div>
+              <div class="cost-cell"><span class="ck">分析成本/项</span><span class="cv tnum">5<small>分钟</small></span></div>
+              <div class="cost-cell"><span class="ck">审核成本/项</span><span class="cv tnum">10<small>分钟</small></span></div>
+              <div class="cost-cell"><span class="ck">维护成本</span><span class="cv tnum">5<small>分钟/周</small></span></div>
+            </div>
+            <div class="note">
+              净收益 = 周期内已验证节省时间 −（开发 + 分析 + 审核 + 维护）。周期内发生次数须有证据，
+              不把全部历史命中直接当每周频次。
+              <span class="calc">达标所需毛收益 ≥ 30 + 5 + 10 + 5 = 50 分钟/周（按当前估算）</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 质量验证与分诊 -->
+        <section class="panel">
+          <div class="panel-head">
+            <span>质量验证与分诊</span>
+            <span class="sub">提单前强制项 · 分诊前禁止自动开发</span>
+          </div>
+          <div class="panel-body">
+            <div class="check-list">
+              <div class="check-item"><span class="check-box">✓</span>满足候选验收标准</div>
+              <div class="check-item"><span class="check-box">✓</span>相关回归测试通过</div>
+              <div class="check-item"><span class="check-box">✓</span>质量指标无下降</div>
+            </div>
+            <div class="row">
+              <div class="grow">
+                <div class="label">验证方案<span class="hint">可编辑 · 随 Issue 草稿一起提交审核</span></div>
+              </div>
+              <div class="btn xs">编辑验证方案…</div>
+            </div>
+            <div class="divider"></div>
+            <div class="row">
+              <div class="grow">
+                <div class="label">新单标签与分诊<span class="hint">人工标记 triaged 前调度器硬排除，不触发自动开发</span></div>
+              </div>
+              <span class="field mono">auto-discovered</span>
+              <span class="field mono">needs-triage</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 高级设置 -->
+        <section class="panel">
+          <div class="panel-head">
+            <span>高级设置 · 会话发现范围</span>
+            <span class="sub">live.sources.sessionRoots · 保存保留未知字段与其他宿主配置 · 原子写入并读回</span>
+          </div>
+          <div class="panel-body">
+            <div class="sess-row">
+              <span class="agent">codex</span>
+              <span class="dirs">~/.codex/sessions · ~/work/codex-sessions</span>
+              <span class="st pill green sm">已发现 42 会话</span>
+            </div>
+            <div class="sess-row">
+              <span class="agent">claude</span>
+              <span class="dirs">~/.claude/projects</span>
+              <span class="st pill green sm">已发现 18 会话</span>
+            </div>
+            <div class="sess-row">
+              <span class="agent">devin</span>
+              <span class="dirs miss">~/Library/Application Support/Devin/sessions（目录缺失）</span>
+              <span class="st pill amber sm">未发现 · 使用默认</span>
+            </div>
+            <div class="note">各 Agent 支持多目录；缺失目录给出提示而非报错。私有路径与真实会话不写入公共仓库。</div>
+          </div>
+        </section>
+
+        <!-- 操作 -->
+        <section class="panel">
+          <div class="panel-body" style="flex-direction:row;align-items:center;gap:8px">
+            <div class="btn">验证配置（只读）</div>
+            <div class="btn amber">立即执行…</div>
+            <div class="btn">定时任务 ↗ 自动化</div>
+            <div style="margin-left:auto" class="note">立即执行将显示目标仓库与是否可能创建真实 Issue · 沿用 #339 全部门禁 · 默认不创建生产定时任务</div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Rail -->
+      <aside class="rail">
+        <div class="rcard">
+          <div class="rcard-head">
+            <span>授权状态</span>
+            <span class="pill green sm">有效</span>
+          </div>
+          <div class="kv"><span class="k">目标仓库</span><span class="v mono" style="font-size:11px">runrunliuliu/swarm-orca</span></div>
+          <div class="kv"><span class="k">授权到期</span><span class="v">2027-03-18 · 剩 90 天</span></div>
+          <div class="kv"><span class="k">授权范围</span><span class="v">自动提单（≠ 自动开发）</span></div>
+          <div class="kv"><span class="k">全局暂停</span><span class="v ok">未暂停</span></div>
+          <div class="kv"><span class="k">今日共享额度</span><span class="v">1 / 2（故障优先）</span></div>
+        </div>
+
+        <div class="rcard">
+          <div class="rcard-head">
+            <span>最近运行（只读挖掘 + 受控提单）</span>
+            <span class="pill neutral sm">12 分钟前</span>
+          </div>
+          <div class="run-row"><span class="agent">codex</span><span class="what">会话 42 · 账本关联 31 · 命中 2 · 拒绝：净收益不足 1</span><span class="num">2</span></div>
+          <div class="run-row"><span class="agent">claude</span><span class="what">会话 18 · 仅观察 6 · 账本关联 12 · 命中 0</span><span class="num">0</span></div>
+          <div class="run-row"><span class="agent">devin</span><span class="what">目录缺失 · 无输入（采集缺口，非无命中）</span><span class="num">—</span></div>
+          <div class="divider"></div>
+          <div class="kv"><span class="k">待人工处理</span><span class="v warn">3 项 manual_pending</span></div>
+          <div class="kv"><span class="k">回执对账</span><span class="v ok">receipt_unknown 0 · 已恢复 1</span></div>
+          <div class="kv"><span class="k">新建 Issue</span><span class="v"><a class="issue-link" href="#">#347</a> · <a class="issue-link" href="#">#348</a></span></div>
+        </div>
+
+        <div class="rcard">
+          <div class="rcard-head">
+            <span>验证配置（只读检查）</span>
+            <span class="pill amber sm">1 阻断 · 1 提示</span>
+          </div>
+          <div class="verify-item"><span class="mark ok">✓</span><span>数据源 sessionRoots 可读<span class="sub">codex / claude 正常，devin 目录缺失（提示）</span></span></div>
+          <div class="verify-item"><span class="mark ok">✓</span><span>账本基线与脱敏扫描通过</span></div>
+          <div class="verify-item"><span class="mark ok">✓</span><span>授权有效且未过期 · GitHub 标签 auto-discovered / needs-triage 存在</span></div>
+          <div class="verify-item"><span class="mark warn">!</span><span>devin 会话目录缺失<span class="sub">不阻断，使用默认发现范围</span></span></div>
+          <div class="verify-item"><span class="mark bad">✕</span><span>阻断：效率策略版本未签名<span class="sub">需重新保存策略后方可 --execute</span></span></div>
+        </div>
+      </aside>
+    </div>
+  </main>
+</div>
+</body>
+</html>
