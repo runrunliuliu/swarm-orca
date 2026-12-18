@@ -1,11 +1,14 @@
 """Exercise the decision center against real temporary M2 ledgers and stores."""
 
+import json
+import os
 from unittest.mock import patch
 
 import auto_evolve_center as center
 import auto_evolve_evidence as evidence
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_ops as ops
+import auto_evolve_record as record
 from auto_evolve_plan_fixture import NOW
 from core.test_auto_evolve_ops import OpsCase
 
@@ -110,7 +113,21 @@ class CenterTests(OpsCase):
         item = self.call()['items'][0]
         self.assertEqual(item['kind'], 'review')
         result = self.call('review', id=item['id'], verdict='accepted')
-        self.assertEqual(result['items'][0]['state'], 'Accepted')
+        accepted = result['items'][0]
+        self.assertEqual((accepted['state'], accepted['kind'], accepted['merged']),
+                         ('Accepted', 'delivery', None))
+        delivery = accepted['delivery']
+        url = 'https://github.com/example/project/pull/42'
+        (self.root / 'auto-evolve-center.json').write_text(json.dumps({
+            'schemaVersion': 1, 'scriptPath': center.__file__, 'stateDirs': [str(self.root)]}))
+        with patch.dict(os.environ, {'ORCA_USER_DATA_PATH': str(self.root)}, clear=True):
+            record._run(record._parser().parse_args([
+                'record-merge', '--task-key', delivery['taskKey'], '--attempt-id',
+                delivery['attemptId'], '--reviewed-head', delivery['reviewedHead'],
+                '--commit', 'd' * 40, '--pr-url', url]))
+        merged = self.call()['items'][0]
+        self.assertEqual((merged['merged'], merged['mergePrUrl'], merged['mergeCommit']),
+                         (True, url, 'd' * 40))
 
     def test_missing_risk_is_not_low(self):
         self.review_ready()

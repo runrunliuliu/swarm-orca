@@ -1,8 +1,17 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { Page, TestInfo } from '@stablyai/playwright-test'
 import { expect, test } from './helpers/orca-app'
+import { getGoldenStubAgentLaunchEnv } from './helpers/golden-stub-agent'
+import { startRecording } from './helpers/sim-remote/recorder'
 
 // The decision center backend is any executable the main process can run as
 // `python3 -B <script> --state-dir <dir> --request <json>`; a stub lets the
@@ -10,7 +19,17 @@ import { expect, test } from './helpers/orca-app'
 const fixtureDir = mkdtempSync(path.join(os.tmpdir(), 'ae-center-e2e-'))
 const STATE_DIR = path.join(fixtureDir, 'state')
 const STUB_PATH = path.join(fixtureDir, 'center-stub.py')
+// Where the golden stub agent writes its per-process report + raw stdin; the
+// delivery test submits for real and reads the instruction back from disk.
+const stubReportDir = path.join(fixtureDir, 'agent-reports')
 mkdirSync(STATE_DIR, { recursive: true })
+
+test.afterAll(() => {
+  if (process.env.ORCA_E2E_KEEP_FIXTURES === '1') {
+    return
+  }
+  rmSync(fixtureDir, { recursive: true, force: true })
+})
 
 const STUB_SOURCE = String.raw`
 import json, os, sys, time
@@ -129,6 +148,35 @@ REPORT = {
     }],
 }
 
+def state_dir():
+    for i, arg in enumerate(sys.argv):
+        if arg == '--state-dir' and i + 1 < len(sys.argv):
+            return sys.argv[i + 1]
+    return ''
+
+def state_file(name):
+    try:
+        return open(os.path.join(state_dir(), name)).read().strip()
+    except OSError:
+        return ''
+
+def delivery(iid, title, wtid, whead, **kw):
+    base = dict(
+        id=iid, repo='swarm-orca', project='swarm-orca', issue=340,
+        title=title, state='Accepted', kind='delivery',
+        reason='Review accepted; awaiting delivery',
+        head='bb93224d7260', baselineOk=True, authorizationOk=True,
+        budgetOk=True, poolId='devin_free_models', agent='devin',
+        modelId='swe-2-flash-medium',
+        startedAt=now - 3 * HOUR, activityAt=now - 20 * MIN,
+        durationMs=25 * MIN * 1000, interventions=0,
+        delivery={'taskKey': 'swarm-orca#340', 'attemptId': iid,
+                  'worktreeId': wtid,
+                  'reviewedHead': whead or 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2'},
+    )
+    base.update(kw)
+    return base
+
 def snapshot(mode):
     if mode == 'empty':
         items = []
@@ -136,6 +184,19 @@ def snapshot(mode):
         items = [REVIEW]
     elif mode == 'decisions':
         items = [DECISION_A, DECISION_B]
+    elif mode == 'delivery':
+        wtid = state_file('wtid')
+        whead = state_file('whead')
+        items = [
+            REVIEW,
+            delivery('del-341', 'Accepted review pending delivery', wtid, whead),
+            delivery('del-342', 'Accepted review with open PR', wtid, whead,
+                     merged=False,
+                     mergePrUrl='https://github.com/runrunliuliu/swarm-orca/pull/401'),
+            delivery('del-343', 'Accepted review already merged', wtid, whead,
+                     merged=True, mergeCommit='cb0c3a64a4d6',
+                     mergePrUrl='https://github.com/runrunliuliu/swarm-orca/pull/399'),
+        ]
     else:
         items = [REVIEW, DECISION_A, DECISION_B] + NOTIFICATIONS
     return {'runs': RUNS, 'stops': STOPS, 'items': items,
@@ -163,6 +224,11 @@ test.use({
   orcaAppExtraEnv: {
     ORCA_AUTO_EVOLVE_CENTER: STUB_PATH,
     ORCA_AUTO_EVOLVE_STATE_DIRS: STATE_DIR
+  },
+  launchEnv: {
+    ...getGoldenStubAgentLaunchEnv(),
+    ORCA_E2E_STUB_PASTE_READY: '1',
+    ORCA_E2E_STUB_REPORT_DIR: stubReportDir
   }
 })
 
@@ -236,4 +302,181 @@ test('auto evolve center overview colors', async ({ orcaPage }, testInfo) => {
   await expect(
     orcaPage.getByText('Auto Evolve Center overview redesign', { exact: true })
   ).toBeVisible()
+})
+
+type StubAgentReport = {
+  argv: string[]
+  cwd: string
+  submissions: { text: string; at: string }[]
+}
+
+function readStubAgentReports(cwd: string): { path: string; report: StubAgentReport }[] {
+  let names: string[]
+  try {
+    names = readdirSync(stubReportDir)
+  } catch {
+    return []
+  }
+  return names
+    .filter((name) => name.endsWith('.json'))
+    .map((name) => {
+      const reportPath = path.join(stubReportDir, name)
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: this spec owns the stub's report files; malformed JSON fails the parse itself.
+      const report = JSON.parse(readFileSync(reportPath, 'utf8')) as StubAgentReport
+      return { path: reportPath, report }
+    })
+    .filter((entry) => entry.report.cwd === cwd)
+}
+
+test('auto evolve center accepted deliveries', async ({
+  orcaPage,
+  seededRepoPath
+}, testInfo) => {
+  test.setTimeout(120_000)
+  await orcaPage.evaluate(() =>
+    window.__store?.getState().updateSettings({
+      uiLanguage: 'en',
+      // The deliver launch resolves its agent from settings; point claude at
+      // the golden stub so the submitted instruction lands on disk.
+      defaultTuiAgent: 'claude',
+      agentCmdOverrides: { claude: 'golden-stub-agent' },
+      agentDefaultArgs: { claude: '' }
+    })
+  )
+  // The seeded linked worktree gives the delivery entry a real workspace id;
+  // its live HEAD becomes the item's reviewedHead so the staleness check passes.
+  const linkedHandle = await orcaPage.waitForFunction(
+    (mainPath: string) => {
+      const store = window.__store
+      if (!store) {
+        return null
+      }
+      const worktrees = Object.values(store.getState().worktreesByRepo).flat() as {
+        id: string
+        path: string
+        head?: string | null
+      }[]
+      const found = worktrees.find((worktree) => worktree.path !== mainPath)
+      return found
+        ? { id: found.id, path: found.path, head: found.head ?? '' }
+        : null
+    },
+    seededRepoPath,
+    { timeout: 60_000 }
+  )
+  const linked = (await linkedHandle.jsonValue()) as {
+    id: string
+    path: string
+    head: string
+  } | null
+  expect(linked?.id).toBeTruthy()
+  writeFileSync(path.join(STATE_DIR, 'wtid'), `${linked?.id ?? ''}\n`)
+  writeFileSync(path.join(STATE_DIR, 'whead'), `${linked?.head ?? ''}\n`)
+
+  setMode('delivery')
+  await orcaPage.reload()
+  await orcaPage.waitForFunction(
+    () => window.__store?.getState().workspaceSessionReady === true,
+    null,
+    { timeout: 30_000 }
+  )
+  await openCenter(orcaPage)
+
+  // Overview: the accepted items show their awaiting-delivery state.
+  await expect(orcaPage.getByText('Accepted · awaiting delivery')).toBeVisible()
+  await screenshot(orcaPage, testInfo, 'overview-accepted-deliveries.png')
+
+  // The recorder rides the page's CDP session, which a reload tears down —
+  // start it on the settled page so the clip covers the column, not navigation.
+  const recordingDir = testInfo.outputPath('delivery-column-recording')
+  const recording = await startRecording(orcaPage, {
+    outDir: recordingDir,
+    scope: 'caller-scoped'
+  })
+  try {
+    // The badge counts pending reviews only — the three delivery items must
+    // not inflate it.
+    await orcaPage.getByRole('button', { name: 'Reviews 1' }).click()
+    const stream = orcaPage.getByTestId('delivery-stream')
+    await expect(stream).toBeVisible()
+    // Pending + awaiting-merge only: the merged item left the column.
+    await expect(stream.getByTestId('delivery-item')).toHaveCount(2)
+    await expect(stream.getByText('Awaiting merge')).toBeVisible()
+    await expect(
+      stream
+        .getByTestId('delivery-item')
+        .filter({ hasText: 'Accepted review with open PR' })
+        .getByRole('link', { name: 'PR' })
+    ).toHaveAttribute('href', 'https://github.com/runrunliuliu/swarm-orca/pull/401')
+    await screenshot(orcaPage, testInfo, 'reviews-delivery-column.png')
+
+    // The pending item offers the shared Deliver entry; opening it shows the
+    // same confirmation the sidebar and task page use.
+    const deliver = stream
+      .getByTestId('delivery-item')
+      .filter({ hasText: 'Accepted review pending delivery' })
+      .getByTestId('task-workbench-deliver-action')
+    await expect(deliver).toBeVisible()
+    await deliver.click()
+    const confirm = orcaPage.getByTestId('task-workbench-deliver-confirm')
+    await expect(confirm).toBeVisible()
+    await screenshot(orcaPage, testInfo, 'deliver-confirm.png')
+
+    // Submit for real: the golden stub agent is the resolved claude command,
+    // so the instruction lands in its report instead of a live agent.
+    const targetBranch = orcaPage.getByTestId('task-workbench-deliver-target-branch')
+    if ((await targetBranch.inputValue()).trim() === '') {
+      await targetBranch.fill('master')
+    }
+    await orcaPage.getByTestId('task-workbench-deliver-submit').click()
+
+    // Exactly one agent process in the delivered workspace, and exactly one
+    // submitted message — the write plus its Enter, nothing resent. The report
+    // file exists from first render; the submission lands a beat later, so the
+    // poll waits on the submission itself.
+    await expect
+      .poll(
+        () => readStubAgentReports(linked?.path ?? '')[0]?.report.submissions.length ?? 0,
+        {
+          timeout: 60_000,
+          message: 'the stub agent never received the delivery submission'
+        }
+      )
+      .toBe(1)
+    const reports = readStubAgentReports(linked?.path ?? '')
+    expect(reports).toHaveLength(1)
+    expect(reports[0]!.report.submissions).toHaveLength(1)
+    const instruction = reports[0]!.report.submissions[0]!.text
+    expect(instruction).toContain('Run the worktree-delivery flow for this workspace.')
+    // The #332 receipt step rides the instruction exactly once and carries the
+    // ledger coordinates — never a --state-dir the agent could not know.
+    expect(instruction.split('Auto Evolve receipt')).toHaveLength(2)
+    expect(instruction).toContain('record-merge')
+    expect(instruction).toContain('--task-key "swarm-orca#340"')
+    expect(instruction).toContain('--attempt-id "del-341"')
+    expect(instruction).toContain(`--reviewed-head "${linked?.head ?? ''}"`)
+    // The prose may name --state-dir to forbid it; the command itself must not
+    // carry one — the agent resolves the ledger through fixed configuration.
+    const mergeCommand =
+      instruction.split('\n').find((line) => line.includes('record-merge')) ?? ''
+    expect(mergeCommand).not.toContain('--state-dir')
+    // One bracketed paste and one Enter on the raw stdin — the same shape the
+    // failure spec pins for the blind-write path.
+    const rawInput = readFileSync(`${reports[0]!.path}.stdin`, 'utf8')
+    expect(rawInput.split('\x1b[200~')).toHaveLength(2)
+    expect(rawInput.split('\x1b[201~')).toHaveLength(2)
+    expect(rawInput.slice(rawInput.indexOf('\x1b[201~') + '\x1b[201~'.length)).toBe('\r')
+    // `submissions` is the write: paste + Enter reached the composer and was
+    // submitted. A `turn_started` claim would need an agent hook report the
+    // stub never emits, so nothing here asserts a turn began.
+    await orcaPage.waitForTimeout(500)
+  } finally {
+    const artifact = await recording.stop()
+    if (artifact.videoPath) {
+      await testInfo.attach('delivery-column', {
+        path: artifact.videoPath,
+        contentType: 'video/mp4'
+      })
+    }
+  }
 })

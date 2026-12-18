@@ -8,6 +8,7 @@ accepted review does not claim the change was merged.
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -29,12 +30,38 @@ def _read_json(path):
     return value
 
 
+def _merge_state_root(args):
+    """Match the desktop center's environment or per-profile configuration."""
+    if args.state_dir:
+        return _state_root(args.state_dir)
+    raw = os.environ.get('ORCA_AUTO_EVOLVE_STATE_DIRS', '')
+    dirs = [entry.strip() for entry in raw.split(os.pathsep) if entry.strip()]
+    profile = os.environ.get('ORCA_USER_DATA_PATH')
+    if not raw and not os.environ.get('ORCA_AUTO_EVOLVE_CENTER') and profile:
+        path = _state_root(profile) / 'auto-evolve-center.json'
+        config = json.loads(path.read_text(encoding='utf-8'))
+        lifecycle.require(isinstance(config, dict) and config.get('schemaVersion') == 1
+                          and isinstance(config.get('stateDirs'), list)
+                          and isinstance(config.get('scriptPath'), str)
+                          and _state_root(config['scriptPath'].strip())
+                          == Path(__file__).resolve().with_name('auto_evolve_center.py'),
+                          'center_config_invalid')
+        dirs = [entry.strip() for entry in config['stateDirs'] if isinstance(entry, str)]
+        lifecycle.require(len(dirs) == len(config['stateDirs']), 'center_config_invalid')
+    candidates = [root for root in dict.fromkeys(map(_state_root, dirs))
+                  if (root / 'ledger' / 'tasks' / args.task_key).is_dir()]
+    lifecycle.require(len(candidates) == 1, 'state_dir_unresolved',
+                      '%d candidates' % len(candidates))
+    return candidates[0]
+
+
 def _run(args):
     if args.command == 'task-key':
         return {'taskKey': lifecycle.task_key(
             args.repo, {'host': args.host, 'owner': args.owner, 'repo': args.repo_name},
             args.issue)}
-    root = _state_root(args.state_dir)
+    root = (_merge_state_root(args) if args.command == 'record-merge'
+            else _state_root(args.state_dir))
     ref = {'taskKey': args.task_key, 'attemptId': getattr(args, 'attempt_id', None)}
     if args.command == 'status':
         return evidence.status(root, args.task_key)
@@ -52,7 +79,10 @@ def _run(args):
     if args.command == 'record-merge':
         return evidence.record_merge(root, ref, {
             'merged': not args.not_merged, 'commit': args.commit,
-            'at': args.at or lifecycle.now_ms()}, at=args.at)
+            'at': args.at or lifecycle.now_ms(),
+            **({'prUrl': args.pr_url} if args.pr_url else {}),
+            **({'reviewedHeadSha': args.reviewed_head}
+               if args.reviewed_head else {})}, at=args.at)
     if args.command == 'record-intervention':
         lifecycle.require(args.none or args.kind, 'intervention_kind_required')
         if args.none:
@@ -119,12 +149,17 @@ def _parser():
     submit.add_argument('--at', type=int)
 
     merge = commands.add_parser('record-merge', help='record merge state after review')
-    merge.add_argument('--state-dir', required=True)
+    merge.add_argument('--state-dir',
+                       help='ledger state dir; defaults to the dir holding this '
+                            'task key in the Auto Evolve center configuration')
     merge.add_argument('--task-key', required=True)
     merge.add_argument('--attempt-id', required=True)
     state = merge.add_mutually_exclusive_group(required=True)
     state.add_argument('--commit')
     state.add_argument('--not-merged', action='store_true')
+    merge.add_argument('--pr-url', help='pull request URL for the recorded outcome')
+    merge.add_argument('--reviewed-head',
+                       help='head the accepted review covered; must match the ledger')
     merge.add_argument('--at', type=int)
 
     intervention = commands.add_parser('record-intervention', help='record human time')

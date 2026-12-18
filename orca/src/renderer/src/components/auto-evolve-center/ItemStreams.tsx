@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import type { AutoEvolveItem } from '../../../../shared/auto-evolve-center-types'
 import { itemProject } from './auto-evolve-center-model'
+import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 export function ItemChecks({ item }: { item: AutoEvolveItem }): React.JSX.Element {
@@ -120,6 +121,39 @@ export function ReviewStream({
           </article>
         )
       })}
+    </div>
+  )
+}
+
+/** Accepted-pending-delivery column (issue #332): items whose review passed
+ *  and now wait for the operator's Deliver entry. They are never counted in
+ *  the pending-review pill — acceptance already happened. */
+export function DeliveryStream({ items }: { items: AutoEvolveItem[] }): React.JSX.Element | null {
+  if (items.length === 0) {
+    return null
+  }
+  return (
+    <div className="flex flex-col gap-2" data-testid="delivery-stream">
+      <p className="text-[11px] text-muted-foreground">
+        {translate(
+          'auto.components.auto-evolve-center.stream.deliveryNote',
+          'Accepted and awaiting delivery — accepting never merges or deploys automatically.'
+        )}
+      </p>
+      {items.map((item) => (
+        <article
+          key={item.id}
+          data-testid="delivery-item"
+          className="flex flex-col gap-1.5 rounded-lg bg-card px-4 py-3 shadow-[inset_0_0_0_1px_var(--border)]"
+        >
+          <ItemTitle item={item} />
+          <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-2">
+            <ItemChecks item={item} />
+            <span className="min-w-0 flex-1" />
+            <AutoEvolveDeliverEntry item={item} />
+          </div>
+        </article>
+      ))}
     </div>
   )
 }

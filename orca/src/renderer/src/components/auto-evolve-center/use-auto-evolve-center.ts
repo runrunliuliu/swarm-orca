@@ -162,8 +162,20 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
   const review = useCallback(
     // Accept and reject share one pending key: a verdict flip mid-flight is a
     // duplicate submission, not a second review.
-    (id: string, verdict: 'accepted' | 'rejected') =>
-      runAction(`review:${id}`, { action: 'review', id, verdict }),
+    async (id: string, verdict: 'accepted' | 'rejected') => {
+      const ok = await runAction(`review:${id}`, { action: 'review', id, verdict })
+      if (ok && verdict === 'accepted') {
+        // Acceptance is not delivery: the item moves to the accepted-pending-
+        // delivery column and waits for the operator's Deliver entry.
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.review.accepted',
+            'Review accepted — the change is queued for delivery, not merged.'
+          )
+        )
+      }
+      return ok
+    },
     [runAction]
   )
   const revoke = useCallback(

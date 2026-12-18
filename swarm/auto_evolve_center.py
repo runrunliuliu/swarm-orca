@@ -59,7 +59,34 @@ def _item_display(entry):
         'durationMs': int(duration * 1000) if isinstance(duration, (int, float)) else None,
         'merged': merge.get('merged') if isinstance(merge.get('merged'), bool) else None,
         'mergeCommit': merge.get('commit') or '',
+        'mergePrUrl': merge.get('prUrl') or '',
         'interventions': ((ledger.get('humanInterventions') or {}).get('count')),
+    }
+
+
+def _delivery(entry, attempt, head):
+    """Ledger coordinates and merge state for an Accepted item's delivery entry.
+
+    The renderer resolves the Orca worktree from `worktreeId`; the writeback
+    step uses `taskKey`/`attemptId`/`reviewedHead` against the ledger. No state
+    dir or script path ever leaves this process.
+    """
+    review = (attempt.get('evidence') or {}).get('review') or {}
+    review_summary = review.get('summary') or {}
+    ledger_worktree = attempt.get('worktree') or {}
+    scheduler_worktree = (entry.get('scheduler') or {}).get('worktree') or {}
+    ledger_id = ledger_worktree.get('worktreeId') or ''
+    scheduler_id = scheduler_worktree.get('id') or ''
+    worktree_id = ''
+    if ledger_id and scheduler_id:
+        worktree_id = ledger_id if ledger_id == scheduler_id else ''
+    elif ledger_id or scheduler_id:
+        worktree_id = ledger_id or scheduler_id
+    return {
+        'taskKey': entry.get('taskKey') or '',
+        'attemptId': attempt.get('attemptId') or '',
+        'worktreeId': worktree_id,
+        'reviewedHead': review_summary.get('reviewedHeadSha') or head or '',
     }
 
 
@@ -109,6 +136,11 @@ def _item(root, entry, status, revision, at):
                     item['verificationCommand'] = ops._latest_verification_summary(ready, head)['command']
             except (ValueError, OSError):
                 item['reason'] = 'evidence_unavailable'
+    elif entry['state'] == 'Accepted':
+        # Accepted-pending-delivery items get their own stream: they are not
+        # pending review, but they do need a delivery entry and merge state.
+        item['kind'] = 'delivery'
+        item['delivery'] = _delivery(entry, attempt, head)
     elif entry['state'] == 'NeedsDecision' and event.get('reason') == 'decision_requested':
         options = detail.get('options') or []
         deadline = detail.get('validUntil') or auth.get('deadlineAt', 0)

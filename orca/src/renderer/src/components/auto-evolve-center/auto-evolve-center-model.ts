@@ -23,6 +23,9 @@ export type DecisionGroup = {
 export type CenterStreams = {
   decisionGroups: DecisionGroup[]
   reviews: AutoEvolveItem[]
+  /** Accepted items awaiting (or recording) delivery — never counted as
+   *  pending review. */
+  deliveries: AutoEvolveItem[]
   notifications: AutoEvolveItem[]
 }
 
@@ -68,6 +71,12 @@ export function partitionCenterItems(snapshot: AutoEvolveCenterSnapshot): Center
   return {
     decisionGroups: groupDecisionItems(decisionItems),
     reviews: snapshot.items.filter((item) => item.kind === 'review'),
+    // Merged items have left the delivery queue: the column is "accepted and
+    // still owed a delivery", and a merged card belongs to the recent list
+    // with its PR link, not here a second time.
+    deliveries: snapshot.items.filter(
+      (item) => item.kind === 'delivery' && item.merged !== true
+    ),
     notifications: snapshot.items.filter((item) => item.kind === 'notification')
   }
 }

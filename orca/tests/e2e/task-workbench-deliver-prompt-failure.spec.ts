@@ -153,6 +153,10 @@ async function prepareDeliveryWorkspace(
         throw new Error('window.__store is not available')
       }
       await store.getState().updateSettings({
+        // Pin English: the failure toasts and the Copy prompt button are
+        // asserted by their English copy, and the host locale would otherwise
+        // decide the language (same reason the center spec pins it).
+        uiLanguage: 'en',
         defaultTuiAgent: 'claude',
         agentCmdOverrides: { claude: wrapper },
         agentDefaultArgs: { claude: arg }
