@@ -73,6 +73,19 @@ class ClassificationTests(TraceCase):
         for attempt in view['attempts']:
             self.assertNotIn('outcome', attempt)
 
+    def test_step_digests_validated(self):
+        document = trace.normalize_trace(
+            replay.FIXTURE_BUILDERS['startup-lost-task']())
+        self.assertIsNone(
+            document['attempts'][0]['steps'][0]['progressDigest'])
+        for field in ('progressDigest', 'contentDigest'):
+            bad = json.loads(json.dumps(document))
+            bad['attempts'][0]['steps'][0][field] = 'not-a-digest'
+            with self.subTest(field=field):
+                self.assert_code(
+                    'trace_step_digest',
+                    lambda: trace.normalize_trace(bad))
+
     def test_missing_fields_are_identified(self):
         document = trace.normalize_trace(replay.FIXTURE_BUILDERS['quota-no-snapshot']())
         gaps = trace.evidence_gaps(document)

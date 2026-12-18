@@ -190,11 +190,17 @@ class IssueRegistry:
         require(type(daily_cap) is int and daily_cap >= 0, 'daily_cap_invalid')
         at = self.clock() if at is None else int(at)
         day = _day(at)
-        intent_id = lifecycle.digest(lifecycle.canonical(
-            [fingerprint, kind, draft_digest, marker]))[:32]
         connection = self._connect()
         try:
             connection.execute('BEGIN IMMEDIATE')
+            # A terminal intent row (failed/superseded) stays in the table as
+            # evidence; a retry of the same fingerprint must get a fresh
+            # intent_id instead of colliding with the old primary key.
+            sequence = connection.execute(
+                'SELECT COUNT(*) AS n FROM intents WHERE fingerprint=?',
+                (fingerprint,)).fetchone()['n']
+            intent_id = lifecycle.digest(lifecycle.canonical(
+                [fingerprint, kind, draft_digest, marker, sequence, at]))[:32]
             cause = connection.execute(
                 'SELECT * FROM root_causes WHERE fingerprint=?',
                 (fingerprint,)).fetchone()
@@ -210,16 +216,23 @@ class IssueRegistry:
             if open_rows:
                 # Failure takes precedence over a pending efficiency intent —
                 # but only while it has never reached the adapter (status
-                # 'intent', not 'submitted'). The takeover rewrites the
+                # 'intent', not 'submitted'). A same-day takeover rewrites the
                 # reservation row in place: a fresh intent_id invalidates the
                 # old owner's mark_submitted, and the already-reserved daily
-                # slot is reused instead of charged twice.
+                # slot is reused instead of charged twice. A reservation from
+                # an earlier day is superseded and a fresh slot is reserved
+                # under today's cap, so yesterday's slot cannot leak into
+                # today's quota.
                 if (kind == 'failure'
                         and all(row['kind'] == 'efficiency'
                                 and row['status'] == 'intent'
                                 for row in open_rows)):
-                    takeover = open_rows[0]
-                    for row in open_rows[1:]:
+                    if open_rows[0]['day'] == day:
+                        takeover = open_rows[0]
+                        rest = open_rows[1:]
+                    else:
+                        rest = open_rows
+                    for row in rest:
                         connection.execute(
                             "UPDATE intents SET status='superseded' "
                             "WHERE intent_id=?", (row['intent_id'],))
@@ -378,20 +391,37 @@ class IssueRegistry:
             connection.close()
         return {'status': 'failed', 'intentId': intent_id, 'reason': reason}
 
-    def attach_evidence(self, fingerprint, kind, refs):
-        """Associate additional analyzer evidence with an existing cause."""
+    def attach_evidence(self, fingerprint, kind, refs, *, mechanism=None,
+                        location=None, signature=None, issue_number=None,
+                        issue_url=None, at=None):
+        """Associate additional analyzer evidence with an existing cause.
+
+        A marker-bearing issue found on GitHub may predate this host's local
+        registry (remote issue exists, local store is fresh or was reset).
+        Then the root-cause row is created here as coverage rather than
+        raising, so dedup still links the evidence and never creates again.
+        """
+        at = self.clock() if at is None else int(at)
         connection = self._connect()
         try:
             connection.execute('BEGIN IMMEDIATE')
             row = connection.execute(
                 'SELECT kinds FROM root_causes WHERE fingerprint=?',
                 (fingerprint,)).fetchone()
-            require(row is not None, 'root_cause_not_found', fingerprint)
-            kinds = set(json.loads(row['kinds']))
-            kinds.add(kind)
-            connection.execute(
-                'UPDATE root_causes SET kinds=?, last_seen_at=? WHERE fingerprint=?',
-                (json.dumps(sorted(kinds)), self.clock(), fingerprint))
+            if row is None:
+                connection.execute(
+                    'INSERT INTO root_causes(fingerprint,mechanism,location,'
+                    'signature,first_seen_at,last_seen_at,kinds,issue_number,'
+                    'issue_url,status) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                    (fingerprint, mechanism or '', location, signature, at, at,
+                     json.dumps([kind]), issue_number, issue_url, 'covered'))
+            else:
+                kinds = set(json.loads(row['kinds']))
+                kinds.add(kind)
+                connection.execute(
+                    'UPDATE root_causes SET kinds=?, last_seen_at=? '
+                    'WHERE fingerprint=?',
+                    (json.dumps(sorted(kinds)), at, fingerprint))
             for intent in connection.execute(
                     'SELECT intent_id,evidence_json FROM intents '
                     'WHERE fingerprint=? AND status=?', (fingerprint, 'published')):
@@ -401,6 +431,12 @@ class IssueRegistry:
                     'UPDATE intents SET evidence_json=? WHERE intent_id=?',
                     (json.dumps(sorted(merged)), intent['intent_id']))
             connection.execute('COMMIT')
+        except Exception:
+            try:
+                connection.execute('ROLLBACK')
+            except sqlite3.Error:
+                pass
+            raise
         finally:
             connection.close()
 

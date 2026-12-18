@@ -72,6 +72,16 @@ class QuotaAdmissionTests(DetectorCase):
         self.assertEqual(detector.detect(
             'quota_admission', doc('quota-no-snapshot'))['status'],
             'insufficient_evidence')
+        # A fresh snapshot with no usable window rows is an evidence gap,
+        # never a headroom "miss".
+        bare = trace.normalize_trace(replay.FIXTURE_BUILDERS['quota-healthy']())
+        for step in bare['attempts'][0]['steps']:
+            if step['kind'] == 'snapshot':
+                snapshot = step['detail']['snapshot']
+                snapshot.pop('primaryWindow', None)
+                snapshot.pop('secondaryWindow', None)
+        self.assertEqual(detector.detect(
+            'quota_admission', bare)['status'], 'insufficient_evidence')
 
 
 class HypothesisTests(DetectorCase):

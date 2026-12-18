@@ -136,15 +136,19 @@ def compare_regression(before, after):
     """Before/after-baseline comparison for detector promotion."""
     require(isinstance(before, dict) and isinstance(after, dict),
             'regression_inputs')
+    lower_is_better = {'unknownRate'}
     out = {}
     for key in ('precision', 'recall', 'rootCausePassRate', 'unknownRate'):
         b = (before.get(key) or {}).get('value')
         a = (after.get(key) or {}).get('value')
         if b is None or a is None:
             out[key] = {'before': b, 'after': a, 'verdict': 'unknown'}
-        elif a > b:
+            continue
+        improved = (a < b) if key in lower_is_better else (a > b)
+        regressed = (a > b) if key in lower_is_better else (a < b)
+        if improved:
             out[key] = {'before': b, 'after': a, 'verdict': 'improved'}
-        elif a < b:
+        elif regressed:
             out[key] = {'before': b, 'after': a, 'verdict': 'regressed'}
         else:
             out[key] = {'before': b, 'after': a, 'verdict': 'same'}

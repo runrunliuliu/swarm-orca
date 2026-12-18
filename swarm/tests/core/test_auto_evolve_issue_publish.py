@@ -128,6 +128,21 @@ class GateTests(PublishCase):
         self.assert_refused('review_pass_required',
                             pass_record={'verdict': 'REVISE'})
 
+    def test_existing_remote_issue_without_local_cause_links_instead_of_crashing(self):
+        # Marker-bearing issue from another host (or before a local reset):
+        # remote coverage wins, evidence is linked, and no create is attempted.
+        self.adapter.by_marker[self.group['fingerprint']] = {
+            'number': 77, 'url': 'https://example.invalid/issues/77',
+            'labels': ['auto-discovered', 'needs-triage']}
+        result = self.publish()
+        self.assertEqual(result['action'], 'exists')
+        self.assertEqual(result['issueNumber'], 77)
+        self.assertEqual(len(self.adapter.created), 0)
+        cause = self.publisher.registry.root_cause(self.group['fingerprint'])
+        self.assertEqual(cause['issueNumber'], 77)
+        self.assertEqual(cause['kinds'], ['failure'])
+        self.assertEqual(self.publisher.registry.daily_count(), 0)
+
     def test_candidate_and_authorization_gates(self):
         bad = dict(self.group, admission={'admitted': False})
         self.assert_refused('candidate_not_admitted', candidate=bad)
@@ -198,6 +213,24 @@ class RegistryTests(PublishCase):
             self.publisher.registry.mark_submitted(old_intent_id))
         self.assertTrue(
             self.publisher.registry.mark_submitted(intents[0]['intentId']))
+
+    def test_takeover_from_previous_day_respects_todays_cap(self):
+        at_day2 = 1_700_000_000_000 + 86_400_000
+        other = registry.IssueRegistry(self.state,
+                                       clock=lambda: 1_700_000_000_000)
+        pending = other.claim(**self.claim_args('fp-s', kind='efficiency'))
+        self.assertEqual(pending['action'], 'reserved')
+        result = self.publisher.registry.claim(
+            **self.claim_args('fp-s', kind='failure', at=at_day2))
+        self.assertEqual(result['action'], 'reserved')
+        self.assertFalse(result['takeover'])
+        self.assertEqual(result['day'], registry._day(at_day2))
+        self.assertEqual(
+            self.publisher.registry.daily_count(registry._day(at_day2)), 1)
+        statuses = {row['status']: row['kind'] for row in
+                    self.publisher.registry.intents_for('fp-s')}
+        self.assertEqual(statuses, {'superseded': 'efficiency',
+                                    'intent': 'failure'})
 
     def test_failure_cannot_supersede_a_submitted_efficiency_intent(self):
         """The reported race: efficiency claim reserved and its create_issue
@@ -287,6 +320,27 @@ class RegistryTests(PublishCase):
         self.assertEqual(actions, ['daily_cap_reached', 'published'])
         self.assertEqual(len(adapter.created), 1)
         self.assertEqual(self.publisher.registry.daily_count(), 1)
+
+    def test_retry_after_failed_intent_gets_fresh_intent_id(self):
+        first = self.publisher.registry.claim(**self.claim_args('fp-retry'))
+        self.assertEqual(first['action'], 'reserved')
+        self.publisher.registry.fail_intent(first['intentId'], 'refused')
+        second = self.publisher.registry.claim(**self.claim_args('fp-retry'))
+        self.assertEqual(second['action'], 'reserved')
+        self.assertNotEqual(second['intentId'], first['intentId'])
+
+    def test_malformed_receipt_number_stays_receipt_unknown(self):
+        class BadAdapter(FakeAdapter):
+            def create_issue(self, payload):
+                self.created.append(payload)
+                return {'number': 0, 'labels': list(payload.get('labels') or [])}
+
+        adapter = BadAdapter()
+        result = self.publish(adapter=adapter)
+        self.assertEqual(result['action'], 'receipt_unknown')
+        intents = self.publisher.registry.intents_for(
+            self.group['fingerprint'])
+        self.assertEqual(intents[0]['status'], 'receipt_unknown')
 
     def test_lost_receipt_reconciles_by_marker_never_resends(self):
         adapter = FakeAdapter(lose_receipt=True)

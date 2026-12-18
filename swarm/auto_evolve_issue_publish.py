@@ -201,8 +201,12 @@ class Publisher:
         # --- dedup vs GitHub (open and closed) --------------------------
         existing = self._existing_coverage(adapter, fingerprint)
         if existing:
-            self.registry.attach_evidence(fingerprint, kind,
-                                          draft_document.get('privateEvidence'))
+            self.registry.attach_evidence(
+                fingerprint, kind, draft_document.get('privateEvidence'),
+                mechanism=mechanism, location=candidate.get('location'),
+                signature=candidate.get('signature'),
+                issue_number=existing.get('number'),
+                issue_url=existing.get('url'), at=self.clock())
             return {'action': 'exists', 'issueNumber': existing.get('number'),
                     'issueUrl': existing.get('url'), 'fingerprint': fingerprint}
 
@@ -242,7 +246,9 @@ class Publisher:
                 intent_id, 'create_error:%s' % type(error).__name__)
             return {'action': 'receipt_unknown', 'intentId': intent_id,
                     'fingerprint': fingerprint}
-        if not isinstance(receipt, dict) or type(receipt.get('number')) is not int:
+        if (not isinstance(receipt, dict)
+                or type(receipt.get('number')) is not int
+                or receipt['number'] <= 0):
             self.registry.mark_receipt_unknown(intent_id, 'receipt_malformed')
             return {'action': 'receipt_unknown', 'intentId': intent_id,
                     'fingerprint': fingerprint}

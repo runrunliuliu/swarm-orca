@@ -89,8 +89,8 @@ def normalize_step(value, index):
     require(step['at'] is None or _number(step['at']), 'trace_step_at', index)
     for field in ('from', 'to', 'tool', 'object', 'progressDigest', 'evidenceRef'):
         step[field] = _text_or_none(step.get(field))
-    if field == 'progressDigest':
-        _digest_field(step['progressDigest'], 'trace_step_digest')
+    _digest_field(step['progressDigest'], 'trace_step_digest')
+    _digest_field(step['contentDigest'], 'trace_step_digest')
     clock = step.get('clockSource') or 'unknown'
     require(clock in CLOCK_SOURCES, 'trace_clock_source', clock)
     step['clockSource'] = clock

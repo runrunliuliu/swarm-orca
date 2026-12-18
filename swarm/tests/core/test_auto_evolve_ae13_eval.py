@@ -92,6 +92,16 @@ class PromotionGateTests(unittest.TestCase):
         self.assertFalse(result['promotable'])
         self.assertIn('holdout_regressed:precision', result['reasons'])
 
+    def test_unknown_rate_lower_is_better(self):
+        before = self.metrics(0.9)
+        after = self.metrics(0.9)
+        after['unknownRate'] = {'value': 0.5}
+        result = evaluate.promotion_gate(
+            {}, before, after,
+            security_review='passed', isolated_validation='passed')
+        self.assertFalse(result['promotable'])
+        self.assertIn('holdout_regressed:unknownRate', result['reasons'])
+
     def test_full_pass_promotes(self):
         result = evaluate.promotion_gate(
             {}, self.metrics(0.9), self.metrics(0.9),

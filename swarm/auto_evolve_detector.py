@@ -189,7 +189,7 @@ def _detect_quota_admission(document, at=None):
             (step.get('detail') or {}).get('phase')))]
         stale = snapshot.get('isStale')
         observed = snapshot.get('observedAt')
-        attributed = snapshot.get('observationIsAttributed', True)
+        attributed = snapshot.get('observationIsAttributed')
         in_flight = snapshot.get('activeInFlight')
         reasons = []
         if stale is not False:
@@ -213,11 +213,13 @@ def _detect_quota_admission(document, at=None):
         # reserve + buffer? 30% reserve + per-window buffer mirrors the
         # scheduler's pilot defaults; the detector reports, never decides.
         short = []
+        usable = 0
         for window in _window_rows(snapshot):
             used = window.get('usedPercent')
             minutes = window.get('windowMinutes')
             if not isinstance(used, (int, float)) or isinstance(used, bool):
                 continue
+            usable += 1
             buffer = 15 if minutes == 300 else (5 if minutes == 10080 else 0)
             if 100 - used < 30 + buffer:
                 short.append({'windowMinutes': minutes,
@@ -229,7 +231,7 @@ def _detect_quota_admission(document, at=None):
                 mechanism='quota_below_reserve', evidence=evidence,
                 rationale='fresh attributed snapshot shows %d window(s) below '
                           'reserve+buffer' % len(short)))
-        else:
+        elif usable:
             saw_healthy = True
     if hits:
         first = hits[0]
