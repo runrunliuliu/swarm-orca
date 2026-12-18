@@ -37,6 +37,7 @@ import sqlite3
 import uuid
 from pathlib import Path
 
+import auto_evolve_goals as goals_module
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_plan as planner
 
@@ -273,6 +274,10 @@ def build_launch_request(authorization, recommended, issue, attempt_id):
         'profile': recommended.get('profile'),
         'modelId': recommended.get('modelId'),
         'poolId': recommended.get('poolId'),
+        # AE-14: the goals version/match active at launch, for per-version
+        # outcome statistics. Absent when no goals config was compared.
+        **({'goal': recommended['goal']}
+           if isinstance(recommended.get('goal'), dict) else {}),
         'launchMode': authorization['launchMode'],
         'authorizationVersion': authorization.get('version'),
         'authId': authorization['authId'],
@@ -1371,7 +1376,11 @@ class SchedulerStore:
                         if row['claim'] != 'released' or
                         not (row['allowAutoRetry'] or retry_authorized))
         policy = {**snapshot_auth, 'excludeIssues': sorted(excluded)}
-        plan = planner.build_plan({**fresh, 'at': now, 'authorization': policy})
+        # AE-14: goals annotate the plan for display and stamp the launch
+        # request; they never widen admission or change the recommendation.
+        goals_doc, goals_error = goals_module.load_for_plan(self.state_dir)
+        plan = planner.build_plan({**fresh, 'at': now, 'authorization': policy},
+                                  goals=goals_doc, goals_error=goals_error)
         self._evaluate_plan_stops(plan, at=at)
         recommended = plan.get('recommended')
         pool_id = recommended.get('poolId') if isinstance(recommended, dict) else None

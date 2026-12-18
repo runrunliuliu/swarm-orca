@@ -1,0 +1,413 @@
+"""AE-14 goals config, versioned store, read-only comparison and stats.
+
+Every test is offline: frozen snapshots, temp state dirs and the lifecycle
+fixture. Goals never change admission — the tests assert the baseline
+``recommended`` is untouched and only the ``goals`` section re-orders.
+"""
+
+import importlib.util
+import io
+import json
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+import auto_evolve_goals as goals
+import auto_evolve_lifecycle as lifecycle
+import auto_evolve_plan as planner
+from auto_evolve_fixture import (LifecycleCase, params as ledger_params,
+                                 snapshot as quota_snapshot, window)
+from auto_evolve_plan_fixture import NOW, issue, snapshot
+
+SCRIPTS = Path(__file__).resolve().parents[2] / 'skills' / 'auto-evolve' / 'scripts'
+SHA = 'c' * 40
+
+
+def goals_doc(*entries):
+    """A normalized caller-supplied goals document for build_plan."""
+    return goals.normalize_document(
+        {'version': 7, 'at': NOW, 'updatedBy': 'test', 'goals': list(entries)})
+
+
+def goal(goal_id, *, priority='P2', labels=(), keywords=(), deferred=False,
+         reason=None, title=None):
+    entry = {'id': goal_id, 'title': title or goal_id, 'priority': priority,
+             'match': {'labels': list(labels), 'keywords': list(keywords)}}
+    if deferred:
+        entry['deferred'] = True
+        entry['reason'] = reason or 'paused by operator'
+    return entry
+
+
+def ranking_row(plan, number):
+    return next(row for row in plan['goals']['ranking'] if row['issue'] == number)
+
+
+class GoalsStoreTests(LifecycleCase):
+    def test_save_appends_versions_and_current_returns_last(self):
+        first = goals.save(self.root, [goal('g1', keywords=['alpha'])],
+                           at=NOW, actor='alice', repo='id:repo-test')
+        second = goals.save(self.root, [goal('g2', keywords=['beta'])],
+                            at=NOW + 1000, actor='bob')
+        self.assertEqual((first['version'], second['version']), (1, 2))
+        self.assertEqual(goals.current(self.root)['version'], 2)
+        self.assertEqual([item['version'] for item in goals.versions(self.root)],
+                         [1, 2])
+        self.assertEqual(goals.stored_repo(self.root), 'id:repo-test')
+        self.assertEqual(goals.current(self.root)['updatedBy'], 'bob')
+        # The stored file is plain JSON with the version list intact.
+        stored = json.loads((self.root / 'goals.json').read_text())
+        self.assertEqual(stored['schemaVersion'], goals.SCHEMA_VERSION)
+        self.assertEqual(len(stored['versions']), 2)
+
+    def test_repo_tag_is_sticky(self):
+        goals.save(self.root, [goal('g1', keywords=['x'])], repo='id:a')
+        goals.save(self.root, [goal('g2', keywords=['y'])], repo='id:a')
+        with self.assertRaisesRegex(goals.GoalsError, 'goals_repo_mismatch'):
+            goals.save(self.root, [goal('g3', keywords=['z'])], repo='id:b')
+
+    def test_normalization_refusals(self):
+        bad_goal_lists = (
+            [{'id': 'g', 'title': 't', 'priority': 'P2',
+              'match': {'labels': [], 'keywords': []}}],
+            [{'id': 'g', 'title': 't', 'priority': 'P9',
+              'match': {'keywords': ['x']}}],
+            [{'id': 'g', 'title': 't', 'priority': 'P2',
+              'match': {'keywords': ['x']}, 'deferred': True}],
+            [{'id': 'g', 'title': 't', 'priority': 'P2',
+              'match': {'keywords': ['x']}, 'reason': 'why'}],
+            [{'id': 'g', 'title': 't', 'priority': 'P2',
+              'match': {'keywords': ['x']}},
+             {'id': 'g', 'title': 't2', 'priority': 'P2',
+              'match': {'keywords': ['y']}}],
+            'not-a-list',
+            ['not', 'a', 'dict'],
+        )
+        for payload in bad_goal_lists:
+            with self.subTest(payload=payload):
+                with self.assertRaises(goals.GoalsError):
+                    goals.normalize_goals(payload)
+
+    def test_corrupt_store_is_a_goals_error_not_a_silent_empty(self):
+        (self.root / 'goals.json').write_text('{not json')
+        with self.assertRaises(goals.GoalsError):
+            goals.versions(self.root)
+        # ...but the plan path degrades to a named error instead of raising.
+        document, error = goals.load_for_plan(self.root)
+        self.assertIsNone(document)
+        self.assertIsInstance(error, str)
+
+    def test_symlinked_store_is_refused(self):
+        target = self.root / 'elsewhere.json'
+        target.write_text(json.dumps({'schemaVersion': 1, 'versions': []}))
+        (self.root / 'goals.json').symlink_to(target)
+        with self.assertRaisesRegex(goals.GoalsError, 'goals_symlink_refused'):
+            goals.versions(self.root)
+
+
+class GoalsPlanTests(unittest.TestCase):
+    def test_unconfigured_and_empty_states_keep_baseline(self):
+        baseline = planner.build_plan(snapshot(issues=[issue(2), issue(1)]))
+        self.assertEqual(baseline['recommended']['issue'], 1)
+        self.assertNotIn('goal', baseline['recommended'])
+
+        unconfigured = planner.build_plan(snapshot(issues=[issue(2), issue(1)]))
+        self.assertEqual(unconfigured['goals']['status'], 'unconfigured')
+        self.assertIsNone(unconfigured['goals']['ranking'])
+
+        empty = planner.build_plan(snapshot(issues=[issue(2), issue(1)]),
+                                   goals=goals_doc())
+        self.assertEqual(empty['goals']['status'], 'empty')
+        self.assertEqual(empty['recommended'], baseline['recommended'])
+
+    def test_invalid_stored_config_degrades_with_named_error(self):
+        plan = planner.build_plan(snapshot(), goals=None,
+                                  goals_error='goals_file_unreadable')
+        self.assertEqual(plan['goals']['status'], 'invalid')
+        self.assertEqual(plan['goals']['error'], 'goals_file_unreadable')
+        self.assertIsNone(plan['goals']['ranking'])
+        self.assertEqual(plan['status'], 'ready')
+
+    def test_active_goal_promotes_match_without_touching_recommendation(self):
+        snap = snapshot(issues=[issue(1), issue(2),
+                                issue(3, labels=['agent-ready', 'backend'])])
+        baseline = planner.build_plan(snap)
+        self.assertEqual(baseline['recommended']['issue'], 1)
+
+        document = goals_doc(goal('g-perf', priority='P0', labels=['backend']))
+        plan = planner.build_plan(snap, goals=document)
+        section = plan['goals']
+        self.assertEqual(section['status'], 'active')
+        self.assertEqual(section['version'], 7)
+        self.assertEqual([row['issue'] for row in section['ranking'][:3]], [3, 1, 2])
+        self.assertEqual(ranking_row(plan, 3)['goalRank'], 1)
+        self.assertEqual(ranking_row(plan, 3)['baselineRank'], 3)
+        self.assertEqual(ranking_row(plan, 3)['headChange'], 'promoted')
+        self.assertEqual(ranking_row(plan, 3)['primaryGoal']['id'], 'g-perf')
+        self.assertTrue(ranking_row(plan, 3)['matchedGoals'][0]['via'])
+        # The rule baseline still decides the launch; goals only annotate.
+        self.assertEqual(plan['recommended']['issue'], 1)
+        self.assertEqual({key: value for key, value in plan['recommended'].items()
+                          if key != 'goal'},
+                         baseline['recommended'])
+        self.assertEqual(plan['recommended']['goal'],
+                         {'version': 7, 'matched': False})
+        self.assertEqual(section['counts']['matchedAdmitted'], 1)
+        self.assertEqual(section['counts']['headChanged'], 3)
+
+    def test_keyword_match_uses_title_and_body(self):
+        snap = snapshot(issues=[issue(1),
+                                issue(2, title='Refactor the scheduler hot path',
+                                      body='Acceptance:\n- faster ticks')])
+        document = goals_doc(goal('g-speed', keywords=['hot path']))
+        plan = planner.build_plan(snap, goals=document)
+        self.assertEqual(ranking_row(plan, 2)['goalRank'], 1)
+        self.assertEqual(ranking_row(plan, 2)['matchedGoals'][0]['via'],
+                         ['keyword:hot path'])
+
+    def test_deferred_hit_sinks_below_unmatched(self):
+        snap = snapshot(issues=[issue(1, labels=['agent-ready', 'frozen']),
+                                issue(2), issue(3)])
+        document = goals_doc(
+            goal('g-active', priority='P0', keywords=['issue 3']),
+            goal('g-frozen', labels=['frozen'], deferred=True,
+                 reason='wait for upstream'))
+        plan = planner.build_plan(snap, goals=document)
+        self.assertEqual([row['issue'] for row in plan['goals']['ranking']], [3, 2, 1])
+        deferred = ranking_row(plan, 1)
+        self.assertTrue(deferred['deferred'])
+        self.assertEqual(deferred['deferredReason'], 'wait for upstream')
+        self.assertEqual(deferred['primaryGoal']['id'], 'g-frozen')
+        self.assertEqual(plan['goals']['counts']['deferredHits'], 1)
+
+    def test_goals_never_admit_excluded_or_waiting_items(self):
+        snap = snapshot(issues=[
+            issue(1, labels=['agent-ready', 'blocked']),
+            issue(2, labels=['agent-ready'], assignees=['alice']),
+            issue(3, labels=['agent-ready', 'backend'])])
+        document = goals_doc(goal('g-all', priority='P0',
+                                  keywords=['issue 1', 'issue 2', 'issue 3']))
+        plan = planner.build_plan(snap, goals=document)
+        for number in (1, 2):
+            row = ranking_row(plan, number)
+            self.assertFalse(row['admitted'])
+            self.assertIsNone(row['goalRank'])
+            self.assertTrue(row['reasons'])
+        self.assertEqual(ranking_row(plan, 1)['state'], 'excluded')
+        self.assertEqual(ranking_row(plan, 2)['state'], 'waiting')
+        self.assertEqual(plan['recommended']['issue'], 3)
+        # Only the admitted issue is re-ordered; the others keep baseline order.
+        admitted = [row for row in plan['goals']['ranking'] if row['admitted']]
+        self.assertEqual([row['issue'] for row in admitted], [3])
+        self.assertEqual(plan['goals']['counts']['admitted'], 1)
+        self.assertEqual(plan['goals']['counts']['notAdmitted'], 2)
+
+    def test_goal_priority_orders_multiple_active_matches(self):
+        snap = snapshot(issues=[issue(1, labels=['agent-ready', 'alpha']),
+                                issue(2, labels=['agent-ready', 'beta']),
+                                issue(3, labels=['agent-ready', 'gamma'])])
+        document = goals_doc(
+            goal('g-low', priority='P3', labels=['alpha']),
+            goal('g-high', priority='P0', labels=['gamma']),
+            goal('g-mid', priority='P1', labels=['beta']))
+        plan = planner.build_plan(snap, goals=document)
+        self.assertEqual([row['issue'] for row in plan['goals']['ranking']],
+                         [3, 2, 1])
+        self.assertEqual(ranking_row(plan, 3)['primaryGoal']['id'], 'g-high')
+        self.assertEqual(ranking_row(plan, 2)['primaryGoal']['id'], 'g-mid')
+        self.assertEqual(ranking_row(plan, 1)['primaryGoal']['id'], 'g-low')
+
+    def test_snapshot_cli_replays_goals_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            snap_path = root / 'snapshot.json'
+            snap_path.write_text(json.dumps(snapshot(issues=[issue(1), issue(2)])))
+            goals_path = root / 'goals.json'
+            goals_path.write_text(json.dumps({'goals': [
+                goal('g2', priority='P0', keywords=['issue 2'])]}))
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(planner.main([
+                    '--snapshot', str(snap_path),
+                    '--goals-file', str(goals_path)]), 0)
+            plan = json.loads(out.getvalue())
+            self.assertEqual(plan['goals']['status'], 'active')
+            self.assertEqual(ranking_row(plan, 2)['goalRank'], 1)
+            self.assertEqual(plan['recommended']['issue'], 1)
+
+    def test_skill_entry_rejects_a_bad_goals_file(self):
+        sys.path.insert(0, str(SCRIPTS))
+        try:
+            spec = importlib.util.spec_from_file_location('auto_evolve_plan_entry',
+                                                          SCRIPTS / 'plan.py')
+            entry = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(entry)
+        finally:
+            sys.path.remove(str(SCRIPTS))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            snap_path = root / 'snapshot.json'
+            snap_path.write_text(json.dumps(snapshot()))
+            bad_path = root / 'bad.json'
+            bad_path.write_text(json.dumps({'goals': [{'id': 'g'}]}))
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(entry.main([
+                    '--snapshot', str(snap_path), '--goals-file', str(bad_path)]), 1)
+            self.assertIn('goals_file_invalid', err.getvalue())
+
+
+class GoalsComparisonReadTests(LifecycleCase):
+    def test_read_latest_comparison_uses_newest_snapshot(self):
+        goals.save(self.root, [goal('g1', keywords=['issue 2'])],
+                   at=NOW, repo='id:repo-test')
+        old = self.root / 'snapshot-aaa.json'
+        new = self.root / 'snapshot-bbb.json'
+        old.write_text(json.dumps({'snapshot': snapshot(issues=[issue(1)])}))
+        new.write_text(json.dumps({'snapshot': snapshot(issues=[issue(1), issue(2)]),
+                                   'plan': {'status': 'ready'}}))
+        comparison = goals.read_latest_comparison(self.root)
+        self.assertEqual(comparison['snapshotPath'], 'snapshot-bbb.json')
+        self.assertEqual(comparison['status'], 'active')
+        self.assertEqual(comparison['version'], 1)
+        self.assertEqual(ranking_row({'goals': comparison}, 2)['goalRank'], 1)
+
+    def test_read_latest_comparison_without_snapshot_is_none(self):
+        self.assertIsNone(goals.read_latest_comparison(self.root))
+
+
+class GoalsVersionStatsTests(LifecycleCase):
+    """Stats count really executed attempts; unknown stays unknown."""
+
+    T0 = NOW
+    _issue = 100
+
+    def _reserve(self, attempt, issue_number):
+        # Distinct issues keep each attempt on its own task so claims never
+        # collide; the fixture's default would share one task.
+        request = ledger_params(attempt, issue_number)
+        ref = lifecycle.attempt_ref(request)
+        lifecycle.reserve(self.root, ref, lifecycle.task_record(request), {
+            'origin': 'auto_refill', 'runtimeId': 'runtime-test',
+            'recommendation': {'candidateId': 'pi:default', 'agent': 'pi',
+                               'profile': 'default', 'modelId': 'model',
+                               'poolId': 'pool'},
+            'explicitCandidate': False,
+            'quotaOpening': quota_snapshot(window()),
+            'retryAuthorized': False})
+        return ref
+
+    def _next_issue(self):
+        self._issue += 1
+        return self._issue
+
+    def _running(self, attempt, start):
+        ref = self._reserve(attempt, self._next_issue())
+        lifecycle.starting(self.root, ref, at=start)
+        lifecycle.record_delivery(self.root, ref, {
+            'verdict': 'development_started', 'evidence': {'reason': 'turn'}})
+        lifecycle.record_identity(self.root, ref, {
+            'ok': True, 'result': {'status': 'verified', 'poolId': 'pool'}})
+        return ref
+
+    def _accepted(self, attempt='attempt-1', start=None, end=None):
+        start = self.T0 if start is None else start
+        end = start + 60_000 if end is None else end
+        ref = self._running(attempt, start)
+        lifecycle.transition(self.root, ref, 'Validating', reason='dev_done',
+                             evidence={'changeSha': SHA,
+                                       'developmentCompleted': True},
+                             at=start + 10_000)
+        lifecycle.transition(self.root, ref, 'ReadyForReview', reason='verified',
+                             evidence={'verificationPassed': True,
+                                       'changeSha': SHA, 'verificationSha': SHA},
+                             at=start + 20_000)
+        lifecycle.transition(self.root, ref, 'Accepted', reason='reviewed',
+                             evidence={'verdict': 'accepted',
+                                       'reviewedHeadSha': SHA,
+                                       'changeSha': SHA,
+                                       'verificationPassed': True},
+                             at=end)
+        return ref
+
+    def _failed(self, attempt='attempt-1', start=None):
+        start = self.T0 if start is None else start
+        ref = self._running(attempt, start)
+        lifecycle.transition(self.root, ref, 'Failed', reason='development_failed',
+                             at=start + 30_000)
+        return ref
+
+    def test_unexecuted_and_unknown_fields_are_not_counted(self):
+        # Reserved but never started: no launch was sent, so it is excluded.
+        self._reserve('attempt-held', self._next_issue())
+        # Started but still running: in flight, duration and interventions unknown.
+        ref = self._running('attempt-live', self.T0)
+
+        stats = goals.version_stats(self.root)
+        self.assertFalse(stats['configured'])
+        self.assertEqual(len(stats['stats']), 1)
+        row = stats['stats'][0]
+        self.assertIsNone(row['version'])
+        self.assertEqual(row['label'], 'pre-goals')
+        self.assertEqual(row['sampleSize'], 1)
+        self.assertEqual(row['inProgress'], 1)
+        self.assertEqual(row['completed'], 0)
+        self.assertIsNone(row['completionRate'])
+        self.assertIsNone(row['avgDurationMs'])
+        self.assertEqual(row['durationUnknown'], 1)
+        self.assertIsNone(row['interventionRate'])
+        self.assertEqual(row['interventionUnknown'], 1)
+        self.assertEqual(len(row['tasks']), 1)
+        self.assertEqual(row['tasks'][0]['attemptId'], 'attempt-live')
+
+    def test_per_version_completion_duration_and_interventions(self):
+        goals.save(self.root, [goal('g1', keywords=['x'])],
+                   at=self.T0 - 1000, repo='id:repo-test')
+        goals.save(self.root, [goal('g2', keywords=['y'])],
+                   at=self.T0 + 120_000)
+
+        # v1 window: one accepted (60s), one failed (30s).
+        self._accepted('attempt-a', start=self.T0)
+        self._failed('attempt-b', start=self.T0 + 1_000)
+        # After v2: one accepted with a recorded intervention.
+        ref = self._accepted('attempt-c', start=self.T0 + 200_000,
+                             end=self.T0 + 260_000)
+        lifecycle.record_intervention(self.root, ref, {
+            'kind': 'manual', 'durationSeconds': 5, 'source': 'recorded'})
+        # Before the first version: attributed to the pre-goals bucket.
+        self._accepted('attempt-old', start=self.T0 - 50_000,
+                       end=self.T0 - 40_000)
+
+        stats = goals.version_stats(self.root)
+        self.assertTrue(stats['configured'])
+        self.assertEqual([item['version'] for item in stats['versions']], [1, 2])
+        by_version = {row['version']: row for row in stats['stats']}
+
+        v1 = by_version[1]
+        self.assertEqual(v1['sampleSize'], 2)
+        self.assertEqual(v1['completed'], 1)
+        self.assertEqual(v1['failed'], 1)
+        self.assertEqual(v1['completionRate'], 0.5)
+        self.assertEqual(v1['avgDurationMs'], 45_000)
+        self.assertEqual(v1['durationUnknown'], 0)
+        self.assertIsNone(v1['interventionRate'])  # no intervention records
+        self.assertEqual(v1['interventionUnknown'], 2)
+
+        v2 = by_version[2]
+        self.assertEqual(v2['sampleSize'], 1)
+        self.assertEqual(v2['completed'], 1)
+        self.assertEqual(v2['completionRate'], 1.0)
+        self.assertEqual(v2['avgDurationMs'], 60_000)
+        self.assertEqual(v2['interventionRate'], 1.0)
+        self.assertEqual(v2['interventionUnknown'], 0)
+
+        pre = by_version[None]
+        self.assertEqual(pre['sampleSize'], 1)
+        self.assertEqual(pre['completed'], 1)
+        self.assertEqual(pre['label'], 'pre-goals')
+
+
+if __name__ == '__main__':
+    unittest.main()

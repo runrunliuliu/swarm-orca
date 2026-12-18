@@ -115,3 +115,9 @@
   background: var(--ae-surface-inner);
   border-color: var(--ae-line);
 }
+
+/* AE-14 goals view: deferred goals keep their row but read as deprioritized. */
+.ae-goal-row--deferred {
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--status-warning) 4%, transparent);
+}

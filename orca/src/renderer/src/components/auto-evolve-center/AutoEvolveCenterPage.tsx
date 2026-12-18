@@ -7,17 +7,20 @@ import { DecisionStream } from './DecisionStream'
 import { DeliveryStream, NotificationStream, ReviewStream } from './ItemStreams'
 import { CenterRail } from './CenterRail'
 import { CenterOverview } from './CenterOverview'
+import { GoalsView } from './GoalsView'
 import { AutoEvolveRunStrip } from './AutoEvolveRunStrip'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import './auto-evolve-center.css'
 
 const STREAMS: readonly AutoEvolveCenterStream[] = ['decisions', 'reviews', 'notifications']
-const VIEWS: readonly AutoEvolveCenterView[] = ['overview', ...STREAMS]
+const VIEWS: readonly AutoEvolveCenterView[] = ['overview', 'goals', ...STREAMS]
 
 function viewLabel(view: AutoEvolveCenterView): string {
   switch (view) {
     case 'overview':
       return translate('auto.components.auto-evolve-center.view.overview', 'Overview')
+    case 'goals':
+      return translate('auto.components.auto-evolve-center.view.goals', 'Goals')
     case 'decisions':
       return translate('auto.components.auto-evolve-center.stream.decisions', 'Decisions')
     case 'reviews':
@@ -36,11 +39,14 @@ function viewLabel(view: AutoEvolveCenterView): string {
 export function AutoEvolveCenterPage({
   model,
   view,
-  onViewChange
+  onViewChange,
+  goalsFocusRepoId
 }: {
   model: AutoEvolveCenterModel
   view: AutoEvolveCenterView
   onViewChange: (view: AutoEvolveCenterView) => void
+  /** AE-14: repo id the sidebar Target icon asked to preselect in Goals. */
+  goalsFocusRepoId?: string
 }): React.JSX.Element {
   const { status, snapshot, error } = model
 
@@ -64,7 +70,13 @@ export function AutoEvolveCenterPage({
     )
   }
   return (
-    <CenterBody model={model} snapshot={snapshot} view={view} onViewChange={onViewChange} />
+    <CenterBody
+      model={model}
+      snapshot={snapshot}
+      view={view}
+      onViewChange={onViewChange}
+      goalsFocusRepoId={goalsFocusRepoId}
+    />
   )
 }
 
@@ -72,12 +84,14 @@ function CenterBody({
   model,
   snapshot,
   view,
-  onViewChange
+  onViewChange,
+  goalsFocusRepoId
 }: {
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
   view: AutoEvolveCenterView
   onViewChange: (view: AutoEvolveCenterView) => void
+  goalsFocusRepoId?: string
 }): React.JSX.Element {
   const streams = partitionCenterItems(snapshot)
   const counts: Record<AutoEvolveCenterStream, number> = {
@@ -99,7 +113,7 @@ function CenterBody({
         aria-label={translate('auto.components.auto-evolve-center.runStrip.title', 'Auto Evolve')}
       >
         {VIEWS.map((id) => {
-          const count = id === 'overview' ? null : counts[id]
+          const count = id === 'overview' || id === 'goals' ? null : counts[id]
           const selected = view === id
           return (
             <button
@@ -137,6 +151,8 @@ function CenterBody({
         <div className="scrollbar-sleek shrink-0 pr-1 lg:min-h-0 lg:overflow-y-auto">
           {view === 'overview' ? (
             <CenterOverview model={model} snapshot={snapshot} onOpenStream={onViewChange} />
+          ) : view === 'goals' ? (
+            <GoalsView model={model} snapshot={snapshot} focusRepoId={goalsFocusRepoId} />
           ) : view === 'decisions' ? (
             <DecisionStream model={model} snapshot={snapshot} />
           ) : view === 'reviews' ? (
@@ -149,7 +165,7 @@ function CenterBody({
           )}
         </div>
         <div className="scrollbar-sleek shrink-0 lg:min-h-0 lg:overflow-y-auto">
-          <CenterRail model={model} snapshot={snapshot} />
+          <CenterRail model={model} snapshot={snapshot} view={view} />
         </div>
       </div>
     </div>

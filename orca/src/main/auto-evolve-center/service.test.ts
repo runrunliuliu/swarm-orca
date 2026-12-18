@@ -111,6 +111,28 @@ describe('executeAutoEvolveCenterRequest', () => {
     )
   })
 
+  it('returns the goals index for goals-index and rejects malformed output', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-goals-'))
+    cleanup.push(dir)
+    const script = path.join(dir, 'center.py')
+    await writeFile(
+      script,
+      'import json\nprint(json.dumps([{"repo": "id:repo-1", "goalsVersion": 3, "goalCount": 2, "deferredCount": 1}]))\n'
+    )
+    const env = { ORCA_AUTO_EVOLVE_CENTER: script, ORCA_AUTO_EVOLVE_STATE_DIRS: dir }
+    await expect(executeAutoEvolveCenterRequest({ action: 'goals-index' }, env)).resolves.toEqual({
+      status: 'ok',
+      goalsIndex: [
+        { repo: 'id:repo-1', goalsVersion: 3, goalCount: 2, deferredCount: 1 }
+      ]
+    })
+
+    await writeFile(script, 'import json\nprint(json.dumps({"not": "a list"}))\n')
+    await expect(executeAutoEvolveCenterRequest({ action: 'goals-index' }, env)).rejects.toThrow(
+      'malformed goals index output'
+    )
+  })
+
   it('executes using auto-evolve-center.json when env vars are absent', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-exec-'))
     cleanup.push(dir)

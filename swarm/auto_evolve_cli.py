@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+import auto_evolve_goals as goals
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_ops as ops
 import auto_evolve_scheduler as scheduler
@@ -73,6 +74,41 @@ def _run(args):
             Path(args.out).write_text(report)
             return {'ok': True, 'report': str(args.out), 'bytes': len(report)}
         return report
+    if command == 'goals':
+        root = ops.state_root(args.state_dir)
+        history = goals.versions(root)
+        return {'ok': True, 'stateDir': str(root),
+                'current': goals.public_goals(history[-1] if history else None),
+                'versions': [{'version': item['version'], 'at': item['at'],
+                              'updatedBy': item['updatedBy'],
+                              'goals': len(item['goals']),
+                              'deferred': sum(g['deferred'] for g in item['goals'])}
+                             for item in history]}
+    if command == 'goals-save':
+        root = ops.state_root(args.state_dir)
+        document = json.loads(Path(args.file).read_text())
+        record = goals.save(root, document.get('goals')
+                            if isinstance(document, dict) else document,
+                            at=args.at, actor=args.actor)
+        return {'ok': True, 'version': record['version'], 'at': record['at'],
+                'goals': len(record['goals'])}
+    if command == 'goals-compare':
+        root = ops.state_root(args.state_dir)
+        if args.snapshot:
+            document = json.loads(Path(args.snapshot).read_text())
+            snapshot = document.get('snapshot') \
+                if isinstance(document, dict) \
+                and isinstance(document.get('snapshot'), dict) else document
+            section = goals.read_comparison(root, snapshot)
+            return {'ok': True, 'snapshot': 'explicit', **section}
+        comparison = goals.read_latest_comparison(root)
+        if comparison is None:
+            return {'ok': True, 'comparison': None,
+                    'reason': 'no_snapshot_recorded'}
+        return {'ok': True, 'comparison': comparison}
+    if command == 'goals-stats':
+        root = ops.state_root(args.state_dir)
+        return {'ok': True, **goals.version_stats(root)}
     raise ops.OpsError('unknown_command', command)
 
 
@@ -151,6 +187,20 @@ def _parser():
     report.add_argument('--snapshot',
                         help='plan snapshot JSON for PR links; none means no links')
     report.add_argument('--out', help='write the report to this file')
+
+    goals_show = base('goals', 'show the current goals version and history')
+
+    goals_save = base('goals-save', 'append a new goals version from a JSON file')
+    goals_save.add_argument('--file', required=True,
+                            help='JSON with a goals list or full document')
+    goals_save.add_argument('--actor', default='operator')
+
+    goals_compare = base('goals-compare',
+                         'read-only rule-baseline vs goals ranking comparison')
+    goals_compare.add_argument('--snapshot',
+                               help='frozen snapshot JSON; default latest tick snapshot')
+
+    base('goals-stats', 'per-goal-version outcomes over executed attempts')
     return parser
 
 
@@ -164,11 +214,12 @@ def main(argv=None):
             print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except (ops.OpsError, lifecycle.LifecycleError, scheduler.SchedulerError,
-            OSError, ValueError, TypeError, KeyError, sqlite3.Error) as error:
+            goals.GoalsError, OSError, ValueError, TypeError, KeyError,
+            sqlite3.Error) as error:
         code = getattr(error, 'code', None) or type(error).__name__
         message = str(error) if isinstance(
             error, (ops.OpsError, lifecycle.LifecycleError, scheduler.SchedulerError,
-                    OSError)) else type(error).__name__
+                    goals.GoalsError, OSError)) else type(error).__name__
         output = {'ok': False, 'error': {'code': code, 'message': message}}
         if getattr(error, 'detail', None) is not None:
             output['error']['detail'] = error.detail
