@@ -1,5 +1,7 @@
 import type React from 'react'
 import type { AppState } from '@/store/types'
+import type { AutoEvolveGoalsIndexEntry } from '../../../../../../shared/auto-evolve-center-types'
+import type { Repo } from '../../../../../../shared/repo-types'
 import type { ProjectGroup } from '../../../../../../shared/project-group-types'
 import type { Worktree } from '../../../../../../shared/worktree/types'
 import type { RenderRow } from '../listing/render-row'
@@ -39,6 +41,8 @@ type BuildArgs = {
   getCachedFolderWorkspacePathStatus: ReturnType<typeof useFolderWorkspacePathStatusRows>
   getLineageToggleHandler: (groupKey: string) => LineageToggleHandler
   toggleGroupWithScrollAnchor: (groupKey: string) => void
+  autoEvolveGoals: readonly AutoEvolveGoalsIndexEntry[]
+  onOpenAutoEvolveGoals: (repo: Repo) => void
   onRowClickCapture: (event: React.MouseEvent<HTMLDivElement>) => void
   onRowPointerDown: (
     event: React.PointerEvent<HTMLDivElement>,
@@ -85,6 +89,8 @@ export function buildWorktreeVirtualRowContext(args: BuildArgs): WorktreeVirtual
       headerDrag,
       getCachedFolderWorkspacePathStatus: args.getCachedFolderWorkspacePathStatus,
       toggleGroupWithScrollAnchor: args.toggleGroupWithScrollAnchor,
+      autoEvolveGoals: args.autoEvolveGoals,
+      onOpenAutoEvolveGoals: args.onOpenAutoEvolveGoals,
       projectActions: {
         getWorktreeVisibilityDefaults: (repo) =>
           getRepoOwnerWorktreeVisibilityDefaults(

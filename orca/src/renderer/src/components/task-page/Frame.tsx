@@ -38,9 +38,26 @@ export function TaskPageFrame({
   // The single Auto Evolve entry lands on its overview; the run strip can
   // deep-link into a stream, and re-entering the tab returns to the overview.
   const [evolveView, setEvolveView] = useState<AutoEvolveCenterView>('overview')
+  // AE-14: the sidebar Target icon carries a one-shot repo id on taskPageData;
+  // each openTaskPage call is a new object, so identity — not the string —
+  // decides whether the request was already consumed. Render-phase adjustment
+  // is the sanctioned alternative to an effect for prop-change requests.
+  const [goalsFocusRepoId, setGoalsFocusRepoId] = useState<string | undefined>()
+  const [consumedGoalsPageData, setConsumedGoalsPageData] = useState<unknown>(null)
+  const goalsRepoRequest = model.pageData?.autoEvolveGoalsRepoId
   const onAutoEvolveTabChange = (tab: AutoEvolveCenterTab, view?: AutoEvolveCenterView): void => {
     setAutoEvolveTab(tab)
     setEvolveView(view ?? 'overview')
+  }
+  if (
+    goalsRepoRequest &&
+    autoEvolve.available &&
+    model.pageData !== consumedGoalsPageData
+  ) {
+    setConsumedGoalsPageData(model.pageData)
+    setAutoEvolveTab('evolve')
+    setEvolveView('goals')
+    setGoalsFocusRepoId(goalsRepoRequest)
   }
   useEffect(() => {
     if (!autoEvolve.available && autoEvolveTab !== 'tasks') {
@@ -77,7 +94,12 @@ export function TaskPageFrame({
           onTabChange={onAutoEvolveTabChange}
         />
         {autoEvolveTab === 'evolve' ? (
-          <AutoEvolveCenterPage model={autoEvolve} view={evolveView} onViewChange={setEvolveView} />
+          <AutoEvolveCenterPage
+            model={autoEvolve}
+            view={evolveView}
+            onViewChange={setEvolveView}
+            goalsFocusRepoId={goalsFocusRepoId}
+          />
         ) : (
           <>
             <TaskPageListChrome

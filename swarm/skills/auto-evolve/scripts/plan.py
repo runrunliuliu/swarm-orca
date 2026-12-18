@@ -20,6 +20,7 @@ CODE_ROOT = Path(__file__).resolve().parents[3]
 if str(CODE_ROOT) not in sys.path:
     sys.path.insert(0, str(CODE_ROOT))
 
+import auto_evolve_goals as goals_module
 import auto_evolve_plan as planner
 
 READ_METHODS = frozenset({
@@ -233,8 +234,21 @@ def collect_snapshot(args, transport=call, clock=time.time):
     }
 
 
+def _goals_document(path):
+    """An explicit --goals-file is operator input: a bad file refuses, unlike
+    a corrupt stored config which falls back to the rule baseline."""
+    try:
+        return goals_module.normalize_document(json.loads(Path(path).read_text()))
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        raise RpcError('goals_file_invalid: %s' % (
+            getattr(error, 'code', None) or type(error).__name__)) from error
+
+
 def preview(args, transport=call, clock=time.time):
-    return planner.build_plan(collect_snapshot(args, transport, clock))
+    goals_file = getattr(args, 'goals_file', None)
+    goals = _goals_document(goals_file) if goals_file else None
+    snapshot = collect_snapshot(args, transport, clock)
+    return planner.build_plan(snapshot, goals=goals)
 
 
 def main(argv=None):
@@ -245,6 +259,7 @@ def main(argv=None):
     parser.add_argument('--metadata', help='Explicit owner profile orca-runtime.json')
     parser.add_argument('--runtime-id', help='Runtime identity verified for this invocation')
     parser.add_argument('--authorization-file', help='Private JSON with repo/query and limits')
+    parser.add_argument('--goals-file', help='AE-14 goals document JSON for the read-only comparison')
     parser.add_argument('--at', type=int, help='Fixed replay/preview timestamp (ms)')
     parser.add_argument('--timeout', type=float, default=60)
     parser.add_argument('--limit', type=int, default=50)
@@ -262,7 +277,9 @@ def main(argv=None):
                 else document
             if args.at is not None:
                 snapshot['at'] = args.at
-            result = planner.build_plan(snapshot)
+            goals_file = getattr(args, 'goals_file', None)
+            goals = _goals_document(goals_file) if goals_file else None
+            result = planner.build_plan(snapshot, goals=goals)
         else:
             if args.at is not None:
                 raise RpcError('offline_at_only: --at requires --snapshot')

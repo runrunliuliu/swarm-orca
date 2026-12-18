@@ -1,6 +1,8 @@
 import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-center-types'
+import type { AutoEvolveCenterView } from './auto-evolve-center-tabs'
+import { GoalsGuardrailsCard, GoalsStatsCard, GoalsSummaryCard } from './GoalsRailCards'
 import {
   activePolicies,
   formatCenterRemaining,
@@ -42,10 +44,12 @@ function RunMetric({
 /** Right rail: live authorization guardrails plus persisted explicit policies. */
 export function CenterRail({
   model,
-  snapshot
+  snapshot,
+  view
 }: {
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
+  view?: AutoEvolveCenterView
 }): React.JSX.Element {
   const { now, pending, revoke } = model
   const summary = runSummary(snapshot.runs, now)
@@ -143,6 +147,14 @@ export function CenterRail({
           </div>
         ))}
       </section>
+
+      {view === 'goals'
+        ? (snapshot.goals ?? [])
+            .filter((project) => project.stats !== null)
+            .map((project) => <GoalsStatsCard key={project.repo} project={project} />)
+        : null}
+      {view === 'goals' ? <GoalsGuardrailsCard /> : null}
+      <GoalsSummaryCard projects={snapshot.goals ?? []} />
 
       <section className="ae-card flex flex-col gap-2 px-4 py-3">
         <div className="flex items-center justify-between">

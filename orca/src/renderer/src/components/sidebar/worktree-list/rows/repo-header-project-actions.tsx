@@ -9,6 +9,7 @@ import {
   // `Shapes` is lucide-react's own export name; exempted in config/oxlint-anti-slop.json.
   Shapes,
   SlidersHorizontal,
+  Target,
   Terminal,
   Trash2
 } from 'lucide-react'
@@ -40,6 +41,8 @@ import {
   REPO_HEADER_ACTION_REVEAL_CLASS
 } from '../../repo-header-action-button-class'
 import type { getRepoHeaderCreateState } from '../../repo-header-create-state'
+import type { AutoEvolveGoalsIndexEntry } from '../../../../../../shared/auto-evolve-center-types'
+import { findAutoEvolveGoalsEntry } from '../../../auto-evolve-center/auto-evolve-goals-index'
 import {
   handleRepoHeaderActionPointerDown,
   stopRepoHeaderKeyboardToggle,
@@ -188,6 +191,80 @@ export function RepoHeaderProjectActionsMenu({
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+/** AE-14: renders the Target shortcut only when the goals index reports this
+ *  repo as configured; keeps the header row free of lookup logic. */
+export function RepoHeaderGoalsAction({
+  repo,
+  label,
+  goalsIndex,
+  onOpen
+}: {
+  repo: Repo
+  label: string
+  goalsIndex: readonly AutoEvolveGoalsIndexEntry[]
+  onOpen: (repo: Repo) => void
+}): React.JSX.Element | null {
+  const entry = findAutoEvolveGoalsEntry(goalsIndex, repo.id)
+  if (!entry || entry.goalCount === 0) {
+    return null
+  }
+  return <RepoGoalsLinkButton repo={repo} label={label} entry={entry} onOpen={onOpen} />
+}
+
+/** AE-14: repo-header shortcut into Auto Evolve → Goals, shown only for repos
+ *  the goals index reports as configured. */
+export function RepoGoalsLinkButton({
+  repo,
+  label,
+  entry,
+  onOpen
+}: {
+  repo: Repo
+  label: string
+  entry: AutoEvolveGoalsIndexEntry
+  onOpen: (repo: Repo) => void
+}): React.JSX.Element {
+  const tooltip = translate(
+    'auto.components.sidebar.WorktreeList.goalsTooltip',
+    'Goals v{{version}} · {{count}} goal(s) · {{deferred}} deferred — open Auto Evolve → Goals',
+    {
+      version: entry.goalsVersion ?? '—',
+      count: entry.goalCount,
+      deferred: entry.deferredCount
+    }
+  )
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          className={REPO_HEADER_ACTION_BUTTON_CLASS}
+          data-repo-header-action=""
+          aria-label={translate(
+            'auto.components.sidebar.WorktreeList.goalsAria',
+            'Project goals for {{value0}}',
+            { value0: label }
+          )}
+          onClick={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            onOpen(repo)
+          }}
+          onKeyDown={stopRepoHeaderKeyboardToggle}
+          onPointerDown={handleRepoHeaderActionPointerDown}
+        >
+          <Target className="size-3.5" />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" sideOffset={6}>
+        {tooltip}
+      </TooltipContent>
+    </Tooltip>
   )
 }
 

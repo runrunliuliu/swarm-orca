@@ -64,6 +64,9 @@ export type TaskPageData = {
   openLinearSourceContext?: TaskSourceContext | null
   openJiraIssue?: JiraIssue
   openJiraSourceContext?: TaskSourceContext | null
+  /** AE-14: sidebar Target icon deep-link — open Auto Evolve → Goals with
+   *  this repo preselected. One-shot request carried on taskPageData. */
+  autoEvolveGoalsRepoId?: string
 }
 
 export type NewWorkspaceDraft = {

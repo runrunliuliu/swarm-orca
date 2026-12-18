@@ -5,8 +5,10 @@ import type {
   AutoEvolveCenterRequest,
   AutoEvolveCenterResult,
   AutoEvolveCenterSnapshot,
-  AutoEvolveDecisionScope
+  AutoEvolveDecisionScope,
+  AutoEvolveGoal
 } from '../../../../shared/auto-evolve-center-types'
+import { refreshAutoEvolveGoalsIndex } from './auto-evolve-goals-index'
 
 const POLL_INTERVAL_MS = 15_000
 const CLOCK_TICK_MS = 5_000
@@ -25,6 +27,8 @@ export type AutoEvolveCenterModel = {
   decide: (ids: string[], choice: string, scope: AutoEvolveDecisionScope) => Promise<boolean>
   review: (id: string, verdict: 'accepted' | 'rejected') => Promise<boolean>
   revoke: (id: string) => Promise<boolean>
+  /** AE-14: append a new goals version; goals never widen admission. */
+  saveGoals: (repo: string, goals: AutoEvolveGoal[]) => Promise<boolean>
 }
 
 function centerApi(): NonNullable<Window['api']>['autoEvolveCenter'] | undefined {
@@ -52,7 +56,7 @@ function applyResult(
     setSnapshot(null)
     return false
   }
-  if (result.status === 'unconfigured') {
+  if (result.status === 'unconfigured' || !('snapshot' in result)) {
     setStatus('unconfigured')
     setSnapshot(null)
     return false
@@ -182,6 +186,26 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     (id: string) => runAction(`revoke:${id}`, { action: 'revoke', id }),
     [runAction]
   )
+  const saveGoals = useCallback(
+    async (repo: string, goals: AutoEvolveGoal[]) => {
+      const ok = await runAction(`goals-save:${repo}`, {
+        action: 'goals-save',
+        repo,
+        goals
+      })
+      if (ok) {
+        refreshAutoEvolveGoalsIndex()
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.goals.saved',
+            'Goals saved as a new version.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
 
   return useMemo(
     () => ({
@@ -195,8 +219,22 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       pause,
       decide,
       review,
-      revoke
+      revoke,
+      saveGoals
     }),
-    [configured, status, snapshot, error, now, pending, refresh, pause, decide, review, revoke]
+    [
+      configured,
+      status,
+      snapshot,
+      error,
+      now,
+      pending,
+      refresh,
+      pause,
+      decide,
+      review,
+      revoke,
+      saveGoals
+    ]
   )
 }

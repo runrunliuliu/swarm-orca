@@ -8,7 +8,9 @@ import sys
 from contextlib import closing
 
 import auto_evolve_evidence as evidence
+import auto_evolve_goals as goals_module
 import auto_evolve_ops as ops
+import auto_evolve_scheduler as scheduler
 from auto_evolve_ops import require
 
 
@@ -205,8 +207,41 @@ def _snapshot(roots, history, at):
         reports.append({'repo': repo,
                         'project': _project_label(repo, auth.get('providerIdentity')),
                         'markdown': markdown})
+    goals = []
+    for root, source in sources:
+        auth = ((source['scheduler']['status'] or {}).get('authorization')) or {}
+        repo = auth.get('repo') or ''
+        try:
+            summary = goals_module.project_summary(root, repo=repo or None)
+        except (ValueError, OSError, KeyError, TypeError):
+            continue
+        goals.append({**summary, 'repo': repo or summary.get('repo') or '',
+                      'project': _project_label(
+                          repo or summary.get('repo') or '',
+                          auth.get('providerIdentity'))})
     return {'runs': runs, 'items': items, 'policies': policies, 'stops': stops,
+            'goals': goals,
             'report': {'generatedAt': at, 'reports': reports}}, targets, grants
+
+
+def _repo_roots(roots, at):
+    """repo id -> state dir, from the scheduler authorization or goals tag."""
+    mapping = {}
+    for root in roots:
+        try:
+            store = ops._store(root, at=at)
+            auth = store.authorization() if store is not None else None
+        except (ValueError, OSError, KeyError, TypeError):
+            auth = None
+        repo = (auth or {}).get('repo')
+        if not repo:
+            try:
+                repo = goals_module.stored_repo(root)
+            except (goals_module.GoalsError, OSError, ValueError):
+                repo = None
+        if repo:
+            mapping.setdefault(repo, root)
+    return mapping
 
 
 def _ready(item):
@@ -227,6 +262,19 @@ def _apply(roots, request, history, now):
         require(any(p['id'] == request['id'] and not p['revoked'] for p in policies),
                 'policy_not_active')
         return {'revokes': request['id'], 'at': at}
+    if action == 'goals-save':
+        # AE-14: append one goals version for the named project. The goals
+        # store never feeds admission; it only annotates future comparisons.
+        repo = request.get('repo')
+        require(isinstance(repo, str) and repo.strip(), 'goals_repo_required')
+        root = _repo_roots(roots, at).get(repo)
+        require(root is not None, 'project_not_found', repo)
+        try:
+            goals_module.save(root, request.get('goals'), at=at,
+                              actor='operator', repo=repo)
+        except goals_module.GoalsError as error:
+            raise ops.OpsError(error.code, error.detail) from error
+        return None
     items = {item['id']: item for item in view['items']}
     if action == 'review':
         item = items.get(request['id'])
@@ -311,10 +359,65 @@ def _apply(roots, request, history, now):
     return event
 
 
+def _repo_identity_readonly(root):
+    """(repo, providerIdentity) from the scheduler DB without a write txn."""
+    database = root / scheduler.STORE_RELATIVE
+    if not database.is_file() or database.is_symlink():
+        return None, None
+    try:
+        uri = database.resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            row = db.execute(
+                "SELECT repo, provider_identity FROM authorizations "
+                "WHERE status = 'active' ORDER BY granted_at DESC LIMIT 1"
+            ).fetchone()
+    except (sqlite3.Error, OSError, ValueError):
+        return None, None
+    if row is None:
+        return None, None
+    try:
+        identity = json.loads(row[1]) if row[1] else None
+    except ValueError:
+        identity = None
+    return row[0], identity
+
+
+def _goals_index(roots):
+    """Cheap per-project goals presence for the sidebar icon; no ledger scan."""
+    entries = []
+    for root in roots:
+        repo, identity = _repo_identity_readonly(root)
+        try:
+            stored = goals_module.stored_repo(root)
+        except (goals_module.GoalsError, OSError, ValueError):
+            stored = None
+        repo = repo or stored
+        if not repo:
+            continue
+        if stored is not None and repo != stored:
+            document = None
+        else:
+            try:
+                document = goals_module.current(root)
+            except goals_module.GoalsError:
+                document = None
+        goals = (document or {}).get('goals') or []
+        entries.append({
+            'repo': repo,
+            'project': _project_label(repo, identity),
+            'goalsVersion': (document or {}).get('version'),
+            'goalCount': len(goals),
+            'deferredCount': sum(1 for goal in goals if goal.get('deferred')),
+        })
+    return entries
+
+
 def execute(state_dirs, request, *, now=ops.lifecycle.now_ms):
     roots = list(dict.fromkeys(ops.state_root(path) for path in state_dirs))
     require(roots and all(root.is_dir() for root in roots), 'state_dir_missing')
     action = request['action']
+    if action == 'goals-index':
+        return _goals_index(roots)
     if action == 'pause':
         for root in roots:
             if ops._store(root) is not None:

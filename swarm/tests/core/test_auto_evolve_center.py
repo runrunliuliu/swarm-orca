@@ -28,6 +28,14 @@ class CenterTests(OpsCase):
                        ids=[item['id'] for item in self.call()['items']])
         return self.call('decide', **{**request, **overrides})
 
+    def test_goals_save_refuses_invalid_goals_with_ops_error(self):
+        # An unsupported goals payload must surface as the stable OpsError code,
+        # never a NameError from the action handler.
+        with self.assertRaisesRegex(ops.OpsError, 'goals_repo_required'):
+            self.call('goals-save', goals=[])
+        with self.assertRaisesRegex(ops.OpsError, 'project_not_found'):
+            self.call('goals-save', repo='id:unknown', goals=[])
+
     def test_group_rechecks_each_head_and_rejects_replayed_preview(self):
         other = OpsCase()
         other.setUp()
