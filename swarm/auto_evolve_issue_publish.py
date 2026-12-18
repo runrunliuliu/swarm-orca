@@ -221,6 +221,10 @@ class Publisher:
                           baseline_sha=baseline_sha)
 
         # --- authorization ---------------------------------------------
+        # The live-config type switches travel with the authorization dict so
+        # the execution side enforces them on every publish path (#341).
+        if isinstance(authorization, dict) and isinstance(authorization.get('kinds'), dict):
+            require(authorization['kinds'].get(kind) is True, 'kind_disabled', kind)
         auth = normalize_authorization(authorization, now=self.clock())
         # A candidate that declares a repo must match the authorization's;
         # an undeclared one inherits the authorized repo.

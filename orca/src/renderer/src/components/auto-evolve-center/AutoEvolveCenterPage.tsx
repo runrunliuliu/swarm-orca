@@ -8,11 +8,13 @@ import { DeliveryStream, NotificationStream, ReviewStream } from './ItemStreams'
 import { CenterRail } from './CenterRail'
 import { CenterOverview } from './CenterOverview'
 import { AutoEvolveRunStrip } from './AutoEvolveRunStrip'
+import { DiscoveryConfigPage } from './DiscoveryConfigPage'
+import { useAutoEvolveLiveConfig } from './use-auto-evolve-live-config'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import './auto-evolve-center.css'
 
 const STREAMS: readonly AutoEvolveCenterStream[] = ['decisions', 'reviews', 'notifications']
-const VIEWS: readonly AutoEvolveCenterView[] = ['overview', ...STREAMS]
+const VIEWS: readonly AutoEvolveCenterView[] = ['overview', ...STREAMS, 'discovery']
 
 function viewLabel(view: AutoEvolveCenterView): string {
   switch (view) {
@@ -24,6 +26,11 @@ function viewLabel(view: AutoEvolveCenterView): string {
       return translate('auto.components.auto-evolve-center.stream.reviews', 'Reviews')
     case 'notifications':
       return translate('auto.components.auto-evolve-center.stream.notifications', 'Notifications')
+    case 'discovery':
+      return translate(
+        'auto.components.auto-evolve-center.view.discovery',
+        'Discovery & filing'
+      )
   }
 }
 
@@ -80,6 +87,7 @@ function CenterBody({
   onViewChange: (view: AutoEvolveCenterView) => void
 }): React.JSX.Element {
   const streams = partitionCenterItems(snapshot)
+  const discoveryModel = useAutoEvolveLiveConfig(view === 'discovery')
   const counts: Record<AutoEvolveCenterStream, number> = {
     decisions: streams.decisionGroups.length,
     reviews: streams.reviews.length,
@@ -99,7 +107,8 @@ function CenterBody({
         aria-label={translate('auto.components.auto-evolve-center.runStrip.title', 'Auto Evolve')}
       >
         {VIEWS.map((id) => {
-          const count = id === 'overview' ? null : counts[id]
+          const count =
+            id === 'decisions' || id === 'reviews' || id === 'notifications' ? counts[id] : null
           const selected = view === id
           return (
             <button
@@ -133,6 +142,9 @@ function CenterBody({
           )
         })}
       </nav>
+      {view === 'discovery' ? (
+        <DiscoveryConfigPage model={discoveryModel} />
+      ) : (
       <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto lg:grid lg:grid-cols-[minmax(0,1fr)_280px] lg:overflow-hidden">
         <div className="scrollbar-sleek shrink-0 pr-1 lg:min-h-0 lg:overflow-y-auto">
           {view === 'overview' ? (
@@ -152,6 +164,7 @@ function CenterBody({
           <CenterRail model={model} snapshot={snapshot} />
         </div>
       </div>
+      )}
     </div>
   )
 }

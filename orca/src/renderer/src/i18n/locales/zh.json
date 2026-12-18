@@ -17860,7 +17860,8 @@
           "unlimited": "不限"
         },
         "view": {
-          "overview": "概览"
+          "overview": "概览",
+          "discovery": "发现与提单"
         },
         "overview": {
           "merged": "已合并",
@@ -17917,6 +17918,10 @@
           "headUnknown": "该工作区没有可读的 HEAD，已拒绝交付。",
           "headMoved": "工作区 HEAD 在审查后发生了变化，请先退回重新审查再交付。",
           "acceptedPending": "已接受 · 待交付"
+        },
+        "live": {
+          "unconfigured": "此主机未配置 Auto Evolve。",
+          "exported": "只读快照已导出。"
         }
       }
     },

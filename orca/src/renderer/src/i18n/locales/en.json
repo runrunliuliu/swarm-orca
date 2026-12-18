@@ -18276,7 +18276,8 @@
         },
         "centerUnavailable": "Auto Evolve center is not configured on this host.",
         "view": {
-          "overview": "Overview"
+          "overview": "Overview",
+          "discovery": "Discovery & filing"
         },
         "overview": {
           "merged": "Merged",
@@ -18333,6 +18334,10 @@
           "headUnknown": "This workspace has no readable HEAD; delivery is refused.",
           "headMoved": "The workspace HEAD changed after the review; send it back for review before delivering.",
           "acceptedPending": "Accepted · awaiting delivery"
+        },
+        "live": {
+          "unconfigured": "Auto Evolve is not configured on this host.",
+          "exported": "Read-only snapshot exported."
         }
       }
     },
