@@ -61,13 +61,35 @@ REASONING_EFFORTS = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'
 PRIMARY_METRICS = ('time', 'tokens', 'amount')
 SESSION_AGENTS = ('pi', 'codex', 'codex-ark', 'trae', 'agy', 'devin')
 SESSION_SCOPES = ('repository', 'ledger')
+
+
+def _devin_session_roots():
+    """Devin CLI's transcript dir, mirroring orca's devin-usage-paths:
+    absolute `DEVIN_HOME` override, `%APPDATA%\\devin\\cli` on Windows,
+    `$XDG_DATA_HOME/devin/cli` (default `~/.local/share/devin/cli`) elsewhere."""
+    override = os.environ.get('DEVIN_HOME', '').strip()
+    if override and os.path.isabs(override):
+        return [os.path.join(override, 'transcripts')]
+    if os.name == 'nt':
+        appdata = os.environ.get('APPDATA', '').strip() or os.path.join(
+            os.path.expanduser('~'), 'AppData', 'Roaming')
+        return [os.path.join(appdata, 'devin', 'cli', 'transcripts')]
+    xdg_data_home = os.environ.get('XDG_DATA_HOME', '').strip()
+    if xdg_data_home:
+        return [os.path.join(xdg_data_home, 'devin', 'cli', 'transcripts')]
+    return ['~/.local/share/devin/cli/transcripts']
+
+
+# A root must name the directory that directly holds the agent's session files:
+# the inventory counts every non-dotfile under it, so an agent data root
+# (logs, caches, databases) inflates sessionCount.
 DEFAULT_SESSION_ROOTS = {
     'pi': ['~/.pi/agent/sessions'],
     'codex': ['~/.codex/sessions'],
     'codex-ark': ['~/.codex-ark/sessions'],
     'trae': ['~/.trae/cli/sessions'],
     'agy': ['~/.gemini/antigravity-cli/brain'],
-    'devin': ['~/Library/Application Support/Devin/sessions'],
+    'devin': _devin_session_roots(),
 }
 REPO_PATTERN = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
 MAX_TEXT_CHARS = 4000
