@@ -101,6 +101,41 @@ class QualityGateTests(unittest.TestCase):
         self.assertIn('quality_evidence_incomplete', result['reasons'])
 
 
+    def test_missing_first_pass_evidence_is_unverified_not_failed(self):
+        quality = {'acceptancePassed': True, 'fixedTestsPassed': True,
+                   'firstPass': None, 'reworkCount': 0, 'regressionCount': 0}
+        result = self._pair(quality)
+        self.assertEqual(result['verdict'], 'unverified')
+        self.assertIn('quality_evidence_incomplete', result['reasons'])
+        self.assertIn('firstPass',
+                      [u.get('flag') for u in result['quality']['unknowns']])
+        self.assertEqual(result['quality']['firstPassRate']['status'],
+                         'unknown')
+
+
+class MissingPrimaryMetricTests(unittest.TestCase):
+    COSTS = {'analysis': {'value': 1}, 'review': {'value': 1},
+             'maintenance': {'value': 1}}
+
+    def test_missing_primary_metric_delta_is_unverified(self):
+        before = side([task('t1', dict(FULL_METRICS, endToEndMs=None))])
+        after = side([task('t1', dict(FULL_METRICS, endToEndMs=None,
+                                     tokens=5_000))])
+        result = verify.verify_impact(before, after, policy=POLICY,
+                                      new_costs=self.COSTS)
+        self.assertEqual(result['verdict'], 'unverified')
+        self.assertIn('primary_metric_unmeasured', result['reasons'])
+
+    def test_amount_primary_metric_is_unverified(self):
+        before = side([task('t1', dict(FULL_METRICS))])
+        after = side([task('t1', dict(FULL_METRICS, endToEndMs=30_000))])
+        result = verify.verify_impact(
+            before, after, policy=dict(POLICY, primaryMetric='amount'),
+            new_costs=self.COSTS)
+        self.assertEqual(result['verdict'], 'unverified')
+        self.assertIn('primary_metric_unmeasured', result['reasons'])
+
+
 class CostAndComparabilityTests(unittest.TestCase):
     def test_missing_maintenance_cost_never_claims_verified(self):
         before = side([task('t1', dict(FULL_METRICS))])

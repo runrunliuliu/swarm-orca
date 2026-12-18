@@ -102,18 +102,34 @@ def _quality_gate(before_rows, after_rows):
                     else:
                         failures.append({'side': side, 'taskKey': row['taskKey'],
                                          'flag': flag})
-    before_first = sum(1 for r in before_rows if r['quality'].get('firstPass'))
-    after_first = sum(1 for r in after_rows if r['quality'].get('firstPass'))
-    before_total = len(before_rows)
-    after_total = len(after_rows)
-    rate_before = (before_first / before_total) if before_total else None
-    rate_after = (after_first / after_total) if after_total else None
-    if rate_before is None or rate_after is None:
-        unknowns.append({'flag': 'first_pass_rate',
-                         'reason': 'zero_denominator'})
-    elif rate_after < rate_before:
-        failures.append({'flag': 'first_pass_rate',
-                         'before': rate_before, 'after': rate_after})
+    first_pass_missing = []
+    for side, rows in (('before', before_rows), ('after', after_rows)):
+        for row in rows:
+            if not isinstance(row['quality'].get('firstPass'), bool):
+                first_pass_missing.append({'side': side,
+                                           'taskKey': row['taskKey'],
+                                           'flag': 'firstPass'})
+    unknowns.extend(first_pass_missing)
+    rate_before = None
+    rate_after = None
+    first_pass_status = 'unknown'
+    if not first_pass_missing:
+        before_first = sum(1 for r in before_rows
+                           if r['quality'].get('firstPass'))
+        after_first = sum(1 for r in after_rows
+                          if r['quality'].get('firstPass'))
+        before_total = len(before_rows)
+        after_total = len(after_rows)
+        if before_total and after_total:
+            rate_before = before_first / before_total
+            rate_after = after_first / after_total
+            first_pass_status = 'computed'
+            if rate_after < rate_before:
+                failures.append({'flag': 'first_pass_rate',
+                                 'before': rate_before, 'after': rate_after})
+        else:
+            unknowns.append({'flag': 'first_pass_rate',
+                             'reason': 'zero_denominator'})
     for key in ('reworkCount', 'regressionCount'):
         b = sum(r['quality'].get(key) or 0 for r in before_rows
                 if _number(r['quality'].get(key)))
@@ -129,8 +145,7 @@ def _quality_gate(before_rows, after_rows):
             'decidable': not unknowns, 'failures': failures,
             'unknowns': unknowns,
             'firstPassRate': {'before': rate_before, 'after': rate_after,
-                              'status': 'computed' if rate_before is not None
-                              and rate_after is not None else 'not_computable'}}
+                              'status': first_pass_status}}
 
 
 def verify_impact(before, after, *, policy=None, new_costs=None):
@@ -188,28 +203,43 @@ def verify_impact(before, after, *, policy=None, new_costs=None):
         # 'verified' additionally requires at least one metric to improve
         # while none regresses beyond noise-free comparison.
         primary = (policy or {}).get('primaryMetric')
-        metric_key = {'time': 'endToEndMs', 'tokens': 'tokens',
-                      'amount': None}.get(primary)
-        improved = False
-        regressed = False
-        for key, delta in deltas.items():
+        metric_key = {'time': 'endToEndMs', 'tokens': 'tokens'}.get(primary)
+        if primary is not None and metric_key is None:
+            # 'amount' (or any unmapped policy metric) has no measured metric
+            # in this report; never substitute another metric's improvement.
+            verdict = 'unverified'
+            reasons.append('primary_metric_unmeasured')
+        elif metric_key is not None:
+            delta = deltas[metric_key]
             if delta['absolute'] is None:
-                continue
-            if delta['absolute'] < 0:
-                improved = True
+                verdict = 'unverified'
+                reasons.append('primary_metric_unmeasured')
             elif delta['absolute'] > 0:
-                regressed = True
-        if metric_key and deltas[metric_key]['absolute'] is not None:
-            improved = deltas[metric_key]['absolute'] < 0
-            regressed = deltas[metric_key]['absolute'] > 0
-        if regressed:
-            verdict = 'unverified'
-            reasons.append('primary_metric_regressed')
-        elif improved:
-            verdict = 'verified'
+                verdict = 'unverified'
+                reasons.append('primary_metric_regressed')
+            elif delta['absolute'] < 0:
+                verdict = 'verified'
+            else:
+                verdict = 'unverified'
+                reasons.append('no_measurable_improvement')
         else:
-            verdict = 'unverified'
-            reasons.append('no_measurable_improvement')
+            improved = False
+            regressed = False
+            for key, delta in deltas.items():
+                if delta['absolute'] is None:
+                    continue
+                if delta['absolute'] < 0:
+                    improved = True
+                elif delta['absolute'] > 0:
+                    regressed = True
+            if regressed:
+                verdict = 'unverified'
+                reasons.append('primary_metric_regressed')
+            elif improved:
+                verdict = 'verified'
+            else:
+                verdict = 'unverified'
+                reasons.append('no_measurable_improvement')
 
     return {
         'schemaVersion': VERIFY_SCHEMA_VERSION,

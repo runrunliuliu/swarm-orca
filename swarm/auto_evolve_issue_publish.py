@@ -163,6 +163,24 @@ class Publisher:
         require(isinstance(fingerprint, str) and fingerprint,
                 'fingerprint_required')
         require(kind in registry.KINDS, 'intent_kind', kind)
+        # A candidate's declared kind(s) must agree with the publish kind.
+        # Otherwise a caller can omit ``kind`` (defaulting to 'failure') for an
+        # efficiency candidate and skip the efficiency gate entirely.
+        declared = set()
+        if isinstance(candidate.get('kind'), str) and candidate.get('kind'):
+            declared.add(candidate.get('kind'))
+        for nested_key in ('candidates', 'group'):
+            nested = candidate.get(nested_key)
+            items = nested.get('candidates') if isinstance(nested, dict) \
+                else nested
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, dict) \
+                            and isinstance(item.get('kind'), str) \
+                            and item.get('kind'):
+                        declared.add(item.get('kind'))
+        require(not declared or declared == {kind}, 'intent_kind_mismatch',
+                (kind, sorted(declared)))
         # Root cause must be established; 'unclassified'/empty mechanism is a
         # pause, not a publish.
         mechanism = candidate.get('mechanism')

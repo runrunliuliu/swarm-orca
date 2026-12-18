@@ -273,6 +273,21 @@ class PublishGateTests(PublishCase):
                          'efficiency_gate_unavailable')
         self.assertEqual(self.adapter.created, [])
 
+    def test_direct_publisher_default_kind_cannot_skip_efficiency_gate(self):
+        # Omitting kind on an efficiency candidate must not fall through as
+        # 'failure' and bypass the efficiency gate.
+        plain = publish.Publisher(self.state,
+                                  clock=lambda: 1_700_000_000_000)
+        spoofed = dict(self.group)
+        spoofed['admission'] = {'admitted': True, 'reasons': []}
+        with self.assertRaises(publish.PublishRefused) as caught:
+            plain.publish(candidate=spoofed, draft_document=self.draft_doc,
+                          pass_record=self.pass_record, authorization=AUTH,
+                          adapter=self.adapter, evidence_version=EVIDENCE_VERSION,
+                          baseline_sha=BASELINE)
+        self.assertEqual(caught.exception.code, 'intent_kind_mismatch')
+        self.assertEqual(self.adapter.created, [])
+
     def test_spoofed_admission_recomputed_at_entry(self):
         # Even through EfficiencyPublisher, admission is recomputed: a single
         # reproduced task cannot publish no matter what the caller claims.
