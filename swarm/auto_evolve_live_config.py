@@ -874,6 +874,24 @@ def read_daily_usage(state_dirs, at):
             'efficiency': by_kind['efficiency']}
 
 
+def _open_receipt_unknown(state_dirs):
+    """Current unresolved receipt_unknown intents across the run state dirs."""
+    total = 0
+    for root in _state_roots(state_dirs):
+        path = root / 'issue-registry' / 'state.sqlite3'
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            with closing(sqlite3.connect('file:%s?mode=ro' % path, uri=True)) as db:
+                row = db.execute(
+                    "SELECT COUNT(*) FROM intents WHERE status='receipt_unknown'"
+                ).fetchone()
+                total += int(row[0]) if row else 0
+        except sqlite3.Error:
+            continue
+    return total
+
+
 def _timestamp(value):
     if _is_number(value):
         return int(value)
@@ -886,6 +904,103 @@ def _timestamp(value):
     return None
 
 
+def _is_runner_report(value):
+    return (isinstance(value, dict)
+            and isinstance(value.get('summary'), dict)
+            and isinstance(value.get('groupsDetail'), list))
+
+
+def _runner_agents(report):
+    """Per-agent session counts only; hits are reported run-wide, not per agent."""
+    summary = report.get('summary') or {}
+    if summary.get('candidates') or summary.get('groups'):
+        return []
+    native = None
+    for item in report.get('inputs') or []:
+        if isinstance(item, dict) and item.get('kind') == 'nativeSessions':
+            native = item
+            break
+    counters = {}
+    if isinstance(native, dict):
+        for key in ('agents', 'observationOnly', 'ledgerBound'):
+            value = native.get(key)
+            if isinstance(value, dict):
+                counters[key] = value
+    names = set(SESSION_AGENTS)
+    for source in counters.values():
+        names.update(source.keys())
+    agents = []
+    for agent in sorted(names):
+        sessions = int((counters.get('agents') or {}).get(agent) or 0)
+        observed = int((counters.get('observationOnly') or {}).get(agent) or 0)
+        linked = int((counters.get('ledgerBound') or {}).get(agent) or 0)
+        if sessions or observed or linked:
+            agents.append({'agent': agent, 'sessions': sessions,
+                           'observedOnly': observed, 'ledgerLinked': linked,
+                           'hits': 0, 'refusals': [], 'status': 'no_hits'})
+        else:
+            agents.append({'agent': agent, 'status': 'no_input',
+                           'note': 'no sessions discovered'})
+    return agents
+
+
+def _runner_report_record(report):
+    """Map a #339 runner report onto the page's run-record contract."""
+    summary = report.get('summary') or {}
+    report_mode = report.get('mode')
+    requested_execute = report.get('executeRequested') is True
+    refusal_reasons = []
+    failure_reason = None
+    if report_mode == 'execute':
+        mode, outcome = 'execute', 'ok'
+    elif requested_execute:
+        mode, outcome = 'execute', 'refused'
+        refusal_reasons = [str(item) for item in (report.get('degradedReasons') or [])]
+        failure_reason = 'gates_blocked' if refusal_reasons else 'execute_degraded'
+    else:
+        mode, outcome = 'dry-run', 'ok'
+    issues = []
+    seen = set()
+    for item in report.get('publish') or []:
+        if not isinstance(item, dict) or item.get('action') not in ('published', 'exists'):
+            continue
+        number = item.get('issueNumber')
+        if not _is_number(number):
+            continue
+        number = int(number)
+        if number in seen:
+            continue
+        seen.add(number)
+        issues.append({'number': number, 'url': str(item.get('issueUrl') or '')})
+    at = _timestamp(report.get('at')) or _timestamp(report.get('finishedAt')) or 0
+    run_id = report.get('runId')
+    if not isinstance(run_id, str) or not run_id:
+        run_id = hashlib.sha256(json.dumps(
+            [at, mode, outcome, report.get('inputDigest')], sort_keys=True
+        ).encode()).hexdigest()[:16]
+    return {
+        'runId': run_id,
+        'at': at,
+        'mode': mode,
+        'outcome': outcome,
+        'targetRepo': str((report.get('authorization') or {}).get('repo') or ''),
+        'canCreateIssues': mode == 'execute' and outcome == 'ok',
+        'failureReason': failure_reason,
+        'refusalReasons': refusal_reasons,
+        'agents': _runner_agents(report),
+        'pendingManual': int(summary.get('manualPending') or 0),
+        'receiptUnknown': int(summary.get('receiptUnknown') or 0),
+        'recovered': int(summary.get('reconciled') or 0),
+        'issues': issues,
+    }
+
+
+def _coerce_run_record(produced, mode):
+    if _is_runner_report(produced):
+        return _runner_report_record(produced)
+    return {**produced, 'mode': mode}
+
+
 def _normalize_run_record(value):
     """Accept #339 runner records (latest.json / runs/*.json) and our own rows."""
     if not isinstance(value, dict):
@@ -893,6 +1008,8 @@ def _normalize_run_record(value):
     if isinstance(value.get('run'), dict):
         merged = {**value, **value['run']}
         value = merged
+    if _is_runner_report(value):
+        return _runner_report_record(value)
     at = _timestamp(value.get('at') or value.get('finishedAt')
                     or value.get('startedAt') or value.get('timestamp'))
     if at is None:
@@ -1048,11 +1165,8 @@ def append_run_record(state_dirs, record):
         os.fsync(fd)
     finally:
         os.close(fd)
-    latest = directory / 'latest.json'
-    try:
-        write_document_atomic(latest, record)
-    except (OSError, LiveConfigError):
-        pass
+    # latest.json belongs to the runner. The page reads its compact rows
+    # from runs.jsonl without replacing the full report used by CLI summary.
     return True
 
 
@@ -1440,12 +1554,13 @@ def set_paused(host_doc, paused):
 
 
 def _record_run(state_dirs, live, record, at):
-    run_id = hashlib.sha256(json.dumps([at, live['authorization'].get('repo'),
+    stamp = int(record.get('at') or at)
+    run_id = hashlib.sha256(json.dumps([stamp, live['authorization'].get('repo'),
                                          record.get('mode'), record.get('outcome')],
                                         sort_keys=True).encode()).hexdigest()[:16]
     full = {
         'runId': record.get('runId') or run_id,
-        'at': at,
+        'at': stamp,
         'mode': record.get('mode', 'dry-run'),
         'outcome': record.get('outcome', 'ok'),
         'targetRepo': live['authorization'].get('repo') or '',
@@ -1466,20 +1581,50 @@ def _record_run(state_dirs, live, record, at):
     return full
 
 
-def _load_live_runner():
+def _load_live_runner_module():
     """Prefer the #339 entry `auto_evolve_live.py`; no second runner name."""
     try:
         import auto_evolve_live as runner_module  # type: ignore
     except ImportError:
         return None
-    for name in ('run_once', 'run'):
-        candidate = getattr(runner_module, name, None)
-        if callable(candidate):
-            return candidate
-    return None
+    return runner_module if callable(getattr(runner_module, 'run_once', None)) else None
 
 
-def run_once(live, request, at, state_dirs, *, runner=None, github_probe=None):
+def _default_live_runner(host_config_path, host_state_dir):
+    """Default runner: the real #339 CLI entry, never a second code path.
+
+    The page request only carries mode/at/state_dirs; the runner is invoked
+    through ``auto_evolve_live.build_parser`` so host config, state dir and
+    mode reach ``run_once(args)`` exactly as a manual CLI call would. Test
+    doubles without ``build_parser`` keep the injected kwargs contract.
+    """
+    module = _load_live_runner_module()
+    if module is None:
+        return None
+    run_once = module.run_once
+    build_parser = getattr(module, 'build_parser', None)
+    if not callable(build_parser):
+        return lambda **kwargs: run_once(**kwargs)
+    if not host_config_path:
+        return None
+
+    def invoke(*, live=None, mode='dry-run', at=None, state_dirs=None):
+        argv = ['run', '--host-config', str(host_config_path)]
+        state_dir = host_state_dir
+        if not state_dir and state_dirs and len(state_dirs) == 1:
+            state_dir = state_dirs[0]
+        if state_dir:
+            argv += ['--state-dir', str(state_dir)]
+        argv.append('--execute' if mode == 'execute' else '--dry-run')
+        if at is not None:
+            argv += ['--at', str(int(at))]
+        return run_once(build_parser().parse_args(argv))
+
+    return invoke
+
+
+def run_once(live, request, at, state_dirs, *, runner=None, github_probe=None,
+             host_config_path=None, host_state_dir=None):
     mode = request.get('mode', 'dry-run')
     require(mode in ('dry-run', 'execute'), 'run_mode_invalid')
     if mode == 'execute':
@@ -1494,7 +1639,7 @@ def run_once(live, request, at, state_dirs, *, runner=None, github_probe=None):
             }, at)
             return record
     if runner is None:
-        runner = _load_live_runner()
+        runner = _default_live_runner(host_config_path, host_state_dir)
     if runner is None:
         return _record_run(state_dirs, live, {
             'mode': mode, 'outcome': 'failed', 'failureReason': 'live_runner_unavailable',
@@ -1510,7 +1655,14 @@ def run_once(live, request, at, state_dirs, *, runner=None, github_probe=None):
         return _record_run(state_dirs, live, {
             'mode': mode, 'outcome': 'failed', 'failureReason': 'runner_malformed_output',
         }, at)
-    return _record_run(state_dirs, live, {**produced, 'mode': mode}, at)
+    record = _coerce_run_record(produced, mode)
+    if _is_runner_report(produced):
+        # The rail reports the registry's current unresolved count for this
+        # run's own state dir, not other repos' state dirs or only this run's
+        # new receipt_unknown actions.
+        record['receiptUnknown'] = _open_receipt_unknown(
+            [host_state_dir] if host_state_dir else state_dirs)
+    return _record_run(state_dirs, live, record, at)
 
 
 def _state_dirs_for(host_doc, state_dirs):
@@ -1564,9 +1716,14 @@ def execute(host_config_path, request, *, state_dirs=None, at=None, github_probe
                                         state_dirs=state_dirs, github_probe=github_probe),
         }
     if action == 'run':
+        host_state = host_doc.get('stateDir')
+        host_state_dir = host_state.strip() if isinstance(host_state, str) and host_state.strip() else None
+        if host_state_dir:
+            state_dirs = [host_state_dir] + [item for item in state_dirs if item != host_state_dir]
         live = normalize_live(host_doc.get('live'), strict=True)
         record = run_once(live, request, at, state_dirs, runner=runner,
-                          github_probe=github_probe)
+                          github_probe=github_probe, host_config_path=str(path),
+                          host_state_dir=host_state_dir)
         host_doc, exists = load_document(path)
         return {'status': 'ok', 'run': record,
                 'snapshot': _snapshot(host_doc, exists, at, state_dirs)}

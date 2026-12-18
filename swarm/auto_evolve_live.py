@@ -1,0 +1,1575 @@
+"""Live discovery & auto-publish runner for AE-13/AE-16 (issue #339).
+
+This is the independent CLI the M2 tick loop does not own. One ``run``:
+
+1. freezes the declared inputs (ledger state dir, parsed session manifests,
+   retrospective facts, or explicit normalized traces) into a content digest;
+2. mines traces through the existing detectors, clusters by the shared
+   mechanism fingerprint and computes baseline reproduction from the recorded
+   baseline versus the configured/current source baseline — never from a
+   fixture whitelist;
+3. in ``--execute`` mode with valid authorization, runs the persisted
+   two-round independent review through a bounded reviewer subprocess and
+   publishes through the injected ``gh`` adapter with the shared registry's
+   dedup, daily cap and marker reconciliation.
+
+Default is ``--dry-run``: mining, clustering, draft and gate pre-check only —
+no reviewer subprocess, no ``gh`` call, no registry write.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+import auto_evolve_cluster as cluster
+import auto_evolve_detector as detector
+import auto_evolve_efficiency as efficiency
+import auto_evolve_efficiency_collect as eff_collect
+import auto_evolve_efficiency_detect as eff_detect
+import auto_evolve_efficiency_review as eff_review
+import auto_evolve_issue_draft as draft
+import auto_evolve_issue_publish as publish
+import auto_evolve_issue_registry as registry
+import auto_evolve_issue_review as review
+import auto_evolve_lifecycle as lifecycle
+import auto_evolve_trace as trace
+import auto_evolve_trace_collect as trace_collect
+import auto_evolve_live_adapters as adapters
+import auto_evolve_live_config as live_config
+import auto_evolve_live_sessions as live_sessions
+
+LIVE_SCHEMA_VERSION = 1
+LIVE_DIR = 'live'
+RUNNER_NAME = 'auto-evolve-live'
+FAILURE_REVIEWER_PROMPT_V1 = """\
+You are the independent failure reviewer for auto-evolve AE-13.
+
+Round 1 — read only the raw evidence (ledger/trace events, detector results,
+coverage and gaps). Independently judge whether the mechanism is a real,
+repeated failure lead; record counterexamples. Do not see the draft.
+
+Round 2 — only then see the draft. Check impact, existing coverage,
+current-baseline reproduction, acceptance criteria and public safety. Never
+suggest bypassing verification, human authorization or safety checks.
+
+Return a structured verdict per the review contract: PASS only when the
+evidence supports the claim; REJECT when disproved; UNKNOWN when it cannot be
+proven. Cite evidence references for every finding."""
+
+COMPARABILITY_KEYS = eff_detect.COMPARABILITY_KEYS
+TASK_SPEC_KEYS = ('taskKey', 'repo', 'issue', 'baselineSha', 'repoPath',
+                  'taskType', 'scale', 'model', 'environment',
+                  'acceptanceScope', 'providerIdentity', 'outcome')
+SHA40 = re.compile(r'^[0-9a-f]{40}$')
+
+
+class LiveError(ValueError):
+    def __init__(self, code, detail=None):
+        self.code = code
+        self.detail = detail
+        super().__init__(code if detail is None else '%s: %s' % (code, detail))
+
+
+def require(condition, code, detail=None):
+    if not condition:
+        raise LiveError(code, detail)
+
+
+def _read_json(path):
+    return json.loads(Path(path).read_bytes())
+
+
+def _sha256_file(path):
+    return lifecycle.digest(Path(path).read_bytes())
+
+
+def _write_json_immutable(path, value):
+    lifecycle._write_new(Path(path), value)
+
+
+def _write_json_latest(path, value):
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    tmp.write_bytes(lifecycle.canonical(value) + b'\n')
+    tmp.replace(path)
+
+
+def _live_dir(state_dir, *parts):
+    path = Path(state_dir) / LIVE_DIR
+    for part in parts:
+        path = path / part
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Runtime configuration
+# ---------------------------------------------------------------------------
+
+def _host_settings(args):
+    """Explicit state directories remain isolated from ambient host profiles."""
+    if args.state_dir and not getattr(args, 'host_config', None):
+        return None
+    path = getattr(args, 'host_config', None)
+    if not path:
+        root = os.environ.get('ORCA_USER_DATA_PATH')
+        require(root and Path(root).is_absolute(), 'host_config_required')
+        path = Path(root) / 'auto-evolve-host.json'
+    raw = Path(path).read_bytes()
+    host = json.loads(raw)
+    require(isinstance(host, dict) and host.get('schemaVersion') == 1,
+            'host_config_invalid')
+    state = host.get('stateDir')
+    require(isinstance(state, str) and Path(state).is_absolute(), 'host_state_dir')
+    if args.state_dir:
+        require(Path(args.state_dir).resolve() == Path(state).resolve(),
+                'host_state_mismatch')
+    identity = host.get('providerIdentity') or {}
+    require(isinstance(identity, dict) and identity.get('provider') == 'github'
+            and identity.get('host') == 'github.com'
+            and all(isinstance(identity.get(k), str) and identity[k]
+                    for k in ('owner', 'repo')), 'host_github_identity')
+    repo = identity['owner'] + '/' + identity['repo']
+    require(host.get('projectId') == 'github:' + repo
+            and str(host.get('repo', '')).startswith('id:'), 'host_repo_mismatch')
+    return {'stateDir': state, 'repo': repo, 'selector': host['repo'],
+            'identity': identity, 'branch': host.get('defaultBaseBranch'),
+            'path': str(path), 'digest': lifecycle.digest(raw), 'live': host.get('live', {})}
+
+
+def load_config(path, host=None):
+    # Only the live section can authorize publishing. The launch authorization
+    # and launch command are intentionally never opened by this runner.
+    if host and not path:
+        value, path, digest = host['live'], host['path'], host['digest']
+    else:
+        raw = Path(path).read_bytes() if path else b'{}'
+        value, digest = json.loads(raw), lifecycle.digest(raw)
+    require(isinstance(value, dict), 'config_invalid')
+    require(value.get('schemaVersion', LIVE_SCHEMA_VERSION)
+            == LIVE_SCHEMA_VERSION, 'config_schema_version')
+    runner = value.get('runner') or {}
+    require(isinstance(runner, dict), 'config_runner_invalid')
+    drafter = runner.get('drafter') or RUNNER_NAME
+    reviewer_name = runner.get('reviewer') or 'reviewer-subprocess'
+    require(isinstance(drafter, str) and drafter.strip(), 'config_drafter')
+    require(isinstance(reviewer_name, str) and reviewer_name.strip(),
+            'config_reviewer')
+    require(drafter.strip() != reviewer_name.strip(),
+            'reviewer_not_independent')
+    reviewer_cfg = value.get('reviewer') or {}
+    github_cfg = value.get('github') or {}
+    efficiency_cfg = value.get('efficiency') or {}
+    sources_cfg = value.get('sources') or {}
+    for name, section in (('reviewer', reviewer_cfg), ('github', github_cfg),
+                          ('efficiency', efficiency_cfg),
+                          ('sources', sources_cfg)):
+        require(isinstance(section, dict), 'config_%s_invalid' % name)
+    roots = None
+    if host and sources_cfg.get('discoverSessions', True) is True:
+        try:
+            host_sources = host['live'].get('sources', {})
+            roots = live_sessions.session_roots(host_sources.get('sessionRoots', {}),
+                                                sources_cfg.get('sessionRoots', {}))
+        except (AttributeError, ValueError) as error:
+            raise LiveError('config_session_roots_invalid') from error
+    allowed = sources_cfg.get('allowedRepos')
+    if allowed is not None:
+        require(isinstance(allowed, list)
+                and all(isinstance(item, str) and item for item in allowed),
+                'config_allowed_repos')
+    if host:
+        repo = host['repo']
+        require(github_cfg.get('repo', repo) == repo, 'host_repo_mismatch')
+        github_cfg = dict(github_cfg, repo=repo)
+        if allowed is None:
+            allowed = [repo]
+    baselines = sources_cfg.get('baselines') or {}
+    require(isinstance(baselines, dict), 'config_baselines')
+    for repo, entry in baselines.items():
+        require(isinstance(repo, str) and isinstance(entry, dict),
+                'config_baseline_repo')
+    reviewer_command = reviewer_cfg.get('command')
+    if reviewer_cfg.get('agent'):
+        # Regenerate the trusted local adapter argv, even if the page saved
+        # an absolute path to a different checkout.
+        try:
+            reviewer_cfg = live_config.normalize_live(
+                {'reviewer': reviewer_cfg}, strict=True)['reviewer']
+        except live_config.LiveConfigError as error:
+            raise LiveError(error.code) from error
+        reviewer_command = reviewer_cfg['command'] + ['--live']
+        reviewer_name = reviewer_cfg['agent']
+        require(reviewer_name != drafter, 'reviewer_not_independent')
+    if reviewer_command is not None:
+        require(isinstance(reviewer_command, (list, tuple))
+                and reviewer_command
+                and all(isinstance(item, str) and item
+                        for item in reviewer_command),
+                'reviewer_command_invalid')
+    github_command = github_cfg.get('command')
+    if github_command is not None:
+        require(isinstance(github_command, (list, tuple)) and github_command
+                and all(isinstance(item, str) and item for item in github_command),
+                'github_command_invalid')
+    limits = value.get('limits') or {}
+    require(isinstance(limits, dict), 'config_limits_invalid')
+    max_groups = limits.get('maxGroupsPerRun', 20)
+    require(type(max_groups) is int and 1 <= max_groups <= 500,
+            'config_max_groups')
+    detector_policy = efficiency_cfg.get('detectorPolicy') or {}
+    require(isinstance(detector_policy, dict), 'config_detector_policy')
+    return {
+        'schemaVersion': LIVE_SCHEMA_VERSION,
+        'path': str(path) if path else None, 'configDigest': digest,
+        'drafter': drafter.strip(), 'reviewerName': reviewer_name.strip(),
+        'reviewerCommand': list(reviewer_command) if reviewer_command else None,
+        'reviewerTimeout': reviewer_cfg.get('timeoutSeconds', 30),
+        'maxRevisions': reviewer_cfg.get('maxRevisions', 2),
+        'githubRepo': github_cfg.get('repo'),
+        'githubCommand': (list(github_command) if github_command else ['gh']),
+        'githubTimeout': github_cfg.get('timeoutSeconds', 30),
+        'authorization': value.get('authorization'),
+        'paused': value.get('paused', False) is not False,
+        'allowedRepos': list(allowed or []),
+        'baselines': baselines,
+        'host': host,
+        'sessionRoots': roots,
+        'discoverSessions': sources_cfg.get('discoverSessions', True) is True,
+        'ledgerOnly': sources_cfg.get('sessionScope', 'repository') != 'repository',
+        'efficiencyPolicy': efficiency_cfg.get('policy'),
+        'efficiencyNewCosts': efficiency_cfg.get('newCosts'),
+        'efficiencyQualityRisk': efficiency_cfg.get('qualityRisk'),
+        'detectorPolicy': detector_policy,
+        'baselineMinSamples': efficiency_cfg.get('baselineMinSamples', 2),
+        'maxGroupsPerRun': max_groups,
+    }
+
+
+def _clock_from_args(args):
+    if not args.execute and getattr(args, 'at', None) is not None:
+        at = int(args.at)
+        return lambda: at
+    return lifecycle.now_ms
+
+
+# ---------------------------------------------------------------------------
+# Input loaders: explicit files + ledger; every trace keeps its source meta.
+# ---------------------------------------------------------------------------
+
+def _meta_from(raw_meta, doc):
+    task = doc.get('task') or {}
+    identity = task.get('providerIdentity') or {}
+    repo = None
+    if isinstance(identity, dict):
+        owner, name = identity.get('owner'), identity.get('repo')
+        if isinstance(owner, str) and isinstance(name, str):
+            repo = '%s/%s' % (owner, name)
+    if repo is None:
+        repo = raw_meta.get('repo') or task.get('repo')
+    derived = any(publish.is_recursive_candidate(item)
+                  for item in [raw_meta, task, *doc.get('attempts', [])])
+    return {'repo': repo, 'sourceIssueAutoDiscovered': derived,
+            'repoPath': (raw_meta or {}).get('repoPath'),
+            'observedBaselineSha': ((raw_meta or {}).get('baselineSha')
+                                    or task.get('baselineSha')),
+            'taskKey': task.get('taskKey'),
+            'issue': task.get('issue')}
+
+
+def _finish_trace(document):
+    # Recompute labels locally, including for previously classified traces.
+    document = dict(document)
+    document.pop('outcome', None)
+    document = trace.normalize_trace(document)
+    document['outcome'] = trace.classify_trace(document)
+    return document
+
+
+def _trace_documents_from_file(path):
+    """Accept a trace object, ``{'traces': [...]}`` or a bare list."""
+    raw = _read_json(path)
+    if isinstance(raw, dict) and isinstance(raw.get('traces'), list):
+        rows = raw['traces']
+    elif isinstance(raw, list):
+        rows = raw
+    else:
+        rows = [raw]
+    out = []
+    for index, item in enumerate(rows):
+        if not isinstance(item, dict):
+            raise LiveError('trace_input_invalid', '%s[%d]' % (path, index))
+        if isinstance(item.get('trace'), dict):
+            meta = item.get('live') or item.get('meta') or {}
+            document = item['trace']
+        else:
+            meta = item.get('live') or item.get('meta') or {}
+            document = {key: value for key, value in item.items()
+                        if key not in ('live', 'meta')}
+        doc = _finish_trace(document)
+        out.append((doc, meta))
+    return out
+
+
+def _load_trace_file(path):
+    digest = _sha256_file(path)
+    sources = []
+    for index, (doc, meta) in enumerate(_trace_documents_from_file(path)):
+        sources.append({
+            'kind': 'trace', 'ref': 'trace:%s:%d' % (digest, index),
+            'inputDigest': digest, 'trace': doc,
+            'meta': _meta_from(meta, doc),
+        })
+    return sources
+
+
+def _session_manifests(raw):
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, dict) and isinstance(raw.get('sessions'), list):
+        return [raw]
+    if isinstance(raw, dict) and isinstance(raw.get('tasks'), list):
+        return raw['tasks']
+    return [raw]
+
+
+def _load_session_file(path):
+    raw = _read_json(path)
+    digest = _sha256_file(path)
+    manifests = _session_manifests(raw)
+    sources = []
+    for index, entry in enumerate(manifests):
+        require(isinstance(entry, dict), 'session_manifest_invalid',
+                '%s[%d]' % (path, index))
+        task = dict(entry.get('task') or {})
+        for key in TASK_SPEC_KEYS:
+            if key in entry and key not in task:
+                task[key] = entry[key]
+        sessions = entry.get('sessions')
+        require(isinstance(sessions, list) and sessions
+                and all(isinstance(item, dict) for item in sessions),
+                'sessions_required', '%s[%d]' % (path, index))
+        task_key = task.get('taskKey')
+        require(isinstance(task_key, str) and task_key.strip(),
+                'task_key_required', '%s[%d]' % (path, index))
+        extra = {key: task[key] for key in COMPARABILITY_KEYS
+                 if task.get(key) is not None}
+        outcome = task.get('outcome')
+        if outcome not in trace.OUTCOME_LABELS:
+            outcome = None
+        ref = 'session:%s:%d' % (digest, index)
+        doc = eff_collect.collect_sessions(
+            sessions, task_key=task_key.strip(), repo=task.get('repo'),
+            issue=task.get('issue'),
+            provider_identity=task.get('providerIdentity'),
+            baseline_sha=task.get('baselineSha'), outcome=outcome,
+            extra_task=extra, evidence_ref=ref)
+        meta = _meta_from(task, doc)
+        sources.append({'kind': 'session', 'ref': ref, 'inputDigest': digest,
+                        'trace': doc, 'meta': meta})
+    return sources
+
+
+def _load_facts_file(path):
+    facts = _read_json(path)
+    digest = _sha256_file(path)
+    key = (facts.get('taskKey') if isinstance(facts, dict) else None) \
+        or ('facts-%s' % digest)
+    doc = eff_collect.collect_facts(
+        facts, task_key=str(key), evidence_ref='facts:%s' % digest)
+    # The facts row's worktree is a private path; keep it out of the task
+    # identity, then recompute the trace id over the sanitized document.
+    doc['task']['repo'] = None
+    doc = _finish_trace(doc)
+    meta = {'repo': None, 'repoPath': facts.get('repoPath')
+            if isinstance(facts, dict) else None,
+            'observedBaselineSha': (facts.get('baselineSha')
+                                    or facts.get('baseline_sha'))
+            if isinstance(facts, dict) else None,
+            'taskKey': doc['task'].get('taskKey'),
+            'issue': doc['task'].get('issue')}
+    return [{'kind': 'facts', 'ref': 'facts:%s' % digest,
+             'inputDigest': digest, 'trace': doc, 'meta': meta}]
+
+
+def _load_ledger_dir(state_dir):
+    inv = trace_collect.inventory(state_dir)
+    sources = []
+    errors = []
+    tasks_dir = Path(state_dir) / 'ledger' / 'tasks'
+    if tasks_dir.is_dir():
+        for task_dir in sorted(tasks_dir.iterdir()):
+            if not task_dir.is_dir() or task_dir.is_symlink():
+                continue
+            try:
+                doc = trace_collect.collect_task(state_dir, task_dir.name)
+            except Exception as error:  # one corrupt task must not stop mining
+                errors.append({'source': 'ledger:%s' % task_dir.name,
+                               'error': getattr(error, 'code',
+                                                type(error).__name__)})
+                continue
+            meta = _meta_from(_read_json(task_dir / 'task.json'), doc)
+            sources.append({'kind': 'ledger',
+                            'ref': 'ledger:%s' % task_dir.name,
+                            'inputDigest': doc['traceId'],
+                            'trace': doc, 'meta': meta})
+    return sources, inv, errors
+
+
+def load_sources(args, config):
+    sources, summaries, errors = [], [], []
+    ledger = args.ledger_state_dir or args.state_dir or config['host']['stateDir']
+    host = config.get('host')
+    ledger_sources = []
+    if args.ledger_state_dir or (Path(ledger) / 'ledger' / 'tasks').is_dir():
+        ledger_sources, inventory, ledger_errors = _load_ledger_dir(
+            ledger)
+        if host:
+            ledger_sources = [source for source in ledger_sources
+                              if source['trace']['task'].get('repo') == host['selector']
+                              and source['trace']['task'].get('providerIdentity') == host['identity']]
+        sources.extend(ledger_sources)
+        errors.extend(ledger_errors)
+        summaries.append({'kind': 'ledger', 'ref': ledger,
+                          'taskCount': inventory.get('taskCount'),
+                          'eventCount': inventory.get('eventCount'),
+                          'truncated': inventory.get('truncated')})
+    if host and config['discoverSessions'] and not (args.session or args.facts or args.trace):
+        native, summary = live_sessions.discover(
+            ledger, ledger_sources, host, errors, roots=config['sessionRoots'],
+            ledger_only=config['ledgerOnly'])
+        sources.extend(native)
+        summaries.append(summary)
+    for path in args.trace or []:
+        try:
+            loaded = _load_trace_file(path)
+        except Exception as error:
+            errors.append({'source': 'trace:%s' % path,
+                           'error': getattr(error, 'code',
+                                            type(error).__name__)})
+            continue
+        sources.extend(loaded)
+        summaries.append({'kind': 'trace', 'ref': path,
+                          'count': len(loaded),
+                          'digest': _sha256_file(path)})
+    for path in args.session or []:
+        try:
+            loaded = _load_session_file(path)
+        except Exception as error:
+            errors.append({'source': 'session:%s' % path,
+                           'error': getattr(error, 'code',
+                                            type(error).__name__)})
+            continue
+        sources.extend(loaded)
+        summaries.append({'kind': 'session', 'ref': path,
+                          'count': len(loaded),
+                          'digest': _sha256_file(path)})
+    for path in args.facts or []:
+        try:
+            loaded = _load_facts_file(path)
+        except Exception as error:
+            errors.append({'source': 'facts:%s' % path,
+                           'error': getattr(error, 'code',
+                                            type(error).__name__)})
+            continue
+        sources.extend(loaded)
+        summaries.append({'kind': 'facts', 'ref': path, 'count': len(loaded),
+                          'digest': _sha256_file(path)})
+    return sources, summaries, errors
+
+
+# ---------------------------------------------------------------------------
+# Analysis cache: one immutable row per traceId; unchanged inputs are not
+# re-mined, changed inputs get a new traceId and a fresh row.
+# ---------------------------------------------------------------------------
+
+def _step_index(doc):
+    index = {}
+    for attempt in doc.get('attempts') or []:
+        for step in attempt.get('steps') or []:
+            index[(attempt.get('attemptId'), step.get('seq'))] = step
+    return index
+
+
+def _step_duration_ms(step):
+    detail = (step or {}).get('detail') or {}
+    for key in ('durationMs', 'toolWallMs', 'innerToolWallMs'):
+        value = detail.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) \
+                and value >= 0:
+            return int(value)
+    exec_info = detail.get('exec') or {}
+    start, end = exec_info.get('start'), exec_info.get('end')
+    if isinstance(start, (int, float)) and isinstance(end, (int, float)) \
+            and end >= start:
+        return int(end - start)
+    return None
+
+
+def _entry_avoidable_ms(entry, index):
+    """Conservative per-occurrence avoidable milliseconds for one hit entry."""
+    evidence = entry.get('evidence') or []
+    if len(evidence) < 2:
+        return None, None
+    durations = []
+    for ref in evidence[1:]:
+        step = index.get((ref.get('attemptId'), ref.get('seq')))
+        duration = _step_duration_ms(step)
+        if (duration is not None and step.get('clockSource') == 'epoch_ms'
+                and isinstance(step.get('at'), (float, int))):
+            durations.append((duration, step['at']))
+    if not durations:
+        return None, None
+    # Low estimate: the cheapest redundant observation, not the sum, so an
+    # unmeasured expensive repeat cannot inflate the benefit.
+    return min(durations)
+
+
+def _observed_baseline(doc, evidence):
+    attempts = {a.get('attemptId'): a.get('baselineSha') for a in doc.get('attempts', [])}
+    if not any(attempts.values()):
+        return (doc.get('task') or {}).get('baselineSha')
+    ids = {item.get('attemptId') for item in evidence if isinstance(item, dict)}
+    values = {attempts.get(key) for key in ids} if ids else set(attempts.values())
+    return values.pop() if len(values) == 1 else None
+
+
+def _failure_candidates(doc, detections, meta):
+    task = doc.get('task') or {}
+    label = ((doc.get('outcome') or {}).get('task') or {}).get('label')
+    repo = meta.get('repo') or _meta_from({}, doc)['repo']
+    candidates = []
+    for detector_id in sorted(detections):
+        result = detections[detector_id] or {}
+        if result.get('status') != 'hit':
+            continue
+        evidence = result.get('evidence') or []
+        first = evidence[0] if evidence and isinstance(evidence[0], dict) else {}
+        candidates.append({
+            'kind': 'failure', 'outcome': label, 'taskKey': task.get('taskKey'),
+            'attemptId': first.get('attemptId'),
+            'case': 'trace:%s' % str(doc.get('traceId'))[:12],
+            'mechanism': result.get('mechanism'),
+            'detector': detector_id,
+            'detectorVersion': result.get('detectorVersion'),
+            'location': 'auto-evolve.%s' % result.get('mechanism'),
+            'signature': result.get('signature'),
+            'repo': repo,
+            'observedBaselineSha': _observed_baseline(doc, evidence),
+            'reproducibleOnBaseline': None,
+            'origin': meta.get('origin') or task.get('origin'),
+            'sourceIssueAutoDiscovered': (
+                meta.get('sourceIssueAutoDiscovered')
+                or task.get('sourceIssueAutoDiscovered')) is True,
+            'evidenceRefs': ['trace:%s' % doc.get('traceId')],
+            'observationGap': label == 'unknown',
+        })
+    return candidates
+
+
+def _efficiency_candidates(doc, detections, meta):
+    task = doc.get('task') or {}
+    index = _step_index(doc)
+    repo = meta.get('repo') or _meta_from({}, doc)['repo']
+    candidates = []
+    for detector_id in sorted(detections):
+        if detector_id in eff_detect.OBSERVER_DETECTORS:
+            continue
+        result = detections[detector_id] or {}
+        if result.get('status') != 'hit':
+            continue
+        for position, entry in enumerate(result.get('candidates') or []):
+            avoidable, observed_at = _entry_avoidable_ms(entry, index)
+            candidates.append({
+                'kind': 'efficiency',
+                'outcome': ((doc.get('outcome') or {}).get('task') or {})
+                .get('label'),
+                'taskKey': task.get('taskKey'),
+                'attemptId': ((entry.get('evidence') or [{}])[0] or {})
+                .get('attemptId'),
+                'case': 'trace:%s#%s:%d' % (str(doc.get('traceId'))[:12],
+                                          detector_id, position),
+                'mechanism': result.get('mechanism'),
+                'detector': detector_id,
+                'detectorVersion': result.get('detectorVersion'),
+                'location': 'auto-evolve.%s' % result.get('mechanism'),
+                'signature': result.get('signature'),
+                'repo': repo,
+                'observedBaselineSha': _observed_baseline(doc, entry.get('evidence') or []),
+                'reproducibleOnBaseline': None,
+                'origin': meta.get('origin') or task.get('origin'),
+                'sourceIssueAutoDiscovered': (
+                    meta.get('sourceIssueAutoDiscovered')
+                    or task.get('sourceIssueAutoDiscovered')) is True,
+                'avoidableMs': avoidable, 'observedAt': observed_at,
+                'observationGap': bool(entry.get('gaps')),
+                'evidenceRefs': ['trace:%s' % doc.get('traceId')],
+            })
+    return candidates
+
+
+def _trace_row(state_dir, source):
+    doc = source['trace']
+    trace_id = doc.get('traceId')
+    require(isinstance(trace_id, str) and trace_id, 'trace_id_required')
+    policy = source.get('detectorPolicy') or {}
+    cache_key = lifecycle.digest(lifecycle.canonical(
+        [LIVE_SCHEMA_VERSION, trace_id, source.get('inputDigest'),
+         source.get('meta'), policy]))
+    cache = Path(state_dir) / LIVE_DIR / 'traces' / (cache_key + '.json')
+    if cache.is_file():
+        return _read_json(cache)
+    failure = detector.detect_all(doc)
+    efficiency_detections = eff_detect.detect_all(doc, policy=policy)
+    analysis = efficiency.analyze(doc)
+    row = {
+        'schemaVersion': LIVE_SCHEMA_VERSION,
+        'traceId': trace_id,
+        'kind': source.get('kind'), 'ref': source.get('ref'),
+        'inputDigest': source.get('inputDigest'),
+        'task': {
+            'taskKey': (doc.get('task') or {}).get('taskKey'),
+            'repo': (doc.get('task') or {}).get('repo'),
+            'issue': (doc.get('task') or {}).get('issue'),
+            'baselineSha': (doc.get('task') or {}).get('baselineSha'),
+            'providerIdentity': (doc.get('task') or {}).get('providerIdentity'),
+        },
+        'meta': source.get('meta') or {},
+        'outcome': ((doc.get('outcome') or {}).get('task') or {}).get('label'),
+        'evidenceSource': {'kind': (doc.get('evidenceSource') or {}).get('kind'),
+                           'parserVersion': (doc.get('evidenceSource') or {})
+                           .get('parserVersion')},
+        'failureDetections': failure,
+        'efficiencyDetections': efficiency_detections,
+        'analysis': analysis,
+        'candidates': (_failure_candidates(doc, failure, source.get('meta') or {})
+                       + _efficiency_candidates(doc, efficiency_detections,
+                                                source.get('meta') or {})),
+    }
+    if source.get('persist'):
+        _live_dir(state_dir, 'traces')
+        try:
+            _write_json_immutable(cache, row)
+        except FileExistsError:
+            pass
+    return row
+
+
+# ---------------------------------------------------------------------------
+# Baseline reproduction: observed baseline vs configured/current baseline.
+# ---------------------------------------------------------------------------
+
+def _git_head(repo_path, ref='HEAD'):
+    try:
+        completed = subprocess.run(
+            ['git', '-C', str(repo_path), 'rev-parse', '--verify', ref],
+            capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    head = completed.stdout.strip()
+    return head if SHA40.match(head) else None
+
+
+def current_baseline(repo, meta, config):
+    """The baseline reproduction is judged against, or None when unknown."""
+    entry = (config.get('baselines') or {}).get(repo) or {}
+    # A trace cannot choose the checkout against which it is verified.
+    if entry.get('repoPath'):
+        return _git_head(entry['repoPath'])
+    host = config.get('host')
+    if not entry and host and host['repo'] == repo and host.get('branch'):
+        # Only use the local default branch of this target's own checkout.
+        checkout = Path(__file__).resolve().parent
+        try:
+            remote = subprocess.check_output(
+                ['git', '-C', str(checkout), 'remote', 'get-url', 'origin'],
+                text=True, stderr=subprocess.DEVNULL, timeout=10).strip()
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if remote.removesuffix('.git') in ('https://github.com/' + repo,
+                                         'git@github.com:' + repo):
+            return _git_head(checkout, 'refs/heads/' + host['branch'])
+    value = entry.get('baselineSha')
+    return value if isinstance(value, str) and SHA40.fullmatch(value) else None
+
+
+def _with_reproduction(candidate, row, config):
+    candidate = dict(candidate)
+    repo = candidate.get('repo') or (row.get('meta') or {}).get('repo')
+    observed = candidate.get('observedBaselineSha')
+    current = current_baseline(repo, row.get('meta') or {}, config)
+    candidate['repo'] = repo
+    candidate['baselineSha'] = current or observed
+    candidate['reproducibleOnBaseline'] = observed == current if observed and current else None
+    return candidate
+
+
+# ---------------------------------------------------------------------------
+# Grouping, admission and kind selection (failure wins a shared fingerprint).
+# ---------------------------------------------------------------------------
+
+def _select_publish_kind(group):
+    failure_admission = group.get('admission') or {}
+    efficiency_admission = eff_review.efficiency_admission(
+        group.get('candidates') or [])
+    group['failureAdmission'] = failure_admission
+    group['efficiencyAdmission'] = efficiency_admission
+    if any(publish.is_recursive_candidate(c) for c in group['candidates']):
+        group['publishKind'] = None
+        group['admission'] = {'admitted': False, 'reasons': ['recursive_candidate']}
+    elif failure_admission.get('admitted') is True:
+        group['publishKind'] = 'failure'
+        group['admission'] = failure_admission
+    elif efficiency_admission.get('admitted') is True:
+        group['publishKind'] = 'efficiency'
+        group['admission'] = efficiency_admission
+    else:
+        group['publishKind'] = None
+        group['admission'] = failure_admission
+    return group
+
+
+def _efficiency_economics(group, config, at):
+    """Group-level conservative cost inputs for the net-benefit gate."""
+    candidates = [c for c in group.get('candidates') or []
+                  if c.get('kind') == 'efficiency'
+                  and c.get('reproducibleOnBaseline') is True
+                  and not c.get('observationGap')]
+    policy = config.get('efficiencyPolicy') or {}
+    period = policy.get('period')
+    days = {'daily': 1, 'weekly': 7}.get(period)
+    if isinstance(period, str) and re.fullmatch(r'[1-9][0-9]{0,3}d', period):
+        days = int(period[:-1])
+    known = [c for c in candidates
+             if days and isinstance(c.get('observedAt'), (int, float))
+             and at - days * 86400000 < c['observedAt'] <= at
+             and isinstance(c.get('avoidableMs'), (int, float))
+             and not isinstance(c.get('avoidableMs'), bool)]
+    tasks = {c.get('taskKey') for c in known if c.get('taskKey')}
+    unit = policy.get('unit') if policy.get('primaryMetric') == 'time' else None
+    if known and tasks:
+        min_ms = min(c['avoidableMs'] for c in known)
+        if unit == 'minutes':
+            value = min_ms / 60000.0
+        elif unit == 'seconds':
+            value = min_ms / 1000.0
+        elif unit == 'milliseconds':
+            value = float(min_ms)
+        else:
+            value = 'unknown'
+        group['avoidableCost'] = {'value': value, 'unit': unit,
+                                  'basis': 'measured_low_per_task'} \
+            if value != 'unknown' else 'unknown'
+        group['expectedOccurrences'] = {
+            'value': len(tasks), 'unit': 'count',
+            'basis': 'observed_independent_tasks'}
+        group['costCoverage'] = {'knownTasks': len(tasks),
+                                 'eligibleTasks': len(
+                                     {c.get('taskKey') for c in candidates
+                                      if c.get('taskKey')})}
+    else:
+        group['avoidableCost'] = 'unknown'
+        group['expectedOccurrences'] = 'unknown'
+        group['costCoverage'] = {'knownTasks': 0, 'eligibleTasks': 0}
+    return group
+
+
+def _publish_group(group, kind):
+    """The kind-pure candidate view the publisher/reviewer may see."""
+    merged = {k: v for k, v in group.items() if k != '_rows'}
+    merged['candidates'] = [c for c in group.get('candidates') or []
+                            if c.get('kind') == kind]
+    merged['kinds'] = [kind]
+    merged['admission'] = (group.get('failureAdmission')
+                           if kind == 'failure'
+                           else group.get('efficiencyAdmission'))
+    return merged
+
+
+# ---------------------------------------------------------------------------
+# Sanitized evidence snapshots: resolvable refs, no raw paths/session text.
+# ---------------------------------------------------------------------------
+
+def _detector_summary(result):
+    """Project only detector-owned fields and numeric observations."""
+    out = {name: result.get(name) for name in
+           ('detector', 'detectorVersion', 'status', 'mechanism', 'signature')}
+    out['gapCount'] = len(result.get('gaps') or [])
+    out['evidence'] = [{'seq': item.get('seq'), 'kind': item.get('kind')}
+                       for item in result.get('evidence') or []]
+    out['candidates'] = [
+        {k: v for k, v in item.items()
+         if k in ('reads', 'queries', 'firstSeq', 'lastSeq', 'unchanged',
+                  'requiredCadence', 'normalWait', 'deadlineProof')
+         and isinstance(v, (int, float, bool))}
+        for item in result.get('candidates') or []]
+    return out
+
+
+def _evidence_snapshot(state_dir, group, rows_by_trace):
+    fingerprint = group['fingerprint']
+    snapshot = {
+        'schemaVersion': LIVE_SCHEMA_VERSION,
+        'fingerprint': fingerprint,
+        'mechanism': group.get('mechanism'),
+        'location': group.get('location'),
+        'signature': group.get('signature'),
+        'kinds': group.get('kinds'),
+        'publishKind': group.get('publishKind'),
+        'costCoverage': group.get('costCoverage'),
+        'baselineSha': group.get('baselineSha'),
+        'sharedEvidence': group.get('sharedEvidence'),
+        'cases': [],
+    }
+    seen = set()
+    for candidate in group.get('candidates') or []:
+        trace_id = None
+        for ref in candidate.get('evidenceRefs') or []:
+            if isinstance(ref, str) and ref.startswith('trace:'):
+                trace_id = ref.split(':', 1)[1]
+        row = rows_by_trace.get(trace_id) or {}
+        key = (candidate.get('kind'), candidate.get('taskKey'), trace_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        task = row.get('task') or {}
+        snapshot['cases'].append({
+            'kind': candidate.get('kind'),
+            'detector': candidate.get('detector'),
+            'detectorVersion': candidate.get('detectorVersion'),
+            'outcome': candidate.get('outcome'),
+            'baselineSha': task.get('baselineSha'),
+            'repo': candidate.get('repo'),
+            'taskDigest': lifecycle.digest(lifecycle.canonical(task.get('taskKey'))),
+            'traceId': trace_id,
+            'observationGap': candidate.get('observationGap'),
+            'avoidableMs': candidate.get('avoidableMs'),
+            'observedAt': candidate.get('observedAt'),
+            'failureDetections': {
+                k: _detector_summary(v)
+                for k, v in (row.get('failureDetections') or {}).items()
+                if (v or {}).get('status') == 'hit'},
+            'efficiencyDetections': {
+                k: _detector_summary(v)
+                for k, v in (row.get('efficiencyDetections') or {}).items()
+                if (v or {}).get('status') == 'hit'},
+        })
+    content = lifecycle.canonical(snapshot) + b'\n'
+    digest = lifecycle.digest(content)
+    ref = 'ev-%s' % digest
+    path = _live_dir(state_dir, 'evidence') / ('%s.json' % digest)
+    if not path.exists():
+        try:
+            _write_json_immutable(path, snapshot)
+        except FileExistsError:
+            pass
+    return {'ref': ref, 'digest': digest, 'path': path,
+            'summary': 'sanitized evidence snapshot', 'snapshot': snapshot}
+
+
+def _evidence_resolver(state_dir):
+    root = _live_dir(state_dir, 'evidence')
+
+    def resolve(ref):
+        require(isinstance(ref, str) and ref.startswith('ev-'),
+                'evidence_ref_invalid', ref)
+        digest = ref[3:]
+        path = root / ('%s.json' % digest)
+        require(path.is_file() and not path.is_symlink(),
+                'evidence_ref_missing', ref)
+        return lifecycle.digest(path.read_bytes())
+
+    return resolve
+
+
+# ---------------------------------------------------------------------------
+# Review + publish for one draft-worthy group.
+# ---------------------------------------------------------------------------
+
+def _task_requirement(group, kind):
+    admission = group.get('admission') or {}
+    return ('Auto-evolve %s candidate %s: mechanism %s at %s. Independently '
+            'verify the sanitized evidence before any draft is considered.'
+            % (kind, group.get('fingerprint'), group.get('mechanism'),
+               group.get('location')))
+
+
+def _review_candidate(group, kind, evidence_version, baseline_sha, config):
+    """The only candidate projection round 2 may send to the reviewer."""
+    safe = {
+        'fingerprint': group.get('fingerprint'),
+        'kind': kind,
+        'mechanism': group.get('mechanism'),
+        'location': group.get('location'),
+        'signature': group.get('signature'),
+        'kinds': [kind],
+        'baselineSha': baseline_sha,
+        'repo': config.get('githubRepo') or next(
+            (c.get('repo') for c in group.get('candidates') or []
+             if c.get('repo')), None),
+        'evidenceVersion': evidence_version,
+        'sharedEvidence': group.get('sharedEvidence'),
+        'admission': {
+            'admitted': (group.get('admission') or {}).get('admitted'),
+            'independentTasks': (group.get('admission') or {})
+            .get('independentTasks'),
+            'reasons': (group.get('admission') or {}).get('reasons'),
+        },
+        'candidateSummary': {
+            'count': len(group.get('candidates') or []),
+            'independentTasks': ((group.get('admission') or {})
+                                 .get('independentTasks')),
+        },
+    }
+    if kind == 'efficiency':
+        safe['baseline'] = group.get('baseline')
+        safe['costCoverage'] = group.get('costCoverage')
+        try:
+            gate = eff_review.evaluate_gates(
+                candidate=_publish_group(group, kind),
+                policy=config.get('efficiencyPolicy'),
+                new_costs=config.get('efficiencyNewCosts'),
+                quality_risk=config.get('efficiencyQualityRisk'),
+                pass_record=None)
+            safe['netBenefit'] = gate.get('netBenefit')
+            safe['qualityRisk'] = {'verificationPlan': (config.get(
+                'efficiencyQualityRisk') or {}).get('verificationPlan')}
+            safe['policyVersion'] = gate.get('policyVersion')
+        except lifecycle.LifecycleError as error:
+            safe['netBenefit'] = None
+            safe['gateError'] = error.code
+    return safe
+
+
+def _round1_bundle(group, kind, evidence_items):
+    if kind == 'efficiency':
+        return eff_review.round1_bundle(
+            task_requirement=_task_requirement(group, kind),
+            evidence=evidence_items)
+    bundle = {'taskRequirement': _task_requirement(group, kind),
+              'evidence': evidence_items,
+              'reviewerPromptVersion': 'failure-reviewer/1',
+              'prompt': FAILURE_REVIEWER_PROMPT_V1}
+    review.assert_round1_isolated(bundle)
+    return bundle
+
+
+def _review_key(group, kind, evidence_version, config):
+    body = {'fingerprint': group.get('fingerprint'), 'kind': kind,
+            'evidenceVersion': evidence_version,
+            'drafter': config.get('drafter'),
+            'reviewer': config.get('reviewerName'),
+            'configDigest': config.get('configDigest')}
+    return lifecycle.digest(lifecycle.canonical(body))
+
+
+def _run_review(state_dir, group, kind, config, clock, reviewer_fn):
+    publish_group = _publish_group(group, kind)
+    snapshot = _evidence_snapshot(state_dir, group,
+                                  {r['traceId']: r for r in
+                                   group.get('_rows', [])})
+    evidence_items = [{'ref': snapshot['ref'], 'digest': snapshot['digest'],
+                       'summary': snapshot['summary'],
+                       'snapshot': snapshot.get('snapshot')}]
+    evidence_version = lifecycle.digest(lifecycle.canonical(evidence_items))
+    baseline_sha = publish_group.get('baselineSha')
+    key = _review_key(group, kind, evidence_version, config)
+    session = review.ReviewSession(
+        state_dir, key, drafter=config['drafter'],
+        reviewer=config['reviewerName'], resolver=_evidence_resolver(state_dir),
+        clock=lambda: clock() / 1000.0)
+    session.bind_reviewer(reviewer_fn)
+    outcome = None
+    steps = []
+    while True:
+        status = session.state.get('status')
+        if status == 'passed':
+            if review.check_evidence_refs({'evidence': evidence_items}, session.resolver):
+                outcome = {'status': 'manual_pending', 'reason': 'evidence_unresolvable'}
+                break
+            outcome = {'status': 'passed',
+                       'passRecord': session.state.get('passRecord')}
+            break
+        if status in ('rejected', 'manual_pending'):
+            outcome = {'status': status,
+                       'reason': session.state.get('pendingReason')
+                       or session.state.get('rejectReason')}
+            break
+        if status == 'revising':
+            # A revision counter alone cannot resolve a review finding.
+            reason = ('revision_limit' if session.state['revision'] > config['maxRevisions']
+                      else 'draft_revision_required')
+            session.state.update(status='manual_pending', pendingReason=reason)
+            session._save()
+            outcome = {'status': 'manual_pending', 'reason': reason}
+            break
+        revision = session.state.get('revision', 0) + 1
+        draft_doc = draft.build_draft(
+            publish_group, revision=revision, author=config['drafter'],
+            kind=kind)
+        # Private evidence refs stay private; all kinds' sanitized refs are
+        # attached so a failure publish still records efficiency evidence.
+        all_refs = sorted({ref for c in group.get('candidates') or []
+                           for ref in c.get('evidenceRefs') or []}
+                          | {snapshot['ref']})
+        draft_doc['privateEvidence'] = all_refs
+        if status == 'round1':
+            bundle = _round1_bundle(group, kind, evidence_items)
+            outcome = session.round1(bundle)
+            steps.append({'action': 'round1',
+                          'result': outcome.get('status'),
+                          'reason': outcome.get('reason')})
+            continue
+        if status == 'round2':
+            candidate_view = _review_candidate(
+                group, kind, evidence_version, baseline_sha, config)
+            candidate_view['evidenceRefs'] = [snapshot['ref']]
+            candidate_view['evidence'] = evidence_items
+            outcome = session.round2(
+                draft_doc, candidate_view,
+                evidence_version=evidence_version, baseline_sha=baseline_sha)
+            steps.append({'action': 'round2',
+                          'result': outcome.get('status'),
+                          'reason': outcome.get('reason'),
+                          'revision': session.state.get('revision')})
+            continue
+        outcome = {'status': 'manual_pending', 'reason': 'review_state_%s'
+                   % status}
+        break
+    draft_doc = draft.build_draft(
+        publish_group, revision=session.state.get('revision', 0) + 1,
+        author=config['drafter'], kind=kind)
+    all_refs = sorted({ref for c in group.get('candidates') or []
+                       for ref in c.get('evidenceRefs') or []}
+                      | {snapshot['ref']})
+    draft_doc['privateEvidence'] = all_refs
+    return {'session': session, 'outcome': outcome, 'steps': steps,
+            'draft': draft_doc, 'evidenceItems': evidence_items,
+            'evidenceVersion': evidence_version,
+            'baselineSha': baseline_sha,
+            'reviewKey': key, 'publishGroup': publish_group}
+
+
+def _publisher_for(state_dir, kind, config, clock):
+    if kind == 'efficiency':
+        return eff_review.EfficiencyPublisher(
+            state_dir, policy=config.get('efficiencyPolicy'),
+            new_costs=config.get('efficiencyNewCosts'),
+            quality_risk=config.get('efficiencyQualityRisk'), clock=clock)
+    return publish.Publisher(state_dir, clock=clock)
+
+
+def _attach_secondary_evidence(state_dir, group, kind, published, config,
+                               clock):
+    """Failure-over-efficiency: the losing kind's refs join the shared row."""
+    other = 'efficiency' if kind == 'failure' else 'failure'
+    refs = sorted({ref for c in group.get('candidates') or []
+                   if c.get('kind') == other
+                   for ref in c.get('evidenceRefs') or []})
+    if not refs or published.get('action') not in ('published', 'exists'):
+        return None
+    try:
+        store = registry.IssueRegistry(state_dir, clock=clock)
+        store.attach_evidence(
+            group['fingerprint'], other, refs,
+            mechanism=group.get('mechanism'), location=group.get('location'),
+            signature=group.get('signature'),
+            issue_number=published.get('issueNumber'),
+            issue_url=published.get('issueUrl'), at=clock())
+        return {'kind': other, 'refs': len(refs)}
+    except Exception as error:
+        return {'kind': other, 'error': getattr(error, 'code',
+                                                type(error).__name__)}
+
+
+def _dry_run_precheck(state_dir, group, kind, config, clock):
+    publish_group = _publish_group(group, kind)
+    revision = 1
+    try:
+        draft_doc = draft.build_draft(publish_group, revision=revision,
+                                      author=config['drafter'], kind=kind)
+        draft.verify_draft(draft_doc)
+        draft_doc['privateEvidence'] = sorted(
+            {ref for c in group.get('candidates') or []
+             for ref in c.get('evidenceRefs') or []})
+        payload = draft.public_issue_payload(
+            draft_doc, repo=config.get('githubRepo')
+            or 'dry-run.invalid', marker=group['fingerprint'])
+        precheck = {'draftDigest': draft_doc.get('draftDigest'),
+                    'payloadFields': sorted(payload),
+                    'sensitiveFindings': []}
+    except lifecycle.LifecycleError as error:
+        return {'publishable': False, 'reasons': [error.code],
+                'detail': error.detail}
+    reasons = _execute_blockers(config, _authorization_status(config, clock))
+    if kind == 'efficiency':
+        try:
+            gate = eff_review.evaluate_gates(
+                candidate=publish_group, policy=config.get('efficiencyPolicy'),
+                new_costs=config.get('efficiencyNewCosts'),
+                quality_risk=config.get('efficiencyQualityRisk'),
+                pass_record=None)
+            precheck['efficiencyGate'] = {
+                'publishable': gate.get('publishable'),
+                'reasons': gate.get('reasons')}
+            reasons.extend('efficiency_%s' % reason
+                           for reason in gate.get('reasons') or [])
+        except lifecycle.LifecycleError as error:
+            precheck['efficiencyGate'] = {'publishable': False,
+                                          'reasons': [error.code]}
+            reasons.append('efficiency_%s' % error.code)
+    else:
+        reasons.append('review_pass_missing')
+    return {'publishable': not reasons, 'reasons': reasons,
+            'draft': draft_doc['publicPayload'],
+            'draftDigest': precheck.get('draftDigest'),
+            'payloadFields': precheck.get('payloadFields'),
+            'efficiencyGate': precheck.get('efficiencyGate')}
+
+
+# ---------------------------------------------------------------------------
+# Run orchestration.
+# ---------------------------------------------------------------------------
+
+def _authorization_status(config, clock):
+    try:
+        auth = publish.normalize_authorization(config.get('authorization'),
+                                               now=clock())
+    except publish.PublishRefused as error:
+        return {'enabled': False, 'reasons': [error.code]}
+    reasons = []
+    if config.get('paused'):
+        reasons.append('runner_paused')
+    if not auth.get('enabled'):
+        reasons.append(auth.get('reason') or 'authorization_disabled')
+    if not config.get('allowedRepos'):
+        reasons.append('repo_whitelist_missing')
+    elif auth.get('repo') and auth['repo'] not in config['allowedRepos']:
+        reasons.append('repo_not_whitelisted')
+    if auth.get('repo') and auth['repo'] != config.get('githubRepo'):
+        reasons.append('authorization_repo_mismatch')
+    return {'enabled': not reasons, 'repo': auth.get('repo'),
+            'dailyCap': auth.get('dailyCap'), 'expiresAt': auth.get('expiresAt'),
+            'reasons': reasons}
+
+
+def _execute_blockers(config, auth_status):
+    blockers = list(auth_status['reasons'])
+    if config.get('loadError'):
+        blockers.append(config['loadError'])
+    if not config.get('reviewerCommand'):
+        blockers.append('reviewer_command_missing')
+    if not config.get('githubRepo'):
+        blockers.append('github_repo_missing')
+    try:
+        policy = eff_review.normalize_policy(config.get('efficiencyPolicy'))
+        if not policy['configured']:
+            blockers.append(policy['reason'])
+    except (lifecycle.LifecycleError, TypeError) as error:
+        blockers.append(getattr(error, 'code', 'policy_invalid'))
+    return blockers
+
+
+def run_once(args):
+    with ExitStack() as stack:
+        return _run_once(args, stack)
+
+
+def _run_once(args, stack):
+    clock = _clock_from_args(args)
+    at = clock()
+    host = _host_settings(args)
+    state_dir = Path(args.state_dir or host['stateDir']).resolve()
+    try:
+        config = load_config(args.config, host)
+    except (LiveError, OSError, ValueError) as error:
+        config = load_config(None)
+        config['host'] = host
+        config['discoverSessions'] = False
+        config['loadError'] = getattr(error, 'code', 'config_unreadable')
+    auth_status = _authorization_status(config, clock)
+    requested_execute = bool(getattr(args, 'execute', False))
+    blockers = _execute_blockers(config, auth_status)
+    effective_execute = requested_execute and not blockers
+    if effective_execute:
+        stack.enter_context(lifecycle._lock(_live_dir(state_dir)))
+    authorization = config.get('authorization')
+    kinds = (authorization.get('kinds', {'failure': True, 'efficiency': True})
+             if isinstance(authorization, dict) else {})
+    mode = 'execute' if effective_execute else (
+        'dry-run-degraded' if requested_execute else 'dry-run')
+
+    if any(reason.startswith('policy_') for reason in blockers):
+        config['efficiencyPolicy'] = None
+    sources, input_summaries, input_errors = load_sources(args, config)
+    input_digest = lifecycle.digest(lifecycle.canonical(
+        [s.get('inputDigest') for s in sources]))
+
+    rows = []
+    row_errors = []
+    for source in sources:
+        source['persist'] = effective_execute and not source['meta'].get('observationOnly')
+        source['detectorPolicy'] = config.get('detectorPolicy')
+        try:
+            rows.append(_trace_row(state_dir, source))
+        except Exception as error:
+            row_errors.append({'source': source.get('ref'),
+                               'traceId': (source.get('trace') or {})
+                               .get('traceId'),
+                               'error': getattr(error, 'code',
+                                                type(error).__name__)})
+    rows_by_trace = {row['traceId']: row for row in rows}
+    candidates = []
+    skipped_repos = 0
+    allowed = set(config.get('allowedRepos') or [])
+    for row in rows:
+        if row['meta'].get('observationOnly'):
+            continue
+        for candidate in row.get('candidates') or []:
+            candidate = _with_reproduction(candidate, row, config)
+            repo = candidate.get('repo')
+            if ((allowed and repo not in allowed)
+                    or (config.get('githubRepo') and repo != config['githubRepo'])):
+                skipped_repos += 1
+                continue
+            candidates.append(candidate)
+    groups = cluster.cluster_candidates(candidates) if candidates else []
+    groups = cluster.dedup_across_sources(groups)
+    # Attach the trace rows each group cites for evidence snapshots.
+    for group in groups:
+        trace_ids = set()
+        for candidate in group.get('candidates') or []:
+            for ref in candidate.get('evidenceRefs') or []:
+                if isinstance(ref, str) and ref.startswith('trace:'):
+                    trace_ids.add(ref.split(':', 1)[1])
+        group['_rows'] = [rows_by_trace[tid] for tid in sorted(trace_ids)
+                          if tid in rows_by_trace]
+        _select_publish_kind(group)
+        identities = {(c['repo'], c['baselineSha']) for c in group['candidates']
+                      if c['kind'] == group['publishKind']
+                      and c.get('reproducibleOnBaseline') is True}
+        if len(identities) == 1:
+            group['repo'], group['baselineSha'] = identities.pop()
+        elif group['publishKind']:
+            group['publishKind'] = None
+            group['admission'] = {'admitted': False, 'reasons': ['ambiguous_baseline']}
+        if group.get('publishKind') == 'efficiency':
+            _efficiency_economics(group, config, at)
+            analyses = {r['task']['taskKey']: r['analysis'] for r in group['_rows']
+                        if r.get('analysis')}
+            baseline = eff_detect.build_baseline(
+                analyses.values(), min_samples=config['baselineMinSamples'])
+            # Only aggregate statistics go to the reviewer.
+            group['baseline'] = {
+                'incomparableCount': len(baseline['incomparable']),
+                'samples': [{k: v for k, v in sample.items()
+                             if k not in ('comparability', 'outliers')}
+                            for sample in baseline['baselines']]}
+
+    report = {
+        'schemaVersion': LIVE_SCHEMA_VERSION,
+        'runId': None, 'at': at, 'mode': mode,
+        'executeRequested': requested_execute,
+        'degradedReasons': blockers if requested_execute or config.get('loadError') else [],
+        'stateDir': str(state_dir), 'config': {
+            'path': config.get('path'), 'digest': config.get('configDigest'),
+            'drafter': config.get('drafter'),
+            'reviewer': config.get('reviewerName'),
+        },
+        'inputs': input_summaries, 'inputDigest': input_digest,
+        'inputErrors': input_errors + row_errors,
+        'traces': len(rows), 'candidates': len(candidates),
+        'skippedRepos': skipped_repos,
+        'groups': len(groups), 'detectionCounts': _detection_counts(rows),
+        'authorization': {k: v for k, v in auth_status.items()
+                          if k != 'authorization'},
+        'groupsDetail': [], 'reviews': [], 'publish': [],
+        'reconcile': None, 'errors': [],
+    }
+
+    # Every run — even with zero new hits — reconciles receipt_unknown
+    # intents first when execute is effective. Dry-run never calls gh.
+    if effective_execute:
+        stage = 'github_adapter'
+        try:
+            gh_adapter = adapters.GhCliAdapter(
+                config['githubRepo'], gh_argv=config['githubCommand'],
+                timeout_seconds=config['githubTimeout'])
+            stage = 'reviewer_adapter'
+            reviewer_fn = adapters.SubprocessReviewer(
+                config['reviewerCommand'], timeout_seconds=config['reviewerTimeout'],
+                name=config['reviewerName'])
+            stage = 'reconcile'
+            probe = publish.Publisher(state_dir, clock=clock)
+            report['reconcile'] = probe.reconcile(gh_adapter.find_by_marker)
+        except Exception as error:
+            report['errors'].append({'stage': stage, 'error': getattr(
+                error, 'code', type(error).__name__)})
+            effective_execute = False
+            report['mode'] = 'dry-run-degraded'
+            report['degradedReasons'] = [stage + '_failed']
+
+    draft_worthy = [g for g in groups if g.get('publishKind')
+                    and (g.get('admission') or {}).get('admitted') is True]
+    draft_worthy.sort(key=lambda g: (g['publishKind'] != 'failure', g['fingerprint']))
+    report['draftWorthy'] = len(draft_worthy)
+
+    selected = {g['fingerprint'] for g in draft_worthy[:config['maxGroupsPerRun']]}
+    for group in sorted(groups, key=lambda g: g.get('publishKind') != 'failure'):
+        detail = {'fingerprint': group.get('fingerprint'),
+                  'mechanism': group.get('mechanism'),
+                  'location': group.get('location'),
+                  'signature': group.get('signature'),
+                  'kinds': group.get('kinds'),
+                  'publishKind': group.get('publishKind'),
+                  'admission': group.get('admission'),
+                  'failureAdmission': group.get('failureAdmission'),
+                  'efficiencyAdmission': group.get('efficiencyAdmission'),
+                  'candidateCount': len(group.get('candidates') or []),
+                  'sharedEvidence': group.get('sharedEvidence'),
+                  'costCoverage': group.get('costCoverage')}
+        if 'recursive_candidate' in group['admission'].get('reasons', []):
+            detail['publish'] = {'action': 'refused', 'code': 'recursive_candidate',
+                                 'fingerprint': group['fingerprint']}
+            if effective_execute:
+                report['publish'].append(detail['publish'])
+        elif group.get('publishKind') and (
+                not isinstance(kinds, dict) or kinds.get(group['publishKind']) is not True):
+            detail['publish'] = {'action': 'refused', 'code': 'kind_disabled',
+                                 'fingerprint': group['fingerprint']}
+            if effective_execute:
+                report['publish'].append(detail['publish'])
+        elif group['fingerprint'] in selected:
+            kind = group['publishKind']
+            if effective_execute:
+                try:
+                    reviewed = _run_review(state_dir, group, kind, config,
+                                           clock, reviewer_fn)
+                    report['reviews'].append({
+                        'fingerprint': group['fingerprint'], 'kind': kind,
+                        'reviewKey': reviewed['reviewKey'],
+                        'status': reviewed['outcome'].get('status'),
+                        'reason': reviewed['outcome'].get('reason'),
+                        'steps': reviewed['steps'],
+                        'draftDigest': reviewed['draft'].get('draftDigest'),
+                        'evidenceVersion': reviewed['evidenceVersion'],
+                        'baselineSha': reviewed['baselineSha']})
+                    if reviewed['outcome'].get('status') == 'passed':
+                        owner = _publisher_for(state_dir, kind, config, clock)
+                        try:
+                            def before_claim(issues):
+                                source_issues = {row['task']['issue'] for row in group['_rows']}
+                                for issue in issues:
+                                    if issue.get('number') in source_issues and (
+                                            '<!-- ae-fp:' in (issue.get('body') or '')
+                                            or 'auto-discovered' in adapters._label_names(issue.get('labels'))):
+                                        raise publish.PublishRefused('recursive_candidate')
+                                auth = _authorization_status(config, clock)
+                                if not auth['enabled']:
+                                    raise publish.PublishRefused(auth['reasons'][0])
+                                if host and _sha256_file(host['path']) != host['digest']:
+                                    raise publish.PublishRefused('host_configuration_changed')
+                                if config.get('path') and _sha256_file(
+                                        config['path']) != config['configDigest']:
+                                    raise publish.PublishRefused('configuration_changed')
+                                if not reviewed['baselineSha'] or reviewed['baselineSha'] != current_baseline(
+                                        group.get('repo'), {}, config):
+                                    raise publish.PublishRefused('baseline_changed')
+
+                            before_claim([])
+                            gh_adapter.before_claim = before_claim
+                            result = owner.publish(
+                                candidate=reviewed['publishGroup'],
+                                draft_document=reviewed['draft'],
+                                pass_record=reviewed['outcome']
+                                .get('passRecord'),
+                                authorization=config.get('authorization'),
+                                adapter=gh_adapter,
+                                evidence_version=reviewed['evidenceVersion'],
+                                baseline_sha=reviewed['baselineSha'],
+                                kind=kind)
+                        except publish.PublishRefused as error:
+                            result = {'action': 'refused', 'code': error.code,
+                                      'detail': error.detail}
+                        except lifecycle.LifecycleError as error:
+                            result = {'action': 'refused', 'code': error.code,
+                                      'detail': error.detail}
+                        result['fingerprint'] = group['fingerprint']
+                        result['kind'] = kind
+                        report['publish'].append(result)
+                        detail['publish'] = result
+                        detail['secondaryEvidence'] = _attach_secondary_evidence(
+                            state_dir, group, kind, result, config, clock)
+                    else:
+                        detail['publish'] = {'action': 'not_published',
+                                             'review': reviewed['outcome']}
+                except Exception as error:
+                    detail['publish'] = {'action': 'error',
+                                         'error': getattr(error, 'code',
+                                                          type(error).__name__)}
+                    report['errors'].append({'stage': 'review',
+                                             'fingerprint': group['fingerprint'],
+                                             'error': detail['publish']['error']})
+            else:
+                detail['precheck'] = _dry_run_precheck(
+                    state_dir, group, kind, config, clock)
+        report['groupsDetail'].append(detail)
+
+    # Keep the per-group loop bounded for pathological inputs.
+    if len(draft_worthy) > config.get('maxGroupsPerRun', 20):
+        report['errors'].append({'stage': 'limit',
+                                 'error': 'max_groups_exceeded',
+                                 'detail': len(draft_worthy)})
+
+    summary = _summary(report)
+    report['summary'] = summary
+    if not effective_execute:
+        return report
+    run_id = lifecycle.digest(lifecycle.canonical(
+        {'at': at, 'mode': mode, 'inputDigest': input_digest,
+         'nonce': time.time_ns()}))[:24]
+    report['runId'] = run_id
+    runs_dir = _live_dir(state_dir, 'runs')
+    _write_json_immutable(runs_dir / ('%s.json' % run_id), report)
+    _write_json_latest(_live_dir(state_dir) / 'latest.json', report)
+    return report
+
+
+def _detection_counts(rows):
+    counts = {'failureHit': 0, 'failureResults': 0,
+              'statuses': {}, 'pendingReadGroups': 0, 'pollSeries': 0,
+              'efficiencyHit': 0, 'efficiencyResults': 0,
+              'observers': {}}
+    for row in rows:
+        for result in (row.get('failureDetections') or {}).values():
+            counts['failureResults'] += 1
+            if (result or {}).get('status') == 'hit':
+                counts['failureHit'] += 1
+        for detector_id, result in (row.get('efficiencyDetections') or
+                                    {}).items():
+            counts['efficiencyResults'] += 1
+            statuses = counts['statuses'].setdefault(detector_id, {})
+            status = result.get('status', 'unknown')
+            statuses[status] = statuses.get(status, 0) + 1
+            metrics = result.get('counts') or {}
+            counts['pendingReadGroups'] += metrics.get('pendingGroups', 0)
+            counts['pollSeries'] += metrics.get('series', 0)
+            if detector_id in eff_detect.OBSERVER_DETECTORS:
+                counts['observers'][detector_id] = counts['observers'] \
+                    .get(detector_id, 0) + 1
+            elif (result or {}).get('status') == 'hit':
+                counts['efficiencyHit'] += 1
+    return counts
+
+
+def _summary(report):
+    publish = report.get('publish') or []
+    reviews = report.get('reviews') or []
+    sessions = next((item for item in report['inputs'] if item['kind'] == 'nativeSessions'), {})
+    return {
+        'mode': report.get('mode'),
+        'agentSessions': sessions.get('agents', {}),
+        'sessionsObservedOnly': sum(sessions.get('observationOnly', {}).values()),
+        'sessionsLedgerBound': sum(sessions.get('ledgerBound', {}).values()),
+        'devinMissingTranscript': sessions.get('devinMissingTranscript', 0),
+        'degradedReasons': report.get('degradedReasons'),
+        'issueUrls': [p['issueUrl'] for p in publish if p.get('issueUrl')],
+        'pending': [r['fingerprint'] for r in reviews
+                    if r.get('status') == 'manual_pending'],
+        'traces': report.get('traces'),
+        'pendingReadGroups': report['detectionCounts']['pendingReadGroups'],
+        'pollSeries': report['detectionCounts']['pollSeries'],
+        'candidates': report.get('candidates'),
+        'groups': report.get('groups'),
+        'draftWorthy': report.get('draftWorthy'),
+        'reviewed': len(reviews),
+        'passed': sum(1 for r in reviews if r.get('status') == 'passed'),
+        'manualPending': sum(1 for r in reviews
+                             if r.get('status') == 'manual_pending'),
+        'published': sum(1 for p in publish if p.get('action') == 'published'),
+        'exists': sum(1 for p in publish if p.get('action') == 'exists'),
+        'inFlight': sum(1 for p in publish if p.get('action') == 'in_flight'),
+        'receiptUnknown': sum(1 for p in publish
+                              if p.get('action') == 'receipt_unknown'),
+        'refused': sum(1 for p in publish if p.get('action') == 'refused'),
+        'reconciled': len((report.get('reconcile') or [])
+                          if isinstance(report.get('reconcile'), list) else []),
+        'errors': len(report.get('errors') or []) + len(report.get('inputErrors') or []),
+    }
+
+
+def _print_json(value):
+    sys.stdout.write(json.dumps(value, indent=2, sort_keys=True,
+                                ensure_ascii=False) + '\n')
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog='auto_evolve_live.py',
+        description='AE-13/AE-16 live discovery runner (dry-run by default)')
+    sub = parser.add_subparsers(dest='command', required=True)
+    run = sub.add_parser('run', help='mine inputs, review and maybe publish')
+    mode = run.add_mutually_exclusive_group()
+    mode.add_argument('--dry-run', dest='execute', action='store_false',
+                      default=False, help='read-only mining report (default)')
+    mode.add_argument('--execute', dest='execute', action='store_true',
+                      help='allow reviewer subprocess + gh publish')
+    run.add_argument('--host-config', help='Orca auto-evolve-host.json')
+    run.add_argument('--state-dir',
+                     help='private runner state directory')
+    run.add_argument('--config', help='runtime JSON config')
+    run.add_argument('--ledger-state-dir',
+                     help='auto-evolve ledger state dir to mine')
+    run.add_argument('--trace', action='append',
+                     help='normalized trace JSON file (repeatable)')
+    run.add_argument('--session', action='append',
+                     help='parsed-session manifest JSON (repeatable)')
+    run.add_argument('--facts', action='append',
+                     help='retrospective facts JSON (repeatable)')
+    run.add_argument('--at', type=int, help='dry-run only, fixed epoch-ms clock')
+    run.add_argument('--report', action='store_true',
+                     help='print the full run report')
+    summary = sub.add_parser('summary', help='print the latest run summary')
+    summary.add_argument('--host-config')
+    summary.add_argument('--state-dir')
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    try:
+        if args.command == 'run':
+            report = run_once(args)
+            if args.report:
+                _print_json(report)
+            else:
+                _print_json(report.get('summary'))
+            return 0
+        if args.command == 'summary':
+            host = _host_settings(args)
+            latest = _read_json(Path(args.state_dir or host['stateDir']) / LIVE_DIR / 'latest.json')
+            _print_json(latest.get('summary'))
+            return 0
+    except (LiveError, lifecycle.LifecycleError,
+            publish.PublishRefused) as error:
+        _print_json({'ok': False, 'code': getattr(error, 'code', 'error'),
+                     'detail': getattr(error, 'detail', str(error))})
+        return 2
+    except Exception as error:  # keep the CLI total; report, never traceback-leak
+        _print_json({'ok': False, 'code': 'runner_error',
+                     'detail': type(error).__name__})
+        return 1
+    return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

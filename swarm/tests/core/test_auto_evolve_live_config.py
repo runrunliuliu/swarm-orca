@@ -610,9 +610,10 @@ class ValidationAndRuns(unittest.TestCase):
         self.assertEqual([run['runId'] for run in deduped].count('latest-1'), 1)
 
     def test_dry_run_without_runner_is_honest_execution_failure(self):
-        result = live_config.execute(
-            str(self.path), {'action': 'run', 'mode': 'dry-run'},
-            at=NOW, state_dirs=[str(self.state)], github_probe=OK_GITHUB)
+        with mock.patch.dict(sys.modules, {'auto_evolve_live': None}):
+            result = live_config.execute(
+                str(self.path), {'action': 'run', 'mode': 'dry-run'},
+                at=NOW, state_dirs=[str(self.state)], github_probe=OK_GITHUB)
         self.assertEqual(result['run']['outcome'], 'failed')
         self.assertEqual(result['run']['failureReason'], 'live_runner_unavailable')
         self.assertFalse(result['snapshot']['recent']['latest']['canCreateIssues'])
@@ -632,6 +633,32 @@ class ValidationAndRuns(unittest.TestCase):
                 at=NOW, state_dirs=[str(self.state)], github_probe=OK_GITHUB)
         self.assertEqual(result['run']['outcome'], 'ok')
         self.assertEqual(calls[0]['mode'], 'dry-run')
+
+    def test_run_uses_real_auto_evolve_live_entry_and_records_recent(self):
+        document = json.loads(self.path.read_text(encoding='utf-8'))
+        document.update({
+            'schemaVersion': 1,
+            'stateDir': str(self.state),
+            'repo': 'id:repo-1',
+            'projectId': 'github:example/project',
+            'providerIdentity': {'provider': 'github', 'host': 'github.com',
+                                 'owner': 'example', 'repo': 'project'},
+            'defaultBaseBranch': 'main',
+        })
+        self.path.write_text(json.dumps(document), encoding='utf-8')
+        result = live_config.execute(
+            str(self.path), {'action': 'run', 'mode': 'dry-run'},
+            at=NOW, state_dirs=[str(self.state)], github_probe=OK_GITHUB)
+        run = result['run']
+        self.assertEqual(run['outcome'], 'ok')
+        self.assertEqual(run['mode'], 'dry-run')
+        self.assertFalse(run['canCreateIssues'])
+        self.assertEqual(run['targetRepo'], 'example/project')
+        latest = result['snapshot']['recent']['latest']
+        self.assertEqual(latest['runId'], run['runId'])
+        self.assertEqual([item['runId'] for item in result['snapshot']['recent']['runs']],
+                         [run['runId']])
+        self.assertTrue((self.state / 'live' / 'runs.jsonl').is_file())
 
     def test_disabled_kind_switch_blocks_that_kind_but_not_the_other(self):
         saved = live_config.execute(str(self.path), {

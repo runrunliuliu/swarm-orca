@@ -279,7 +279,8 @@ async function invokeLive(
   const result = await runProcess({
     program: 'python3',
     args,
-    timeoutMs: LIVE_TIMEOUT_MS
+    // Each reviewer and GitHub call has its own timeout inside the runner.
+    timeoutMs: request.action === 'run' && request.mode === 'execute' ? null : LIVE_TIMEOUT_MS
   })
   if (result.timedOut) {
     throw new Error('auto_evolve_live_config: request timed out')
@@ -317,6 +318,10 @@ export function executeAutoEvolveLiveRequest(
     }
     return invokeLive(invocation, request)
   })
+  // Wait for prior saves, but allow pause while the runner holds its own lock.
+  if (request.action === 'run') {
+    return run
+  }
   queue = run.then(
     () => undefined,
     () => undefined
