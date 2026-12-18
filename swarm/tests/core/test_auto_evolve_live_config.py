@@ -357,6 +357,19 @@ class DefaultsAndPersistence(unittest.TestCase):
         self.assertEqual(status['codex']['missing'], [str(self.sessions) + '-a'])
         self.assertEqual(status['devin']['status'], 'unconfigured')
 
+    def test_devin_default_root_targets_transcripts_and_ignores_relative_override(self):
+        with mock.patch.dict(os.environ, {
+                'DEVIN_HOME': 'relative/devin', 'XDG_DATA_HOME': '/tmp/xdg'}, clear=False):
+            with mock.patch.object(os, 'name', 'posix'):
+                self.assertEqual(
+                    live_config._devin_session_roots(),
+                    [os.path.join('/tmp/xdg', 'devin', 'cli', 'transcripts')])
+        with mock.patch.dict(os.environ, {
+                'DEVIN_HOME': '/opt/devin', 'XDG_DATA_HOME': '/tmp/xdg'}, clear=False):
+            self.assertEqual(
+                live_config._devin_session_roots(),
+                [os.path.join('/opt/devin', 'transcripts')])
+
     def test_atomic_write_readback_refuses_symlink(self):
         target = self.dir / 'elsewhere.json'
         target.write_text('{}', encoding='utf-8')

@@ -65,10 +65,10 @@ SESSION_SCOPES = ('repository', 'ledger')
 
 def _devin_session_roots():
     """Devin CLI's transcript dir, mirroring orca's devin-usage-paths:
-    `DEVIN_HOME` override, `%APPDATA%\\devin\\cli` on Windows,
+    absolute `DEVIN_HOME` override, `%APPDATA%\\devin\\cli` on Windows,
     `$XDG_DATA_HOME/devin/cli` (default `~/.local/share/devin/cli`) elsewhere."""
     override = os.environ.get('DEVIN_HOME', '').strip()
-    if override:
+    if override and os.path.isabs(override):
         return [os.path.join(override, 'transcripts')]
     if os.name == 'nt':
         appdata = os.environ.get('APPDATA', '').strip() or os.path.join(
