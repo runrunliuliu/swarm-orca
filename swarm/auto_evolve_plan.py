@@ -21,6 +21,7 @@ import re
 import sys
 from pathlib import Path
 
+import auto_evolve_issue_publish as publish
 import auto_evolve_lifecycle as lifecycle
 
 SCHEMA_VERSION = 1
@@ -545,6 +546,13 @@ def _evaluate_issue(issue, authorization, indexes):
             excluded.append(_reason('missing_label', label))
     if issue['number'] in authorization['excludeIssues']:
         excluded.append(_reason('excluded_issue', issue['number']))
+    # Auto-discovered issues (AE-13/AE-16) stay out of the launch queue until
+    # a human applies the explicit `triaged` label. Detection uses the ae-fp
+    # body marker as well as the label, so a failed label write cannot admit
+    # an untriaged issue.
+    if publish.issue_is_auto_discovered(issue) \
+            and publish.triage_state_for_issue(issue) != 'triaged':
+        excluded.append(_reason('auto_discovered_untriaged', issue['number']))
     if issue['state'].casefold() != 'open':
         excluded.append(_reason('issue_not_open', issue['state']))
     # An unreadable detail is not a missing criterion: it keeps the candidate

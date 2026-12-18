@@ -1,0 +1,167 @@
+"""AE-13 detectors: hit/miss/insufficient, mechanism distinction, hidden labels,
+plus unknown-pattern discovery budget and gating."""
+
+import tempfile
+import unittest
+from pathlib import Path
+
+import auto_evolve_detector as detector
+import auto_evolve_hypothesis as hypothesis
+import auto_evolve_lifecycle as lifecycle
+import auto_evolve_replay as replay
+import auto_evolve_trace as trace
+
+
+def doc(name):
+    document = trace.normalize_trace(replay.FIXTURE_BUILDERS[name]())
+    document['outcome'] = trace.classify_trace(document)
+    return document
+
+
+class DetectorCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = Path(folder.name)
+
+
+class StartupDeliveryTests(DetectorCase):
+    def test_three_mechanisms_are_distinguished(self):
+        expected = {
+            'startup-lost-task': 'launch_command_ineffective',
+            'startup-no-turn': 'task_delivery_unconfirmed',
+            'startup-status-gap': 'status_reporting_gap',
+        }
+        for case, mechanism in expected.items():
+            with self.subTest(case=case):
+                result = detector.detect('startup_delivery', doc(case))
+                self.assertEqual(result['status'], 'hit')
+                self.assertEqual(result['mechanism'], mechanism)
+                self.assertEqual(result['detectorVersion'], 'v1')
+                self.assertTrue(result['evidence'])
+                self.assertTrue(result['signature'])
+
+    def test_miss_and_insufficient(self):
+        self.assertEqual(detector.detect(
+            'startup_delivery', doc('startup-success'))['status'], 'miss')
+        result = detector.detect('startup_delivery', doc('startup-no-delivery'))
+        self.assertEqual(result['status'], 'insufficient_evidence')
+        self.assertEqual(result['mechanism'], 'delivery_evidence_missing')
+
+    def test_labels_cannot_leak_into_detection(self):
+        # Same trace, opposite stored outcome label: detection must not move.
+        base = doc('startup-lost-task')
+        flipped = trace.normalize_trace(replay.FIXTURE_BUILDERS['startup-lost-task']())
+        flipped['outcome'] = {'label': 'success'}
+        self.assertEqual(detector.detect('startup_delivery', base),
+                         detector.detect('startup_delivery', flipped))
+
+
+class QuotaAdmissionTests(DetectorCase):
+    def test_genuine_shortage_vs_stale_evidence(self):
+        short = detector.detect('quota_admission', doc('quota-insufficient'))
+        self.assertEqual((short['status'], short['mechanism']),
+                         ('hit', 'quota_below_reserve'))
+        stale = detector.detect('quota_admission', doc('quota-stale-evidence'))
+        self.assertEqual((stale['status'], stale['mechanism']),
+                         ('hit', 'stale_activity_evidence'))
+
+    def test_miss_and_insufficient(self):
+        self.assertEqual(detector.detect(
+            'quota_admission', doc('quota-healthy'))['status'], 'miss')
+        self.assertEqual(detector.detect(
+            'quota_admission', doc('quota-no-snapshot'))['status'],
+            'insufficient_evidence')
+
+
+class HypothesisTests(DetectorCase):
+    def sample(self, **overrides):
+        row = {'traceId': 't1', 'taskKey': 'k1', 'outcome': 'confirmed_failure',
+               'detections': {'startup_delivery': {'status': 'miss'}},
+               'reason': 'unexplained_failure'}
+        row.update(overrides)
+        return row
+
+    def valid_hypothesis(self, **overrides):
+        value = {'claim': 'wrapper drops the prompt on zsh',
+                 'supportEvidence': ['trace:t1 step 4'],
+                 'counterEvidence': [],
+                 'validationMethod': 'replay fixture with sh vs zsh',
+                 'falsifiable': True}
+        value.update(overrides)
+        return value
+
+    def test_selection_bounds_and_reasons(self):
+        rows = [self.sample(traceId='t%d' % i, taskKey='k%d' % i)
+                for i in range(30)]
+        rows.append(self.sample(traceId='ok', outcome='success'))
+        selected = hypothesis.select_unexplained(rows, max_samples=5)
+        self.assertEqual(len(selected), 5)
+        self.assertTrue(all(row['reason'] == 'unexplained_failure'
+                            for row in selected))
+
+    def test_contradictory_detections_selected(self):
+        row = self.sample(detections={
+            'a': {'status': 'hit'}, 'b': {'status': 'miss'}})
+        selected = hypothesis.select_unexplained([row])
+        self.assertEqual(selected[0]['reason'], 'contradictory_detections')
+
+    def test_discover_proposed_and_store(self):
+        result = hypothesis.discover([self.sample()],
+                                     lambda s: self.valid_hypothesis(),
+                                     store_dir=self.dir)
+        self.assertEqual(result['proposed'], 1)
+        stored = hypothesis.list_hypotheses(self.dir)
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]['claim'],
+                         'wrapper drops the prompt on zsh')
+
+    def test_timeout_and_invalid_stay_pending(self):
+        def analyzer(sample):
+            if sample['traceId'] == 'a':
+                raise hypothesis.AnalysisTimeout()
+            return {'claim': 'vague'}
+
+        result = hypothesis.discover(
+            [self.sample(traceId='a'), self.sample(traceId='b')],
+            analyzer, store_dir=self.dir)
+        self.assertEqual(result['pending'], 2)
+        self.assertEqual(result['proposed'], 0)
+
+    def test_budget_caps_analyses(self):
+        seen = []
+        result = hypothesis.discover(
+            [self.sample(traceId='t%d' % i, taskKey='k%d' % i)
+             for i in range(10)],
+            lambda s: seen.append(s) or self.valid_hypothesis(),
+            budget=3)
+        self.assertEqual(result['analyzed'], 3)
+        self.assertEqual(len(seen), 3)
+
+    def test_activation_requires_both_gates(self):
+        hyp = hypothesis.normalize_hypothesis(
+            self.valid_hypothesis(), sample_refs=['t1'])
+        candidate = hypothesis.register_detector_candidate(hyp)
+        self.assertFalse(candidate['activated'])
+        with self.assertRaises(lifecycle.LifecycleError) as caught:
+            hypothesis.activate_candidate(candidate, security_review=None,
+                                          isolated_validation='passed')
+        self.assertEqual(caught.exception.code, 'security_review_required')
+        promoted = hypothesis.activate_candidate(
+            candidate, security_review='passed', isolated_validation='passed')
+        self.assertTrue(promoted['activated'])
+
+
+class ReplayReportTests(DetectorCase):
+    def test_offline_report_shape(self):
+        report = replay.offline_report()
+        self.assertEqual(report['cases'], len(replay.FIXTURE_BUILDERS))
+        self.assertTrue(report['draftWorthy'])
+        group = report['draftWorthy'][0]
+        self.assertEqual(group['independentTasks'], 2)
+        self.assertEqual(group['mechanism'], 'launch_command_ineffective')
+        self.assertFalse(report['counterexamples'])
+
+
+if __name__ == '__main__':
+    unittest.main()

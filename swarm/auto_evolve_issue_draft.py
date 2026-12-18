@@ -1,0 +1,174 @@
+"""Public issue draft construction for AE-13.
+
+A draft is built only from whitelisted public fields: title, impact,
+sanitized reproduction steps, expected/actual behavior and acceptance
+criteria. Private evidence references, review records, host names, private
+paths, run/task identifiers and credentials never enter the payload — the
+``evidence`` section of a draft is a private-side record, not issue text.
+"""
+
+import re
+
+import auto_evolve_lifecycle as lifecycle
+
+DRAFT_SCHEMA_VERSION = 1
+PUBLIC_FIELDS = ('title', 'impact', 'reproSteps', 'expected', 'actual',
+                 'acceptance')
+BODY_SECTIONS = ('## Impact', '## Reproduction', '## Expected', '## Actual',
+                 '## Acceptance')
+
+# Patterns that must never reach a public issue. Matching is on the final
+# payload text, after whitelist assembly — defense in depth, not the only
+# gate (the whitelist already excludes private fields).
+SENSITIVE_PATTERNS = (
+    ('private_path', re.compile(r'/(?:Users|home|root|var/folders|tmp)/[^\s`\'")]+')),
+    ('user_home', re.compile(r'~/(?:[^/\s`\'")]+/)*[^\s`\'")]+')),
+    ('credential', re.compile(
+        r'(?i)(?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*\S+')),
+    ('private_id', re.compile(
+        r'\b(?:ctx|task|dispatch|run|attempt|worktree|terminal|session)-[0-9a-f]{8,}\b')),
+    ('long_hex', re.compile(r'\b[0-9a-f]{32,}\b')),
+    ('email', re.compile(r'\b[\w.+-]+@[\w-]+\.[\w.]+\b')),
+)
+
+
+def require(condition, code, detail=None):
+    if not condition:
+        raise lifecycle.LifecycleError(code, detail)
+
+
+def sanitize_text(text):
+    """Replace sensitive spans with a fixed marker; never pass raw through."""
+    require(isinstance(text, str), 'draft_text_required')
+    cleaned = text
+    for name, pattern in SENSITIVE_PATTERNS:
+        cleaned = pattern.sub('<%s>' % name, cleaned)
+    return cleaned
+
+
+def scan_sensitive(payload):
+    """Findings over the serialized public payload; empty list means clean."""
+    import json
+    blob = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    findings = []
+    for name, pattern in SENSITIVE_PATTERNS:
+        for match in pattern.finditer(blob):
+            findings.append({'pattern': name, 'excerpt': match.group(0)[:80]})
+    return findings
+
+
+def _lines(value, code):
+    require(isinstance(value, list) and value
+            and all(isinstance(item, str) and item.strip() for item in value),
+            code)
+    return [sanitize_text(item.strip()) for item in value]
+
+
+def build_draft(group, *, revision=1, author='auto-evolve-ae13'):
+    """One draft revision from an admitted cluster group.
+
+    ``group`` is a :func:`auto_evolve_cluster.cluster_candidates` row whose
+    ``admission.admitted`` is true. The draft records private evidence refs in
+    ``privateEvidence`` — kept out of ``publicPayload`` by construction.
+    """
+    require(isinstance(group, dict), 'draft_group_required')
+    admission = group.get('admission') or {}
+    require(admission.get('admitted') is True, 'draft_not_admitted',
+            admission.get('reasons'))
+    mechanism = group.get('mechanism')
+    require(isinstance(mechanism, str) and mechanism, 'draft_mechanism')
+    candidates = group.get('candidates') or []
+    require(candidates, 'draft_candidates_required')
+    cases = sorted({c.get('case') or c.get('taskKey') or c.get('attemptId')
+                    for c in candidates})
+    public = {
+        'title': 'auto-evolve: %s detected across %d tasks'
+                 % (mechanism.replace('_', ' '), admission.get('independentTasks', 0)),
+        'impact': 'Repeated internal failures share one verified mechanism: %s. '
+                  'Affected tasks: %d independent reproductions.'
+                  % (mechanism, admission.get('independentTasks', 0)),
+        'reproSteps': _lines(
+            ['Replay the sanitized trace fixture for case %s' % case
+             for case in cases] or ['see private evidence'],
+            'draft_repro_required'),
+        'expected': 'The affected step completes and its outcome is recorded.',
+        'actual': 'Tasks fail or stall at %s (mechanism %s).'
+                  % (group.get('location') or 'unknown location', mechanism),
+        'acceptance': [
+            'A fix prevents the mechanism on the current baseline.',
+            'Regression replay of the sanitized cases no longer hits.',
+            'Independent review PASS recorded for the fix head.',
+        ],
+    }
+    for field in PUBLIC_FIELDS:
+        if isinstance(public[field], str):
+            public[field] = sanitize_text(public[field])
+    private_refs = sorted({ref for c in candidates for ref in c.get('evidenceRefs', [])})
+    body = {
+        'Impact': public['impact'],
+        'Reproduction': '\n'.join('- %s' % step for step in public['reproSteps']),
+        'Expected': public['expected'],
+        'Actual': public['actual'],
+        'Acceptance': '\n'.join('- %s' % item for item in public['acceptance']),
+    }
+    draft = {
+        'schemaVersion': DRAFT_SCHEMA_VERSION,
+        'fingerprint': group.get('fingerprint'),
+        'mechanism': mechanism,
+        'location': group.get('location'),
+        'revision': revision,
+        'author': author,
+        'publicPayload': public,
+        'bodyMarkdown': '\n\n'.join('%s\n%s' % (section, body[section[3:]])
+                                    for section in BODY_SECTIONS),
+        'privateEvidence': private_refs,
+        'labels': ['auto-discovered', 'needs-triage'],
+    }
+    # The digest covers everything that can reach the wire: public fields,
+    # the markdown body and the label set. A PASS bound to this digest
+    # therefore covers the exact bytes the publisher may send.
+    draft['draftDigest'] = lifecycle.digest(lifecycle.canonical({
+        'publicPayload': public, 'bodyMarkdown': draft['bodyMarkdown'],
+        'labels': draft['labels'], 'fingerprint': draft['fingerprint'],
+        'revision': revision}))
+    return draft
+
+
+def draft_digest_of(draft_document):
+    """Recompute the digest from the document's own fields."""
+    return lifecycle.digest(lifecycle.canonical({
+        'publicPayload': draft_document.get('publicPayload'),
+        'bodyMarkdown': draft_document.get('bodyMarkdown'),
+        'labels': draft_document.get('labels'),
+        'fingerprint': draft_document.get('fingerprint'),
+        'revision': draft_document.get('revision')}))
+
+
+def verify_draft(draft_document):
+    """Refuse a draft whose recorded digest does not match its content —
+    catches a body/label swap that left the digest field untouched."""
+    require(isinstance(draft_document, dict), 'draft_required')
+    require(draft_document.get('draftDigest') == draft_digest_of(draft_document),
+            'draft_digest_mismatch')
+    return True
+
+
+def public_issue_payload(draft, *, repo, marker):
+    """The exact whitelist payload handed to the GitHub adapter.
+
+    ``marker`` is the fingerprint tag embedded as an HTML comment so a lost
+    receipt can be reconciled by lookup instead of a blind resend.
+    """
+    require(isinstance(draft, dict), 'draft_required')
+    payload = draft.get('publicPayload') or {}
+    require(set(payload) <= set(PUBLIC_FIELDS), 'draft_payload_fields')
+    body = draft.get('bodyMarkdown')
+    require(isinstance(body, str) and body.strip(), 'draft_body_required')
+    # Scan before the fingerprint marker is appended: the marker is a sha256
+    # digest (public-safe by construction) and would trip the long-hex rule.
+    findings = scan_sensitive({'title': payload.get('title'), 'body': body})
+    require(not findings, 'draft_sensitive_content', findings)
+    return {'repo': repo, 'title': payload['title'],
+            'body': body + '\n\n<!-- ae-fp:%s -->' % marker,
+            'labels': list(draft.get('labels') or []),
+            'fingerprint': marker}
