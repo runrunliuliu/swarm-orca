@@ -1,0 +1,164 @@
+"""Local subprocess contract for the M4 discovery CLI. No external services."""
+
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import auto_evolve_fixture as fixture
+import session_fixtures as sessions
+import session_retrospective as retrospective
+import auto_evolve_efficiency_replay as efficiency
+import auto_evolve_live as live
+import auto_evolve_replay as failures
+
+
+REVIEWER = """
+import json, sys
+bundle = json.load(sys.stdin)
+if 'draft' in bundle:
+    assert bundle['baselineSha'] == sys.argv[1]
+    assert bundle['draftDigest'] and bundle['evidenceVersion']
+else:
+    assert not {'draft', 'author', 'score', 'draftDigest'} & bundle.keys()
+    assert bundle['evidence'][0]['snapshot']['cases']
+print(json.dumps({'verdict': 'PASS', 'findings': []}))
+"""
+
+GH = """
+import json, sys
+from pathlib import Path
+db = Path(sys.argv[1])
+args = sys.argv[2:]
+issues = json.loads(db.read_text()) if db.exists() else []
+if args[:2] == ['issue', 'list']:
+    assert args[args.index('--state') + 1] == 'all'
+    print(json.dumps(issues))
+elif args[:2] == ['issue', 'create']:
+    issue = {'number': len(issues) + 1, 'url': 'https://github.com/example/project/issues/%d' % (len(issues) + 1),
+             'body': Path(args[args.index('--body-file') + 1]).read_text(),
+             'labels': [args[i+1] for i, a in enumerate(args) if a == '--label']}
+    db.write_text(json.dumps(issues + [issue]))
+    print(issue['url'])
+elif args[:2] == ['issue', 'view']:
+    assert not db.with_suffix('.lost').exists()
+    print(json.dumps(issues[-1]))
+else:
+    sys.exit(2)
+"""
+
+
+class LiveRunnerCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.db = self.root / 'issues.json'
+        self.state = self.root / 'state'
+        self.rows = failures.fixture_dataset()
+        repo = 'example/project'
+        self.config = {
+            'github': {'repo': repo, 'command': [sys.executable, '-c', GH, str(self.db)]},
+            'sources': {'allowedRepos': [repo], 'baselines': {repo: {}}},
+            'authorization': {'repo': repo, 'enabled': True, 'dailyCap': 1,
+                              'expiresAt': 4102444800000},
+            'efficiency': {
+                'policy': {'version': 'v1', 'period': 'daily', 'primaryMetric': 'time',
+                           'unit': 'seconds', 'floor': 0.001},
+                'newCosts': {k: {'value': 0, 'unit': 'seconds'}
+                             for k in live.eff_review.COST_KINDS},
+                'qualityRisk': {'verificationPlan': ['rerun detector']}}}
+
+    def run_batch(self, *flags, reviewer=REVIEWER):
+        sha = self.rows[0]['trace']['task']['baselineSha']
+        self.config['sources']['baselines']['example/project']['baselineSha'] = sha
+        self.config['reviewer'] = {'command': [sys.executable, '-c', reviewer, sha]}
+        cfg, traces = self.root / 'config', self.root / 'traces'
+        cfg.write_text(json.dumps(self.config))
+        traces.write_text(json.dumps(self.rows))
+        args = live.build_parser().parse_args([
+            'run', '--state-dir', str(self.state), '--config', str(cfg),
+            '--trace', str(traces), *flags])
+        return live.run_once(args)
+
+    def test_host_separates_repository_observations_from_ledger_sessions(self):
+        request = fixture.params(issue=89)
+        task = live.lifecycle.task_record(request)
+        ref = live.lifecycle.attempt_ref(request)
+        live.lifecycle.reserve(self.state, ref, task, {})
+        live.lifecycle.record_worktree(self.state, ref, {'result': {'worktree': {
+            'id': 'repo-test::' + sessions.WORKTREE, 'path': sessions.WORKTREE}}})
+        host = {'schemaVersion': 1, 'stateDir': str(self.state), 'repo': task['repo'],
+                'projectId': 'github:example/project', 'providerIdentity': task['providerIdentity'],
+                'authorizationFile': str(self.root / 'launch.json'),
+                'live': {'sources': {'sessionRoots': {
+                    'pi': [str(self.root), str(self.root)], 'devin': str(self.root)}}}}
+        (self.root / 'auto-evolve-host.json').write_text(json.dumps(host))
+        folder = self.root / retrospective.pi_slug(sessions.WORKTREE)
+        sessions.write_jsonl(folder / 'one.jsonl', sessions.pi_session())
+        sessions.write_jsonl(folder / 'other.jsonl', sessions.pi_session(user_text='issue #90'))
+        archived = '/scratch/archived'
+        db = sqlite3.connect(self.root / 'sessions.db')
+        db.execute('CREATE TABLE sessions(id, working_directory)')
+        db.executemany('INSERT INTO sessions VALUES (?, ?)', [('a', archived), ('b', '/other')])
+        db.commit()
+        db.close()
+        (self.root / 'transcripts').mkdir()
+        (self.root / 'transcripts/a.json').write_text(json.dumps({
+            'session_id': 'a', 'schema_version': 'ATIF-v1.7',
+            'steps': [{'timestamp': sessions.iso(1), 'tool_calls': [{'function_name': 'read'}]}]}))
+        with patch.dict(os.environ, ORCA_USER_DATA_PATH=str(self.root), DEVIN_HOME=str(self.root / 'other')), \
+                patch.object(retrospective, 'default_roots', return_value={'pi': str(self.root / 'other')}), \
+                patch.object(live.live_sessions, '_worktrees', return_value=({archived}, False)):
+            report = live.run_once(live.build_parser().parse_args(['run', '--execute']))
+        self.assertEqual(report['summary']['agentSessions'], {'pi': 2, 'devin': 1})
+        self.assertEqual(report['summary']['sessionsLedgerBound'], 1)
+        self.assertEqual(report['summary']['sessionsObservedOnly'], 2)
+        self.assertEqual(report['traces'], 4)
+        self.assertFalse(report['inputErrors'])
+        self.assertIn('authorization_missing', report['degradedReasons'])
+        self.assertFalse((self.state / 'live').exists())
+
+    def test_default_and_missing_policy_are_read_only(self):
+        self.assertEqual(self.run_batch()['draftWorthy'], 1)
+        del self.config['efficiency']['policy']
+        report = self.run_batch('--execute')
+        self.assertIn('policy_missing', report['degradedReasons'])
+        self.assertFalse(self.state.exists() or self.db.exists())
+
+    def test_failure_and_efficiency_share_daily_cap(self):
+        first = self.run_batch('--execute')
+        self.assertEqual(first['summary']['published'], 1)
+        self.assertEqual(set(json.loads(self.db.read_text())[0]['labels']),
+                         {'auto-discovered', 'needs-triage'})
+        self.rows = efficiency.fixture_dataset()
+        self.config['efficiency']['policy'].update(unit='minutes', period='7d', floor=0.00001)
+        for cost in self.config['efficiency']['newCosts'].values():
+            cost['unit'] = 'minutes'
+        now = live.lifecycle.now_ms()
+        for row in self.rows:
+            for attempt in row['trace']['attempts']:
+                for step in attempt['steps']:
+                    if step.get('at') is not None:
+                        step['at'] += now - 86400000
+        result = self.run_batch('--execute')['publish'][0]
+        self.assertEqual(result['code'], 'daily_cap_reached')
+        self.config['authorization']['dailyCap'] = 2
+        result = self.run_batch('--execute')['publish'][0]
+        self.assertEqual((result['kind'], result['action']), ('efficiency', 'published'))
+
+    def test_lost_receipt_reconciles_without_resend(self):
+        self.db.with_suffix('.lost').touch()
+        self.assertEqual(self.run_batch('--execute')['summary']['receiptUnknown'], 1)
+        again = self.run_batch('--execute')['summary']
+        self.assertEqual((again['reconciled'], again['exists']), (1, 1))
+        self.assertEqual(len(json.loads(self.db.read_text())), 1)
+
+    def test_invalid_review_blocks_publication(self):
+        report = self.run_batch('--execute', reviewer="print('invalid')")
+        self.assertEqual(report['summary']['manualPending'], 1)
+        self.assertFalse(self.db.exists())
