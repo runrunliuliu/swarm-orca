@@ -678,7 +678,39 @@ class CodexAndEnvelopeTests(unittest.TestCase):
         call = next(c for c in session["tool_calls"]
                     if c.get("call_id") == "fail-1")
         self.assertEqual(call["outcome"], "failed")
-        self.assertIsNone(call["recorded_output_bytes"])
+        # Failure suppresses the digest, not the measurement: the stored
+        # output bytes and wall clock are still recorded facts.
+        self.assertEqual(call["recorded_output_bytes"],
+                         len("Process exited with code 3".encode()))
+        self.assertEqual(call["tool_wall_ms"], 500)
+        self.assertIsNone(call["output_digest"])
+
+    def test_truncated_and_running_outputs_keep_measurements(self):
+        # Digest gating stays strict, but bytes/wall_ms are recorded facts:
+        # the largest outputs are exactly the truncated ones large_output
+        # must see, and a running snapshot still carries its wall clock.
+        records = self.base()
+        records.extend(self.exec_pair(
+            50, "t1", 'await tools.exec_command({cmd:"cat big"});',
+            "Script completed\nWall time 4.0 seconds\nOutput:\n"
+            "Warning: truncated output (original token count: 9000)\n"
+            + "z" * 40_000))
+        records.extend(self.exec_pair(
+            52, "t2", 'await tools.exec_command({cmd:"wait"});',
+            "Script running with cell ID 9\nWall time 31.0 seconds\nOutput:\n"))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        calls = {c["call_id"]: c for c in session["tool_calls"]
+                 if c.get("call_id") in ("t1", "t2")}
+        truncated, running = calls["t1"], calls["t2"]
+        self.assertIsNone(truncated["output_digest"])
+        self.assertTrue(truncated["output_truncated"])
+        self.assertGreater(truncated["recorded_output_bytes"], 40_000)
+        self.assertEqual(truncated["tool_wall_ms"], 4000)
+        self.assertIsNone(running["output_digest"])
+        self.assertEqual(running["recorded_output_bytes"], 0)
+        self.assertEqual(running["tool_wall_ms"], 31_000)
+        self.assertEqual(running["outcome"], "running")
 
     def test_nested_exec_envelope_ignores_timing_and_chunk_id(self):
         # Measured real shape: `Script <state>` head, then `Output:` carrying a JSON

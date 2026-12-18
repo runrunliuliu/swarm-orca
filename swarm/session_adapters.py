@@ -182,18 +182,18 @@ def _unwrap_exec_part(text):
 def _output_facts(texts, output, *, failed=False, envelope=False):
     """Content facts of one paired result → ``{digest, bytes, truncated, wall_ms}``.
 
-    Only computed for a call whose result record was paired by id. Every field
-    stays ``None`` — unknown, never a guess — when the output is empty, the call
-    or an inner envelope reports failure, the source says it truncated the
-    output, or nothing attributable remains. ``bytes`` is the UTF-8 length of
-    the *unwrapped* output text (envelope JSON/chunk metadata excluded);
-    ``wall_ms`` is the tool's own measured wall clock when the source recorded
-    one, independent of call latency. ``envelope`` unwraps the rollout exec
-    wrapper recursively; plain transcript text is measured verbatim."""
+    Only computed for a call whose result record was paired by id. ``digest``
+    stays ``None`` — unknown, never a guess — when the output is empty, the
+    call or an inner envelope reports failure, the source says it truncated
+    the output, or nothing attributable remains. ``bytes`` (UTF-8 length of
+    the *unwrapped* output text, envelope JSON/chunk metadata excluded) and
+    ``wall_ms`` (the tool's own measured wall clock) are recorded whenever
+    the source stored them — failure, truncation and empty bodies do not
+    suppress the measurement, they only suppress the content identity.
+    ``envelope`` unwraps the rollout exec wrapper recursively; plain
+    transcript text is measured verbatim."""
     facts = {'digest': None, 'bytes': None, 'truncated': None, 'wall_ms': None,
              'statuses': []}
-    if failed:
-        return facts
     parts = ([part for part in texts if isinstance(part, str)]
              if isinstance(texts, list)
              else [output] if isinstance(output, str) else [])
@@ -201,27 +201,26 @@ def _output_facts(texts, output, *, failed=False, envelope=False):
         return facts
     truncated = bool(TRUNCATED_OUTPUT.search("\n".join(parts)))
     facts['truncated'] = truncated
-    if truncated:
-        return facts
     bodies, statuses, walls = [], set(), []
+    inner_failed = False
     for part in parts:
         if envelope:
             content, part_statuses, part_failed, part_walls = _unwrap_exec_part(part)
-            if part_failed:
-                return {'digest': None, 'bytes': None, 'truncated': truncated,
-                        'wall_ms': None, 'statuses': sorted(statuses)}
             bodies.append(content)
             statuses.update(part_statuses)
             walls.extend(part_walls)
+            inner_failed = inner_failed or part_failed
         else:
             bodies.append(part)
     facts['statuses'] = sorted(statuses)
     body = "\n".join(bodies).strip("\n")
-    if not body.strip():
-        return facts
     facts['bytes'] = len(body.encode("utf-8", "replace"))
     if walls:
         facts['wall_ms'] = int(max(walls) * 1000)
+    # Digest gating is unchanged and strict: no identity on failure,
+    # truncation or empty attributable content.
+    if failed or inner_failed or truncated or not body.strip():
+        return facts
     material = body
     if statuses:
         material += "\n" + "\n".join(

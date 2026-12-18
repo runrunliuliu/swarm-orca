@@ -263,12 +263,15 @@ class PiEndToEndTests(unittest.TestCase):
         self.assertEqual(ok["detail"]["outcome"], "ok")
         self.assertIsNone(ok["detail"]["toolWallMs"])
         self.assertEqual(bad["detail"]["outcome"], "failed")
-        self.assertIsNone(bad["detail"]["recordedOutputBytes"])
+        # Failed calls keep their recorded bytes (failure stats need them);
+        # only the content identity is suppressed.
+        self.assertEqual(bad["detail"]["recordedOutputBytes"],
+                         len("boom".encode()))
         large = detect.detect("large_output", document)
         self.assertEqual(large["status"], "observed")
-        self.assertEqual(large["counts"]["withOutputBytes"], 1)
+        self.assertEqual(large["counts"]["withOutputBytes"], 2)
         self.assertEqual(large["counts"]["totalOutputBytes"],
-                         len(("y" * 16_000).encode()))
+                         len(("y" * 16_000).encode()) + len("boom".encode()))
         waits = detect.detect("long_wait_or_sleep", document)
         self.assertIn(waits["status"], ("observed", "insufficient_evidence"))
 
