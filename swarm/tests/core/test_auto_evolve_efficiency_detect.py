@@ -1,0 +1,213 @@
+"""AE-16 §2 detectors and baselines: duplicate-read boundaries, polling K
+edges, clock incomparability, offline report and admission."""
+
+import copy
+import unittest
+
+import auto_evolve_efficiency_detect as detect
+import auto_evolve_efficiency_replay as replay
+import auto_evolve_lifecycle as lifecycle
+import auto_evolve_trace as trace
+
+
+def dataset():
+    return {row['case']: row['trace'] for row in replay.fixture_dataset()}
+
+
+def renormalize(document):
+    """Mutated fixture traces lose the classified outcome before re-entry."""
+    document = copy.deepcopy(document)
+    document.pop('outcome', None)
+    document.pop('traceId', None)
+    return trace.normalize_trace(document)
+
+
+def detect_one(case, detector_id, policy=None):
+    return detect.detect(detector_id, dataset()[case], policy=policy)
+
+
+class DuplicateReadTests(unittest.TestCase):
+    def test_verified_duplicate_on_success_task(self):
+        # Waste exists in successful work; the outcome label is not the gate.
+        result = detect_one('eff-dup-read-a', 'duplicate_read')
+        self.assertEqual(result['status'], 'hit')
+        self.assertEqual(result['mechanism'], 'repeated_identical_read')
+        group = result['candidates'][0]
+        self.assertEqual(group['reads'], 3)
+        self.assertEqual(group['path'], 'src/a.py')
+        self.assertEqual(group['range'], '10-40')
+
+    def test_same_file_different_ranges_miss(self):
+        result = detect_one('eff-segmented', 'duplicate_read')
+        self.assertEqual(result['status'], 'miss')
+
+    def test_post_change_reread_excluded(self):
+        # Read → edit → read: the second read is legitimate re-verification.
+        result = detect_one('eff-post-edit', 'duplicate_read')
+        self.assertEqual(result['status'], 'miss')
+
+    def test_forced_recheck_excluded(self):
+        # Rebuild one case with a forced-recheck flag on the repeats.
+        doc = renormalize(dataset()['eff-dup-read-a'])
+        for attempt in doc['attempts']:
+            for step in attempt['steps']:
+                if step.get('kind') == 'tool' and step.get('seq', 0) > 2:
+                    step['detail']['forcedRecheck'] = True
+        doc = renormalize(doc)
+        result = detect.detect('duplicate_read', doc)
+        self.assertNotEqual(result['status'], 'hit')
+
+    def test_missing_digest_or_write_coverage_is_pending(self):
+        doc = renormalize(dataset()['eff-dup-read-a'])
+        for attempt in doc['attempts']:
+            for step in attempt['steps']:
+                if step.get('kind') == 'tool':
+                    step['contentDigest'] = None
+                    step['writes'] = {'covered': False, 'records': None}
+        doc = renormalize(doc)
+        result = detect.detect('duplicate_read', doc)
+        self.assertEqual(result['status'], 'pending_verification')
+        self.assertEqual(result['counts']['verifiedGroups'], 0)
+        self.assertEqual(result['counts']['pendingGroups'], 1)
+
+
+class PollBoundaryTests(unittest.TestCase):
+    def test_k_minus_one_is_miss(self):
+        # eff-poll-k1 has exactly two unchanged polls; K=3 must not fire.
+        result = detect_one('eff-poll-k1', 'no_progress_poll',
+                            policy={'k': 3})
+        self.assertEqual(result['status'], 'miss')
+        self.assertEqual(result['counts']['maxRun'], 2)
+
+    def test_k_boundary_hits(self):
+        result = detect_one('eff-poll-k3', 'no_progress_poll',
+                            policy={'k': 3})
+        self.assertEqual(result['status'], 'hit')
+        self.assertEqual(result['candidates'][0]['queries'], 3)
+
+    def test_aaa_b_first_run_still_counts(self):
+        # Regression guard: A,A,A,B at K=3 must not swallow the first run.
+        result = detect_one('eff-poll-change', 'no_progress_poll',
+                            policy={'k': 3})
+        self.assertEqual(result['status'], 'hit')
+        run = result['candidates'][0]
+        self.assertEqual(run['queries'], 3)
+        self.assertEqual(run['firstSeq'], 2)
+        self.assertEqual(run['lastSeq'], 4)
+
+    def test_unset_k_reports_counts_only(self):
+        result = detect_one('eff-poll-k3', 'no_progress_poll', policy={})
+        self.assertEqual(result['status'], 'observed')
+        self.assertEqual(result['counts']['maxRun'], 3)
+
+    def test_no_deadline_proof_is_pending_not_hit(self):
+        doc = renormalize(dataset()['eff-poll-k3'])
+        for attempt in doc['attempts']:
+            for step in attempt['steps']:
+                (step.get('detail') or {}).pop('deadlineProof', None)
+        doc = renormalize(doc)
+        result = detect.detect('no_progress_poll', doc, policy={'k': 3})
+        self.assertEqual(result['status'], 'pending_verification')
+
+    def test_required_cadence_excluded(self):
+        doc = renormalize(dataset()['eff-poll-k3'])
+        for attempt in doc['attempts']:
+            for step in attempt['steps']:
+                if step.get('kind') == 'tool':
+                    step['detail']['polling'] = {'required': True}
+        doc = renormalize(doc)
+        result = detect.detect('no_progress_poll', doc, policy={'k': 3})
+        self.assertEqual(result['status'], 'miss')
+
+
+class BaselineTests(unittest.TestCase):
+    def _analysis(self, task_key, tools, **comparability):
+        task = {'taskKey': task_key}
+        task.update({'taskType': 't', 'scale': 's', 'model': 'm',
+                     'environment': 'e', 'acceptanceScope': 'a'})
+        task.update(comparability)
+        return {'traceId': 'x', 'task': task,
+                'dimensions': {'tools': {'total': tools, 'byTool': {},
+                                         'byKind': {}, 'reads': 0,
+                                         'writes': 0, 'queryLike': 0},
+                               'time': {'executionCumulativeMs': None},
+                               'tokens_cost': {'totals': {}}}}
+
+    def test_comparable_group_and_incomparable_listed(self):
+        rows = [self._analysis('a' * 8, 10), self._analysis('b' * 8, 20),
+                self._analysis('c' * 8, 30, model='other')]
+        baseline = detect.build_baseline(rows, metric='toolCalls')
+        self.assertEqual(len(baseline['baselines']), 2)
+        sizes = sorted(b['sampleSize'] for b in baseline['baselines'])
+        self.assertEqual(sizes, [1, 2])
+        small = [b for b in baseline['baselines'] if b['sampleSize'] == 1][0]
+        self.assertEqual(small['inference'], 'observation_only')
+        large = [b for b in baseline['baselines'] if b['sampleSize'] == 2][0]
+        self.assertEqual(large['inference'], 'baseline')
+        self.assertEqual(large['distribution']['min'], 10)
+        self.assertEqual(large['distribution']['max'], 20)
+
+    def test_missing_comparability_key_is_incomparable(self):
+        row = self._analysis('d' * 8, 5)
+        del row['task']['model']
+        baseline = detect.build_baseline([row], metric='toolCalls')
+        self.assertEqual(baseline['baselines'], [])
+        self.assertEqual(baseline['incomparable'][0]['missing'], ['model'])
+
+
+class OfflineReportTests(unittest.TestCase):
+    def test_report_is_deterministic(self):
+        first = replay.offline_report()
+        second = replay.offline_report()
+        self.assertEqual(lifecycle.canonical(first),
+                         lifecycle.canonical(second))
+
+    def test_documented_waste_detected_exclusions_hold(self):
+        report = replay.offline_report()
+        self.assertEqual(report['counterexamples'], [])
+        hits = {(row['case'], det) for row in report['detail']
+                for det, value in row['detections'].items()
+                if value['status'] == 'hit'}
+        self.assertIn(('eff-dup-read-a', 'duplicate_read'), hits)
+        self.assertIn(('eff-dup-read-b', 'duplicate_read'), hits)
+        self.assertIn(('eff-poll-k3', 'no_progress_poll'), hits)
+        self.assertIn(('eff-poll-change', 'no_progress_poll'), hits)
+        for case in ('eff-segmented', 'eff-post-edit', 'eff-poll-k1',
+                     'eff-missing-usage'):
+            for value in next(r for r in report['detail']
+                              if r['case'] == case)['detections'].values():
+                self.assertNotEqual(value['status'], 'hit', case)
+
+    def test_admission_needs_two_independent_reproduced_tasks(self):
+        report = replay.offline_report()
+        self.assertEqual(len(report['draftWorthy']), 1)
+        group = report['draftWorthy'][0]
+        self.assertEqual(group['mechanism'], 'repeated_identical_read')
+        self.assertEqual(group['independentTasks'], 2)
+        # Polling hits exist but each comes from a single task → no draft.
+        mechanisms = {g['mechanism'] for g in report['draftWorthy']}
+        self.assertNotIn('no_progress_polling', mechanisms)
+
+    def test_failure_and_efficiency_share_fingerprint_namespace(self):
+        # The same verified mechanism reported by both analyzers lands on one
+        # fingerprint; kinds stay separate for admission accounting.
+        import auto_evolve_cluster as cluster
+        import auto_evolve_efficiency_review as eff_review
+        failure = {'kind': 'failure', 'taskKey': 'a' * 64,
+                   'mechanism': 'repeated_identical_read',
+                   'location': 'auto-evolve.duplicate_read',
+                   'signature': 'same-scope-same-digest-no-write',
+                   'outcome': 'confirmed_failure',
+                   'reproducibleOnBaseline': True}
+        efficiency = dict(failure, kind='efficiency',
+                          taskKey='b' * 64, outcome='success')
+        groups = cluster.cluster_candidates([failure, efficiency])
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(sorted(groups[0]['kinds']), ['efficiency', 'failure'])
+        admission = eff_review.efficiency_admission(groups[0]['candidates'])
+        self.assertFalse(admission['admitted'])
+        self.assertEqual(admission['independentTasks'], 1)
+
+
+if __name__ == '__main__':
+    unittest.main()
