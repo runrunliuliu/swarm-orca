@@ -385,10 +385,10 @@ Auto Evolve       运行中  [暂停新任务]       今日完成 12   执行中
 [查看变更与测试]  [逐项审查]
 ```
 
-### 8.1 UI 设计稿（M3 提案与 #331 信息架构优化）
+### 8.1 UI 设计稿（M3 提案、#331 信息架构优化与 #278 Goals 视图）
 
-以下四张 2x 效果图由 `ui/src/*.html` 经 [render-design-mockup.mjs](../tools/render-design-mockup.mjs)（`1360×860`）渲染，
-用于对齐 Tasks 页承接入口、M3 决策中心以及 `#331` 概览与配额池护栏的信息架构；**不改变 M2 首轮试点仅提供 CLI / Markdown 晨报的范围**。
+以下五张 2x 效果图由 `ui/src/*.html` 经 [render-design-mockup.mjs](../tools/render-design-mockup.mjs)（`1360×860`）渲染，
+用于对齐 Tasks 页承接入口、M3 决策中心、`#331` 概览与配额池护栏以及 `#278` 项目目标与排序对照的信息架构；**不改变 M2 首轮试点仅提供 CLI / Markdown 晨报的范围**。
 
 1. **任务页（Tasks）改进视图**（协同 `#23` 列表主轴 + Auto Evolve 顶栏入口与运行条）：
    ![任务页改进视图](ui/design-01-tasks-page-redesign.png)
@@ -398,6 +398,8 @@ Auto Evolve       运行中  [暂停新任务]       今日完成 12   执行中
    ![决策详情与显式策略](ui/design-03-decision-detail-and-policy.png)
 4. **Auto Evolve 概览与配额池护栏视图（`#331` 提案）**（默认落地「概览」而非空白决策框；收敛顶层与内部重复的「决策 / 审查」标签；主区展示近期运行/交付记录、选用模型与晨报摘要；右侧以项目名替代裸 repo UUID，并按 `poolId` 逐池展示准入与暂停状态）：
    ![Auto Evolve 概览与配额池护栏](ui/design-04-auto-evolve-overview.png)
+5. **Auto Evolve 目标与排序对照视图（`#278` AE-14 提案）**（左侧项目行 hover 右侧增加 `Target` 图标直达 Center「目标」视图并自动定位该项目；主区提供项目目标/暂缓项版本管理，以及同一只读计划快照下的规则基线 vs 目标排名并列对照，未准入项保持硬排除；右侧栏展示按目标版本汇总的真实任务结果、AE-14 只读护栏及在其他子视图常驻的目标摘要）：
+   ![Auto Evolve 目标与排序对照](ui/design-05-goals-and-ranking.png)
 
 普通结果进入审查队列，涉及用户判断的事项进入决策列表。按影响、阻塞范围和期限排序，
 相同根因合并展示，能批量查看的低风险结果集中处理。目标是普通决策在 30 秒内可以理解和作答。

@@ -1,0 +1,750 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<link rel="stylesheet" href="./base.css" />
+<style>
+  .ae-header {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 22px 9px;
+    background: rgba(255, 255, 255, 0.015);
+  }
+  .ae-title {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 15.5px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .ae-reason {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .ae-stats {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .ae-stats span b { color: var(--fg); font-weight: 650; margin-left: 4px; }
+  .ae-stats .ok b { color: var(--accent); }
+  .ae-stats .info b { color: var(--info); }
+
+  .subtabs {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 22px;
+    border-bottom: 1px solid var(--line);
+  }
+  .subtab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px 9px;
+    font-size: 12.5px;
+    color: var(--muted);
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+  }
+  .subtab.active {
+    color: var(--fg);
+    font-weight: 600;
+    border-bottom-color: var(--accent);
+  }
+
+  /* Sidebar repo hover action with Target icon */
+  .repo-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 6px;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .repo-row.hovered {
+    background: rgba(255, 255, 255, 0.075);
+    color: var(--fg);
+  }
+  .repo-actions {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding-left: 4px;
+  }
+  .icon-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .icon-btn.target-active {
+    background: var(--accent-bg);
+    color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent-ring);
+  }
+  .sidebar-tip {
+    margin: 4px 6px 2px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: #1b1b20;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), inset 0 0 0 1px var(--accent-ring);
+    font-size: 11px;
+    line-height: 1.38;
+    color: var(--fg-soft);
+  }
+  .sidebar-tip b { color: var(--accent); font-weight: 600; }
+  .sidebar-tip .tip-sub { display: block; color: var(--muted); font-size: 10.5px; margin-top: 2px; }
+
+  .body-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 316px;
+    gap: 14px;
+    padding: 12px 22px 14px;
+    overflow: hidden;
+  }
+
+  .left-col {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  /* Project + version bar */
+  .goal-toolbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: var(--radius);
+    background: linear-gradient(90deg, rgba(52, 211, 153, 0.07), rgba(255, 255, 255, 0.02));
+    box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.22);
+    font-size: 12px;
+  }
+  .repo-select {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.07);
+    box-shadow: inset 0 0 0 1px var(--ring-strong);
+    color: var(--fg);
+    font-weight: 600;
+    font-size: 12px;
+  }
+  .goal-toolbar .meta-note {
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+  .goal-toolbar .actions {
+    margin-left: auto;
+    display: flex;
+    gap: 6px;
+  }
+
+  .panel {
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 13px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .panel-head .sub {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+
+  /* Goals grid */
+  .goals-list {
+    display: flex;
+    flex-direction: column;
+  }
+  .goal-row {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 170px 76px;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 13px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
+  }
+  .goal-row:last-child { border-bottom: none; }
+  .goal-row.deferred {
+    background: rgba(245, 158, 11, 0.035);
+  }
+  .goal-name {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .goal-name b {
+    font-weight: 600;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .goal-name span {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .goal-metric {
+    font-size: 11px;
+    color: var(--fg-soft);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .goal-hits {
+    text-align: right;
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Ranking comparison table */
+  .rank-head {
+    display: grid;
+    grid-template-columns: 82px minmax(0, 1fr) 128px 180px;
+    gap: 10px;
+    padding: 6px 13px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.018);
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--muted-2);
+    letter-spacing: 0.02em;
+  }
+  .rank-row {
+    display: grid;
+    grid-template-columns: 82px minmax(0, 1fr) 128px 180px;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 13px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
+  }
+  .rank-row:last-child { border-bottom: none; }
+  .rank-row.promoted { background: rgba(52, 211, 153, 0.038); }
+  .rank-row.blocked {
+    background: rgba(255, 255, 255, 0.012);
+    opacity: 0.78;
+  }
+
+  .rank-shift {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .r-new {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--fg);
+  }
+  .r-new.up { color: var(--accent); }
+  .r-old {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .cand-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .cand-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-weight: 550;
+    color: var(--fg);
+  }
+  .cand-title .num { color: var(--muted); flex: none; font-weight: 500; }
+  .cand-title .txt {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cand-sub {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .goal-tag {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .reason-cell {
+    font-size: 11px;
+    color: var(--fg-soft);
+    line-height: 1.35;
+  }
+
+  /* Right rail */
+  .rail {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    min-height: 0;
+  }
+  .rcard {
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    padding: 11px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .rcard-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .ver-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+  }
+  .ver-box {
+    padding: 7px 9px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.025);
+    box-shadow: inset 0 0 0 1px var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .ver-box.current {
+    box-shadow: inset 0 0 0 1px var(--accent-ring);
+    background: rgba(52, 211, 153, 0.045);
+  }
+  .ver-box .v-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .ver-box .v-kv {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .ver-box .v-kv b { color: var(--fg-soft); font-weight: 550; }
+  .ver-box .v-kv b.unk { color: var(--attention); font-weight: 500; }
+
+  .kv {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+  }
+  .kv .k { color: var(--muted); }
+  .kv .v { color: var(--fg-soft); font-weight: 550; font-variant-numeric: tabular-nums; }
+
+  .guard-list {
+    margin: 0;
+    padding-left: 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--muted);
+    line-height: 1.4;
+  }
+  .guard-list b { color: var(--fg-soft); font-weight: 550; }
+
+  .mini-goal {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.022);
+    box-shadow: inset 0 0 0 1px var(--line);
+    font-size: 11px;
+    color: var(--fg-soft);
+  }
+
+  .pill.sm { height: 19px; padding: 0 6px; font-size: 10.5px; }
+  .btn.xs { height: 22px; padding: 0 8px; font-size: 11px; border-radius: 5px; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- Left Sidebar: Project row hover reveals right-side Target icon -->
+  <aside class="sidebar">
+    <div class="win-dots">
+      <span></span><span></span><span></span>
+      <div class="brand">ORCA</div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-item">
+        <span class="ico">☰</span>
+        <span>任务 (Tasks)</span>
+        <span class="badge muted">12</span>
+      </div>
+      <div class="nav-item nav-sub active">
+        <span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>
+        <span>Auto Evolve</span>
+        <span class="badge blue">1</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">◫</span>
+        <span>工作区 (Workspaces)</span>
+        <span class="badge muted">8</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">⚡</span>
+        <span>自动化 (Automations)</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">◎</span>
+        <span>配额路由 (Quota)</span>
+        <span class="badge green" style="white-space:nowrap">2 池</span>
+      </div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-label">项目仓库</div>
+      <div class="repo-row hovered">
+        <span class="ico" style="color:var(--accent)">●</span>
+        <span style="font-weight:600">swarm-orca</span>
+        <span class="repo-actions">
+          <span class="icon-btn target-active" title="项目目标 (Goals)">◎</span>
+          <span class="icon-btn">+</span>
+          <span class="icon-btn">⋯</span>
+        </span>
+      </div>
+      <div class="sidebar-tip">
+        <b>目标 v3</b> · 2 条 P0 · 1 条暂缓
+        <span class="tip-sub">点击直达 Center → 目标（自动选中该项目）</span>
+      </div>
+      <div class="repo-row">
+        <span class="ico">○</span>
+        <span>orca-web</span>
+        <span class="badge muted" style="font-size:10px">未配目标</span>
+      </div>
+    </div>
+
+    <div class="sidebar-footer">
+      <div class="quota-mini">
+        <span>devin_free_models</span>
+        <span class="tnum" style="color:var(--accent)">已准入</span>
+      </div>
+      <div class="bar"><i style="width:75%"></i></div>
+      <div class="quota-mini" style="font-size:10.5px;color:var(--muted-2)">
+        <span>本地预算已用 25%</span>
+        <span>0/2 活跃</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Content -->
+  <main class="main">
+    <header class="topbar">
+      <div class="page-title">任务</div>
+      <nav class="tabs">
+        <div class="tab">全部任务</div>
+        <div class="tab active"><span class="dot green"></span>Auto Evolve</div>
+      </nav>
+      <div class="topbar-right">
+        <div class="btn sm">导出只读快照</div>
+        <div class="btn sm">+ 新增目标</div>
+        <div class="btn sm primary">保存为 v4</div>
+      </div>
+    </header>
+
+    <section class="ae-header">
+      <div class="ae-title">
+        <span>Auto Evolve</span>
+        <span class="pill green"><span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>Goals 对照开启 · 只读</span>
+      </div>
+      <span class="ae-reason">真实调度仍沿用规则基线（优先级 + FIFO），仅在已准入候选中重排对照</span>
+      <div class="ae-stats">
+        <span class="ok">已准入<b>3</b></span>
+        <span class="info">队首变化<b>1</b></span>
+        <span>暂缓命中<b>1</b></span>
+      </div>
+    </section>
+
+    <nav class="subtabs">
+      <div class="subtab">概览</div>
+      <div class="subtab">决策 <span class="badge muted">0</span></div>
+      <div class="subtab">审查 <span class="badge blue">1</span></div>
+      <div class="subtab">通知 <span class="badge muted">3</span></div>
+      <div class="subtab active">目标 <span class="badge green">v3</span></div>
+      <div class="subtab">策略</div>
+    </nav>
+
+    <div class="body-grid">
+      <div class="left-col">
+        <!-- Project selector + mode banner -->
+        <div class="goal-toolbar">
+          <span class="repo-select mono">swarm-orca ▾</span>
+          <span class="pill green sm">goals.v3</span>
+          <span class="meta-note">快照 <span class="mono">plan-2026-12-18T08:30Z</span> · 预算与准入池与规则基线完全一致</span>
+          <div class="actions">
+            <div class="btn xs">对比 v2</div>
+            <div class="btn xs">编辑暂缓项</div>
+          </div>
+        </div>
+
+        <!-- Panel 1: Project Goals & Deferred Rules -->
+        <section class="panel">
+          <div class="panel-head">
+            <span>当前项目目标与暂缓项</span>
+            <span class="sub">按项目配置 · 版本化留档 · 不替代授权边界</span>
+          </div>
+          <div class="goals-list">
+            <div class="goal-row">
+              <span class="pill green sm">P0</span>
+              <div class="goal-name">
+                <b>提高启动可靠性与身份核验准确率</b>
+                <span>匹配标签：startup, quota-routing, reliability · 避免启动未确认与误判</span>
+              </div>
+              <span class="goal-metric">指标：启动失败率、误判率</span>
+              <span class="goal-hits">命中 2 候选</span>
+            </div>
+            <div class="goal-row">
+              <span class="pill green sm">P0</span>
+              <div class="goal-name">
+                <b>降低人工介入与重复轮询成本</b>
+                <span>匹配标签：orchestration, harness, efficiency · 减少监督唤醒与人工接管</span>
+              </div>
+              <span class="goal-metric">指标：单任务人工介入耗时</span>
+              <span class="goal-hits">命中 1 候选</span>
+            </div>
+            <div class="goal-row">
+              <span class="pill blue sm">P1</span>
+              <div class="goal-name">
+                <b>补齐 M4 主动发现与受控提单闭环</b>
+                <span>匹配标签：auto-evolve, m4 · 仅限低风险离线/演练验证项</span>
+              </div>
+              <span class="goal-metric">指标：首次验收率 ≥ 60%</span>
+              <span class="goal-hits">命中 1 候选</span>
+            </div>
+            <div class="goal-row deferred">
+              <span class="pill amber sm">暂缓</span>
+              <div class="goal-name">
+                <b>暂缓：大型架构重构 / 新增外部服务集成</b>
+                <span>原因：本月聚焦稳定性与交付效率，命中候选在目标排名中降权并标注暂缓理由</span>
+              </div>
+              <span class="goal-metric">动作：目标排名降权</span>
+              <span class="goal-hits">命中 1 候选</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Panel 2: Rule Baseline vs Goal-Driven Ranking Comparison -->
+        <section class="panel" style="flex:1;min-height:0">
+          <div class="panel-head">
+            <span>只读计划快照 · 规则基线 vs 目标排名对照</span>
+            <span class="sub">开启/关闭对照时真实派发队列一致 · 仅重排已准入项</span>
+          </div>
+          <div class="rank-head">
+            <span>目标 / 规则</span>
+            <span>候选 Issue（同快照 · 同预算）</span>
+            <span>关联目标</span>
+            <span>队首变化与命中理由</span>
+          </div>
+          <div class="rank-row promoted">
+            <div class="rank-shift">
+              <span class="r-new up">#1</span>
+              <span class="r-old">← #3</span>
+            </div>
+            <div class="cand-main">
+              <div class="cand-title">
+                <span class="num mono">#338</span>
+                <span class="txt">监督等待事件化、增量状态反馈与轮询开销治理</span>
+              </div>
+              <div class="cand-sub">已准入 · 预算充足 · devin_free_models · 规则基线 #3（同级 FIFO）</div>
+            </div>
+            <div class="goal-tag">
+              <span class="pill green sm" style="width:fit-content">P0 · 降低人工介入</span>
+              <span style="font-size:10.5px;color:var(--muted)">目标版本 v3</span>
+            </div>
+            <div class="reason-cell">队首变化：命中 P0 降本目标，压过无目标关联的早期常规单</div>
+          </div>
+
+          <div class="rank-row">
+            <div class="rank-shift">
+              <span class="r-new">#2</span>
+              <span class="r-old">← #1</span>
+            </div>
+            <div class="cand-main">
+              <div class="cand-title">
+                <span class="num mono">#339</span>
+                <span class="txt">故障与效率分析的在线发现与受控自动提单接线</span>
+              </div>
+              <div class="cand-sub">已准入 · 预算充足 · devin_free_models · 规则基线 #1（真实队首）</div>
+            </div>
+            <div class="goal-tag">
+              <span class="pill blue sm" style="width:fit-content">P1 · M4 闭环</span>
+              <span style="font-size:10.5px;color:var(--muted)">目标版本 v3</span>
+            </div>
+            <div class="reason-cell">真实调度保持 #1；目标视图因 P1 &lt; P0 顺延一位</div>
+          </div>
+
+          <div class="rank-row">
+            <div class="rank-shift">
+              <span class="r-new">#3</span>
+              <span class="r-old">← #2</span>
+            </div>
+            <div class="cand-main">
+              <div class="cand-title">
+                <span class="num mono">#294</span>
+                <span class="txt">重构设置面板状态存储为独立模块</span>
+              </div>
+              <div class="cand-sub">已准入 · 预算充足 · 规则基线 #2</div>
+            </div>
+            <div class="goal-tag">
+              <span class="pill amber sm" style="width:fit-content">暂缓 · 架构重构</span>
+              <span style="font-size:10.5px;color:var(--muted)">命中暂缓规则</span>
+            </div>
+            <div class="reason-cell">命中本月暂缓项，记录暂缓原因并在目标排名垫底</div>
+          </div>
+
+          <div class="rank-row blocked">
+            <div class="rank-shift">
+              <span class="pill red sm">未准入</span>
+            </div>
+            <div class="cand-main">
+              <div class="cand-title">
+                <span class="num mono">#312</span>
+                <span class="txt">迁移远程 SSH 守护进程认证配置</span>
+              </div>
+              <div class="cand-sub">高相关（P0 启动可靠性），但缺少该范围授权 · 保持排除</div>
+            </div>
+            <div class="goal-tag">
+              <span class="pill neutral sm" style="width:fit-content">不参与重排</span>
+              <span style="font-size:10.5px;color:var(--muted)">未授权 / 硬排除</span>
+            </div>
+            <div class="reason-cell">护栏拦截：高目标匹配不得绕过准入与授权边界</div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Rail -->
+      <aside class="rail">
+        <div class="rcard">
+          <div class="rcard-head">
+            <span>按目标版本统计真实结果</span>
+            <span class="pill neutral sm">仅已执行任务</span>
+          </div>
+          <div class="ver-grid">
+            <div class="ver-box current">
+              <div class="v-top"><span>goals.v3</span><span style="color:var(--accent)">当前</span></div>
+              <div class="v-kv"><span>样本量</span><b>6 项</b></div>
+              <div class="v-kv"><span>完成率</span><b>83.3%</b></div>
+              <div class="v-kv"><span>平均耗时</span><b>9.8m</b></div>
+              <div class="v-kv"><span>人工介入率</span><b>16.7%</b></div>
+              <div class="v-kv"><span>缺失字段</span><b class="unk">1 unknown</b></div>
+            </div>
+            <div class="ver-box">
+              <div class="v-top"><span>goals.v2</span><span style="color:var(--muted)">历史</span></div>
+              <div class="v-kv"><span>样本量</span><b>4 项</b></div>
+              <div class="v-kv"><span>完成率</span><b>75.0%</b></div>
+              <div class="v-kv"><span>平均耗时</span><b>12.4m</b></div>
+              <div class="v-kv"><span>人工介入率</span><b>25.0%</b></div>
+              <div class="v-kv"><span>缺失字段</span><b class="unk">0 unknown</b></div>
+            </div>
+          </div>
+          <div style="font-size:10.5px;color:var(--muted);line-height:1.4">
+            口径：仅统计账本中真实执行的任务；未执行建议不计入，缺失字段保留 <span class="mono">unknown</span> 不按 0 统计，不把排名差异解释为收益。
+          </div>
+        </div>
+
+        <div class="rcard">
+          <div class="rcard-head">
+            <span>目标排序护栏（AE-14）</span>
+            <span class="pill green sm">只读对照</span>
+          </div>
+          <ul class="guard-list">
+            <li><b>不替换真实队首</b>：开启/关闭对照时，真实派发顺序保持规则基线。</li>
+            <li><b>不扩大准入</b>：等待、排除、超预算、未授权项一律不因目标匹配获准。</li>
+            <li><b>安全回退</b>：无目标配置或对照异常时自动沿用规则基线并留档原因。</li>
+          </ul>
+        </div>
+
+        <div class="rcard">
+          <div class="rcard-head">
+            <span>其他视图右侧栏摘要态</span>
+            <span class="sub" style="font-size:10.5px;color:var(--muted);font-weight:400">常驻预览</span>
+          </div>
+          <div class="mini-goal">
+            <span><b style="color:var(--accent)">P0</b> 提高启动可靠性</span>
+            <span class="mono" style="color:var(--muted)">v3</span>
+          </div>
+          <div class="mini-goal">
+            <span><b style="color:var(--accent)">P0</b> 降低人工介入成本</span>
+            <span class="mono" style="color:var(--muted)">v3</span>
+          </div>
+          <div class="mini-goal" style="color:var(--attention)">
+            <span>暂缓：大型重构 / 外部服务</span>
+            <span style="color:var(--info)">编辑 →</span>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </main>
+</div>
+</body>
+</html>
