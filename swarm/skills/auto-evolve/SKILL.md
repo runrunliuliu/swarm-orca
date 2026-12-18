@@ -41,6 +41,10 @@ description: >-
 | 记录位置 | 复用已批准的工作/归档根目录，在其中派生不同的任务专属绝对路径；同一 profile 共用已配置的 state-dir；不得把它们或凭据提交到公共仓库 |
 
 不新增配置系统。公共示例、历史运行参数不是当前授权；已有 worktree 根目录也不等于归档目录。
+若当前 Orca 宿主数据目录（`<userDataDir>`，即 `ORCA_USER_DATA_PATH` 或 `orca-runtime.json` 所在目录）
+存在本机私有配置文件 `auto-evolve-host.json`，可优先从中读取已批准的 `repo`、`projectId`、
+`stateDir`、`workDir`、`archiveDir`、`launchFile`、`authorizationFile` 与 `policyEntry`
+（`runtimeId` 仍须每次从 `orca-runtime.json` 实时读取），无需重复向用户询问。
 私有政策入口与归档根缺失时不得从父目录或其他 checkout 猜测；必要输入确实缺失才停止询问。
 
 预算/截止期主要由操作者与接收 Agent 遵守；本 skill **没有**平台级计费拦截或定时杀进程能力。
