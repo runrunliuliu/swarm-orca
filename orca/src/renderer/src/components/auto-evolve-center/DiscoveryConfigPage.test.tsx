@@ -88,10 +88,10 @@ function makeSnapshot(): AutoEvolveLiveSnapshot {
         {
           agent: 'devin',
           configured: [],
-          effective: ['~/Library/Application Support/Devin/sessions'],
+          effective: ['~/.local/share/devin/cli/transcripts'],
           defaultUsed: true,
-          roots: [{ path: '~/Library/Application Support/Devin/sessions', exists: false, default: true }],
-          missing: ['~/Library/Application Support/Devin/sessions'],
+          roots: [{ path: '~/.local/share/devin/cli/transcripts', exists: false, default: true }],
+          missing: ['~/.local/share/devin/cli/transcripts'],
           sessionCount: 0,
           status: 'missing'
         }

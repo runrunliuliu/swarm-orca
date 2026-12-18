@@ -97,7 +97,7 @@ CONFIG = {
             'codex-ark': [],
             'trae': [],
             'agy': [],
-            'devin': ['~/Library/Application Support/Devin/sessions'],
+            'devin': ['~/.local/share/devin/cli/transcripts'],
         },
         'discoverSessions': True,
         'sessionScope': 'repository',
@@ -128,10 +128,10 @@ SOURCES = [
     source('agy', ['~/.gemini/antigravity-cli/brain'], 4),
     source(
         'devin',
-        ['~/Library/Application Support/Devin/sessions'],
+        ['~/.local/share/devin/cli/transcripts'],
         0,
         'missing',
-        ['~/Library/Application Support/Devin/sessions'],
+        ['~/.local/share/devin/cli/transcripts'],
     ),
 ]
 
