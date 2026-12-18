@@ -284,3 +284,178 @@ export type AutoEvolveCenterResult =
   | { status: 'ok'; snapshot: AutoEvolveCenterSnapshot }
   | { status: 'ok'; goalsIndex: AutoEvolveGoalsIndexEntry[] }
   | { status: 'unconfigured' }
+
+// ---------------------------------------------------------------------------
+// Live discovery & issue-filing configuration (#341)
+// ---------------------------------------------------------------------------
+
+export type AutoEvolveLivePublishKind = 'failure' | 'efficiency'
+export type AutoEvolveLiveCostKind = 'development' | 'analysis' | 'review' | 'maintenance'
+
+export type AutoEvolveLiveNewCost =
+  | { value: number; unit: string; basis: 'estimate' }
+  | 'unknown'
+
+export type AutoEvolveLiveQualityChecks = {
+  acceptanceCriteria: boolean
+  relatedRegression: boolean
+  noQualityDecline: boolean
+}
+
+export type AutoEvolveLiveConfig = {
+  schemaVersion: 1
+  paused: boolean
+  authorization: {
+    repo: string
+    enabled: boolean
+    paused: boolean
+    authorizedAt: number | null
+    expiresAt: number | null
+    dailyCap: number
+    kinds: Record<AutoEvolveLivePublishKind, boolean>
+  }
+  github: { repo: string }
+  reviewer: {
+    agent: string
+    model: string | null
+    reasoningEffort: string
+    timeoutSeconds: number
+    rounds: 2
+    maxRevisions: number
+    /** Trusted adapter argv generated server-side; never renderer provided. */
+    command: string[]
+  }
+  efficiency: {
+    policy: {
+      version: string
+      period: string
+      primaryMetric: 'time' | 'tokens' | 'amount'
+      unit: string
+      floor: number
+      conversion?: unknown
+    }
+    newCosts: Record<AutoEvolveLiveCostKind, AutoEvolveLiveNewCost>
+    qualityRisk: {
+      verificationPlan: string[]
+      checks: AutoEvolveLiveQualityChecks
+    }
+  }
+  triage: { labels: string[]; requireTriaged: boolean }
+  sources: {
+    sessionRoots: Record<string, string[]>
+    discoverSessions: boolean
+    sessionScope: 'repository' | 'ledger'
+    allowedRepos: string[]
+  }
+}
+
+export type AutoEvolveLiveAuthorizationState = {
+  state: 'disabled' | 'paused' | 'expired' | 'active'
+  effective: boolean
+  remainingDays: number
+  expiresAt: number | null
+  authorizedAt: number | null
+}
+
+export type AutoEvolveLiveUsage = {
+  day: string
+  used: number
+  failure: number
+  efficiency: number
+  cap: number
+  remaining: number
+}
+
+export type AutoEvolveLiveSourceStatus = {
+  agent: string
+  configured: string[]
+  effective: string[]
+  defaultUsed: boolean
+  roots: { path: string; exists: boolean; default: boolean }[]
+  missing: string[]
+  sessionCount: number
+  status: 'ok' | 'partial' | 'missing' | 'unconfigured'
+}
+
+export type AutoEvolveLiveAgentRun = {
+  agent: string
+  sessions?: number
+  observedOnly?: number
+  ledgerLinked?: number
+  hits?: number
+  refusals?: { reason: string; count: number }[]
+  status: 'hits' | 'no_hits' | 'no_input' | 'insufficient_evidence' | 'failed'
+  note?: string
+}
+
+export type AutoEvolveLiveRunRecord = {
+  runId: string
+  at: number
+  mode: 'dry-run' | 'execute'
+  outcome: 'ok' | 'refused' | 'failed'
+  targetRepo: string
+  canCreateIssues: boolean
+  failureReason?: string | null
+  refusalReasons: string[]
+  agents: AutoEvolveLiveAgentRun[]
+  pendingManual: number
+  receiptUnknown: number
+  recovered: number
+  issues: { number: number; url: string }[]
+}
+
+export type AutoEvolveLiveSnapshot = {
+  configured: boolean
+  config: AutoEvolveLiveConfig
+  meta: {
+    authorization: AutoEvolveLiveAuthorizationState
+    usage: AutoEvolveLiveUsage
+    repo: string
+    sources: AutoEvolveLiveSourceStatus[]
+    grossThreshold: number | null
+    costsKnown: boolean
+    formula: string
+    hostConfigName: string
+  }
+  recent: {
+    runs: AutoEvolveLiveRunRecord[]
+    latest: AutoEvolveLiveRunRecord | null
+  }
+}
+
+export type AutoEvolveLiveCheck = {
+  id: string
+  status: 'ok' | 'warn' | 'blocked'
+  title: string
+  detail: string
+}
+
+export type AutoEvolveLiveValidation = {
+  ok: boolean
+  checks: AutoEvolveLiveCheck[]
+  blockers: AutoEvolveLiveCheck[]
+  warnings: AutoEvolveLiveCheck[]
+  checkedAt: number
+}
+
+export type AutoEvolveLiveRequest =
+  | { action: 'snapshot' }
+  | { action: 'export' }
+  | { action: 'save'; live: Partial<AutoEvolveLiveConfig> & Record<string, unknown> }
+  | { action: 'reset' }
+  | { action: 'renew'; days?: number }
+  | { action: 'pause' }
+  | { action: 'resume' }
+  | { action: 'validate' }
+  | { action: 'run'; mode: 'dry-run' | 'execute'; confirmed?: true }
+
+export type AutoEvolveLiveResult =
+  | {
+      status: 'ok'
+      snapshot: AutoEvolveLiveSnapshot
+      validation?: AutoEvolveLiveValidation
+      run?: AutoEvolveLiveRunRecord
+      readOnly?: boolean
+    }
+  | { status: 'unconfigured' }
+

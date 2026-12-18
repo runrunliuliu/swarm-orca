@@ -19,6 +19,7 @@ sys.dont_write_bytecode = True
 
 import auto_evolve_goals as goals
 import auto_evolve_lifecycle as lifecycle
+import auto_evolve_live_config as live_config
 import auto_evolve_ops as ops
 import auto_evolve_scheduler as scheduler
 
@@ -74,6 +75,9 @@ def _run(args):
             Path(args.out).write_text(report)
             return {'ok': True, 'report': str(args.out), 'bytes': len(report)}
         return report
+    if command == 'live-config':
+        return live_config.execute(args.host_config, json.loads(args.request),
+                                   state_dirs=args.state_dir, at=args.at)
     if command == 'goals':
         root = ops.state_root(args.state_dir)
         history = goals.versions(root)
@@ -188,6 +192,13 @@ def _parser():
                         help='plan snapshot JSON for PR links; none means no links')
     report.add_argument('--out', help='write the report to this file')
 
+    live = commands.add_parser('live-config',
+                               help='read/write the live node of auto-evolve-host.json')
+    live.add_argument('--host-config', required=True)
+    live.add_argument('--state-dir', action='append', default=[])
+    live.add_argument('--request', required=True)
+    live.add_argument('--at', type=int)
+
     goals_show = base('goals', 'show the current goals version and history')
 
     goals_save = base('goals-save', 'append a new goals version from a JSON file')
@@ -214,12 +225,12 @@ def main(argv=None):
             print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except (ops.OpsError, lifecycle.LifecycleError, scheduler.SchedulerError,
-            goals.GoalsError, OSError, ValueError, TypeError, KeyError,
-            sqlite3.Error) as error:
+            live_config.LiveConfigError, goals.GoalsError, OSError, ValueError,
+            TypeError, KeyError, sqlite3.Error) as error:
         code = getattr(error, 'code', None) or type(error).__name__
         message = str(error) if isinstance(
             error, (ops.OpsError, lifecycle.LifecycleError, scheduler.SchedulerError,
-                    goals.GoalsError, OSError)) else type(error).__name__
+                    live_config.LiveConfigError, goals.GoalsError, OSError)) else type(error).__name__
         output = {'ok': False, 'error': {'code': code, 'message': message}}
         if getattr(error, 'detail', None) is not None:
             output['error']['detail'] = error.detail
