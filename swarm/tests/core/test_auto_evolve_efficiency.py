@@ -2,6 +2,7 @@
 tool counts, retry dedup, unknowns and deterministic replay."""
 
 import copy
+import json
 import unittest
 
 import auto_evolve_efficiency as efficiency
@@ -157,6 +158,129 @@ class RetryAndUsageTests(unittest.TestCase):
         self.assertEqual(totals['recorded'], 0)
         self.assertEqual(report['dimensions']['tokens_cost']['status'],
                          'unknown')
+
+
+class TimeAttributionTests(unittest.TestCase):
+    """P0-1: turn coverage, tool-call coverage and tool wall clock stay
+    separate measurements; the #161 bug was a turn union masquerading as
+    tool execution time."""
+
+    def test_turn_interval_not_merged_into_tool_union(self):
+        document = trace_for([
+            step(1, 'attempt-opened', 0),
+            step(2, 'note', 0,
+                 detail={'phase': 'turn', 'durationMs': 1_500_000,
+                         'exec': {'start': 0, 'end': 1_500_000,
+                                  'clockSource': 'epoch_ms'}}),
+            tool(3, 1_000_000, 'exec',
+                 exec={'start': 1_000_000, 'end': 1_010_000,
+                       'clockSource': 'epoch_ms'}),
+            step(4, 'transition', 1_500_000, to='Accepted'),
+        ])
+        attempt = efficiency.analyze(document)['attempts'][0] \
+            ['dimensions']['time']
+        self.assertEqual(attempt['toolCallUnionMs']['epoch_ms'], 10_000)
+        self.assertEqual(attempt['turnUnionMs'], 1_500_000)
+        self.assertEqual(attempt['sessionSpanMs'], 1_500_000)
+        self.assertEqual(attempt['nonToolSpanMs'], 1_490_000)
+        self.assertEqual(attempt['perSource']['epoch_ms']
+                         ['toolCallUnionMs'], 10_000)
+        self.assertNotIn('model', json.dumps(attempt).lower())
+
+    def test_tool_wall_clock_is_separate_from_call_latency(self):
+        # Call issued→returned spans 1,506s; the tool's own wall clock says 46s.
+        document = trace_for([
+            step(1, 'attempt-opened', 0),
+            tool(2, 1_000, 'exec',
+                 exec={'start': 1_000, 'end': 1_507_314,
+                       'clockSource': 'epoch_ms'},
+                 detail={'toolWallMs': 46_000, 'durationMs': 1_506_314}),
+            step(3, 'transition', 1_507_314, to='Accepted'),
+        ])
+        attempt = efficiency.analyze(document)['attempts'][0] \
+            ['dimensions']['time']
+        self.assertEqual(attempt['toolCallUnionMs']['epoch_ms'], 1_506_314)
+        self.assertEqual(attempt['toolExecutionCumulativeMs'], 46_000)
+        self.assertEqual(attempt['toolExecutionUnionMs']['epoch_ms'], 46_000)
+        self.assertEqual(attempt['toolCallCumulativeMs'], 1_506_314)
+
+    def test_same_source_different_clock_id_never_merges(self):
+        document = trace_for([
+            step(1, 'attempt-opened', 0),
+            tool(2, 0, 'exec',
+                 exec={'start': 0, 'end': 10_000, 'clockSource': 'epoch_ms',
+                       'clockId': 'host-a'}),
+            tool(3, 0, 'exec',
+                 exec={'start': 0, 'end': 10_000, 'clockSource': 'epoch_ms',
+                       'clockId': 'host-b'}),
+            step(4, 'transition', 10_000, to='Accepted'),
+        ])
+        attempt = efficiency.analyze(document)['attempts'][0] \
+            ['dimensions']['time']
+        self.assertEqual(attempt['toolCallUnionMs'],
+                         {'epoch_ms#host-a': 10_000,
+                          'epoch_ms#host-b': 10_000})
+        self.assertIsNone(attempt['elapsedMs'])
+        self.assertIn('epoch_ms#host-a', attempt['clockSources'])
+        self.assertIn('epoch_ms#host-b', attempt['clockSources'])
+
+
+class FailureStatsTests(unittest.TestCase):
+    def test_failure_counts_and_consecutive_run(self):
+        document = trace_for([
+            step(1, 'attempt-opened', 0),
+            tool(2, 0, 'exec', durationMs=100,
+                 detail={'outcome': 'failed', 'exitCode': 1,
+                         'recordedOutputBytes': 50}),
+            tool(3, 100, 'exec', durationMs=200,
+                 detail={'outcome': 'failed', 'exitCode': 2,
+                         'recordedOutputBytes': 70}),
+            tool(4, 300, 'exec', durationMs=50,
+                 detail={'outcome': 'ok', 'exitCode': 0}),
+            tool(5, 350, 'exec', durationMs=10,
+                 detail={'outcome': 'unknown'}),
+            step(6, 'transition', 400, to='Accepted'),
+        ])
+        tools = efficiency.analyze(document)['attempts'][0] \
+            ['dimensions']['tools']
+        self.assertEqual(tools['failedCalls'], 2)
+        self.assertEqual(tools['unknownOutcomeCalls'], 1)
+        self.assertEqual(tools['consecutiveFailures'], 2)
+        self.assertEqual(tools['failedCallCumulativeMs'], 300)
+        self.assertEqual(tools['failedCallOutputBytes'], 120)
+
+    def test_unknown_failure_bytes_stay_none(self):
+        document = trace_for([
+            step(1, 'attempt-opened', 0),
+            tool(2, 0, 'exec', durationMs=100,
+                 detail={'outcome': 'failed', 'exitCode': 1}),
+            step(3, 'transition', 100, to='Accepted'),
+        ])
+        tools = efficiency.analyze(document)['attempts'][0] \
+            ['dimensions']['tools']
+        self.assertIsNone(tools['failedCallOutputBytes'])
+
+
+class ObservationCoverageTests(unittest.TestCase):
+    def test_field_coverage_and_agent_summary(self):
+        document = trace_for([
+            step(1, 'attempt-opened', 0),
+            tool(2, 0, 'exec',
+                 detail={'recordedOutputBytes': 100, 'outcome': 'ok',
+                         'exitCode': 0, 'durationMs': 5,
+                         'toolWallMs': 4}),
+            tool(3, 5, 'exec'),
+            step(4, 'transition', 10, to='Accepted'),
+        ])
+        report = efficiency.analyze(document)
+        coverage = report['observation']['fieldCoverage']
+        self.assertEqual(coverage['recordedOutputBytes'],
+                         {'known': 1, 'total': 2})
+        self.assertEqual(coverage['outcome'], {'known': 1, 'total': 2})
+        self.assertEqual(coverage['toolWallMs'], {'known': 1, 'total': 2})
+        agent = report['observation']['byAgent']['agent']
+        self.assertEqual(agent['attempts'], 1)
+        self.assertEqual(agent['fields']['recordedOutputBytes']['known'], 1)
 
 
 class DimensionSeparationTests(unittest.TestCase):

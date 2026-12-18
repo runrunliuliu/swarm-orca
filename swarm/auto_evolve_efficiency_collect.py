@@ -143,6 +143,16 @@ def _tool_step(call, writes_covered, seq):
                           else 'recorded_outcome'),
         'sharedOutput': bool(call.get('shared_output')),
         'writesCovered': writes_covered,
+        # Generic observation facts (P0-2): present on every adapter, absent
+        # stays None/unknown rather than zero.
+        'callId': call.get('call_id'),
+        'parentCallId': call.get('parent_call_id'),
+        'measurementScope': call.get('measurement_scope') or 'call',
+        'recordedOutputBytes': call.get('recorded_output_bytes'),
+        'outputTruncated': call.get('output_truncated'),
+        'outcome': call.get('outcome') or 'unknown',
+        'toolWallMs': call.get('tool_wall_ms'),
+        'requiresEscalation': bool(call.get('requires_escalation')),
     }
     read_target = call.get('read_target')
     if isinstance(read_target, dict):

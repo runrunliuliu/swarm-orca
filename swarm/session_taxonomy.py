@@ -172,6 +172,10 @@ def test_scope(command):
 #: Recorded facts only: whichever key the source used, the value is kept verbatim so the
 #: efficiency collector can key polling series on a real object instead of a brand name.
 OBJECT_ARGUMENT_KEYS = ("cell_id", "target", "object_id", "query_id")
+#: Truthy argument flags that record a *requested* escalation/permission need. This is a
+#: parameter the agent passed, not proof a human approved anything — the efficiency
+#: observer labels it `permission_request`, never `human_approval`.
+ESCALATION_ARGUMENTS = ("require_escalated", "escalate", "need_approval", "request_approval")
 
 
 def poll_object(arguments):
@@ -190,7 +194,18 @@ def annotate_call(call, arguments=None):
     call["read_target"] = (read_target(call.get("name"), arguments, call.get("command"))
                            if call.get("kind") == "read" else None)
     call["poll_object"] = poll_object(arguments)
+    call["requires_escalation"] = _truthy_flag(arguments, ESCALATION_ARGUMENTS)
     return call
+
+
+def _truthy_flag(block, keys):
+    args = block if isinstance(block, dict) else {}
+    for key in keys:
+        value = args.get(key)
+        if value is True or (isinstance(value, str) and value.strip().lower()
+                             in ("true", "1", "yes")):
+            return True
+    return False
 
 
 #: Argument names a read tool uses for the file it opened.

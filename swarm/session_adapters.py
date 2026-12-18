@@ -110,14 +110,22 @@ WRAPPER_HEAD = re.compile(
     re.IGNORECASE)
 
 
+WALL_SECONDS = re.compile(r"^Wall time\s+([0-9]+(?:\.[0-9]+)?)\s*seconds?\b",
+                          re.IGNORECASE)
+
+
 def _unwrap_exec_part(text):
-    """Peel rollout exec envelopes → ``(content, statuses, failed)``.
+    """Peel rollout exec envelopes → ``(content, statuses, failed, wall_seconds)``.
 
     Envelopes nest: a ``Script <state>`` head can carry a JSON chunk after
     ``Output:``, and a chunk's ``output`` can itself be wrapped again. Peel until
-    plain content remains (bounded), collecting every status seen and failing on
-    any inner non-zero ``exit_code``. Plain text is returned untouched."""
+    plain content remains (bounded), collecting every status and wall-clock
+    reading seen and failing on any inner non-zero ``exit_code``. Wall seconds
+    are the tool's own measured duration (chunk ``wall_time_seconds`` or the
+    ``Wall time N seconds`` head line), kept separately from call latency.
+    Plain text is returned untouched with no wall reading."""
     statuses = []
+    walls = []
     failed = False
     current = text
     for _ in range(4):
@@ -135,17 +143,31 @@ def _unwrap_exec_part(text):
                     failed = True
                 # A chunk without `exit_code` is a still-running snapshot.
                 statuses.append("running" if "exit_code" not in obj else "completed")
+                wall = obj.get("wall_time_seconds")
+                if isinstance(wall, (int, float)) and not isinstance(wall, bool):
+                    walls.append(float(wall))
                 nxt = obj["output"]
         if nxt is None:
             lines = current.split("\n")
             head = lines[0].strip() if lines else ""
-            if SCRIPT_HEADER.match(head):
-                statuses.append("running" if "running" in head.lower() else "completed")
+            wall_match = WALL_SECONDS.match(head)
+            if SCRIPT_HEADER.match(head) or wall_match:
+                if SCRIPT_HEADER.match(head):
+                    statuses.append("running" if "running" in head.lower()
+                                    else "completed")
+                # The Wall time line may follow the Script head, not lead it:
+                # scan the wrapper head lines up to the Output: marker.
                 idx = next((i for i, line in enumerate(lines)
                             if line.strip() == "Output:"), None)
+                head_end = idx if idx is not None else min(len(lines), 4)
+                for line in lines[:head_end]:
+                    wm = WALL_SECONDS.match(line.strip())
+                    if wm:
+                        walls.append(float(wm.group(1)))
+                        break
                 if idx is not None:
                     nxt = "\n".join(lines[idx + 1:])
-                else:
+                elif SCRIPT_HEADER.match(head):
                     # Header without the Output: marker: drop only wrapper head lines.
                     cut = 0
                     while cut < len(lines) and WRAPPER_HEAD.match(lines[cut]):
@@ -154,45 +176,83 @@ def _unwrap_exec_part(text):
         if nxt is None or nxt == current:
             break
         current = nxt
-    return current, statuses, failed
+    return current, statuses, failed, walls
 
 
-def _output_digest(texts, output, *, failed=False, envelope=False):
-    """SHA-256 of the paired result text, or None when content identity is not provable.
+def _output_facts(texts, output, *, failed=False, envelope=False):
+    """Content facts of one paired result → ``{digest, bytes, truncated, wall_ms}``.
 
-    Only set on a call whose result record was paired by id. It stays None — unknown,
-    never a guess — when the output is empty, the call failed (non-zero exit / tool
-    error), the source says it truncated the output, or nothing attributable remains.
-    ``envelope`` unwraps the rollout exec wrapper recursively (status/chunk/timing
-    metadata is not content, and status alone never substitutes for content);
-    plain transcript text is hashed verbatim, never trimmed."""
+    Only computed for a call whose result record was paired by id. Every field
+    stays ``None`` — unknown, never a guess — when the output is empty, the call
+    or an inner envelope reports failure, the source says it truncated the
+    output, or nothing attributable remains. ``bytes`` is the UTF-8 length of
+    the *unwrapped* output text (envelope JSON/chunk metadata excluded);
+    ``wall_ms`` is the tool's own measured wall clock when the source recorded
+    one, independent of call latency. ``envelope`` unwraps the rollout exec
+    wrapper recursively; plain transcript text is measured verbatim."""
+    facts = {'digest': None, 'bytes': None, 'truncated': None, 'wall_ms': None,
+             'statuses': []}
     if failed:
-        return None
+        return facts
     parts = ([part for part in texts if isinstance(part, str)]
              if isinstance(texts, list)
              else [output] if isinstance(output, str) else [])
     if not parts:
-        return None
-    if TRUNCATED_OUTPUT.search("\n".join(parts)):
-        return None
-    bodies, statuses = [], set()
+        return facts
+    truncated = bool(TRUNCATED_OUTPUT.search("\n".join(parts)))
+    facts['truncated'] = truncated
+    if truncated:
+        return facts
+    bodies, statuses, walls = [], set(), []
     for part in parts:
         if envelope:
-            content, part_statuses, part_failed = _unwrap_exec_part(part)
+            content, part_statuses, part_failed, part_walls = _unwrap_exec_part(part)
             if part_failed:
-                return None
+                return {'digest': None, 'bytes': None, 'truncated': truncated,
+                        'wall_ms': None, 'statuses': sorted(statuses)}
             bodies.append(content)
             statuses.update(part_statuses)
+            walls.extend(part_walls)
         else:
             bodies.append(part)
+    facts['statuses'] = sorted(statuses)
     body = "\n".join(bodies).strip("\n")
     if not body.strip():
-        return None
+        return facts
+    facts['bytes'] = len(body.encode("utf-8", "replace"))
+    if walls:
+        facts['wall_ms'] = int(max(walls) * 1000)
     material = body
     if statuses:
         material += "\n" + "\n".join(
             "[exec-status:%s]" % status for status in sorted(statuses))
-    return hashlib.sha256(material.encode("utf-8", "replace")).hexdigest()
+    facts['digest'] = hashlib.sha256(
+        material.encode("utf-8", "replace")).hexdigest()
+    return facts
+
+
+def _output_digest(texts, output, *, failed=False, envelope=False):
+    """Backward-compatible digest view of :func:`_output_facts`."""
+    return _output_facts(texts, output, failed=failed,
+                         envelope=envelope)['digest']
+
+
+def _call_outcome(call, statuses):
+    """ok / failed / running / unknown from the recorded verdict and envelope status."""
+    if call.get("ok") is False:
+        return "failed"
+    code = call.get("exit_code")
+    if isinstance(code, int) and code != 0:
+        return "failed"
+    if call.get("ok") is True or code == 0:
+        return "ok"
+    if "running" in (statuses or ()):
+        return "running"
+    # A completed exec envelope with no failure verdict is a finished call;
+    # "completed" is the tool's own status word, not an invented success.
+    if "completed" in (statuses or ()):
+        return "ok"
+    return "unknown"
 
 
 def _call_failed(call):
@@ -294,14 +354,30 @@ def parse_pi(path, issue=None):
                     if entry["call_id"] == (call.get("toolCallId") or message.get("toolCallId")):
                         entry["exit_code"] = code
                         entry["ok"] = None if code is None else code == 0
+                        # pi's toolResult carries an explicit isError verdict
+                        # (on the message or its toolResult block): honor it
+                        # when no exit code was printed.
+                        is_error = (call.get("isError") if "isError" in call
+                                    else message.get("isError"))
+                        if is_error:
+                            entry["ok"] = False
+                        elif entry["ok"] is None and is_error is not None:
+                            entry["ok"] = True
                         # When the result record was found, its timestamp is what makes a per-call
                         # duration measurable at all; without it the slicer must time the slice.
                         entry["result_line"] = index
                         entry["result_at"] = _iso(record.get("timestamp"))
                         entry["output_markers"] = output_markers(texts, index, entry["ok"])
-                        entry["output_digest"] = _output_digest(
+                        facts = _output_facts(
                             texts, output,
-                            failed=_call_failed(entry) or bool(call.get("isError")))
+                            failed=(_call_failed(entry)
+                                    or bool(call.get("isError"))
+                                    or bool(message.get("isError"))))
+                        entry["output_digest"] = facts["digest"]
+                        entry["recorded_output_bytes"] = facts["bytes"]
+                        entry["output_truncated"] = facts["truncated"]
+                        entry["tool_wall_ms"] = facts["wall_ms"]
+                        entry["outcome"] = _call_outcome(entry, facts["statuses"])
                         if _dispatch_check(entry.get("command")):
                             _keep_dispatch_text(session, index, output)
                         if rejection := _glob_rejection(
@@ -483,9 +559,24 @@ def parse_codex_rollout(path, agent, issue=None):
             inner_calls = _custom_call_kinds(payload.get("name"), payload.get("input"))
             inner_commands = _custom_call_commands(payload.get("input"))
             # A script that runs several tools produces ONE output record for all of them:
-            # it cannot be attributed to any single inner call, so none of them may claim the
-            # call_id (pairing, duration and output digest stay honestly unknown).
+            # it cannot be attributed to any single inner call. The script call itself keeps
+            # the call_id so the shared result is measured once on the outer call
+            # (measurement_scope='script'); each inner action stays unpaired with scope
+            # 'inner' — totals neither double-count nor drop the output.
             shared = len(inner_calls) > 1
+            script_id = payload.get("call_id") or payload.get("id")
+            if shared and script_id:
+                wrapper_kind = classify_tool(payload.get("name"), {})
+                tools[wrapper_kind] = tools.get(wrapper_kind, 0) + 1
+                calls.append(annotate_call({
+                    "line": index, "index": len(calls) + 1, "kind": wrapper_kind,
+                    "name": payload.get("name") or "script",
+                    "call_id": script_id,
+                    "command": None,
+                    "timestamp": _iso(record.get("timestamp")),
+                    "exit_code": None, "ok": None,
+                    "shared_output": False,
+                    "measurement_scope": "script"}, {}))
             for position, (inner_name, canonical) in enumerate(inner_calls):
                 tools[canonical] = tools.get(canonical, 0) + 1
                 calls.append(annotate_call({
@@ -493,10 +584,12 @@ def parse_codex_rollout(path, agent, issue=None):
                     "name": inner_name,
                     "call_id": ((payload.get("call_id") or payload.get("id"))
                                 if position == 0 and not shared else None),
+                    "parent_call_id": script_id if shared else None,
                     "command": inner_commands[position] if position < len(inner_commands) else None,
                     "timestamp": _iso(record.get("timestamp")),
                     "exit_code": None, "ok": None,
-                    "shared_output": shared}))
+                    "shared_output": shared,
+                    "measurement_scope": "inner" if shared else "call"}))
                 if canonical == "edit" and first_edit is None:
                     first_edit = len(calls)
         elif stream == ("response_item", "agent_message"):
@@ -541,8 +634,13 @@ def parse_codex_rollout(path, agent, issue=None):
                         call["result_line"] = index
                         call["result_at"] = _iso(record.get("timestamp"))
                         call["output_markers"] = output_markers(texts, index, call.get("ok"))
-                        call["output_digest"] = _output_digest(
+                        facts = _output_facts(
                             texts, output, envelope=True, failed=_call_failed(call))
+                        call["output_digest"] = facts["digest"]
+                        call["recorded_output_bytes"] = facts["bytes"]
+                        call["output_truncated"] = facts["truncated"]
+                        call["tool_wall_ms"] = facts["wall_ms"]
+                        call["outcome"] = _call_outcome(call, facts["statuses"])
                         if _dispatch_check(call.get("command")):
                             _keep_dispatch_text(session, index,
                                                 " ".join(texts) if isinstance(texts, list) else output)
@@ -611,6 +709,15 @@ def _finish(session, issue=None):
         call.setdefault("output_digest", None)
         call.setdefault("shared_output", False)
         call.setdefault("poll_object", None)
+        # Generic observation facts (P0-2): independent of command semantics.
+        # Unpaired calls stay None/unknown — never a zero or a guess.
+        call.setdefault("recorded_output_bytes", None)
+        call.setdefault("output_truncated", None)
+        call.setdefault("outcome", "unknown")
+        call.setdefault("parent_call_id", None)
+        call.setdefault("measurement_scope", "call")
+        call.setdefault("tool_wall_ms", None)
+        call.setdefault("requires_escalation", False)
     session.setdefault("tool_calls_by_kind", {})
     session.setdefault("usage", {"known": False, "counter_semantics": "absent",
                                  "total_tokens": None, "input": None, "cached_input": None,

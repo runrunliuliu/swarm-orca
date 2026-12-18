@@ -23,6 +23,7 @@ first-class answers.
 """
 
 import copy
+import re
 
 import auto_evolve_efficiency as efficiency
 import auto_evolve_lifecycle as lifecycle
@@ -32,6 +33,8 @@ DETECT_SCHEMA_VERSION = 1
 
 DUPLICATE_READ = 'duplicate_read'
 NO_PROGRESS_POLL = 'no_progress_poll'
+LARGE_OUTPUT = 'large_output'
+LONG_WAIT = 'long_wait_or_sleep'
 
 RESULT_STATUSES = frozenset({
     'hit', 'miss', 'insufficient_evidence', 'pending_verification', 'observed',
@@ -41,11 +44,21 @@ RESULT_STATUSES = frozenset({
 MECHANISMS = {
     DUPLICATE_READ: 'repeated_identical_read',
     NO_PROGRESS_POLL: 'no_progress_polling',
+    LARGE_OUTPUT: 'large_output_observation',
+    LONG_WAIT: 'long_wait_or_sleep_observation',
 }
 MECHANISM_SIGNATURES = {
     'repeated_identical_read': 'same-scope-same-digest-no-write',
     'no_progress_polling': 'unchanged-progress-k-consecutive',
+    'large_output_observation': 'recorded-output-bytes-topk',
+    'long_wait_or_sleep_observation': 'wait-evidence-tiers',
 }
+
+# Pure observers (P1): they describe what was recorded and can never return
+# 'hit', so they can never become candidates, net-benefit inputs or review
+# material — the _candidate_rows hit-gate plus this status contract is the
+# hard boundary against accidental issue creation.
+OBSERVER_DETECTORS = frozenset({LARGE_OUTPUT, LONG_WAIT})
 
 # detail.canonicalKind values that count as a write for the "no write
 # between" rule; 'edit' is the taxonomy's mutation kind.
@@ -331,9 +344,186 @@ def _detect_no_progress_poll(document, policy):
                    gaps=['poll_evidence_missing'])
 
 
+def _detect_large_output(document, policy):
+    """large_output.v1 — where the recorded output bytes actually went.
+
+    Pure observation: totals, coverage, the largest calls and the share the
+    top-K hold, threshold crossings and truncations, with event references.
+    Bytes are never converted into tokens or time, and missing coverage is
+    reported as a count gap — the answer is ``observed`` or
+    ``insufficient_evidence``, never ``hit``.
+    """
+    version = 'v1'
+    mechanism = MECHANISMS[LARGE_OUTPUT]
+    policy = policy or {}
+    threshold = policy.get('thresholdBytes', 15360)
+    top_k = policy.get('topK', 5)
+    events = []
+    tool_steps = 0
+    bytes_known = truncated_known = 0
+    truncated_count = over_threshold = 0
+    for attempt in document.get('attempts') or []:
+        for step in attempt.get('steps') or []:
+            if step.get('kind') != 'tool':
+                continue
+            tool_steps += 1
+            detail = step.get('detail') or {}
+            size = detail.get('recordedOutputBytes')
+            truncated = detail.get('outputTruncated')
+            if isinstance(size, (int, float)) and not isinstance(size, bool):
+                bytes_known += 1
+                events.append({
+                    'attemptId': attempt.get('attemptId'),
+                    'seq': step.get('seq'),
+                    'bytes': size,
+                    'truncated': truncated is True,
+                    'measurementScope': detail.get('measurementScope'),
+                })
+                if isinstance(threshold, (int, float)) and size > threshold:
+                    over_threshold += 1
+            if truncated is not None:
+                truncated_known += 1
+                if truncated is True:
+                    truncated_count += 1
+    total = sum(row['bytes'] for row in events)
+    ranked = sorted(events, key=lambda row: -row['bytes'])[:top_k]
+    for row in ranked:
+        row['share'] = (row['bytes'] / total) if total else None
+    counts = {
+        'toolSteps': tool_steps,
+        'withOutputBytes': bytes_known,
+        'totalOutputBytes': total if bytes_known else None,
+        'maxSingleBytes': ranked[0]['bytes'] if ranked else None,
+        'overThreshold': over_threshold,
+        'thresholdBytes': threshold,
+        'truncatedCalls': truncated_count,
+        'truncatedKnown': truncated_known,
+    }
+    if not bytes_known:
+        return _result(LARGE_OUTPUT, version, 'insufficient_evidence',
+                       mechanism=mechanism, counts=counts,
+                       rationale='no paired output bytes recorded on any '
+                                 'tool call',
+                       gaps=['output_bytes_missing'])
+    return _result(LARGE_OUTPUT, version, 'observed', mechanism=mechanism,
+                   candidates=[{'topOutputs': ranked,
+                                'totalOutputBytes': total,
+                                'coverage': {'withBytes': bytes_known,
+                                             'toolSteps': tool_steps}}],
+                   counts=counts,
+                   rationale='recorded output bytes observed; byte counts '
+                             'are not convertible to token or time savings')
+
+
+def _detect_long_wait(document, policy):
+    """long_wait_or_sleep.v1 — evidence-graded wait/sleep observation.
+
+    No strict adjacency: every tool step in an attempt is classified into one
+    evidence tier — ``explicit_sleep_wait`` (a wait/sleep the record names),
+    ``permission_request`` (a recorded escalation parameter — a *request*,
+    never proof of human approval), ``long_low_output`` (long duration with
+    little recorded output — builds and tests land here legitimately) and
+    ``unexplained_duration`` (long with nothing else to say). The detector
+    aggregates per attempt, allows interleaved steps, and always answers
+    ``observed``/``insufficient_evidence`` — low-output work is labelled, not
+    condemned.
+    """
+    version = 'v1'
+    mechanism = MECHANISMS[LONG_WAIT]
+    policy = policy or {}
+    min_wait = policy.get('minWaitMs', 30000)
+    low_output = policy.get('lowOutputBytes', 1024)
+    sleep_name = re.compile(r'^(wait|sleep|await|poll|check|status|watch)$')
+    sleep_command = re.compile(r'\b(?:sleep|wait)\b', re.I)
+    tiers = ('explicit_sleep_wait', 'permission_request',
+             'long_low_output', 'unexplained_duration')
+    per_attempt = []
+    total_events = total_wait_ms = 0
+    tier_counts = {tier: 0 for tier in tiers}
+    tier_ms = {tier: 0 for tier in tiers}
+    refs = []
+    durations_seen = 0
+    for attempt in document.get('attempts') or []:
+        counts = {tier: 0 for tier in tiers}
+        ms = {tier: 0 for tier in tiers}
+        attempt_refs = []
+        for step in attempt.get('steps') or []:
+            if step.get('kind') != 'tool':
+                continue
+            detail = step.get('detail') or {}
+            duration = detail.get('durationMs')
+            exec_block = detail.get('exec')
+            if duration is None and isinstance(exec_block, dict):
+                start, end = exec_block.get('start'), exec_block.get('end')
+                if isinstance(start, (int, float)) and isinstance(
+                        end, (int, float)) and end >= start:
+                    duration = end - start
+            if isinstance(duration, (int, float)) and not isinstance(
+                    duration, bool):
+                durations_seen += 1
+            name = (step.get('tool') or '').lower()
+            command = detail.get('command')
+            polling = detail.get('polling') or {}
+            explicit = (sleep_name.match(name) or bool(command
+                                                      and sleep_command
+                                                      .search(command))
+                        or bool(polling.get('normalWait')))
+            permission = bool(detail.get('requiresEscalation'))
+            out_bytes = detail.get('recordedOutputBytes')
+            low_output_hit = (isinstance(out_bytes, (int, float))
+                              and not isinstance(out_bytes, bool)
+                              and out_bytes < low_output) \
+                or out_bytes is None
+            long_duration = isinstance(duration, (int, float)) \
+                and not isinstance(duration, bool) and duration >= min_wait
+            if explicit:
+                tier = 'explicit_sleep_wait'
+            elif permission:
+                tier = 'permission_request'
+            elif long_duration and low_output_hit:
+                tier = 'long_low_output'
+            elif long_duration:
+                tier = 'unexplained_duration'
+            else:
+                continue
+            counts[tier] += 1
+            tier_counts[tier] += 1
+            total_events += 1
+            if isinstance(duration, (int, float)) and not isinstance(
+                    duration, bool):
+                ms[tier] += duration
+                tier_ms[tier] += duration
+                total_wait_ms += duration
+            if len(refs) < 50:
+                attempt_refs.append({'attemptId': attempt.get('attemptId'),
+                                     'seq': step.get('seq'), 'tier': tier})
+        if any(counts.values()):
+            per_attempt.append({'attemptId': attempt.get('attemptId'),
+                                'counts': counts, 'durationMs': ms})
+            refs.extend(attempt_refs)
+    counts_out = {'events': total_events, 'byTier': tier_counts,
+                  'durationMsByTier': tier_ms,
+                  'totalWaitMs': total_wait_ms or None,
+                  'minWaitMs': min_wait, 'lowOutputBytes': low_output}
+    if not durations_seen and not total_events:
+        return _result(LONG_WAIT, version, 'insufficient_evidence',
+                       mechanism=mechanism, counts=counts_out,
+                       rationale='no tool-call durations or wait signals '
+                                 'recorded',
+                       gaps=['wait_evidence_missing'])
+    return _result(LONG_WAIT, version, 'observed', mechanism=mechanism,
+                   candidates=[{'perAttempt': per_attempt,
+                                'events': refs}],
+                   counts=counts_out,
+                   rationale='wait/sleep evidence graded and aggregated; '
+                             'labels are observations, not waste verdicts')
+
+
 _DETECTORS = {
     DUPLICATE_READ: (_detect_duplicate_read, 'duplicate_read.v1'),
     NO_PROGRESS_POLL: (_detect_no_progress_poll, 'no_progress_poll.v1'),
+    LARGE_OUTPUT: (_detect_large_output, 'large_output.v1'),
+    LONG_WAIT: (_detect_long_wait, 'long_wait_or_sleep.v1'),
 }
 
 
@@ -349,7 +539,7 @@ def detect(detector_id, trace_document, *, policy=None):
             'trace_schema_version')
     view = trace.unlabeled(trace_document)
     function, _version = _DETECTORS[detector_id]
-    if detector_id == NO_PROGRESS_POLL:
+    if detector_id in (NO_PROGRESS_POLL, LARGE_OUTPUT, LONG_WAIT):
         return function(view, policy)
     return function(view)
 

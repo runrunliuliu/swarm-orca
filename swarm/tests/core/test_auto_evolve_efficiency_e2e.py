@@ -81,9 +81,8 @@ def pi_records(tool_calls):
                                     "content": [{"type": "toolCall", "id": call_id,
                                                  "name": name, "arguments": arguments}]}})
         result = {"role": "toolResult", "toolCallId": call_id, "toolName": name,
+                  "isError": bool(is_error),
                   "content": [{"type": "text", "text": result_text}]}
-        if is_error:
-            result["isError"] = True
         records.append({"type": "message", "id": "t%d" % position,
                         "parentId": "a%d" % position,
                         "timestamp": iso(1011 + position * 2),
@@ -155,6 +154,39 @@ class CodexEndToEndTests(unittest.TestCase):
         self.assertEqual(proven["status"], "hit")
         self.assertEqual(proven["candidates"][0]["object"], "cell-9")
 
+    def test_observation_fields_and_observers_on_codex(self):
+        # P0-2/P1 contract: generic observation facts reach step detail on the
+        # real codex path, and both observers answer without touching hit gates.
+        records = exec_script("o1", 'await tools.exec_command({cmd:"cat f"});',
+                              exec_out("x" * 20_000, "2.0"))
+        records += exec_script(
+            "o2",
+            'await Promise.allSettled([tools.exec_command({cmd:"cat a"}),'
+            'tools.exec_command({cmd:"cat b"})]);',
+            exec_out("shared"), at=1020)
+        document = self.collect_codex(records)
+        steps = [s for a in document["attempts"] for s in a["steps"]
+                 if s["kind"] == "tool"]
+        scopes = sorted(s["detail"]["measurementScope"] for s in steps)
+        self.assertIn("script", scopes)
+        self.assertEqual(scopes.count("inner"), 2)
+        wrapper = next(s for s in steps
+                       if s["detail"]["measurementScope"] == "script")
+        self.assertEqual(wrapper["detail"]["recordedOutputBytes"],
+                         len("shared".encode()))
+        self.assertEqual(wrapper["detail"]["toolWallMs"], 1000)
+        inner = [s for s in steps
+                 if s["detail"]["measurementScope"] == "inner"]
+        self.assertTrue(all(s["detail"]["recordedOutputBytes"] is None
+                            for s in inner))
+        self.assertTrue(all(s["detail"]["outcome"] == "unknown"
+                            for s in inner))
+        large = detect.detect("large_output", document)
+        self.assertEqual(large["status"], "observed")
+        self.assertGreaterEqual(large["counts"]["withOutputBytes"], 2)
+        waits = detect.detect("long_wait_or_sleep", document)
+        self.assertIn(waits["status"], ("observed", "insufficient_evidence"))
+
     def test_changed_poll_output_breaks_the_series(self):
         base = "Script running with cell ID 9\nWall time 0.5 seconds\nOutput:\nstate A\n"
         records = wait_call("w1", "cell-9", base, 1030)
@@ -214,6 +246,31 @@ class PiEndToEndTests(unittest.TestCase):
         result = detect.detect("no_progress_poll", document,
                                policy={"k": 3, "proof": True})
         self.assertEqual(result["status"], "hit")
+
+    def test_observation_fields_and_observers_on_pi(self):
+        # Same contract on the pi path: verbatim bytes, outcome, no wall clock.
+        records = pi_records([
+            ("bash", {"command": "cat f"}, "y" * 16_000, False),
+            ("bash", {"command": "false"}, "boom", True),
+        ])
+        document = self.collect_pi(records)
+        steps = [s for a in document["attempts"] for s in a["steps"]
+                 if s["kind"] == "tool"]
+        self.assertEqual(len(steps), 2)
+        ok, bad = steps
+        self.assertEqual(ok["detail"]["recordedOutputBytes"],
+                         len(("y" * 16_000).encode()))
+        self.assertEqual(ok["detail"]["outcome"], "ok")
+        self.assertIsNone(ok["detail"]["toolWallMs"])
+        self.assertEqual(bad["detail"]["outcome"], "failed")
+        self.assertIsNone(bad["detail"]["recordedOutputBytes"])
+        large = detect.detect("large_output", document)
+        self.assertEqual(large["status"], "observed")
+        self.assertEqual(large["counts"]["withOutputBytes"], 1)
+        self.assertEqual(large["counts"]["totalOutputBytes"],
+                         len(("y" * 16_000).encode()))
+        waits = detect.detect("long_wait_or_sleep", document)
+        self.assertIn(waits["status"], ("observed", "insufficient_evidence"))
 
     def test_plain_repeated_command_is_not_a_poll(self):
         # Same command + same output thrice, but it is an ordinary exec/search —

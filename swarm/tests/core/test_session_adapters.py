@@ -617,6 +617,69 @@ class CodexAndEnvelopeTests(unittest.TestCase):
         self.assertEqual(call["output_digest"],
                          hashlib.sha256(text.encode()).hexdigest())
 
+    def test_shared_script_output_counts_once_on_outer_call(self):
+        # P0-2: the script-level call owns the paired result; inner actions
+        # stay unpaired — bytes are counted once, never doubled or dropped.
+        script = ('await Promise.allSettled([tools.exec_command({cmd:"cat a"}),'
+                  'tools.exec_command({cmd:"cat b"})]);')
+        records = self.base()
+        records.extend(self.exec_pair(50, "shared-2", script,
+                                      "Script completed\nWall time 2.5 seconds\n"
+                                      "Output:\nshared body text"))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        wrapper = next(c for c in session["tool_calls"]
+                       if c.get("measurement_scope") == "script")
+        self.assertEqual(wrapper["call_id"], "shared-2")
+        self.assertEqual(wrapper["name"], "exec")
+        self.assertIsNotNone(wrapper["output_digest"])
+        self.assertEqual(wrapper["recorded_output_bytes"],
+                         len("shared body text".encode()))
+        self.assertEqual(wrapper["outcome"], "ok")
+        self.assertEqual(wrapper["tool_wall_ms"], 2500)
+        self.assertFalse(wrapper["output_truncated"])
+        inner = [c for c in session["tool_calls"]
+                 if c.get("measurement_scope") == "inner"]
+        self.assertEqual(len(inner), 2)
+        self.assertTrue(all(c["recorded_output_bytes"] is None for c in inner))
+        self.assertTrue(all(c["outcome"] == "unknown" for c in inner))
+        self.assertTrue(all(c["parent_call_id"] == "shared-2" for c in inner))
+
+    def test_output_facts_fields_on_paired_call(self):
+        records = self.base()
+        records.extend(self.exec_pair(
+            50, "facts-1", 'await tools.exec_command({cmd:"cat f"});',
+            json.dumps({"chunk_id": "zz", "exit_code": 0,
+                        "output": "body", "wall_time_seconds": 3.25})))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        call = next(c for c in session["tool_calls"]
+                    if c.get("call_id") == "facts-1")
+        self.assertEqual(call["recorded_output_bytes"], len("body".encode()))
+        self.assertEqual(call["tool_wall_ms"], 3250)
+        self.assertEqual(call["outcome"], "ok")
+        self.assertFalse(call["output_truncated"])
+        self.assertEqual(call["measurement_scope"], "call")
+        self.assertIsNone(call["parent_call_id"])
+
+    def test_failed_call_records_failed_outcome(self):
+        records = self.base()
+        records.extend(self.exec_pair(
+            50, "fail-1", 'await tools.exec_command({cmd:"cat f"});',
+            "Script completed\nWall time 0.5 seconds\nOutput:\nboom"))
+        # exit verdict comes from _exit_code on the raw text; force failure
+        # via a non-zero exit marker the parser recognizes.
+        records[-1]["payload"]["output"] = [
+            {"type": "input_text",
+             "text": "Script completed\nWall time 0.5 seconds\nOutput:\n"
+                     "Process exited with code 3"}]
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        call = next(c for c in session["tool_calls"]
+                    if c.get("call_id") == "fail-1")
+        self.assertEqual(call["outcome"], "failed")
+        self.assertIsNone(call["recorded_output_bytes"])
+
     def test_nested_exec_envelope_ignores_timing_and_chunk_id(self):
         # Measured real shape: `Script <state>` head, then `Output:` carrying a JSON
         # chunk whose chunk_id/wall_time_seconds change every run. Only the inner

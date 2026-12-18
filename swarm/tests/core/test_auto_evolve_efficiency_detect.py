@@ -209,5 +209,118 @@ class OfflineReportTests(unittest.TestCase):
         self.assertEqual(admission['independentTasks'], 1)
 
 
+def observer_doc(tool_steps):
+    """Minimal normalized trace carrying tool steps with detail facts."""
+    steps = [{'seq': 1, 'at': 0, 'kind': 'attempt-opened',
+              'clockSource': 'epoch_ms', 'missing': [], 'detail': {}}]
+    for index, fields in enumerate(tool_steps, start=2):
+        detail = {'canonicalKind': 'exec_other'}
+        detail.update(fields.pop('detail', {}))
+        steps.append({'seq': index, 'at': fields.pop('at', index * 1000),
+                      'kind': 'tool', 'tool': fields.pop('tool', 'exec'),
+                      'clockSource': 'epoch_ms', 'missing': [],
+                      'detail': detail, **fields})
+    steps.append({'seq': len(steps) + 1, 'at': 999_999, 'kind': 'transition',
+                  'to': 'Accepted', 'clockSource': 'epoch_ms',
+                  'missing': [], 'detail': {}})
+    document = {
+        'schemaVersion': trace.TRACE_SCHEMA_VERSION,
+        'task': {'taskKey': 'e' * 64, 'repo': 'id:repo', 'issue': 9,
+                 'baselineSha': 'b' * 40, 'authorizationVersion': 'a1'},
+        'evidenceSource': {'kind': 'fixture', 'ref': 'observer-test',
+                           'snapshotDigest': 'd' * 64},
+        'clock': {'source': 'epoch_ms'},
+        'coverage': {'eventCount': len(steps), 'attemptCount': 1,
+                     'taskCount': 1,
+                     'sources': [{'kind': 'fixture', 'ref': 'observer-test',
+                                  'records': 1, 'truncated': 0,
+                                  'missing': []}],
+                     'truncated': False},
+        'attempts': [{'attemptId': 'att-obs', 'origin': 'agent',
+                      'finalState': 'Accepted', 'steps': steps,
+                      'humanInterventions': {'count': 0,
+                                             'durationSeconds': 0.0,
+                                             'source': 'recorded'},
+                      'evidenceRefs': []}],
+    }
+    normalized = trace.normalize_trace(document)
+    normalized['outcome'] = trace.classify_trace(normalized)
+    return normalized
+
+
+class ObserverDetectorTests(unittest.TestCase):
+    """P1-1/P1-2/P1-3: pure observers report facts, never candidates."""
+
+    def test_large_output_reports_concentration(self):
+        doc = observer_doc([
+            {'detail': {'recordedOutputBytes': 40_000, 'outcome': 'ok',
+                        'outputTruncated': True}},
+            {'detail': {'recordedOutputBytes': 2_000, 'outcome': 'ok'}},
+            {'detail': {'recordedOutputBytes': 500, 'outcome': 'ok'}},
+            {'detail': {}},
+        ])
+        result = detect.detect('large_output', doc)
+        self.assertEqual(result['status'], 'observed')
+        self.assertEqual(result['detectorVersion'], 'v1')
+        counts = result['counts']
+        self.assertEqual(counts['toolSteps'], 4)
+        self.assertEqual(counts['withOutputBytes'], 3)
+        self.assertEqual(counts['totalOutputBytes'], 42_500)
+        self.assertEqual(counts['maxSingleBytes'], 40_000)
+        self.assertEqual(counts['overThreshold'], 1)
+        self.assertEqual(counts['truncatedCalls'], 1)
+        top = result['candidates'][0]['topOutputs']
+        self.assertEqual(top[0]['bytes'], 40_000)
+        self.assertAlmostEqual(top[0]['share'], 40_000 / 42_500)
+
+    def test_large_output_without_bytes_is_insufficient(self):
+        doc = observer_doc([{'detail': {'outcome': 'ok'}}])
+        result = detect.detect('large_output', doc)
+        self.assertEqual(result['status'], 'insufficient_evidence')
+
+    def test_long_wait_grades_evidence_without_adjacency(self):
+        doc = observer_doc([
+            {'tool': 'exec', 'detail': {'durationMs': 90_000,
+                                       'recordedOutputBytes': 100}},
+            {'tool': 'read', 'detail': {'durationMs': 10,
+                                        'recordedOutputBytes': 800}},
+            {'tool': 'wait', 'detail': {'durationMs': 5_000,
+                                        'poll_object': 'cell-1'}},
+            {'tool': 'exec', 'detail': {'durationMs': 45_000,
+                                        'requiresEscalation': True,
+                                        'recordedOutputBytes': 9_000}},
+            {'tool': 'build', 'detail': {'durationMs': 120_000,
+                                         'recordedOutputBytes': 300}},
+        ])
+        result = detect.detect('long_wait_or_sleep', doc)
+        self.assertEqual(result['status'], 'observed')
+        self.assertEqual(result['detectorVersion'], 'v1')
+        by_tier = result['counts']['byTier']
+        # wait name → explicit; escalation → permission_request;
+        # 90s+100B and 120s+300B → long_low_output (builds labelled, not
+        # condemned); steps below minWaitMs are ignored.
+        self.assertEqual(by_tier['explicit_sleep_wait'], 1)
+        self.assertEqual(by_tier['permission_request'], 1)
+        self.assertEqual(by_tier['long_low_output'], 2)
+        self.assertEqual(by_tier['unexplained_duration'], 0)
+        self.assertEqual(result['counts']['events'], 4)
+
+    def test_observers_never_become_candidates(self):
+        # Even a forged 'hit' status on an observer id is dropped by the
+        # candidate gate — the建单 isolation is structural, not cosmetic.
+        import auto_evolve_efficiency_replay as replay_mod
+        detections = {
+            'large_output': {'status': 'hit', 'mechanism': 'x',
+                             'candidates': [{'bytes': 1}]},
+            'long_wait_or_sleep': {'status': 'observed',
+                                   'mechanism': 'y', 'candidates': []},
+            'duplicate_read': {'status': 'miss', 'mechanism': 'z',
+                               'candidates': []},
+        }
+        rows = [{'case': 'eff-x', 'outcome': 'success', 'taskKey': 't' * 64,
+                 'detections': detections}]
+        self.assertEqual(replay_mod._candidate_rows(rows), [])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -9,21 +9,28 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| `auto_evolve_efficiency.py` | §1 开销还原：单任务六维报告（time / tokens_cost / tools / decisions / collaboration / human），同单调钟区间并集、跨钟不可比、按归属分桶的 token、重试计入原任务、重复上报只计一次；观测与推断分字段，缺证据记 named gap |
-| `auto_evolve_efficiency_detect.py` | §2 检测器 `duplicate_read.v1`、`no_progress_poll.v1`（K 为版本化策略参数，未设只报计数）；可比基线 `build_baseline`（五个可比键缺一即 incomparable，不足样本只作观察） |
-| `auto_evolve_efficiency_collect.py` | 只读采集：`session_adapters`/`session_retrospective` 解析记录 → 逐调用 trace；`build_facts` JSON → 粗粒度 trace（只有回合区间与会话用量，逐调用证据按构造缺失）；字段源不记录即 `None` 进 `missing`，绝不填值。适配层对五个原生格式（pi / codex / codex-ark / trae / agy）只做调用-结果配对与字段提取：`custom_tool_call` 脚本按裸键 `cmd:` 静态字面量（双引号/单引号/无插值反引号）取命令，动态包装（`load`/`eval`/插值）不执行不猜；一条脚本多调用共享一个结果记录时不归属任何内层调用；配对成功的调用记录 `output_digest`（失败、截断、空输出、共享输出均不给），rollout 侧递归剥离 `Script <state>`/`Wall time`/JSON chunk 信封，pi 正文逐字哈希不裁剪；`wait` 类调用的 `cell_id` 等参数记为 `poll_object` 供轮询对象键控，轮询判定要求状态查询语义（orchestration 或 check/status/wait 命令），普通 exec_other/搜索不算 |
+| `auto_evolve_efficiency.py` | §1 开销还原：单任务六维报告（time / tokens_cost / tools / decisions / collaboration / human），观测与推断分字段，缺证据记 named gap。时间维度拆分四种口径互不合并：`sessionSpanMs`（首末事件）、`turnUnionMs`（回合区间并集）、`toolCallUnionMs`/`toolCallCumulativeMs`（调用发出→返回的并集/合计，外层回合不再并入）、`toolExecutionCumulativeMs`/`toolExecutionUnionMs`（工具自身墙钟，如 rollout `wall_time_seconds`，union 按调用结束锚定为近似、合计为精确值）、`nonToolSpanMs`（回合覆盖减去调用覆盖，**不是**"模型推理时间"，跨时钟键标 unknown）；`detail.exec` 可选 `clockId`，同 `clockSource` 不同 `clockId` 不合并。tools 维度汇总 `failedCalls`/`unknownOutcomeCalls`/`consecutiveFailures`/`failedCallCumulativeMs`/`failedCallOutputBytes`（只计数求和，不做重试归因）。报告顶层 `observation.fieldCoverage`/`byAgent` 给出各观测字段（outputBytes/duration/exitCode/readScope 等）的覆盖数，即跨 Agent 观测能力摘要，分析层不写品牌分支 |
+| `auto_evolve_efficiency_detect.py` | §2 检测器 `duplicate_read.v1`、`no_progress_poll.v1`（K 为版本化策略参数，未设只报计数）；可比基线 `build_baseline`（五个可比键缺一即 incomparable，不足样本只作观察）。另有两个**纯观察器** `large_output.v1`（输出字节总量/覆盖/最大单次/Top-K 占比/超阈值与截断计数，字节不换算 token 或时间）与 `long_wait_or_sleep.v1`（按任务聚合、允许穿插的等待/休眠证据分级：显式 sleep/wait、权限请求参数（≠人工审批）、长耗时低输出、未解释耗时；默认 `observed`，不把低输出工作判为浪费）。观察器结构上不返回 `hit` |
+| `auto_evolve_efficiency_collect.py` | 只读采集：`session_adapters`/`session_retrospective` 解析记录 → 逐调用 trace；`build_facts` JSON → 粗粒度 trace（只有回合区间与会话用量，逐调用证据按构造缺失）；字段源不记录即 `None` 进 `missing`，绝不填值。适配层对五个原生格式（pi / codex / codex-ark / trae / agy）只做调用-结果配对与字段提取：`custom_tool_call` 脚本按裸键 `cmd:` 静态字面量（双引号/单引号/无插值反引号）取命令，动态包装（`load`/`eval`/插值）不执行不猜；一条脚本多调用共享一个结果记录时归属外层脚本调用、内层动作不重复计；配对成功的调用记录 `output_digest`（失败、截断、空输出、共享输出均不给），rollout 侧递归剥离 `Script <state>`/`Wall time`/JSON chunk 信封，pi 正文逐字哈希不裁剪；`wait` 类调用的 `cell_id` 等参数记为 `poll_object` 供轮询对象键控，轮询判定要求状态查询语义（orchestration 或 check/status/wait 命令），普通 exec_other/搜索不算。所有适配器统一记录通用观测事实：`recordedOutputBytes`（解包后实存输出文本 UTF-8 字节数，不计 JSON 包装）、`outputTruncated`、`outcome`（ok/failed/running/unknown）、`callId`/`parentCallId`、`measurementScope`（call/script/inner）、`toolWallMs`、`requiresEscalation`；一条脚本多调用共享一个结果时，外层脚本调用持有 `call_id` 计一次输出，内层动作 `measurementScope=inner` 各自 unknown——总量不重复也不丢弃 |
 | `auto_evolve_efficiency_review.py` | §3 两轮独立审核 bundle（round1 无草稿字段，沿用 `ReviewSession` 隔离）、版本化效率策略（周期/主指标/单位/下限）、保守净收益核算、发布前程序化门禁 `publish_gate`/`evaluate_gates`/`gate_and_publish`、`EfficiencyPublisher` 在真实入口重算 admission 并注入共享 `Publisher` 的 `efficiency_gate` |
 | `auto_evolve_efficiency_verify.py` | §4 改动前后验证：同任务集或声明可比组、绝对/相对变化、质量门（验收/固定测试/一次通过率/返工/回归）、新成本计入；质量回归判 `quality_failed`，证据不足判 `unverified`，绝不宣称净收益 |
-| `auto_evolve_efficiency_replay.py` | 可回放离线报告与合成夹具数据集：逐案分析 + 双检测器 + 反例核对 + draftWorthy 汇总，确定性输出 |
+| `auto_evolve_efficiency_replay.py` | 可回放离线报告与合成夹具数据集：逐案分析 + 检测器 + 反例核对 + draftWorthy 汇总，确定性输出；`_candidate_rows` 只把 `status='hit'` 转候选，且显式跳过 `OBSERVER_DETECTORS`——纯观察项永不进入建单、净收益或审核链路（P1-3 硬边界） |
 | `auto_evolve_issue_draft.py` | `build_draft(..., kind='efficiency')` 措辞分支（可避免开销口径）；白名单、敏感扫描、摘要不变 |
 | `auto_evolve_issue_publish.py` | `Publisher.publish` 对 `kind='efficiency'` 强制调用注入的 `efficiency_gate`，无校验器或门禁不通过即拒绝——`admission.admitted=True` 不再是充分条件 |
 
 ## 不变量
 
 - **未知不为零**：token 缺失保持 `unknown`/`unrecorded`，不进合计；时间只有
-  同一 `clockSource` 的区间才求并集，跨钟只给逐源数字并标
+  同一 `clockSource`（及可选 `clockId`）的区间才求并集，跨钟只给逐源数字并标
   `incomparableClocks`；会话记录没有的 contentDigest/progressDigest 进
   `missing`，对应检测结论落在 `pending_verification`/`insufficient_evidence`。
+  观测字段（outputBytes/outcome/toolWallMs 等）缺失保持 `None`/unknown，不填 0。
+- **时间口径**：回合区间、调用区间、工具自身墙钟是三种不同测量，分别报告；
+  `nonToolSpanMs` 只是"回合覆盖减去调用覆盖"的剩余，不得命名为模型推理时间；
+  `toolExecutionUnionMs` 由调用结束时刻向前锚定墙钟得出，是近似值，合计值才是精确记录。
+- **建单隔离**：`large_output`/`long_wait_or_sleep` 是纯观察器，只产出
+  `observed`/`insufficient_evidence`；`_candidate_rows` 对观察器 id 无条件跳过，
+  伪造 `hit` 也进不了候选、净收益或审核。
 - **重试归原任务**：同一 taskKey 的全部 attempt 计入任务总开销；内容签名
   完全相同的重复上报只计一次并记 `duplicateReports`。
 - **检测边界**：`duplicate_read` 要求同一路径同一区间同一内容摘要且两次读

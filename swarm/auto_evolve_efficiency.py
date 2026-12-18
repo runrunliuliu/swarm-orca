@@ -51,112 +51,223 @@ def _number(value):
 def _interval(step):
     """The step's measured execution interval, or None.
 
-    ``detail.exec`` is the explicit form ``{'start','end','clockSource'}``;
+    ``detail.exec`` is the explicit form ``{'start','end','clockSource'[, 'clockId']}``;
     ``detail.durationMs`` with ``at`` is the shorthand ``[at, at+duration]``.
-    Both must name a known clock source to be comparable.
+    Both must name a known clock source to be comparable; an optional
+    ``clockId`` further splits the source — same source, different clockId
+    never merges. Absent ``clockId`` keeps the historical per-source grouping.
     """
     detail = step.get('detail') or {}
     exec_block = detail.get('exec')
     if isinstance(exec_block, dict):
         start, end = exec_block.get('start'), exec_block.get('end')
         source = exec_block.get('clockSource') or step.get('clockSource')
+        clock_id = exec_block.get('clockId')
         if (_number(start) and _number(end) and end >= start
                 and source in trace.CLOCK_SOURCES and source != 'unknown'):
-            return {'start': start, 'end': end, 'clockSource': source}
+            return {'start': start, 'end': end,
+                    'clockKey': (source, clock_id)}
         return None
     duration = detail.get('durationMs')
     at = step.get('at')
     source = step.get('clockSource')
     if (_number(duration) and duration >= 0 and _number(at)
             and source in trace.CLOCK_SOURCES and source != 'unknown'):
-        return {'start': at, 'end': at + duration, 'clockSource': source}
+        return {'start': at, 'end': at + duration,
+                'clockKey': (source, None)}
     return None
 
 
 def _union_length(intervals):
     """Total covered time of same-clock intervals; overlaps merge."""
+    return _covered_length(_covered(intervals))
+
+
+def _covered(intervals):
+    """Merge ``(lo, hi)`` intervals into a sorted non-overlapping cover."""
     if not intervals:
-        return 0
-    total = 0
-    start, end = intervals[0]
-    for lo, hi in intervals[1:]:
-        if lo <= end:
-            end = max(end, hi)
+        return []
+    rows = sorted(intervals)
+    merged = [list(rows[0])]
+    for lo, hi in rows[1:]:
+        if lo <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], hi)
         else:
-            total += end - start
-            start, end = lo, hi
-    return total + end - start
+            merged.append([lo, hi])
+    return [(lo, hi) for lo, hi in merged]
+
+
+def _covered_length(covered):
+    return sum(hi - lo for lo, hi in covered)
+
+
+def _subtract_length(covered_a, covered_b):
+    """Measure of ``a \\ b`` for two merged covers (both sorted, disjoint)."""
+    total = 0
+    for lo, hi in covered_a:
+        cursor = lo
+        for blo, bhi in covered_b:
+            if bhi <= cursor:
+                continue
+            if blo >= hi:
+                break
+            if blo > cursor:
+                total += min(hi, blo) - cursor
+            cursor = max(cursor, bhi)
+            if cursor >= hi:
+                break
+        if cursor < hi:
+            total += hi - cursor
+    return total
 
 
 def _clock_groups(steps):
-    """Comparable steps bucketed by clock source; 'unknown' never joins."""
+    """Comparable steps bucketed by (clockSource, clockId); 'unknown' never joins."""
     groups = {}
     for step in steps:
         source = step.get('clockSource') or 'unknown'
         if source == 'unknown' or not _number(step.get('at')):
             continue
-        groups.setdefault(source, []).append(step)
+        detail = step.get('detail') or {}
+        exec_block = detail.get('exec')
+        clock_id = exec_block.get('clockId') if isinstance(exec_block, dict) else None
+        groups.setdefault((source, clock_id), []).append(step)
     for rows in groups.values():
         rows.sort(key=lambda step: (step['at'], step['seq']))
     return groups
 
 
+def _clock_label(key):
+    source, clock_id = key
+    return source if clock_id is None else '%s#%s' % (source, clock_id)
+
+
+def _is_turn_step(step):
+    detail = step.get('detail') or {}
+    return step.get('kind') == 'note' and detail.get('phase') == 'turn'
+
+
 def _time_for_attempt(attempt):
+    """Split observed time into turn coverage, tool-call coverage and the
+    tool's own wall clock — three different measurements, never merged.
+
+    * ``turnUnionMs``: union of recorded turn intervals (model-orchestrated
+      span, includes tool waits and gaps).
+    * ``toolCallUnionMs``: union of call-issued→result-returned intervals.
+    * ``toolExecution*Ms``: the tool's own measured wall clock
+      (``detail.toolWallMs``), anchored at the call's end for the union —
+      an approximation of *when* it ran, while the cumulative figure is exact.
+    * ``nonToolSpanMs``: turn coverage minus tool-call coverage — the span
+      the record cannot attribute to a tool call. It is **not** "model
+      inference time"; across clock keys it stays unknown.
+    """
     steps = attempt.get('steps') or []
     groups = _clock_groups(steps)
     per_source = {}
     unmeasured = 0
-    total_exec = 0
     measured_exec = 0
-    for source, rows in sorted(groups.items()):
+    tool_call_cumulative = 0
+    tool_wall_cumulative = 0
+    tool_wall_seen = False
+    for key, rows in sorted(groups.items(),
+                            key=lambda item: (item[0][0], item[0][1] or '')):
+        label = _clock_label(key)
         stamps = [step['at'] for step in rows]
         span = max(stamps) - min(stamps)
-        intervals = []
+        turn_intervals, call_intervals = [], []
         for step in rows:
             interval = _interval(step)
+            is_turn = _is_turn_step(step)
+            is_tool = step.get('kind') == 'tool'
             if interval is None:
                 if step.get('kind') in ('tool', 'note'):
                     unmeasured += 1
                 continue
-            if interval['clockSource'] != source:
-                # An exec interval on another clock cannot be unioned here;
-                # it still counts toward cumulative execution below.
+            measured_exec += 1
+            # Cumulative figures are plain sums — they do not need one clock;
+            # only the unions below are restricted to this clock key.
+            if is_tool:
+                tool_call_cumulative += interval['end'] - interval['start']
+                wall = (step.get('detail') or {}).get('toolWallMs')
+                if _number(wall) and wall >= 0:
+                    tool_wall_seen = True
+                    tool_wall_cumulative += wall
+            if interval['clockKey'] != key:
                 continue
-            intervals.append((interval['start'], interval['end']))
-        elapsed = _union_length(intervals)
-        per_source[source] = {
+            if is_turn:
+                turn_intervals.append((interval['start'], interval['end']))
+            elif is_tool:
+                call_intervals.append((interval['start'], interval['end']))
+        turn_cover = _covered(turn_intervals)
+        call_cover = _covered(call_intervals)
+        turn_union = _covered_length(turn_cover)
+        call_union = _covered_length(call_cover)
+        per_source[label] = {
+            'clockSource': key[0], 'clockId': key[1],
             'firstAt': min(stamps), 'lastAt': max(stamps),
-            'spanMs': span, 'executionUnionMs': elapsed,
-            'unattributedMs': max(0, span - elapsed),
+            'spanMs': span, 'sessionSpanMs': span,
+            'turnUnionMs': turn_union,
+            'toolCallUnionMs': call_union,
+            # Legacy alias: the union of *tool call* intervals only — turn
+            # intervals no longer merge into it (P0-1 fix).
+            'executionUnionMs': call_union,
+            'nonToolSpanMs': _subtract_length(turn_cover, call_cover),
+            'unattributedMs': max(0, span - call_union),
         }
     all_intervals = []
     for step in steps:
         interval = _interval(step)
-        if interval is not None:
-            all_intervals.append((interval['clockSource'],
+        if interval is not None and step.get('kind') == 'tool':
+            all_intervals.append((interval['clockKey'],
                                   interval['start'], interval['end']))
-            measured_exec += 1
-            total_exec += interval['end'] - interval['start']
-    # Cumulative execution is a plain sum; it does not need one clock as long
-    # as every interval names its own source. The union needs one source.
     by_clock_exec = {}
-    for source, lo, hi in all_intervals:
-        by_clock_exec.setdefault(source, []).append((lo, hi))
-    exec_union = {source: _union_length(rows)
-                  for source, rows in sorted(by_clock_exec.items())}
+    for key, lo, hi in all_intervals:
+        by_clock_exec.setdefault(key, []).append((lo, hi))
+    exec_union = {_clock_label(key): _union_length(rows)
+                  for key, rows in sorted(
+                      by_clock_exec.items(),
+                      key=lambda item: (item[0][0], item[0][1] or ''))}
+    wall_union = {}
+    for key, rows in groups.items():
+        intervals = []
+        for step in rows:
+            if step.get('kind') != 'tool':
+                continue
+            interval = _interval(step)
+            wall = (step.get('detail') or {}).get('toolWallMs')
+            if interval is None or interval['clockKey'] != key \
+                    or not _number(wall) or wall < 0:
+                continue
+            intervals.append((max(interval['start'], interval['end'] - wall),
+                              interval['end']))
+        if intervals:
+            wall_union[_clock_label(key)] = _union_length(intervals)
     comparable = len(groups) == 1 and bool(groups)
     status = 'observed' if comparable and measured_exec else (
         'partial' if groups else 'unknown')
+    single = next(iter(per_source.values()), None)
     return {
         'status': status,
-        'clockSources': sorted(groups),
-        'incomparableClocks': sorted(groups) if len(groups) > 1 else [],
+        'clockSources': sorted({_clock_label(key) for key in groups}),
+        'incomparableClocks': (sorted({_clock_label(key) for key in groups})
+                               if len(groups) > 1 else []),
         'perSource': per_source,
         'elapsedMs': (max(step['at'] for rows in groups.values() for step in rows)
                       - min(step['at'] for rows in groups.values() for step in rows))
                      if comparable else None,
+        'sessionSpanMs': single['sessionSpanMs'] if comparable else None,
         'executionUnionMs': exec_union,
-        'executionCumulativeMs': total_exec if measured_exec else None,
+        'toolCallUnionMs': exec_union,
+        'toolCallCumulativeMs': tool_call_cumulative or None,
+        'toolExecutionCumulativeMs': tool_wall_cumulative if tool_wall_seen else None,
+        'toolExecutionUnionMs': wall_union or None,
+        'turnUnionMs': (single['turnUnionMs'] if comparable else
+                        {label: row['turnUnionMs']
+                         for label, row in per_source.items()}),
+        'nonToolSpanMs': (single['nonToolSpanMs'] if comparable else
+                          {label: row['nonToolSpanMs']
+                           for label, row in per_source.items()}),
+        'executionCumulativeMs': tool_call_cumulative if measured_exec else None,
         'measuredSteps': measured_exec,
         'unmeasuredSteps': unmeasured,
     }
@@ -215,6 +326,12 @@ def _tools_for_attempt(attempt):
     writes = 0
     reads = 0
     polls = 0
+    failed_calls = 0
+    unknown_outcome = 0
+    consecutive = current_run = 0
+    failed_ms = 0
+    failed_bytes = 0
+    failed_bytes_seen = False
     for step in steps:
         if step.get('kind') != 'tool':
             continue
@@ -230,10 +347,40 @@ def _tools_for_attempt(attempt):
         name = (step.get('tool') or '').lower()
         if detail.get('query') or any(hint in name for hint in QUERY_HINTS):
             polls += 1
+        # Failure cost facts (P1-3): plain counts and sums only — no retry
+        # attribution, no causal claims. ``outcome`` is the adapter's verdict;
+        # exitCode is the fallback when no outcome was recorded.
+        outcome = detail.get('outcome')
+        exit_code = detail.get('exitCode')
+        failed = (outcome == 'failed'
+                  or (outcome in (None, 'unknown')
+                      and isinstance(exit_code, (int, float))
+                      and not isinstance(exit_code, bool) and exit_code != 0))
+        if failed:
+            failed_calls += 1
+            current_run += 1
+            consecutive = max(consecutive, current_run)
+            duration = detail.get('durationMs')
+            if _number(duration) and duration >= 0:
+                failed_ms += duration
+            out_bytes = detail.get('recordedOutputBytes')
+            if _number(out_bytes) and out_bytes >= 0:
+                failed_bytes_seen = True
+                failed_bytes += out_bytes
+        elif outcome == 'unknown' or outcome is None:
+            unknown_outcome += 1
+            current_run = 0
+        else:
+            current_run = 0
     return {'status': 'observed' if by_tool else 'unknown',
             'total': sum(by_tool.values()), 'byTool': by_tool,
             'byKind': by_kind, 'reads': reads, 'writes': writes,
-            'queryLike': polls}
+            'queryLike': polls,
+            'failedCalls': failed_calls,
+            'unknownOutcomeCalls': unknown_outcome,
+            'consecutiveFailures': consecutive,
+            'failedCallCumulativeMs': failed_ms or None,
+            'failedCallOutputBytes': failed_bytes if failed_bytes_seen else None}
 
 
 def _attempt_signature(attempt):
@@ -348,6 +495,7 @@ def analyze(trace_doc):
     seen = {}
     duplicates = 0
     attempts = []
+    kept_sources = []
     for attempt in attempts_in:
         report = analyze_attempt(attempt)
         signature = report.pop('signature')
@@ -359,6 +507,7 @@ def analyze(trace_doc):
         report['duplicateReports'] = 0
         seen[signature] = report
         attempts.append(report)
+        kept_sources.append(attempt)
 
     time_rows = [row['dimensions']['time'] for row in attempts]
     token_rows = [row['dimensions']['tokens_cost'] for row in attempts]
@@ -381,23 +530,95 @@ def analyze(trace_doc):
         token_status = 'unknown'
 
     tool_totals = {'total': 0, 'byTool': {}, 'byKind': {},
-                   'reads': 0, 'writes': 0, 'queryLike': 0}
+                   'reads': 0, 'writes': 0, 'queryLike': 0,
+                   'failedCalls': 0, 'unknownOutcomeCalls': 0,
+                   'consecutiveFailures': 0,
+                   'failedCallCumulativeMs': 0, 'failedCallOutputBytes': 0}
+    failure_ms_seen = failure_bytes_seen = False
     for row in tool_rows:
-        for key in ('total', 'reads', 'writes', 'queryLike'):
+        for key in ('total', 'reads', 'writes', 'queryLike',
+                    'failedCalls', 'unknownOutcomeCalls'):
             tool_totals[key] += row.get(key) or 0
+        tool_totals['consecutiveFailures'] = max(
+            tool_totals['consecutiveFailures'],
+            row.get('consecutiveFailures') or 0)
+        if _number(row.get('failedCallCumulativeMs')):
+            failure_ms_seen = True
+            tool_totals['failedCallCumulativeMs'] += row['failedCallCumulativeMs']
+        if _number(row.get('failedCallOutputBytes')):
+            failure_bytes_seen = True
+            tool_totals['failedCallOutputBytes'] += row['failedCallOutputBytes']
         for mapping in ('byTool', 'byKind'):
             for name, count in (row.get(mapping) or {}).items():
                 tool_totals[mapping][name] = tool_totals[mapping].get(name, 0) + count
+    if not failure_ms_seen:
+        tool_totals['failedCallCumulativeMs'] = None
+    if not failure_bytes_seen:
+        tool_totals['failedCallOutputBytes'] = None
 
     # Time rollup: only same-clock unions merge; multi-clock tasks keep
-    # per-source rows and an explicit incomparable marker.
+    # per-source rows and an explicit incomparable marker. Cumulative wall
+    # figures sum across attempts; unions stay per-attempt (they are not
+    # additive across separate sessions).
     clock_sources = sorted({source for row in time_rows
                             for source in row.get('clockSources') or []})
-    execution_cumulative = sum(row.get('executionCumulativeMs') or 0
+    execution_cumulative = sum(row.get('toolCallCumulativeMs') or 0
+                               for row in time_rows)
+    wall_cumulative = sum(row.get('toolExecutionCumulativeMs') or 0
+                          for row in time_rows)
+    wall_seen = any(row.get('toolExecutionCumulativeMs') is not None
+                    for row in time_rows)
+    call_cumulative_seen = any(row.get('toolCallCumulativeMs') is not None
                                for row in time_rows)
     time_status = ('unknown' if not clock_sources else
                    'partial' if any(len(row.get('clockSources') or []) != 1
                                     for row in time_rows) else 'observed')
+
+    # Field coverage (P0-2): how much of the tool-call population each
+    # observation channel actually recorded — the honest capability summary
+    # that lets a reviewer see *what is measured* before trusting a number.
+    coverage_fields = ('recordedOutputBytes', 'outputTruncated', 'outcome',
+                       'durationMs', 'exitCode', 'toolWallMs', 'readScope',
+                       'contentDigest')
+
+    def _step_coverage(steps):
+        tool_steps = [step for step in steps if step.get('kind') == 'tool']
+        result = {}
+        for field in coverage_fields:
+            if field == 'readScope':
+                known = sum(1 for step in tool_steps if step.get('readScope'))
+            elif field == 'contentDigest':
+                known = sum(1 for step in tool_steps
+                            if step.get('contentDigest'))
+            else:
+                known = sum(1 for step in tool_steps
+                            if (step.get('detail') or {}).get(field) is not None)
+            result[field] = {'known': known, 'total': len(tool_steps)}
+        return result
+
+    def _merge_coverage(rows):
+        merged = {field: {'known': 0, 'total': 0} for field in coverage_fields}
+        for row in rows:
+            for field in coverage_fields:
+                merged[field]['known'] += row[field]['known']
+                merged[field]['total'] += row[field]['total']
+        return merged
+
+    field_coverage = _merge_coverage(
+        [_step_coverage(source.get('steps') or [])
+         for source in kept_sources])
+    agent_coverage = {}
+    for report, source in zip(attempts, kept_sources):
+        agent = report.get('origin') or 'unknown'
+        bucket = agent_coverage.setdefault(
+            agent, {'attempts': 0,
+                    'fields': {f: {'known': 0, 'total': 0}
+                               for f in coverage_fields}})
+        bucket['attempts'] += 1
+        row = _step_coverage(source.get('steps') or [])
+        for field in coverage_fields:
+            bucket['fields'][field]['known'] += row[field]['known']
+            bucket['fields'][field]['total'] += row[field]['total']
 
     gaps = trace.evidence_gaps(trace_doc)
     gaps.extend({'kind': 'attempt_gap', 'attemptId': row['attemptId'],
@@ -415,10 +636,66 @@ def analyze(trace_doc):
             'time': {
                 'status': time_status,
                 'clockSources': clock_sources,
-                'executionCumulativeMs': execution_cumulative or None,
+                'sessionSpanMs': (sum(row['dimensions']['time']
+                                      .get('sessionSpanMs') or 0
+                                      for row in attempts)
+                                  if clock_sources and all(
+                                      row['dimensions']['time']
+                                      .get('sessionSpanMs') is not None
+                                      for row in attempts) else None),
+                'turnUnionMs': (sum(row['dimensions']['time']
+                                    .get('turnUnionMs') or 0
+                                    for row in attempts)
+                                if all(isinstance(
+                                    row['dimensions']['time']
+                                    .get('turnUnionMs'), (int, float))
+                                    for row in attempts) else None),
+                'toolCallUnionMs': (
+                    {label: sum((row['dimensions']['time']
+                                 .get('toolCallUnionMs') or {})
+                                .get(label, 0) or 0 for row in attempts)
+                     for label in sorted({l for row in attempts
+                                          for l in (row['dimensions']['time']
+                                                    .get('toolCallUnionMs')
+                                                    or {})})}
+                    or None),
+                'toolCallCumulativeMs': (execution_cumulative
+                                         if call_cumulative_seen else None),
+                'toolExecutionCumulativeMs': (wall_cumulative
+                                              if wall_seen else None),
+                'toolExecutionUnionMs': (
+                    {label: sum((row['dimensions']['time']
+                                 .get('toolExecutionUnionMs') or {})
+                                .get(label, 0) or 0 for row in attempts)
+                     for label in sorted({l for row in attempts
+                                          for l in (row['dimensions']['time']
+                                                    .get('toolExecutionUnionMs')
+                                                    or {})})}
+                    or None),
+                'nonToolSpanMs': (
+                    sum(row['dimensions']['time'].get('nonToolSpanMs') or 0
+                        for row in attempts)
+                    if all(isinstance(row['dimensions']['time']
+                                      .get('nonToolSpanMs'), (int, float))
+                           for row in attempts) else None),
                 'perAttempt': [{'attemptId': row['attemptId'],
                                 'elapsedMs': (row['dimensions']['time']
                                               .get('elapsedMs')),
+                                'sessionSpanMs': row['dimensions']['time']
+                                .get('sessionSpanMs'),
+                                'turnUnionMs': row['dimensions']['time']
+                                .get('turnUnionMs'),
+                                'toolCallUnionMs': row['dimensions']['time']
+                                .get('toolCallUnionMs'),
+                                'toolCallCumulativeMs': row['dimensions']['time']
+                                .get('toolCallCumulativeMs'),
+                                'toolExecutionCumulativeMs':
+                                    row['dimensions']['time']
+                                    .get('toolExecutionCumulativeMs'),
+                                'toolExecutionUnionMs': row['dimensions']['time']
+                                .get('toolExecutionUnionMs'),
+                                'nonToolSpanMs': row['dimensions']['time']
+                                .get('nonToolSpanMs'),
                                 'executionUnionMs': row['dimensions']['time']
                                 .get('executionUnionMs'),
                                 'unmeasuredSteps': row['dimensions']['time']
@@ -441,6 +718,13 @@ def analyze(trace_doc):
                 [row['dimensions']['human'] for row in attempts], 'x'),
         },
         'gaps': gaps,
+        # Observation capability summary (P0-2): per-field coverage over the
+        # deduplicated tool-call population, overall and per origin agent.
+        # Counts only — the analysis layer names no brands.
+        'observation': {
+            'fieldCoverage': field_coverage,
+            'byAgent': agent_coverage,
+        },
     }
 
 

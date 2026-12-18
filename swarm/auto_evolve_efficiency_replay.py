@@ -335,6 +335,11 @@ def _candidate_rows(results):
     for index, row in enumerate(results):
         reproduced = row['case'] in REPRODUCED_CASES
         for detector_id, value in (row['detections'] or {}).items():
+            # Hard boundary (P1-3): pure observers describe recorded facts and
+            # can never feed issue creation, net-benefit math or review —
+            # even a malformed 'hit' status is dropped here.
+            if detector_id in detect.OBSERVER_DETECTORS:
+                continue
             if value['status'] != 'hit':
                 continue
             for position, entry in enumerate(value.get('candidates') or []):
