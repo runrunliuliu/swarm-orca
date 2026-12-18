@@ -36,13 +36,13 @@ python3 -B <swarm>/coordinator_launch.py start-grant-mint --record-file <path> -
 python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --json
 ```
 
-## 符号索引（25 个：现行规范与角色技能点名的顶层定义与方法）
+## 符号索引（26 个：现行规范与角色技能点名的顶层定义与方法）
 
 | 符号 | 位置 | 锚点 |
 | --- | --- | --- |
 | `_baseline_check` | `native_preflight.py:436-482` | `def _baseline_check` / `class _baseline_check` |
-| `anomaly_pointers` | `session_retrospective.py:460-557` | `def anomaly_pointers` / `class anomaly_pointers` |
-| `build_plan` | `auto_evolve_plan.py:580-771` | `def build_plan` / `class build_plan` |
+| `anomaly_pointers` | `session_retrospective.py:462-559` | `def anomaly_pointers` / `class anomaly_pointers` |
+| `build_plan` | `auto_evolve_plan.py:588-779` | `def build_plan` / `class build_plan` |
 | `build_plan` | `coordinator_launch.py:88-210` | `def build_plan` / `class build_plan` |
 | `build_plan` | `coordinator_worker_plan.py:94-200` | `def build_plan` / `class build_plan` |
 | `build_trae_plan` | `trae_coordinator.py:114-236` | `def build_trae_plan` / `class build_trae_plan` |
@@ -53,13 +53,14 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | `file_sha256` | `issue_retrospective_report.py:424-429` | `def file_sha256` / `class file_sha256` |
 | `file_sha256` | `session_records.py:29-34` | `def file_sha256` / `class file_sha256` |
 | `fsync_dir` | `coordinator_io.py:250-256` | `def fsync_dir` / `class fsync_dir` |
-| `git_coverage` | `session_retrospective.py:958-1006` | `def git_coverage` / `class git_coverage` |
+| `git_coverage` | `session_retrospective.py:960-1008` | `def git_coverage` / `class git_coverage` |
 | `hand` | `start_grant.py:171-185` | `def hand` / `class hand` |
 | `mint` | `start_grant.py:152-168` | `def mint` / `class mint` |
 | `native_plan` | `coordinator_strict.py:322-388` | `def native_plan` / `class native_plan` |
 | `parse_comment` | `delivery_archive.py:274-290` | `def parse_comment` / `class parse_comment` |
 | `prefix_sha256` | `session_records.py:37-44` | `def prefix_sha256` / `class prefix_sha256` |
 | `publish_new` | `coordinator_io.py:267-279` | `def publish_new` / `class publish_new` |
+| `root_cause` | `auto_evolve_issue_registry.py:126-134` | `def root_cause` / `class root_cause` |
 | `run_preflight` | `native_preflight.py:566-766` | `def run_preflight` / `class run_preflight` |
 | `session_id` | `pi_transcript.py:31-34` | `def session_id` / `class session_id` |
 | `startup_gate` | `startup_execution.py:172-178` | `def startup_gate` / `class startup_gate` |

@@ -168,13 +168,63 @@ def test_scope(command):
     return None
 
 
+#: Argument names that name the thing a wait/poll call observes (a cell, a task, a query).
+#: Recorded facts only: whichever key the source used, the value is kept verbatim so the
+#: efficiency collector can key polling series on a real object instead of a brand name.
+OBJECT_ARGUMENT_KEYS = ("cell_id", "target", "object_id", "query_id")
+#: Truthy argument flags that record a *requested* escalation/permission need. This is a
+#: parameter the agent passed, not proof a human approved anything — the efficiency
+#: observer labels it `permission_request`, never `human_approval`.
+ESCALATION_ARGUMENTS = ("require_escalated", "escalate", "need_approval", "request_approval")
+#: Sandbox permission argument names whose ``require_escalated`` value records the same
+#: kind of request. Kept separate from the boolean flags because the value is an enum,
+#: not a truthy flag — matching is on the parsed argument, never a substring scan.
+SANDBOX_PERMISSION_KEYS = ("sandbox_permissions", "sandboxPermissions")
+SANDBOX_ESCALATED = "require_escalated"
+
+
+def poll_object(arguments):
+    block = arguments if isinstance(arguments, dict) else {}
+    for key in OBJECT_ARGUMENT_KEYS:
+        value = block.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
 def annotate_call(call, arguments=None):
     """Attach the per-call facts to a parsed call, in the one place both modules agree on."""
     call["search_terms"] = search_terms(call.get("name"), arguments, call.get("command"))
     call["test_scope"] = (test_scope(call.get("command")) if call.get("kind") == "test" else None)
     call["read_target"] = (read_target(call.get("name"), arguments, call.get("command"))
                            if call.get("kind") == "read" else None)
+    call["poll_object"] = poll_object(arguments)
+    # A caller may pre-set the flag (script-inner calls carry it per call); recorded
+    # arguments only ever add to it, never clear it.
+    call["requires_escalation"] = bool(call.get("requires_escalation")) \
+        or _truthy_flag(arguments, ESCALATION_ARGUMENTS) \
+        or _sandbox_escalated(arguments)
     return call
+
+
+def _truthy_flag(block, keys):
+    args = block if isinstance(block, dict) else {}
+    for key in keys:
+        value = args.get(key)
+        if value is True or (isinstance(value, str) and value.strip().lower()
+                             in ("true", "1", "yes")):
+            return True
+    return False
+
+
+def _sandbox_escalated(block):
+    """``sandbox_permissions: "require_escalated"`` on a parsed argument dict."""
+    args = block if isinstance(block, dict) else {}
+    for key in SANDBOX_PERMISSION_KEYS:
+        value = args.get(key)
+        if isinstance(value, str) and value.strip().lower() == SANDBOX_ESCALATED:
+            return True
+    return False
 
 
 #: Argument names a read tool uses for the file it opened.
@@ -582,7 +632,35 @@ def _classify_git(rest):
     return "read"
 
 TOOLS_CALL = re.compile(r"tools\.([A-Za-z_][A-Za-z0-9_]*)\(")
-CMD_IN_TEXT = re.compile(r'"cmd"\s*:\s*"((?:[^"\\]|\\.)*)"')
+# `cmd` appears both as a JSON-style `"cmd": "..."` key and as a bare `cmd:` key whose
+# value is a double-quoted, single-quoted or no-interpolation backtick string. Anything
+# else (an identifier, a call, `${...}`/`$(...)` interpolation) is dynamic: the script is
+# never executed or guessed, so those yield no command at all.
+CMD_IN_TEXT = re.compile(
+    r'(?<![A-Za-z0-9_$])["\']?cmd["\']?\s*:\s*'
+    r'(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\'|`([^`]*)`)'
+    r'(?=\s*[,}\)])')
+
+
+def _script_command(text):
+    """The static `cmd:` literal inside one `tools.<Name>(...)` window, or None.
+
+    Returns the decoded command text, not the grouping key: classification needs the
+    whole string, `_command_key` is applied by the caller that stores the key."""
+    match = CMD_IN_TEXT.search(text)
+    if not match:
+        return None
+    quoted, single, backtick = match.groups()
+    if backtick is not None:
+        if '${' in backtick or '$(' in backtick:
+            return None
+        return backtick
+    raw = quoted if quoted is not None else single
+    if raw is None:
+        return None
+    if single is not None:
+        raw = raw.replace("\\'", "'")
+    return raw.encode().decode("unicode_escape", "ignore")
 
 
 def _command_key(command):
@@ -602,14 +680,135 @@ def _command_key(command):
     return text[:400]
 
 
-def _custom_call_commands(text):
+def _call_span_end(text, start):
+    """Index just past the ``)`` closing the call whose ``(`` sits before ``start``.
+
+    ``start`` is the position right after ``tools.<Name>(``. The scan is
+    quote-aware (single, double and backtick strings, backslash escapes) so a
+    paren inside a string literal cannot end the span early, and there is no
+    fixed character window: a static argument 800+ chars into the call is still
+    inside its own boundary, and a key belonging to the *next* ``tools.X(...)``
+    call is never attributed to this one. An unbalanced script returns the end
+    of the text — syntactically the rest is inside the unclosed call."""
+    depth = 1
+    quote = None
+    escaped = False
+    index = start
+    while index < len(text):
+        char = text[index]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif char in "\"'`":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    return len(text)
+
+
+def _custom_call_spans(text):
+    """``(match, argument_text)`` per ``tools.<Name>(`` occurrence — the argument
+    text stops at that call's own closing paren, never at a fixed window."""
     text = text if isinstance(text, str) else ""
-    found = []
-    for match in TOOLS_CALL.finditer(text):
-        command = CMD_IN_TEXT.search(text[match.end():match.end() + 600])
-        found.append(_command_key(command.group(1).encode().decode("unicode_escape", "ignore"))
-                     if command else None)
-    return found
+    return [(match, text[match.end():_call_span_end(text, match.end())])
+            for match in TOOLS_CALL.finditer(text)]
+
+
+def _custom_call_commands(text):
+    return [_command_key(_script_command(span))
+            for _, span in _custom_call_spans(text)]
+
+
+#: Static escalation arguments inside a script call's own argument span:
+#: ``sandbox_permissions``/``sandboxPermissions`` whose value is the
+#: ``require_escalated`` enum, or a truthy ``require_escalated`` flag. Parsed
+#: per call boundary — a flag on one inner call never marks its neighbour.
+SCRIPT_ESCALATION = re.compile(
+    r'(?<![A-Za-z0-9_$])["\']?'
+    r'(sandbox_permissions|sandboxPermissions|require_escalated|requireEscalated)'
+    r'["\']?\s*:\s*'
+    r'(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\'|`([^`]*)`'
+    r'|([A-Za-z_$][\w$]*|true|false|null|[0-9]+(?:\.[0-9]+)?))')
+
+
+def _string_ranges(text):
+    """``(start, end)`` of every quoted literal — single, double, backtick.
+
+    Used to keep argument matching out of string interiors: ``cmd:"echo
+    sandbox_permissions: ..."`` is command *text*, not an argument."""
+    ranges = []
+    quote = None
+    escaped = False
+    start = 0
+    for index, char in enumerate(text):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                ranges.append((start, index + 1))
+                quote = None
+        elif char in "\"'`":
+            quote = char
+            start = index
+    if quote is not None:
+        ranges.append((start, len(text)))
+    return ranges
+
+
+def _inside_ranges(position, ranges):
+    return any(start < position < end for start, end in ranges)
+
+
+def _script_escalation(span):
+    ranges = _string_ranges(span)
+    for match in SCRIPT_ESCALATION.finditer(span):
+        # A key *inside* a string literal is payload text (e.g. a cmd echoing
+        # the words), not an argument. ``match.start()`` sits on the opening
+        # quote for a quoted key, so ``start < pos`` keeps `"key":` valid.
+        if _inside_ranges(match.start(), ranges):
+            continue
+        key, quoted, single, backtick, bare = match.groups()
+        if key.startswith("sandbox"):
+            # Only a quoted string literal can carry the enum value; a bare
+            # identifier is a variable reference — dynamic, never guessed.
+            literal = quoted if quoted is not None else (
+                single if single is not None else backtick)
+            if literal is None or "${" in literal:
+                continue
+            if literal.strip().strip("\"'`").strip().lower() == SANDBOX_ESCALATED:
+                return True
+        else:
+            if bare is not None:
+                # Bare code: only the JS boolean/number literals count; any
+                # other identifier is a variable — dynamic, not a flag.
+                if bare.strip() not in ("true", "1"):
+                    continue
+            else:
+                literal = quoted if quoted is not None else (
+                    single if single is not None else backtick)
+                if literal is None or "${" in literal:
+                    continue
+                if literal.strip().strip("\"'`").strip().lower() \
+                        not in ("true", "1", "yes"):
+                    continue
+            return True
+    return False
+
+
+def _custom_call_escalations(text):
+    """Per-inner-call escalation flags, parallel to ``_custom_call_commands``."""
+    return [_script_escalation(span) for _, span in _custom_call_spans(text)]
 
 
 def _custom_call_kinds(name, text):
@@ -618,12 +817,12 @@ def _custom_call_kinds(name, text):
     runs three commands is three calls - counting the wrapper once would understate the work."""
     text = text if isinstance(text, str) else ""
     found = []
-    for match in TOOLS_CALL.finditer(text):
+    for match, span in _custom_call_spans(text):
         inner = match.group(1)
         arguments = {}
-        command = CMD_IN_TEXT.search(text[match.end():match.end() + 600])
+        command = _script_command(span)
         if command:
-            arguments["command"] = command.group(1).encode().decode("unicode_escape", "ignore")
+            arguments["command"] = command
         found.append((inner.lower(), classify_tool(inner, arguments)))
     if not found:
         return [((name or "").lower(), classify_tool(name, {}))]

@@ -126,12 +126,19 @@ def is_recursive_candidate(candidate):
 class Publisher:
     """One publish pipeline; the adapter is always injected."""
 
-    def __init__(self, state_dir, *, registry_store=None, clock=None):
+    def __init__(self, state_dir, *, registry_store=None, clock=None,
+                 efficiency_gate=None):
         self.state_dir = Path(state_dir)
         require(self.state_dir.is_absolute(), 'absolute_state_dir_required')
         self.clock = clock or lifecycle.now_ms
         self.registry = registry_store or registry.IssueRegistry(
             state_dir, clock=self.clock)
+        # AE-16: an efficiency-kind publish must recompute the policy-bound
+        # gates (strategy version, net benefit, quality plan) at this entry —
+        # a caller-supplied ``admission.admitted`` is never sufficient. The
+        # verifier is injected by the efficiency layer so this module keeps
+        # no dependency on it; without one, efficiency publishes are refused.
+        self.efficiency_gate = efficiency_gate
 
     def _existing_coverage(self, adapter, fingerprint):
         """A prior issue (any state) covering this fingerprint → no new one."""
@@ -156,11 +163,46 @@ class Publisher:
         require(isinstance(fingerprint, str) and fingerprint,
                 'fingerprint_required')
         require(kind in registry.KINDS, 'intent_kind', kind)
+        # A candidate's declared kind(s) must agree with the publish kind.
+        # Otherwise a caller can omit ``kind`` (defaulting to 'failure') for an
+        # efficiency candidate and skip the efficiency gate entirely.
+        declared = set()
+        if isinstance(candidate.get('kind'), str) and candidate.get('kind'):
+            declared.add(candidate.get('kind'))
+        for nested_key in ('candidates', 'group'):
+            nested = candidate.get(nested_key)
+            items = nested.get('candidates') if isinstance(nested, dict) \
+                else nested
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, dict) \
+                            and isinstance(item.get('kind'), str) \
+                            and item.get('kind'):
+                        declared.add(item.get('kind'))
+        require(not declared or declared == {kind}, 'intent_kind_mismatch',
+                (kind, sorted(declared)))
         # Root cause must be established; 'unclassified'/empty mechanism is a
         # pause, not a publish.
         mechanism = candidate.get('mechanism')
         require(isinstance(mechanism, str) and mechanism.strip()
                 and mechanism != 'unclassified', 'root_cause_unknown')
+
+        # Efficiency publishes re-run the policy-bound gates here, at the
+        # real entry: strategy version, recomputed net benefit and the
+        # quality-risk verification plan. ``admission.admitted`` alone —
+        # including a hand-built True — never reaches the adapter.
+        if kind == 'efficiency':
+            require(callable(self.efficiency_gate),
+                    'efficiency_gate_unavailable')
+            gate = self.efficiency_gate(
+                candidate=candidate, draft_document=draft_document,
+                pass_record=pass_record, evidence_version=evidence_version,
+                baseline_sha=baseline_sha)
+            require(isinstance(gate, dict)
+                    and gate.get('publishable') is True,
+                    'efficiency_gate_refused',
+                    (gate or {}).get('reasons') if isinstance(gate, dict)
+                    else gate)
 
         # --- draft integrity: digest must cover the exact outbound bytes ---
         # A PASS binds draftDigest; recomputing it over the document's own

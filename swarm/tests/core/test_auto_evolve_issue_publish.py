@@ -69,7 +69,14 @@ class PublishCase(unittest.TestCase):
                             'baselineSha': 'b' * 40,
                             'reviewer': 'reviewer-1', 'revision': 0,
                             'at': 1}
-        self.publisher = publish.Publisher(self.state, clock=lambda: 1_700_000_000_000)
+        # kind='efficiency' publishes re-run the injected policy gate at the
+        # entry; this suite exercises the shared pipeline, so the gate is a
+        # stub that reports publishable. The real gate lives in
+        # auto_evolve_efficiency_review and is covered by its own tests.
+        self.publisher = publish.Publisher(
+            self.state, clock=lambda: 1_700_000_000_000,
+            efficiency_gate=lambda **kwargs: {'publishable': True,
+                                              'reasons': []})
         self.adapter = FakeAdapter()
 
     def publish(self, **overrides):
@@ -254,12 +261,21 @@ class RegistryTests(PublishCase):
         adapter = BlockingAdapter()
         outcomes = {}
 
+        efficiency_group = dict(
+            self.group,
+            candidates=[dict(c, kind='efficiency')
+                        for c in self.group['candidates']])
+        efficiency_draft = draft.build_draft(efficiency_group,
+                                             kind='efficiency')
+        efficiency_pass = dict(self.pass_record,
+                               draftDigest=efficiency_draft['draftDigest'])
+
         def efficiency_publish():
             # Same root cause (same fingerprint), reported by the efficiency
-            # analyzer: identical candidate/draft, kind='efficiency'.
+            # analyzer: identical candidates plus kind='efficiency'.
             outcomes['efficiency'] = self.publisher.publish(
-                candidate=self.group, draft_document=self.draft_doc,
-                pass_record=self.pass_record, authorization=AUTH,
+                candidate=efficiency_group, draft_document=efficiency_draft,
+                pass_record=efficiency_pass, authorization=AUTH,
                 adapter=adapter, evidence_version='ev1',
                 baseline_sha='b' * 40, kind='efficiency')
 

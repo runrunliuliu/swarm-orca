@@ -442,3 +442,406 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual([gap["kind"] for gap in session["gaps"]], ["malformed_line"])
 
 
+
+class CodexAndEnvelopeTests(unittest.TestCase):
+    """Real codex rollouts: bare `cmd:` script keys, exec output envelopes, shared results."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def rollout_with(self, records, name="rollout-codex.jsonl"):
+        return write_jsonl(self.root / "codex" / "2026" / "12" / "18" / name, records)
+
+    def exec_pair(self, ordinal, call_id, script, output_text, at=1002):
+        return [
+            {"timestamp": iso(at), "ordinal": ordinal, "type": "response_item",
+             "payload": {"type": "custom_tool_call", "name": "exec", "call_id": call_id,
+                         "input": script}},
+            {"timestamp": iso(at + 1), "ordinal": ordinal + 1, "type": "response_item",
+             "payload": {"type": "custom_tool_call_output", "call_id": call_id,
+                         "output": [{"type": "input_text", "text": output_text}]}},
+        ]
+
+    def base(self):
+        return rollout(agent="codex")
+
+    def test_codex_is_a_first_class_rollout_agent(self):
+        self.assertIn("codex", adapters.AGENTS)
+        self.assertEqual(adapters.CONTRACTS["codex"], "codex-jsonl-v1")
+        self.assertEqual(adapters.TURN_SEMANTICS["codex"], "per_task_started")
+        records = self.base()
+        records.insert(2, {"timestamp": iso(1002), "ordinal": 50, "type": "response_item",
+                           "payload": {"type": "additional_tools", "tools": []}})
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        self.assertEqual(session["agent"], "codex")
+        self.assertEqual(session["contract"], "codex-jsonl-v1")
+        self.assertNotIn("response_item/additional_tools",
+                         [gap.get("record_type") for gap in session["gaps"]
+                          if gap["kind"] == "unknown_record_type"])
+
+    def test_bare_cmd_key_forms_are_extracted(self):
+        scripts = [
+            ('await tools.exec_command({cmd:"cat src/x.py"});', "cat src/x.py"),
+            ("await tools.exec_command({cmd:'cat src/y.py'});", "cat src/y.py"),
+            ("await tools.exec_command({cmd:`cat src/z.py`});", "cat src/z.py"),
+            ('await tools.exec_command({cmd:"a" + b});', None),
+            ("await tools.exec_command({cmd: load('run.sh')});", None),
+            ("await tools.exec_command({cmd:`echo ${HOME}`});", None),
+            ("await tools.exec_command({cmd:`echo $(pwd)`});", None),
+        ]
+        records = self.base()
+        ordinal = 50
+        for position, (script, expected) in enumerate(scripts):
+            records.extend(self.exec_pair(ordinal, f"e{position}", script,
+                                          "out", at=1010 + position))
+            ordinal += 2
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        commands = [call.get("command") for call in session["tool_calls"]
+                    if call.get("name") == "exec_command"]
+        self.assertEqual(len(commands), len(scripts))
+        for command, (_, expected) in zip(commands, scripts):
+            if expected is None:
+                self.assertIsNone(command)
+            else:
+                self.assertTrue(command.startswith(expected.split()[0])
+                                or expected in command, command)
+
+    def test_shared_script_output_is_not_attributed(self):
+        script = ('await Promise.allSettled([tools.exec_command({cmd:"cat a"}),'
+                  'tools.exec_command({cmd:"cat b"})]);')
+        records = self.base()
+        records.extend(self.exec_pair(50, "shared-1", script, "combined out"))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        inner = [call for call in session["tool_calls"]
+                 if call.get("name") == "exec_command"]
+        self.assertEqual(len(inner), 2)
+        self.assertTrue(all(call["call_id"] is None for call in inner))
+        self.assertTrue(all(call["shared_output"] for call in inner))
+        self.assertTrue(all(call["exit_code"] is None for call in inner))
+        self.assertTrue(all(call["output_digest"] is None for call in inner))
+
+    def test_single_script_pairs_output_and_digest(self):
+        records = self.base()
+        records.extend(self.exec_pair(50, "one-1",
+                                      'await tools.exec_command({cmd:"cat src/x.py"});',
+                                      "line one\nline two"))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        call = next(c for c in session["tool_calls"]
+                    if c.get("name") == "exec_command")
+        self.assertEqual(call["call_id"], "one-1")
+        self.assertFalse(call["shared_output"])
+        self.assertIsNotNone(call["output_digest"])
+        self.assertIsNotNone(call["result_at"])
+
+    def test_exec_envelope_wall_time_is_not_content(self):
+        records = self.base()
+        records.extend(self.exec_pair(50, "w1",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      "Script completed\nWall time 1.2 seconds\nOutput:\nsame body"))
+        records.extend(self.exec_pair(52, "w2",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      "Script completed\nWall time 9.9 seconds\nOutput:\nsame body"))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        digests = [c["output_digest"] for c in session["tool_calls"]
+                   if c.get("name") == "exec_command"]
+        self.assertEqual(len(digests), 2)
+        self.assertIsNotNone(digests[0])
+        self.assertEqual(digests[0], digests[1])
+
+    def test_chunk_envelope_and_running_status(self):
+        done = json.dumps({"chunk_id": "ab12", "exit_code": 0,
+                            "output": "chunk body", "wall_time_seconds": 1.5})
+        running = json.dumps({"chunk_id": "cd34", "session_id": "s",
+                               "output": "partial", "wall_time_seconds": 0.4})
+        records = self.base()
+        records.extend(self.exec_pair(50, "c1",
+                                      'await tools.exec_command({cmd:"cat f"});', done))
+        records.extend(self.exec_pair(52, "c2",
+                                      'await tools.exec_command({cmd:"cat f"});', running))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        calls = [c for c in session["tool_calls"] if c.get("name") == "exec_command"]
+        self.assertEqual(calls[0]["exit_code"], 0)
+        self.assertIsNotNone(calls[0]["output_digest"])
+        # A running chunk has no verdict and digests content+status, not chunk ids.
+        self.assertIsNone(calls[1]["exit_code"])
+        self.assertIsNotNone(calls[1]["output_digest"])
+        self.assertNotEqual(calls[0]["output_digest"], calls[1]["output_digest"])
+
+    def test_failed_truncated_and_empty_outputs_have_no_digest(self):
+        records = self.base()
+        records.extend(self.exec_pair(50, "f1",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      "Script completed\nOutput:\nboom\nProcess exited with code 1"))
+        records.extend(self.exec_pair(52, "f2",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      "Warning: truncated output (original token count: 9000)\npartial"))
+        records.extend(self.exec_pair(54, "f3",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      "Script completed\nWall time 0.1 seconds\nOutput:\n"))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        calls = [c for c in session["tool_calls"] if c.get("name") == "exec_command"]
+        self.assertTrue(all(c["output_digest"] is None for c in calls))
+
+    def test_wait_call_records_its_poll_object(self):
+        records = self.base()
+        records.append({"timestamp": iso(1010), "ordinal": 60, "type": "response_item",
+                        "payload": {"type": "function_call", "name": "wait", "call_id": "w1",
+                                    "arguments": json.dumps({"cell_id": "cell-9",
+                                                              "yield_time_ms": 500})}})
+        records.append({"timestamp": iso(1011), "ordinal": 61, "type": "response_item",
+                        "payload": {"type": "function_call_output", "call_id": "w1",
+                                    "output": [{"type": "input_text",
+                                                "text": "Script running with cell ID 9\n"
+                                                        "Wall time 0.5 seconds\nOutput:\nstill waiting\n"}]}})
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        call = next(c for c in session["tool_calls"] if c.get("name") == "wait")
+        self.assertEqual(call["poll_object"], "cell-9")
+        self.assertIsNotNone(call["output_digest"])
+
+    def test_pi_result_text_is_hashed_verbatim(self):
+        import hashlib
+        text = "Script completed\nWall time 1.0 seconds\nOutput:\nlooks like a wrapper"
+        path = write_jsonl(self.root / "pi" / "s.jsonl", pi_session(tool_output=text))
+        session = adapters.parse_pi(str(path))
+        call = session["tool_calls"][0]
+        self.assertEqual(call["output_digest"],
+                         hashlib.sha256(text.encode()).hexdigest())
+
+    def test_shared_script_output_counts_once_on_outer_call(self):
+        # P0-2: the script-level call owns the paired result; inner actions
+        # stay unpaired — bytes are counted once, never doubled or dropped.
+        script = ('await Promise.allSettled([tools.exec_command({cmd:"cat a"}),'
+                  'tools.exec_command({cmd:"cat b"})]);')
+        records = self.base()
+        records.extend(self.exec_pair(50, "shared-2", script,
+                                      "Script completed\nWall time 2.5 seconds\n"
+                                      "Output:\nshared body text"))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        wrapper = next(c for c in session["tool_calls"]
+                       if c.get("measurement_scope") == "script")
+        self.assertEqual(wrapper["call_id"], "shared-2")
+        self.assertEqual(wrapper["name"], "exec")
+        self.assertIsNotNone(wrapper["output_digest"])
+        self.assertEqual(wrapper["recorded_output_bytes"],
+                         len("shared body text".encode()))
+        self.assertEqual(wrapper["outcome"], "ok")
+        self.assertEqual(wrapper["tool_wall_ms"], 2500)
+        self.assertFalse(wrapper["output_truncated"])
+        inner = [c for c in session["tool_calls"]
+                 if c.get("measurement_scope") == "inner"]
+        self.assertEqual(len(inner), 2)
+        self.assertTrue(all(c["recorded_output_bytes"] is None for c in inner))
+        self.assertTrue(all(c["outcome"] == "unknown" for c in inner))
+        self.assertTrue(all(c["parent_call_id"] == "shared-2" for c in inner))
+
+    def test_output_facts_fields_on_paired_call(self):
+        records = self.base()
+        records.extend(self.exec_pair(
+            50, "facts-1", 'await tools.exec_command({cmd:"cat f"});',
+            json.dumps({"chunk_id": "zz", "exit_code": 0,
+                        "output": "body", "wall_time_seconds": 3.25})))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        call = next(c for c in session["tool_calls"]
+                    if c.get("call_id") == "facts-1")
+        self.assertEqual(call["recorded_output_bytes"], len("body".encode()))
+        self.assertEqual(call["tool_wall_ms"], 3250)
+        self.assertEqual(call["outcome"], "ok")
+        self.assertFalse(call["output_truncated"])
+        self.assertEqual(call["measurement_scope"], "call")
+        self.assertIsNone(call["parent_call_id"])
+
+    def test_failed_call_records_failed_outcome(self):
+        records = self.base()
+        records.extend(self.exec_pair(
+            50, "fail-1", 'await tools.exec_command({cmd:"cat f"});',
+            "Script completed\nWall time 0.5 seconds\nOutput:\nboom"))
+        # exit verdict comes from _exit_code on the raw text; force failure
+        # via a non-zero exit marker the parser recognizes.
+        records[-1]["payload"]["output"] = [
+            {"type": "input_text",
+             "text": "Script completed\nWall time 0.5 seconds\nOutput:\n"
+                     "Process exited with code 3"}]
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        call = next(c for c in session["tool_calls"]
+                    if c.get("call_id") == "fail-1")
+        self.assertEqual(call["outcome"], "failed")
+        # Failure suppresses the digest, not the measurement: the stored
+        # output bytes and wall clock are still recorded facts.
+        self.assertEqual(call["recorded_output_bytes"],
+                         len("Process exited with code 3".encode()))
+        self.assertEqual(call["tool_wall_ms"], 500)
+        self.assertIsNone(call["output_digest"])
+
+    def test_truncated_and_running_outputs_keep_measurements(self):
+        # Digest gating stays strict, but bytes/wall_ms are recorded facts:
+        # the largest outputs are exactly the truncated ones large_output
+        # must see, and a running snapshot still carries its wall clock.
+        records = self.base()
+        records.extend(self.exec_pair(
+            50, "t1", 'await tools.exec_command({cmd:"cat big"});',
+            "Script completed\nWall time 4.0 seconds\nOutput:\n"
+            "Warning: truncated output (original token count: 9000)\n"
+            + "z" * 40_000))
+        records.extend(self.exec_pair(
+            52, "t2", 'await tools.exec_command({cmd:"wait"});',
+            "Script running with cell ID 9\nWall time 31.0 seconds\nOutput:\n"))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        calls = {c["call_id"]: c for c in session["tool_calls"]
+                 if c.get("call_id") in ("t1", "t2")}
+        truncated, running = calls["t1"], calls["t2"]
+        self.assertIsNone(truncated["output_digest"])
+        self.assertTrue(truncated["output_truncated"])
+        self.assertGreater(truncated["recorded_output_bytes"], 40_000)
+        self.assertEqual(truncated["tool_wall_ms"], 4000)
+        self.assertIsNone(running["output_digest"])
+        self.assertEqual(running["recorded_output_bytes"], 0)
+        self.assertEqual(running["tool_wall_ms"], 31_000)
+        self.assertEqual(running["outcome"], "running")
+
+    def test_nested_exec_envelope_ignores_timing_and_chunk_id(self):
+        # Measured real shape: `Script <state>` head, then `Output:` carrying a JSON
+        # chunk whose chunk_id/wall_time_seconds change every run. Only the inner
+        # output text is content.
+        def wrapped(chunk_id, wall, code, inner):
+            chunk = json.dumps({"chunk_id": chunk_id, "exit_code": code,
+                                "output": inner, "wall_time_seconds": wall})
+            return "Script completed\nWall time %s seconds\nOutput:\n%s" % (wall, chunk)
+        records = self.base()
+        records.extend(self.exec_pair(50, "n1",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      wrapped("aa11", 1.0, 0, "same body")))
+        records.extend(self.exec_pair(52, "n2",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      wrapped("bb22", 8.8, 0, "same body")))
+        records.extend(self.exec_pair(54, "n3",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      wrapped("cc33", 2.0, 1, "same body")))
+        records.extend(self.exec_pair(56, "n4",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      wrapped("dd44", 3.0, 0, "")))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        calls = [c for c in session["tool_calls"] if c.get("name") == "exec_command"]
+        self.assertEqual(calls[0]["output_digest"], calls[1]["output_digest"])
+        self.assertIsNotNone(calls[0]["output_digest"])
+        # Inner exit_code=1 is a failure: no content identity. Empty inner output
+        # cannot be replaced by a status marker: no digest either.
+        self.assertIsNone(calls[2]["output_digest"])
+        self.assertIsNone(calls[3]["output_digest"])
+
+    def test_outer_and_inner_wall_times_stay_separate(self):
+        # Measured real shape (#161): the script head reports its own short
+        # duration while the inner chunk carries the command's real wall time.
+        # The outer figure feeds tool_wall_ms; the inner one is recorded
+        # separately and never re-added to the outer total.
+        chunk = json.dumps({"chunk_id": "zz9", "exit_code": 0,
+                            "output": "inner body", "wall_time_seconds": 227.79})
+        output = ("Script completed\nWall time 0.3 seconds\nOutput:\n" + chunk)
+        records = self.base()
+        records.extend(self.exec_pair(50, "wall-1",
+                                      'await tools.exec_command({cmd:"cat f"});',
+                                      output))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        call = next(c for c in session["tool_calls"]
+                    if c.get("call_id") == "wall-1")
+        self.assertEqual(call["tool_wall_ms"], 300)
+        self.assertEqual(call["inner_tool_wall_ms"], 227_790)
+        self.assertEqual(call["recorded_output_bytes"], len("inner body".encode()))
+
+    def test_multi_part_output_keeps_only_first_wall_as_outer(self):
+        # Measured real shape (#161 4th result): 7 content parts — a Script
+        # head reporting 0.3s, then independent JSON chunks each carrying the
+        # command's 227.79s. Only the head's wall is the outer report; every
+        # chunk wall is inner and must not re-enter the outer total.
+        chunk = json.dumps({"chunk_id": "c", "exit_code": 0,
+                            "output": "piece", "wall_time_seconds": 227.79})
+        parts = (["Script completed\nWall time 0.3 seconds\nOutput:\n"] +
+                 [chunk] * 6)
+        records = self.base()
+        records.append({"timestamp": iso(1002), "ordinal": 50,
+                        "type": "response_item",
+                        "payload": {"type": "custom_tool_call", "name": "exec",
+                                    "call_id": "mp-1",
+                                    "input": 'await tools.exec_command({cmd:"cat f"});'}})
+        records.append({"timestamp": iso(1003), "ordinal": 51,
+                        "type": "response_item",
+                        "payload": {"type": "custom_tool_call_output",
+                                    "call_id": "mp-1",
+                                    "output": [{"type": "input_text", "text": p}
+                                               for p in parts]}})
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        call = next(c for c in session["tool_calls"] if c.get("call_id") == "mp-1")
+        self.assertEqual(call["tool_wall_ms"], 300)
+        self.assertEqual(call["inner_tool_wall_ms"], 227_790)
+
+    def test_sandbox_permissions_maps_per_call_boundary(self):
+        # `sandbox_permissions` sits inside one inner call's own argument
+        # span — here ~800 chars past the call head, beyond any fixed window —
+        # and must not leak onto the neighbouring call in the same script.
+        padding = "x" * 800
+        script = (
+            'await tools.exec_command({cmd:"cat a"});'
+            'await tools.exec_command({cmd:"cat b", note:"' + padding + '",'
+            ' sandbox_permissions:"require_escalated"});'
+            'await tools.exec_command({cmd:"cat c"});')
+        records = self.base()
+        records.extend(self.exec_pair(50, "esc-1", script, "done"))
+        # A plain function_call argument maps the same way.
+        records.append({"timestamp": iso(1010), "ordinal": 60, "type": "response_item",
+                        "payload": {"type": "function_call", "name": "exec_command",
+                                    "call_id": "esc-2",
+                                    "arguments": json.dumps(
+                                        {"cmd": "cat d",
+                                         "sandbox_permissions": "require_escalated"})}})
+        records.append({"timestamp": iso(1011), "ordinal": 61, "type": "response_item",
+                        "payload": {"type": "function_call_output", "call_id": "esc-2",
+                                    "output": [{"type": "input_text", "text": "ok"}]}})
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        inner = [c for c in session["tool_calls"]
+                 if c.get("measurement_scope") == "inner"]
+        self.assertEqual(len(inner), 3)
+        self.assertFalse(inner[0]["requires_escalation"])
+        self.assertTrue(inner[1]["requires_escalation"])
+        self.assertFalse(inner[2]["requires_escalation"])
+        plain = next(c for c in session["tool_calls"] if c.get("call_id") == "esc-2")
+        self.assertTrue(plain["requires_escalation"])
+        # The request is a recorded parameter — never an approval verdict.
+        self.assertIsNone(plain.get("approved_by"))
+
+    def test_sandbox_permissions_ignores_strings_and_variables(self):
+        # Negative cases measured on real traces: the words inside a cmd
+        # string literal are payload text, and an unquoted identifier is a
+        # variable reference — neither is a recorded escalation request.
+        script = (
+            'await tools.exec_command({cmd:\'echo sandbox_permissions: "require_escalated"\'});'
+            'await tools.exec_command({cmd:"cat b", sandbox_permissions: require_escalated});'
+            'await tools.exec_command({cmd:"cat c", require_escalated: needApproval});'
+            'await tools.exec_command({cmd:"cat d", require_escalated: true});')
+        records = self.base()
+        records.extend(self.exec_pair(50, "esc-neg", script, "done"))
+        path = self.rollout_with(records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        inner = [c for c in session["tool_calls"]
+                 if c.get("measurement_scope") == "inner"]
+        self.assertEqual(len(inner), 4)
+        self.assertFalse(inner[0]["requires_escalation"])
+        self.assertFalse(inner[1]["requires_escalation"])
+        self.assertFalse(inner[2]["requires_escalation"])
+        self.assertTrue(inner[3]["requires_escalation"])

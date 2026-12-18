@@ -115,6 +115,8 @@ def default_roots():
     home = os.path.expanduser("~")
     return {
         "pi": os.environ.get("PI_CODING_AGENT_DIR", "").strip() or os.path.join(home, ".pi", "agent", "sessions"),
+        "codex": os.path.join(os.environ.get("CODEX_HOME", "").strip()
+                              or os.path.join(home, ".codex"), "sessions"),
         "codex-ark": os.path.join(os.environ.get("CODEX_ARK_HOME", "").strip() or os.path.join(home, ".codex-ark"), "sessions"),
         "trae": os.path.join(home, ".trae", "cli", "sessions"),
         # Antigravity's root is the CLI home, not a sessions directory: brain/<conv>/ holds the rest.

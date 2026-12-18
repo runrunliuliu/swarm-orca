@@ -64,13 +64,16 @@ def _lines(value, code):
     return [sanitize_text(item.strip()) for item in value]
 
 
-def build_draft(group, *, revision=1, author='auto-evolve-ae13'):
+def build_draft(group, *, revision=1, author='auto-evolve-ae13', kind='failure'):
     """One draft revision from an admitted cluster group.
 
     ``group`` is a :func:`auto_evolve_cluster.cluster_candidates` row whose
-    ``admission.admitted`` is true. The draft records private evidence refs in
+    ``admission.admitted`` is true. ``kind`` selects the failure (AE-13) or
+    efficiency (AE-16) wording; the whitelist, digest and payload shape are
+    identical. The draft records private evidence refs in
     ``privateEvidence`` — kept out of ``publicPayload`` by construction.
     """
+    require(kind in ('failure', 'efficiency'), 'draft_kind', kind)
     require(isinstance(group, dict), 'draft_group_required')
     admission = group.get('admission') or {}
     require(admission.get('admitted') is True, 'draft_not_admitted',
@@ -81,24 +84,43 @@ def build_draft(group, *, revision=1, author='auto-evolve-ae13'):
     require(candidates, 'draft_candidates_required')
     cases = sorted({c.get('case') or c.get('taskKey') or c.get('attemptId')
                     for c in candidates})
+    if kind == 'efficiency':
+        impact = ('Repeated avoidable overhead shares one verified mechanism: '
+                  '%s. Observed across %d independent tasks.'
+                  % (mechanism, admission.get('independentTasks', 0)))
+        actual = ('Tasks spend avoidable effort on %s (mechanism %s).'
+                  % (group.get('location') or 'unknown location', mechanism))
+        expected = 'The affected step is not repeated without new evidence.'
+        acceptance = [
+            'The mechanism no longer produces the overhead on replay.',
+            'Quality gates (acceptance, fixed tests, first-pass rate) do not '
+            'regress.',
+            'Measured before/after benefit is recorded, estimated vs. '
+            'measured labelled.',
+        ]
+    else:
+        impact = ('Repeated internal failures share one verified mechanism: '
+                  '%s. Affected tasks: %d independent reproductions.'
+                  % (mechanism, admission.get('independentTasks', 0)))
+        actual = ('Tasks fail or stall at %s (mechanism %s).'
+                  % (group.get('location') or 'unknown location', mechanism))
+        expected = 'The affected step completes and its outcome is recorded.'
+        acceptance = [
+            'A fix prevents the mechanism on the current baseline.',
+            'Regression replay of the sanitized cases no longer hits.',
+            'Independent review PASS recorded for the fix head.',
+        ]
     public = {
         'title': 'auto-evolve: %s detected across %d tasks'
                  % (mechanism.replace('_', ' '), admission.get('independentTasks', 0)),
-        'impact': 'Repeated internal failures share one verified mechanism: %s. '
-                  'Affected tasks: %d independent reproductions.'
-                  % (mechanism, admission.get('independentTasks', 0)),
+        'impact': impact,
         'reproSteps': _lines(
             ['Replay the sanitized trace fixture for case %s' % case
              for case in cases] or ['see private evidence'],
             'draft_repro_required'),
-        'expected': 'The affected step completes and its outcome is recorded.',
-        'actual': 'Tasks fail or stall at %s (mechanism %s).'
-                  % (group.get('location') or 'unknown location', mechanism),
-        'acceptance': [
-            'A fix prevents the mechanism on the current baseline.',
-            'Regression replay of the sanitized cases no longer hits.',
-            'Independent review PASS recorded for the fix head.',
-        ],
+        'expected': expected,
+        'actual': actual,
+        'acceptance': acceptance,
     }
     for field in PUBLIC_FIELDS:
         if isinstance(public[field], str):
