@@ -27,7 +27,15 @@ export type AutoEvolveDecision = {
   reversibility: string
 }
 
-export type AutoEvolveItemKind = 'decision' | 'review' | 'notification'
+export type AutoEvolveItemKind = 'decision' | 'review' | 'delivery' | 'notification'
+
+/** Delivery resolves the exact workspace and pins its accepted review. */
+export type AutoEvolveDelivery = {
+  taskKey: string
+  attemptId: string
+  worktreeId: string
+  reviewedHead: string
+}
 
 export type AutoEvolveItem = {
   id: string
@@ -53,6 +61,7 @@ export type AutoEvolveItem = {
   durationMs?: number | null
   merged?: boolean | null
   mergeCommit?: string
+  mergePrUrl?: string
   /** Recorded human-intervention count; null means unknown. */
   interventions?: number | null
   /** Pre-resume recheck flags; a decision is only answerable while all hold. */
@@ -60,6 +69,7 @@ export type AutoEvolveItem = {
   authorizationOk: boolean
   budgetOk: boolean
   decision?: AutoEvolveDecision
+  delivery?: AutoEvolveDelivery
 }
 
 export type AutoEvolveRun = {

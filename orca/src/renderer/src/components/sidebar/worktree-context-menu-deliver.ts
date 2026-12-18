@@ -54,7 +54,9 @@ import { useWorktreeAgentRows } from './useWorktreeAgentRows'
  */
 
 export type WorktreeContextMenuDeliverInput = {
-  worktree: Pick<Worktree, 'id' | 'isArchived'>
+  /** `head` rides along so a submit-time caller can compare the live HEAD
+   *  against a reviewed head (issue #332); the projection itself never reads it. */
+  worktree: Pick<Worktree, 'id' | 'isArchived' | 'head'>
   /** The workspace's live agent rows — the same per-worktree pipeline the
    *  sidebar cards render (`useWorktreeAgentRows`), never a second derivation. */
   agentRows: readonly DashboardAgentRow[]

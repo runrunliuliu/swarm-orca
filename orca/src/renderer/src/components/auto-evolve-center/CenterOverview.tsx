@@ -15,6 +15,7 @@ import {
   reportKpis
 } from './auto-evolve-center-model'
 import { itemStateLabel } from './auto-evolve-center-labels'
+import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 function statePillClass(state: string): string {
@@ -72,7 +73,10 @@ function RunRow({
             {item.issue ? `#${item.issue}` : itemProject(item)}
           </span>
           <span className="truncate text-[13px] font-medium text-foreground">{item.title}</span>
-          {item.merged === true ? (
+          {/* Delivery-kind rows render their own merge state inside
+              AutoEvolveDeliverEntry; a second Merged pill here would say it
+              twice. */}
+          {item.merged === true && item.kind !== 'delivery' ? (
             <span className="ae-pill ae-pill--success">
               {translate('auto.components.auto-evolve-center.overview.merged', 'Merged')}
             </span>
@@ -80,7 +84,12 @@ function RunRow({
         </span>
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
           <span className={cn('ae-pill', statePillClass(item.state))}>
-            {itemStateLabel(item.state)}
+            {item.kind === 'delivery' && item.merged == null
+              ? translate(
+                  'auto.components.auto-evolve-center.delivery.acceptedPending',
+                  'Accepted · awaiting delivery'
+                )
+              : itemStateLabel(item.state)}
           </span>
           <span className="truncate">{item.reason}</span>
           <span className="text-muted-foreground/70">{itemProject(item)}</span>
@@ -98,7 +107,12 @@ function RunRow({
           ? formatCenterDuration(item.durationMs)
           : '—'}
       </span>
-      {action ? (
+      {item.kind === 'delivery' ? (
+        // Issue #332: the overview row carries the same shared Deliver entry
+        // and merge state as the reviews column — merged shows its PR link,
+        // recorded-but-unmerged shows "awaiting merge".
+        <AutoEvolveDeliverEntry item={item} />
+      ) : action ? (
         <Button
           size="xs"
           variant={action.key === 'review' ? 'default' : 'secondary'}

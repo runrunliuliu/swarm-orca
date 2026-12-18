@@ -46,6 +46,9 @@ export async function submitTaskWorkbenchDeliver(args: {
   value: TaskWorkbenchDeliverSubmitValue
   issueNumber?: number | undefined
   source: TaskWorkbenchDeliverSource
+  /** Auto Evolve ledger coordinates (issue #332); forwarded untouched into the
+   *  instruction's writeback step. */
+  deliveryReceipt?: TaskWorkbenchDeliverInput['deliveryReceipt']
 }): Promise<TaskWorkbenchDeliverSubmitResult> {
   const { value } = args
   const explicitModel = value.model?.trim()
@@ -77,6 +80,7 @@ export async function submitTaskWorkbenchDeliver(args: {
     ...(value.agent === undefined ? {} : { agent: value.agent }),
     ...(value.model === undefined ? {} : { model: value.model }),
     ...(value.modelAgent === undefined ? {} : { modelAgent: value.modelAgent }),
+    ...(args.deliveryReceipt === undefined ? {} : { deliveryReceipt: args.deliveryReceipt }),
     source: args.source
   }
   const result = launchTaskWorkbenchDeliver(input)

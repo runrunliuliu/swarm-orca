@@ -11,11 +11,12 @@ import { useAutoEvolveCenter } from './use-auto-evolve-center'
 
 const mocks = vi.hoisted(() => ({
   request: vi.fn<(request: AutoEvolveCenterRequest) => Promise<AutoEvolveCenterResult>>(),
-  toastError: vi.fn()
+  toastError: vi.fn(),
+  toastSuccess: vi.fn()
 }))
 
 vi.mock('sonner', () => ({
-  toast: { error: mocks.toastError }
+  toast: { error: mocks.toastError, success: mocks.toastSuccess }
 }))
 
 const EMPTY_SNAPSHOT: AutoEvolveCenterSnapshot = { runs: [], items: [], policies: [] }
@@ -35,6 +36,7 @@ function setCenterApi(request: typeof mocks.request | undefined): void {
 beforeEach(() => {
   mocks.request.mockReset()
   mocks.toastError.mockReset()
+  mocks.toastSuccess.mockReset()
   mocks.request.mockResolvedValue(okResult())
   setCenterApi(mocks.request)
 })
@@ -167,6 +169,8 @@ describe('useAutoEvolveCenter', () => {
     expect(reviewCalls).toHaveLength(1)
     expect(reviewCalls[0][0]).toEqual({ action: 'review', id: 'r1', verdict: 'accepted' })
     await expect(reject).resolves.toBe(false)
+    // Only the accepted verdict toasts; the dropped duplicate submits nothing.
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(1)
   })
 
   it('sends pause and revoke payloads', async () => {

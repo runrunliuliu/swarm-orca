@@ -17,10 +17,8 @@ import {
   TaskWorkbenchDeliverConfirm,
   type TaskWorkbenchDeliverConfirmValue
 } from './task-workbench-deliver-confirm'
-import {
-  projectTaskWorkbenchDeliver,
-  type TaskWorkbenchDeliverAction
-} from './task-workbench-deliver-state'
+import { DeliverEntry } from './task-workbench-deliver-entry'
+import { projectTaskWorkbenchDeliver } from './task-workbench-deliver-state'
 import { DeliverFacts, DeliverStateChip } from './task-workbench-deliver-row-facts'
 import type { DeliveryEvidence, TaskWorkbenchLayout, TaskWorkbenchView } from './task-workbench-view'
 
@@ -75,80 +73,6 @@ const AGENT_UNAVAILABLE_NOTICE = {
 const MODEL_UNAVAILABLE_NOTICE = {
   key: deliverKeys('modelUnavailable'),
   fallback: 'The selected model is no longer available on this host; refresh and choose again.'
-}
-
-/**
- * The entry itself, in whichever of the four shapes the projection emitted.
- *
- * - `none` renders nothing at all: no disabled ghost, no row. A workspace that
- *   is archived or absent gets no delivery entry (`no-workspace` / `archived`).
- * - `open-terminal` reveals the `DELIVER` session that already exists and never
- *   starts a second one (rule 4 / A4). When the reveal finds nothing (a row
- *   whose name says `DELIVER` but whose marker tab is gone), it falls back to
- *   the confirmation instead of being a dead click (K4).
- * - `deliver` + `enabled: false` reuses `TaskWorkbenchPendingAction` for its
- *   reachability shape — the wrapper owns the `title` because a disabled
- *   `Button` cannot be hovered, and the reason is also `sr-only` text the button
- *   is `aria-describedby`, so a keyboard reader hears it too.
- * - `deliver` + enabled is a live `Button` that only opens the confirmation.
- */
-function DeliverEntry({
-  action,
-  entryRef,
-  onOpen,
-  onReveal
-}: {
-  action: TaskWorkbenchDeliverAction
-  entryRef: React.RefObject<HTMLSpanElement | null>
-  onOpen: () => void
-  onReveal: () => void
-}): React.JSX.Element | null {
-  if (action.kind === 'none') {
-    return null
-  }
-  let body: React.JSX.Element
-  if (action.kind === 'open-terminal' || action.kind === 'open-session') {
-    body = (
-      <Button
-        type="button"
-        variant="outline"
-        size="xs"
-        data-testid="task-workbench-deliver-action"
-        onClick={onReveal}
-      >
-        {action.kind === 'open-session'
-          ? translate(deliverKeys('openSession'), 'Open session')
-          : translate(deliverKeys('openTerminal'), 'Open terminal')}
-      </Button>
-    )
-  } else if (!action.enabled) {
-    body = (
-      <TaskWorkbenchPendingAction
-        label={translate(deliverKeys('action'), 'Deliver…')}
-        hint={translate(action.disabledReason.key, action.disabledReason.fallback)}
-        testId="task-workbench-deliver-action"
-        variant="outline"
-      />
-    )
-  } else {
-    body = (
-      <Button
-        type="button"
-        variant="outline"
-        size="xs"
-        data-testid="task-workbench-deliver-action"
-        onClick={onOpen}
-      >
-        {translate(deliverKeys('action'), 'Deliver…')}
-        <ChevronDown aria-hidden="true" className="opacity-60" />
-      </Button>
-    )
-  }
-  return (
-    <span ref={entryRef} className="inline-flex shrink-0">
-      {body}
-    </span>
-  )
 }
 
 const PULL_REQUEST_STATE_COPY: Record<

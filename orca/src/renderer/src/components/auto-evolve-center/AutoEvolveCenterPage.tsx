@@ -4,7 +4,7 @@ import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-ce
 import type { AutoEvolveCenterStream, AutoEvolveCenterView } from './auto-evolve-center-tabs'
 import { partitionCenterItems } from './auto-evolve-center-model'
 import { DecisionStream } from './DecisionStream'
-import { NotificationStream, ReviewStream } from './ItemStreams'
+import { DeliveryStream, NotificationStream, ReviewStream } from './ItemStreams'
 import { CenterRail } from './CenterRail'
 import { CenterOverview } from './CenterOverview'
 import { AutoEvolveRunStrip } from './AutoEvolveRunStrip'
@@ -140,7 +140,10 @@ function CenterBody({
           ) : view === 'decisions' ? (
             <DecisionStream model={model} snapshot={snapshot} />
           ) : view === 'reviews' ? (
-            <ReviewStream model={model} items={streams.reviews} />
+            <div className="flex flex-col gap-4">
+              <ReviewStream model={model} items={streams.reviews} />
+              <DeliveryStream items={streams.deliveries} />
+            </div>
           ) : (
             <NotificationStream items={streams.notifications} />
           )}

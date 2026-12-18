@@ -177,7 +177,7 @@ const AutoEvolveItemSchema = z.object({
   occupancy: z
     .object({ issueClaim: z.string(), executionSlot: z.string(), reservation: z.string() })
     .optional(),
-  kind: z.enum(['decision', 'review', 'notification']),
+  kind: z.enum(['decision', 'review', 'delivery', 'notification']),
   reason: z.string(),
   head: z.string(),
   verificationCommand: z.string().optional(),
@@ -191,11 +191,20 @@ const AutoEvolveItemSchema = z.object({
   durationMs: z.number().nullable().optional(),
   merged: z.boolean().nullable().optional(),
   mergeCommit: z.string().optional(),
+  mergePrUrl: z.string().optional(),
   interventions: z.number().nullable().optional(),
   baselineOk: z.boolean(),
   authorizationOk: z.boolean(),
   budgetOk: z.boolean(),
-  decision: AutoEvolveDecisionSchema.optional()
+  decision: AutoEvolveDecisionSchema.optional(),
+  delivery: z
+    .object({
+      taskKey: z.string(),
+      attemptId: z.string(),
+      worktreeId: z.string(),
+      reviewedHead: z.string()
+    })
+    .optional()
 })
 
 const AutoEvolveRunSchema = z.object({

@@ -790,6 +790,66 @@ def store_evidence(root, ref, kind, value, summary, *, at=None):
         return {**event, 'duplicate': False}
 
 
+def store_merge_evidence(root, ref, value, *, at=None):
+    """Append merge evidence under the task lock with anti-regression rules.
+
+    Merge state is a fact with a legal progression, not a log: an unmerged
+    record may advance to merged (carrying the recorded PR URL forward), the
+    same outcome re-recorded is a no-op, and only a conflicting PR URL, a
+    merged -> unmerged regression or a changed merge SHA is refused. Reading
+    the prior summary and appending happen inside one `_lock` so two writers
+    cannot both pass a stale check.
+    """
+    task_dir = _existing_task_dir(root, ref['taskKey'])
+    with _lock(task_dir):
+        events = _events(task_dir)
+        require(_attempt_state(events, ref['attemptId']) == 'Accepted',
+                'merge_state_not_allowed', _attempt_state(events, ref['attemptId']))
+        prior = None
+        for event in events:
+            if (event.get('attemptId') == ref['attemptId']
+                    and event.get('kind') == 'evidence'
+                    and event.get('evidenceKind') == 'merge'):
+                prior = event.get('summary') or {}
+        normalized = dict(value)
+        if prior is not None:
+            prior_pr, new_pr = prior.get('prUrl'), normalized.get('prUrl')
+            require(not (prior_pr and new_pr and prior_pr != new_pr),
+                    'merge_pr_conflict')
+            effective_pr = new_pr or prior_pr
+            if effective_pr:
+                normalized['prUrl'] = effective_pr
+            if prior.get('merged') is True:
+                require(normalized.get('merged') is True
+                        and normalized.get('commit') == prior.get('commit'),
+                        'merge_regression')
+            same = all(normalized.get(key) == prior.get(key)
+                       for key in ('merged', 'commit', 'prUrl'))
+            if same:
+                return {'duplicate': True, 'summary': prior}
+        summary = {'merged': normalized['merged'], 'commit': normalized.get('commit')}
+        if normalized.get('prUrl'):
+            summary['prUrl'] = normalized['prUrl']
+        raw = canonical(normalized) + b'\n'
+        sha = digest(raw)
+        entries = [event for event in events
+                   if event.get('attemptId') == ref['attemptId']
+                   and event.get('kind') == 'evidence'
+                   and event.get('evidenceKind') == 'merge']
+        if entries and entries[-1].get('sha256') == sha:
+            return {**entries[-1], 'duplicate': True}
+        directory = _private_dir(task_dir / 'evidence' / ref['attemptId'] / 'merge')
+        revision = len(list(directory.glob('*.json'))) + 1
+        path = directory / ('%04d.json' % revision)
+        _write_new(path, normalized)
+        event = _append_event(task_dir, 'evidence', {
+            'attemptId': ref['attemptId'], 'at': _at(at), 'evidenceKind': 'merge',
+            'revision': revision, 'path': path.relative_to(task_dir).as_posix(),
+            'sha256': sha, 'summary': summary,
+        })
+        return {**event, 'duplicate': False}
+
+
 def record_intervention(root, ref, entry, *, at=None):
     task_dir = _existing_task_dir(root, ref['taskKey'])
     with _lock(task_dir):

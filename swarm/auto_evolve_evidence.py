@@ -125,10 +125,27 @@ def validate_review(value):
 def validate_merge(value):
     require(isinstance(value, dict) and isinstance(value.get('merged'), bool),
             'merge_state_required')
+    pr_url = value.get('prUrl')
+    if pr_url is not None:
+        require(isinstance(pr_url, str) and pr_url.strip()
+                and len(pr_url.strip()) <= 2048
+                and pr_url.strip().startswith(('https://', 'http://')),
+                'merge_pr_url_invalid')
+        pr_url = pr_url.strip()
+    reviewed = value.get('reviewedHeadSha')
+    if reviewed is not None:
+        require(isinstance(reviewed, str) and SHA.fullmatch(reviewed),
+                'merge_review_head_required')
     if value['merged']:
         require(isinstance(value.get('commit'), str) and SHA.fullmatch(value['commit']),
                 'merge_commit_required')
-    return {'merged': value['merged'], 'commit': value.get('commit'), 'at': value.get('at')}
+    normalized = {'merged': value['merged'], 'commit': value.get('commit'),
+                  'at': value.get('at')}
+    if pr_url is not None:
+        normalized['prUrl'] = pr_url
+    if reviewed is not None:
+        normalized['reviewedHeadSha'] = reviewed
+    return normalized
 
 
 def _verified(task_dir, entry):
@@ -235,11 +252,21 @@ def record_review(root, ref, value, *, at=None):
 
 def record_merge(root, ref, value, *, at=None):
     attempt = _attempt(root, ref)
-    require(attempt['state'] == 'Accepted', 'merge_state_not_allowed', attempt['state'])
     normalized = validate_merge(value)
-    lifecycle.store_evidence(root, ref, 'merge', normalized,
-                             {'merged': normalized['merged'], 'commit': normalized['commit']},
-                             at=at)
+    reviewed = normalized.get('reviewedHeadSha')
+    if reviewed is not None:
+        # The caller may pin the head it believes was reviewed; when it does,
+        # it must be the head the accepted review actually covered — a merge
+        # receipt for any other head is a mismatch, never a silent accept.
+        task_dir = root / 'ledger' / 'tasks' / ref['taskKey']
+        entry = attempt['evidence'].get('review')
+        summary = _verified(task_dir, entry)[1] if entry else None
+        require(summary and summary.get('verdict') == 'accepted'
+                and summary.get('reviewedHeadSha') == reviewed,
+                'merge_review_head_mismatch')
+    # State, prior-outcome and append are judged inside one task lock so an
+    # unmerged -> merged progression cannot be raced or silently rewritten.
+    lifecycle.store_merge_evidence(root, ref, normalized, at=at)
     return status(root, ref['taskKey'])
 
 

@@ -18164,7 +18164,8 @@
           "emptyDecisions": "No pending decisions. Quiet moments stay in Notifications.",
           "emptyReviews": "No deliveries awaiting review.",
           "reviewNote": "Accepted means the review passed — it never merges or deploys automatically.",
-          "emptyNotifications": "No notifications."
+          "emptyNotifications": "No notifications.",
+          "deliveryNote": "Accepted and awaiting delivery — accepting never merges or deploys automatically."
         },
         "unconfigured": "Auto Evolve is not configured on this host.",
         "loadError": "Failed to load.",
@@ -18270,7 +18271,8 @@
         "review": {
           "accept": "Accept",
           "reject": "Send back",
-          "notReady": "Recheck pending — verdicts stay available once facts are fresh."
+          "notReady": "Recheck pending — verdicts stay available once facts are fresh.",
+          "accepted": "Review accepted — the change is queued for delivery, not merged."
         },
         "centerUnavailable": "Auto Evolve center is not configured on this host.",
         "view": {
@@ -18323,6 +18325,14 @@
           "reconciling": "Reconciling",
           "manualTakeover": "Taken over",
           "cancelled": "Cancelled"
+        },
+        "delivery": {
+          "merged": "Merged",
+          "awaitingMerge": "Awaiting merge",
+          "viewPr": "PR",
+          "headUnknown": "This workspace has no readable HEAD; delivery is refused.",
+          "headMoved": "The workspace HEAD changed after the review; send it back for review before delivering.",
+          "acceptedPending": "Accepted · awaiting delivery"
         }
       }
     },

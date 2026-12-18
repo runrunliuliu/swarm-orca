@@ -45,6 +45,12 @@ export type TaskWorkbenchDeliverInput = {
    *  fails with `agent-unavailable` instead of silently launching another
    *  agent. Absent means "use the launcher's own resolution". */
   agent?: TuiAgent
+  /** Present only for a delivery launched from an accepted Auto Evolve review. */
+  deliveryReceipt?: {
+    taskKey: string
+    attemptId: string
+    reviewedHead: string
+  }
   source: TaskWorkbenchDeliverSource
 }
 
@@ -96,6 +102,7 @@ export function buildTaskWorkbenchDeliverInstruction(
     issueNumber,
     archiveAfter,
     archiveRoot,
+    deliveryReceipt,
     workspaceLabel,
     attention
   } = input
@@ -113,6 +120,22 @@ export function buildTaskWorkbenchDeliverInstruction(
   const evidenceArchiveGuidance = normalizedArchiveRoot
     ? `Evidence archive (worktree-delivery §5): register the delivery evidence under \`${normalizedArchiveRoot}\` with \`python3 -B swarm/delivery_archive.py create --root "${normalizedArchiveRoot}" ...\` (or \`delivery_archive.py none --root "${normalizedArchiveRoot}" ... --reason "<why>"\` when no evidence archive applies; if a prior Coordinator run wrote files into a subdirectory without registering in \`${normalizedArchiveRoot}/index.jsonl\`, pass its report and evidence files into \`create\`). Place the returned \`archived: ...\` declaration on its own second line after the \`delivered: ...\` line in Step 7's \`--comment\` (never appended on the same line with \`;\`), and read the comment back with \`orca worktree show --worktree <self> --json\`.`
     : 'Evidence archive (worktree-delivery §5): no evidence archive root was supplied by this launch. Do not guess a root from disk and do not treat workspace archiving (`isArchived`) as an evidence archive; if the worktree comment already carries an `archived: ...` line, preserve it on its own second line after the `delivered: ...` line instead of overwriting it, and report the missing evidence archive root / `delivery_archive.py` registration gap under Unfinished.'
+  // Issue #332: an Auto Evolve delivery owes the ledger its merge outcome, so
+  // the accepted item can move from "accepted, pending delivery" to merged (or
+  // stay visibly pending) instead of going silent. The step sits before the
+  // report and the archive: the merge outcome is already known by then, and a
+  // delivery that never produced a pull request records nothing and says so.
+  // The script path comes from the control-plane configuration, never from
+  // the target repository — `swarm/` is not assumed to exist there.
+  const writeback = deliveryReceipt
+    ? [
+        '',
+        'Auto Evolve receipt: after the PR outcome is known and before reporting or archiving, record it against the accepted attempt.',
+        'Use the center script from ORCA_AUTO_EVOLVE_CENTER or, when unset, scriptPath in $ORCA_USER_DATA_PATH/auto-evolve-center.json. Use auto_evolve_record.py beside that script as RECORDER. Never guess paths or supply --state-dir.',
+        `Run python3 -B "$RECORDER" record-merge --task-key "${deliveryReceipt.taskKey}" --attempt-id "${deliveryReceipt.attemptId}" --reviewed-head "${deliveryReceipt.reviewedHead}" --pr-url "<PR URL>" --commit "<verified merge SHA>"`,
+        'For an unmerged PR replace --commit and its value with --not-merged. If no PR exists, the reviewed head does not match, configuration is unavailable or recording fails, report the missing receipt under Unfinished.'
+      ]
+    : []
   const lines = [
     "Run the worktree-delivery flow for this workspace. Treat this as the operator's delivery request.",
     '',
@@ -139,6 +162,7 @@ export function buildTaskWorkbenchDeliverInstruction(
         ? '6. Do not close the issue: this page carries no issue number, so closing it was not authorized. Report it as not authorized.'
         : `6. Close the issue: \`gh issue close ${issue} --comment "delivered in <sha> via PR #<number>"\`. If the pull request already closed it (a \`Closes ${issue}\` body), only verify that it is closed and do not write a second comment.`
       : `6. Do not close the issue${issueNumber === undefined ? '' : ` ${issue}`}: closing it was not authorized. Report it as not authorized.`,
+    ...writeback,
     `7. Once every authorized step above has finished, mark this workspace completed: \`orca worktree set --worktree <self> --workspace-status completed --comment "${deliveredComment}"\` (adjust the comment to what actually happened). This is the only place delivery writes the completion state. ${evidenceArchiveGuidance}`,
     '',
     "Stop conditions: if any authorized step fails, stop at that step. Do not continue to a later write. Never use --force, never change branch protection, and never stash, reset, clean or delete the operator's work.",
