@@ -8,6 +8,8 @@ import { RepoForkIndicator } from '@/components/repo/repo-fork-indicator'
 import type { FolderWorkspacePathStatus } from '../../../../../../shared/folder-workspace-path-status'
 import { isConfirmedStaleFolderPathStatus } from '../../../../../../shared/folder-workspace-path-status'
 import type { ProjectGroup } from '../../../../../../shared/project-group-types'
+import type { Repo } from '../../../../../../shared/repo-types'
+import type { AutoEvolveGoalsIndexEntry } from '../../../../../../shared/auto-evolve-center-types'
 import type { ExecutionHostId } from '../../../../../../shared/execution-host'
 import { getProjectGroupHostId } from '@/store/slices/project-group-owner-routing'
 import type {
@@ -33,6 +35,7 @@ import {
 } from './project-group-header-actions'
 import {
   RepoHeaderCreateWorkspaceButton,
+  RepoHeaderGoalsAction,
   RepoHeaderProjectActionsMenu,
   type RepoHeaderProjectActions
 } from './repo-header-project-actions'
@@ -59,6 +62,9 @@ export type SectionHeaderRowContext = {
   }) => FolderWorkspacePathStatus | null
   toggleGroupWithScrollAnchor: (groupKey: string) => void
   projectActions: RepoHeaderProjectActions
+  /** AE-14: cheap goals index for the repo-header Target shortcut. */
+  autoEvolveGoals: readonly AutoEvolveGoalsIndexEntry[]
+  onOpenAutoEvolveGoals: (repo: Repo) => void
   onRenameProjectGroup: (groupId: string, currentName: string, hostId?: ExecutionHostId) => void
   onDeleteProjectGroup: (groupId: string, groupName: string, hostId?: ExecutionHostId) => void
   onCreateFolderWorkspace: (projectGroup: ProjectGroup) => void
@@ -341,6 +347,14 @@ export function renderWorktreeSectionHeaderRow(args: {
         </div>
 
         <ProjectHeaderActions>
+          {isRepoHeader && row.repo ? (
+            <RepoHeaderGoalsAction
+              repo={row.repo}
+              label={row.label}
+              goalsIndex={ctx.autoEvolveGoals}
+              onOpen={ctx.onOpenAutoEvolveGoals}
+            />
+          ) : null}
           {showHeaderCollapseAffordance ? (
             <div
               className="flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"

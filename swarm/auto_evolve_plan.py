@@ -585,7 +585,14 @@ def _evaluate_issue(issue, authorization, indexes):
     return excluded, waiting
 
 
-def build_plan(value):
+def build_plan(value, goals=None, goals_error=None):
+    """Build the read-only plan; ``goals`` is the AE-14 comparison input.
+
+    ``goals`` is the normalized current goals document (or None for
+    unconfigured); ``goals_error`` carries the stable code when the stored
+    config failed to parse. The comparison only annotates the output — the
+    rule baseline stays authoritative for ``recommended``/``launchable``.
+    """
     snapshot = normalize_snapshot(value)
     at = snapshot['at']
     authorization = snapshot['authorization']
@@ -775,6 +782,19 @@ def build_plan(value):
             'worktrees': coverage['worktrees'],
         },
     }
+    # AE-14: the goals comparison is a read-only side channel. It runs after
+    # every admission decision is final, re-orders only eligible items for
+    # display, and falls back to the rule baseline on missing/bad config.
+    import auto_evolve_goals as goals_module
+    goals_section = goals_module.compare_items(
+        items, issues_by_number, goals, error=goals_error)
+    output['goals'] = goals_section
+    if goals_section['status'] == 'active' and recommended is not None:
+        association = goals_module.recommended_goal(
+            goals_section['ranking'], recommended['issue'])
+        if association is not None:
+            recommended['goal'] = association
+
     output['planDigest'] = digest(canonical(output))
     return output
 
@@ -782,6 +802,7 @@ def build_plan(value):
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Replay a frozen auto-evolve plan snapshot')
     parser.add_argument('--snapshot', required=True, help='Frozen snapshot JSON; no network')
+    parser.add_argument('--goals-file', help='AE-14 goals document JSON for the comparison')
     parser.add_argument('--at', type=int, help='Override the snapshot timestamp for replay')
     args = parser.parse_args(argv)
     document = json.loads(Path(args.snapshot).read_text())
@@ -790,7 +811,12 @@ def main(argv=None):
         else document
     if args.at is not None:
         snapshot['at'] = args.at
-    print(json.dumps(build_plan(snapshot), ensure_ascii=False, indent=2))
+    goals = None
+    if args.goals_file:
+        import auto_evolve_goals as goals_module
+        goals = goals_module.normalize_document(
+            json.loads(Path(args.goals_file).read_text()))
+    print(json.dumps(build_plan(snapshot, goals=goals), ensure_ascii=False, indent=2))
     return 0
 
 

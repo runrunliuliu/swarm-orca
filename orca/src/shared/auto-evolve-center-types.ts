@@ -120,12 +120,149 @@ export type AutoEvolveCenterReport = {
   reports: { repo: string; project: string; markdown: string }[]
 }
 
+// AE-14: project goals are read-only ranking hints. They reorder already
+// admitted candidates for display and never change admission or the launch.
+export type AutoEvolveGoalPriority = 'P0' | 'P1' | 'P2' | 'P3'
+
+export type AutoEvolveGoal = {
+  id: string
+  title: string
+  priority: AutoEvolveGoalPriority
+  match: { labels: string[]; keywords: string[] }
+  metrics: string[]
+  deferred: boolean
+  reason?: string | null
+}
+
+export type AutoEvolveGoalMatchVia = string
+
+export type AutoEvolveGoalSummary = {
+  id: string
+  title: string
+  priority: AutoEvolveGoalPriority
+  deferred: boolean
+  reason?: string | null
+  via: AutoEvolveGoalMatchVia[]
+}
+
+export type AutoEvolveGoalPrimary = {
+  id: string
+  title: string
+  priority: AutoEvolveGoalPriority
+  deferred: boolean
+}
+
+export type AutoEvolveGoalRankRow = {
+  issue: number
+  title?: string
+  url?: string
+  priority?: string
+  /** Plan admission state; only 'eligible' rows are re-ordered. */
+  state?: string
+  admitted: boolean
+  baselineRank: number | null
+  goalRank: number | null
+  headChange: 'promoted' | 'demoted' | 'same' | null
+  goalVersion: number | null
+  matchedGoals: AutoEvolveGoalSummary[]
+  primaryGoal: AutoEvolveGoalPrimary | null
+  deferred: boolean
+  deferredReason: string | null
+  reasons: string[]
+}
+
+export type AutoEvolveGoalsComparisonCounts = {
+  goals: number
+  deferred: number
+  admitted: number
+  matchedAdmitted: number
+  deferredHits: number
+  headChanged: number
+  notAdmitted: number
+}
+
+export type AutoEvolveGoalsComparison = {
+  status: 'active' | 'empty' | 'unconfigured' | 'invalid'
+  version: number | null
+  at: number | null
+  updatedBy: string | null
+  error: string | null
+  goals: {
+    id: string
+    title: string
+    priority: AutoEvolveGoalPriority
+    match: { labels: string[]; keywords: string[] }
+    metrics: string[]
+    deferred: boolean
+    reason?: string | null
+  }[]
+  counts: AutoEvolveGoalsComparisonCounts
+  ranking: AutoEvolveGoalRankRow[] | null
+  snapshotPath?: string
+  snapshotAt?: number | null
+  planStatus?: string | null
+}
+
+export type AutoEvolveGoalVersionStats = {
+  version: number | null
+  label: string
+  at: number | null
+  sampleSize: number
+  completed: number
+  failed: number
+  inProgress: number
+  completionRate: number | null
+  avgDurationMs: number | null
+  durationUnknown: number
+  interventionRate: number | null
+  interventionUnknown: number
+}
+
+export type AutoEvolveGoalsStats = {
+  schemaVersion: number
+  configured: boolean
+  versions: {
+    version: number
+    at: number
+    updatedBy: string | null
+    goals: number
+    deferred: number
+  }[]
+  stats: AutoEvolveGoalVersionStats[]
+  methodology: string
+}
+
+export type AutoEvolveGoalsProject = {
+  repo: string
+  project?: string
+  status: 'active' | 'empty' | 'unconfigured' | 'invalid'
+  error?: string | null
+  current: {
+    version: number | null
+    at: number | null
+    updatedBy: string | null
+    goals: AutoEvolveGoal[]
+  } | null
+  comparison: AutoEvolveGoalsComparison | null
+  stats: AutoEvolveGoalsStats | null
+}
+
+/** Cheap sidebar index entry: which projects have goals configured. */
+export type AutoEvolveGoalsIndexEntry = {
+  repo: string
+  project?: string
+  goalsVersion: number | null
+  goalCount: number
+  deferredCount: number
+}
+
 export type AutoEvolveCenterSnapshot = {
   runs: AutoEvolveRun[]
   stops?: AutoEvolveStop[]
   items: AutoEvolveItem[]
   policies: AutoEvolvePolicy[]
   report?: AutoEvolveCenterReport
+  goals?: AutoEvolveGoalsProject[]
 }
 
 export type AutoEvolveCenterRequest =
@@ -140,9 +277,12 @@ export type AutoEvolveCenterRequest =
     }
   | { action: 'review'; id: string; verdict: 'accepted' | 'rejected' }
   | { action: 'revoke'; id: string }
+  | { action: 'goals-index' }
+  | { action: 'goals-save'; repo: string; goals: Record<string, unknown>[] }
 
 export type AutoEvolveCenterResult =
   | { status: 'ok'; snapshot: AutoEvolveCenterSnapshot }
+  | { status: 'ok'; goalsIndex: AutoEvolveGoalsIndexEntry[] }
   | { status: 'unconfigured' }
 
 // ---------------------------------------------------------------------------

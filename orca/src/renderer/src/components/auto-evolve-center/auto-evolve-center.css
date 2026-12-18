@@ -116,6 +116,12 @@
   border-color: var(--ae-line);
 }
 
+/* AE-14 goals view: deferred goals keep their row but read as deprioritized. */
+.ae-goal-row--deferred {
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--status-warning) 4%, transparent);
+}
+
 /* ---------------------------------------------------------------------------
  * Discovery & issue filing configuration (#341, design-06 mockup)
  * Same neutral surface + semantic status tokens as the center; the mockup's

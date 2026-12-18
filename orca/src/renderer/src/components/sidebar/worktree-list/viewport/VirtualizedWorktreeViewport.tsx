@@ -1,6 +1,8 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '@/store'
 import { translate } from '@/i18n/i18n'
+import type { Repo } from '../../../../../../shared/repo-types'
+import { useAutoEvolveGoalsIndex } from '../../../auto-evolve-center/auto-evolve-goals-index'
 import { WorktreeListScrollToTopButton } from '../../WorktreeListScrollToTopButton'
 import { renderWorktreeSidebarDropIndicators } from './drop-indicators'
 import { useWorktreeListScrollToTop } from './use-scroll-to-top'
@@ -58,6 +60,15 @@ export const VirtualizedWorktreeViewport = React.memo(function VirtualizedWorktr
   const settings = useAppStore((s) => s.settings)
   const worktreeVisibilityDefaultsByHost = useAppStore((s) => s.worktreeVisibilityDefaultsByHost)
   const sshConnectionStates = useAppStore((s) => s.sshConnectionStates)
+  const openTaskPage = useAppStore((s) => s.openTaskPage)
+  const autoEvolveGoals = useAutoEvolveGoalsIndex()
+  // AE-14: the repo-header Target icon deep-links into Auto Evolve → Goals.
+  const handleOpenAutoEvolveGoals = useCallback(
+    (repo: Repo) => {
+      openTaskPage({ autoEvolveGoalsRepoId: repo.id })
+    },
+    [openTaskPage]
+  )
   const newCardStyle = settings?.experimentalNewWorktreeCardStyle === true
 
   const reveal = useSidebarRevealHighlight()
@@ -315,6 +326,8 @@ export const VirtualizedWorktreeViewport = React.memo(function VirtualizedWorktr
     getCachedFolderWorkspacePathStatus,
     getLineageToggleHandler,
     toggleGroupWithScrollAnchor,
+    autoEvolveGoals,
+    onOpenAutoEvolveGoals: handleOpenAutoEvolveGoals,
     onRowClickCapture: handleWorktreeRowClickCapture,
     onRowPointerDown: handleWorktreeRowPointerDown
   })
