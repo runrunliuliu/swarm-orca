@@ -15,18 +15,7 @@ export type { AutoEvolveLaunchCandidate } from './auto-evolve-launch-args'
 // verifiable evidence returns null and stays `launch_path_unverified` —
 // never a weaker pass.
 
-/** Agents with an explicit auto-evolve launch-arg spec. Unregistered agents
- *  return false — they can never produce verifiable launch args and stay
- *  fail-closed. */
-export function hasAutoEvolveLaunchSpec(agent: string): boolean {
-  return (
-    agent === 'codex' ||
-    agent === 'devin' ||
-    agent === 'pi' ||
-    agent === 'codebuddy' ||
-    agent === 'antigravity'
-  )
-}
+export { hasAutoEvolveLaunchSpec } from '../../shared/auto-evolve-agent-launch-spec'
 
 export type AutoEvolveIdentityRoots = {
   codexHome?: string

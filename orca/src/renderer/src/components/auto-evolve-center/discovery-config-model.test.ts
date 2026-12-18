@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest'
+import type {
+  AgentCandidateConfig,
+  QuotaPoolConfig,
+  QuotaRoutingStatus
+} from '../../../../shared/agent-quota-routing-types'
 import type { AutoEvolveLiveConfig, AutoEvolveLiveSnapshot } from '../../../../shared/auto-evolve-center-types'
 import {
   authorizationPill,
   formatExpiry,
   grossThreshold,
-  isReasoningSupported,
-  modelOptionsFor,
-  reasoningOptionsFor
+  REASONING_FALLBACK,
+  reviewerRoutingSelection
 } from './discovery-config-model'
 
 function config(overrides: Partial<AutoEvolveLiveConfig> = {}): AutoEvolveLiveConfig {
@@ -56,6 +60,62 @@ function config(overrides: Partial<AutoEvolveLiveConfig> = {}): AutoEvolveLiveCo
   }
 }
 
+function candidate(overrides: Partial<AgentCandidateConfig> = {}): AgentCandidateConfig {
+  return {
+    candidateId: 'codex:fast',
+    agent: 'codex',
+    profile: 'fast',
+    modelId: 'gpt-6.2-sol',
+    reasoningEffort: 'high',
+    poolId: 'pool-a',
+    enabled: true,
+    allowedTaskTiers: ['light', 'standard', 'heavy'],
+    taskAffinity: { light: 70, standard: 80, heavy: 90 },
+    ...overrides
+  }
+}
+
+function routingStatus(
+  candidates: AgentCandidateConfig[],
+  poolIds: string[] = ['pool-a']
+): QuotaRoutingStatus {
+  const pools = poolIds.map((poolId) => {
+    const config: QuotaPoolConfig = {
+      poolId,
+      label: poolId,
+      kind: 'window',
+      costTier: 'subscription',
+      maxConcurrency: 2,
+      defaultCooldownSec: 120
+    }
+    return {
+      config,
+      snapshot: {
+        poolId,
+        observedAt: 0,
+        source: 'live_quota' as const,
+        isStale: false,
+        primaryWindow: null,
+        secondaryWindow: null,
+        localBudgetUsedPercent: null,
+        activeInFlight: 0,
+        cooldownUntil: null,
+        cooldownReason: null,
+        recentErrorCount: 0
+      }
+    }
+  })
+  return {
+    configPath: '',
+    configLoaded: true,
+    configError: null,
+    poolCount: pools.length,
+    candidateCount: candidates.length,
+    pools,
+    candidates
+  }
+}
+
 function snapshot(configValue: AutoEvolveLiveConfig, state: 'active' | 'expired' | 'paused' | 'disabled'): AutoEvolveLiveSnapshot {
   return {
     configured: true,
@@ -88,12 +148,82 @@ describe('discovery-config-model', () => {
     expect(grossThreshold(unknown)).toBeNull()
   })
 
-  it('derives model and reasoning options from Orca agent catalogs', () => {
-    expect(modelOptionsFor('codex').length).toBeGreaterThan(0)
-    const efforts = reasoningOptionsFor('codex', null).map((option) => option.id)
-    expect(efforts).toContain('high')
-    expect(isReasoningSupported('codex', null, 'high')).toBe(true)
-    expect(isReasoningSupported('codex', null, 'impossible')).toBe(false)
+  it('sources reviewer options from heavy-tier quota-routing candidates', () => {
+    const status = routingStatus([
+      candidate(),
+      candidate({
+        candidateId: 'codex:light',
+        profile: 'lite',
+        modelId: 'gpt-lite',
+        allowedTaskTiers: ['light', 'standard']
+      }),
+      candidate({ candidateId: 'codex:off', enabled: false, modelId: 'gpt-off' }),
+      candidate({
+        candidateId: 'claude:sonnet',
+        agent: 'claude',
+        profile: 'sonnet',
+        modelId: 'claude-sonnet'
+      }),
+      candidate({
+        candidateId: 'pi:official-deep',
+        agent: 'pi',
+        profile: 'deepseek/deepseek-reasoner',
+        modelId: 'deepseek/deepseek-reasoner',
+        reasoningEffort: 'xhigh'
+      })
+    ])
+    const selection = reviewerRoutingSelection(status)
+    expect(selection.agents.map((agent) => agent.id)).toEqual([
+      'codex',
+      'pi',
+      'devin',
+      'codebuddy',
+      'antigravity'
+    ])
+    expect(selection.modelsFor('codex')).toEqual([{ id: 'gpt-6.2-sol', label: 'gpt-6.2-sol' }])
+    expect(selection.modelsFor('pi')).toEqual([
+      { id: 'deepseek/deepseek-reasoner', label: 'deepseek/deepseek-reasoner' }
+    ])
+    expect(selection.modelsFor('claude')).toEqual([])
+    expect(selection.effortsFor('codex', null)).toEqual([{ id: 'high', label: 'High' }])
+    expect(selection.effortsFor('pi', 'deepseek/deepseek-reasoner')).toEqual([
+      { id: 'xhigh', label: 'Extra high' }
+    ])
+    expect(selection.effortsFor('devin', null).map((option) => option.id)).toEqual(
+      REASONING_FALLBACK.map((option) => option.id)
+    )
+  })
+
+  it('degrades to launch-spec agents with agent-default-only models without routing status', () => {
+    const selection = reviewerRoutingSelection(null)
+    expect(selection.agents.map((agent) => agent.id)).toEqual([
+      'codex',
+      'devin',
+      'pi',
+      'codebuddy',
+      'antigravity'
+    ])
+    expect(selection.modelsFor('codex')).toEqual([])
+    expect(selection.effortsFor('codex', null).map((option) => option.id)).toEqual(
+      REASONING_FALLBACK.map((option) => option.id)
+    )
+  })
+
+  it('maps codebuddy candidates to custom-local launch ids only for confirmed local models', () => {
+    const status = routingStatus([
+      candidate({
+        candidateId: 'codebuddy:deep',
+        agent: 'codebuddy',
+        profile: 'deepseek-v4.1-flash',
+        modelId: 'deepseek-v4.1-flash'
+      })
+    ])
+    expect(reviewerRoutingSelection(status).modelsFor('codebuddy')).toEqual([
+      { id: 'deepseek-v4.1-flash', label: 'deepseek-v4.1-flash' }
+    ])
+    expect(
+      reviewerRoutingSelection(status, new Set(['deepseek-v4.1-flash'])).modelsFor('codebuddy')
+    ).toEqual([{ id: 'custom-local:deepseek-v4.1-flash', label: 'custom-local:deepseek-v4.1-flash' }])
   })
 
   it('labels authorization states and formats expiry dates', () => {
