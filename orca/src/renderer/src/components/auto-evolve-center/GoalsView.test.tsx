@@ -181,6 +181,18 @@ describe('GoalsView', () => {
     expect(screen.getByText(/baseline ranking applies/i)).toBeInTheDocument()
   })
 
+  it('drops an in-progress draft when the project changes', () => {
+    const first = makeProject()
+    const second = makeProject({ repo: 'id:repo-2', project: 'example/other' })
+    const model = makeModel()
+    render(<GoalsView model={model} snapshot={makeSnapshot([first, second])} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /edit goals/i }))
+    fireEvent.change(screen.getByLabelText('Project'), { target: { value: 'id:repo-2' } })
+    expect(screen.queryByRole('button', { name: /save as/i })).not.toBeInTheDocument()
+    expect(model.saveGoals).not.toHaveBeenCalled()
+  })
+
   it('saves the edited draft as a new goals version for the selected repo', async () => {
     const project = makeProject()
     const model = makeModel()

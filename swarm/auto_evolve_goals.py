@@ -15,6 +15,7 @@ a hit demotes the candidate to the bottom of the goal ranking and records why.
 
 import json
 import os
+import uuid
 from pathlib import Path
 
 import auto_evolve_lifecycle as lifecycle
@@ -52,10 +53,20 @@ def require(condition, code, detail=None):
         raise GoalsError(code, detail)
 
 
+def _reject_surrogates(value):
+    """Refuse lone surrogates: they pass JSON and fail later on encode."""
+    if isinstance(value, str):
+        try:
+            value.encode('utf-8')
+        except UnicodeEncodeError as error:
+            raise GoalsError('goal_text_invalid', value) from error
+    return value
+
+
 def _text(value, code, *, maximum=MAX_TEXT):
     require(isinstance(value, str) and bool(value.strip())
             and len(value) <= maximum, code, value)
-    return value
+    return _reject_surrogates(value)
 
 
 def _optional_text(value, code, *, maximum=MAX_TEXT):
@@ -180,7 +191,7 @@ def _read_store(root):
     require(not path.is_symlink(), 'goals_symlink_refused', str(path))
     try:
         value = json.loads(path.read_text())
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise GoalsError('goals_file_unreadable', type(error).__name__) from error
     require(isinstance(value, dict), 'goals_file_invalid')
     require(value.get('schemaVersion') == SCHEMA_VERSION,
@@ -233,23 +244,41 @@ def save(root, goals, *, at=None, actor=None, repo=None):
     payload = {'schemaVersion': SCHEMA_VERSION,
                **({'repo': repo} if repo else {}),
                'versions': history + [record]}
-    temporary = path.with_name(path.name + '.tmp')
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, 'w') as stream:
-        stream.write(json.dumps(payload, ensure_ascii=False, indent=2) + '\n')
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(temporary, path)
+    # A unique temp name in the same directory, opened exclusively: a
+    # pre-existing symlink cannot be followed and concurrent saves never share
+    # one temporary file. The final rename is the single publish point.
+    temporary = root / ('.%s.%s.%s.tmp' % (path.name, os.getpid(), uuid.uuid4().hex))
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(json.dumps(payload, ensure_ascii=False, indent=2) + '\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise
     _fsync_dir(root)
     return record
 
 
-def load_for_plan(root):
-    """(document, error) for ``build_plan``; a bad store never blocks a plan."""
+def load_for_plan(root, *, repo=None):
+    """(document, error) for ``build_plan``; a bad store never blocks a plan.
+
+    A store tagged for a different repository is refused rather than applied:
+    its goals are not this project's config.
+    """
     try:
-        return current(root), None
+        stored, history = _read_store(root)
     except GoalsError as exc:
         return None, exc.code
+    if stored is not None and repo is not None and stored != repo:
+        return None, 'goals_repo_mismatch'
+    return (history[-1] if history else None), None
 
 
 def version_at(history, at_ms):
@@ -322,7 +351,11 @@ def compare_items(items, snapshot_issues, document, *, error=None):
     else:
         status = 'active'
     section = {'status': status, 'version': None, 'at': None, 'updatedBy': None,
-               'error': error, 'goals': [], 'counts': {}, 'ranking': None}
+               'error': error, 'goals': [],
+               'counts': {'goals': 0, 'deferred': 0, 'admitted': 0,
+                          'matchedAdmitted': 0, 'deferredHits': 0,
+                          'headChanged': 0, 'notAdmitted': 0},
+               'ranking': None}
     if status in ('unconfigured', 'invalid'):
         return section
     section.update(version=document['version'], at=document['at'],
@@ -671,6 +704,13 @@ def project_summary(root, *, repo=None):
     except GoalsError:
         stored = None
     repo = repo or stored
+    if stored is not None and repo is not None and stored != repo:
+        # The store is tagged for another project: its goals must never be
+        # displayed for, or stamped onto, this repository's launches.
+        document, error = None, 'goals_repo_mismatch'
+        status = 'invalid'
+        return {'repo': repo, 'status': status, 'error': error,
+                'current': None, 'comparison': None, 'stats': version_stats(root)}
     try:
         document = current(root)
         error = None

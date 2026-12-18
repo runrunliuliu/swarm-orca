@@ -145,10 +145,15 @@ export function GoalsView({
   const [selectedRepo, setSelectedRepo] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState<AutoEvolveGoal[]>([])
+  const [draftRepo, setDraftRepo] = useState<string | null>(null)
+  const [consumedFocusRepoId, setConsumedFocusRepoId] = useState<string | null>(null)
   const { pending, saveGoals } = model
 
-  const focused = focusRepoId
-    ? projects.find((entry) => sameAutoEvolveRepo(entry.repo, focusRepoId))
+  // A new deep-link focus request supersedes an explicit dropdown selection.
+  const freshFocusRepoId =
+    focusRepoId && focusRepoId !== consumedFocusRepoId ? focusRepoId : null
+  const focused = freshFocusRepoId
+    ? projects.find((entry) => sameAutoEvolveRepo(entry.repo, freshFocusRepoId))
     : undefined
   const selected = selectedRepo
     ? projects.find((entry) => sameAutoEvolveRepo(entry.repo, selectedRepo))
@@ -156,10 +161,26 @@ export function GoalsView({
   const project = projects.length === 0 ? null : (focused ?? selected ?? projects[0])
 
   useEffect(() => {
+    if (freshFocusRepoId) {
+      setConsumedFocusRepoId(freshFocusRepoId)
+    }
+  }, [freshFocusRepoId])
+
+  useEffect(() => {
     if (project && selectedRepo !== project.repo) {
       setSelectedRepo(project.repo)
     }
   }, [project, selectedRepo])
+
+  // A draft belongs to the project it was started from: switching project
+  // discards it instead of saving project A's goals into project B.
+  useEffect(() => {
+    if (editing && draftRepo !== (project?.repo ?? null)) {
+      setEditing(false)
+      setDraft([])
+      setDraftRepo(null)
+    }
+  }, [editing, draftRepo, project])
 
   const comparison = project?.comparison ?? null
   const counts = comparison?.counts
@@ -172,16 +193,18 @@ export function GoalsView({
       return
     }
     setDraft((project.current?.goals ?? []).map((goal) => ({ ...goal })))
+    setDraftRepo(project.repo)
     setEditing(true)
   }
 
   const save = async (): Promise<void> => {
-    if (!project || !draftValid || saving) {
+    if (!project || !draftValid || saving || draftRepo !== project.repo) {
       return
     }
     const ok = await saveGoals(project.repo, draft)
     if (ok) {
       setEditing(false)
+      setDraftRepo(null)
     }
   }
 
@@ -212,6 +235,8 @@ export function GoalsView({
           onChange={(event) => {
             setSelectedRepo(event.target.value)
             setEditing(false)
+            setDraft([])
+            setDraftRepo(null)
           }}
           className="h-7 rounded-md border border-[var(--ae-line)] bg-[var(--ae-surface-inner)] px-2 font-mono text-[11.5px] text-foreground/90"
           aria-label={translate('auto.components.auto-evolve-center.goals.project', 'Project')}

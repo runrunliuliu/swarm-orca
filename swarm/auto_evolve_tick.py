@@ -503,7 +503,9 @@ class Round:
 
     def collect(self):
         self.snapshot = plan.collect_snapshot(self.args, self.transport, lambda: self.clock() / 1000)
-        goals_doc, goals_error = goals_module.load_for_plan(self.root)
+        authorization = self.snapshot.get('authorization') or {}
+        goals_doc, goals_error = goals_module.load_for_plan(
+            self.root, repo=authorization.get('repo'))
         preview = plan.planner.build_plan(self.snapshot, goals=goals_doc,
                                           goals_error=goals_error)
         path = self.root / ('snapshot-%s.json' % uuid.uuid4().hex)

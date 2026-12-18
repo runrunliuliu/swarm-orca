@@ -106,6 +106,35 @@ class GoalsStoreTests(LifecycleCase):
         with self.assertRaisesRegex(goals.GoalsError, 'goals_symlink_refused'):
             goals.versions(self.root)
 
+    def test_symlinked_temporary_file_is_not_followed(self):
+        # A pre-existing temp symlink must not become a write through to its target.
+        victim = self.root / 'victim.txt'
+        victim.write_text('untouched')
+        (self.root / 'goals.json.tmp').symlink_to(victim)
+        goals.save(self.root, [goal('g1', keywords=['x'])], at=NOW)
+        self.assertEqual(victim.read_text(), 'untouched')
+        self.assertEqual(goals.current(self.root)['goals'][0]['id'], 'g1')
+
+    def test_lone_surrogate_and_deep_nesting_do_not_escape(self):
+        with self.assertRaises(goals.GoalsError):
+            goals.normalize_goals([goal('g1', title='bad\ud800')])
+        (self.root / 'goals.json').write_text('[' * 100000)
+        document, error = goals.load_for_plan(self.root)
+        self.assertIsNone(document)
+        self.assertIsInstance(error, str)
+
+    def test_load_for_plan_refuses_a_store_tagged_for_another_repo(self):
+        goals.save(self.root, [goal('g1', keywords=['x'])],
+                   at=NOW, repo='id:repo-a')
+        self.assertEqual(goals.load_for_plan(self.root, repo='id:repo-a')[1], None)
+        document, error = goals.load_for_plan(self.root, repo='id:repo-b')
+        self.assertIsNone(document)
+        self.assertEqual(error, 'goals_repo_mismatch')
+        summary = goals.project_summary(self.root, repo='id:repo-b')
+        self.assertEqual(summary['status'], 'invalid')
+        self.assertIsNone(summary['current'])
+        self.assertIsNone(summary['comparison'])
+
 
 class GoalsPlanTests(unittest.TestCase):
     def test_unconfigured_and_empty_states_keep_baseline(self):
@@ -129,6 +158,12 @@ class GoalsPlanTests(unittest.TestCase):
         self.assertEqual(plan['goals']['error'], 'goals_file_unreadable')
         self.assertIsNone(plan['goals']['ranking'])
         self.assertEqual(plan['status'], 'ready')
+        # The counts object keeps its full numeric shape even when unconfigured,
+        # so the Orca snapshot schema accepts the plan section.
+        self.assertEqual(set(plan['goals']['counts']), {
+            'goals', 'deferred', 'admitted', 'matchedAdmitted', 'deferredHits',
+            'headChanged', 'notAdmitted'})
+        self.assertTrue(all(value == 0 for value in plan['goals']['counts'].values()))
 
     def test_active_goal_promotes_match_without_touching_recommendation(self):
         snap = snapshot(issues=[issue(1), issue(2),

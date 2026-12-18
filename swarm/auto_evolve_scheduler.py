@@ -1378,7 +1378,8 @@ class SchedulerStore:
         policy = {**snapshot_auth, 'excludeIssues': sorted(excluded)}
         # AE-14: goals annotate the plan for display and stamp the launch
         # request; they never widen admission or change the recommendation.
-        goals_doc, goals_error = goals_module.load_for_plan(self.state_dir)
+        goals_doc, goals_error = goals_module.load_for_plan(self.state_dir,
+                                                            repo=auth['repo'])
         plan = planner.build_plan({**fresh, 'at': now, 'authorization': policy},
                                   goals=goals_doc, goals_error=goals_error)
         self._evaluate_plan_stops(plan, at=at)

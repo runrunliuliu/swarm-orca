@@ -273,7 +273,7 @@ def _apply(roots, request, history, now):
             goals_module.save(root, request.get('goals'), at=at,
                               actor='operator', repo=repo)
         except goals_module.GoalsError as error:
-            raise OpsError(error.code, error.detail) from error
+            raise ops.OpsError(error.code, error.detail) from error
         return None
     items = {item['id']: item for item in view['items']}
     if action == 'review':
@@ -394,10 +394,13 @@ def _goals_index(roots):
         repo = repo or stored
         if not repo:
             continue
-        try:
-            document = goals_module.current(root)
-        except goals_module.GoalsError:
+        if stored is not None and repo != stored:
             document = None
+        else:
+            try:
+                document = goals_module.current(root)
+            except goals_module.GoalsError:
+                document = None
         goals = (document or {}).get('goals') or []
         entries.append({
             'repo': repo,
