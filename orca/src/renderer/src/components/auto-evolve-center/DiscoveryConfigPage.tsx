@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
-import { getAgentCatalog } from '@/lib/agent-catalog'
 import { useAppStore } from '@/store'
 import type {
   AutoEvolveLiveConfig,
@@ -17,11 +16,9 @@ import {
   cloneConfig,
   formatExpiry,
   formatRunAge,
-  grossThreshold,
-  isReasoningSupported,
-  modelOptionsFor,
-  reasoningOptionsFor
+  grossThreshold
 } from './discovery-config-model'
+import { useAutoEvolveReviewerOptions } from './use-auto-evolve-reviewer-options'
 
 function liveText(key: string, fallback: string): string {
   return translate(`auto.components.auto-evolve-center.live.${key}`, fallback)
@@ -222,6 +219,7 @@ export function DiscoveryConfigPage({
   const [runConfirm, setRunConfirm] = useState(false)
   const [planText, setPlanText] = useState('')
   const [rootsText, setRootsText] = useState<Record<string, string>>({})
+  const reviewerSelection = useAutoEvolveReviewerOptions()
 
   useEffect(() => {
     if (snapshot && !dirty) {
@@ -281,27 +279,28 @@ export function DiscoveryConfigPage({
   const pending = model.pending
   const reviewerModelOptions = [
     { id: '__agent_default__', label: liveText('reviewer.modelDefault', 'Follow agent default') },
-    ...modelOptionsFor(draft.reviewer.agent)
+    ...reviewerSelection.modelsFor(draft.reviewer.agent)
   ]
-  const reviewerEffortOptions = reasoningOptionsFor(
+  const reviewerEffortOptions = reviewerSelection.effortsFor(
     draft.reviewer.agent,
     draft.reviewer.model
   )
   const modelUnsupported =
     draft.reviewer.model !== null &&
-    !modelOptionsFor(draft.reviewer.agent).some((option) => option.id === draft.reviewer.model)
-  const effortUnsupported = !isReasoningSupported(
-    draft.reviewer.agent,
-    draft.reviewer.model,
-    draft.reviewer.reasoningEffort
+    !reviewerSelection
+      .modelsFor(draft.reviewer.agent)
+      .some((option) => option.id === draft.reviewer.model)
+  const effortUnsupported = !reviewerEffortOptions.some(
+    (option) => option.id === draft.reviewer.reasoningEffort
   )
-  const agentOptions: { id: string; label: string }[] = getAgentCatalog().map((agent) => ({
-    id: agent.id,
-    label: agent.label
-  }))
-  if (!agentOptions.some((option) => option.id === draft.reviewer.agent)) {
-    agentOptions.push({ id: draft.reviewer.agent, label: draft.reviewer.agent })
-  }
+  const agentOptions = reviewerSelection.agents.some(
+    (option) => option.id === draft.reviewer.agent
+  )
+    ? reviewerSelection.agents
+    : [
+        ...reviewerSelection.agents,
+        { id: draft.reviewer.agent, label: agentDisplayName(draft.reviewer.agent) }
+      ]
   const targetRepo = draft.authorization.repo || snapshot.meta.repo || ''
   const latestAgentAge = latest ? formatRunAge(latest.at, model.now) : liveText('never', 'Never')
   const validation = model.validation
@@ -757,7 +756,7 @@ export function DiscoveryConfigPage({
             title={liveText('reviewer.title', 'Independent reviewer')}
             sub={liveText(
               'reviewer.sub',
-              'Reuses Orca agent/model selectors · follows #339 JSON I/O and version binding'
+              'Options come from this host’s quota-routing candidates (heavy-tier, verified launch agents) · follows #339 JSON I/O and version binding'
             )}
           >
             <div className="ae-disc-grid-3">

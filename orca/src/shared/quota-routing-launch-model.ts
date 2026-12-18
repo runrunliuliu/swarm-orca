@@ -99,6 +99,18 @@ function resolveCandidateLaunchId(
   }
 }
 
+/** The per-candidate launch-id resolution behind
+ *  {@link buildQuotaRoutingModelOptions}, exposed for callers that need the
+ *  mapping for one candidate at a time (e.g. the auto-evolve reviewer
+ *  selectors, #345). */
+export function quotaRoutingCandidateLaunchId(
+  agent: string,
+  candidate: QuotaRoutingCandidateEntry,
+  codebuddyLocalModelIds?: ReadonlySet<string>
+): { id: string } | { reason: QuotaRoutingModelUnmappedReason } {
+  return resolveCandidateLaunchId(agent, candidate, codebuddyLocalModelIds)
+}
+
 /**
  * The delivery picker's option list for one agent (issue #289): enabled
  * candidates only, config order, deduped by final launch id. Literal `default`

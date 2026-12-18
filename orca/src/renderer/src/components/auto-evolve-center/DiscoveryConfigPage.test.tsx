@@ -4,7 +4,10 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
-  AutoEvolveLiveSnapshot,
+  AgentCandidateConfig,
+  QuotaRoutingStatus
+} from '../../../../shared/agent-quota-routing-types'
+import type { AutoEvolveLiveSnapshot,
   AutoEvolveLiveValidation
 } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveLiveConfigModel } from './use-auto-evolve-live-config'
@@ -169,7 +172,67 @@ function makeModel(overrides: Partial<AutoEvolveLiveConfigModel> = {}): AutoEvol
   }
 }
 
-afterEach(cleanup)
+function reviewerCandidate(overrides: Partial<AgentCandidateConfig> = {}): AgentCandidateConfig {
+  return {
+    candidateId: 'codex:deep',
+    agent: 'codex',
+    profile: 'deep',
+    modelId: 'gpt-6.3-astra',
+    reasoningEffort: 'high',
+    poolId: 'pool-a',
+    enabled: true,
+    allowedTaskTiers: ['light', 'standard', 'heavy'],
+    taskAffinity: { light: 70, standard: 80, heavy: 98 },
+    ...overrides
+  }
+}
+
+function routingStatus(candidates: AgentCandidateConfig[]): QuotaRoutingStatus {
+  return {
+    configPath: '',
+    configLoaded: true,
+    configError: null,
+    poolCount: 1,
+    candidateCount: candidates.length,
+    pools: [
+      {
+        config: {
+          poolId: 'pool-a',
+          label: 'pool-a',
+          kind: 'window',
+          costTier: 'subscription',
+          maxConcurrency: 2,
+          defaultCooldownSec: 120
+        },
+        snapshot: {
+          poolId: 'pool-a',
+          observedAt: 0,
+          source: 'live_quota',
+          isStale: false,
+          primaryWindow: null,
+          secondaryWindow: null,
+          localBudgetUsedPercent: null,
+          activeInFlight: 0,
+          cooldownUntil: null,
+          cooldownReason: null,
+          recentErrorCount: 0
+        }
+      }
+    ],
+    candidates
+  }
+}
+
+function optionValues(select: HTMLElement): string[] {
+  return within(select)
+    .getAllByRole('option')
+    .map((option) => option.getAttribute('value') ?? '')
+}
+
+afterEach(() => {
+  cleanup()
+  Reflect.deleteProperty(window, 'api')
+})
 
 describe('DiscoveryConfigPage', () => {
   it('renders the mockup sections, authorization state, quota, recent runs and cost threshold', () => {
@@ -244,6 +307,59 @@ describe('DiscoveryConfigPage', () => {
     expect(execute).toBeEnabled()
     fireEvent.click(execute)
     await waitFor(() => expect(model.run).toHaveBeenCalledWith('execute', true))
+  })
+
+  it('populates reviewer selectors from quota-routing candidates', async () => {
+    Object.assign(window, {
+      api: {
+        quotaRouting: {
+          getStatus: vi.fn(async () =>
+            routingStatus([
+              reviewerCandidate(),
+              reviewerCandidate({
+                candidateId: 'codex:light',
+                profile: 'lite',
+                modelId: 'gpt-lite',
+                allowedTaskTiers: ['light', 'standard']
+              }),
+              reviewerCandidate({
+                candidateId: 'claude:sonnet',
+                agent: 'claude',
+                profile: 'sonnet',
+                modelId: 'claude-sonnet'
+              }),
+              reviewerCandidate({
+                candidateId: 'pi:official-deep',
+                agent: 'pi',
+                profile: 'deepseek/deepseek-reasoner',
+                modelId: 'deepseek/deepseek-reasoner',
+                reasoningEffort: 'xhigh'
+              })
+            ])
+          )
+        }
+      }
+    })
+    render(<DiscoveryConfigPage model={makeModel()} />)
+    const agentSelect = screen.getByLabelText('Agent')
+    const modelSelect = screen.getByLabelText('Model')
+    await waitFor(() => {
+      expect(optionValues(agentSelect)).toEqual([
+        'codex',
+        'pi',
+        'devin',
+        'codebuddy',
+        'antigravity'
+      ])
+      expect(optionValues(modelSelect)).toEqual(['__agent_default__', 'gpt-6.3-astra'])
+    })
+    fireEvent.change(agentSelect, { target: { value: 'pi' } })
+    await waitFor(() => {
+      expect(optionValues(modelSelect)).toEqual([
+        '__agent_default__',
+        'deepseek/deepseek-reasoner'
+      ])
+    })
   })
 
   it('pauses and resumes immediately without extending authorization', async () => {

@@ -1195,7 +1195,7 @@ def validate_live(host_doc, now, *, state_dirs=None, github_probe=None):
     # Reviewer availability / reasoning strength / trusted adapter command
     reviewer = live['reviewer']
     if reviewer['agent'] not in ('claude', 'codex', 'devin', 'trae', 'pi',
-                                 'codex-ark', 'agy', 'codebuddy'):
+                                 'codex-ark', 'agy', 'antigravity', 'codebuddy'):
         add('reviewer', 'blocked', 'Reviewer agent unavailable',
             'Agent %s is not supported by the trusted reviewer adapter.' % reviewer['agent'])
     elif not REVIEWER_ADAPTER.is_file():
