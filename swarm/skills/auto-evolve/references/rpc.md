@@ -219,8 +219,10 @@ helper 仅校验有限字段、防意外写方法和同目录重复提交。**�
 ```
 
 `modelId` 必填（不是 `null`），多一个或少一个字段都按 `invalid_auto_evolve_candidate`
-拒绝。显式候选**必须**配 `--auto-refill`：不带 refill 的 execute/preview 带候选都以
-`candidate_requires_auto_refill` 拒绝。默认路径（无候选）契约不变。
+拒绝。显式候选只用于 `worktree.create`（读方法带候选按 `candidate_requires_create` 拒绝），
+但**不要求** `--auto-refill`：一次性交接用它锁定推荐模型，无人值守补单再加 `--auto-refill`，
+两者走同一条三段核验链，任一阶段失败都 fail-closed，不回退裸 `startupAgent` 创建。
+默认路径（无候选）契约不变。
 
 链路三段核验，缺一即拒绝、绝不回退默认排序：
 
@@ -231,7 +233,7 @@ helper 仅校验有限字段、防意外写方法和同目录重复提交。**�
    `rankedCandidates` 中该 ID 恰一行、`eligible`、agent 与请求的 `startupAgent` 一致、
    五字段与请求一致（否则 `explicit_candidate_not_admitted` /
    `explicit_candidate_mismatch`）。
-2. `worktree.create`：在 refill 的固定请求上由脚本内部添加 `launchSource: "auto_evolve"`
+2. `worktree.create`：在已准入的固定请求上由脚本内部添加 `launchSource: "auto_evolve"`
    （不在 `CREATE_FIELDS` 用户可填集合内，用户给 `launchSource` 按
    `unsupported_create_fields` 拒绝）与 `autoEvolveCandidate`。result 的 `launchReceipt`
    必须回显同五字段；缺失/形状非法/值不符时抛 `LaunchReceiptMismatch`（`.code`
@@ -246,16 +248,42 @@ helper 仅校验有限字段、防意外写方法和同目录重复提交。**�
    `pending` 时按 `identity_unverified` 记 `Unconfirmed`，这是证据未就绪而非错配：不暂停池，
    claim/slot/reservation 保持保留，对账继续等待真实终态。
 
+账本按来源记 `origin: "auto_refill"`（带 `--auto-refill`）或 `origin: "manual"`（一次性交接），
+并记 `explicitCandidate: true` 与推荐五字段。送达（delivery）先于身份读数落账，所以带候选的
+启动在身份结论到达前保持 `Starting`，不会先按 `not_applicable` 进入 `Running`；身份错配因此
+仍能转 `Unconfirmed` 并保留占用。
+
+一次性交接的调用形态（不带 `--auto-refill`；`create-params.json` 仍是不含候选的固定请求，
+候选文件内容见上面的五字段对象）：
+
+```bash
+# 先预览：不连接 runtime，只显示将带上的候选
+python3 -B "$SKILL_DIR/scripts/rpc.py" \
+  --metadata "$METADATA_PATH" --runtime-id "$RUNTIME_ID" \
+  --method worktree.create --params-file "$PRIVATE_DIR/create-params.json" \
+  --candidate-file "$PRIVATE_DIR/auto-evolve-candidate.json"
+
+# 执行：recommend 准入 → create（带候选与 launchReceipt 断言）→ launchOutcome 身份核验
+python3 -B "$SKILL_DIR/scripts/rpc.py" \
+  --metadata "$METADATA_PATH" --runtime-id "$RUNTIME_ID" \
+  --method worktree.create --params-file "$PRIVATE_DIR/create-params.json" \
+  --candidate-file "$PRIVATE_DIR/auto-evolve-candidate.json" \
+  --execute --state-dir "$PRIVATE_DIR/launch-intents" --timeout 600
+```
+
 计划预览（`scripts/plan.py`）在授权文件给 `explicitCandidate` 时，向 recommend 只发
 `{"mode":"auto","autoEvolveCandidate":<候选>}`（不带 `clientMutationId`，不绑定启动）；
 形状校验与主机回显确认都在 `auto_evolve_plan.build_plan`：无回显
 `explicit_candidate_unsupported`、回显不同值或 selected 行五字段不符
 `explicit_candidate_mismatch`，`recommended` 带 `selection: "explicit"`。执行时仍走上面
-refill 链路重新核验。
+准入与三段核验链路重新核验。
 
 Codex 的显式 profile 由主机实现：`codex --profile <name>` 只认独立的
 `<name>.config.toml`，其中 `model` 需唯一；legacy `[profiles.*]` 段不能单独使用。
-当前仅支持本地 Codex 显式启动。模型不能与默认模型或其他 Profile 共用，不能切换到
+宿主为 `codex`、`devin`、`pi`、`codebuddy`、`antigravity` 都实现了显式 `--model` 透传
+（无人值守启动另带 bypass 参数），并在启动后按终端反查身份；最终支持集合以
+`agent.quota.recommend` 回显与 `launchReceipt` 为准，回显缺失即
+`explicit_candidate_unsupported`。模型不能与默认模型或其他 Profile 共用，不能切换到
 其他供应商；宿主会拒绝自定义启动命令或环境覆盖。实际 Profile 由终端钩子报告的
 Agent、模型与宿主配置唯一反查，并非钩子直接报告。无法唯一归属时停止该路径。
 
@@ -458,8 +486,10 @@ prompt 不放大授权），以及账本的状态边/单一认领/占用结算/�
 明细与 PR 读取上限、单条明细失败不阻塞，以及固定时刻回放与 `planDigest` 的确定性。
 AE-15 另测显式候选：plan 的主机回显确认/拒绝与同 agent 双 profile 切换、rpc 的
 recommend 回显/selected/eligible/字段一致性核验、`launchReceipt` 三种拒绝、
-`--candidate-file` 冲突与 preview 展示、launchOutcome 五字段核验，以及 lifecycle 的
-explicit 五字段身份核验。
+`--candidate-file` 冲突与 preview 展示、launchOutcome 五字段核验、不带 `--auto-refill`
+的一次性交接同样走完整链路且账本记 `origin: manual`、`codex`/`devin`/`pi`/`codebuddy`/
+`antigravity` 五个 Agent 的五字段核验，以及 lifecycle 的 explicit 五字段身份核验与
+送达后等待身份才转 `Running` 的顺序。
 这些测试验证 syscall 顺序和模拟失败，不是实际主机断电或存储后端耐久性验收；也不证明真实
 Agent 收到任务、UI 显示一致、跨设备互斥或业务完成。
 真实创建 + 关联 + Agent 首轮任务的端到端验证需要单独获准的 issue/工作区/费用预算。

@@ -652,7 +652,11 @@ def _advance(root, ref):
                                evidence={'delivery': delivery.get('verdict'),
                                          'identity': normalized})
             return {'state': 'Unconfirmed'}
-        if origin == 'auto_refill' and normalized is None:
+        if (origin == 'auto_refill' or explicit) and normalized is None:
+            # A launch bound to a host recommendation waits for its identity
+            # before Running, whatever the origin: delivery is recorded before
+            # the post-launch identity read, so moving on now would turn a later
+            # mismatch into a settled Running instead of Unconfirmed.
             return {'state': state}
         if normalized is None:
             normalized = {'status': 'not_applicable'}

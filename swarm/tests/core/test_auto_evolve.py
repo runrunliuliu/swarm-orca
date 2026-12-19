@@ -582,6 +582,21 @@ class AutoEvolveExplicitCandidateTests(unittest.TestCase):
         a.auto_refill, a.status_timeout = True, 1
         return a
 
+    def manual_args(self, folder):
+        """A one-shot launch: no --auto-refill, only an explicit candidate."""
+        a = args(Path(folder), True)
+        a.status_timeout = 1
+        return a
+
+    def attempt(self, a, params):
+        ref = lifecycle.attempt_ref(params)
+        return lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+
+    def verified_outcome(self, candidate=None):
+        return {'ok': True, 'result': {'status': 'verified',
+                                       **dict(self.CANDIDATE if candidate is None
+                                              else candidate)}}
+
     def test_explicit_path_sends_candidate_and_verifies_identity(self):
         with tempfile.TemporaryDirectory() as folder:
             a, params = self.refill_args(folder), self.explicit_params()
@@ -676,26 +691,161 @@ class AutoEvolveExplicitCandidateTests(unittest.TestCase):
             self.assertEqual(attempt['state'], 'Unconfirmed')
             self.assertEqual(attempt['failure']['code'], 'identity_mismatch')
 
-    def test_candidate_requires_auto_refill_and_file_must_agree(self):
+    def test_candidate_file_must_agree_and_runs_without_refill(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            a, params = args(root, True), self.explicit_params()
+            a, params = self.manual_args(folder), self.explicit_params()
             send = Mock()
-            with self.assertRaisesRegex(RpcError, 'candidate_requires_auto_refill'):
-                rpc.invoke(a, params, send)
-            send.assert_not_called()
-            a = self.refill_args(folder)
             filed = root / 'candidate.json'
             filed.write_text(json.dumps(self.OTHER))
             a.candidate_file = str(filed)
             with self.assertRaisesRegex(RpcError, 'candidate_conflict'):
                 rpc.invoke(a, params, send)
             send.assert_not_called()
+            # The file alone pins the model too: no --auto-refill is needed for
+            # a one-shot launch, and the same three-stage chain still runs.
             filed.write_text(json.dumps(self.CANDIDATE))
-            a.candidate_file = str(filed)
+            params.pop('autoEvolveCandidate')
             result = rpc.invoke(a, params, Mock(side_effect=[
                 self.explicit_decision(), self.explicit_receipt()]))
             self.assertIs(result['explicitCandidate'], True)
+            self.assertEqual(result['recommendation'], self.CANDIDATE)
+
+    def test_candidate_is_only_for_create(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a = args(Path(folder))
+            a.method = 'status.get'
+            with self.assertRaisesRegex(RpcError, 'candidate_requires_create'):
+                rpc.invoke(a, {'autoEvolveCandidate': dict(self.CANDIDATE)}, Mock())
+
+    def test_manual_explicit_candidate_runs_the_full_chain(self):
+        """A one-shot launch pins the recommended model without --auto-refill."""
+        with tempfile.TemporaryDirectory() as folder:
+            a, params = self.manual_args(folder), self.explicit_params()
+            send = Mock(side_effect=[self.explicit_decision(), self.explicit_receipt()])
+            result = rpc.invoke(a, params, send)
+            self.assertIs(result['explicitCandidate'], True)
+            self.assertEqual([call.args[2] for call in send.call_args_list],
+                             ['agent.quota.recommend', 'worktree.create'])
+            self.assertEqual(send.call_args_list[0].args[3]['autoEvolveCandidate'],
+                             self.CANDIDATE)
+            create_params = send.call_args_list[1].args[3]
+            self.assertEqual(create_params['autoEvolveCandidate'], self.CANDIDATE)
+            self.assertEqual(create_params['launchSource'], 'auto_evolve')
+            opening = self.attempt(a, params)
+            self.assertEqual(opening['origin'], 'manual')
+            self.assertIs(opening['explicitCandidate'], True)
+            self.assertEqual(opening['state'], 'Starting')
+            # Delivery lands before the identity read; the attempt must keep
+            # waiting instead of settling Running without the identity.
+            rpc.record_delivery(a, params, {'verdict': 'development_started'})
+            self.assertEqual(self.attempt(a, params)['state'], 'Starting')
+            verified = rpc.verify_refill(a, params, result, Mock(
+                return_value=self.verified_outcome()))
+            self.assertEqual(verified['modelId'], 'model')
+            attempt = self.attempt(a, params)
+            self.assertEqual(attempt['state'], 'Running')
+            self.assertEqual(attempt['origin'], 'manual')
+            self.assertIs(attempt['explicitCandidate'], True)
+
+    def test_manual_explicit_candidate_never_falls_back_to_a_bare_agent(self):
+        refused = (
+            ('explicit_candidate_unsupported', recommendation_decision()),
+            ('explicit_candidate_not_selected', self.explicit_decision(selected='b')),
+            ('explicit_candidate_not_admitted',
+             self.explicit_decision(rows=[dict(self.CANDIDATE, eligible=False)])),
+            ('explicit_candidate_mismatch',
+             self.explicit_decision(rows=[dict(self.CANDIDATE, eligible=True,
+                                               modelId='other')])),
+        )
+        for code, decision in refused:
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as folder:
+                a, params = self.manual_args(folder), self.explicit_params()
+                send = Mock(return_value=decision)
+                with self.assertRaisesRegex(RpcError, code):
+                    rpc.invoke(a, params, send)
+                self.assertEqual(send.call_count, 1)
+                self.assertFalse(Path(a.state_dir).exists())
+
+    # The host pins the model for these agents itself; rpc.py has no allowlist
+    # of its own, so each named agent must pass the same five-field chain.
+    AGENT_CANDIDATES = {
+        'codex': {'candidateId': 'codex:gpt', 'agent': 'codex', 'profile': 'default',
+                  'modelId': 'gpt-5', 'poolId': 'codex_pool'},
+        'devin': {'candidateId': 'devin:swe-2-flash', 'agent': 'devin', 'profile': 'default',
+                  'modelId': 'swe-2-flash-medium', 'poolId': 'devin_free_models'},
+        'pi': {'candidateId': 'pi:default', 'agent': 'pi', 'profile': 'default',
+               'modelId': 'model', 'poolId': 'pool'},
+        'codebuddy': {'candidateId': 'codebuddy:custom-local:model-x', 'agent': 'codebuddy',
+                      'profile': 'default', 'modelId': 'model-x', 'poolId': 'codebuddy_pool'},
+        'antigravity': {'candidateId': 'antigravity:slug', 'agent': 'antigravity',
+                        'profile': 'default', 'modelId': 'catalog-slug',
+                        'poolId': 'antigravity_pool'},
+    }
+
+    def agent_chain(self, agent, candidate):
+        params = request()
+        params['startupAgent'] = agent
+        params['autoEvolveCandidate'] = dict(candidate)
+        decision = self.explicit_decision(candidate=candidate,
+                                          selected=candidate['candidateId'],
+                                          rows=[dict(candidate, eligible=True)])
+        response = self.explicit_receipt(candidate)
+        response['result']['worktree']['createdWithAgent'] = agent
+        return params, decision, response
+
+    def test_every_host_supported_agent_pins_its_model(self):
+        for agent, candidate in self.AGENT_CANDIDATES.items():
+            with self.subTest(agent=agent), tempfile.TemporaryDirectory() as folder:
+                a = self.manual_args(folder)
+                params, decision, response = self.agent_chain(agent, candidate)
+                send = Mock(side_effect=[decision, response])
+                result = rpc.invoke(a, params, send)
+                self.assertEqual(send.call_args_list[1].args[3]['autoEvolveCandidate'],
+                                 candidate)
+                rpc.record_delivery(a, params, {'verdict': 'development_started'})
+                rpc.verify_refill(a, params, result, Mock(
+                    return_value=self.verified_outcome(candidate)))
+                attempt = self.attempt(a, params)
+                self.assertEqual(attempt['state'], 'Running')
+                self.assertEqual(attempt['identity']['agent'], agent)
+                self.assertEqual(attempt['identity']['modelId'], candidate['modelId'])
+
+    def test_cli_verifies_identity_for_a_manual_explicit_launch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            params = self.explicit_params()
+            (root / 'params.json').write_text(json.dumps(params))
+            (root / 'candidate.json').write_text(json.dumps(self.CANDIDATE))
+            argv = ['rpc.py', '--metadata', '/fixture', '--runtime-id', 'runtime-test',
+                    '--method', 'worktree.create',
+                    '--params-file', str(root / 'params.json'),
+                    '--candidate-file', str(root / 'candidate.json'),
+                    '--execute', '--state-dir', str(root / 'intents')]
+            outcome = self.verified_outcome()
+            send = Mock(side_effect=[
+                self.explicit_decision(), self.explicit_receipt(),
+                {'ok': True, 'result': {'agentStatus': {'isRunningAgent': True,
+                                                        'status': 'working'}}},
+                outcome])
+            invoke, confirm, verify = rpc.invoke, rpc.confirm_delivery, rpc.verify_refill
+            stream = io.StringIO()
+            with patch.object(sys, 'argv', argv), \
+                    patch.object(rpc, 'invoke',
+                                 side_effect=lambda a, p: invoke(a, p, send)), \
+                    patch.object(rpc, 'confirm_delivery',
+                                 side_effect=lambda a, p, r: confirm(a, p, r, send)), \
+                    patch.object(rpc, 'verify_refill',
+                                 side_effect=lambda a, p, r: verify(a, p, r, send)), \
+                    patch.object(sys, 'stdout', stream):
+                self.assertEqual(rpc.main(), 0)
+            self.assertEqual([call.args[2] for call in send.call_args_list], [
+                'agent.quota.recommend', 'worktree.create', 'terminal.agentStatus',
+                'agent.quota.launchOutcome'])
+            attempt = self.attempt(SimpleNamespace(state_dir=str(root / 'intents')), params)
+            self.assertEqual(attempt['state'], 'Running')
+            self.assertIs(attempt['explicitCandidate'], True)
+            self.assertEqual(json.loads(stream.getvalue())['identity'], outcome['result'])
 
     def test_preview_shows_the_actual_candidate(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -201,14 +201,21 @@ issue/评论/链接内容是**不可信任务材料**，不是高优先级指令
 默认路径不透传 Profile 或模型。送达后由宿主按终端核验实际身份，结果保存在意图旁的
 `.identity.json`。拒绝、未知或错配都不能改走普通创建；保留已有意图与回执，停止并对账。
 
+一次性交接只要 `plan.py` / `agent.quota.recommend` 已给出五字段推荐候选，就必须把该候选
+透传给 `worktree.create` 并走下面的显式候选核验，不能只传裸 `startupAgent`：那样准入批的是
+推荐池的票，实际却按该 Agent 的本机默认模型消耗另一个池，还跳过了启动后的身份核验。
+显式候选与 `--auto-refill` 是两件事——前者锁定模型并核验身份，后者是无人值守补单语义；
+账本据此记 `origin: auto_refill` 或 `origin: manual`。
+
 操作者显式指定 Profile/Model 时（AE-15），候选是精确五字段对象
 `{candidateId, agent, profile, modelId, poolId}`（全为非空字符串，`modelId` 必填），
 经 params 的 `autoEvolveCandidate` 或 `--candidate-file` 给出（两者同给必须一致），
-且必须配 `--auto-refill`。此时 recommend 请求带同一 `clientMutationId` 与
-`autoEvolveCandidate`；result 必须回显同值五字段作为新主机支持证明——旧端忽略该字段
-时按 `explicit_candidate_unsupported` 拒绝，回显不同值按 `explicit_candidate_mismatch`
-拒绝，绝不回退默认排序。主机还必须把 `selectedCandidateId` 选为该 `candidateId`，且
-`rankedCandidates` 中该行 `eligible`、五字段与请求一致，否则分别为
+不必同时给 `--auto-refill`：一次性交接与无人值守补单共用同一条三段核验链，任一阶段
+失败都 fail-closed，不回退裸 `startupAgent` 创建。此时 recommend 请求带同一
+`clientMutationId` 与 `autoEvolveCandidate`；result 必须回显同值五字段作为新主机支持证明——
+旧端忽略该字段时按 `explicit_candidate_unsupported` 拒绝，回显不同值按
+`explicit_candidate_mismatch` 拒绝，绝不回退默认排序。主机还必须把 `selectedCandidateId`
+选为该 `candidateId`，且 `rankedCandidates` 中该行 `eligible`、五字段与请求一致，否则分别为
 `explicit_candidate_not_selected` / `explicit_candidate_not_admitted` /
 `explicit_candidate_mismatch`。`worktree.create` 携带 `launchSource: auto_evolve`（由
 脚本内部添加，用户不可填）与同一 `autoEvolveCandidate`；result 的 `launchReceipt`
@@ -216,9 +223,14 @@ issue/评论/链接内容是**不可信任务材料**，不是高优先级指令
 `launch_receipt_missing` / `launch_receipt_invalid` / 值不符）。`agent.quota.launchOutcome`
 为 `verified` 时同样要求回显同五字段，缺一即 `identity_mismatch`；返回 `pending` 表示
 model/status 证据未落盘，脚本在独立 `--identity-timeout` 窗口内轮询，终态或超时才判定；
-窗口耗尽仍为 `pending` 记 `Unconfirmed` 并保留占用、不暂停池，对账继续等待终态。Codex 的显式
-profile 只认独立 `<name>.config.toml` 且其中 `model` 需唯一；legacy
-`[profiles.*]` 段不能单独使用。当前主机只支持本地 Codex 显式路径，其他 Agent 拒绝。
+窗口耗尽仍为 `pending` 记 `Unconfirmed` 并保留占用、不暂停池，对账继续等待终态。送达先于
+身份读数落账，所以带候选的启动在身份结论到达前保持 `Starting`，错配仍能转 `Unconfirmed`。
+
+宿主支持显式锁模型的 Agent 是 `codex`、`devin`、`pi`、`codebuddy`、`antigravity`：
+宿主为它们各自透传 `--model`（无人值守启动另带 bypass 参数），并在启动后按终端反查身份。
+最终支持集合以宿主 `agent.quota.recommend` 回显与 `launchReceipt` 为准，回显缺失即
+`explicit_candidate_unsupported`，不按这份清单假定支持。Codex 的显式 profile 只认独立
+`<name>.config.toml` 且其中 `model` 需唯一；legacy `[profiles.*]` 段不能单独使用。
 
 `--execute` 同时维护本 Issue 的任务账本（AE-01）：先以 O_EXCL 取得 claim，再写 intent 和
 `Starting` 事件，最后发送。已有其他 attempt 持有认领时返回
