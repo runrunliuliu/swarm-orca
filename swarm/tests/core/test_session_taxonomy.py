@@ -202,3 +202,98 @@ class ReadTargetTests(unittest.TestCase):
         self.assertIsNone(edit["read_target"])
 
 
+class EditPathsTests(unittest.TestCase):
+    """Which files a write touched - the unit `abandoned_file_edits` compares with the diff."""
+
+    def paths(self, name, arguments=None, command=None):
+        return taxonomy.edit_paths(name, arguments, command)
+
+    def test_shell_writes_state_their_targets(self):
+        for command, expected in (
+                ("sed -i 's/a/b/' swarm/x.py", ["swarm/x.py"]),
+                ("sed -i '' 's/a/b/' f", ["f"]),          # BSD separate suffix is not a file
+                ("sed -i.bak 's/a/b/' f1 f2", ["f1", "f2"]),
+                ("echo done > out.log", ["out.log"]),
+                ("ls 2>/dev/null >> out.log", ["out.log"]),
+                ("cp a.py b.py", ["b.py"]),
+                ("mv old new", ["new"]),
+                ("tee -a log.txt", ["log.txt"]),
+                ("git checkout -- swarm/x.py", ["swarm/x.py"]),
+                ("git restore --staged f.py", ["f.py"])):
+            self.assertEqual(self.paths("bash", {"command": command}, command),
+                             expected, command)
+
+    def test_fd_redirects_quotes_and_comparisons_are_not_targets(self):
+        for command in ("ls 2>err.log", 'echo "a > b"', "[[ $x > f ]]", "git apply p.diff",
+                        "git checkout main", "python3 fix.py"):
+            self.assertIsNone(self.paths("bash", {"command": command}, command), command)
+
+    def test_redirects_do_not_leak_into_operands(self):
+        for command, expected in (
+                ("sed -i 's/a/b/' f.py 2>/dev/null", ["f.py"]),
+                ("cp a.py b.py 2>/dev/null", ["b.py"]),
+                ("cp a.py b.py >/dev/null", ["/dev/null", "b.py"]),
+                ("tee -a log.txt >/dev/null", ["/dev/null", "log.txt"]),
+                ("git checkout -- f.py 2>/dev/null", ["f.py"]),
+                ("tee f.py <<'EOF'", ["f.py"])):
+            self.assertEqual(self.paths("bash", {"command": command}), expected, command)
+
+    def test_quoted_redirect_text_is_not_a_target(self):
+        for command, expected in (
+                ("sed -i 's/a/>b/' f.py", ["f.py"]),
+                ("sed -i 's/>=/>/g' f.py", ["f.py"]),
+                ('echo "x>y" > out.txt', ["out.txt"]),
+                ("python3 -c 'print(x>y)' > out.log", ["out.log"])):
+            self.assertEqual(self.paths("bash", {"command": command}), expected, command)
+
+    def test_git_restore_option_values_are_not_paths(self):
+        for command in ("git restore -s HEAD f.py", "git restore --source HEAD f.py",
+                        "git restore -sHEAD f.py", "git restore --source=HEAD f.py"):
+            self.assertEqual(self.paths("bash", {"command": command}), ["f.py"], command)
+
+    def test_a_cd_prefix_shifts_relative_targets(self):
+        self.assertEqual(
+            self.paths("bash", {"command": "cd swarm && sed -i 's/a/b/' x.py"}),
+            ["swarm/x.py"])
+        self.assertEqual(
+            self.paths("bash", {"command": "cd /repo && echo x > out.log"}),
+            ["/repo/out.log"])
+
+    def test_script_string_arguments_keep_non_ascii_targets(self):
+        args = taxonomy._custom_call_args('await tools.edit({file_path:"中文.py"});')
+        self.assertEqual(args, [{"file_path": "中文.py"}])
+        self.assertEqual(self.paths("Edit", args[0]), ["中文.py"])
+
+    def test_a_heredoc_body_is_payload_not_redirects(self):
+        command = "cat > f.txt <<EOF\nhello > world\nEOF\necho x > g.txt"
+        self.assertEqual(self.paths("bash", {"command": command}), ["f.txt", "g.txt"])
+
+    def test_patch_headers_name_every_file_the_patch_touches(self):
+        patch = ("*** Begin Patch\n*** Update File: a.py\n*** Add File: b/c.py\n"
+                 "*** Delete File: d.py\n*** End Patch")
+        self.assertEqual(self.paths("apply_patch", {"input": patch}),
+                         ["a.py", "b/c.py", "d.py"])
+
+    def test_structured_edit_arguments_state_the_file(self):
+        self.assertEqual(self.paths("Edit", {"file_path": "/x/y.py"}), ["/x/y.py"])
+        # A write tool's file *content* is not a target list, even when it holds patch text.
+        self.assertEqual(self.paths("write", {"file_path": "/x/y.py",
+                                               "content": "*** Update File: z.py"}),
+                         ["/x/y.py"])
+
+    def test_unresolvable_writes_state_none_not_a_guess(self):
+        # `cp -t dir a b` writes dir/a dir/b; the leaf names are not in the argv.
+        self.assertIsNone(self.paths("bash", {"command": "cp -t dest a b"}, "cp -t dest a b"))
+        self.assertIsNone(self.paths("bash", {"command": "cp -rt dest a b"}))
+        self.assertIsNone(self.paths("edit", {}))
+
+    def test_annotate_call_attaches_edit_paths_only_for_edits(self):
+        edit = taxonomy.annotate_call({"kind": "edit", "name": "bash",
+                                       "command": "sed -i s/a/b/ f"},
+                                      {"command": "sed -i s/a/b/ f"})
+        self.assertEqual(edit["edit_paths"], ["f"])
+        read = taxonomy.annotate_call({"kind": "read", "name": "Read", "command": None},
+                                      {"file_path": "/x"})
+        self.assertIsNone(read["edit_paths"])
+
+
