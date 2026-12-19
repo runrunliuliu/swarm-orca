@@ -211,8 +211,18 @@ class Round:
         info = self.root.stat()
         rpc.require(info.st_uid == os.getuid() and not info.st_mode & 0o077,
                     'private_state_dir_required')
-        self.store = scheduler.open_store(self.root, clock=clock) if args.execute else None
-        self.report = {'mode': 'execute' if args.execute else 'dry-run', 'reconciliation': []}
+        self.execute = getattr(args, 'execute', False)
+        self.reconcile_only = getattr(args, 'reconcile_only', False)
+        if self.execute:
+            self.store = scheduler.open_store(self.root, clock=clock)
+        elif self.reconcile_only and (self.root / scheduler.STORE_RELATIVE).is_file():
+            # Reconcile-only syncs an existing scheduler store but must never
+            # fabricate one beside a ledger-only state directory.
+            self.store = scheduler.open_store(self.root, clock=clock)
+        else:
+            self.store = None
+        mode = 'reconcile-only' if self.reconcile_only else ('execute' if self.execute else 'dry-run')
+        self.report = {'mode': mode, 'reconciliation': []}
 
     def read(self, method, params):
         response = self.transport(self.args.metadata, self.args.runtime_id, method, params,
@@ -221,7 +231,7 @@ class Round:
                     method + '_unavailable')
         return response['result']
 
-    def observe(self, request, known):
+    def observe(self, request, known, *, probe_identity=False):
         rpc.require(request['runtimeId'] == self.args.runtime_id, 'runtime_identity_mismatch')
         listing = self.read('worktree.list', {'repo': request['repo'], 'limit': 100})
         rpc.require(complete(listing), 'worktree_scope_incomplete')
@@ -253,8 +263,9 @@ class Round:
         if (status['isRunningAgent'] is True
                 and status['status'] in rpc.launch_delivery.TURN_STATES):
             observation['delivery'] = {'verdict': ledger.DELIVERY_STARTED}
-        # The host consumes pending launch evidence. Never probe it in preview.
-        if self.store:
+        # The host consumes pending launch evidence. Never probe it in preview,
+        # and only for paired scheduler attempts that actually use identity.
+        if probe_identity:
             observation['identity'] = self.read('agent.quota.launchOutcome',
                                                 {'terminalHandle': handle})
         return observation
@@ -276,9 +287,10 @@ class Round:
                 request = row['request']
             else:
                 task = state['ledger']['tasks'][entry['taskKey']]['task']
+                agent = ((attempt['recommendation'] or {}).get('agent')
+                         or (attempt.get('worktree') or {}).get('createdWithAgent'))
                 request = {**task, 'runtimeId': attempt['runtimeId'],
-                           'attemptId': attempt['attemptId'],
-                           'agent': (attempt['recommendation'] or {}).get('agent')}
+                           'attemptId': attempt['attemptId'], 'agent': agent}
             aid = request['attemptId']
             association = ((attempt or {}).get('worktree') or {})
             known = (row or {}).get('worktree') or {
@@ -286,7 +298,8 @@ class Round:
                 'agentTerminalHandle': association.get('terminalHandle')}
             facts = {'runtimeId': request['runtimeId'], 'attemptId': aid}
             try:
-                facts.update(self.observe(request, known))
+                facts.update(self.observe(
+                    request, known, probe_identity=bool(row) and self.store is not None))
             except (OSError, ValueError, KeyError, TypeError) as error:
                 facts.update(error=str(error) if isinstance(error, RpcError) else type(error).__name__,
                              workspace={'id': known.get('id')},
@@ -295,19 +308,23 @@ class Round:
             self.report['reconciliation'].append(facts)
             if not self.store:
                 facts['identityCheck'] = 'deferred'
-            if not self.store or request['runtimeId'] != self.args.runtime_id:
+            if (not self.store and not self.reconcile_only) \
+                    or request['runtimeId'] != self.args.runtime_id:
                 continue
             if not row or not attempt or aid != attempt['attemptId']:
                 facts['unpaired'] = True
             if row:
-                self.settle(row, attempt, facts)
-            elif attempt['state'] in ('Starting', 'Unconfirmed'):
+                if self.store:
+                    self.settle(row, attempt, facts)
+            elif attempt and attempt['state'] in ('Starting', 'Unconfirmed'):
                 # Never invent an authorization or a scheduler row for a
                 # standalone rpc.py attempt. Keep its ledger claim occupied.
                 ref = {'taskKey': entry['taskKey'], 'attemptId': aid}
                 if attempt['state'] == 'Starting':
                     ledger.mark_unconfirmed(self.root, ref, 'launch_outcome_unknown')
                 ledger.transition(self.root, ref, 'Reconciling', reason='reconcile_started')
+            elif attempt and attempt['state'] in ('Running', 'Validating'):
+                self._settle_completion(None, attempt, facts, task_key=entry['taskKey'])
         return {}
 
     def settle(self, row, attempt, facts):
@@ -378,16 +395,17 @@ class Round:
         """Read-only completion assessment; dry-run sees the same verdict."""
         if not completion.turn_ended(facts.get('agentStatus')):
             return
-        sched_state = row['state'] if row is not None else None
-        if sched_state not in ('Running', 'Validating'):
+        state = (row['state'] if row is not None
+                 else (attempt['state'] if attempt is not None else None))
+        if state not in ('Running', 'Validating'):
             return
         settle_info = ((row or {}).get('request') or request).get('settle') or {}
         if not isinstance(settle_info, dict):
             settle_info = {}
         workspace = facts.get('workspace') or {}
         path = workspace.get('path') or ((attempt or {}).get('worktree') or {}).get('path')
-        archive = settle_info.get('archiveDir')
-        base = settle_info.get('baseBranch')
+        archive = settle_info.get('archiveDir') or (attempt or {}).get('archiveDir')
+        base = settle_info.get('baseBranch') or ((attempt or {}).get('baseline') or {}).get('sha')
         if not (path and archive and base):
             facts['completion'] = {'verdict': 'unavailable',
                                    'reason': 'settle_context_missing'}
@@ -420,25 +438,32 @@ class Round:
             evidence.record_verification(self.root, ref, value, at=at)
             existing.add(sha)
 
-    def _settle_completion(self, row, attempt, facts):
-        """Drive the paired attempt to ReadyForReview or Failed, once.
+    def _settle_completion(self, row, attempt, facts, *, task_key=None):
+        """Drive the attempt to ReadyForReview or Failed, once.
 
         Evidence-gated order: the ledger records change/verification first and
-        its own gate decides; the scheduler settlement evidence is then derived
-        from the ledger outcome, never from caller claims. Every step is
-        idempotent so a mid-write crash is finished by the next round.
+        its own gate decides; when a scheduler row is paired, its settlement
+        evidence is then derived from the ledger outcome, never from caller
+        claims. Every step is idempotent so a mid-write crash is finished by
+        the next round.
         """
         packed = facts.get('completion')
         if not isinstance(packed, dict) or packed.get('verdict') not in ('ready', 'failed'):
             return
-        if attempt is None or attempt.get('attemptId') != row['attemptId']:
+        if attempt is None:
             return
-        aid = row['attemptId']
-        ref = {'taskKey': row['taskKey'], 'attemptId': aid}
+        if row is not None and attempt.get('attemptId') != row['attemptId']:
+            return
+        aid = row['attemptId'] if row is not None else attempt['attemptId']
+        tkey = row['taskKey'] if row is not None else task_key
+        if not tkey:
+            return
+        ref = {'taskKey': tkey, 'attemptId': aid}
         at = self.clock()
-        sched = self.store.attempt(aid)
-        if sched is None or sched['state'] not in ('Running', 'Validating', 'ReadyForReview'):
-            return
+        if row is not None:
+            sched = self.store.attempt(aid)
+            if sched is None or sched['state'] not in ('Running', 'Validating', 'ReadyForReview'):
+                return
         try:
             lstate = ledger.attempt_state(self.root, ref)
         except (OSError, ValueError):
@@ -480,6 +505,9 @@ class Round:
             except (ledger.LifecycleError, OSError, ValueError):
                 pass
         packed['settled'] = lfinal
+
+        if row is None:
+            return
 
         try:
             current = self.store.attempt(aid)['state']
@@ -584,7 +612,8 @@ class Round:
     def launch(self, request):
         args = Namespace(**{**vars(self.args), 'method': 'worktree.create', 'timeout': 600,
                             'auto_refill': True, 'launch_mode': 'single',
-                            'authorization_version': request['authorizationVersion']})
+                            'authorization_version': request['authorizationVersion'],
+                            'archive_dir': (request.get('settle') or {}).get('archiveDir')})
         params = self.params
         path = rpc.intent_path(self.root, args.runtime_id, params)
         response = {}
@@ -635,7 +664,10 @@ class Round:
                     'launchReceipt': result.get('launchReceipt')}
 
     def run(self):
-        if self.store:
+        if self.reconcile_only:
+            self.reconcile()
+            self.report['held'] = self.held
+        elif self.store:
             result = self.store.tick(self.collect, facts=self.reconcile, prepare=self.prepare,
                                      launch=self.launch, runtime_id=self.args.runtime_id)
             status = self.store.status()
@@ -649,18 +681,26 @@ class Round:
 
 def run(argv=None, *, transport=call, clock=ledger.now_ms, monotonic=time.monotonic, sleep=time.sleep):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for key in ('state-dir', 'metadata', 'runtime-id', 'authorization-file'):
+    for key in ('state-dir', 'metadata', 'runtime-id'):
         parser.add_argument('--' + key, required=True)
+    parser.add_argument('--authorization-file',
+                        help='Plan authorization JSON (required unless --reconcile-only)')
     parser.add_argument('--launch-file', help='Private single-agent handoff JSON for execution')
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--dry-run', dest='execute', action='store_false')
-    mode.add_argument('--execute', action='store_true')
-    parser.set_defaults(execute=False, timeout=60, limit=50, page=1, details_limit=20,
+    mode.add_argument('--dry-run', dest='mode', action='store_const', const='dry-run')
+    mode.add_argument('--execute', dest='mode', action='store_const', const='execute')
+    mode.add_argument('--reconcile-only', dest='mode', action='store_const', const='reconcile-only')
+    parser.set_defaults(mode='dry-run', timeout=60, limit=50, page=1, details_limit=20,
                         pr_limit=20, worktree_limit=100, status_timeout=rpc.DEFAULT_STATUS_TIMEOUT,
                         delivery_timeout=rpc.DEFAULT_DELIVERY_TIMEOUT,
                         delivery_poll=rpc.DEFAULT_DELIVERY_POLL,
                         identity_timeout=rpc.DEFAULT_IDENTITY_TIMEOUT)
-    return Round(parser.parse_args(argv), transport, clock, monotonic, sleep).run()
+    parsed = parser.parse_args(argv)
+    parsed.execute = parsed.mode == 'execute'
+    parsed.reconcile_only = parsed.mode == 'reconcile-only'
+    if not parsed.reconcile_only and not parsed.authorization_file:
+        parser.error('the following arguments are required: --authorization-file')
+    return Round(parsed, transport, clock, monotonic, sleep).run()
 
 
 if __name__ == '__main__':

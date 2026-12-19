@@ -428,8 +428,17 @@ def record_delivery(args, params, delivery):
         return getattr(error, 'code', None) or type(error).__name__
 
 
+def _validate_archive_dir(value):
+    if value is None:
+        return None
+    require(isinstance(value, str) and value.strip() and Path(value).is_absolute(),
+            'absolute_archive_dir_required')
+    return str(Path(value))
+
+
 def invoke(args, params, transport=call):
     validate(args.method, params)
+    _validate_archive_dir(getattr(args, 'archive_dir', None))
     refill = getattr(args, 'auto_refill', False)
     require(not refill or args.method == 'worktree.create', 'refill_requires_create')
     candidate = None
@@ -467,6 +476,7 @@ def _send_create(args, params, transport, admission):
     require(args.execute and args.method == 'worktree.create', 'execute_required')
     validate(args.method, params)
     require(args.state_dir and Path(args.state_dir).is_absolute(), 'absolute_state_dir_required')
+    archive_dir = _validate_archive_dir(getattr(args, 'archive_dir', None))
     root = Path(args.state_dir).resolve()
     ledger = lifecycle_module()
     refill = getattr(args, 'auto_refill', False)
@@ -489,7 +499,8 @@ def _send_create(args, params, transport, admission):
             'runtimeId': args.runtime_id,
             'recommendation': admission['candidate'] if admission else None,
             'explicitCandidate': bool(admission and admission.get('explicit')),
-            'quotaOpening': admission['snapshot'] if admission else None})
+            'quotaOpening': admission['snapshot'] if admission else None},
+            archive_dir=archive_dir)
     except ledger.LifecycleError as error:
         if error.code in ('claim_held', 'manual_hold'):
             return {'mode': 'preview', 'sent': False, 'reason': 'active_claim_held',
@@ -643,6 +654,8 @@ def main():
                         help='Opaque authorization version recorded on the task; omit when unknown')
     parser.add_argument('--launch-mode', choices=('single', 'swarm'),
                         help='Launch form decided before this create; omit when unknown')
+    parser.add_argument('--archive-dir',
+                        help='Absolute private archive directory recorded on the attempt; omit when unknown')
     args = parser.parse_args()
     params = None
     try:

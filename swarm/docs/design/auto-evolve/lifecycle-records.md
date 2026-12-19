@@ -31,6 +31,7 @@
   基线 SHA、授权 `{version, source, launchMode, writeScope, budget|null, deadline|null}`。
   后续身份字段不一致即 `task_identity_conflict`，不静默合并。
 - **Attempt**：一次启动，`attemptId = clientMutationId`。记录推荐身份、启动请求、实际身份、
+  可选的私有归档目录 `archiveDir`（绝对路径，写入 `attempt-opened` 事件，旧记录或未提供时为 `null`）、
   工作区关联（`worktreeId`/`path`/`branch`/`head`/`createdWithAgent`/`terminalHandle`）、
   送达结论、时间线、终态/原因、占用、`allowAutoRetry`、人工干预、开/闭配额快照。
   工作区关联在回执到达时先落账，随后即使进入 `Unconfirmed`/`Failed` 也能反查。
@@ -208,6 +209,8 @@ AE-15 的 `explicitCandidate` 放在计划授权文件里。默认路径无需�
 python3 -B auto_evolve_tick.py --state-dir "$STATE_DIR" \
   --metadata "$METADATA_PATH" --runtime-id "$RUNTIME_ID" \
   --authorization-file "$PLAN_AUTH" --launch-file "$HANDOFF" --execute
+python3 -B auto_evolve_tick.py --state-dir "$STATE_DIR" \
+  --metadata "$METADATA_PATH" --runtime-id "$RUNTIME_ID" --reconcile-only
 python3 -B auto_evolve_cli.py status --state-dir "$STATE_DIR"
 python3 -B auto_evolve_cli.py report --state-dir "$STATE_DIR" --snapshot "$SNAPSHOT"
 ```
@@ -217,17 +220,22 @@ python3 -B auto_evolve_cli.py report --state-dir "$STATE_DIR" --snapshot "$SNAPS
 AE-15 丢失原始启动回执时，后续身份读数不能替代回执。对账无法配对两库时保留占用，
 按 `reconciliation` 和 `status` 人工核查。Center 的 `stateDirs` 指向同一目录即可。
 
-完成态自动结算（issue #320）：`--execute` 的对账在尝试回合结束（agent `idle`/`done`
-或无 agent 进程）且身份已证实时，读取启动时写入 scheduler request 的
-`settle.{archiveDir,baseBranch}`，由 tick 自行计算 change 证据（worktree `HEAD`、
-相对基线变更文件）并按第 6 节门禁记录 verification、推进
-`Running → Validating → ReadyForReview`，释放执行槽位与预留、保留 claim。
-归档契约是 `<archiveDir>/<name>/verification.json`（记录数组或单条/`verifications`
-对象），字段同第 6 节 verification，`headSha` 必须等于当前 `HEAD`，日志文件留在
-归档目录内并按 SHA256 只读回读。缺失、哈希不符、`exitCode != 0`、head 过期或归档
-损坏按原因记 `Failed` 并同样释放占用（`allowAutoRetry` 为 false）；观测失败（git、
-工作区、settle 上下文缺失）保持 `Running`。`--dry-run` 只在 `reconciliation[].completion`
-输出同一预演结论，不写任何一侧。
+只对账模式与完成态自动结算（issue #320、#357）：`--reconcile-only` 与 `--dry-run`/`--execute`
+互斥且不要求 `--authorization-file`；它打开 scheduler store 并仅执行 `reconcile()`，绝不调用
+`collect()`/`store.tick()`/`prepare()`/`launch()`，也不查询 GitHub，输出 `mode: "reconcile-only"`
+与 `reconciliation`。在 `--execute` 或 `--reconcile-only` 对账中，当尝试回合结束（agent
+`idle`/`done` 或无 agent 进程）时：配对任务（有 scheduler row 且身份已证实）与独立 `rpc.py`
+任务（无 scheduler row、账本处于 `Running`/`Validating`）均由 tick 结算；归档目录与基线优先取
+scheduler request 的 `settle.{archiveDir,baseBranch}`，缺失时回退到账本 `attempt.archiveDir`
+与 `attempt.baseline.sha`。tick 自行计算 change 证据（worktree `HEAD`、相对基线变更文件）并按
+第 6 节门禁在账本侧执行 `record_change → record_verification → submit_for_review`（推进
+`Running → Validating → ReadyForReview`）或记 `Failed`，仅在 scheduler row 存在时同步
+`store.settle(...)`，绝不伪造 scheduler row。归档契约是 `<archiveDir>/<name>/verification.json`
+（记录数组或单条/`verifications` 对象），字段同第 6 节 verification，`headSha` 必须等于当前
+`HEAD`，日志文件留在归档目录内并按 SHA256 只读回读。缺失、哈希不符、`exitCode != 0`、head 过期
+或归档损坏按原因记 `Failed` 并释放占用（`allowAutoRetry` 为 false）；观测失败或历史独立尝试缺失
+`archiveDir`（返回 `settle_context_missing`）保持 `Running` 不误判 `Failed`。`--dry-run` 只在
+`reconciliation[].completion` 输出同一预演结论，不写任何一侧；重复对账幂等。
 
 ## 9. 人工操作桥接与晨报（AE-10）
 

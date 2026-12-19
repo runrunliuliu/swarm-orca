@@ -200,7 +200,8 @@ fsync 目录及全部祖先（包含已存在的目录，覆盖上次准备失�
 attempt 持有 claim 时返回 `mode: preview, sent: false, reason: active_claim_held`（`detail.code`
 为 `claim_held` 或 `manual_hold`），不写 intent、不发送；换 `clientMutationId` 不能绕过。
 账本模块不可解析时 `--execute` 以 `ledger_unavailable` 拒绝。`--authorization-version` 与
-`--launch-mode single|swarm` 写入 task，缺省记 unknown。布局、状态与占用表见
+`--launch-mode single|swarm` 写入 task，缺省记 unknown；`--archive-dir <绝对路径>` 校验为绝对路径后
+写入 `attempt-opened` 账本事件（不污染 `worktree.create` RPC payload 字段白名单，缺省记 `null`）。布局、状态与占用表见
 [生命周期记录](../../../docs/design/auto-evolve/lifecycle-records.md)。
 
 helper 仅校验有限字段、防意外写方法和同目录重复提交。**它不是安全沙箱、授权签发器或完整

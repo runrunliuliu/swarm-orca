@@ -376,9 +376,19 @@ def _latest_terminal(events):
     return last
 
 
-def reserve(root, ref, task, attempt, *, at=None):
+def _normalize_archive_dir(value):
+    if value is None:
+        return None
+    require(isinstance(value, (str, Path)) and str(value).strip()
+            and Path(value).is_absolute(), 'absolute_archive_dir_required')
+    return str(Path(value))
+
+
+def reserve(root, ref, task, attempt, *, at=None, archive_dir=None):
     """Open the task, take the issue claim, then record Eligible -> Reserved."""
     at = _at(at)
+    normalized_archive = _normalize_archive_dir(
+        archive_dir if archive_dir is not None else attempt.get('archiveDir'))
     task_dir = _ensure_task(root, task)
     with _lock(task_dir):
         _ensure_task_document(task_dir, task)
@@ -401,6 +411,7 @@ def reserve(root, ref, task, attempt, *, at=None):
                 'baseline': task.get('baseline'),
                 'recommendation': attempt.get('recommendation'),
                 'explicitCandidate': attempt.get('explicitCandidate'),
+                'archiveDir': normalized_archive,
                 'quotaOpening': normalize_snapshot(attempt.get('quotaOpening')),
             })
             _append_event(task_dir, 'transition', {
@@ -885,7 +896,7 @@ def _fold(task_dir, events, attempt_id):
     record = {
         'attemptId': attempt_id, 'state': None, 'origin': None, 'runtimeId': None,
         'authorization': None, 'baseline': None, 'recommendation': None,
-        'explicitCandidate': None,
+        'explicitCandidate': None, 'archiveDir': None,
         'delivery': None, 'identity': None, 'worktree': None, 'timeline': {},
         'occupancy': None,
         'failure': None, 'transitions': [],
@@ -903,6 +914,7 @@ def _fold(task_dir, events, attempt_id):
                           baseline=event.get('baseline'),
                           recommendation=event.get('recommendation'),
                           explicitCandidate=event.get('explicitCandidate'),
+                          archiveDir=event.get('archiveDir'),
                           quota={**record['quota'], 'opening': event.get('quotaOpening')})
             record['timeline']['createdAt'] = event.get('at')
         elif kind == 'transition':
