@@ -1,7 +1,8 @@
 import { app, ipcMain } from 'electron'
 import {
   executeAutoEvolveCenterRequest,
-  parseAutoEvolveCenterRequest
+  parseAutoEvolveCenterRequest,
+  type AutoEvolveCenterRuntimeContext
 } from '../auto-evolve-center/service'
 import {
   executeAutoEvolveLiveRequest,
@@ -10,12 +11,15 @@ import {
 
 // Single channel for the whole center: the request union is small, and one
 // entry point keeps the action whitelist in exactly one place.
-export function registerAutoEvolveCenterHandlers(): void {
+export function registerAutoEvolveCenterHandlers(
+  runtime?: AutoEvolveCenterRuntimeContext
+): void {
   ipcMain.handle('autoEvolveCenter:request', (_event, request: unknown) => {
     return executeAutoEvolveCenterRequest(
       parseAutoEvolveCenterRequest(request),
       process.env,
-      app.getPath('userData')
+      app.getPath('userData'),
+      runtime
     )
   })
   ipcMain.handle('autoEvolveCenter:live', (_event, request: unknown) => {

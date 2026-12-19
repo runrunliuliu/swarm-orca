@@ -30,6 +30,7 @@ function makeModel(
     revoke: vi.fn(async () => true),
     saveGoals: vi.fn(async () => true),
     resumePool: vi.fn(async () => true),
+    rebindRuntime: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => tickLog)
   }
 }
@@ -167,6 +168,54 @@ describe('TickActivityView', () => {
         'id:repo-1',
         'pool-admitted',
         'Quota recovered after window reset'
+      )
+    })
+  })
+
+  it('requires explicit confirmation before rebinding current runtime on restart stop', async () => {
+    const snapshot: AutoEvolveCenterSnapshot = {
+      runs: [],
+      items: [],
+      policies: [],
+      stops: [
+        {
+          repo: 'id:repo-1',
+          project: 'owner/repo',
+          code: 'config_mismatch',
+          scope: 'global',
+          target: '',
+          reason: 'runtime differs from authorization',
+          triggeredAt: 1_700_000_000_000,
+          rebindable: true
+        }
+      ],
+      ticks: []
+    }
+    const model = makeModel(snapshot, {
+      configured: false,
+      available: false,
+      truncated: false,
+      entries: []
+    })
+    render(<TickActivityView model={model} snapshot={snapshot} />)
+
+    expect(
+      screen.getByText('Orca restarted — rebind active authorization to the current runtime')
+    ).toBeInTheDocument()
+    const rebindButton = screen.getByRole('button', { name: 'Rebind current runtime' })
+    expect(model.rebindRuntime).not.toHaveBeenCalled()
+
+    fireEvent.click(rebindButton)
+    expect(model.rebindRuntime).not.toHaveBeenCalled()
+
+    const reasonInput = screen.getByLabelText('Rebind reason')
+    fireEvent.change(reasonInput, { target: { value: 'Client upgraded and restarted' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm rebind' }))
+
+    await waitFor(() => {
+      expect(model.rebindRuntime).toHaveBeenCalledWith(
+        'id:repo-1',
+        'Client upgraded and restarted'
       )
     })
   })

@@ -40,6 +40,20 @@ def _run(args):
                           actor=args.actor, reason=args.reason,
                           recovery_basis=args.recovery_basis, facts=args.facts,
                           at=args.at)
+    if command == 'revoke-authorization':
+        return ops.revoke_authorization(
+            args.state_dir, auth_id=args.auth_id, actor=args.actor,
+            reason=args.reason, at=args.at)
+    if command == 'rebind-runtime':
+        return ops.rebind_runtime(
+            args.state_dir,
+            runtime_id=args.runtime_id,
+            actor=args.actor,
+            reason=args.reason,
+            expected_repo=args.expected_repo,
+            expected_provider_identity=json.loads(args.expected_provider_identity),
+            at=args.at,
+        )
     if command == 'takeover':
         return ops.takeover(args.state_dir, args.attempt_id, process=args.process,
                             reason=args.reason, detail=args.detail,
@@ -146,6 +160,22 @@ def _parser():
     resume.add_argument('--recovery-basis', required=True)
     resume.add_argument('--facts', required=True,
                         help='facts JSON produced by the facts command')
+
+    revoke_auth = base('revoke-authorization',
+                       'revoke the active authorization before its deadline')
+    revoke_auth.add_argument('--auth-id',
+                             help='optional active authId guard')
+    revoke_auth.add_argument('--actor', required=True)
+    revoke_auth.add_argument('--reason', required=True)
+
+    rebind = base('rebind-runtime',
+                  'rebind the active authorization to a new runtimeId after restart')
+    rebind.add_argument('--runtime-id', required=True)
+    rebind.add_argument('--actor', required=True)
+    rebind.add_argument('--reason', required=True)
+    rebind.add_argument('--expected-repo', required=True)
+    rebind.add_argument('--expected-provider-identity', required=True,
+                        help='JSON object with provider, host, owner, repo')
 
     def attempt(name, help_text):
         command = base(name, help_text)

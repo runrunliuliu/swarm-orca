@@ -369,3 +369,81 @@ class CenterTests(OpsCase):
         self.assertEqual([s for s in resumed_view['stops'] if s['target'] == 'pool-a'], [])
         self.assertTrue(any(ev['action'] == 'resumed' and ev['poolId'] == 'pool-a'
                             for ev in resumed_view['ticks']))
+
+    def test_rebind_runtime_requires_confirmation_trusted_inputs_and_active_stop(self):
+        auth = self.store.authorization()
+        # Without an active runtime-mismatch stop, rebind-runtime is refused.
+        with self.assertRaisesRegex(ops.OpsError, 'runtime_mismatch_stop_not_active'):
+            center.execute(
+                [self.root],
+                {'action': 'rebind-runtime', 'repo': auth['repo'],
+                 'reason': 'restarted', 'confirmed': True},
+                now=lambda: self.at,
+                runtime_id='runtime-new',
+                expected_provider_identity=auth['providerIdentity'],
+            )
+
+        self.store.pause(scope='global', code='config_mismatch',
+                         reason='runtime differs from authorization', at=self.at)
+        view = self.call()
+        stop = next(s for s in view['stops'] if s['code'] == 'config_mismatch')
+        self.assertIs(stop['rebindable'], True)
+
+        # Renderer cannot omit confirmation or inject runtimeId into request JSON.
+        with self.assertRaisesRegex(ops.OpsError, 'confirmation_required'):
+            center.execute(
+                [self.root],
+                {'action': 'rebind-runtime', 'repo': auth['repo'],
+                 'reason': 'restarted', 'confirmed': False},
+                now=lambda: self.at,
+                runtime_id='runtime-new',
+                expected_provider_identity=auth['providerIdentity'],
+            )
+        for untrusted in (
+            {'runtimeId': 'forged'},
+            {'runtime_id': 'forged'},
+            {'expectedProviderIdentity': auth['providerIdentity']},
+            {'expected_provider_identity': auth['providerIdentity']},
+        ):
+            with self.assertRaisesRegex(ops.OpsError, 'untrusted_rebind_input'):
+                center.execute(
+                    [self.root],
+                    {'action': 'rebind-runtime', 'repo': auth['repo'],
+                     'reason': 'restarted', 'confirmed': True, **untrusted},
+                    now=lambda: self.at,
+                    runtime_id='runtime-new',
+                    expected_provider_identity=auth['providerIdentity'],
+                )
+        with self.assertRaisesRegex(ops.OpsError, 'runtime_identity_required'):
+            center.execute(
+                [self.root],
+                {'action': 'rebind-runtime', 'repo': auth['repo'],
+                 'reason': 'restarted', 'confirmed': True},
+                now=lambda: self.at,
+                runtime_id=None,
+                expected_provider_identity=auth['providerIdentity'],
+            )
+
+        rebound_view = center.execute(
+            [self.root],
+            {'action': 'rebind-runtime', 'repo': auth['repo'],
+             'reason': 'orca restarted', 'confirmed': True},
+            now=lambda: self.at + 100,
+            runtime_id='runtime-new',
+            expected_provider_identity=auth['providerIdentity'],
+        )
+        self.assertEqual(rebound_view['stops'], [])
+        self.assertEqual(self.store.authorization()['runtimeId'], 'runtime-new')
+        self.assertTrue(any(
+            ev['action'] == 'resumed' and ev['reason'] == 'runtime_rebound'
+            for ev in rebound_view['ticks']
+        ))
+
+    def test_snapshot_omits_rebindable_when_another_global_stop_is_active(self):
+        self.store.pause(scope='global', code='config_mismatch',
+                         reason='runtime differs from authorization', at=self.at)
+        self.store.pause(scope='global', target='operator', code='user_pause',
+                         reason='manual hold', at=self.at + 10)
+        view = self.call()
+        mismatch = next(s for s in view['stops'] if s['code'] == 'config_mismatch')
+        self.assertNotIn('rebindable', mismatch)

@@ -18,6 +18,19 @@ import type {
 export { AUTO_EVOLVE_CENTER_CONFIG_FILENAME, resolveAutoEvolveCenterConfig }
 export type { AutoEvolveCenterConfig }
 
+/**
+ * Trusted main-process runtime identity & repository resolver (#373).
+ * Only the desktop main process supplies runtimeId and expectedProviderIdentity
+ * when rebinding an authorization; the renderer can never forge them.
+ */
+export type AutoEvolveCenterRuntimeContext = {
+  getRuntimeId: () => string
+  showRepo: (repoSelector: string) => Promise<{ id: string; connectionId?: string | null }>
+  getRepoSlug: (
+    repoSelector: string
+  ) => Promise<{ owner: string; repo: string; host?: string } | null>
+}
+
 const CENTER_TIMEOUT_MS = 60_000
 const MAX_REQUEST_BYTES = 64 * 1024
 const MAX_STDERR_CHARS = 500
@@ -62,6 +75,14 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
       action: z.literal('resume-pool'),
       repo: z.string().min(1).max(MAX_TEXT_CHARS),
       poolId: z.string().min(1).max(MAX_TEXT_CHARS),
+      reason: z.string().min(1).max(MAX_TEXT_CHARS),
+      confirmed: z.literal(true)
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('rebind-runtime'),
+      repo: z.string().min(1).max(MAX_TEXT_CHARS),
       reason: z.string().min(1).max(MAX_TEXT_CHARS),
       confirmed: z.literal(true)
     })
@@ -169,7 +190,8 @@ const AutoEvolveStopSchema = z.object({
   reason: z.string().optional(),
   triggeredAt: z.number().nullable().optional(),
   poolAdmitted: z.boolean().optional(),
-  poolObservedAt: z.number().nullable().optional()
+  poolObservedAt: z.number().nullable().optional(),
+  rebindable: z.boolean().optional()
 })
 
 const AutoEvolveTickEventSchema = z.object({
@@ -225,9 +247,56 @@ function parseSnapshot(value: unknown): AutoEvolveCenterSnapshot | null {
   return parsed.success ? parsed.data : null
 }
 
+type TrustedRebindArgs = {
+  runtimeId: string
+  expectedProviderIdentity: {
+    provider: 'github'
+    host: string
+    owner: string
+    repo: string
+  }
+}
+
+async function resolveTrustedRebindArgs(
+  repoSelector: string,
+  runtimeContext?: AutoEvolveCenterRuntimeContext
+): Promise<TrustedRebindArgs> {
+  if (!runtimeContext) {
+    throw new Error('auto_evolve_center: runtime context unavailable')
+  }
+  const runtimeId = runtimeContext.getRuntimeId()?.trim()
+  if (!runtimeId) {
+    throw new Error('auto_evolve_center: runtime identity unavailable')
+  }
+  if (!repoSelector.startsWith('id:') || repoSelector.length <= 3) {
+    throw new Error('auto_evolve_center: explicit repo id required')
+  }
+  const repo = await runtimeContext.showRepo(repoSelector)
+  if (!repo || repo.id !== repoSelector.slice(3) || repo.connectionId) {
+    throw new Error('auto_evolve_center: repo identity mismatch')
+  }
+  const slug = await runtimeContext.getRepoSlug(repoSelector)
+  const owner = slug?.owner?.trim()
+  const name = slug?.repo?.trim()
+  const host = (slug?.host || 'github.com').trim()
+  if (!owner || !name || !host) {
+    throw new Error('auto_evolve_center: provider identity unavailable')
+  }
+  return {
+    runtimeId,
+    expectedProviderIdentity: {
+      provider: 'github',
+      host,
+      owner,
+      repo: name
+    }
+  }
+}
+
 async function invokeCenter(
   config: AutoEvolveCenterConfig,
-  request: AutoEvolveCenterRequest
+  request: AutoEvolveCenterRequest,
+  rebindArgs?: TrustedRebindArgs
 ): Promise<AutoEvolveCenterResult> {
   const requestJson = JSON.stringify(request)
   if (Buffer.byteLength(requestJson, 'utf8') > MAX_REQUEST_BYTES) {
@@ -239,6 +308,14 @@ async function invokeCenter(
   }
   if (config.tickLogPath) {
     args.push('--tick-log', config.tickLogPath)
+  }
+  if (rebindArgs) {
+    args.push(
+      '--runtime-id',
+      rebindArgs.runtimeId,
+      '--expected-provider-identity',
+      JSON.stringify(rebindArgs.expectedProviderIdentity)
+    )
   }
   args.push('--request', requestJson)
   const result = await runProcess({
@@ -289,14 +366,19 @@ let queue: Promise<unknown> = Promise.resolve()
 export function executeAutoEvolveCenterRequest(
   request: AutoEvolveCenterRequest,
   env: NodeJS.ProcessEnv = process.env,
-  userDataDir?: string
+  userDataDir?: string,
+  runtimeContext?: AutoEvolveCenterRuntimeContext
 ): Promise<AutoEvolveCenterResult> {
   const run = queue.then(async () => {
     const config = resolveAutoEvolveCenterConfig(env, userDataDir)
     if (!config) {
       return { status: 'unconfigured' } as const
     }
-    return invokeCenter(config, request)
+    const rebindArgs =
+      request.action === 'rebind-runtime'
+        ? await resolveTrustedRebindArgs(request.repo, runtimeContext)
+        : undefined
+    return invokeCenter(config, request, rebindArgs)
   })
   queue = run.then(
     () => undefined,

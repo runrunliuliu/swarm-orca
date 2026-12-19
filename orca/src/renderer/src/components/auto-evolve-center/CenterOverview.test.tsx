@@ -28,6 +28,7 @@ function makeModel(snapshot: AutoEvolveCenterSnapshot): AutoEvolveCenterModel {
     revoke: vi.fn(async () => true),
     saveGoals: vi.fn(async () => true),
     resumePool: vi.fn(async () => true),
+    rebindRuntime: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => null)
   }
 }
@@ -158,5 +159,43 @@ describe('CenterOverview', () => {
       screen.getByText(/No pending decisions or reviews/)
     ).toBeInTheDocument()
     expect(screen.getByRole('listitem')).not.toHaveClass('ae-row--decision')
+  })
+
+  it('shows a runtime rebind banner with explicit confirmation on restart config_mismatch', async () => {
+    const snapshot = makeSnapshot({
+      stops: [
+        {
+          repo: 'id:repo-1',
+          project: 'acme/orca',
+          code: 'config_mismatch',
+          scope: 'global',
+          target: '',
+          reason: 'runtime differs from authorization',
+          rebindable: true
+        }
+      ]
+    })
+    const model = makeModel(snapshot)
+    render(<CenterOverview model={model} snapshot={snapshot} onOpenStream={vi.fn()} />)
+
+    expect(
+      screen.getByText('Orca restarted — rebind active authorization to the current runtime')
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Rebind current runtime' }))
+    expect(model.rebindRuntime).not.toHaveBeenCalled()
+
+    // Editing reason, cancelling, and reopening resets the default reason.
+    fireEvent.change(screen.getByLabelText('Rebind reason'), { target: { value: 'Draft note' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Rebind current runtime' }))
+    expect(screen.getByLabelText('Rebind reason')).toHaveValue(
+      'Orca restarted; rebind active authorization to current runtime'
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm rebind' }))
+    expect(model.rebindRuntime).toHaveBeenCalledWith(
+      'id:repo-1',
+      'Orca restarted; rebind active authorization to current runtime'
+    )
   })
 })

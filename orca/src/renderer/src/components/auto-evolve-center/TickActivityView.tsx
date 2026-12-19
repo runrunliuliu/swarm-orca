@@ -11,6 +11,11 @@ import type {
 } from '../../../../shared/auto-evolve-center-types'
 import { stopCodeLabel, stopScopeLabel } from './auto-evolve-center-labels'
 import { formatCenterTimestamp, uniqueStops } from './auto-evolve-center-model'
+import {
+  rebindRuntimeButtonLabel,
+  RuntimeRebindConfirmForm,
+  runtimeRestartedHintText
+} from './RuntimeRebindConfirm'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 const LOG_POLL_INTERVAL_MS = 15_000
@@ -77,17 +82,20 @@ function logEntryHighlighted(parsed: Record<string, unknown> | null | undefined)
 function PoolStopCard({
   stop,
   pending,
-  onResume
+  onResume,
+  onRebindRuntime
 }: {
   stop: AutoEvolveStop
   pending: boolean
   onResume: (repo: string, poolId: string, reason: string) => Promise<boolean>
+  onRebindRuntime: (repo: string, reason: string) => Promise<boolean>
 }): React.JSX.Element {
   const [confirming, setConfirming] = useState(false)
-  const [reason, setReason] = useState(DEFAULT_RESUME_REASON)
   const canResume = stop.scope === 'pool' && Boolean(stop.target) && stop.poolAdmitted === true
+  const canRebind = stop.rebindable === true && Boolean(stop.repo)
+  const [reason, setReason] = useState(DEFAULT_RESUME_REASON)
 
-  const submit = async (): Promise<void> => {
+  const submitResume = async (): Promise<void> => {
     if (!stop.target || !reason.trim()) {
       return
     }
@@ -100,7 +108,7 @@ function PoolStopCard({
   return (
     <div
       className="ae-pending ae-pending--decision flex flex-col gap-2 px-3.5 py-2.5"
-      data-testid={`active-stop-${stop.scope ?? 'unknown'}-${stop.target ?? 'all'}`}
+      data-testid={`active-stop-${stop.scope ?? 'unknown'}-${stop.target || 'all'}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -125,17 +133,34 @@ function PoolStopCard({
             </span>
           ) : null}
         </div>
-        {canResume && !confirming ? (
+        {canRebind && !confirming ? (
           <Button
             size="xs"
             variant="outline"
             disabled={pending}
             onClick={() => setConfirming(true)}
           >
+            {rebindRuntimeButtonLabel()}
+          </Button>
+        ) : canResume && !confirming ? (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={pending}
+            onClick={() => {
+              setReason(DEFAULT_RESUME_REASON)
+              setConfirming(true)
+            }}
+          >
             {translate('auto.components.auto-evolve-center.activity.resumePool', 'Resume pool')}
           </Button>
         ) : null}
       </div>
+      {canRebind ? (
+        <p className="break-words text-[11.5px] font-medium text-foreground">
+          {runtimeRestartedHintText()}
+        </p>
+      ) : null}
       {stop.reason ? (
         <p className="break-words text-[11.5px] text-muted-foreground">{stop.reason}</p>
       ) : null}
@@ -155,7 +180,14 @@ function PoolStopCard({
             : ''}
         </span>
       ) : null}
-      {confirming && canResume ? (
+      {confirming && canRebind ? (
+        <RuntimeRebindConfirmForm
+          repo={stop.repo}
+          pending={pending}
+          onConfirm={onRebindRuntime}
+          onCancel={() => setConfirming(false)}
+        />
+      ) : confirming && canResume ? (
         <div className="ae-inner mt-1 flex flex-col gap-2 rounded-md p-2.5">
           <p className="text-[11px] text-muted-foreground">
             {translate(
@@ -177,7 +209,7 @@ function PoolStopCard({
             <Button
               size="xs"
               disabled={pending || !reason.trim()}
-              onClick={() => void submit()}
+              onClick={() => void submitResume()}
             >
               {translate(
                 'auto.components.auto-evolve-center.activity.confirmResume',
@@ -212,7 +244,7 @@ export function TickActivityView({
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
 }): React.JSX.Element {
-  const { pending, refresh, resumePool, loadTickLog } = model
+  const { pending, refresh, resumePool, rebindRuntime, loadTickLog } = model
   const [filter, setFilter] = useState<ActivityFilter>('all')
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(new Set())
@@ -372,8 +404,13 @@ export function TickActivityView({
             <PoolStopCard
               key={`${stop.repo}-${stop.scope}-${stop.target}-${stop.code}-${index}`}
               stop={stop}
-              pending={pending.has(`resume-pool:${stop.repo}:${stop.target ?? ''}`)}
+              pending={
+                stop.rebindable
+                  ? pending.has(`rebind-runtime:${stop.repo}`)
+                  : pending.has(`resume-pool:${stop.repo}:${stop.target ?? ''}`)
+              }
               onResume={resumePool}
+              onRebindRuntime={rebindRuntime}
             />
           ))}
         </section>
