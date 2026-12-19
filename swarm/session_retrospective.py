@@ -705,10 +705,11 @@ def _repo_path(raw, session, worktree):
     if not text or text in (".", ".."):
         return None
     if not os.path.isabs(text):
-        base = session.get("cwd") or worktree
+        base = session.get("cwd")
+        base = base if isinstance(base, str) and base.strip() else worktree
         text = os.path.join(base, text)
-    resolved = os.path.abspath(text)
-    root = os.path.abspath(worktree)
+    resolved = os.path.realpath(text)
+    root = os.path.realpath(worktree)
     if resolved != root and not resolved.startswith(root + os.sep):
         return None
     rel = os.path.relpath(resolved, root)
