@@ -192,7 +192,8 @@ python3 -B auto_evolve_tick.py --state-dir "$STATE_DIR" \
 | 字段 | 内容 |
 | --- | --- |
 | `baseBranch`、`projectId` | 已确认的完整 40 位 SHA 和项目 ID，仓库有 `projectHostSetupId` 时一并给出 |
-| `startupAgent`、`startupPrompt` | 获准的 Agent 和交接正文，含政策入口、任务范围、测试、停止与回报要求 |
+| `startupAgent` 或 `allowedAgents` | 获准的 Agent：单 Agent 用非空 `startupAgent`；Quota Routing 跨 Agent 切换用非空字符串列表 `allowedAgents`（元素去重，禁止空串与 `*`）。两者同配时 `startupAgent` 必须包含在 `allowedAgents` 中；皆缺失、为空或类型非法一律拒绝，不回退默认 Agent |
+| `startupPrompt` | 交接正文，含政策入口、任务范围、测试、停止与回报要求 |
 | `workDir`、`archiveDir` | 已批准且互异的绝对根目录，入口追加同一任务专属子目录名 |
 | `facts` | 可选，按 issue 号字符串索引的启动形态事实，沿用 `launch_mode.py`，只允许 single |
 

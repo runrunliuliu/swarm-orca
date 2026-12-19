@@ -37,9 +37,9 @@ from session_taxonomy import FULL_SCOPE, TARGETED_SCOPE, classify_tool
 
 # Kept importable from this module: older callers and the tests reach for these names here.
 __all__ = ["AGENTS", "CONTRACTS", "anomaly_pointers", "build_facts", "classify_tool", "discover",
-           "dispatch_identity", "file_sha256", "git_coverage", "intent_matches", "issue_refs",
-           "main", "orientation_index", "parse_codex_rollout", "parse_pi", "pi_slug",
-           "prefix_sha256", "resolve_intent", "session_windows"]
+           "dispatch_identity", "file_sha256", "final_diff_names", "git_coverage",
+           "intent_matches", "issue_refs", "main", "orientation_index", "parse_codex_rollout",
+           "parse_pi", "pi_slug", "prefix_sha256", "resolve_intent", "session_windows"]
 
 
 SCHEMA_VERSION = 1
@@ -52,6 +52,18 @@ MARKER_RULES = tuple(sorted({rule for rule, _marker in OUTPUT_MARKERS}))
 #: design's trigger (`method.md` §2.3 calls two re-reads of an unchanged range waste; the slicer's
 #: threshold is the design's three, and the analyst settles severity).
 REDUNDANT_READ_THRESHOLD = 3
+
+#: Slice rules whose evidence shape does not exist in any transcript this module reads, so they
+#: can never fire. Declared in `completeness` rather than left as a silently empty section: an
+#: empty pointer list must not read as "no stall" when the rule cannot see anything at all.
+UNIDENTIFIABLE_RULES = (
+    {"rule": "workspace_trust_stall",
+     "reason": ("the directory-trust prompt is a pre-session TUI/startup gate answered before a "
+                "session record exists, and no transcript field was found that carries it: the "
+                "session stores inspected for this change hold no record of the prompt, so there "
+                "is no verified shape to detect. Until a finished-task sample names the field, "
+                "this rule is unidentifiable, not clean.")},
+)
 
 #: Where the generated index lives inside a worktree, and the row shape that maps a symbol to a
 #: file and a line range. The rule that reads it asks one question - was this name already mapped? -
@@ -460,8 +472,14 @@ def intent_matches(session, issue, bindings=None):
     """Does this session belong to `issue`? True, False, or None when nothing decides it."""
     return resolve_intent(session, issue, bindings)["match"]
 
-def anomaly_pointers(sessions, thresholds=None, orientation=None):
-    """Emit evidence pointers for the slices a reviewer should read, never a conclusion."""
+def anomaly_pointers(sessions, thresholds=None, orientation=None, worktree=None,
+                     abandoned=None):
+    """Emit evidence pointers for the slices a reviewer should read, never a conclusion.
+
+    `worktree` + `abandoned` (the `completeness["abandoned_file_edits"]` entry) feed the one
+    rule that compares transcript edit targets against the measured `base..HEAD` diff; without
+    them - or when the diff is not `measured` - that rule stays silent by design.
+    """
     limits = {"turn_seconds": 180, "idle_seconds": 120, "consecutive_errors": 2}
     limits.update(thresholds or {})
     pointers = []
@@ -556,6 +574,7 @@ def anomaly_pointers(sessions, thresholds=None, orientation=None):
     _full_suite_runs(sessions, pointer)
     _redundant_reads(sessions, pointer)
     _output_markers(sessions, pointer)
+    _abandoned_file_edits(sessions, pointer, worktree, abandoned)
     return sorted(pointers, key=lambda item: (item["agent"], item["path"], item["line_start"],
                                               item["trigger_rule"]))
 
@@ -674,6 +693,87 @@ def _output_markers(sessions, pointer):
                                + (f"; the same command ran again at line {extra.get('retried_at_line')}"
                                   if extra.get("retried") else "; not retried as-is"))
                 pointer(session, rule, summary, call.get("line") or 1, extra)
+
+
+def _repo_path(raw, session, worktree):
+    """A transcript edit target as a worktree-relative path, or None when it cannot be one.
+
+    Relative paths resolve against the session's recorded `cwd` (the directory the agent's
+    shell actually ran in), absolute paths against the worktree root; anything landing outside
+    - including `~` expansions that leave it - is not repo evidence and is dropped, not guessed.
+    """
+    text = os.path.expanduser(str(raw).strip().strip("'\""))
+    if not text or text in (".", ".."):
+        return None
+    if not os.path.isabs(text):
+        base = session.get("cwd")
+        base = base if isinstance(base, str) and base.strip() else worktree
+        text = os.path.join(base, text)
+    resolved = os.path.realpath(text)
+    root = os.path.realpath(worktree)
+    if resolved != root and not resolved.startswith(root + os.sep):
+        return None
+    rel = os.path.relpath(resolved, root)
+    return None if rel in (".", "..") or rel.startswith(".." + os.sep) else rel
+
+
+def _covered_by_diff(path, changed):
+    """The edit left a trace in the final diff: the path itself, or something under it.
+
+    An edit target can name a directory (`cp -r a b`, `mv d1 d2`); the diff lists files, so a
+    directory operand is covered when any changed path sits beneath it.
+    """
+    prefix = path.rstrip("/") + "/"
+    return any(name == path or name.startswith(prefix) for name in changed)
+
+
+def _abandoned_file_edits(sessions, pointer, worktree, abandoned):
+    """Files the session edited that the measured `base..HEAD` diff does not contain.
+
+    Three honest states, mirroring `git_coverage`: only `measured` can emit - `unverified`
+    (no `--base`) and `unavailable` (git would not answer) are completeness facts, and an
+    empty pointer list under them means "not checked", never "nothing abandoned". Within a
+    measured run, edit calls whose targets did not parse (`edit_paths` None) are counted as
+    unresolved rather than silently treated as clean.
+    """
+    if worktree is None or not abandoned or abandoned.get("status") != "measured":
+        return
+    changed = set(abandoned.get("diff_paths") or [])
+    base = abandoned.get("base")
+    head = (abandoned.get("head") or "")[:12]
+    for session in sessions:
+        touched = {}   # repo path -> the calls that wrote it
+        edited_calls = unresolved = 0
+        for call in session.get("tool_calls") or []:
+            if call.get("kind") != "edit":
+                continue
+            paths = call.get("edit_paths")
+            if paths is None:
+                unresolved += 1
+                continue
+            resolved = [_repo_path(raw, session, worktree) for raw in paths]
+            resolved = [path for path in resolved if path]
+            if not resolved:
+                continue
+            edited_calls += 1
+            for path in resolved:
+                touched.setdefault(path, []).append(call)
+        gone = sorted(path for path in touched if not _covered_by_diff(path, changed))
+        if not gone:
+            continue
+        evidence = [call for path in gone for call in touched[path]]
+        first = min(call.get("line") or 1 for call in evidence)
+        last = max(_call_span(call) for call in evidence)
+        names = ", ".join(gone[:8]) + (f" (+{len(gone) - 8} more)" if len(gone) > 8 else "")
+        pointer(session, "abandoned_file_edits",
+                f"{len(gone)} file(s) edited in this session are absent from the "
+                f"{base}..{head} diff: {names}",
+                first,
+                {"status": "measured", "abandoned_paths": gone,
+                 "edited_calls": edited_calls, "unresolved_edit_calls": unresolved,
+                 "final_diff_paths": sorted(changed),
+                 "line_end": last,
+                 "prefix_sha256": prefix_sha256(session["path"], last)})
 
 
 def _blind_symbol_search(sessions, pointer, orientation):
@@ -1063,6 +1163,59 @@ def _argument_inputs(worktree, dispatch_bindings, base, issue_closed_at, roots, 
     }
 
 
+def final_diff_names(worktree, base):
+    """`git diff --name-only <base>..HEAD`: the files the task actually changed, read-only.
+
+    Same three states as `git_coverage`: no `--base` is `unverified` (not checked), an
+    unreadable git or rev is `unavailable`, and only `measured` lists paths. `-z` keeps paths
+    with spaces or newlines intact; `--no-ext-diff` keeps a user's diff driver out of it. No
+    diff body is read and nothing is written.
+    """
+    unknown = {"status": "unverified", "base": base, "head": None, "diff_paths": [],
+               "reason": "no --base given, so the final diff was not listed"}
+    if not base:
+        return unknown
+    if str(base).startswith("-"):
+        return {**unknown, "status": "unavailable",
+                "reason": f"base {base!r} is an option, not a revision"}
+    head = _git(worktree, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+    if head is None or head.returncode != 0:
+        return {**unknown, "status": "unavailable",
+                "reason": f"HEAD does not resolve to a commit in {worktree}"}
+    base_rev = _git(worktree, ["rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"])
+    if base_rev is None or base_rev.returncode != 0:
+        return {**unknown, "status": "unavailable",
+                "reason": f"base {base!r} does not resolve to a commit in {worktree}"}
+    diff = _git(worktree, ["diff", "--name-only", "-z", "--no-ext-diff",
+                          f"{base_rev.stdout.strip()}..{head.stdout.strip()}"])
+    if diff is None or diff.returncode != 0:
+        return {**unknown, "status": "unavailable",
+                "reason": "git diff failed for the base..HEAD range"}
+    return {"status": "measured", "base": base, "head": head.stdout.strip(),
+            "diff_paths": sorted(path for path in diff.stdout.split("\0") if path)}
+
+
+def _abandoned_facts(worktree, base, sessions):
+    """The `abandoned_file_edits` completeness entry: the final diff plus parse coverage.
+
+    `edit_calls_with_targets` / `edit_calls_unresolved` count what the transcripts could
+    state, so an empty pointer section is readable as "nothing abandoned" only when the diff
+    was measured *and* the edits resolved - the two caveats `method.md` repeats.
+    """
+    facts = final_diff_names(worktree, base)
+    with_targets = unresolved = 0
+    for session in sessions:
+        for call in session.get("tool_calls") or []:
+            if call.get("kind") != "edit":
+                continue
+            if call.get("edit_paths") is None:
+                unresolved += 1
+            else:
+                with_targets += 1
+    return {**facts, "edit_calls_with_targets": with_targets,
+            "edit_calls_unresolved": unresolved}
+
+
 def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None, strict_intent=True,
                 dispatch_bindings=None, base=None, issue_closed_at=None, inputs=None):
     roots_given = roots is not None
@@ -1130,6 +1283,7 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
     coverage = git_coverage(worktree, base, session_windows(included), issue_closed_at)
     if gap := _coverage_gap(coverage, issue_closed_at):
         gaps.append(gap)
+    abandoned = _abandoned_facts(worktree, base, included)
     tokens = _token_groups(included)
     orientation = orientation_index(worktree)
     blind = _blind_rules(included, orientation)
@@ -1147,6 +1301,12 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
             "discovered": discovered,
             "blind_rules": blind,
             "git_coverage": coverage,
+            # The abandoned-edits check's inputs: the measured `base..HEAD` name list (or the
+            # state that kept it from being listed) plus how many edit calls resolved targets.
+            "abandoned_file_edits": abandoned,
+            # Rules that can never fire because no transcript field carries their evidence;
+            # declared so an empty section is not read as "no problem found".
+            "unidentifiable_rules": [dict(rule) for rule in UNIDENTIFIABLE_RULES],
             # What the search rule could see: the symbol index the worktree carries, or why it could
             # not be read. Kept beside the gaps so a report can state the rule's actual reach.
             "orientation_index": {"path": orientation["path"], "status": orientation["status"],
@@ -1163,7 +1323,8 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
         "summary_metrics": _summary(included),
         "token_usage_groups": tokens,
         "sessions": [_public_session(session) for session in included],
-        "anomaly_pointers": anomaly_pointers(included, thresholds, orientation),
+        "anomaly_pointers": anomaly_pointers(included, thresholds, orientation,
+                                             worktree=worktree, abandoned=abandoned),
     }
 
 FIELDS = ("total_tokens", "input", "cached_input", "output", "reasoning")

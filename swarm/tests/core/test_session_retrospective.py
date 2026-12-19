@@ -727,6 +727,134 @@ class GitCoverageTests(RetrospectiveCase):
         self.assertIn("git coverage: 1 commit(s), 1 outside session windows", buffer.getvalue())
 
 
+class AbandonedFileEditsTests(GitCoverageTests):
+    """`abandoned_file_edits`: transcript edit targets vs the measured `base..HEAD` name list."""
+
+    def write(self, name, text="x\n"):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def seed(self):
+        self.write("kept.py", "a\n")
+        self.write("dropped.py", "b\n")
+        self.git("add", "-A")
+        return self.commit(1000)
+
+    def advance(self):
+        self.write("kept.py", "a\nchanged\n")
+        self.git("add", "-A")
+        return self.commit(2000)
+
+    def pi_with_calls(self, calls, session_id="pi-1"):
+        """A pi transcript whose assistant turns are the given (name, arguments[, output])."""
+        records = [{"type": "session", "version": 3, "id": session_id,
+                    "timestamp": iso(1000), "cwd": str(self.repo)},
+                   {"type": "message", "id": "u1", "parentId": None, "timestamp": iso(1001),
+                    "message": {"role": "user",
+                                "content": [{"type": "text", "text": "issue #89"}]}}]
+        parent = "u1"
+        for position, call in enumerate(calls):
+            name, arguments = call[0], call[1]
+            output = call[2] if len(call) > 2 else "ok"
+            call_id = f"c{position}"
+            records.append({"type": "message", "id": f"a{position}", "parentId": parent,
+                            "timestamp": iso(1010 + position),
+                            "message": {"role": "assistant", "content": [
+                                {"type": "toolCall", "id": call_id, "name": name,
+                                 "arguments": arguments}]}})
+            records.append({"type": "message", "id": f"t{position}",
+                            "parentId": f"a{position}", "timestamp": iso(1011 + position),
+                            "message": {"role": "toolResult", "toolCallId": call_id,
+                                        "toolName": name,
+                                        "content": [{"type": "text", "text": output}]}})
+            parent = f"t{position}"
+        write_jsonl(self.base / "pi" / retrospective.pi_slug(str(self.repo))
+                    / f"{session_id}.jsonl", records)
+
+    def abandoned_entry(self, facts):
+        return facts["completeness"]["abandoned_file_edits"]
+
+    def pointers(self, facts):
+        return [item for item in facts["anomaly_pointers"]
+                if item["trigger_rule"] == "abandoned_file_edits"]
+
+    def test_edits_absent_from_the_diff_emit_a_pointer(self):
+        base = self.seed()
+        self.advance()  # the diff now holds kept.py only
+        self.pi_with_calls([
+            ("bash", {"command": "sed -i 's/a/b/' kept.py"}),
+            ("bash", {"command": "echo x > dropped.py"}),
+            ("edit", {"file_path": str(self.repo / "dropped.py")}),
+            # `git apply` is an edit whose target no argv states: counted, never guessed.
+            ("bash", {"command": "git apply fix.patch"}),
+        ])
+        facts = self.facts(issue="#89", base=base)
+        entry = self.abandoned_entry(facts)
+        self.assertEqual(entry["status"], "measured")
+        self.assertEqual(entry["diff_paths"], ["kept.py"])
+        self.assertEqual((entry["edit_calls_with_targets"], entry["edit_calls_unresolved"]),
+                         (3, 1))
+        pointers = self.pointers(facts)
+        self.assertEqual(len(pointers), 1)
+        pointer = pointers[0]
+        self.assertEqual(pointer["status"], "measured")
+        # kept.py was edited too, but it is in the diff: only dropped.py is abandoned.
+        self.assertEqual(pointer["abandoned_paths"], ["dropped.py"])
+        self.assertEqual(pointer["edited_calls"], 3)
+        self.assertEqual(pointer["unresolved_edit_calls"], 1)
+        self.assertEqual(pointer["final_diff_paths"], ["kept.py"])
+        # First dropped.py write is the `echo` call (assistant line 5); its span ends at the
+        # paired result line 8 of the `edit` call.
+        self.assertEqual(pointer["line_start"], 5)
+        self.assertEqual(pointer["line_end"], 8)
+        self.assertTrue(pointer["prefix_sha256"])
+
+    def test_edits_that_all_reach_the_diff_emit_no_pointer(self):
+        base = self.seed()
+        self.advance()
+        self.pi_with_calls([("bash", {"command": "sed -i 's/a/b/' kept.py"})])
+        facts = self.facts(issue="#89", base=base)
+        self.assertEqual(self.pointers(facts), [])
+        self.assertEqual(self.abandoned_entry(facts)["status"], "measured")
+
+    def test_without_a_base_the_check_is_unverified_not_clean(self):
+        self.seed()
+        self.advance()
+        self.pi_with_calls([("bash", {"command": "echo x > dropped.py"})])
+        facts = self.facts(issue="#89")
+        entry = self.abandoned_entry(facts)
+        self.assertEqual(entry["status"], "unverified")
+        self.assertEqual(entry["diff_paths"], [])
+        self.assertEqual(self.pointers(facts), [])
+
+    def test_an_unresolvable_base_is_unavailable_not_clean(self):
+        self.seed()
+        self.advance()
+        self.pi_with_calls([("bash", {"command": "echo x > dropped.py"})])
+        facts = self.facts(issue="#89", base="no-such-rev")
+        entry = self.abandoned_entry(facts)
+        self.assertEqual(entry["status"], "unavailable")
+        self.assertIn("does not resolve", entry["reason"])
+        self.assertEqual(self.pointers(facts), [])
+
+    def test_workspace_trust_stall_is_declared_unidentifiable_not_silently_clean(self):
+        # Even a transcript carrying the prompt's own text emits no pointer: the rule has no
+        # verified evidence shape, and `completeness` must say so instead of reading as clean.
+        write_jsonl(self.base / "pi" / retrospective.pi_slug(str(self.repo)) / "s.jsonl",
+                    pi_session(cwd=str(self.repo),
+                               tool_output="Do you trust the contents of this directory?"))
+        facts = self.facts(issue="#89")
+        rules = {rule["rule"] for rule in facts["completeness"]["unidentifiable_rules"]}
+        self.assertIn("workspace_trust_stall", rules)
+        self.assertTrue(all(rule["reason"] for rule in
+                            facts["completeness"]["unidentifiable_rules"]))
+        self.assertFalse(any(pointer["trigger_rule"] == "workspace_trust_stall"
+                             for pointer in facts["anomaly_pointers"]))
+        self.assertEqual(facts["completeness"]["verdict"], "complete")
+
+
 class TurnSemanticsTests(RetrospectiveCase):
     def test_each_agent_names_the_turn_boundary_it_counts(self):
         write_jsonl(self.base / "pi" / retrospective.pi_slug(WORKTREE) / "p.jsonl",

@@ -33,9 +33,9 @@
 - **对应 category**：绕开索引广域搜索记 `orientation_tax` / `blind_search`；未修改却重复读取同一范围记 `orientation_tax` / `redundant_read`。
 
 ### 2.4 返工与打转
-- **看什么**：读 `anomaly_pointers` 中针对同一路径的 `edit` → 测试报错 → `edit` 交替切片，核对最终 `git diff` 是否保留中间改动。
-- **怎么判**：同一文件出现 `>= 3` 轮「修改—报同类错—再改」（1 轮定位、2 轮收敛属正常调试，第 3 轮仍报同错说明未读懂根因），或写入 `>= 2` 处改动后整段回滚丢弃（多处推翻说明未先核清约束）。
-- **别误判**：先写失败回归测试确认红灯、再补修复代码转绿的 1 轮红绿切换，是测试驱动门禁要求。
+- **看什么**：读 `anomaly_pointers` 中针对同一路径的 `edit` → 测试报错 → `edit` 交替切片，核对最终 `git diff` 是否保留中间改动；`abandoned_file_edits` 指针给出 `abandoned_paths`（会话里改过但 `base..HEAD` diff 中不存在的文件）、`edited_calls` / `unresolved_edit_calls`（解析出目标的编辑调用数 / 解析不出目标的编辑调用数）与 `final_diff_paths`。
+- **怎么判**：同一文件出现 `>= 3` 轮「修改—报同类错—再改」（1 轮定位、2 轮收敛属正常调试，第 3 轮仍报同错说明未读懂根因），写入 `>= 2` 处改动后整段回滚丢弃（多处推翻说明未先核清约束），或 `abandoned_file_edits` 指针点名的文件确为过程产物而非交付内容（指针只给事实：改过且不在 diff；是探索性草稿还是真丢弃要读切片与 diff 判）。
+- **别误判**：先写失败回归测试确认红灯、再补修复代码转绿的 1 轮红绿切换，是测试驱动门禁要求；`abandoned_file_edits` 指针为空且 `completeness.abandoned_file_edits.status == "measured"` 才可读作「没有放弃的编辑」——`unverified`（未给 `--base`）与 `unavailable`（git 读不到）下规则根本没运行，`edit_calls_unresolved` 里的调用也从未参与比对，两种情形都写进 `## 5. Gaps`。
 - **对应 category**：同错反复试改记 `thrashing` / `edit_thrashing`；成片改动后回退丢弃记 `thrashing` / `abandoned_edits`。
 
 ### 2.5 验证质量
@@ -63,8 +63,8 @@
 - **对应 category**：小改动拆多会话记 `swarm_roi` / `over_swarmed`；大跨度串行硬扛记 `swarm_roi` / `under_swarmed`；派发 brief 丢上下文记 `swarm_roi` / `brief_distortion`。
 
 ### 2.9 轨迹可信度
-- **看什么**：读 `completeness.verdict`、`completeness.gaps`、`completeness.excluded_sessions`、`completeness.git_coverage`（`status`、`commits_outside_session_windows`、`last_git_activity_at`）、facts 的 `issue_closed_at`，以及单模式是否存在 Run 账本。
-- **怎么判**：`verdict` 为 `partial` 或 `gaps` 非空（如 `open_turn`、`malformed_line`、`intent_unverified`、`sessions_unbound`、`git_activity_outside_sessions`、缺会话存储），即判定总量指标仅为下界（漏 1 个会话即可掩盖主要耗时，`0` 容忍软化为 `complete`）。`git_coverage.status` 不是 `measured` 时覆盖窗口**未经校验**（`unverified` 未给 `--base`，`unavailable` 是 git 读不到）：报告必须重跑 `session_retrospective.py --base <pinnedSha>` 或人工按 `git log --format='%H %ct' <pinnedSha>..HEAD` 核对，结论写进 `## 5. Gaps`，不得写成「无缺口」。
+- **看什么**：读 `completeness.verdict`、`completeness.gaps`、`completeness.excluded_sessions`、`completeness.git_coverage`（`status`、`commits_outside_session_windows`、`last_git_activity_at`）、`completeness.abandoned_file_edits`（`status`、`diff_paths`、`edit_calls_with_targets`、`edit_calls_unresolved`）与 `completeness.unidentifiable_rules`（当前含 `workspace_trust_stall`），以及单模式是否存在 Run 账本。
+- **怎么判**：`verdict` 为 `partial` 或 `gaps` 非空（如 `open_turn`、`malformed_line`、`intent_unverified`、`sessions_unbound`、`git_activity_outside_sessions`、缺会话存储），即判定总量指标仅为下界（漏 1 个会话即可掩盖主要耗时，`0` 容忍软化为 `complete`）。`git_coverage.status` 不是 `measured` 时覆盖窗口**未经校验**（`unverified` 未给 `--base`，`unavailable` 是 git 读不到）：报告必须重跑 `session_retrospective.py --base <pinnedSha>` 或人工按 `git log --format='%H %ct' <pinnedSha>..HEAD` 核对，结论写进 `## 5. Gaps`，不得写成「无缺口」。`abandoned_file_edits.status` 同理三态：非 `measured` 时该维度未验证；`unidentifiable_rules` 里的规则 transcript 中不存在可核验证据形状，指针恒空，按「无法识别」写进 `## 5. Gaps` 而不是「无此问题」。
 - **别误判**：`excluded_sessions` 按路径或时间窗剔除同机无关议题会话，属于正常过滤，不等于本任务漏采；排除条目的 `intent_source` / `issue_refs` 说明它是按哪条证据判定的。`intent_unverified` 是**覆盖缺口**而不是排除：dispatched Worker 的 brief 没能读到或绑定，该会话 `intent_match: null` 留在 `sessions` 里，需要补 `--dispatch-binding <dispatch-or-task-id>=<issue>` 或人工核对，不能当成「不属于本议题」。`git_activity_outside_sessions` 用 committer 时间（rebase/cherry-pick 会改写），它只证明「这段时间没有任何被采纳会话的记录」，不等于该提交有问题；`issue_closed_at` 晚于最后一条会话/提交时，只能说明覆盖终点之后还有未归属时段（关单与合并常发生在另一个会话或主机），写进 `## 5. Gaps`，不按浪费定级。
 - **对应 category**：缺口原样抄入 `## 2. Completeness` 与 `## 5. Gaps`；仅当采集链路本身有可定位漏记缺陷时，额外立 `system_defect` / `observability_gap`。
 
@@ -113,7 +113,7 @@
 ## 6. 方法盲区
 
 - **glob 拒绝 marker 的内容歧义**：`silent_check_skipped` 只认 shell/执行工具输出中的行首诊断形态，但搜索结果内容若原样以该形态开头仍会命中，须读切片区分真实诊断与引用，不能仅凭 marker 判浪费。
-- **未发射指针的规则盲区**：`session_retrospective.py` 尚未产出指针的规则（`workspace_trust_stall`、`abandoned_file_edits`）不会进入 `anomaly_pointers`；未读切片不得推定「无此问题」，必须在 `## 5. Gaps` 注明未验证。
+- **规则覆盖的两种空白**：`abandoned_file_edits` 只在 `completeness.abandoned_file_edits.status == "measured"` 时才可能发射指针，且只覆盖解析出目标的编辑调用（`edit_paths` 为 `null` 的计入 `edit_calls_unresolved`）——`unverified`/`unavailable` 与解析盲区都意味着「未检查」而非「无放弃编辑」，读 facts 这两个字段才知道规则跑到哪一步；`workspace_trust_stall` 则在 `completeness.unidentifiable_rules` 里被显式声明为无法识别（目录信任提示发生在会话记录产生之前，transcript 中无可核验字段），指针恒空，未读切片不得推定「无此问题」，必须在 `## 5. Gaps` 注明未验证。
 - **标记类规则的两种脆弱**：`search_guard_refused` 认的是 agent-runtime hook 打印的拒绝文案（不在本仓），hook 改词就让规则失明，而本仓没有测试会红；另外 facts 只保留**形态像诊断**的命中（失败调用 + 门禁 JSON / 类名冒号 / 行首标记），但仍不保证是诊断本身——同一段文字可能被工具打印出来。所以标记命中都要开切片核实，不能凭 `marker` 定级；空的标记小节也不等于「没发生过」。
 - **已发射指针也不等于已覆盖**：`blind_symbol_search` 只能看到「模式里出现了索引收录的名字」，索引不存在/为空/搜索没给模式时 facts 会写进 `completeness.blind_rules`，读它才知道规则是真没命中还是根本没运行；`unnecessary_full_suite` 只在每次全量调用都拿到配对时间戳时才给 `measured_waste`，缺一条就得自己按切片计时（`source: "slice"` 与 `basis`），且它不判定「有没有更窄的 `blast_radius.py` 映射」——那是 §2.1 的 diff 阅读。
 - **累积或缺失 Token 口径**：当 `token_usage_groups` 仅提供会话级累积值（非 `per_response_delta`）或 `known: false` 时，无法把单次冗余动作折算成精确 Token 浪费，只能填 `turns` 与 `wall_seconds`。
