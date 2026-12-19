@@ -1460,6 +1460,40 @@ class AutoEvolveDeliveryAssertionTests(unittest.TestCase):
         with self.assertRaises(RpcError):
             rpc.validate('terminal.send', {'terminal': 'term-agent-1', 'text': 'x'})
 
+    def test_execute_archive_dir_persists_in_ledger_without_polluting_create_payload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            a, params = args(root, True), request()
+            archive = str(root / 'archive' / 'issue-123-example')
+            a.archive_dir = archive
+            sent_payloads = []
+
+            def fake_transport(metadata, runtime, method, payload, timeout):
+                sent_payloads.append((method, dict(payload)))
+                return receipt()
+
+            rpc.invoke(a, params, fake_transport)
+            self.assertEqual(len(sent_payloads), 1)
+            method, payload = sent_payloads[0]
+            self.assertEqual(method, 'worktree.create')
+            self.assertNotIn('archiveDir', payload)
+            self.assertNotIn('archive_dir', payload)
+            self.assertNotIn('archiveDir', rpc.CREATE_FIELDS)
+            ref = lifecycle.attempt_ref(params)
+            attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
+            self.assertEqual(attempt['archiveDir'], archive)
+
+    def test_relative_archive_dir_rejected_before_rpc_or_intent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            a, params = args(root, True), request()
+            a.archive_dir = 'relative/archive'
+            send = Mock()
+            with self.assertRaisesRegex(RpcError, 'absolute_archive_dir_required'):
+                rpc.invoke(a, params, send)
+            send.assert_not_called()
+            self.assertFalse(Path(a.state_dir).exists())
+
 
 if __name__ == '__main__':
     unittest.main()

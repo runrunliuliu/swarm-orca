@@ -225,7 +225,9 @@ profile 只认独立 `<name>.config.toml` 且其中 `model` 需唯一；legacy
 `mode: preview, sent: false, reason: active_claim_held`，不写 intent、不发送；不能换
 `clientMutationId` 绕过。账本模块不可解析时以 `ledger_unavailable` 拒绝，不无记录启动。
 `--authorization-version` 与 `--launch-mode single|swarm` 把本次授权版本和启动形态写入 task；
-缺省记 unknown，不伪造。账本布局、状态与占用表见
+缺省记 unknown，不伪造。`--archive-dir <绝对路径>` 把本次尝试的私有归档目录写入 `attempt-opened`
+账本事件（仅写账本，不进入 `worktree.create` RPC payload，缺省记 `null`），供后续对账自动结算使用。
+账本布局、状态与占用表见
 [生命周期记录](../../docs/design/auto-evolve/lifecycle-records.md)。
 
 **唯一脚本入口是 `scripts/rpc.py` 的 `worktree.create` 请求**；有宿主原生 RPC 工具时按它的契约发同一份
@@ -319,12 +321,16 @@ Coordinator agent，`startupPrompt` 用 `scripts/launch_mode.py` 的 `plan_launc
    合并与否则用 `record-merge`。不知道 task key 时先用 `task-key` 子命令按 repo/issue 派生。
    拒绝时命令退出 1，stderr 是 `{ok:false,error:{code,message}}`。
 
-   `auto_evolve_tick.py --execute` 的对账阶段也会自动完成这条链（issue #320）：当尝试的
-   终端回合结束（agent `idle`/`done` 或无 agent 进程）时，tick 读取该尝试启动时持久化的
-   私有归档目录 `<archiveDir>/<name>/` 与 worktree 真实 git 状态（`HEAD`、相对基线的
-   变更文件列表，自行计算 change 证据，不信任 Agent 声明），并按 AE-09 门禁把账本与
-   scheduler 从 `Running → Validating → ReadyForReview`，同时释放执行槽位与配额预留、
-   保留 issue claim 防重。归档契约：`verification.json` 为验证记录数组（或单条、
+   `auto_evolve_tick.py --execute` 与 `--reconcile-only` 的对账阶段也会自动完成这条链（issue #320、#357）：
+   `--reconcile-only` 与 `--dry-run`/`--execute` 互斥，不要求 `--authorization-file`，只运行
+   对账结算而不调用 `collect()`/`store.tick()`/`prepare()`/`launch()`、不查询 GitHub。当尝试的
+   终端回合结束（agent `idle`/`done` 或无 agent 进程）时，tick 读取该尝试持久化的私有归档目录与
+   基线（优先取 scheduler `request.settle.{archiveDir,baseBranch}`；对无 scheduler row 的独立
+   `rpc.py` `Running`/`Validating` 尝试回退到账本 `attempt.archiveDir` 与 `attempt.baseline.sha`）
+   及 worktree 真实 git 状态（`HEAD`、相对基线的变更文件列表，自行计算 change 证据，不信任 Agent
+   声明），并按 AE-09 门禁把账本从 `Running → Validating → ReadyForReview`（仅当 scheduler row
+   存在时同步镜像，绝不伪造 scheduler row），同时释放执行槽位与配额预留、保留 issue claim 防重。
+   归档契约：`verification.json` 为验证记录数组（或单条、
    `{"verifications": [...]}`），每条含 `command`、`cwd`（绝对）、`startedAt`/`finishedAt`
    （epoch ms）、`exitCode`、`passed`（必须等于 `exitCode==0`）、`headSha`（worktree 的
    `git rev-parse HEAD`）、可选 `log: {path, sha256}` 与 `scope`；日志文件须留在归档目录内，
@@ -332,7 +338,8 @@ Coordinator agent，`startupPrompt` 用 `scripts/launch_mode.py` 的 `plan_launc
    核对 `headSha` 与当前 HEAD 一致；验证缺失、哈希不匹配、`exitCode != 0`、head 过期或
    归档损坏一律拒绝进入 `ReadyForReview`，按原因记 `Failed` 并释放槽位与预留
    （`allowAutoRetry` 保持 false，不自动重试）。观测本身失败（git 不可用、工作区缺失、
-   缺 settle 上下文）保持 `Running` 等待下轮或人工，不误判失败。`--dry-run` 只在
+   缺 settle 上下文或历史独立尝试缺 `archiveDir` 时返回 `settle_context_missing`）保持 `Running`
+   等待下轮或人工，不误判失败。`--dry-run` 只在
    `reconciliation` 里输出同一份 `completion` 预演结论，不写账本、不改 scheduler、
    不释放占用；重复对账幂等，不重复写证据、不二次释放。
 

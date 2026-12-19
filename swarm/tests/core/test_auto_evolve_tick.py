@@ -561,3 +561,159 @@ class TickTests(LifecycleCase):
         report = self.run_tick('--execute')
         self.assertNotIn('completion', report['reconciliation'][0])
         self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    # ------------------------------------------------------ reconcile-only & standalone
+
+    def run_reconcile_only(self, *extra_flags):
+        return tick.run(['--state-dir', str(self.state), '--metadata', 'fake',
+                         '--runtime-id', 'rt', '--reconcile-only', *extra_flags],
+                        transport=self.transport, clock=lambda: self.at,
+                        monotonic=lambda: self.at / 1000, sleep=self.advance)
+
+    def make_standalone_running(self, wt, base, *, archive_dir=None, attempt_id='standalone-1'):
+        params = {
+            'repo': self.auth['repo'], 'name': 'issue-1-standalone',
+            'baseBranch': base, 'linkedIssue': 1,
+            'linkedWorkItem': {'provider': 'github', 'type': 'issue', 'number': 1,
+                               'title': 'Issue 1',
+                               'url': 'https://github.com/example/project/issues/1',
+                               'repoId': 'repo-test'},
+            'linkedTaskSourceContext': {'kind': 'task-source', 'provider': 'github',
+                                        'hostId': 'local', 'projectId': 'project',
+                                        'repoId': 'repo-test',
+                                        'providerIdentity': self.auth['providerIdentity']},
+            'startupAgent': 'pi', 'startupPrompt': 'Implement and test',
+            'noParent': True, 'setupDecision': 'skip', 'activate': False,
+            'clientMutationId': attempt_id,
+        }
+        self.tree = {
+            'id': 'repo-test::/test', 'repoId': 'repo-test',
+            'createdWithAgent': 'pi', 'path': str(wt),
+            'linkedWorkItem': params['linkedWorkItem'],
+            'linkedTaskSourceContext': params['linkedTaskSourceContext'],
+        }
+        self.fake.worktrees['worktrees'] = [self.tree]
+        ref = tick.ledger.attempt_ref(params)
+        task = tick.ledger.task_record(params, baseline={'sha': base, 'source': 'pinned_base'})
+        tick.ledger.reserve(self.state, ref, task,
+                            {'origin': 'manual', 'runtimeId': 'rt'},
+                            archive_dir=str(archive_dir) if archive_dir is not None else None)
+        tick.ledger.starting(self.state, ref)
+        tick.ledger.record_worktree(self.state, ref, {
+            'ok': True, 'result': {'worktree': self.tree, 'agentTerminalHandle': 'term'}})
+        tick.ledger.record_delivery(self.state, ref, {
+            'verdict': 'development_started', 'evidence': {'reason': 'turn-observed'}})
+        self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'Running')
+        return ref
+
+    def test_reconcile_only_cli_exclusivity_and_optional_authorization(self):
+        with self.assertRaises(SystemExit) as ctx:
+            tick.run(['--state-dir', str(self.state), '--metadata', 'fake',
+                      '--runtime-id', 'rt', '--dry-run', '--reconcile-only'],
+                     transport=self.transport)
+        self.assertEqual(ctx.exception.code, 2)
+        with self.assertRaises(SystemExit) as ctx:
+            tick.run(['--state-dir', str(self.state), '--metadata', 'fake',
+                      '--runtime-id', 'rt', '--execute', '--reconcile-only'],
+                     transport=self.transport)
+        self.assertEqual(ctx.exception.code, 2)
+        # --dry-run and --execute still require --authorization-file.
+        with self.assertRaises(SystemExit) as ctx:
+            tick.run(['--state-dir', str(self.state), '--metadata', 'fake',
+                      '--runtime-id', 'rt'], transport=self.transport)
+        self.assertEqual(ctx.exception.code, 2)
+        # --reconcile-only runs cleanly without --authorization-file or GitHub RPCs.
+        report = self.run_reconcile_only()
+        self.assertEqual(report['mode'], 'reconcile-only')
+        self.assertEqual(report['reconciliation'], [])
+        self.assertFalse(self.calls)
+
+    def test_reconcile_only_isolation_never_collects_ticks_prepares_or_launches(self):
+        wt, head = self.settle_ready()
+        self.calls.clear()
+        with patch.object(tick.Round, 'collect', side_effect=AssertionError('collect')), \
+                patch.object(tick.Round, 'prepare', side_effect=AssertionError('prepare')), \
+                patch.object(tick.Round, 'launch', side_effect=AssertionError('launch')), \
+                patch.object(type(self.store), 'tick', side_effect=AssertionError('tick')):
+            report = self.run_reconcile_only()
+        self.assertEqual(report['mode'], 'reconcile-only')
+        self.assertNotIn('result', report)
+        self.assertFalse(any(method.startswith('github.') or method == 'agent.quota.recommend'
+                             for method in self.calls))
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(report['reconciliation'][0]['completion']['settled'], 'ReadyForReview')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_reconcile_only_settles_standalone_running_to_ready_for_review_idempotently(self):
+        wt, base = self.make_repo()
+        adir = self.root / 'archive' / 'issue-1-standalone'
+        ref = self.make_standalone_running(wt, base, archive_dir=adir)
+        head = self.write_change(wt)
+        self.write_verification(adir, wt, head)
+        self.status = 'idle'
+        self.identity = {'status': 'unknown_launch'}
+
+        report = self.run_reconcile_only()
+        self.assertEqual(report['mode'], 'reconcile-only')
+        self.assertEqual(len(report['reconciliation']), 1)
+        comp = report['reconciliation'][0]['completion']
+        self.assertEqual(comp['verdict'], 'ready')
+        self.assertEqual(comp['settled'], 'ReadyForReview')
+        self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'ReadyForReview')
+        # Never fabricate a scheduler row for a standalone rpc.py attempt.
+        store = tick.scheduler.open_store(self.state, clock=lambda: self.at)
+        self.assertEqual(store.attempts(), [])
+        # Visible in decision-center snapshot as ReadyForReview with passing gates.
+        gates = tick.evidence.status(self.state, ref['taskKey'])['attempts'][-1]
+        self.assertEqual(gates['state'], 'ReadyForReview')
+        self.assertTrue(gates['gates']['readyForReview']['ok'])
+        view = center.execute([self.state], {'action': 'snapshot'}, now=lambda: self.at)
+        self.assertEqual(view['items'][0]['state'], 'ReadyForReview')
+        self.assertEqual(view['items'][0]['head'], head)
+        # Repeat reconcile-only is a no-op (idempotent).
+        self.calls.clear()
+        again = self.run_reconcile_only()
+        self.assertEqual(again['mode'], 'reconcile-only')
+        self.assertEqual(again['reconciliation'], [])
+        self.assertFalse(self.calls)
+        self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'ReadyForReview')
+
+    def test_reconcile_only_settles_standalone_running_to_failed_without_scheduler_row(self):
+        wt, base = self.make_repo()
+        adir = self.root / 'archive' / 'issue-1-standalone-fail'
+        ref = self.make_standalone_running(wt, base, archive_dir=adir)
+        head = self.write_change(wt)
+        self.write_verification(adir, wt, head, exit_code=1)
+        self.status = 'idle'
+        self.identity = {'status': 'unknown_launch'}
+
+        report = self.run_reconcile_only()
+        comp = report['reconciliation'][0]['completion']
+        self.assertEqual(comp['settled'], 'Failed')
+        self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'Failed')
+        attempt = tick.ledger.read_attempts(self.state, ref['taskKey'])[0]
+        self.assertEqual(attempt['failure']['code'], 'verification_failed')
+        store = tick.scheduler.open_store(self.state, clock=lambda: self.at)
+        self.assertEqual(store.attempts(), [])
+        # Idempotent replay.
+        again = self.run_reconcile_only()
+        self.assertEqual(again['reconciliation'], [])
+
+    def test_reconcile_only_standalone_missing_archive_dir_keeps_running_fail_closed(self):
+        wt, base = self.make_repo()
+        ref = self.make_standalone_running(wt, base, archive_dir=None)
+        self.write_change(wt)
+        self.status = 'idle'
+        self.identity = {'status': 'unknown_launch'}
+
+        for _ in range(2):
+            report = self.run_reconcile_only()
+            self.assertEqual(report['mode'], 'reconcile-only')
+            comp = report['reconciliation'][0]['completion']
+            self.assertEqual(comp, {'verdict': 'unavailable',
+                                    'reason': 'settle_context_missing'})
+            self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'Running')
+            store = tick.scheduler.open_store(self.state, clock=lambda: self.at)
+            self.assertEqual(store.attempts(), [])

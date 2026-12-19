@@ -380,6 +380,40 @@ class ReplayScenarioTests(LifecycleCase):
         self.assertEqual([row['attemptId'] for row in attempts],
                          ['attempt-1', 'attempt-2'])
 
+    def test_archive_dir_persists_validates_and_defaults_none(self):
+        from auto_evolve_fixture import params as make_params
+        req = make_params('attempt-with-archive', issue=357)
+        ref = lifecycle.attempt_ref(req)
+        archive = str(self.root / 'archive' / 'issue-357')
+        lifecycle.reserve(self.root, ref, lifecycle.task_record(req),
+                          {'origin': 'manual', 'runtimeId': 'rt'},
+                          archive_dir=archive)
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['archiveDir'], archive)
+        task_dir = self.root / 'ledger' / 'tasks' / ref['taskKey']
+        opened = json.loads((task_dir / 'events' / '000001-attempt-opened.json').read_text())
+        self.assertEqual(opened['archiveDir'], archive)
+
+        # Default is None when omitted, and legacy events without the key fold to None.
+        default_ref = self.reserve('attempt-no-archive')
+        self.assertIsNone(self.attempt(default_ref)['archiveDir'])
+        legacy_event = {'schemaVersion': 1, 'seq': 1, 'kind': 'attempt-opened',
+                        'prev': None, 'attemptId': 'legacy-1', 'at': 1,
+                        'origin': 'manual', 'runtimeId': 'rt'}
+        folded = lifecycle._fold(task_dir, [legacy_event], 'legacy-1')
+        self.assertIsNone(folded['archiveDir'])
+
+        # Non-absolute or blank archive_dir is rejected before any ledger mutation.
+        bad_req = make_params('attempt-bad-archive', issue=358)
+        bad_ref = lifecycle.attempt_ref(bad_req)
+        for bad in ('relative/archive', '', '   ', 123):
+            with self.subTest(bad=bad), self.assertRaisesRegex(
+                    lifecycle.LifecycleError, 'absolute_archive_dir_required'):
+                lifecycle.reserve(self.root, bad_ref, lifecycle.task_record(bad_req),
+                                  {'origin': 'manual', 'runtimeId': 'rt'},
+                                  archive_dir=bad)
+        self.assertFalse((self.root / 'ledger' / 'tasks' / bad_ref['taskKey']).exists())
+
 
 if __name__ == '__main__':
     unittest.main()
