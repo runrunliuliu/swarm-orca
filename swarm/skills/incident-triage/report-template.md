@@ -29,6 +29,8 @@
 - stable keys: `<paneKey|session+tool+errorKind/exit|dispatch+rule|…>`
 - low information / single entity: `<yes/no + why>`
 - reading: `<what the rows support; explicitly what they do not prove>`
+- repair proposal (if supported): `<target_path>` and `<change_summary>`, with `swm_action`,
+  `compression_check` and `not_applied: true` as described in [the skill](SKILL.md#4-cluster)
 
 ## Evidence durability
 

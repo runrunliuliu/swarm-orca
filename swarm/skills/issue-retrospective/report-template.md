@@ -63,7 +63,11 @@ Repeat this block per finding. Keep `report.json` as the machine form; this sect
   the action changed>`, `basis: <the method.md §4 clause that fixed the severity>`, and no seconds
   (never `0`).
 - Root cause: <why it happened, at the level a fix can address>
-- Proposal: `<target_path>` — <change_summary>; verification metric: <countable metric>
+- Proposal for `<target_path>` — <change_summary>
+- Verification metric: <countable metric>
+- `swm_action`: `<map_patch|skill_compile|knowledge_delta|guardrail_promote|code_fix>`
+- `compression_check`: <copy the object from report.json, including any `replaces_paths` and
+  `why_not_lower_layer` required by the [SWM rules](SKILL.md#swm-classification-and-compression-check)>
 
 If the facts support no finding, write exactly `No findings — <one sentence saying what was checked>`
 here and keep the heading.

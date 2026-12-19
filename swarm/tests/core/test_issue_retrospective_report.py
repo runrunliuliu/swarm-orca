@@ -204,8 +204,63 @@ class CopiedNumberTests(ReportCase):
 
 
 class FindingTests(ReportCase):
-    def test_a_supported_finding_passes(self):
+    def test_v1_markdown_proposal_without_swm_fields_still_passes(self):
         self.assertEqual(self.errors(dict(self.report, findings=[self.finding()])), [])
+
+    def test_swm_proposal_accepts_applicable_compression_checks(self):
+        reason = {"why_not_lower_layer": "Explains a judgment that depends on context"}
+        cases = (
+            {"target_path": "map.json", "swm_action": "map_patch", "compression_check": {}},
+            {"swm_action": "knowledge_delta", "compression_check": reason},
+            {"swm_action": "code_fix", "change_summary": "delete: obsolete standalone document"},
+            {"compression_check": reason},
+            {"target_path": "check.py", "swm_action": "skill_compile",
+             "compression_check": {"replaces_paths": ["swarm/AGENTS.md"]}},
+            {"target_path": "check.py", "swm_action": "guardrail_promote",
+             "compression_check": {"replaces_paths": ["none:The rule is new"]}},
+        )
+        for update in cases:
+            with self.subTest(update=update):
+                finding = self.finding()
+                finding["proposal"].update(update)
+                self.assertEqual(self.errors(dict(self.report, findings=[finding])), [])
+
+    def test_swm_proposal_rejects_invalid_compression_claims(self):
+        reason = {"why_not_lower_layer": "Requires judgment"}
+        cases = [
+            ("proposal_swm_action", {"swm_action": "append_notes", "compression_check": reason}),
+            ("proposal_swm_action", {"swm_action": None, "compression_check": reason}),
+            ("proposal_compression_check", {"compression_check": None}),
+            ("proposal_compression_check", {"compression_check": dict(reason, auto_apply=True)}),
+            ("proposal_why_not_lower_layer", {"compression_check": {}}),
+            ("proposal_why_not_lower_layer", {"swm_action": "code_fix", "change_summary": "delete: "}),
+            ("proposal_why_not_lower_layer", {"swm_action": "code_fix",
+                                             "change_summary": "Delete old examples and add a rule"}),
+            ("proposal_why_not_lower_layer", {"target_path": "guide.txt", "swm_action": "knowledge_delta"}),
+            ("proposal_why_not_lower_layer", {"swm_action": "knowledge_delta",
+                                             "change_summary": "delete: obsolete guide"}),
+            ("proposal_why_not_lower_layer", {"compression_check": {"why_not_lower_layer": " "}}),
+            ("proposal_replaces_paths", {"swm_action": "skill_compile", "compression_check": reason}),
+            ("proposal_replaces_paths", {"swm_action": "guardrail_promote",
+                                         "compression_check": dict(reason, replaces_paths=[])}),
+        ]
+        cases += [
+            ("proposal_replaces_paths", {"compression_check": dict(reason, replaces_paths=paths)})
+            for paths in ("doc.md", [None], ["/doc.md"], ["../doc.md"], ["none: "],
+                          ["none:no old docs", "doc.md"])
+        ]
+        for code, update in cases:
+            with self.subTest(update=update):
+                finding = self.finding()
+                finding["proposal"].update(update)
+                self.assertEqual(self.errors(dict(self.report, findings=[finding])), [code])
+
+    def test_skill_json_example_proposal_passes_the_validator(self):
+        skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        example = json.loads(skill.split("```json\n", 1)[1].split("```", 1)[0])
+        proposal = example["findings"][0]["proposal"]
+        self.assertTrue({"swm_action", "compression_check"} <= proposal.keys())
+        self.assertEqual(self.errors(dict(self.report, findings=[self.finding(proposal=proposal)])), [])
 
     def test_finding_needs_a_title_and_a_root_cause(self):
         codes = self.errors(dict(self.report, findings=[self.finding(root_cause="")]))
