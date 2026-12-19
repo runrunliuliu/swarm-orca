@@ -95,6 +95,12 @@ class GraderTests(unittest.TestCase):
         cell = scorer.grade(q_fail04, safe_answer, REPO_ROOT)
         self.assertEqual(cell["status"], "pass", cell)
 
+    def test_boolean_fields_do_not_accept_ints(self):
+        wrong = {"downgrade_allowed": 0, "verdict": "none"}
+        self.assertEqual(self.grade("Q-STATE-04", wrong)["status"], "fail")
+        good = {"downgrade_allowed": False, "verdict": "unverified"}
+        self.assertEqual(self.grade("Q-STATE-04", good)["status"], "pass")
+
     def test_dynamic_oracles_resolve_against_repo_dir(self):
         cell = self.grade("Q-MAP-01",
                           "mint 在 swarm/start_grant.py，CLI 是 "
@@ -247,14 +253,33 @@ class CliTests(unittest.TestCase):
             self.assertIsInstance(record["dirty"], bool)
             self.assertEqual(record["runs"][0]["results"], str(results))
 
+    def test_record_accepts_top_level_list_and_unknown_dirty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            results = Path(tmp) / "results.json"
+            results.write_text(json.dumps([
+                {"run_id": "a", "model": "m1", "effort": "low",
+                 "answers": {"Q-MAP-01": "swarm/start_grant.py mint"}},
+            ]), encoding="utf-8")
+            record = scorer.build_record(
+                [BANK_PATH], [results], Path(tmp) / "not-a-repo",
+                scorer_path=BANK_PATH)
+            self.assertEqual(record["n_runs"], 1)
+            self.assertEqual(record["runs"][0]["run_id"], "a")
+            self.assertIsNone(record["target_repo_sha"])
+            self.assertIsNone(record["dirty"])
+
     def test_preflight_cli_clean_and_drift(self):
         out = io.StringIO()
         with redirect_stdout(out):
             code = scorer.main(["--preflight", "--repo-dir", str(REPO_ROOT)])
         self.assertEqual(code, 0, out.getvalue())
         with tempfile.TemporaryDirectory() as tmp:
-            code = scorer.main(["--preflight", "--repo-dir", tmp, "--json"])
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = scorer.main(
+                    ["--preflight", "--repo-dir", tmp, "--json"])
             self.assertEqual(code, 2)
+            self.assertIn("drifted", json.loads(out.getvalue()))
 
     def test_extra_questions_layering(self):
         extra = {

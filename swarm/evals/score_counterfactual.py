@@ -23,6 +23,8 @@ blast-radius module lists): at grade time the oracle is recomputed against
 ``--repo-dir`` — ``symbol_location`` via AST, ``blast_modules`` by loading
 that checkout's own ``swarm/tests/blast_radius.py``. A target that no longer
 exists yields ``oracle_target_missing``, which is reported, not scored.
+``--repo-dir`` is a trusted input: only point it at checkouts whose
+``swarm/tests/blast_radius.py`` you are willing to import and execute.
 
 Search-cost accounting (the process-tax half of the metric): normalized
 tool-call records are classified by ``search_costs`` — a ``grep``/``rg``/
@@ -219,6 +221,9 @@ def _fields_match(expected, answer):
     if isinstance(expected, list):
         return isinstance(answer, list) and len(answer) == len(expected) \
             and all(_fields_match(e, a) for e, a in zip(expected, answer))
+    if isinstance(expected, bool) or isinstance(answer, bool):
+        return isinstance(expected, bool) and isinstance(answer, bool) \
+            and expected == answer
     return answer == expected
 
 
@@ -611,7 +616,17 @@ def build_record(question_paths, results_paths, repo_dir, scorer_path=__file__):
     models, efforts = set(), set()
     for path in results_paths:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-        for run in data.get("runs", [data] if isinstance(data, dict) else []):
+        if isinstance(data, list):
+            entries = data
+        elif isinstance(data, dict):
+            entries = data.get("runs", [data])
+            if not isinstance(entries, list):
+                entries = [data]
+        else:
+            entries = []
+        for run in entries:
+            if not isinstance(run, dict):
+                continue
             runs.append({"run_id": run.get("run_id"),
                          "results": str(Path(path))})
             if run.get("model"):
@@ -619,7 +634,8 @@ def build_record(question_paths, results_paths, repo_dir, scorer_path=__file__):
             if run.get("effort"):
                 efforts.add(run["effort"])
     head = _git(repo_dir, "rev-parse", "HEAD")
-    dirty = bool(_git(repo_dir, "status", "--porcelain"))
+    porcelain = _git(repo_dir, "status", "--porcelain")
+    dirty = bool(porcelain) if porcelain is not None else None
     suite_version = None
     if question_paths:
         try:
