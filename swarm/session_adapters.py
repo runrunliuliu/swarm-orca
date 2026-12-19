@@ -16,8 +16,8 @@ from session_records import (_as_dict, _bytes, _content_parts, _content_texts, _
                             _json_arg, _read_lines, _seconds, _sorted_counts, file_sha256,
                             output_markers)
 from session_taxonomy import (SHELL_TOOLS, annotate_call, classify_tool, _command_key,
-                              _custom_call_commands, _custom_call_escalations,
-                              _custom_call_kinds)
+                              _custom_call_args, _custom_call_commands,
+                              _custom_call_escalations, _custom_call_kinds)
 
 
 KNOWN_PI_RECORDS = frozenset({"session", "model_change", "thinking_level_change", "custom",
@@ -572,6 +572,7 @@ def parse_codex_rollout(path, agent, issue=None):
             inner_calls = _custom_call_kinds(payload.get("name"), payload.get("input"))
             inner_commands = _custom_call_commands(payload.get("input"))
             inner_escalations = _custom_call_escalations(payload.get("input"))
+            inner_args = _custom_call_args(payload.get("input"))
             # A script that runs several tools produces ONE output record for all of them:
             # it cannot be attributed to any single inner call. The script call itself keeps
             # the call_id so the shared result is measured once on the outer call
@@ -609,7 +610,8 @@ def parse_codex_rollout(path, agent, issue=None):
                     # same script never leaks across the boundary.
                     "requires_escalation": (inner_escalations[position]
                                             if position < len(inner_escalations)
-                                            else False)}))
+                                            else False)},
+                    inner_args[position] if position < len(inner_args) else None))
                 if canonical == "edit" and first_edit is None:
                     first_edit = len(calls)
         elif stream == ("response_item", "agent_message"):
@@ -722,6 +724,7 @@ def _finish(session, issue=None):
         call.setdefault("search_terms", [])
         call.setdefault("test_scope", None)
         call.setdefault("read_target", None)
+        call.setdefault("edit_paths", None)
         call.setdefault("result_line", None)
         call.setdefault("result_at", None)
         # A marker list states "nothing was printed" for an adapter with no output text (agy), which

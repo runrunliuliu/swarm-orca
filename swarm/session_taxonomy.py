@@ -198,6 +198,8 @@ def annotate_call(call, arguments=None):
     call["test_scope"] = (test_scope(call.get("command")) if call.get("kind") == "test" else None)
     call["read_target"] = (read_target(call.get("name"), arguments, call.get("command"))
                            if call.get("kind") == "read" else None)
+    call["edit_paths"] = (edit_paths(call.get("name"), arguments, call.get("command"))
+                          if call.get("kind") == "edit" else None)
     call["poll_object"] = poll_object(arguments)
     # A caller may pre-set the flag (script-inner calls carry it per call); recorded
     # arguments only ever add to it, never clear it.
@@ -594,6 +596,252 @@ def _positionals(tokens, values_of=()):
     return found
 
 
+#: Argument names an edit/write tool uses for the file it changes.
+EDIT_PATH_KEYS = ("file_path", "filePath", "path", "Path", "file", "filename",
+                  "notebook_path", "notebookPath", "target_file", "targetFile",
+                  "target_path", "targetPath")
+
+#: `*** Update File: <path>` (and the Add/Delete/Move-to forms) inside an apply_patch payload
+#: name every file the patch touches - the only multi-file evidence the call carries.
+PATCH_HEADER = re.compile(
+    r"^\*\*\* (?:(?:Update|Add|Delete) File|Move to):[ \t]*(?P<path>.*?)\s*$", re.M)
+
+#: `>`/`>>`/`&>`/`&>>` as a standalone argv token; the next token is the target.
+REDIRECT_TOKEN = frozenset({">", ">>", "&>", "&>>"})
+#: `>` embedded in a token (`a>b`, `&>f`). The lookbehind excludes fd redirects (`2>`),
+#: operators (`->`, `=>`) and - crucially - a space before `>`: `shlex` keeps a quoted
+#: `"a > b"` as one token, and there the `>` is text, not a redirect. `>(` is process
+#: substitution, not a file.
+REDIRECT_EMBEDDED = re.compile(
+    r"(?<![0-9=>\s-])&?>>?(?=[^\s;&|>(])(?P<path>[^\s;&|>]+)")
+
+HEREDOC = re.compile(r"(?<!<)<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)")
+
+#: sed flags that consume the next token as a script/file argument.
+SED_VALUE_FLAGS = ("-e", "-f", "-l", "--expression", "--file", "--line-length")
+#: Letters GNU/BSD sed accept clustered after one dash; `i` only means in-place inside this set,
+#: so `-mind` (not a sed flag at all) cannot be mistaken for one.
+SED_FLAG_LETTERS = frozenset("nefilrsuzE")
+#: `cp`/`mv` flags that consume the next token.
+COPY_VALUE_FLAGS = ("-t", "-S", "--target-directory", "--backup")
+
+
+def edit_paths(name, arguments=None, command=None):
+    """The files an edit-kind call touched, as written, or None when nothing resolves.
+
+    Structured edit tools state the target in their arguments; shell edits are read off the
+    command - `>`/`>>`/`&>` redirects, `sed -i` operands, `cp`/`mv` destinations, `tee`
+    targets, and the path-taking `git checkout --`/`git restore` forms. `apply_patch`
+    payloads name every file in `*** ... File:` headers. What cannot be resolved stays
+    unresolved: the caller counts `None` instead of guessing a target, because a guessed
+    path would be compared against the final diff as if it were evidence.
+    """
+    block = arguments if isinstance(arguments, dict) else {}
+    tool = (name or "").strip().lower()
+    found = []
+    if tool in EDIT_TOOLS:
+        found.extend(_argument_edit_paths(block, tool))
+    # `call["command"]` is the grouping key - whitespace-collapsed and truncated - so the raw
+    # command inside the arguments wins when it is there: heredocs and long commands survive.
+    command_text = command
+    for key in ("command", "cmd"):
+        value = block.get(key)
+        if isinstance(value, str) and value.strip():
+            command_text = value
+            break
+    if isinstance(command_text, str) and command_text.strip():
+        found.extend(_command_edit_paths(command_text))
+    unique = []
+    for path in found:
+        if path and path not in unique:
+            unique.append(path)
+    return unique or None
+
+
+def _string_values(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _string_values(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _string_values(item)
+
+
+def _argument_edit_paths(block, tool):
+    paths = [value.strip() for key in EDIT_PATH_KEYS
+             if isinstance((value := block.get(key)), str) and value.strip()]
+    # Headers are patch syntax: scanning every string of a `write` tool would read file
+    # *content* that happens to contain them as targets.
+    if "patch" in tool:
+        for text in _string_values(block):
+            paths.extend(match.group("path") for match in PATCH_HEADER.finditer(text))
+    return paths
+
+
+def _command_edit_paths(command):
+    """Write targets across a whole command, line by line.
+
+    Lines are scanned separately so a heredoc body - which `shlex` would otherwise flatten
+    into the same token stream as the command - can be skipped: everything between the
+    `<<MARKER` line and the line that is only `MARKER` is payload text, and a `>` inside it
+    is not a redirect.
+    """
+    paths = []
+    heredoc = None
+    for line in command.split("\n"):
+        if heredoc is not None:
+            if line.strip() == heredoc:
+                heredoc = None
+            continue
+        marker = HEREDOC.search(line)
+        if marker:
+            heredoc = marker.group(1)
+        for tokens in _shell_segments(line):
+            paths.extend(_segment_write_paths(tokens))
+    return paths
+
+
+def _segment_write_paths(tokens):
+    head, rest = _peel(tokens)
+    if head in ("[[", "((", "[", "test"):
+        return []  # `[[ a > b ]]` compares strings; the `>` is not a redirect.
+    paths = _redirect_targets(tokens)
+    paths.extend(_command_write_paths(head, rest))
+    return paths
+
+
+def _redirect_targets(tokens):
+    found = []
+    for index, token in enumerate(tokens):
+        if token in REDIRECT_TOKEN:
+            if index + 1 < len(tokens):
+                target = _unquote(tokens[index + 1])
+                if target:
+                    found.append(target)
+            continue
+        for match in REDIRECT_EMBEDDED.finditer(token):
+            target = _unquote(match.group("path"))
+            if target:
+                found.append(target)
+    return found
+
+
+def _unquote(text):
+    text = text.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        return text[1:-1]
+    return text
+
+
+def _command_write_paths(head, rest):
+    if head == "sed":
+        return _sed_write_targets(rest)
+    if head in ("cp", "mv"):
+        return _copy_move_targets(rest)
+    if head == "tee":
+        return [token for token in rest if not _is_flag(token)]
+    if head == "git":
+        return _git_write_targets(rest)
+    return []
+
+
+def _sed_in_place(token):
+    if token == "--in-place" or token.startswith("--in-place="):
+        return True
+    if not token.startswith("-") or token.startswith("--"):
+        return False
+    body = token[1:]
+    # `-i.bak` / `-i~`: the flag with a non-letter suffix attached.
+    if body.startswith("i") and (len(body) == 1 or not body[1].isalpha()):
+        return True
+    return "i" in body and all(char in SED_FLAG_LETTERS for char in body)
+
+
+def _sed_write_targets(tokens):
+    in_place = any(_sed_in_place(token) for token in tokens)
+    if not in_place:
+        return []
+    positionals, has_script_flag = [], False
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--":
+            positionals.extend(tokens[index + 1:])
+            break
+        if token == "-i" and index + 1 < len(tokens) and \
+                (tokens[index + 1] == "" or tokens[index + 1].startswith(".")):
+            index += 2  # BSD `sed -i SUFFIX`: the separate suffix is not a file.
+            continue
+        if token in SED_VALUE_FLAGS:
+            has_script_flag = True
+            index += 2
+            continue
+        if token.startswith("--") and "=" in token and \
+                token.split("=", 1)[0] in SED_VALUE_FLAGS:
+            has_script_flag = True
+            index += 1
+            continue
+        if _is_flag(token):
+            index += 1
+            continue
+        positionals.append(token)
+        index += 1
+    if has_script_flag:
+        return positionals
+    # Without `-e`/`-f` the first positional is the sed script; the rest are files. A lone
+    # positional cannot be told apart from a missing script, so it resolves to nothing.
+    return positionals[1:] if len(positionals) > 1 else []
+
+
+def _copy_move_targets(tokens):
+    target_dir = False
+    positionals = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--":
+            positionals.extend(tokens[index + 1:])
+            break
+        if token in ("-t", "--target-directory"):
+            target_dir = True
+            index += 2
+            continue
+        if any(token.startswith(flag + "=") for flag in ("--target-directory", "--backup")):
+            index += 1
+            continue
+        if token in COPY_VALUE_FLAGS:
+            index += 2
+            continue
+        if token.startswith("-t") and not token.startswith("--") and len(token) > 2:
+            target_dir = True
+            index += 1
+            continue
+        if _is_flag(token):
+            index += 1
+            continue
+        positionals.append(token)
+        index += 1
+    if target_dir:
+        # `cp -t dir a b` writes dir/a dir/b; the leaf names are not in the argv.
+        return []
+    return [positionals[-1]] if len(positionals) >= 2 else []
+
+
+def _git_write_targets(rest):
+    if not rest:
+        return []
+    sub, args = rest[0], rest[1:]
+    if sub == "checkout":
+        if "--" not in args:
+            return []  # a branch checkout names a revision, not a file
+        return [token for token in args[args.index("--") + 1:] if not _is_flag(token)]
+    if sub == "restore":
+        return [token for token in args if token != "--" and not _is_flag(token)]
+    return []
+
+
 def _classify_segment(segment):
     raw_head = segment.split()[0]
     head = raw_head.strip("'\"")
@@ -809,6 +1057,50 @@ def _script_escalation(span):
 def _custom_call_escalations(text):
     """Per-inner-call escalation flags, parallel to ``_custom_call_commands``."""
     return [_script_escalation(span) for _, span in _custom_call_spans(text)]
+
+
+#: Static string arguments inside a script call's own span. Only keys a write/read tool
+#: actually uses are extracted - a bare identifier or an interpolated string is dynamic
+#: and yields nothing, same contract as ``cmd:``.
+SCRIPT_STRING_ARG = re.compile(
+    r'(?<![A-Za-z0-9_$])["\']?'
+    r'(file_path|filePath|path|Path|file|filename|notebook_path|notebookPath|'
+    r'target_file|targetFile|input|patch|diff|cmd|command)'
+    r'["\']?\s*:\s*'
+    r'(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\'|`([^`]*)`)'
+    r'(?=\s*[,}\)])')
+
+def _script_string_args(span):
+    """Static ``key: "literal"`` pairs inside one ``tools.<Name>(...)`` span."""
+    args = {}
+    ranges = _string_ranges(span)
+    for match in SCRIPT_STRING_ARG.finditer(span):
+        # Same guard as `_script_escalation`: a `path:` inside a `cmd:` string is payload
+        # text, not an argument. `match.start()` sits on the key's own quote, which is
+        # outside every string range.
+        if _inside_ranges(match.start(), ranges):
+            continue
+        key = match.group(1)
+        if key in args:
+            continue
+        quoted, single, backtick = match.groups()[1:]
+        if backtick is not None:
+            if "${" in backtick or "$(" in backtick:
+                continue
+            args[key] = backtick
+            continue
+        raw = quoted if quoted is not None else single
+        if raw is None:
+            continue
+        if single is not None:
+            raw = raw.replace("\\'", "'")
+        args[key] = raw.encode().decode("unicode_escape", "ignore")
+    return args
+
+
+def _custom_call_args(text):
+    """Per-inner-call static arguments, parallel to ``_custom_call_commands``."""
+    return [_script_string_args(span) for _, span in _custom_call_spans(text)]
 
 
 def _custom_call_kinds(name, text):

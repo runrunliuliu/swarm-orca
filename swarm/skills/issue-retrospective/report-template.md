@@ -22,6 +22,11 @@
 - Commit coverage: <copy `completeness.git_coverage`: `status`, `commits`, `commits_outside_session_windows`,
   `last_git_activity_at`; `unverified`/`unavailable` means the commit-vs-session check did not run — say
   so in `## 5. Gaps` and do not call the window fully covered>
+- Edit-diff coverage: <copy `completeness.abandoned_file_edits`: `status`, `diff_paths` count,
+  `edit_calls_with_targets`, `edit_calls_unresolved`; non-`measured` means the abandoned-edits check
+  did not run — say so in `## 5. Gaps`, an empty pointer section is not "no abandoned edits">
+- Unidentifiable rules: <copy `completeness.unidentifiable_rules` (`rule`, `reason`); a listed rule
+  can never fire — say "unidentifiable", never "no problem found">
 - Issue closed: <copy facts `issue_closed_at`, or `unknown`>
 - Ledger alignment: `verified` | `not verified (single mode: no Run ledger)` | `not verified — <why>`
 - Excluded sessions: <count and reason, or `none`>
