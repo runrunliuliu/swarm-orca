@@ -3,15 +3,280 @@
 import argparse
 import hashlib
 import json
+import os
 import sqlite3
 import sys
 from contextlib import closing
+from pathlib import Path
 
 import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
 import auto_evolve_ops as ops
 import auto_evolve_scheduler as scheduler
 from auto_evolve_ops import require
+
+DEFAULT_TICK_EVENTS_LIMIT = 50
+MAX_TICK_EVENTS_LIMIT = 200
+DEFAULT_TICK_LOG_LINES = 200
+MAX_TICK_LOG_LINES = 500
+MAX_TICK_LOG_BYTES = 256 * 1024
+
+_PATH_KEYS = frozenset({
+    'snapshotPath', 'stateDir', 'archiveDir', 'workDir', 'issueBrief', 'store', 'path',
+})
+
+
+def _sanitize_detail(value):
+    """Strip host filesystem paths from nested JSON before returning to UI."""
+    if isinstance(value, dict):
+        return {
+            key: _sanitize_detail(item)
+            for key, item in value.items()
+            if key not in _PATH_KEYS
+        }
+    if isinstance(value, list):
+        return [_sanitize_detail(item) for item in value]
+    return value
+
+
+def _latest_pool_admissions(root):
+    """Read-only poolId -> {admitted, observedAt, snapshotName} from latest snapshot."""
+    path = goals_module.latest_snapshot_path(root)
+    if path is None:
+        return {}
+    try:
+        document = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(document, dict):
+        return {}
+    snapshot = document.get('snapshot') if isinstance(document.get('snapshot'), dict) else document
+    quota = (snapshot.get('quotaDecision') or {}) if isinstance(snapshot, dict) else {}
+    pools = quota.get('poolSnapshots') if isinstance(quota, dict) else None
+    result = {}
+    if isinstance(pools, dict):
+        for pool_id, entry in pools.items():
+            if not isinstance(entry, dict):
+                continue
+            admission = entry.get('admission') if isinstance(entry.get('admission'), dict) else {}
+            admitted = admission.get('status') == 'admitted' and entry.get('isStale') is not True
+            observed = entry.get('observedAt')
+            result[pool_id] = {
+                'admitted': admitted,
+                'observedAt': observed if isinstance(observed, (int, float)) else None,
+                'snapshotName': path.name,
+            }
+    return result
+
+
+def _reconcile_summary(detail):
+    settled = detail.get('settled') if isinstance(detail.get('settled'), list) else []
+    reconciled = detail.get('reconciled') if isinstance(detail.get('reconciled'), list) else []
+    parts = []
+    if settled:
+        parts.append('%d settled' % len(settled))
+    if reconciled:
+        errors = sum(1 for row in reconciled if isinstance(row, dict) and row.get('error'))
+        if errors:
+            parts.append('%d reconciled (%d errors)' % (len(reconciled), errors))
+        else:
+            parts.append('%d reconciled' % len(reconciled))
+    return ', '.join(parts)
+
+
+def _normalize_tick_event(root, repo, project, row):
+    seq, at, kind, attempt_id, detail_raw = row
+    try:
+        detail = json.loads(detail_raw) if detail_raw else {}
+    except ValueError:
+        detail = {}
+    if not isinstance(detail, dict):
+        detail = {}
+    issue = detail.get('issue') if isinstance(detail.get('issue'), int) else None
+    pool_id = detail.get('poolId') if isinstance(detail.get('poolId'), str) else ''
+    mode = 'scheduler'
+    action = 'event'
+    reason = ''
+    reconcile_summary = ''
+
+    if kind == 'tick':
+        mode = str(detail.get('mode') or 'execute')
+        raw_action = str(detail.get('action') or 'no_launch')
+        action = raw_action if raw_action in (
+            'launched', 'reconciled', 'paused', 'no_launch', 'resumed', 'failed'
+        ) else 'event'
+        reason = str(detail.get('reason') or '')
+        stop = detail.get('stop') if isinstance(detail.get('stop'), dict) else {}
+        if not pool_id and stop.get('scope') == 'pool' and isinstance(stop.get('target'), str):
+            pool_id = stop['target']
+        reconcile_summary = _reconcile_summary(detail)
+    elif kind in ('paused', 'additional-stop'):
+        action = 'paused'
+        stop = detail.get('stop') if isinstance(detail.get('stop'), dict) else detail
+        reason = str(stop.get('code') or stop.get('reason') or kind)
+        if not pool_id and stop.get('scope') == 'pool' and isinstance(stop.get('target'), str):
+            pool_id = stop['target']
+    elif kind == 'resumed':
+        action = 'resumed'
+        reason = str(detail.get('reason') or detail.get('code') or 'resumed')
+        if not pool_id and detail.get('scope') == 'pool' and isinstance(detail.get('target'), str):
+            pool_id = detail['target']
+    elif kind == 'settled':
+        target_state = str(detail.get('to') or '')
+        action = 'failed' if target_state in ('Failed', 'Rejected', 'Blocked', 'Unconfirmed') else 'reconciled'
+        reason = str(detail.get('reason') or target_state or 'settled')
+        frm = detail.get('from')
+        if frm and target_state:
+            reconcile_summary = '%s -> %s' % (frm, target_state)
+    elif kind in ('reserved', 'started'):
+        action = 'launched'
+        reason = str(detail.get('reason') or kind)
+    elif kind == 'aborted':
+        action = 'no_launch'
+        reason = str(detail.get('reason') or 'aborted')
+    elif kind == 'authorization-expired':
+        action = 'paused'
+        reason = 'authorization_expired'
+    else:
+        reason = str(detail.get('reason') or kind)
+
+    return {
+        'id': _digest(str(root), seq, at, kind),
+        'repo': repo,
+        'project': project,
+        'at': int(at) if isinstance(at, (int, float)) else 0,
+        'mode': mode,
+        'action': action,
+        'kind': kind,
+        'reason': reason,
+        'issue': issue,
+        'poolId': pool_id,
+        'attemptId': attempt_id or (detail.get('attemptId') if isinstance(detail.get('attemptId'), str) else '') or '',
+        'reconcileSummary': reconcile_summary,
+        'detail': _sanitize_detail(detail),
+    }
+
+
+def _read_tick_events(roots, sources, limit=DEFAULT_TICK_EVENTS_LIMIT):
+    """Read recent scheduler events across all roots without opening a write txn."""
+    cap = max(1, min(int(limit), MAX_TICK_EVENTS_LIMIT))
+    events = []
+    for root, source in sources:
+        database = root / scheduler.STORE_RELATIVE
+        if not database.is_file() or database.is_symlink():
+            continue
+        status = source['scheduler']['status'] or {}
+        auth = status.get('authorization') or {}
+        repo = auth.get('repo') or ''
+        project = _project_label(repo, auth.get('providerIdentity'))
+        try:
+            uri = database.resolve().as_uri() + '?mode=ro'
+            with closing(sqlite3.connect(uri, uri=True)) as db:
+                rows = db.execute(
+                    'SELECT seq, at, kind, attempt_id, detail FROM events '
+                    'ORDER BY seq DESC LIMIT ?',
+                    (cap,),
+                ).fetchall()
+        except (sqlite3.Error, OSError, ValueError):
+            continue
+        for row in rows:
+            events.append(_normalize_tick_event(root, repo, project, row))
+    events.sort(key=lambda item: (item['at'], item['id']), reverse=True)
+    return events[:cap]
+
+
+def _read_tick_log(tick_log_path, lines=DEFAULT_TICK_LOG_LINES):
+    """Tail a trusted host-configured tick log file; never reveals its path."""
+    if not tick_log_path:
+        return {
+            'configured': False,
+            'available': False,
+            'truncated': False,
+            'updatedAt': None,
+            'error': None,
+            'entries': [],
+        }
+    cap = max(1, min(int(lines), MAX_TICK_LOG_LINES))
+    path = Path(tick_log_path)
+    if not path.is_absolute():
+        return {
+            'configured': True,
+            'available': False,
+            'truncated': False,
+            'updatedAt': None,
+            'error': 'tick_log_path_not_absolute',
+            'entries': [],
+        }
+    if path.is_symlink():
+        return {
+            'configured': True,
+            'available': False,
+            'truncated': False,
+            'updatedAt': None,
+            'error': 'tick_log_symlink_refused',
+            'entries': [],
+        }
+    if not path.is_file():
+        return {
+            'configured': True,
+            'available': False,
+            'truncated': False,
+            'updatedAt': None,
+            'error': 'tick_log_not_found',
+            'entries': [],
+        }
+    try:
+        stat = path.stat()
+        size = stat.st_size
+        truncated = size > MAX_TICK_LOG_BYTES
+        with path.open('rb') as handle:
+            if truncated:
+                handle.seek(size - MAX_TICK_LOG_BYTES)
+            raw_bytes = handle.read(MAX_TICK_LOG_BYTES)
+    except OSError:
+        return {
+            'configured': True,
+            'available': False,
+            'truncated': False,
+            'updatedAt': None,
+            'error': 'tick_log_read_failed',
+            'entries': [],
+        }
+    text = raw_bytes.decode('utf-8', errors='replace')
+    all_lines = text.splitlines()
+    if truncated and all_lines:
+        # First line after seeking into the middle of the file may be partial.
+        all_lines = all_lines[1:]
+    if len(all_lines) > cap:
+        truncated = True
+        tail = all_lines[-cap:]
+    else:
+        tail = all_lines
+    start_line = max(1, len(all_lines) - len(tail) + 1)
+    entries = []
+    for offset, raw_line in enumerate(tail):
+        stripped = raw_line.strip()
+        parsed = None
+        if stripped.startswith('{') and stripped.endswith('}'):
+            try:
+                candidate = json.loads(stripped)
+                if isinstance(candidate, dict):
+                    parsed = _sanitize_detail(candidate)
+            except ValueError:
+                parsed = None
+        entries.append({
+            'lineNumber': start_line + offset,
+            'raw': raw_line[:4000],
+            'parsed': parsed,
+        })
+    return {
+        'configured': True,
+        'available': True,
+        'truncated': truncated,
+        'updatedAt': int(stat.st_mtime * 1000),
+        'error': None,
+        'entries': entries,
+    }
 
 
 def _digest(*values):
@@ -177,11 +442,21 @@ def _snapshot(roots, history, at):
         auth = status.get('authorization')
         repo = (auth or {}).get('repo', '')
         project = _project_label(repo, (auth or {}).get('providerIdentity'))
-        stops.extend({'repo': repo, 'project': project, 'code': stop.get('code', ''),
-                      'scope': stop.get('scope', ''), 'target': stop.get('target', ''),
-                      'reason': stop.get('reason', ''),
-                      'triggeredAt': stop.get('triggeredAt')}
-                     for stop in status.get('stops', []))
+        pool_admissions = _latest_pool_admissions(root)
+        for stop in status.get('stops', []):
+            entry = {'repo': repo, 'project': project, 'code': stop.get('code', ''),
+                     'scope': stop.get('scope', ''), 'target': stop.get('target', ''),
+                     'reason': stop.get('reason', ''),
+                     'triggeredAt': stop.get('triggeredAt')}
+            if entry['scope'] == 'pool' and entry['target']:
+                pool_state = pool_admissions.get(entry['target'])
+                if pool_state is not None:
+                    entry['poolAdmitted'] = pool_state['admitted']
+                    entry['poolObservedAt'] = pool_state['observedAt']
+                else:
+                    entry['poolAdmitted'] = False
+                    entry['poolObservedAt'] = None
+            stops.append(entry)
         if auth:
             runs.append({**{key: auth[key] for key in
                             ('repo', 'startsUsed', 'maxStarts', 'deadlineAt')},
@@ -227,8 +502,9 @@ def _snapshot(roots, history, at):
                       'project': _project_label(
                           repo or summary.get('repo') or '',
                           auth.get('providerIdentity'))})
+    ticks = _read_tick_events(roots, sources)
     return {'runs': runs, 'items': items, 'policies': policies, 'stops': stops,
-            'goals': goals,
+            'goals': goals, 'ticks': ticks,
             'report': {'generatedAt': at, 'reports': reports}}, targets, grants
 
 
@@ -282,6 +558,37 @@ def _apply(roots, request, history, now):
                               actor='operator', repo=repo)
         except goals_module.GoalsError as error:
             raise ops.OpsError(error.code, error.detail) from error
+        return None
+    if action == 'resume-pool':
+        # Controlled pool-level resume (#365): requires explicit confirmation,
+        # an active pool stop, a latest snapshot confirming the pool is
+        # admitted and non-stale, and a fresh ops.collect_facts + ops.resume
+        # recheck. Never bypasses global/repo/user stops or scheduler gates.
+        require(request.get('confirmed') is True, 'confirmation_required')
+        repo = request.get('repo')
+        pool_id = request.get('poolId')
+        reason = request.get('reason')
+        require(isinstance(repo, str) and repo.strip(), 'resume_repo_required')
+        require(isinstance(pool_id, str) and pool_id.strip(), 'resume_pool_required')
+        require(isinstance(reason, str) and reason.strip(), 'resume_reason_required')
+        root = _repo_roots(roots, at).get(repo)
+        require(root is not None, 'project_not_found', repo)
+        pool_admissions = _latest_pool_admissions(root)
+        pool_state = pool_admissions.get(pool_id)
+        require(pool_state is not None and pool_state.get('admitted') is True,
+                'pool_not_admitted', pool_id)
+        facts = ops.collect_facts(root, at=at)
+        result = ops.resume(
+            root,
+            scope='pool',
+            target=pool_id,
+            actor='operator',
+            reason=reason.strip(),
+            recovery_basis='pool_admitted:%s' % pool_state['snapshotName'],
+            facts=facts,
+            at=at,
+        )
+        require(result.get('resumed') is True, result.get('reason') or 'no_active_stop', pool_id)
         return None
     items = {item['id']: item for item in view['items']}
     if action == 'review':
@@ -420,12 +727,19 @@ def _goals_index(roots):
     return entries
 
 
-def execute(state_dirs, request, *, now=ops.lifecycle.now_ms):
+def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None):
     roots = list(dict.fromkeys(ops.state_root(path) for path in state_dirs))
     require(roots and all(root.is_dir() for root in roots), 'state_dir_missing')
     action = request['action']
     if action == 'goals-index':
         return _goals_index(roots)
+    if action == 'tick-log':
+        # Never accept a path from the renderer request; only the trusted
+        # host-configured --tick-log argument is read.
+        lines = request.get('lines', DEFAULT_TICK_LOG_LINES)
+        require(isinstance(lines, int) and not isinstance(lines, bool)
+                and 1 <= lines <= MAX_TICK_LOG_LINES, 'invalid_tick_log_lines')
+        return _read_tick_log(tick_log_path, lines=lines)
     if action == 'pause':
         for root in roots:
             if ops._store(root) is not None:
@@ -452,8 +766,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--state-dir', action='append', required=True)
     parser.add_argument('--request', required=True)
+    parser.add_argument('--tick-log', default=None)
     args = parser.parse_args()
     try:
-        print(json.dumps(execute(args.state_dir, json.loads(args.request))))
+        print(json.dumps(execute(args.state_dir, json.loads(args.request),
+                                 tick_log_path=args.tick_log)))
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
         sys.exit(str(exc))

@@ -1308,9 +1308,62 @@ class SchedulerStore:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return {'action': 'no_launch', 'reason': 'writer_busy'}
-            return self._round(snapshot, launch, runtime_id, facts, attempt_id, retry_authorized, prepare)
+            result = self._round(snapshot, launch, runtime_id, facts, attempt_id, retry_authorized, prepare)
+            self.record_tick_event(result, mode='execute')
+            return result
         finally:
             os.close(fd)
+
+    def record_tick_event(self, result, *, mode='execute', reconciliation=None):
+        """Persist a bounded summary of one scheduler tick in the events table."""
+        if not isinstance(result, dict):
+            return
+        at = result.get('at')
+        if not isinstance(at, int) or isinstance(at, bool):
+            at = self.clock()
+        plan = result.get('plan') if isinstance(result.get('plan'), dict) else {}
+        recommended = plan.get('recommended') if isinstance(plan.get('recommended'), dict) else {}
+        stop = result.get('stop') if isinstance(result.get('stop'), dict) else {}
+        settled = result.get('settled') if isinstance(result.get('settled'), list) else []
+        reconcile_rows = reconciliation if isinstance(reconciliation, list) else []
+        issue = recommended.get('issue') if isinstance(recommended.get('issue'), int) else None
+        pool_id = recommended.get('poolId') or (
+            stop.get('target') if stop.get('scope') == 'pool' else None)
+        detail = {
+            'mode': mode,
+            'action': result.get('action') or 'no_launch',
+            'reason': result.get('reason') or '',
+            'issue': issue,
+            'poolId': pool_id,
+            'state': result.get('state'),
+            'planStatus': plan.get('status'),
+            'launchable': plan.get('launchable'),
+            'stop': ({key: stop.get(key) for key in ('scope', 'target', 'code', 'reason')}
+                     if stop else None),
+            'settledCount': len(settled),
+            'settled': [
+                {'attemptId': item.get('attemptId'), 'state': item.get('state')}
+                for item in settled[:10] if isinstance(item, dict)
+            ],
+            'reconciledCount': len(reconcile_rows),
+            'reconciled': [
+                {
+                    'attemptId': item.get('attemptId'),
+                    'error': item.get('error'),
+                    'actions': item.get('actions'),
+                    'completion': (
+                        {'verdict': (item.get('completion') or {}).get('verdict'),
+                         'reason': (item.get('completion') or {}).get('reason'),
+                         'settled': (item.get('completion') or {}).get('settled')}
+                        if isinstance(item.get('completion'), dict) else None
+                    ),
+                }
+                for item in reconcile_rows[:10] if isinstance(item, dict)
+            ],
+        }
+        with self._transaction(write=True) as connection:
+            self._event(connection, 'tick', attempt_id=result.get('attemptId'),
+                        at=at, **detail)
 
     def _round(self, snapshot, launch, runtime_id, facts, attempt_id, retry_authorized, prepare):
         """One refill round: settle, refresh, re-check, then launch at most one.

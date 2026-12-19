@@ -50,7 +50,22 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
     action: z.literal('goals-save'),
     repo: z.string().min(1).max(MAX_TEXT_CHARS),
     goals: z.array(z.record(z.string(), z.unknown())).max(50)
-  })
+  }),
+  z
+    .object({
+      action: z.literal('tick-log'),
+      lines: z.number().int().min(1).max(500).optional()
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('resume-pool'),
+      repo: z.string().min(1).max(MAX_TEXT_CHARS),
+      poolId: z.string().min(1).max(MAX_TEXT_CHARS),
+      reason: z.string().min(1).max(MAX_TEXT_CHARS),
+      confirmed: z.literal(true)
+    })
+    .strict()
 ])
 
 export function parseAutoEvolveCenterRequest(value: unknown): AutoEvolveCenterRequest {
@@ -152,7 +167,40 @@ const AutoEvolveStopSchema = z.object({
   scope: z.string().optional(),
   target: z.string().optional(),
   reason: z.string().optional(),
-  triggeredAt: z.number().nullable().optional()
+  triggeredAt: z.number().nullable().optional(),
+  poolAdmitted: z.boolean().optional(),
+  poolObservedAt: z.number().nullable().optional()
+})
+
+const AutoEvolveTickEventSchema = z.object({
+  id: z.string(),
+  repo: z.string(),
+  project: z.string().optional(),
+  at: z.number(),
+  mode: z.string(),
+  action: z.enum(['launched', 'reconciled', 'paused', 'no_launch', 'resumed', 'failed', 'event']),
+  kind: z.string(),
+  reason: z.string(),
+  issue: z.number().nullable().optional(),
+  poolId: z.string().optional(),
+  attemptId: z.string().optional(),
+  reconcileSummary: z.string().optional(),
+  detail: z.record(z.string(), z.unknown()).optional()
+})
+
+const AutoEvolveTickLogSchema = z.object({
+  configured: z.boolean(),
+  available: z.boolean(),
+  truncated: z.boolean(),
+  updatedAt: z.number().nullable().optional(),
+  error: z.string().nullable().optional(),
+  entries: z.array(
+    z.object({
+      lineNumber: z.number(),
+      raw: z.string(),
+      parsed: z.record(z.string(), z.unknown()).nullable().optional()
+    })
+  )
 })
 
 const AutoEvolveCenterReportSchema = z.object({
@@ -168,7 +216,8 @@ const AutoEvolveCenterSnapshotSchema = z.object({
   items: z.array(AutoEvolveItemSchema),
   policies: z.array(AutoEvolvePolicySchema),
   report: AutoEvolveCenterReportSchema.optional(),
-  goals: z.array(AutoEvolveGoalsProjectSchema).optional()
+  goals: z.array(AutoEvolveGoalsProjectSchema).optional(),
+  ticks: z.array(AutoEvolveTickEventSchema).optional()
 })
 
 function parseSnapshot(value: unknown): AutoEvolveCenterSnapshot | null {
@@ -187,6 +236,9 @@ async function invokeCenter(
   const args = ['-B', config.scriptPath]
   for (const dir of config.stateDirs) {
     args.push('--state-dir', dir)
+  }
+  if (config.tickLogPath) {
+    args.push('--tick-log', config.tickLogPath)
   }
   args.push('--request', requestJson)
   const result = await runProcess({
@@ -215,6 +267,13 @@ async function invokeCenter(
       throw new Error('auto_evolve_center: malformed goals index output')
     }
     return { status: 'ok', goalsIndex: goalsIndex.data }
+  }
+  if (request.action === 'tick-log') {
+    const tickLog = AutoEvolveTickLogSchema.safeParse(raw)
+    if (!tickLog.success) {
+      throw new Error('auto_evolve_center: malformed tick log output')
+    }
+    return { status: 'ok', tickLog: tickLog.data }
   }
   const snapshot = parseSnapshot(raw)
   if (!snapshot) {

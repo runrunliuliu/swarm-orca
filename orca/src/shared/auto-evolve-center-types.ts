@@ -93,6 +93,51 @@ export type AutoEvolveStop = {
   reason?: string
   /** Epoch ms the stop was triggered. */
   triggeredAt?: number | null
+  /** For pool stops: true when the latest frozen snapshot reports the pool admitted & fresh. */
+  poolAdmitted?: boolean
+  /** Epoch ms when the pool snapshot was observed. */
+  poolObservedAt?: number | null
+}
+
+export type AutoEvolveTickAction =
+  | 'launched'
+  | 'reconciled'
+  | 'paused'
+  | 'no_launch'
+  | 'resumed'
+  | 'failed'
+  | 'event'
+
+export type AutoEvolveTickEvent = {
+  id: string
+  repo: string
+  project?: string
+  /** Epoch ms. */
+  at: number
+  mode: string
+  action: AutoEvolveTickAction
+  kind: string
+  reason: string
+  issue?: number | null
+  poolId?: string
+  attemptId?: string
+  reconcileSummary?: string
+  detail?: Record<string, unknown>
+}
+
+export type AutoEvolveTickLogEntry = {
+  lineNumber: number
+  raw: string
+  parsed?: Record<string, unknown> | null
+}
+
+export type AutoEvolveTickLog = {
+  configured: boolean
+  available: boolean
+  truncated: boolean
+  updatedAt?: number | null
+  error?: string | null
+  entries: AutoEvolveTickLogEntry[]
 }
 
 export type AutoEvolvePolicyScope = 'project' | 'all' | 'deny'
@@ -263,6 +308,7 @@ export type AutoEvolveCenterSnapshot = {
   policies: AutoEvolvePolicy[]
   report?: AutoEvolveCenterReport
   goals?: AutoEvolveGoalsProject[]
+  ticks?: AutoEvolveTickEvent[]
 }
 
 export type AutoEvolveCenterRequest =
@@ -279,10 +325,19 @@ export type AutoEvolveCenterRequest =
   | { action: 'revoke'; id: string }
   | { action: 'goals-index' }
   | { action: 'goals-save'; repo: string; goals: Record<string, unknown>[] }
+  | { action: 'tick-log'; lines?: number }
+  | {
+      action: 'resume-pool'
+      repo: string
+      poolId: string
+      reason: string
+      confirmed: true
+    }
 
 export type AutoEvolveCenterResult =
   | { status: 'ok'; snapshot: AutoEvolveCenterSnapshot }
   | { status: 'ok'; goalsIndex: AutoEvolveGoalsIndexEntry[] }
+  | { status: 'ok'; tickLog: AutoEvolveTickLog }
   | { status: 'unconfigured' }
 
 // ---------------------------------------------------------------------------

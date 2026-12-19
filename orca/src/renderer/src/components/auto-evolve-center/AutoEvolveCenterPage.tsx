@@ -10,12 +10,19 @@ import { CenterOverview } from './CenterOverview'
 import { GoalsView } from './GoalsView'
 import { AutoEvolveRunStrip } from './AutoEvolveRunStrip'
 import { DiscoveryConfigPage } from './DiscoveryConfigPage'
+import { TickActivityView } from './TickActivityView'
 import { useAutoEvolveLiveConfig } from './use-auto-evolve-live-config'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import './auto-evolve-center.css'
 
 const STREAMS: readonly AutoEvolveCenterStream[] = ['decisions', 'reviews', 'notifications']
-const VIEWS: readonly AutoEvolveCenterView[] = ['overview', 'goals', ...STREAMS, 'discovery']
+const VIEWS: readonly AutoEvolveCenterView[] = [
+  'overview',
+  'goals',
+  ...STREAMS,
+  'activity',
+  'discovery'
+]
 
 function viewLabel(view: AutoEvolveCenterView): string {
   switch (view) {
@@ -29,6 +36,8 @@ function viewLabel(view: AutoEvolveCenterView): string {
       return translate('auto.components.auto-evolve-center.stream.reviews', 'Reviews')
     case 'notifications':
       return translate('auto.components.auto-evolve-center.stream.notifications', 'Notifications')
+    case 'activity':
+      return translate('auto.components.auto-evolve-center.view.activity', 'Tick activity')
     case 'discovery':
       return translate(
         'auto.components.auto-evolve-center.view.discovery',
@@ -172,6 +181,8 @@ function CenterBody({
               <ReviewStream model={model} items={streams.reviews} />
               <DeliveryStream items={streams.deliveries} />
             </div>
+          ) : view === 'activity' ? (
+            <TickActivityView model={model} snapshot={snapshot} />
           ) : (
             <NotificationStream items={streams.notifications} />
           )}

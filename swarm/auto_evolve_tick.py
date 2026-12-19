@@ -696,6 +696,13 @@ class Round:
         if self.reconcile_only:
             self.reconcile()
             self.report['held'] = self.held
+            if self.store is not None:
+                self.store.record_tick_event(
+                    {'action': 'reconciled', 'reason': 'reconcile_only',
+                     'at': self.clock()},
+                    mode='reconcile-only',
+                    reconciliation=self.report['reconciliation'],
+                )
         elif self.store:
             result = self.store.tick(self.collect, facts=self.reconcile, prepare=self.prepare,
                                      launch=self.launch, runtime_id=self.args.runtime_id)

@@ -6,7 +6,8 @@ import type {
   AutoEvolveCenterResult,
   AutoEvolveCenterSnapshot,
   AutoEvolveDecisionScope,
-  AutoEvolveGoal
+  AutoEvolveGoal,
+  AutoEvolveTickLog
 } from '../../../../shared/auto-evolve-center-types'
 import { refreshAutoEvolveGoalsIndex } from './auto-evolve-goals-index'
 
@@ -29,6 +30,10 @@ export type AutoEvolveCenterModel = {
   revoke: (id: string) => Promise<boolean>
   /** AE-14: append a new goals version; goals never widen admission. */
   saveGoals: (repo: string, goals: AutoEvolveGoal[]) => Promise<boolean>
+  /** Controlled pool-level resume (#365); backend still enforces collect_facts + ops.resume. */
+  resumePool: (repo: string, poolId: string, reason: string) => Promise<boolean>
+  /** Read-only tail of host-configured tick log (#365); never accepts a path from UI. */
+  loadTickLog: (lines?: number) => Promise<AutoEvolveTickLog | null>
 }
 
 function centerApi(): NonNullable<Window['api']>['autoEvolveCenter'] | undefined {
@@ -207,6 +212,39 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     [runAction]
   )
 
+  const resumePool = useCallback(
+    async (repo: string, poolId: string, reason: string) => {
+      const ok = await runAction(`resume-pool:${repo}:${poolId}`, {
+        action: 'resume-pool',
+        repo,
+        poolId,
+        reason,
+        confirmed: true
+      })
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.activity.poolResumed',
+            'Pool {{poolId}} resumed after recheck.',
+            { poolId }
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
+  const loadTickLog = useCallback(async (lines?: number): Promise<AutoEvolveTickLog | null> => {
+    const result = await callCenter(
+      lines === undefined ? { action: 'tick-log' } : { action: 'tick-log', lines }
+    )
+    if (result && result.status === 'ok' && 'tickLog' in result) {
+      return result.tickLog
+    }
+    return null
+  }, [])
+
   return useMemo(
     () => ({
       available: configured,
@@ -220,7 +258,9 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       decide,
       review,
       revoke,
-      saveGoals
+      saveGoals,
+      resumePool,
+      loadTickLog
     }),
     [
       configured,
@@ -234,7 +274,9 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       decide,
       review,
       revoke,
-      saveGoals
+      saveGoals,
+      resumePool,
+      loadTickLog
     ]
   )
 }
