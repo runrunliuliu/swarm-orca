@@ -415,5 +415,57 @@ class ReplayScenarioTests(LifecycleCase):
         self.assertFalse((self.root / 'ledger' / 'tasks' / bad_ref['taskKey']).exists())
 
 
+class ManualExplicitLaunchTests(LifecycleCase):
+    """A one-shot launch that pinned a model waits for its identity too (issue #358).
+
+    Delivery is recorded before the post-launch identity read, so settling
+    Running on delivery alone would leave a later mismatch nothing to correct.
+    """
+
+    CANDIDATE = {'candidateId': 'devin:swe-2-flash', 'agent': 'devin',
+                 'profile': 'default', 'modelId': 'swe-2-flash-medium',
+                 'poolId': 'devin_free_models'}
+
+    def manual_starting(self):
+        ref = self.reserve(origin='manual', explicit=True,
+                           recommendation=dict(self.CANDIDATE))
+        lifecycle.starting(self.root, ref)
+        lifecycle.record_delivery(self.root, ref,
+                                  {'verdict': 'development_started'})
+        return ref
+
+    def test_delivery_alone_keeps_waiting_for_the_identity(self):
+        ref = self.manual_starting()
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['state'], 'Starting')
+        self.assertEqual(attempt['origin'], 'manual')
+        self.assertIs(attempt['explicitCandidate'], True)
+        lifecycle.record_identity(self.root, ref, {
+            'ok': True, 'result': {'status': 'verified', **self.CANDIDATE}})
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['state'], 'Running')
+        self.assertEqual(attempt['identity']['modelId'], 'swe-2-flash-medium')
+
+    def test_identity_mismatch_after_delivery_is_unconfirmed(self):
+        ref = self.manual_starting()
+        lifecycle.record_identity(self.root, ref, {
+            'ok': True, 'result': {'status': 'verified',
+                                   **{**self.CANDIDATE, 'poolId': 'devin_code_plan'}}})
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['state'], 'Unconfirmed')
+        self.assertEqual(attempt['failure']['code'], 'identity_mismatch')
+        self.assertIn('poolId', attempt['failure']['detail'])
+        self.assertEqual(attempt['occupancy']['issueClaim'], 'held')
+
+    def test_manual_launch_without_a_candidate_still_runs_on_delivery(self):
+        ref = self.reserve(origin='manual')
+        lifecycle.starting(self.root, ref)
+        lifecycle.record_delivery(self.root, ref,
+                                  {'verdict': 'development_started'})
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['state'], 'Running')
+        self.assertIsNone(attempt['identity'])
+
+
 if __name__ == '__main__':
     unittest.main()

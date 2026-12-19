@@ -347,6 +347,10 @@ def refill_candidate(args, params, transport, candidate=None):
     five fields on the result or this is an old host that cannot honor the
     explicit path — never a silent fallback to the default ranking. The host
     also has to keep the named candidate eligible in ``rankedCandidates``.
+
+    This read is the admission step for both launch origins: an unattended
+    refill (``--auto-refill``) and a one-shot manual launch that named a
+    candidate. Neither may fall back to a bare ``startupAgent`` create.
     """
     recommend_params = {'mode': 'auto',
                         'clientMutationId': params['clientMutationId']}
@@ -446,11 +450,13 @@ def invoke(args, params, transport=call):
         candidate = validate_candidate(params['autoEvolveCandidate'])
     candidate_file = getattr(args, 'candidate_file', None)
     if candidate_file:
-        require(refill, 'candidate_requires_auto_refill')
         filed = validate_candidate(json.loads(Path(candidate_file).read_text()))
         require(candidate is None or candidate == filed, 'candidate_conflict')
         candidate = filed
-    require(candidate is None or refill, 'candidate_requires_auto_refill')
+    # An explicit candidate pins the model for a one-shot manual launch as well
+    # as an unattended refill, so it is not tied to --auto-refill; it is still
+    # only meaningful on the mutating create and always runs the verification chain.
+    require(candidate is None or args.method == 'worktree.create', 'candidate_requires_create')
     if args.method in READ_METHODS:
         require(not args.execute, '--execute is only for worktree.create')
         return transport(args.metadata, args.runtime_id, args.method, params, args.timeout)
@@ -464,7 +470,7 @@ def invoke(args, params, transport=call):
     # --execute path, not only the ones that reach the mutating call.
     lifecycle_module()
     admission = None
-    if refill:
+    if refill or candidate is not None:
         admission = refill_candidate(args, params, transport, candidate=candidate)
         if not admission:
             return {'mode': 'preview', 'sent': False, 'reason': 'no_verified_default_path'}
@@ -480,7 +486,14 @@ def _send_create(args, params, transport, admission):
     root = Path(args.state_dir).resolve()
     ledger = lifecycle_module()
     refill = getattr(args, 'auto_refill', False)
-    require(bool(admission) == refill, 'refill_admission_required')
+    if refill:
+        require(admission is not None, 'refill_admission_required')
+    else:
+        # A manual launch has no admission at all unless it named a candidate,
+        # and that admission is always explicit; anything else would let a
+        # request create a bare startupAgent workspace beside a candidate.
+        require(admission is None or admission.get('explicit') is True,
+                'refill_admission_required')
     if 'autoEvolveCandidate' in params:
         require(admission and admission.get('explicit')
                 and admission['candidate'] == params['autoEvolveCandidate'],
@@ -640,7 +653,8 @@ def main():
                         help='Require automatic refill admission and host-observed launch identity')
     parser.add_argument('--candidate-file',
                         help='JSON file with the explicit five-field autoEvolveCandidate '
-                             '(candidateId/agent/profile/modelId/poolId); requires --auto-refill')
+                             '(candidateId/agent/profile/modelId/poolId); it pins the model '
+                             'and always runs the recommend/create/launchOutcome verification')
     parser.add_argument('--state-dir', help='Private, persistent, shared across invocations of this launcher')
     parser.add_argument('--delivery-timeout', type=float, default=DEFAULT_DELIVERY_TIMEOUT,
                         help='Read-only window for observing that the brief started a turn')
@@ -676,7 +690,10 @@ def main():
                 mark_unconfirmed(args, params, 'launch_unconfirmed', str(error))
                 raise
             ledger_error = record_delivery(args, params, delivery)
-            if args.auto_refill:
+            # Both origins that bound a host recommendation verify the launched
+            # identity: an unattended refill and a one-shot manual launch that
+            # named an explicit candidate. A manual bare-agent create has none.
+            if args.auto_refill or result.get('explicitCandidate') is True:
                 result['identity'] = verify_refill(args, params, result)
             ref = result.get('lifecycle', {})
             try:
