@@ -5,7 +5,7 @@ import type {
   PoolWindowObservation,
   QuotaPoolConfig
 } from './agent-quota-routing-types'
-import { isOffPeakDiscountActive } from './agent-quota-pool-score'
+import { isOffPeakDiscountActive } from './agent-quota-off-peak-discount'
 
 export function formatDurationMinutes(ms: number): string {
   const totalSec = Math.max(1, Math.ceil(ms / 1000))
@@ -37,7 +37,8 @@ export function buildEligibleSummary(
   snapshot: PoolRuntimeSnapshot,
   breakdown: CandidateScoreBreakdown,
   now: number,
-  urgencyWindow: PoolWindowObservation | null
+  urgencyWindow: PoolWindowObservation | null,
+  effectiveRemainingMs?: number
 ): string {
   const parts: string[] = [pool.costTier]
   if (pool.costTier === 'credits' && isOffPeakDiscountActive(pool.offPeakDiscount, now)) {
@@ -64,8 +65,15 @@ export function buildEligibleSummary(
       urgencyWindow?.resetsAt &&
       urgencyWindow.resetsAt > now
     ) {
+      const wallRemainingMs = urgencyWindow.resetsAt - now
+      // Activity schedule (issue #350): when weighted active time left is far
+      // below wall time left, say so next to the countdown.
+      const activeSuffix =
+        effectiveRemainingMs !== undefined && effectiveRemainingMs < 0.7 * wallRemainingMs
+          ? ` (~${formatDurationMinutes(effectiveRemainingMs)} active)`
+          : ''
       parts.push(
-        `${formatWindowPeriodLabel(urgencyWindow.windowMinutes)} resets in ${formatDurationMinutes(urgencyWindow.resetsAt - now)}`
+        `${formatWindowPeriodLabel(urgencyWindow.windowMinutes)} resets in ${formatDurationMinutes(wallRemainingMs)}${activeSuffix}`
       )
     }
   } else if (snapshot.source === 'local_budget' && snapshot.localBudgetUsedPercent !== null) {

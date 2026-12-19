@@ -175,3 +175,67 @@ const bonus = maxWindowBonus(window.windowMinutes) * actionableLag * elapsedRati
     4. 超前消费（`usedRatio >= elapsedRatio`）时 `resetUrgencyBonus === 0`；
     5. 双窗口瓶颈约束：`5h` 剩 80% 快重置但 `7d` 仅剩 15% 时加分被显著压低，`7d` ≤ 10% 时归零；
     6. `secondaryWindow` 触发加分时，`summary` 展示 `secondaryWindow` 的周期与重置倒计时，而非 `primaryWindow`。
+
+## 5. 有效活跃时间加权（issue #350，advisory 限定）
+
+### 5.1 配置
+
+`agent-quota-routing.json` 顶层新增可选 `activitySchedule`（未配置时全部退回纯墙钟，
+既有配置与单测零回归）：
+
+```json
+"activitySchedule": {
+  "timeZone": "Asia/Singapore",
+  "weekdayActiveStart": "09:00",
+  "weekdayActiveEnd": "23:00",
+  "weekendWeight": 0.45,
+  "offHoursWeight": 0.2
+}
+```
+
+`timeZone` 必须是合法 IANA 时区（`Intl.DateTimeFormat` 验证，新生成配置固定
+`Asia/Singapore`，避免远端 UTC 宿主误用本机时区）；起止时间为本地 `HH:MM` 且
+`start < end`；两个权重均在 `(0, 1]`（严格大于 0 保证任意时段分母非零、单调性不破）。
+校验位于 `pool-config-validation.ts:validateActivitySchedule`，由
+`routing-config.ts` 在顶层调用；`routing-config-generator.ts` 与
+`default-routing-config.example.json` 均带上述默认值。
+
+### 5.2 积分算法
+
+`orca/src/shared/agent-quota-activity-schedule.ts` 的
+`computeEffectiveDurationMs(startMs, endMs, schedule)` 是纯函数：缓存
+`Intl.DateTimeFormat`（`hourCycle: 'h23'`），按本地日历日枚举，把每个本地日切成
+`[00:00, activeStart)` / `[activeStart, activeEnd)` / `[activeEnd, 次日00:00)` 三段，
+工作日活跃段权重 1.0、周末活跃段 `weekendWeight`、其余 `offHoursWeight`，将本地边界
+经时区偏移不动点迭代换算回 UTC 后与 `[startMs, endMs)` 求交累计。DST 间隙/重叠时
+取局部墙钟最接近的迭代结果，边界最多落在换日过渡小时内，不产生 NaN 或死循环。
+
+对每个活跃窗口（`resetsAt - windowMinutes` 到 `resetsAt`）：
+
+- `totalEffectiveMs` 覆盖整个窗口；`remainingEffectiveMs` 从
+  `max(now, windowStart)` 积到 `resetsAt`，两者在 `scorePool` 内各积一次、
+  紧迫加分与 P0 共用同一份结果。
+
+### 5.3 生效口径与不变量
+
+仅当 `mode === 'advisory'` 且配置了 `activitySchedule` 时启用；`mode === 'auto'`
+在 `scorePool` 入口直接丢弃 schedule，评分与摘要与纯墙钟逐字节一致。
+
+- **P1 紧迫加分**：`timeLeftRatio` 改用
+  `clamp(remainingEffectiveMs / totalEffectiveMs, 0, 1)`，`lag`、`elapsedRatio²`
+  与 `0–15` 分值区间不变，无悬崖跳变。
+- **P0 Rescue**：`RESCUE_LIMITS` 增加 `effectiveMinutes` 档（`1d` ≤ 180、
+  `7d` ≤ 840 有效分钟，对应约一个工作日活跃时长），启用 schedule 时按
+  `remainingEffectiveMs` 比较；未配置时保持原墙钟 `240m / 1440m`。
+- **正滞后度**：P0 额外要求
+  `effectiveRemainingPercent / 100 > remainingEffectiveMs / totalEffectiveMs`，
+  任意自定义权重下都不会在"剩余活跃时间比例已超过剩余额度比例"时误触发。
+- **摘要**：`buildEligibleSummary` 在 `remainingEffectiveMs < 0.7 × (resetsAt - now)`
+  时于 `resets in ...` 后追加 `(~Xh active)`，解释"还有 1 天多却被提权"的观感。
+
+典型对照（`Asia/Singapore`，`09:00–23:00`，`weekendWeight 0.45`，`offHoursWeight 0.2`）：
+周五 22:00 距周日 12:00 重置剩 1d14h 墙钟，约 759 有效分钟 ≤ 840 → 触发 P0；
+同一剩余量在周二 14:00 约 1560 有效分钟 > 840 → 不触发。
+
+---
+

@@ -1,5 +1,12 @@
 {
   "schemaVersion": 1,
+  "activitySchedule": {
+    "timeZone": "Asia/Singapore",
+    "weekdayActiveStart": "09:00",
+    "weekdayActiveEnd": "23:00",
+    "weekendWeight": 0.45,
+    "offHoursWeight": 0.2
+  },
   "pools": [
     {
       "poolId": "codex_code_plan",

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type {
   AgentCandidateConfig,
   AgentQuotaRoutingConfig,
+  QuotaActivityScheduleConfig,
   QuotaPoolConfig
 } from '../../shared/agent-quota-routing-types'
 import { codexRoutingCandidates } from './codex-routing-profiles'
@@ -347,6 +348,15 @@ export function generateAgentQuotaRoutingConfig(
   return validateGeneratedConfig(pools, candidates)
 }
 
+// Advisory-only activity weighting (issue #350); `auto` mode ignores it.
+const DEFAULT_ACTIVITY_SCHEDULE: QuotaActivityScheduleConfig = {
+  timeZone: 'Asia/Singapore',
+  weekdayActiveStart: '09:00',
+  weekdayActiveEnd: '23:00',
+  weekendWeight: 0.45,
+  offHoursWeight: 0.2
+}
+
 function validateGeneratedConfig(
   pools: QuotaPoolConfig[],
   candidates: AgentCandidateConfig[]
@@ -354,7 +364,8 @@ function validateGeneratedConfig(
   const draft: AgentQuotaRoutingConfig = {
     schemaVersion: 1,
     pools,
-    candidates
+    candidates,
+    activitySchedule: { ...DEFAULT_ACTIVITY_SCHEDULE }
   }
   const validated = validateAgentQuotaRoutingConfig(draft)
   if (!validated.ok) {

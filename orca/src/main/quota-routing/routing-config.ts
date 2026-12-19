@@ -14,7 +14,8 @@ import {
   validateRateLimitSource,
   validateSoftBudget,
   validateOffPeakDiscount,
-  validateAdmission
+  validateAdmission,
+  validateActivitySchedule
 } from './pool-config-validation'
 
 export const AGENT_QUOTA_ROUTING_CONFIG_FILENAME = 'agent-quota-routing.json'
@@ -83,6 +84,12 @@ export function validateAgentQuotaRoutingConfig(raw: unknown): RoutingConfigVali
   if (errors.length > 0 || !Array.isArray(raw.pools) || !Array.isArray(raw.candidates)) {
     return { ok: false, errors }
   }
+
+  const activitySchedule = validateActivitySchedule(
+    raw.activitySchedule,
+    'activitySchedule',
+    errors
+  )
 
   const pools: QuotaPoolConfig[] = []
   const poolIds = new Set<string>()
@@ -270,7 +277,8 @@ export function validateAgentQuotaRoutingConfig(raw: unknown): RoutingConfigVali
     config: {
       schemaVersion: 1,
       pools,
-      candidates
+      candidates,
+      ...(activitySchedule ? { activitySchedule } : {})
     }
   }
 }

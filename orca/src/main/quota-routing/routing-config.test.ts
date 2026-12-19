@@ -96,6 +96,103 @@ describe('routing-config', () => {
     }
   })
 
+  it('validates the optional top-level activitySchedule (issue #350)', () => {
+    const base = {
+      schemaVersion: 1,
+      pools: [],
+      candidates: []
+    }
+    const valid = validateAgentQuotaRoutingConfig({
+      ...base,
+      activitySchedule: {
+        timeZone: 'Asia/Singapore',
+        weekdayActiveStart: '09:00',
+        weekdayActiveEnd: '23:00',
+        weekendWeight: 0.45,
+        offHoursWeight: 0.2
+      }
+    })
+    expect(valid.ok).toBe(true)
+    if (valid.ok) {
+      expect(valid.config.activitySchedule).toEqual({
+        timeZone: 'Asia/Singapore',
+        weekdayActiveStart: '09:00',
+        weekdayActiveEnd: '23:00',
+        weekendWeight: 0.45,
+        offHoursWeight: 0.2
+      })
+    }
+
+    const badSchedule = (activitySchedule: unknown) =>
+      validateAgentQuotaRoutingConfig({ ...base, activitySchedule })
+
+    for (const activitySchedule of [
+      {
+        timeZone: 'Not/AZone',
+        weekdayActiveStart: '09:00',
+        weekdayActiveEnd: '23:00',
+        weekendWeight: 0.45,
+        offHoursWeight: 0.2
+      },
+      {
+        timeZone: 'Asia/Singapore',
+        weekdayActiveStart: '9:00',
+        weekdayActiveEnd: '23:00',
+        weekendWeight: 0.45,
+        offHoursWeight: 0.2
+      },
+      {
+        timeZone: 'Asia/Singapore',
+        weekdayActiveStart: '09:00',
+        weekdayActiveEnd: '09:00',
+        weekendWeight: 0.45,
+        offHoursWeight: 0.2
+      },
+      {
+        timeZone: 'Asia/Singapore',
+        weekdayActiveStart: '23:00',
+        weekdayActiveEnd: '09:00',
+        weekendWeight: 0.45,
+        offHoursWeight: 0.2
+      },
+      {
+        timeZone: 'Asia/Singapore',
+        weekdayActiveStart: '09:00',
+        weekdayActiveEnd: '23:00',
+        weekendWeight: 0,
+        offHoursWeight: 0.2
+      },
+      {
+        timeZone: 'Asia/Singapore',
+        weekdayActiveStart: '09:00',
+        weekdayActiveEnd: '23:00',
+        weekendWeight: 0.45,
+        offHoursWeight: -0.1
+      },
+      {
+        timeZone: 'Asia/Singapore',
+        weekdayActiveStart: '09:00',
+        weekdayActiveEnd: '23:00',
+        weekendWeight: 1.5,
+        offHoursWeight: 0.2
+      },
+      'Asia/Singapore'
+    ]) {
+      const result = badSchedule(activitySchedule)
+      expect(result.ok).toBe(false)
+    }
+
+    // Boundary weights of exactly 1 are allowed.
+    const edgeWeights = badSchedule({
+      timeZone: 'UTC',
+      weekdayActiveStart: '00:00',
+      weekdayActiveEnd: '23:59',
+      weekendWeight: 1,
+      offHoursWeight: 1
+    })
+    expect(edgeWeights.ok).toBe(true)
+  })
+
   it('returns missing when userData config file does not exist, and loaded when valid', () => {
     const dir = mkdtempSync(join(tmpdir(), 'orca-routing-config-'))
     tempDirs.push(dir)

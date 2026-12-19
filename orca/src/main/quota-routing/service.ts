@@ -298,6 +298,7 @@ export class AgentQuotaRoutingService {
       requiredCapabilities: options.requiredCapabilities,
       mode,
       allowUnknownInAuto: options.allowUnknownInAuto,
+      activitySchedule: config.activitySchedule,
       ...(mode === 'auto'
         ? {
             launchGateSkipReasons: this.autoEvolve.launchGateSkipReasons(

@@ -1,4 +1,5 @@
 import type {
+  QuotaActivityScheduleConfig,
   QuotaPoolAdmissionConfig,
   QuotaPoolAdmissionWindow,
   QuotaPoolOffPeakDiscount,
@@ -7,6 +8,7 @@ import type {
   QuotaRateLimitProvider,
   SoftBudgetUsageProvider
 } from '../../shared/agent-quota-routing-types'
+import { parseActivityScheduleHHMM } from '../../shared/agent-quota-activity-schedule'
 const VALID_RATE_LIMIT_PROVIDERS: ReadonlySet<string> = new Set<QuotaRateLimitProvider>([
   'codex',
   'antigravity',
@@ -282,6 +284,86 @@ export function validateAdmission(
     return softBudget ? { softBudget } : undefined
   }
   return { windows }
+}
+
+function isScheduleWeight(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 1
+}
+
+function isValidTimeZone(value: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Top-level `activitySchedule` (issue #350): advisory-only effective-active-time
+ *  weighting. Every field is required when the block is present. */
+export function validateActivitySchedule(
+  raw: unknown,
+  prefix: string,
+  errors: string[]
+): QuotaActivityScheduleConfig | undefined {
+  if (raw === undefined) {
+    return undefined
+  }
+  if (!isRecord(raw)) {
+    errors.push(`${prefix} must be an object`)
+    return undefined
+  }
+  let timeZone: string | undefined
+  if (!isNonEmptyString(raw.timeZone)) {
+    errors.push(`${prefix}.timeZone must be a non-empty IANA time zone string`)
+  } else {
+    const candidate = raw.timeZone.trim()
+    if (!isValidTimeZone(candidate)) {
+      errors.push(`${prefix}.timeZone "${candidate}" is not a valid IANA time zone`)
+    } else {
+      timeZone = candidate
+    }
+  }
+  const startMin = isUtcTimeString(raw.weekdayActiveStart)
+    ? parseActivityScheduleHHMM(raw.weekdayActiveStart)
+    : null
+  const endMin = isUtcTimeString(raw.weekdayActiveEnd)
+    ? parseActivityScheduleHHMM(raw.weekdayActiveEnd)
+    : null
+  if (startMin === null) {
+    errors.push(`${prefix}.weekdayActiveStart must be "HH:MM" in 24h local time`)
+  }
+  if (endMin === null) {
+    errors.push(`${prefix}.weekdayActiveEnd must be "HH:MM" in 24h local time`)
+  }
+  if (startMin !== null && endMin !== null && startMin >= endMin) {
+    errors.push(`${prefix}.weekdayActiveStart must be earlier than weekdayActiveEnd`)
+  }
+  if (!isScheduleWeight(raw.weekendWeight)) {
+    errors.push(`${prefix}.weekendWeight must be a number in (0, 1]`)
+  }
+  if (!isScheduleWeight(raw.offHoursWeight)) {
+    errors.push(`${prefix}.offHoursWeight must be a number in (0, 1]`)
+  }
+  if (
+    timeZone === undefined ||
+    startMin === null ||
+    endMin === null ||
+    startMin >= endMin ||
+    !isScheduleWeight(raw.weekendWeight) ||
+    !isScheduleWeight(raw.offHoursWeight) ||
+    !isUtcTimeString(raw.weekdayActiveStart) ||
+    !isUtcTimeString(raw.weekdayActiveEnd)
+  ) {
+    return undefined
+  }
+  return {
+    timeZone,
+    weekdayActiveStart: raw.weekdayActiveStart,
+    weekdayActiveEnd: raw.weekdayActiveEnd,
+    weekendWeight: raw.weekendWeight,
+    offHoursWeight: raw.offHoursWeight
+  }
 }
 
 export function validateOffPeakDiscount(
