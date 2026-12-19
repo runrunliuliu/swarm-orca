@@ -137,10 +137,13 @@ export function buildRuntimeMobileAgentStatus(
   const agentType = ownerAgent ?? undefined
   return {
     agentStatus: {
+      // Why the observed-live gate: a status kept across a same-id respawn or
+      // restore is not evidence the agent is still mid-turn; without live
+      // frames it must project the honest `done`, never a stuck `working` (#167).
       state:
-        pty?.lastAgentStatus === 'working'
+        pty?.lastAgentStatus === 'working' && pty.lastAgentStatusObservedLive
           ? 'working'
-          : pty?.lastAgentStatus === 'permission'
+          : pty?.lastAgentStatus === 'permission' && pty.lastAgentStatusObservedLive
             ? 'blocked'
             : 'done',
       prompt: '',

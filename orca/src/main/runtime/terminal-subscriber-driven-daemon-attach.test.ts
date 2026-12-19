@@ -33,7 +33,12 @@ type RuntimeInternals = {
   recordPtyWorktree: (
     ptyId: string,
     worktreeId: string,
-    state?: { connected?: boolean; connectionId?: string | null }
+    state?: {
+      connected?: boolean
+      connectionId?: string | null
+      paneKey?: string | null
+      tabId?: string | null
+    }
   ) => unknown
   issuePtyHandle: (pty: unknown) => string
   headlessTerminals: Map<string, unknown>
@@ -575,6 +580,76 @@ describe('subscriber-driven daemon attach (never-activated tab)', () => {
     const read = await runtime.readTerminal(handle)
 
     expect(read.tail).toEqual([])
+  })
+
+  it('attaches a restored surfaced PTY with no ingested output during controller inventory', async () => {
+    const { runtime, model } = setupNeverAttachedDaemonSession({ snapshotCapable: false })
+    // A pane binding survives the app restart even though no renderer ever
+    // re-mounted it; without an attach the daemon stays silent and title /
+    // output facts can never regenerate (#167).
+    internals(runtime).recordPtyWorktree(PTY_ID, WORKTREE_ID, {
+      connected: true,
+      paneKey: 'tab-restored:leaf-restored'
+    })
+
+    await internals(runtime).refreshPtyWorktreeRecordsWithControllerInventory([], null)
+
+    expect(model.attachCalls).toEqual([PTY_ID])
+    expect(model.emitData(PTY_ID, 'restored pane output\r\n')).toBe(true)
+    const pty = internals(runtime).ptysById.get(PTY_ID) as {
+      lastOutputAt: number | null
+      lastOscTitle: string | null
+      lastAgentStatus: string | null
+    }
+    expect(pty.lastOutputAt).not.toBeNull()
+    expect(model.emitData(PTY_ID, '\x1b]0;Codex working\x07')).toBe(true)
+    expect(pty.lastOscTitle).toBe('Codex working')
+    expect(pty.lastAgentStatus).toBe('working')
+
+    // A second inventory neither re-attaches nor disturbs the live stream.
+    await internals(runtime).refreshPtyWorktreeRecordsWithControllerInventory([], null)
+    expect(model.attachCalls).toEqual([PTY_ID])
+  })
+
+  it('does not inventory-attach surfaced PTYs that already ingested output or were app-spawned', async () => {
+    const { runtime, model } = setupNeverAttachedDaemonSession({ snapshotCapable: false })
+    internals(runtime).recordPtyWorktree(PTY_ID, WORKTREE_ID, {
+      connected: true,
+      paneKey: 'tab-restored:leaf-restored'
+    })
+    // Output already flowed through another attach path: nothing to repair.
+    model.sessions.get(PTY_ID)!.attached = true
+    model.emitData(PTY_ID, 'already flowing\r\n')
+
+    await internals(runtime).refreshPtyWorktreeRecordsWithControllerInventory([], null)
+    expect(model.attachCalls).toEqual([])
+
+    // App-spawned sessions own their stream from spawn; inventory must not
+    // race a second attach onto them.
+    const spawnedPtyId = `${WORKTREE_ID}@@5e6f7a8b`
+    model.sessions.set(spawnedPtyId, {
+      cols: 80,
+      rows: 24,
+      attached: false,
+      screen: ''
+    })
+    internals(runtime).recordPtyWorktree(spawnedPtyId, WORKTREE_ID, {
+      connected: true,
+      paneKey: 'tab-spawned:leaf-spawned'
+    })
+    runtime.onPtySpawned(spawnedPtyId, undefined, { awaitsRegistration: false })
+
+    await internals(runtime).refreshPtyWorktreeRecordsWithControllerInventory([], null)
+    expect(model.attachCalls).toEqual([])
+  })
+
+  it('does not inventory-attach local daemon PTYs with no recorded surface or agent launch', async () => {
+    const { runtime, model } = setupNeverAttachedDaemonSession({ snapshotCapable: false })
+
+    await internals(runtime).refreshPtyWorktreeRecordsWithControllerInventory([], null)
+
+    expect(model.attachCalls).toEqual([])
+    expect(model.emitData(PTY_ID, 'still silent\r\n')).toBe(false)
   })
 
   it('terminal read keeps preferring the ingested model over provider state once attached', async () => {

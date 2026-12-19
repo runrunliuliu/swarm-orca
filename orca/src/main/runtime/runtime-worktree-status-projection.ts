@@ -30,6 +30,10 @@ type LeafStatusRecord = {
   lastOscTitle: string | null
   lastOscTitleAt: number | null
   lastAgentStatus: AgentStatus | null
+  /** False when the status was inherited rather than observed on live frames
+   *  (e.g. kept across a same-id respawn or an app restart); such a status
+   *  must not assert `working`/`permission` (#167). */
+  lastAgentStatusObservedLive?: boolean
 }
 
 type PtyTitleRecord = {
@@ -51,13 +55,20 @@ export function getLeafWorktreeStatus(
   tabTitle: string | null
 ): RuntimeWorktreeStatus {
   // Why: recompute from the live title each call (no sticky state) so worktree.ps mirrors the desktop sidebar's getWorktreeStatus.
+  const observedLive = leaf.lastAgentStatusObservedLive !== false
   const titleCandidates = [
     { title: leaf.paneTitle, updatedAt: leaf.paneTitleUpdatedAt },
-    { title: leaf.lastOscTitle, updatedAt: leaf.lastOscTitleAt },
+    ...(observedLive
+      ? [{ title: leaf.lastOscTitle, updatedAt: leaf.lastOscTitleAt }]
+      : []),
     { title: tabTitle, updatedAt: 0 }
   ]
   const latestTitle = getLatestAgentCandidateTitle(...titleCandidates)
-  const detected = latestTitle ? detectAgentStatusFromTitle(latestTitle) : leaf.lastAgentStatus
+  const detected = latestTitle
+    ? detectAgentStatusFromTitle(latestTitle)
+    : observedLive
+      ? leaf.lastAgentStatus
+      : null
   return getDetectedWorktreeStatus(detected, leaf.ptyId !== null)
 }
 

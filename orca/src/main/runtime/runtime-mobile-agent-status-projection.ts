@@ -18,9 +18,11 @@ export function renewRuntimeMobileAgentStatusFromPtyTitle(
   if (!status || !pty) {
     return status
   }
+  const titleObservedLive = pty.lastAgentStatusObservedLive !== false
   // Same-class Claude title repaints can postdate a fresh permission hook without
   // contradicting it; only a working or released-pane title retires the question (#11761).
   if (
+    titleObservedLive &&
     (status.state === 'waiting' || status.state === 'blocked') &&
     pty.lastAgentStatus === 'idle' &&
     Date.now() - agentStatusAuthorityObservedAt(status) <= AGENT_STATUS_STALE_AFTER_MS
@@ -28,6 +30,7 @@ export function renewRuntimeMobileAgentStatusFromPtyTitle(
     return status
   }
   if (
+    titleObservedLive &&
     options.preserveQuestionUnderShellTitle &&
     status.interactivePrompt != null &&
     terminalTitleBlocksExplicitAgentStatus(pty.lastOscTitle)
@@ -37,7 +40,7 @@ export function renewRuntimeMobileAgentStatusFromPtyTitle(
   const richStatusCanOwnTitleInterval =
     pty.lastAgentStatusRichInvalidatedAtEpochMs === null ||
     agentStatusAuthorityObservedAt(status) > pty.lastAgentStatusRichInvalidatedAtEpochMs
-  const titleEvidenceAt = pty.lastOscTitleEpochMs
+  const titleEvidenceAt = titleObservedLive ? pty.lastOscTitleEpochMs : null
   if (titleEvidenceAt === null) {
     return richStatusCanOwnTitleInterval ? status : null
   }
@@ -177,11 +180,13 @@ export function resolveRuntimeHookLiveAgentRow(
   }
   // This is the pane's only wall-clock title timestamp comparable to when the hook evidence
   // was observed; replay delivery order must not make old evidence outrank a newer title.
+  const titleObservedAt =
+    pty?.lastAgentStatusObservedLive !== false ? (pty?.lastOscTitleEpochMs ?? 0) : 0
   return !nonAgentTitle &&
     agentStatusAuthorityObservedAt({
       updatedAt: live.updatedAt,
       evidenceObservedAt: live.evidenceObservedAt
-    }) >= (pty?.lastOscTitleEpochMs ?? 0)
+    }) >= titleObservedAt
     ? live
     : null
 }

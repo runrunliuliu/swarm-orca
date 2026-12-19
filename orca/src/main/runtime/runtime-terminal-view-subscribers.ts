@@ -65,6 +65,14 @@ export class RuntimeTerminalViewSubscribers {
     return this.providerAttaches.has(ptyId)
   }
 
+  /** Fire-and-forget attach for a live local daemon PTY that has never
+   *  produced ingested output — e.g. a session preserved across an app
+   *  restart whose pane has no current viewer (#167). Deduped by
+   *  providerAttaches like every other ensure path. */
+  requestProviderAttach(ptyId: string): void {
+    this.ensureProviderAttach(ptyId)
+  }
+
   async ensureReadAttached(ptyId: string): Promise<void> {
     this.ensureProviderAttach(ptyId)
     await this.providerAttaches.get(ptyId)

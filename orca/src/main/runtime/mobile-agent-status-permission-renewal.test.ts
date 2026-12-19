@@ -119,4 +119,18 @@ describe('mobile/paired projection for a pane pending a human answer', () => {
     })
     expect(out?.state).toBe('working')
   })
+
+  it('ignores an inherited title when the status was not observed live', () => {
+    const hookAt = Date.now()
+    const inheritedTitlePty = {
+      ...(parkedOnPromptPty(hookAt) as Record<string, unknown>),
+      lastAgentStatus: 'working',
+      lastAgentStatusObservedLive: false,
+      lastOscTitle: '⠋ Claude'
+    }
+    const out = renewFromPtyTitle()(claudeStatus('waiting', hookAt), inheritedTitlePty, {
+      preserveQuestionUnderShellTitle: true
+    })
+    expect(out?.state).toBe('waiting')
+  })
 })
