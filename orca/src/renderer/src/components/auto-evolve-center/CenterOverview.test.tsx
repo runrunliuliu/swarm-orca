@@ -26,7 +26,9 @@ function makeModel(snapshot: AutoEvolveCenterSnapshot): AutoEvolveCenterModel {
     decide: vi.fn(async () => true),
     review: vi.fn(async () => true),
     revoke: vi.fn(async () => true),
-    saveGoals: vi.fn(async () => true)
+    saveGoals: vi.fn(async () => true),
+    resumePool: vi.fn(async () => true),
+    loadTickLog: vi.fn(async () => null)
   }
 }
 

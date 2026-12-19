@@ -94,6 +94,39 @@ describe('parseAutoEvolveCenterRequest', () => {
       parseAutoEvolveCenterRequest({ action: 'decide', ids: ['i1'], choice: 'a', scope: 'once' })
     ).toThrow()
   })
+
+  it('rejects renderer-supplied paths on tick-log and unconfirmed resume-pool requests', () => {
+    expect(() =>
+      parseAutoEvolveCenterRequest({ action: 'tick-log', path: '/etc/passwd' })
+    ).toThrow('invalid request')
+    expect(() =>
+      parseAutoEvolveCenterRequest({ action: 'tick-log', lines: 0 })
+    ).toThrow('invalid request')
+    expect(() =>
+      parseAutoEvolveCenterRequest({
+        action: 'resume-pool',
+        repo: 'id:repo-1',
+        poolId: 'pool-a',
+        reason: 'recovered',
+        confirmed: false
+      })
+    ).toThrow('invalid request')
+    expect(
+      parseAutoEvolveCenterRequest({
+        action: 'resume-pool',
+        repo: 'id:repo-1',
+        poolId: 'pool-a',
+        reason: 'recovered',
+        confirmed: true
+      })
+    ).toEqual({
+      action: 'resume-pool',
+      repo: 'id:repo-1',
+      poolId: 'pool-a',
+      reason: 'recovered',
+      confirmed: true
+    })
+  })
 })
 
 describe('executeAutoEvolveCenterRequest', () => {
@@ -151,5 +184,46 @@ describe('executeAutoEvolveCenterRequest', () => {
     )
     const result = await executeAutoEvolveCenterRequest({ action: 'snapshot' }, {}, dir)
     expect(result).toEqual({ status: 'ok', snapshot: { runs: [], items: [], policies: [] } })
+  })
+
+  it('passes trusted tickLogPath via --tick-log and validates tick-log output', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-ticklog-'))
+    cleanup.push(dir)
+    const script = path.join(dir, 'center.py')
+    const logPath = path.join(dir, 'tick.log')
+    await writeFile(
+      script,
+      [
+        'import json, sys',
+        'assert "--tick-log" in sys.argv',
+        'idx = sys.argv.index("--tick-log")',
+        `assert sys.argv[idx + 1] == ${JSON.stringify(logPath)}`,
+        'print(json.dumps({"configured": True, "available": True, "truncated": False, "updatedAt": 123, "error": None, "entries": [{"lineNumber": 1, "raw": "ok", "parsed": None}]}))'
+      ].join('\n')
+    )
+    const env = {
+      ORCA_AUTO_EVOLVE_CENTER: script,
+      ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
+      ORCA_AUTO_EVOLVE_TICK_LOG: logPath
+    }
+    const result = await executeAutoEvolveCenterRequest({ action: 'tick-log', lines: 50 }, env)
+    expect(result).toEqual({
+      status: 'ok',
+      tickLog: {
+        configured: true,
+        available: true,
+        truncated: false,
+        updatedAt: 123,
+        error: null,
+        entries: [{ lineNumber: 1, raw: 'ok', parsed: null }]
+      }
+    })
+    expect(() =>
+      resolveAutoEvolveCenterConfig({
+        ORCA_AUTO_EVOLVE_CENTER: script,
+        ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
+        ORCA_AUTO_EVOLVE_TICK_LOG: 'relative/tick.log'
+      })
+    ).toThrow('ORCA_AUTO_EVOLVE_TICK_LOG')
   })
 })

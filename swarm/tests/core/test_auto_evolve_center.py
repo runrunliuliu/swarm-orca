@@ -246,3 +246,126 @@ class CenterTests(OpsCase):
         self.pending()
         item = self.call()['items'][0]
         self.assertEqual((item['state'], item['kind']), ('NeedsDecision', 'notification'))
+
+    def test_snapshot_exposes_tick_activity_and_sanitizes_paths(self):
+        self.paired()
+        self.store.record_tick_event({
+            'action': 'paused',
+            'reason': 'pool_cooldown',
+            'at': self.at + 10,
+            'plan': {'status': 'blocked', 'launchable': 0,
+                     'recommended': {'issue': 365, 'poolId': 'pool-a'}},
+            'stop': {'scope': 'pool', 'target': 'pool-a',
+                     'code': 'pool_cooldown', 'reason': 'cooldown'},
+            'settled': [{'attemptId': 'attempt-1', 'state': 'Running'}],
+        }, mode='execute')
+        self.store.record_tick_event({
+            'action': 'reconciled',
+            'reason': 'reconcile_only',
+            'at': self.at + 20,
+        }, mode='reconcile-only', reconciliation=[{'attemptId': 'attempt-1', 'error': None}])
+
+        view = self.call()
+        ticks = view['ticks']
+        self.assertGreaterEqual(len(ticks), 2)
+        newest, second = ticks[0], ticks[1]
+        self.assertEqual((newest['mode'], newest['action'], newest['reason']),
+                         ('reconcile-only', 'reconciled', 'reconcile_only'))
+        self.assertEqual(newest['reconcileSummary'], '1 reconciled')
+        self.assertEqual((second['mode'], second['action'], second['reason']),
+                         ('execute', 'paused', 'pool_cooldown'))
+        self.assertEqual(second['issue'], 365)
+        self.assertEqual(second['poolId'], 'pool-a')
+        self.assertEqual(second['reconcileSummary'], '1 settled')
+        self.assertNotIn('stateDir', second['detail'])
+
+    def test_tick_log_tail_uses_only_trusted_path_and_sanitizes_json(self):
+        # Unconfigured returns configured=False even if request tries to inject a path.
+        unconfigured = center.execute(
+            [self.root], {'action': 'tick-log', 'path': '/etc/passwd'}, now=lambda: self.at)
+        self.assertFalse(unconfigured['configured'])
+        self.assertEqual(unconfigured['entries'], [])
+
+        log_file = self.root / 'tick.log'
+        log_file.write_text('\n'.join([
+            'plain line 1',
+            json.dumps({'mode': 'execute', 'result': {'action': 'no_launch', 'reason': 'no_candidate'},
+                        'snapshotPath': '/secret/state/snapshot-1.json'}),
+            json.dumps({'mode': 'execute', 'result': {'action': 'paused', 'reason': 'pool_cooldown'}}),
+        ]) + '\n')
+
+        tailed = center.execute(
+            [self.root], {'action': 'tick-log', 'lines': 2},
+            now=lambda: self.at, tick_log_path=str(log_file))
+        self.assertTrue(tailed['configured'])
+        self.assertTrue(tailed['available'])
+        self.assertTrue(tailed['truncated'])
+        self.assertEqual(len(tailed['entries']), 2)
+        self.assertEqual(tailed['entries'][0]['parsed']['result']['action'], 'no_launch')
+        self.assertNotIn('snapshotPath', tailed['entries'][0]['parsed'])
+        self.assertEqual(tailed['entries'][1]['parsed']['result']['reason'], 'pool_cooldown')
+
+        # Symlink tick log is refused.
+        link = self.root / 'tick-link.log'
+        os.symlink(log_file, link)
+        refused = center.execute(
+            [self.root], {'action': 'tick-log'},
+            now=lambda: self.at, tick_log_path=str(link))
+        self.assertEqual(refused['error'], 'tick_log_symlink_refused')
+        self.assertFalse(refused['available'])
+
+    def test_resume_pool_requires_confirmation_and_admitted_snapshot(self):
+        self.paired()
+        self.store.pause(scope='pool', target='pool-a', code='pool_cooldown',
+                         reason='cooldown active', at=self.at)
+
+        # Without a snapshot showing pool-a admitted, stop is marked not admitted and resume fails.
+        view = self.call()
+        stop = next(s for s in view['stops'] if s['target'] == 'pool-a')
+        self.assertIs(stop['poolAdmitted'], False)
+        with self.assertRaisesRegex(ops.OpsError, 'confirmation_required'):
+            self.call('resume-pool', repo=stop['repo'], poolId='pool-a',
+                      reason='recovered', confirmed=False)
+        with self.assertRaisesRegex(ops.OpsError, 'pool_not_admitted'):
+            self.call('resume-pool', repo=stop['repo'], poolId='pool-a',
+                      reason='recovered', confirmed=True)
+
+        # Stale admitted snapshot is still refused.
+        snap_path = self.root / 'snapshot-001.json'
+        snap_path.write_text(json.dumps({
+            'snapshot': {
+                'at': self.at,
+                'quotaDecision': {
+                    'poolSnapshots': {
+                        'pool-a': {'poolId': 'pool-a', 'observedAt': self.at,
+                                   'isStale': True, 'admission': {'status': 'admitted'}},
+                    },
+                },
+            },
+        }))
+        with self.assertRaisesRegex(ops.OpsError, 'pool_not_admitted'):
+            self.call('resume-pool', repo=stop['repo'], poolId='pool-a',
+                      reason='recovered', confirmed=True)
+
+        # Fresh admitted snapshot unlocks controlled resume via collect_facts + ops.resume.
+        snap_path.write_text(json.dumps({
+            'snapshot': {
+                'at': self.at,
+                'quotaDecision': {
+                    'poolSnapshots': {
+                        'pool-a': {'poolId': 'pool-a', 'observedAt': self.at,
+                                   'isStale': False, 'admission': {'status': 'admitted'}},
+                    },
+                },
+            },
+        }))
+        ready_view = self.call()
+        ready_stop = next(s for s in ready_view['stops'] if s['target'] == 'pool-a')
+        self.assertIs(ready_stop['poolAdmitted'], True)
+        self.assertEqual(ready_stop['poolObservedAt'], self.at)
+
+        resumed_view = self.call('resume-pool', repo=stop['repo'], poolId='pool-a',
+                                 reason='pool quota recovered', confirmed=True)
+        self.assertEqual([s for s in resumed_view['stops'] if s['target'] == 'pool-a'], [])
+        self.assertTrue(any(ev['action'] == 'resumed' and ev['poolId'] == 'pool-a'
+                            for ev in resumed_view['ticks']))

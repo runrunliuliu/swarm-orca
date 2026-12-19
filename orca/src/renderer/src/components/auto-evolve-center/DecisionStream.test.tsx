@@ -27,6 +27,8 @@ function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCe
     review: vi.fn(async () => true),
     revoke: vi.fn(async () => true),
     saveGoals: vi.fn(async () => true),
+    resumePool: vi.fn(async () => true),
+    loadTickLog: vi.fn(async () => null),
     ...overrides
   }
 }

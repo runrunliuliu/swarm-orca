@@ -9,11 +9,14 @@ const MAX_TEXT_CHARS = 500
 // the app at an arbitrary script or ledger.
 const SCRIPT_ENV = 'ORCA_AUTO_EVOLVE_CENTER'
 const STATE_DIRS_ENV = 'ORCA_AUTO_EVOLVE_STATE_DIRS'
+const TICK_LOG_ENV = 'ORCA_AUTO_EVOLVE_TICK_LOG'
 export const AUTO_EVOLVE_CENTER_CONFIG_FILENAME = 'auto-evolve-center.json'
 
 export type AutoEvolveCenterConfig = {
   scriptPath: string
   stateDirs: string[]
+  /** Optional host-configured tick log path for read-only tailing (#365). */
+  tickLogPath?: string
 }
 
 function isNonEmptyString(value: unknown, max = MAX_TEXT_CHARS): value is string {
@@ -24,7 +27,8 @@ const AutoEvolveCenterFileConfigSchema = z
   .object({
     schemaVersion: z.literal(1),
     scriptPath: z.string().min(1).max(4096),
-    stateDirs: z.array(z.string().min(1).max(4096)).min(1)
+    stateDirs: z.array(z.string().min(1).max(4096)).min(1),
+    tickLogPath: z.string().min(1).max(4096).optional()
   })
   .strict()
 
@@ -66,17 +70,23 @@ function readAutoEvolveCenterConfigFile(userDataDir: string): AutoEvolveCenterCo
   }
   const scriptPath = parsed.data.scriptPath.trim()
   const stateDirs = parsed.data.stateDirs.map((dir) => dir.trim())
+  const tickLogPath = parsed.data.tickLogPath?.trim()
   if (
     !isNonEmptyString(scriptPath, 4096) ||
     !path.isAbsolute(scriptPath) ||
-    stateDirs.some((dir) => !isNonEmptyString(dir, 4096) || !path.isAbsolute(dir))
+    stateDirs.some((dir) => !isNonEmptyString(dir, 4096) || !path.isAbsolute(dir)) ||
+    (tickLogPath !== undefined && (!isNonEmptyString(tickLogPath, 4096) || !path.isAbsolute(tickLogPath)))
   ) {
     throw new Error(
       `auto_evolve_center misconfigured: ${AUTO_EVOLVE_CENTER_CONFIG_FILENAME} requires ` +
-        'absolute scriptPath and absolute stateDirs'
+        'absolute scriptPath, absolute stateDirs, and optional absolute tickLogPath'
     )
   }
-  return { scriptPath, stateDirs: [...new Set(stateDirs)] }
+  return {
+    scriptPath,
+    stateDirs: [...new Set(stateDirs)],
+    ...(tickLogPath ? { tickLogPath } : {})
+  }
 }
 
 /** Returns null when the feature is not configured; throws on a malformed one. */
@@ -86,8 +96,18 @@ export function resolveAutoEvolveCenterConfig(
 ): AutoEvolveCenterConfig | null {
   const scriptPath = env[SCRIPT_ENV]
   const stateDirsRaw = env[STATE_DIRS_ENV]
+  const tickLogEnv = env[TICK_LOG_ENV]?.trim()
+  if (tickLogEnv && (!isNonEmptyString(tickLogEnv, 4096) || !path.isAbsolute(tickLogEnv))) {
+    throw new Error(
+      `auto_evolve_center misconfigured: ${TICK_LOG_ENV} must be an absolute file path`
+    )
+  }
   if (!scriptPath && !stateDirsRaw) {
-    return userDataDir ? readAutoEvolveCenterConfigFile(userDataDir) : null
+    const fileConfig = userDataDir ? readAutoEvolveCenterConfigFile(userDataDir) : null
+    if (!fileConfig) {
+      return null
+    }
+    return tickLogEnv ? { ...fileConfig, tickLogPath: tickLogEnv } : fileConfig
   }
   const stateDirs = (stateDirsRaw ?? '')
     .split(path.delimiter)
@@ -104,6 +124,10 @@ export function resolveAutoEvolveCenterConfig(
         `${STATE_DIRS_ENV} absolute ${path.delimiter}-separated state directories`
     )
   }
-  return { scriptPath, stateDirs: [...new Set(stateDirs)] }
+  return {
+    scriptPath,
+    stateDirs: [...new Set(stateDirs)],
+    ...(tickLogEnv ? { tickLogPath: tickLogEnv } : {})
+  }
 }
 

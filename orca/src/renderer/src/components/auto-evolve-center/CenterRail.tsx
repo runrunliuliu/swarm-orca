@@ -140,6 +140,14 @@ export function CenterRail({
               <span className="font-medium">{stopScopeLabel(stop)}</span>
               <span className="text-muted-foreground">·</span>
               <span>{stopCodeLabel(stop.code)}</span>
+              {stop.scope === 'pool' && stop.poolAdmitted ? (
+                <span className="ae-pill ae-pill--xs ae-pill--success">
+                  {translate(
+                    'auto.components.auto-evolve-center.stop.admitted',
+                    'admitted'
+                  )}
+                </span>
+              ) : null}
             </span>
             {stop.reason ? (
               <span className="break-words text-[11px] text-muted-foreground">{stop.reason}</span>
