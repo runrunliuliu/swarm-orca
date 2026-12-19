@@ -103,6 +103,11 @@ def _item(root, entry, status, revision, at):
     captured = detail.get('conditions') or {}
     paired = bool(row and attempt and row['attemptId'] == attempt['attemptId']
                   and not entry['stateMismatch'])
+    # Review and delivery only need the ledger attempt to be unchallenged: a
+    # missing scheduler row is fine, a disagreeing one is not. Decisions still
+    # require the full pairing because recovery goes through the scheduler.
+    ledger_aligned = bool(attempt and not entry['stateMismatch']
+                          and (not row or row['attemptId'] == attempt['attemptId']))
     baseline = (attempt.get('baseline') or {}).get('sha')
     item = {
         'id': _digest(str(root), entry['taskKey'], attempt.get('attemptId'),
@@ -127,7 +132,7 @@ def _item(root, entry, status, revision, at):
                          and auth['startsUsed'] <= auth['maxStarts']
                          and row.get('reservation') == 'held' and row.get('counted')),
     }
-    if not paired:
+    if not ledger_aligned:
         return item
     if entry['state'] == 'ReadyForReview':
         if head and change.get('risk') == 'low':
@@ -143,7 +148,8 @@ def _item(root, entry, status, revision, at):
         # pending review, but they do need a delivery entry and merge state.
         item['kind'] = 'delivery'
         item['delivery'] = _delivery(entry, attempt, head)
-    elif entry['state'] == 'NeedsDecision' and event.get('reason') == 'decision_requested':
+    elif entry['state'] == 'NeedsDecision' and paired \
+            and event.get('reason') == 'decision_requested':
         options = detail.get('options') or []
         deadline = detail.get('validUntil') or auth.get('deadlineAt', 0)
         if deadline <= at:
@@ -192,7 +198,9 @@ def _snapshot(roots, history, at):
         for entry in source['tasks']:
             item = _item(root, entry, source['scheduler']['status'] or {}, revision, at)
             row = entry['scheduler'] or {}
-            targets[item['id']] = (root, row.get('attemptId'), row.get('authId'))
+            attempt = entry['ledger'] or {}
+            targets[item['id']] = (root, row.get('attemptId') or attempt.get('attemptId'),
+                                   row.get('authId'))
             items.append(item)
     reports = []
     for root, source in sources:
