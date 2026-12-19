@@ -381,6 +381,87 @@ class DefaultsAndPersistence(unittest.TestCase):
         self.assertEqual(caught.exception.code, 'host_config_symlink_refused')
         self.assertEqual(target.read_text(encoding='utf-8'), '{}')
 
+    def test_snapshot_meta_repo_resolution_priority_and_validation(self):
+        cases = [
+            (
+                'live_authorization_wins',
+                {
+                    'repo': 'id:11111111-2222-3333-4444-555555555555',
+                    'projectId': 'github:proj/repo',
+                    'providerIdentity': {'provider': 'github', 'host': 'github.com',
+                                         'owner': 'ident', 'repo': 'repo'},
+                    'live': {'authorization': {'repo': 'live-owner/live-repo'}},
+                },
+                'live-owner/live-repo',
+            ),
+            (
+                'provider_identity_over_project_id_and_selector',
+                {
+                    'repo': 'id:11111111-2222-3333-4444-555555555555',
+                    'projectId': 'github:proj/repo',
+                    'providerIdentity': {'provider': 'github', 'host': 'github.com',
+                                         'owner': 'ident', 'repo': 'repo'},
+                },
+                'ident/repo',
+            ),
+            (
+                'project_id_fallback_when_provider_identity_missing_or_incomplete',
+                {
+                    'repo': 'id:11111111-2222-3333-4444-555555555555',
+                    'projectId': 'github:proj/repo',
+                    'providerIdentity': {'provider': 'github', 'owner': 'only-owner'},
+                },
+                'proj/repo',
+            ),
+            (
+                'host_repo_accepted_when_owner_slash_repo',
+                {
+                    'repo': 'legacy-owner/legacy-repo',
+                    'projectId': 'project-test',
+                },
+                'legacy-owner/legacy-repo',
+            ),
+            (
+                'invalid_host_repo_returns_empty_string',
+                {
+                    'repo': 'id:11111111-2222-3333-4444-555555555555',
+                    'projectId': 'gitlab:other/repo',
+                },
+                '',
+            ),
+        ]
+        for name, document, expected in cases:
+            with self.subTest(name):
+                self.write_host(document)
+                snap = live_config.execute(str(self.path), {'action': 'snapshot'}, at=NOW,
+                                           state_dirs=[str(self.state)])['snapshot']
+                self.assertEqual(snap['meta']['repo'], expected)
+
+    def test_save_enabled_using_meta_repo_from_selector_host_doc_succeeds(self):
+        self.write_host({
+            'schemaVersion': 1,
+            'repo': 'id:11111111-2222-3333-4444-555555555555',
+            'projectId': 'github:example/project',
+            'providerIdentity': {'provider': 'github', 'host': 'github.com',
+                                 'owner': 'example', 'repo': 'project'},
+        })
+        snap = live_config.execute(str(self.path), {'action': 'snapshot'}, at=NOW,
+                                   state_dirs=[str(self.state)])['snapshot']
+        self.assertEqual(snap['meta']['repo'], 'example/project')
+        draft = copy.deepcopy(snap['config'])
+        draft['authorization']['repo'] = snap['meta']['repo']
+        draft['github']['repo'] = snap['meta']['repo']
+        draft['authorization']['enabled'] = True
+        saved = live_config.execute(str(self.path), {'action': 'save', 'live': draft},
+                                    at=NOW, state_dirs=[str(self.state)])
+        live = saved['snapshot']['config']
+        self.assertTrue(live['authorization']['enabled'])
+        self.assertEqual(live['authorization']['repo'], 'example/project')
+        self.assertEqual(live['github']['repo'], 'example/project')
+        self.assertEqual(live['sources']['allowedRepos'], ['example/project'])
+        self.assertEqual(live['authorization']['authorizedAt'], NOW)
+        self.assertEqual(live['authorization']['expiresAt'], NOW + 90 * DAY)
+
 
 class GatesAndPolicy(unittest.TestCase):
     def test_paused_expired_and_kind_switches_block_publish(self):
