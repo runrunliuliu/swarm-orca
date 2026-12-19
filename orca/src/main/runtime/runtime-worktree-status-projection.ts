@@ -55,17 +55,20 @@ export function getLeafWorktreeStatus(
   tabTitle: string | null
 ): RuntimeWorktreeStatus {
   // Why: recompute from the live title each call (no sticky state) so worktree.ps mirrors the desktop sidebar's getWorktreeStatus.
+  const observedLive = leaf.lastAgentStatusObservedLive !== false
   const titleCandidates = [
     { title: leaf.paneTitle, updatedAt: leaf.paneTitleUpdatedAt },
-    { title: leaf.lastOscTitle, updatedAt: leaf.lastOscTitleAt },
+    ...(observedLive
+      ? [{ title: leaf.lastOscTitle, updatedAt: leaf.lastOscTitleAt }]
+      : []),
     { title: tabTitle, updatedAt: 0 }
   ]
   const latestTitle = getLatestAgentCandidateTitle(...titleCandidates)
   const detected = latestTitle
     ? detectAgentStatusFromTitle(latestTitle)
-    : leaf.lastAgentStatusObservedLive === false
-      ? null
-      : leaf.lastAgentStatus
+    : observedLive
+      ? leaf.lastAgentStatus
+      : null
   return getDetectedWorktreeStatus(detected, leaf.ptyId !== null)
 }
 

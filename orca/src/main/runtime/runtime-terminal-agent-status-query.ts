@@ -172,17 +172,23 @@ export class RuntimeTerminalAgentStatusQuery {
         throw new Error('terminal_not_writable')
       }
       const leaf = this.deps.getPrimaryLeaf(pty.pty.ptyId)
+      const leafObservedLive = leaf?.lastAgentStatusObservedLive !== false
       const leafTitle = leaf
         ? getLatestAgentCandidateTitleInfo(
             { title: leaf.paneTitle, updatedAt: leaf.paneTitleUpdatedAt },
-            { title: leaf.lastOscTitle, updatedAt: leaf.lastOscTitleAt }
+            ...(leafObservedLive
+              ? [{ title: leaf.lastOscTitle, updatedAt: leaf.lastOscTitleAt }]
+              : [])
           )
         : null
+      const ptyObservedLive = pty.pty.lastAgentStatusObservedLive !== false
       const ptyTitle =
         leafTitle ??
         getLatestAgentCandidateTitleInfo(
           { title: pty.pty.title, updatedAt: pty.pty.titleUpdatedAt },
-          { title: pty.pty.lastOscTitle, updatedAt: pty.pty.lastOscTitleAt }
+          ...(ptyObservedLive
+            ? [{ title: pty.pty.lastOscTitle, updatedAt: pty.pty.lastOscTitleAt }]
+            : [])
         )
       const waitText = buildTerminalWaitText(
         pty.pty.tailBuffer,
@@ -195,7 +201,9 @@ export class RuntimeTerminalAgentStatusQuery {
         title: ptyTitle?.title ?? null,
         titleStatus: ptyTitle
           ? detectAgentStatusFromTitle(ptyTitle.title)
-          : pty.pty.lastAgentStatus,
+          : ptyObservedLive
+            ? pty.pty.lastAgentStatus
+            : null,
         titleStatusIsLive: ptyTitle !== null
       }
     }
@@ -210,16 +218,23 @@ export class RuntimeTerminalAgentStatusQuery {
     if (leaf.ptyId !== expectedPtyId) {
       throw new Error('terminal_not_writable')
     }
+    const observedLive = leaf.lastAgentStatusObservedLive !== false
     const title = getLatestAgentCandidateTitleInfo(
       { title: leaf.paneTitle, updatedAt: leaf.paneTitleUpdatedAt },
-      { title: leaf.lastOscTitle, updatedAt: leaf.lastOscTitleAt },
+      ...(observedLive
+        ? [{ title: leaf.lastOscTitle, updatedAt: leaf.lastOscTitleAt }]
+        : []),
       { title: this.deps.getTabTitle(leaf.tabId), updatedAt: 0 }
     )
     return {
       waitText: buildTerminalWaitText(leaf.tailBuffer, leaf.tailPartialLine, leaf.preview),
       waitBlockedAt: leaf.waitBlockedAt,
       title: title?.title ?? null,
-      titleStatus: title ? detectAgentStatusFromTitle(title.title) : leaf.lastAgentStatus,
+      titleStatus: title
+        ? detectAgentStatusFromTitle(title.title)
+        : observedLive
+          ? leaf.lastAgentStatus
+          : null,
       titleStatusIsLive: (title?.updatedAt ?? 0) > 0
     }
   }

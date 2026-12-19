@@ -20,6 +20,15 @@ describe('getLeafWorktreeStatus', () => {
     expect(getLeafWorktreeStatus(leafWith('permission', false), null)).toBe('active')
   })
 
+  it('ignores an inherited OSC title when the status was not observed live', () => {
+    const leaf = {
+      ...leafWith('idle', false),
+      lastOscTitle: 'Codex working',
+      lastOscTitleAt: 5
+    }
+    expect(getLeafWorktreeStatus(leaf, null)).toBe('active')
+  })
+
   it('keeps the status fallback for callers that predate the observed-live field', () => {
     const leaf = leafWith('working', true)
     delete (leaf as { lastAgentStatusObservedLive?: boolean }).lastAgentStatusObservedLive

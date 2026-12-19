@@ -12,7 +12,6 @@ import {
   classifyAgentTitle,
   classifyLatestAgentTitle,
   getLatestAgentCandidateTitle,
-  getLatestLeafTitle,
   ptyTitleProvesAgentPresence
 } from './runtime-worktree-status-projection'
 
@@ -57,7 +56,14 @@ export class RuntimeTerminalAgentPresence {
       }
       const leaf = this.deps.getLiveLeaf(handle)
       const trackedPty = leaf.ptyId ? this.deps.getTrackedPty(leaf.ptyId) : null
-      const paneTitle = getLatestLeafTitle(leaf, null)
+      const leafObservedLive = leaf.lastAgentStatusObservedLive !== false
+      const paneTitle = getLatestAgentCandidateTitle(
+        { title: leaf.paneTitle, updatedAt: leaf.paneTitleUpdatedAt },
+        {
+          title: leafObservedLive ? leaf.lastOscTitle : null,
+          updatedAt: leafObservedLive ? leaf.lastOscTitleAt : null
+        }
+      )
       const paneClassification = classifyAgentTitle(paneTitle)
       if (
         trackedPty
@@ -80,7 +86,12 @@ export class RuntimeTerminalAgentPresence {
       if (!isOpenCodeNativeTitle(markerTitle) && isKnownReadyPromptPreview(waitText)) {
         return true
       }
-      if (leaf.lastAgentStatus !== null && paneTitle === null && tabTitle === null) {
+      if (
+        leaf.lastAgentStatus !== null &&
+        leafObservedLive &&
+        paneTitle === null &&
+        tabTitle === null
+      ) {
         return true
       }
       if (!leaf.ptyId) {
@@ -111,19 +122,27 @@ export class RuntimeTerminalAgentPresence {
     leaf: RuntimeLeafRecord | null,
     options: RuntimeTerminalAgentPresenceOptions
   ): Promise<boolean> {
+    const leafObservedLive = leaf?.lastAgentStatusObservedLive !== false
     const leafTitle = leaf
       ? getLatestAgentCandidateTitle(
           { title: leaf.paneTitle, updatedAt: leaf.paneTitleUpdatedAt },
-          { title: leaf.lastOscTitle, updatedAt: leaf.lastOscTitleAt }
+          {
+            title: leafObservedLive ? leaf.lastOscTitle : null,
+            updatedAt: leafObservedLive ? leaf.lastOscTitleAt : null
+          }
         )
       : null
     const leafClassification = classifyAgentTitle(leafTitle)
     if (ptyTitleProvesAgentPresence(pty, leafTitle, leafClassification)) {
       return true
     }
+    const ptyObservedLive = pty.lastAgentStatusObservedLive !== false
     const ptyTitle = getLatestAgentCandidateTitle(
       { title: pty.title, updatedAt: pty.titleUpdatedAt },
-      { title: pty.lastOscTitle, updatedAt: pty.lastOscTitleAt }
+      {
+        title: ptyObservedLive ? pty.lastOscTitle : null,
+        updatedAt: ptyObservedLive ? pty.lastOscTitleAt : null
+      }
     )
     const ptyClassification = classifyAgentTitle(ptyTitle)
     if (leafTitle === null && ptyTitleProvesAgentPresence(pty, ptyTitle, ptyClassification)) {
@@ -143,6 +162,7 @@ export class RuntimeTerminalAgentPresence {
     }
     if (
       pty.lastAgentStatus !== null &&
+      ptyObservedLive &&
       leafTitle === null &&
       ptyTitle === null &&
       managementClassification !== 'management'
