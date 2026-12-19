@@ -191,6 +191,92 @@ class TickTests(LifecycleCase):
         self.identity.update(candidate)
         return candidate
 
+    # ------------------------------------------------ launch agent authorization
+
+    def launch_config(self, *, drop=(), **overrides):
+        config = {key: value for key, value in self.config.items() if key not in drop}
+        config.update(overrides)
+        return config
+
+    def launch_params(self, agent, **config):
+        request = {'issue': 1, 'repo': self.auth['repo'], 'agent': agent,
+                   'providerIdentity': self.auth['providerIdentity'],
+                   'attemptId': 'attempt' * 2, 'title': 'Issue 1',
+                   'url': 'https://github.com/example/project/issues/1',
+                   'poolId': 'pool'}
+        return tick.create_params(request, {'deadlineAt': NOW + 60000, 'budget': 10},
+                                  self.launch_config(**config))
+
+    def test_startup_agent_only_keeps_exact_authorization(self):
+        for agent in ('pi', 'codex'):
+            with self.subTest(agent=agent):
+                params = self.launch_params(agent, startupAgent=agent)
+                self.assertEqual(params['startupAgent'], agent)
+
+    def test_allowed_agents_admits_each_listed_agent(self):
+        for agent in ('devin', 'codex', 'antigravity'):
+            with self.subTest(agent=agent):
+                params = self.launch_params(
+                    agent, drop=('startupAgent',),
+                    allowedAgents=['devin', 'codex', 'antigravity'])
+                self.assertEqual(params['startupAgent'], agent)
+
+    def test_allowed_agents_deduplicates_entries(self):
+        allowed, startup = tick.launch_agents(self.launch_config(
+            drop=('startupAgent',), allowedAgents=['codex', 'codex', 'devin']))
+        self.assertEqual((allowed, startup), (('codex', 'devin'), None))
+
+    def test_invalid_agent_configuration_fails_closed(self):
+        cases = [
+            ('both missing', {'drop': ('startupAgent', 'allowedAgents')},
+             'agent_authorization_required'),
+            ('empty whitelist', {'drop': ('startupAgent',), 'allowedAgents': []},
+             'invalid_allowed_agents'),
+            ('blank entry', {'drop': ('startupAgent',), 'allowedAgents': ['pi', '']},
+             'invalid_allowed_agents'),
+            ('non-string entry', {'drop': ('startupAgent',), 'allowedAgents': ['pi', 7]},
+             'invalid_allowed_agents'),
+            ('wildcard', {'drop': ('startupAgent',), 'allowedAgents': ['*']},
+             'invalid_allowed_agents'),
+            ('whitelist not a list', {'drop': ('startupAgent',), 'allowedAgents': 'pi'},
+             'invalid_allowed_agents'),
+            ('null whitelist', {'drop': ('startupAgent',), 'allowedAgents': None},
+             'invalid_allowed_agents'),
+            ('conflict with startupAgent', {'allowedAgents': ['codex', 'devin']},
+             'startup_agent_not_allowed'),
+            ('invalid startupAgent', {'startupAgent': 7}, 'invalid_startup_agent'),
+            ('null startupAgent', {'startupAgent': None}, 'invalid_startup_agent'),
+        ]
+        for name, config, code in cases:
+            with self.subTest(case=name), self.assertRaisesRegex(tick.RpcError, code):
+                self.launch_params('pi', **config)
+
+    def test_allowed_agents_launch_uses_recommended_agent(self):
+        self.authorize()
+        self.fake.quota['rankedCandidates'][0]['agent'] = 'codex'
+        self.config = self.launch_config(drop=('startupAgent',),
+                                         allowedAgents=['devin', 'codex', 'antigravity'])
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        (params, _), = self.creates
+        self.assertEqual(params['startupAgent'], 'codex')
+        self.check_state('Running')
+
+    def test_agent_outside_configured_authorization_is_refused(self):
+        self.authorize()
+        self.fake.quota['rankedCandidates'][0]['agent'] = 'codex'
+        self.assertEqual(self.run_tick('--execute')['result']['reason'],
+                         'agent_not_authorized')
+        self.assertFalse(self.creates or self.store.attempts())
+
+    def test_allowed_agents_refuses_agent_outside_whitelist_at_launch(self):
+        self.authorize()
+        self.config = self.launch_config(drop=('startupAgent',),
+                                         allowedAgents=['devin', 'antigravity'])
+        self.assertEqual(self.run_tick('--execute')['result']['reason'],
+                         'agent_not_authorized')
+        self.assertFalse(self.creates or self.store.attempts())
+
     def test_explicit_binds_same_candidate_and_attempt(self):
         self.authorize()
         candidate = self.explicit()

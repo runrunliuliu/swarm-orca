@@ -71,13 +71,42 @@ def bound(tree, request):
             and context.get('providerIdentity') == request['providerIdentity'])
 
 
+def launch_agents(config):
+    """Return the normalized (allowedAgents, startupAgent) pair, or refuse.
+
+    `allowedAgents` is the Quota Routing whitelist; `startupAgent` stays the
+    single-agent form. A missing key, a present-but-invalid value and a
+    `startupAgent` outside the whitelist are distinct refusals, never a silent
+    fallback to a default agent.
+    """
+    if 'allowedAgents' not in config and 'startupAgent' not in config:
+        rpc.require(False, 'agent_authorization_required')
+    allowed = config.get('allowedAgents')
+    if 'allowedAgents' in config:
+        rpc.require(isinstance(allowed, list) and allowed, 'invalid_allowed_agents')
+        rpc.require(all(isinstance(agent, str) and agent.strip()
+                        and agent.strip() != '*' for agent in allowed),
+                    'invalid_allowed_agents')
+        allowed = tuple(dict.fromkeys(allowed))
+    startup = config.get('startupAgent')
+    if 'startupAgent' in config:
+        rpc.require(isinstance(startup, str) and startup.strip(), 'invalid_startup_agent')
+    if allowed is not None and startup is not None:
+        rpc.require(startup in allowed, 'startup_agent_not_allowed')
+    return allowed, startup
+
+
 def create_params(request, auth, config):
     number = request['issue']
     repo = request['repo'][3:]
     decision = launch_mode.decide_launch_mode(
         config.get('facts', {}).get(str(number), {}), {'allows_swarm': False})
     rpc.require(decision['mode'] == 'single', 'single_only')
-    rpc.require(config['startupAgent'] == request['agent'], 'agent_not_authorized')
+    allowed, startup = launch_agents(config)
+    if allowed is not None:
+        rpc.require(request['agent'] in allowed, 'agent_not_authorized')
+    else:
+        rpc.require(startup == request['agent'], 'agent_not_authorized')
     work, archive = (Path(config[key]) for key in ('workDir', 'archiveDir'))
     rpc.require(work.is_absolute() and archive.is_absolute()
                 and work.resolve() != archive.resolve(), 'distinct_absolute_directories_required')
