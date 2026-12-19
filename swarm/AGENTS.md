@@ -19,7 +19,8 @@
   `coordinator-model.json` 等）是运行时输入，不是示例。
 - `docs/` 文档（`entry-paths.md`、`testing/`、`design/`、`measurement/`）；`skills/` 角色技能；
   `deploy/` 安装与发布；`supervisor/`、`swarm_ledger/`、`release_radar/` 是带 `__init__.py` 的子包，
-  `field-guide/` 只有 `index.md`（模板，不含代码）。
+  `field-guide/` 只有 `index.md`（模板，不含代码）。`evals/` 是 M0 只读反事实考题库与纯标准库
+  判分器（`counterfactual_questions.json` + `score_counterfactual.py`），不调用任何在线模型。
 - 两个位置不一样的地方，按你现在在哪读：
   - **源码检出**（`swarm-orca/swarm/`）：`tests/` 就在本目录下；上游 `orca/` 在上一级；私有政策在同级 `swarm/`。
   - **产物**（`code/`）：**没有** `tests/`、没有 `orca/`；私有政策是同级 `../private/`。

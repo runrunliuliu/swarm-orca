@@ -184,6 +184,10 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     # recomputes the pin (`core.test_peer_trial_plan_example`), not just the config validator.
     "swarm/examples/peer-evaluator-config.example.json": ("core.test_peer_evaluator_docs",
                                                           "core.test_peer_trial_plan_example"),
+    # The M0 eval suite is pinned by path: the bank is data the test reads, and the scorer is
+    # loaded through the `evals` package — one prefix keeps question-only diffs from selecting
+    # nothing while the package import graph still covers the .py files.
+    "swarm/evals/": ("core.test_counterfactual_eval",),
     "swarm/tests/fixtures/peer-evaluator/": ("core.test_peer_evaluator",
                                              "core.test_peer_evaluator_candidate",
                                              "core.test_peer_evaluator_adapter"),
