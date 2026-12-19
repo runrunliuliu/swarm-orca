@@ -778,6 +778,36 @@ def resume(state_dir, *, scope, target='', actor, reason, recovery_basis,
                         recheck=recheck, at=at)
 
 
+def revoke_authorization(state_dir, *, auth_id=None, actor, reason, at=None):
+    """Revoke the active scheduler authorization before its deadline."""
+    at = _resolve_at(at)
+    root = state_root(state_dir)
+    store = _store(root, required=True, at=at)
+    return store.revoke_authorization(auth_id=auth_id, actor=actor,
+                                      reason=reason, at=at)
+
+
+def rebind_runtime(state_dir, *, runtime_id, actor, reason, expected_repo,
+                   expected_provider_identity, at=None):
+    """Rebind the active authorization to a new runtimeId after an Orca restart.
+
+    Delegates to :meth:`SchedulerStore.rebind_runtime`, keeping repo and
+    providerIdentity fail-closed, preserving deadlineAt/startsUsed, and
+    clearing only an active runtime-mismatch global stop in the same txn.
+    """
+    at = _resolve_at(at)
+    root = state_root(state_dir)
+    store = _store(root, required=True, at=at)
+    return store.rebind_runtime(
+        runtime_id=runtime_id,
+        actor=actor,
+        reason=reason,
+        expected_repo=expected_repo,
+        expected_provider_identity=expected_provider_identity,
+        at=at,
+    )
+
+
 # --------------------------------------------------------- read-only views
 
 

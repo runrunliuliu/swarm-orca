@@ -32,6 +32,8 @@ export type AutoEvolveCenterModel = {
   saveGoals: (repo: string, goals: AutoEvolveGoal[]) => Promise<boolean>
   /** Controlled pool-level resume (#365); backend still enforces collect_facts + ops.resume. */
   resumePool: (repo: string, poolId: string, reason: string) => Promise<boolean>
+  /** Controlled runtime rebind (#373); main process supplies trusted runtimeId + providerIdentity. */
+  rebindRuntime: (repo: string, reason: string) => Promise<boolean>
   /** Read-only tail of host-configured tick log (#365); never accepts a path from UI. */
   loadTickLog: (lines?: number) => Promise<AutoEvolveTickLog | null>
 }
@@ -235,6 +237,27 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     [runAction]
   )
 
+  const rebindRuntime = useCallback(
+    async (repo: string, reason: string) => {
+      const ok = await runAction(`rebind-runtime:${repo}`, {
+        action: 'rebind-runtime',
+        repo,
+        reason,
+        confirmed: true
+      })
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.activity.runtimeRebound',
+            'Rebound active authorization to the current runtime.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
   const loadTickLog = useCallback(async (lines?: number): Promise<AutoEvolveTickLog | null> => {
     const result = await callCenter(
       lines === undefined ? { action: 'tick-log' } : { action: 'tick-log', lines }
@@ -260,6 +283,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       revoke,
       saveGoals,
       resumePool,
+      rebindRuntime,
       loadTickLog
     }),
     [
@@ -276,6 +300,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       revoke,
       saveGoals,
       resumePool,
+      rebindRuntime,
       loadTickLog
     ]
   )

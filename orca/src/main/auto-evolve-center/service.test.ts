@@ -226,4 +226,71 @@ describe('executeAutoEvolveCenterRequest', () => {
       })
     ).toThrow('ORCA_AUTO_EVOLVE_TICK_LOG')
   })
+
+  it('rejects forged runtimeId from renderer and passes trusted runtimeId from main process', async () => {
+    expect(() =>
+      parseAutoEvolveCenterRequest({
+        action: 'rebind-runtime',
+        repo: 'id:repo-1',
+        reason: 'restarted',
+        confirmed: true,
+        runtimeId: 'forged-by-renderer'
+      })
+    ).toThrow('invalid request')
+
+    expect(() =>
+      parseAutoEvolveCenterRequest({
+        action: 'rebind-runtime',
+        repo: 'id:repo-1',
+        reason: 'restarted',
+        confirmed: false
+      })
+    ).toThrow('invalid request')
+
+    const parsed = parseAutoEvolveCenterRequest({
+      action: 'rebind-runtime',
+      repo: 'id:repo-1',
+      reason: 'orca restarted',
+      confirmed: true
+    })
+    expect(parsed).toEqual({
+      action: 'rebind-runtime',
+      repo: 'id:repo-1',
+      reason: 'orca restarted',
+      confirmed: true
+    })
+
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-rebind-'))
+    cleanup.push(dir)
+    const script = path.join(dir, 'center.py')
+    await writeFile(
+      script,
+      [
+        'import json, sys',
+        'rid = sys.argv[sys.argv.index("--runtime-id") + 1]',
+        'ident = json.loads(sys.argv[sys.argv.index("--expected-provider-identity") + 1])',
+        'assert rid == "rt-trusted-123"',
+        'assert ident == {"provider": "github", "host": "github.com", "owner": "acme", "repo": "demo"}',
+        'print(json.dumps({"runs": [], "stops": [], "items": [], "policies": []}))'
+      ].join('\n')
+    )
+    const env = {
+      ORCA_AUTO_EVOLVE_CENTER: script,
+      ORCA_AUTO_EVOLVE_STATE_DIRS: dir
+    }
+
+    await expect(executeAutoEvolveCenterRequest(parsed, env)).rejects.toThrow(
+      'runtime context unavailable'
+    )
+
+    const result = await executeAutoEvolveCenterRequest(parsed, env, undefined, {
+      getRuntimeId: () => 'rt-trusted-123',
+      showRepo: async () => ({ id: 'repo-1', connectionId: null }),
+      getRepoSlug: async () => ({ owner: 'acme', repo: 'demo' })
+    })
+    expect(result).toEqual({
+      status: 'ok',
+      snapshot: { runs: [], stops: [], items: [], policies: [] }
+    })
+  })
 })

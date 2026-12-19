@@ -97,6 +97,8 @@ export type AutoEvolveStop = {
   poolAdmitted?: boolean
   /** Epoch ms when the pool snapshot was observed. */
   poolObservedAt?: number | null
+  /** True for a global config_mismatch stop caused by an Orca restart runtimeId change. */
+  rebindable?: boolean
 }
 
 export type AutoEvolveTickAction =
@@ -330,6 +332,12 @@ export type AutoEvolveCenterRequest =
       action: 'resume-pool'
       repo: string
       poolId: string
+      reason: string
+      confirmed: true
+    }
+  | {
+      action: 'rebind-runtime'
+      repo: string
       reason: string
       confirmed: true
     }

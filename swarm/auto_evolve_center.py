@@ -137,6 +137,12 @@ def _normalize_tick_event(root, repo, project, row):
     elif kind == 'authorization-expired':
         action = 'paused'
         reason = 'authorization_expired'
+    elif kind == 'authorization_revoked':
+        action = 'paused'
+        reason = 'authorization_revoked'
+    elif kind == 'authorization_runtime_rebound':
+        action = 'resumed'
+        reason = 'runtime_rebound'
     else:
         reason = str(detail.get('reason') or kind)
 
@@ -443,7 +449,16 @@ def _snapshot(roots, history, at):
         repo = (auth or {}).get('repo', '')
         project = _project_label(repo, (auth or {}).get('providerIdentity'))
         pool_admissions = _latest_pool_admissions(root)
-        for stop in status.get('stops', []):
+        active_stops = status.get('stops', [])
+        has_other_global_stop = any(
+            s.get('scope') == 'global'
+            and not (
+                s.get('code') == 'config_mismatch'
+                and s.get('reason') == scheduler.RUNTIME_MISMATCH_STOP_REASON
+            )
+            for s in active_stops
+        )
+        for stop in active_stops:
             entry = {'repo': repo, 'project': project, 'code': stop.get('code', ''),
                      'scope': stop.get('scope', ''), 'target': stop.get('target', ''),
                      'reason': stop.get('reason', ''),
@@ -456,6 +471,12 @@ def _snapshot(roots, history, at):
                 else:
                     entry['poolAdmitted'] = False
                     entry['poolObservedAt'] = None
+            elif (entry['scope'] == 'global'
+                  and entry['code'] == 'config_mismatch'
+                  and entry['reason'] == scheduler.RUNTIME_MISMATCH_STOP_REASON
+                  and not has_other_global_stop
+                  and auth and auth['deadlineAt'] > at):
+                entry['rebindable'] = True
             stops.append(entry)
         if auth:
             runs.append({**{key: auth[key] for key in
@@ -537,7 +558,8 @@ def _matching(policies, key, grant, at):
             and p['key'] == key and grant in p['grants']]
 
 
-def _apply(roots, request, history, now):
+def _apply(roots, request, history, now, *, runtime_id=None,
+           expected_provider_identity=None):
     at = now()
     view, targets, grants = _snapshot(roots, history, at)
     action = request['action']
@@ -589,6 +611,52 @@ def _apply(roots, request, history, now):
             at=at,
         )
         require(result.get('resumed') is True, result.get('reason') or 'no_active_stop', pool_id)
+        return None
+    if action == 'rebind-runtime':
+        # Controlled runtime rebind (#373): requires explicit confirmation,
+        # an active global config_mismatch (runtime differs from authorization)
+        # stop, and trusted host-supplied runtime_id + expected_provider_identity
+        # (never accepted from the renderer request JSON).
+        require(request.get('confirmed') is True, 'confirmation_required')
+        require(
+            not any(
+                key in request
+                for key in (
+                    'runtimeId',
+                    'runtime_id',
+                    'expectedProviderIdentity',
+                    'expected_provider_identity',
+                )
+            ),
+            'untrusted_rebind_input',
+        )
+        require(isinstance(runtime_id, str) and runtime_id.strip(),
+                'runtime_identity_required')
+        require(isinstance(expected_provider_identity, dict),
+                'authorization_provider_identity_invalid')
+        repo = request.get('repo')
+        reason = request.get('reason')
+        require(isinstance(repo, str) and repo.strip(), 'rebind_repo_required')
+        require(isinstance(reason, str) and reason.strip(), 'rebind_reason_required')
+        root = _repo_roots(roots, at).get(repo)
+        require(root is not None, 'project_not_found', repo)
+        store = ops._store(root, required=True, at=at)
+        has_mismatch_stop = any(
+            stop.get('scope') == 'global'
+            and stop.get('code') == 'config_mismatch'
+            and stop.get('reason') == scheduler.RUNTIME_MISMATCH_STOP_REASON
+            for stop in store.active_stops()
+        )
+        require(has_mismatch_stop, 'runtime_mismatch_stop_not_active', repo)
+        ops.rebind_runtime(
+            root,
+            runtime_id=runtime_id.strip(),
+            actor='operator',
+            reason=reason.strip(),
+            expected_repo=repo,
+            expected_provider_identity=expected_provider_identity,
+            at=at,
+        )
         return None
     items = {item['id']: item for item in view['items']}
     if action == 'review':
@@ -727,7 +795,8 @@ def _goals_index(roots):
     return entries
 
 
-def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None):
+def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None,
+            runtime_id=None, expected_provider_identity=None):
     roots = list(dict.fromkeys(ops.state_root(path) for path in state_dirs))
     require(roots and all(root.is_dir() for root in roots), 'state_dir_missing')
     action = request['action']
@@ -755,7 +824,11 @@ def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None
             db.execute('BEGIN IMMEDIATE')
         history = [json.loads(row[0]) for row in db.execute('SELECT event FROM history ORDER BY rowid')]
         if writing:
-            event = _apply(roots, request, history, now)
+            event = _apply(
+                roots, request, history, now,
+                runtime_id=runtime_id,
+                expected_provider_identity=expected_provider_identity,
+            )
             if event:
                 db.execute('INSERT INTO history VALUES (?)', (json.dumps(event),))
                 history.append(event)
@@ -767,9 +840,20 @@ if __name__ == '__main__':
     parser.add_argument('--state-dir', action='append', required=True)
     parser.add_argument('--request', required=True)
     parser.add_argument('--tick-log', default=None)
+    parser.add_argument('--runtime-id', default=None)
+    parser.add_argument('--expected-provider-identity', default=None)
     args = parser.parse_args()
     try:
-        print(json.dumps(execute(args.state_dir, json.loads(args.request),
-                                 tick_log_path=args.tick_log)))
+        expected_identity = (
+            json.loads(args.expected_provider_identity)
+            if args.expected_provider_identity else None
+        )
+        print(json.dumps(execute(
+            args.state_dir,
+            json.loads(args.request),
+            tick_log_path=args.tick_log,
+            runtime_id=args.runtime_id,
+            expected_provider_identity=expected_identity,
+        )))
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
         sys.exit(str(exc))

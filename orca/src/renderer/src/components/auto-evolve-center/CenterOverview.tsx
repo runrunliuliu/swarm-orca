@@ -16,6 +16,7 @@ import {
 } from './auto-evolve-center-model'
 import { itemStateLabel } from './auto-evolve-center-labels'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
+import { RuntimeRebindBanner } from './RuntimeRebindConfirm'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 function statePillClass(state: string): string {
@@ -139,7 +140,7 @@ export function CenterOverview({
   snapshot: AutoEvolveCenterSnapshot
   onOpenStream: (stream: AutoEvolveCenterStream) => void
 }): React.JSX.Element {
-  const { now } = model
+  const { now, pending, rebindRuntime } = model
   const streams = partitionCenterItems(snapshot)
   const pendingCount = streams.decisionGroups.length + streams.reviews.length
   // The strip takes the color of where its button actually lands: reviews win
@@ -149,9 +150,20 @@ export function CenterOverview({
   const recent = recentCenterItems(snapshot.items, 8)
   const kpis = reportKpis(snapshot)
   const reports = snapshot.report?.reports ?? []
+  const rebindableStops = (snapshot.stops ?? []).filter(
+    (stop) => stop.rebindable === true && Boolean(stop.repo)
+  )
 
   return (
     <div className="flex flex-col gap-3" data-testid="auto-evolve-overview">
+      {rebindableStops.map((stop, index) => (
+        <RuntimeRebindBanner
+          key={`${stop.repo}-${index}`}
+          stop={stop}
+          pending={pending.has(`rebind-runtime:${stop.repo}`)}
+          onRebindRuntime={rebindRuntime}
+        />
+      ))}
       {pendingCount > 0 ? (
         <div
           className={cn(

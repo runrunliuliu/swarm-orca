@@ -577,6 +577,56 @@ class CliTests(OpsCase):
         self.assertEqual(code, 1)
         self.assertEqual(json.loads(err)['ok'], False)
 
+    def test_ops_and_cli_rebind_runtime_and_revoke_authorization(self):
+        auth = self.store.authorization()
+        self.store.pause(scope='global', code='config_mismatch',
+                         reason='runtime differs from authorization', at=self.at)
+
+        # Mismatched provider identity fails closed via ops.rebind_runtime.
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'provider_identity_mismatch'):
+            ops.rebind_runtime(
+                self.root,
+                runtime_id='runtime-restarted',
+                actor='operator',
+                reason='orca restarted',
+                expected_repo=auth['repo'],
+                expected_provider_identity={**auth['providerIdentity'], 'owner': 'wrong'},
+                at=self.at + 100,
+            )
+        self.assertEqual(self.store.authorization()['runtimeId'], 'runtime-test')
+
+        # CLI rebind-runtime succeeds and clears the runtime-mismatch stop.
+        code, out, err = self.run_cli([
+            'rebind-runtime', '--state-dir', str(self.root),
+            '--runtime-id', 'runtime-restarted',
+            '--actor', 'operator',
+            '--reason', 'orca restarted',
+            '--expected-repo', auth['repo'],
+            '--expected-provider-identity', json.dumps(auth['providerIdentity']),
+            '--at', str(self.at + 200),
+        ])
+        self.assertEqual(code, 0, err)
+        rebound = json.loads(out)
+        self.assertTrue(rebound['rebound'])
+        self.assertTrue(rebound['stopCleared'])
+        self.assertEqual(rebound['runtimeId'], 'runtime-restarted')
+        self.assertEqual(rebound['deadlineAt'], auth['deadlineAt'])
+        self.assertEqual(rebound['startsUsed'], auth['startsUsed'])
+        self.assertEqual(self.store.active_stops(), [])
+
+        # CLI revoke-authorization revokes active auth and allows issuing a new one.
+        code, out, err = self.run_cli([
+            'revoke-authorization', '--state-dir', str(self.root),
+            '--auth-id', auth['authId'],
+            '--actor', 'operator',
+            '--reason', 'rotate authorization',
+            '--at', str(self.at + 300),
+        ])
+        self.assertEqual(code, 0, err)
+        revoked = json.loads(out)
+        self.assertTrue(revoked['revoked'])
+        self.assertIsNone(self.store.authorization())
+
 
 if __name__ == '__main__':
     unittest.main()

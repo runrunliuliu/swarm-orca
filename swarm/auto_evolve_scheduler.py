@@ -68,6 +68,7 @@ STOP_CODES = frozenset({
     'window_missing', 'window_unknown', 'window_below_reserve',
     'in_flight_unattributed', 'snapshot_expired', 'snapshot_from_future',
 })
+RUNTIME_MISMATCH_STOP_REASON = 'runtime differs from authorization'
 
 POOL_STOP_CODES = frozenset({
     'pool_snapshot_missing', 'pool_snapshot_stale', 'pool_snapshot_expired',
@@ -568,6 +569,132 @@ class SchedulerStore:
             self._expire_due(connection, at)
             row = self._active_authorization(connection)
             return _authorization_row(row) if row is not None else None
+
+    def revoke_authorization(self, auth_id=None, *, actor, reason, at=None):
+        """Explicitly revoke the active authorization before its deadline.
+
+        Marks the active authorization ``status = 'revoked'`` and records an
+        ``authorization_revoked`` audit event so an operator can issue a fresh
+        authorization without waiting for natural expiry or editing SQLite.
+        """
+        actor = _text(actor, 'revoke_actor_required')
+        reason = _text(reason, 'revoke_reason_required')
+        if auth_id is not None:
+            auth_id = _text(auth_id, 'authorization_id_required')
+        at = _at(at, self.clock)
+        with self._transaction(write=True) as connection:
+            self._expire_due(connection, at)
+            row = self._active_authorization(connection)
+            require(row is not None, 'authorization_not_active', auth_id)
+            if auth_id is not None:
+                require(row['auth_id'] == auth_id, 'authorization_id_mismatch',
+                        {'expected': auth_id, 'actual': row['auth_id']})
+            connection.execute(
+                'UPDATE authorizations SET status = ?, updated_at = ? WHERE auth_id = ?',
+                ('revoked', at, row['auth_id']))
+            self._event(
+                connection, 'authorization_revoked', at=at,
+                authId=row['auth_id'], repo=row['repo'],
+                runtimeId=row['runtime_id'], actor=actor, reason=reason)
+            return {
+                'revoked': True,
+                'authId': row['auth_id'],
+                'repo': row['repo'],
+                'providerIdentity': _load(row['provider_identity']),
+                'runtimeId': row['runtime_id'],
+                'actor': actor,
+                'reason': reason,
+                'revokedAt': at,
+                'status': 'revoked',
+            }
+
+    def rebind_runtime(self, *, runtime_id, actor, reason, expected_repo,
+                       expected_provider_identity, at=None):
+        """Rebind the active authorization to a new process runtimeId.
+
+        Fail-closed: requires an active, non-expired authorization whose
+        ``repo`` and ``provider_identity`` exactly match the caller's live
+        ``expected_repo`` and ``expected_provider_identity``, and refuses if
+        any unrelated active global stop exists. Never extends ``deadline_at``
+        or resets ``starts_used``. If an active global ``config_mismatch``
+        stop with reason ``runtime differs from authorization`` is present, it
+        is cleared in the same transaction with ``clear_reason = 'runtime_rebound'``.
+        """
+        runtime_id = _text(runtime_id, 'runtime_identity_required')
+        actor = _text(actor, 'rebind_actor_required')
+        reason = _text(reason, 'rebind_reason_required')
+        expected_repo = _text(expected_repo, 'authorization_repo_required')
+        require(expected_repo.startswith('id:') and len(expected_repo) > 3,
+                'explicit_repo_id_required', expected_repo)
+        expected_identity = _provider_identity(expected_provider_identity)
+        at = _at(at, self.clock)
+        with self._transaction(write=True) as connection:
+            self._expire_due(connection, at)
+            row = self._active_authorization(connection)
+            require(row is not None and row['deadline_at'] > at,
+                    'authorization_not_active')
+            require(row['repo'] == expected_repo, 'authorization_repo_mismatch',
+                    {'expected': expected_repo, 'actual': row['repo']})
+            actual_identity = _load(row['provider_identity'])
+            require(actual_identity == expected_identity,
+                    'provider_identity_mismatch',
+                    {'expected': expected_identity, 'actual': actual_identity})
+            global_stops = connection.execute(
+                "SELECT * FROM stops WHERE scope = 'global' AND active = 1 ORDER BY stop_id"
+            ).fetchall()
+            mismatch_stop_ids = []
+            for stop in global_stops:
+                if (stop['code'] == 'config_mismatch'
+                        and stop['reason'] == RUNTIME_MISMATCH_STOP_REASON):
+                    mismatch_stop_ids.append(stop['stop_id'])
+                else:
+                    raise SchedulerError(
+                        'blocking_global_stop',
+                        {'code': stop['code'], 'reason': stop['reason']})
+            previous_runtime_id = row['runtime_id']
+            connection.execute(
+                'UPDATE authorizations SET runtime_id = ?, updated_at = ? WHERE auth_id = ?',
+                (runtime_id, at, row['auth_id']))
+            stop_cleared = False
+            if mismatch_stop_ids:
+                clear_evidence = _json({
+                    'authId': row['auth_id'],
+                    'previousRuntimeId': previous_runtime_id,
+                    'runtimeId': runtime_id,
+                    'reason': reason,
+                })
+                connection.execute(
+                    '''UPDATE stops
+                          SET active = 0, cleared_at = ?, cleared_by = ?,
+                              clear_reason = 'runtime_rebound', clear_evidence = ?
+                        WHERE scope = 'global'
+                          AND code = 'config_mismatch'
+                          AND reason = ?
+                          AND active = 1''',
+                    (at, actor, clear_evidence, RUNTIME_MISMATCH_STOP_REASON))
+                stop_cleared = True
+            self._event(
+                connection, 'authorization_runtime_rebound', at=at,
+                authId=row['auth_id'], repo=row['repo'],
+                providerIdentity=expected_identity,
+                previousRuntimeId=previous_runtime_id, runtimeId=runtime_id,
+                actor=actor, reason=reason, stopCleared=stop_cleared)
+            updated = _authorization_row(self._active_authorization(connection))
+            return {
+                'rebound': True,
+                'authId': updated['authId'],
+                'repo': updated['repo'],
+                'providerIdentity': updated['providerIdentity'],
+                'previousRuntimeId': previous_runtime_id,
+                'runtimeId': updated['runtimeId'],
+                'deadlineAt': updated['deadlineAt'],
+                'startsUsed': updated['startsUsed'],
+                'maxStarts': updated['maxStarts'],
+                'actor': actor,
+                'reason': reason,
+                'reboundAt': at,
+                'stopCleared': stop_cleared,
+            }
 
     # ------------------------------------------------------------- stops
 
@@ -1382,7 +1509,7 @@ class SchedulerStore:
         auth = self.authorization()
         if auth and runtime_id != auth['runtimeId']:
             stop = self.pause(scope='global', code='config_mismatch',
-                              reason='runtime differs from authorization')
+                              reason=RUNTIME_MISMATCH_STOP_REASON)
             return {'action': 'paused', 'reason': 'runtime_identity_mismatch', 'stop': stop}
         settled = self._settle_phase(facts, at=self.clock())
         self._evaluate_stops(facts, at=self.clock(), repo=auth['repo'] if auth else None)

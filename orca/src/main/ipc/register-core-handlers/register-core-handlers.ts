@@ -157,7 +157,7 @@ export function registerCoreHandlers(
   registerCursorAccountHandlers()
   registerRateLimitHandlers(rateLimits, codexAccounts)
   registerQuotaRoutingHandlers()
-  registerAutoEvolveCenterHandlers()
+  registerAutoEvolveCenterHandlers(runtime)
   registerGitHubHandlers(store, stats)
   registerGitLabHandlers(store)
   registerHostedReviewHandlers(store, stats)

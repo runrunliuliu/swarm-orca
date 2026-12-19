@@ -595,3 +595,159 @@ class SchedulerTests(LifecycleCase):
         self.assertEqual(result['action'], 'launched')
         self.assertFalse(any(stop['code'] == 'human_backlog'
                              for stop in self.store().active_stops()))
+
+    def test_revoke_authorization_allows_reauthorize_and_records_audit_event(self):
+        store = self.store()
+        active = store.authorization()
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'authorization_active'):
+            store.authorize(**{**self.grant, 'runtime_id': 'runtime-next'})
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'authorization_id_mismatch'):
+            store.revoke_authorization('wrong-id', actor='operator', reason='restart')
+
+        revoked = store.revoke_authorization(
+            active['authId'], actor='operator', reason='orca redeploy', at=self.at + 1000)
+        self.assertTrue(revoked['revoked'])
+        self.assertEqual(revoked['status'], 'revoked')
+        self.assertIsNone(store.authorization())
+
+        events = [e for e in store.events() if e['kind'] == 'authorization_revoked']
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['detail']['authId'], active['authId'])
+        self.assertEqual(events[0]['detail']['actor'], 'operator')
+        self.assertEqual(events[0]['detail']['reason'], 'orca redeploy')
+
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'authorization_not_active'):
+            store.revoke_authorization(actor='operator', reason='repeat')
+
+        fresh = store.authorize(
+            **{**self.grant, 'runtime_id': 'runtime-next', 'at': self.at + 2000})
+        self.assertEqual(fresh['runtimeId'], 'runtime-next')
+        self.assertEqual(store.authorization()['authId'], fresh['authId'])
+
+    def test_rebind_runtime_updates_runtime_preserves_limits_and_clears_mismatch_stop(self):
+        # Consume 1 start first so we can verify startsUsed and deadlineAt are preserved.
+        first = self.tick()
+        self.assertEqual(first['action'], 'launched')
+        store = self.store()
+        store.settle(first['attemptId'], 'Validating',
+                     evidence={'changeSha': 'c' * 40, 'developmentCompleted': True},
+                     at=self.at + 300)
+        store.settle(first['attemptId'], 'ReadyForReview',
+                     evidence={'verificationPassed': True, 'changeSha': 'c' * 40,
+                               'verificationSha': 'c' * 40},
+                     at=self.at + 400)
+        store.settle(first['attemptId'], 'Accepted', reason='done',
+                     evidence={'verdict': 'accepted', 'reviewedHeadSha': 'c' * 40,
+                               'changeSha': 'c' * 40, 'verificationPassed': True},
+                     at=self.at + 500)
+        before = store.authorization()
+        self.assertEqual(before['startsUsed'], 1)
+
+        # Simulate Orca restart generating a new runtimeId.
+        paused = store.tick(
+            self.data, launch=lambda request: {'ok': True, 'result': {}},
+            runtime_id='runtime-after-restart', facts={}, attempt_id='a-restart')
+        self.assertEqual(paused['action'], 'paused')
+        self.assertEqual(paused['reason'], 'runtime_identity_mismatch')
+
+        # An unrelated pool stop must not block rebind and must stay active.
+        store.pause(scope='pool', target='pool-other', code='pool_cooldown',
+                    reason='other pool cooling', at=self.at + 600)
+
+        rebound = store.rebind_runtime(
+            runtime_id='runtime-after-restart',
+            actor='operator',
+            reason='orca restarted after local build',
+            expected_repo=self.grant['repo'],
+            expected_provider_identity=self.grant['provider_identity'],
+            at=self.at + 1000,
+        )
+        self.assertTrue(rebound['rebound'])
+        self.assertTrue(rebound['stopCleared'])
+        self.assertEqual(rebound['previousRuntimeId'], 'runtime-test')
+        self.assertEqual(rebound['runtimeId'], 'runtime-after-restart')
+        self.assertEqual(rebound['deadlineAt'], before['deadlineAt'])
+        self.assertEqual(rebound['startsUsed'], 1)
+
+        after = store.authorization()
+        self.assertEqual(after['runtimeId'], 'runtime-after-restart')
+        self.assertEqual(after['deadlineAt'], before['deadlineAt'])
+        self.assertEqual(after['startsUsed'], 1)
+
+        # Runtime mismatch global stop is cleared with audit columns; pool stop stays active.
+        active_stops = store.active_stops()
+        self.assertEqual([(s['scope'], s['target']) for s in active_stops],
+                         [('pool', 'pool-other')])
+        connection = sqlite3.connect(str(store.path))
+        try:
+            connection.row_factory = sqlite3.Row
+            cleared = connection.execute(
+                "SELECT cleared_by, clear_reason, active FROM stops "
+                "WHERE scope = 'global' AND code = 'config_mismatch'"
+            ).fetchone()
+            self.assertEqual(cleared['active'], 0)
+            self.assertEqual(cleared['cleared_by'], 'operator')
+            self.assertEqual(cleared['clear_reason'], 'runtime_rebound')
+        finally:
+            connection.close()
+
+        rebound_events = [e for e in store.events()
+                          if e['kind'] == 'authorization_runtime_rebound']
+        self.assertEqual(len(rebound_events), 1)
+        self.assertEqual(rebound_events[0]['detail']['previousRuntimeId'], 'runtime-test')
+        self.assertEqual(rebound_events[0]['detail']['runtimeId'], 'runtime-after-restart')
+        self.assertTrue(rebound_events[0]['detail']['stopCleared'])
+
+        # Next tick on the new runtimeId launches cleanly.
+        self.at += 2000
+        self.data = queue(2, at=self.at)
+        resumed_tick = store.tick(
+            self.data, launch=lambda request: {'ok': True, 'result': {}},
+            runtime_id='runtime-after-restart', facts={}, attempt_id='a-after')
+        self.assertEqual(resumed_tick['action'], 'launched')
+
+    def test_rebind_runtime_fail_closed_on_mismatch_expiry_or_other_global_stop(self):
+        store = self.store()
+        store.pause(scope='global', code='config_mismatch',
+                    reason='runtime differs from authorization', at=self.at + 100)
+
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'authorization_repo_mismatch'):
+            store.rebind_runtime(
+                runtime_id='runtime-new', actor='operator', reason='restart',
+                expected_repo='id:other-repo',
+                expected_provider_identity=self.grant['provider_identity'],
+                at=self.at + 200)
+
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'provider_identity_mismatch'):
+            store.rebind_runtime(
+                runtime_id='runtime-new', actor='operator', reason='restart',
+                expected_repo=self.grant['repo'],
+                expected_provider_identity={**self.grant['provider_identity'], 'repo': 'other'},
+                at=self.at + 200)
+
+        # Runtime & stop remain untouched after refusals.
+        self.assertEqual(store.authorization()['runtimeId'], 'runtime-test')
+        self.assertEqual(len(store.active_stops()), 1)
+
+        # Unrelated global stop (e.g. user_pause) causes fail-closed refusal without clearing it.
+        store.resume(scope='global', actor='operator', reason='reset',
+                     recovery_basis='test', recheck=lambda: True, at=self.at + 250)
+        store.pause(scope='global', code='user_pause', reason='operator pause',
+                    at=self.at + 300)
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'blocking_global_stop'):
+            store.rebind_runtime(
+                runtime_id='runtime-new', actor='operator', reason='restart',
+                expected_repo=self.grant['repo'],
+                expected_provider_identity=self.grant['provider_identity'],
+                at=self.at + 350)
+        self.assertEqual(store.authorization()['runtimeId'], 'runtime-test')
+        self.assertEqual([s['code'] for s in store.active_stops()], ['user_pause'])
+
+        # Expired authorization is refused and does not clear stops.
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'authorization_not_active'):
+            store.rebind_runtime(
+                runtime_id='runtime-new', actor='operator', reason='restart',
+                expected_repo=self.grant['repo'],
+                expected_provider_identity=self.grant['provider_identity'],
+                at=self.at + 12 * 3_600_000)
+        self.assertEqual([s['code'] for s in store.active_stops()], ['user_pause'])
