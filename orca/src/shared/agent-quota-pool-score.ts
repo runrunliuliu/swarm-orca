@@ -1,13 +1,20 @@
+import {
+  collectEffectiveWindowDurations,
+  type EffectiveWindowDuration
+} from './agent-quota-activity-schedule'
+import { isOffPeakDiscountActive } from './agent-quota-off-peak-discount'
 import type {
   CandidateScoreBreakdown,
   PoolPriority,
   PoolRuntimeSnapshot,
   PoolWindowObservation,
+  QuotaActivityScheduleConfig,
   QuotaCostTier,
   QuotaPoolConfig,
-  QuotaPoolOffPeakDiscount,
   RoutingMode
 } from './agent-quota-routing-types'
+
+export { isOffPeakDiscountActive }
 
 const COST_TIER_SCORE: Record<QuotaCostTier, number> = {
   free: 30,
@@ -34,9 +41,11 @@ function windowQuotaRemaining(window: PoolWindowObservation): number {
 }
 
 // P0 rescues long-cycle quota only; short windows stay in ordinary scoring.
+// `effectiveMinutes` is the advisory activity-schedule threshold (issue #350):
+// the same rescue expressed in weighted active minutes instead of wall minutes.
 const RESCUE_LIMITS = new Map([
-  [1440, { minutes: 240, minimum: 25 }],
-  [10080, { minutes: 1440, minimum: 20 }]
+  [1440, { minutes: 240, effectiveMinutes: 180, minimum: 25 }],
+  [10080, { minutes: 1440, effectiveMinutes: 840, minimum: 20 }]
 ])
 // A cached banner can inform scoring for a day, but not override scoring for that long.
 const RESCUE_MAX_AGE_MS = 30 * 60_000
@@ -45,7 +54,8 @@ function poolPriority(
   snapshot: PoolRuntimeSnapshot,
   requiresDailyAndWeekly: boolean,
   bonus: number,
-  now: number
+  now: number,
+  effectiveDurations?: ReadonlyMap<PoolWindowObservation, EffectiveWindowDuration>
 ): PoolPriority {
   const fallback: PoolPriority = { level: bonus > 0 ? 'P1' : 'P2' }
   if (snapshot.isStale) {
@@ -90,16 +100,29 @@ function poolPriority(
     effectiveRemainingPercent = Math.min(effectiveRemainingPercent, 100 - usedPercent)
   }
   let priority: PoolPriority = fallback
-  for (const { windowMinutes, resetsAt } of windows) {
+  for (const window of windows) {
+    const { windowMinutes, resetsAt } = window
     const limit = RESCUE_LIMITS.get(windowMinutes)
-    if (
-      limit &&
-      resetsAt !== null &&
-      resetsAt - now <= limit.minutes * 60_000 &&
-      effectiveRemainingPercent >= limit.minimum &&
-      (priority.level !== 'P0' || resetsAt < priority.resetsAt)
-    ) {
-      priority = { level: 'P0', windowMinutes, resetsAt, effectiveRemainingPercent, validUntil }
+    if (!limit || resetsAt === null) {
+      continue
+    }
+    const effective = effectiveDurations?.get(window)
+    const hits = effective
+      ? // Activity schedule: threshold is weighted active minutes, and P0 still
+        // requires positive lag — remaining quota share must exceed the
+        // window's remaining effective-time share for any custom weights.
+        effective.remainingMs <= limit.effectiveMinutes * 60_000 &&
+        effectiveRemainingPercent >= limit.minimum &&
+        effectiveRemainingPercent / 100 > effective.remainingMs / effective.totalMs
+      : resetsAt - now <= limit.minutes * 60_000 && effectiveRemainingPercent >= limit.minimum
+    if (hits && (priority.level !== 'P0' || resetsAt < priority.resetsAt)) {
+      priority = {
+        level: 'P0',
+        windowMinutes,
+        resetsAt,
+        effectiveRemainingPercent,
+        validUntil
+      }
     }
   }
   return priority
@@ -108,13 +131,17 @@ function poolPriority(
 function computeWindowResetUrgencyBonus(
   window: PoolWindowObservation | null,
   effectiveRemaining: number,
-  now: number
+  now: number,
+  effectiveDurations?: ReadonlyMap<PoolWindowObservation, EffectiveWindowDuration>
 ): number {
   if (!window || window.resetsAt === null || window.resetsAt <= now || window.windowMinutes <= 0) {
     return 0
   }
-  const windowMs = window.windowMinutes * 60_000
-  const timeLeftRatio = clamp((window.resetsAt - now) / windowMs, 0, 1)
+  const effective = effectiveDurations?.get(window)
+  const timeLeftRatio =
+    effective && effective.totalMs > 0
+      ? clamp(effective.remainingMs / effective.totalMs, 0, 1)
+      : clamp((window.resetsAt - now) / (window.windowMinutes * 60_000), 0, 1)
   const elapsedRatio = 1 - timeLeftRatio
   const lag = Math.max(0, windowQuotaRemaining(window) - timeLeftRatio)
   const actionableLag = Math.min(lag, effectiveRemaining)
@@ -123,7 +150,8 @@ function computeWindowResetUrgencyBonus(
 
 function computeResetUrgencyBonus(
   snapshot: PoolRuntimeSnapshot,
-  now: number
+  now: number,
+  effectiveDurations?: ReadonlyMap<PoolWindowObservation, EffectiveWindowDuration>
 ): { bonus: number; window: PoolWindowObservation | null } {
   const activeWindows = [snapshot.primaryWindow, snapshot.secondaryWindow].filter(
     (w): w is PoolWindowObservation => w !== null && (w.resetsAt === null || w.resetsAt > now)
@@ -139,12 +167,14 @@ function computeResetUrgencyBonus(
   const primaryBonus = computeWindowResetUrgencyBonus(
     snapshot.primaryWindow,
     effectiveRemaining,
-    now
+    now,
+    effectiveDurations
   )
   const secondaryBonus = computeWindowResetUrgencyBonus(
     snapshot.secondaryWindow,
     effectiveRemaining,
-    now
+    now,
+    effectiveDurations
   )
   if (primaryBonus === secondaryBonus) {
     if (primaryBonus === 0) {
@@ -159,32 +189,6 @@ function computeResetUrgencyBonus(
   return primaryBonus > secondaryBonus
     ? { bonus: primaryBonus, window: snapshot.primaryWindow }
     : { bonus: secondaryBonus, window: snapshot.secondaryWindow }
-}
-
-function parseUtcMinutes(hhmm: string): number {
-  const [hours, minutes] = hhmm.split(':').map(Number)
-  return hours * 60 + minutes
-}
-
-export function isOffPeakDiscountActive(
-  discount: QuotaPoolOffPeakDiscount | undefined,
-  now: number
-): boolean {
-  if (!discount) {
-    return false
-  }
-  const date = new Date(now)
-  const currentMin = date.getUTCHours() * 60 + date.getUTCMinutes()
-  const startMin = parseUtcMinutes(discount.startUtc)
-  const endMin = parseUtcMinutes(discount.endUtc)
-  if (startMin === endMin) {
-    return false
-  }
-  if (startMin < endMin) {
-    return currentMin >= startMin && currentMin < endMin
-  }
-  // Wraps past UTC midnight (e.g. 16:30 -> 00:30).
-  return currentMin >= startMin || currentMin < endMin
 }
 
 function computeCostTierScore(pool: QuotaPoolConfig, now: number): number {
@@ -252,20 +256,34 @@ export function scorePool(
   snapshot: PoolRuntimeSnapshot,
   devin: boolean,
   mode: RoutingMode,
-  now: number
+  now: number,
+  activitySchedule?: QuotaActivityScheduleConfig
 ): {
   priority?: PoolPriority
   urgencyWindow: PoolWindowObservation | null
+  urgencyEffectiveRemainingMs: number | null
   breakdown: (affinity: number) => CandidateScoreBreakdown
 } {
   const live = pool.kind === 'window' && snapshot.source === 'live_quota'
+  // Activity weighting is advisory-only; auto mode always scores wall clock.
+  const schedule = mode === 'advisory' ? activitySchedule : undefined
+  const effectiveDurations =
+    schedule && live
+      ? collectEffectiveWindowDurations(
+          [snapshot.primaryWindow, snapshot.secondaryWindow],
+          now,
+          schedule
+        )
+      : undefined
   const { bonus: resetUrgencyBonus, window } = live
-    ? computeResetUrgencyBonus(snapshot, now)
+    ? computeResetUrgencyBonus(snapshot, now, effectiveDurations)
     : { bonus: 0, window: null }
   let priority: PoolPriority | undefined
   if (mode === 'advisory') {
     const requiresBoth = devin || pool.softBudget?.usageProvider === 'devin'
-    priority = live ? poolPriority(snapshot, requiresBoth, resetUrgencyBonus, now) : { level: 'P2' }
+    priority = live
+      ? poolPriority(snapshot, requiresBoth, resetUrgencyBonus, now, effectiveDurations)
+      : { level: 'P2' }
   }
   const costTierScore = computeCostTierScore(pool, now)
   const headroomScore = computeHeadroomScore(pool, snapshot, now)
@@ -301,5 +319,13 @@ export function scorePool(
       quantizedScore: Math.round(totalScore)
     }
   }
-  return { priority, urgencyWindow: priority?.level === 'P0' ? null : window, breakdown }
+  const urgencyWindow = priority?.level === 'P0' ? null : window
+  return {
+    priority,
+    urgencyWindow,
+    urgencyEffectiveRemainingMs: urgencyWindow
+      ? (effectiveDurations?.get(urgencyWindow)?.remainingMs ?? null)
+      : null,
+    breakdown
+  }
 }

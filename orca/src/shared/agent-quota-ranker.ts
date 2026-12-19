@@ -5,6 +5,7 @@ import type {
   CandidateSkipReason,
   PoolObservationSource,
   PoolRuntimeSnapshot,
+  QuotaActivityScheduleConfig,
   QuotaPoolConfig,
   RankedCandidate,
   RoutingDecisionSnapshot,
@@ -22,6 +23,8 @@ export type RankCandidatesInput = {
   requiredCapabilities?: readonly string[]
   mode?: RoutingMode
   allowUnknownInAuto?: boolean
+  /** Advisory-only activity weighting (issue #350); ignored when mode is 'auto'. */
+  activitySchedule?: QuotaActivityScheduleConfig
   /** AE-02 launch-path gate results keyed by candidateId, computed by the
    *  service for `mode: 'auto'` requests only. Advisory ranking never sees
    *  them, so ordinary recommendations are unaffected. */
@@ -164,7 +167,14 @@ export function rankCandidates(input: RankCandidatesInput): RoutingDecisionSnaps
 
     let decision = poolDecisions.get(pool.poolId)
     if (!decision) {
-      decision = scorePool(pool, snapshot, devinPools.has(pool.poolId), mode, now)
+      decision = scorePool(
+        pool,
+        snapshot,
+        devinPools.has(pool.poolId),
+        mode,
+        now,
+        input.activitySchedule
+      )
       poolDecisions.set(pool.poolId, decision)
     }
     const { priority, urgencyWindow } = decision
@@ -179,7 +189,14 @@ export function rankCandidates(input: RankCandidatesInput): RoutingDecisionSnaps
       skipReasons: [],
       breakdown,
       ...(priority ? { priority } : {}),
-      summary: buildEligibleSummary(pool, snapshot, breakdown, now, urgencyWindow)
+      summary: buildEligibleSummary(
+        pool,
+        snapshot,
+        breakdown,
+        now,
+        urgencyWindow,
+        decision.urgencyEffectiveRemainingMs ?? undefined
+      )
     }
   })
 

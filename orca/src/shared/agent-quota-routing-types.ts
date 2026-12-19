@@ -130,10 +130,27 @@ export type AgentCandidateConfig = {
   capabilities?: string[]
 }
 
+/** Advisory-only activity weighting (issue #350): converts wall-clock windows
+ *  into "effective active minutes" so sleep, weekends and off-hours count less.
+ *  `auto` mode always scores pure wall clock regardless of this config. */
+export type QuotaActivityScheduleConfig = {
+  /** IANA time zone the weekday/HH:MM boundaries are read in, e.g. "Asia/Singapore". */
+  timeZone: string
+  /** Weekday (Mon-Fri) active window start, "HH:MM" 24h local time. */
+  weekdayActiveStart: string
+  /** Weekday active window end, "HH:MM" 24h local time; must be after start. */
+  weekdayActiveEnd: string
+  /** Weight for Sat-Sun hours inside the active window, in (0, 1]. */
+  weekendWeight: number
+  /** Floor weight for every non-active hour, in (0, 1]. */
+  offHoursWeight: number
+}
+
 export type AgentQuotaRoutingConfig = {
   schemaVersion: 1
   pools: QuotaPoolConfig[]
   candidates: AgentCandidateConfig[]
+  activitySchedule?: QuotaActivityScheduleConfig
 }
 
 export type PoolObservationSource = 'live_quota' | 'local_budget' | 'cooldown_only' | 'unknown'

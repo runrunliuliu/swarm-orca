@@ -122,6 +122,13 @@ model = "ignored"`
     const config = generateAgentQuotaRoutingConfig({ homeDir: home })
     const serialized = JSON.stringify(config)
     expect(serialized).not.toContain('secret-never-copied')
+    expect(config.activitySchedule).toEqual({
+      timeZone: 'Asia/Singapore',
+      weekdayActiveStart: '09:00',
+      weekdayActiveEnd: '23:00',
+      weekendWeight: 0.45,
+      offHoursWeight: 0.2
+    })
 
     const byId = new Map(config.candidates.map((c) => [c.candidateId, c]))
     expect(byId.has('codex:gpt-6.2-sol')).toBe(false)
