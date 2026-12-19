@@ -9,6 +9,7 @@ import auto_evolve_evidence as evidence
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_ops as ops
 import auto_evolve_record as record
+from auto_evolve_fixture import change, verification
 from auto_evolve_plan_fixture import NOW
 from core.test_auto_evolve_ops import OpsCase
 
@@ -22,6 +23,17 @@ class CenterTests(OpsCase):
         case = case or self
         ops.request_decision(case.root, 'attempt-1', question='Which design?',
                              options=['a', 'b'], valid_until=NOW + 1000, at=self.at)
+
+    def ledger_review_ready(self, attempt='attempt-1', **change_fields):
+        """A ReadyForReview attempt that exists only in the ledger."""
+        ref = self.ledger_attempt(attempt, state='Running')
+        lifecycle.record_worktree(self.root, ref, {'result': {'worktree': {
+            'id': 'wt-%s' % attempt, 'path': '/tmp/wt-%s' % attempt,
+            'branch': 'b', 'head': 'd' * 40}}})
+        evidence.record_change(self.root, ref, change(attempt=attempt, **change_fields))
+        evidence.record_verification(self.root, ref, verification())
+        evidence.submit_for_review(self.root, ref)
+        return ref
 
     def confirm(self, scope, **overrides):
         request = dict(scope=scope, choice='a', confirmed=True,
@@ -181,3 +193,56 @@ class CenterTests(OpsCase):
         with self.assertRaisesRegex(ops.OpsError, 'stale_review'):
             self.call('review', id=preview['id'], verdict='accepted')
         self.assertEqual(self.scheduler_state('attempt-1'), 'ReadyForReview')
+
+    def test_ledger_only_ready_for_review_enters_review_stream(self):
+        self.ledger_review_ready(risk='low')
+        item = self.call()['items'][0]
+        self.assertEqual(item['kind'], 'review')
+        self.assertEqual(item['verificationCommand'], 'tests/run_offline.sh')
+
+    def test_ledger_only_review_accept_reaches_delivery(self):
+        ref = self.ledger_review_ready(risk='low')
+        item = self.call()['items'][0]
+        accepted = self.call('review', id=item['id'], verdict='accepted')['items'][0]
+        self.assertEqual((accepted['state'], accepted['kind']), ('Accepted', 'delivery'))
+        delivery = accepted['delivery']
+        self.assertEqual(delivery['taskKey'], ref['taskKey'])
+        self.assertEqual(delivery['attemptId'], 'attempt-1')
+        self.assertEqual(delivery['worktreeId'], 'wt-attempt-1')
+        self.assertEqual(delivery['reviewedHead'], 'c' * 40)
+
+    def test_ledger_only_review_reject_returns_attempt(self):
+        ref = self.ledger_review_ready(risk='low')
+        item = self.call()['items'][0]
+        rejected = self.call('review', id=item['id'], verdict='rejected')['items'][0]
+        self.assertEqual(rejected['state'], 'Rejected')
+        self.assertEqual(self.ledger_state(ref), 'Rejected')
+
+    def test_ledger_only_review_blocked_by_foreign_scheduler_row(self):
+        self.ledger_review_ready(risk='low')
+        # A scheduler row for a different attempt on the same task, even at the
+        # same state, must not lend its pairing to the ledger-only attempt.
+        self.scheduler_reserve('attempt-2', 123)
+        self.store.start('attempt-2')
+        self.store.settle('attempt-2', 'Running', evidence={
+            'delivery': lifecycle.DELIVERY_STARTED,
+            'identity': {'status': 'verified', 'poolId': 'pool'}})
+        self.store.settle('attempt-2', 'Validating', evidence={
+            'changeSha': 'c' * 40, 'developmentCompleted': True})
+        self.store.settle('attempt-2', 'ReadyForReview', evidence={
+            'verificationPassed': True, 'changeSha': 'c' * 40,
+            'verificationSha': 'c' * 40})
+        item = self.call()['items'][0]
+        self.assertEqual(item['kind'], 'notification')
+
+    def test_ledger_only_review_blocked_by_state_mismatch(self):
+        self.ledger_review_ready(risk='low')
+        self.scheduler_reserve('attempt-2', 123)
+        item = self.call()['items'][0]
+        self.assertEqual((item['kind'], item['reason']), ('notification', 'state_mismatch'))
+
+    def test_ledger_only_needs_decision_stays_notification(self):
+        self.ledger_attempt('attempt-1', state='Running')
+        self.pending()
+        item = self.call()['items'][0]
+        self.assertEqual((item['state'], item['kind']), ('NeedsDecision', 'notification'))
