@@ -9,7 +9,10 @@ import type { TerminalOutputSourceRange } from '../../shared/terminal-output-sou
 import type { DriverState } from './orca-runtime-core'
 import { addListenerToMap } from './orca-runtime-core'
 import { notifyRuntimeListeners } from './runtime-async-boundaries'
-import type { RuntimeTerminalBufferSnapshot } from './runtime-terminal-state-records'
+import type {
+  RuntimePtyWorktreeRecord,
+  RuntimeTerminalBufferSnapshot
+} from './runtime-terminal-state-records'
 import { AUTHORITATIVE_TERMINAL_SNAPSHOT_TIMEOUT_MS } from './orca-runtime-postlude'
 import { assertTerminalInputWithinLimitWithYield } from './terminal-send-payload'
 
@@ -83,6 +86,35 @@ export class OrcaRuntimeWithAttachRemoteTerminalSourceRangeConsumer extends Orca
 
   protected reconcileSubscriberDrivenProviderAttach(ptyId: string): void {
     this.terminalViewSubscribers.reconcileProviderAttach(ptyId)
+  }
+
+  /** Attach the provider for a restored local daemon PTY that has a recorded
+   *  surface but no ingested output yet, so title/status facts resume (#167). */
+  requestRestoredDaemonPtyAttach(ptyId: string): void {
+    this.terminalViewSubscribers.requestProviderAttach(ptyId)
+  }
+
+  /** Reconcile subscriber-driven attach, then attach the provider for a
+   *  restored local daemon PTY bound to a surface that has never produced
+   *  output this runtime saw, so title/status facts resume (#167). */
+  protected reconcileRestoredDaemonPtyAttach(
+    pty: RuntimePtyWorktreeRecord,
+    sessionConnectionId: string | null,
+    ptyId: string
+  ): void {
+    this.reconcileSubscriberDrivenProviderAttach(ptyId)
+    if (
+      sessionConnectionId === null &&
+      pty.lastOutputAt === null &&
+      (pty.paneKey !== null ||
+        pty.tabId !== null ||
+        pty.launchAgent !== null ||
+        pty.launchToken !== null ||
+        pty.agentSessionOwners.length > 0 ||
+        pty.runtimeSessionOwned)
+    ) {
+      this.requestRestoredDaemonPtyAttach(ptyId)
+    }
   }
 
   /** Mark a raw-output viewer without transferring terminal query authority. */
