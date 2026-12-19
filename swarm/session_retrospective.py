@@ -26,6 +26,7 @@ import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 # Re-exported so callers (tests, docs, `python3 session_retrospective.py`) have one entry point.
 from session_adapters import (AGENTS, CONTRACTS, TURN_SEMANTICS, parse_agy, parse_codex_rollout,
@@ -1032,8 +1033,39 @@ def _coverage_text(coverage):
                 f"last at {coverage.get('last_git_activity_at')}")
     return f"{coverage.get('status')} ({coverage.get('reason')})"
 
+INPUT_KEYS = ("worktree", "pinned_sha", "closed_at", "dispatch_bindings", "session_roots")
+INPUT_STATUSES = ("resolved", "missing", "unavailable")
+
+
+def _argument_inputs(worktree, dispatch_bindings, base, issue_closed_at, roots, roots_given):
+    """Provenance for inputs handed in as arguments: nothing was fetched, so `at` stays null."""
+    return {
+        "worktree": {"value": os.path.realpath(worktree), "status": "resolved",
+                     "source": "argument:worktree", "at": None},
+        "pinned_sha": ({"value": base, "status": "resolved", "source": "argument:base", "at": None}
+                       if base else {"value": None, "status": "missing",
+                                     "source": "argument:base", "at": None,
+                                     "detail": "no baseline given"}),
+        "closed_at": ({"value": issue_closed_at, "status": "resolved",
+                       "source": "argument:issue_closed_at", "at": None}
+                      if issue_closed_at else {"value": None, "status": "missing",
+                                               "source": "argument:issue_closed_at", "at": None,
+                                               "detail": "no issue close time given"}),
+        "dispatch_bindings": ({"value": dict(dispatch_bindings), "status": "resolved",
+                               "source": "argument:dispatch_bindings", "at": None}
+                              if dispatch_bindings else {"value": None, "status": "missing",
+                                                         "source": "argument:dispatch_bindings",
+                                                         "at": None,
+                                                         "detail": "no dispatch bindings given"}),
+        "session_roots": {"value": roots, "status": "resolved",
+                          "source": "argument:roots" if roots_given else "default_roots()",
+                          "at": None},
+    }
+
+
 def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None, strict_intent=True,
-                dispatch_bindings=None, base=None, issue_closed_at=None):
+                dispatch_bindings=None, base=None, issue_closed_at=None, inputs=None):
+    roots_given = roots is not None
     roots = roots or default_roots()
     candidates, discovered = discover(roots, worktree, agents)
     sessions, gaps = [], []
@@ -1093,6 +1125,8 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
                          "detail": (f"{entry.get('error')}; sessions under this store could not be "
                                     "listed, so every total here is a lower bound")})
     issue_closed_at = _iso(issue_closed_at) if issue_closed_at else None
+    input_records = inputs if inputs is not None else _argument_inputs(
+        worktree, dispatch_bindings, base, issue_closed_at, roots, roots_given)
     coverage = git_coverage(worktree, base, session_windows(included), issue_closed_at)
     if gap := _coverage_gap(coverage, issue_closed_at):
         gaps.append(gap)
@@ -1117,6 +1151,9 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
             # not be read. Kept beside the gaps so a report can state the rule's actual reach.
             "orientation_index": {"path": orientation["path"], "status": orientation["status"],
                                   "symbols": len(orientation["symbols"])},
+            # Where each of the five hand-entered inputs actually came from. `missing` and
+            # `unavailable` are different answers and are never folded into an empty value.
+            "inputs": input_records,
             "sessions": [{"agent": s["agent"], "session_id": s.get("session_id"),
                           "thread_source": s.get("thread_source"), "path": s["path"],
                           "sha256": s.get("sha256"), "bytes": s.get("bytes"),
@@ -1319,10 +1356,47 @@ def _public_session(session):
         "gaps": session.get("gaps") or [],
     }
 
+def _load_intake(path):
+    """Read a `retrospective_intake.py` document; returns the parsed doc or an error string."""
+    try:
+        document = json.loads(Path(path).read_bytes())
+    except (OSError, ValueError) as error:
+        return None, f"--intake is not readable JSON: {error}"
+    if not isinstance(document, dict) or document.get("kind") != "retrospective-intake" \
+            or document.get("schema_version") != 1 or not isinstance(document.get("inputs"), dict):
+        return None, "--intake is not a retrospective-intake document"
+    for key in INPUT_KEYS:
+        record = document["inputs"].get(key)
+        if record is not None and (not isinstance(record, dict)
+                                   or record.get("status") not in INPUT_STATUSES):
+            return None, f"--intake input {key!r} is not a three-state record"
+    return document, None
+
+
+def _intake_path(record):
+    """The filesystem path inside a resolved intake worktree record, or None."""
+    path = record.get("path")
+    if isinstance(path, str) and os.path.isabs(path):
+        return path
+    selector = record.get("value")
+    if isinstance(selector, str) and "::" in selector:
+        candidate = selector.split("::", 1)[1]
+        if os.path.isabs(candidate):
+            return candidate
+    return None
+
+
+def _missing_input(source, detail):
+    return {"value": None, "status": "missing", "source": source, "at": None, "detail": detail}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Extract deterministic facts from finished sessions.")
-    parser.add_argument("--worktree", required=True, help="worktree the issue was implemented in")
+    parser.add_argument("--worktree", default=None,
+                        help="worktree the issue was implemented in (or resolve it via --intake)")
     parser.add_argument("--issue", default=None, help="issue reference, e.g. 89 or acme/repo#89")
+    parser.add_argument("--intake", default=None, metavar="PATH",
+                        help="retrospective_intake.py document supplying resolved inputs")
     parser.add_argument("--root", action="append", default=[], metavar="AGENT=PATH",
                         help="override a store root (repeatable)")
     parser.add_argument("--agents", default=",".join(AGENTS))
@@ -1335,6 +1409,17 @@ def main(argv=None):
     parser.add_argument("--out", default=None)
     parser.add_argument("--explain", action="store_true")
     args = parser.parse_args(argv)
+
+    intake = None
+    if args.intake:
+        intake, intake_error = _load_intake(args.intake)
+        if intake_error:
+            return _usage_error(intake_error)
+    intake_inputs = (intake or {}).get("inputs") or {}
+
+    def irec(key):
+        record = intake_inputs.get(key)
+        return record if isinstance(record, dict) else None
 
     roots = default_roots()
     for item in args.root:
@@ -1354,18 +1439,123 @@ def main(argv=None):
         if not key.strip() or not value.strip():
             return _usage_error(f"--dispatch-binding expects ID=ISSUE, got {item!r}")
         bindings[key.strip()] = value.strip()
+
+    # Provenance for the five inputs. An explicit flag always wins over the intake document; an
+    # intake record that is `missing` or `unavailable` is carried through unchanged, because those
+    # are answers, not empty values to fill in.
+    inputs = {}
+
+    issue = args.issue
+    if issue is None and intake is not None and type(intake.get("issue")) is int:
+        issue = str(intake["issue"])
+
+    worktree = args.worktree
+    wt = irec("worktree")
+    if worktree:
+        inputs["worktree"] = {"value": os.path.realpath(worktree), "status": "resolved",
+                              "source": "cli:--worktree", "at": None}
+    elif wt is not None and wt.get("status") == "resolved":
+        candidate = _intake_path(wt)
+        if candidate and os.path.isdir(candidate):
+            worktree = candidate
+            inputs["worktree"] = {"value": os.path.realpath(candidate), "status": "resolved",
+                                  "source": f"intake:{wt.get('source')}", "at": wt.get("at"),
+                                  "selector": wt.get("value")}
+        else:
+            inputs["worktree"] = {**wt, "status": "unavailable",
+                                  "detail": ("the intake-resolved worktree path is not a "
+                                             f"directory now: {candidate}")}
+    elif wt is not None:
+        inputs["worktree"] = wt
+    else:
+        inputs["worktree"] = _missing_input("cli:--worktree", "no --worktree and no intake document")
+    if not worktree:
+        return _usage_error("--worktree is required (or resolved through --intake)")
+
+    base = args.base
+    pinned = irec("pinned_sha")
+    if base:
+        inputs["pinned_sha"] = {"value": base, "status": "resolved",
+                                "source": "cli:--base", "at": None}
+    elif pinned is not None and pinned.get("status") == "resolved" \
+            and isinstance(pinned.get("value"), str) and pinned["value"].strip():
+        base = pinned["value"].strip()
+        inputs["pinned_sha"] = {**pinned, "source": f"intake:{pinned.get('source')}"}
+    elif pinned is not None:
+        inputs["pinned_sha"] = pinned
+    else:
+        inputs["pinned_sha"] = _missing_input("cli:--base", "no baseline given")
+
+    db = irec("dispatch_bindings")
+    intake_map = db.get("value") if db is not None and db.get("status") == "resolved" \
+        and isinstance(db.get("value"), dict) else {}
+    merged = dict(intake_map)
+    merged.update(bindings)
+    if merged:
+        sources = []
+        if intake_map:
+            sources.append(f"intake:{db.get('source')}")
+        if bindings:
+            sources.append("cli:--dispatch-binding")
+        inputs["dispatch_bindings"] = {"value": merged, "status": "resolved",
+                                       "source": "+".join(sources),
+                                       "at": db.get("at") if intake_map else None}
+        bindings = merged
+    elif db is not None:
+        inputs["dispatch_bindings"] = db
+    else:
+        inputs["dispatch_bindings"] = _missing_input(
+            "cli:--dispatch-binding", "no dispatch bindings given")
+
+    closed_rec = irec("closed_at")
     closed_at = None
     if args.issue_closed_at:
         closed_at = _iso(args.issue_closed_at)
         if closed_at is None:
             return _usage_error(
                 f"--issue-closed-at expects an ISO timestamp, got {args.issue_closed_at!r}")
+        inputs["closed_at"] = {"value": closed_at, "status": "resolved",
+                               "source": "cli:--issue-closed-at", "at": None}
+    elif closed_rec is not None and closed_rec.get("status") == "resolved" \
+            and isinstance(closed_rec.get("value"), str):
+        closed_at = _iso(closed_rec["value"])
+        if closed_at is None:
+            inputs["closed_at"] = {**closed_rec, "status": "unavailable",
+                                   "detail": "the intake closedAt is not a readable ISO timestamp"}
+        else:
+            inputs["closed_at"] = {**closed_rec, "source": f"intake:{closed_rec.get('source')}"}
+    elif closed_rec is not None:
+        # `missing`, `unavailable`, or resolved-with-null (the issue is open): all are answers.
+        inputs["closed_at"] = closed_rec
+    else:
+        inputs["closed_at"] = _missing_input("cli:--issue-closed-at", "no issue close time given")
 
-    facts = build_facts(args.worktree, issue=args.issue, roots=roots, agents=agents,
-                        dispatch_bindings=bindings or None, base=args.base,
-                        issue_closed_at=closed_at)
+    roots_rec = irec("session_roots")
+    if args.root:
+        inputs["session_roots"] = {"value": roots, "status": "resolved",
+                                   "source": "cli:--root", "at": None}
+    elif roots_rec is not None and roots_rec.get("status") == "resolved" \
+            and isinstance(roots_rec.get("value"), dict):
+        adopted = roots_rec["value"]
+        if not all(isinstance(agent, str) and agent in CONTRACTS
+                   and isinstance(path, str) and path for agent, path in adopted.items()):
+            return _usage_error("--intake session_roots is not a usable AGENT=PATH map")
+        roots = dict(adopted)
+        inputs["session_roots"] = {"value": roots, "status": "resolved",
+                                   "source": f"intake:{roots_rec.get('source')}",
+                                   "at": roots_rec.get("at")}
+    else:
+        inputs["session_roots"] = {"value": roots, "status": "resolved",
+                                   "source": "default_roots()", "at": None}
+
+    # Without --intake every value arrived as an argument, so `build_facts` records the same
+    # `argument:*` provenance the automation entry point produces — the two must stay byte-identical
+    # for the skip-recorded digest to match a report either one wrote.
+    facts = build_facts(worktree, issue=issue, roots=roots, agents=agents,
+                        dispatch_bindings=bindings or None, base=base,
+                        issue_closed_at=closed_at, inputs=inputs if intake is not None else None)
     coverage = facts["completeness"]["git_coverage"]
-    if args.base and coverage["status"] == "unavailable":
+    if base and coverage["status"] == "unavailable":
         # Asking for coverage and not getting it is a usage error, not an unverified verdict a
         # reader has to notice in the JSON.
         return _usage_error(f"commit coverage could not be measured: {coverage.get('reason')}")
