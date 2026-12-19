@@ -456,7 +456,10 @@ python3 session_retrospective.py --worktree <worktree> --issue 89 --dispatch-bin
 1. **没有候选选择器。** 谁枚举“已关闭 issue → 关联 worktree → `pinnedSha` → `closedAt`”？skill 自己无网络
    访问，这三样本就必须由调用方给（`gh issue view <n> --json closedAt`、worktree 选择器、基线 commit）。
    仓内原本没有任何组件做这件事；现已由 §9.3 的 `retrospective_automation.py`（#122）承担，且它不联网：
-   输入就是调用方查好的候选 JSON。
+   输入就是调用方查好的候选 JSON。手工入口的对应物是 #117 的 `retrospective_intake.py`：同一组三态
+   （`resolved|missing|unavailable`）从 auto-evolve ledger、delivery archive 索引、`gh issue view`
+   与只读 orchestration 查询解析，产出 JSON 由 `session_retrospective.py --intake` 消费；解析不到
+   就保持 `missing`/`unavailable`，绝不猜一个最像的值。
 2. **没有幂等（已由 §9.3 甲段的 `--skip-recorded` 解决）。** `record()` 每次调用追加一行，没有“该 issue 已有 `archived` 报告就跳过”的判断。
    两条路都会破坏契约：写进同一目录 → 索引多行重复，且 `issue-facts.json` 一旦被覆盖，旧行按 digest
    重算变成 `unverified`（`_verify` 是重算，不是信任记录）；每轮开新目录 → 索引每小时一行，`metrics`

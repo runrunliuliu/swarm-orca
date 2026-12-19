@@ -338,6 +338,9 @@ def _candidate(entry, position, *, roots, agents, ops, quiet_seconds, checked_at
 
 def _facts(entry, *, roots, agents, bindings, pinned):
     issue = entry["issue"]
+    # No `inputs=` on purpose: at the `build_facts` boundary the resolved values *are* plain
+    # arguments, exactly like the CLI flags an operator would type, so both entry points record
+    # the same `argument:*` provenance and produce identical facts bytes for identical inputs.
     options = dict(roots=roots, agents=agents,
                    dispatch_bindings=bindings or None,
                    base=pinned["value"] if pinned["status"] == RESOLVED else None,

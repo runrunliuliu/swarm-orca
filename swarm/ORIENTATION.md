@@ -41,7 +41,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | 符号 | 位置 | 锚点 |
 | --- | --- | --- |
 | `_baseline_check` | `native_preflight.py:436-482` | `def _baseline_check` / `class _baseline_check` |
-| `anomaly_pointers` | `session_retrospective.py:474-578` | `def anomaly_pointers` / `class anomaly_pointers` |
+| `anomaly_pointers` | `session_retrospective.py:475-579` | `def anomaly_pointers` / `class anomaly_pointers` |
 | `build_plan` | `auto_evolve_plan.py:588-799` | `def build_plan` / `class build_plan` |
 | `build_plan` | `coordinator_launch.py:88-210` | `def build_plan` / `class build_plan` |
 | `build_plan` | `coordinator_worker_plan.py:94-200` | `def build_plan` / `class build_plan` |
@@ -53,7 +53,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | `file_sha256` | `issue_retrospective_report.py:424-429` | `def file_sha256` / `class file_sha256` |
 | `file_sha256` | `session_records.py:29-34` | `def file_sha256` / `class file_sha256` |
 | `fsync_dir` | `coordinator_io.py:250-256` | `def fsync_dir` / `class fsync_dir` |
-| `git_coverage` | `session_retrospective.py:1060-1108` | `def git_coverage` / `class git_coverage` |
+| `git_coverage` | `session_retrospective.py:1061-1109` | `def git_coverage` / `class git_coverage` |
 | `hand` | `start_grant.py:171-185` | `def hand` / `class hand` |
 | `mint` | `start_grant.py:152-168` | `def mint` / `class mint` |
 | `native_plan` | `coordinator_strict.py:322-388` | `def native_plan` / `class native_plan` |
