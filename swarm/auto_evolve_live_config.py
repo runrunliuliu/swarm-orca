@@ -1174,6 +1174,33 @@ def append_run_record(state_dirs, record):
 # Snapshot / validation / operations
 # ---------------------------------------------------------------------------
 
+def _resolve_meta_repo(host_doc, live):
+    auth_repo = live['authorization'].get('repo')
+    if auth_repo:
+        return auth_repo
+    identity = host_doc.get('providerIdentity')
+    if isinstance(identity, dict):
+        owner = identity.get('owner')
+        repo_name = identity.get('repo')
+        if isinstance(owner, str) and isinstance(repo_name, str):
+            candidate = '%s/%s' % (owner.strip(), repo_name.strip())
+            if REPO_PATTERN.match(candidate):
+                return candidate
+    project_id = host_doc.get('projectId')
+    if isinstance(project_id, str):
+        trimmed = project_id.strip()
+        if trimmed.startswith('github:'):
+            candidate = trimmed[len('github:'):].strip()
+            if REPO_PATTERN.match(candidate):
+                return candidate
+    host_repo = host_doc.get('repo')
+    if isinstance(host_repo, str):
+        candidate = host_repo.strip()
+        if REPO_PATTERN.match(candidate):
+            return candidate
+    return ''
+
+
 def _snapshot(host_doc, exists, at, state_dirs):
     live = normalize_live(host_doc.get('live'))
     usage = read_daily_usage(state_dirs, at)
@@ -1181,8 +1208,7 @@ def _snapshot(host_doc, exists, at, state_dirs):
     usage['remaining'] = max(0, usage['cap'] - usage['used'])
     runs = read_recent_runs(state_dirs)
     threshold = gross_benefit_threshold(live)
-    repo = live['authorization'].get('repo') or (
-        host_doc.get('repo') if isinstance(host_doc.get('repo'), str) else '')
+    repo = _resolve_meta_repo(host_doc, live)
     return {
         'configured': exists,
         'config': live,
