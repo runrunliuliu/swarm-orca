@@ -46,10 +46,11 @@ export function parseAntigravityModelsCatalog(output: string): AntigravityModelC
   return slugs.size > 0 ? { slugs, labelToSlug } : null
 }
 
-const DEFAULT_CATALOG_TTL_MS = 10 * 60_000
+const DEFAULT_CATALOG_TTL_MS = 30 * 60_000
+const DEFAULT_SOFT_REFRESH_RATIO = 0.8
 const DEFAULT_FAILURE_BACKOFF_MS = 30_000
-const DEFAULT_PREPARE_TIMEOUT_MS = 5_000
-const CATALOG_PROBE_TIMEOUT_MS = 10_000
+const DEFAULT_PREPARE_TIMEOUT_MS = 15_000
+const CATALOG_PROBE_TIMEOUT_MS = 20_000
 const CATALOG_MAX_OUTPUT_BYTES = 256 * 1024
 
 async function probeAntigravityModelCatalog(): Promise<AntigravityModelCatalog | null> {
@@ -69,17 +70,21 @@ export type AntigravityModelCatalogResolverDeps = {
   probeModelCatalog?: () => Promise<AntigravityModelCatalog | null>
   now?: () => number
   catalogTtlMs?: number
+  softRefreshMs?: number
   failureBackoffMs?: number
   prepareTimeoutMs?: number
 }
 
 /** Bounded, merged-refresh cache over `agy models`. `prepare` awaits at most
- *  one refresh and never rejects; `getCatalog` returns the last good catalog
- *  (null until the first successful probe). */
+ *  one refresh when cold or hard-expired (never rejecting), and triggers a
+ *  non-blocking background refresh inside the soft-refresh window while
+ *  continuing to serve the valid cached catalog. `getCatalog` returns the
+ *  cached catalog within hard TTL and fails closed (`null`) once expired. */
 export class AntigravityModelCatalogResolver {
   private readonly probeModelCatalog: () => Promise<AntigravityModelCatalog | null>
   private readonly now: () => number
   private readonly catalogTtlMs: number
+  private readonly softRefreshMs: number
   private readonly failureBackoffMs: number
   private readonly prepareTimeoutMs: number
 
@@ -92,30 +97,49 @@ export class AntigravityModelCatalogResolver {
     this.probeModelCatalog = deps.probeModelCatalog ?? probeAntigravityModelCatalog
     this.now = deps.now ?? Date.now
     this.catalogTtlMs = deps.catalogTtlMs ?? DEFAULT_CATALOG_TTL_MS
+    const defaultSoftRefreshMs = Math.floor(this.catalogTtlMs * DEFAULT_SOFT_REFRESH_RATIO)
+    this.softRefreshMs = Math.min(
+      Math.max(0, deps.softRefreshMs ?? defaultSoftRefreshMs),
+      this.catalogTtlMs
+    )
     this.failureBackoffMs = deps.failureBackoffMs ?? DEFAULT_FAILURE_BACKOFF_MS
     this.prepareTimeoutMs = deps.prepareTimeoutMs ?? DEFAULT_PREPARE_TIMEOUT_MS
   }
 
   async prepare(): Promise<void> {
-    await this.awaitBounded(this.ensureCatalogRefresh())
+    const now = this.now()
+    if (this.isHardExpired(now)) {
+      await this.awaitBounded(this.startCatalogRefresh(now))
+      return
+    }
+    if (this.isInSoftRefreshWindow(now)) {
+      this.startCatalogRefresh(now)
+    }
   }
 
   getCatalog(): AntigravityModelCatalog | null {
     // An expired catalog is not evidence: a removed model must not keep
     // passing launch identity checks from a stale probe. Null until a fresh
     // probe lands again; callers prepare() before reading when it matters.
-    if (this.catalog === null || this.now() - this.catalogLoadedAt > this.catalogTtlMs) {
+    if (this.isHardExpired(this.now())) {
       return null
     }
     return this.catalog
   }
 
-  private ensureCatalogRefresh(): Promise<void> | null {
-    const now = this.now()
-    const needsRefresh = this.catalog === null || now - this.catalogLoadedAt > this.catalogTtlMs
-    if (!needsRefresh) {
-      return this.catalogInFlight
-    }
+  private isHardExpired(now: number): boolean {
+    return this.catalog === null || now - this.catalogLoadedAt > this.catalogTtlMs
+  }
+
+  private isInSoftRefreshWindow(now: number): boolean {
+    return (
+      this.catalog !== null &&
+      now - this.catalogLoadedAt >= this.softRefreshMs &&
+      now - this.catalogLoadedAt <= this.catalogTtlMs
+    )
+  }
+
+  private startCatalogRefresh(now: number): Promise<void> | null {
     if (this.catalogInFlight !== null || now < this.catalogBackoffUntil) {
       return this.catalogInFlight
     }
