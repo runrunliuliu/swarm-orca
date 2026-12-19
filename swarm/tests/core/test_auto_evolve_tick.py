@@ -627,6 +627,7 @@ class TickTests(LifecycleCase):
         self.assertEqual(report['mode'], 'reconcile-only')
         self.assertEqual(report['reconciliation'], [])
         self.assertFalse(self.calls)
+        self.assertFalse((self.state / tick.scheduler.STORE_RELATIVE).exists())
 
     def test_reconcile_only_isolation_never_collects_ticks_prepares_or_launches(self):
         wt, head = self.settle_ready()
@@ -662,9 +663,9 @@ class TickTests(LifecycleCase):
         self.assertEqual(comp['verdict'], 'ready')
         self.assertEqual(comp['settled'], 'ReadyForReview')
         self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'ReadyForReview')
-        # Never fabricate a scheduler row for a standalone rpc.py attempt.
-        store = tick.scheduler.open_store(self.state, clock=lambda: self.at)
-        self.assertEqual(store.attempts(), [])
+        # Never fabricate a scheduler row or database for a standalone rpc.py attempt.
+        self.assertFalse((self.state / tick.scheduler.STORE_RELATIVE).exists())
+        self.assertNotIn('agent.quota.launchOutcome', self.calls)
         # Visible in decision-center snapshot as ReadyForReview with passing gates.
         gates = tick.evidence.status(self.state, ref['taskKey'])['attempts'][-1]
         self.assertEqual(gates['state'], 'ReadyForReview')
@@ -695,8 +696,7 @@ class TickTests(LifecycleCase):
         self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'Failed')
         attempt = tick.ledger.read_attempts(self.state, ref['taskKey'])[0]
         self.assertEqual(attempt['failure']['code'], 'verification_failed')
-        store = tick.scheduler.open_store(self.state, clock=lambda: self.at)
-        self.assertEqual(store.attempts(), [])
+        self.assertFalse((self.state / tick.scheduler.STORE_RELATIVE).exists())
         # Idempotent replay.
         again = self.run_reconcile_only()
         self.assertEqual(again['reconciliation'], [])
@@ -715,5 +715,4 @@ class TickTests(LifecycleCase):
             self.assertEqual(comp, {'verdict': 'unavailable',
                                     'reason': 'settle_context_missing'})
             self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'Running')
-            store = tick.scheduler.open_store(self.state, clock=lambda: self.at)
-            self.assertEqual(store.attempts(), [])
+            self.assertFalse((self.state / tick.scheduler.STORE_RELATIVE).exists())

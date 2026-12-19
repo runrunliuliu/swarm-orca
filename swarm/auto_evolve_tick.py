@@ -211,10 +211,17 @@ class Round:
         info = self.root.stat()
         rpc.require(info.st_uid == os.getuid() and not info.st_mode & 0o077,
                     'private_state_dir_required')
+        self.execute = getattr(args, 'execute', False)
         self.reconcile_only = getattr(args, 'reconcile_only', False)
-        self.store = (scheduler.open_store(self.root, clock=clock)
-                      if (args.execute or self.reconcile_only) else None)
-        mode = 'reconcile-only' if self.reconcile_only else ('execute' if args.execute else 'dry-run')
+        if self.execute:
+            self.store = scheduler.open_store(self.root, clock=clock)
+        elif self.reconcile_only and (self.root / scheduler.STORE_RELATIVE).is_file():
+            # Reconcile-only syncs an existing scheduler store but must never
+            # fabricate one beside a ledger-only state directory.
+            self.store = scheduler.open_store(self.root, clock=clock)
+        else:
+            self.store = None
+        mode = 'reconcile-only' if self.reconcile_only else ('execute' if self.execute else 'dry-run')
         self.report = {'mode': mode, 'reconciliation': []}
 
     def read(self, method, params):
@@ -224,7 +231,7 @@ class Round:
                     method + '_unavailable')
         return response['result']
 
-    def observe(self, request, known):
+    def observe(self, request, known, *, probe_identity=False):
         rpc.require(request['runtimeId'] == self.args.runtime_id, 'runtime_identity_mismatch')
         listing = self.read('worktree.list', {'repo': request['repo'], 'limit': 100})
         rpc.require(complete(listing), 'worktree_scope_incomplete')
@@ -256,8 +263,9 @@ class Round:
         if (status['isRunningAgent'] is True
                 and status['status'] in rpc.launch_delivery.TURN_STATES):
             observation['delivery'] = {'verdict': ledger.DELIVERY_STARTED}
-        # The host consumes pending launch evidence. Never probe it in preview.
-        if self.store:
+        # The host consumes pending launch evidence. Never probe it in preview,
+        # and only for paired scheduler attempts that actually use identity.
+        if probe_identity:
             observation['identity'] = self.read('agent.quota.launchOutcome',
                                                 {'terminalHandle': handle})
         return observation
@@ -290,7 +298,8 @@ class Round:
                 'agentTerminalHandle': association.get('terminalHandle')}
             facts = {'runtimeId': request['runtimeId'], 'attemptId': aid}
             try:
-                facts.update(self.observe(request, known))
+                facts.update(self.observe(
+                    request, known, probe_identity=bool(row) and self.store is not None))
             except (OSError, ValueError, KeyError, TypeError) as error:
                 facts.update(error=str(error) if isinstance(error, RpcError) else type(error).__name__,
                              workspace={'id': known.get('id')},
@@ -299,12 +308,14 @@ class Round:
             self.report['reconciliation'].append(facts)
             if not self.store:
                 facts['identityCheck'] = 'deferred'
-            if not self.store or request['runtimeId'] != self.args.runtime_id:
+            if (not self.store and not self.reconcile_only) \
+                    or request['runtimeId'] != self.args.runtime_id:
                 continue
             if not row or not attempt or aid != attempt['attemptId']:
                 facts['unpaired'] = True
             if row:
-                self.settle(row, attempt, facts)
+                if self.store:
+                    self.settle(row, attempt, facts)
             elif attempt and attempt['state'] in ('Starting', 'Unconfirmed'):
                 # Never invent an authorization or a scheduler row for a
                 # standalone rpc.py attempt. Keep its ledger claim occupied.
