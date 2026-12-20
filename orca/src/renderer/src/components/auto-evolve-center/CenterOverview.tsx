@@ -7,16 +7,19 @@ import type {
 } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterStream } from './auto-evolve-center-tabs'
 import {
+  centerRunState,
   formatCenterAge,
   formatCenterDuration,
   itemProject,
   partitionCenterItems,
   recentCenterItems,
+  renewableCenterRuns,
   reportKpis
 } from './auto-evolve-center-model'
 import { itemStateLabel } from './auto-evolve-center-labels'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 import { RuntimeRebindBanner } from './RuntimeRebindConfirm'
+import { AuthorizationRenewBanner } from './AuthorizationRenewConfirm'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 function statePillClass(state: string): string {
@@ -140,7 +143,7 @@ export function CenterOverview({
   snapshot: AutoEvolveCenterSnapshot
   onOpenStream: (stream: AutoEvolveCenterStream) => void
 }): React.JSX.Element {
-  const { now, pending, rebindRuntime } = model
+  const { now, pending, rebindRuntime, renewAuthorization } = model
   const streams = partitionCenterItems(snapshot)
   const pendingCount = streams.decisionGroups.length + streams.reviews.length
   // The strip takes the color of where its button actually lands: reviews win
@@ -153,9 +156,23 @@ export function CenterOverview({
   const rebindableStops = (snapshot.stops ?? []).filter(
     (stop) => stop.rebindable === true && Boolean(stop.repo)
   )
+  const runState = centerRunState(snapshot.runs, snapshot.stops, now)
+  const renewableRuns =
+    runState.kind === 'exhausted' || runState.kind === 'expired'
+      ? renewableCenterRuns(snapshot.runs, now)
+      : []
 
   return (
     <div className="flex flex-col gap-3" data-testid="auto-evolve-overview">
+      {renewableRuns.map((run) => (
+        <AuthorizationRenewBanner
+          key={run.repo}
+          run={run}
+          kind={run.deadlineAt <= now ? 'expired' : 'exhausted'}
+          pending={pending.has(`renew-authorization:${run.repo}`)}
+          onRenewAuthorization={renewAuthorization}
+        />
+      ))}
       {rebindableStops.map((stop, index) => (
         <RuntimeRebindBanner
           key={`${stop.repo}-${index}`}

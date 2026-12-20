@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { z } from 'zod'
 import { runProcess } from '../../shared/child-process/run-process'
 import {
@@ -6,6 +7,7 @@ import {
 } from './goals-schemas'
 import {
   AUTO_EVOLVE_CENTER_CONFIG_FILENAME,
+  AUTO_EVOLVE_HOST_CONFIG_FILENAME,
   resolveAutoEvolveCenterConfig,
   type AutoEvolveCenterConfig
 } from './config'
@@ -84,6 +86,15 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
       action: z.literal('rebind-runtime'),
       repo: z.string().min(1).max(MAX_TEXT_CHARS),
       reason: z.string().min(1).max(MAX_TEXT_CHARS),
+      confirmed: z.literal(true)
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('renew-authorization'),
+      repo: z.string().min(1).max(MAX_TEXT_CHARS),
+      maxStarts: z.number().int().min(1).max(5).optional(),
+      durationHours: z.number().int().min(1).max(12).optional(),
       confirmed: z.literal(true)
     })
     .strict()
@@ -257,25 +268,44 @@ type TrustedRebindArgs = {
   }
 }
 
-async function resolveTrustedRebindArgs(
-  repoSelector: string,
+type TrustedCenterArgs = {
+  runtimeId: string
+  expectedProviderIdentity?: TrustedRebindArgs['expectedProviderIdentity']
+}
+
+function requireRuntimeContext(
   runtimeContext?: AutoEvolveCenterRuntimeContext
-): Promise<TrustedRebindArgs> {
+): AutoEvolveCenterRuntimeContext {
   if (!runtimeContext) {
     throw new Error('auto_evolve_center: runtime context unavailable')
   }
+  return runtimeContext
+}
+
+function resolveTrustedRuntimeId(
+  runtimeContext: AutoEvolveCenterRuntimeContext
+): string {
   const runtimeId = runtimeContext.getRuntimeId()?.trim()
   if (!runtimeId) {
     throw new Error('auto_evolve_center: runtime identity unavailable')
   }
+  return runtimeId
+}
+
+async function resolveTrustedRebindArgs(
+  repoSelector: string,
+  runtimeContext?: AutoEvolveCenterRuntimeContext
+): Promise<TrustedRebindArgs> {
+  const context = requireRuntimeContext(runtimeContext)
+  const runtimeId = resolveTrustedRuntimeId(context)
   if (!repoSelector.startsWith('id:') || repoSelector.length <= 3) {
     throw new Error('auto_evolve_center: explicit repo id required')
   }
-  const repo = await runtimeContext.showRepo(repoSelector)
+  const repo = await context.showRepo(repoSelector)
   if (!repo || repo.id !== repoSelector.slice(3) || repo.connectionId) {
     throw new Error('auto_evolve_center: repo identity mismatch')
   }
-  const slug = await runtimeContext.getRepoSlug(repoSelector)
+  const slug = await context.getRepoSlug(repoSelector)
   const owner = slug?.owner?.trim()
   const name = slug?.repo?.trim()
   const host = (slug?.host || 'github.com').trim()
@@ -296,7 +326,8 @@ async function resolveTrustedRebindArgs(
 async function invokeCenter(
   config: AutoEvolveCenterConfig,
   request: AutoEvolveCenterRequest,
-  rebindArgs?: TrustedRebindArgs
+  trustedArgs?: TrustedCenterArgs,
+  hostConfigPath?: string
 ): Promise<AutoEvolveCenterResult> {
   const requestJson = JSON.stringify(request)
   if (Buffer.byteLength(requestJson, 'utf8') > MAX_REQUEST_BYTES) {
@@ -309,13 +340,17 @@ async function invokeCenter(
   if (config.tickLogPath) {
     args.push('--tick-log', config.tickLogPath)
   }
-  if (rebindArgs) {
-    args.push(
-      '--runtime-id',
-      rebindArgs.runtimeId,
-      '--expected-provider-identity',
-      JSON.stringify(rebindArgs.expectedProviderIdentity)
-    )
+  if (hostConfigPath) {
+    args.push('--host-config', hostConfigPath)
+  }
+  if (trustedArgs) {
+    args.push('--runtime-id', trustedArgs.runtimeId)
+    if (trustedArgs.expectedProviderIdentity) {
+      args.push(
+        '--expected-provider-identity',
+        JSON.stringify(trustedArgs.expectedProviderIdentity)
+      )
+    }
   }
   args.push('--request', requestJson)
   const result = await runProcess({
@@ -374,11 +409,17 @@ export function executeAutoEvolveCenterRequest(
     if (!config) {
       return { status: 'unconfigured' } as const
     }
-    const rebindArgs =
+    const trustedArgs: TrustedCenterArgs | undefined =
       request.action === 'rebind-runtime'
         ? await resolveTrustedRebindArgs(request.repo, runtimeContext)
+        : request.action === 'renew-authorization'
+          ? { runtimeId: resolveTrustedRuntimeId(requireRuntimeContext(runtimeContext)) }
+          : undefined
+    const hostConfigPath =
+      request.action === 'renew-authorization' && userDataDir
+        ? path.join(userDataDir, AUTO_EVOLVE_HOST_CONFIG_FILENAME)
         : undefined
-    return invokeCenter(config, request, rebindArgs)
+    return invokeCenter(config, request, trustedArgs, hostConfigPath)
   })
   queue = run.then(
     () => undefined,
