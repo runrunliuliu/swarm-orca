@@ -719,6 +719,70 @@ describe('task-workbench deliver confirm — the attention line states, never in
   })
 })
 
+describe('task-workbench deliver confirm — HEAD drift confirmation (issue #381)', () => {
+  it('omits the drift prompt and keeps submit enabled when headDrift is absent', () => {
+    const { onSubmit } = renderConfirm({ defaultTargetBranch: 'main' })
+
+    expect(screen.queryByTestId('task-workbench-deliver-head-drift')).toBeNull()
+    expect(screen.getByTestId('task-workbench-deliver-submit')).toBeEnabled()
+
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect('confirmedLiveHead' in onSubmit.mock.calls[0][0]).toBe(false)
+  })
+
+  it('requires explicit confirmation before submitting when HEAD drifted and resets if HEAD moves again', () => {
+    const onSubmit = vi.fn()
+    const onCancel = vi.fn()
+    const { rerender } = render(
+      <TaskWorkbenchDeliverConfirm
+        heading="acme/web-app · feat/task-381"
+        defaultTargetBranch="main"
+        headDrift={{
+          reviewedHead: 'aaaa111122223333444455556666777788889999',
+          liveHead: 'bbbb222233334444555566667777888899990000'
+        }}
+        onSubmit={onSubmit}
+        onCancel={onCancel}
+        onClose={onCancel}
+      />
+    )
+
+    const driftBox = screen.getByTestId('task-workbench-deliver-head-drift')
+    expect(driftBox).toHaveTextContent('aaaa1111')
+    expect(driftBox).toHaveTextContent('bbbb2222')
+    expect(screen.getByTestId('task-workbench-deliver-submit')).toBeDisabled()
+
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-head-drift-confirm'))
+    expect(screen.getByTestId('task-workbench-deliver-submit')).toBeEnabled()
+
+    // If HEAD moves again while the confirmation is open, confirmation resets.
+    rerender(
+      <TaskWorkbenchDeliverConfirm
+        heading="acme/web-app · feat/task-381"
+        defaultTargetBranch="main"
+        headDrift={{
+          reviewedHead: 'aaaa111122223333444455556666777788889999',
+          liveHead: 'cccc333344445555666677778888999900001111'
+        }}
+        onSubmit={onSubmit}
+        onCancel={onCancel}
+        onClose={onCancel}
+      />
+    )
+    expect(screen.getByTestId('task-workbench-deliver-head-drift')).toHaveTextContent('cccc3333')
+    expect(screen.getByTestId('task-workbench-deliver-submit')).toBeDisabled()
+
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-head-drift-confirm'))
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        confirmedLiveHead: 'cccc333344445555666677778888999900001111'
+      })
+    )
+  })
+})
+
 describe('task-workbench deliver confirm — dismissal', () => {
   it('closes on close, cancel and Escape', () => {
     const { onClose, onCancel } = renderConfirm({ defaultTargetBranch: 'main' })

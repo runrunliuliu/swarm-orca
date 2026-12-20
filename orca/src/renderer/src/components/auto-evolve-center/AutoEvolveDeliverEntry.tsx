@@ -179,10 +179,12 @@ export function AutoEvolveDeliverEntry({ item }: { item: AutoEvolveItem }): Reac
       closeConfirm()
       return
     }
-    // The review covered exactly one head; a workspace that moved since (new
-    // commits, amend, reset) must not be delivered under that acceptance. An
-    // empty store head is no better — there is nothing trustworthy to compare.
-    const liveHead = (currentInput?.worktree.head ?? '').trim().toLowerCase()
+    // An empty store head cannot be compared or trusted, so delivery is refused.
+    // When HEAD moved after an accepted review (issue #381), delivery requires
+    // explicit confirmation of the current HEAD in the confirmation panel; the
+    // instruction then asks the delivery agent to review reviewedHead..HEAD.
+    const liveHeadRaw = (currentInput?.worktree.head ?? '').trim()
+    const liveHead = liveHeadRaw.toLowerCase()
     const reviewedHead = receipt.reviewedHead.trim().toLowerCase()
     if (liveHead === '') {
       closeConfirm()
@@ -191,15 +193,18 @@ export function AutoEvolveDeliverEntry({ item }: { item: AutoEvolveItem }): Reac
       )
       return
     }
-    if (liveHead !== reviewedHead) {
-      closeConfirm()
-      toast.error(
-        translate(
-          aeKeys('headMoved'),
-          'The workspace HEAD changed after the review; send it back for review before delivering.'
+    const headMoved = liveHead !== reviewedHead
+    if (headMoved) {
+      const confirmedLiveHead = (value.confirmedLiveHead ?? '').trim().toLowerCase()
+      if (confirmedLiveHead !== liveHead) {
+        toast.error(
+          translate(
+            aeKeys('headMoved'),
+            'The workspace HEAD changed after the review; confirm delivering from the current HEAD.'
+          )
         )
-      )
-      return
+        return
+      }
     }
     setSubmitting(true)
     void submitTaskWorkbenchDeliver({
@@ -210,7 +215,8 @@ export function AutoEvolveDeliverEntry({ item }: { item: AutoEvolveItem }): Reac
       deliveryReceipt: {
         taskKey: receipt.taskKey,
         attemptId: receipt.attemptId,
-        reviewedHead: receipt.reviewedHead
+        reviewedHead: receipt.reviewedHead,
+        ...(headMoved ? { liveHead: liveHeadRaw } : {})
       }
     }).then((result) => {
       if (result.ok) {
@@ -256,6 +262,18 @@ export function AutoEvolveDeliverEntry({ item }: { item: AutoEvolveItem }): Reac
     return branch === '' ? undefined : branch
   }, [allWorktrees, confirmOpen, worktree])
 
+  const headDrift = React.useMemo(() => {
+    const liveHead = (worktree?.head ?? '').trim()
+    const reviewedHead = (delivery?.reviewedHead ?? '').trim()
+    if (liveHead === '' || reviewedHead === '') {
+      return undefined
+    }
+    if (liveHead.toLowerCase() === reviewedHead.toLowerCase()) {
+      return undefined
+    }
+    return { reviewedHead, liveHead }
+  }, [delivery?.reviewedHead, worktree?.head])
+
   const confirm =
     confirmOpen && projection.action.kind !== 'none' && projection.workspaceId !== undefined ? (
       <TaskWorkbenchDeliverConfirm
@@ -263,6 +281,7 @@ export function AutoEvolveDeliverEntry({ item }: { item: AutoEvolveItem }): Reac
         {...(defaultTargetBranch !== undefined ? { defaultTargetBranch } : {})}
         issueNumber={item.issue}
         attention={projection.attention}
+        {...(headDrift !== undefined ? { headDrift } : {})}
         {...(agentField === null ? {} : { agentField })}
         submitting={submitting}
         onModelRetry={retryAgentField}

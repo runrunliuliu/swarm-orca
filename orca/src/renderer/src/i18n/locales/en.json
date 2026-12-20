@@ -17948,7 +17948,10 @@
         "mergePullRequest": "Merge the pull request",
         "closeIssue": "Close issue #{{value0}}",
         "closeIssueUnavailable": "Close the issue",
-        "closeIssueUnavailableHint": "This page names no issue, so delivery will not close one."
+        "closeIssueUnavailableHint": "This page names no issue, so delivery will not close one.",
+        "headDriftTitle": "Workspace HEAD moved after review",
+        "headDriftDetail": "Reviewed {{value0}} → current {{value1}}. The delivery agent will be asked to review and verify the incremental commits before merging.",
+        "headDriftConfirm": "I understand the workspace HEAD changed after review and still want to start delivery from the current HEAD."
       },
       "TaskWorkbenchDelivery": {
         "pullRequestNumber": "PR #{{value0}}",
@@ -18335,7 +18338,7 @@
           "awaitingMerge": "Awaiting merge",
           "viewPr": "PR",
           "headUnknown": "This workspace has no readable HEAD; delivery is refused.",
-          "headMoved": "The workspace HEAD changed after the review; send it back for review before delivering.",
+          "headMoved": "The workspace HEAD changed after the review; confirm delivering from the current HEAD.",
           "acceptedPending": "Accepted · awaiting delivery"
         },
         "live": {

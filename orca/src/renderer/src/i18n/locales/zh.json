@@ -17536,7 +17536,10 @@
         "mergePullRequest": "合并 PR",
         "closeIssue": "关闭 issue #{{value0}}",
         "closeIssueUnavailable": "关闭 issue",
-        "closeIssueUnavailableHint": "此页面没有 issue 编号，因此交付不会关闭 issue。"
+        "closeIssueUnavailableHint": "此页面没有 issue 编号，因此交付不会关闭 issue。",
+        "headDriftTitle": "审查后工作区 HEAD 已变更",
+        "headDriftDetail": "已审查 {{value0}} → 当前 {{value1}}。交付智能体将在合并前对增量变更补充审查与验证。",
+        "headDriftConfirm": "已知工作区 HEAD 在审查后发生变化，仍按当前 HEAD 启动交付。"
       },
       "TaskWorkbenchDelivery": {
         "pullRequestNumber": "PR #{{value0}}",
@@ -17916,7 +17919,7 @@
           "awaitingMerge": "待合入",
           "viewPr": "PR",
           "headUnknown": "该工作区没有可读的 HEAD，已拒绝交付。",
-          "headMoved": "工作区 HEAD 在审查后发生了变化，请先退回重新审查再交付。",
+          "headMoved": "工作区 HEAD 在审查后发生了变化，请确认按当前 HEAD 交付。",
           "acceptedPending": "已接受 · 待交付"
         },
         "live": {
