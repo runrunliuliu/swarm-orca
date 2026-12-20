@@ -167,6 +167,65 @@ describe('launchMentoredPairAfterCreate', () => {
     expect(workerPrompt).toContain('term_mentor')
   })
 
+  it('splits and delivers prompts when the Worker tab/group lands mid-wait', async () => {
+    // The tab and its group are only stamped into the store while the Worker
+    // terminal is still being awaited; the pre-await snapshot must not be used.
+    store.tabsByWorktree = {}
+    store.unifiedTabsByWorktree = {}
+    store.activeGroupIdByWorktree = {}
+    let polls = 0
+    mockCallRuntimeRpc.mockImplementation((_target: unknown, method: string) => {
+      if (method === 'terminal.list') {
+        polls += 1
+        if (polls === 1) {
+          store.tabsByWorktree = {
+            [WORKTREE_ID]: [{ id: 'worker-tab', launchAgent: 'pi' }]
+          }
+          store.unifiedTabsByWorktree = {
+            [WORKTREE_ID]: [{ id: 'worker-tab', groupId: 'group-1' }]
+          }
+          store.activeGroupIdByWorktree = { [WORKTREE_ID]: 'group-1' }
+          return Promise.resolve({ terminals: [] })
+        }
+        return Promise.resolve({
+          terminals: [
+            terminal({
+              handle: 'term_worker',
+              ptyId: 'pty_worker',
+              tabId: 'worker-tab',
+              agentIdentity: 'pi'
+            }),
+            terminal({
+              handle: 'term_mentor',
+              ptyId: 'pty_mentor',
+              tabId: 'mentor-tab',
+              agentIdentity: 'claude'
+            })
+          ]
+        })
+      }
+      if (method === 'orchestration.runCreate') {
+        return Promise.resolve({ run: { id: 'run_1' } })
+      }
+      return Promise.reject(new Error(`unexpected rpc ${method}`))
+    })
+
+    await launchMentoredPairAfterCreate({
+      request: requestWithMentored(),
+      worktreeId: WORKTREE_ID,
+      primaryTabId: null,
+      backendSpawned: false
+    })
+
+    expect(store.createEmptySplitGroup).toHaveBeenCalledWith(WORKTREE_ID, 'group-1', 'right')
+    expect(mockLaunchAgentInNewTab).toHaveBeenCalledWith(
+      expect.objectContaining({ groupId: 'group-2' })
+    )
+    expect(mockDeliverSubmittedLaunchPromptWhenReady).toHaveBeenCalledWith(
+      expect.objectContaining({ tabId: 'worker-tab', ptyId: 'pty_worker', agent: 'pi' })
+    )
+  })
+
   it('keeps both panes in the same group for the tabs layout', async () => {
     const request = requestWithMentored()
     request.mentoredLaunch = { mentorAgent: 'claude', layout: 'tabs' }

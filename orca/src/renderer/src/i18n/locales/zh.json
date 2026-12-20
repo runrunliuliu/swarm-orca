@@ -14121,6 +14121,23 @@
             "cloneFromUrl": "从 URL 克隆",
             "cloneFromUrlHelp": "将此存储库克隆到 {{host}} 上。",
             "saveLocation": "设置位置"
+          },
+          "launch": {
+            "mode": {
+              "mentored": "导师结对",
+              "mentoredUnwired": "此界面尚未接入导师结对启动。"
+            },
+            "mentored": {
+              "mentor": "导师",
+              "mentorEmpty": "选择导师",
+              "layout": "布局",
+              "layoutSplit": "左右分屏",
+              "layoutTabs": "两个标签页",
+              "summary": "Worker = {{value0}} · Mentor = {{value1}} · 布局 = {{value2}} · 任务来源 = {{value3}}",
+              "noMentor": "未选择",
+              "hint": "创建工作树并绑定一个轻量 Run，然后并排打开两个智能体并向各自发送角色提示词。导师只在检查点审查，不能写代码或交付。",
+              "mentorRequired": "请选择导师智能体以启动导师结对工作区。"
+            }
           }
         }
       },

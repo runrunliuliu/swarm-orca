@@ -157,13 +157,14 @@ export async function launchMentoredPairAfterCreate(args: {
   const target = runtimeTargetForWorktree(state, worktreeId)
   const context = promptContext(request)
 
-  const workerTab = resolveWorkerTab(state, {
+  const workerTabArgs = {
     agent: workerAgent,
     worktreeId,
     primaryTabId: args.primaryTabId,
     startupTerminalTabId: args.startupTerminalTabId,
     backendSpawned: args.backendSpawned
-  })
+  }
+  let workerTab = resolveWorkerTab(state, workerTabArgs)
   const workerTerminal = await waitForTerminal({
     target,
     worktreeId,
@@ -216,20 +217,30 @@ export async function launchMentoredPairAfterCreate(args: {
     promptDelivery: 'submit-after-ready'
   })
 
+  // Why a fresh snapshot: the waits and the Run create above can span seconds,
+  // and the Worker tab/group may only be stamped into the store while they run.
+  // Reading the pre-await snapshot here would drop the split and the Worker
+  // prompt delivery.
+  const freshState = useAppStore.getState()
+  if (!workerTab.tabId) {
+    workerTab = resolveWorkerTab(freshState, workerTabArgs)
+  }
+
   const workerUnifiedTab = workerTab.tabId
-    ? (state.unifiedTabsByWorktree?.[worktreeId] ?? []).find(
+    ? (freshState.unifiedTabsByWorktree?.[worktreeId] ?? []).find(
         (tab) =>
           tab.id === workerTab.tabId ||
           (workerTab.hostTabId !== null && toHostSessionTabId(tab.id) === workerTab.hostTabId)
       )
     : undefined
   const workerUnifiedGroupId =
-    workerUnifiedTab?.groupId ?? state.activeGroupIdByWorktree[worktreeId]
+    workerUnifiedTab?.groupId ?? freshState.activeGroupIdByWorktree[worktreeId]
 
   let mentorGroupId: string | undefined = workerUnifiedGroupId
   if (mentored.layout === 'split' && workerUnifiedGroupId) {
     mentorGroupId =
-      state.createEmptySplitGroup(worktreeId, workerUnifiedGroupId, 'right') ?? workerUnifiedGroupId
+      freshState.createEmptySplitGroup(worktreeId, workerUnifiedGroupId, 'right') ??
+      workerUnifiedGroupId
   }
 
   const mentorLaunch = launchAgentInNewTab({
