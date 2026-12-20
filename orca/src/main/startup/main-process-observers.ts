@@ -199,7 +199,8 @@ export function initializeMainProcessObservers(): void {
             hasAnyData: scan.hasAnyDevinData
           }
         },
-        getCachedDailyAggregates: () => devinUsage.getCachedDailyAggregates()
+        getCachedDailyAggregates: () => devinUsage.getCachedDailyAggregates(),
+        refresh: (force) => devinUsage.refresh(force)
       }),
       getCodebuddyUsageReader: () => ({
         getScanState: () => {
@@ -211,7 +212,8 @@ export function initializeMainProcessObservers(): void {
             hasAnyData: scan.hasAnyCodebuddyData
           }
         },
-        getCachedDailyAggregates: () => codebuddyUsage.getCachedDailyAggregates()
+        getCachedDailyAggregates: () => codebuddyUsage.getCachedDailyAggregates(),
+        refresh: (force) => codebuddyUsage.refresh(force)
       }),
       // AE-02/AE-15 (issue #324): independent default evidence (re-read per
       // call) for every agent with a launch spec — agents without unique
