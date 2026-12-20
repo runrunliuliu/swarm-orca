@@ -3,6 +3,7 @@ import { rankCandidates } from '../../shared/agent-quota-ranker'
 import type {
   AgentCandidateConfig,
   AgentQuotaRoutingConfig,
+  PoolRuntimeSnapshot,
   QuotaRoutingCandidatesResult,
   QuotaRoutingRecommendOptions,
   QuotaRoutingStatus,
@@ -48,10 +49,10 @@ export type AgentQuotaRoutingServiceDeps = Omit<PoolStateAggregatorDeps, 'agentM
   /** Minimum spacing between probe runs; also the staleness horizon that lets
    *  a routing read kick an on-demand probe. */
   devinQuotaProbeIntervalMs?: number
-  /** Auto-admission live-quota refresh (issue #376): the host's bounded
-   *  provider rate-limit fetch, resolving false when no cycle ran. Absent
-   *  means provider samples cannot be refreshed (e.g. orcad). */
-  refreshRateLimits?: () => Promise<boolean>
+  /** Auto-admission live-quota refresh (issue #376): the host's bounded,
+   *  non-forced provider rate-limit fetch. Absent means provider samples
+   *  cannot be refreshed (e.g. orcad). */
+  refreshRateLimits?: () => Promise<void>
   /** Bounded `agy models` catalog cache (issue #324): warmed only while
    *  enabled antigravity candidates exist; absent leaves every antigravity
    *  launch identity fail-closed. */
@@ -77,6 +78,10 @@ const AUTO_LIVE_QUOTA_REFRESH_TIMEOUT_MS = 30_000
 const AUTO_LIVE_QUOTA_REFRESH_MIN_INTERVAL_MS = 60_000
 const AUTO_LIVE_QUOTA_REFRESH_FAILURE_BACKOFF_MS = 5 * 60_000
 
+function isAutoFreshSnapshot(snapshot: PoolRuntimeSnapshot | undefined): boolean {
+  return snapshot?.source === 'live_quota' && !snapshot.isStale
+}
+
 export class AgentQuotaRoutingService {
   private readonly aggregator: PoolStateAggregator
   private readonly windowCache: ObservedWindowCache
@@ -89,9 +94,11 @@ export class AgentQuotaRoutingService {
     | ((signal: AbortSignal) => Promise<DevinObservedWindows | null>)
     | undefined
   private readonly refreshRateLimits: AgentQuotaRoutingServiceDeps['refreshRateLimits']
-  private liveQuotaRefreshInFlight: Promise<boolean> | null = null
-  private lastLiveQuotaRefreshAt = 0
-  private lastLiveQuotaRefreshFailedAt = 0
+  private liveQuotaRefreshInFlight: Promise<void> | null = null
+  private lastProviderRefreshAt = 0
+  private lastProviderRefreshFailedAt = 0
+  private lastDevinAutoRefreshAt = 0
+  private lastDevinAutoRefreshFailedAt = 0
   private readonly userDataDir: string
   private readonly getActiveAgentTerminals: PoolStateAggregatorDeps['getActiveAgentTerminals']
   private readonly getModelResolverTerminals:
@@ -578,9 +585,13 @@ export class AgentQuotaRoutingService {
     const enabledPoolIds = new Set(
       config.candidates.filter((candidate) => candidate.enabled).map((c) => c.poolId)
     )
-    const snapshots = this.aggregator.collectSnapshots(config.pools, config.candidates, now)
-    let providerRefreshNeeded = false
-    let devinProbeNeeded = false
+    const collectAutoSnapshots = () =>
+      this.aggregator.collectSnapshots(config.pools, config.candidates, now, {
+        liveQuotaMaxAgeMs: AUTO_LIVE_QUOTA_MAX_SNAPSHOT_AGE_MS
+      })
+    const snapshots = collectAutoSnapshots()
+    const staleProviderPoolIds: string[] = []
+    const staleDevinPoolIds: string[] = []
     for (const pool of config.pools) {
       if (!enabledPoolIds.has(pool.poolId)) {
         continue
@@ -589,38 +600,45 @@ export class AgentQuotaRoutingService {
       if (pool.rateLimitSource === undefined && !devinBacked) {
         continue
       }
-      const snapshot = snapshots[pool.poolId]
-      const stale =
-        snapshot?.source === 'live_quota'
-          ? now - snapshot.observedAt > AUTO_LIVE_QUOTA_MAX_SNAPSHOT_AGE_MS
-          : true
-      if (!stale) {
+      if (isAutoFreshSnapshot(snapshots[pool.poolId])) {
         continue
       }
       if (pool.rateLimitSource !== undefined) {
-        providerRefreshNeeded = true
+        staleProviderPoolIds.push(pool.poolId)
       }
       if (devinBacked) {
-        devinProbeNeeded = true
+        staleDevinPoolIds.push(pool.poolId)
       }
     }
-    const refreshProviders = providerRefreshNeeded && this.refreshRateLimits !== undefined
-    const probeDevin = devinProbeNeeded && this.probeDevinQuotaWindows !== undefined
-    if (!refreshProviders && !probeDevin) {
+    const needsProvider =
+      staleProviderPoolIds.length > 0 && this.refreshRateLimits !== undefined
+    const needsDevin =
+      staleDevinPoolIds.length > 0 && this.probeDevinQuotaWindows !== undefined
+    if (!needsProvider && !needsDevin) {
       return
     }
     if (this.liveQuotaRefreshInFlight !== null) {
       await this.awaitLiveQuotaRefresh(this.liveQuotaRefreshInFlight)
       return
     }
-    if (now - this.lastLiveQuotaRefreshAt < AUTO_LIVE_QUOTA_REFRESH_MIN_INTERVAL_MS) {
+    const runProvider =
+      needsProvider &&
+      now - this.lastProviderRefreshAt >= AUTO_LIVE_QUOTA_REFRESH_MIN_INTERVAL_MS &&
+      now - this.lastProviderRefreshFailedAt >= AUTO_LIVE_QUOTA_REFRESH_FAILURE_BACKOFF_MS
+    const runDevin =
+      needsDevin &&
+      now - this.lastDevinAutoRefreshAt >= AUTO_LIVE_QUOTA_REFRESH_MIN_INTERVAL_MS &&
+      now - this.lastDevinAutoRefreshFailedAt >= AUTO_LIVE_QUOTA_REFRESH_FAILURE_BACKOFF_MS
+    if (!runProvider && !runDevin) {
       return
     }
-    if (now - this.lastLiveQuotaRefreshFailedAt < AUTO_LIVE_QUOTA_REFRESH_FAILURE_BACKOFF_MS) {
-      return
+    if (runProvider) {
+      this.lastProviderRefreshAt = now
     }
-    this.lastLiveQuotaRefreshAt = now
-    const run = this.runLiveQuotaRefresh(refreshProviders, probeDevin, now)
+    if (runDevin) {
+      this.lastDevinAutoRefreshAt = now
+    }
+    const run = this.runLiveQuotaRefresh(runProvider, runDevin, now)
     this.liveQuotaRefreshInFlight = run
     void run.then(
       () => {
@@ -634,9 +652,26 @@ export class AgentQuotaRoutingService {
         }
       }
     )
-    const ok = await this.awaitLiveQuotaRefresh(run)
-    if (!ok) {
-      this.lastLiveQuotaRefreshFailedAt = now
+    const completed = await this.awaitLiveQuotaRefresh(run)
+    if (!completed) {
+      // A timed-out or errored task counts as a failed refresh for its source.
+      if (runProvider) {
+        this.lastProviderRefreshFailedAt = now
+      }
+      if (runDevin) {
+        this.lastDevinAutoRefreshFailedAt = now
+      }
+      return
+    }
+    // Judge success from the observations themselves, not the task's return:
+    // a provider cycle can resolve after recording an error, and a probe can
+    // return windows the cache refuses to rank above the stale record.
+    const after = collectAutoSnapshots()
+    if (runProvider && !staleProviderPoolIds.every((id) => isAutoFreshSnapshot(after[id]))) {
+      this.lastProviderRefreshFailedAt = now
+    }
+    if (runDevin && !staleDevinPoolIds.every((id) => isAutoFreshSnapshot(after[id]))) {
+      this.lastDevinAutoRefreshFailedAt = now
     }
   }
 
@@ -644,44 +679,30 @@ export class AgentQuotaRoutingService {
     refreshProviders: boolean,
     probeDevin: boolean,
     now: number
-  ): Promise<boolean> {
-    const tasks: Promise<boolean>[] = []
+  ): Promise<void> {
+    const tasks: Promise<unknown>[] = []
     const rateLimitRefresh = this.refreshRateLimits
     if (refreshProviders && rateLimitRefresh) {
-      tasks.push(
-        Promise.resolve()
-          .then(() => rateLimitRefresh())
-          .then(
-            (ok) => ok,
-            () => false
-          )
-      )
+      tasks.push(Promise.resolve().then(() => rateLimitRefresh()).catch(() => undefined))
     }
     if (probeDevin) {
-      tasks.push(
-        this.refreshDevinQuotaWindows(now).then(
-          (ok) => ok,
-          () => false
-        )
-      )
+      tasks.push(this.refreshDevinQuotaWindows(now).catch(() => undefined))
     }
-    if (tasks.length === 0) {
-      return false
+    if (tasks.length > 0) {
+      await Promise.all(tasks)
     }
-    const results = await Promise.all(tasks)
-    return results.some((ok) => ok)
   }
 
-  /** Bounds a merged refresh wait; a timeout counts as failure so the caller
-   *  backs off while the underlying fetch is left to settle on its own. */
-  private async awaitLiveQuotaRefresh(refresh: Promise<boolean>): Promise<boolean> {
+  /** Bounds a merged refresh wait; returns false on timeout or error so the
+   *  caller can back off while the underlying fetch settles on its own. */
+  private async awaitLiveQuotaRefresh(refresh: Promise<void>): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | null = null
     const bounded = new Promise<boolean>((resolve) => {
       timer = setTimeout(() => resolve(false), AUTO_LIVE_QUOTA_REFRESH_TIMEOUT_MS)
       timer.unref()
     })
     try {
-      return await Promise.race([refresh.then((ok) => ok, () => false), bounded])
+      return await Promise.race([refresh.then(() => true, () => false), bounded])
     } finally {
       if (timer !== null) {
         clearTimeout(timer)

@@ -1741,7 +1741,7 @@ describe('AgentQuotaRoutingService auto live-quota freshness refresh (issue #376
   function makeService(options: {
     config?: unknown
     rateLimits?: () => ReturnType<typeof autoLimits>
-    refreshRateLimits?: () => Promise<boolean>
+    refreshRateLimits?: () => Promise<void>
     probeDevinQuotaWindows?: (signal: AbortSignal) => Promise<typeof PROBE_WINDOWS | null>
   }) {
     userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
@@ -1766,7 +1766,6 @@ describe('AgentQuotaRoutingService auto live-quota freshness refresh (issue #376
     let sampleAt = STALE_OBSERVED_AT
     const refreshRateLimits = vi.fn(async () => {
       sampleAt = NOW
-      return true
     })
     const service = makeService({
       rateLimits: () => autoLimits(sampleAt),
@@ -1785,7 +1784,7 @@ describe('AgentQuotaRoutingService auto live-quota freshness refresh (issue #376
   })
 
   it('does not refresh for advisory reads and keeps the loose staleness bound', async () => {
-    const refreshRateLimits = vi.fn(async () => true)
+    const refreshRateLimits = vi.fn(async () => {})
     const service = makeService({ refreshRateLimits })
 
     const decision = await service.recommend({}, NOW)
@@ -1798,10 +1797,10 @@ describe('AgentQuotaRoutingService auto live-quota freshness refresh (issue #376
 
   it('merges concurrent auto reads into a single refresh', async () => {
     let sampleAt = STALE_OBSERVED_AT
-    const resolvers: ((ok: boolean) => void)[] = []
+    const resolvers: (() => void)[] = []
     const refreshRateLimits = vi.fn(
       () =>
-        new Promise<boolean>((resolve) => {
+        new Promise<void>((resolve) => {
           resolvers.push(resolve)
         })
     )
@@ -1814,7 +1813,7 @@ describe('AgentQuotaRoutingService auto live-quota freshness refresh (issue #376
     const second = service.recommend({ mode: 'auto' }, NOW)
     await vi.waitFor(() => expect(refreshRateLimits).toHaveBeenCalledTimes(1))
     sampleAt = NOW
-    resolvers[0]?.(true)
+    resolvers[0]?.()
     const [firstDecision, secondDecision] = await Promise.all([first, second])
 
     expect(refreshRateLimits).toHaveBeenCalledTimes(1)
@@ -1825,7 +1824,8 @@ describe('AgentQuotaRoutingService auto live-quota freshness refresh (issue #376
   })
 
   it('keeps the stale observation and backs off after a failed refresh', async () => {
-    const refreshRateLimits = vi.fn(async () => false)
+    // A resolved cycle that recorded a provider error leaves updatedAt stale.
+    const refreshRateLimits = vi.fn(async () => {})
     const service = makeService({ refreshRateLimits })
 
     const first = await service.recommend({ mode: 'auto' }, NOW)
@@ -1882,5 +1882,48 @@ describe('AgentQuotaRoutingService auto live-quota freshness refresh (issue #376
     expect(snapshot?.source).toBe('live_quota')
     expect(snapshot?.observedAt).toBe(NOW)
     expect(snapshot?.isStale).toBe(false)
+  })
+
+  it('backs off a failed Devin probe even when the provider refresh succeeds', async () => {
+    let sampleAt = STALE_OBSERVED_AT
+    const refreshRateLimits = vi.fn(async () => {
+      sampleAt = NOW
+    })
+    const probe = vi.fn(async () => null)
+    const service = makeService({
+      config: {
+        schemaVersion: 1,
+        pools: [
+          ...AUTO_CONFIG.pools,
+          ...DEVIN_WINDOW_CONFIG.pools
+        ],
+        candidates: [
+          ...AUTO_CONFIG.candidates,
+          ...DEVIN_WINDOW_CONFIG.candidates
+        ]
+      },
+      rateLimits: () => autoLimits(sampleAt),
+      refreshRateLimits,
+      probeDevinQuotaWindows: probe
+    })
+    service.recordObservedWindow(
+      'devin_plan',
+      {
+        primaryWindow: {
+          usedPercent: 35,
+          windowMinutes: 1_440,
+          resetsAt: NOW + 3_600_000,
+          provenance: 'explicit'
+        }
+      },
+      STALE_OBSERVED_AT
+    )
+
+    const first = await service.recommend({ mode: 'auto' }, NOW)
+    expect(first.poolSnapshots.codex_pool?.isStale).toBe(false)
+    expect(first.poolSnapshots.devin_plan?.isStale).toBe(true)
+
+    await service.recommend({ mode: 'auto' }, NOW + 61_000)
+    expect(probe).toHaveBeenCalledTimes(1)
   })
 })
