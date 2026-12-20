@@ -20,7 +20,7 @@ import type { SshConnectionStatus } from '../../../../shared/ssh-types'
 import type { TaskSourceContext } from '../../../../shared/task-source-context'
 import type { TuiAgent } from '../../../../shared/tui-agent'
 import type { ExecutionHostId } from '../../../../shared/execution-host'
-import type { NewWorkspaceLaunchMode } from '@/lib/swarm-launch-prompt'
+import type { MentoredLaunchLayout, NewWorkspaceLaunchMode } from '@/lib/swarm-launch-prompt'
 
 export type RepoOption = React.ComponentProps<typeof RepoCombobox>['repos'][number]
 export type EphemeralVmRecipeOption = NonNullable<OrcaHooks['environmentRecipes']>[number]
@@ -112,6 +112,14 @@ export type NewWorkspaceComposerCardProps = {
   launchTermsSummary?: string | null
   /** Peer mode state/handlers; absent on surfaces that do not wire Peer launches. */
   peerLaunch?: PeerComposeHook
+  /** Mentored mode: the Mentor agent picker value. */
+  mentorAgent?: TuiAgent | null
+  onMentorAgentChange?: (agent: TuiAgent | null) => void
+  /** Receives the Mentor picker's quota-routing model for this one launch. */
+  onRecommendedMentorAgentSelect?: (agent: TuiAgent, profile: string) => void
+  /** Pane arrangement for the Mentored pair; defaults to the side-by-side split. */
+  mentorLayout?: MentoredLaunchLayout
+  onMentorLayoutChange?: (layout: MentoredLaunchLayout) => void
   projectError: string | null
   creating: boolean
   onCreate: () => void
