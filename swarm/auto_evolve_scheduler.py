@@ -76,6 +76,16 @@ POOL_STOP_CODES = frozenset({
     'pool_cooldown',
 })
 
+# Stops whose condition is re-derived from the latest quota snapshot every
+# round are transient: a fresh snapshot that passes the same admission and
+# window checks is the recovery evidence, so tick clears them itself instead
+# of pinning the pool until ops.resume. Hard stops (identity/config mismatch,
+# takeover, human pause, breakers) are not in these sets and stay fail-closed.
+TRANSIENT_POOL_STOP_CODES = POOL_STOP_CODES | frozenset({
+    'in_flight_unattributed', 'window_missing', 'window_unknown',
+    'window_below_reserve'})
+TRANSIENT_GLOBAL_STOP_CODES = frozenset({'snapshot_expired', 'snapshot_from_future'})
+
 # development-plan.md §3.1: every necessary window must satisfy
 # `remaining >= user reserve + this launch's buffer`. The pilot's example uses
 # 30% reserve and 15/5 point buffers for the 5h/7d windows. A smaller
@@ -1349,6 +1359,59 @@ class SchedulerStore:
                             reason=code, evidence=reason, at=at)
                         break
 
+    def _recover_transient_stops(self, fresh, auth, *, at, max_age):
+        """Clear snapshot-derived stops the fresh snapshot now disproves.
+
+        Pool stops written from plan/window admission reasons and the global
+        snapshot-freshness stops record one observation, not a verified fault.
+        A pool stop clears only when its own snapshot passes the same
+        ``_window_reasons`` check the launch path applies; a global freshness
+        stop clears only when ``quotaDecision.decidedAt`` is fresh again. The
+        clearing row keeps ``cleared_by='auto_recovery'`` and the snapshot
+        evidence. Anything that cannot be proven healthy stays active.
+        """
+        pool_codes = sorted(TRANSIENT_POOL_STOP_CODES)
+        global_codes = sorted(TRANSIENT_GLOBAL_STOP_CODES)
+        quota = fresh.get('quotaDecision')
+        decided = quota.get('decidedAt') if isinstance(quota, dict) else None
+        global_healthy = (_number(decided)
+                          and 0 <= at - decided <= max_age)
+        cleared = []
+        with self._transaction(write=True) as connection:
+            rows = connection.execute(
+                'SELECT * FROM stops WHERE active = 1 AND ('
+                "(scope = 'pool' AND code IN (%s)) OR "
+                "(scope = 'global' AND code IN (%s)))" % (
+                    ','.join('?' for _ in pool_codes),
+                    ','.join('?' for _ in global_codes)),
+                (*pool_codes, *global_codes)).fetchall()
+            for row in rows:
+                if row['scope'] == 'global':
+                    if not global_healthy:
+                        continue
+                    evidence = {'decidedAt': decided}
+                else:
+                    pool_snapshot = _pool_snapshot(fresh, row['target'])
+                    if pool_snapshot is None:
+                        continue
+                    if _window_reasons(pool_snapshot, auth.get('scope'), at, max_age):
+                        continue
+                    evidence = {'poolId': row['target'],
+                                'observedAt': pool_snapshot.get('observedAt'),
+                                'admission': pool_snapshot.get('admission')}
+                connection.execute(
+                    '''UPDATE stops SET active = 0, cleared_at = ?,
+                           cleared_by = 'auto_recovery',
+                           clear_reason = 'fresh snapshot no longer reports the condition',
+                           clear_evidence = ? WHERE stop_id = ?''',
+                    (at, _json(evidence), row['stop_id']))
+                self._event(connection, 'stop-auto-recovered', at=at,
+                            scope=row['scope'], target=row['target'], code=row['code'],
+                            evidence=evidence)
+                cleared.append({'scope': row['scope'], 'target': row['target'],
+                                'code': row['code']})
+        return cleared
+
     def _settle_phase(self, facts, *, at):
         settled = []
         attempt_facts = facts.get('attempts') or {}
@@ -1544,6 +1607,7 @@ class SchedulerStore:
                               reason='night authorization expired', at=at)
             return {'action': 'paused', 'reason': 'authorization_expired',
                     'stop': stop, 'settled': settled, 'at': at}
+        self._recover_transient_stops(fresh, auth, at=at, max_age=max_age)
         if auth['startsUsed'] >= auth['maxStarts']:
             return {'action': 'no_launch', 'reason': 'start_limit_reached',
                     'settled': settled, 'at': at}

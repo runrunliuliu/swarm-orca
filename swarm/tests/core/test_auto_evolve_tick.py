@@ -415,6 +415,21 @@ class TickTests(LifecycleCase):
         self.check_state('Running')
         self.assertEqual(len(self.creates), 1)
 
+    def test_transient_pool_hold_recovers_without_manual_resume(self):
+        self.authorize()
+        pool = self.fake.quota['poolSnapshots']['pool']
+        pool['admission'] = {'status': 'held', 'reason': 'manual_activity'}
+        held = self.run_tick('--execute')
+        self.assertEqual(held['result']['action'], 'no_launch')
+        self.assertFalse(self.creates)
+        self.assertIn('pool_held', [s['code'] for s in self.store.active_stops()])
+        pool['admission'] = {'status': 'admitted'}
+        recovered = self.run_tick('--execute')
+        self.assertEqual(recovered['result']['action'], 'launched')
+        self.assertEqual(len(self.creates), 1)
+        self.assertEqual(self.store.active_stops(), [])
+        self.check_state('Running')
+
     # ------------------------------------------------------ completion settle
 
     def git(self, cwd, *args):
