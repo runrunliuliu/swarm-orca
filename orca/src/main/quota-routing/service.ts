@@ -301,18 +301,21 @@ export class AgentQuotaRoutingService {
 
   async recommend(
     options: QuotaRoutingRecommendOptions = {},
-    now = Date.now()
+    now?: number
   ): Promise<RoutingDecisionSnapshot> {
-    this.kickDevinQuotaProbe(now)
+    const startNow = now ?? Date.now()
+    this.kickDevinQuotaProbe(startNow)
     await this.prepareActiveTerminals()
     await this.prepareAntigravityCatalog()
     if ((options.mode ?? 'advisory') === 'auto') {
       await Promise.all([
-        this.refreshStaleLiveQuotaPools(now),
-        this.refreshStaleSoftBudgetPools(now)
+        this.refreshStaleLiveQuotaPools(startNow),
+        this.refreshStaleSoftBudgetPools(startNow)
       ])
     }
-    return this.rankPrepared(options, now)
+    // An implicit clock must not rank against the pre-refresh instant: the
+    // awaited refreshes can land observations newer than startNow (#406).
+    return this.rankPrepared(options, now ?? Date.now())
   }
 
   private rankPrepared(
@@ -362,8 +365,8 @@ export class AgentQuotaRoutingService {
     return decision
   }
 
-  async takeAutoEvolveRecommendation(clientMutationId: string | undefined, now = Date.now()) {
-    const entry = this.autoEvolve.take(clientMutationId, now)
+  async takeAutoEvolveRecommendation(clientMutationId: string | undefined, now?: number) {
+    const entry = this.autoEvolve.take(clientMutationId, now ?? Date.now())
     if (!entry) {
       return null
     }
@@ -371,7 +374,11 @@ export class AgentQuotaRoutingService {
     await this.prepareAntigravityCatalog()
     // No await between the final quota check and reservation: concurrent creates share headroom.
     this.reloadConfig()
-    const decision = this.rankPrepared({ mode: 'auto', autoEvolveCandidate: entry.explicit }, now)
+    const decisionNow = now ?? Date.now()
+    const decision = this.rankPrepared(
+      { mode: 'auto', autoEvolveCandidate: entry.explicit },
+      decisionNow
+    )
     const current = decision.rankedCandidates.find((row) => row.candidateId === entry.candidateId)
     if (
       !current?.eligible ||
@@ -382,7 +389,7 @@ export class AgentQuotaRoutingService {
     ) {
       return null
     }
-    this.reserveLaunch(entry.poolId, now)
+    this.reserveLaunch(entry.poolId, decisionNow)
     return entry
   }
 

@@ -1926,6 +1926,41 @@ describe('AgentQuotaRoutingService auto live-quota freshness refresh (issue #376
     await service.recommend({ mode: 'auto' }, NOW + 61_000)
     expect(probe).toHaveBeenCalledTimes(1)
   })
+
+  it('ranks against post-refresh time when now is not pinned (issue #406)', async () => {
+    const refreshedAt = NOW + 5_000
+    let sampleAt = STALE_OBSERVED_AT
+    let nowMs = NOW
+    const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
+    const refreshRateLimits = vi.fn(async () => {
+      // The provider refresh takes seconds: the wall clock and the new
+      // observation both land after the read's entry instant.
+      nowMs = refreshedAt
+      sampleAt = refreshedAt
+    })
+    const service = makeService({
+      rateLimits: () => autoLimits(sampleAt),
+      refreshRateLimits
+    })
+
+    try {
+      const first = await service.recommend({ mode: 'auto' })
+      const snapshot = first.poolSnapshots.codex_pool
+      expect(refreshRateLimits).toHaveBeenCalledTimes(1)
+      expect(snapshot?.observedAt).toBe(refreshedAt)
+      expect(snapshot?.admission).toMatchObject({ status: 'admitted' })
+      expect(first.selectedCandidateId).toBe('codex:default')
+      expect(first.decidedAt).toBe(refreshedAt)
+
+      const second = await service.recommend({ mode: 'auto' })
+      expect(second.selectedCandidateId).toBe(first.selectedCandidateId)
+      expect(second.rankedCandidates.map((row) => row.candidateId)).toEqual(
+        first.rankedCandidates.map((row) => row.candidateId)
+      )
+    } finally {
+      dateNow.mockRestore()
+    }
+  })
 })
 
 describe('AgentQuotaRoutingService auto soft-budget midnight refresh (issue #377)', () => {
