@@ -183,6 +183,106 @@ class SchedulerTests(LifecycleCase):
                 self.assertEqual(calls, [])
                 self.assertIn(('pool', 'pool', code), self._active_stop_keys(store))
 
+    def test_transient_pool_stop_auto_recovers_on_readmitted_snapshot(self):
+        cases = (
+            ('held', lambda pool: pool.update(
+                admission={'status': 'held', 'reason': 'manual_activity'}), 'pool_held'),
+            ('expired', lambda pool: pool.update(observedAt=NOW - 400_000),
+             'pool_snapshot_expired'),
+        )
+        for name, mutate, code in cases:
+            with self.subTest(case=name):
+                root = self.root / ('transient-' + name)
+                data = queue(1, 2)
+                mutate(data['quotaDecision']['poolSnapshots']['pool'])
+                store = scheduler.open_store(root, clock=lambda: self.at)
+                store.authorize(**self.grant)
+                calls = []
+
+                def launch(request):
+                    calls.append(request)
+                    return {'status': 'started',
+                            'identity': {'status': 'verified', 'poolId': 'pool'},
+                            'delivery': {'verdict': 'development_started'}}
+
+                held = store.tick(lambda: data, runtime_id='runtime-test', launch=launch)
+                self.assertEqual(held['action'], 'no_launch')
+                self.assertEqual(calls, [])
+                self.assertIn(('pool', 'pool', code), self._active_stop_keys(store))
+
+                # The transient condition ends: the next snapshot admits the pool
+                # and the same tick launches without ops.resume.
+                self.at += 60_000
+                data = queue(1, 2, at=self.at)
+                recovered = store.tick(lambda: data, runtime_id='runtime-test',
+                                       launch=launch)
+                self.assertEqual(recovered['action'], 'launched')
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(store.active_stops(), [])
+                events = [e for e in store.events()
+                          if e['kind'] == 'stop-auto-recovered']
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0]['detail']['code'], code)
+                self.assertEqual(events[0]['detail']['scope'], 'pool')
+                self.assertEqual(events[0]['detail']['target'], 'pool')
+                connection = sqlite3.connect(str(store.path))
+                try:
+                    row = connection.execute(
+                        'SELECT cleared_by, clear_reason FROM stops').fetchone()
+                finally:
+                    connection.close()
+                self.assertEqual(row, ('auto_recovery',
+                                       'fresh snapshot no longer reports the condition'))
+
+    def test_transient_stop_survives_while_snapshot_still_reports_condition(self):
+        root = self.root / 'transient-held'
+        data = queue(1, 2)
+        data['quotaDecision']['poolSnapshots']['pool']['admission'] = {
+            'status': 'held', 'reason': 'manual_activity'}
+        store = scheduler.open_store(root, clock=lambda: self.at)
+        store.authorize(**self.grant)
+        calls = []
+
+        def launch(request):
+            calls.append(request)
+            return {'status': 'started',
+                    'identity': {'status': 'verified', 'poolId': 'pool'},
+                    'delivery': {'verdict': 'development_started'}}
+
+        store.tick(lambda: data, runtime_id='runtime-test', launch=launch)
+        self.assertIn(('pool', 'pool', 'pool_held'), self._active_stop_keys(store))
+        # Still held on the next round: the stop must not auto-clear.
+        self.at += 60_000
+        data = queue(1, 2, at=self.at)
+        data['quotaDecision']['poolSnapshots']['pool']['admission'] = {
+            'status': 'held', 'reason': 'manual_cooldown'}
+        result = store.tick(lambda: data, runtime_id='runtime-test', launch=launch)
+        self.assertEqual(result['action'], 'no_launch')
+        self.assertEqual(calls, [])
+        self.assertIn(('pool', 'pool', 'pool_held'), self._active_stop_keys(store))
+
+    def test_hard_pool_stop_is_not_auto_recovered(self):
+        self.store().pause(scope='pool', target='pool', code='config_mismatch',
+                           reason='launch identity mismatch')
+        result = self.tick()
+        self.assertEqual((result['action'], result['reason']), ('paused', 'config_mismatch'))
+        self.assertFalse(self.calls)
+        self.assertIn(('pool', 'pool', 'config_mismatch'), self._active_stop_keys(self.store()))
+
+    def test_global_snapshot_freshness_stop_auto_recovers(self):
+        stale = queue(1, 2)
+        stale['at'] = self.at - 400_000
+        paused = self.store().tick(lambda: stale, runtime_id='runtime-test',
+                                   launch=self.launch)
+        self.assertEqual((paused['action'], paused['reason']),
+                         ('paused', 'snapshot_expired'))
+        self.assertIn(('global', '', 'snapshot_expired'), self._active_stop_keys(self.store()))
+        self.data = queue(1, 2, at=self.at)
+        recovered = self.tick()
+        self.assertEqual(recovered['action'], 'launched')
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.store().active_stops(), [])
+
     def test_restart_and_negative_recheck_cannot_clear_pause(self):
         self.store().pause(scope='global', code='user_pause', reason='operator request')
         resume = dict(scope='global', actor='operator', reason='checked',
