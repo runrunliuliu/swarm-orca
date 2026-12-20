@@ -43,6 +43,7 @@ checkout 推导。具体路径属于部署或私有政策，不写进本文件�
 | 原生消息、Task、Dispatch、生命周期 | `orca skills get orchestration` |
 | 受监督 Swarm 准备、Coordinator 循环、恢复与记账 | [swarm-orchestration](skills/swarm-orchestration/SKILL.md) |
 | strict software-development-v1 范围、进度与证据 | [software-development](skills/software-development/SKILL.md) |
+| 单写者执行 + 只读辅导者双角色协议（4 固定检查点、2 轮止损） | [mentor-mode](skills/mentor-mode/SKILL.md)：角色细则见 [mentor](skills/mentor-mode/references/mentor.md) / [worker](skills/mentor-mode/references/worker.md) |
 | 审查、合并、可选部署与 worktree 清理 | [worktree-delivery](skills/worktree-delivery/SKILL.md) |
 | 高信噪比测试设计与评审（负向清单、单层不变量、共享契约测试、Reviewer 删减准则） | [test-discipline](skills/test-discipline/SKILL.md) |
 | 已结束任务的事后 trace 复盘（只读，产出校验过的报告） | [issue-retrospective](skills/issue-retrospective/SKILL.md)：方法见 [method.md](skills/issue-retrospective/method.md)，报告由 `issue_retrospective_report.py` 校验 |
