@@ -305,7 +305,7 @@ Agent、模型与宿主配置唯一反查，并非钩子直接报告。无法唯
 
 批量与建单接入同一契约：`backfill --repo … (--issues 1,2 或 --query … --limit N)
 --verdicts-file verdicts.json [--execute]` 逐条补标并把 `missing_verdict` /
-`classifier_error` 汇总进 `retry`；`after-create --repo … --issue <编号>
+`classifier_error` / `verify_failed` 汇总进 `retry`；`after-create --repo … --issue <编号>
 [--verdict-file …] [--execute]` 是建单后的后置打标钩子，分类不足或分类器故障时
 返回 `ok` + `status` 供记录与重试，绝不阻断建单。两者都只经 `github.workItem` /
 `github.updateIssue` 写 `task-tier:*`，写后读回校验。

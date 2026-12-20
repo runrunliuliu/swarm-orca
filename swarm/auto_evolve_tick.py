@@ -576,12 +576,21 @@ class Round:
             packed['settledError'] = error.code
 
     def collect(self):
-        self.snapshot = plan.collect_snapshot(self.args, self.transport, lambda: self.clock() / 1000)
+        resolver = None
+        if self.store is not None:
+            def resolver(authorization):
+                return scheduler.authorization_policy(
+                    authorization, self.store.attempts(),
+                    repo=authorization.get('repo'), retry_authorized=False)
+        self.snapshot = plan.collect_snapshot(
+            self.args, self.transport, lambda: self.clock() / 1000,
+            policy_resolver=resolver)
         authorization = self.snapshot.get('authorization') or {}
+        policy = resolver(authorization) if resolver is not None else authorization
         goals_doc, goals_error = goals_module.load_for_plan(
             self.root, repo=authorization.get('repo'))
-        preview = plan.planner.build_plan(self.snapshot, goals=goals_doc,
-                                          goals_error=goals_error)
+        preview = plan.planner.build_plan({**self.snapshot, 'authorization': policy},
+                                          goals=goals_doc, goals_error=goals_error)
         path = self.root / ('snapshot-%s.json' % uuid.uuid4().hex)
         rpc.record_exclusive(path, {'snapshot': self.snapshot, 'plan': preview,
                                     'reconciliation': self.report['reconciliation']})

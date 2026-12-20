@@ -122,7 +122,7 @@ def _merge_pull_request(index, pr):
                                       | set(pr.get('linkedIssues') or []))
 
 
-def collect_snapshot(args, transport=call, clock=time.time):
+def collect_snapshot(args, transport=call, clock=time.time, policy_resolver=None):
     """Read the authorized issue/PR/worktree/quota facts; never mutate."""
     # Authorization is checked against the real clock before the first RPC.
     # The plan timestamp is taken again after the quota read, because the host's
@@ -148,6 +148,8 @@ def collect_snapshot(args, transport=call, clock=time.time):
             raise RpcError('authorization_expires_at_invalid')
         if checked_at >= expires_at:
             raise RpcError('authorization_expired')
+    plan_authorization = (policy_resolver(authorization)
+                          if policy_resolver is not None else authorization)
 
     status = _read(transport, args, 'status.get', {})
     listing = _read(transport, args, 'github.listWorkItems',
@@ -233,7 +235,8 @@ def collect_snapshot(args, transport=call, clock=time.time):
         'quotaDecision': quota,
         'coverage': coverage,
     }
-    return _with_dispatch_tier(args, transport, clock, snapshot)
+    return _with_dispatch_tier(args, transport, clock, snapshot,
+                               authorization=plan_authorization)
 
 
 def _launch_config(args):
@@ -272,7 +275,7 @@ def _dispatch_target_issue(snapshot, plan):
                  if issue.get('number') == number), None)
 
 
-def _with_dispatch_tier(args, transport, clock, snapshot):
+def _with_dispatch_tier(args, transport, clock, snapshot, authorization=None):
     """Re-rank quota under the dispatch tier of the plan's target issue (#260).
 
     ``prepare`` re-asks ``agent.quota.recommend`` with the resolved
@@ -283,7 +286,8 @@ def _with_dispatch_tier(args, transport, clock, snapshot):
     ``at`` is refreshed after that read so a later ``decidedAt`` cannot look
     like a future snapshot.
     """
-    plan = planner.build_plan(snapshot)
+    plan = planner.build_plan({**snapshot,
+                               'authorization': authorization or snapshot['authorization']})
     target = _dispatch_target_issue(snapshot, plan)
     if target is None:
         return snapshot

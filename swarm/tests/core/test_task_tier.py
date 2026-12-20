@@ -462,6 +462,40 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(result['results'][0]['status'], 'missing_verdict')
         self.assertEqual(result['retry'], [5])
 
+    def test_backfill_rejects_malformed_parsed_verdicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.args(tmp, issues='1,4')
+            Path(args.verdicts_file).write_text(json.dumps({
+                '1': {'status': 'classified'},
+                '4': {'status': 'classified', 'tier': 'extreme'},
+            }))
+            result = task_tier.backfill(args, self.transport)
+        by_issue = {row['issue']: row for row in result['results']}
+        self.assertEqual(by_issue[1]['status'], 'classifier_error')
+        self.assertEqual(by_issue[4]['status'], 'classifier_error')
+        self.assertEqual(result['retry'], [1, 4])
+        self.assertEqual(self.writes, [])
+
+    def test_backfill_readback_mismatch_is_retryable(self):
+        issues = {1: ['bug']}
+
+        def transport(metadata, runtime_id, method, params, timeout):
+            if method == 'github.workItem':
+                return {'ok': True, 'result': {'labels': list(issues[params['number']])}}
+            if method == 'github.updateIssue':
+                return {'ok': True, 'result': {}}
+            raise AssertionError('unexpected %s' % method)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.args(tmp, issues='1', execute=True)
+            Path(args.verdicts_file).write_text(json.dumps(
+                {'1': {'tier': 'heavy', 'reason': 'broad'}}))
+            result = task_tier.backfill(args, transport)
+        row, = result['results']
+        self.assertEqual(row['status'], 'verify_failed')
+        self.assertFalse(row['verified'])
+        self.assertEqual(result['retry'], [1])
+
 
 class AfterCreateTests(unittest.TestCase):
     def setUp(self):
@@ -528,6 +562,32 @@ class AfterCreateTests(unittest.TestCase):
         self.assertEqual(result['status'], 'unchanged')
         self.assertEqual(result['tier'], 'heavy')
         self.assertEqual(self.writes, [])
+
+    def test_malformed_parsed_verdicts_never_block(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for content in ('{"status":"classified"}',
+                            '{"status":"classified","tier":"extreme"}',
+                            '{"status":"insufficient","tier":"light"}'):
+                args = self.args(tmp, verdict_file=self.verdict_file(tmp, content))
+                result = task_tier.after_create(args, self.transport)
+                self.assertEqual((result['ok'], result['status']),
+                                 (True, 'classifier_error'))
+        self.assertEqual(self.writes, [])
+
+    def test_readback_mismatch_reports_verify_failed(self):
+        def transport(metadata, runtime_id, method, params, timeout):
+            if method == 'github.workItem':
+                return {'ok': True, 'result': {'labels': ['bug']}}
+            if method == 'github.updateIssue':
+                return {'ok': True, 'result': {}}
+            raise AssertionError('unexpected %s' % method)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.args(tmp, verdict_file=self.verdict_file(
+                tmp, '{"tier": "light", "reason": "small"}'))
+            result = task_tier.after_create(args, transport)
+        self.assertEqual((result['ok'], result['status'], result['verified']),
+                         (True, 'verify_failed', False))
 
 
 if __name__ == '__main__':

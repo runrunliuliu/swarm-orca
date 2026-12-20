@@ -381,7 +381,16 @@ def _verdict_map(path):
 def _parsed_verdict(entry):
     """Accept raw classifier output or an already-parsed verdict dict."""
     if isinstance(entry, dict) and 'status' in entry:
-        return entry
+        status = entry.get('status')
+        require(status in ('classified', 'insufficient'), 'invalid_verdict',
+                'unknown_status')
+        if status == 'insufficient':
+            require(entry.get('tier') is None, 'invalid_verdict',
+                    'insufficient_with_tier')
+            return parse_verdict({'insufficient': True, 'reason': entry.get('reason')})
+        require(entry.get('insufficient') is not True, 'invalid_verdict',
+                'conflicting_verdict')
+        return parse_verdict({'tier': entry.get('tier'), 'reason': entry.get('reason')})
     return parse_verdict(entry)
 
 
@@ -451,14 +460,18 @@ def backfill(args, transport):
         if args.execute:
             outcome = apply_labels(_label_write_args(args, number, tier), transport,
                                    execute=True)
-            results.append({'issue': number, 'status': 'classified', 'tier': tier,
-                            'verified': outcome.get('verified') is True})
+            verified = outcome.get('verified') is True
+            row = {'issue': number, 'status': 'classified' if verified else 'verify_failed',
+                   'tier': tier, 'verified': verified}
+            if not verified:
+                row['labelsAfter'] = outcome.get('labelsAfter')
+            results.append(row)
         else:
             plan = label_plan(labels, tier)
             results.append({'issue': number, 'status': 'planned', 'tier': tier,
                             'plan': plan})
     retry = [row['issue'] for row in results
-             if row['status'] in ('missing_verdict', 'classifier_error')]
+             if row['status'] in ('missing_verdict', 'classifier_error', 'verify_failed')]
     return {'mode': 'applied' if args.execute else 'preview',
             'results': results, 'retry': retry}
 
@@ -507,8 +520,12 @@ def after_create(args, transport):
     if not args.execute:
         return {'ok': True, 'status': 'planned', 'issue': args.issue,
                 'tier': decision['tier'], 'plan': outcome.get('plan')}
-    return {'ok': True, 'status': 'classified', 'issue': args.issue,
-            'tier': decision['tier'], 'verified': outcome.get('verified') is True}
+    verified = outcome.get('verified') is True
+    result = {'ok': True, 'status': 'classified' if verified else 'verify_failed',
+              'issue': args.issue, 'tier': decision['tier'], 'verified': verified}
+    if not verified:
+        result['labelsAfter'] = outcome.get('labelsAfter')
+    return result
 
 
 def main(argv=None):

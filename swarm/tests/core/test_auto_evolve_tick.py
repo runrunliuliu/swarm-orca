@@ -212,6 +212,52 @@ class TickTests(LifecycleCase):
         # Untiered collect read, then tiered collect + tiered prepare reads.
         self.assertEqual(seen, [None, 'heavy', 'heavy'])
 
+    def test_task_tier_policy_exclusion_uses_next_issue_tier(self):
+        # A prior unreleased claim excludes the heavy issue; collection must
+        # rank quota under the next eligible issue's standard tier.
+        self.authorize(starts=1)
+        heavy_issue = dict(issue(1, labels=['agent-ready', 'task-tier:heavy']),
+                           type='issue')
+        standard_issue = dict(issue(2, labels=['agent-ready']), type='issue')
+        self.fake.issues[0] = heavy_issue
+        self.fake.pr_states[1] = heavy_issue
+        self.fake.issues[1] = standard_issue
+        self.fake.pr_states[2] = standard_issue
+        standard = copy.deepcopy(self.fake.quota)
+        standard['taskTier'] = 'standard'
+        heavy = copy.deepcopy(self.fake.quota)
+        heavy['taskTier'] = 'heavy'
+        heavy['rankedCandidates'] = [
+            dict(heavy['rankedCandidates'][0]),
+            {'candidateId': 'b2', 'agent': 'pi', 'profile': 'default',
+             'modelId': 'model-heavy', 'poolId': 'pool', 'eligible': True,
+             'skipReasons': [], 'summary': 'heavy-fit'},
+        ]
+        heavy['selectedCandidateId'] = 'b2'
+        seen = []
+
+        def router(params):
+            seen.append(params.get('taskTier'))
+            return heavy if params.get('taskTier') == 'heavy' else standard
+
+        self.fake.quota_router = router
+        repo = self.auth['repo']
+        identity = self.auth['providerIdentity']
+        task_key = tick.scheduler.task_key_for(repo, identity, 1)
+        request = dict(repo=repo, providerIdentity=identity, runtimeId='rt',
+                       issue=1, poolId='pool', attemptId='attempt-prev')
+        self.store.reserve(attempt_id='attempt-prev', request=request, issue=1,
+                           task_key=task_key, pool_id='pool')
+        self.store.abort_reservation('attempt-prev', reason='never_started',
+                                     proof='launch_not_sent:test')
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.assertEqual(report['plan']['recommended']['issue'], 2)
+        self.assertEqual(report['plan']['recommended']['candidateId'], 'a')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'standard')
+        self.assertEqual(seen, [None, 'standard'])
+
     def brief_path(self):
         (params, _), = self.creates
         return Path(self.config['workDir']) / params['name'] / 'issue-brief.md', params

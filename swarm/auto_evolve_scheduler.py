@@ -1550,12 +1550,9 @@ class SchedulerStore:
 
         # Keep claimed issues in the dependency graph, but never let one
         # permanently hide the next eligible item in the queue.
-        latest = {row['issue']: row for row in self.attempts() if row['repo'] == auth['repo']}
-        excluded = set(snapshot_auth.get('excludeIssues', []))
-        excluded.update(number for number, row in latest.items()
-                        if row['claim'] != 'released' or
-                        not (row['allowAutoRetry'] or retry_authorized))
-        policy = {**snapshot_auth, 'excludeIssues': sorted(excluded)}
+        policy = authorization_policy(
+            snapshot_auth, self.attempts(), repo=auth['repo'],
+            retry_authorized=retry_authorized)
         # AE-14: goals annotate the plan for display and stamp the launch
         # request; they never widen admission or change the recommendation.
         goals_doc, goals_error = goals_module.load_for_plan(self.state_dir,
@@ -1697,6 +1694,17 @@ class SchedulerStore:
                                     for row in attempts),
                 },
             }
+
+
+def authorization_policy(snapshot_auth, attempt_rows, *, repo,
+                        retry_authorized=False):
+    """Combine authorization exclusions with attempt-derived issue exclusions."""
+    latest = {row['issue']: row for row in attempt_rows if row['repo'] == repo}
+    excluded = set(snapshot_auth.get('excludeIssues', []))
+    excluded.update(number for number, row in latest.items()
+                    if row['claim'] != 'released' or
+                    not (row['allowAutoRetry'] or retry_authorized))
+    return {**snapshot_auth, 'excludeIssues': sorted(excluded)}
 
 
 # ---------------------------------------------------------------- row shapes

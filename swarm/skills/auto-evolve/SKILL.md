@@ -295,12 +295,12 @@ model/status 证据未落盘，脚本在独立 `--identity-timeout` 窗口内轮
   `--query`+`--limit` 走 `github.listWorkItems` 枚举，`--verdicts-file` 提供
   `{"<number>": <verdict>}` 分类结果（与 `prompt` 同一契约）。默认 preview 只读；
   `--execute` 逐条走同一 `apply_labels` 写路径并读回。每条结果区分 `unchanged` /
-  `planned`→`classified` / `insufficient` / `missing_verdict` / `classifier_error`，
-  后两者汇总进 `retry` 列表，可幂等重跑。
+  `planned`→`classified` / `insufficient` / `missing_verdict` / `classifier_error` /
+  `verify_failed`，后三者汇总进 `retry` 列表，可幂等重跑。
 - **新建 issue 自动打标**：仓库没有独立的建单 skill，建单方在 `github.createIssue`
   成功后调用 `task_tier.py after-create --repo … --issue <新编号> [--verdict-file …]
   [--execute]`。它永不阻断建单：分类信息不足、verdict 缺失/解析失败都返回 `ok` 与
-  `status`（`insufficient`/`unclassified`/`classifier_error`/`planned`/`classified`），
+  `status`（`insufficient`/`unclassified`/`classifier_error`/`planned`/`classified`/`verify_failed`），
   由调用方记录原因并可用 `backfill` 补标重试；只有传输层失败才抛错。已有唯一有效
   `task-tier:*` 标签时返回 `unchanged`，不覆盖。
 - `rpc.py` 也接受 `--task-tier`/`--task-tier-source`（仅 `worktree.create` 且走准入路径；
