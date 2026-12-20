@@ -92,6 +92,17 @@ function getProviderRateLimits(
   }
 }
 
+function safeGetUsageReader<T>(getter: (() => T | null) | undefined): T | null {
+  if (!getter) {
+    return null
+  }
+  try {
+    return getter() ?? null
+  } catch {
+    return null
+  }
+}
+
 export class PoolStateAggregator {
   private readonly cooldowns = new Map<string, CooldownEntry>()
   private readonly reservations = new Map<string, ReservationEntry[]>()
@@ -200,9 +211,9 @@ export class PoolStateAggregator {
     options?: { liveQuotaMaxAgeMs?: number }
   ): Record<string, PoolRuntimeSnapshot> {
     const rateLimitState = this.deps.getRateLimitState?.() ?? null
-    const piUsageReader = this.deps.getPiUsageReader?.() ?? null
-    const devinUsageReader = this.deps.getDevinUsageReader?.() ?? null
-    const codebuddyUsageReader = this.deps.getCodebuddyUsageReader?.() ?? null
+    const piUsageReader = safeGetUsageReader(this.deps.getPiUsageReader)
+    const devinUsageReader = safeGetUsageReader(this.deps.getDevinUsageReader)
+    const codebuddyUsageReader = safeGetUsageReader(this.deps.getCodebuddyUsageReader)
     const activeTerminals = this.deps.getActiveAgentTerminals?.() ?? []
     const activityEvidence = pools.some((pool) => pool.admission)
       ? this.deps.getPoolActivityEvidence?.()
