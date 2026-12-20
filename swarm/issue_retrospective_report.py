@@ -54,6 +54,7 @@ CATEGORY_BY_DIMENSION = {
 DIMENSIONS = tuple(CATEGORY_BY_DIMENSION)
 CATEGORIES = tuple(category for group in CATEGORY_BY_DIMENSION.values() for category in group)
 SEVERITIES = ("low", "medium", "high", "critical")
+SWM_ACTIONS = ("map_patch", "skill_compile", "knowledge_delta", "guardrail_promote", "code_fix")
 
 # A cost with no seconds: which dimension each kind of untimed waste belongs to. Filing a coverage
 # defect under `authority_provenance` (or the reverse) sends it to the wrong owner, the same reason
@@ -324,7 +325,49 @@ def _check_proposal(finding, where):
     if _non_empty_text(metric) and not re.search(r"\d", metric):
         errors.append(_error("proposal_metric_not_countable",
                              f"{where}: verification_metric needs a number to count"))
+    if "swm_action" in proposal or "compression_check" in proposal:
+        errors += _check_compression(proposal, where)
     return errors
+
+
+def _check_compression(proposal, where):
+    errors = []
+    action = proposal.get("swm_action")
+    if "swm_action" in proposal and action not in SWM_ACTIONS:
+        errors.append(_error("proposal_swm_action", f"{where}: swm_action must be one of {SWM_ACTIONS}"))
+    check = proposal.get("compression_check", {})
+    if not isinstance(check, dict):
+        return errors + [_error("proposal_compression_check", f"{where}: compression_check must be an object")]
+    if check.keys() - {"replaces_paths", "why_not_lower_layer"}:
+        errors.append(_error("proposal_compression_check", f"{where}: unknown compression_check fields"))
+
+    target = proposal.get("target_path")
+    summary = proposal.get("change_summary")
+    # A deletion must be explicit so free-form prose about deleting a paragraph cannot exempt an edit.
+    deletion = (isinstance(summary, str) and summary.startswith("delete:")
+                and _non_empty_text(summary[len("delete:"):]))
+    markdown_edit = isinstance(target, str) and target.strip().lower().endswith(".md") and not deletion
+    if action == "knowledge_delta" or markdown_edit or "why_not_lower_layer" in check:
+        if not _non_empty_text(check.get("why_not_lower_layer")):
+            errors.append(_error("proposal_why_not_lower_layer",
+                                 f"{where}: why_not_lower_layer must be an explanation"))
+
+    paths = check.get("replaces_paths", [])
+    if not isinstance(paths, list) or not all(_valid_replacement(path, len(paths)) for path in paths):
+        errors.append(_error("proposal_replaces_paths", f"{where}: replaces_paths must list repo-relative "
+                             'paths or be ["none:<reason>"]'))
+    elif action in ("skill_compile", "guardrail_promote") and not paths:
+        errors.append(_error("proposal_replaces_paths", f"{where}: {action} requires non-empty replaces_paths"))
+    return errors
+
+
+def _valid_replacement(path, count):
+    if not _non_empty_text(path):
+        return False
+    if path.startswith("none:"):
+        return count == 1 and _non_empty_text(path[len("none:"):])
+    return (path == path.strip() and not path.startswith("/") and "\\" not in path and "\0" not in path
+            and not re.match(r"^[A-Za-z]:", path) and ".." not in path.split("/") and path not in (".", "./"))
 
 
 def _check_pointers(finding, where, sessions, transcript_reader):

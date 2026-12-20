@@ -109,6 +109,13 @@ Suggested rules (advice, not code — state the rule you used and its numbers):
 
 Every cluster must cite the `id`s it used and the distinct entities counted.
 
+For a cluster with enough evidence to suggest a repair, include a repair proposal with
+`not_applied: true` in both formats. Use one `swm_action` from the
+[retrospective SWM rules](../issue-retrospective/SKILL.md#swm-classification-and-compression-check):
+`map_patch`, `skill_compile`, `knowledge_delta`, `guardrail_promote`, or `code_fix`.
+Apply the same `compression_check` to the repair. Record why the change needs to stay in Markdown
+and which old paths the script or guardrail would replace when those rules apply.
+
 ## 5. Propose decisions
 
 Allowed proposals from `untriaged`: `watch`, `duplicate`, `invalid`, `needs_archive`. `confirmed` is
@@ -133,7 +140,8 @@ Use `report-template.md`. Both Markdown and JSON must carry:
 - `exportVersion`, `view`, `since`, `generatedAt`, `inputSha256` (of the captured NDJSON);
 - `completeness` (`complete|partial|unavailable`) and the exact gap list;
 - `rowsUsed` (incident ids, tool-failure keys, pane keys actually read) and `sourceKeys`;
-- `clusters` with the rule, counts, entities and row ids;
+- `clusters` with the rule, counts, entities, row ids and any repair proposal
+  (`target_path`, `change_summary`, `swm_action`, `compression_check`, `not_applied: true`);
 - `proposed` (`{id, to, why}`) and the commands for R1;
 - `unknowns`, `coverage` (local + tool providers + mirror) and per-incident `archive.durable`.
 

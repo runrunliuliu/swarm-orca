@@ -128,7 +128,30 @@ Every finding carries all four, or it is not a finding:
    `0` to stand in for a cost you could not measure.
 4. `proposal`: `{target_path, change_summary, verification_metric}` where `target_path` is
    repo-relative and `verification_metric` contains a number to count ("bare `sync` calls in worker
-   sessions: 0", "search calls before first edit: <= 3").
+   sessions: 0", "search calls before first edit: <= 3"). Include `swm_action` and
+   `compression_check` in each proposal in both report formats.
+
+### SWM classification and compression check
+
+Choose one `swm_action` for the proposed change:
+
+| Action | Proposed change |
+| --- | --- |
+| `map_patch` | Update a map or index that guides readers to the source of truth. |
+| `skill_compile` | Move a deterministic skill step into a script. |
+| `knowledge_delta` | Add, revise, or remove a knowledge entry. |
+| `guardrail_promote` | Turn a written rule into an enforced check. |
+| `code_fix` | Repair ordinary code behavior. |
+
+Write `compression_check.why_not_lower_layer` for every `knowledge_delta` and every Markdown
+target that will remain after the change. Explain why a map, script, or enforced check cannot
+carry the change. For a whole-file deletion, start `change_summary` with `delete:` followed by
+the deletion rationale. A `knowledge_delta` still requires the explanation when it deletes a file.
+
+For `skill_compile` and `guardrail_promote`, list the old documentation paths to trim in the same
+change in `compression_check.replaces_paths`. Use repo-relative paths, or a single
+`["none:<reason>"]` entry when there is nothing to trim. Omit either member of `compression_check`
+when it does not apply, and use `{}` when neither applies.
 
 Root cause first, symptom second. If two findings share one cause, keep the cause and mention the
 symptoms in its `change_summary`.
@@ -148,7 +171,9 @@ python3 <swarm>/issue_retrospective_report.py \
 # exit 0 = valid, 1 = problems printed one per line, 2 = usage/read error
 ```
 
-The JSON has a fixed shape. Every key below is required; omitting one is an error, not a default:
+Use this JSON shape for new reports. The v1 validator also accepts historical proposals that omit
+both SWM fields. When either field is supplied, the validator checks its form and enforces the
+applicable compression rules.
 
 ```json
 {
@@ -172,8 +197,13 @@ The JSON has a fixed shape. Every key below is required; omitting one is an erro
          "line_start": 1, "line_end": 2, "prefix_sha256": "<sha256 over the first line_end lines>"}
       ],
       "measured_waste": {"turns": 1, "wall_seconds": 30},
-      "proposal": {"target_path": "swarm/AGENTS.md", "change_summary": "<what to change>",
-                   "verification_metric": "<a number to count, e.g. bare sync calls: 0>"}
+      "proposal": {
+        "target_path": "swarm/delivery_archive.py",
+        "change_summary": "Check the archived file digest during read-back",
+        "verification_metric": "accepted mismatched archive digests: 0",
+        "swm_action": "guardrail_promote",
+        "compression_check": {"replaces_paths": ["swarm/AGENTS.md"]}
+      }
     }
   ],
   "not_applied": true

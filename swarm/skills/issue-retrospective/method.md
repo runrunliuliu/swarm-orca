@@ -12,6 +12,11 @@
 4. **判是否 brief 要求**：输入三元组事实、Issue 正文与调用方 brief，剥离契约、门禁与人工指令强制要求的动作，输出净冗余 `turns` 与 `wall_seconds`。
 5. **归因定级**：输入净冗余与同根因症状，合并同因项、按 §4 门槛定 `severity` 并映射闭合 `dimension`/`category`（无匹配项则记入 `Gaps`），输出 `findings`。
 
+为每条 finding 构造提案时，先判断能否把经验沉到地图、脚本或代码门禁，再按
+[SWM 分类与减法规则](SKILL.md#swm-classification-and-compression-check)填写 `swm_action`
+和 `compression_check`。列出下沉后应同步删减的旧说明。保留 Markdown 内容或变更知识条目时，
+说明下层为何无法承载这条经验。将分类与减法检查同步写入 `report.json` 和 `report.md`。
+
 ## 2. 十维判据
 
 ### 2.1 意图与交付对齐
