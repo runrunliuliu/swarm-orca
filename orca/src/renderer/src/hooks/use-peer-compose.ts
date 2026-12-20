@@ -193,7 +193,7 @@ function localIssues(args: {
 
 export function usePeerCompose(args: {
   active: boolean
-  mode: 'single' | 'swarm' | 'peer'
+  mode: 'single' | 'swarm' | 'peer' | 'mentored'
   onLaunched: () => void
 }): PeerComposeHook {
   const settings = useAppStore((state) => state.settings)

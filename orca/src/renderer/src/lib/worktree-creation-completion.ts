@@ -3,6 +3,7 @@ import { ensureAgentStartupInTerminal } from '@/lib/new-workspace'
 import { reportAgentPromptDeliveryFailure } from '@/lib/agent-prompt-delivery-failure'
 import { queueWorkspaceActivationTerminalFocus } from '@/lib/workspace-activation-terminal-focus'
 import { seedAgentTabStateAfterWorktreeCreate } from '@/lib/worktree-creation-agent-seeds'
+import { launchMentoredPairAfterCreate } from '@/lib/mentor-pair-launch'
 import type { ActivateAndRevealResult } from '@/lib/worktree-activation'
 import type { WorktreeCreationRequest } from '@/lib/pending-worktree-creation'
 
@@ -42,6 +43,21 @@ export async function completeWorktreeCreation(args: {
       // quietest way to lose a launch prompt — surface it instead (#54).
       console.warn('Agent startup delivery failed after worktree creation', error)
       reportAgentPromptDeliveryFailure(request.agent)
+    })
+  }
+  // Why fire-and-forget like the agent startup above: the pair setup polls for
+  // panes that take seconds to spawn, and completion must not hold the
+  // workspace handoff hostage to it. mentoredLaunch is only set when both
+  // roles were picked, and the structured route is already excluded upstream.
+  if (!args.structuredLaunchAccepted && request.mentoredLaunch && request.agent) {
+    void launchMentoredPairAfterCreate({
+      request,
+      worktreeId: args.worktreeId,
+      primaryTabId: args.primaryTabId,
+      startupTerminalTabId: args.startupTerminalTabId,
+      backendSpawned: args.backendSpawned
+    }).catch((error: unknown) => {
+      console.warn('Mentored pair launch failed after worktree creation', error)
     })
   }
   if (

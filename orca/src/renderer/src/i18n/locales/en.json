@@ -14562,7 +14562,20 @@
               "termsSummaryTitle": "Authorization this launch carries",
               "termsSummaryHint": "Sent in the first prompt only. Edit it in Settings → Orchestration; a change never reaches a session that already started.",
               "peer": "Peer Swarm",
-              "peerUnwired": "Peer launch is not wired on this surface."
+              "peerUnwired": "Peer launch is not wired on this surface.",
+              "mentored": "Mentored",
+              "mentoredUnwired": "Mentored launch is not wired on this surface."
+            },
+            "mentored": {
+              "mentor": "Mentor",
+              "mentorEmpty": "Pick a mentor",
+              "layout": "Layout",
+              "layoutSplit": "Side by side",
+              "layoutTabs": "Two tabs",
+              "summary": "Worker = {{value0}} · Mentor = {{value1}} · Layout = {{value2}} · Task source = {{value3}}",
+              "noMentor": "not picked",
+              "hint": "Creates the worktree, binds a lightweight Run, then opens both agents side by side and sends each its role prompt. The Mentor reviews checkpoints; it cannot write code or deliver.",
+              "mentorRequired": "Pick a Mentor agent to start a mentored workspace."
             }
           },
           "NewWorkspaceComposerLaunchModeSection": {
