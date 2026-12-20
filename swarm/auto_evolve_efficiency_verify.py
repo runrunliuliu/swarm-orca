@@ -81,7 +81,8 @@ def _delta(before_rows, after_rows):
                                               if before[key] == 0
                                               else 'computed')}
         else:
-            deltas[key] = {'before': before.get(key), 'after': after.get(key),
+            deltas[key] = {'before': before[key] if before_known[key] else None,
+                           'after': after[key] if after_known[key] else None,
                            'absolute': None, 'relative': None,
                            'relativeStatus': 'unknown'}
     return deltas
