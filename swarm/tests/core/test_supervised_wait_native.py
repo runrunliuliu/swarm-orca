@@ -87,13 +87,12 @@ def show_receipt(**kwargs):
     return {'terminal': terminal_show(**kwargs)}
 
 
-def read_receipt(cursor, events=(), output=None):
-    result = {'cursor': cursor}
-    if events:
-        result['events'] = list(events)
-    if output is not None:
-        result['output'] = output
-    return result
+def read_receipt(cursor, lines=(), **extra):
+    terminal = {'handle': 'term1', 'status': 'running',
+                'tail': list(lines), 'truncated': False,
+                'nextCursor': cursor}
+    terminal.update(extra)
+    return {'terminal': terminal}
 
 
 def idle_ready(handle='term1'):
@@ -127,6 +126,12 @@ def supervise_with(adapter, *, decide, deadline_s=30.0, **kwargs):
 def has_event(kind, mid):
     return lambda obs: 'done' if any(
         e.get('kind') == kind and e.get('id') == mid
+        for e in obs.get('events', ())) else None
+
+
+def has_output(text):
+    return lambda obs: 'done' if any(
+        e.get('kind') == 'terminal_output' and e.get('text') == text
         for e in obs.get('events', ())) else None
 
 
@@ -199,17 +204,16 @@ class TerminalAdapterTests(unittest.TestCase):
         router.add(('terminal', 'show'),
                    *router.repeat(router.receipt(show_receipt())))
         router.add(('terminal', 'read'),
-                   router.receipt(read_receipt(10)),
-                   router.receipt(read_receipt(20, events=[
-                       {'id': 'pane-evt-1', 'kind': 'output_done'}])),
-                   *router.repeat(router.receipt(read_receipt(30))))
+                   router.receipt(read_receipt('10')),
+                   router.receipt(read_receipt('20', lines=['output_done'])),
+                   *router.repeat(router.receipt(read_receipt('30'))))
         router.add(('terminal', 'wait'),
                    *router.repeat(router.receipt(idle_ready(),
                                                   meta={'runtimeId': 'local'})))
         with tempfile.TemporaryDirectory() as directory:
             adapter = self.waiter(router, directory)
             report, _ = supervise_with(
-                adapter, decide=has_event('output_done', 'pane-evt-1'))
+                adapter, decide=has_output('output_done'))
         self.assertEqual(report['outcome'], 'settled')
         self.assertEqual(report['strategy_effective'], 'event')
         # The wait was gated on turn evidence: terminal show ran inside the
@@ -226,7 +230,7 @@ class TerminalAdapterTests(unittest.TestCase):
             router.receipt(show_receipt(incarnation='inc2')),
         ] + router.repeat(router.receipt(show_receipt(incarnation='inc2')))
         router.add(('terminal', 'read'),
-                   *router.repeat(router.receipt(read_receipt(10))))
+                   *router.repeat(router.receipt(read_receipt('10'))))
         router.add(('terminal', 'wait'),
                    *router.repeat(router.receipt(idle_ready(),
                                                   meta={'runtimeId': 'local'})))
@@ -243,7 +247,7 @@ class TerminalAdapterTests(unittest.TestCase):
                    *router.repeat(router.receipt(
                        {'terminal': {'handle': 'term1'}})))
         router.add(('terminal', 'read'),
-                   *router.repeat(router.receipt(read_receipt(10))))
+                   *router.repeat(router.receipt(read_receipt('10'))))
         adapter = swn.build_terminal_waiter(router, terminal='term1')
         report, _ = supervise_with(adapter, decide=lambda o: None,
                                    deadline_s=5.0)
@@ -254,7 +258,7 @@ class TerminalAdapterTests(unittest.TestCase):
         router.add(('terminal', 'show'),
                    *router.repeat(router.receipt(show_receipt())))
         router.add(('terminal', 'read'),
-                   *router.repeat(router.receipt(read_receipt(10))))
+                   *router.repeat(router.receipt(read_receipt('10'))))
         adapter = swn.build_terminal_waiter(router, terminal='term1')
         report, _ = supervise_with(adapter, decide=lambda o: None,
                                    deadline_s=3.0)
@@ -269,7 +273,7 @@ class TerminalAdapterTests(unittest.TestCase):
         router.add(('terminal', 'show'),
                    *router.repeat(router.receipt(show_receipt())))
         router.add(('terminal', 'read'),
-                   *router.repeat(router.receipt(read_receipt(10))))
+                   *router.repeat(router.receipt(read_receipt('10'))))
         router.add(('terminal', 'wait'),
                    *router.repeat(router.receipt(idle_ready(),
                                                   meta={'runtimeId': 'local'})))
@@ -295,15 +299,14 @@ class TerminalAdapterTests(unittest.TestCase):
                    router.receipt({'code': 'invalid_argument',
                                    'message': 'cursor 4100 is invalid'},
                                   ok=False),
-                   router.receipt(read_receipt(0, events=[
-                       {'id': 'pane-evt-2', 'kind': 'output_done'}])))
+                   router.receipt(read_receipt('1', lines=['second-marker'])))
         router.add(('terminal', 'wait'),
                    *router.repeat(router.receipt(idle_ready(),
                                                   meta={'runtimeId': 'local'})))
         with tempfile.TemporaryDirectory() as directory:
             adapter = self.waiter(router, directory)
             report, _ = supervise_with(
-                adapter, decide=has_event('output_done', 'pane-evt-2'),
+                adapter, decide=has_output('second-marker'),
                 deadline_s=30.0)
         self.assertEqual(report['outcome'], 'settled')
         self.assertEqual(report['ledger']['cursor_resets'], 1)
@@ -311,6 +314,18 @@ class TerminalAdapterTests(unittest.TestCase):
         self.assertEqual(len(reads), 2)
         # The retry after invalidation is a full read from cursor 0.
         self.assertEqual(reads[1][reads[1].index('--cursor') + 1], '0')
+
+    def test_tail_result_and_null_next_cursor_never_becomes_none_string(self):
+        router = Router()
+        router.add(('terminal', 'show'),
+                   router.receipt(show_receipt()))
+        router.add(('terminal', 'read'),
+                   router.receipt(read_receipt(None, lines=['alpha'])))
+        adapter = swn.build_terminal_waiter(router, terminal='term1')
+        observation = adapter['observe'](None)
+        self.assertIsNone(observation['cursor'])
+        self.assertEqual([e['text'] for e in observation['events']], ['alpha'])
+        self.assertEqual(observation['events'][0]['id'], 'term1:line:0')
 
 
 if __name__ == '__main__':

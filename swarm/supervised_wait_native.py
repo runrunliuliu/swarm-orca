@@ -230,24 +230,30 @@ def terminal_observe(call, *, terminal, read_limit=READ_LIMIT, timeout=12):
                 raise sw.CursorInvalid()
             raise AdapterError('read_failed')
         result = _envelope(payload)
-        new_cursor = result.get('cursor', result.get('nextCursor', offset))
-        rows = result.get('events') or result.get('chunks') or []
-        if not isinstance(rows, list):
-            rows = []
+        read = result.get('terminal')
+        if not isinstance(read, dict) or not isinstance(read.get('tail'), list):
+            raise AdapterError('read_result_missing')
+        latest = read.get('latestCursor')
+        if isinstance(latest, str) and latest.isdigit() and offset > int(latest):
+            # Out-of-range cursor: the runtime would clamp back to `latest`
+            # and return an empty page, hiding the reset. Re-baseline instead.
+            raise sw.CursorInvalid()
+        tail = read['tail']
+        next_cursor = read.get('nextCursor')
+        if isinstance(next_cursor, str) and next_cursor.isdigit():
+            start = max(0, int(next_cursor) - len(tail))
+            token = next_cursor
+        else:
+            start = offset
+            # nextCursor null means no cursor space exists; never fabricate a
+            # string cursor (e.g. 'None') from it.
+            token = cursor if isinstance(cursor, str) and cursor.isdigit() else None
         events = []
-        for index, row in enumerate(rows):
-            if isinstance(row, dict):
-                events.append(row)
-            else:
-                events.append({'id': f'{terminal}:{offset}:{index}',
-                               'kind': 'terminal_output', 'terminal': terminal,
-                               'text': str(row)})
-        if result.get('output') and not events:
-            events.append({'id': f'{terminal}:{offset}:output',
+        for index, line in enumerate(tail):
+            events.append({'id': f'{terminal}:line:{start + index}',
                            'kind': 'terminal_output', 'terminal': terminal,
-                           'bytes': len(str(result['output']))})
-        return {'events': events, 'cursor': str(new_cursor),
-                'identity': identity,
+                           'text': str(line)})
+        return {'events': events, 'cursor': token, 'identity': identity,
                 'cost': {'queries': 2, 'bytes': len(out) + len(json.dumps(shown))}}
 
     return observe

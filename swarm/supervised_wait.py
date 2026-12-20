@@ -260,6 +260,8 @@ def supervise(*, strategy, observe, decide, deadline_s, clock, sleep,
     degraded = degraded_reason is not None
     last_observe_at = started
     pending_wake_events = []
+    wake_awaiting_progress = False
+    handled_at_wake = 0
 
     def remaining():
         return deadline - clock()
@@ -410,6 +412,19 @@ def supervise(*, strategy, observe, decide, deadline_s, clock, sleep,
             outcome = 'deadline'
             break
 
+        if wake_awaiting_progress:
+            progressed = len(handled) > handled_at_wake
+            wake_awaiting_progress = False
+            if not progressed and effective == 'event':
+                # A wake that produced neither a new handled event nor a
+                # settlement is not progress. Back off by the poll interval so
+                # an entry that returns immediately (an already-idle pane, a
+                # replayed mailbox delivery) cannot spin observe->wait at full
+                # speed with unbounded wakeups.
+                nap = min(poll_interval_s, max_observe_gap_s, remaining())
+                if nap > 0:
+                    sleep(nap)
+
         if effective == 'poll':
             nap = min(poll_interval_s, remaining())
             if nap > 0:
@@ -442,6 +457,8 @@ def supervise(*, strategy, observe, decide, deadline_s, clock, sleep,
         consecutive_wait_errors = 0
         ledger.wakeups += 1
         ledger.wait_blocked_ms += max(0.0, (clock() - wait_start) * 1000)
+        wake_awaiting_progress = True
+        handled_at_wake = len(handled)
         if consecutive_transport:
             ledger.reconnects += 1
         consecutive_transport = 0

@@ -352,6 +352,32 @@ class SupervisedWaitTests(unittest.TestCase):
         self.assertEqual(handled, ['m1'])
         self.assertEqual(report['ledger']['duplicates_suppressed'], 1)
 
+    def test_immediate_unproductive_wake_backs_off_not_busy_loop(self):
+        # An already-idle pane or a replayed mailbox delivery can return from
+        # wait() immediately with no new event and no settlement. That cycle
+        # must back off by the poll interval instead of spinning at full speed.
+        clock = Clock()
+        sleeps = []
+
+        def observe(cursor):
+            return {'events': [], 'cursor': 1, 'identity': None}
+
+        def wait(budget):
+            return {'kind': 'events'}
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            clock.advance(seconds)
+
+        report = sw.supervise(
+            strategy='event', observe=observe, wait=wait,
+            decide=lambda o: None, deadline_s=2.0, clock=clock, sleep=sleep,
+            clock_source='test', poll_interval_s=0.5, wait_slice_s=5.0)
+        self.assertEqual(report['outcome'], 'deadline')
+        self.assertTrue(sleeps)
+        self.assertLessEqual(report['ledger']['waits'], 6)
+        self.assertEqual(report['ledger']['wakeups'], report['ledger']['waits'])
+
 
 if __name__ == '__main__':
     unittest.main()

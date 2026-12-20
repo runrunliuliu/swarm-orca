@@ -70,6 +70,10 @@ timeout)` 是注入的传输（测试中为脚本化 `(rc, stdout)`），**不�
   连续失败 ≥ `max_transport_errors` → `effective='poll'` +
   `degraded_reason='transport_unstable'`，且每次失败先 sleep 轮询间隔，
   **绝不零间隔忙等**。
+- **无进展唤醒退避**：一次唤醒后的观察既没有新处理事件也没有结算时，视为无进展，
+  先按 `min(poll_interval_s, max_observe_gap_s, remaining)` 退避再进入下一次阻塞
+  等待——已 idle 的 pane 或重复回放的 mailbox delivery 会让 `wait()` 立即返回，
+  没有这一步就会零间隔自旋并无限累加 `wakeups`。
 - **游标失效**：`CursorInvalid` → 一次全量重定基（`cursor=None`）；连续失效超
   `max_cursor_resets` 转 TransportError 路径。
 - **断线重连**：连续 `TransportError` ≥ `max_transport_errors` 进入降级窗口，
