@@ -287,6 +287,8 @@ remaining[w] >= userReserve[w] + taskBuffer[w] + outstandingReservation[w]
 
 ### 7.1 先验证 Planner 的增量价值
 
+> **路线调整（#276）**：AE-12 独立 Shadow Planner 已暂缓，不再单独开发。未执行的建议缺少真实耗时、验收与返工结果，首轮优先验证真实试点收益（#280）；同一快照下的排名对照、准入约束检查和按目标统计真实结果已并入 AE-14（#278）。若未来引入非确定性排序器，再重新评估上线前用影子模式检查排序波动与高风险候选。
+
 ```mermaid
 flowchart LR
     Snapshot[同一时刻候选与预算快照] --> Rules[优先级与 FIFO]
