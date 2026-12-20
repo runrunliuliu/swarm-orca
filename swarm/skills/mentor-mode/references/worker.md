@@ -31,7 +31,7 @@ a verdict — dispatch on the message type and read the `verdict:` line before a
 | --- | --- |
 | `plan-gate` | the first edit of the task — plan: files, approach, test plan, out-of-scope |
 | `milestone` | crossing each milestone boundary fixed at Plan Gate (compile-clean unit; before any in-scope commit) |
-| `stuck-scope` | continuing after a blocker you cannot diagnose, or whenever actual work diverges from the approved plan |
+| `stuck-scope` | the same error or test has failed twice in a row, you are blocked on something you cannot diagnose, or actual work diverges from the approved plan (including needing files outside the approved list) |
 | `pre-delivery` | any delivery step — include tests run, results, clean-tree statement, residual risks |
 
 Rules per checkpoint:
@@ -67,8 +67,10 @@ Tag every message `checkpoint:<name>` as the first line so the Mentor can route 
 
 - `verdict: stop` or human decision → stop work, report state honestly (what is done, what is
   not, what is dirty in `git status`).
-- Two rounds without `go` at any checkpoint → one `escalation` message (checkpoint, open
-  question, your position, Mentor's position, options), then wait. No third autonomous round.
-- Mentor unreachable after repeated bounded waits → escalate to the human; do not treat Mentor
-  silence as consent at a blocking checkpoint.
+- Two rounds without `go` at any checkpoint → the Mentor issues the concise blockage summary for
+  the human; post a final state note (what is done, what is not, what is dirty in `git status`)
+  and wait. No third autonomous round.
+- Mentor unreachable after repeated bounded waits → send one `escalation` message yourself
+  (checkpoint, open question, your position, options) and wait; do not treat Mentor silence as
+  consent at a blocking checkpoint.
 - Task complete means the delivery process accepted the work — not that you finished editing.

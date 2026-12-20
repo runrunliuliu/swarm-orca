@@ -38,8 +38,9 @@ with `orca skills get orchestration` and `--help`; do not invent flags.
    past one until the Mentor's reply for that checkpoint arrives. There is no "assume consent"
    path.
 4. **Two-round stop-loss.** Per checkpoint, at most two Worker↔Mentor exchanges. Unresolved after
-   two rounds → both roles stop and escalate to the human with the open question and the options
-   on the table. No third autonomous round, no silent timeout-and-continue.
+   two rounds → the Mentor outputs a concise blockage summary for the human and both roles wait;
+   the human may interject in either TUI. No third autonomous round, no silent
+   timeout-and-continue.
 5. **No delivery claims.** Neither role declares push, merge, deploy, restart, issue closure, or
    task completion. Delivery stays with [worktree-delivery](../worktree-delivery/SKILL.md) under
    its own authorization; a Mentor `go` at Pre-Delivery is review clearance, not merge approval.
@@ -50,7 +51,7 @@ with `orca skills get orchestration` and `--help`; do not invent flags.
 | --- | --- | --- | --- |
 | 1 | **Plan Gate** | Before the first edit of the task | Proposed plan: files to touch, approach, test plan, explicit out-of-scope |
 | 2 | **Milestone** | At each agreed milestone boundary (compile-clean unit; before commit if commits are in scope) | `git status` / `diff --stat` / bounded diff excerpt, test evidence pointer, plan-vs-actual drift |
-| 3 | **Stuck / Scope Drift** | Worker is blocked (failing test it cannot diagnose, contradictory evidence), or actual scope diverges from the approved plan | Evidence bundle: bounded command output, `file:line` refs, what was tried, options |
+| 3 | **Stuck / Scope Drift** | The same error or test has failed twice in a row, the Worker is otherwise blocked, or actual scope diverges from the approved plan (including needing files outside the approved list) | Evidence bundle: minimal repro output, bounded command output, `file:line` refs, what was tried, options |
 | 4 | **Pre-Delivery** | Before any delivery step | Full change summary, tests run + results, clean-tree statement, residual risks |
 
 Checkpoint cadence (what counts as a milestone, whether commits happen mid-task) is fixed at
@@ -76,10 +77,11 @@ reasons and required changes. `revise` must name the concrete change; `stop` end
 - Round counting is per checkpoint: Worker posts → Mentor replies = one round. A `revise` that
   produces a new Worker post starts the next round.
 - After two rounds without a `go` (or an explicit human decision relayed through the mailbox),
-  the Worker sends one `escalation`-type message stating the checkpoint, the unresolved question,
-  both positions, and the options; then both roles wait for the human. Waiting uses the bounded
-  `check --wait` form from [swarm-orchestration](../swarm-orchestration/SKILL.md) — never a sleep
-  loop, never screen-scraping the peer pane.
+  the Mentor produces the concise blockage summary — checkpoint, open question, both positions,
+  options, recommended next step — which is the handoff to the human; the human may interject in
+  either TUI. Both roles then wait using the bounded `check --wait` form from
+  [swarm-orchestration](../swarm-orchestration/SKILL.md) — never a sleep loop, never
+  screen-scraping the peer pane.
 - A Mentor that cannot verify a claim from read-only evidence says `unverifiable` and names what
   would settle it; it does not guess and it does not ask for write access to "just check".
 
