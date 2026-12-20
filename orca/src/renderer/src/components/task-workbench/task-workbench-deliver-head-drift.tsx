@@ -8,19 +8,37 @@ export type TaskWorkbenchDeliverHeadDrift = {
   liveHead: string
 }
 
-export const HEAD_DRIFT_CONFIRM_LABEL_ID = 'task-workbench-deliver-head-drift-confirm-label'
+/** Stable prefix of the per-instance checkbox/label ids; allows a caller to
+ *  forward the rendered checkbox id as its `aria-describedby` target. */
+export const HEAD_DRIFT_CONFIRM_ID_PREFIX = 'task-workbench-deliver-head-drift-confirm'
 
 function confirmKeys(key: string): string {
   return `auto.components.TaskWorkbenchDeliver.${key}`
 }
 
+/** Per-instance ids: multiple accepted items can have their confirmation panels
+ *  open at the same time, and a shared fixed id would let one panel's label
+ *  toggle another panel's checkbox (issue #381 review). */
+export function useTaskWorkbenchDeliverHeadDriftIds(): {
+  checkboxId: string
+  labelId: string
+} {
+  const instanceId = React.useId()
+  return {
+    checkboxId: `${HEAD_DRIFT_CONFIRM_ID_PREFIX}-${instanceId}`,
+    labelId: `${HEAD_DRIFT_CONFIRM_ID_PREFIX}-label-${instanceId}`
+  }
+}
+
 export function TaskWorkbenchDeliverHeadDriftSection({
   headDrift,
   confirmed,
+  ids,
   onConfirmedChange
 }: {
   headDrift: TaskWorkbenchDeliverHeadDrift
   confirmed: boolean
+  ids: { checkboxId: string; labelId: string }
   onConfirmedChange: (confirmed: boolean) => void
 }): React.JSX.Element {
   return (
@@ -43,15 +61,15 @@ export function TaskWorkbenchDeliverHeadDriftSection({
       </span>
       <span className="flex items-start gap-1.5 pt-0.5">
         <Checkbox
-          id="task-workbench-deliver-head-drift-confirm"
+          id={ids.checkboxId}
           data-testid="task-workbench-deliver-head-drift-confirm"
-          aria-labelledby={HEAD_DRIFT_CONFIRM_LABEL_ID}
+          aria-labelledby={ids.labelId}
           checked={confirmed}
           onCheckedChange={(next) => onConfirmedChange(next === true)}
         />
         <label
-          id={HEAD_DRIFT_CONFIRM_LABEL_ID}
-          htmlFor="task-workbench-deliver-head-drift-confirm"
+          id={ids.labelId}
+          htmlFor={ids.checkboxId}
           className="cursor-pointer leading-snug text-foreground"
         >
           {translate(

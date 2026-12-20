@@ -14,8 +14,8 @@ import {
 } from './task-workbench-deliver-agent-row'
 import { useTaskWorkbenchDeliverModelValue } from './task-workbench-deliver-model-value'
 import {
-  HEAD_DRIFT_CONFIRM_LABEL_ID,
   TaskWorkbenchDeliverHeadDriftSection,
+  useTaskWorkbenchDeliverHeadDriftIds,
   type TaskWorkbenchDeliverHeadDrift
 } from './task-workbench-deliver-head-drift'
 import { useTaskWorkbenchDeliverConfirmFit } from '@/hooks/use-task-workbench-deliver-confirm-fit'
@@ -189,6 +189,7 @@ export function TaskWorkbenchDeliverConfirm({
   const [closeIssue, setCloseIssue] = React.useState(issueNumber !== undefined)
   const [archiveAfter, setArchiveAfter] = React.useState(false)
   const [confirmedDriftKey, setConfirmedDriftKey] = React.useState<string | null>(null)
+  const headDriftIds = useTaskWorkbenchDeliverHeadDriftIds()
   // The pick opens on the launcher's own resolution (issue #250); `undefined`
   // means "not chosen" — possible only when the default agent is `blank`, and
   // submit then omits `agent` so the launcher reports its usual `no-agent`.
@@ -495,6 +496,7 @@ export function TaskWorkbenchDeliverConfirm({
             <TaskWorkbenchDeliverHeadDriftSection
               headDrift={headDrift}
               confirmed={headDriftConfirmed}
+              ids={headDriftIds}
               onConfirmedChange={(next) => setConfirmedDriftKey(next ? driftKey : null)}
             />
           ) : null}
@@ -550,7 +552,7 @@ export function TaskWorkbenchDeliverConfirm({
               branchMissing
                 ? REQUIRED_ID
                 : headDriftUnconfirmed
-                  ? HEAD_DRIFT_CONFIRM_LABEL_ID
+                  ? headDriftIds.labelId
                   : undefined
             }
           >
