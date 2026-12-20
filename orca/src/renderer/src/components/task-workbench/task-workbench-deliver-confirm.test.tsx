@@ -4,7 +4,7 @@ import '@testing-library/jest-dom/vitest'
 
 import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 
 // Radix Select needs pointer-capture APIs happy-dom lacks; the picker contract
 // under test is "value in, onValueChange out", so the primitives are stubbed
@@ -248,6 +248,9 @@ describe('task-workbench deliver confirm — three required inputs', () => {
       closeIssue: false,
       archiveAfter: true
     })
+    // No drift prompt without headDrift, and no confirmedLiveHead key leaks in.
+    expect(screen.queryByTestId('task-workbench-deliver-head-drift')).toBeNull()
+    expect('confirmedLiveHead' in onSubmit.mock.calls[0][0]).toBe(false)
   })
 
   // §7.12 D1/A2/A3: the three writes are the operator's explicit consent. The
@@ -716,6 +719,111 @@ describe('task-workbench deliver confirm — the attention line states, never in
       'Uncommitted or unpushed work is handed to the delivery agent; nothing is stashed or deleted.'
     )
     expect(screen.getByTestId('task-workbench-deliver-submit')).toBeEnabled()
+  })
+})
+
+describe('task-workbench deliver confirm — HEAD drift confirmation (issue #381)', () => {
+  it('requires explicit confirmation before submitting when HEAD drifted and resets if HEAD moves again', () => {
+    const onSubmit = vi.fn()
+    const onCancel = vi.fn()
+    const { rerender } = render(
+      <TaskWorkbenchDeliverConfirm
+        heading="acme/web-app · feat/task-381"
+        defaultTargetBranch="main"
+        headDrift={{
+          reviewedHead: 'aaaa111122223333444455556666777788889999',
+          liveHead: 'bbbb222233334444555566667777888899990000'
+        }}
+        onSubmit={onSubmit}
+        onCancel={onCancel}
+        onClose={onCancel}
+      />
+    )
+
+    const driftBox = screen.getByTestId('task-workbench-deliver-head-drift')
+    expect(driftBox).toHaveTextContent('aaaa1111')
+    expect(driftBox).toHaveTextContent('bbbb2222')
+    expect(screen.getByTestId('task-workbench-deliver-submit')).toBeDisabled()
+
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-head-drift-confirm'))
+    expect(screen.getByTestId('task-workbench-deliver-submit')).toBeEnabled()
+
+    // If HEAD moves again while the confirmation is open, confirmation resets.
+    rerender(
+      <TaskWorkbenchDeliverConfirm
+        heading="acme/web-app · feat/task-381"
+        defaultTargetBranch="main"
+        headDrift={{
+          reviewedHead: 'aaaa111122223333444455556666777788889999',
+          liveHead: 'cccc333344445555666677778888999900001111'
+        }}
+        onSubmit={onSubmit}
+        onCancel={onCancel}
+        onClose={onCancel}
+      />
+    )
+    expect(screen.getByTestId('task-workbench-deliver-head-drift')).toHaveTextContent('cccc3333')
+    expect(screen.getByTestId('task-workbench-deliver-submit')).toBeDisabled()
+
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-head-drift-confirm'))
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        confirmedLiveHead: 'cccc333344445555666677778888999900001111'
+      })
+    )
+  })
+
+  it('scopes the drift checkbox, label and description to each open panel', () => {
+    const firstOnSubmit = vi.fn()
+    render(
+      <>
+        <TaskWorkbenchDeliverConfirm
+          heading="acme/web-app · feat/task-381"
+          defaultTargetBranch="main"
+          headDrift={{
+            reviewedHead: 'aaaa111122223333444455556666777788889999',
+            liveHead: 'bbbb222233334444555566667777888899990000'
+          }}
+          onSubmit={firstOnSubmit}
+          onCancel={vi.fn()}
+          onClose={vi.fn()}
+        />
+        <TaskWorkbenchDeliverConfirm
+          heading="acme/web-app · feat/task-382"
+          defaultTargetBranch="main"
+          headDrift={{
+            reviewedHead: 'dddd444455556666777788889999000011112222',
+            liveHead: 'eeee555566667777888899990000111122223333'
+          }}
+          onSubmit={vi.fn()}
+          onCancel={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </>
+    )
+
+    const panels = screen.getAllByTestId('task-workbench-deliver-confirm')
+    const driftBoxes = screen.getAllByTestId('task-workbench-deliver-head-drift')
+    const checkboxes = driftBoxes.map((box) =>
+      within(box).getByTestId('task-workbench-deliver-head-drift-confirm')
+    )
+    const labels = driftBoxes.map((box) => box.querySelector('label')!)
+
+    // Each panel's description target is its own label.
+    expect(checkboxes[0].getAttribute('aria-labelledby')).toBe(labels[0].id)
+    expect(checkboxes[1].getAttribute('aria-labelledby')).toBe(labels[1].id)
+    expect(labels[0].id).not.toBe(labels[1].id)
+
+    // Clicking the second label toggles only the second panel's checkbox.
+    fireEvent.click(labels[1])
+    expect(checkboxes[0]).toHaveAttribute('data-state', 'unchecked')
+    expect(checkboxes[1]).toHaveAttribute('data-state', 'checked')
+    expect(within(panels[0]).getByTestId('task-workbench-deliver-submit')).toBeDisabled()
+    expect(within(panels[1]).getByTestId('task-workbench-deliver-submit')).toBeEnabled()
+
+    fireEvent.click(within(panels[0]).getByTestId('task-workbench-deliver-submit'))
+    expect(firstOnSubmit).not.toHaveBeenCalled()
   })
 })
 
