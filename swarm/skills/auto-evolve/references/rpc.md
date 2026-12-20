@@ -288,10 +288,34 @@ Codex 的显式 profile 由主机实现：`codex --profile <name>` 只认独立�
 其他供应商；宿主会拒绝自定义启动命令或环境覆盖。实际 Profile 由终端钩子报告的
 Agent、模型与宿主配置唯一反查，并非钩子直接报告。无法唯一归属时停止该路径。
 
+### 任务分档 taskTier（issue #260）
+
+`agent.quota.recommend` params 可带可选 `taskTier`（`"light" | "standard" | "heavy"`）：
+主机按该档做候选过滤与打分，不支持该档的候选以 `task_tier_unsupported` 跳过；result 必须回显
+同值 `taskTier`，缺失或不同值时 helper 以 `task_tier_not_honored` 拒绝，不回退默认档。
+`auto_evolve_tick` 的派发准入自动解析并携带（规则见 SKILL.md「任务分档」）；手工
+`worktree.create` 可用 `--task-tier <档>` 与 `--task-tier-source <来源>`（仅在走
+`--auto-refill`/显式候选准入路径时有效，否则 `task_tier_requires_admission`）。
+
+`scripts/task_tier.py` 是分档的唯一实现：`prompt` 打印分类提示与 verdict 契约
+（`{"tier": ...}` / `{"insufficient": true}`），`resolve` 离线解析有效档（标签优先，
+冲突/非法/范围变化回落 verdict 再回落 `standard`），`labels` 规划或写入
+`task-tier:*` 标签（默认 plan 只读，加 `--execute --repo --issue --metadata
+--runtime-id` 才发 `github.updateIssue`，写后读回校验）。三者均为标准库，不调用模型。
+
+批量与建单接入同一契约：`backfill --repo … (--issues 1,2 或 --query … --limit N)
+--verdicts-file verdicts.json [--execute]` 逐条补标并把 `missing_verdict` /
+`classifier_error` / `verify_failed` 汇总进 `retry`；`after-create --repo … --issue <编号>
+[--verdict-file …] [--execute]` 是建单后的后置打标钩子，分类不足或分类器故障时
+返回 `ok` + `status` 供记录与重试，绝不阻断建单。两者都只经 `github.workItem` /
+`github.updateIssue` 写 `task-tier:*`，写后读回校验。
+
 ### 只读计划预览与固定时刻回放（AE-04/AE-06）
 
 `scripts/plan.py` 只发只读 RPC，读取授权 issue、`github.workItemDetails`、`worktree.list` 和
-`agent.quota.recommend`（`{"mode":"auto"}`，不带 `clientMutationId`，因此只复用准入结论、不绑定启动），
+`agent.quota.recommend`（`{"mode":"auto"}`，不带 `clientMutationId`，因此只复用准入结论、不绑定启动；
+当派发目标 issue 解析出非 `standard` 的 taskTier 时会补发一次带 `taskTier` 的同参数读，
+使快照与 `prepare` 的派发准入使用同一分档），
 再交给控制平面的 `auto_evolve_plan.build_plan`。它不创建工作区、不启动 Agent、不写文件。
 
 ```bash

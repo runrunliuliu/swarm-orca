@@ -4647,6 +4647,7 @@
           "breakdownErrors": "Errors",
           "breakdownHeadroom": "Headroom",
           "breakdownInFlight": "In flight",
+          "breakdownResetFit": "Reset fit",
           "breakdownTier": "Tier",
           "breakdownUncertainty": "Uncertainty",
           "breakdownUrgency": "Urgency",

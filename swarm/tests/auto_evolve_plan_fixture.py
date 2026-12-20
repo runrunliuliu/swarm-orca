@@ -41,6 +41,7 @@ def quota(selected='a', **overrides):
         'decisionId': 'decision-1',
         'decidedAt': NOW - 1000,
         'mode': 'auto',
+        'taskTier': 'standard',
         'selectedCandidateId': selected,
         'rankedCandidates': [
             {'candidateId': 'a', 'agent': 'pi', 'profile': 'default', 'modelId': 'model',
