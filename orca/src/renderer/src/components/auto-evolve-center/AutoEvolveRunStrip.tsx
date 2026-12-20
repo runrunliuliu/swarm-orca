@@ -62,11 +62,9 @@ export function AutoEvolveRunStrip({
   }
   const summary = runSummary(snapshot.runs, now)
   const state = centerRunState(snapshot.runs, snapshot.stops, now)
-  const renewableRuns =
-    !suppressRenewalBanners &&
-    (state.kind === 'exhausted' || state.kind === 'expired')
-      ? renewableCenterRuns(snapshot.runs, now)
-      : []
+  const renewableRuns = !suppressRenewalBanners
+    ? renewableCenterRuns(snapshot.runs, now)
+    : []
   const pauseable = state.kind === 'running'
   const stopReason = state.stop
     ? `${stopScopeLabel(state.stop)} · ${stopCodeLabel(state.stop.code)}`
