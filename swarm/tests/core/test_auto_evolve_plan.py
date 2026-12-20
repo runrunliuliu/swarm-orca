@@ -428,6 +428,9 @@ class FakeTransport:
                                       'hostScope': {'hostIds': ['local'],
                                                     'omittedHostIds': []}}
         self.quota = quota_decision or quota()
+        # Optional ``callable(params) -> decision`` for tests that need the
+        # recommend answer to vary with the request (e.g. taskTier, #260).
+        self.quota_router = None
         self.pr_states = pr_states or {}
         self.pr_items = pr_items or []
         self.refuse_details = set(refuse_details)
@@ -452,7 +455,8 @@ class FakeTransport:
                 return {'ok': False, 'error': {'code': 'not_found'}}
             return {'ok': True, 'result': state}
         if method == 'agent.quota.recommend':
-            return {'ok': True, 'result': self.quota}
+            decision = self.quota_router(params) if self.quota_router else self.quota
+            return {'ok': True, 'result': decision}
         raise AssertionError('unexpected method %s' % method)
 
     def methods(self):

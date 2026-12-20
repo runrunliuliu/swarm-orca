@@ -951,6 +951,22 @@ describe('reset-fit upgrade (issue #260)', () => {
     expect(decision.selectedCandidateId).toBe('devin:a-plain')
   })
 
+  it('stays closed when the pool observation is unattributed', () => {
+    const decision = rank(
+      makeSnapshot({
+        poolId: 'devin_plan',
+        observationIsAttributed: false,
+        primaryWindow: dailyNearReset,
+        secondaryWindow: weeklyAmple
+      })
+    )
+    expect(decision.selectedCandidateId).toBe('devin:a-plain')
+    expect(
+      decision.rankedCandidates.find((c) => c.candidateId === 'devin:z-fit')?.breakdown
+        ?.resetFitBonus
+    ).toBe(0)
+  })
+
   it('never applies outside Devin window pools', () => {
     const codexPool = makePool({ poolId: 'codex_plan' })
     const codexCandidates = candidates.map((c) => ({ ...c, agent: 'codex', poolId: 'codex_plan' }))

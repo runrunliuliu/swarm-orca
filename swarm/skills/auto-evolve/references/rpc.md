@@ -303,10 +303,19 @@ Agent、模型与宿主配置唯一反查，并非钩子直接报告。无法唯
 `task-tier:*` 标签（默认 plan 只读，加 `--execute --repo --issue --metadata
 --runtime-id` 才发 `github.updateIssue`，写后读回校验）。三者均为标准库，不调用模型。
 
+批量与建单接入同一契约：`backfill --repo … (--issues 1,2 或 --query … --limit N)
+--verdicts-file verdicts.json [--execute]` 逐条补标并把 `missing_verdict` /
+`classifier_error` 汇总进 `retry`；`after-create --repo … --issue <编号>
+[--verdict-file …] [--execute]` 是建单后的后置打标钩子，分类不足或分类器故障时
+返回 `ok` + `status` 供记录与重试，绝不阻断建单。两者都只经 `github.workItem` /
+`github.updateIssue` 写 `task-tier:*`，写后读回校验。
+
 ### 只读计划预览与固定时刻回放（AE-04/AE-06）
 
 `scripts/plan.py` 只发只读 RPC，读取授权 issue、`github.workItemDetails`、`worktree.list` 和
-`agent.quota.recommend`（`{"mode":"auto"}`，不带 `clientMutationId`，因此只复用准入结论、不绑定启动），
+`agent.quota.recommend`（`{"mode":"auto"}`，不带 `clientMutationId`，因此只复用准入结论、不绑定启动；
+当派发目标 issue 解析出非 `standard` 的 taskTier 时会补发一次带 `taskTier` 的同参数读，
+使快照与 `prepare` 的派发准入使用同一分档），
 再交给控制平面的 `auto_evolve_plan.build_plan`。它不创建工作区、不启动 Agent、不写文件。
 
 ```bash

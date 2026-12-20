@@ -162,29 +162,11 @@ def task_tier_decision(issue_record, config):
     by the shared classification prompt for issues whose label is missing,
     conflicting, or whose dispatch scope explicitly changed. A verdict whose
     recorded digest no longer matches the frozen issue is stale and ignored:
-    the dispatch then falls back to ``standard`` with the reason recorded.
+    the dispatch then falls back to ``standard`` with the reason recorded —
+    unless the issue's own label already decided, which a stale verdict can
+    never override.
     """
-    entry = (config.get('taskTierVerdicts') or {}).get(str(issue_record.get('number')))
-    verdict = None
-    scope_changed = False
-    stale = False
-    if isinstance(entry, dict):
-        scope_changed = entry.get('scopeChanged') is True
-        expected = entry.get('inputDigest')
-        scope = entry.get('scope') or None
-        if expected is not None and expected != task_tier.classification_digest(
-                issue_record, scope=scope):
-            stale = True
-        else:
-            verdict = {key: entry[key] for key in ('tier', 'reason', 'insufficient')
-                       if key in entry}
-    decision = task_tier.resolve_tier(issue_record.get('labels') or [],
-                                      verdict=verdict, scope_changed=scope_changed)
-    decision['inputDigest'] = task_tier.classification_digest(issue_record)
-    if stale:
-        decision['source'] = 'default'
-        decision['reason'] = 'stale_verdict: %s' % (decision.get('reason') or 'digest_mismatch')
-    return decision
+    return task_tier.resolve_dispatch(issue_record, task_tier.verdicts_entry(config, issue_record))
 
 
 def _brief_clip(text, limit):

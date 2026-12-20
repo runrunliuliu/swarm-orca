@@ -245,6 +245,47 @@ def resolve_tier(labels, *, verdict=None, scope_changed=False):
     return decision
 
 
+def resolve_dispatch(issue, entry):
+    """Resolve the tier for one dispatch from its issue record and verdict entry.
+
+    ``entry`` is the issue's ``taskTierVerdicts`` record from the private
+    launch config (``{"tier","reason",...,"inputDigest","scope",
+    "scopeChanged"}``), or None. A recorded ``inputDigest`` that no longer
+    matches the frozen issue marks the verdict stale: it is ignored, and the
+    dispatch falls back to ``standard`` — but only when the decision actually
+    depended on that verdict. A unique valid ``task-tier:*`` label is
+    authoritative on its own and is never polluted by an unrelated stale
+    verdict.
+    """
+    verdict = None
+    scope_changed = False
+    stale = False
+    if isinstance(entry, dict):
+        scope_changed = entry.get('scopeChanged') is True
+        expected = entry.get('inputDigest')
+        scope = entry.get('scope') or None
+        if expected is not None and expected != classification_digest(issue, scope=scope):
+            stale = True
+        else:
+            verdict = {key: entry[key] for key in ('tier', 'reason', 'insufficient')
+                       if key in entry}
+    decision = resolve_tier(issue.get('labels') or [],
+                            verdict=verdict, scope_changed=scope_changed)
+    decision['inputDigest'] = classification_digest(issue)
+    if stale and decision['source'] != 'label':
+        decision['source'] = 'default'
+        decision['reason'] = 'stale_verdict: %s' % (decision.get('reason') or 'digest_mismatch')
+    return decision
+
+
+def verdicts_entry(config, issue_record):
+    """The ``taskTierVerdicts`` entry for one issue number, or None."""
+    verdicts = (config or {}).get('taskTierVerdicts')
+    if not isinstance(verdicts, dict):
+        return None
+    return verdicts.get(str(issue_record.get('number')))
+
+
 def label_plan(labels, tier):
     """The exact ``github.updateIssue`` label edit for one tier.
 
@@ -330,6 +371,146 @@ def _issue_record(value):
     return value
 
 
+def _verdict_map(path):
+    """``{"<number>": <verdict>}`` — raw classifier text or a JSON verdict."""
+    doc = _load_json(path, 'verdicts_file_invalid')
+    require(isinstance(doc, dict), 'verdicts_file_invalid')
+    return doc
+
+
+def _parsed_verdict(entry):
+    """Accept raw classifier output or an already-parsed verdict dict."""
+    if isinstance(entry, dict) and 'status' in entry:
+        return entry
+    return parse_verdict(entry)
+
+
+def _label_write_args(template, number, tier):
+    return argparse.Namespace(repo=template.repo, issue=number, tier=tier,
+                              issue_file=None, execute=template.execute,
+                              metadata=template.metadata,
+                              runtime_id=template.runtime_id,
+                              timeout=template.timeout)
+
+
+def backfill(args, transport):
+    """Batch ``task-tier:*`` labeling for existing issues (issue #260).
+
+    Issues are selected by ``--issues`` (comma list) or ``--query``/``--limit``
+    through ``github.listWorkItems``. Each issue is read once; an already
+    correct unique tier label reports ``unchanged`` without needing a verdict.
+    Otherwise the ``--verdicts-file`` entry for that issue decides: missing →
+    ``missing_verdict``, unparseable → ``classifier_error`` (both retryable),
+    ``insufficient`` → ``insufficient``, classified → the single
+    ``apply_labels`` write path with read-back. Dry-run (default) only plans.
+    """
+    require(isinstance(args.repo, str) and args.repo.strip(), 'repo_required')
+    verdicts = _verdict_map(args.verdicts_file) if args.verdicts_file else {}
+    numbers = []
+    if args.issues:
+        for part in args.issues.split(','):
+            part = part.strip()
+            require(part.isdigit() and int(part) > 0, 'invalid_issue_list', part)
+            numbers.append(int(part))
+    else:
+        require(args.query, 'issues_or_query_required')
+        require(args.limit is None or args.limit > 0, 'invalid_limit')
+        listing = transport(args.metadata, args.runtime_id, 'github.listWorkItems',
+                            {'repo': args.repo, 'query': args.query,
+                             'limit': args.limit or 50, 'page': 1, 'noCache': True},
+                            args.timeout)
+        require(isinstance(listing, dict) and listing.get('ok') is True,
+                'issue_listing_refused')
+        items = (listing.get('result') or {}).get('items') or []
+        numbers = [item['number'] for item in items
+                   if isinstance(item, dict) and item.get('type') == 'issue'
+                   and type(item.get('number')) is int]
+    results = []
+    for number in numbers:
+        labels = _read_labels(transport, args, args.repo, number)
+        valid, invalid = tier_labels(labels)
+        if len(valid) == 1 and not invalid:
+            results.append({'issue': number, 'status': 'unchanged',
+                            'tier': next(iter(valid))})
+            continue
+        entry = verdicts.get(str(number))
+        if entry is None:
+            results.append({'issue': number, 'status': 'missing_verdict'})
+            continue
+        try:
+            parsed = _parsed_verdict(entry)
+        except TierError as error:
+            results.append({'issue': number, 'status': 'classifier_error',
+                            'reason': error.code})
+            continue
+        if parsed['status'] == 'insufficient':
+            results.append({'issue': number, 'status': 'insufficient',
+                            'reason': parsed.get('reason') or None})
+            continue
+        tier = parsed['tier']
+        if args.execute:
+            outcome = apply_labels(_label_write_args(args, number, tier), transport,
+                                   execute=True)
+            results.append({'issue': number, 'status': 'classified', 'tier': tier,
+                            'verified': outcome.get('verified') is True})
+        else:
+            plan = label_plan(labels, tier)
+            results.append({'issue': number, 'status': 'planned', 'tier': tier,
+                            'plan': plan})
+    retry = [row['issue'] for row in results
+             if row['status'] in ('missing_verdict', 'classifier_error')]
+    return {'mode': 'applied' if args.execute else 'preview',
+            'results': results, 'retry': retry}
+
+
+def after_create(args, transport):
+    """Post-create ``task-tier:*`` labeling hook (issue #260).
+
+    Runs after the issue exists, so it can never block creation: every
+    classification outcome — including insufficient material and classifier
+    errors — returns ``ok`` with a ``status`` the caller records for a later
+    ``backfill`` retry. Only transport/usage failures raise ``TierError``.
+    """
+    require(isinstance(args.repo, str) and args.repo.strip(), 'repo_required')
+    require(type(args.issue) is int and args.issue > 0, 'positive_issue_required')
+    labels = _read_labels(transport, args, args.repo, args.issue)
+    verdict = None
+    verdict_error = None
+    if args.verdict_file:
+        try:
+            raw = Path(args.verdict_file).read_text()
+        except OSError as error:
+            raise TierError('verdict_file_invalid', type(error).__name__) from error
+        try:
+            loaded = json.loads(raw)
+        except ValueError:
+            loaded = raw
+        try:
+            verdict = _parsed_verdict(loaded)
+        except TierError as error:
+            verdict_error = error.code
+    if verdict_error is not None:
+        return {'ok': True, 'status': 'classifier_error', 'issue': args.issue,
+                'reason': verdict_error}
+    decision = resolve_tier(labels, verdict=verdict)
+    if decision['source'] == 'label':
+        return {'ok': True, 'status': 'unchanged', 'issue': args.issue,
+                'tier': decision['tier']}
+    if verdict is None:
+        return {'ok': True, 'status': 'unclassified', 'issue': args.issue,
+                'reason': decision.get('reason') or 'no_verdict'}
+    if verdict['status'] == 'insufficient':
+        return {'ok': True, 'status': 'insufficient', 'issue': args.issue,
+                'reason': verdict.get('reason') or None}
+    outcome = apply_labels(_label_write_args(args, args.issue, decision['tier']),
+                           transport, execute=args.execute)
+    if not args.execute:
+        return {'ok': True, 'status': 'planned', 'issue': args.issue,
+                'tier': decision['tier'], 'plan': outcome.get('plan')}
+    return {'ok': True, 'status': 'classified', 'issue': args.issue,
+            'tier': decision['tier'], 'verified': outcome.get('verified') is True}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -362,6 +543,32 @@ def main(argv=None):
     p.add_argument('--runtime-id')
     p.add_argument('--timeout', type=float, default=60)
 
+    p = sub.add_parser('backfill',
+                       help='Batch task-tier:* labeling for existing issues')
+    p.add_argument('--repo', help='Repo selector (id:…); required')
+    p.add_argument('--issues', help='Comma-separated issue numbers')
+    p.add_argument('--query', help='github.listWorkItems query when --issues absent')
+    p.add_argument('--limit', type=int, help='Listing cap for --query mode')
+    p.add_argument('--verdicts-file',
+                   help='JSON {"<number>": <verdict>} from the shared classifier')
+    p.add_argument('--execute', action='store_true',
+                   help='Send github.updateIssue per issue; default is preview')
+    p.add_argument('--metadata')
+    p.add_argument('--runtime-id')
+    p.add_argument('--timeout', type=float, default=60)
+
+    p = sub.add_parser('after-create',
+                       help='Post-create task-tier:* labeling; never blocks creation')
+    p.add_argument('--repo', help='Repo selector (id:…); required')
+    p.add_argument('--issue', type=int, required=True, help='Newly created issue number')
+    p.add_argument('--verdict-file',
+                   help='Classifier verdict (JSON object or raw text); optional')
+    p.add_argument('--execute', action='store_true',
+                   help='Send github.updateIssue; default is preview')
+    p.add_argument('--metadata')
+    p.add_argument('--runtime-id')
+    p.add_argument('--timeout', type=float, default=60)
+
     args = parser.parse_args(argv)
     try:
         if args.command in ('prompt', 'resolve'):
@@ -380,6 +587,20 @@ def main(argv=None):
                                      scope_changed=args.scope_changed)
             decision['inputDigest'] = classification_digest(issue, scope=args.scope)
             print(json.dumps(decision, ensure_ascii=False, indent=2))
+            return 0
+        if args.command in ('backfill', 'after-create'):
+            if not args.repo:
+                raise TierError('repo_required')
+            if not args.metadata or not args.runtime_id:
+                raise TierError('missing_rpc_identity')
+            if not 0 < args.timeout <= 600:
+                raise TierError('invalid_timeout')
+            from rpc_transport import call
+            if args.command == 'backfill':
+                result = backfill(args, call)
+            else:
+                result = after_create(args, call)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         # labels
         if args.issue_file:

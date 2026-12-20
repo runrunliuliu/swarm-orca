@@ -309,5 +309,226 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result['plan']['addLabels'], ['task-tier:light'])
 
 
+class ResolveDispatchTests(unittest.TestCase):
+    """task_tier.resolve_dispatch: verdict entry + digest staleness (#260)."""
+
+    ISSUE = {'number': 260, 'title': 't', 'body': 'b', 'labels': []}
+
+    def entry(self, **overrides):
+        base = {'tier': 'heavy', 'reason': 'r',
+                'inputDigest': task_tier.classification_digest(self.ISSUE),
+                'scope': None}
+        base.update(overrides)
+        return base
+
+    def test_label_survives_unrelated_stale_verdict(self):
+        # P1 regression: a stale verdict must not relabel an authoritative tag.
+        issue = dict(self.ISSUE, labels=['task-tier:heavy'])
+        decision = task_tier.resolve_dispatch(
+            issue, self.entry(inputDigest='bogus'))
+        self.assertEqual(decision['tier'], 'heavy')
+        self.assertEqual(decision['source'], 'label')
+
+    def test_stale_verdict_falls_back_only_when_relied_on(self):
+        issue = dict(self.ISSUE, labels=['task-tier:light', 'task-tier:heavy'])
+        decision = task_tier.resolve_dispatch(
+            issue, self.entry(inputDigest='bogus'))
+        self.assertEqual((decision['tier'], decision['source']), ('standard', 'default'))
+        self.assertIn('stale_verdict', decision['reason'])
+
+    def test_stale_verdict_with_scope_change_still_defaults(self):
+        issue = dict(self.ISSUE, labels=['task-tier:light'])
+        decision = task_tier.resolve_dispatch(
+            issue, self.entry(inputDigest='bogus', scopeChanged=True))
+        self.assertEqual((decision['tier'], decision['source']), ('standard', 'default'))
+        self.assertIn('stale_verdict', decision['reason'])
+
+    def test_fresh_verdict_reclassifies_scope_change(self):
+        issue = dict(self.ISSUE, labels=['task-tier:light'])
+        scope = 'local + SSH + WSL'
+        decision = task_tier.resolve_dispatch(
+            issue, self.entry(scope=scope, scopeChanged=True,
+                              inputDigest=task_tier.classification_digest(
+                                  issue, scope=scope)))
+        self.assertEqual((decision['tier'], decision['source']), ('heavy', 'reclassify'))
+
+
+class PhaseOneSamplesTests(unittest.TestCase):
+    """Fixed #257-style samples: same issue, different dispatch scope (#260)."""
+
+    BODY = ('## 背景\nQuota Routing 已支持 light/standard/heavy\n'
+            '## 验收\n- done')
+
+    def sample(self, scope):
+        return {'number': 257, 'title': 'fix(quota): routing edge',
+                'body': self.BODY, 'labels': ['agent-ready'],
+                'acceptance': 'done', 'crossEnvImpact': scope}
+
+    def verdict_for(self, issue, scope):
+        # Stand-in for the classifier agent: heavy iff scope crosses hosts.
+        tier = 'heavy' if 'ssh' in scope.lower() or 'wsl' in scope.lower() else 'light'
+        return {'tier': tier, 'reason': 'scope=%s' % scope,
+                'scope': scope,
+                'inputDigest': task_tier.classification_digest(issue, scope=scope)}
+
+    def test_same_issue_different_scope_different_digest_and_tier(self):
+        local = self.sample('local only')
+        remote = self.sample('local + SSH + WSL')
+        self.assertNotEqual(task_tier.classification_digest(local, scope='local only'),
+                            task_tier.classification_digest(remote, scope='local + SSH + WSL'))
+        local_decision = task_tier.resolve_dispatch(
+            local, self.verdict_for(local, 'local only'))
+        remote_decision = task_tier.resolve_dispatch(
+            remote, self.verdict_for(remote, 'local + SSH + WSL'))
+        self.assertEqual(local_decision['tier'], 'light')
+        self.assertEqual(remote_decision['tier'], 'heavy')
+        # The temporary re-judgment never rewrites the issue's own labels.
+        self.assertEqual(local['labels'], ['agent-ready'])
+        self.assertEqual(remote['labels'], ['agent-ready'])
+
+    def test_scope_changed_verdict_is_per_dispatch_only(self):
+        issue = dict(self.sample('local + SSH + WSL'), labels=['task-tier:light'])
+        entry = self.verdict_for(issue, 'local + SSH + WSL')
+        entry['scopeChanged'] = True
+        decision = task_tier.resolve_dispatch(issue, entry)
+        self.assertEqual((decision['tier'], decision['source']), ('heavy', 'reclassify'))
+        self.assertIn('task-tier:light', issue['labels'])
+
+
+class BackfillTests(unittest.TestCase):
+    def setUp(self):
+        self.issues = {1: ['bug'], 2: ['bug', 'task-tier:light'],
+                       3: ['bug', 'task-tier:bogus'], 4: ['bug']}
+        self.writes = []
+
+    def transport(self, metadata, runtime_id, method, params, timeout):
+        if method == 'github.workItem':
+            number = params['number']
+            return {'ok': True, 'result': {'labels': list(self.issues[number])}}
+        if method == 'github.updateIssue':
+            self.writes.append(params)
+            updates = params['updates']
+            labels = self.issues[params['number']]
+            self.issues[params['number']] = (
+                [l for l in labels if l not in (updates.get('removeLabels') or [])]
+                + [l for l in (updates.get('addLabels') or []) if l not in labels])
+            return {'ok': True, 'result': {}}
+        raise AssertionError('unexpected %s' % method)
+
+    def args(self, tmp, **overrides):
+        verdicts = Path(tmp) / 'verdicts.json'
+        verdicts.write_text(json.dumps({
+            '1': {'tier': 'heavy', 'reason': 'broad'},
+            '3': 'not json at all',
+            '4': {'insufficient': True, 'reason': 'thin body'},
+        }))
+        base = {'metadata': 'm', 'runtime_id': 'rt', 'repo': 'id:repo',
+                'issues': '1,2,3,4', 'query': None, 'limit': None,
+                'verdicts_file': str(verdicts), 'execute': False, 'timeout': 30}
+        base.update(overrides)
+        return SimpleNamespace(**base)
+
+    def test_backfill_classifies_plans_and_retries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = task_tier.backfill(self.args(tmp), self.transport)
+        by_issue = {row['issue']: row for row in result['results']}
+        self.assertEqual(by_issue[1]['status'], 'planned')
+        self.assertEqual(by_issue[1]['tier'], 'heavy')
+        self.assertEqual(by_issue[2]['status'], 'unchanged')
+        self.assertEqual(by_issue[2]['tier'], 'light')
+        self.assertEqual(by_issue[3]['status'], 'classifier_error')
+        self.assertEqual(by_issue[4]['status'], 'insufficient')
+        self.assertEqual(result['retry'], [3])
+        self.assertEqual(self.writes, [])
+
+    def test_backfill_execute_writes_and_verifies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = task_tier.backfill(self.args(tmp, execute=True), self.transport)
+        by_issue = {row['issue']: row for row in result['results']}
+        self.assertEqual(by_issue[1]['status'], 'classified')
+        self.assertTrue(by_issue[1]['verified'])
+        self.assertIn('task-tier:heavy', self.issues[1])
+        self.assertIn('bug', self.issues[1])
+        # Issue 3 had an invalid tier label plus a bad verdict: no write.
+        self.assertEqual(self.issues[3], ['bug', 'task-tier:bogus'])
+        self.assertEqual(len(self.writes), 1)
+
+    def test_backfill_missing_verdict_retries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.args(tmp)
+            args.issues = '5'
+            self.issues[5] = ['bug']
+            result = task_tier.backfill(args, self.transport)
+        self.assertEqual(result['results'][0]['status'], 'missing_verdict')
+        self.assertEqual(result['retry'], [5])
+
+
+class AfterCreateTests(unittest.TestCase):
+    def setUp(self):
+        self.labels = ['bug']
+        self.writes = []
+
+    def transport(self, metadata, runtime_id, method, params, timeout):
+        if method == 'github.workItem':
+            return {'ok': True, 'result': {'labels': list(self.labels)}}
+        if method == 'github.updateIssue':
+            self.writes.append(params)
+            updates = params['updates']
+            self.labels = ([l for l in self.labels
+                            if l not in (updates.get('removeLabels') or [])]
+                           + [l for l in (updates.get('addLabels') or [])
+                              if l not in self.labels])
+            return {'ok': True, 'result': {}}
+        raise AssertionError('unexpected %s' % method)
+
+    def args(self, tmp, **overrides):
+        base = {'metadata': 'm', 'runtime_id': 'rt', 'repo': 'id:repo', 'issue': 9,
+                'verdict_file': None, 'execute': True, 'timeout': 30}
+        base.update(overrides)
+        return SimpleNamespace(**base)
+
+    def verdict_file(self, tmp, content):
+        path = Path(tmp) / 'verdict.txt'
+        path.write_text(content)
+        return str(path)
+
+    def test_classified_verdict_labels_issue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.args(tmp, verdict_file=self.verdict_file(
+                tmp, '{"tier": "light", "reason": "small"}'))
+            result = task_tier.after_create(args, self.transport)
+        self.assertEqual(result['status'], 'classified')
+        self.assertTrue(result['verified'])
+        self.assertIn('task-tier:light', self.labels)
+
+    def test_insufficient_and_error_never_block(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.args(tmp, verdict_file=self.verdict_file(
+                tmp, '{"insufficient": true, "reason": "no body"}'))
+            result = task_tier.after_create(args, self.transport)
+            self.assertEqual(result['status'], 'insufficient')
+            args = self.args(tmp, verdict_file=self.verdict_file(tmp, 'garbage'))
+            result = task_tier.after_create(args, self.transport)
+            self.assertEqual(result['status'], 'classifier_error')
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.labels, ['bug'])
+
+    def test_no_verdict_is_unclassified_not_default_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = task_tier.after_create(self.args(tmp), self.transport)
+        self.assertEqual(result['status'], 'unclassified')
+        self.assertEqual(self.writes, [])
+
+    def test_existing_label_wins(self):
+        self.labels = ['bug', 'task-tier:heavy']
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.args(tmp, verdict_file=self.verdict_file(
+                tmp, '{"tier": "light"}'))
+            result = task_tier.after_create(args, self.transport)
+        self.assertEqual(result['status'], 'unchanged')
+        self.assertEqual(result['tier'], 'heavy')
+        self.assertEqual(self.writes, [])
+
+
 if __name__ == '__main__':
     unittest.main()

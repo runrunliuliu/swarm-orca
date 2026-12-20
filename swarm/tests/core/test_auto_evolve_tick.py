@@ -1,4 +1,5 @@
 """One live round with native-shaped RPCs and real private stores."""
+import copy
 import hashlib
 import io
 import json
@@ -170,6 +171,46 @@ class TickTests(LifecycleCase):
         self.assertEqual(params['taskTier'], 'standard')
         self.assertEqual(entry['ledger']['taskTier']['source'], 'default')
         self.assertIn('stale_verdict', entry['ledger']['taskTier']['reason'])
+
+    def test_task_tier_heavy_plan_and_dispatch_agree_on_candidate(self):
+        # Regression for the plan/prepare split: the snapshot's quota decision
+        # must already be ranked under the dispatch tier, or prepare's tiered
+        # re-recommend picks a different candidate and dies on
+        # recommendation_changed.
+        self.authorize(starts=1)
+        labeled = dict(issue(1, labels=['agent-ready', 'task-tier:heavy']),
+                       type='issue')
+        self.fake.issues[0] = labeled
+        self.fake.pr_states[1] = labeled
+        standard = copy.deepcopy(self.fake.quota)
+        standard['taskTier'] = 'standard'
+        heavy = copy.deepcopy(self.fake.quota)
+        heavy['taskTier'] = 'heavy'
+        heavy['rankedCandidates'] = [
+            dict(heavy['rankedCandidates'][0]),
+            {'candidateId': 'b2', 'agent': 'pi', 'profile': 'default',
+             'modelId': 'model-heavy', 'poolId': 'pool', 'eligible': True,
+             'skipReasons': [], 'summary': 'heavy-fit'},
+        ]
+        heavy['selectedCandidateId'] = 'b2'
+        seen = []
+
+        def router(params):
+            seen.append(params.get('taskTier'))
+            return heavy if params.get('taskTier') == 'heavy' else standard
+
+        self.fake.quota_router = router
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.assertEqual(report['plan']['recommended']['candidateId'], 'b2')
+        self.assertEqual(report['plan']['recommended']['agent'], 'pi')
+        entry = self.check_state('Running')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'heavy')
+        self.assertEqual(entry['ledger']['recommendation']['candidateId'], 'b2')
+        self.assertEqual(entry['ledger']['taskTier']['tier'], 'heavy')
+        # Untiered collect read, then tiered collect + tiered prepare reads.
+        self.assertEqual(seen, [None, 'heavy', 'heavy'])
 
     def brief_path(self):
         (params, _), = self.creates

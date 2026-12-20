@@ -68,7 +68,7 @@ export function resetFitWindowActive(
   snapshot: PoolRuntimeSnapshot,
   now: number
 ): boolean {
-  if (snapshot.isStale) {
+  if (snapshot.isStale || snapshot.observationIsAttributed === false) {
     return false
   }
   const byMinutes = new Map<number, PoolWindowObservation>()
