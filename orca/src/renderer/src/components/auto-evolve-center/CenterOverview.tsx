@@ -7,7 +7,6 @@ import type {
 } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterStream } from './auto-evolve-center-tabs'
 import {
-  centerRunState,
   formatCenterAge,
   formatCenterDuration,
   itemProject,
@@ -156,11 +155,9 @@ export function CenterOverview({
   const rebindableStops = (snapshot.stops ?? []).filter(
     (stop) => stop.rebindable === true && Boolean(stop.repo)
   )
-  const runState = centerRunState(snapshot.runs, snapshot.stops, now)
-  const renewableRuns =
-    runState.kind === 'exhausted' || runState.kind === 'expired'
-      ? renewableCenterRuns(snapshot.runs, now)
-      : []
+  // renewableCenterRuns already filters to expired or start-exhausted runs, so
+  // an unrelated pool-level stop (run.paused=true) must not hide the entry.
+  const renewableRuns = renewableCenterRuns(snapshot.runs, now)
 
   return (
     <div className="flex flex-col gap-3" data-testid="auto-evolve-overview">

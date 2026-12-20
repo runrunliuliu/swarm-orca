@@ -280,4 +280,64 @@ describe('CenterOverview', () => {
       expect(screen.queryByTestId('authorization-renew-id:repo-1')).not.toBeInTheDocument()
     }
   )
+
+  // Issue #404: a pool-level stop marks every run paused, which used to flip
+  // centerRunState to 'paused' and hide the renewal entry entirely.
+  it.each(['overview', 'run-strip'] as const)(
+    'renews an exhausted authorization even while a pool stop pauses the run (%s)',
+    async (entry) => {
+      const snapshot = makeSnapshot({
+        runs: [makeRun({ paused: true })],
+        stops: [
+          {
+            repo: 'id:repo-1',
+            project: 'acme/orca',
+            code: 'pool_held',
+            scope: 'pool',
+            target: 'pool-a',
+            reason: 'pool held'
+          }
+        ]
+      })
+      const model = makeModel(snapshot)
+      renderRenewEntry(entry, model, snapshot)
+
+      expect(
+        screen.getByText(
+          'Start limit reached — confirm renewal to continue automatic processing.'
+        )
+      ).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Renew authorization' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm renewal' }))
+      expect(model.renewAuthorization).toHaveBeenCalledWith('id:repo-1', {
+        maxStarts: 5,
+        durationHours: 12
+      })
+    }
+  )
+
+  it.each(['overview', 'run-strip'] as const)(
+    'hides the renewal entry for a paused run that still has starts left (%s)',
+    (entry) => {
+      const snapshot = makeSnapshot({
+        runs: [makeRun({ startsUsed: 2, paused: true })],
+        stops: [
+          {
+            repo: 'id:repo-1',
+            project: 'acme/orca',
+            code: 'pool_held',
+            scope: 'pool',
+            target: 'pool-a',
+            reason: 'pool held'
+          }
+        ]
+      })
+      renderRenewEntry(entry, makeModel(snapshot), snapshot)
+
+      expect(
+        screen.queryByRole('button', { name: 'Renew authorization' })
+      ).not.toBeInTheDocument()
+      expect(screen.queryByTestId('authorization-renew-id:repo-1')).not.toBeInTheDocument()
+    }
+  )
 })
