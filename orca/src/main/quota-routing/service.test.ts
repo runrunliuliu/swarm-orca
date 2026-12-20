@@ -1927,3 +1927,137 @@ describe('AgentQuotaRoutingService auto live-quota freshness refresh (issue #376
     expect(probe).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('AgentQuotaRoutingService auto soft-budget midnight refresh (issue #377)', () => {
+  const YESTERDAY_SCAN = new Date(2026, 11, 19, 23, 55, 0).getTime()
+  const AFTER_MIDNIGHT = new Date(2026, 11, 20, 0, 1, 0).getTime()
+  const SOFT_DAILY_CONFIG = {
+    schemaVersion: 1,
+    pools: [
+      {
+        poolId: 'devin_free_models',
+        label: 'Devin Free',
+        kind: 'rate_limit_only',
+        costTier: 'free',
+        maxConcurrency: 2,
+        defaultCooldownSec: 60,
+        softBudget: {
+          window: 'daily',
+          usageProvider: 'devin',
+          maxTokens: 1_000_000
+        },
+        admission: { softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 } }
+      }
+    ],
+    candidates: [
+      {
+        candidateId: 'devin:free-flash',
+        agent: 'devin',
+        profile: 'swe-2-flash',
+        modelId: 'swe-2-flash',
+        poolId: 'devin_free_models',
+        enabled: true,
+        allowedTaskTiers: ['light', 'standard'],
+        taskAffinity: { standard: 80 }
+      }
+    ]
+  }
+
+  let userDataDir: string | null = null
+
+  afterEach(() => {
+    if (userDataDir) {
+      rmSync(userDataDir, { recursive: true, force: true })
+      userDataDir = null
+    }
+  })
+
+  it('refreshes yesterday stale daily soft-budget scan after midnight and admits 0% used', async () => {
+    userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
+    writeFileSync(
+      join(userDataDir, 'agent-quota-routing.json'),
+      JSON.stringify(SOFT_DAILY_CONFIG)
+    )
+    let lastScanCompletedAt = YESTERDAY_SCAN
+    const refresh = vi.fn(async (force?: boolean) => {
+      if (force) {
+        lastScanCompletedAt = AFTER_MIDNIGHT
+      }
+    })
+    const service = new AgentQuotaRoutingService({
+      userDataDir,
+      getPoolActivityEvidence: () => ({
+        byPool: new Map(),
+        poolsWithUnattributedRows: new Set()
+      }),
+      readDefaultLaunchIdentity: () => ({ profile: 'swe-2-flash', modelId: 'swe-2-flash' }),
+      getDevinUsageReader: () => ({
+        getScanState: () => ({
+          enabled: true,
+          lastScanCompletedAt,
+          lastScanError: null,
+          hasAnyData: true
+        }),
+        getCachedDailyAggregates: () => [
+          { day: '2026-12-19', model: 'swe-2-flash', eventCount: 3, totalTokens: 200_000 }
+        ],
+        refresh
+      })
+    })
+
+    const decision = await service.recommend({ mode: 'auto' }, AFTER_MIDNIGHT)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(refresh).toHaveBeenCalledWith(true)
+    const snapshot = decision.poolSnapshots.devin_free_models
+    expect(snapshot?.source).toBe('local_budget')
+    expect(snapshot?.localBudgetUsedPercent).toBe(0)
+    expect(snapshot?.localBudgetFreshness).toBe('fresh')
+    expect(snapshot?.admission).toEqual({ status: 'admitted' })
+    expect(decision.selectedCandidateId).toBe('devin:free-flash')
+  })
+
+  it('stays fail-closed with quota_unobserved and backs off when midnight soft-budget refresh fails', async () => {
+    userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
+    writeFileSync(
+      join(userDataDir, 'agent-quota-routing.json'),
+      JSON.stringify(SOFT_DAILY_CONFIG)
+    )
+    let lastScanError: string | null = null
+    const refresh = vi.fn(async () => {
+      lastScanError = 'disk read error'
+      throw new Error('disk read error')
+    })
+    const service = new AgentQuotaRoutingService({
+      userDataDir,
+      getPoolActivityEvidence: () => ({
+        byPool: new Map(),
+        poolsWithUnattributedRows: new Set()
+      }),
+      readDefaultLaunchIdentity: () => ({ profile: 'swe-2-flash', modelId: 'swe-2-flash' }),
+      getDevinUsageReader: () => ({
+        getScanState: () => ({
+          enabled: true,
+          lastScanCompletedAt: YESTERDAY_SCAN,
+          lastScanError,
+          hasAnyData: true
+        }),
+        getCachedDailyAggregates: () => [
+          { day: '2026-12-19', model: 'swe-2-flash', eventCount: 3, totalTokens: 200_000 }
+        ],
+        refresh
+      })
+    })
+
+    const first = await service.recommend({ mode: 'auto' }, AFTER_MIDNIGHT)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(first.poolSnapshots.devin_free_models?.source).toBe('unknown')
+    expect(first.poolSnapshots.devin_free_models?.admission).toMatchObject({
+      status: 'held',
+      reason: 'quota_unobserved'
+    })
+    expect(first.selectedCandidateId).toBeNull()
+
+    await service.recommend({ mode: 'auto' }, AFTER_MIDNIGHT + 61_000)
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+})
