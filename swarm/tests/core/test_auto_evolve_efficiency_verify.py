@@ -118,13 +118,17 @@ class MissingPrimaryMetricTests(unittest.TestCase):
              'maintenance': {'value': 1}}
 
     def test_missing_primary_metric_delta_is_unverified(self):
-        before = side([task('t1', dict(FULL_METRICS, endToEndMs=None))])
-        after = side([task('t1', dict(FULL_METRICS, endToEndMs=None,
-                                     tokens=5_000))])
+        before = side([task('t1', dict(FULL_METRICS)),
+                       task('t2', dict(FULL_METRICS, endToEndMs=None))])
+        after = side([task('t1', dict(FULL_METRICS)),
+                      task('t2', dict(FULL_METRICS, tokens=5_000))])
         result = verify.verify_impact(before, after, policy=POLICY,
                                       new_costs=self.COSTS)
         self.assertEqual(result['verdict'], 'unverified')
         self.assertIn('primary_metric_unmeasured', result['reasons'])
+        delta = result['deltas']['endToEndMs']
+        self.assertIsNone(delta['before'])
+        self.assertEqual(delta['after'], 120_000)
 
     def test_amount_primary_metric_is_unverified(self):
         before = side([task('t1', dict(FULL_METRICS))])
