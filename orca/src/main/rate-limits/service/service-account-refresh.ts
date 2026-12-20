@@ -24,6 +24,17 @@ export abstract class RateLimitServiceAccountRefresh extends RateLimitServiceIna
     return this.getState()
   }
 
+  /** Automated auto-admission refresh (issue #376): one non-forced cycle so
+   *  Retry-After and live-feed gates stay in force, coalescing with an
+   *  in-flight poll instead of queueing a forced follow-up. */
+  async refreshForAutoAdmission(): Promise<void> {
+    if (this.isFetching) {
+      await this.waitForFetchIdle()
+      return
+    }
+    await this.fetchAll()
+  }
+
   async refreshGrok(): Promise<RateLimitState> {
     await this.fetchGrokOnly({ force: true })
     return this.getState()

@@ -1685,3 +1685,245 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
     }
   })
 })
+
+describe('AgentQuotaRoutingService auto live-quota freshness refresh (issue #376)', () => {
+  const NOW = 1_800_000_000_000
+  const STALE_OBSERVED_AT = NOW - 10 * 60_000
+  let userDataDir: string | null = null
+
+  afterEach(() => {
+    if (userDataDir) {
+      rmSync(userDataDir, { recursive: true, force: true })
+      userDataDir = null
+    }
+  })
+
+  const DEVIN_WINDOW_CONFIG = {
+    schemaVersion: 1,
+    pools: [
+      {
+        poolId: 'devin_plan',
+        label: 'Devin Plan',
+        kind: 'window',
+        costTier: 'subscription',
+        maxConcurrency: 2,
+        defaultCooldownSec: 60
+      }
+    ],
+    candidates: [
+      {
+        candidateId: 'devin:plan-flash',
+        agent: 'devin',
+        profile: 'swe-2-flash',
+        poolId: 'devin_plan',
+        enabled: true,
+        allowedTaskTiers: ['light', 'standard'],
+        taskAffinity: { standard: 80 }
+      }
+    ]
+  }
+
+  const PROBE_WINDOWS = {
+    primaryWindow: {
+      usedPercent: 35,
+      windowMinutes: 1_440,
+      resetsAt: NOW + 3_600_000,
+      provenance: 'explicit' as const
+    },
+    secondaryWindow: {
+      usedPercent: 45,
+      windowMinutes: 10_080,
+      resetsAt: NOW + 86_400_000,
+      provenance: 'explicit' as const
+    }
+  }
+
+  function makeService(options: {
+    config?: unknown
+    rateLimits?: () => ReturnType<typeof autoLimits>
+    refreshRateLimits?: () => Promise<void>
+    probeDevinQuotaWindows?: (signal: AbortSignal) => Promise<typeof PROBE_WINDOWS | null>
+  }) {
+    userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
+    writeFileSync(
+      join(userDataDir, 'agent-quota-routing.json'),
+      JSON.stringify(options.config ?? AUTO_CONFIG)
+    )
+    return new AgentQuotaRoutingService({
+      userDataDir,
+      getRateLimitState: options.rateLimits ?? (() => autoLimits(STALE_OBSERVED_AT)),
+      getPoolActivityEvidence: () => ({
+        byPool: new Map(),
+        poolsWithUnattributedRows: new Set()
+      }),
+      readDefaultLaunchIdentity: () => ({ profile: 'default', modelId: 'gpt-5.2-codex' }),
+      refreshRateLimits: options.refreshRateLimits,
+      probeDevinQuotaWindows: options.probeDevinQuotaWindows
+    })
+  }
+
+  it('refreshes a stale live_quota observation before ranking auto', async () => {
+    let sampleAt = STALE_OBSERVED_AT
+    const refreshRateLimits = vi.fn(async () => {
+      sampleAt = NOW
+    })
+    const service = makeService({
+      rateLimits: () => autoLimits(sampleAt),
+      refreshRateLimits
+    })
+
+    const decision = await service.recommend({ mode: 'auto' }, NOW)
+
+    expect(refreshRateLimits).toHaveBeenCalledTimes(1)
+    const snapshot = decision.poolSnapshots.codex_pool
+    expect(snapshot?.source).toBe('live_quota')
+    expect(snapshot?.observedAt).toBe(NOW)
+    expect(snapshot?.isStale).toBe(false)
+    expect(snapshot?.admission).toMatchObject({ status: 'admitted' })
+    expect(decision.selectedCandidateId).toBe('codex:default')
+  })
+
+  it('does not refresh for advisory reads and keeps the loose staleness bound', async () => {
+    const refreshRateLimits = vi.fn(async () => {})
+    const service = makeService({ refreshRateLimits })
+
+    const decision = await service.recommend({}, NOW)
+
+    expect(refreshRateLimits).not.toHaveBeenCalled()
+    const snapshot = decision.poolSnapshots.codex_pool
+    expect(snapshot?.source).toBe('live_quota')
+    expect(snapshot?.isStale).toBe(false)
+  })
+
+  it('merges concurrent auto reads into a single refresh', async () => {
+    let sampleAt = STALE_OBSERVED_AT
+    const resolvers: (() => void)[] = []
+    const refreshRateLimits = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(resolve)
+        })
+    )
+    const service = makeService({
+      rateLimits: () => autoLimits(sampleAt),
+      refreshRateLimits
+    })
+
+    const first = service.recommend({ mode: 'auto' }, NOW)
+    const second = service.recommend({ mode: 'auto' }, NOW)
+    await vi.waitFor(() => expect(refreshRateLimits).toHaveBeenCalledTimes(1))
+    sampleAt = NOW
+    resolvers[0]?.()
+    const [firstDecision, secondDecision] = await Promise.all([first, second])
+
+    expect(refreshRateLimits).toHaveBeenCalledTimes(1)
+    for (const decision of [firstDecision, secondDecision]) {
+      expect(decision.poolSnapshots.codex_pool?.observedAt).toBe(NOW)
+      expect(decision.poolSnapshots.codex_pool?.isStale).toBe(false)
+    }
+  })
+
+  it('keeps the stale observation and backs off after a failed refresh', async () => {
+    // A resolved cycle that recorded a provider error leaves updatedAt stale.
+    const refreshRateLimits = vi.fn(async () => {})
+    const service = makeService({ refreshRateLimits })
+
+    const first = await service.recommend({ mode: 'auto' }, NOW)
+    expect(refreshRateLimits).toHaveBeenCalledTimes(1)
+    const staleSnapshot = first.poolSnapshots.codex_pool
+    expect(staleSnapshot?.source).toBe('live_quota')
+    expect(staleSnapshot?.observedAt).toBe(STALE_OBSERVED_AT)
+    expect(staleSnapshot?.isStale).toBe(true)
+    expect(staleSnapshot?.admission).toMatchObject({ status: 'held', reason: 'window_stale' })
+
+    // Inside the failure backoff the read does not retry the refresh.
+    await service.recommend({ mode: 'auto' }, NOW + 61_000)
+    expect(refreshRateLimits).toHaveBeenCalledTimes(1)
+
+    // Past the backoff a new auto read may refresh again — still fail-closed.
+    const retry = await service.recommend({ mode: 'auto' }, NOW + 6 * 60_000)
+    expect(refreshRateLimits).toHaveBeenCalledTimes(2)
+    expect(retry.poolSnapshots.codex_pool?.observedAt).toBe(STALE_OBSERVED_AT)
+    expect(retry.poolSnapshots.codex_pool?.isStale).toBe(true)
+  })
+
+  it('refreshes a stale Devin window pool through the merged quota probe', async () => {
+    const resolvers: ((value: typeof PROBE_WINDOWS) => void)[] = []
+    const probe = vi.fn(
+      () =>
+        new Promise<typeof PROBE_WINDOWS>((resolve) => {
+          resolvers.push(resolve)
+        })
+    )
+    const service = makeService({
+      config: DEVIN_WINDOW_CONFIG,
+      probeDevinQuotaWindows: probe
+    })
+    service.recordObservedWindow(
+      'devin_plan',
+      {
+        primaryWindow: {
+          usedPercent: 35,
+          windowMinutes: 1_440,
+          resetsAt: NOW + 3_600_000,
+          provenance: 'explicit'
+        }
+      },
+      STALE_OBSERVED_AT
+    )
+
+    const decisionPromise = service.recommend({ mode: 'auto' }, NOW)
+    // The read kick and the freshness refresh merge into one probe run.
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(1))
+    resolvers[0]?.(PROBE_WINDOWS)
+    const decision = await decisionPromise
+
+    const snapshot = decision.poolSnapshots.devin_plan
+    expect(snapshot?.source).toBe('live_quota')
+    expect(snapshot?.observedAt).toBe(NOW)
+    expect(snapshot?.isStale).toBe(false)
+  })
+
+  it('backs off a failed Devin probe even when the provider refresh succeeds', async () => {
+    let sampleAt = STALE_OBSERVED_AT
+    const refreshRateLimits = vi.fn(async () => {
+      sampleAt = NOW
+    })
+    const probe = vi.fn(async () => null)
+    const service = makeService({
+      config: {
+        schemaVersion: 1,
+        pools: [
+          ...AUTO_CONFIG.pools,
+          ...DEVIN_WINDOW_CONFIG.pools
+        ],
+        candidates: [
+          ...AUTO_CONFIG.candidates,
+          ...DEVIN_WINDOW_CONFIG.candidates
+        ]
+      },
+      rateLimits: () => autoLimits(sampleAt),
+      refreshRateLimits,
+      probeDevinQuotaWindows: probe
+    })
+    service.recordObservedWindow(
+      'devin_plan',
+      {
+        primaryWindow: {
+          usedPercent: 35,
+          windowMinutes: 1_440,
+          resetsAt: NOW + 3_600_000,
+          provenance: 'explicit'
+        }
+      },
+      STALE_OBSERVED_AT
+    )
+
+    const first = await service.recommend({ mode: 'auto' }, NOW)
+    expect(first.poolSnapshots.codex_pool?.isStale).toBe(false)
+    expect(first.poolSnapshots.devin_plan?.isStale).toBe(true)
+
+    await service.recommend({ mode: 'auto' }, NOW + 61_000)
+    expect(probe).toHaveBeenCalledTimes(1)
+  })
+})

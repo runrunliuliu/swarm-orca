@@ -410,6 +410,31 @@ describe('RateLimitService', () => {
     }
   })
 
+  it('keeps the automated auto-admission refresh behind the Claude Retry-After gate', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(fetchClaudeRateLimits)
+        .mockImplementationOnce(async () => ({
+          ...errorProvider('claude', 'Claude usage is rate limited right now.'),
+          usageMetadata: { failureKind: 'rate-limited', retryAtMs: Date.now() + 40 * 60 * 1000 }
+        }))
+        .mockImplementation(async () => okProvider('claude', 18))
+      mockFreshBackgroundProviderFetches()
+
+      const service = new RateLimitService()
+
+      await service.refreshForAutoAdmission()
+      expect(fetchClaudeRateLimits).toHaveBeenCalledTimes(1)
+      expect(service.getState().claude?.status).toBe('error')
+
+      await service.refreshForAutoAdmission()
+      expect(fetchClaudeRateLimits).toHaveBeenCalledTimes(1)
+      expect(service.getState().claude?.status).toBe('error')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('lets a user-directed refresh bypass the Claude Retry-After gate', async () => {
     vi.useFakeTimers()
     try {

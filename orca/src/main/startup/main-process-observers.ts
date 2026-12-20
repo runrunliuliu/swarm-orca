@@ -179,6 +179,15 @@ export function initializeMainProcessObservers(): void {
       getNetworkProxySettings: () => store.getSettings(),
       getRateLimitState: () => state.rateLimits?.getState() ?? null,
       getProviderRuntime: (provider) => state.rateLimits?.getProviderRuntime(provider) ?? null,
+      // Issue #376: unattended auto admission gets one bounded non-forced
+      // provider refresh when a live-quota observation crosses the freshness
+      // bound; the poll timer itself only runs while the window is focused.
+      refreshRateLimits: () => {
+        const rateLimits = state.rateLimits
+        return rateLimits
+          ? rateLimits.refreshForAutoAdmission()
+          : Promise.resolve()
+      },
       getPiUsageReader: () => piUsage,
       getDevinUsageReader: () => ({
         getScanState: () => {
