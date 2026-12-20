@@ -18174,6 +18174,16 @@
         }
       },
       "auto-evolve-center": {
+        "authorizationRenew": {
+          "expiredHint": "Authorization expired — confirm renewal to resume automatic processing.",
+          "exhaustedHint": "Start limit reached — confirm renewal to continue automatic processing.",
+          "expiredBadge": "Expired",
+          "exhaustedBadge": "Limit reached",
+          "button": "Renew authorization",
+          "confirmHint": "Project {{project}} · maxStarts {{maxStarts}} · duration {{hours}}h · write scope stays worktree-only.",
+          "confirm": "Confirm renewal",
+          "renewed": "Authorization renewed."
+        },
         "stream": {
           "decisions": "Decisions",
           "reviews": "Reviews",

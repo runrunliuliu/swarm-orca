@@ -9,6 +9,7 @@ import type {
   AutoEvolveItem
 } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
+import { AutoEvolveRunStrip } from './AutoEvolveRunStrip'
 import { CenterOverview } from './CenterOverview'
 
 const NOW = Date.now()
@@ -29,6 +30,7 @@ function makeModel(snapshot: AutoEvolveCenterSnapshot): AutoEvolveCenterModel {
     saveGoals: vi.fn(async () => true),
     resumePool: vi.fn(async () => true),
     rebindRuntime: vi.fn(async () => true),
+    renewAuthorization: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => null)
   }
 }
@@ -198,4 +200,84 @@ describe('CenterOverview', () => {
       'Orca restarted; rebind active authorization to current runtime'
     )
   })
+
+  function makeRun(overrides = {}) {
+    return {
+      repo: 'id:repo-1',
+      project: 'acme/orca',
+      startsUsed: 5,
+      maxStarts: 5,
+      deadlineAt: NOW + 3_600_000,
+      paused: false,
+      ...overrides
+    }
+  }
+
+  // Both entries share the same banner; the page suppresses the strip copy
+  // while the overview is visible, so each is exercised on its own.
+  function renderRenewEntry(
+    entry: 'overview' | 'run-strip',
+    model: AutoEvolveCenterModel,
+    snapshot: AutoEvolveCenterSnapshot
+  ) {
+    return entry === 'overview' ? (
+      render(<CenterOverview model={model} snapshot={snapshot} onOpenStream={vi.fn()} />)
+    ) : (
+      render(<AutoEvolveRunStrip model={model} />)
+    )
+  }
+
+  it.each(['overview', 'run-strip'] as const)(
+    'renews an exhausted authorization only after explicit confirmation (%s)',
+    async (entry) => {
+      const snapshot = makeSnapshot({ runs: [makeRun()] })
+      const model = makeModel(snapshot)
+      renderRenewEntry(entry, model, snapshot)
+
+      expect(
+        screen.getByText(
+          'Start limit reached — confirm renewal to continue automatic processing.'
+        )
+      ).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Renew authorization' }))
+      expect(model.renewAuthorization).not.toHaveBeenCalled()
+      expect(screen.getByText(/maxStarts 5/)).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm renewal' }))
+      expect(model.renewAuthorization).toHaveBeenCalledWith('id:repo-1', {
+        maxStarts: 5,
+        durationHours: 12
+      })
+    }
+  )
+
+  it.each(['overview', 'run-strip'] as const)(
+    'renews an expired authorization and hides the banner while running (%s)',
+    async (entry) => {
+      const expired = makeSnapshot({
+        runs: [makeRun({ startsUsed: 2, deadlineAt: NOW - 1 })]
+      })
+      const model = makeModel(expired)
+      const { unmount } = renderRenewEntry(entry, model, expired)
+      expect(
+        screen.getByText(
+          'Authorization expired — confirm renewal to resume automatic processing.'
+        )
+      ).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Renew authorization' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm renewal' }))
+      expect(model.renewAuthorization).toHaveBeenCalledWith('id:repo-1', {
+        maxStarts: 5,
+        durationHours: 12
+      })
+      unmount()
+
+      const running = makeSnapshot({ runs: [makeRun({ startsUsed: 1 })] })
+      renderRenewEntry(entry, makeModel(running), running)
+      expect(
+        screen.queryByRole('button', { name: 'Renew authorization' })
+      ).not.toBeInTheDocument()
+      expect(screen.queryByTestId('authorization-renew-id:repo-1')).not.toBeInTheDocument()
+    }
+  )
 })

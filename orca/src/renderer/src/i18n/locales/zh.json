@@ -17759,6 +17759,16 @@
         "notWired": "此版本暂不支持"
       },
       "auto-evolve-center": {
+        "authorizationRenew": {
+          "expiredHint": "授权已过期——确认续签以恢复自动处理。",
+          "exhaustedHint": "启动次数已用完——确认续签以继续自动处理。",
+          "expiredBadge": "已过期",
+          "exhaustedBadge": "次数已用完",
+          "button": "续签授权",
+          "confirmHint": "项目 {{project}} · maxStarts {{maxStarts}} · 时长 {{hours}} 小时 · 写入范围保持 worktree。",
+          "confirm": "确认续签",
+          "renewed": "授权已续签。"
+        },
         "stream": {
           "decisions": "决策",
           "reviews": "审查",
