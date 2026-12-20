@@ -37,7 +37,8 @@ a verdict — dispatch on the message type and read the `verdict:` line before a
 Rules per checkpoint:
 
 - **Plan Gate**: no edit before `verdict: go`. `revise` → adjust the plan and repost (round 2).
-  Still no `go` after two rounds → send `escalation` and wait for the human.
+  Still no `go` after two rounds → the Mentor issues the concise blockage summary for the
+  human; post a final state note and wait for the human.
 - **Milestone**: batch your changes into the agreed milestones; do not checkpoint mid-edit.
   Include `git status --porcelain` and `diff --stat` — the Mentor audits single-writer from
   those bytes.

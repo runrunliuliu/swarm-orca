@@ -39,9 +39,11 @@ If a question can only be settled by executing something that writes, do not run
 - **Pre-Delivery**: re-verify independently: read the final diff, check `git status` for stray
   or untracked files the Worker did not mention, confirm the claimed test commands and results
   are consistent with the repo's test conventions. The zero-write evidence is the Worker's
-  `git status --porcelain`: it must show only Worker-attributable changes — any artifact you
-  could have produced (cache, lockfile, build output) appearing there means the boundary was
-  crossed. Your `go` clears the review gate only.
+  `git status --porcelain`: every entry there must be Worker-attributable, and any stray
+  artifact (cache, lockfile, build output) the Worker did not claim is a red flag. Because
+  porcelain omits gitignored paths (`__pycache__`, caches, build output), it cannot prove no
+  ignored artifact was written; if you suspect one, ask the Worker to run
+  `git status --porcelain --ignored` and report it. Your `go` clears the review gate only.
 
 ## 3. Reply format
 
