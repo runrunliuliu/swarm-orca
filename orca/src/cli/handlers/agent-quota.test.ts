@@ -24,6 +24,7 @@ const SNAPSHOT: RoutingDecisionSnapshot = {
         costTierScore: 20,
         headroomScore: 30,
         resetUrgencyBonus: 5,
+        resetFitBonus: 0,
         taskAffinityScore: 20,
         inFlightPenalty: 3,
         softBudgetOverrunPenalty: 0,

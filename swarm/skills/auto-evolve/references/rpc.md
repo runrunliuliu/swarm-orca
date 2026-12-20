@@ -288,6 +288,21 @@ Codex 的显式 profile 由主机实现：`codex --profile <name>` 只认独立�
 其他供应商；宿主会拒绝自定义启动命令或环境覆盖。实际 Profile 由终端钩子报告的
 Agent、模型与宿主配置唯一反查，并非钩子直接报告。无法唯一归属时停止该路径。
 
+### 任务分档 taskTier（issue #260）
+
+`agent.quota.recommend` params 可带可选 `taskTier`（`"light" | "standard" | "heavy"`）：
+主机按该档做候选过滤与打分，不支持该档的候选以 `task_tier_unsupported` 跳过；result 必须回显
+同值 `taskTier`，缺失或不同值时 helper 以 `task_tier_not_honored` 拒绝，不回退默认档。
+`auto_evolve_tick` 的派发准入自动解析并携带（规则见 SKILL.md「任务分档」）；手工
+`worktree.create` 可用 `--task-tier <档>` 与 `--task-tier-source <来源>`（仅在走
+`--auto-refill`/显式候选准入路径时有效，否则 `task_tier_requires_admission`）。
+
+`scripts/task_tier.py` 是分档的唯一实现：`prompt` 打印分类提示与 verdict 契约
+（`{"tier": ...}` / `{"insufficient": true}`），`resolve` 离线解析有效档（标签优先，
+冲突/非法/范围变化回落 verdict 再回落 `standard`），`labels` 规划或写入
+`task-tier:*` 标签（默认 plan 只读，加 `--execute --repo --issue --metadata
+--runtime-id` 才发 `github.updateIssue`，写后读回校验）。三者均为标准库，不调用模型。
+
 ### 只读计划预览与固定时刻回放（AE-04/AE-06）
 
 `scripts/plan.py` 只发只读 RPC，读取授权 issue、`github.workItemDetails`、`worktree.list` 和

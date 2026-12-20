@@ -846,3 +846,159 @@ describe('agent-quota-ranker', () => {
     })
   })
 })
+
+describe('reset-fit upgrade (issue #260)', () => {
+  const dailyNearReset = {
+    observedAt: NOW,
+    usedPercent: 40,
+    windowMinutes: 1440,
+    resetsAt: NOW + 3 * 3_600_000
+  }
+  const weeklyAmple = {
+    observedAt: NOW,
+    usedPercent: 40,
+    windowMinutes: 10080,
+    resetsAt: NOW + 4 * 24 * 3_600_000
+  }
+  const pool = makePool({ poolId: 'devin_plan' })
+  const candidates = [
+    makeCandidate({
+      candidateId: 'devin:a-plain',
+      agent: 'devin',
+      poolId: 'devin_plan',
+      taskAffinity: { heavy: 80 }
+    }),
+    makeCandidate({
+      candidateId: 'devin:z-fit',
+      agent: 'devin',
+      poolId: 'devin_plan',
+      taskAffinity: { heavy: 80 },
+      resetFitBonus: { heavy: 8 }
+    })
+  ]
+  const activeSnapshot = makeSnapshot({
+    poolId: 'devin_plan',
+    primaryWindow: dailyNearReset,
+    secondaryWindow: weeklyAmple
+  })
+  const rank = (snapshot = activeSnapshot, mode: 'advisory' | 'auto' = 'advisory') =>
+    rankCandidates({
+      pools: [pool],
+      candidates,
+      poolSnapshots: { devin_plan: snapshot },
+      taskTier: 'heavy',
+      mode,
+      now: NOW
+    })
+
+  it('prefers the better task fit while quota nears reset with headroom', () => {
+    const decision = rank()
+    const fit = decision.rankedCandidates.find((c) => c.candidateId === 'devin:z-fit')
+    const plain = decision.rankedCandidates.find((c) => c.candidateId === 'devin:a-plain')
+    expect(fit?.breakdown?.resetFitBonus).toBe(8)
+    expect(plain?.breakdown?.resetFitBonus).toBe(0)
+    expect(decision.selectedCandidateId).toBe('devin:z-fit')
+    const inactive = rank(activeSnapshot, 'auto')
+    expect(inactive.selectedCandidateId).toBe('devin:a-plain')
+    expect(
+      inactive.rankedCandidates.find((c) => c.candidateId === 'devin:z-fit')?.breakdown
+        ?.resetFitBonus
+    ).toBe(0)
+  })
+
+  it('does not trigger when the weekly window is tight though daily resets soon', () => {
+    const decision = rank(
+      makeSnapshot({
+        poolId: 'devin_plan',
+        primaryWindow: dailyNearReset,
+        secondaryWindow: { ...weeklyAmple, usedPercent: 85 }
+      })
+    )
+    expect(decision.selectedCandidateId).toBe('devin:a-plain')
+    expect(
+      decision.rankedCandidates.find((c) => c.candidateId === 'devin:z-fit')?.breakdown
+        ?.resetFitBonus
+    ).toBe(0)
+  })
+
+  it.each([
+    ['missing weekly window', { primaryWindow: dailyNearReset, secondaryWindow: null }],
+    [
+      'stale weekly observation',
+      {
+        primaryWindow: dailyNearReset,
+        secondaryWindow: { ...weeklyAmple, observedAt: NOW - 31 * 60_000 }
+      }
+    ],
+    [
+      'summary-provenance windows',
+      {
+        primaryWindow: { ...dailyNearReset, provenance: 'summary' as const },
+        secondaryWindow: { ...weeklyAmple, provenance: 'summary' as const }
+      }
+    ],
+    [
+      'no window near reset',
+      {
+        primaryWindow: { ...dailyNearReset, resetsAt: NOW + 10 * 3_600_000 },
+        secondaryWindow: weeklyAmple
+      }
+    ]
+  ])('stays closed when %s', (_label, windows) => {
+    const decision = rank(
+      makeSnapshot({ poolId: 'devin_plan', ...windows } as Parameters<typeof makeSnapshot>[0])
+    )
+    expect(decision.selectedCandidateId).toBe('devin:a-plain')
+  })
+
+  it('never applies outside Devin window pools', () => {
+    const codexPool = makePool({ poolId: 'codex_plan' })
+    const codexCandidates = candidates.map((c) => ({ ...c, agent: 'codex', poolId: 'codex_plan' }))
+    const decision = rankCandidates({
+      pools: [codexPool],
+      candidates: codexCandidates,
+      poolSnapshots: { codex_plan: activeSnapshot },
+      taskTier: 'heavy',
+      now: NOW
+    })
+    expect(
+      decision.rankedCandidates.find((c) => c.candidateId === 'devin:z-fit')?.breakdown
+        ?.resetFitBonus
+    ).toBe(0)
+  })
+
+  it('caps the bonus at the configured maximum', () => {
+    const capped = candidates.map((c) =>
+      c.candidateId === 'devin:z-fit' ? { ...c, resetFitBonus: { heavy: 50 } } : c
+    )
+    const decision = rankCandidates({
+      pools: [pool],
+      candidates: capped,
+      poolSnapshots: { devin_plan: activeSnapshot },
+      taskTier: 'heavy',
+      now: NOW
+    })
+    expect(
+      decision.rankedCandidates.find((c) => c.candidateId === 'devin:z-fit')?.breakdown
+        ?.resetFitBonus
+    ).toBe(10)
+  })
+
+  it('honours the tier key: a light-only bonus does not leak into heavy', () => {
+    const lightFit = candidates.map((c) =>
+      c.candidateId === 'devin:z-fit' ? { ...c, resetFitBonus: { light: 9 } } : c
+    )
+    const decision = rankCandidates({
+      pools: [pool],
+      candidates: lightFit,
+      poolSnapshots: { devin_plan: activeSnapshot },
+      taskTier: 'heavy',
+      now: NOW
+    })
+    expect(
+      decision.rankedCandidates.find((c) => c.candidateId === 'devin:z-fit')?.breakdown
+        ?.resetFitBonus
+    ).toBe(0)
+    expect(decision.selectedCandidateId).toBe('devin:a-plain')
+  })
+})

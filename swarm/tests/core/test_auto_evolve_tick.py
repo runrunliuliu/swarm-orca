@@ -12,7 +12,7 @@ import auto_evolve_center as center
 import auto_evolve_cli as cli
 import auto_evolve_tick as tick
 from auto_evolve_fixture import LifecycleCase
-from auto_evolve_plan_fixture import NOW, issue
+from auto_evolve_plan_fixture import NOW, issue, quota
 from core.test_auto_evolve_plan import FakeTransport
 from core.test_auto_evolve_scheduler import queue
 
@@ -123,6 +123,53 @@ class TickTests(LifecycleCase):
         view = center.execute([self.state], {'action': 'snapshot'}, now=lambda: self.at)
         self.assertEqual(view['items'][0]['occupancy'], entry['occupancy'])
         self.assertEqual(view['runs'][0]['startsUsed'], 1)
+
+    def _dispatch_recommend_params(self):
+        return [params for method, params in self.fake.calls
+                if method == 'agent.quota.recommend'
+                and params.get('clientMutationId')]
+
+    def test_task_tier_label_reaches_recommend_and_ledger(self):
+        self.authorize(starts=1)
+        labeled = dict(issue(1, labels=['agent-ready', 'task-tier:heavy']),
+                       type='issue')
+        self.fake.issues[0] = labeled
+        self.fake.pr_states[1] = labeled
+        self.fake.quota['taskTier'] = 'heavy'
+        self.run_tick('--execute')
+        entry = self.check_state('Running')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'heavy')
+        self.assertEqual(entry['ledger']['taskTier']['tier'], 'heavy')
+        self.assertEqual(entry['ledger']['taskTier']['source'], 'label')
+
+    def test_task_tier_scope_verdict_reclassifies_this_dispatch_only(self):
+        self.authorize(starts=1)
+        labeled = dict(issue(1, labels=['agent-ready', 'task-tier:light']),
+                       type='issue')
+        self.fake.issues[0] = labeled
+        self.fake.pr_states[1] = labeled
+        self.fake.quota['taskTier'] = 'heavy'
+        self.config['taskTierVerdicts'] = {'1': {'tier': 'heavy', 'reason': 'ssh+wsl',
+                                                 'scopeChanged': True}}
+        self.run_tick('--execute')
+        entry = self.check_state('Running')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'heavy')
+        self.assertEqual(entry['ledger']['taskTier']['source'], 'reclassify')
+        # The issue's own label is untouched: re-judgment is per-dispatch.
+        self.assertIn('task-tier:light', self.fake.issues[0]['labels'])
+
+    def test_task_tier_stale_verdict_digest_falls_back_to_default(self):
+        self.authorize(starts=1)
+        self.config['taskTierVerdicts'] = {'1': {'tier': 'heavy', 'reason': 'old',
+                                                 'inputDigest': 'bogus'}}
+        self.run_tick('--execute')
+        entry = self.check_state('Running')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'standard')
+        self.assertEqual(entry['ledger']['taskTier']['source'], 'default')
+        self.assertIn('stale_verdict', entry['ledger']['taskTier']['reason'])
 
     def brief_path(self):
         (params, _), = self.creates

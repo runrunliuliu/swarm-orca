@@ -3,15 +3,16 @@ import {
   type EffectiveWindowDuration
 } from './agent-quota-activity-schedule'
 import { isOffPeakDiscountActive } from './agent-quota-off-peak-discount'
-import type {
-  CandidateScoreBreakdown,
-  PoolPriority,
-  PoolRuntimeSnapshot,
-  PoolWindowObservation,
-  QuotaActivityScheduleConfig,
-  QuotaCostTier,
-  QuotaPoolConfig,
-  RoutingMode
+import {
+  AGENT_QUOTA_RESET_FIT_MAX_POINTS,
+  type CandidateScoreBreakdown,
+  type PoolPriority,
+  type PoolRuntimeSnapshot,
+  type PoolWindowObservation,
+  type QuotaActivityScheduleConfig,
+  type QuotaCostTier,
+  type QuotaPoolConfig,
+  type RoutingMode
 } from './agent-quota-routing-types'
 
 export { isOffPeakDiscountActive }
@@ -49,6 +50,69 @@ const RESCUE_LIMITS = new Map([
 ])
 // A cached banner can inform scoring for a day, but not override scoring for that long.
 const RESCUE_MAX_AGE_MS = 30 * 60_000
+
+// Issue #260 near-reset upgrade (advisory only, Devin window pools): the
+// bonus unlocks only while BOTH the daily and weekly windows are freshly
+// observed with enough remaining quota and at least one is close to reset.
+// Thresholds mirror the P0 rescue limits so "close to reset" and "enough
+// headroom" mean the same thing in both places.
+const RESET_FIT_WINDOW_LIMITS = new Map([
+  [1440, { nearResetMinutes: 240, minRemainingPercent: 25 }],
+  [10080, { nearResetMinutes: 1440, minRemainingPercent: 20 }]
+])
+
+/** Whether the snapshot's labelled daily+weekly windows satisfy the
+ *  near-reset upgrade precondition. Any missing, stale, summary-only or
+ *  over-used window closes the window for every candidate on the pool. */
+export function resetFitWindowActive(
+  snapshot: PoolRuntimeSnapshot,
+  now: number
+): boolean {
+  if (snapshot.isStale) {
+    return false
+  }
+  const byMinutes = new Map<number, PoolWindowObservation>()
+  for (const window of [snapshot.primaryWindow, snapshot.secondaryWindow]) {
+    if (
+      window !== null &&
+      window.provenance !== 'summary' &&
+      RESET_FIT_WINDOW_LIMITS.has(window.windowMinutes)
+    ) {
+      byMinutes.set(window.windowMinutes, window)
+    }
+  }
+  if (![...RESET_FIT_WINDOW_LIMITS.keys()].every((minutes) => byMinutes.has(minutes))) {
+    return false
+  }
+  let nearReset = false
+  for (const [minutes, window] of byMinutes) {
+    const limit = RESET_FIT_WINDOW_LIMITS.get(minutes)
+    if (!limit) {
+      return false
+    }
+    const { observedAt, resetsAt, usedPercent } = window
+    if (
+      observedAt === undefined ||
+      !Number.isFinite(observedAt) ||
+      observedAt <= 0 ||
+      observedAt > now ||
+      now - observedAt >= RESCUE_MAX_AGE_MS ||
+      resetsAt === null ||
+      !Number.isFinite(resetsAt) ||
+      resetsAt <= now ||
+      !Number.isFinite(usedPercent) ||
+      usedPercent < 0 ||
+      usedPercent > 100 ||
+      100 - usedPercent < limit.minRemainingPercent
+    ) {
+      return false
+    }
+    if (resetsAt - now <= limit.nearResetMinutes * 60_000) {
+      nearReset = true
+    }
+  }
+  return nearReset
+}
 
 function poolPriority(
   snapshot: PoolRuntimeSnapshot,
@@ -262,7 +326,11 @@ export function scorePool(
   priority?: PoolPriority
   urgencyWindow: PoolWindowObservation | null
   urgencyEffectiveRemainingMs: number | null
-  breakdown: (affinity: number) => CandidateScoreBreakdown
+  /** Issue #260: the near-reset upgrade window is open for this pool —
+   *  advisory mode, a Devin window pool, fresh daily+weekly quota with
+   *  headroom and at least one window near reset. */
+  resetFitActive: boolean
+  breakdown: (affinity: number, resetFitPoints?: number) => CandidateScoreBreakdown
 } {
   const live = pool.kind === 'window' && snapshot.source === 'live_quota'
   // Activity weighting is advisory-only; auto mode always scores wall clock.
@@ -293,14 +361,20 @@ export function scorePool(
     snapshot.localBudgetUsedPercent !== null && snapshot.localBudgetUsedPercent >= 100 ? 30 : 0
   const healthPenalty = Math.min(20, Math.max(0, snapshot.recentErrorCount) * 5)
   const uncertaintyPenalty = computeUncertaintyPenalty(snapshot)
+  const resetFitActive =
+    mode === 'advisory' && devin && live ? resetFitWindowActive(snapshot, now) : false
 
-  function breakdown(affinity: number): CandidateScoreBreakdown {
+  function breakdown(affinity: number, resetFitPoints = 0): CandidateScoreBreakdown {
     const taskAffinityScore = 25 * (clamp(affinity, 0, 100) / 100)
+    const resetFitBonus = resetFitActive
+      ? clamp(resetFitPoints, 0, AGENT_QUOTA_RESET_FIT_MAX_POINTS)
+      : 0
     const totalScore =
       costTierScore +
       headroomScore +
       resetUrgencyBonus +
-      taskAffinityScore -
+      taskAffinityScore +
+      resetFitBonus -
       inFlightPenalty -
       softBudgetOverrunPenalty -
       healthPenalty -
@@ -311,6 +385,7 @@ export function scorePool(
       headroomScore: roundTwoDecimals(headroomScore),
       resetUrgencyBonus: roundTwoDecimals(resetUrgencyBonus),
       taskAffinityScore: roundTwoDecimals(taskAffinityScore),
+      resetFitBonus: roundTwoDecimals(resetFitBonus),
       inFlightPenalty: roundTwoDecimals(inFlightPenalty),
       softBudgetOverrunPenalty: roundTwoDecimals(softBudgetOverrunPenalty),
       healthPenalty: roundTwoDecimals(healthPenalty),
@@ -323,6 +398,7 @@ export function scorePool(
   return {
     priority,
     urgencyWindow,
+    resetFitActive,
     urgencyEffectiveRemainingMs: urgencyWindow
       ? (effectiveDurations?.get(urgencyWindow)?.remainingMs ?? null)
       : null,

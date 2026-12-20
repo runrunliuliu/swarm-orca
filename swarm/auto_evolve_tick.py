@@ -18,6 +18,7 @@ try:
     import launch_mode
     import plan
     import rpc
+    import task_tier
     from rpc_transport import RpcError, call
 finally:
     sys.path.pop(0)
@@ -150,6 +151,40 @@ def create_params(request, auth, config):
         params['autoEvolveCandidate'] = request['autoEvolveCandidate']
     rpc.validate('worktree.create', params)
     return params
+
+
+def task_tier_decision(issue_record, config):
+    """Resolve the dispatch tier for one frozen issue (issue #260).
+
+    A unique ``task-tier:<tier>`` label is authoritative. The private launch
+    config may carry ``taskTierVerdicts`` — ``{"<issue>": <classifier verdict>}``
+    with optional ``inputDigest``/``scope``/``scopeChanged`` — produced offline
+    by the shared classification prompt for issues whose label is missing,
+    conflicting, or whose dispatch scope explicitly changed. A verdict whose
+    recorded digest no longer matches the frozen issue is stale and ignored:
+    the dispatch then falls back to ``standard`` with the reason recorded.
+    """
+    entry = (config.get('taskTierVerdicts') or {}).get(str(issue_record.get('number')))
+    verdict = None
+    scope_changed = False
+    stale = False
+    if isinstance(entry, dict):
+        scope_changed = entry.get('scopeChanged') is True
+        expected = entry.get('inputDigest')
+        scope = entry.get('scope') or None
+        if expected is not None and expected != task_tier.classification_digest(
+                issue_record, scope=scope):
+            stale = True
+        else:
+            verdict = {key: entry[key] for key in ('tier', 'reason', 'insufficient')
+                       if key in entry}
+    decision = task_tier.resolve_tier(issue_record.get('labels') or [],
+                                      verdict=verdict, scope_changed=scope_changed)
+    decision['inputDigest'] = task_tier.classification_digest(issue_record)
+    if stale:
+        decision['source'] = 'default'
+        decision['reason'] = 'stale_verdict: %s' % (decision.get('reason') or 'digest_mismatch')
+    return decision
 
 
 def _brief_clip(text, limit):
@@ -606,8 +641,11 @@ class Round:
             rpc.require(not any(t.get('linkedIssue') == request['issue'] or
                                 (t.get('linkedWorkItem') or {}).get('number') == request['issue']
                                 for t in listing['worktrees']), 'already_bound')
+            tier = task_tier_decision(frozen, config)
             self.admission = rpc.refill_candidate(self.args, self.params, self.transport,
-                                                  request.get('autoEvolveCandidate'))
+                                                  request.get('autoEvolveCandidate'),
+                                                  task_tier_decision=tier)
+            self.tier = tier
             rpc.require(self.admission and self.admission['candidate'] == {
                 k: recommended[k] for k in rpc.CANDIDATE_FIELDS}, 'recommendation_changed')
         except RpcError as error:

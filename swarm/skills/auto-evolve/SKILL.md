@@ -271,6 +271,29 @@ model/status 证据未落盘，脚本在独立 `--identity-timeout` 窗口内轮
 直接用现有 RPC 工具也要保存同等意图并遵守相同恢复规则。不要把 shell 的 RPC 请求 ID 与
 `clientMutationId` 混为一谈；后者也不保证跨 runtime 重启的持久去重。
 
+### 任务分档：task-tier 标签与 recommend taskTier（issue #260）
+
+每次派发在 `worktree.create` 前解析任务分档，规则在 `scripts/task_tier.py`（标准库、无模型调用）：
+
+- **判定顺序**：issue 上唯一有效的 `task-tier:<light|standard|heavy>` 标签优先；标签缺失、多个
+  有效标签冲突、存在非法 `task-tier:*` 标签，或派发范围相对判定时显式变化（`scopeChanged`）时，
+  改用本次判定 verdict；verdict 缺失/信息不足/过期（`inputDigest` 与冻结 issue 不符）一律回落
+  `standard`。每个决策记录 tier 与来源（`label` / `reclassify` / `default`）。
+- **离线判定输入**：私有 launch config 可带 `taskTierVerdicts`
+  （`{"<issue>": {"tier","reason",...,"inputDigest","scope","scopeChanged"}}`），由持有判定的
+  Agent 用 `task_tier.py prompt` 生成的分类提示产出；digest 不符的 verdict 视为过期并按
+  `standard` 记录 `stale_verdict`。这只影响本次派发，不回写 issue 标签。
+- **传递与核验**：解析出的 tier 作为 `agent.quota.recommend` 的 `taskTier` 随同一
+  `clientMutationId` 发出；主机必须回显同值 `taskTier`，否则 `task_tier_not_honored` 拒绝。
+  主机对不支持该档的候选给 `task_tier_unsupported` 跳过原因（如 heavy 档过滤轻量候选），
+  完整决策（tier、来源、digest）记入账本 `attempt-opened` 的 `taskTier` 字段。
+- **标签写路径**：`task_tier.py labels` 是 `task-tier:*` 标签的唯一写入口——plan 模式只读，
+  apply 模式经 `github.workItem`/`github.updateIssue` 只增删 `task-tier:*`（无效档标签一并
+  移除），保留其他标签，已正确时 no-op，写后读回校验恰好一个有效档标签。`prompt`/`resolve`
+  子命令供离线分类与派发解析复用同一契约。
+- `rpc.py` 也接受 `--task-tier`/`--task-tier-source`（仅 `worktree.create` 且走准入路径；
+  裸 create 无推荐可挂，带 tier 会按 `task_tier_requires_admission` 拒绝）。
+
 ### swarm 形态的启动
 
 判定为 `swarm` 时仍是同一个 `worktree.create` 请求，不新增 RPC 字段：`startupAgent` 用已批准的
