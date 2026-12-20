@@ -133,6 +133,9 @@
 
 **交互细节**：
 - `Mentored` 模式下，**必须同时选定 Worker 与 Mentor**（允许同 CLI 不同模型，也允许跨 CLI 组合），任一缺失时禁用主按钮 `Create`。
+- **基于现有 Agent 推荐自动区分强弱档**：复用 `AgentCombobox` 与 `useQuotaRoutingRecommendation`，给 `AgentCombobox` 暴露可选 `taskTier?: TaskTier`：
+  - **Worker** 走 `taskTier: 'standard'`（默认，或沿用 issue 自身分档），推荐高配额执行主力；
+  - **Mentor** 固定走 **`taskTier: 'heavy'`**（与 Auto Evolve Reviewer 选择器一致），由路由器优先推荐 `deep` 类强模型 profile 候选，并通过 `onRecommendedSelect` 自动透传推荐的 `modelId` 到辅导者启动参数（仍保留用户手动任选其他 Agent 的自由度）。
 - 不持久化为全局默认起步方式（与 `swarm` 一致，每次新建工作区显式选择，避免简单任务误开双终端）。
 - `promptDelivery` 对两侧均使用 `submit-after-ready`：worktree 建好、两个 TUI 就绪并完成 Run 绑定后，自动注入各自初始 prompt 进入工作流。
 
@@ -200,8 +203,9 @@ Sidebar Worktree Row:
 | --- | --- |
 | `orca/src/renderer/src/lib/swarm-launch-prompt.ts` | 将 `NewWorkspaceLaunchMode` 扩展为 `'single' \| 'mentored' \| 'swarm' \| 'peer'`，或抽离共享类型；更新 `launchModeBlocksCreate` 支持 `mentored` 校验（Worker + Mentor 均已选） |
 | `orca/src/renderer/src/lib/mentor-launch-prompt.ts`（新增） | 生成 Worker 与 Mentor 各自的 public-safe 首轮 prompt 模板，引用仓库内协议路径 `swarm/skills/mentor-mode/SKILL.md`，注入 `runId`、对端 handle、issue URL、repo 路径、base ref 与用户 note |
+| `orca/src/renderer/src/components/agent/AgentCombobox.tsx` | 暴露可选 `taskTier?: TaskTier`（默认 `'standard'`），透传给 `useQuotaRoutingRecommendation` |
 | `orca/src/renderer/src/components/new-workspace/NewWorkspaceComposerLaunchModeSection.tsx` | 增加 `Mentored` 分段按钮与展开区 |
-| `orca/src/renderer/src/components/new-workspace/NewWorkspaceComposerMentorSection.tsx`（新增） | 辅导者 Agent 选择器（复用 `AgentCombobox`）、布局选择（左右分屏 / 双标签页）、摘要与提示行 |
+| `orca/src/renderer/src/components/new-workspace/NewWorkspaceComposerMentorSection.tsx`（新增） | 辅导者 Agent 选择器（复用 `AgentCombobox`，固定传 `taskTier="heavy"` 推荐 `deep` 类候选并通过 `onRecommendedSelect` 透传推荐模型）、布局选择（左右分屏 / 双标签页）、摘要与提示行 |
 | `orca/src/renderer/src/hooks/composer-state/quick-creation-execution.ts` | 当 `launch.mode === 'mentored'` 时，走双 TUI 配对启动链路而非单终端启动 |
 | `orca/src/renderer/src/components/sidebar/worktree-context-menu-deliver.ts` | 区分只读辅助 Agent（Mentor）与主写者（Worker）的运行状态，保证 Mentor `Idle` 时不误挡交付 |
 | `orca/src/renderer/src/i18n/locales/{zh,en}.json` | 新增 `mentored` 启动模式、协作条与失败兜底文案 |
@@ -260,5 +264,5 @@ Sidebar Worktree Row:
 
 1. **只读约束的强制层级**：M1 阶段先通过角色 prompt 协议 + 明确禁令约束辅导者只读；若 M3 观察到强模型偶发越权写文件，再考虑在启动辅导者 CLI 时传入对应 CLI 的只读/plan-only 权限标志（需按各 CLI 能力逐一适配，不假设统一标志）。
 2. **SSH / 远端工作区兼容性**：双终端配对启动与 `orchestration` 轻量 Run 必须走目标 worktree 对应的 execution host（不能假设本地 localhost），M1 需同步覆盖远端 host 路径校验。
-3. **同 CLI 不同模型的组合**：如果用户希望 Worker 和 Mentor 用同一个 CLI（例如都是 Claude Code 或都是 Codex）但配不同模型，需确认 `AgentCombobox` 在 M1 是否同时暴露模型覆盖下拉，还是复用已有推荐/模型选择组件。
+3. **同 CLI 不同模型的组合**：通过 `AgentCombobox` 的 `taskTier="heavy"` + `onRecommendedSelect` 透传 `modelId`，Worker（standard）与 Mentor（heavy / `deep` profile）使用同一 CLI 的不同模型可自然支持；若用户需手动指定非推荐模型，后续可按需复用交付页的模型覆盖下拉。
 4. **成本护栏**：需要给轻量 Run 设置默认的对话轮次提醒（例如超过 8 轮在顶部协作条高亮提示），防止强模型和弱模型在细节上反复来回辩论导致耗时失控。
