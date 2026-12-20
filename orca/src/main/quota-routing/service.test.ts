@@ -2060,4 +2060,96 @@ describe('AgentQuotaRoutingService auto soft-budget midnight refresh (issue #377
     await service.recommend({ mode: 'auto' }, AFTER_MIDNIGHT + 61_000)
     expect(refresh).toHaveBeenCalledTimes(1)
   })
+
+  it('calls a class-based pi usage reader refresh with its receiver bound', async () => {
+    userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
+    writeFileSync(
+      join(userDataDir, 'agent-quota-routing.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        pools: [
+          {
+            poolId: 'pi_daily',
+            label: 'Pi Daily',
+            kind: 'rate_limit_only',
+            costTier: 'free',
+            maxConcurrency: 2,
+            defaultCooldownSec: 60,
+            softBudget: { window: 'daily', usageProvider: 'pi', maxTokens: 1_000_000 },
+            admission: { softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 } }
+          }
+        ],
+        candidates: [
+          {
+            candidateId: 'pi:model-x',
+            agent: 'pi',
+            profile: 'model-x',
+            modelId: 'model-x',
+            poolId: 'pi_daily',
+            enabled: true,
+            allowedTaskTiers: ['light', 'standard'],
+            taskAffinity: { standard: 80 }
+          }
+        ]
+      })
+    )
+    class ClassReader {
+      lastScanCompletedAt = YESTERDAY_SCAN
+      refreshCalls = 0
+      async refresh(force?: boolean): Promise<void> {
+        this.refreshCalls += 1
+        if (force) {
+          this.lastScanCompletedAt = AFTER_MIDNIGHT
+        }
+      }
+      getScanState() {
+        return {
+          enabled: true,
+          lastScanCompletedAt: this.lastScanCompletedAt,
+          lastScanError: null,
+          hasAnyPiData: true
+        }
+      }
+      getCachedDailyAggregates() {
+        return [
+          {
+            day: '2026-12-19',
+            model: 'model-x',
+            projectKey: 'proj',
+            projectLabel: 'proj',
+            repoId: null,
+            worktreeId: null,
+            eventCount: 2,
+            inputTokens: 80,
+            cachedInputTokens: 0,
+            cacheWriteTokens: 0,
+            outputTokens: 20,
+            reasoningOutputTokens: 0,
+            totalTokens: 100,
+            costUsd: 1,
+            providerPricedTurns: 2,
+            estimatedPricedTurns: 0,
+            unpricedTurns: 0
+          }
+        ]
+      }
+    }
+    const reader = new ClassReader()
+    const service = new AgentQuotaRoutingService({
+      userDataDir,
+      getPoolActivityEvidence: () => ({
+        byPool: new Map(),
+        poolsWithUnattributedRows: new Set()
+      }),
+      readDefaultLaunchIdentity: () => ({ profile: 'model-x', modelId: 'model-x' }),
+      getPiUsageReader: () => reader
+    })
+
+    const decision = await service.recommend({ mode: 'auto' }, AFTER_MIDNIGHT)
+    expect(reader.refreshCalls).toBe(1)
+    expect(decision.poolSnapshots.pi_daily?.source).toBe('local_budget')
+    expect(decision.poolSnapshots.pi_daily?.localBudgetUsedPercent).toBe(0)
+    expect(decision.poolSnapshots.pi_daily?.localBudgetFreshness).toBe('fresh')
+    expect(decision.poolSnapshots.pi_daily?.admission).toEqual({ status: 'admitted' })
+  })
 })

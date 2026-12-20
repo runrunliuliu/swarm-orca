@@ -778,7 +778,8 @@ export class AgentQuotaRoutingService {
     }
     const run = Promise.all(
       providersToRun.map((provider) => {
-        const refresh = this.getSoftBudgetReader(provider)?.refresh
+        const reader = this.getSoftBudgetReader(provider)
+        const refresh = reader?.refresh?.bind(reader)
         return refresh
           ? Promise.resolve()
               .then(() => refresh(true))
