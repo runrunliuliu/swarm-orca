@@ -2,7 +2,7 @@ import { useAppStore } from '@/store'
 import { callRuntimeRpc } from '@/runtime/runtime-rpc-client'
 import type { RuntimeClientTarget } from '@/runtime/runtime-rpc-client'
 import { getRuntimeEnvironmentIdForWorktree } from '@/lib/worktree-runtime-owner'
-import { toHostSessionTabId } from '@/runtime/web-terminal-surface-id'
+import { toHostSessionTabId, toWebTerminalSurfaceTabId } from '@/runtime/web-terminal-surface-id'
 import { launchAgentInNewTab } from '@/lib/launch-agent-in-new-tab'
 import { deliverSubmittedLaunchPromptWhenReady } from '@/lib/swarm-launch-prompt-delivery'
 import { reportAgentPromptDeliveryFailure } from '@/lib/agent-prompt-delivery-failure'
@@ -64,8 +64,14 @@ function resolveWorkerTab(
 ): { tabId: string | null; hostTabId: string | null } {
   const worktreeTabs = state.tabsByWorktree[args.worktreeId] ?? []
   const stamped = worktreeTabs.find((tab) => tab.launchAgent === args.agent)
+  const backendTabId =
+    args.backendSpawned && args.startupTerminalTabId
+      ? getRuntimeEnvironmentIdForWorktree(state, args.worktreeId)
+        ? toWebTerminalSurfaceTabId(args.startupTerminalTabId)
+        : args.startupTerminalTabId
+      : null
   const rendererTabId =
-    (args.backendSpawned && args.startupTerminalTabId ? args.startupTerminalTabId : stamped?.id) ??
+    (backendTabId ?? stamped?.id) ??
     args.primaryTabId ??
     args.startupTerminalTabId ??
     null
@@ -222,9 +228,7 @@ export async function launchMentoredPairAfterCreate(args: {
   // Reading the pre-await snapshot here would drop the split and the Worker
   // prompt delivery.
   const freshState = useAppStore.getState()
-  if (!workerTab.tabId) {
-    workerTab = resolveWorkerTab(freshState, workerTabArgs)
-  }
+  workerTab = resolveWorkerTab(freshState, workerTabArgs)
 
   const workerUnifiedTab = workerTab.tabId
     ? (freshState.unifiedTabsByWorktree?.[worktreeId] ?? []).find(
@@ -256,6 +260,18 @@ export async function launchMentoredPairAfterCreate(args: {
   if (!mentorLaunch) {
     console.warn('Mentored launch: Mentor agent launch returned no surface')
     return
+  }
+  if (mentorLaunch.promptDeliveryResult) {
+    void mentorLaunch.promptDeliveryResult
+      .then((delivery) => {
+        if (!delivery.delivered && !delivery.failureNotified) {
+          reportAgentPromptDeliveryFailure(mentored.mentorAgent)
+        }
+      })
+      .catch((error: unknown) => {
+        console.warn('Mentored launch: Mentor prompt delivery failed', error)
+        reportAgentPromptDeliveryFailure(mentored.mentorAgent)
+      })
   }
 
   const mentorHostTabId =

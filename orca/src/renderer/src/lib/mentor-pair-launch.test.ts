@@ -6,6 +6,7 @@ const {
   mockDeliverSubmittedLaunchPromptWhenReady,
   mockReportAgentPromptDeliveryFailure,
   mockCreateEmptySplitGroup,
+  mockGetRuntimeEnvironmentId,
   store
 } = vi.hoisted(() => ({
   mockCallRuntimeRpc: vi.fn(),
@@ -13,6 +14,7 @@ const {
   mockDeliverSubmittedLaunchPromptWhenReady: vi.fn(),
   mockReportAgentPromptDeliveryFailure: vi.fn(),
   mockCreateEmptySplitGroup: vi.fn(),
+  mockGetRuntimeEnvironmentId: vi.fn((): string | null => null),
   store: {
     repos: [] as { id: string; path: string }[],
     tabsByWorktree: {} as Record<string, { id: string; launchAgent?: string }[]>,
@@ -31,7 +33,7 @@ vi.mock('@/runtime/runtime-rpc-client', () => ({
 }))
 
 vi.mock('@/lib/worktree-runtime-owner', () => ({
-  getRuntimeEnvironmentIdForWorktree: () => null
+  getRuntimeEnvironmentIdForWorktree: mockGetRuntimeEnvironmentId
 }))
 
 vi.mock('@/lib/launch-agent-in-new-tab', () => ({
@@ -74,6 +76,7 @@ function requestWithMentored(): WorktreeCreationRequest {
 describe('launchMentoredPairAfterCreate', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockGetRuntimeEnvironmentId.mockReturnValue(null)
     store.repos = [{ id: 'repo-1', path: '/repo' }]
     store.tabsByWorktree = {
       [WORKTREE_ID]: [{ id: 'worker-tab', launchAgent: 'pi' }]
@@ -224,6 +227,40 @@ describe('launchMentoredPairAfterCreate', () => {
     expect(mockDeliverSubmittedLaunchPromptWhenReady).toHaveBeenCalledWith(
       expect.objectContaining({ tabId: 'worker-tab', ptyId: 'pty_worker', agent: 'pi' })
     )
+  })
+
+  it('delivers the Worker prompt to the web-terminal surface tab on a remote runtime', async () => {
+    mockGetRuntimeEnvironmentId.mockReturnValue('env-remote')
+    await launchMentoredPairAfterCreate({
+      request: requestWithMentored(),
+      worktreeId: WORKTREE_ID,
+      primaryTabId: null,
+      startupTerminalTabId: 'worker-tab',
+      backendSpawned: true
+    })
+    expect(mockDeliverSubmittedLaunchPromptWhenReady).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tabId: 'web-terminal-worker-tab',
+        ptyId: 'pty_worker',
+        agent: 'pi'
+      })
+    )
+  })
+
+  it('reports a failed Mentor prompt delivery instead of leaving the rejection unhandled', async () => {
+    mockLaunchAgentInNewTab.mockReturnValue({
+      surface: { kind: 'local-terminal', tabId: 'mentor-tab' },
+      promptDeliveryResult: Promise.reject(new Error('paste failed'))
+    })
+    await launchMentoredPairAfterCreate({
+      request: requestWithMentored(),
+      worktreeId: WORKTREE_ID,
+      primaryTabId: null,
+      backendSpawned: false
+    })
+    await vi.waitFor(() => {
+      expect(mockReportAgentPromptDeliveryFailure).toHaveBeenCalledWith('claude')
+    })
   })
 
   it('keeps both panes in the same group for the tabs layout', async () => {
