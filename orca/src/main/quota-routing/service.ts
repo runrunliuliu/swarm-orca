@@ -48,6 +48,10 @@ export type AgentQuotaRoutingServiceDeps = Omit<PoolStateAggregatorDeps, 'agentM
   /** Minimum spacing between probe runs; also the staleness horizon that lets
    *  a routing read kick an on-demand probe. */
   devinQuotaProbeIntervalMs?: number
+  /** Auto-admission live-quota refresh (issue #376): the host's bounded
+   *  provider rate-limit fetch, resolving false when no cycle ran. Absent
+   *  means provider samples cannot be refreshed (e.g. orcad). */
+  refreshRateLimits?: () => Promise<boolean>
   /** Bounded `agy models` catalog cache (issue #324): warmed only while
    *  enabled antigravity candidates exist; absent leaves every antigravity
    *  launch identity fail-closed. */
@@ -65,6 +69,14 @@ export const DEVIN_QUOTA_PROBE_INTERVAL_MS = 20 * 60 * 1000
 // mapping is ambiguous and the evidence stays unattributed.
 const DEVIN_QUOTA_PROBE_SOURCE = 'devin-quota-prober'
 
+// Auto admission (issue #376): plan.py rejects pool snapshots older than its
+// 5-minute maxSnapshotAgeMs, so the host refreshes live-quota sources once an
+// observation crosses this bound — deliberately below that gate.
+export const AUTO_LIVE_QUOTA_MAX_SNAPSHOT_AGE_MS = 4 * 60_000
+const AUTO_LIVE_QUOTA_REFRESH_TIMEOUT_MS = 30_000
+const AUTO_LIVE_QUOTA_REFRESH_MIN_INTERVAL_MS = 60_000
+const AUTO_LIVE_QUOTA_REFRESH_FAILURE_BACKOFF_MS = 5 * 60_000
+
 export class AgentQuotaRoutingService {
   private readonly aggregator: PoolStateAggregator
   private readonly windowCache: ObservedWindowCache
@@ -76,6 +88,10 @@ export class AgentQuotaRoutingService {
   private readonly probeDevinQuotaWindows:
     | ((signal: AbortSignal) => Promise<DevinObservedWindows | null>)
     | undefined
+  private readonly refreshRateLimits: AgentQuotaRoutingServiceDeps['refreshRateLimits']
+  private liveQuotaRefreshInFlight: Promise<boolean> | null = null
+  private lastLiveQuotaRefreshAt = 0
+  private lastLiveQuotaRefreshFailedAt = 0
   private readonly userDataDir: string
   private readonly getActiveAgentTerminals: PoolStateAggregatorDeps['getActiveAgentTerminals']
   private readonly getModelResolverTerminals:
@@ -97,6 +113,7 @@ export class AgentQuotaRoutingService {
     this.modelResolver = deps.agentModelResolver
     this.findAgentStatusRow = deps.findAgentStatusRow
     this.probeDevinQuotaWindows = deps.probeDevinQuotaWindows
+    this.refreshRateLimits = deps.refreshRateLimits
     this.devinProbeIntervalMs = deps.devinQuotaProbeIntervalMs ?? DEVIN_QUOTA_PROBE_INTERVAL_MS
     this.antigravityCatalogResolver = deps.antigravityCatalog
     this.autoEvolve = new AutoEvolveLaunches(
@@ -266,6 +283,9 @@ export class AgentQuotaRoutingService {
     this.kickDevinQuotaProbe(now)
     await this.prepareActiveTerminals()
     await this.prepareAntigravityCatalog()
+    if ((options.mode ?? 'advisory') === 'auto') {
+      await this.refreshStaleLiveQuotaPools(now)
+    }
     return this.rankPrepared(options, now)
   }
 
@@ -288,7 +308,10 @@ export class AgentQuotaRoutingService {
       })
     }
 
-    const snapshots = this.aggregator.collectSnapshots(config.pools, config.candidates, now)
+    const snapshots = this.aggregator.collectSnapshots(config.pools, config.candidates, now, {
+      liveQuotaMaxAgeMs:
+        (options.mode ?? 'advisory') === 'auto' ? AUTO_LIVE_QUOTA_MAX_SNAPSHOT_AGE_MS : undefined
+    })
     const mode = options.mode ?? 'advisory'
     const decision = rankCandidates({
       pools: config.pools,
@@ -537,6 +560,133 @@ export class AgentQuotaRoutingService {
       this.windowCache.record(poolId, update, now, sourceKey)
     }
     return true
+  }
+
+  /** Issue #376: an unattended `recommend(mode:'auto')` must not inherit a
+   *  live-quota observation older than the auto-admission bound — provider
+   *  polling only runs while the window is focused and the Devin probe cadence
+   *  is far longer, so unattended hosts otherwise deadlock against plan.py's
+   *  snapshot-age gate. Enabled pools backed by a refreshable source trigger
+   *  ONE merged, timeout-bounded refresh; a failed refresh keeps the old
+   *  observation (fail-closed) and backs off instead of retrying every read. */
+  private async refreshStaleLiveQuotaPools(now: number): Promise<void> {
+    const config = this.cachedConfig
+    if (!config) {
+      return
+    }
+    const devinPoolIds = new Set(this.devinWindowPoolIds())
+    const enabledPoolIds = new Set(
+      config.candidates.filter((candidate) => candidate.enabled).map((c) => c.poolId)
+    )
+    const snapshots = this.aggregator.collectSnapshots(config.pools, config.candidates, now)
+    let providerRefreshNeeded = false
+    let devinProbeNeeded = false
+    for (const pool of config.pools) {
+      if (!enabledPoolIds.has(pool.poolId)) {
+        continue
+      }
+      const devinBacked = devinPoolIds.has(pool.poolId)
+      if (pool.rateLimitSource === undefined && !devinBacked) {
+        continue
+      }
+      const snapshot = snapshots[pool.poolId]
+      const stale =
+        snapshot?.source === 'live_quota'
+          ? now - snapshot.observedAt > AUTO_LIVE_QUOTA_MAX_SNAPSHOT_AGE_MS
+          : true
+      if (!stale) {
+        continue
+      }
+      if (pool.rateLimitSource !== undefined) {
+        providerRefreshNeeded = true
+      }
+      if (devinBacked) {
+        devinProbeNeeded = true
+      }
+    }
+    const refreshProviders = providerRefreshNeeded && this.refreshRateLimits !== undefined
+    const probeDevin = devinProbeNeeded && this.probeDevinQuotaWindows !== undefined
+    if (!refreshProviders && !probeDevin) {
+      return
+    }
+    if (this.liveQuotaRefreshInFlight !== null) {
+      await this.awaitLiveQuotaRefresh(this.liveQuotaRefreshInFlight)
+      return
+    }
+    if (now - this.lastLiveQuotaRefreshAt < AUTO_LIVE_QUOTA_REFRESH_MIN_INTERVAL_MS) {
+      return
+    }
+    if (now - this.lastLiveQuotaRefreshFailedAt < AUTO_LIVE_QUOTA_REFRESH_FAILURE_BACKOFF_MS) {
+      return
+    }
+    this.lastLiveQuotaRefreshAt = now
+    const run = this.runLiveQuotaRefresh(refreshProviders, probeDevin, now)
+    this.liveQuotaRefreshInFlight = run
+    void run.then(
+      () => {
+        if (this.liveQuotaRefreshInFlight === run) {
+          this.liveQuotaRefreshInFlight = null
+        }
+      },
+      () => {
+        if (this.liveQuotaRefreshInFlight === run) {
+          this.liveQuotaRefreshInFlight = null
+        }
+      }
+    )
+    const ok = await this.awaitLiveQuotaRefresh(run)
+    if (!ok) {
+      this.lastLiveQuotaRefreshFailedAt = now
+    }
+  }
+
+  private async runLiveQuotaRefresh(
+    refreshProviders: boolean,
+    probeDevin: boolean,
+    now: number
+  ): Promise<boolean> {
+    const tasks: Promise<boolean>[] = []
+    const rateLimitRefresh = this.refreshRateLimits
+    if (refreshProviders && rateLimitRefresh) {
+      tasks.push(
+        Promise.resolve()
+          .then(() => rateLimitRefresh())
+          .then(
+            (ok) => ok,
+            () => false
+          )
+      )
+    }
+    if (probeDevin) {
+      tasks.push(
+        this.refreshDevinQuotaWindows(now).then(
+          (ok) => ok,
+          () => false
+        )
+      )
+    }
+    if (tasks.length === 0) {
+      return false
+    }
+    const results = await Promise.all(tasks)
+    return results.some((ok) => ok)
+  }
+
+  /** Bounds a merged refresh wait; a timeout counts as failure so the caller
+   *  backs off while the underlying fetch is left to settle on its own. */
+  private async awaitLiveQuotaRefresh(refresh: Promise<boolean>): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const bounded = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), AUTO_LIVE_QUOTA_REFRESH_TIMEOUT_MS)
+      timer.unref()
+    })
+    try {
+      return await Promise.race([refresh.then((ok) => ok, () => false), bounded])
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer)
+      }
+    }
   }
 
   /** Periodic probe cadence (issue #310); reads also kick one on demand when

@@ -196,7 +196,8 @@ export class PoolStateAggregator {
   collectSnapshots(
     pools: readonly QuotaPoolConfig[],
     candidates: readonly AgentCandidateConfig[],
-    now = Date.now()
+    now = Date.now(),
+    options?: { liveQuotaMaxAgeMs?: number }
   ): Record<string, PoolRuntimeSnapshot> {
     const rateLimitState = this.deps.getRateLimitState?.() ?? null
     const piUsageReader = this.deps.getPiUsageReader?.() ?? null
@@ -262,7 +263,11 @@ export class PoolStateAggregator {
           }
           isStale =
             bound.source === 'live_quota' &&
-            !isProviderSampleFresh(providerLimits, now, this.staleThresholdMs)
+            !isProviderSampleFresh(
+              providerLimits,
+              now,
+              options?.liveQuotaMaxAgeMs ?? this.staleThresholdMs
+            )
         } else {
           source = 'unknown'
           primaryWindow = null
@@ -277,7 +282,9 @@ export class PoolStateAggregator {
           observedAt = observed.observedAt
           primaryWindow = observed.primaryWindow
           secondaryWindow = observed.secondaryWindow
-          isStale = now - observed.observedAt > DEFAULT_OBSERVED_WINDOW_STALE_MS
+          isStale =
+            now - observed.observedAt >
+            (options?.liveQuotaMaxAgeMs ?? DEFAULT_OBSERVED_WINDOW_STALE_MS)
           // Trusted for rescue priority only when EVERY stored window carries
           // the SAME non-empty PTY source key (ptyId + connection + session);
           // windows scraped from different terminals or sessions can score but
