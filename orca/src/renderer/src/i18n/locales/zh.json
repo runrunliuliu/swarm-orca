@@ -17514,6 +17514,9 @@
         "action": "交付…",
         "openTerminal": "打开终端",
         "disabledWorking": "A working agent already owns this workspace; delivery waits for one writer.",
+        "disabledMentorReviewing": "只读辅导者仍在审查此工作区；请等待其完成，或先释放辅导者再交付。",
+        "mentorAutoRelease": "交付启动前将自动释放只读辅导者。",
+        "mentorReleaseFailed": "无法释放只读辅导者；交付未启动。",
         "confirmHeading": "交付 {{value0}}",
         "close": "关闭",
         "targetBranch": "目标分支",
@@ -17548,6 +17551,7 @@
         "stateCompleted": "已交付",
         "stateDelivering": "交付中",
         "stateDeliverable": "可交付",
+        "stateMentorReviewing": "辅导者审查中",
         "scope": "交付范围",
         "createPullRequest": "创建 PR",
         "mergePullRequest": "合并 PR",
@@ -17557,6 +17561,20 @@
         "headDriftTitle": "审查后工作区 HEAD 已变更",
         "headDriftDetail": "已审查 {{value0}} → 当前 {{value1}}。交付智能体将在合并前对增量变更补充审查与验证。",
         "headDriftConfirm": "已知工作区 HEAD 在审查后发生变化，仍按当前 HEAD 启动交付。"
+      },
+      "MentoredPairBar": {
+        "title": "导师结对",
+        "statusLaunching": "辅导者启动中…",
+        "statusActive": "辅导者进行中",
+        "statusFailed": "辅导者启动失败",
+        "turns": "轮次：{{value0}}",
+        "turnsReminder": "辅导往返已较多（{{value0}} 条消息），可考虑释放辅导者或收尾。",
+        "release": "释放辅导者",
+        "retry": "重试启动辅导者",
+        "degrade": "降级为单 Agent 继续",
+        "actionFailed": "辅导者操作未完成，配对仍保留——请重试。",
+        "collapse": "收起协作条",
+        "expand": "展开协作条"
       },
       "TaskWorkbenchDelivery": {
         "pullRequestNumber": "PR #{{value0}}",

@@ -410,6 +410,7 @@ import {
   RunListParams,
   RunRetireStrictParams,
   RunShowParams,
+  RunUnbindParams,
   RunUseParams
 } from './orchestration-runs-params'
 import {
@@ -1076,6 +1077,7 @@ export const RPC_PARAMS_BY_METHOD = {
   'orchestration.runRetireStrict': RunRetireStrictParams,
   'orchestration.runShow': RunShowParams,
   'orchestration.runStop': RunStopParams,
+  'orchestration.runUnbind': RunUnbindParams,
   'orchestration.runUse': RunUseParams,
   'orchestration.startGrantMint': StartGrantMintParams,
   'orchestration.startGrantRevoke': StartGrantRevokeParams,

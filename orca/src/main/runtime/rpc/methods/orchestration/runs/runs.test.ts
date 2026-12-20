@@ -99,6 +99,94 @@ describe('orchestration RPC methods', () => {
       ).rejects.toMatchObject({ code: 'run_not_found' })
     })
 
+    it('unbinds the caller\'s lightweight Run, keeps its history, and fences stale ids', async () => {
+      setup(false)
+      vi.spyOn(runtime, 'getTerminalPaneKey').mockReturnValue(coordinatorPaneKey)
+
+      const created = (await call('orchestration.runCreate', {
+        objective: 'Mentored pair',
+        from: 'term_coord'
+      })) as { run: { id: string } }
+      const runId = created.run.id
+
+      const unbound = (await call('orchestration.runUnbind', {
+        run: runId,
+        from: 'term_coord'
+      })) as { run: { id: string; consumer_generation: number } }
+      const current = (await call('orchestration.runCurrent', { from: 'term_coord' })) as {
+        run: { id: string } | null
+      }
+      const shown = (await call('orchestration.runShow', { id: runId })) as {
+        run: { id: string }
+      }
+
+      expect(unbound.run.consumer_generation).toBe(2)
+      expect(current.run).toBeNull()
+      // The Run row and its mailbox history survive; only the binding is gone.
+      expect(shown.run.id).toBe(runId)
+      expect(db.getRunRaw(runId)?.coordinator_handle).toBeNull()
+
+      // The stale id cannot be unbound again, and a fresh Run binds cleanly.
+      await expect(
+        call('orchestration.runUnbind', { run: runId, from: 'term_coord' })
+      ).rejects.toMatchObject({ code: 'consumer_fenced' })
+      const next = (await call('orchestration.runCreate', {
+        objective: 'Next Run',
+        from: 'term_coord'
+      })) as { run: { id: string } }
+      expect(next.run.id).not.toBe(runId)
+      const currentAfter = (await call('orchestration.runCurrent', { from: 'term_coord' })) as {
+        run: { id: string } | null
+      }
+      expect(currentAfter.run?.id).toBe(next.run.id)
+    })
+
+    it('refuses to unbind a Run the caller does not currently coordinate', async () => {
+      setup(false)
+      vi.spyOn(runtime, 'getTerminalPaneKey').mockImplementation((handle) =>
+        handle === 'term_coord'
+          ? coordinatorPaneKey
+          : 'tab_other:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+      )
+      const mine = db.createRun({
+        objective: 'Mine',
+        coordinatorHandle: 'term_coord',
+        coordinatorPaneKey: coordinatorPaneKey
+      })
+      const theirs = db.createRun({
+        objective: 'Theirs',
+        coordinatorHandle: 'term_other',
+        coordinatorPaneKey: 'tab_other:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+      })
+
+      await expect(
+        call('orchestration.runUnbind', { run: theirs.id, from: 'term_coord' })
+      ).rejects.toMatchObject({ code: 'consumer_fenced' })
+      // The caller's own current Run is protected the same way once it is not
+      // the named one — naming a different id is fenced, naming it works.
+      await expect(
+        call('orchestration.runUnbind', { run: mine.id, from: 'term_coord' })
+      ).resolves.toMatchObject({ run: { id: mine.id } })
+    })
+
+    it('refuses to unbind a Run that still has orchestration work', async () => {
+      setup(false)
+      vi.spyOn(runtime, 'getTerminalPaneKey').mockReturnValue(coordinatorPaneKey)
+      const created = (await call('orchestration.runCreate', {
+        objective: 'Real work',
+        from: 'term_coord'
+      })) as { run: { id: string } }
+      db.createTask({ spec: 'assigned work', runId: created.run.id })
+
+      await expect(
+        call('orchestration.runUnbind', { run: created.run.id, from: 'term_coord' })
+      ).rejects.toMatchObject({ code: 'invalid_argument' })
+      const current = (await call('orchestration.runCurrent', { from: 'term_coord' })) as {
+        run: { id: string } | null
+      }
+      expect(current.run?.id).toBe(created.run.id)
+    })
+
     it('requires an explicit binding before task mutation', async () => {
       setup(false)
       vi.spyOn(runtime, 'getTerminalPaneKey').mockReturnValue(coordinatorPaneKey)

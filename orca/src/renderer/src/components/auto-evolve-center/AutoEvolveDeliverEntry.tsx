@@ -22,6 +22,7 @@ import { translate } from '@/i18n/i18n'
 import { useAllWorktrees, useRepoById, useWorktreeById } from '@/store/selectors'
 import { useAppStore } from '@/store'
 import { useWorktreeAgentRows } from '@/components/sidebar/useWorktreeAgentRows'
+import { useMentoredPairs } from '@/lib/mentor-pair-state'
 import {
   resolveWorktreeBranchLabel,
   resolveWorktreeDisplayName
@@ -73,6 +74,13 @@ export function AutoEvolveDeliverEntry({ item }: { item: AutoEvolveItem }): Reac
   // true while the entry is mounted because the projection is rendered, not
   // hidden behind a menu.
   const agentRows = useWorktreeAgentRows(worktreeId, worktree != null)
+  // Issue #389: same reviewer-vs-writer rule as the sidebar row — a live Mentor
+  // pane must not count as the workspace's single writer.
+  const mentoredPairs = useMentoredPairs()
+  const mentorTerminalHandles = React.useMemo(() => {
+    const handle = mentoredPairs.get(worktreeId)?.mentorHandle
+    return handle != null ? new Set([handle]) : undefined
+  }, [mentoredPairs, worktreeId])
   const workspaceStatuses = useAppStore((state) => state.workspaceStatuses)
   const hostedReviewCache = useAppStore((state) => state.hostedReviewCache)
   const prCache = useAppStore((state) => state.prCache)
@@ -102,9 +110,10 @@ export function AutoEvolveDeliverEntry({ item }: { item: AutoEvolveItem }): Reac
       worktree,
       agentRows,
       workspaceStatusId: workspaceFacts?.workspaceStatusId,
-      review: workspaceFacts?.review
+      review: workspaceFacts?.review,
+      mentorTerminalHandles
     }
-  }, [agentRows, worktree, workspaceFacts])
+  }, [agentRows, mentorTerminalHandles, worktree, workspaceFacts])
   const projection = React.useMemo(
     () =>
       projectionInput
