@@ -40,9 +40,15 @@ DEPENDENCY = re.compile(
 PR_REFERENCE = re.compile(
     r'(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|ref(?:erence)?s?|part\s+of)'
     r'\s*:?\s*#(\d+)', re.IGNORECASE)
-ACCEPTANCE = re.compile(
-    r'(?im)^\s*(?:#{1,6}\s*)?(?:acceptance(?:\s+criteria)?|done\s+when|'
-    r'实施范围与验收标准|验收(?:标准|条件)?)\s*:?')
+ACCEPTANCE_HEADING = re.compile(
+    r'(?im)^\s{0,3}#{1,6}\s+[^\n]*'
+    r'(?:\bacceptance\b|\bdone\s+when\b|\bverification\b|验收|'
+    r'验证(?=\s|命令|标准|方式|步骤|要求|[：:]|$))[^\n]*$')
+ACCEPTANCE_LINE = re.compile(
+    r'(?im)^\s*(?:acceptance(?:\s+criteria)?|done\s+when|verification)\s*'
+    r'(?::[^\n]*)?$|'
+    r'^\s*(?:实施范围与验收标准|验收标准|验收条件|验收要求|'
+    r'建议的验收|共用验收要求|验收)\s*(?::[^\n]*)?$')
 
 
 class PlanError(ValueError):
@@ -147,8 +153,12 @@ def has_acceptance(value):
     explicit = value.get('acceptance')
     if explicit is True or (isinstance(explicit, (list, str)) and explicit):
         return True
+    title = value.get('title')
+    if isinstance(title, str) and title.lstrip().casefold().startswith('[epic]'):
+        return False
     body = value.get('body')
-    return isinstance(body, str) and bool(ACCEPTANCE.search(body))
+    return isinstance(body, str) and bool(
+        ACCEPTANCE_HEADING.search(body) or ACCEPTANCE_LINE.search(body))
 
 
 def explicit_candidate(value):

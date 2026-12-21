@@ -83,6 +83,29 @@ class PlanFilterTests(unittest.TestCase):
         self.assertIn('acceptance_missing',
                       [reason['code'] for reason in item(plan, 1)['reasons']])
 
+    def test_markdown_acceptance_headings_with_modifiers(self):
+        for heading in ('## 建议的验收', '## 共用验收要求',
+                        '### 验证命令', '## 验证标准', '## Verification'):
+            with self.subTest(heading=heading):
+                plan = planner.build_plan(snapshot(
+                    issues=[issue(1, body='%s\n- done' % heading)]))
+                self.assertEqual(item(plan, 1)['state'], 'eligible')
+
+    def test_acceptance_mentions_outside_headings_do_not_count(self):
+        for body in ('', '验收由人工确认后合并。',
+                     '## 备注\n这段正文讨论验收流程。'):
+            with self.subTest(body=body):
+                plan = planner.build_plan(snapshot(issues=[issue(1, body=body)]))
+                self.assertEqual(item(plan, 1)['state'], 'excluded')
+                self.assertIn('acceptance_missing',
+                              [reason['code'] for reason in item(plan, 1)['reasons']])
+        plan = planner.build_plan(snapshot(issues=[issue(
+            1, title='[Epic] aggregate work',
+            body='## 各批验收\n- 第一批完成后再评审')]))
+        self.assertEqual(item(plan, 1)['state'], 'excluded')
+        self.assertIn('acceptance_missing',
+                      [reason['code'] for reason in item(plan, 1)['reasons']])
+
     def test_chinese_dependency_and_acceptance_heading(self):
         body = '实施范围与验收标准\n- 完成\n\n依赖 #2'
         plan = planner.build_plan(snapshot(issues=[issue(1, body=body), issue(2)]))
