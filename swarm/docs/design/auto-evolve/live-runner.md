@@ -10,7 +10,7 @@ python3 -B auto_evolve_live.py run --execute
 python3 -B auto_evolve_live.py summary
 ```
 
-默认按本机 Orca 注册的同仓库工作树与账本绑定的并集发现会话，包含主工作区、手动创建与已归档的工作树。复用 `session_retrospective` 的 Pi、Codex、Codex Ark、Trae 和 Antigravity 解析器。Devin 通过只读 `sessions.db` 关联工作目录，读取 ATIF 1.x 的时间、工具调用和用量，未验证的工具结果不参与提单。
+默认按本机 Orca 注册的同仓库工作树与账本绑定的并集发现会话，包含主工作区、手动创建与已归档的工作树。复用 `session_retrospective` 的 Pi、Codex、Codex Ark、Trae 和 Antigravity 解析器。Devin 通过只读 `sessions.db` 关联工作目录，从 `ATIF-v1.*` 用户步骤提取议题意图，并按调用 ID 配对工具结果。Devin 与其他 Agent 共用下述账本绑定判定。
 
 `agentSessions` 按 Agent 统计。只有账本绑定唯一且议题意图匹配的会话进入任务分析（`sessionsLedgerBound`），仍需通过基线、审核与发布门禁。其余会话逐个分析（`sessionsObservedOnly`），不推断归属、不缓存分析行、不进入发布候选。`--report` 的 `inputs` 列出发现量、分组和缺失文件数。注册表不可用时报告错误，保留账本覆盖。
 
