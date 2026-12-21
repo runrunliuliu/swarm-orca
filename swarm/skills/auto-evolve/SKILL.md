@@ -47,6 +47,12 @@ description: >-
 （`runtimeId` 仍须每次从 `orca-runtime.json` 实时读取），无需重复向用户询问。
 私有政策入口与归档根缺失时不得从父目录或其他 checkout 猜测；必要输入确实缺失才停止询问。
 
+无人值守定时运行（`auto_evolve_tick.py` 补单与 `--reconcile-only` 对账）的私有
+`authorization.json`/`launch.json` 模板、`SchedulerStore.authorize` 有界签发、
+`--dry-run` 预演、launchd/cron/systemd 定时模板与排障清单见
+[无人值守定时运行](../../docs/deploy/auto-evolve-unattended.md)；签发授权与安装
+定时任务仍是各自独立的操作者动作。
+
 预算/截止期主要由操作者与接收 Agent 遵守；本 skill **没有**平台级计费拦截或定时杀进程能力。
 若用户要求硬限额，须已有执行器支持，否则报告不能保证，不以提示词冒充强制门禁。
 
