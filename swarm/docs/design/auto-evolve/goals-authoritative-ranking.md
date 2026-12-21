@@ -144,64 +144,69 @@ issue↔goal 相关性的新方案：**label 精确匹配 + fast 档 agent 语�
 关键词子串匹配整体移除、无过渡期。本方案与 §3 权威排序配套实施
 （顺序见 §7）。
 
-### 5.1 现状约束
+### 5.1 传输层：复用 reviewer adapter 模式
 
-`match_goal` 是纯函数、零成本、确定性的；`build_plan` 是纯函数
-（不读网络），`--snapshot` 回放依赖同一输入重建同一 plan。这是
-auto-evolve 可审计性的基础。引入模型判断后，相关性从确定性字符串匹配
-变为非确定性模型输出，必须解决三个硬问题：
+`swarm/` 是标准库 Python、无 LLM SDK，但已有现成的无依赖模型调用通道：
+`auto_evolve_reviewer_adapter.py`（#341）通过 `subprocess` 拉起 headless
+agent CLI——`agy --mode plan --sandbox --print` 或
+`codex exec --ephemeral --sandbox read-only`——stdin 进 JSON bundle、
+stdout 出结构化 verdict，超时/非法输出一律 UNKNOWN。
 
-1. **确定性/回放**：判断结果必须作为数据进 snapshot（类似
-   `detailUnavailable` 的处理方式），`build_plan` 只消费标注字段；
-   模型调用发生在 collect 阶段且结果随快照落盘；
-2. **成本与延迟**：按 `(issue 内容 hash, goals version)` 缓存判断结果，
-   issue body 未变、goals 未发新版即复用；每个 issue 一次调用，让模型
-   从 goals 列表中选命中的 goal id（结构化输出），而非 issue×goal
-   两两配对；
-3. **质量风险**：结构化输出 + 只允许从给定 goal id 中选择，可压住幻觉；
-   输出附简短理由写入 `via` 字段供 UI 审计。
+AE-G5 复用同一模式，新增 trusted adapter
+`swarm/auto_evolve_goal_judge.py`：
 
-### 5.2 建议形态：label 规则 + agent 语义，两层
+- **输入**（stdin JSON）：`{issue: {number,title,body,labels},
+  goals: [{id,title,priority,deferred,reason}], goalsVersion}`；
+- **输出**（stdout JSON）：`{goalId: <id>|null, reason: <短句>}`，
+  只允许返回给定 goal id 之一或 null，非法输出按 UNKNOWN 处理；
+- **调用方式**：argv 由 live config 的 `goals.judge` 命令模板生成
+  （与 `live.reviewer.command` 同构），agent 取 fast 档
+  （codex exec 或 agy --print），只读沙箱、超时上限；
+- **prompt 契约**：单 goal 常态下即"这个 issue 是否实质推进该 goal，
+  是则给 goalId 和一句理由"；多 goal 时从列表中选最相关一个（单选），
+  active 优先语义由下游 `rank_admitted` 处理，judge 只负责相关性。
 
-- **Layer 1（保留，零成本）**：label 精确匹配照旧——label 是 operator
-  显式打的标签，可信度最高；
-- **Layer 2（新增，agent，替代关键词规则）**：**去掉关键词子串匹配**，
-  由 agent 做语义判断——对每个 issue 一次调用，问"这个 issue 实质推进
-  goals 列表中哪个 goal"，返回 goal id + 理由。
+### 5.2 判定时机、缓存与预算
 
-即相关性 = `label 精确命中` ∪ `agent 语义命中`。**无过渡期**：
-`match.keywords` 子串路径在本方案交付时整体移除，不再保留规则匹配
-作为回退（见 §5.4 的失败语义）。
+- **时机**：`collect_snapshot` 在 issue 列表与详情读取完成后、组装
+  snapshot 前调用 judge；判定结果作为字段标注进 snapshot（如
+  `goalJudgement: {goalId, reason, judgedAt, goalsVersion}`），
+  `build_plan` 保持纯函数消费标注——回放与审计不受影响；
+- **缓存**：state-dir 下 `goal-judgements.json`（append-only 或
+  key-value 均可），key =
+  `sha256(title + body + labels)`，value 绑定 `goalsVersion`；
+  issue 内容未变且 goals 版本未升级即复用，版本升级后旧判定自然失效；
+- **预算**：每次 collect 最多判定 N 个 issue（config 可配，默认如
+  20），超出部分不判、按未命中处理并在 snapshot 计数透出；judge 进程
+  串行执行、单 issue 超时上限（如 60s），整体不拖垮 tick；
+- **失败**：judge 不可用/超时/输出非法 → 该 issue 无标注，按未命中
+  （UNMATCHED）处理并计数。关键词规则已移除，不存在回退匹配——
+  **未判就是未命中**，这是有意的 fail-safe 方向（宁可 goals 排不上，
+  不可被错误命中劫持）。
 
-### 5.3 简化前提：单 goal 常态
+### 5.3 匹配语义（判定路径）
+
+相关性 = `label 精确命中` ∪ `agent 语义命中`：
+
+- **label**：`match.labels` 与 issue labels case-folded 精确相等，
+  确定性计算，不变；
+- **agent**：judge 返回的 `goalId` 映射为 `via: 'agent:<reason>'`
+  记入 `matchedGoals`，供 UI 审计；
+- **keywords**：`match.keywords` 字段 normalize 时标记 deprecated
+  （保留字段兼容旧 goals.json），判定路径不再读取；无过渡期，
+  AE-G5 交付即整体移除子串匹配。
+
+### 5.4 简化前提：单 goal 常态
 
 按当前实际使用，一个 project 通常只有一个 active goal（外加若干
 deferred）。在此前提下：
 
-- prompt 只带当前版本全部 goals（通常 1 active + 几个 deferred）；
-- 输出收敛为"该 issue 归属哪个 primary goal"（单选），多命中取最相关；
+- prompt 携带当前版本全部 goals（通常 1 active + 几个 deferred）；
+- judge 输出单选 primary goal，多 goal 时取最相关一个；
 - deferred goal 命中同样返回，`rank_admitted` 照旧做分层；
-- goals 数量设上限（如 >10 个 active 时退回纯关键词匹配或要求 operator
-  收敛配置），避免 prompt 膨胀。
-
-### 5.4 失败与预算护栏
-
-- 模型调用失败/超时/输出非法 → 该 issue 按"未判"处理（等价
-  UNMATCHED），不得让一轮 tick 因模型故障停摆；关键词规则已移除，
-  不存在回退匹配可用——**未判就是未命中**，这是有意的 fail-safe
-  方向（宁可 goals 排不上，不可被错误命中劫持）；
-- 每轮 tick 设最大判定 issue 数上限；超出部分按未判处理并在 plan 中计数；
-- 判断结果与 `goals.version` 绑定，版本升级后旧判定自然失效重判。
-
-### 5.5 待确认
-
-- keyword 匹配归属：**已定——规则关键词匹配整体移除**，相关性 =
-  label 精确匹配 + agent 语义判断，无过渡期（§5.2）；
-- 调用时机：collect 阶段同步判（快照自包含，tick 可能慢数秒）vs 异步
-  预计算（tick 读缓存，miss 按未判处理）；
-- 模型档位：fast 具体 profile，取能胜任的最低档；
-- `match.keywords` 字段处置：normalize 时标记 deprecated（保留字段
-  兼容旧 goals.json），判定路径不再读取；label 字段不受影响。
+- active goals 数量设上限（如 >10 时 collect 阶段跳过 judge、
+  全部按未判处理并在 snapshot 报错提示 operator 收敛配置），
+  避免 prompt 膨胀与成本失控。
 
 ## 6. 交互清单（实现时逐项核对）
 
@@ -224,12 +229,15 @@ AE-G5 同区域，连续实施可减少冲突。
 
 1. **AE-G1 抽取**：`rank_admitted` 纯函数 + `compare_items` 重构复用；
    `items` 保持基线序；补单测锁定现有对照输出不变。
-2. **AE-G5 相关性 agent 判断**：§5 方案落地——collect 阶段语义判定、
-   结果标注进 snapshot、`(issue 内容 hash, goals version)` 缓存、
-   失败按未判处理、每轮判定上限；`match.keywords` 判定路径整体移除
-   （字段 normalize 标记 deprecated）；`match_goal`/`match_goals`
-   改为消费 snapshot 标注 + label 精确匹配；单测覆盖标注消费、缓存
-   命中、失败回退、keywords 不再生效。
+2. **AE-G5 相关性 agent 判断**：新增 `auto_evolve_goal_judge.py` trusted
+   adapter（复用 reviewer adapter 的 subprocess + 结构化 verdict 模式）；
+   live config 增加 `goals.judge` 命令模板与 fast 档 agent/profile；
+   `collect_snapshot` 在详情读取后调用 judge 并把 `goalJudgement`
+   标注进 snapshot；`goal-judgements.json` 缓存（issue 内容 hash ×
+   goals version）；每轮判定上限与超时；`match.keywords` 判定路径
+   整体移除（字段 normalize 标记 deprecated）；`match_goal`/
+   `match_goals` 改为消费 snapshot 标注 + label 精确匹配；单测覆盖
+   标注消费、缓存命中、失败回退、keywords 不再生效、预算上限。
 3. **AE-G2 开关与权威选取**：`normalize_*` 加 `authoritative`；`save()` 接受
    并透出该字段，`public_goals()`/`compare_items()` 返回结构带
    `authoritative`，`auto_evolve_center.py` goals-save 动作透传，Orca 侧
@@ -253,7 +261,10 @@ AE-G5 同区域，连续实施可减少冲突。
 ## 8. 测试计划
 
 - `tests/core/test_auto_evolve_goals.py`：`rank_admitted` 排序契约、
-  authoritative 开关、active+deferred 同命中、配置损坏回退；
+  authoritative 开关、active+deferred 同命中、配置损坏回退、
+  agent 标注消费与 keywords 不再生效；
+- `tests/core/test_auto_evolve_goal_judge.py`（新增）：adapter 的
+  stdin/stdout 契约、非法输出 UNKNOWN、goalId 白名单校验、超时；
 - `tests/core/test_auto_evolve_plan.py`：authoritative 下 recommended 选取、
   `not_selected` reason、`launchable` 不受影响；
 - `tests/core/test_auto_evolve_tick.py` / scheduler 相关：goals 透传与
@@ -282,9 +293,10 @@ AE-G5 同区域，连续实施可减少冲突。
 以下四项来自 §5 agent 语义匹配，已并入本期实施范围：
 
 5. keyword 匹配归属：**已定——规则关键词匹配整体移除**，相关性 =
-   label 精确匹配 + agent 语义判断，无过渡期（§5.2）；
-6. 调用时机：collect 阶段同步判 vs 异步预计算 + 缓存——**建议 collect
-   同步判**（快照自包含、实现简单），待确认；
-7. 模型档位：fast 具体 profile，取能胜任的最低档——倾向 codex fast
-   档或更低，待确认；
+   label 精确匹配 + agent 语义判断，无过渡期（§5.3）；
+6. 调用时机：**已定——collect 阶段同步判**（§5.2），判定结果标注进
+   snapshot 保持 `build_plan` 纯函数；
+7. 模型档位：**已定——fast 档**，具体 profile 由 live config
+   `goals.judge` 模板配置（codex exec 或 agy --print），取能胜任的
+   最低档；
 8. AE-G5 立项：**已定——本期实施**，顺序见 §7。
