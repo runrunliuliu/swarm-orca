@@ -403,6 +403,8 @@ Auto Evolve       运行中  [暂停新任务]       今日完成 12   执行中
    ![原地查看待决策问题与影响](ui/design-08-quick-decisions.png)
 3. **决策中心**。从浮层直达对应问题。图示为用户已选 A、尚未确认的状态。推荐不代替选择，确认前可核对证据、回滚路径及授权边界。
    ![待决策队列和单项方案对照](ui/design-09-decision-workbench.png)
+4. **权限阻塞决策卡（提案）**。Agent 停在终端权限确认时由 tick 自动生成 `type: permission` 待决策卡：context 区给出 agent/模型/池、issue、工作区与终端句柄，「打开工作区终端处理」直达可批准的终端 tab；选项仍走通用 decide（`continue` 回 Running、`keep_waiting` 保持等待），退出走既有接管/取消入口。方案与触发契约见[权限阻塞透出设计](permission-decision.md)。
+   ![权限阻塞待决策卡与终端深链](ui/design-11-permission-decision.png)
 
 新阻塞、临近到期和熔断可主动提醒，同一问题合并提醒。普通审查汇总展示，常规进度只写入动态。同步失败时保留上次同步时间并标明数据过期，重新核对前禁用确认。
 

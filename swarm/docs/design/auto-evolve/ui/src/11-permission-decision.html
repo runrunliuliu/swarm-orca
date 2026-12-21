@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Auto Evolve · 11-permission-decision</title>
+<link rel="stylesheet" href="./base.css" />
+<style>
+  .pagehead {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 24px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .pagehead h1 { font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+  .pagehead .sub { font-size: 12px; color: var(--muted); }
+  .pagehead .right { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+
+  .overview {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    padding: 18px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    filter: saturate(0.75);
+  }
+  .guidebar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: var(--attention-bg);
+    box-shadow: inset 0 0 0 1px var(--attention-ring);
+    font-size: 12.5px;
+  }
+  .guidebar .grow { color: var(--fg-soft); }
+  .kpis { display: flex; gap: 10px; }
+  .kpi {
+    flex: 1;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+  }
+  .kpi .num { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .kpi .lbl { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .queue { display: flex; flex-direction: column; gap: 8px; }
+  .qitem {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 14px;
+    border-radius: 10px;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    font-size: 12.5px;
+  }
+  .qitem .t { color: var(--fg-soft); }
+  .qitem .meta { margin-left: auto; display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 11.5px; }
+
+  /* Right decision sheet (DecisionDetailSheet, side="right") */
+  .shade {
+    position: absolute;
+    inset: 0;
+    background: rgba(4, 4, 6, 0.55);
+  }
+  .sheet {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 560px;
+    background: var(--drawer);
+    border-left: 1px solid var(--ring-strong);
+    box-shadow: -24px 0 64px rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-direction: column;
+  }
+  .sheet-scroll { flex: 1; overflow: hidden; padding: 18px 22px 8px; display: flex; flex-direction: column; gap: 18px; }
+  .sheet-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-right: 28px; }
+  .sheet-head h2 { font-size: 16px; font-weight: 650; margin: 10px 0 4px; letter-spacing: -0.01em; }
+  .sheet-head .lede { font-size: 12.5px; color: var(--fg-soft); line-height: 1.65; }
+  .close-x {
+    position: absolute;
+    top: 14px;
+    right: 14px;
+    width: 26px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    color: var(--muted);
+    font-size: 14px;
+  }
+
+  .sec-label {
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+  .ctxcard {
+    border-radius: 10px;
+    background: var(--surface-strong);
+    box-shadow: inset 0 0 0 1px var(--ring-strong);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .ctxrow { display: flex; align-items: center; gap: 10px; font-size: 12.5px; }
+  .ctxrow .k { width: 76px; flex: none; color: var(--muted); font-size: 11.5px; }
+  .ctxrow .v { color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ctxrow .v a { color: var(--info); text-decoration: none; }
+  .termchip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    background: var(--attention-bg);
+    box-shadow: inset 0 0 0 1px var(--attention-ring);
+    color: var(--attention);
+    font-size: 11.5px;
+    font-family: ui-monospace, Menlo, monospace;
+  }
+  .openterm {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    margin-top: 2px;
+    padding: 7px 12px;
+    border-radius: 8px;
+    background: var(--accent-bg);
+    box-shadow: inset 0 0 0 1px var(--accent-ring);
+    color: var(--accent);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .opts { display: flex; flex-direction: column; gap: 8px; }
+  .opt {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 11px 13px;
+    border-radius: 9px;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+  }
+  .opt.sel {
+    background: rgba(52, 211, 153, 0.07);
+    box-shadow: inset 0 0 0 1px var(--accent-ring);
+  }
+  .opt .head { display: flex; align-items: center; gap: 9px; font-size: 12.5px; font-weight: 550; color: var(--fg); }
+  .radio {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 1.5px var(--ring-strong);
+    flex: none;
+  }
+  .opt.sel .radio { box-shadow: inset 0 0 0 4px var(--accent); }
+  .opt .cmp { padding-left: 22px; font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+  .opt .cmp b { color: var(--fg-soft); font-weight: 550; }
+
+  .facts { border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--ring); padding: 4px 14px; }
+  .facts > div { display: flex; gap: 10px; padding: 9px 0; font-size: 12px; border-top: 1px solid var(--line); }
+  .facts > div:first-child { border-top: none; }
+  .facts .k { width: 88px; flex: none; color: var(--muted); }
+  .facts .v { color: var(--fg-soft); }
+  .facts .v.mono { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
+
+  .sheet-foot {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 13px 22px 16px;
+    border-top: 1px solid var(--ring);
+  }
+  .sheet-foot .hint { font-size: 11.5px; color: var(--muted); margin-right: auto; }
+
+  .main { position: relative; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- Left Sidebar -->
+  <aside class="sidebar">
+    <div class="win-dots">
+      <span></span><span></span><span></span>
+      <div class="brand">ORCA</div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-item"><span class="ico">☰</span><span>任务 (Tasks)</span><span class="badge muted">12</span></div>
+      <div class="nav-item nav-sub active">
+        <span class="dot amber" style="width:6px;height:6px;border-radius:50%"></span>
+        <span>Auto Evolve</span>
+        <span class="badge amber">1</span>
+      </div>
+      <div class="nav-item"><span class="ico">◫</span><span>工作区 (Workspaces)</span></div>
+      <div class="nav-item"><span class="ico">⚡</span><span>自动化 (Automations)</span></div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-label">项目仓库</div>
+      <div class="nav-item"><span class="ico">●</span><span>swarm-orca</span><span class="badge amber">1</span></div>
+      <div class="nav-item"><span class="ico">○</span><span>demo-service</span></div>
+    </div>
+
+    <div class="sidebar-footer">
+      <div class="quota-mini"><span>codex_code_plan</span><span class="tnum" style="color:var(--accent)">已准入</span></div>
+      <div class="bar"><i style="width:61%"></i></div>
+      <div class="quota-mini" style="font-size:10.5px;color:var(--muted-2)"><span>5h 剩余 61%</span><span>1/1 活跃</span></div>
+    </div>
+  </aside>
+
+  <!-- Main: Auto Evolve 概览（被抽屉遮罩压暗） -->
+  <main class="main">
+    <header class="topbar">
+      <div class="page-title">任务</div>
+      <nav class="tabs">
+        <div class="tab">全部任务</div>
+        <div class="tab active"><span class="dot amber"></span>Auto Evolve</div>
+      </nav>
+      <div class="topbar-right">
+        <div class="pill neutral">授权剩余 11h42m · 已开工 1/5</div>
+        <div class="btn sm primary">续期授权</div>
+      </div>
+    </header>
+
+    <div class="pagehead">
+      <div>
+        <h1>Auto Evolve 概览</h1>
+        <div class="sub">swarm-orca · 最近 tick 15:02 · 快照 42s 前</div>
+      </div>
+      <div class="right">
+        <span class="pill amber">待决策 1</span>
+        <span class="pill neutral">待审 6</span>
+        <span class="pill neutral">进行中 1</span>
+      </div>
+    </div>
+
+    <section class="overview">
+      <div class="guidebar">
+        <span class="dot amber"></span>
+        <span class="grow"><b>#419 的 Agent 正在终端等待权限批准。</b>它已阻塞 23 分钟，批准或拒绝后回到这里确认继续。</span>
+        <span class="btn sm amber">查看决策</span>
+      </div>
+
+      <div class="kpis">
+        <div class="kpi"><div class="num tnum">19</div><div class="lbl">授权候选</div></div>
+        <div class="kpi"><div class="num tnum" style="color:var(--accent)">1</div><div class="lbl">可启动</div></div>
+        <div class="kpi"><div class="num tnum">6</div><div class="lbl">准入排除</div></div>
+        <div class="kpi"><div class="num tnum">2</div><div class="lbl">等待依赖/资源</div></div>
+      </div>
+
+      <div class="queue">
+        <div class="qitem">
+          <span class="pill amber">待决策</span>
+          <span class="t"><b>#419</b> 驾驶舱透出无候选供给枯竭原因与操作引导</span>
+          <span class="meta"><span class="termchip">term_d492…c57a</span><span>codex · fast</span><span class="tnum">阻塞 23m</span></span>
+        </div>
+        <div class="qitem">
+          <span class="pill blue">进行中</span>
+          <span class="t"><b>#421</b> fix(swarm): …</span>
+          <span class="meta"><span>devin · free</span><span class="tnum">运行 8m</span></span>
+        </div>
+        <div class="qitem">
+          <span class="pill neutral">待审</span>
+          <span class="t"><b>#393</b> 侧栏常驻阻塞信号、只读浮层与返回原终端</span>
+          <span class="meta"><span>codex · fast</span><span class="tnum">已合并 b39246e</span></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right sheet: permission 决策详情 -->
+    <div class="shade"></div>
+    <aside class="sheet">
+      <div class="sheet-scroll">
+        <div class="sheet-head">
+          <span class="badge amber">权限 Permission</span>
+          <span class="badge muted">阻塞 1 个任务</span>
+          <span class="badge green">可逆</span>
+          <span class="badge blue tnum">剩余 11h42m</span>
+          <button class="close-x" type="button">✕</button>
+          <h2>Agent 正在终端等待权限批准</h2>
+          <p class="lede">
+            codex 在执行 #419 时发起了一次需要人工批准的操作，当前停在权限确认界面，
+            turn 无法继续。批准或拒绝后，它会自动恢复；这里确认的是「你已知晓并处理过」。
+          </p>
+        </div>
+
+        <section>
+          <div class="sec-label" style="margin-bottom:8px">阻塞现场</div>
+          <div class="ctxcard">
+            <div class="ctxrow"><span class="k">任务</span><span class="v"><a href="#">#419</a> 驾驶舱透出无候选供给枯竭原因与操作引导，并解耦单池避让与全局 paused 状态</span></div>
+            <div class="ctxrow"><span class="k">Agent</span><span class="v">codex · gpt-6.2-sol（profile fast）· 池 codex_code_plan</span></div>
+            <div class="ctxrow"><span class="k">工作区</span><span class="v mono">issue-419-be8a3066548f · runrunliuliu/issue-419-be8a3066548f</span></div>
+            <div class="ctxrow"><span class="k">终端</span><span class="v"><span class="termchip">⏸ term_d492c5b1-eee3-4c07-9b7a-20ec74c2c57a</span> <span style="color:var(--muted);font-size:11.5px">等待批准 · 已 23 分钟</span></span></div>
+            <button class="openterm" type="button">⌁ 打开工作区终端处理 →</button>
+          </div>
+        </section>
+
+        <section>
+          <div class="sec-label" style="margin-bottom:8px">2. 选择处理方式</div>
+          <div class="opts" role="radiogroup">
+            <div class="opt sel">
+              <div class="head"><span class="radio"></span>continue · 我已在终端处理，继续<span class="badge green" style="margin-left:auto">推荐</span></div>
+              <div class="cmp">
+                <div><b>收益：</b>任务回到 Running，tick 恢复正常对账与结算</div>
+                <div><b>成本：</b>无；仅表示你已在终端完成批准/拒绝</div>
+                <div><b>风险：</b>若实际未处理，下一 tick 会再次透出同一卡片</div>
+              </div>
+            </div>
+            <div class="opt">
+              <div class="head"><span class="radio"></span>keep_waiting · 暂不处理，保持等待</div>
+              <div class="cmp">
+                <div><b>收益：</b>不打断当前阻塞状态，任务继续占用执行槽</div>
+                <div><b>成本：</b>计入人工积压；满 3 项将暂停自动补单</div>
+                <div><b>风险：</b>授权到期前无人处理则转入 Blocked 对账</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <div class="sec-label" style="margin-bottom:8px">证据与边界</div>
+          <div class="facts">
+            <div><span class="k">阻塞来源</span><span class="v mono">terminal.agentStatus → status=permission（tick 对账观测）</span></div>
+            <div><span class="k">首次观测</span><span class="v mono">2026-12-21 14:38 UTC · 本 tick 首次命中 permission</span></div>
+            <div><span class="k">授权范围</span><span class="v">runrunliuliu/swarm-orca · runtime 7938ea0b · 仅本 worktree 可写</span></div>
+            <div><span class="k">有效期至</span><span class="v mono">授权 deadline 2026-12-21 18:29 UTC（到期未决 → Blocked）</span></div>
+            <div><span class="k">退出方式</span><span class="v">本卡只恢复 Running；要终止任务请用条目上的「人工接管 / 取消」，不在此选择</span></div>
+          </div>
+        </section>
+      </div>
+
+      <div class="sheet-foot">
+        <span class="hint">确认前会复核基线、工作区 HEAD 与授权是否变化；变化则重新提问。</span>
+        <button class="btn ghost sm" type="button">取消</button>
+        <button class="btn primary sm" type="button">确认继续</button>
+      </div>
+    </aside>
+  </main>
+</div>
+</body>
+</html>
