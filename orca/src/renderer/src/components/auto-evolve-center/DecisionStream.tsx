@@ -4,9 +4,8 @@ import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-center-types'
-import { evaluateRequestedDecision } from './auto-evolve-sidebar-attention'
 import type { DecisionGroup } from './auto-evolve-center-model'
-import { partitionCenterItems } from './auto-evolve-center-model'
+import { evaluateRequestedDecision, partitionCenterItems } from './auto-evolve-center-model'
 import { centerAttention } from './auto-evolve-attention-model'
 import { DecisionGroupCard, decisionTypeLabel } from './DecisionGroupCard'
 import { DecisionDetailSheet, type DecisionDrawerTarget } from './DecisionDetailSheet'
@@ -258,7 +257,9 @@ export function DecisionStream({
             key={group.key}
             group={group}
             now={now}
-            highlighted={requestedDecision?.key === group.key}
+            highlighted={
+              requestEvaluation?.status === 'matched' && requestEvaluation.group.key === group.key
+            }
             stale={model.stale}
             pending={model.pending.has(
               `decide:${group.items

@@ -16,6 +16,15 @@ import {
   type CenterAttention
 } from './auto-evolve-attention-model'
 
+/** What a `decide` submission came back with (#394). `reported` is false when
+ *  the deployed backend predates the per-item receipt; callers then fall back
+ *  to the refreshed snapshot instead of claiming per-item results. */
+export type AutoEvolveDecisionOutcome = {
+  outcomes: Record<string, string>
+  applied: string[]
+  reported: boolean
+}
+
 const CLOCK_TICK_MS = 5_000
 
 export type AutoEvolveCenterStatus = 'loading' | 'ready' | 'unconfigured' | 'error'
@@ -36,7 +45,11 @@ export type AutoEvolveCenterModel = {
   pending: ReadonlySet<string>
   refresh: () => Promise<boolean>
   pause: () => Promise<boolean>
-  decide: (ids: string[], choice: string, scope: AutoEvolveDecisionScope) => Promise<boolean>
+  decide: (
+    ids: string[],
+    choice: string,
+    scope: AutoEvolveDecisionScope
+  ) => Promise<AutoEvolveDecisionOutcome | null>
   review: (id: string, verdict: 'accepted' | 'rejected') => Promise<boolean>
   revoke: (id: string) => Promise<boolean>
   /** AE-14: append a new goals version; goals never widen admission. */
@@ -108,11 +121,14 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
   const refresh = refreshAutoEvolveCenterFeed
 
   const runAction = useCallback(
-    async (key: string, request: AutoEvolveCenterRequest): Promise<boolean> => {
+    async (
+      key: string,
+      request: AutoEvolveCenterRequest
+    ): Promise<AutoEvolveCenterResult | null> => {
       // Duplicate clicks and overlapping actions on the same target are dropped
       // here; the backend additionally re-verifies every item before mutating.
       if (pendingRef.current.has(key) || centerApi() === undefined) {
-        return false
+        return null
       }
       // A stale snapshot is display-only: confirming against data whose last
       // refresh failed is refused until a good read lands.
@@ -123,7 +139,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
             'Center data is stale — wait for a successful refresh before confirming.'
           )
         )
-        return false
+        return null
       }
       // Update the ref synchronously: two clicks inside one frame must not both
       // pass the check before React flushes the state update.
@@ -139,14 +155,15 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
               'Auto Evolve center is not configured on this host.'
             )
           )
+          return null
         }
-        return ok
+        return result
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause)
         toast.error(message)
         // The request may have partially applied; re-read before offering retry.
         await refresh()
-        return false
+        return null
       } finally {
         pendingRef.current.delete(key)
         setPending(new Set(pendingRef.current))
@@ -155,25 +172,40 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     [refresh, stale]
   )
 
-  const pause = useCallback(() => runAction('pause', { action: 'pause' }), [runAction])
+  const pause = useCallback(
+    async () => (await runAction('pause', { action: 'pause' })) !== null,
+    [runAction]
+  )
   const decide = useCallback(
-    (ids: string[], choice: string, scope: AutoEvolveDecisionScope) =>
+    async (
+      ids: string[],
+      choice: string,
+      scope: AutoEvolveDecisionScope
+    ): Promise<AutoEvolveDecisionOutcome | null> => {
       // Keyed by the affected set only: a second choice/scope on the same group
       // while one is in flight is a duplicate submission, not a new action.
-      runAction(`decide:${[...ids].sort().join(',')}`, {
+      const result = await runAction(`decide:${[...ids].sort().join(',')}`, {
         action: 'decide',
         ids,
         choice,
         scope,
         confirmed: true
-      }),
+      })
+      if (!result || result.status !== 'ok' || !('snapshot' in result)) {
+        return null
+      }
+      const receipt = result.snapshot.decisionResult
+      return receipt
+        ? { outcomes: receipt.outcomes, applied: receipt.applied, reported: true }
+        : { outcomes: {}, applied: [], reported: false }
+    },
     [runAction]
   )
   const review = useCallback(
     // Accept and reject share one pending key: a verdict flip mid-flight is a
     // duplicate submission, not a second review.
     async (id: string, verdict: 'accepted' | 'rejected') => {
-      const ok = await runAction(`review:${id}`, { action: 'review', id, verdict })
+      const ok = (await runAction(`review:${id}`, { action: 'review', id, verdict })) !== null
       if (ok && verdict === 'accepted') {
         // Acceptance is not delivery: the item moves to the accepted-pending-
         // delivery column and waits for the operator's Deliver entry.
@@ -189,16 +221,17 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     [runAction]
   )
   const revoke = useCallback(
-    (id: string) => runAction(`revoke:${id}`, { action: 'revoke', id }),
+    async (id: string) => (await runAction(`revoke:${id}`, { action: 'revoke', id })) !== null,
     [runAction]
   )
   const saveGoals = useCallback(
     async (repo: string, goals: AutoEvolveGoal[]) => {
-      const ok = await runAction(`goals-save:${repo}`, {
-        action: 'goals-save',
-        repo,
-        goals
-      })
+      const ok =
+        (await runAction(`goals-save:${repo}`, {
+          action: 'goals-save',
+          repo,
+          goals
+        })) !== null
       if (ok) {
         refreshAutoEvolveGoalsIndex()
         toast.success(
@@ -215,13 +248,14 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
 
   const resumePool = useCallback(
     async (repo: string, poolId: string, reason: string) => {
-      const ok = await runAction(`resume-pool:${repo}:${poolId}`, {
-        action: 'resume-pool',
-        repo,
-        poolId,
-        reason,
-        confirmed: true
-      })
+      const ok =
+        (await runAction(`resume-pool:${repo}:${poolId}`, {
+          action: 'resume-pool',
+          repo,
+          poolId,
+          reason,
+          confirmed: true
+        })) !== null
       if (ok) {
         toast.success(
           translate(
@@ -238,12 +272,13 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
 
   const rebindRuntime = useCallback(
     async (repo: string, reason: string) => {
-      const ok = await runAction(`rebind-runtime:${repo}`, {
-        action: 'rebind-runtime',
-        repo,
-        reason,
-        confirmed: true
-      })
+      const ok =
+        (await runAction(`rebind-runtime:${repo}`, {
+          action: 'rebind-runtime',
+          repo,
+          reason,
+          confirmed: true
+        })) !== null
       if (ok) {
         toast.success(
           translate(
@@ -259,15 +294,16 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
 
   const renewAuthorization = useCallback(
     async (repo: string, options?: { maxStarts?: number; durationHours?: number }) => {
-      const ok = await runAction(`renew-authorization:${repo}`, {
-        action: 'renew-authorization',
-        repo,
-        ...(options?.maxStarts === undefined ? {} : { maxStarts: options.maxStarts }),
-        ...(options?.durationHours === undefined
-          ? {}
-          : { durationHours: options.durationHours }),
-        confirmed: true
-      })
+      const ok =
+        (await runAction(`renew-authorization:${repo}`, {
+          action: 'renew-authorization',
+          repo,
+          ...(options?.maxStarts === undefined ? {} : { maxStarts: options.maxStarts }),
+          ...(options?.durationHours === undefined
+            ? {}
+            : { durationHours: options.durationHours }),
+          confirmed: true
+        })) !== null
       if (ok) {
         toast.success(
           translate(

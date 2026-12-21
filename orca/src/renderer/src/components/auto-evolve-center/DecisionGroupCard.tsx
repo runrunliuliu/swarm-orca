@@ -187,7 +187,7 @@ export function DecisionGroupCard({
         <Button
           size="sm"
           disabled={pending || !actionable || stale}
-          onClick={() => onOpenDetail(decision.recommended || decision.options[0] || null)}
+          onClick={() => onOpenDetail(null)}
         >
           {translate('auto.components.auto-evolve-center.card.choose', 'Choose…')}
         </Button>

@@ -5,8 +5,17 @@ import type {
 import type { Worktree } from '../../../../shared/worktree/types'
 import type { TaskListRow } from '@/lib/task-workbench/task-list'
 import { sameAutoEvolveRepo } from './auto-evolve-goals-index'
-import { centerRunState, type CenterRunState, type DecisionGroup } from './auto-evolve-center-model'
+import {
+  centerRunState,
+  decisionGroupSignature,
+  evaluateRequestedDecision,
+  type CenterRunState,
+  type DecisionGroup,
+  type RequestedDecisionEvaluation
+} from './auto-evolve-center-model'
 import { blockedTaskKey, centerAttention } from './auto-evolve-attention-model'
+
+export { decisionGroupSignature, evaluateRequestedDecision, type RequestedDecisionEvaluation }
 
 export type AutoEvolveAttentionSummary = {
   now: number
@@ -28,30 +37,6 @@ export type VerifiedBlockedSummary = {
   blockedTaskCount: number
   decisionGroups: DecisionGroup[]
   primaryDecisionKey: string | null
-}
-
-export type RequestedDecisionEvaluation =
-  | { status: 'missing' }
-  | { status: 'expired'; group: DecisionGroup }
-  | { status: 'changed'; group: DecisionGroup }
-  | { status: 'matched'; group: DecisionGroup }
-
-/** Stable version fingerprint for a decision group so navigation can detect drift. */
-export function decisionGroupSignature(group: DecisionGroup): string {
-  const ids = group.items
-    .map((item) => item.id)
-    .sort()
-    .join(',')
-  const options = group.decision.options.join('\u0000')
-  return [
-    group.key,
-    ids,
-    String(group.validUntil),
-    group.decision.question,
-    options,
-    group.decision.recommended,
-    group.decision.consequence
-  ].join('|')
 }
 
 export function summarizeAutoEvolveAttention(
@@ -161,24 +146,4 @@ export function blockedDecisionsForTaskRow(
       return row.workspaces.some((workspace) => itemMatchesWorktreeVerified(item, workspace))
     })
   return summarizeMatchedDecisionItems(matched, groups)
-}
-
-/** Evaluate a deep-linked decision request against the freshly re-read groups.
- *  Never falls back to another decision group when the target is gone or stale. */
-export function evaluateRequestedDecision(
-  groups: readonly DecisionGroup[],
-  request: { key: string; signature?: string },
-  now: number
-): RequestedDecisionEvaluation {
-  const group = groups.find((candidate) => candidate.key === request.key)
-  if (!group) {
-    return { status: 'missing' }
-  }
-  if (group.validUntil <= now) {
-    return { status: 'expired', group }
-  }
-  if (request.signature && decisionGroupSignature(group) !== request.signature) {
-    return { status: 'changed', group }
-  }
-  return { status: 'matched', group }
 }
