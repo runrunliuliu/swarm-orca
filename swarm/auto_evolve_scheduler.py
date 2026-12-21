@@ -418,27 +418,19 @@ def _resolve_window_rules(pool, scope, pool_id=None):
                 return None, {'code': 'window_unknown', 'detail': 'admission_windows_invalid'}
             seen.add(minutes)
             rule_reserve = entry.get('userReservePercent')
-            if rule_reserve is not None:
-                if not _number(rule_reserve) or not 0 <= rule_reserve <= 100:
-                    return None, {'code': 'window_unknown',
-                                  'detail': 'admission_windows_invalid'}
-                reserve = max(scope_reserve, float(rule_reserve))
-            else:
-                reserve = scope_reserve
+            if (not _number(rule_reserve) or not 0 <= rule_reserve <= 100):
+                return None, {'code': 'window_unknown',
+                              'detail': 'admission_windows_invalid'}
+            reserve = max(scope_reserve, float(rule_reserve))
             rule_buffer = entry.get('taskBufferPercent')
-            if rule_buffer is not None:
-                if not _number(rule_buffer) or not 0 <= rule_buffer <= 100:
-                    return None, {'code': 'window_unknown',
-                                  'detail': 'admission_windows_invalid'}
+            if (not _number(rule_buffer) or not 0 <= rule_buffer <= 100):
+                return None, {'code': 'window_unknown',
+                              'detail': 'admission_windows_invalid'}
             scope_buffer = scope_buffers.get(str(minutes))
-            if rule_buffer is not None and scope_buffer is not None:
+            if scope_buffer is not None:
                 buffer = max(float(scope_buffer), float(rule_buffer))
-            elif rule_buffer is not None:
-                buffer = float(rule_buffer)
-            elif scope_buffer is not None:
-                buffer = float(scope_buffer)
             else:
-                buffer = 0.0
+                buffer = float(rule_buffer)
             rules.append((minutes, reserve, buffer))
         return rules, None
     reserve = scope['reservePercent']

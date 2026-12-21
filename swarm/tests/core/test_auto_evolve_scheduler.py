@@ -1032,6 +1032,8 @@ class SchedulerTests(LifecycleCase):
              lambda p: p.update(admissionWindows=[]), 'window_unknown'),
             ('malformed-admission-windows',
              lambda p: p.update(admissionWindows=[{'windowMinutes': 0}]), 'window_unknown'),
+            ('missing-admission-window-fields',
+             lambda p: p.update(admissionWindows=[{'windowMinutes': 1440}]), 'window_unknown'),
             ('duplicate-admission-windows',
              lambda p: p.update(admissionWindows=[
                  {'windowMinutes': 1440, 'userReservePercent': 30, 'taskBufferPercent': 15},
