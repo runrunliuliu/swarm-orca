@@ -231,6 +231,29 @@ describe('AutoEvolveCenterSnapshotFeed', () => {
     expect(calls).toHaveLength(1)
   })
 
+  it('publishes cleared state when a non-snapshot result lands after a config switch', async () => {
+    let fingerprint = 'cfg-1'
+    const { fetchSnapshot, calls } = deferredFetch()
+    const feed = makeFeed(fetchSnapshot, () => fingerprint)
+    const { messages, sender } = collect()
+    feed.subscribe(sender)
+    await tick()
+    calls[0].resolve({ result: ok(), configVersion: 'cfg-1' })
+    await tick()
+    expect(messages.at(-1)?.snapshot).toEqual(SNAPSHOT)
+
+    fingerprint = 'cfg-2'
+    feed.applyResult({
+      status: 'ok',
+      tickLog: { configured: true, available: true, truncated: false, entries: [] }
+    })
+
+    const last = messages.at(-1)
+    expect(last?.configVersion).toBe('cfg-2')
+    expect(last?.snapshot).toBeNull()
+    expect(last?.status).toBe('loading')
+  })
+
   it('discards a read that returns after the config switched and re-reads', async () => {
     let fingerprint = 'cfg-1'
     const { fetchSnapshot, calls } = deferredFetch()

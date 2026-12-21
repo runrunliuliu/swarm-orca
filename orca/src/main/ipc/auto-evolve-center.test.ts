@@ -137,6 +137,26 @@ describe('autoEvolveCenter feed IPC', () => {
     expect(service.execute).toHaveBeenCalledTimes(2)
   })
 
+  it('replaces a stale subscription on re-subscribe after a renderer reload', async () => {
+    const sender = new FakeSender(1)
+    subscribe(sender)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(feedMessages(sender).at(-1)?.snapshot).toEqual(SNAPSHOT_A)
+    const before = feedMessages(sender).length
+
+    // Reload: the fresh preload subscribes again; the old context never sent
+    // feed-unsubscribe.
+    subscribe(sender)
+    expect(feedMessages(sender).length).toBeGreaterThan(before)
+    expect(feedMessages(sender).at(-1)?.snapshot).toEqual(SNAPSHOT_A)
+    expect(sender.listenerCount('destroyed')).toBe(1)
+
+    unsubscribe(sender)
+    const reads = service.execute.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(service.execute.mock.calls.length).toBe(reads)
+  })
+
   it('releases a destroyed sender without touching other subscribers', async () => {
     const gone = new FakeSender(1)
     const staying = new FakeSender(2)

@@ -44,8 +44,12 @@ export function registerAutoEvolveCenterHandlers(
     const sender = event.sender
     const existing = subscriptions.get(sender.id)
     if (existing) {
-      existing.refs += 1
-      return
+      // A renderer reload creates a fresh preload context without sending
+      // feed-unsubscribe. Replace the stale subscription so the new context
+      // gets the current state and the old refcount cannot leak.
+      sender.removeListener('destroyed', existing.onDestroyed)
+      existing.release()
+      subscriptions.delete(sender.id)
     }
     const release = feed.subscribe((message: AutoEvolveCenterFeedMessage) => {
       if (!sender.isDestroyed()) {

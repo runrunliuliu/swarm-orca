@@ -117,13 +117,13 @@ export class AutoEvolveCenterSnapshotFeed {
     }
     const current = this.safeConfigVersion()
     if (current !== this.state.configVersion) {
-      this.state = {
-        ...this.state,
+      this.set({
         configVersion: current,
         snapshot: null,
         fetchedAt: null,
-        status: 'loading'
-      }
+        status: 'loading',
+        error: null
+      })
     }
     if (result.status === 'ok' && 'snapshot' in result) {
       this.set({
