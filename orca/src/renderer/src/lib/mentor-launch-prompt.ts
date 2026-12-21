@@ -32,7 +32,7 @@ function targetLine(issueUrl: string | null | undefined): string {
   return target ? `目标：${target}` : '目标：见下（未提供链接，开工前先问我目标，不要猜）'
 }
 
-function locationLine(args: MentoredLaunchPromptArgs): string {
+function locationLine(args: { repoPath?: string | null; baseRef?: string | null }): string {
   const repoPath = args.repoPath?.trim()
   const baseRef = args.baseRef?.trim()
   if (!repoPath) {
@@ -68,6 +68,29 @@ export function buildMentoredLaunchPrompt(args: MentoredLaunchPromptArgs): strin
   } else {
     lines.push('缺预算、可写根、是否允许合并或部署时先问我，不要用默认值。')
   }
+  const note = args.note?.trim()
+  if (note) {
+    lines.push('', note)
+  }
+  return lines.join('\n')
+}
+
+/**
+ * The Worker prompt for the degraded path (issue #389): the Mentor never came
+ * up and the user chose single-agent continuation, so the Worker gets the same
+ * task context without the two-role protocol it cannot complete. Public-safe
+ * like the role prompts: task context only, no host or credential material.
+ */
+export function buildMentoredSingleAgentPrompt(args: {
+  issueUrl?: string | null
+  repoPath?: string | null
+  baseRef?: string | null
+  note?: string | null
+}): string {
+  const lines = [
+    'Mentor 启动失败，本次以单 Agent 模式继续：你是唯一写入者，按原任务直接完成，不再等待辅导者检查点回复。',
+    `${targetLine(args.issueUrl)}${locationLine(args)}`
+  ]
   const note = args.note?.trim()
   if (note) {
     lines.push('', note)
