@@ -5,7 +5,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { useModalReturnFocus } from '@/hooks/useModalReturnFocus'
 import { translate } from '@/i18n/i18n'
 import { useAppStore } from '@/store'
-import type { AutoEvolveAttentionSummary } from './auto-evolve-attention-model'
+import { blockedTaskKey } from './auto-evolve-attention-model'
+import type { AutoEvolveAttentionSummary } from './auto-evolve-sidebar-attention'
 import {
   formatCenterRemaining,
   itemProject,
@@ -136,6 +137,7 @@ export function AutoEvolveQuickDecisionsPopover({
         <div className="scrollbar-sleek ae-rows min-h-0 flex-1 overflow-y-auto">
           {summary.decisionGroups.map((group) => {
             const { decision } = group
+            const blockedTasks = new Set(group.items.map(blockedTaskKey)).size
             const projects = decisionGroupProjects(group)
             const expired = group.validUntil <= now
             const remainingText = expired
@@ -194,7 +196,7 @@ export function AutoEvolveQuickDecisionsPopover({
                     : translate(
                         'auto.components.auto-evolve-center.popover.blockedFallback',
                         'Blocking {{count}} task(s) until decided; no automatic approval on expiry.',
-                        { count: group.items.length }
+                        { count: blockedTasks }
                       )}
                 </p>
 
@@ -228,7 +230,7 @@ export function AutoEvolveQuickDecisionsPopover({
                     {translate(
                       'auto.components.auto-evolve-center.card.blocked',
                       'Blocking {{count}}',
-                      { count: group.items.length }
+                      { count: blockedTasks }
                     )}
                   </span>
                 </div>

@@ -3,23 +3,23 @@ import { Clock } from 'lucide-react'
 import { translate } from '@/i18n/i18n'
 import type { TaskListRow } from '@/lib/task-workbench/task-list'
 import type { Worktree } from '../../../../shared/worktree/types'
-import { useAutoEvolveCenterSnapshot } from './auto-evolve-center-store'
+import { useSidebarAttention } from './auto-evolve-center-store'
 import {
   blockedDecisionsForRepo,
   blockedDecisionsForTaskRow,
   blockedDecisionsForWorktree
-} from './auto-evolve-attention-model'
+} from './auto-evolve-sidebar-attention'
 import { navigateToAutoEvolveCenter } from './auto-evolve-navigation'
 import './auto-evolve-center.css'
 
 /** Repo-header blocked indicator; only renders on verified repo-id association. */
 export const RepoHeaderAutoEvolveBlockedBadge = React.memo(
   function RepoHeaderAutoEvolveBlockedBadge({ repoId }: { repoId: string }) {
-    const { status, snapshot } = useAutoEvolveCenterSnapshot()
-    if (status === 'unconfigured' || !snapshot) {
+    const summary = useSidebarAttention()
+    if (!summary) {
       return null
     }
-    const blocked = blockedDecisionsForRepo(snapshot, repoId)
+    const blocked = blockedDecisionsForRepo(summary.decisionGroups, repoId)
     if (blocked.blockedTaskCount === 0) {
       return null
     }
@@ -65,11 +65,11 @@ export const WorktreeRowAutoEvolveBlockedBadge = React.memo(
     worktree: Worktree
     onPointerDown?: React.PointerEventHandler<HTMLElement>
   }) {
-    const { status, snapshot } = useAutoEvolveCenterSnapshot()
-    if (status === 'unconfigured' || !snapshot) {
+    const summary = useSidebarAttention()
+    if (!summary) {
       return null
     }
-    const blocked = blockedDecisionsForWorktree(snapshot, worktree)
+    const blocked = blockedDecisionsForWorktree(summary.decisionGroups, worktree)
     if (blocked.blockedTaskCount === 0) {
       return null
     }
@@ -110,11 +110,11 @@ export const TaskRowAutoEvolveBlockedBadge = React.memo(function TaskRowAutoEvol
 }: {
   row: TaskListRow
 }) {
-  const { status, snapshot } = useAutoEvolveCenterSnapshot()
-  if (status === 'unconfigured' || !snapshot) {
+  const summary = useSidebarAttention()
+  if (!summary) {
     return null
   }
-  const blocked = blockedDecisionsForTaskRow(snapshot, row)
+  const blocked = blockedDecisionsForTaskRow(summary.decisionGroups, row)
   if (blocked.blockedTaskCount === 0) {
     return null
   }

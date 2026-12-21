@@ -2,8 +2,7 @@ import React from 'react'
 import { Activity, Bell, ChevronRight, FileText } from 'lucide-react'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
-import { useAutoEvolveCenterSnapshot } from './auto-evolve-center-store'
-import { summarizeAutoEvolveAttention } from './auto-evolve-attention-model'
+import { useSidebarAttention } from './auto-evolve-center-store'
 import { formatCenterRemaining, type CenterRunState } from './auto-evolve-center-model'
 import { navigateToAutoEvolveCenter } from './auto-evolve-navigation'
 import { AutoEvolveQuickDecisionsPopover } from './AutoEvolveQuickDecisionsPopover'
@@ -39,12 +38,12 @@ export function sidebarRunDotClass(kind: CenterRunState['kind']): string {
  * Collapses to one compact row when there are zero pending decisions and zero reviews.
  */
 export const SidebarAutoEvolveAttention = React.memo(function SidebarAutoEvolveAttention() {
-  const { status, snapshot, now } = useAutoEvolveCenterSnapshot()
-  if (status === 'unconfigured' || !snapshot) {
+  const summary = useSidebarAttention()
+  if (!summary) {
     return null
   }
 
-  const summary = summarizeAutoEvolveAttention(snapshot, now)
+  const { now } = summary
   const runLabel = sidebarRunStateLabel(summary.runState.kind)
   const dotClass = sidebarRunDotClass(summary.runState.kind)
 

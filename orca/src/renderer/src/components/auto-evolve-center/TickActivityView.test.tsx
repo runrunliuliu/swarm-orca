@@ -21,6 +21,9 @@ function makeModel(
     status: 'ready',
     snapshot,
     error: null,
+    stale: false,
+    fetchedAt: null,
+    attention: null,
     now: NOW,
     pending: new Set<string>(),
     refresh: vi.fn(async () => true),
@@ -31,6 +34,7 @@ function makeModel(
     saveGoals: vi.fn(async () => true),
     resumePool: vi.fn(async () => true),
     rebindRuntime: vi.fn(async () => true),
+    renewAuthorization: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => tickLog)
   }
 }

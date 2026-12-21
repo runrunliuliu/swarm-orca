@@ -52,7 +52,8 @@ export class RuntimeManagedWorktreeQueries {
   async list(
     repoSelector: string | undefined,
     limit: number,
-    sourceDefaultsSupported = true
+    sourceDefaultsSupported = true,
+    includeArchived = true
   ): Promise<RuntimeWorktreeListResult> {
     if (!Number.isInteger(limit) || limit <= 0) {
       throw new Error('invalid_limit')
@@ -76,9 +77,12 @@ export class RuntimeManagedWorktreeQueries {
         )
       ])
     )
+    // Archived rows are dropped before the page is built so `totalCount` and
+    // `truncated` describe only the rows the caller asked for (#410).
     const worktrees = resolved.filter(
       (worktree) =>
         (!scopedRepo || worktree.repoId === scopedRepo.id) &&
+        (includeArchived || !worktree.isArchived) &&
         this.isVisible(worktree, matchers.get(worktree.repoId), sourceDefaultsSupported)
     )
     // See `listingKnownHostIds`: a scoped listing must still name the host it was asked about.

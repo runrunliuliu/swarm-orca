@@ -98,6 +98,9 @@ export function DecisionDetailSheet({
     !busy &&
     actionable &&
     !expired &&
+    // A stale snapshot is display-only (#392): the confirm stays disabled
+    // until a successful refresh lands, matching runAction's refusal.
+    !model.stale &&
     effectiveChoice !== null &&
     !denied.has(effectiveChoice) &&
     scopeOk

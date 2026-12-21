@@ -19,6 +19,9 @@ function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCe
     status: 'ready',
     snapshot: null,
     error: null,
+    stale: false,
+    fetchedAt: null,
+    attention: null,
     now: NOW,
     pending: new Set<string>(),
     refresh: vi.fn(async () => true),
@@ -29,6 +32,7 @@ function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCe
     saveGoals: vi.fn(async () => true),
     resumePool: vi.fn(async () => true),
     rebindRuntime: vi.fn(async () => true),
+    renewAuthorization: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => null),
     ...overrides
   }
@@ -230,5 +234,51 @@ describe('DecisionStream drawer', () => {
     const notice = screen.getByTestId('decision-navigation-notice')
     expect(notice).toHaveAttribute('data-notice-status', 'refresh-failed')
     expect(screen.queryByTestId('decision-detail-sheet')).toBeNull()
+  })
+
+  it('orders cards by the shared attention ranking and keeps expired last', () => {
+    const model = makeModel()
+    // Partition order is size-then-deadline: the expired two-member group
+    // sorts first there, but the attention ranking must push it last and
+    // order the live groups by impact.
+    const expired = [
+      makeDecisionItem('e1', {
+        decision: makeDecision({ key: 'exp', validUntil: NOW - 1_000 })
+      }),
+      makeDecisionItem('e2', {
+        decision: makeDecision({ key: 'exp', validUntil: NOW - 1_000 })
+      })
+    ]
+    const lowImpact = makeDecisionItem('l1', {
+      decision: makeDecision({ key: 'low', impact: 'low', validUntil: NOW + 30 * 60_000 })
+    })
+    const highImpact = makeDecisionItem('h1', {
+      decision: makeDecision({ key: 'high', impact: 'high', validUntil: NOW + 50 * 60_000 })
+    })
+    render(
+      <DecisionStream
+        model={model}
+        snapshot={makeSnapshot([...expired, lowImpact, highImpact])}
+      />
+    )
+    const keys = screen
+      .getAllByTestId('decision-group-card')
+      .map((card) => card.getAttribute('data-decision-key'))
+    expect(keys).toEqual(['high', 'low', 'exp'])
+    // The expired card still carries its badge — expiry is shown, not hidden.
+    expect(screen.getByText('Expired')).toBeInTheDocument()
+  })
+
+  it('disables every confirm path while the snapshot is stale', async () => {
+    const model = makeModel({ stale: true })
+    render(
+      <DecisionStream model={model} snapshot={makeSnapshot([makeDecisionItem('i1')])} />
+    )
+    expect(screen.getByRole('button', { name: /fast/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Choose…' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Evidence & rollback' }))
+    await screen.findByTestId('decision-detail-sheet')
+    expect(screen.getByRole('button', { name: 'Confirm decision' })).toBeDisabled()
+    expect(model.decide).not.toHaveBeenCalled()
   })
 })

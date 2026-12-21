@@ -67,16 +67,29 @@ function slugifyProfile(raw: string): string {
 
 function devinModelDefaults(
   model: string
-): Pick<AgentCandidateConfig, 'allowedTaskTiers' | 'taskAffinity' | 'capabilities'> {
+): Pick<
+  AgentCandidateConfig,
+  'allowedTaskTiers' | 'taskAffinity' | 'resetFitBonus' | 'capabilities'
+> {
   const lower = model.toLowerCase()
   // Preserve existing admission; "mini" inside "gemini" is not a light-model preference.
   const lightOnly = lower.includes('flash') || lower.includes('mini') || lower.includes('lite')
   const preferLight = /(?:^|[^a-z0-9])(?:flash|mini|lite)(?:$|[^a-z0-9])/.test(lower)
+  // Issue #260: while the Devin quota windows near reset, the model that fits
+  // the task tier best earns a bounded bonus. Light-preferring models (e.g.
+  // DeepSeek V4.1 Flash) score on light; full-tier models (e.g. Gemini 4
+  // Neon) score on heavy.
+  const resetFitBonus = preferLight
+    ? { light: 8, standard: 4 }
+    : lightOnly
+      ? { light: 6, standard: 3 }
+      : { standard: 4, heavy: 8 }
   return {
     allowedTaskTiers: lightOnly ? ['light', 'standard'] : ['light', 'standard', 'heavy'],
     taskAffinity: preferLight
       ? { light: 82, standard: 78 }
       : { light: 75, standard: 85, ...(lightOnly ? {} : { heavy: 88 }) },
+    resetFitBonus,
     capabilities: lightOnly ? ['code'] : ['code', 'review']
   }
 }

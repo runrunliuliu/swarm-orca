@@ -107,7 +107,7 @@ export function TaskPageFrame({
           : current
       )
     }
-    void refreshAutoEvolve({ force: true }).then(finish, () => finish(false))
+    void refreshAutoEvolve().then(finish, () => finish(false))
     return () => {
       cancelled = true
     }

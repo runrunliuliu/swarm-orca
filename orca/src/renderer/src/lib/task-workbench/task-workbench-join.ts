@@ -60,6 +60,7 @@ export function joinTaskWorkbench(input: JoinInput): JoinResult {
       tokens: agent.tokens ?? UNATTRIBUTED_TOKENS,
       outcome: agent.outcome,
       sessionBoundary: agent.sessionBoundary,
+      ...(agent.mentor === true ? { mentor: true } : {}),
       workspaceLabel: showWorkspaceLabel
         ? `${worktree.repoName} · ${worktree.branchName ?? worktree.worktreeName}`
         : undefined

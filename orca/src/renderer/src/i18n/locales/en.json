@@ -4647,6 +4647,7 @@
           "breakdownErrors": "Errors",
           "breakdownHeadroom": "Headroom",
           "breakdownInFlight": "In flight",
+          "breakdownResetFit": "Reset fit",
           "breakdownTier": "Tier",
           "breakdownUncertainty": "Uncertainty",
           "breakdownUrgency": "Urgency",
@@ -14562,7 +14563,20 @@
               "termsSummaryTitle": "Authorization this launch carries",
               "termsSummaryHint": "Sent in the first prompt only. Edit it in Settings → Orchestration; a change never reaches a session that already started.",
               "peer": "Peer Swarm",
-              "peerUnwired": "Peer launch is not wired on this surface."
+              "peerUnwired": "Peer launch is not wired on this surface.",
+              "mentored": "Mentored",
+              "mentoredUnwired": "Mentored launch is not wired on this surface."
+            },
+            "mentored": {
+              "mentor": "Mentor",
+              "mentorEmpty": "Pick a mentor",
+              "layout": "Layout",
+              "layoutSplit": "Side by side",
+              "layoutTabs": "Two tabs",
+              "summary": "Worker = {{value0}} · Mentor = {{value1}} · Layout = {{value2}} · Task source = {{value3}}",
+              "noMentor": "not picked",
+              "hint": "Creates the worktree, binds a lightweight Run, then opens both agents side by side and sends each its role prompt. The Mentor reviews checkpoints; it cannot write code or deliver.",
+              "mentorRequired": "Pick a Mentor agent to start a mentored workspace."
             }
           },
           "NewWorkspaceComposerLaunchModeSection": {
@@ -17909,6 +17923,9 @@
         "action": "Deliver…",
         "openTerminal": "Open terminal",
         "disabledWorking": "A working agent already owns this workspace; delivery waits for one writer.",
+        "disabledMentorReviewing": "The read-only Mentor is still reviewing this workspace; wait for it to finish or release it before delivering.",
+        "mentorAutoRelease": "The read-only Mentor will be released automatically when delivery starts.",
+        "mentorReleaseFailed": "The read-only Mentor could not be released; delivery was not started.",
         "confirmHeading": "Deliver {{value0}}",
         "close": "Close",
         "targetBranch": "Target branch",
@@ -17943,12 +17960,30 @@
         "stateCompleted": "Delivered",
         "stateDelivering": "Delivering",
         "stateDeliverable": "Ready",
+        "stateMentorReviewing": "Mentor reviewing",
         "scope": "Deliver scope",
         "createPullRequest": "Create pull request",
         "mergePullRequest": "Merge the pull request",
         "closeIssue": "Close issue #{{value0}}",
         "closeIssueUnavailable": "Close the issue",
-        "closeIssueUnavailableHint": "This page names no issue, so delivery will not close one."
+        "closeIssueUnavailableHint": "This page names no issue, so delivery will not close one.",
+        "headDriftTitle": "Workspace HEAD moved after review",
+        "headDriftDetail": "Reviewed {{value0}} → current {{value1}}. The delivery agent will be asked to review and verify the incremental commits before merging.",
+        "headDriftConfirm": "I understand the workspace HEAD changed after review and still want to start delivery from the current HEAD."
+      },
+      "MentoredPairBar": {
+        "title": "Mentored",
+        "statusLaunching": "Mentor starting…",
+        "statusActive": "Mentor active",
+        "statusFailed": "Mentor failed to start",
+        "turns": "Turns: {{value0}}",
+        "turnsReminder": "Many mentor exchanges ({{value0}}); consider releasing the Mentor or wrapping up.",
+        "release": "Release Mentor",
+        "retry": "Retry Mentor",
+        "degrade": "Continue as single agent",
+        "actionFailed": "The Mentor action did not finish; the pair is still recorded — try again.",
+        "collapse": "Hide collaboration bar",
+        "expand": "Show collaboration bar"
       },
       "TaskWorkbenchDelivery": {
         "pullRequestNumber": "PR #{{value0}}",
@@ -18157,6 +18192,16 @@
         }
       },
       "auto-evolve-center": {
+        "authorizationRenew": {
+          "expiredHint": "Authorization expired — confirm renewal to resume automatic processing.",
+          "exhaustedHint": "Start limit reached — confirm renewal to continue automatic processing.",
+          "expiredBadge": "Expired",
+          "exhaustedBadge": "Limit reached",
+          "button": "Renew authorization",
+          "confirmHint": "Project {{project}} · maxStarts {{maxStarts}} · duration {{hours}}h · write scope stays worktree-only.",
+          "confirm": "Confirm renewal",
+          "renewed": "Authorization renewed."
+        },
         "stream": {
           "decisions": "Decisions",
           "reviews": "Reviews",
@@ -18335,7 +18380,7 @@
           "awaitingMerge": "Awaiting merge",
           "viewPr": "PR",
           "headUnknown": "This workspace has no readable HEAD; delivery is refused.",
-          "headMoved": "The workspace HEAD changed after the review; send it back for review before delivering.",
+          "headMoved": "The workspace HEAD changed after the review; confirm delivering from the current HEAD.",
           "acceptedPending": "Accepted · awaiting delivery"
         },
         "live": {

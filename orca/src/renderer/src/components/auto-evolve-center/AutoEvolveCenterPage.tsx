@@ -7,6 +7,7 @@ import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-ce
 import type { AutoEvolveCenterStream, AutoEvolveCenterView } from './auto-evolve-center-tabs'
 import { partitionCenterItems } from './auto-evolve-center-model'
 import { DecisionStream, type RequestedDecisionTarget } from './DecisionStream'
+import { centerAttention } from './auto-evolve-attention-model'
 import { DeliveryStream, NotificationStream, ReviewStream } from './ItemStreams'
 import { CenterRail } from './CenterRail'
 import { CenterOverview } from './CenterOverview'
@@ -134,9 +135,13 @@ function CenterBody({
 }): React.JSX.Element {
   const streams = partitionCenterItems(snapshot)
   const discoveryModel = useAutoEvolveLiveConfig(view === 'discovery')
+  // Stream badges read the shared attention summary (#392): the decisions
+  // count covers every listed group including expired ones (they keep their
+  // badge in the stream), reviews stay a separate count.
+  const attention = model.attention ?? centerAttention(snapshot, model.now)
   const counts: Record<AutoEvolveCenterStream, number> = {
-    decisions: streams.decisionGroups.length,
-    reviews: streams.reviews.length,
+    decisions: attention.decisions.length,
+    reviews: attention.reviewCount,
     notifications: streams.notifications.length
   }
   return (
@@ -167,7 +172,8 @@ function CenterBody({
       ) : null}
       <AutoEvolveRunStrip
         model={model}
-        onOpenDecisions={() => onViewChange(streams.reviews.length > 0 ? 'reviews' : 'decisions')}
+        onOpenDecisions={() => onViewChange(attention.reviewCount > 0 ? 'reviews' : 'decisions')}
+        suppressRenewalBanners={view === 'overview'}
       />
       <nav
         className="ae-hairline-b flex items-center gap-1"

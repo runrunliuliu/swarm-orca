@@ -547,3 +547,31 @@ describe('AgentCombobox', () => {
     expect(recommendedIndex).toBeGreaterThan(-1)
   })
 })
+
+describe('AgentCombobox taskTier', () => {
+  it('passes the task tier through to the quota-routing recommendation', async () => {
+    const recommend = vi.fn(async () => recommendationForDevin)
+    Object.assign(window, {
+      api: {
+        quotaRouting: {
+          recommend,
+          reserveLaunch: vi.fn(async () => {})
+        }
+      }
+    })
+
+    render(
+      <AgentCombobox
+        agents={AGENT_CATALOG}
+        value="claude"
+        onValueChange={vi.fn()}
+        taskTier="heavy"
+      />
+    )
+    await act(async () => {
+      fireEvent.click(screen.getByRole('combobox'))
+    })
+
+    expect(recommend).toHaveBeenCalledWith({ taskTier: 'heavy', mode: 'advisory' })
+  })
+})

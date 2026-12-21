@@ -44,10 +44,10 @@ import { runBackgroundWorktreeCreation } from '@/lib/worktree-creation-flow'
 import { translate } from '@/i18n/i18n'
 import { resolveQuickCreateLinkedWorkItemPrompt } from '@/lib/linked-work-item-context'
 import type { NewWorkspaceLaunchSelection } from '@/lib/swarm-launch-prompt'
+import { resolveQuickAgentLaunch } from './quick-agent-launch-route'
 import { buildQuickComposerStartup } from './quick-startup-plan'
 import { buildQuickCreationRequest } from './quick-creation-request'
 import type { PendingSmartGitHubSubmitResolution } from './source-selection-decisions'
-import { planAgentSessionLaunch } from '@/lib/agent-session-launch-plan'
 
 export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
   const {
@@ -208,22 +208,18 @@ export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
       }
 
       // Why: the verdict is persisted on the request as data and re-entered once the worktree exists.
-      const agentLaunchRoute = agent
-        ? planAgentSessionLaunch(useAppStore.getState(), {
-            agent,
-            workspace: {
-              kind: selectedRepoIsGit ? 'git-worktree' : 'folder',
-              repoId,
-              executionHostId: ephemeralVmRecipe
-                ? 'runtime:pending-ephemeral-vm'
-                : (workspaceRunContext?.hostId ?? selectedRepoExecutionHostId ?? undefined)
-            },
-            prompt: deliveredPrompt,
-            promptDelivery,
-            initialSessionOptions: startupPlan?.sessionOptions
-          }).route
-        : 'terminal-tui'
-      const structuredLaunch = agentLaunchRoute === 'structured-native-chat'
+      const { agentLaunchRoute, structuredLaunch, mentoredLaunch } = resolveQuickAgentLaunch({
+        launch,
+        agent,
+        selectedRepoIsGit,
+        repoId,
+        ephemeralVmRecipe,
+        workspaceRunContext,
+        selectedRepoExecutionHostId,
+        deliveredPrompt,
+        promptDelivery,
+        startupPlan
+      })
 
       const request = buildQuickCreationRequest({
         repoId,
@@ -267,6 +263,7 @@ export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
         quickPrompt: creationPrompt,
         ...(launchDraftPrompt ? { launchDraftPrompt } : {}),
         promptDelivery,
+        ...(mentoredLaunch ? { mentoredLaunch } : {}),
         quickTelemetry,
         suppressTerminalFocusOnCompletion: createMultiple
       })

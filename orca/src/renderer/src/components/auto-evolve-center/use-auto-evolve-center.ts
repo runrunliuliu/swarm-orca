@@ -1,34 +1,40 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { translate } from '@/i18n/i18n'
 import type {
   AutoEvolveCenterRequest,
+  AutoEvolveCenterResult,
   AutoEvolveCenterSnapshot,
   AutoEvolveDecisionScope,
   AutoEvolveGoal,
   AutoEvolveTickLog
 } from '../../../../shared/auto-evolve-center-types'
 import { refreshAutoEvolveGoalsIndex } from './auto-evolve-goals-index'
+import { refreshAutoEvolveCenterFeed, useAutoEvolveCenterFeedMessage } from './auto-evolve-center-feed'
 import {
-  applyAutoEvolveCenterError,
-  applyAutoEvolveCenterResult,
-  callAutoEvolveCenter,
-  getAutoEvolveCenterApi,
-  refreshAutoEvolveCenterSnapshot,
-  useAutoEvolveCenterSnapshot,
-  type AutoEvolveCenterStatus
-} from './auto-evolve-center-store'
+  centerAttention,
+  type CenterAttention
+} from './auto-evolve-attention-model'
 
-export type { AutoEvolveCenterStatus }
+const CLOCK_TICK_MS = 5_000
+
+export type AutoEvolveCenterStatus = 'loading' | 'ready' | 'unconfigured' | 'error'
 
 export type AutoEvolveCenterModel = {
   available: boolean
   status: AutoEvolveCenterStatus
   snapshot: AutoEvolveCenterSnapshot | null
   error: string | null
+  /** True when a snapshot exists but the latest refresh failed: it is kept
+   *  for display with its last success time and must never back a confirm. */
+  stale: boolean
+  /** Epoch ms of the last successful snapshot; null before the first. */
+  fetchedAt: number | null
+  /** Shared attention summary (#392) — the same result every entry reads. */
+  attention: CenterAttention | null
   now: number
   pending: ReadonlySet<string>
-  refresh: (options?: { force?: boolean }) => Promise<boolean>
+  refresh: () => Promise<boolean>
   pause: () => Promise<boolean>
   decide: (ids: string[], choice: string, scope: AutoEvolveDecisionScope) => Promise<boolean>
   review: (id: string, verdict: 'accepted' | 'rejected') => Promise<boolean>
@@ -39,33 +45,84 @@ export type AutoEvolveCenterModel = {
   resumePool: (repo: string, poolId: string, reason: string) => Promise<boolean>
   /** Controlled runtime rebind (#373); main process supplies trusted runtimeId + providerIdentity. */
   rebindRuntime: (repo: string, reason: string) => Promise<boolean>
+  /** Controlled authorization renewal (#402); main process supplies trusted runtimeId. */
+  renewAuthorization: (
+    repo: string,
+    options?: { maxStarts?: number; durationHours?: number }
+  ) => Promise<boolean>
   /** Read-only tail of host-configured tick log (#365); never accepts a path from UI. */
   loadTickLog: (lines?: number) => Promise<AutoEvolveTickLog | null>
 }
 
+function centerApi(): NonNullable<Window['api']>['autoEvolveCenter'] | undefined {
+  return window.api?.autoEvolveCenter
+}
+
+async function callCenter(
+  request: AutoEvolveCenterRequest
+): Promise<AutoEvolveCenterResult | null> {
+  const api = centerApi()
+  if (!api) {
+    return null
+  }
+  return api.request(request)
+}
+
+function feedStatus(status: 'loading' | 'ok' | 'unconfigured' | 'error'): AutoEvolveCenterStatus {
+  return status === 'ok' ? 'ready' : status
+}
+
 /**
- * Loads and mutates the Auto Evolve decision center through the local preload
- * bridge, backed by the shared snapshot store so sidebar signals and the center
- * stay in sync without duplicating polls. Every mutation returns a fresh
- * snapshot; a failed or stale request still triggers a refresh so the UI never
- * acts on data the backend rejected.
+ * Consumer of the app-resident snapshot feed (#392): the subscription lives
+ * in `auto-evolve-center-feed` at the shell level, so this hook only reads
+ * the shared latest message and owns the action surface. Late or
+ * foreign-config pushes are already dropped by the store; a runtime switch
+ * arrives as a configVersion change with cleared data.
  */
 export function useAutoEvolveCenter(): AutoEvolveCenterModel {
-  const { status, snapshot, error, now } = useAutoEvolveCenterSnapshot()
+  const feed = useAutoEvolveCenterFeedMessage()
+  const [now, setNow] = useState(() => Date.now())
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
   const pendingRef = useRef<Set<string>>(new Set())
 
-  const refresh = useCallback(async (options?: { force?: boolean }) => {
-    return (await refreshAutoEvolveCenterSnapshot(options)) !== null
-  }, [])
-
+  const bridgeReady = centerApi()?.subscribeFeed !== undefined
+  const status: AutoEvolveCenterStatus = !bridgeReady
+    ? 'unconfigured'
+    : feed === null
+      ? 'loading'
+      : feedStatus(feed.status)
+  const snapshot = feed?.snapshot ?? null
+  const error = feed?.error ?? null
+  const stale = feed?.stale ?? false
+  const fetchedAt = feed?.fetchedAt ?? null
   const configured = status !== 'unconfigured'
+
+  useEffect(() => {
+    if (!configured) {
+      return
+    }
+    const tick = window.setInterval(() => setNow(Date.now()), CLOCK_TICK_MS)
+    return () => window.clearInterval(tick)
+  }, [configured])
+
+  const refresh = refreshAutoEvolveCenterFeed
 
   const runAction = useCallback(
     async (key: string, request: AutoEvolveCenterRequest): Promise<boolean> => {
       // Duplicate clicks and overlapping actions on the same target are dropped
       // here; the backend additionally re-verifies every item before mutating.
-      if (pendingRef.current.has(key) || getAutoEvolveCenterApi() === undefined) {
+      if (pendingRef.current.has(key) || centerApi() === undefined) {
+        return false
+      }
+      // A stale snapshot is display-only: confirming against data whose last
+      // refresh failed is refused until a good read lands.
+      if (stale) {
+        toast.error(
+          translate(
+            'auto.components.auto-evolve-center.staleData',
+            'Center data is stale — wait for a successful refresh before confirming.'
+          )
+        )
         return false
       }
       // Update the ref synchronously: two clicks inside one frame must not both
@@ -73,8 +130,8 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       pendingRef.current.add(key)
       setPending(new Set(pendingRef.current))
       try {
-        const result = await callAutoEvolveCenter(request)
-        const ok = applyAutoEvolveCenterResult(result)
+        const result = await callCenter(request)
+        const ok = result !== null && result.status === 'ok' && 'snapshot' in result
         if (!ok) {
           toast.error(
             translate(
@@ -86,7 +143,6 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
         return ok
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause)
-        applyAutoEvolveCenterError(message)
         toast.error(message)
         // The request may have partially applied; re-read before offering retry.
         await refresh()
@@ -96,7 +152,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
         setPending(new Set(pendingRef.current))
       }
     },
-    [refresh]
+    [refresh, stale]
   )
 
   const pause = useCallback(() => runAction('pause', { action: 'pause' }), [runAction])
@@ -201,8 +257,32 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     [runAction]
   )
 
+  const renewAuthorization = useCallback(
+    async (repo: string, options?: { maxStarts?: number; durationHours?: number }) => {
+      const ok = await runAction(`renew-authorization:${repo}`, {
+        action: 'renew-authorization',
+        repo,
+        ...(options?.maxStarts === undefined ? {} : { maxStarts: options.maxStarts }),
+        ...(options?.durationHours === undefined
+          ? {}
+          : { durationHours: options.durationHours }),
+        confirmed: true
+      })
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.authorizationRenew.renewed',
+            'Authorization renewed.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
   const loadTickLog = useCallback(async (lines?: number): Promise<AutoEvolveTickLog | null> => {
-    const result = await callAutoEvolveCenter(
+    const result = await callCenter(
       lines === undefined ? { action: 'tick-log' } : { action: 'tick-log', lines }
     )
     if (result && result.status === 'ok' && 'tickLog' in result) {
@@ -211,12 +291,20 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     return null
   }, [])
 
+  const attention = useMemo(
+    () => (snapshot ? centerAttention(snapshot, now) : null),
+    [snapshot, now]
+  )
+
   return useMemo(
     () => ({
-      available: configured,
+      available: status !== 'unconfigured',
       status,
       snapshot,
       error,
+      stale,
+      fetchedAt,
+      attention,
       now,
       pending,
       refresh,
@@ -227,13 +315,16 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       saveGoals,
       resumePool,
       rebindRuntime,
+      renewAuthorization,
       loadTickLog
     }),
     [
-      configured,
       status,
       snapshot,
       error,
+      stale,
+      fetchedAt,
+      attention,
       now,
       pending,
       refresh,
@@ -244,6 +335,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       saveGoals,
       resumePool,
       rebindRuntime,
+      renewAuthorization,
       loadTickLog
     ]
   )

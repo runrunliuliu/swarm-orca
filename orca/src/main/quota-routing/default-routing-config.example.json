@@ -156,6 +156,10 @@
         "standard": 85,
         "heavy": 85
       },
+      "resetFitBonus": {
+        "standard": 4,
+        "heavy": 8
+      },
       "capabilities": ["code", "review"]
     },
     {

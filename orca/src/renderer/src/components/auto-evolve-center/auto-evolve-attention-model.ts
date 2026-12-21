@@ -2,222 +2,215 @@ import type {
   AutoEvolveCenterSnapshot,
   AutoEvolveItem
 } from '../../../../shared/auto-evolve-center-types'
-import type { Worktree } from '../../../../shared/worktree/types'
-import type { TaskListRow } from '@/lib/task-workbench/task-list'
 import {
-  centerRunState,
+  decisionGroupActionable,
   partitionCenterItems,
-  type CenterRunState,
   type DecisionGroup
 } from './auto-evolve-center-model'
-import { sameAutoEvolveRepo } from './auto-evolve-goals-index'
 
-export type AutoEvolveAttentionSummary = {
-  runState: CenterRunState
-  decisionGroups: DecisionGroup[]
+// ---------------------------------------------------------------------------
+// Global attention summary (#392): the one shared data source every entry
+// (tasks badge, sidebar, overlay, detail) reads. Counts reuse
+// partitionCenterItems/decisionGroupActionable; deliveries and notifications
+// never mix into the decision or review numbers.
+// ---------------------------------------------------------------------------
+
+export type CenterAttentionImpact = 'high' | 'medium' | 'low' | 'unknown'
+
+export type CenterAttentionDecisionState = 'actionable' | 'pending' | 'expired'
+
+export type CenterAttentionDecision = {
+  key: string
+  group: DecisionGroup
+  question: string
+  type: string
+  /** Raw backend impact text; the level is a display mapping, never inferred. */
+  impact: string
+  impactLevel: CenterAttentionImpact
+  validUntil: number
+  state: CenterAttentionDecisionState
+  /** Failed pre-resume checks for `pending` groups; null otherwise. */
+  blockedReason: string | null
+  readyCount: number
+  /** Distinct tasks this decision blocks, deduped by stable identity. */
+  blockedTasks: number
+  repos: string[]
+  items: AutoEvolveItem[]
+}
+
+export type CenterAttentionProject = {
+  /** Repository identity the blocked tasks belong to. */
+  repo: string
+  /** Human label (`owner/repo`) when the backend resolved one. */
+  project: string | null
   decisionCount: number
-  /** Deduplicated count of tasks currently blocked by pending decisions. */
-  blockedTaskCount: number
-  /** Earliest validUntil among pending decision groups, or null when none exist. */
-  nearestDeadlineAt: number | null
-  /** Milliseconds until nearestDeadlineAt (clamped at 0), or null when none exist. */
-  nearestRemainingMs: number | null
-  /** Independent count of pending reviews (never merged into decisionCount). */
+  blockedTasks: number
+}
+
+export type CenterAttention = {
+  /** Every decision group, ordered for the shared entries: actionable
+   *  high-impact first, then deadline, blocked count, stable key. */
+  decisions: CenterAttentionDecision[]
+  /** Groups a confirm could act on right now. */
+  confirmableCount: number
+  /** Unexpired groups still waiting on the pre-resume recheck. */
+  pendingCount: number
+  /** Expired groups plus expired decision records kept as notifications. */
+  expiredCount: number
+  /** Notification-kind records the backend already classified expired. */
+  expiredItems: AutoEvolveItem[]
+  /** Distinct tasks blocked across actionable+pending groups. */
+  blockedTasks: number
+  /** Ordinary reviews, listed separately — never merged into decisions. */
+  reviews: AutoEvolveItem[]
   reviewCount: number
-  hasPending: boolean
+  projects: CenterAttentionProject[]
+  /** Earliest validUntil among still-valid requests; null when none. */
+  nearestValidUntil: number | null
 }
 
-export type VerifiedBlockedSummary = {
-  blockedTaskCount: number
-  decisionGroups: DecisionGroup[]
-  primaryDecisionKey: string | null
+const IMPACT_LEVELS: Record<string, CenterAttentionImpact> = {
+  critical: 'high',
+  high: 'high',
+  medium: 'medium',
+  moderate: 'medium',
+  low: 'low',
+  minor: 'low'
 }
 
-export type RequestedDecisionEvaluation =
-  | { status: 'missing' }
-  | { status: 'expired'; group: DecisionGroup }
-  | { status: 'changed'; group: DecisionGroup }
-  | { status: 'matched'; group: DecisionGroup }
-
-function normalizeRepoId(repo: string): string {
-  return repo.replace(/^id:/, '')
+/** `impact` is free text from the decision card; only an exact known level
+ *  maps, anything else — including missing text — stays `unknown`. */
+export function decisionImpactLevel(impact: string): CenterAttentionImpact {
+  return IMPACT_LEVELS[impact.trim().toLowerCase()] ?? 'unknown'
 }
 
-function blockedTaskIdentity(item: AutoEvolveItem): string {
-  if (item.issue > 0) {
-    return `${normalizeRepoId(item.repo)}#${item.issue}`
+const IMPACT_RANK: Record<CenterAttentionImpact, number> = {
+  high: 3,
+  medium: 2,
+  low: 1,
+  unknown: 0
+}
+
+/** Stable blocked-task identity: the ledger taskKey when present, else the
+ *  linked issue or per-snapshot item id qualified by repo. `item.id` alone embeds the state
+ *  dir and revision, so it is not a cross-snapshot identity. */
+export function blockedTaskKey(item: AutoEvolveItem): string {
+  const stable = item.taskKey || item.delivery?.taskKey || (item.issue > 0 ? `issue:${item.issue}` : item.id)
+  return `${item.repo.replace(/^id:/, '')}|${stable}`
+}
+
+function attentionState(
+  group: DecisionGroup,
+  now: number
+): { state: CenterAttentionDecisionState; blockedReason: string | null } {
+  if (group.validUntil <= now) {
+    return { state: 'expired', blockedReason: 'expired' }
   }
-  return item.id
-}
-
-export function countDeduplicatedBlockedTasks(items: readonly AutoEvolveItem[]): number {
-  const seen = new Set<string>()
-  for (const item of items) {
-    if (item.kind !== 'decision') {
-      continue
-    }
-    seen.add(blockedTaskIdentity(item))
+  if (decisionGroupActionable(group, now)) {
+    return { state: 'actionable', blockedReason: null }
   }
-  return seen.size
+  const anyFailed = (check: (item: AutoEvolveItem) => boolean): boolean =>
+    group.items.some((item) => !check(item))
+  const failed = (
+    [
+      ['baseline', anyFailed((item) => item.baselineOk)],
+      ['authorization', anyFailed((item) => item.authorizationOk)],
+      ['budget', anyFailed((item) => item.budgetOk)]
+    ] as const
+  )
+    .filter(([, failedCheck]) => failedCheck)
+    .map(([name]) => name)
+  return { state: 'pending', blockedReason: failed.join(',') || 'recheck' }
 }
 
-/** Stable version fingerprint for a decision group so navigation can detect drift. */
-export function decisionGroupSignature(group: DecisionGroup): string {
-  const ids = group.items.map((item) => item.id).sort().join(',')
-  const options = group.decision.options.join('\u0000')
-  return [
-    group.key,
-    ids,
-    String(group.validUntil),
-    group.decision.question,
-    options,
-    group.decision.recommended,
-    group.decision.consequence
-  ].join('|')
-}
-
-export function summarizeAutoEvolveAttention(
+/** The shared attention summary every entry renders from. `now` is the
+ *  caller's clock so countdowns and expiry reclassify on the same tick. */
+export function centerAttention(
   snapshot: AutoEvolveCenterSnapshot,
   now: number
-): AutoEvolveAttentionSummary {
+): CenterAttention {
   const streams = partitionCenterItems(snapshot)
-  const decisionGroups = streams.decisionGroups
-  const decisionItems = snapshot.items.filter((item) => item.kind === 'decision')
-  const blockedTaskCount = countDeduplicatedBlockedTasks(decisionItems)
-  const validDeadlines = decisionGroups
-    .map((group) => group.validUntil)
-    .filter((ts) => Number.isFinite(ts) && ts > 0)
-  const nearestDeadlineAt = validDeadlines.length > 0 ? Math.min(...validDeadlines) : null
-  const nearestRemainingMs =
-    nearestDeadlineAt !== null ? Math.max(0, nearestDeadlineAt - now) : null
-  const reviewCount = streams.reviews.length
+  const liveKeys = new Set<string>()
 
-  return {
-    runState: centerRunState(snapshot.runs, snapshot.stops, now),
-    decisionGroups,
-    decisionCount: decisionGroups.length,
-    blockedTaskCount,
-    nearestDeadlineAt,
-    nearestRemainingMs,
-    reviewCount,
-    hasPending: decisionGroups.length > 0 || reviewCount > 0
-  }
-}
-
-function summarizeMatchedDecisionItems(
-  matchedItems: readonly AutoEvolveItem[],
-  allGroups: readonly DecisionGroup[]
-): VerifiedBlockedSummary {
-  if (matchedItems.length === 0) {
-    return { blockedTaskCount: 0, decisionGroups: [], primaryDecisionKey: null }
-  }
-  const matchedKeys = new Set(
-    matchedItems
-      .map((item) => item.decision?.key)
-      .filter((key): key is string => typeof key === 'string' && key.length > 0)
-  )
-  const decisionGroups = allGroups.filter((group) => matchedKeys.has(group.key))
-  return {
-    blockedTaskCount: countDeduplicatedBlockedTasks(matchedItems),
-    decisionGroups,
-    primaryDecisionKey: decisionGroups[0]?.key ?? null
-  }
-}
-
-/** Verified project association: matches only by repo id (never by fuzzy name). */
-export function blockedDecisionsForRepo(
-  snapshot: AutoEvolveCenterSnapshot | null,
-  repoId: string
-): VerifiedBlockedSummary {
-  if (!snapshot) {
-    return { blockedTaskCount: 0, decisionGroups: [], primaryDecisionKey: null }
-  }
-  const streams = partitionCenterItems(snapshot)
-  const matched = snapshot.items.filter(
-    (item) => item.kind === 'decision' && sameAutoEvolveRepo(item.repo, repoId)
-  )
-  return summarizeMatchedDecisionItems(matched, streams.decisionGroups)
-}
-
-function itemMatchesWorktreeVerified(item: AutoEvolveItem, worktree: Worktree): boolean {
-  if (item.kind !== 'decision') {
-    return false
-  }
-  if (item.delivery?.worktreeId && item.delivery.worktreeId === worktree.id) {
-    return true
-  }
-  if (!sameAutoEvolveRepo(item.repo, worktree.repoId) || item.issue <= 0) {
-    return false
-  }
-  if (worktree.linkedIssue === item.issue) {
-    return true
-  }
-  if (
-    worktree.linkedWorkItem?.type === 'issue' &&
-    worktree.linkedWorkItem.number === item.issue
-  ) {
-    return true
-  }
-  return false
-}
-
-/** Verified worktree association: exact worktreeId or (repoId + linked issue number). */
-export function blockedDecisionsForWorktree(
-  snapshot: AutoEvolveCenterSnapshot | null,
-  worktree: Worktree
-): VerifiedBlockedSummary {
-  if (!snapshot) {
-    return { blockedTaskCount: 0, decisionGroups: [], primaryDecisionKey: null }
-  }
-  const streams = partitionCenterItems(snapshot)
-  const matched = snapshot.items.filter((item) => itemMatchesWorktreeVerified(item, worktree))
-  return summarizeMatchedDecisionItems(matched, streams.decisionGroups)
-}
-
-/** Verified task-row association: exact tracker (repoId + issue number) or verified workspace. */
-export function blockedDecisionsForTaskRow(
-  snapshot: AutoEvolveCenterSnapshot | null,
-  row: TaskListRow
-): VerifiedBlockedSummary {
-  if (!snapshot) {
-    return { blockedTaskCount: 0, decisionGroups: [], primaryDecisionKey: null }
-  }
-  const streams = partitionCenterItems(snapshot)
-  const tracker = row.tracker
-  const matched = snapshot.items.filter((item) => {
-    if (item.kind !== 'decision') {
-      return false
+  const decisions: CenterAttentionDecision[] = streams.decisionGroups.map((group) => {
+    const { state, blockedReason } = attentionState(group, now)
+    const keys = new Set(group.items.map(blockedTaskKey))
+    if (state !== 'expired') {
+      for (const key of keys) {
+        liveKeys.add(key)
+      }
     }
-    if (
-      tracker &&
-      (tracker.provider === 'github' || tracker.provider === 'gitlab') &&
-      tracker.type === 'issue' &&
-      item.issue === tracker.number &&
-      sameAutoEvolveRepo(item.repo, tracker.repoId)
-    ) {
-      return true
+    const impactLevel = decisionImpactLevel(group.decision.impact)
+    return {
+      group,
+      key: group.key,
+      question: group.decision.question,
+      type: group.decision.type,
+      impact: group.decision.impact,
+      impactLevel,
+      validUntil: group.validUntil,
+      state,
+      blockedReason,
+      readyCount: group.readyCount,
+      blockedTasks: keys.size,
+      repos: group.repos,
+      items: group.items
     }
-    return row.workspaces.some((workspace) => itemMatchesWorktreeVerified(item, workspace))
   })
-  return summarizeMatchedDecisionItems(matched, streams.decisionGroups)
-}
 
-/** Evaluate a deep-linked decision request against the freshly re-read groups.
- *  Never falls back to another decision group when the target is gone or stale. */
-export function evaluateRequestedDecision(
-  groups: readonly DecisionGroup[],
-  request: { key: string; signature?: string },
-  now: number
-): RequestedDecisionEvaluation {
-  const group = groups.find((candidate) => candidate.key === request.key)
-  if (!group) {
-    return { status: 'missing' }
+  const stateRank: Record<CenterAttentionDecisionState, number> = {
+    actionable: 0,
+    pending: 1,
+    expired: 2
   }
-  if (group.validUntil <= now) {
-    return { status: 'expired', group }
+  decisions.sort(
+    (a, b) =>
+      stateRank[a.state] - stateRank[b.state] ||
+      IMPACT_RANK[b.impactLevel] - IMPACT_RANK[a.impactLevel] ||
+      a.validUntil - b.validUntil ||
+      b.blockedTasks - a.blockedTasks ||
+      (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+  )
+
+  const expiredItems = streams.notifications.filter(
+    (item) => item.reason === 'decision_expired'
+  )
+  const liveDecisions = decisions.filter((entry) => entry.state !== 'expired')
+  const nearestValidUntil =
+    liveDecisions.length > 0 ? Math.min(...liveDecisions.map((entry) => entry.validUntil)) : null
+
+  const projectMap = new Map<string, CenterAttentionProject & { keys: Set<string> }>()
+  for (const entry of liveDecisions) {
+    for (const repo of entry.repos) {
+      let project = projectMap.get(repo)
+      if (!project) {
+        const label = entry.items.find((item) => item.repo === repo)?.project ?? null
+        project = { repo, project: label, decisionCount: 0, blockedTasks: 0, keys: new Set() }
+        projectMap.set(repo, project)
+      }
+      project.decisionCount += 1
+      for (const item of entry.items) {
+        if (item.repo === repo) {
+          project.keys.add(blockedTaskKey(item))
+        }
+      }
+    }
   }
-  if (request.signature && decisionGroupSignature(group) !== request.signature) {
-    return { status: 'changed', group }
+  const projects = [...projectMap.values()]
+    .map(({ keys, ...project }) => ({ ...project, blockedTasks: keys.size }))
+    .sort((a, b) => b.blockedTasks - a.blockedTasks || (a.repo < b.repo ? -1 : 1))
+
+  return {
+    decisions,
+    confirmableCount: decisions.filter((entry) => entry.state === 'actionable').length,
+    pendingCount: decisions.filter((entry) => entry.state === 'pending').length,
+    expiredCount:
+      decisions.filter((entry) => entry.state === 'expired').length + expiredItems.length,
+    expiredItems,
+    blockedTasks: liveKeys.size,
+    reviews: streams.reviews,
+    reviewCount: streams.reviews.length,
+    projects,
+    nearestValidUntil
   }
-  return { status: 'matched', group }
 }

@@ -324,6 +324,10 @@ export type AgentRowView = {
   /** The row belongs to an archived workspace, so it is history whatever its
    *  live bucket says: it never contributes Working or Needs you. */
   archivedWorkspace?: boolean
+  /** The row is the read-only Mentor pane of a Mentored pair (issue #389): it
+   *  reviews but never writes, so a working Mentor blocks delivery with its own
+   *  reason instead of the one-writer rule, and an idle one never blocks. */
+  mentor?: boolean
 }
 
 /** Read-only delivery evidence. Absent values stay absent: a missing `commits`

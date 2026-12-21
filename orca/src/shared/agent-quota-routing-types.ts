@@ -3,6 +3,10 @@ export type QuotaCostTier = 'free' | 'subscription' | 'credits'
 export type TaskTier = 'light' | 'standard' | 'heavy'
 export type RoutingMode = 'advisory' | 'auto'
 
+/** Upper bound for one candidate's reset-fit bonus (issue #260): the
+ *  near-reset upgrade can never outweigh the ordinary affinity term. */
+export const AGENT_QUOTA_RESET_FIT_MAX_POINTS = 10
+
 export type QuotaRateLimitProvider =
   | 'codex'
   | 'antigravity'
@@ -127,6 +131,12 @@ export type AgentCandidateConfig = {
   allowedTaskTiers: TaskTier[]
   /** Affinity score (0-100) within allowed tiers. */
   taskAffinity: Partial<Record<TaskTier, number>>
+  /** Issue #260: bounded extra points for how well this model fits each task
+   *  tier, granted only while the candidate's pool shows the near-reset
+   *  upgrade window (fresh daily+weekly quota, enough headroom, at least one
+   *  window close to reset). Advisory mode only; each value is capped at
+   *  AGENT_QUOTA_RESET_FIT_MAX_POINTS. */
+  resetFitBonus?: Partial<Record<TaskTier, number>>
   capabilities?: string[]
 }
 
@@ -243,6 +253,9 @@ export type CandidateScoreBreakdown = {
   headroomScore: number
   resetUrgencyBonus: number
   taskAffinityScore: number
+  /** Issue #260 near-reset task-fit bonus actually applied (0 when the
+   *  upgrade window is closed or the candidate configures none). */
+  resetFitBonus: number
   inFlightPenalty: number
   softBudgetOverrunPenalty: number
   healthPenalty: number

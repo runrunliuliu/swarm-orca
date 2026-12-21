@@ -3,14 +3,18 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
+  AutoEvolveCenterFeedMessage,
   AutoEvolveCenterRequest,
   AutoEvolveCenterResult,
   AutoEvolveCenterSnapshot
 } from '../../../../shared/auto-evolve-center-types'
 import { useAutoEvolveCenter } from './use-auto-evolve-center'
+import { useAutoEvolveCenterFeedResident } from './auto-evolve-center-feed'
 
 const mocks = vi.hoisted(() => ({
   request: vi.fn<(request: AutoEvolveCenterRequest) => Promise<AutoEvolveCenterResult>>(),
+  subscribeFeed: vi.fn(),
+  refreshFeed: vi.fn<() => Promise<void>>(),
   toastError: vi.fn(),
   toastSuccess: vi.fn()
 }))
@@ -21,13 +25,44 @@ vi.mock('sonner', () => ({
 
 const EMPTY_SNAPSHOT: AutoEvolveCenterSnapshot = { runs: [], items: [], policies: [] }
 
-function okResult(snapshot: AutoEvolveCenterSnapshot = EMPTY_SNAPSHOT): AutoEvolveCenterResult {
-  return { status: 'ok', snapshot }
+let feedListener: ((message: AutoEvolveCenterFeedMessage) => void) | null = null
+let feedVersion = 0
+
+function feedMessage(
+  overrides: Partial<AutoEvolveCenterFeedMessage> = {}
+): AutoEvolveCenterFeedMessage {
+  feedVersion += 1
+  return {
+    version: feedVersion,
+    configVersion: 'cfg-1',
+    status: 'ok',
+    snapshot: EMPTY_SNAPSHOT,
+    fetchedAt: 1_700_000_000_000,
+    error: null,
+    stale: false,
+    ...overrides
+  }
 }
 
-function setCenterApi(request: typeof mocks.request | undefined): void {
+function emit(message: AutoEvolveCenterFeedMessage): void {
+  feedListener?.(message)
+}
+
+function emitOk(snapshot: AutoEvolveCenterSnapshot = EMPTY_SNAPSHOT): void {
+  emit(feedMessage({ snapshot }))
+}
+
+function setCenterApi(available: boolean): void {
   Object.defineProperty(window, 'api', {
-    value: { autoEvolveCenter: request === undefined ? undefined : { request } },
+    value: {
+      autoEvolveCenter: available
+        ? {
+            request: mocks.request,
+            subscribeFeed: mocks.subscribeFeed,
+            refreshFeed: mocks.refreshFeed
+          }
+        : undefined
+    },
     writable: true,
     configurable: true
   })
@@ -35,92 +70,182 @@ function setCenterApi(request: typeof mocks.request | undefined): void {
 
 beforeEach(() => {
   mocks.request.mockReset()
+  mocks.subscribeFeed.mockReset()
+  mocks.refreshFeed.mockReset()
   mocks.toastError.mockReset()
   mocks.toastSuccess.mockReset()
-  mocks.request.mockResolvedValue(okResult())
-  setCenterApi(mocks.request)
+  feedListener = null
+  feedVersion = 0
+  mocks.request.mockResolvedValue({ status: 'ok', snapshot: EMPTY_SNAPSHOT })
+  mocks.refreshFeed.mockResolvedValue(undefined)
+  mocks.subscribeFeed.mockImplementation((listener) => {
+    feedListener = listener
+    return vi.fn()
+  })
+  setCenterApi(true)
 })
 
 afterEach(() => {
   cleanup()
-  setCenterApi(undefined)
+  setCenterApi(false)
 })
 
 describe('useAutoEvolveCenter', () => {
-  it('loads the snapshot and reports ready', async () => {
+  it('subscribes to the resident feed and reports ready on the first ok push', async () => {
     const snapshot: AutoEvolveCenterSnapshot = {
       ...EMPTY_SNAPSHOT,
       runs: [{ repo: 'repo-a', startsUsed: 1, maxStarts: 4, deadlineAt: Date.now() + 1000, paused: false }]
     }
-    mocks.request.mockResolvedValue(okResult(snapshot))
     const { result } = renderHook(() => useAutoEvolveCenter())
+    expect(mocks.subscribeFeed).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      emitOk(snapshot)
+    })
     await waitFor(() => expect(result.current.status).toBe('ready'))
     expect(result.current.available).toBe(true)
     expect(result.current.snapshot?.runs).toHaveLength(1)
-    expect(mocks.request).toHaveBeenCalledWith({ action: 'snapshot' })
+    expect(result.current.stale).toBe(false)
+    expect(result.current.fetchedAt).toBe(1_700_000_000_000)
   })
 
   it('reports unconfigured when the preload bridge is absent', async () => {
-    setCenterApi(undefined)
+    setCenterApi(false)
     const { result } = renderHook(() => useAutoEvolveCenter())
     await waitFor(() => expect(result.current.status).toBe('unconfigured'))
     expect(result.current.available).toBe(false)
-    expect(mocks.request).not.toHaveBeenCalled()
+    expect(mocks.subscribeFeed).not.toHaveBeenCalled()
   })
 
-  it('reports unconfigured when the backend answers unconfigured', async () => {
-    mocks.request.mockResolvedValue({ status: 'unconfigured' })
+  it('reports unconfigured when the feed pushes unconfigured', async () => {
     const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emit(feedMessage({ status: 'unconfigured', snapshot: null, fetchedAt: null }))
+    })
     await waitFor(() => expect(result.current.status).toBe('unconfigured'))
     expect(result.current.snapshot).toBeNull()
+    expect(result.current.available).toBe(false)
   })
 
-  it('sends the whitelisted decide payload and applies the returned snapshot', async () => {
+  it('drops pushes that are not newer than the last applied version', async () => {
     const { result } = renderHook(() => useAutoEvolveCenter())
+    const v1 = feedMessage({ version: 10, snapshot: EMPTY_SNAPSHOT })
+    const v2 = feedMessage({
+      version: 11,
+      snapshot: {
+        ...EMPTY_SNAPSHOT,
+        runs: [{ repo: 'new', startsUsed: 1, maxStarts: 1, deadlineAt: 9, paused: false }]
+      }
+    })
+    const stale = feedMessage({ version: 9, snapshot: null, status: 'error', error: 'late' })
+    await act(async () => {
+      emit(v1)
+      emit(v2)
+      emit(stale)
+    })
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+    expect(result.current.error).toBeNull()
+    expect(result.current.snapshot).toEqual(v2.snapshot)
+  })
+
+  it('clears old data when the feed switches config version', async () => {
+    const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emitOk({ ...EMPTY_SNAPSHOT, runs: [{ repo: 'old', startsUsed: 1, maxStarts: 1, deadlineAt: 9, paused: false }] })
+    })
+    await waitFor(() => expect(result.current.snapshot?.runs[0]?.repo).toBe('old'))
+
+    await act(async () => {
+      emit(feedMessage({ configVersion: 'cfg-2', status: 'loading', snapshot: null, fetchedAt: null }))
+    })
+    expect(result.current.snapshot).toBeNull()
+    expect(result.current.status).toBe('loading')
+
+    await act(async () => {
+      emit(feedMessage({ configVersion: 'cfg-2', snapshot: EMPTY_SNAPSHOT }))
+    })
+    expect(result.current.status).toBe('ready')
+  })
+
+  it('marks a failed refresh stale and refuses to submit against it', async () => {
+    const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emitOk()
+    })
     await waitFor(() => expect(result.current.status).toBe('ready'))
 
-    const next = okResult({
-      runs: [],
-      items: [],
-      policies: [
-        {
-          id: 'p1',
-          version: 1,
-          at: 1,
-          ids: ['i1'],
-          key: 'k',
-          question: 'q',
-          scope: 'project',
-          choice: 'safe',
-          grants: [],
-          projects: ['repo-a'],
-          expiresAt: Date.now() + 1000,
-          revoked: false
-        }
-      ]
+    await act(async () => {
+      emit(
+        feedMessage({
+          status: 'error',
+          error: 'center down',
+          stale: true,
+          snapshot: EMPTY_SNAPSHOT
+        })
+      )
     })
-    mocks.request.mockResolvedValueOnce(next)
+    expect(result.current.stale).toBe(true)
+    expect(result.current.status).toBe('error')
 
+    const callsBefore = mocks.request.mock.calls.length
+    let ok = true
+    await act(async () => {
+      ok = await result.current.decide(['i1'], 'safe', 'once')
+    })
+    expect(ok).toBe(false)
+    expect(mocks.request.mock.calls.length).toBe(callsBefore)
+    expect(mocks.toastError).toHaveBeenCalled()
+  })
+
+  it('refreshes through the feed on demand and on visibility return', async () => {
+    // The visibility listener lives on the resident subscription (#392), so
+    // the test mounts it alongside the consumer like the app shell does.
+    const { result } = renderHook(() => {
+      useAutoEvolveCenterFeedResident()
+      return useAutoEvolveCenter()
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(mocks.refreshFeed).toHaveBeenCalledTimes(1)
+
+    Object.defineProperty(document, 'visibilityState', {
+      value: 'visible',
+      configurable: true
+    })
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(mocks.refreshFeed).toHaveBeenCalledTimes(2)
+  })
+
+  it('sends the whitelisted decide payload and reports success', async () => {
+    const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emitOk()
+    })
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+
+    mocks.request.mockResolvedValueOnce({ status: 'ok', snapshot: EMPTY_SNAPSHOT })
     let ok = false
     await act(async () => {
       ok = await result.current.decide(['i2', 'i1'], 'safe', 'project')
     })
     expect(ok).toBe(true)
-    const decideCall = mocks.request.mock.calls
-      .map((call) => call[0])
-      .find((request) => request.action === 'decide')
-    expect(decideCall).toEqual({
+    expect(mocks.request).toHaveBeenCalledWith({
       action: 'decide',
       ids: ['i2', 'i1'],
       choice: 'safe',
       scope: 'project',
       confirmed: true
     })
-    expect(result.current.snapshot?.policies).toHaveLength(1)
   })
 
   it('drops a duplicate decide while the same id set is in flight', async () => {
     const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emitOk()
+    })
     await waitFor(() => expect(result.current.status).toBe('ready'))
 
     let release: ((value: AutoEvolveCenterResult) => void) | undefined
@@ -134,7 +259,7 @@ describe('useAutoEvolveCenter', () => {
       second = result.current.decide(['i1'], 'fast', 'once')
     })
     await act(async () => {
-      release?.(okResult())
+      release?.({ status: 'ok', snapshot: EMPTY_SNAPSHOT })
       await Promise.all([first, second])
     })
     const decideCalls = mocks.request.mock.calls.filter(
@@ -147,6 +272,9 @@ describe('useAutoEvolveCenter', () => {
 
   it('shares one pending key across accept and reject on the same review', async () => {
     const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emitOk()
+    })
     await waitFor(() => expect(result.current.status).toBe('ready'))
 
     let release: ((value: AutoEvolveCenterResult) => void) | undefined
@@ -160,7 +288,7 @@ describe('useAutoEvolveCenter', () => {
       reject = result.current.review('r1', 'rejected')
     })
     await act(async () => {
-      release?.(okResult())
+      release?.({ status: 'ok', snapshot: EMPTY_SNAPSHOT })
       await Promise.all([accept, reject])
     })
     const reviewCalls = mocks.request.mock.calls.filter(
@@ -175,6 +303,9 @@ describe('useAutoEvolveCenter', () => {
 
   it('sends pause and revoke payloads', async () => {
     const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emitOk()
+    })
     await waitFor(() => expect(result.current.status).toBe('ready'))
 
     await act(async () => {
@@ -187,10 +318,12 @@ describe('useAutoEvolveCenter', () => {
     expect(mocks.request).toHaveBeenCalledWith({ action: 'revoke', id: 'pol-9' })
   })
 
-  it('re-reads the snapshot after a failed mutation', async () => {
+  it('re-reads through the feed after a failed mutation', async () => {
     const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emitOk()
+    })
     await waitFor(() => expect(result.current.status).toBe('ready'))
-    const callsBefore = mocks.request.mock.calls.length
 
     mocks.request.mockRejectedValueOnce(new Error('boom'))
     let ok = true
@@ -199,13 +332,14 @@ describe('useAutoEvolveCenter', () => {
     })
     expect(ok).toBe(false)
     expect(mocks.toastError).toHaveBeenCalled()
-    // Initial snapshot + failed revoke + recovery snapshot.
-    expect(mocks.request.mock.calls.length).toBe(callsBefore + 2)
-    expect(result.current.status).toBe('ready')
+    expect(mocks.refreshFeed).toHaveBeenCalled()
   })
 
   it('treats an unconfigured action result as failure and toasts', async () => {
     const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emitOk()
+    })
     await waitFor(() => expect(result.current.status).toBe('ready'))
 
     mocks.request.mockResolvedValueOnce({ status: 'unconfigured' })
@@ -217,18 +351,19 @@ describe('useAutoEvolveCenter', () => {
     expect(mocks.toastError).toHaveBeenCalled()
   })
 
-  it('reports a failed forced snapshot refresh so navigation cannot treat stale data as fresh', async () => {
+  it('requires a fresh successful push from the same runtime for navigation', async () => {
     const { result } = renderHook(() => useAutoEvolveCenter())
-    await waitFor(() => expect(result.current.status).toBe('ready'))
-    const callsBefore = mocks.request.mock.calls.length
-
-    mocks.request.mockRejectedValueOnce(new Error('offline'))
-    let ok = true
-    await act(async () => {
-      ok = await result.current.refresh({ force: true })
-    })
-    expect(ok).toBe(false)
-    expect(result.current.status).toBe('error')
-    expect(mocks.request.mock.calls.length).toBe(callsBefore + 1)
+    act(() => emitOk())
+    expect(await result.current.refresh()).toBe(false)
+    for (const [message, expected] of [
+      [feedMessage({ status: 'error', stale: true }), false],
+      [feedMessage(), true],
+      [feedMessage({ configVersion: 'cfg-2' }), false]
+    ] as const) {
+      mocks.refreshFeed.mockImplementationOnce(async () => emit(message))
+      await act(async () => {
+        expect(await result.current.refresh()).toBe(expected)
+      })
+    }
   })
 })

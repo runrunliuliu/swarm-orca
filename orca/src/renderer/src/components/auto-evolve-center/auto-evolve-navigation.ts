@@ -5,7 +5,7 @@ import type {
   AutoEvolveTaskPageNavigation
 } from '@/store/slices/ui/ui-slice-contract-core'
 import type { DecisionGroup } from './auto-evolve-center-model'
-import { decisionGroupSignature } from './auto-evolve-attention-model'
+import { decisionGroupSignature } from './auto-evolve-sidebar-attention'
 
 function findWorktreeLabel(worktreeId: string | null): string | null {
   if (!worktreeId) {

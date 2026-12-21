@@ -4,17 +4,15 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
-  AutoEvolveCenterRequest,
-  AutoEvolveCenterResult,
+  AutoEvolveCenterFeedMessage,
   AutoEvolveCenterSnapshot
 } from '../../../../shared/auto-evolve-center-types'
-import { resetAutoEvolveCenterStore } from './auto-evolve-center-store'
 import { SidebarAutoEvolveAttention } from './SidebarAutoEvolveAttention'
 import { CollapsedSidebarAutoEvolveBadge } from './CollapsedSidebarAutoEvolveBadge'
 import { returnToAutoEvolveOrigin } from './auto-evolve-navigation'
 
 const mocks = vi.hoisted(() => ({
-  request: vi.fn<(request: AutoEvolveCenterRequest) => Promise<AutoEvolveCenterResult>>(),
+  request: vi.fn(),
   openTaskPage: vi.fn(),
   closeTaskPage: vi.fn(),
   setActiveView: vi.fn(),
@@ -196,9 +194,23 @@ function makeAttentionSnapshot(): AutoEvolveCenterSnapshot {
   }
 }
 
-function setCenterApi(request: typeof mocks.request | undefined): void {
+function setCenterApi(snapshot?: AutoEvolveCenterSnapshot): void {
+  const subscribeFeed = (listener: (message: AutoEvolveCenterFeedMessage) => void) => {
+    if (snapshot) {
+      listener({
+        version: 1,
+        configVersion: 'cfg',
+        status: 'ok',
+        snapshot,
+        stale: false,
+        fetchedAt: NOW,
+        error: null
+      })
+    }
+    return vi.fn()
+  }
   Object.defineProperty(window, 'api', {
-    value: { autoEvolveCenter: request === undefined ? undefined : { request } },
+    value: { autoEvolveCenter: snapshot ? { request: mocks.request, subscribeFeed } : undefined },
     writable: true,
     configurable: true
   })
@@ -211,19 +223,16 @@ beforeEach(() => {
   mocks.setActiveView.mockReset()
   mocks.setActiveWorktree.mockReset()
   mocks.focusTerminalTabSurface.mockReset()
-  setCenterApi(mocks.request)
-  resetAutoEvolveCenterStore()
 })
 
 afterEach(() => {
   cleanup()
-  resetAutoEvolveCenterStore()
   setCenterApi(undefined)
 })
 
 describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
   it('shows running status, 2 decisions, 5 blocked tasks, nearest 38m deadline, and 6 independent reviews', async () => {
-    mocks.request.mockResolvedValue({ status: 'ok', snapshot: makeAttentionSnapshot() })
+    setCenterApi(makeAttentionSnapshot())
     render(<SidebarAutoEvolveAttention />)
 
     const trigger = await screen.findByTestId('sidebar-auto-evolve-decisions-trigger')
@@ -252,7 +261,7 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
   })
 
   it('opens a strictly read-only popover, restores terminal split focus on close, and deep-links without switching worktree', async () => {
-    mocks.request.mockResolvedValue({ status: 'ok', snapshot: makeAttentionSnapshot() })
+    setCenterApi(makeAttentionSnapshot())
     render(<SidebarAutoEvolveAttention />)
 
     const trigger = await screen.findByTestId('sidebar-auto-evolve-decisions-trigger')
@@ -264,7 +273,9 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
     expect(popover).toHaveTextContent('swarm-orca')
     expect(popover).toHaveTextContent('独立保存任务状态')
     // Strictly read-only: no approve/confirm/scope-expansion/snooze controls.
-    expect(screen.queryByRole('button', { name: /confirm|approve|remind|snooze|稍后提醒/i })).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: /confirm|approve|remind|snooze|稍后提醒/i })
+    ).toBeNull()
 
     // Close via Close button restores the exact captured terminal split pane.
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
@@ -304,26 +315,22 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
     })
     expect(mocks.setActiveWorktree).not.toHaveBeenCalled()
     expect(mocks.focusTerminalTabSurface).not.toHaveBeenCalled()
-    // Only snapshot read occurred; no decide/review/pause mutation.
-    expect(mocks.request.mock.calls.every((call) => call[0].action === 'snapshot')).toBe(true)
+    expect(mocks.request).not.toHaveBeenCalled()
   })
 
   it('collapses to a single compact row when there are zero pending decisions and zero reviews', async () => {
-    mocks.request.mockResolvedValue({
-      status: 'ok',
-      snapshot: {
-        runs: [
-          {
-            repo: 'id:repo-swarm',
-            startsUsed: 0,
-            maxStarts: 5,
-            deadlineAt: NOW + 3_600_000,
-            paused: false
-          }
-        ],
-        items: [],
-        policies: []
-      }
+    setCenterApi({
+      runs: [
+        {
+          repo: 'id:repo-swarm',
+          startsUsed: 0,
+          maxStarts: 5,
+          deadlineAt: NOW + 3_600_000,
+          paused: false
+        }
+      ],
+      items: [],
+      policies: []
     })
     render(<SidebarAutoEvolveAttention />)
 
@@ -335,7 +342,7 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
   })
 
   it('renders an accessible collapsed-sidebar indicator and restores origin terminal on return', async () => {
-    mocks.request.mockResolvedValue({ status: 'ok', snapshot: makeAttentionSnapshot() })
+    setCenterApi(makeAttentionSnapshot())
     render(<CollapsedSidebarAutoEvolveBadge />)
 
     const badge = await screen.findByTestId('collapsed-sidebar-auto-evolve-badge')

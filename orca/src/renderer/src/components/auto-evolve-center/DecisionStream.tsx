@@ -4,9 +4,10 @@ import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-center-types'
-import { evaluateRequestedDecision } from './auto-evolve-attention-model'
+import { evaluateRequestedDecision } from './auto-evolve-sidebar-attention'
 import type { DecisionGroup } from './auto-evolve-center-model'
 import { partitionCenterItems } from './auto-evolve-center-model'
+import { centerAttention } from './auto-evolve-attention-model'
 import { DecisionGroupCard, decisionTypeLabel } from './DecisionGroupCard'
 import { DecisionDetailSheet, type DecisionDrawerTarget } from './DecisionDetailSheet'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
@@ -57,10 +58,26 @@ export function DecisionStream({
     }
   }
   const groups = useMemo(() => partitionCenterItems(snapshot).decisionGroups, [snapshot])
+  // The shared attention summary owns the order (#392): actionable high-impact
+  // first, then deadline, blocked-task count, stable key — expired last.
+  const attention = useMemo(
+    () => model.attention ?? centerAttention(snapshot, now),
+    [model.attention, snapshot, now]
+  )
+  const ordered = useMemo(() => {
+    const rank = new Map(attention.decisions.map((entry, index) => [entry.key, index]))
+    return [...groups].sort(
+      (a, b) =>
+        (rank.get(a.key) ?? Number.MAX_SAFE_INTEGER) -
+        (rank.get(b.key) ?? Number.MAX_SAFE_INTEGER)
+    )
+  }, [groups, attention])
   const filtered = useMemo(
     () =>
-      typeFilter === 'all' ? groups : groups.filter((group) => group.decision.type === typeFilter),
-    [groups, typeFilter]
+      typeFilter === 'all'
+        ? ordered
+        : ordered.filter((group) => group.decision.type === typeFilter),
+    [ordered, typeFilter]
   )
   const presentTypes = useMemo(() => new Set(groups.map((group) => group.decision.type)), [groups])
 
@@ -242,6 +259,7 @@ export function DecisionStream({
             group={group}
             now={now}
             highlighted={requestedDecision?.key === group.key}
+            stale={model.stale}
             pending={model.pending.has(
               `decide:${group.items
                 .map((i) => i.id)
