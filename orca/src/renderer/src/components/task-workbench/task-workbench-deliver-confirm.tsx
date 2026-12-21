@@ -183,7 +183,7 @@ export function TaskWorkbenchDeliverConfirm({
     useTaskWorkbenchDeliverModelValue(agentField, agent)
   const branchInputRef = React.useRef<HTMLInputElement | null>(null)
   const panelRef = React.useRef<HTMLDivElement | null>(null)
-  const fittedTop = useTaskWorkbenchDeliverConfirmFit(panelRef, style?.top)
+  const fittedStyle = useTaskWorkbenchDeliverConfirmFit(panelRef, style)
 
   // Escape closes like Cancel (README §7.11.3 rule 2 — a popover the reader can
   // dismiss without hunting for the mouse). Listening on the window keeps that
@@ -259,7 +259,7 @@ export function TaskWorkbenchDeliverConfirm({
     <div
       ref={panelRef}
       data-testid="task-workbench-deliver-confirm"
-      style={fittedTop === undefined ? style : { ...style, top: fittedTop }}
+      style={fittedStyle === undefined ? style : { ...style, ...fittedStyle }}
       className={cn(
         'z-[60] flex max-h-[calc(100vh-1rem)] w-[440px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-lg border border-black/14 bg-[rgba(255,255,255,0.94)] text-popover-foreground shadow-[0_16px_36px_rgba(0,0,0,0.24),inset_0_1px_0_rgba(255,255,255,0.14)] backdrop-blur-2xl dark:border-white/14 dark:bg-[rgba(0,0,0,0.86)] dark:shadow-[0_20px_44px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.04)]',
         className
