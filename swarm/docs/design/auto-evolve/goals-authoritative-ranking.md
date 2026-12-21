@@ -134,14 +134,15 @@ collect 按 standard 拉轻量候选 → tick 按 heavy 重查 → `prepare()` �
 （甚至"非目标：不做 XXX"）即可被提权或误沉底。不越过准入边界，但存在
 误匹配风险。
 
-**处置（建议）**：本期保留 title+body 匹配，在 Goals UI 与文档中提示 operator
-优先用 label 精确匹配；是否收紧为仅 title 留待 `version_stats` 数据再定。
+**处置**：本风险由 §5 的 agent 语义匹配根治——关键词子串匹配整体移除，
+正文不再参与确定性匹配，误命中/劫持路径消失。
 
-## 5. 相关性判断升级：agent 语义匹配（新增提案）
+## 5. 相关性判断：agent 语义匹配
 
-§4.3 记录的 body 子串误匹配风险，提示关键词匹配表达力有限。本节提出一个
-可选的升级方向：**用 fast 档 agent 做 issue↔goal 的语义相关性判断**。
-它与 §3 的权威排序是正交的两个改动，可独立评估、独立交付。
+§4.3 记录的 body 子串误匹配风险，证明关键词匹配表达力有限。本节定义
+issue↔goal 相关性的新方案：**label 精确匹配 + fast 档 agent 语义判断**，
+关键词子串匹配整体移除、无过渡期。本方案与 §3 权威排序配套实施
+（顺序见 §7）。
 
 ### 5.1 现状约束
 
@@ -168,9 +169,9 @@ auto-evolve 可审计性的基础。引入模型判断后，相关性从确定�
   由 agent 做语义判断——对每个 issue 一次调用，问"这个 issue 实质推进
   goals 列表中哪个 goal"，返回 goal id + 理由。
 
-即相关性 = `label 精确命中` ∪ `agent 语义命中`，原 `match.keywords`
-子串路径在 AE-G5 上线后整体移除（过渡期内旧版本仍按关键词匹配，
-保证回退可用）。
+即相关性 = `label 精确命中` ∪ `agent 语义命中`。**无过渡期**：
+`match.keywords` 子串路径在本方案交付时整体移除，不再保留规则匹配
+作为回退（见 §5.4 的失败语义）。
 
 ### 5.3 简化前提：单 goal 常态
 
@@ -187,23 +188,20 @@ deferred）。在此前提下：
 
 - 模型调用失败/超时/输出非法 → 该 issue 按"未判"处理（等价
   UNMATCHED），不得让一轮 tick 因模型故障停摆；关键词规则已移除，
-  不存在回退匹配可用；
+  不存在回退匹配可用——**未判就是未命中**，这是有意的 fail-safe
+  方向（宁可 goals 排不上，不可被错误命中劫持）；
 - 每轮 tick 设最大判定 issue 数上限；超出部分按未判处理并在 plan 中计数；
 - 判断结果与 `goals.version` 绑定，版本升级后旧判定自然失效重判。
 
 ### 5.5 待确认
 
-- 替换还是混合：keyword 全归 agent 管（label 仍精确匹配），还是 agent
-  只做兜底；
+- keyword 匹配归属：**已定——规则关键词匹配整体移除**，相关性 =
+  label 精确匹配 + agent 语义判断，无过渡期（§5.2）；
 - 调用时机：collect 阶段同步判（快照自包含，tick 可能慢数秒）vs 异步
   预计算（tick 读缓存，miss 按未判处理）；
-- 模型档位：fast 具体 profile（如 codex fast / 更低档），判断任务轻量，
-  取能胜任的最低档；
-- 是否本期实施：本方案默认**本期不做**，先完成 §3 权威排序上线、用
-  `version_stats` 积累样本后再评估；本文档先记录设计以便后续立项。
-- 过渡兼容：goals 文档 `match.keywords` 字段在 AE-G5 前仍被规则匹配
-  消费；上线后该字段可保留但不再参与判定（或在 normalize 时标记
-  deprecated），label 字段不受影响。
+- 模型档位：fast 具体 profile，取能胜任的最低档；
+- `match.keywords` 字段处置：normalize 时标记 deprecated（保留字段
+  兼容旧 goals.json），判定路径不再读取；label 字段不受影响。
 
 ## 6. 交互清单（实现时逐项核对）
 
@@ -220,9 +218,19 @@ deferred）。在此前提下：
 
 ## 7. 实施步骤（建议拆分）
 
+顺序考虑：AE-G5 改变匹配来源，`rank_admitted`/权威选取依赖其输出，
+故排在 AE-G1 之后、AE-G2 之前；AE-G3 的 collect/snapshot 改动与
+AE-G5 同区域，连续实施可减少冲突。
+
 1. **AE-G1 抽取**：`rank_admitted` 纯函数 + `compare_items` 重构复用；
    `items` 保持基线序；补单测锁定现有对照输出不变。
-2. **AE-G2 开关与权威选取**：`normalize_*` 加 `authoritative`；`save()` 接受
+2. **AE-G5 相关性 agent 判断**：§5 方案落地——collect 阶段语义判定、
+   结果标注进 snapshot、`(issue 内容 hash, goals version)` 缓存、
+   失败按未判处理、每轮判定上限；`match.keywords` 判定路径整体移除
+   （字段 normalize 标记 deprecated）；`match_goal`/`match_goals`
+   改为消费 snapshot 标注 + label 精确匹配；单测覆盖标注消费、缓存
+   命中、失败回退、keywords 不再生效。
+3. **AE-G2 开关与权威选取**：`normalize_*` 加 `authoritative`；`save()` 接受
    并透出该字段，`public_goals()`/`compare_items()` 返回结构带
    `authoritative`，`auto_evolve_center.py` goals-save 动作透传，Orca 侧
    `auto-evolve-center-types.ts` 共享类型与 GoalsView 保存 UI 开关补齐；
@@ -230,7 +238,7 @@ deferred）。在此前提下：
    `not_selected` reason 与 `recommended['reason']`/`recommended['goal']`
    适配；单测覆盖分层顺序、deferred 沉底、未命中居于 active 与 deferred
    之间、缺配置回退。
-3. **AE-G3 链路贯通**：`collect_snapshot(..., goals=None, goals_error=None)`
+4. **AE-G3 链路贯通**：`collect_snapshot(..., goals=None, goals_error=None)`
    接收同一份 goals 文档并透传给 `_with_dispatch_tier`；tick/scheduler 侧
    `load_for_plan` 改为单次读取，`(goals_doc, goals_error)` 同时供
    preview、落盘快照与 scheduler 实际 launch 使用，tier 选型与推荐
@@ -239,10 +247,8 @@ deferred）。在此前提下：
    `{'version': None, 'fallback': goals_error, 'authoritative': False}`
    阻断 `version_at` 回退误归因；`version_stats` versions[] 摘要带
    `authoritative`。
-4. **AE-G4 UI 与文案**：Goals 视图区分观察/生效态，promoted 文案泛化。
-5. **AE-G5 相关性 agent 判断（可选，独立立项）**：§5 提案的语义匹配，
-   collect 阶段判定 + snapshot 标注 + 缓存 + 失败回退；待 §3 权威排序
-   上线并积累 `version_stats` 样本后再启动。
+5. **AE-G4 UI 与文案**：Goals 视图区分观察/生效态，promoted 文案泛化；
+   agent 判定的 `via` 理由在 matchedGoals 中透出供审计。
 
 ## 8. 测试计划
 
@@ -267,17 +273,18 @@ deferred）。在此前提下：
    显著透出**——与 `load_for_plan` 既有设计一致；只要 `request['goal']`
    显式标记 fallback 避免污染统计，驾驶舱把 `status === 'invalid'`
    高亮即可。若未来确需"deferred 必须硬拦截"，再与第 4 项一起升级；
-3. body 关键词匹配：**本期保留，UI/文档强提示优先用 label**——改动最小
-   且不破坏已有 goals 配置；待有真实 `authoritative: true` 样本后，若
-   正文误匹配率高，再加 `matchScope: 'title'` 收紧；
+3. body 关键词匹配：**已被 §5 取代——关键词规则整体移除**，相关性 =
+   label + agent 语义判断，无过渡期；`matchScope: 'title'` 方案作废；
 4. deferred 升级为硬排除：**本期不做**——"沉底但空闲时仍可做"与
    "绝不可做"是两种不同语义；后者属于准入层变更，应待 `version_stats`
    数据验证后再决定是否单独引入 exclude 语义。
 
-以下四项来自 §5 agent 语义匹配提案，默认本期不做、后续立项时再定：
+以下四项来自 §5 agent 语义匹配，已并入本期实施范围：
 
 5. keyword 匹配归属：**已定——规则关键词匹配整体移除**，相关性 =
-   label 精确匹配 + agent 语义判断（§5.2）；
-6. 调用时机：collect 阶段同步判 vs 异步预计算 + 缓存；
-7. 模型档位：fast 具体 profile，取能胜任的最低档；
-8. AE-G5 是否立项：默认否，待权威排序上线、`version_stats` 有样本后评估。
+   label 精确匹配 + agent 语义判断，无过渡期（§5.2）；
+6. 调用时机：collect 阶段同步判 vs 异步预计算 + 缓存——**建议 collect
+   同步判**（快照自包含、实现简单），待确认；
+7. 模型档位：fast 具体 profile，取能胜任的最低档——倾向 codex fast
+   档或更低，待确认；
+8. AE-G5 立项：**已定——本期实施**，顺序见 §7。
