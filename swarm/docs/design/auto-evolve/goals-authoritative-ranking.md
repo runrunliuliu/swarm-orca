@@ -137,7 +137,67 @@ collect 按 standard 拉轻量候选 → tick 按 heavy 重查 → `prepare()` �
 **处置（建议）**：本期保留 title+body 匹配，在 Goals UI 与文档中提示 operator
 优先用 label 精确匹配；是否收紧为仅 title 留待 `version_stats` 数据再定。
 
-## 5. 交互清单（实现时逐项核对）
+## 5. 相关性判断升级：agent 语义匹配（新增提案）
+
+§4.3 记录的 body 子串误匹配风险，提示关键词匹配表达力有限。本节提出一个
+可选的升级方向：**用 fast 档 agent 做 issue↔goal 的语义相关性判断**。
+它与 §3 的权威排序是正交的两个改动，可独立评估、独立交付。
+
+### 5.1 现状约束
+
+`match_goal` 是纯函数、零成本、确定性的；`build_plan` 是纯函数
+（不读网络），`--snapshot` 回放依赖同一输入重建同一 plan。这是
+auto-evolve 可审计性的基础。引入模型判断后，相关性从确定性字符串匹配
+变为非确定性模型输出，必须解决三个硬问题：
+
+1. **确定性/回放**：判断结果必须作为数据进 snapshot（类似
+   `detailUnavailable` 的处理方式），`build_plan` 只消费标注字段；
+   模型调用发生在 collect 阶段且结果随快照落盘；
+2. **成本与延迟**：按 `(issue 内容 hash, goals version)` 缓存判断结果，
+   issue body 未变、goals 未发新版即复用；每个 issue 一次调用，让模型
+   从 goals 列表中选命中的 goal id（结构化输出），而非 issue×goal
+   两两配对；
+3. **质量风险**：结构化输出 + 只允许从给定 goal id 中选择，可压住幻觉；
+   输出附简短理由写入 `via` 字段供 UI 审计。
+
+### 5.2 建议形态：两层混合
+
+- **Layer 1（保留，零成本）**：label 精确匹配照旧——label 是 operator
+  显式打的标签，可信度最高；
+- **Layer 2（新增，agent）**：keyword 匹配升级为 agent 语义判断——只对
+  **没有 label 命中**的 issue×goal 组合调用模型，问"这个 issue 是否实质
+  推进该 goal"，返回 goal id 列表 + 理由。
+
+### 5.3 简化前提：单 goal 常态
+
+按当前实际使用，一个 project 通常只有一个 active goal（外加若干
+deferred）。在此前提下：
+
+- prompt 只带当前版本全部 goals（通常 1 active + 几个 deferred）；
+- 输出收敛为"该 issue 归属哪个 primary goal"（单选），多命中取最相关；
+- deferred goal 命中同样返回，`rank_admitted` 照旧做分层；
+- goals 数量设上限（如 >10 个 active 时退回纯关键词匹配或要求 operator
+  收敛配置），避免 prompt 膨胀。
+
+### 5.4 失败与预算护栏
+
+- 模型调用失败/超时/输出非法 → 该 issue 按"未判"处理（等价
+  UNMATCHED 或回退关键词匹配），不得让一轮 tick 因模型故障停摆；
+- 每轮 tick 设最大判定 issue 数上限；超出部分按未判处理并在 plan 中计数；
+- 判断结果与 `goals.version` 绑定，版本升级后旧判定自然失效重判。
+
+### 5.5 待确认
+
+- 替换还是混合：keyword 全归 agent 管（label 仍精确匹配），还是 agent
+  只做兜底；
+- 调用时机：collect 阶段同步判（快照自包含，tick 可能慢数秒）vs 异步
+  预计算（tick 读缓存，miss 按未判处理）；
+- 模型档位：fast 具体 profile（如 codex fast / 更低档），判断任务轻量，
+  取能胜任的最低档；
+- 是否本期实施：本方案默认**本期不做**，先完成 §3 权威排序上线、用
+  `version_stats` 积累样本后再评估；本文档先记录设计以便后续立项。
+
+## 6. 交互清单（实现时逐项核对）
 
 | 交互点 | 处置 |
 | --- | --- |
@@ -150,7 +210,7 @@ collect 按 standard 拉轻量候选 → tick 按 heavy 重查 → `prepare()` �
 | `detailUnavailable` issue | `auto_evolve_plan.py` 粗筛阶段直接归入 `waiting`，不进 eligible、不参与 goals 排序 |
 | 多 project | goals 按 `stored_repo` 绑定，scheduler 已按 `authorization.repo` 解析，无需额外设计 |
 
-## 6. 实施步骤（建议拆分）
+## 7. 实施步骤（建议拆分）
 
 1. **AE-G1 抽取**：`rank_admitted` 纯函数 + `compare_items` 重构复用；
    `items` 保持基线序；补单测锁定现有对照输出不变。
@@ -172,8 +232,11 @@ collect 按 standard 拉轻量候选 → tick 按 heavy 重查 → `prepare()` �
    阻断 `version_at` 回退误归因；`version_stats` versions[] 摘要带
    `authoritative`。
 4. **AE-G4 UI 与文案**：Goals 视图区分观察/生效态，promoted 文案泛化。
+5. **AE-G5 相关性 agent 判断（可选，独立立项）**：§5 提案的语义匹配，
+   collect 阶段判定 + snapshot 标注 + 缓存 + 失败回退；待 §3 权威排序
+   上线并积累 `version_stats` 样本后再启动。
 
-## 7. 测试计划
+## 8. 测试计划
 
 - `tests/core/test_auto_evolve_goals.py`：`rank_admitted` 排序契约、
   authoritative 开关、active+deferred 同命中、配置损坏回退；
@@ -186,7 +249,7 @@ collect 按 standard 拉轻量候选 → tick 按 heavy 重查 → `prepare()` �
 - 验证命令：`tests/run_blast.sh --range <rev>` 圈定受影响模块，
   不跑全量。
 
-## 8. 待拍板决策
+## 9. 待拍板决策
 
 交叉评审对四项的建议与本文默认一致，理由记录如下：
 
@@ -202,3 +265,10 @@ collect 按 standard 拉轻量候选 → tick 按 heavy 重查 → `prepare()` �
 4. deferred 升级为硬排除：**本期不做**——"沉底但空闲时仍可做"与
    "绝不可做"是两种不同语义；后者属于准入层变更，应待 `version_stats`
    数据验证后再决定是否单独引入 exclude 语义。
+
+以下四项来自 §5 agent 语义匹配提案，默认本期不做、后续立项时再定：
+
+5. keyword 匹配归属：全归 agent（label 仍精确匹配）还是 agent 仅兜底；
+6. 调用时机：collect 阶段同步判 vs 异步预计算 + 缓存；
+7. 模型档位：fast 具体 profile，取能胜任的最低档；
+8. AE-G5 是否立项：默认否，待权威排序上线、`version_stats` 有样本后评估。
