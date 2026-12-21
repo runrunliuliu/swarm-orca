@@ -33,6 +33,7 @@ function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCe
     resumePool: vi.fn(async () => true),
     rebindRuntime: vi.fn(async () => true),
     renewAuthorization: vi.fn(async () => true),
+    takeover: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => null),
     ...overrides
   }
@@ -76,7 +77,9 @@ function makeDecisionItem(id: string, overrides: Partial<AutoEvolveItem> = {}): 
 
 function makeSnapshot(items: AutoEvolveItem[]): AutoEvolveCenterSnapshot {
   return {
-    runs: [{ repo: 'repo-a', startsUsed: 0, maxStarts: 5, deadlineAt: NOW + 3_600_000, paused: false }],
+    runs: [
+      { repo: 'repo-a', startsUsed: 0, maxStarts: 5, deadlineAt: NOW + 3_600_000, paused: false }
+    ],
     items,
     policies: []
   }
@@ -88,7 +91,10 @@ describe('DecisionStream drawer', () => {
   it('submits the item ids frozen when the drawer opened, not a refreshed group', async () => {
     const model = makeModel()
     const { rerender } = render(
-      <DecisionStream model={model} snapshot={makeSnapshot([makeDecisionItem('i1'), makeDecisionItem('i2')])} />
+      <DecisionStream
+        model={model}
+        snapshot={makeSnapshot([makeDecisionItem('i1'), makeDecisionItem('i2')])}
+      />
     )
 
     // Open the drawer through an option card (freezes ids i1+i2).
@@ -334,10 +340,7 @@ describe('DecisionStream drawer', () => {
       decision: makeDecision({ key: 'high', impact: 'high', validUntil: NOW + 50 * 60_000 })
     })
     render(
-      <DecisionStream
-        model={model}
-        snapshot={makeSnapshot([...expired, lowImpact, highImpact])}
-      />
+      <DecisionStream model={model} snapshot={makeSnapshot([...expired, lowImpact, highImpact])} />
     )
     const keys = screen
       .getAllByTestId('decision-group-card')
@@ -349,9 +352,7 @@ describe('DecisionStream drawer', () => {
 
   it('disables every confirm path while the snapshot is stale', async () => {
     const model = makeModel({ stale: true })
-    render(
-      <DecisionStream model={model} snapshot={makeSnapshot([makeDecisionItem('i1')])} />
-    )
+    render(<DecisionStream model={model} snapshot={makeSnapshot([makeDecisionItem('i1')])} />)
     expect(screen.getByRole('button', { name: /fast/ })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Choose…' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Evidence & rollback' }))

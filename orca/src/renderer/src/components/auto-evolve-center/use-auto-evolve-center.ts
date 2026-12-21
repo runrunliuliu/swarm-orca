@@ -63,6 +63,13 @@ export type AutoEvolveCenterModel = {
     repo: string,
     options?: { maxStarts?: number; durationHours?: number }
   ) => Promise<boolean>
+  /** Manual takeover of a slot-holding attempt (#414); backend re-verifies
+   *  lifecycle edges and releases the slot without re-dispatching. */
+  takeover: (
+    repo: string,
+    attemptId: string,
+    options: { taskKey?: string; process: 'running' | 'exited' | 'unknown'; reason: string }
+  ) => Promise<boolean>
   /** Read-only tail of host-configured tick log (#365); never accepts a path from UI. */
   loadTickLog: (lines?: number) => Promise<AutoEvolveTickLog | null>
 }
@@ -317,6 +324,35 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     [runAction]
   )
 
+  const takeover = useCallback(
+    async (
+      repo: string,
+      attemptId: string,
+      options: { taskKey?: string; process: 'running' | 'exited' | 'unknown'; reason: string }
+    ) => {
+      const result = await runAction(`takeover:${repo}:${attemptId}`, {
+        action: 'takeover',
+        repo,
+        attemptId,
+        ...(options.taskKey ? { taskKey: options.taskKey } : {}),
+        process: options.process,
+        reason: options.reason,
+        confirmed: true
+      })
+      const ok = result !== null
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.activity.takenOver',
+            'Attempt handed to manual takeover; the slot is released.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
   const loadTickLog = useCallback(async (lines?: number): Promise<AutoEvolveTickLog | null> => {
     const result = await callCenter(
       lines === undefined ? { action: 'tick-log' } : { action: 'tick-log', lines }
@@ -352,6 +388,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       resumePool,
       rebindRuntime,
       renewAuthorization,
+      takeover,
       loadTickLog
     }),
     [
@@ -372,6 +409,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       resumePool,
       rebindRuntime,
       renewAuthorization,
+      takeover,
       loadTickLog
     ]
   )

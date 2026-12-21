@@ -19,9 +19,7 @@ export { AUTO_EVOLVE_CENTER_FEED_CHANNEL }
 
 // Single channel for the whole center: the request union is small, and one
 // entry point keeps the action whitelist in exactly one place.
-export function registerAutoEvolveCenterHandlers(
-  runtime?: AutoEvolveCenterRuntimeContext
-): void {
+export function registerAutoEvolveCenterHandlers(runtime?: AutoEvolveCenterRuntimeContext): void {
   const feed = new AutoEvolveCenterSnapshotFeed({
     fetchSnapshot: async () => {
       const configVersion = feedConfigVersion()
@@ -110,7 +108,12 @@ function feedConfigVersion(): string {
   try {
     const config = resolveAutoEvolveCenterConfig(process.env, app.getPath('userData'))
     return config
-      ? JSON.stringify([config.scriptPath, config.stateDirs, config.tickLogPath ?? null])
+      ? JSON.stringify([
+          config.scriptPath,
+          config.stateDirs,
+          config.tickLogPath ?? null,
+          config.launchFile ?? null
+        ])
       : ''
   } catch {
     return 'invalid'

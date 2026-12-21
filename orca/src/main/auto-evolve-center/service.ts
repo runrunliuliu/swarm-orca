@@ -1,10 +1,7 @@
 import path from 'node:path'
 import { z } from 'zod'
 import { runProcess } from '../../shared/child-process/run-process'
-import {
-  AutoEvolveGoalsIndexEntrySchema,
-  AutoEvolveGoalsProjectSchema
-} from './goals-schemas'
+import { AutoEvolveGoalsIndexEntrySchema, AutoEvolveGoalsProjectSchema } from './goals-schemas'
 import {
   AUTO_EVOLVE_CENTER_CONFIG_FILENAME,
   AUTO_EVOLVE_HOST_CONFIG_FILENAME,
@@ -95,6 +92,17 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
       repo: z.string().min(1).max(MAX_TEXT_CHARS),
       maxStarts: z.number().int().min(1).max(5).optional(),
       durationHours: z.number().int().min(1).max(12).optional(),
+      confirmed: z.literal(true)
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('takeover'),
+      repo: z.string().min(1).max(MAX_TEXT_CHARS),
+      attemptId: z.string().min(1).max(MAX_TEXT_CHARS),
+      taskKey: z.string().min(1).max(MAX_TEXT_CHARS).optional(),
+      process: z.enum(['running', 'exited', 'unknown']),
+      reason: z.string().min(1).max(MAX_TEXT_CHARS),
       confirmed: z.literal(true)
     })
     .strict()
@@ -239,9 +247,87 @@ const AutoEvolveTickLogSchema = z.object({
 
 const AutoEvolveCenterReportSchema = z.object({
   generatedAt: z.number(),
-  reports: z.array(
-    z.object({ repo: z.string(), project: z.string(), markdown: z.string() })
-  )
+  reports: z.array(z.object({ repo: z.string(), project: z.string(), markdown: z.string() }))
+})
+
+const AutoEvolveHealthProjectSchema = z.object({
+  repo: z.string(),
+  project: z.string().optional(),
+  schedulerPresent: z.boolean(),
+  lastTickAt: z.number().nullable().optional(),
+  lastTickAction: z.string().nullable().optional(),
+  lastTickReason: z.string().nullable().optional(),
+  heldSlots: z.number(),
+  activeClaims: z.number(),
+  heldReservations: z.number().optional(),
+  maxActive: z.number().nullable().optional(),
+  authorization: z
+    .object({
+      startsUsed: z.number().nullable().optional(),
+      maxStarts: z.number().nullable().optional(),
+      deadlineAt: z.number().nullable().optional(),
+      status: z.string().nullable().optional()
+    })
+    .nullable()
+    .optional(),
+  runtimeAligned: z.boolean().nullable().optional(),
+  pools: z
+    .record(
+      z.string(),
+      z.object({ admitted: z.boolean(), observedAt: z.number().nullable().optional() })
+    )
+    .optional(),
+  running: z
+    .array(
+      z.object({
+        attemptId: z.string(),
+        repo: z.string(),
+        taskKey: z.string().optional(),
+        issue: z.number().nullable().optional(),
+        state: z.string(),
+        claim: z.string().optional(),
+        lastReason: z.string().optional(),
+        updatedAt: z.number().nullable().optional(),
+        everStarted: z.boolean().optional()
+      })
+    )
+    .optional(),
+  reconcileErrors: z
+    .array(
+      z.object({
+        attemptId: z.string(),
+        issue: z.number().nullable().optional(),
+        taskKey: z.string().optional(),
+        error: z.string(),
+        lastAt: z.number().optional(),
+        rounds: z.number().optional()
+      })
+    )
+    .optional(),
+  stops: z.number().optional(),
+  worktrees: z
+    .object({
+      active: z.number().nullable().optional(),
+      total: z.number().nullable().optional(),
+      truncated: z.boolean().nullable().optional(),
+      snapshotAt: z.number().nullable().optional()
+    })
+    .nullable()
+    .optional()
+})
+
+const AutoEvolveCenterHealthSchema = z.object({
+  generatedAt: z.number(),
+  projects: z.array(AutoEvolveHealthProjectSchema),
+  launch: z
+    .object({
+      configured: z.boolean(),
+      allowedAgents: z.array(z.string()).nullable().optional(),
+      startupAgent: z.string().nullable().optional(),
+      error: z.string().nullable().optional()
+    })
+    .nullable()
+    .optional()
 })
 
 const AutoEvolveDecisionResultSchema = z.object({
@@ -260,6 +346,7 @@ const AutoEvolveCenterSnapshotSchema = z.object({
   report: AutoEvolveCenterReportSchema.optional(),
   goals: z.array(AutoEvolveGoalsProjectSchema).optional(),
   ticks: z.array(AutoEvolveTickEventSchema).optional(),
+  health: AutoEvolveCenterHealthSchema.optional(),
   decisionResult: AutoEvolveDecisionResultSchema.optional()
 })
 
@@ -292,9 +379,7 @@ function requireRuntimeContext(
   return runtimeContext
 }
 
-function resolveTrustedRuntimeId(
-  runtimeContext: AutoEvolveCenterRuntimeContext
-): string {
+function resolveTrustedRuntimeId(runtimeContext: AutoEvolveCenterRuntimeContext): string {
   const runtimeId = runtimeContext.getRuntimeId()?.trim()
   if (!runtimeId) {
     throw new Error('auto_evolve_center: runtime identity unavailable')
@@ -349,6 +434,9 @@ async function invokeCenter(
   }
   if (config.tickLogPath) {
     args.push('--tick-log', config.tickLogPath)
+  }
+  if (config.launchFile) {
+    args.push('--launch-file', config.launchFile)
   }
   if (hostConfigPath) {
     args.push('--host-config', hostConfigPath)
@@ -424,7 +512,18 @@ export function executeAutoEvolveCenterRequest(
         ? await resolveTrustedRebindArgs(request.repo, runtimeContext)
         : request.action === 'renew-authorization'
           ? { runtimeId: resolveTrustedRuntimeId(requireRuntimeContext(runtimeContext)) }
-          : undefined
+          : request.action === 'snapshot' && runtimeContext
+            ? (() => {
+                // Best-effort runtime id for the health section's alignment
+                // check; a missing runtime identity must not break snapshots.
+                try {
+                  const runtimeId = runtimeContext.getRuntimeId()?.trim()
+                  return runtimeId ? { runtimeId } : undefined
+                } catch {
+                  return undefined
+                }
+              })()
+            : undefined
     const hostConfigPath =
       request.action === 'renew-authorization' && userDataDir
         ? path.join(userDataDir, AUTO_EVOLVE_HOST_CONFIG_FILENAME)

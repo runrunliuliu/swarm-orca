@@ -34,6 +34,7 @@ function makeModel(snapshot: AutoEvolveCenterSnapshot): AutoEvolveCenterModel {
     resumePool: vi.fn(async () => true),
     rebindRuntime: vi.fn(async () => true),
     renewAuthorization: vi.fn(async () => true),
+    takeover: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => null)
   }
 }
@@ -107,11 +108,19 @@ describe('CenterOverview', () => {
       ],
       report: {
         generatedAt: NOW - 30_000,
-        reports: [{ repo: 'id:repo-uuid', project: 'example/project', markdown: '# Auto Evolve · 晨报\n- ok' }]
+        reports: [
+          {
+            repo: 'id:repo-uuid',
+            project: 'example/project',
+            markdown: '# Auto Evolve · 晨报\n- ok'
+          }
+        ]
       }
     })
     const onOpenStream = vi.fn()
-    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={onOpenStream} />)
+    render(
+      <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={onOpenStream} />
+    )
 
     expect(screen.getAllByText('Overview readability').length).toBeGreaterThan(0)
     expect(screen.getAllByText('Awaiting review').length).toBeGreaterThan(0)
@@ -138,22 +147,32 @@ describe('CenterOverview', () => {
     { items: [review], target: 'reviews', tone: 'info' },
     { items: [decision], target: 'decisions', tone: 'warning' },
     { items: [decision, review], target: 'reviews', tone: 'info' }
-  ])('matches the pending strip to $target for $items.length item(s)', ({ items, target, tone }) => {
-    const snapshot = makeSnapshot({ items })
-    const onOpenStream = vi.fn()
-    const { container } = render(
-      <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={onOpenStream} />
-    )
-    const strip = container.querySelector('.ae-pending')
-    expect(strip?.querySelector('.ae-pill')).toHaveClass(`ae-pill--${tone}`)
-    expect(strip?.classList.contains('ae-pending--decision')).toBe(target === 'decisions')
-    for (const item of items) {
-      const row = screen.getAllByText(`#${item.issue}`).find((el) => el.closest('li'))?.closest('li')
-      expect(row).toHaveClass(item.kind === 'review' ? 'ae-row--pending' : 'ae-row--decision')
+  ])(
+    'matches the pending strip to $target for $items.length item(s)',
+    ({ items, target, tone }) => {
+      const snapshot = makeSnapshot({ items })
+      const onOpenStream = vi.fn()
+      const { container } = render(
+        <CenterOverview
+          model={makeModel(snapshot)}
+          snapshot={snapshot}
+          onOpenStream={onOpenStream}
+        />
+      )
+      const strip = container.querySelector('.ae-pending')
+      expect(strip?.querySelector('.ae-pill')).toHaveClass(`ae-pill--${tone}`)
+      expect(strip?.classList.contains('ae-pending--decision')).toBe(target === 'decisions')
+      for (const item of items) {
+        const row = screen
+          .getAllByText(`#${item.issue}`)
+          .find((el) => el.closest('li'))
+          ?.closest('li')
+        expect(row).toHaveClass(item.kind === 'review' ? 'ae-row--pending' : 'ae-row--decision')
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Open pending' }))
+      expect(onOpenStream).toHaveBeenCalledWith(target)
     }
-    fireEvent.click(screen.getByRole('button', { name: 'Open pending' }))
-    expect(onOpenStream).toHaveBeenCalledWith(target)
-  })
+  )
 
   it('counts only live attention items — expired decisions stay out of "needs you"', () => {
     const expiredDecision = makeItem({
@@ -164,7 +183,9 @@ describe('CenterOverview', () => {
       decision: makeDecision({ key: 'expired-key', validUntil: NOW - 1_000 })
     })
     const snapshot = makeSnapshot({ items: [expiredDecision, decision, review] })
-    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={vi.fn()} />)
+    render(
+      <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={vi.fn()} />
+    )
     // One live decision group + one review = 2; the expired group is counted
     // separately by attention and must not inflate the strip.
     expect(screen.getByText('2 need you')).toBeInTheDocument()
@@ -172,12 +193,14 @@ describe('CenterOverview', () => {
 
   it('collapses to a quiet note and still lists history when nothing is pending', () => {
     const snapshot = makeSnapshot({
-      items: [makeItem({ kind: 'notification', state: 'NeedsDecision', reason: 'decision_expired' })]
+      items: [
+        makeItem({ kind: 'notification', state: 'NeedsDecision', reason: 'decision_expired' })
+      ]
     })
-    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={vi.fn()} />)
-    expect(
-      screen.getByText(/No pending decisions or reviews/)
-    ).toBeInTheDocument()
+    render(
+      <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={vi.fn()} />
+    )
+    expect(screen.getByText(/No pending decisions or reviews/)).toBeInTheDocument()
     expect(screen.getByRole('listitem')).not.toHaveClass('ae-row--decision')
   })
 
@@ -238,11 +261,9 @@ describe('CenterOverview', () => {
     model: AutoEvolveCenterModel,
     snapshot: AutoEvolveCenterSnapshot
   ) {
-    return entry === 'overview' ? (
-      render(<CenterOverview model={model} snapshot={snapshot} onOpenStream={vi.fn()} />)
-    ) : (
-      render(<AutoEvolveRunStrip model={model} />)
-    )
+    return entry === 'overview'
+      ? render(<CenterOverview model={model} snapshot={snapshot} onOpenStream={vi.fn()} />)
+      : render(<AutoEvolveRunStrip model={model} />)
   }
 
   it.each(['overview', 'run-strip'] as const)(
@@ -253,9 +274,7 @@ describe('CenterOverview', () => {
       renderRenewEntry(entry, model, snapshot)
 
       expect(
-        screen.getByText(
-          'Start limit reached — confirm renewal to continue automatic processing.'
-        )
+        screen.getByText('Start limit reached — confirm renewal to continue automatic processing.')
       ).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Renew authorization' }))
       expect(model.renewAuthorization).not.toHaveBeenCalled()
@@ -278,9 +297,7 @@ describe('CenterOverview', () => {
       const model = makeModel(expired)
       const { unmount } = renderRenewEntry(entry, model, expired)
       expect(
-        screen.getByText(
-          'Authorization expired — confirm renewal to resume automatic processing.'
-        )
+        screen.getByText('Authorization expired — confirm renewal to resume automatic processing.')
       ).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Renew authorization' }))
       fireEvent.click(screen.getByRole('button', { name: 'Confirm renewal' }))
@@ -292,9 +309,7 @@ describe('CenterOverview', () => {
 
       const running = makeSnapshot({ runs: [makeRun({ startsUsed: 1 })] })
       renderRenewEntry(entry, makeModel(running), running)
-      expect(
-        screen.queryByRole('button', { name: 'Renew authorization' })
-      ).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Renew authorization' })).not.toBeInTheDocument()
       expect(screen.queryByTestId('authorization-renew-id:repo-1')).not.toBeInTheDocument()
     }
   )
@@ -321,9 +336,7 @@ describe('CenterOverview', () => {
       renderRenewEntry(entry, model, snapshot)
 
       expect(
-        screen.getByText(
-          'Start limit reached — confirm renewal to continue automatic processing.'
-        )
+        screen.getByText('Start limit reached — confirm renewal to continue automatic processing.')
       ).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Renew authorization' }))
       fireEvent.click(screen.getByRole('button', { name: 'Confirm renewal' }))
@@ -352,9 +365,7 @@ describe('CenterOverview', () => {
       })
       renderRenewEntry(entry, makeModel(snapshot), snapshot)
 
-      expect(
-        screen.queryByRole('button', { name: 'Renew authorization' })
-      ).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Renew authorization' })).not.toBeInTheDocument()
       expect(screen.queryByTestId('authorization-renew-id:repo-1')).not.toBeInTheDocument()
     }
   )

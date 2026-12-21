@@ -72,6 +72,195 @@ def _latest_pool_admissions(root):
     return result
 
 
+def _launch_agents(path):
+    """Read-only allowedAgents/startupAgent from the trusted launch file.
+
+    Only those two display fields ever leave this function; the rest of the
+    private launch config (paths, prompts) stays host-local.
+    """
+    empty = {'configured': False, 'allowedAgents': None, 'startupAgent': None,
+             'error': None}
+    if not path:
+        return empty
+    launch_path = Path(path)
+    if not launch_path.is_absolute():
+        return {**empty, 'error': 'launch_file_not_absolute'}
+    if launch_path.is_symlink() or not launch_path.is_file():
+        return {**empty, 'error': 'launch_file_unavailable'}
+    try:
+        document = json.loads(launch_path.read_text())
+    except (OSError, ValueError):
+        return {**empty, 'error': 'launch_file_invalid'}
+    if not isinstance(document, dict):
+        return {**empty, 'error': 'launch_file_invalid'}
+    allowed = document.get('allowedAgents')
+    agents = None
+    if isinstance(allowed, list):
+        agents = [item.strip() for item in allowed
+                  if isinstance(item, str) and item.strip() and item.strip() != '*']
+    startup = document.get('startupAgent')
+    return {'configured': True, 'allowedAgents': agents,
+            'startupAgent': startup.strip() if isinstance(startup, str) and startup.strip()
+            else None,
+            'error': None}
+
+
+def _frozen_snapshot(root):
+    """Newest frozen tick snapshot document, or None."""
+    path = goals_module.latest_snapshot_path(root)
+    if path is None:
+        return None
+    try:
+        document = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    snapshot = document.get('snapshot') if isinstance(document.get('snapshot'), dict) \
+        else document
+    return snapshot if isinstance(snapshot, dict) else None
+
+
+def _reconcile_error_streaks(repo_events):
+    """attemptId -> contiguous recent reconcile-error streak, newest first.
+
+    Events arrive newest first. An attempt's streak only extends through the
+    leading run of ticks (from the newest) that report an error for it; the
+    first newer tick that reconciles the attempt without an error closes it, so
+    an old success never erases a current failure and an old failure never
+    reappears after resolution.
+    """
+    streaks = {}
+    closed = set()
+    for event in repo_events:
+        if event.get('kind') != 'tick':
+            continue
+        detail = event.get('detail') or {}
+        rows = detail.get('reconciled')
+        if not isinstance(rows, list):
+            continue
+        seen, ids = {}, set()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            attempt_id = row.get('attemptId')
+            if not (isinstance(attempt_id, str) and attempt_id):
+                continue
+            ids.add(attempt_id)
+            if row.get('error'):
+                seen[attempt_id] = str(row['error'])
+        for attempt_id in ids:
+            if attempt_id not in seen:
+                closed.add(attempt_id)
+        for attempt_id, error in seen.items():
+            if attempt_id in closed:
+                continue
+            streak = streaks.get(attempt_id)
+            if streak is None:
+                streaks[attempt_id] = {'error': error, 'rounds': 1,
+                                       'lastAt': event['at']}
+            else:
+                streak['rounds'] += 1
+    return streaks
+
+
+def _project_health(root, source, repo, project, ticks, pool_admissions,
+                    runtime_id, at):
+    """Read-only per-project scheduler vitals for the health banner (#414)."""
+    status = (source.get('scheduler') or {}).get('status') or {}
+    auth = status.get('authorization')
+    occupancy = status.get('occupancy') or {}
+    attempts = status.get('attempts') or []
+    active_stops = status.get('stops') or []
+    terminal = ops.lifecycle.TERMINAL_STATES
+    held = [row for row in attempts
+            if row.get('slot') == 'held' and row.get('state') not in terminal]
+    by_attempt = {row.get('attemptId'): row for row in attempts}
+
+    repo_events = [event for event in ticks if event.get('repo') == repo]
+    tick_events = [event for event in repo_events if event.get('kind') == 'tick']
+    last_tick = tick_events[0] if tick_events else None
+
+    held_ids = {row.get('attemptId') for row in held}
+    reconcile_errors = []
+    for attempt_id, streak in _reconcile_error_streaks(repo_events).items():
+        # Only attempts still holding a slot are actionable blockers; a settled
+        # attempt must never offer manual takeover.
+        if attempt_id not in held_ids:
+            continue
+        row = by_attempt.get(attempt_id) or {}
+        reconcile_errors.append({
+            'attemptId': attempt_id,
+            'issue': row.get('issue') if isinstance(row.get('issue'), int) else None,
+            'taskKey': row.get('taskKey') or '',
+            'error': streak['error'],
+            'lastAt': streak['lastAt'],
+            'rounds': streak['rounds'],
+        })
+
+    frozen = _frozen_snapshot(root)
+    coverage = (frozen or {}).get('coverage') or {}
+    worktree_coverage = coverage.get('worktrees') or {}
+    frozen_auth = ((frozen or {}).get('authorization') or {})
+    concurrency = frozen_auth.get('concurrency') or {}
+    frozen_worktrees = (frozen or {}).get('worktrees')
+    active_worktrees = None
+    if isinstance(frozen_worktrees, list):
+        active_worktrees = sum(
+            1 for item in frozen_worktrees
+            if isinstance(item, dict) and not item.get('isArchived'))
+    worktrees = {
+        'active': active_worktrees,
+        'total': worktree_coverage.get('totalCount')
+        if isinstance(worktree_coverage.get('totalCount'), int) else None,
+        'truncated': worktree_coverage.get('truncated')
+        if isinstance(worktree_coverage.get('truncated'), bool) else None,
+        'snapshotAt': (frozen or {}).get('at')
+        if isinstance((frozen or {}).get('at'), (int, float)) else None,
+    }
+
+    runtime_aligned = None
+    if runtime_id and auth:
+        runtime_aligned = auth.get('runtimeId') == runtime_id
+
+    return {
+        'repo': repo,
+        'project': project,
+        'schedulerPresent': bool((source.get('scheduler') or {}).get('present')),
+        'lastTickAt': last_tick['at'] if last_tick else None,
+        'lastTickAction': last_tick['action'] if last_tick else None,
+        'lastTickReason': last_tick['reason'] if last_tick else None,
+        'heldSlots': occupancy.get('heldSlots', 0),
+        'activeClaims': occupancy.get('activeClaims', 0),
+        'heldReservations': occupancy.get('heldReservations', 0),
+        'maxActive': concurrency.get('maxActive')
+        if isinstance(concurrency.get('maxActive'), int) else None,
+        'authorization': ({
+            'startsUsed': auth.get('startsUsed'),
+            'maxStarts': auth.get('maxStarts'),
+            'deadlineAt': auth.get('deadlineAt'),
+            'status': auth.get('status'),
+        } if auth else None),
+        'runtimeAligned': runtime_aligned,
+        'pools': pool_admissions,
+        'running': [{
+            'attemptId': row.get('attemptId') or '',
+            'repo': repo,
+            'taskKey': row.get('taskKey') or '',
+            'issue': row.get('issue') if isinstance(row.get('issue'), int) else None,
+            'state': row.get('state') or '',
+            'claim': row.get('claim') or '',
+            'lastReason': row.get('lastReason') or '',
+            'updatedAt': row.get('updatedAt')
+            if isinstance(row.get('updatedAt'), (int, float)) else None,
+            'everStarted': bool(row.get('everStarted')),
+        } for row in held],
+        'reconcileErrors': reconcile_errors,
+        'stops': len(active_stops),
+        'worktrees': worktrees,
+    }
+
+
 def _reconcile_summary(detail):
     settled = detail.get('settled') if isinstance(detail.get('settled'), list) else []
     reconciled = detail.get('reconciled') if isinstance(detail.get('reconciled'), list) else []
@@ -166,7 +355,7 @@ def _normalize_tick_event(root, repo, project, row):
     }
 
 
-def _read_tick_events(roots, sources, limit=DEFAULT_TICK_EVENTS_LIMIT):
+def _read_tick_events(roots, sources, repo_by_root=None, limit=DEFAULT_TICK_EVENTS_LIMIT):
     """Read recent scheduler events across all roots without opening a write txn."""
     cap = max(1, min(int(limit), MAX_TICK_EVENTS_LIMIT))
     events = []
@@ -176,8 +365,16 @@ def _read_tick_events(roots, sources, limit=DEFAULT_TICK_EVENTS_LIMIT):
             continue
         status = source['scheduler']['status'] or {}
         auth = status.get('authorization') or {}
-        repo = auth.get('repo') or ''
-        project = _project_label(repo, auth.get('providerIdentity'))
+        # repo_by_root carries the resolved authorization (live or the
+        # expired fallback) so tick labels match the snapshot rows.
+        mapped = (repo_by_root or {}).get(root)
+        if isinstance(mapped, dict):
+            repo = mapped.get('repo') or ''
+            identity = mapped.get('providerIdentity')
+        else:
+            repo = mapped or auth.get('repo') or ''
+            identity = auth.get('providerIdentity')
+        project = _project_label(repo, identity)
         try:
             uri = database.resolve().as_uri() + '?mode=ro'
             with closing(sqlite3.connect(uri, uri=True)) as db:
@@ -456,13 +653,19 @@ def _item(root, entry, status, revision, at):
     return item
 
 
-def _snapshot(roots, history, at):
+def _snapshot(roots, history, at, *, runtime_id=None, launch=None):
     sources = [(root, ops.collect_status(root)) for root in roots]
-    runs, items, targets, grants = [], [], {}, {}
-    stops = []
+    auth_by_root = {}
     for root, source in sources:
         status = source['scheduler']['status'] or {}
-        auth = status.get('authorization') or _expired_authorization(root, at)
+        auth_by_root[root] = (status.get('authorization')
+                              or _expired_authorization(root, at))
+    ticks = _read_tick_events(roots, sources, repo_by_root=auth_by_root)
+    runs, items, targets, grants = [], [], {}, {}
+    stops, health_projects = [], []
+    for root, source in sources:
+        status = source['scheduler']['status'] or {}
+        auth = auth_by_root[root]
         repo = (auth or {}).get('repo', '')
         project = _project_label(repo, (auth or {}).get('providerIdentity'))
         pool_admissions = _latest_pool_admissions(root)
@@ -502,6 +705,9 @@ def _snapshot(roots, history, at):
                          'paused': bool(status['stops'])})
             if auth['deadlineAt'] > at and not status['stops']:
                 grants[auth['authId']] = auth
+        health_projects.append(_project_health(
+            root, source, repo, project, ticks, pool_admissions,
+            runtime_id, at))
     # Pin the set shown in the scope preview, not just the clicked task.
     revision = _digest(sorted(grants), len(history))
     revoked = {event['revokes'] for event in history if 'revokes' in event}
@@ -540,9 +746,10 @@ def _snapshot(roots, history, at):
                       'project': _project_label(
                           repo or summary.get('repo') or '',
                           auth.get('providerIdentity'))})
-    ticks = _read_tick_events(roots, sources)
     return {'runs': runs, 'items': items, 'policies': policies, 'stops': stops,
             'goals': goals, 'ticks': ticks,
+            'health': {'generatedAt': at, 'projects': health_projects,
+                       'launch': launch},
             'report': {'generatedAt': at, 'reports': reports}}, targets, grants
 
 
@@ -649,9 +856,10 @@ def _matching(policies, key, grant, at):
 
 
 def _apply(roots, request, history, now, *, runtime_id=None,
-           expected_provider_identity=None, host_config_path=None):
+           expected_provider_identity=None, host_config_path=None, launch=None):
     at = now()
-    view, targets, grants = _snapshot(roots, history, at)
+    view, targets, grants = _snapshot(roots, history, at,
+                                    runtime_id=runtime_id, launch=launch)
     action = request['action']
     policies = view['policies']
     if action == 'revoke':
@@ -814,6 +1022,50 @@ def _apply(roots, request, history, now, *, runtime_id=None,
             before_commit=publish_host_expiry,
         )
         return None
+    if action == 'takeover':
+        # Manual takeover of a slot-holding attempt (#414): explicit
+        # confirmation, a reason, and a declared original-process state. The
+        # scheduler settles ManualTakeover first (releasing slot/reservation,
+        # pausing the pool unless the process is proven exited); the ledger
+        # records the same terminal state. Repeating is a duplicate.
+        require(request.get('confirmed') is True, 'confirmation_required')
+        require(
+            not any(
+                key in request
+                for key in (
+                    'runtimeId', 'runtime_id', 'stateDir', 'state_dir',
+                    'authorizationFile', 'authorization_file',
+                )
+            ),
+            'untrusted_takeover_input',
+        )
+        repo = request.get('repo')
+        attempt_id = request.get('attemptId')
+        process = request.get('process')
+        reason = request.get('reason')
+        task_key = request.get('taskKey')
+        require(isinstance(repo, str) and repo.strip(), 'takeover_repo_required')
+        require(isinstance(attempt_id, str) and attempt_id.strip(),
+                'takeover_attempt_required')
+        require(process in ('running', 'exited', 'unknown'),
+                'takeover_process_invalid', process)
+        require(isinstance(reason, str) and reason.strip(),
+                'takeover_reason_required')
+        if task_key is not None:
+            require(isinstance(task_key, str) and task_key.strip(),
+                    'takeover_task_key_invalid')
+        root = _repo_roots(roots, at).get(repo.strip())
+        require(root is not None, 'project_not_found', repo)
+        store = ops._store(root, required=True, at=at)
+        row = store.attempt(attempt_id.strip())
+        require(row is not None, 'attempt_not_found', attempt_id)
+        if task_key:
+            require(row.get('taskKey') == task_key.strip(), 'task_key_mismatch',
+                    task_key)
+        ops.takeover(root, attempt_id.strip(), process=process,
+                     reason=reason.strip(),
+                     task_key=task_key.strip() if task_key else None, at=at)
+        return None
     items = {item['id']: item for item in view['items']}
     if action == 'review':
         item = items.get(request['id'])
@@ -969,7 +1221,8 @@ def _goals_index(roots):
 
 
 def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None,
-            runtime_id=None, expected_provider_identity=None, host_config_path=None):
+            launch_file_path=None, runtime_id=None,
+            expected_provider_identity=None, host_config_path=None):
     roots = list(dict.fromkeys(ops.state_root(path) for path in state_dirs))
     require(roots and all(root.is_dir() for root in roots), 'state_dir_missing')
     action = request['action']
@@ -986,11 +1239,13 @@ def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None
         for root in roots:
             if ops._store(root) is not None:
                 ops.pause(root, scope='global', reason='decision_center', at=now())
+    launch = _launch_agents(launch_file_path)
     # The first configured state directory owns the shared, append-only history.
     path = roots[0] / 'decision-center.sqlite3'
     writing = action not in ('snapshot', 'pause')
     if not writing and not path.exists():
-        return _snapshot(roots, [], now())[0]
+        return _snapshot(roots, [], now(), runtime_id=runtime_id,
+                         launch=launch)[0]
     event = None
     with closing(sqlite3.connect(path)) as db, db:
         if writing:
@@ -1003,11 +1258,13 @@ def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None
                 runtime_id=runtime_id,
                 expected_provider_identity=expected_provider_identity,
                 host_config_path=host_config_path,
+                launch=launch,
             )
             if event:
                 db.execute('INSERT INTO history VALUES (?)', (json.dumps(event),))
                 history.append(event)
-        snapshot = _snapshot(roots, history, now())[0]
+        snapshot = _snapshot(roots, history, now(), runtime_id=runtime_id,
+                           launch=launch)[0]
     if isinstance(event, dict) and isinstance(event.get('outcomes'), dict):
         # Decide receipt (#394): the renderer shows the per-item verdict instead
         # of guessing from the post-submit snapshot. deny/policy events carry
@@ -1024,6 +1281,7 @@ if __name__ == '__main__':
     parser.add_argument('--state-dir', action='append', required=True)
     parser.add_argument('--request', required=True)
     parser.add_argument('--tick-log', default=None)
+    parser.add_argument('--launch-file', default=None)
     parser.add_argument('--runtime-id', default=None)
     parser.add_argument('--expected-provider-identity', default=None)
     parser.add_argument('--host-config', default=None)
@@ -1037,6 +1295,7 @@ if __name__ == '__main__':
             args.state_dir,
             json.loads(args.request),
             tick_log_path=args.tick_log,
+            launch_file_path=args.launch_file,
             runtime_id=args.runtime_id,
             expected_provider_identity=expected_identity,
             host_config_path=args.host_config,
