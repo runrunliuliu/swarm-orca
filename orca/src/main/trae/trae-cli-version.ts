@@ -4,8 +4,9 @@ import { runProcess } from '../../shared/child-process/run-process'
 
 /**
  * Trae CLI releases verified against Orca's Trae hook & TUI integration.
- * Newer releases (e.g. 0.219.0) have been observed to skip hook emission silently,
- * so versions outside this set must warn rather than fail invisibly.
+ * 0.219.0 was observed to skip hook emission silently and 0.225.0 was
+ * verified live (SessionStart/UserPromptSubmit schema unchanged), so
+ * versions outside this set must warn rather than fail invisibly.
  */
 export const SUPPORTED_TRAE_HOOK_CLI_VERSIONS = [
   '0.209.1',
@@ -13,7 +14,8 @@ export const SUPPORTED_TRAE_HOOK_CLI_VERSIONS = [
   '0.211.1',
   '0.212.1',
   '0.213.1',
-  '0.214.1'
+  '0.214.1',
+  '0.225.0'
 ] as const
 
 const SUPPORTED_VERSION_SET: ReadonlySet<string> = new Set(SUPPORTED_TRAE_HOOK_CLI_VERSIONS)
