@@ -12,6 +12,7 @@ from unittest.mock import patch
 import auto_evolve_fixture as fixture
 import session_fixtures as sessions
 import session_retrospective as retrospective
+import auto_evolve_efficiency_detect as detect
 import auto_evolve_efficiency_replay as efficiency
 import auto_evolve_live as live
 import auto_evolve_replay as failures
@@ -122,6 +123,54 @@ class LiveRunnerCase(unittest.TestCase):
         self.assertFalse(report['inputErrors'])
         self.assertIn('authorization_missing', report['degradedReasons'])
         self.assertFalse((self.state / 'live').exists())
+
+    def test_devin_needs_a_unique_binding_and_matching_user_intent(self):
+        request = fixture.params(issue=89)
+        task = live.lifecycle.task_record(request)
+        ref = live.lifecycle.attempt_ref(request)
+        workspace = sessions.WORKTREE
+        live.lifecycle.reserve(self.state, ref, task, {})
+        live.lifecycle.record_worktree(self.state, ref, {'result': {'worktree': {
+            'id': 'repo-test::' + workspace, 'path': workspace}}})
+        host = {'repo': task['repo'], 'selector': 'id:repo-test',
+                'identity': task['providerIdentity']}
+        sources = [{'trace': {'task': task}, 'meta': {'repo': task['repo']}}]
+        archived = '/scratch/archived'
+        folder = self.root / 'transcripts'
+        folder.mkdir()
+        cases = [('bound', workspace, 89), ('wrong-intent', workspace, 90),
+                 ('unbound', archived, 89)]
+        with sqlite3.connect(self.root / 'sessions.db') as db:
+            db.execute('CREATE TABLE sessions(id, working_directory)')
+            db.executemany('INSERT INTO sessions VALUES (?, ?)',
+                           [(sid, cwd) for sid, cwd, _ in cases])
+        db.close()
+        for sid, _, issue in cases:
+            steps = [{'source': 'user', 'message': f'Fix issue #{issue}', 'timestamp': sessions.iso(0)}]
+            for index in (1, 2):
+                call_id = f'call-{index}'
+                steps.append({'source': 'agent', 'timestamp': sessions.iso(index),
+                              'tool_calls': [{'tool_call_id': call_id, 'function_name': 'shell',
+                                              'arguments': {'command': 'cat lib.py'}}],
+                              'observation': {'results': [{'source_call_id': call_id,
+                                                           'content': 'same output'}]}})
+            (folder / f'{sid}.json').write_text(json.dumps({
+                'session_id': sid, 'schema_version': 'ATIF-v1.7', 'steps': steps}))
+
+        errors = []
+        roots = {'devin': [str(self.root)]}
+        with patch.object(live.live_sessions, '_worktrees', return_value=({archived}, False)):
+            traces, report = live.live_sessions.discover(self.state, sources, host, errors, roots=roots)
+        self.assertEqual(errors, [])
+        self.assertEqual(report['ledgerBound'], {'devin': 1})
+        self.assertEqual(report['observationOnly'], {'devin': 2})
+        bound = [row['trace'] for row in traces if not row['meta'].get('observationOnly')]
+        self.assertEqual([row['task']['taskKey'] for row in bound], [task['taskKey']])
+        self.assertEqual(detect.detect(detect.DUPLICATE_READ, bound[0])['status'], 'hit')
+        observed_ids = {attempt['steps'][0]['detail']['sessionId']
+                        for row in traces if row['meta'].get('observationOnly')
+                        for attempt in row['trace']['attempts']}
+        self.assertEqual(observed_ids, {'wrong-intent', 'unbound'})
 
     def test_default_and_missing_policy_are_read_only(self):
         self.assertEqual(self.run_batch()['draftWorthy'], 1)

@@ -1,4 +1,4 @@
-"""One parser per transcript store: `pi` v3, the codex-ark envelope (`codex-ark` + `trae`).
+"""Normalize native transcripts from Pi, Codex rollouts, Antigravity and Devin.
 
 A parser's only job is to turn bytes into the normalised session shape; it never judges. Anything a
 parser cannot see is reported as a gap or a capability limit, never as a zero.
@@ -10,7 +10,9 @@ import hashlib
 import json
 import os
 import re
+from collections import Counter, defaultdict
 from datetime import datetime
+from pathlib import Path
 
 from session_records import (_as_dict, _bytes, _content_parts, _content_texts, _exit_code, _iso,
                             _json_arg, _read_lines, _seconds, _sorted_counts, file_sha256,
@@ -756,6 +758,116 @@ def _finish(session, issue=None):
     session.setdefault("first_at", None)
     session.setdefault("intent_match", None)  # the orchestrator decides intent, after parsing
     return session
+
+
+def parse_devin(path):
+    """ATIF-v1 JSON from the Devin CLI. Step times are observations, not tool intervals."""
+    file = Path(path)
+    raw = file.read_bytes()
+    doc = _as_dict(json.loads(raw))
+    version = doc.get("schema_version")
+    steps = doc.get("steps")
+    if (not isinstance(version, str) or not re.fullmatch(r"ATIF-v1(?:\.[0-9]+)+", version)
+            or doc.get("session_id") != file.stem or not isinstance(steps, list)):
+        raise ValueError("devin_contract")
+
+    calls, times, user_text = [], [], []
+    results = defaultdict(list)
+    for line, step in enumerate(_devin_objects(steps), 1):
+        timestamp = _iso(step.get("timestamp"))
+        if timestamp is not None:
+            times.append(timestamp)
+        if step.get("source") == "user":
+            message = step.get("message")
+            user_text.extend(_content_texts(message.get("content")
+                                           if isinstance(message, dict) else message))
+        for call in _devin_objects(step.get("tool_calls")):
+            name = call.get("function_name")
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("devin_contract")
+            args = _json_arg(call.get("arguments"))
+            calls.append(annotate_call({
+                "line": line, "index": len(calls) + 1, "timestamp": timestamp,
+                "name": name, "kind": classify_tool(name, args),
+                "call_id": _devin_id(call.get("tool_call_id")),
+                "command": _command_key(args.get("command") or args.get("cmd")),
+                "exit_code": None, "ok": None,
+            }, args))
+        observation = step.get("observation")
+        if observation is not None and not isinstance(observation, dict):
+            raise ValueError("devin_contract")
+        observation = observation or {}
+        for result in _devin_objects(observation.get("results")):
+            results[_devin_id(result.get("source_call_id"))].append((line, result))
+
+    call_counts = Counter(call["call_id"] for call in calls)
+    paired = verdicts = 0
+    for call in calls:
+        call_id = call["call_id"]
+        matches = results.get(call_id, ())
+        if not call_id or call_counts[call_id] != 1 or len(matches) != 1:
+            call["shared_output"] = bool(call_id and matches and call_counts[call_id] > 1)
+            continue
+        line, result = matches[0]
+        call["shared_output"] = result.get("shared_output") is True
+        if line < call["line"] or call["shared_output"]:
+            continue
+        _devin_result(call, line, result)
+        paired += 1
+        verdicts += call["exit_code"] is not None
+
+    metrics = _as_dict(doc.get("final_metrics"))
+    prompt, output = metrics.get("total_prompt_tokens"), metrics.get("total_completion_tokens")
+    known = all(type(n) is int and n >= 0 for n in (prompt, output))
+    result_count = sum(len(group) for group in results.values())
+    gaps = ([{"kind": "tool_results_unverified"}]
+            if paired != len(calls) or paired != result_count else [])
+    return _finish({
+        "agent": "devin", "session_id": doc["session_id"], "contract": version,
+        "path": str(file), "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+        "first_at": times[0] if times else None, "last_at": times[-1] if times else None,
+        "tool_calls": calls, "tool_calls_by_kind": _sorted_counts(
+            Counter(call["kind"] for call in calls)),
+        "user_text": " ".join(user_text), "gaps": gaps,
+        "exit_code_coverage": {"results": paired, "with_verdict": verdicts},
+        "usage": {"known": known, "counter_semantics": "session_total",
+                  "total_tokens": prompt + output if known else None,
+                  "input": prompt, "output": output},
+    })
+
+
+def _devin_objects(value):
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise ValueError("devin_contract")
+    return value
+
+
+def _devin_id(value):
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _devin_result(call, line, result):
+    texts = _content_texts(result.get("content"))
+    code = result.get("exit_code")
+    if type(code) is not int:
+        code = (_exit_code("\n".join(texts)) if call["name"].strip().lower() in SHELL_TOOLS
+                else None)
+    recorded = result.get("outcome")
+    ok = result.get("ok")
+    if recorded == "failed" or result.get("is_error") is True:
+        ok = False
+    elif not isinstance(ok, bool):
+        ok = True if recorded == "ok" or code == 0 else None
+    # The observation's step identifies the result record but does not time its completion.
+    call.update(exit_code=code, ok=False if code not in (None, 0) else ok, result_line=line)
+    outcome = _call_outcome(call, [recorded])
+    facts = _output_facts(texts, None, failed=outcome == "failed")
+    truncated = True if result.get("output_truncated") is True else facts["truncated"]
+    call.update(output_digest=None if truncated else facts["digest"],
+                recorded_output_bytes=facts["bytes"], output_truncated=truncated,
+                outcome=outcome)
 
 
 # --- agy (Antigravity) -------------------------------------------------------------------

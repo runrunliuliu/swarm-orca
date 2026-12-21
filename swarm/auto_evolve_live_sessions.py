@@ -11,6 +11,7 @@ from pathlib import Path
 import auto_evolve_efficiency_collect as collect
 import auto_evolve_lifecycle as lifecycle
 import session_retrospective as retrospective
+from session_adapters import parse_devin
 
 
 def _bound(path, worktree_id, host):
@@ -90,32 +91,9 @@ def _devin_files(paths, report, root):
                 report['devinMissingTranscript'] += 1
 
 
-def _parse_devin(file):
-    """ATIF step times are observations, never inferred tool durations."""
-    raw = Path(file).read_bytes()
-    doc = json.loads(raw)
-    if (doc.get('session_id') != Path(file).stem
-            or not str(doc.get('schema_version')).startswith('ATIF-v1.')):
-        raise ValueError('devin_contract')
-    steps = doc['steps']
-    times = [s['timestamp'] for s in steps if s.get('timestamp')]
-    calls = [{'timestamp': step.get('timestamp'), 'name': call.get('function_name'),
-              'kind': 'unknown'} for step in steps for call in step.get('tool_calls') or []]
-    metrics = doc.get('final_metrics') or {}
-    prompt, output = metrics.get('total_prompt_tokens'), metrics.get('total_completion_tokens')
-    known = all(type(n) is int and n >= 0 for n in (prompt, output))
-    return {'agent': 'devin', 'session_id': doc['session_id'], 'contract': doc['schema_version'],
-            'first_at': times[0] if times else None, 'last_at': times[-1] if times else None,
-            'sha256': lifecycle.digest(raw), 'tool_calls': calls,
-            'usage': {'known': known, 'counter_semantics': 'session_total',
-                      'total_tokens': prompt + output if known else None,
-                      'input': prompt, 'output': output},
-            'gaps': [{'kind': 'tool_results_unverified'}]}
-
-
 def _parse(agent, file, meta, issue):
     if agent == 'devin':
-        return _parse_devin(file)
+        return parse_devin(file)
     if agent == 'pi':
         return retrospective.parse_pi(file, issue=issue)
     if agent == 'agy':
@@ -175,7 +153,7 @@ def discover(ledger, sources, host, errors, *, roots, ledger_only=False):
             try:
                 row = _parse(agent, file, meta, issue)
                 intent = retrospective.resolve_intent(row, issue)
-                bound = bool(binding and agent != 'devin' and intent['match'] is True)
+                bound = bool(binding and intent['match'] is True)
                 if ledger_only and not bound:
                     continue
                 # Keep unrelated observations independent, even in a shared checkout.

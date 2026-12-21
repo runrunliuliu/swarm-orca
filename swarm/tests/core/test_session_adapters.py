@@ -1,5 +1,6 @@
 """Parsers turn bytes into the normalised session shape; nothing here judges the result."""
 
+import hashlib
 import json
 import tempfile
 import unittest
@@ -8,6 +9,75 @@ from pathlib import Path
 import session_retrospective as retrospective
 from session_fixtures import WORKTREE, iso, pi_session, rollout, rollout_calls, write_jsonl
 import session_adapters as adapters
+
+
+class DevinAdapterTests(unittest.TestCase):
+    def parse(self, steps, **fields):
+        doc = {"session_id": "example", "schema_version": "ATIF-v1.7", "steps": steps}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "example.json"
+            path.write_text(json.dumps({**doc, **fields}))
+            return adapters.parse_devin(path)
+
+    def test_pairs_by_id_and_extracts_only_user_messages(self):
+        session = self.parse([
+            {"source": "system", "message": "issue #81", "timestamp": iso(0)},
+            {"source": "user", "message": {"content": [{"text": "Fix issue #82"}]}},
+            {"source": "agent", "message": "issue #83", "timestamp": iso(2),
+             "tool_calls": [
+                 {"tool_call_id": "read", "function_name": "read_file",
+                  "arguments": '{"path": "lib.py", "offset": 4, "limit": 2}'},
+                 {"tool_call_id": "poll", "function_name": "wait",
+                  "arguments": {"cell_id": "cell-1"}}]},
+            {"timestamp": iso(5),
+             "observation": {"results": [
+                 {"source_call_id": "poll", "content": "waiting", "outcome": "running"},
+                 {"source_call_id": "read", "content": "内容", "exit_code": 0}]}},
+        ], final_metrics={"total_prompt_tokens": 7, "total_completion_tokens": 3})
+        read, poll = session["tool_calls"]
+        self.assertEqual(session["user_text"], "Fix issue #82")
+        self.assertEqual((session["first_at"], session["last_at"]), (iso(0), iso(5)))
+        self.assertEqual((session["usage"]["total_tokens"], session["gaps"]), (10, []))
+        self.assertEqual((read["kind"], read["read_target"]), (
+            "read", {"path": "lib.py", "start": 4, "end": 5, "source": "arguments"}))
+        self.assertEqual(read["output_digest"], hashlib.sha256("内容".encode()).hexdigest())
+        self.assertEqual((read["recorded_output_bytes"], read["exit_code"], read["outcome"]),
+                         (6, 0, "ok"))
+        self.assertEqual((read["result_line"], read["result_at"], read["tool_wall_ms"]),
+                         (4, None, None))
+        self.assertEqual((poll["poll_object"], poll["outcome"]), ("cell-1", "running"))
+
+    def test_withholds_content_digest_when_result_cannot_prove_identity(self):
+        call = {"tool_call_id": "read", "function_name": "read_file"}
+        result = {"source_call_id": "read", "content": "partial"}
+        cases = [
+            ("empty", [call], [{**result, "content": ""}], 0, False, "unknown", False),
+            ("truncation marker", [call], [{**result, "content": "Truncated output"}],
+             16, True, "unknown", False),
+            ("truncation flag", [call], [{**result, "output_truncated": True}],
+             7, True, "unknown", False),
+            ("failed", [call], [{**result, "exit_code": 1}], 7, False, "failed", False),
+            ("unpaired", [call], [{**result, "source_call_id": "other"}],
+             None, None, "unknown", True),
+            ("duplicate results", [call], [result, result], None, None, "unknown", True),
+            ("shared ID", [call, call], [result], None, None, "unknown", True),
+            ("shared output", [call], [{**result, "shared_output": True}],
+             None, None, "unknown", True),
+        ]
+        for label, calls, results, size, truncated, outcome, gap in cases:
+            with self.subTest(label=label):
+                session = self.parse([{"tool_calls": calls, "observation": {"results": results}}])
+                self.assertEqual(session["gaps"], [{"kind": "tool_results_unverified"}] if gap else [])
+                for parsed in session["tool_calls"]:
+                    self.assertEqual((parsed["output_digest"], parsed["recorded_output_bytes"],
+                                      parsed["output_truncated"], parsed["outcome"]),
+                                     (None, size, truncated, outcome))
+
+    def test_rejects_incompatible_version_or_session_identity(self):
+        for fields in ({"schema_version": "ATIF-v2.0"}, {"schema_version": "ATIF-v1.invalid"},
+                       {"session_id": "another"}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "devin_contract"):
+                self.parse([], **fields)
 
 
 class TokenSemanticsTests(unittest.TestCase):
