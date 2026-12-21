@@ -279,13 +279,23 @@ class Round:
 
     def observe(self, request, known, *, probe_identity=False):
         rpc.require(request['runtimeId'] == self.args.runtime_id, 'runtime_identity_mismatch')
-        listing = self.read('worktree.list', {'repo': request['repo'], 'limit': 100})
-        rpc.require(complete(listing), 'worktree_scope_incomplete')
-        matches = [tree for tree in listing['worktrees'] if bound(tree, request)]
-        rpc.require(len(matches) == 1, 'worktree_not_unique')
-        wid = matches[0]['id']
-        rpc.require(wid and (not known.get('id') or known['id'] == wid),
-                    'workspace_identity_mismatch')
+        wid = known.get('id')
+        if not (isinstance(wid, str) and wid):
+            # The persisted id is missing (e.g. the create timed out before it
+            # was recorded): only the unarchived listing can name the bound
+            # workspace, and its page cap no longer counts archived rows (#410).
+            listing = self.read('worktree.list', {
+                'repo': request['repo'], 'limit': self.args.worktree_limit,
+                'includeArchived': False})
+            rpc.require(complete(listing), 'worktree_scope_incomplete')
+            # An old host ignores includeArchived, so archived rows can still
+            # arrive: never let a historical archive satisfy the live binding.
+            matches = [tree for tree in listing['worktrees']
+                       if not tree.get('isArchived') and bound(tree, request)]
+            rpc.require(len(matches) == 1, 'worktree_not_unique')
+            wid = matches[0]['id']
+            rpc.require(wid and (not known.get('id') or known['id'] == wid),
+                        'workspace_identity_mismatch')
         selector = {'worktree': 'id:' + wid}
         tree = self.read('worktree.show', selector)['worktree']
         rpc.require(tree['id'] == wid and bound(tree, request)
@@ -627,10 +637,15 @@ class Round:
             rpc.require(item.get('state') == 'open' and item.get('type') == 'issue'
                         and all(item.get(k) == frozen[k] for k in ('number', 'url', 'title', 'labels'))
                         and not item.get('assignees'), 'issue_changed')
-            listing = self.read('worktree.list', {'repo': request['repo'], 'limit': 100})
+            listing = self.read('worktree.list', {'repo': request['repo'],
+                                                  'limit': self.args.worktree_limit,
+                                                  'includeArchived': False})
             rpc.require(complete(listing), 'worktree_scope_incomplete')
-            rpc.require(not any(t.get('linkedIssue') == request['issue'] or
-                                (t.get('linkedWorkItem') or {}).get('number') == request['issue']
+            # Same scope as auto_evolve_plan._worktree_index: archived rows never
+            # count as already_bound, even if an old host ignores the filter.
+            rpc.require(not any(not t.get('isArchived') and (
+                                t.get('linkedIssue') == request['issue'] or
+                                (t.get('linkedWorkItem') or {}).get('number') == request['issue'])
                                 for t in listing['worktrees']), 'already_bound')
             tier = task_tier_decision(frozen, config)
             self.admission = rpc.refill_candidate(self.args, self.params, self.transport,
@@ -756,7 +771,7 @@ def run(argv=None, *, transport=call, clock=ledger.now_ms, monotonic=time.monoto
     mode.add_argument('--execute', dest='mode', action='store_const', const='execute')
     mode.add_argument('--reconcile-only', dest='mode', action='store_const', const='reconcile-only')
     parser.set_defaults(mode='dry-run', timeout=60, limit=50, page=1, details_limit=20,
-                        pr_limit=20, worktree_limit=100, status_timeout=rpc.DEFAULT_STATUS_TIMEOUT,
+                        pr_limit=20, worktree_limit=200, status_timeout=rpc.DEFAULT_STATUS_TIMEOUT,
                         delivery_timeout=rpc.DEFAULT_DELIVERY_TIMEOUT,
                         delivery_poll=rpc.DEFAULT_DELIVERY_POLL,
                         identity_timeout=rpc.DEFAULT_IDENTITY_TIMEOUT)

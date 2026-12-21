@@ -7,6 +7,7 @@ import stat
 import subprocess
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import auto_evolve_center as center
@@ -494,7 +495,9 @@ class TickTests(LifecycleCase):
         original, failed = self.transport, []
 
         def fail(metadata, runtime, method, params, timeout):
-            if method == 'worktree.list' and not failed:
+            # The launched attempt has a persisted worktree id, so observe()
+            # reconciles through worktree.show before any listing (#410).
+            if method == 'worktree.show' and not failed:
                 failed.append(True)
                 raise tick.RpcError('runtime_timeout: reconcile; do not resubmit')
             return original(metadata, runtime, method, params, timeout)
@@ -504,6 +507,81 @@ class TickTests(LifecycleCase):
         self.assertIn('error', report['reconciliation'][0])
         self.check_state('Running')
         self.assertEqual(len(self.creates), 1)
+
+    # ------------------------------------------------- observe() worktree reads (#410)
+
+    def bound_tree(self, wid='repo-test::/test', **overrides):
+        tree = {'id': wid, 'repoId': 'repo-test', 'createdWithAgent': 'pi',
+                'path': '/test', 'linkedIssue': 1,
+                'linkedWorkItem': {'provider': 'github', 'type': 'issue', 'number': 1,
+                                   'repoId': 'repo-test', 'title': 'Issue 1',
+                                   'url': 'https://github.com/example/project/issues/1'},
+                'linkedTaskSourceContext': {
+                    'kind': 'task-source', 'provider': 'github', 'hostId': 'local',
+                    'projectId': 'project', 'repoId': 'repo-test',
+                    'providerIdentity': self.auth['providerIdentity']}}
+        tree.update(overrides)
+        return tree
+
+    def observe_round(self):
+        args = SimpleNamespace(state_dir=str(self.state), metadata='fake',
+                               runtime_id='rt', status_timeout=30,
+                               worktree_limit=200)
+        return tick.Round(args, self.transport, lambda: self.at,
+                          lambda: self.at / 1000, self.advance)
+
+    def observe_request(self):
+        return {'runtimeId': 'rt', 'repo': self.auth['repo'], 'issue': 1,
+                'agent': 'pi', 'providerIdentity': self.auth['providerIdentity'],
+                'attemptId': 'attempt-observe', 'poolId': 'pool'}
+
+    def test_observe_known_id_never_lists_worktrees(self):
+        # 201 archived rows bound to the same issue must not matter: a persisted
+        # worktree id reconciles through worktree.show alone (#410).
+        self.tree = self.bound_tree()
+        self.fake.worktrees['worktrees'] = [
+            self.bound_tree('repo-test::/old-%d' % i, isArchived=True)
+            for i in range(201)]
+        observation = self.observe_round().observe(
+            self.observe_request(), {'id': 'repo-test::/test'})
+        self.assertEqual(observation['workspace']['id'], 'repo-test::/test')
+        self.assertEqual(self.calls, ['worktree.show', 'terminal.list',
+                                      'terminal.show', 'terminal.agentStatus'])
+
+    def test_observe_unknown_id_lists_active_worktrees_only(self):
+        active = self.bound_tree()
+        archived_same_issue = self.bound_tree('repo-test::/archived', isArchived=True)
+        flood = [{'id': 'repo-test::/old-%d' % i, 'repoId': 'repo-test',
+                  'isArchived': True} for i in range(201)]
+        self.fake.worktrees['worktrees'] = [archived_same_issue] + flood + [active]
+        self.tree = active
+        observation = self.observe_round().observe(self.observe_request(), {})
+        self.assertEqual(observation['workspace']['id'], 'repo-test::/test')
+        self.assertEqual(self.calls[0], 'worktree.list')
+        listings = [params for method, params in self.fake.calls
+                    if method == 'worktree.list']
+        self.assertEqual(listings, [{'repo': self.auth['repo'], 'limit': 200,
+                                     'includeArchived': False}])
+        # An old host ignores includeArchived: an archived row bound to the same
+        # issue is history, never the live match.
+        self.fake.worktrees['worktrees'] = [archived_same_issue]
+        self.calls.clear()
+        self.fake.calls.clear()
+        with self.assertRaisesRegex(tick.RpcError, 'worktree_not_unique'):
+            self.observe_round().observe(self.observe_request(), {})
+
+    def test_prepare_dedup_ignores_archived_binding(self):
+        self.authorize(starts=1)
+        self.fake.worktrees['worktrees'] = [
+            self.bound_tree('repo-test::/archived', isArchived=True)]
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.check_state('Running')
+        listings = [params for method, params in self.fake.calls
+                    if method == 'worktree.list']
+        self.assertTrue(listings)
+        self.assertTrue(all(params.get('includeArchived') is False
+                            and params.get('limit') == 200 for params in listings))
 
     def test_missing_delivery_is_not_success(self):
         self.authorize()
