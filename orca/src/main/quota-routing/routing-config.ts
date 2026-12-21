@@ -256,6 +256,20 @@ export function validateAgentQuotaRoutingConfig(raw: unknown): RoutingConfigVali
       }
     }
 
+    let paceSensitivity: number | undefined
+    if (entry.paceSensitivity !== undefined) {
+      if (
+        typeof entry.paceSensitivity !== 'number' ||
+        !Number.isFinite(entry.paceSensitivity) ||
+        entry.paceSensitivity < 0 ||
+        entry.paceSensitivity > 5
+      ) {
+        errors.push(`${prefix}.paceSensitivity must be a number in [0, 5]`)
+      } else {
+        paceSensitivity = entry.paceSensitivity
+      }
+    }
+
     let capabilities: string[] | undefined
     if (entry.capabilities !== undefined) {
       if (!Array.isArray(entry.capabilities)) {
@@ -292,6 +306,7 @@ export function validateAgentQuotaRoutingConfig(raw: unknown): RoutingConfigVali
         allowedTaskTiers,
         taskAffinity,
         ...(Object.keys(resetFitBonus).length > 0 ? { resetFitBonus } : {}),
+        ...(paceSensitivity !== undefined ? { paceSensitivity } : {}),
         ...(capabilities ? { capabilities } : {})
       })
     }

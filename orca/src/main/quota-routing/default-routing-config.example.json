@@ -140,6 +140,7 @@
         "standard": 85,
         "heavy": 85
       },
+      "paceSensitivity": 2,
       "capabilities": ["code", "review"]
     },
     {
@@ -173,6 +174,7 @@
         "standard": 4,
         "heavy": 8
       },
+      "paceSensitivity": 2,
       "capabilities": ["code", "review"]
     },
     {

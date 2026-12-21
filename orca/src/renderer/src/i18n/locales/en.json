@@ -4658,6 +4658,7 @@
           "breakdownErrors": "Errors",
           "breakdownHeadroom": "Headroom",
           "breakdownInFlight": "In flight",
+          "breakdownPace": "Pace",
           "breakdownResetFit": "Reset fit",
           "breakdownTier": "Tier",
           "breakdownUncertainty": "Uncertainty",

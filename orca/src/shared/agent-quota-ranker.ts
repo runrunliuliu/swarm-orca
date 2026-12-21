@@ -184,7 +184,11 @@ export function rankCandidates(input: RankCandidatesInput): RoutingDecisionSnaps
     const resetFitPoints = decision.resetFitActive
       ? (candidate.resetFitBonus?.[taskTier] ?? 0)
       : 0
-    const breakdown = decision.breakdown(candidate.taskAffinity[taskTier] ?? 50, resetFitPoints)
+    const breakdown = decision.breakdown(
+      candidate.taskAffinity[taskTier] ?? 50,
+      resetFitPoints,
+      candidate.paceSensitivity ?? 1
+    )
     return {
       candidateId: candidate.candidateId,
       agent: candidate.agent,
