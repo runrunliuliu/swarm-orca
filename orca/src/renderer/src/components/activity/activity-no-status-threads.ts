@@ -20,8 +20,10 @@ export function appendActivityNoStatusThreads(
     for (const tab of tabs) {
       for (const pane of tab.mirroredAgentPanesWithoutStatus ?? []) {
         const paneKey = makePaneKey(tab.id, pane.leafId)
-        // A real client status (including one hidden by Clear completed) still owns its pane.
-        if (represented.has(paneKey) || args.agentStatusByPaneKey[paneKey]) {
+        // A real client status (including one hidden by Clear completed) still owns its pane,
+        // while an unconfirmed hydrated residual row must not hide a ready agent pane.
+        const existingStatus = args.agentStatusByPaneKey[paneKey]
+        if (represented.has(paneKey) || (existingStatus && existingStatus.restoredUnconfirmed !== true)) {
           continue
         }
         const { worktree, repo } = resolveActivityEventOwner(
