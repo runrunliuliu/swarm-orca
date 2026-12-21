@@ -79,14 +79,22 @@ class TickTests(LifecycleCase):
             return self.fake(metadata, runtime, method, params, timeout)
         return {'ok': True, 'result': result}
 
-    def run_tick(self, *flags):
+    def run_tick(self, *flags, runtime='rt'):
         auth, config = self.root / 'auth', self.root / 'config'
         auth.write_text(json.dumps(self.auth))
         config.write_text(json.dumps(self.config))
-        return tick.run(['--state-dir', str(self.state), '--metadata', 'fake', '--runtime-id', 'rt',
+        return tick.run(['--state-dir', str(self.state), '--metadata', 'fake',
+                         '--runtime-id', runtime,
                          '--authorization-file', str(auth), '--launch-file', str(config), *flags],
                         transport=self.transport, clock=lambda: self.at,
                         monotonic=lambda: self.at / 1000, sleep=self.advance)
+
+    def rebind(self, runtime='rt2', *, at=None):
+        return self.store.rebind_runtime(
+            runtime_id=runtime, actor='operator', reason='orca restarted',
+            expected_repo=self.auth['repo'],
+            expected_provider_identity=self.auth['providerIdentity'],
+            at=self.at if at is None else at)
 
     def advance(self, seconds):
         self.at += int(seconds * 1000)
@@ -698,8 +706,8 @@ class TickTests(LifecycleCase):
     def head(self, wt):
         return self.git(wt, 'rev-parse', 'HEAD').stdout.decode().strip()
 
-    def launched(self):
-        self.authorize(starts=1)
+    def launched(self, starts=1):
+        self.authorize(starts=starts)
         report = self.run_tick('--execute')
         self.assertEqual(report['result']['action'], 'launched')
         params, _ = self.creates[0]
@@ -730,11 +738,11 @@ class TickTests(LifecycleCase):
                   'scope': 'targeted'}
         (adir / 'verification.json').write_text(json.dumps([record]))
 
-    def settle_ready(self):
+    def settle_ready(self, starts=1):
         wt, base = self.make_repo()
         self.config['baseBranch'] = base
         self.wt_path = wt
-        params = self.launched()
+        params = self.launched(starts=starts)
         head = self.write_change(wt)
         self.write_verification(self.archive_dir(params), wt, head)
         self.status = 'idle'
@@ -909,6 +917,140 @@ class TickTests(LifecycleCase):
         report = self.run_tick('--execute')
         self.assertNotIn('completion', report['reconciliation'][0])
         self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    # ------------------------------------------------- runtime rebind recovery
+
+    def unblock_issue2(self):
+        self.fake.issues[1] = dict(issue(2), type='issue')
+        self.fake.pr_states[2] = issue(2, type='issue')
+
+    def test_runtime_rebind_settles_finished_task_and_dispatches_next(self):
+        self.settle_ready(starts=2)
+        self.unblock_issue2()
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'held',
+                                              'executionSlot': 'released',
+                                              'reservation': 'settled'})
+        recovery = report['reconciliation'][0]['recovery']
+        self.assertEqual((recovery['verdict'], recovery['runtimeId'],
+                          recovery['previousRuntimeId']), ('adopted', 'rt2', 'rt'))
+        completion = report['reconciliation'][0]['completion']
+        self.assertEqual(completion['settled'], 'ReadyForReview')
+        # The original request keeps the pre-restart runtimeId; adoption is
+        # recorded beside it, never by rewriting the request.
+        row = entry['scheduler']
+        self.assertEqual(row['request']['runtimeId'], 'rt')
+        self.assertEqual(row['worktree']['runtimeRecovery']['runtimeId'], 'rt2')
+        self.assertEqual(row['worktree']['runtimeRecovery']['previousRuntimeId'], 'rt')
+        # This round still saw the held claim; the next one dispatches issue 2.
+        self.assertEqual(len(self.creates), 1)
+        again = self.run_tick('--execute', runtime='rt2')
+        self.assertEqual(again['result']['action'], 'launched')
+        self.assertEqual(len(self.creates), 2)
+        self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
+
+    def test_runtime_rebind_adopted_running_task_keeps_slot_without_relaunch(self):
+        self.authorize(starts=1)
+        self.run_tick('--execute')
+        self.check_state('Running')
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        self.check_state('Running')
+        recovery = report['reconciliation'][0]['recovery']
+        self.assertEqual(recovery['verdict'], 'adopted')
+        self.assertEqual(len(self.creates), 1)
+        # A repeat round reuses the recorded adoption; no second recovery write.
+        events = [e for e in self.store.events() if e['kind'] == 'runtime_recovery']
+        self.assertEqual(len(events), 1)
+        again = self.run_tick('--execute', runtime='rt2')
+        self.check_state('Running')
+        self.assertNotIn('recovery', again['reconciliation'][0])
+        self.assertEqual(len(self.creates), 1)
+        self.assertEqual(
+            len([e for e in self.store.events() if e['kind'] == 'runtime_recovery']), 1)
+        # A second restart rebinds once more: the request still names the
+        # original runtime, so recovery re-runs and re-adopts under rt3.
+        self.advance(1)
+        self.rebind(runtime='rt3')
+        self.run_tick('--execute', runtime='rt3')
+        self.check_state('Running')
+        recoveries = [e for e in self.store.events() if e['kind'] == 'runtime_recovery']
+        self.assertEqual(len(recoveries), 2)
+        self.assertEqual(recoveries[-1]['detail']['runtimeId'], 'rt3')
+        self.assertEqual(recoveries[-1]['detail']['previousRuntimeId'], 'rt')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_runtime_rebind_failed_verification_settles_failed(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head, exit_code=1)
+        self.status = 'idle'
+        self.rebind()
+        self.run_tick('--execute', runtime='rt2')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']), ('Failed', 'Failed'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'released',
+                                              'executionSlot': 'released',
+                                              'reservation': 'released'})
+
+    def test_runtime_rebind_blocked_without_rebind_and_on_workspace_mismatch(self):
+        self.authorize(starts=1)
+        self.run_tick('--execute')
+        self.check_state('Running')
+        # A tick on a runtime the authorization was never rebound to stays
+        # fail-closed: observation runs, adoption is refused, occupancy held.
+        report = self.run_tick('--execute', runtime='rt2')
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['recovery']['verdict'], 'blocked')
+        self.assertEqual(facts['recovery']['reason'],
+                         'runtime_recovery_runtime_mismatch')
+        self.assertEqual(facts['error'], 'runtime_identity_mismatch')
+        self.check_state('Running')
+        self.assertEqual(len(self.creates), 1)
+        # After a real rebind a workspace that no longer matches the recorded
+        # binding is refused the same way.
+        self.advance(1)
+        self.rebind()
+        self.tree = self.bound_tree(createdWithAgent='codex')
+        report = self.run_tick('--execute', runtime='rt2')
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['recovery']['verdict'], 'blocked')
+        self.assertEqual(facts['recovery']['reason'], 'workspace_identity_mismatch')
+        self.check_state('Running')
+        self.assertEqual(len(self.creates), 1)
+        # The health snapshot names the blocked attempt and the recovery
+        # reason instead of only reporting a full slot.
+        view = center.execute([self.state], {'action': 'snapshot'}, now=lambda: self.at)
+        errors = view['health']['projects'][0]['reconcileErrors']
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]['attemptId'], facts['attemptId'])
+        self.assertEqual(errors[0]['reason'], 'workspace_identity_mismatch')
+
+    def test_runtime_rebind_dry_run_previews_without_writes(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.status = 'idle'
+        self.rebind()
+        report = self.run_tick(runtime='rt2')
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['recovery']['verdict'], 'preview')
+        self.assertEqual(facts['completion']['verdict'], 'ready')
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Running')
+        self.assertNotIn('runtimeRecovery', entry['scheduler']['worktree'] or {})
+        self.assertFalse([e for e in self.store.events()
+                          if e['kind'] == 'runtime_recovery'])
 
     # ------------------------------------------------------ reconcile-only & standalone
 

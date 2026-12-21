@@ -886,6 +886,66 @@ class SchedulerStore:
                 'stopCleared': stop_cleared,
             }
 
+    def record_runtime_recovery(self, attempt_id, *, runtime_id,
+                                previous_runtime_id, evidence=None, at=None):
+        """Adopt one in-flight attempt after an authorization runtime rebind.
+
+        Fail-closed inside one transaction: the attempt must be non-terminal,
+        belong to the *active* authorization that now runs on ``runtime_id``
+        (same ``auth_id``, repo and provider identity), and its persisted
+        request must still name ``previous_runtime_id``. The original
+        ``request`` JSON is never rewritten; the recovery decision and its
+        evidence ride on the ``worktree`` receipt as ``runtimeRecovery`` and
+        an ``runtime_recovery`` event, so a later tick or restart can re-derive
+        the adoption without trusting caller claims. Occupancy is untouched:
+        adoption only lets the current runtime keep observing the recorded
+        workspace/terminal — settlement still goes through the normal gates.
+        """
+        runtime_id = _text(runtime_id, 'runtime_identity_required')
+        previous_runtime_id = _text(previous_runtime_id, 'runtime_identity_required')
+        require(previous_runtime_id != runtime_id, 'runtime_recovery_not_needed')
+        evidence = evidence if isinstance(evidence, dict) else {}
+        at = _at(at, self.clock)
+        with self._transaction(write=True) as connection:
+            self._expire_due(connection, at)
+            row = self._attempt_locked(connection, attempt_id)
+            require(row['state'] not in lifecycle.TERMINAL_STATES,
+                    'attempt_terminal', row['state'])
+            auth = self._active_authorization(connection)
+            require(auth is not None, 'authorization_missing')
+            require(auth['runtime_id'] == runtime_id,
+                    'runtime_recovery_runtime_mismatch',
+                    {'authorized': auth['runtime_id'], 'observed': runtime_id})
+            require(row['auth_id'] == auth['auth_id'], 'authorization_changed')
+            require(auth['repo'] == row['repo'], 'repo_not_authorized', row['repo'])
+            request = _load(row['request']) or {}
+            require(request.get('runtimeId') == previous_runtime_id,
+                    'runtime_recovery_previous_mismatch',
+                    {'expected': previous_runtime_id,
+                     'actual': request.get('runtimeId')})
+            require(request.get('providerIdentity') == _load(auth['provider_identity']),
+                    'provider_identity_mismatch')
+            known = _load(row['worktree']) or {}
+            require(known.get('id') and known.get('agentTerminalHandle'),
+                    'launch_binding_missing')
+            recovery = known.get('runtimeRecovery') or {}
+            duplicate = (recovery.get('runtimeId') == runtime_id
+                         and recovery.get('previousRuntimeId') == previous_runtime_id)
+            if not duplicate:
+                connection.execute(
+                    'UPDATE attempts SET worktree = ?, updated_at = ? '
+                    'WHERE attempt_id = ?',
+                    (_json({**known, 'runtimeRecovery': {
+                        'runtimeId': runtime_id,
+                        'previousRuntimeId': previous_runtime_id,
+                        'at': at, 'evidence': evidence}}), at, attempt_id))
+            self._event(connection, 'runtime_recovery', attempt_id=attempt_id, at=at,
+                        runtimeId=runtime_id, previousRuntimeId=previous_runtime_id,
+                        state=row['state'], duplicate=duplicate, evidence=evidence)
+            return {'attemptId': attempt_id, 'adopted': True, 'duplicate': duplicate,
+                    'state': row['state'], 'runtimeId': runtime_id,
+                    'previousRuntimeId': previous_runtime_id}
+
     # ------------------------------------------------------------- stops
 
     def _pause_locked(self, connection, *, scope, target='', code, reason,
@@ -1668,7 +1728,7 @@ class SchedulerStore:
                            evidence={'delivery': outcome.get('delivery')}, at=at)
 
     def tick(self, snapshot, *, launch, runtime_id, facts=None, attempt_id=None,
-             retry_authorized=False, prepare=None):
+             retry_authorized=False, prepare=None, reconciliation=None):
         # The writer lease spans fact collection and delivery. A second trigger
         # must not settle an in-progress call as never-started. Process exit
         # releases the lease, while SQLite retains all uncertain reservations.
@@ -1680,7 +1740,8 @@ class SchedulerStore:
             except BlockingIOError:
                 return {'action': 'no_launch', 'reason': 'writer_busy'}
             result = self._round(snapshot, launch, runtime_id, facts, attempt_id, retry_authorized, prepare)
-            self.record_tick_event(result, mode='execute')
+            self.record_tick_event(result, mode='execute',
+                                   reconciliation=reconciliation)
             return result
         finally:
             os.close(fd)
@@ -1722,6 +1783,13 @@ class SchedulerStore:
                     'attemptId': item.get('attemptId'),
                     'error': item.get('error'),
                     'actions': item.get('actions'),
+                    'recovery': ({
+                        key: recovery[key]
+                        for key in ('verdict', 'reason', 'runtimeId',
+                                    'previousRuntimeId', 'duplicate')
+                        if key in recovery
+                    } if isinstance(recovery := item.get('recovery'), dict)
+                       else None),
                     'completion': (
                         {'verdict': (item.get('completion') or {}).get('verdict'),
                          'reason': (item.get('completion') or {}).get('reason'),

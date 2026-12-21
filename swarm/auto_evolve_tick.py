@@ -277,8 +277,13 @@ class Round:
                     method + '_unavailable')
         return response['result']
 
-    def observe(self, request, known, *, probe_identity=False):
-        rpc.require(request['runtimeId'] == self.args.runtime_id, 'runtime_identity_mismatch')
+    def observe(self, request, known, *, probe_identity=False, runtime_adopted=False):
+        # ``runtime_adopted`` is only set after the recovery decision proved
+        # the attempt's recorded workspace/terminal binding belongs to this
+        # runtime's rebound authorization; the workspace/terminal/agent checks
+        # below still apply unchanged.
+        rpc.require(runtime_adopted or request['runtimeId'] == self.args.runtime_id,
+                    'runtime_identity_mismatch')
         wid = known.get('id')
         if not (isinstance(wid, str) and wid):
             # The persisted id is missing (e.g. the create timed out before it
@@ -353,19 +358,31 @@ class Round:
                 'id': association.get('worktreeId'),
                 'agentTerminalHandle': association.get('terminalHandle')}
             facts = {'runtimeId': request['runtimeId'], 'attemptId': aid}
+            orphaned = request['runtimeId'] != self.args.runtime_id
+            adopted = orphaned and self._runtime_adopted(row)
             try:
                 facts.update(self.observe(
-                    request, known, probe_identity=bool(row) and self.store is not None))
+                    request, known, probe_identity=bool(row) and self.store is not None,
+                    runtime_adopted=orphaned))
             except (OSError, ValueError, KeyError, TypeError) as error:
                 facts.update(error=str(error) if isinstance(error, RpcError) else type(error).__name__,
                              workspace={'id': known.get('id')},
                              terminal={'handle': known.get('agentTerminalHandle')})
             self._observe_completion(row, attempt, request, facts)
+            if orphaned and not adopted:
+                # The launch request still names the pre-restart runtime. The
+                # read-only observation above already proved (or disproved)
+                # the recorded workspace/terminal binding; the store then
+                # re-checks the authorization atomically before adopting.
+                facts['recovery'] = self._recover_runtime(row, attempt, request, facts)
+                adopted = facts['recovery'].get('verdict') == 'adopted'
+                if not adopted:
+                    facts.setdefault('error', 'runtime_identity_mismatch')
             self.report['reconciliation'].append(facts)
             if not self.store:
                 facts['identityCheck'] = 'deferred'
             if (not self.store and not self.reconcile_only) \
-                    or request['runtimeId'] != self.args.runtime_id:
+                    or (orphaned and not adopted):
                 continue
             if not row or not attempt or aid != attempt['attemptId']:
                 facts['unpaired'] = True
@@ -446,6 +463,53 @@ class Round:
                 'Running', 'Blocked'):
             ledger.transition(self.root, ref, result['state'], reason=result['lastReason'],
                               evidence={'source': 'original attempt', 'identity': facts.get('identity')})
+
+    def _runtime_adopted(self, row):
+        """True when the scheduler row already carries this runtime's adoption."""
+        recovery = ((row or {}).get('worktree') or {}).get('runtimeRecovery')
+        request = (row or {}).get('request') or {}
+        return (isinstance(recovery, dict)
+                and recovery.get('runtimeId') == self.args.runtime_id
+                and recovery.get('previousRuntimeId') == request.get('runtimeId'))
+
+    def _recover_runtime(self, row, attempt, request, facts):
+        """Recovery verdict for an attempt still bound to a previous runtime.
+
+        The read-only observation has already run; this step only decides and,
+        when a writable store exists, records the adoption. It never rewrites
+        the original request and never releases occupancy: a blocked verdict
+        keeps every held claim/slot/reservation for the manual takeover path.
+        """
+        base = {'runtimeId': self.args.runtime_id,
+                'previousRuntimeId': request['runtimeId']}
+        if row is None:
+            return {**base, 'verdict': 'blocked', 'reason': 'no_scheduler_binding'}
+        if attempt is None or attempt.get('attemptId') != request.get('attemptId'):
+            return {**base, 'verdict': 'blocked', 'reason': 'attempt_unpaired'}
+        if facts.get('error'):
+            return {**base, 'verdict': 'blocked', 'reason': str(facts['error'])}
+        if self.store is None:
+            return {**base, 'verdict': 'preview', 'reason': 'no_store'}
+        agent = facts.get('agentStatus') or {}
+        evidence = {
+            'workspace': facts.get('workspace'),
+            'terminal': facts.get('terminal'),
+            'agentStatus': {'status': agent.get('status'),
+                            'isRunningAgent': agent.get('isRunningAgent')},
+            'completion': (facts.get('completion') or {}).get('verdict'),
+        }
+        try:
+            result = self.store.record_runtime_recovery(
+                row['attemptId'], runtime_id=self.args.runtime_id,
+                previous_runtime_id=request['runtimeId'], evidence=evidence,
+                at=self.clock())
+        except (ValueError, OSError, sqlite3.Error) as error:
+            # A refused or unreadable store leaves the attempt held for the
+            # next round; the verdict is per-tick, never persisted.
+            reason = getattr(error, 'code', None) or type(error).__name__
+            return {**base, 'verdict': 'blocked', 'reason': reason,
+                    'detail': getattr(error, 'detail', None)}
+        return {**base, 'verdict': 'adopted', 'duplicate': result['duplicate']}
 
     def _observe_completion(self, row, attempt, request, facts):
         """Read-only completion assessment; dry-run sees the same verdict."""
@@ -750,7 +814,8 @@ class Round:
                 )
         elif self.store:
             result = self.store.tick(self.collect, facts=self.reconcile, prepare=self.prepare,
-                                     launch=self.launch, runtime_id=self.args.runtime_id)
+                                     launch=self.launch, runtime_id=self.args.runtime_id,
+                                     reconciliation=self.report['reconciliation'])
             status = self.store.status()
             self.report.update(result=result, stops=status['stops'], occupancy=status['occupancy'])
         else:
