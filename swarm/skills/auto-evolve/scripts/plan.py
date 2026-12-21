@@ -166,7 +166,8 @@ def collect_snapshot(args, transport=call, clock=time.time, policy_resolver=None
                      if isinstance(item, dict) and item.get('type') == 'pr']
 
     worktrees = _read(transport, args, 'worktree.list',
-                      {'repo': repo, 'limit': args.worktree_limit})
+                      {'repo': repo, 'limit': args.worktree_limit,
+                       'includeArchived': False})
     if not isinstance(worktrees, dict) or not isinstance(worktrees.get('worktrees'), list):
         raise RpcError('worktree_listing_invalid')
 
@@ -335,7 +336,7 @@ def main(argv=None):
     parser.add_argument('--limit', type=int, default=50)
     parser.add_argument('--page', type=int, default=1)
     parser.add_argument('--details-limit', type=int, default=20)
-    parser.add_argument('--worktree-limit', type=int, default=100)
+    parser.add_argument('--worktree-limit', type=int, default=200)
     parser.add_argument('--pr-limit', type=int, default=20,
                         help='Cap the linked-PR state reads; the rest stay state unknown')
     args = parser.parse_args(argv)

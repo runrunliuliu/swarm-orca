@@ -34,7 +34,7 @@ python3 -B "$SKILL_DIR/scripts/rpc.py" \
 | `github.repoSlug` / `github.repoUpstream` | 同上 | 核对 issue source 与 fork/upstream，不能只用 checkout origin 猜 |
 | `github.listWorkItems` | 上例 | 候选，限制页数并记录未覆盖范围 |
 | `github.workItem` / `github.workItemDetails` | `{"repo":"id:<repo-id>","number":123,"type":"issue"}` | 当前状态、标题/URL及详情（两个响应形状不同，不预设同一 schema） |
-| `worktree.list` | `{"repo":"id:<repo-id>","limit":100}` | 检查 truncated 与 hostScope，再对每条核验 |
+| `worktree.list` | `{"repo":"id:<repo-id>","limit":200,"includeArchived":false}` | 只数未归档工作区（截断在过滤之后）；检查 truncated 与 hostScope，再对每条核验 |
 | `worktree.show` | `{"worktree":"id:<完整worktree.id>"}` | 绑定与 taskWorkspace readiness |
 | `worktree.createStatus` | `{"repo":"id:<repo-id>","limit":20}` | 任务 sparse 创建日志，只读对账，不是通用幂等查询 |
 | `terminal.list` | `{"worktree":"id:<完整worktree.id>"}` | 新工作区的终端 |
@@ -355,8 +355,12 @@ python3 -B "$SKILL_DIR/scripts/plan.py" --snapshot "$PRIVATE_DIR/plan-snapshot.j
 结束，不证明创建失败：服务端的 `git worktree add` 在自身等待到点后仍继续跑，工作区可能随后建成，
 Agent 也可能已经启动。这时按固定顺序只读对账，不重提请求：
 
-1. `worktree.list`（`{"repo":"id:<repo-id>","limit":100}`）：先看 `truncated` 与 `hostScope`，
-   再按 provider 身份 + issue 号 + owner runtime/repo 匹配绑定，不按显示名或数字猜。
+1. 已知 `worktree.id` 时直接 `worktree.show`（`{"worktree":"id:<id>"}`）核验绑定；
+   只有 id 未知（如创建超时冷恢复）才 `worktree.list`
+   （`{"repo":"id:<repo-id>","limit":200,"includeArchived":false}`）：先看 `truncated` 与
+   `hostScope`，再按 provider 身份 + issue 号 + owner runtime/repo 匹配绑定，不按显示名或数字猜。
+   `includeArchived:false` 让截断与计数只覆盖未归档工作区；旧 runtime 忽略该字段、
+   仍按全量截断时照旧 fail-closed。
 2. `worktree.show`（`{"worktree":"id:<完整worktree.id>"}`）：核对 `linkedWorkItem`、
    `linkedTaskSourceContext`、`createdWithAgent` 与 `taskWorkspace` readiness；Agent 可能已提交，
    所以核验 pinned base 是否为 HEAD 祖先，不能只因为 HEAD 不再等于 base 就判错。

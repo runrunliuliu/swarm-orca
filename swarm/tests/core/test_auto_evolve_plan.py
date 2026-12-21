@@ -494,7 +494,7 @@ class LiveEntryTests(unittest.TestCase):
         args = SimpleNamespace(
             metadata='/private/runtime.json', runtime_id='runtime-test',
             authorization_file=str(auth), timeout=1, limit=20, page=1,
-            details_limit=10, worktree_limit=100, pr_limit=20)
+            details_limit=10, worktree_limit=200, pr_limit=20)
         for key, value in overrides.items():
             setattr(args, key, value)
         return args
@@ -512,6 +512,17 @@ class LiveEntryTests(unittest.TestCase):
         self.assertTrue(all(method in self.entry.READ_METHODS
                             for method in transport.methods()))
         self.assertEqual([path.name for path in self.root.iterdir()], ['auth.json'])
+
+    def test_worktree_list_reads_active_worktrees_only(self):
+        # #410: archived rows are filtered before the host's page cap, so the
+        # plan asks for unarchived worktrees at the server-default limit.
+        transport = FakeTransport()
+        self.entry.preview(self.live_args(), transport,
+                           clock=lambda: 1_700_000_001.0)
+        listings = [params for method, params in transport.calls
+                    if method == 'worktree.list']
+        self.assertEqual(listings, [{'repo': 'id:repo-test', 'limit': 200,
+                                     'includeArchived': False}])
 
     def test_expired_authorization_rejected_before_any_rpc(self):
         transport = FakeTransport()
