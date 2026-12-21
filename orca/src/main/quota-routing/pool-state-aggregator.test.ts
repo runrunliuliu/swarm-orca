@@ -539,4 +539,37 @@ describe('pool-state-aggregator devin model resolution', () => {
     const snapshots = aggregator.collectSnapshots([DEVIN_FREE_POOL], swe2Only, NOW)
     expect(snapshots.devin_free.activeInFlight).toBe(0)
   })
+
+  it('publishes configured admissionWindows on PoolRuntimeSnapshot when admission.windows is set', () => {
+    const devinWithAdmission: QuotaPoolConfig = {
+      ...DEVIN_PLAN_POOL,
+      kind: 'window',
+      admission: {
+        windows: [
+          { windowMinutes: 1_440, userReservePercent: 30, taskBufferPercent: 15 },
+          { windowMinutes: 10_080, userReservePercent: 30, taskBufferPercent: 5 }
+        ]
+      }
+    }
+    const aggregator = new PoolStateAggregator({
+      getObservedWindow: () => ({
+        observedAt: NOW,
+        primaryWindow: { usedPercent: 10, windowMinutes: 1_440, resetsAt: NOW + 3_600_000 },
+        secondaryWindow: { usedPercent: 20, windowMinutes: 10_080, resetsAt: NOW + 86_400_000 },
+        primarySource: 'local|pty-1|sess-1',
+        secondarySource: 'local|pty-1|sess-1'
+      }),
+      getPoolActivityEvidence: () => ({
+        byPool: new Map(),
+        poolsWithUnattributedRows: new Set()
+      })
+    })
+    const snapshots = aggregator.collectSnapshots([devinWithAdmission, DEVIN_FREE_POOL], [], NOW)
+    expect(snapshots.devin_plan.admission).toEqual({ status: 'admitted' })
+    expect(snapshots.devin_plan.admissionWindows).toEqual([
+      { windowMinutes: 1_440, userReservePercent: 30, taskBufferPercent: 15 },
+      { windowMinutes: 10_080, userReservePercent: 30, taskBufferPercent: 5 }
+    ])
+    expect(snapshots.devin_free.admissionWindows).toBeUndefined()
+  })
 })

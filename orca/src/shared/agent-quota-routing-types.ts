@@ -196,6 +196,9 @@ export type PoolRuntimeSnapshot = {
   activeInFlight: number
   /** Auto-evolve admission verdict; absent when the pool configures no gate. */
   admission?: PoolAdmissionVerdict
+  /** Configured window admission rules for this pool when `admission.windows` is set,
+   *  so downstream schedulers validate the pool's declared periods instead of assuming 5h/7d. */
+  admissionWindows?: QuotaPoolAdmissionWindow[]
   /** Unix ms timestamp when cooldown ends, or null if not cooled down. */
   cooldownUntil: number | null
   cooldownReason: string | null

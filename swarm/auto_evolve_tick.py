@@ -616,7 +616,8 @@ class Round:
         age = scheduler._max_snapshot_age(self.snapshot)
         decided = self.admission['decidedAt']
         scheduler.require(type(decided) is int and 0 <= at - decided <= age, 'snapshot_expired')
-        reasons = scheduler._window_reasons(self.admission['snapshot'], auth['scope'], at, age)
+        reasons = scheduler._window_reasons(self.admission['snapshot'], auth['scope'], at, age,
+                                            pool_id=request['poolId'])
         if reasons:
             code = reasons[0]['code']
             self.store.pause(scope='pool', target=request['poolId'], code=code, reason=code)

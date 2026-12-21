@@ -350,6 +350,16 @@ export class PoolStateAggregator {
       }
       if (pool.admission) {
         snapshot.admission = evaluatePoolAdmission(pool, snapshot, activityState, now)
+        if (pool.admission.windows?.length) {
+          snapshot.admissionWindows = pool.admission.windows.map((rule) => ({
+            windowMinutes: rule.windowMinutes,
+            userReservePercent: rule.userReservePercent,
+            taskBufferPercent: rule.taskBufferPercent,
+            ...(rule.inFlightTaskPercent !== undefined
+              ? { inFlightTaskPercent: rule.inFlightTaskPercent }
+              : {})
+          }))
+        }
       }
       snapshots[pool.poolId] = snapshot
     }
