@@ -941,35 +941,41 @@ class TickTests(LifecycleCase):
     def launched_agent(self):
         return self.creates[0][0]['startupAgent']
 
-    def capture_baseline(self, agent, turn_started=1_000):
-        """One live round that persists the attempt's turn identity."""
+    def bind_launch(self, agent='pi', turn_started=1_000, state='working',
+                    **overrides):
+        """Advertise the capability and stage the first-turn row before launch.
+
+        The launch window is the only place a baseline can be minted: the
+        terminal is provably new, so whatever row the host already holds is
+        this attempt's first turn (#433).
+        """
         self.turn_evidence_capability = True
-        self.turn_evidence = self.turn_row(agent, turn_started=turn_started)
-        self.run_tick('--execute')
+        self.turn_evidence = self.turn_row(agent, state=state,
+                                           turn_started=turn_started, **overrides)
+
+    def baseline(self):
         entry = self.entry()
-        baseline = (entry['scheduler'].get('worktree') or {}).get('turnBaseline')
-        self.assertIsNotNone(baseline)
-        self.assertEqual(baseline['turnStartedAt'], turn_started)
-        self.assertEqual(entry['schedulerState'], 'Running')
-        return baseline
+        return (entry['scheduler'].get('worktree') or {}).get('turnBaseline')
 
     def stale_done(self, agent, turn_started=1_000, **overrides):
         # {isRunningAgent: true, status: null}: the live status aged out while
         # the agent process is still up — the exact #433 shape.
         self.status = None
-        self.turn_evidence = self.turn_row(
-            agent, state='done', turn_started=turn_started,
-            stateStartedAt=turn_started + 4_000, receivedAt=turn_started + 4_100,
-            **overrides)
+        row = self.turn_row(agent, state='done', turn_started=turn_started,
+                            stateStartedAt=turn_started + 4_000,
+                            receivedAt=turn_started + 4_100)
+        row.update(overrides)
+        self.turn_evidence = row
 
     def test_turn_evidence_settles_stale_done_and_dispatches_next(self):
         wt, base = self.make_repo()
         self.config['baseBranch'] = base
         self.wt_path = wt
         self.unblock_issue2()
+        self.bind_launch()
         params = self.launched(starts=2)
         agent = self.launched_agent()
-        self.capture_baseline(agent)
+        self.assertEqual(self.baseline()['turnStartedAt'], 1_000)
         head = self.write_change(wt)
         self.write_verification(self.archive_dir(params), wt, head)
         self.stale_done(agent)
@@ -991,8 +997,9 @@ class TickTests(LifecycleCase):
         self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
 
     def test_turn_evidence_done_without_baseline_holds(self):
-        # The #353 shape: the attempt was already Running before the evidence
-        # capability existed, so no live-turn baseline was ever recorded.
+        # The #353 shape: the attempt was launched before the evidence
+        # capability existed, so no launch-time baseline was ever recorded.
+        # It keeps its slot and the hold reason is persisted for operators.
         wt, base = self.make_repo()
         self.config['baseBranch'] = base
         self.wt_path = wt
@@ -1009,14 +1016,102 @@ class TickTests(LifecycleCase):
         self.assertEqual(report['reconciliation'][0]['turnEvidence']['reason'],
                          'turn_unbound')
         self.assertNotIn('completion', report['reconciliation'][0])
+        hold = (entry['scheduler'].get('worktree') or {}).get('turnEvidenceHold')
+        self.assertEqual(hold['reason'], 'turn_unbound')
+        # A steady-state repeat does not rewrite the hold record.
+        def hold_writes():
+            return [e for e in self.store.events() if e['kind'] == 'launch-receipt'
+                    and 'turnEvidenceHold' in json.dumps(e.get('detail') or {})]
+        writes = len(hold_writes())
+        self.run_tick('--execute')
+        self.assertEqual(len(hold_writes()), writes)
+
+    def test_fresh_live_status_blocks_stale_done(self):
+        # P1 regression: explicit live activity (`working`/`permission`) must
+        # always win over a stale `done` hook row — the historical fallback is
+        # only for the freshness-expired {isRunningAgent: true, status: null}
+        # shape, so the evidence RPC is not even read here.
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.bind_launch()
+        params = self.launched()
+        agent = self.launched_agent()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.stale_done(agent)
+        for live in ('working', 'permission'):
+            with self.subTest(live=live):
+                self.status = live
+                self.calls.clear()
+                report = self.run_tick('--execute')
+                self.assertNotIn('terminal.agentTurnEvidence', self.calls)
+                self.assertNotIn('turnEvidence', report['reconciliation'][0])
+                self.assertNotIn('completion', report['reconciliation'][0])
+                entry = self.entry()
+                self.assertEqual(entry['schedulerState'], 'Running')
+                self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+
+    def test_launch_binds_first_turn_and_fast_finisher(self):
+        # P1 regression: the binding is taken inside the launch window, so a
+        # turn that already finished before the first reconcile still binds —
+        # and a later turn can never replace it.
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.bind_launch(state='done')   # fast finisher: done already at launch
+        params = self.launched()
+        agent = self.launched_agent()
+        self.assertEqual(self.baseline()['turnStartedAt'], 1_000)
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.stale_done(agent)
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+
+    def test_later_turn_cannot_rebind_or_settle(self):
+        # P1 regression: once bound at launch, reconcile must never adopt a
+        # newer turn as the baseline — it holds instead, and the persisted
+        # baseline still proves the original turn when its `done` arrives.
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.bind_launch()
+        params = self.launched()
+        agent = self.launched_agent()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.status = None
+        # A second turn running on the same terminal is not this attempt's.
+        self.turn_evidence = self.turn_row(agent, state='working',
+                                           turn_started=2_000,
+                                           stateStartedAt=2_100,
+                                           receivedAt=2_200)
+        report = self.run_tick('--execute')
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['reason'],
+                         'newer_turn')
+        self.assertEqual(self.baseline()['turnStartedAt'], 1_000)
+        # That second turn finishing is still not the bound first turn.
+        self.stale_done(agent, turn_started=2_000)
+        report = self.run_tick('--execute')
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['reason'],
+                         'turn_mismatch')
+        self.assertEqual(self.baseline()['turnStartedAt'], 1_000)
+        hold = (self.entry()['scheduler'].get('worktree') or {}) \
+            .get('turnEvidenceHold')
+        self.assertEqual(hold['reason'], 'turn_mismatch')
+        # And the original first turn still settles once its own `done` lands.
+        self.stale_done(agent)
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
 
     def test_turn_evidence_newer_turn_and_session_holds(self):
         wt, base = self.make_repo()
         self.config['baseBranch'] = base
         self.wt_path = wt
+        self.bind_launch()
         params = self.launched()
         agent = self.launched_agent()
-        self.capture_baseline(agent)
         head = self.write_change(wt)
         self.write_verification(self.archive_dir(params), wt, head)
         # A second turn's done is not this attempt's turn end.
@@ -1037,9 +1132,9 @@ class TickTests(LifecycleCase):
         wt, base = self.make_repo()
         self.config['baseBranch'] = base
         self.wt_path = wt
+        self.bind_launch()
         params = self.launched()
         agent = self.launched_agent()
-        self.capture_baseline(agent)
         head = self.write_change(wt)
         self.write_verification(self.archive_dir(params), wt, head)
         # A turn parked on a human is not ended even with a done-looking tail.
@@ -1063,9 +1158,9 @@ class TickTests(LifecycleCase):
         wt, base = self.make_repo()
         self.config['baseBranch'] = base
         self.wt_path = wt
+        self.bind_launch()
         params = self.launched()
         agent = self.launched_agent()
-        self.capture_baseline(agent)
         head = self.write_change(wt)
         self.write_verification(self.archive_dir(params), wt, head, exit_code=1)
         self.stale_done(agent)
@@ -1079,9 +1174,9 @@ class TickTests(LifecycleCase):
         wt, base = self.make_repo()
         self.config['baseBranch'] = base
         self.wt_path = wt
+        self.bind_launch()
         params = self.launched()
         agent = self.launched_agent()
-        self.capture_baseline(agent)
         head = self.write_change(wt)
         self.write_verification(self.archive_dir(params), wt, head)
         self.stale_done(agent)
@@ -1092,15 +1187,20 @@ class TickTests(LifecycleCase):
         entry = self.entry()
         self.assertEqual(entry['schedulerState'], 'Running')
         self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+        # No hold record and no baseline mutation from a preview round.
+        worktree = entry['scheduler'].get('worktree') or {}
+        self.assertNotIn('turnEvidenceHold', worktree)
+        self.assertEqual(worktree.get('turnBaseline', {}).get('turnStartedAt'),
+                         1_000)
 
     def test_turn_evidence_settles_after_runtime_rebind_adoption(self):
         wt, base = self.make_repo()
         self.config['baseBranch'] = base
         self.wt_path = wt
         self.unblock_issue2()
+        self.bind_launch()
         params = self.launched(starts=2)
         agent = self.launched_agent()
-        self.capture_baseline(agent)
         head = self.write_change(wt)
         self.write_verification(self.archive_dir(params), wt, head)
         self.rebind()
@@ -1122,6 +1222,53 @@ class TickTests(LifecycleCase):
         self.assertEqual(again['result']['action'], 'launched')
         self.assertEqual(len(self.creates), 2)
         self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
+
+    def test_turn_evidence_repeat_reconcile_is_idempotent(self):
+        # Once the verified `done` settles the attempt, further rounds must be
+        # a no-op: no second settle, no second completion verdict, no writes.
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.bind_launch()
+        params = self.launched()
+        agent = self.launched_agent()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.stale_done(agent)
+        self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'ReadyForReview')
+        settled = [e for e in self.store.events() if e['kind'] == 'settled']
+        receipts = [e for e in self.store.events()
+                    if e['kind'] in ('settled', 'launch-receipt')]
+        for _ in range(2):
+            report = self.run_tick('--execute')
+            self.assertFalse(report['reconciliation'])
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        self.assertEqual([e for e in self.store.events() if e['kind'] == 'settled'],
+                         settled)
+        self.assertEqual([e for e in self.store.events()
+                          if e['kind'] in ('settled', 'launch-receipt')], receipts)
+        self.assertEqual(len(self.creates), 1)
+
+    def test_turn_evidence_stale_done_settles_at_any_age(self):
+        # The host's 30-minute window only gates the live status projection;
+        # the evidence read itself carries no freshness gate, so a `done` row
+        # received well past the boundary still verifies (#433).
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.bind_launch()
+        params = self.launched()
+        agent = self.launched_agent()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        # receivedAt 81 minutes before "now" — far outside the live window.
+        received = self.at - 81 * 60_000
+        self.stale_done(agent, stateStartedAt=received - 100,
+                        receivedAt=received)
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
 
     # ------------------------------------------------- runtime rebind recovery
 

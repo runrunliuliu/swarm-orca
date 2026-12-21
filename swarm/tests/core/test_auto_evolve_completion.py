@@ -51,7 +51,9 @@ class TurnEndEvidenceTests(unittest.TestCase):
         self.assertTrue(result['ended'])
         self.assertTrue(result['interrupted'])
 
-    def test_live_rows_report_baseline_and_hold(self):
+    def test_live_rows_hold_without_yielding_a_baseline(self):
+        # Reconcile can never mint a baseline: only launch binds the first
+        # turn, so a later working row observed here is just a hold reason.
         for state, reason in (('working', 'turn_running'),
                               ('blocked', 'permission_wait'),
                               ('waiting', 'permission_wait')):
@@ -60,9 +62,7 @@ class TurnEndEvidenceTests(unittest.TestCase):
                                      receivedAt=1_200))
                 self.assertFalse(result['ended'])
                 self.assertEqual(result['reason'], reason)
-                self.assertEqual(result['baseline']['turnStartedAt'], 1_000)
-                self.assertEqual(result['baseline']['providerSession']['id'], 'sess-1')
-                self.assertEqual(result['baseline']['executionId'], 'exec-1')
+                self.assertNotIn('baseline', result)
 
     def test_newer_live_turn_is_not_the_baseline_turn(self):
         result = verdict(row(state='working', turnStartedAt=2_000,
@@ -171,6 +171,66 @@ class TurnEndEvidenceTests(unittest.TestCase):
         # worktree/session/turn bindings still apply.
         result = verdict(row(agentType='other'), agent=None)
         self.assertTrue(result['ended'])
+
+    def test_evidence_age_never_gates_the_verdict(self):
+        # The 30-minute freshness window lives in the host's live-status
+        # projection only; the evidence read has no age gate, so a `done` row
+        # received 30min, +1ms or 81min ago verifies identically (#433).
+        for age in (30 * 60_000, 30 * 60_000 + 1, 81 * 60_000):
+            with self.subTest(age=age):
+                received = AT - age
+                result = verdict(row(stateStartedAt=received - 100,
+                                     receivedAt=received))
+                self.assertTrue(result['ended'])
+                self.assertEqual(result['endedAt'], received - 100)
+
+
+class FirstTurnBaselineTests(unittest.TestCase):
+    """The launch-window binding: any usable row on the provably-new terminal
+    is the attempt's first turn, whatever state it already reached."""
+
+    def baseline(self, evidence, *, agent='codex', worktree_id='wt-1',
+                 handle='term'):
+        return completion.first_turn_baseline(
+            evidence, agent=agent, worktree_id=worktree_id, handle=handle,
+            at=AT)
+
+    def test_working_row_binds(self):
+        result = self.baseline(row(state='working'))
+        self.assertEqual(result['turnStartedAt'], 1_000)
+        self.assertEqual(result['providerSession'],
+                         {'key': 'session_id', 'id': 'sess-1'})
+        self.assertEqual(result['executionId'], 'exec-1')
+        self.assertEqual(result['agentType'], 'codex')
+        self.assertEqual(result['paneKey'], 'tab:leaf')
+        self.assertEqual(result['worktreeId'], 'wt-1')
+        self.assertEqual(result['terminalHandle'], 'term')
+        self.assertEqual(result['capturedAt'], AT)
+
+    def test_done_row_binds_fast_finisher(self):
+        # The turn can finish inside the launch window; the binding must not
+        # depend on catching it mid-flight.
+        result = self.baseline(row())
+        self.assertIsNotNone(result)
+        self.assertEqual(result['turnStartedAt'], 1_000)
+
+    def test_missing_turn_clock_binds_nothing(self):
+        self.assertIsNone(self.baseline(row(turnStartedAt=None)))
+
+    def test_unusable_or_mismatched_rows_bind_nothing(self):
+        for evidence, kwargs in (
+                (None, {}),
+                (row(connectionId='ssh-1'), {}),
+                (row(providerSessionOnly=True), {}),
+                (row(agentType='claude'), {}),
+                (row(worktreeId='wt-2'), {}),
+                (row(terminalHandle='term-2'), {}),
+                (row(state='exploded'), {}),
+                (row(receivedAt=4_000), {}),       # chain broken
+                (row(turnStartedAt=7_000), {}),    # turn after receipt
+                (row(agentType='claude'), {'agent': 'codex'})):
+            with self.subTest(evidence=evidence, kwargs=kwargs):
+                self.assertIsNone(self.baseline(evidence, **kwargs))
 
 
 if __name__ == '__main__':
