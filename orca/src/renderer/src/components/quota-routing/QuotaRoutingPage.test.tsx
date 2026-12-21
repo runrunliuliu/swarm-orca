@@ -108,6 +108,7 @@ function makeDecision(overrides: Partial<RoutingDecisionSnapshot> = {}): Routing
           costTierScore: 20,
           headroomScore: 28.4,
           resetUrgencyBonus: 1.1,
+          resetFitBonus: 0,
           taskAffinityScore: 25,
           inFlightPenalty: 0,
           softBudgetOverrunPenalty: 0,

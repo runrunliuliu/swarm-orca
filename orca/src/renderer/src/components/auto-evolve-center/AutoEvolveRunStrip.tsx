@@ -6,10 +6,12 @@ import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import {
   centerRunState,
   formatCenterRemaining,
+  renewableCenterRuns,
   runSummary
 } from './auto-evolve-center-model'
 import { centerAttention } from './auto-evolve-attention-model'
 import { stopCodeLabel, stopScopeLabel } from './auto-evolve-center-labels'
+import { AuthorizationRenewBanner } from './AuthorizationRenewConfirm'
 
 function runStateText(
   kind: ReturnType<typeof centerRunState>['kind'],
@@ -45,18 +47,24 @@ function runStateText(
 export function AutoEvolveRunStrip({
   model,
   onOpenDecisions,
-  compact = false
+  compact = false,
+  suppressRenewalBanners = false
 }: {
   model: AutoEvolveCenterModel
   onOpenDecisions?: () => void
   compact?: boolean
+  /** The overview renders its own renewal banner; the strip must not duplicate it. */
+  suppressRenewalBanners?: boolean
 }): React.JSX.Element | null {
-  const { snapshot, now, pending, pause } = model
+  const { snapshot, now, pending, pause, renewAuthorization } = model
   if (!snapshot) {
     return null
   }
   const summary = runSummary(snapshot.runs, now)
   const state = centerRunState(snapshot.runs, snapshot.stops, now)
+  const renewableRuns = !suppressRenewalBanners
+    ? renewableCenterRuns(snapshot.runs, now)
+    : []
   const pauseable = state.kind === 'running'
   const stopReason = state.stop
     ? `${stopScopeLabel(state.stop)} · ${stopCodeLabel(state.stop.code)}`
@@ -142,6 +150,16 @@ export function AutoEvolveRunStrip({
           </Button>
         ) : null}
       </span>
+      {renewableRuns.map((run) => (
+        <div key={run.repo} className="basis-full">
+          <AuthorizationRenewBanner
+            run={run}
+            kind={run.deadlineAt <= now ? 'expired' : 'exhausted'}
+            pending={pending.has(`renew-authorization:${run.repo}`)}
+            onRenewAuthorization={renewAuthorization}
+          />
+        </div>
+      ))}
     </div>
   )
 }

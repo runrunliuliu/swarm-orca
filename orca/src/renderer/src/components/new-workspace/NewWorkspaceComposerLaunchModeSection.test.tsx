@@ -49,13 +49,14 @@ describe('NewWorkspaceComposerLaunchModeSection', () => {
     container = null
   })
 
-  it('offers all three start modes and selects the single agent by default', () => {
+  it('offers all four start modes and selects the single agent by default', () => {
     container = renderSection()
 
     expect(segmentLabels(container)).toEqual([
       '◇Single agent',
       '◈Swarm Coordinator',
-      '◎Peer Swarm'
+      '◎Peer Swarm',
+      '◐Mentored'
     ])
     expect(container.querySelector('button[aria-pressed="true"]')?.textContent).toBe(
       '◇Single agent'
@@ -112,6 +113,34 @@ describe('NewWorkspaceComposerLaunchModeSection', () => {
     expect(container.querySelector('[data-new-workspace-peer]')).toBeNull()
     expect(container.textContent).toContain('Peer launch is not wired on this surface')
     expect(maxWorkersInput(container)).toBeNull()
+  })
+
+  it('renders the Mentored block only in Mentored mode, and says when it is unwired', () => {
+    container = renderSection({ launchMode: 'mentored' })
+
+    expect(container.querySelector('[data-new-workspace-mentor]')).toBeNull()
+    expect(container.textContent).toContain('Mentored launch is not wired on this surface')
+    expect(maxWorkersInput(container)).toBeNull()
+  })
+
+  it('renders the wired Mentored block in Mentored mode only', () => {
+    container = renderSection({
+      launchMode: 'mentored',
+      onMentorAgentChange: () => {},
+      mentorAgents: []
+    })
+
+    expect(container.querySelector('[data-new-workspace-mentor]')).not.toBeNull()
+    expect(container.textContent).toContain('Pick a Mentor agent')
+    expect(container.textContent).not.toContain('Mentored launch is not wired')
+
+    container.remove()
+    container = renderSection({
+      launchMode: 'single',
+      onMentorAgentChange: () => {},
+      mentorAgents: []
+    })
+    expect(container.querySelector('[data-new-workspace-mentor]')).toBeNull()
   })
 
   it('shows no authorization summary for a single agent or an empty term set', () => {

@@ -1,4 +1,5 @@
 import EditorAutosaveController from './editor/EditorAutosaveController'
+import { MentoredPairBar } from './mentor-pair-bar'
 import { useAnyBrowserGuestNeedsPaint } from './browser-pane/host-guest/browser-guest-paint-retention'
 import { TerminalTitlebarTabs } from './TerminalTitlebarTabs'
 import { TerminalSplitWorkspaceSurfaces } from './TerminalSplitWorkspaceSurfaces'
@@ -28,6 +29,9 @@ export function TerminalSurface({
     >
       <EditorAutosaveController />
       <TerminalTitlebarTabs controller={controller} />
+      {/* Issue #389: the Mentored collaboration bar sits under the tab strip
+          and above the panes, only while this worktree holds a live pair. */}
+      <MentoredPairBar worktreeId={renderedActiveWorktreeId} />
       <TerminalSplitWorkspaceSurfaces controller={controller} />
       <TerminalLegacyWorkspaceSurface controller={controller} />
       <TerminalWorkspaceDialogs controller={controller} />

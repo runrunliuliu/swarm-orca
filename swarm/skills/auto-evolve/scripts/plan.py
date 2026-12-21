@@ -15,6 +15,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 from rpc_transport import RpcError, call
+import task_tier
 
 CODE_ROOT = Path(__file__).resolve().parents[3]
 if str(CODE_ROOT) not in sys.path:
@@ -121,7 +122,7 @@ def _merge_pull_request(index, pr):
                                       | set(pr.get('linkedIssues') or []))
 
 
-def collect_snapshot(args, transport=call, clock=time.time):
+def collect_snapshot(args, transport=call, clock=time.time, policy_resolver=None):
     """Read the authorized issue/PR/worktree/quota facts; never mutate."""
     # Authorization is checked against the real clock before the first RPC.
     # The plan timestamp is taken again after the quota read, because the host's
@@ -147,6 +148,8 @@ def collect_snapshot(args, transport=call, clock=time.time):
             raise RpcError('authorization_expires_at_invalid')
         if checked_at >= expires_at:
             raise RpcError('authorization_expired')
+    plan_authorization = (policy_resolver(authorization)
+                          if policy_resolver is not None else authorization)
 
     status = _read(transport, args, 'status.get', {})
     listing = _read(transport, args, 'github.listWorkItems',
@@ -163,7 +166,8 @@ def collect_snapshot(args, transport=call, clock=time.time):
                      if isinstance(item, dict) and item.get('type') == 'pr']
 
     worktrees = _read(transport, args, 'worktree.list',
-                      {'repo': repo, 'limit': args.worktree_limit})
+                      {'repo': repo, 'limit': args.worktree_limit,
+                       'includeArchived': False})
     if not isinstance(worktrees, dict) or not isinstance(worktrees.get('worktrees'), list):
         raise RpcError('worktree_listing_invalid')
 
@@ -220,7 +224,7 @@ def collect_snapshot(args, transport=call, clock=time.time):
             'hostScope': worktrees.get('hostScope') or {},
         },
     }
-    return {
+    snapshot = {
         'schemaVersion': planner.SCHEMA_VERSION,
         'capabilities': (status or {}).get('capabilities', []),
         'at': at,
@@ -232,6 +236,73 @@ def collect_snapshot(args, transport=call, clock=time.time):
         'quotaDecision': quota,
         'coverage': coverage,
     }
+    return _with_dispatch_tier(args, transport, clock, snapshot,
+                               authorization=plan_authorization)
+
+
+def _launch_config(args):
+    """The private launch file's ``taskTierVerdicts`` context, when present.
+
+    Preview invocations have no launch file; execute ticks do. An unreadable
+    file yields no verdicts here — ``prepare`` surfaces the real error at
+    launch, so a bad file must not masquerade as "no classifications".
+    """
+    path = getattr(args, 'launch_file', None)
+    if not path:
+        return {}
+    try:
+        config = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def _dispatch_target_issue(snapshot, plan):
+    """The issue this plan would dispatch, or the first eligible fallback.
+
+    ``build_plan`` ranks issues independently of the selected candidate, so
+    the target is stable across task tiers; when no candidate is admitted the
+    first eligible item is still the issue a tiered re-rank would serve.
+    """
+    recommended = plan.get('recommended')
+    number = recommended.get('issue') if isinstance(recommended, dict) else None
+    if number is None:
+        eligible = [item for item in plan.get('items') or []
+                    if isinstance(item, dict) and item.get('state') == 'eligible']
+        number = eligible[0].get('issue') if eligible else None
+    if number is None:
+        return None
+    return next((issue for issue in snapshot['issues']
+                 if issue.get('number') == number), None)
+
+
+def _with_dispatch_tier(args, transport, clock, snapshot, authorization=None):
+    """Re-rank quota under the dispatch tier of the plan's target issue (#260).
+
+    ``prepare`` re-asks ``agent.quota.recommend`` with the resolved
+    ``taskTier`` and refuses ``recommendation_changed`` when the candidate
+    differs from the plan's. Ranking the snapshot's quota decision under the
+    same tier up front keeps both reads identical; ``standard`` is the host
+    default, so only a non-default tier costs a second read. The snapshot's
+    ``at`` is refreshed after that read so a later ``decidedAt`` cannot look
+    like a future snapshot.
+    """
+    plan = planner.build_plan({**snapshot,
+                               'authorization': authorization or snapshot['authorization']})
+    target = _dispatch_target_issue(snapshot, plan)
+    if target is None:
+        return snapshot
+    decision = task_tier.resolve_dispatch(target, task_tier.verdicts_entry(
+        _launch_config(args), target))
+    if decision['tier'] == task_tier.DEFAULT_TIER:
+        return snapshot
+    recommend_params = {'mode': 'auto', 'taskTier': decision['tier']}
+    explicit = planner.explicit_candidate(
+        snapshot['authorization'].get('explicitCandidate'))
+    if explicit is not None:
+        recommend_params['autoEvolveCandidate'] = explicit
+    quota = _read(transport, args, 'agent.quota.recommend', recommend_params)
+    return {**snapshot, 'quotaDecision': quota, 'at': int(clock() * 1000)}
 
 
 def _goals_document(path):
@@ -265,7 +336,7 @@ def main(argv=None):
     parser.add_argument('--limit', type=int, default=50)
     parser.add_argument('--page', type=int, default=1)
     parser.add_argument('--details-limit', type=int, default=20)
-    parser.add_argument('--worktree-limit', type=int, default=100)
+    parser.add_argument('--worktree-limit', type=int, default=200)
     parser.add_argument('--pr-limit', type=int, default=20,
                         help='Cap the linked-PR state reads; the rest stay state unknown')
     args = parser.parse_args(argv)

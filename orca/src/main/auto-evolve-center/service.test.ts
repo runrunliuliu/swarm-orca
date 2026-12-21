@@ -293,4 +293,86 @@ describe('executeAutoEvolveCenterRequest', () => {
       snapshot: { runs: [], stops: [], items: [], policies: [] }
     })
   })
+
+  it('renews authorization with trusted runtimeId and host config, never renderer-supplied fields', async () => {
+    for (const forged of [
+      { runtimeId: 'forged' },
+      { runtime_id: 'forged' },
+      { authorizationFile: '/tmp/x.json' },
+      { stateDir: '/tmp' }
+    ]) {
+      expect(() =>
+        parseAutoEvolveCenterRequest({
+          action: 'renew-authorization',
+          repo: 'id:repo-1',
+          confirmed: true,
+          ...forged
+        })
+      ).toThrow('invalid request')
+    }
+    expect(() =>
+      parseAutoEvolveCenterRequest({
+        action: 'renew-authorization',
+        repo: 'id:repo-1',
+        confirmed: false
+      })
+    ).toThrow('invalid request')
+    expect(() =>
+      parseAutoEvolveCenterRequest({
+        action: 'renew-authorization',
+        repo: 'id:repo-1',
+        confirmed: true,
+        maxStarts: 0
+      })
+    ).toThrow('invalid request')
+    expect(() =>
+      parseAutoEvolveCenterRequest({
+        action: 'renew-authorization',
+        repo: 'id:repo-1',
+        confirmed: true,
+        durationHours: 13
+      })
+    ).toThrow('invalid request')
+
+    const parsed = parseAutoEvolveCenterRequest({
+      action: 'renew-authorization',
+      repo: 'id:repo-1',
+      maxStarts: 3,
+      durationHours: 6,
+      confirmed: true
+    })
+
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-renew-'))
+    cleanup.push(dir)
+    const script = path.join(dir, 'center.py')
+    const hostConfig = path.join(dir, 'auto-evolve-host.json')
+    await writeFile(
+      script,
+      [
+        'import json, sys',
+        'assert sys.argv[sys.argv.index("--runtime-id") + 1] == "rt-renew-1"',
+        'assert "--expected-provider-identity" not in sys.argv',
+        `assert sys.argv[sys.argv.index("--host-config") + 1] == ${JSON.stringify(hostConfig)}`,
+        'print(json.dumps({"runs": [], "items": [], "policies": []}))'
+      ].join('\n')
+    )
+    const env = {
+      ORCA_AUTO_EVOLVE_CENTER: script,
+      ORCA_AUTO_EVOLVE_STATE_DIRS: dir
+    }
+
+    await expect(executeAutoEvolveCenterRequest(parsed, env)).rejects.toThrow(
+      'runtime context unavailable'
+    )
+
+    const result = await executeAutoEvolveCenterRequest(parsed, env, dir, {
+      getRuntimeId: () => 'rt-renew-1',
+      showRepo: async () => ({ id: 'repo-1', connectionId: null }),
+      getRepoSlug: async () => ({ owner: 'acme', repo: 'demo' })
+    })
+    expect(result).toEqual({
+      status: 'ok',
+      snapshot: { runs: [], items: [], policies: [] }
+    })
+  })
 })

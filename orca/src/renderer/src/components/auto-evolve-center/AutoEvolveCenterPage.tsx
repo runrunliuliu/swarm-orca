@@ -129,6 +129,7 @@ function CenterBody({
       <AutoEvolveRunStrip
         model={model}
         onOpenDecisions={() => onViewChange(attention.reviewCount > 0 ? 'reviews' : 'decisions')}
+        suppressRenewalBanners={view === 'overview'}
       />
       <nav
         className="ae-hairline-b flex items-center gap-1"

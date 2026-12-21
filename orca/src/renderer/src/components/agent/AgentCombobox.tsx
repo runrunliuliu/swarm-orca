@@ -24,6 +24,7 @@ import { useAgentComboboxTrigger } from './use-agent-combobox-trigger'
 import { AgentComboboxItem, AgentDefaultContextMenu, AgentIconLabel } from './AgentComboboxItem'
 import { translate } from '@/i18n/i18n'
 import { useQuotaRoutingRecommendation } from '@/hooks/useQuotaRoutingRecommendation'
+import type { TaskTier } from '../../../../shared/agent-quota-routing-types'
 
 type DefaultAgentPreference = TuiAgent | 'blank' | null
 
@@ -52,6 +53,8 @@ type AgentComboboxProps = {
   allowNarrowTrigger?: boolean
   allowBlankTerminal?: boolean
   emptyLabel?: string
+  /** Task tier for the quota-routing recommendation; defaults to 'standard'. */
+  taskTier?: TaskTier
 }
 
 const BLANK_VALUE = '__none__'
@@ -70,11 +73,15 @@ export default function AgentCombobox({
   onTriggerEnter,
   allowNarrowTrigger = false,
   allowBlankTerminal = true,
-  emptyLabel
+  emptyLabel,
+  taskTier
 }: AgentComboboxProps): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const quotaRecommendations = useQuotaRoutingRecommendation({ enabled: open })
+  const quotaRecommendations = useQuotaRoutingRecommendation({
+    enabled: open,
+    ...(taskTier ? { taskTier } : {})
+  })
   // Why: controlled cmdk selection so hovering the footer (which lives outside
   // the cmdk tree) can clear the list's highlighted item — otherwise cmdk keeps
   // the last-hovered agent visually selected while the mouse is on the footer.

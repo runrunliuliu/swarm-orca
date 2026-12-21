@@ -14,6 +14,7 @@ import type { AgentStartupPlan } from '@/lib/tui-agent-startup'
 import type { AgentStartedTelemetry } from '@/lib/worktree-startup-payload'
 import type { TaskSourceContext, WorkspaceRunContext } from '../../../shared/task-source-context'
 import type { AgentLaunchRoute } from '@/lib/agent-launch-routing'
+import type { MentoredLaunchRequest } from '@/lib/mentor-launch-prompt'
 
 /** Two-phase status reported by the main process while a worktree is created.
  *  `preparing` covers renderer-side preflight before `createWorktree` starts;
@@ -113,6 +114,9 @@ export type WorktreeCreationRequest = {
    *  `submit-after-ready` is the Swarm Coordinator start: the prompt is too long for argv, so the
    *  agent launches clean and the renderer pastes and submits it once the TUI is ready. */
   promptDelivery?: 'draft' | 'auto-submit' | 'submit-after-ready'
+  /** Mentored launch: the second role to open after the worktree exists, plus its pane layout.
+   *  Present only when the composer ran in `mentored` mode with both agents picked. */
+  mentoredLaunch?: MentoredLaunchRequest
   quickTelemetry: AgentStartedTelemetry | null
   /** When the composer stays open for sequential creates, completion must not
    *  steal focus from the next workspace name field. */

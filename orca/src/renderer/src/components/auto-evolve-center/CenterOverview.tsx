@@ -11,12 +11,14 @@ import {
   formatCenterDuration,
   itemProject,
   recentCenterItems,
+  renewableCenterRuns,
   reportKpis
 } from './auto-evolve-center-model'
 import { centerAttention } from './auto-evolve-attention-model'
 import { itemStateLabel } from './auto-evolve-center-labels'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 import { RuntimeRebindBanner } from './RuntimeRebindConfirm'
+import { AuthorizationRenewBanner } from './AuthorizationRenewConfirm'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 function statePillClass(state: string): string {
@@ -140,7 +142,7 @@ export function CenterOverview({
   snapshot: AutoEvolveCenterSnapshot
   onOpenStream: (stream: AutoEvolveCenterStream) => void
 }): React.JSX.Element {
-  const { now, pending, rebindRuntime } = model
+  const { now, pending, rebindRuntime, renewAuthorization } = model
   // Pending strip reads the shared attention summary (#392): live decision
   // groups plus reviews; expired groups are counted separately and never
   // inflate "needs you". The first pending item follows the shared ordering.
@@ -157,9 +159,21 @@ export function CenterOverview({
   const rebindableStops = (snapshot.stops ?? []).filter(
     (stop) => stop.rebindable === true && Boolean(stop.repo)
   )
+  // renewableCenterRuns already filters to expired or start-exhausted runs, so
+  // an unrelated pool-level stop (run.paused=true) must not hide the entry.
+  const renewableRuns = renewableCenterRuns(snapshot.runs, now)
 
   return (
     <div className="flex flex-col gap-3" data-testid="auto-evolve-overview">
+      {renewableRuns.map((run) => (
+        <AuthorizationRenewBanner
+          key={run.repo}
+          run={run}
+          kind={run.deadlineAt <= now ? 'expired' : 'exhausted'}
+          pending={pending.has(`renew-authorization:${run.repo}`)}
+          onRenewAuthorization={renewAuthorization}
+        />
+      ))}
       {rebindableStops.map((stop, index) => (
         <RuntimeRebindBanner
           key={`${stop.repo}-${index}`}

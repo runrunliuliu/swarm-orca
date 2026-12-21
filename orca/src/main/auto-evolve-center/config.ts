@@ -11,6 +11,7 @@ const SCRIPT_ENV = 'ORCA_AUTO_EVOLVE_CENTER'
 const STATE_DIRS_ENV = 'ORCA_AUTO_EVOLVE_STATE_DIRS'
 const TICK_LOG_ENV = 'ORCA_AUTO_EVOLVE_TICK_LOG'
 export const AUTO_EVOLVE_CENTER_CONFIG_FILENAME = 'auto-evolve-center.json'
+export const AUTO_EVOLVE_HOST_CONFIG_FILENAME = 'auto-evolve-host.json'
 
 export type AutoEvolveCenterConfig = {
   scriptPath: string

@@ -45,6 +45,11 @@ export type AutoEvolveCenterModel = {
   resumePool: (repo: string, poolId: string, reason: string) => Promise<boolean>
   /** Controlled runtime rebind (#373); main process supplies trusted runtimeId + providerIdentity. */
   rebindRuntime: (repo: string, reason: string) => Promise<boolean>
+  /** Controlled authorization renewal (#402); main process supplies trusted runtimeId. */
+  renewAuthorization: (
+    repo: string,
+    options?: { maxStarts?: number; durationHours?: number }
+  ) => Promise<boolean>
   /** Read-only tail of host-configured tick log (#365); never accepts a path from UI. */
   loadTickLog: (lines?: number) => Promise<AutoEvolveTickLog | null>
 }
@@ -257,6 +262,30 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     [runAction]
   )
 
+  const renewAuthorization = useCallback(
+    async (repo: string, options?: { maxStarts?: number; durationHours?: number }) => {
+      const ok = await runAction(`renew-authorization:${repo}`, {
+        action: 'renew-authorization',
+        repo,
+        ...(options?.maxStarts === undefined ? {} : { maxStarts: options.maxStarts }),
+        ...(options?.durationHours === undefined
+          ? {}
+          : { durationHours: options.durationHours }),
+        confirmed: true
+      })
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.authorizationRenew.renewed',
+            'Authorization renewed.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
   const loadTickLog = useCallback(async (lines?: number): Promise<AutoEvolveTickLog | null> => {
     const result = await callCenter(
       lines === undefined ? { action: 'tick-log' } : { action: 'tick-log', lines }
@@ -291,6 +320,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       saveGoals,
       resumePool,
       rebindRuntime,
+      renewAuthorization,
       loadTickLog
     }),
     [
@@ -310,6 +340,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       saveGoals,
       resumePool,
       rebindRuntime,
+      renewAuthorization,
       loadTickLog
     ]
   )

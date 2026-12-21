@@ -344,6 +344,13 @@ export type AutoEvolveCenterRequest =
       reason: string
       confirmed: true
     }
+  | {
+      action: 'renew-authorization'
+      repo: string
+      maxStarts?: number
+      durationHours?: number
+      confirmed: true
+    }
 
 export type AutoEvolveCenterResult =
   | { status: 'ok'; snapshot: AutoEvolveCenterSnapshot }
