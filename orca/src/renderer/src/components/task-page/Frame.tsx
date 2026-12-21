@@ -97,7 +97,12 @@ export function TaskPageFrame({
           <AutoEvolveCenterPage
             model={autoEvolve}
             view={evolveView}
-            onViewChange={setEvolveView}
+            onViewChange={(view, goalsRepoId) => {
+              setEvolveView(view)
+              if (goalsRepoId) {
+                setGoalsFocusRepoId(goalsRepoId)
+              }
+            }}
             goalsFocusRepoId={goalsFocusRepoId}
           />
         ) : (

@@ -9,7 +9,7 @@ import type {
   AutoEvolveTickEvent,
   AutoEvolveTickLog
 } from '../../../../shared/auto-evolve-center-types'
-import { stopCodeLabel, stopScopeLabel } from './auto-evolve-center-labels'
+import { candidateReasonLabel, stopCodeLabel, stopScopeLabel } from './auto-evolve-center-labels'
 import { formatCenterTimestamp, uniqueStops } from './auto-evolve-center-model'
 import {
   rebindRuntimeButtonLabel,
@@ -456,6 +456,14 @@ export function TickActivityView({
             {filteredTicks.map((event) => {
               const expanded = expandedIds.has(event.id)
               const highlighted = isHighlightedEvent(event)
+              const poolStop =
+                event.action === 'event' &&
+                event.poolId &&
+                (event.kind === 'paused' || event.kind === 'additional-stop')
+              const noCandidate = event.action === 'no_launch' && event.reason === 'no_candidate'
+              const candidateReasons = noCandidate
+                ? event.candidateSupply?.reasons.slice(0, 3)
+                : undefined
               return (
                 <div
                   key={event.id}
@@ -468,7 +476,12 @@ export function TickActivityView({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5 text-xs">
                       <span className={`ae-pill ae-pill--xs ${actionPillClass(event.action)}`}>
-                        {actionLabel(event.action)}
+                        {poolStop
+                          ? translate(
+                              'auto.components.auto-evolve-center.activity.action.poolStopped',
+                              'pool stopped'
+                            )
+                          : actionLabel(event.action)}
                       </span>
                       <span className="ae-pill ae-pill--xs ae-pill--neutral">{event.mode}</span>
                       <span
@@ -477,7 +490,14 @@ export function TickActivityView({
                           highlighted ? 'text-foreground' : 'text-foreground/90'
                         )}
                       >
-                        {event.reason ? stopCodeLabel(event.reason) : event.kind}
+                        {noCandidate
+                          ? translate(
+                              'auto.components.auto-evolve-center.activity.noCandidate',
+                              'No eligible issues'
+                            )
+                          : event.reason
+                            ? stopCodeLabel(event.reason)
+                            : event.kind}
                       </span>
                       {event.issue ? (
                         <span className="font-mono text-[11px] text-muted-foreground">
@@ -514,6 +534,11 @@ export function TickActivityView({
                       ) : null}
                     </div>
                   </div>
+                  {candidateReasons?.length ? (
+                    <span className="text-[11px] text-muted-foreground">
+                      {candidateReasons.map(candidateReasonLabel).join(' · ')}
+                    </span>
+                  ) : null}
                   {event.reconcileSummary ? (
                     <span className="text-[11px] text-muted-foreground">
                       {event.reconcileSummary}

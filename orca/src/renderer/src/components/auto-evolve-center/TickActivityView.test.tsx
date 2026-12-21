@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   AutoEvolveCenterSnapshot,
+  AutoEvolveTickEvent,
   AutoEvolveTickLog
 } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
@@ -38,6 +39,57 @@ function makeModel(
 afterEach(cleanup)
 
 describe('TickActivityView', () => {
+  it('shows admission reasons only on the no-launch tick that observed them', () => {
+    const event: AutoEvolveTickEvent = {
+      id: 'candidate-tick',
+      repo: 'id:repo-1',
+      at: NOW,
+      mode: 'execute',
+      action: 'no_launch',
+      kind: 'tick',
+      reason: 'no_candidate'
+    }
+    const snapshot: AutoEvolveCenterSnapshot = {
+      runs: [],
+      items: [],
+      policies: [],
+      ticks: [
+        {
+          ...event,
+          candidateSupply: {
+            planAt: NOW,
+            authorized: 5,
+            launchable: 0,
+            waiting: 2,
+            excluded: 3,
+            reasons: [
+              { code: 'acceptance_missing', count: 3, issues: [] },
+              { code: 'dependency_unverified', count: 2, issues: [] }
+            ]
+          }
+        },
+        { ...event, id: 'legacy-tick', at: NOW - 60_000 },
+        {
+          ...event,
+          id: 'pool-stop',
+          poolId: 'pool-a',
+          action: 'event',
+          kind: 'additional-stop',
+          reason: 'pool_held'
+        }
+      ]
+    }
+    render(<TickActivityView model={makeModel(snapshot)} snapshot={snapshot} />)
+
+    expect(screen.getAllByTestId('tick-event-no_launch')[0]).toHaveTextContent(
+      'Missing acceptance criteria (3) · Unverified dependencies (2)'
+    )
+    expect(screen.getAllByTestId('tick-event-no_launch')[1]).toHaveTextContent('No eligible issues')
+    expect(screen.getAllByTestId('tick-event-no_launch')[1]).not.toHaveTextContent('acceptance')
+    expect(screen.getByTestId('tick-event-event')).toHaveTextContent('pool stopped')
+    expect(screen.queryByTestId('tick-event-paused')).not.toBeInTheDocument()
+  })
+
   it('renders recent ticks, filters paused/failed, and expands JSON details', async () => {
     const snapshot: AutoEvolveCenterSnapshot = {
       runs: [],

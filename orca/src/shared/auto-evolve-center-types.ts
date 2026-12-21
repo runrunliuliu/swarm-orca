@@ -72,6 +72,22 @@ export type AutoEvolveItem = {
   delivery?: AutoEvolveDelivery
 }
 
+export type AutoEvolveCandidateReason = {
+  code: string
+  count: number
+  issues: { issue: number; title: string; url: string }[]
+}
+
+export type AutoEvolveCandidateSupply = {
+  /** Epoch ms of the plan behind these counts. */
+  planAt: number
+  authorized: number
+  launchable: number
+  waiting: number
+  excluded: number
+  reasons: AutoEvolveCandidateReason[]
+}
+
 export type AutoEvolveRun = {
   repo: string
   /** Human-readable project label (`owner/repo`); falls back to a short repo id. */
@@ -81,6 +97,13 @@ export type AutoEvolveRun = {
   /** Epoch ms. */
   deadlineAt: number
   paused: boolean
+  /** Persisting a decision policy requires a run with no active stops. */
+  policyBlocked?: boolean
+  grantedAt?: number
+  availablePoolCount?: number
+  heldSlots?: number
+  candidateSupply?: AutoEvolveCandidateSupply
+  planExpiresAt?: number
 }
 
 export type AutoEvolveStop = {
@@ -124,6 +147,7 @@ export type AutoEvolveTickEvent = {
   poolId?: string
   attemptId?: string
   reconcileSummary?: string
+  candidateSupply?: AutoEvolveCandidateSupply
   detail?: Record<string, unknown>
 }
 

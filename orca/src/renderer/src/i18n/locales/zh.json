@@ -17883,6 +17883,24 @@
           "kpiZeroTouch": "零干预",
           "noReport": "所配置状态目录暂无晨报。"
         },
+        "candidates": {
+          "acceptanceMissing": "{{count}} 个 Issue 缺少验收标准",
+          "addAcceptance": "为希望 Auto Evolve 处理的 Issue 补齐验收标准。",
+          "dependencyOpen": "{{count}} 个 Issue 的依赖尚未完成",
+          "dependencyUnverified": "{{count}} 个 Issue 的依赖状态尚未核实",
+          "emptyTitle": "{{project}} 暂无符合准入条件的 Issue",
+          "existingPullRequest": "{{count}} 个 Issue 已有拉取请求",
+          "linkedPullRequest": "{{count}} 个 Issue 的工作区已关联拉取请求",
+          "observed": "计划观测于 {{time}}",
+          "openGoals": "前往目标页查看候选",
+          "reviewFilters": "查看受影响的 Issue 并处理准入阻塞原因。"
+        },
+        "activity": {
+          "action": {
+            "poolStopped": "资源池已暂停"
+          },
+          "noCandidate": "暂无符合准入条件的 Issue"
+        },
         "claim": "认领",
         "slot": "槽位",
         "reservation": "预留",

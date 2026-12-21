@@ -60,8 +60,8 @@ export function AutoEvolveCenterPage({
 }: {
   model: AutoEvolveCenterModel
   view: AutoEvolveCenterView
-  onViewChange: (view: AutoEvolveCenterView) => void
-  /** AE-14: repo id the sidebar Target icon asked to preselect in Goals. */
+  onViewChange: (view: AutoEvolveCenterView, goalsRepoId?: string) => void
+  /** Repo id to preselect when opening Goals. */
   goalsFocusRepoId?: string
 }): React.JSX.Element {
   const { status, snapshot, error } = model
@@ -106,7 +106,7 @@ function CenterBody({
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
   view: AutoEvolveCenterView
-  onViewChange: (view: AutoEvolveCenterView) => void
+  onViewChange: (view: AutoEvolveCenterView, goalsRepoId?: string) => void
   goalsFocusRepoId?: string
 }): React.JSX.Element {
   const streams = partitionCenterItems(snapshot)
@@ -171,7 +171,7 @@ function CenterBody({
       <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto lg:grid lg:grid-cols-[minmax(0,1fr)_280px] lg:overflow-hidden">
         <div className="scrollbar-sleek shrink-0 pr-1 lg:min-h-0 lg:overflow-y-auto">
           {view === 'overview' ? (
-            <CenterOverview model={model} snapshot={snapshot} onOpenStream={onViewChange} />
+            <CenterOverview model={model} snapshot={snapshot} onOpenView={onViewChange} />
           ) : view === 'goals' ? (
             <GoalsView model={model} snapshot={snapshot} focusRepoId={goalsFocusRepoId} />
           ) : view === 'decisions' ? (
