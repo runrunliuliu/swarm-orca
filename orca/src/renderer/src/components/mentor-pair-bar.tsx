@@ -171,7 +171,7 @@ export function MentoredPairBar({
                 )}
               </Button>
             </>
-          ) : (
+          ) : status === 'active' ? (
             <Button
               type="button"
               variant="outline"
@@ -181,7 +181,7 @@ export function MentoredPairBar({
             >
               {translate('auto.components.MentoredPairBar.release', 'Release Mentor')}
             </Button>
-          )}
+          ) : null}
         </>
       )}
       <span className={collapsed ? 'flex-1' : undefined} />

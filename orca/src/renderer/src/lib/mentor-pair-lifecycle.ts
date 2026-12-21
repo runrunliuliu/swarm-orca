@@ -17,12 +17,11 @@ import { retryMentoredPairLaunch, runtimeTargetForWorktree } from '@/lib/mentor-
  * Mentor pane can never be closed by two different code paths with two
  * different ideas of "clean".
  *
- * Order matters: the mailbox notices go out while the Mentor handle still
- * exists (the Worker learns at its next checkpoint that the reviewer is gone
- * and the checkpoints are waived, and the Run's own mailbox gets the closing
- * record), then the surface closes, then the frontend record drops. A failed
- * or cancelled close keeps the record so the bar can offer the release again
- * instead of pretending the Mentor is gone.
+ * Order matters: the surface closes, then the mailbox notices go out while the Worker is still
+ * bound to the Run (the Worker learns at its next checkpoint that the reviewer is gone and the
+ * checkpoints are waived, and the Run's own mailbox gets the closing record), then the binding is
+ * cleared, then the frontend record drops. A failed or cancelled close keeps the record so the
+ * bar can offer the release again instead of pretending the Mentor is gone.
  */
 
 async function notifyWorkerViaMailbox(
@@ -142,7 +141,7 @@ async function closeMentorSurface(record: MentoredPairRecord): Promise<boolean> 
 
 export type MentoredReleaseOutcome =
   | { ok: true }
-  | { ok: false; reason: 'close-failed' | 'unbind-failed' }
+  | { ok: false; reason: 'close-failed' | 'unbind-failed' | 'launching' }
 
 /**
  * Release the Mentor half of a pair. `notice` selects the mailbox sentence the
@@ -156,6 +155,11 @@ export async function releaseMentoredMentor(
   const record = getMentoredPair(worktreeId)
   if (!record || record.status === 'released' || record.status === 'degraded') {
     return { ok: true }
+  }
+  // Why: a launching pair's surface and Run are still being created; releasing it now would let
+  // the in-flight launch finish without a record, stranding an untracked Mentor and bound Run.
+  if (record.status === 'launching') {
+    return { ok: false, reason: 'launching' }
   }
   const [subject, body] =
     notice === 'released'
@@ -171,12 +175,12 @@ export async function releaseMentoredMentor(
   if (!closed) {
     return { ok: false, reason: 'close-failed' }
   }
+  // Why before unbind: the Worker's next checkpoint reads its current Run mailbox; once unbound,
+  // neither `check` nor its current binding can reach the notice, so it would wait forever.
+  await notifyWorkerViaMailbox(record, subject, body)
   if (!(await unbindMentoredRun(record))) {
     return { ok: false, reason: 'unbind-failed' }
   }
-  // Why after the close: a cancelled close must not leave the Worker believing
-  // its reviewer already left.
-  await notifyWorkerViaMailbox(record, subject, body)
   removeMentoredPair(worktreeId)
   return { ok: true }
 }
@@ -196,18 +200,23 @@ export async function degradeMentoredPairToSingleAgent(
   if (!record || record.status === 'released' || record.status === 'degraded') {
     return { ok: true }
   }
+  if (record.status === 'launching') {
+    return { ok: false, reason: 'launching' }
+  }
   const closed = await closeMentorSurface(record)
   if (!closed) {
     return { ok: false, reason: 'close-failed' }
   }
-  if (!(await unbindMentoredRun(record))) {
-    return { ok: false, reason: 'unbind-failed' }
-  }
+  // Why before unbind: same reason as release — the Worker must still be bound to its Run when the
+  // degrade notice arrives at its next checkpoint.
   await notifyWorkerViaMailbox(
     record,
     'Mentor unavailable',
     'The Mentor could not be started and the pair is degraded to single-agent mode. Continue the task as the only writer; no checkpoint replies will arrive.'
   )
+  if (!(await unbindMentoredRun(record))) {
+    return { ok: false, reason: 'unbind-failed' }
+  }
   if (!record.workerPromptDelivered && record.workerTabId && record.workerPtyId) {
     const prompt = buildMentoredSingleAgentPrompt({
       issueUrl: record.retry.issueUrl,

@@ -124,7 +124,7 @@ describe('releaseMentoredMentor', () => {
     )
   })
 
-  it('closes the surface, unbinds the Run by id, then drops the record', async () => {
+  it('closes the surface, notifies the bound Worker, unbinds the Run by id, then drops the record', async () => {
     upsertMentoredPair(pairRecord())
 
     const result = await releaseMentoredMentor(WORKTREE_ID)
@@ -146,7 +146,22 @@ describe('releaseMentoredMentor', () => {
       { run: 'run_1', from: 'term_worker' },
       expect.anything()
     )
+    expect(mockCallRuntimeRpc.mock.calls.map((call) => call[1])).toEqual([
+      'orchestration.send',
+      'orchestration.runUnbind'
+    ])
     expect(getMentoredPair(WORKTREE_ID)).toBeUndefined()
+  })
+
+  it('refuses to release a pair whose launch is still in flight', async () => {
+    upsertMentoredPair(pairRecord({ status: 'launching', runId: null, mentorHandle: null }))
+
+    const result = await releaseMentoredMentor(WORKTREE_ID)
+
+    expect(result).toEqual({ ok: false, reason: 'launching' })
+    expect(getMentoredPair(WORKTREE_ID)).toBeDefined()
+    expect(mockCloseTerminalTab).not.toHaveBeenCalled()
+    expect(mockCallRuntimeRpc).not.toHaveBeenCalled()
   })
 
   it('a failed unbind keeps the record so the release can be retried', async () => {
@@ -198,6 +213,10 @@ describe('degradeMentoredPairToSingleAgent', () => {
       .content as string
     expect(prompt).toContain('/repo')
     expect(prompt).not.toContain('run_1')
+    expect(mockCallRuntimeRpc.mock.calls.map((call) => call[1])).toEqual([
+      'orchestration.send',
+      'orchestration.runUnbind'
+    ])
     expect(getMentoredPair(WORKTREE_ID)).toBeUndefined()
   })
 

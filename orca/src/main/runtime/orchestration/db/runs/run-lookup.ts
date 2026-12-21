@@ -225,6 +225,10 @@ export function unbindRun(this: OrchestrationDb, runId: string): RunRow | undefi
     return undefined
   }
   unbindRunRecord.call(this, run)
+  // Why: a terminal-release unbind ends the handle's mailbox ownership of this Run. Leaving the
+  // row would keep rewriting direct mail for the still-live released Worker into `run:<id>`, which
+  // it can no longer read (its binding is gone). Rebinding another Run still remembers the handle.
+  this.db.prepare('DELETE FROM run_coordinator_handles WHERE run_id = ?').run(runId)
   return this.getRun(runId)
 }
 

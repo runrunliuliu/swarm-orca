@@ -108,6 +108,7 @@ describe('orchestration RPC methods', () => {
         from: 'term_coord'
       })) as { run: { id: string } }
       const runId = created.run.id
+      expect(db.getRunMailboxOwnerIdsForHandle('term_coord')).toContain(runId)
 
       const unbound = (await call('orchestration.runUnbind', {
         run: runId,
@@ -125,6 +126,8 @@ describe('orchestration RPC methods', () => {
       // The Run row and its mailbox history survive; only the binding is gone.
       expect(shown.run.id).toBe(runId)
       expect(db.getRunRaw(runId)?.coordinator_handle).toBeNull()
+      // Direct mail for the still-live Worker no longer reroutes into the unbound Run's mailbox.
+      expect(db.getRunMailboxOwnerIdsForHandle('term_coord')).not.toContain(runId)
 
       // The stale id cannot be unbound again, and a fresh Run binds cleanly.
       await expect(

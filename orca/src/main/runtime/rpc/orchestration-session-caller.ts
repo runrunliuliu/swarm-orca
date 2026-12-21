@@ -54,6 +54,7 @@ export const ORCHESTRATION_CALLER_PARAM: Readonly<Record<string, CallerParam>> =
   'orchestration.runRetireStrict': 'from',
   'orchestration.runUse': 'from',
   'orchestration.runCurrent': 'from',
+  'orchestration.runUnbind': 'from',
   'orchestration.check': 'terminal',
   'orchestration.send': 'from',
   'orchestration.reply': 'from',
