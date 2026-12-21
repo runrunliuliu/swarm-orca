@@ -322,11 +322,12 @@
               </div>
             </div>
             <div class="opt">
-              <div class="head"><span class="radio"></span>keep_waiting · 暂不处理，保持等待</div>
+              <div class="head"><span class="radio"></span>keep_waiting · 暂不处理，保持等待<span class="badge muted" style="margin-left:auto">不可提交</span></div>
               <div class="cmp">
                 <div><b>收益：</b>不打断当前阻塞状态，任务继续占用执行槽</div>
                 <div><b>成本：</b>计入人工积压；满 3 项将暂停自动补单</div>
-                <div><b>风险：</b>授权到期前无人处理则转入 Blocked 对账</div>
+                <div><b>风险：</b>授权到期前无人处理则确认落 Blocked 对账</div>
+                <div style="margin-top:4px">说明项：不参与确认；「稍后处理」由关闭抽屉承担，卡片保留</div>
               </div>
             </div>
           </div>
@@ -338,14 +339,14 @@
             <div><span class="k">阻塞来源</span><span class="v mono">terminal.agentStatus → status=permission（tick 对账观测）</span></div>
             <div><span class="k">首次观测</span><span class="v mono">2026-12-21 14:38 UTC · 本 tick 首次命中 permission</span></div>
             <div><span class="k">授权范围</span><span class="v">runrunliuliu/swarm-orca · runtime 7938ea0b · 仅本 worktree 可写</span></div>
-            <div><span class="k">有效期至</span><span class="v mono">授权 deadline 2026-12-21 18:29 UTC（到期未决 → Blocked）</span></div>
+            <div><span class="k">有效期至</span><span class="v mono">授权 deadline 2026-12-21 18:29 UTC（到期后确认落 Blocked，不自动转移）</span></div>
             <div><span class="k">退出方式</span><span class="v">本卡只恢复 Running；要终止任务请用条目上的「人工接管 / 取消」，不在此选择</span></div>
           </div>
         </section>
       </div>
 
       <div class="sheet-foot">
-        <span class="hint">确认前会复核基线、工作区 HEAD 与授权是否变化；变化则重新提问。</span>
+        <span class="hint">确认前会复核基线、工作区 HEAD 与授权是否变化；变化则转入 Blocked 对账，不会自动批准。</span>
         <button class="btn ghost sm" type="button">取消</button>
         <button class="btn primary sm" type="button">确认继续</button>
       </div>

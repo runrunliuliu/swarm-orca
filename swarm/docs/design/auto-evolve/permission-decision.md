@@ -71,21 +71,30 @@ codex: YOLO_TUI_AGENT_ARGS.codex   // '--dangerously-bypass-approvals-and-sandbo
 
 ### 4.1 触发点
 
-`auto_evolve_tick.py` `reconcile()` 的逐 attempt 循环中，`observe()` 成功后：
+`auto_evolve_tick.py` `reconcile()` 的逐 attempt 循环中，`observe()` 成功后、
+`settle()`/`_observe_completion`/`_settle_completion` 全部跑完之后：
 
 - 仅当账本 attempt `state == 'Running'`（`Starting`/`Unconfirmed` 的权限等待
   已由 launch 投递窗口覆盖语义，`Validating` 之后 turn 已结束不可能再等权限）；
-- 且 `facts['agentStatus']['status'] == 'permission'`；
+- 且重查账本 attempt 仍为 `Running`——同一 tick 内 identity 校验失败
+  （`Running→Unconfirmed`）或 completion 结算都可能先改状态，
+  `request_decision` 要求 `Running`，不满足时记 `OpsError` 即可；
+- 且 `facts['agentStatus']['isRunningAgent'] is True` 且
+  `facts['agentStatus']['status'] == 'permission'`。`isRunningAgent=False` 时
+  `turn_ended` 已判 turn 结束、completion 路径优先，不应再要决策卡；
 - 且 `self.store` 存在（`--execute`，或 `--reconcile-only` 且有 scheduler store）
   且 `request['runtimeId'] == self.args.runtime_id`（与 settle 同一配对守卫）；
 - 调 `ops.request_decision(...)`，`OpsError` 捕获后记入
   `facts['decisionRequest'] = {'code': …}`，不中断 tick 其余对账。
 
 首次观测即升级，不加时间阈值：`permission` 状态本身即「turn 阻塞等人」，
-不是瞬态噪声。`NeedsDecision` 不在 `ACTIVE` 集合，观测循环不会对它重复触发；
-`request_decision` 对同题同选项同 card 幂等返回 `duplicate`。
-用户 resolve 回 `Running` 后若仍阻塞，下一 tick 重新生成——这是有意的：
-卡片消失意味着「不再阻塞」为假。
+不是瞬态噪声。代价要写明：`NeedsDecision` 不在 `ACTIVE` 集合，观测循环对它
+整体跳过——期间 tick 不对账、不结算，turn 若实际已结束也要等人工 `decide`
+解冻。若 `agentStatus` 采样误报（陈旧/抖动），attempt 会被冻结到有人处理；
+这是有意取舍，若实践中噪音大再议加连续观测阈值。
+`request_decision` 对同题同选项同 card 幂等返回 `duplicate`；
+用户 resolve 回 `Running` 后若仍阻塞，下一 tick 重新生成——每次 resolve
+至多一对 transition，有界。
 
 ### 4.2 决策卡内容
 
@@ -95,18 +104,26 @@ codex: YOLO_TUI_AGENT_ARGS.codex   // '--dangerously-bypass-approvals-and-sandbo
 - `question`：说明 agent、terminal handle、issue，指示「在终端批准或拒绝该权限
   请求，然后回来确认」；
 - `options`：`continue`（recommended，语义「我已在终端处理，继续」）与
-  `keep_waiting`（「暂不处理，保持等待」）。`decide()` 语义不变：任何合法选项
-  都回 `Running`，真正的批准动作发生在终端；想退出由卡片旁既有的
-  takeover/cancel 入口承担，不在 options 里伪造路由；
+  `keep_waiting`。两个选项缺一不可——center 只在 `len(set(options)) >= 2`
+  时渲染 `kind: decision`。但 `decide()` 对任何合法选项都回 `Running`，
+  `keep_waiting` 若被提交语义等同 `continue`：UI 特判必须把它渲染为
+  不可提交的说明项（不进 radiogroup、不参与确认），只让「关闭抽屉」承担
+  「暂不处理」；想退出由卡片旁既有的 takeover/cancel 入口承担，
+  不在 options 里伪造路由；
 - `card`：`type: 'permission'`（`decisionTypeLabel` 已有该 label）、
   `impact`/`consequence`/`evidence`/`rollback`/`reversibility` 按契约填文本，
   `comparison` 为两个 option 各填 benefit/cost/risk；
-- `validUntil` 缺省（`None`）：center 侧回落到授权 `deadlineAt`，到期
-  `decision_expired`；
+- `valid_until` 传授权 `deadlineAt`：`decide()` 的过期判定只看
+  `detail.validUntil`（`_decision_expired`），`None` 会让到期 decide 仍回
+  `Running`。注意过期是懒惰的——只有下一次 `decide` 调用才落
+  `Blocked(decision_expired)`，系统内没有自动过期清扫；且 center 展示侧
+  `validUntil or auth.deadlineAt` 的回落在授权续期后会跟着延长（展示期限
+  ≠ 记录期限，以记录值为准）；
 - **`context` 扩展**：card 携带
-  `context: {agent, modelId, terminalHandle, worktreeId, issue, issueUrl}`，
-  `auto_evolve_center.py` `_item()` 的 card 字段白名单增加 `'context'` 透传给
-  渲染层——这是「打开工作区终端」深链的数据来源。
+  `context: {worktreeId, terminalHandle}`（可附 `agentStatus` 原文）。
+  agent/modelId/poolId/issue/issueUrl item 顶层已由 `_item_display` 提供，
+  不必重复透传。`auto_evolve_center.py` `_item()` 的 card 字段白名单
+  增加 `'context'` 透传给渲染层——这是「打开工作区终端」深链的数据来源。
 
 ### 4.3 生效面
 
@@ -123,13 +140,20 @@ codex: YOLO_TUI_AGENT_ARGS.codex   // '--dangerously-bypass-approvals-and-sandbo
 
 `decision.type === 'permission'` 时特判渲染：
 
-- **context 区**：agent / model / pool 徽标、issue 链接、terminal handle；
+- **context 区**：agent / model / pool 徽标、issue 链接、terminal handle
+  （agent/model/pool/issue/issueUrl 直接用 item 顶层字段，context 只补
+  worktreeId 与 terminalHandle）；
 - **主 CTA「打开工作区终端处理」**：用 `decision.context.worktreeId` 走
-  `useWorktreeById`，复用 deliver entry 的工作区/终端 tab 导航
-  （`revealTaskWorkbenchDeliverTab` 一类），把用户直接带到能批准的终端；
+  `useWorktreeById` 激活工作区，再按 `context.terminalHandle` 定位其
+  tab/pane 聚焦（`activateAndRevealWorktree` + `activateTabAndFocusPane`
+  一类路径）。注意 `revealTaskWorkbenchDeliverTab` 不适用——它只 reveal
+  deliver 会话的 marker tab，无 marker 时返回 false；
 - **选项区**：`continue` 设为 recommended 主按钮「我已处理，继续」→
-  `decide(ids, 'continue', scope)`；「稍后处理」只关闭抽屉、不发 decide
-  （卡片保留，继续计入积压与 badge）；
+  `decide(ids, 'continue', 'once')`；`keep_waiting` 渲染为不可提交的说明项，
+  「稍后处理」由关闭抽屉承担（卡片保留，继续计入积压与 badge）；
+- **scope 锁定 `once`**：permission 卡的 `decision.key` 含逐 attempt 唯一的
+  context，`project`/`all`/`deny` 写出的 policy 永不匹配未来卡片，
+  特判隐藏 `DecisionScopePicker` 或强制 once；
 - 通用字段（question、evidence、有效期、授权范围、对比表）保持兼容渲染，
   permission 卡同样走 radiogroup，context 只是附加信息，不特判破坏其他类型。
 
@@ -146,21 +170,34 @@ codex: YOLO_TUI_AGENT_ARGS.codex   // '--dangerously-bypass-approvals-and-sandbo
 - ledger-only attempt（无 scheduler row）：`request_decision` 可用，但 center
   的 decision kind 要求 ledger+scheduler 配对，不渲染卡片——auto-refill
   均有 row，属可接受边界。
-- resolve 后仍阻塞 → 每 tick 一对 transition，量级有界；若实践中噪音大，
-  再议加观测次数阈值（本版按「首次观测即透出」）。
+- resolve 后仍阻塞 → 每次 resolve 至多一对 transition（NeedsDecision 期间
+  tick 不再观测），量级有界；若实践中噪音大，再议加观测次数阈值
+  （本版按「首次观测即透出」）。
+- 授权续期/重绑会改变 `authId`，使 `decide()` 的 conditions 漂移检查落
+  `Blocked(decision_conditions_changed)` 而非 `Running`——对「我已在终端
+  处理」的语义不符，但属既有 decide 语义不改；Blocked 在
+  `RECONCILE_STATES` 内，下一 tick 可自愈拉回 Running 再重新透出，
+  代价是一轮额外 transition 噪音。
+- 到期语义是懒惰的：`valid_until=deadlineAt` 只保证「到期后的 decide 落
+  `Blocked`」，系统不自动把 NeedsDecision 转走；到期后 center 展示侧把卡片
+  移出 decision 流（`reason=decision_expired`），账本停留 NeedsDecision
+  计入积压，退出仍靠人工 decide/takeover/cancel。
 - 其他 agent（devin/codebuddy/antigravity/pi）本就 bypass 或无可补参数，
   透出机制对它们同样兜底。
 
 ## 7. 测试计划
 
-- `swarm/tests/core/test_auto_evolve_tick.py`：Running+permission →
-  NeedsDecision（scheduler 与 ledger 双写）、`working`/`idle` 不触发、
-  dry-run（store=None）不升级、ledger-only attempt、`OpsError` 不中断 tick。
+- `swarm/tests/core/test_auto_evolve_tick.py`：Running+permission+
+  `isRunningAgent` → NeedsDecision（scheduler 与 ledger 双写，
+  `valid_until` 等于授权 `deadlineAt`）、`working`/`idle`/`isRunningAgent=False`
+  不触发、settle 同 tick 改状态后不请求、dry-run（store=None）不升级、
+  ledger-only attempt、`OpsError` 不中断 tick。
 - `swarm/tests/core/test_auto_evolve_center.py`：decision card `context`
   字段透传。
 - 回归：`tests/run_blast.sh --range <base>`。
-- `orca/`：`auto-evolve-agent-specs.test.ts` 更新 codex 期望；扫其他 pin
-  codex auto-evolve args 的用例；vitest 定向跑 quota-routing 与
-  auto-evolve-center（`--maxWorkers=2`）。
-- UI：permission 卡 context 渲染、CTA 的 decide choice、模型层 context
-  透传的 vitest 用例。
+- `orca/`：`auto-evolve-agent-specs.test.ts` 更新 codex 期望；`worktree-auto-evolve.test.ts`
+  等 pin codex `startupAgentArgs` 的用例同步更新；vitest 定向跑
+  quota-routing 与 auto-evolve-center（`--maxWorkers=2`）。
+- UI：permission 卡 context 渲染、CTA 按 terminalHandle 聚焦终端、
+  `keep_waiting` 不可提交、scope 锁定 `once`、模型层 context 透传的
+  vitest 用例。
