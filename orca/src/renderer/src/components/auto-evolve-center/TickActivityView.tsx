@@ -9,7 +9,7 @@ import type {
   AutoEvolveTickEvent,
   AutoEvolveTickLog
 } from '../../../../shared/auto-evolve-center-types'
-import { stopCodeLabel, stopScopeLabel } from './auto-evolve-center-labels'
+import { candidateReasonLabel, stopCodeLabel, stopScopeLabel } from './auto-evolve-center-labels'
 import {
   formatCenterAge,
   formatCenterRemaining,
@@ -745,6 +745,12 @@ function TimelineRow({
 
   const event = item.event
   const highlighted = isHighlightedEvent(event) || item.grade === 'error' || item.grade === 'warn'
+  const poolStop =
+    event.action === 'event' &&
+    event.poolId &&
+    (event.kind === 'paused' || event.kind === 'additional-stop')
+  const noCandidate = event.action === 'no_launch' && event.reason === 'no_candidate'
+  const candidateReasons = noCandidate ? event.candidateSupply?.reasons.slice(0, 3) : undefined
   return (
     <div
       className={cn('flex flex-col gap-1.5 px-4 py-2.5', highlighted && 'ae-row--decision')}
@@ -756,13 +762,25 @@ function TimelineRow({
             {gradeLabel(item.grade)}
           </span>
           <span className={`ae-pill ae-pill--xs ${actionPillClass(event.action)}`}>
-            {actionLabel(event.action)}
+            {poolStop
+              ? translate(
+                  'auto.components.auto-evolve-center.activity.action.poolStopped',
+                  'pool stopped'
+                )
+              : actionLabel(event.action)}
           </span>
           <span className="ae-pill ae-pill--xs ae-pill--neutral">{event.mode}</span>
           <span
             className={cn('font-medium', highlighted ? 'text-foreground' : 'text-foreground/90')}
           >
-            {event.reason ? stopCodeLabel(event.reason) : event.kind}
+            {noCandidate
+              ? translate(
+                  'auto.components.auto-evolve-center.activity.noCandidate',
+                  'No eligible issues'
+                )
+              : event.reason
+                ? stopCodeLabel(event.reason)
+                : event.kind}
           </span>
           {event.issue ? (
             <span className="font-mono text-[11px] text-muted-foreground">#{event.issue}</span>
@@ -787,6 +805,11 @@ function TimelineRow({
           ) : null}
         </div>
       </div>
+      {candidateReasons?.length ? (
+        <span className="text-[11px] text-muted-foreground">
+          {candidateReasons.map(candidateReasonLabel).join(' · ')}
+        </span>
+      ) : null}
       {item.reconcileErrors.length > 0 ? (
         <div className="flex flex-col gap-0.5">
           {event.reconcileSummary ? (

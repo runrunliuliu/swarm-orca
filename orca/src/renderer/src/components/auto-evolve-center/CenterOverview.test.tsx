@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   AutoEvolveCenterSnapshot,
   AutoEvolveDecision,
-  AutoEvolveItem
+  AutoEvolveItem,
+  AutoEvolveRun
 } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import { AutoEvolveRunStrip } from './AutoEvolveRunStrip'
@@ -85,9 +86,72 @@ function makeSnapshot(overrides: Partial<AutoEvolveCenterSnapshot> = {}): AutoEv
   return { runs: [], items: [], policies: [], ...overrides }
 }
 
+const supply = {
+  planAt: NOW - 30_000,
+  authorized: 6,
+  launchable: 0,
+  waiting: 2,
+  excluded: 4,
+  reasons: [
+    {
+      code: 'acceptance_missing',
+      count: 4,
+      issues: [{ issue: 42, title: 'Improve retries', url: 'https://github.com/example/project/issues/42' }]
+    },
+    { code: 'dependency_unverified', count: 2, issues: [] }
+  ]
+}
+
+const idleRun: AutoEvolveRun = {
+  repo: 'id:repo-uuid',
+  project: 'example/project',
+  startsUsed: 0,
+  maxStarts: 2,
+  grantedAt: NOW - 60_000,
+  deadlineAt: NOW + 60_000,
+  paused: false,
+  policyBlocked: true,
+  availablePoolCount: 1,
+  heldSlots: 0,
+  planExpiresAt: NOW + 60_000,
+  candidateSupply: supply
+}
+
 afterEach(cleanup)
 
 describe('CenterOverview', () => {
+  it('shows the dominant filters and issue links for an idle pool with no candidates', () => {
+    const snapshot = makeSnapshot({ runs: [idleRun] })
+    const onOpenView = vi.fn()
+    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={onOpenView} />)
+
+    expect(screen.getByTestId('auto-evolve-candidate-supply')).toBeInTheDocument()
+    expect(screen.getByText('Missing acceptance criteria (4)')).toBeInTheDocument()
+    expect(screen.getByText('Unverified dependencies (2)')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '#42 Improve retries' })).toHaveAttribute(
+      'href', supply.reasons[0].issues[0].url
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'View candidates in Goals' }))
+    expect(onOpenView).toHaveBeenCalledWith('goals', idleRun.repo)
+  })
+
+  const hiddenSupplyCases: [string, Partial<AutoEvolveRun>][] = [
+    ['a launchable candidate', { candidateSupply: { ...supply, launchable: 1 } }],
+    ['an eligible issue held by a different gate', { candidateSupply: { ...supply, authorized: 7 } }],
+    ['an occupied slot', { heldSlots: 1 }],
+    ['no available pool', { availablePoolCount: 0 }],
+    ['a paused run', { paused: true }],
+    ['expired authorization', { deadlineAt: NOW }],
+    ['exhausted starts', { startsUsed: 2 }],
+    ['a stale plan', { planExpiresAt: NOW - 1 }],
+    ['an unobserved plan', { candidateSupply: undefined }]
+  ]
+  it.each(hiddenSupplyCases)('hides the candidate guidance for %s', (_case, overrides) => {
+    const snapshot = makeSnapshot({ runs: [{ ...idleRun, ...overrides }] })
+    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={vi.fn()} />)
+    expect(screen.queryByTestId('auto-evolve-candidate-supply')).not.toBeInTheDocument()
+  })
+
   it('shows recent runs with model, pool, duration and state even with no decisions', () => {
     const snapshot = makeSnapshot({
       items: [
@@ -119,7 +183,7 @@ describe('CenterOverview', () => {
     })
     const onOpenStream = vi.fn()
     render(
-      <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={onOpenStream} />
+      <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={onOpenStream} />
     )
 
     expect(screen.getAllByText('Overview readability').length).toBeGreaterThan(0)
@@ -156,7 +220,7 @@ describe('CenterOverview', () => {
         <CenterOverview
           model={makeModel(snapshot)}
           snapshot={snapshot}
-          onOpenStream={onOpenStream}
+          onOpenView={onOpenStream}
         />
       )
       const strip = container.querySelector('.ae-pending')
@@ -184,7 +248,7 @@ describe('CenterOverview', () => {
     })
     const snapshot = makeSnapshot({ items: [expiredDecision, decision, review] })
     render(
-      <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={vi.fn()} />
+      <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={vi.fn()} />
     )
     // One live decision group + one review = 2; the expired group is counted
     // separately by attention and must not inflate the strip.
@@ -198,7 +262,7 @@ describe('CenterOverview', () => {
       ]
     })
     render(
-      <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={vi.fn()} />
+      <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={vi.fn()} />
     )
     expect(screen.getByText(/No pending decisions or reviews/)).toBeInTheDocument()
     expect(screen.getByRole('listitem')).not.toHaveClass('ae-row--decision')
@@ -219,7 +283,7 @@ describe('CenterOverview', () => {
       ]
     })
     const model = makeModel(snapshot)
-    render(<CenterOverview model={model} snapshot={snapshot} onOpenStream={vi.fn()} />)
+    render(<CenterOverview model={model} snapshot={snapshot} onOpenView={vi.fn()} />)
 
     expect(
       screen.getByText('Orca restarted — rebind active authorization to the current runtime')
@@ -262,7 +326,7 @@ describe('CenterOverview', () => {
     snapshot: AutoEvolveCenterSnapshot
   ) {
     return entry === 'overview'
-      ? render(<CenterOverview model={model} snapshot={snapshot} onOpenStream={vi.fn()} />)
+      ? render(<CenterOverview model={model} snapshot={snapshot} onOpenView={vi.fn()} />)
       : render(<AutoEvolveRunStrip model={model} />)
   }
 

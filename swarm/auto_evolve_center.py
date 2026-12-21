@@ -12,6 +12,7 @@ import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
 import auto_evolve_live_config as live_config
 import auto_evolve_ops as ops
+import auto_evolve_plan as planner
 import auto_evolve_scheduler as scheduler
 from auto_evolve_ops import require
 
@@ -42,19 +43,26 @@ def _sanitize_detail(value):
     return value
 
 
-def _latest_pool_admissions(root):
-    """Read-only poolId -> {admitted, observedAt, snapshotName} from latest snapshot."""
-    path = goals_module.latest_snapshot_path(root)
-    if path is None:
-        return {}
+def _latest_snapshot(root):
     try:
-        document = json.loads(path.read_text())
+        path = goals_module.latest_snapshot_path(root)
+        if path is not None:
+            document = json.loads(path.read_text())
+            if isinstance(document, dict):
+                return document, path.name
     except (OSError, ValueError):
-        return {}
-    if not isinstance(document, dict):
-        return {}
-    snapshot = document.get('snapshot') if isinstance(document.get('snapshot'), dict) else document
-    quota = (snapshot.get('quotaDecision') or {}) if isinstance(snapshot, dict) else {}
+        pass
+    return {}, ''
+
+
+def _snapshot_input(document):
+    snapshot = document.get('snapshot')
+    return snapshot if isinstance(snapshot, dict) else document
+
+
+def _pool_admissions(document, snapshot_name):
+    """Read-only poolId -> {admitted, observedAt, snapshotName} from the frozen quota."""
+    quota = _snapshot_input(document).get('quotaDecision')
     pools = quota.get('poolSnapshots') if isinstance(quota, dict) else None
     result = {}
     if isinstance(pools, dict):
@@ -67,7 +75,7 @@ def _latest_pool_admissions(root):
             result[pool_id] = {
                 'admitted': admitted,
                 'observedAt': observed if isinstance(observed, (int, float)) else None,
-                'snapshotName': path.name,
+                'snapshotName': snapshot_name,
             }
     return result
 
@@ -103,22 +111,6 @@ def _launch_agents(path):
             'startupAgent': startup.strip() if isinstance(startup, str) and startup.strip()
             else None,
             'error': None}
-
-
-def _frozen_snapshot(root):
-    """Newest frozen tick snapshot document, or None."""
-    path = goals_module.latest_snapshot_path(root)
-    if path is None:
-        return None
-    try:
-        document = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return None
-    if not isinstance(document, dict):
-        return None
-    snapshot = document.get('snapshot') if isinstance(document.get('snapshot'), dict) \
-        else document
-    return snapshot if isinstance(snapshot, dict) else None
 
 
 def _reconcile_error_streaks(repo_events):
@@ -164,7 +156,7 @@ def _reconcile_error_streaks(repo_events):
     return streaks
 
 
-def _project_health(root, source, repo, project, ticks, pool_admissions,
+def _project_health(source, repo, project, ticks, pool_admissions, frozen,
                     runtime_id, at):
     """Read-only per-project scheduler vitals for the health banner (#414)."""
     status = (source.get('scheduler') or {}).get('status') or {}
@@ -198,12 +190,11 @@ def _project_health(root, source, repo, project, ticks, pool_admissions,
             'rounds': streak['rounds'],
         })
 
-    frozen = _frozen_snapshot(root)
-    coverage = (frozen or {}).get('coverage') or {}
+    coverage = frozen.get('coverage') or {}
     worktree_coverage = coverage.get('worktrees') or {}
-    frozen_auth = ((frozen or {}).get('authorization') or {})
+    frozen_auth = frozen.get('authorization') or {}
     concurrency = frozen_auth.get('concurrency') or {}
-    frozen_worktrees = (frozen or {}).get('worktrees')
+    frozen_worktrees = frozen.get('worktrees')
     active_worktrees = None
     if isinstance(frozen_worktrees, list):
         active_worktrees = sum(
@@ -215,8 +206,7 @@ def _project_health(root, source, repo, project, ticks, pool_admissions,
         if isinstance(worktree_coverage.get('totalCount'), int) else None,
         'truncated': worktree_coverage.get('truncated')
         if isinstance(worktree_coverage.get('truncated'), bool) else None,
-        'snapshotAt': (frozen or {}).get('at')
-        if isinstance((frozen or {}).get('at'), (int, float)) else None,
+        'snapshotAt': frozen.get('at') if isinstance(frozen.get('at'), (int, float)) else None,
     }
 
     runtime_aligned = None
@@ -303,8 +293,8 @@ def _normalize_tick_event(root, repo, project, row):
             pool_id = stop['target']
         reconcile_summary = _reconcile_summary(detail)
     elif kind in ('paused', 'additional-stop'):
-        action = 'paused'
         stop = detail.get('stop') if isinstance(detail.get('stop'), dict) else detail
+        action = 'event' if stop.get('scope') == 'pool' else 'paused'
         reason = str(stop.get('code') or stop.get('reason') or kind)
         if not pool_id and stop.get('scope') == 'pool' and isinstance(stop.get('target'), str):
             pool_id = stop['target']
@@ -338,6 +328,8 @@ def _normalize_tick_event(root, repo, project, row):
     else:
         reason = str(detail.get('reason') or kind)
 
+    detail = _sanitize_detail(detail)
+    supply = detail.get('candidateSupply')
     return {
         'id': _digest(str(root), seq, at, kind),
         'repo': repo,
@@ -351,7 +343,9 @@ def _normalize_tick_event(root, repo, project, row):
         'poolId': pool_id,
         'attemptId': attempt_id or (detail.get('attemptId') if isinstance(detail.get('attemptId'), str) else '') or '',
         'reconcileSummary': reconcile_summary,
-        'detail': _sanitize_detail(detail),
+        **({'candidateSupply': supply} if kind == 'tick' and reason == 'no_candidate'
+           and isinstance(supply, dict) else {}),
+        'detail': detail,
     }
 
 
@@ -653,6 +647,37 @@ def _item(root, entry, status, revision, at):
     return item
 
 
+def _run_summary(auth, status, project, pool_admissions, document):
+    repo = auth['repo']
+    stops = status.get('stops', [])
+    run_stop = any(stop.get('scope') in ('global', 'user')
+                   or (stop.get('scope') == 'repo' and stop.get('target') == repo)
+                   for stop in stops)
+    stopped_pools = {stop.get('target') for stop in stops if stop.get('scope') == 'pool'}
+    available = sum(state['admitted'] and pool_id not in stopped_pools
+                    for pool_id, state in pool_admissions.items())
+    # A pool stop without any observation does not establish a run-wide pause.
+    paused = run_stop or (available == 0 and bool(stopped_pools.intersection(pool_admissions)))
+    run = {
+        **{key: auth[key] for key in ('repo', 'grantedAt', 'startsUsed', 'maxStarts', 'deadlineAt')},
+        'project': project,
+        'paused': paused,
+        'policyBlocked': bool(stops),
+        'availablePoolCount': available,
+        'heldSlots': (status.get('occupancy') or {}).get('heldSlots', 0),
+    }
+    supply = planner.candidate_supply(document.get('plan'))
+    snapshot = _snapshot_input(document)
+    policy = snapshot.get('authorization')
+    if supply is not None and (not isinstance(policy, dict) or policy.get('repo') == repo):
+        run['candidateSupply'] = supply
+        max_age = policy.get('maxSnapshotAgeMs') if isinstance(policy, dict) else None
+        if type(max_age) is not int or max_age <= 0:
+            max_age = scheduler.DEFAULT_MAX_SNAPSHOT_AGE_MS
+        run['planExpiresAt'] = supply['planAt'] + max_age
+    return run
+
+
 def _snapshot(roots, history, at, *, runtime_id=None, launch=None):
     sources = [(root, ops.collect_status(root)) for root in roots]
     auth_by_root = {}
@@ -668,7 +693,8 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None):
         auth = auth_by_root[root]
         repo = (auth or {}).get('repo', '')
         project = _project_label(repo, (auth or {}).get('providerIdentity'))
-        pool_admissions = _latest_pool_admissions(root)
+        document, snapshot_name = _latest_snapshot(root)
+        pool_admissions = _pool_admissions(document, snapshot_name)
         active_stops = status.get('stops', [])
         has_other_global_stop = any(
             s.get('scope') == 'global'
@@ -699,14 +725,11 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None):
                 entry['rebindable'] = True
             stops.append(entry)
         if auth:
-            runs.append({**{key: auth[key] for key in
-                            ('repo', 'startsUsed', 'maxStarts', 'deadlineAt')},
-                         'project': project,
-                         'paused': bool(status['stops'])})
+            runs.append(_run_summary(auth, status, project, pool_admissions, document))
             if auth['deadlineAt'] > at and not status['stops']:
                 grants[auth['authId']] = auth
         health_projects.append(_project_health(
-            root, source, repo, project, ticks, pool_admissions,
+            source, repo, project, ticks, pool_admissions, _snapshot_input(document),
             runtime_id, at))
     # Pin the set shown in the scope preview, not just the clicked task.
     revision = _digest(sorted(grants), len(history))
@@ -893,7 +916,7 @@ def _apply(roots, request, history, now, *, runtime_id=None,
         require(isinstance(reason, str) and reason.strip(), 'resume_reason_required')
         root = _repo_roots(roots, at).get(repo)
         require(root is not None, 'project_not_found', repo)
-        pool_admissions = _latest_pool_admissions(root)
+        pool_admissions = _pool_admissions(*_latest_snapshot(root))
         pool_state = pool_admissions.get(pool_id)
         require(pool_state is not None and pool_state.get('admitted') is True,
                 'pool_not_admitted', pool_id)

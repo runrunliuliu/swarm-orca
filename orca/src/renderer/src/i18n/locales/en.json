@@ -18347,6 +18347,24 @@
           "kpiZeroTouch": "Zero-touch",
           "noReport": "No morning report available for the configured state directories."
         },
+        "candidates": {
+          "acceptanceMissing": "Missing acceptance criteria ({{count}})",
+          "addAcceptance": "Add acceptance criteria to an issue you want Auto Evolve to pick up.",
+          "dependencyOpen": "Open dependencies ({{count}})",
+          "dependencyUnverified": "Unverified dependencies ({{count}})",
+          "emptyTitle": "{{project}} has no eligible issues",
+          "existingPullRequest": "Existing pull request ({{count}})",
+          "linkedPullRequest": "Worktree linked to a pull request ({{count}})",
+          "observed": "Plan checked at {{time}}",
+          "openGoals": "View candidates in Goals",
+          "reviewFilters": "Review the affected issues and resolve their admission blockers."
+        },
+        "activity": {
+          "action": {
+            "poolStopped": "pool stopped"
+          },
+          "noCandidate": "No eligible issues"
+        },
         "claim": "Claim",
         "slot": "Slot",
         "reservation": "Reservation",

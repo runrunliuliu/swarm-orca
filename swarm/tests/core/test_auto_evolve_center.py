@@ -10,10 +10,11 @@ import auto_evolve_evidence as evidence
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_live_config as live_config
 import auto_evolve_ops as ops
+import auto_evolve_plan as planner
 import auto_evolve_record as record
 import auto_evolve_scheduler as scheduler
 from auto_evolve_fixture import change, verification
-from auto_evolve_plan_fixture import NOW
+from auto_evolve_plan_fixture import NOW, issue, snapshot
 from core.test_auto_evolve_ops import OpsCase
 
 HOUR = 3_600_000
@@ -303,6 +304,79 @@ class CenterTests(OpsCase):
         self.assertEqual(second['poolId'], 'pool-a')
         self.assertEqual(second['reconcileSummary'], '1 settled')
         self.assertNotIn('stateDir', second['detail'])
+
+    def test_snapshot_reports_candidate_supply_from_the_latest_plan(self):
+        path = self.root / 'snapshot-001.json'
+        for document in (None, {'snapshot': {'at': self.at}}, {'plan': []}):
+            with self.subTest(document=document):
+                if document is not None:
+                    path.write_text(json.dumps(document))
+                self.assertIsNone(self.call()['runs'][0].get('candidateSupply'))
+
+        issues = [issue(number, body='Missing criteria') for number in range(1, 6)]
+        issues.append(issue(6, dependencies=[99]))
+        data = snapshot(issues=issues, pullRequests=[
+            {'number': 20, 'linkedIssues': [1], 'state': 'open'},
+            {'number': 21, 'linkedIssues': [1], 'state': 'open'},
+        ])
+        plan = planner.build_plan(data)
+        path.write_text(json.dumps({'snapshot': data, 'plan': plan}))
+
+        supply = self.call()['runs'][0]['candidateSupply']
+        self.assertEqual(
+            {key: supply[key] for key in ('planAt', 'authorized', 'launchable', 'waiting', 'excluded')},
+            dict(planAt=self.at, authorized=6, launchable=0, waiting=1, excluded=5))
+        acceptance, dependency, pull_request = supply['reasons']
+        self.assertEqual((acceptance['code'], acceptance['count']), ('acceptance_missing', 5))
+        self.assertEqual(acceptance['issues'],
+                         [{'issue': row['number'], 'title': row['title'], 'url': row['url']}
+                          for row in issues[:3]])
+        self.assertEqual((dependency['code'], dependency['count'], dependency['issues'][0]['issue']),
+                         ('dependency_unverified', 1, 6))
+        self.assertEqual((pull_request['code'], pull_request['count'],
+                          pull_request['issues'][0]['issue']), ('existing_pull_request', 1, 1))
+
+    def test_pool_stops_only_pause_the_run_when_no_observed_pool_is_available(self):
+        data = snapshot()
+        pools = data['quotaDecision']['poolSnapshots']
+        pools['pool']['admission'] = {'status': 'held', 'reason': 'manual_activity'}
+        (self.root / 'snapshot-001.json').write_text(json.dumps({'snapshot': data}))
+        for scope, target, code, paused, available in (
+                ('pool', 'pool', 'pool_held', False, 1),
+                ('pool', 'pool', 'pool_cooldown', False, 1),
+                ('repo', 'id:unrelated', 'user_pause', False, 1),
+                ('path', '/test/path', 'config_mismatch', False, 1),
+                ('pool', 'pool2', 'pool_held', True, 0),
+        ):
+            with self.subTest(scope=scope, target=target, code=code):
+                self.store.pause(scope=scope, target=target, code=code, reason=code)
+                view = self.call()
+                self.assertIs(view['runs'][0]['paused'], paused)
+                self.assertEqual(view['runs'][0]['availablePoolCount'], available)
+                if scope == 'pool':
+                    self.assertTrue(any(stop['target'] == target for stop in view['stops']))
+                    pool_events = [event for event in view['ticks'] if event['poolId'] == target]
+                    self.assertTrue(pool_events)
+                    self.assertEqual({event['action'] for event in pool_events}, {'event'})
+
+    def test_project_wide_stops_pause_even_with_an_admitted_pool(self):
+        (self.root / 'snapshot-001.json').write_text(json.dumps({'snapshot': snapshot()}))
+        for scope, target in (('global', ''), ('repo', self.auth['repo']), ('user', 'operator')):
+            with self.subTest(scope=scope):
+                self.store.pause(scope=scope, target=target, code='user_pause', reason='test stop')
+                self.assertTrue(self.call()['runs'][0]['paused'])
+                self.store.resume(scope=scope, target=target, actor='operator', reason='test resume',
+                                  recovery_basis='verified', recheck=lambda: True)
+
+    def test_no_candidate_tick_reports_its_own_filter_reasons(self):
+        data = snapshot(issues=[issue(12, body='Missing criteria')])
+        result = self.store.tick(data, runtime_id=self.auth['runtimeId'],
+                                 launch=lambda _: self.fail('attempted launch'))
+        self.assertEqual(result['reason'], 'no_candidate')
+        event = next(event for event in self.call()['ticks'] if event['kind'] == 'tick')
+        self.assertEqual([(group['code'], group['count'])
+                          for group in event['candidateSupply']['reasons']],
+                         [('acceptance_missing', 1)])
 
     def test_tick_log_tail_uses_only_trusted_path_and_sanitizes_json(self):
         # Unconfigured returns configured=False even if request tries to inject a path.

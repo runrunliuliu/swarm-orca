@@ -186,6 +186,53 @@ describe('parseAutoEvolveCenterRequest', () => {
 })
 
 describe('executeAutoEvolveCenterRequest', () => {
+  it('preserves candidate summaries across the Center snapshot decoder', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-candidates-'))
+    cleanup.push(dir)
+    const script = path.join(dir, 'center.py')
+    const supply = {
+      planAt: 1000,
+      authorized: 1,
+      launchable: 0,
+      waiting: 0,
+      excluded: 1,
+      reasons: [{ code: 'acceptance_missing', count: 1, issues: [] }]
+    }
+    const snapshot = {
+      runs: [{
+        repo: 'id:repo-1',
+        grantedAt: 500,
+        deadlineAt: 5000,
+        startsUsed: 0,
+        maxStarts: 1,
+        paused: false,
+        policyBlocked: true,
+        availablePoolCount: 1,
+        heldSlots: 0,
+        planExpiresAt: 3000,
+        candidateSupply: supply
+      }],
+      ticks: [{
+        id: 'tick-1',
+        repo: 'id:repo-1',
+        at: 1000,
+        mode: 'execute',
+        action: 'no_launch',
+        kind: 'tick',
+        reason: 'no_candidate',
+        candidateSupply: supply
+      }],
+      items: [],
+      policies: []
+    }
+    await writeFile(script, `print(${JSON.stringify(JSON.stringify(snapshot))})\n`)
+    const env = { ORCA_AUTO_EVOLVE_CENTER: script, ORCA_AUTO_EVOLVE_STATE_DIRS: dir }
+    await expect(executeAutoEvolveCenterRequest({ action: 'snapshot' }, env)).resolves.toEqual({
+      status: 'ok',
+      snapshot
+    })
+  })
+
   it('rejects a snapshot whose nested items do not match the wire contract', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-'))
     cleanup.push(dir)

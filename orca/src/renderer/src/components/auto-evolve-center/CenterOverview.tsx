@@ -5,7 +5,7 @@ import type {
   AutoEvolveCenterSnapshot,
   AutoEvolveItem
 } from '../../../../shared/auto-evolve-center-types'
-import type { AutoEvolveCenterStream } from './auto-evolve-center-tabs'
+import type { AutoEvolveCenterStream, AutoEvolveCenterView } from './auto-evolve-center-tabs'
 import {
   formatCenterAge,
   formatCenterDuration,
@@ -17,6 +17,7 @@ import {
 import { centerAttention } from './auto-evolve-attention-model'
 import { itemStateLabel } from './auto-evolve-center-labels'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
+import { CandidateSupplyBanner } from './CandidateSupplyBanner'
 import { RuntimeRebindBanner } from './RuntimeRebindConfirm'
 import { AuthorizationRenewBanner } from './AuthorizationRenewConfirm'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
@@ -136,11 +137,11 @@ function RunRow({
 export function CenterOverview({
   model,
   snapshot,
-  onOpenStream
+  onOpenView
 }: {
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
-  onOpenStream: (stream: AutoEvolveCenterStream) => void
+  onOpenView: (view: AutoEvolveCenterView, goalsRepoId?: string) => void
 }): React.JSX.Element {
   const { now, pending, rebindRuntime, renewAuthorization } = model
   // Pending strip reads the shared attention summary (#392): live decision
@@ -207,7 +208,7 @@ export function CenterOverview({
           <Button
             size="xs"
             variant="default"
-            onClick={() => onOpenStream(attention.reviewCount > 0 ? 'reviews' : 'decisions')}
+            onClick={() => onOpenView(hasReviews ? 'reviews' : 'decisions')}
           >
             {translate('auto.components.auto-evolve-center.overview.openPending', 'Open pending')}
           </Button>
@@ -220,6 +221,15 @@ export function CenterOverview({
           )}
         </p>
       )}
+
+      {snapshot.runs.map((run) => (
+        <CandidateSupplyBanner
+          key={`${run.repo}:${run.grantedAt}:${run.deadlineAt}`}
+          run={run}
+          now={now}
+          onOpenGoals={() => onOpenView('goals', run.repo)}
+        />
+      ))}
 
       <section className="ae-card flex flex-col overflow-hidden">
         <header className="ae-hairline-b flex items-center justify-between px-4 py-2">
@@ -246,7 +256,7 @@ export function CenterOverview({
         ) : (
           <ul className="ae-rows flex flex-col">
             {recent.map((item) => (
-              <RunRow key={item.id} item={item} now={now} onOpenStream={onOpenStream} />
+              <RunRow key={item.id} item={item} now={now} onOpenStream={onOpenView} />
             ))}
           </ul>
         )}

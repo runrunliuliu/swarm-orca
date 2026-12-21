@@ -212,11 +212,12 @@ describe('scopeAvailability / policyPreview', () => {
     makeItem({ id: 'i2', repo: 'repo-b', decision: makeDecision() })
   ])[0]
 
-  it('excludes paused and expired runs from eligibility', () => {
+  it('excludes paused, expired and policy-blocked runs from eligibility', () => {
     const runs = [
       makeRun({ repo: 'repo-a' }),
       makeRun({ repo: 'repo-b', paused: true }),
-      makeRun({ repo: 'repo-c', deadlineAt: NOW - 1 })
+      makeRun({ repo: 'repo-c', deadlineAt: NOW - 1 }),
+      makeRun({ repo: 'repo-d', paused: false, policyBlocked: true })
     ]
     expect(eligibleRuns(runs, NOW).map((r) => r.repo)).toEqual(['repo-a'])
   })

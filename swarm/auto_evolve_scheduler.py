@@ -1619,6 +1619,8 @@ class SchedulerStore:
                 for item in reconcile_rows[:10] if isinstance(item, dict)
             ],
         }
+        if result.get('candidateSupply') is not None:
+            detail['candidateSupply'] = result['candidateSupply']
         with self._transaction(write=True) as connection:
             self._event(connection, 'tick', attempt_id=result.get('attemptId'),
                         at=at, **detail)
@@ -1703,6 +1705,7 @@ class SchedulerStore:
             reasons = plan.get('reasons') or []
             return {'action': 'no_launch',
                     'reason': reasons[0]['code'] if reasons else 'no_candidate',
+                    **({'candidateSupply': planner.candidate_supply(plan)} if not reasons else {}),
                     'plan': _plan_summary(plan), 'settled': settled, 'at': at}
 
         pool_snapshot = _pool_snapshot(fresh, pool_id)

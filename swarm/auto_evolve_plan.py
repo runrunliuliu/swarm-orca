@@ -601,6 +601,39 @@ def _evaluate_issue(issue, authorization, indexes):
     return excluded, waiting
 
 
+def candidate_supply(plan):
+    """Summarize issue-level admission reasons from a built or stored plan."""
+    if not isinstance(plan, dict):
+        return None
+    counts, items, at = plan.get('counts'), plan.get('items'), plan.get('at')
+    keys = ('authorized', 'launchable', 'waiting', 'excluded')
+    if (type(at) is not int or at < 0 or not isinstance(counts, dict)
+            or not isinstance(items, list)
+            or any(type(counts.get(key)) is not int or counts[key] < 0 for key in keys)):
+        return None
+
+    groups = {}
+    for item in items:
+        if not isinstance(item, dict) or item.get('state') not in ('excluded', 'waiting'):
+            continue
+        reasons = item.get('reasons')
+        if not isinstance(reasons, list):
+            continue
+        codes = {reason['code'] for reason in reasons if isinstance(reason, dict)
+                 and isinstance(reason.get('code'), str) and reason['code']}
+        for code in codes:
+            group = groups.setdefault(code, {'code': code, 'count': 0, 'issues': []})
+            group['count'] += 1
+            if (len(group['issues']) < 3 and type(item.get('issue')) is int
+                    and isinstance(item.get('title'), str) and isinstance(item.get('url'), str)):
+                group['issues'].append({key: item[key] for key in ('issue', 'title', 'url')})
+    return {
+        'planAt': at,
+        **{key: counts[key] for key in keys},
+        'reasons': sorted(groups.values(), key=lambda group: (-group['count'], group['code'])),
+    }
+
+
 def build_plan(value, goals=None, goals_error=None):
     """Build the read-only plan; ``goals`` is the AE-14 comparison input.
 
