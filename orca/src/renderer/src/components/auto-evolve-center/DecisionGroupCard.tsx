@@ -1,6 +1,7 @@
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
+import { cn } from '@/lib/utils'
 import type { AutoEvolveDecisionScope } from '../../../../shared/auto-evolve-center-types'
 import type { DecisionGroup } from './auto-evolve-center-model'
 import {
@@ -56,12 +57,14 @@ export function DecisionGroupCard({
   group,
   now,
   pending,
+  highlighted = false,
   stale = false,
   onOpenDetail
 }: {
   group: DecisionGroup
   now: number
   pending: boolean
+  highlighted?: boolean
   /** Stale snapshot (#392): display-only, every confirm path stays disabled. */
   stale?: boolean
   onOpenDetail: (choice: string | null) => void
@@ -74,7 +77,11 @@ export function DecisionGroupCard({
     <article
       data-testid="decision-group-card"
       data-decision-key={group.key}
-      className="flex flex-col gap-2.5 rounded-lg bg-card px-4 py-3.5 shadow-[inset_0_0_0_1px_var(--border)]"
+      data-highlighted={highlighted ? 'true' : undefined}
+      className={cn(
+        'flex flex-col gap-2.5 rounded-lg bg-card px-4 py-3.5 shadow-[inset_0_0_0_1px_var(--border)]',
+        highlighted && 'ring-2 ring-status-warning/60'
+      )}
     >
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge variant="outline">{decisionTypeLabel(decision.type)}</Badge>
@@ -180,7 +187,7 @@ export function DecisionGroupCard({
         <Button
           size="sm"
           disabled={pending || !actionable || stale}
-          onClick={() => onOpenDetail(decision.recommended || decision.options[0] || null)}
+          onClick={() => onOpenDetail(null)}
         >
           {translate('auto.components.auto-evolve-center.card.choose', 'Choose…')}
         </Button>

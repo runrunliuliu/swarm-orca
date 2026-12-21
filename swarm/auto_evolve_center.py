@@ -1112,6 +1112,10 @@ def _apply(roots, request, history, now, *, runtime_id=None,
             policies, i['decision']['key'], targets[i['id']][2], at)]
 
     applied = []
+    # Per-item verdict for the decide receipt (#394): every submitted id maps
+    # to 'applied' or a stable skip reason, so a partially applied group can be
+    # shown item by item instead of guessed from the refreshed snapshot.
+    outcomes = {}
     for original in selected:
         # Re-read each task independently; a stale sibling never borrows a good check.
         at = now()
@@ -1120,20 +1124,30 @@ def _apply(roots, request, history, now, *, runtime_id=None,
         entry = next((e for e in source['tasks']
                       if (e['scheduler'] or {}).get('attemptId') == attempt), None)
         if not entry:
+            outcomes[original['id']] = 'missing'
             continue
         item = _item(root, entry, source['scheduler']['status'] or {},
                      _digest(sorted(grants), len(history)), at)
-        if item['id'] != original['id'] or item['kind'] != 'decision' or not _ready(item):
+        if item['id'] != original['id']:
+            outcomes[original['id']] = 'changed'
+            continue
+        if item['kind'] != 'decision':
+            outcomes[original['id']] = 'handled'
+            continue
+        if not _ready(item):
+            outcomes[original['id']] = 'recheck_failed'
             continue
         matching = _matching(policies, item['decision']['key'], grant, at)
         denied = {p['choice'] for p in matching if p['scope'] == 'deny'}
         if event:
             if event['expiresAt'] <= at:
+                outcomes[original['id']] = 'expired'
                 continue
             actor = 'operator'
         else:
             choices = {p['choice'] for p in matching if p['scope'] != 'deny'}
             if len(choices) != 1 or choices & denied:
+                outcomes[original['id']] = 'policy_changed'
                 continue
             choice = choices.pop()
             actor = 'policy:' + next(p['id'] for p in matching if p['choice'] == choice)
@@ -1142,11 +1156,14 @@ def _apply(roots, request, history, now, *, runtime_id=None,
         except ops.OpsError:
             # A sibling can change between the re-read and commit; leave it
             # pending, keep already-applied items, and still record history.
+            outcomes[original['id']] = 'apply_failed'
             continue
+        outcomes[original['id']] = 'applied'
         applied.append(item['id'])
     if event:
         require(applied, 'decision_not_ready')
         event['applied'] = applied
+        event['outcomes'] = outcomes
     return event
 
 
@@ -1229,6 +1246,7 @@ def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None
     if not writing and not path.exists():
         return _snapshot(roots, [], now(), runtime_id=runtime_id,
                          launch=launch)[0]
+    event = None
     with closing(sqlite3.connect(path)) as db, db:
         if writing:
             db.execute('CREATE TABLE IF NOT EXISTS history (event TEXT NOT NULL)')
@@ -1245,8 +1263,17 @@ def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None
             if event:
                 db.execute('INSERT INTO history VALUES (?)', (json.dumps(event),))
                 history.append(event)
-        return _snapshot(roots, history, now(), runtime_id=runtime_id,
-                         launch=launch)[0]
+        snapshot = _snapshot(roots, history, now(), runtime_id=runtime_id,
+                           launch=launch)[0]
+    if isinstance(event, dict) and isinstance(event.get('outcomes'), dict):
+        # Decide receipt (#394): the renderer shows the per-item verdict instead
+        # of guessing from the post-submit snapshot. deny/policy events carry
+        # no per-item apply and stay out of this field.
+        snapshot['decisionResult'] = {
+            'ids': event['ids'], 'choice': event['choice'], 'scope': event['scope'],
+            'applied': event.get('applied', []), 'outcomes': event['outcomes'],
+        }
+    return snapshot
 
 
 if __name__ == '__main__':

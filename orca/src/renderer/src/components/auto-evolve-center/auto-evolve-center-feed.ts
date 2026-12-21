@@ -93,3 +93,25 @@ export function useAutoEvolveCenterFeedResident(): void {
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [])
 }
+
+export async function refreshAutoEvolveCenterFeed(): Promise<boolean> {
+  const api = centerApi()
+  if (!api?.refreshFeed) {
+    return false
+  }
+  const before = getAutoEvolveCenterFeedMessage()
+  try {
+    await api.refreshFeed()
+  } catch {
+    return false
+  }
+  // A completed IPC call can still leave a failed read or a different runtime.
+  const after = getAutoEvolveCenterFeedMessage()
+  return (
+    after?.status === 'ok' &&
+    !after.stale &&
+    after.snapshot !== null &&
+    after.version > (before?.version ?? 0) &&
+    (!before || after.configVersion === before.configVersion)
+  )
+}

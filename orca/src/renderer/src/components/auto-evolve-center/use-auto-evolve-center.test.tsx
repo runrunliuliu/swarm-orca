@@ -188,11 +188,15 @@ describe('useAutoEvolveCenter', () => {
     expect(result.current.status).toBe('error')
 
     const callsBefore = mocks.request.mock.calls.length
-    let ok = true
+    let outcome: Awaited<ReturnType<typeof result.current.decide>> = {
+      outcomes: {},
+      applied: [],
+      reported: false
+    }
     await act(async () => {
-      ok = await result.current.decide(['i1'], 'safe', 'once')
+      outcome = await result.current.decide(['i1'], 'safe', 'once')
     })
-    expect(ok).toBe(false)
+    expect(outcome).toBeNull()
     expect(mocks.request.mock.calls.length).toBe(callsBefore)
     expect(mocks.toastError).toHaveBeenCalled()
   })
@@ -227,11 +231,11 @@ describe('useAutoEvolveCenter', () => {
     await waitFor(() => expect(result.current.status).toBe('ready'))
 
     mocks.request.mockResolvedValueOnce({ status: 'ok', snapshot: EMPTY_SNAPSHOT })
-    let ok = false
+    let outcome: Awaited<ReturnType<typeof result.current.decide>> = null
     await act(async () => {
-      ok = await result.current.decide(['i2', 'i1'], 'safe', 'project')
+      outcome = await result.current.decide(['i2', 'i1'], 'safe', 'project')
     })
-    expect(ok).toBe(true)
+    expect(outcome).toEqual({ outcomes: {}, applied: [], reported: false })
     expect(mocks.request).toHaveBeenCalledWith({
       action: 'decide',
       ids: ['i2', 'i1'],
@@ -252,8 +256,8 @@ describe('useAutoEvolveCenter', () => {
     mocks.request.mockImplementationOnce(
       () => new Promise<AutoEvolveCenterResult>((resolve) => (release = resolve))
     )
-    let first: Promise<boolean> | undefined
-    let second: Promise<boolean> | undefined
+    let first: Promise<unknown> | undefined
+    let second: Promise<unknown> | undefined
     await act(async () => {
       first = result.current.decide(['i1'], 'safe', 'once')
       second = result.current.decide(['i1'], 'fast', 'once')
@@ -266,8 +270,39 @@ describe('useAutoEvolveCenter', () => {
       (call) => call[0].action === 'decide'
     )
     expect(decideCalls).toHaveLength(1)
-    await expect(second).resolves.toBe(false)
-    await expect(first).resolves.toBe(true)
+    await expect(second).resolves.toBeNull()
+    await expect(first).resolves.toEqual({ outcomes: {}, applied: [], reported: false })
+  })
+
+  it('returns the per-item decide receipt when the backend reports one', async () => {
+    const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emitOk()
+    })
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+
+    mocks.request.mockResolvedValueOnce({
+      status: 'ok',
+      snapshot: {
+        ...EMPTY_SNAPSHOT,
+        decisionResult: {
+          ids: ['i1', 'i2'],
+          choice: 'a',
+          scope: 'once',
+          applied: ['i1'],
+          outcomes: { i1: 'applied', i2: 'recheck_failed' }
+        }
+      }
+    })
+    let outcome: Awaited<ReturnType<typeof result.current.decide>> = null
+    await act(async () => {
+      outcome = await result.current.decide(['i1', 'i2'], 'a', 'once')
+    })
+    expect(outcome).toEqual({
+      outcomes: { i1: 'applied', i2: 'recheck_failed' },
+      applied: ['i1'],
+      reported: true
+    })
   })
 
   it('shares one pending key across accept and reject on the same review', async () => {
@@ -349,5 +384,21 @@ describe('useAutoEvolveCenter', () => {
     })
     expect(ok).toBe(false)
     expect(mocks.toastError).toHaveBeenCalled()
+  })
+
+  it('requires a fresh successful push from the same runtime for navigation', async () => {
+    const { result } = renderHook(() => useAutoEvolveCenter())
+    act(() => emitOk())
+    expect(await result.current.refresh()).toBe(false)
+    for (const [message, expected] of [
+      [feedMessage({ status: 'error', stale: true }), false],
+      [feedMessage(), true],
+      [feedMessage({ configVersion: 'cfg-2' }), false]
+    ] as const) {
+      mocks.refreshFeed.mockImplementationOnce(async () => emit(message))
+      await act(async () => {
+        expect(await result.current.refresh()).toBe(expected)
+      })
+    }
   })
 })
