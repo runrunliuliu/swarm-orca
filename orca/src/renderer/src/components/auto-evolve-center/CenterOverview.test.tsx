@@ -20,6 +20,9 @@ function makeModel(snapshot: AutoEvolveCenterSnapshot): AutoEvolveCenterModel {
     status: 'ready',
     snapshot,
     error: null,
+    stale: false,
+    fetchedAt: null,
+    attention: null,
     now: NOW,
     pending: new Set<string>(),
     refresh: vi.fn(async () => {}),
@@ -150,6 +153,21 @@ describe('CenterOverview', () => {
     }
     fireEvent.click(screen.getByRole('button', { name: 'Open pending' }))
     expect(onOpenStream).toHaveBeenCalledWith(target)
+  })
+
+  it('counts only live attention items — expired decisions stay out of "needs you"', () => {
+    const expiredDecision = makeItem({
+      id: 'decision-expired',
+      issue: 301,
+      state: 'NeedsDecision',
+      kind: 'decision',
+      decision: makeDecision({ key: 'expired-key', validUntil: NOW - 1_000 })
+    })
+    const snapshot = makeSnapshot({ items: [expiredDecision, decision, review] })
+    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenStream={vi.fn()} />)
+    // One live decision group + one review = 2; the expired group is counted
+    // separately by attention and must not inflate the strip.
+    expect(screen.getByText('2 need you')).toBeInTheDocument()
   })
 
   it('collapses to a quiet note and still lists history when nothing is pending', () => {

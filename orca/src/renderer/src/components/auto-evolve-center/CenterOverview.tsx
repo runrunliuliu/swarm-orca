@@ -10,11 +10,11 @@ import {
   formatCenterAge,
   formatCenterDuration,
   itemProject,
-  partitionCenterItems,
   recentCenterItems,
   renewableCenterRuns,
   reportKpis
 } from './auto-evolve-center-model'
+import { centerAttention } from './auto-evolve-attention-model'
 import { itemStateLabel } from './auto-evolve-center-labels'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 import { RuntimeRebindBanner } from './RuntimeRebindConfirm'
@@ -143,12 +143,16 @@ export function CenterOverview({
   onOpenStream: (stream: AutoEvolveCenterStream) => void
 }): React.JSX.Element {
   const { now, pending, rebindRuntime, renewAuthorization } = model
-  const streams = partitionCenterItems(snapshot)
-  const pendingCount = streams.decisionGroups.length + streams.reviews.length
-  // The strip takes the color of where its button actually lands: reviews win
-  // when both are pending, decisions-only falls back to amber.
-  const hasReviews = streams.reviews.length > 0
-  const firstPending = streams.reviews[0] ?? streams.decisionGroups[0]?.items[0]
+  // Pending strip reads the shared attention summary (#392): live decision
+  // groups plus reviews; expired groups are counted separately and never
+  // inflate "needs you". The first pending item follows the shared ordering.
+  const attention = model.attention ?? centerAttention(snapshot, now)
+  const pendingCount =
+    attention.confirmableCount + attention.pendingCount + attention.reviewCount
+  const hasReviews = attention.reviewCount > 0
+  const firstPending =
+    attention.reviews[0] ??
+    attention.decisions.find((entry) => entry.state !== 'expired')?.items[0]
   const recent = recentCenterItems(snapshot.items, 8)
   const kpis = reportKpis(snapshot)
   const reports = snapshot.report?.reports ?? []
@@ -203,7 +207,7 @@ export function CenterOverview({
           <Button
             size="xs"
             variant="default"
-            onClick={() => onOpenStream(streams.reviews.length > 0 ? 'reviews' : 'decisions')}
+            onClick={() => onOpenStream(attention.reviewCount > 0 ? 'reviews' : 'decisions')}
           >
             {translate('auto.components.auto-evolve-center.overview.openPending', 'Open pending')}
           </Button>

@@ -400,6 +400,7 @@ def _item(root, entry, status, revision, at):
         'id': _digest(str(root), entry['taskKey'], attempt.get('attemptId'),
                       len(attempt.get('transitions', [])), event, head, revision),
         'repo': entry['repo'] or '', 'issue': entry['issue'] or 0,
+        'taskKey': entry.get('taskKey') or '',
         'title': entry['title'] or '', 'state': entry['state'],
         **_item_display(entry),
         **({'occupancy': entry['occupancy']} if entry.get('occupancy') else {}),

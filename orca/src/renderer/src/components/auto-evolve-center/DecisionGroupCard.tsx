@@ -56,11 +56,14 @@ export function DecisionGroupCard({
   group,
   now,
   pending,
+  stale = false,
   onOpenDetail
 }: {
   group: DecisionGroup
   now: number
   pending: boolean
+  /** Stale snapshot (#392): display-only, every confirm path stays disabled. */
+  stale?: boolean
   onOpenDetail: (choice: string | null) => void
 }): React.JSX.Element {
   const { decision } = group
@@ -111,7 +114,7 @@ export function DecisionGroupCard({
               <button
                 key={option}
                 type="button"
-                disabled={pending || expired}
+                disabled={pending || expired || stale}
                 onClick={() => onOpenDetail(option)}
                 className="flex flex-col gap-1 rounded-md bg-muted/40 px-3 py-2 text-left shadow-[inset_0_0_0_1px_var(--border)] transition-colors hover:bg-muted/70 disabled:cursor-not-allowed disabled:opacity-60"
               >
@@ -176,7 +179,7 @@ export function DecisionGroupCard({
       <div className="flex items-center gap-2 border-t border-border/60 pt-2">
         <Button
           size="sm"
-          disabled={pending || !actionable}
+          disabled={pending || !actionable || stale}
           onClick={() => onOpenDetail(decision.recommended || decision.options[0] || null)}
         >
           {translate('auto.components.auto-evolve-center.card.choose', 'Choose…')}

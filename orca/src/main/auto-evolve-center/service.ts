@@ -133,6 +133,7 @@ const AutoEvolveItemSchema = z.object({
   id: z.string(),
   repo: z.string(),
   issue: z.number(),
+  taskKey: z.string().optional(),
   title: z.string(),
   state: z.string(),
   occupancy: z
