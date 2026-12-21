@@ -4,7 +4,11 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { rankCandidates } from '../../shared/agent-quota-ranker'
 import type { TaskTier } from '../../shared/agent-quota-routing-types'
-import { generateAgentQuotaRoutingConfig, mergeCodexRoutingConfig } from './routing-config-generator'
+import {
+  generateAgentQuotaRoutingConfig,
+  mergeCodexRoutingConfig,
+  mergeTraeRoutingConfig
+} from './routing-config-generator'
 
 describe('routing-config-generator', () => {
   const tempDirs: string[] = []
@@ -65,6 +69,55 @@ model = "ignored"`
     expect(merged.candidates).toEqual([{ ...fast, modelId: 'new' }, other])
     expect(mergeCodexRoutingConfig(merged, generated)).toEqual(merged)
     expect(() => mergeCodexRoutingConfig(existing, { ...generated, candidates: [] })).toThrow()
+  })
+
+  it('merges Trae candidates without resetting pools or other agents', () => {
+    const home = mkdtempSync(join(tmpdir(), 'orca-routing-gen-'))
+    tempDirs.push(home)
+    const cacheFile = join(home, '.trae', 'cli', 'models_cache.json')
+    mkdirSync(join(home, '.trae', 'cli'), { recursive: true })
+    const writeCache = (slugs: string[]) =>
+      writeFileSync(
+        cacheFile,
+        JSON.stringify({
+          models: slugs.map((slug) => ({
+            slug,
+            supported_in_api: true,
+            visibility: 'list'
+          }))
+        })
+      )
+    writeCache(['Auto', 'GLM-5.4'])
+
+    const existing = generateAgentQuotaRoutingConfig({ homeDir: home })
+    const pool = existing.pools.find((row) => row.poolId === 'trae_code_plan')
+    expect(pool?.softBudget?.usageProvider).toBe('trae')
+    const glm = existing.candidates.find((row) => row.candidateId === 'trae:glm-5.4')
+    expect(glm?.poolId).toBe('trae_code_plan')
+    // Hand-tuned state that a merge must preserve.
+    if (pool?.softBudget) {
+      pool.softBudget.maxTokens = 42
+    }
+    if (glm) {
+      glm.enabled = false
+      glm.taskAffinity = { light: 1, standard: 2, heavy: 3 }
+    }
+    const other = { ...glm!, agent: 'pi', candidateId: 'pi:custom' }
+    existing.candidates.push(other)
+
+    // The catalog drops GLM-5.4 and adds a new slug on the next generation.
+    writeCache(['Auto', 'Kimi-K3'])
+    const generated = generateAgentQuotaRoutingConfig({ homeDir: home })
+    const merged = mergeTraeRoutingConfig(existing, generated)
+
+    const mergedById = new Map(merged.candidates.map((row) => [row.candidateId, row]))
+    expect(mergedById.has('trae:glm-5.4')).toBe(false)
+    expect(mergedById.get('trae:auto')).toMatchObject({ enabled: true })
+    expect(mergedById.get('pi:custom')).toEqual(other)
+    const mergedPool = merged.pools.find((row) => row.poolId === 'trae_code_plan')
+    expect(mergedPool?.softBudget?.maxTokens).toBe(42)
+    // A second merge is a no-op.
+    expect(mergeTraeRoutingConfig(merged, generated)).toEqual(merged)
   })
 
   it('discovers models across codex, antigravity, devin, codebuddy, and pi while keeping devin isolated from proxy pools', () => {

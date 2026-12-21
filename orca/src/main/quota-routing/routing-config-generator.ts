@@ -432,3 +432,56 @@ function validateGeneratedConfig(
   }
   return validated.config
 }
+
+/**
+ * Merge only the Trae slice into an existing config: refresh trae candidates'
+ * `profile`/`modelId` from a fresh generation, add the `trae_code_plan` pool
+ * when candidates reference it, and leave every other pool, candidate and
+ * hand-tuned field (admission, softBudget, taskAffinity, activitySchedule)
+ * untouched. Same contract as `mergeCodexRoutingConfig`, scoped to `agent:
+ * 'trae'`.
+ */
+export function mergeTraeRoutingConfig(
+  existing: unknown,
+  generated: AgentQuotaRoutingConfig
+): AgentQuotaRoutingConfig {
+  const parsed = validateAgentQuotaRoutingConfig(existing)
+  if (!parsed.ok) {
+    throw new Error(`Invalid existing routing config: ${parsed.errors.join('; ')}`)
+  }
+  const previous = parsed.config
+  const trae = generated.candidates.filter((row) => row.agent === 'trae')
+  const oldById = new Map(
+    previous.candidates.filter((row) => row.agent === 'trae').map((row) => [row.candidateId, row])
+  )
+  const refreshed = trae.map((row) => {
+    const old = oldById.get(row.candidateId)
+    if (!old) {
+      return row
+    }
+    const updated = { ...old, profile: row.profile }
+    if (row.modelId) {
+      updated.modelId = row.modelId
+    } else {
+      delete updated.modelId
+    }
+    return updated
+  })
+  const pools = [...previous.pools]
+  for (const pool of generated.pools) {
+    if (
+      refreshed.some((row) => row.poolId === pool.poolId) &&
+      !pools.some((item) => item.poolId === pool.poolId)
+    ) {
+      pools.push(pool)
+    }
+  }
+  const candidates = previous.candidates.filter((row) => row.agent !== 'trae')
+  const first = previous.candidates.findIndex((row) => row.agent === 'trae')
+  candidates.splice(first === -1 ? candidates.length : first, 0, ...refreshed)
+  const result = validateAgentQuotaRoutingConfig({ ...previous, pools, candidates })
+  if (!result.ok) {
+    throw new Error(`Invalid merged routing config: ${result.errors.join('; ')}`)
+  }
+  return result.config
+}
