@@ -3,7 +3,7 @@ import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import { AutoEvolveRunStrip } from './AutoEvolveRunStrip'
-import { partitionCenterItems } from './auto-evolve-center-model'
+import { centerAttention } from './auto-evolve-attention-model'
 import './auto-evolve-center.css'
 
 const TABS: readonly AutoEvolveCenterTab[] = ['tasks', 'evolve']
@@ -51,11 +51,14 @@ export function AutoEvolveEntryBar({
   if (!model.available || status === 'loading' || !snapshot) {
     return null
   }
-  const streams = partitionCenterItems(snapshot)
-  const pending = streams.decisionGroups.length + streams.reviews.length
+  // Every count comes from the shared attention summary (#392): live
+  // (non-expired) decision groups plus reviews; expired groups keep their
+  // own count and never inflate the badge.
+  const attention = model.attention ?? centerAttention(snapshot, model.now)
+  const pending = attention.confirmableCount + attention.pendingCount + attention.reviewCount
   // Badge follows the same target rule as the overview strip: reviews keep the
   // blue, a decisions-only backlog reads amber.
-  const pendingTone = streams.reviews.length > 0 ? 'ae-pill--info' : 'ae-pill--warning'
+  const pendingTone = attention.reviewCount > 0 ? 'ae-pill--info' : 'ae-pill--warning'
   const counts: Record<AutoEvolveCenterTab, number | null> = {
     tasks: null,
     evolve: pending
@@ -104,7 +107,7 @@ export function AutoEvolveEntryBar({
           model={model}
           compact
           onOpenDecisions={() =>
-            onTabChange('evolve', streams.reviews.length > 0 ? 'reviews' : 'decisions')
+            onTabChange('evolve', attention.reviewCount > 0 ? 'reviews' : 'decisions')
           }
         />
       ) : null}

@@ -9,6 +9,7 @@ import type {
   AutoEvolveCenterSnapshot
 } from '../../../../shared/auto-evolve-center-types'
 import { useAutoEvolveCenter } from './use-auto-evolve-center'
+import { useAutoEvolveCenterFeedResident } from './auto-evolve-center-feed'
 
 const mocks = vi.hoisted(() => ({
   request: vi.fn<(request: AutoEvolveCenterRequest) => Promise<AutoEvolveCenterResult>>(),
@@ -197,7 +198,12 @@ describe('useAutoEvolveCenter', () => {
   })
 
   it('refreshes through the feed on demand and on visibility return', async () => {
-    const { result } = renderHook(() => useAutoEvolveCenter())
+    // The visibility listener lives on the resident subscription (#392), so
+    // the test mounts it alongside the consumer like the app shell does.
+    const { result } = renderHook(() => {
+      useAutoEvolveCenterFeedResident()
+      return useAutoEvolveCenter()
+    })
     await act(async () => {
       await result.current.refresh()
     })

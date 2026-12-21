@@ -32,14 +32,15 @@ export const autoEvolveCenterApi = {
     if (!feedWired) {
       feedWired = true
       ipcRenderer.on(FEED_CHANNEL, onFeedMessage)
-      void ipcRenderer.invoke('autoEvolveCenter:feed-subscribe')
+      // Lifecycle channels pair with ipcMain.on in main — send, not invoke.
+      ipcRenderer.send('autoEvolveCenter:feed-subscribe')
     }
     return () => {
       feedListeners.delete(listener)
       if (feedListeners.size === 0 && feedWired) {
         feedWired = false
         ipcRenderer.removeListener(FEED_CHANNEL, onFeedMessage)
-        void ipcRenderer.invoke('autoEvolveCenter:feed-unsubscribe')
+        ipcRenderer.send('autoEvolveCenter:feed-unsubscribe')
       }
     }
   },

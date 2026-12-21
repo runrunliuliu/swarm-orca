@@ -6,9 +6,9 @@ import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import {
   centerRunState,
   formatCenterRemaining,
-  partitionCenterItems,
   runSummary
 } from './auto-evolve-center-model'
+import { centerAttention } from './auto-evolve-attention-model'
 import { stopCodeLabel, stopScopeLabel } from './auto-evolve-center-labels'
 
 function runStateText(
@@ -62,9 +62,11 @@ export function AutoEvolveRunStrip({
     ? `${stopScopeLabel(state.stop)} · ${stopCodeLabel(state.stop.code)}`
     : null
   const pendingPause = pending.has('pause')
-  const streams = partitionCenterItems(snapshot)
-  const decisionCount = streams.decisionGroups.length
-  const reviewCount = streams.reviews.length
+  // Shared attention summary (#392): live decision groups (expired excluded)
+  // plus reviews — the same numbers the entry badge and overview show.
+  const attention = model.attention ?? centerAttention(snapshot, now)
+  const decisionCount = attention.confirmableCount + attention.pendingCount
+  const reviewCount = attention.reviewCount
 
   return (
     <div

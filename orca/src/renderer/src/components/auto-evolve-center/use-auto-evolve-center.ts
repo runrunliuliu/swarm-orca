@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { translate } from '@/i18n/i18n'
 import type {
-  AutoEvolveCenterFeedMessage,
   AutoEvolveCenterRequest,
   AutoEvolveCenterResult,
   AutoEvolveCenterSnapshot,
@@ -11,6 +10,7 @@ import type {
   AutoEvolveTickLog
 } from '../../../../shared/auto-evolve-center-types'
 import { refreshAutoEvolveGoalsIndex } from './auto-evolve-goals-index'
+import { useAutoEvolveCenterFeedMessage } from './auto-evolve-center-feed'
 import {
   centerAttention,
   type CenterAttention
@@ -63,63 +63,35 @@ async function callCenter(
   return api.request(request)
 }
 
-function feedStatus(status: AutoEvolveCenterFeedMessage['status']): AutoEvolveCenterStatus {
+function feedStatus(status: 'loading' | 'ok' | 'unconfigured' | 'error'): AutoEvolveCenterStatus {
   return status === 'ok' ? 'ready' : status
 }
 
 /**
- * Consumer of the app-resident snapshot feed (#392): the main process owns
- * the polling loop and shares one in-flight read across every window, so
- * this hook only subscribes, re-reads on visibility return, and folds
- * operation results through the same channel. Late or foreign-config
- * pushes are dropped by version; a runtime switch clears the old data.
+ * Consumer of the app-resident snapshot feed (#392): the subscription lives
+ * in `auto-evolve-center-feed` at the shell level, so this hook only reads
+ * the shared latest message and owns the action surface. Late or
+ * foreign-config pushes are already dropped by the store; a runtime switch
+ * arrives as a configVersion change with cleared data.
  */
 export function useAutoEvolveCenter(): AutoEvolveCenterModel {
-  const [status, setStatus] = useState<AutoEvolveCenterStatus>('loading')
-  const [snapshot, setSnapshot] = useState<AutoEvolveCenterSnapshot | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [stale, setStale] = useState(false)
-  const [fetchedAt, setFetchedAt] = useState<number | null>(null)
+  const feed = useAutoEvolveCenterFeedMessage()
   const [now, setNow] = useState(() => Date.now())
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
   const pendingRef = useRef<Set<string>>(new Set())
-  const lastVersionRef = useRef(0)
-  const staleRef = useRef(false)
 
-  useEffect(() => {
-    const api = centerApi()
-    if (!api?.subscribeFeed) {
-      setStatus('unconfigured')
-      return
-    }
-    const unsubscribe = api.subscribeFeed((message) => {
-      // Monotonic version + config fingerprint: anything not newer than the
-      // last applied push — including a read that outlived its config — is
-      // dropped here as a second line of defence behind the feed's own.
-      if (message.version <= lastVersionRef.current) {
-        return
-      }
-      lastVersionRef.current = message.version
-      setStatus(feedStatus(message.status))
-      setSnapshot(message.snapshot)
-      setError(message.error)
-      setStale(message.stale)
-      setFetchedAt(message.fetchedAt)
-      staleRef.current = message.stale
-    })
-    const onVisible = (): void => {
-      if (document.visibilityState === 'visible') {
-        void api.refreshFeed()
-      }
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    return () => {
-      unsubscribe()
-      document.removeEventListener('visibilitychange', onVisible)
-    }
-  }, [])
-
+  const bridgeReady = centerApi()?.subscribeFeed !== undefined
+  const status: AutoEvolveCenterStatus = !bridgeReady
+    ? 'unconfigured'
+    : feed === null
+      ? 'loading'
+      : feedStatus(feed.status)
+  const snapshot = feed?.snapshot ?? null
+  const error = feed?.error ?? null
+  const stale = feed?.stale ?? false
+  const fetchedAt = feed?.fetchedAt ?? null
   const configured = status !== 'unconfigured'
+
   useEffect(() => {
     if (!configured) {
       return
@@ -144,7 +116,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       }
       // A stale snapshot is display-only: confirming against data whose last
       // refresh failed is refused until a good read lands.
-      if (staleRef.current) {
+      if (stale) {
         toast.error(
           translate(
             'auto.components.auto-evolve-center.staleData',
@@ -180,7 +152,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
         setPending(new Set(pendingRef.current))
       }
     },
-    [refresh]
+    [refresh, stale]
   )
 
   const pause = useCallback(() => runAction('pause', { action: 'pause' }), [runAction])
@@ -302,7 +274,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
 
   return useMemo(
     () => ({
-      available: configured,
+      available: status !== 'unconfigured',
       status,
       snapshot,
       error,
@@ -322,7 +294,6 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       loadTickLog
     }),
     [
-      configured,
       status,
       snapshot,
       error,
