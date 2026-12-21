@@ -234,10 +234,10 @@
       "capabilities": ["code", "review"]
     },
     {
-      "candidateId": "trae:auto",
+      "candidateId": "trae:deepseek-v4.1-flash",
       "agent": "trae",
-      "profile": "Auto",
-      "modelId": "Auto",
+      "profile": "DeepSeek-V4.1-Flash",
+      "modelId": "DeepSeek-V4.1-Flash",
       "poolId": "trae_code_plan",
       "enabled": true,
       "allowedTaskTiers": ["light", "standard", "heavy"],

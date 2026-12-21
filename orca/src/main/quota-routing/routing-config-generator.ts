@@ -274,6 +274,9 @@ export function generateAgentQuotaRoutingConfig(
 
   // 5. Trae CLI (~/.trae/cli/models_cache.json) — membership subscription with no
   // observable quota windows, so the pool is a token soft budget like Devin's.
+  // Only DeepSeek-V4.1-Flash is emitted for now; widen TRAE_ROUTED_SLUGS once
+  // the other catalog slugs are confirmed to launch through `traecli --model`.
+  const TRAE_ROUTED_SLUGS = ['DeepSeek-V4.1-Flash'] as const
   const traeModelsRaw = readJsonFile(join(home, '.trae', 'cli', 'models_cache.json'))
   const traeSlugs = new Set<string>()
   if (isRecord(traeModelsRaw) && Array.isArray(traeModelsRaw.models)) {
@@ -289,7 +292,8 @@ export function generateAgentQuotaRoutingConfig(
       }
     }
   }
-  if (traeSlugs.size > 0) {
+  const traeRouted = TRAE_ROUTED_SLUGS.filter((slug) => traeSlugs.has(slug))
+  if (traeRouted.length > 0) {
     pushPoolOnce(pools, {
       poolId: 'trae_code_plan',
       label: 'Trae Code Plan (Membership Soft-Budget Pool)',
@@ -303,7 +307,7 @@ export function generateAgentQuotaRoutingConfig(
         maxTokens: 200_000_000
       }
     })
-    for (const slug of [...traeSlugs].sort()) {
+    for (const slug of traeRouted) {
       pushCandidateOnce(candidates, {
         candidateId: `trae:${slugifyProfile(slug)}`,
         agent: 'trae',
