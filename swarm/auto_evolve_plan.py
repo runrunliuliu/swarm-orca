@@ -382,6 +382,12 @@ def _normalize_quota(value):
     # so its digest stays identical to the pre-AE-15 baseline.
     if value.get('autoEvolveCandidate') is not None:
         normalized['autoEvolveCandidate'] = value.get('autoEvolveCandidate')
+    # Issue #260: the tier the host ranked under. Kept raw like the explicit
+    # candidate echo so a replayed or tiered decision stays inspectable; the
+    # key is omitted when the host did not report one.
+    if value.get('taskTier') is not None:
+        normalized['taskTier'] = _optional_text(value.get('taskTier'),
+                                              'quota_task_tier_invalid')
     return normalized
 
 

@@ -330,6 +330,20 @@ export function centerRunState(
   return { kind: hasCapacity ? 'running' : 'exhausted' }
 }
 
+/** Runs the backend will accept for `renew-authorization`: expired, or active
+ *  with every start already consumed. Revoked/paused-only states never appear
+ *  here because the snapshot only carries active-or-expired authorizations. */
+export function renewableCenterRuns(
+  runs: readonly AutoEvolveRun[],
+  now: number
+): AutoEvolveRun[] {
+  return runs.filter(
+    (run) =>
+      run.deadlineAt <= now ||
+      (run.maxStarts > 0 && run.startsUsed >= run.maxStarts)
+  )
+}
+
 /** One row per distinct (scope, target, code): several state dirs can report
  *  the same pool stop and the rail must not show identical duplicate lines. */
 export function uniqueStops(stops: readonly AutoEvolveStop[] | undefined): AutoEvolveStop[] {

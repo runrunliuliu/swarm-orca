@@ -48,6 +48,13 @@ describe('launchModeBlocksCreate', () => {
     expect(launchModeBlocksCreate('single', '0', true)).toBe(false)
     expect(launchModeBlocksCreate('single', '', false)).toBe(false)
   })
+
+  it('blocks a mentored start until both Worker and Mentor are picked', () => {
+    expect(launchModeBlocksCreate('mentored', '', true, false)).toBe(true)
+    expect(launchModeBlocksCreate('mentored', '', false, true)).toBe(true)
+    expect(launchModeBlocksCreate('mentored', '', false, false)).toBe(true)
+    expect(launchModeBlocksCreate('mentored', '', true, true)).toBe(false)
+  })
 })
 
 describe('buildSwarmLaunchPrompt', () => {
@@ -242,6 +249,39 @@ describe('planQuickCreateLaunchPrompt', () => {
     const plan = planQuickCreateLaunchPrompt({
       ...singleAgent,
       selection: { mode: 'swarm', maxWorkers: null }
+    })
+
+    expect(plan.promptDelivery).toBe('draft')
+    expect(plan.pasteAfterReadyPrompt).toBeNull()
+  })
+
+  it('defers every prompt for a mentored launch — the pair prompts need the Run id', () => {
+    const plan = planQuickCreateLaunchPrompt({
+      ...singleAgent,
+      selection: {
+        mode: 'mentored',
+        maxWorkers: null,
+        mentored: { mentorAgent: 'codex', layout: 'split' }
+      }
+    })
+
+    expect(plan).toEqual({
+      commandPrompt: '',
+      draftPrompt: null,
+      pasteAfterReadyPrompt: null,
+      deliveredPrompt: '',
+      promptDelivery: 'submit-after-ready'
+    })
+  })
+
+  it('falls back to the single-agent path for mentored mode without a Mentor', () => {
+    const plan = planQuickCreateLaunchPrompt({
+      ...singleAgent,
+      selection: {
+        mode: 'mentored',
+        maxWorkers: null,
+        mentored: { mentorAgent: null, layout: 'split' }
+      }
     })
 
     expect(plan.promptDelivery).toBe('draft')

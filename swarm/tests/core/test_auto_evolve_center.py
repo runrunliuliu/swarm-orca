@@ -2,16 +2,21 @@
 
 import json
 import os
+import sqlite3
 from unittest.mock import patch
 
 import auto_evolve_center as center
 import auto_evolve_evidence as evidence
 import auto_evolve_lifecycle as lifecycle
+import auto_evolve_live_config as live_config
 import auto_evolve_ops as ops
 import auto_evolve_record as record
+import auto_evolve_scheduler as scheduler
 from auto_evolve_fixture import change, verification
 from auto_evolve_plan_fixture import NOW
 from core.test_auto_evolve_ops import OpsCase
+
+HOUR = 3_600_000
 
 
 class CenterTests(OpsCase):
@@ -467,3 +472,175 @@ class CenterTests(OpsCase):
         view = self.call()
         mismatch = next(s for s in view['stops'] if s['code'] == 'config_mismatch')
         self.assertNotIn('rebindable', mismatch)
+
+    def renew(self, roots=None, _runtime_id='runtime-new', **request):
+        return center.execute(
+            roots if roots is not None else [self.root],
+            dict(request, action='renew-authorization'),
+            now=lambda: self.at, runtime_id=_runtime_id)
+
+    def test_renew_authorization_exhausted_preserves_boundary_and_syncs_host_file(self):
+        # A bounded grant that one reservation exhausts while still unexpired.
+        self.store.revoke_authorization(self.auth['authId'], actor='operator',
+                                        reason='test reset', at=self.at)
+        scope = {'requiredWindows': [30], 'reservePercent': 10,
+                 'localBudgetBuffer': 5, 'buffers': {'30': 2}}
+        budget = {'dailyTokens': 500}
+        self.auth = self.store.authorize(
+            repo='id:repo-test', runtime_id='runtime-test',
+            deadline_at=NOW + 6 * HOUR, provider_identity=self.identity,
+            max_starts=1, launch_mode='single', write_scope='worktree',
+            budget=budget, scope=scope, at=self.at)
+        self.scheduler_reserve('attempt-x', 124)
+        self.assertEqual(self.store.authorization()['startsUsed'], 1)
+
+        auth_file = self.root / 'plan-authorization.json'
+        auth_file.write_text(json.dumps({
+            'repo': 'id:repo-test', 'query': 'is:open',
+            'providerIdentity': self.identity, 'expiresAt': NOW + 3 * HOUR}))
+        host = self.root / 'auto-evolve-host.json'
+        host.write_text(json.dumps({
+            'schemaVersion': 1, 'stateDir': str(self.root),
+            'authorizationFile': str(auth_file)}))
+
+        view = center.execute(
+            [self.root],
+            {'action': 'renew-authorization', 'repo': 'id:repo-test',
+             'durationHours': 6, 'confirmed': True},
+            now=lambda: self.at, runtime_id='runtime-new',
+            host_config_path=str(host))
+
+        renewed = self.store.latest_authorization()
+        self.assertEqual(renewed['status'], 'active')
+        self.assertEqual(renewed['authId'] != self.auth['authId'], True)
+        self.assertEqual(renewed['runtimeId'], 'runtime-new')
+        self.assertEqual(renewed['startsUsed'], 0)
+        self.assertEqual(renewed['maxStarts'], 1)
+        self.assertEqual(renewed['deadlineAt'], self.at + 6 * HOUR)
+        self.assertEqual(renewed['providerIdentity'], self.auth['providerIdentity'])
+        self.assertEqual(renewed['launchMode'], 'single')
+        self.assertEqual(renewed['writeScope'], 'worktree')
+        self.assertEqual(renewed['budget'], budget)
+        self.assertEqual(renewed['scope'], scope)
+
+        connection = sqlite3.connect(str(self.root / scheduler.STORE_RELATIVE))
+        try:
+            old_status = connection.execute(
+                'SELECT status FROM authorizations WHERE auth_id = ?',
+                (self.auth['authId'],)).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(old_status, 'revoked')
+        kinds = [event['kind'] for event in self.store.events()]
+        self.assertIn('authorization_revoked', kinds)
+        self.assertIn('authorized', kinds)
+
+        document = json.loads(auth_file.read_text())
+        self.assertEqual(document['expiresAt'], self.at + 6 * HOUR)
+        self.assertEqual(view['runs'][0]['deadlineAt'], self.at + 6 * HOUR)
+        self.assertEqual(view['runs'][0]['startsUsed'], 0)
+
+    def test_renew_authorization_expired_resets_starts_and_bounds_duration(self):
+        self.at = NOW + 13 * HOUR
+        self.assertEqual(self.store.authorization(), None)
+        view = self.renew(repo='id:repo-test', confirmed=True,
+                          maxStarts=3, durationHours=4)
+        renewed = self.store.latest_authorization()
+        self.assertEqual(renewed['status'], 'active')
+        self.assertEqual(renewed['runtimeId'], 'runtime-new')
+        self.assertEqual(renewed['startsUsed'], 0)
+        self.assertEqual(renewed['maxStarts'], 3)
+        self.assertEqual(renewed['deadlineAt'], self.at + 4 * HOUR)
+        self.assertEqual(view['runs'][0]['deadlineAt'], self.at + 4 * HOUR)
+
+    def test_renew_authorization_fail_closed(self):
+        repo = 'id:repo-test'
+        base = {'repo': repo, 'confirmed': True}
+        # A healthy active authorization is not renewable.
+        with self.assertRaisesRegex(ops.OpsError, 'authorization_not_renewable'):
+            self.renew(**base)
+        with self.assertRaisesRegex(ops.OpsError, 'confirmation_required'):
+            self.renew(repo=repo, confirmed=False)
+        for key in ('runtimeId', 'runtime_id', 'authorizationFile',
+                    'authorization_file', 'hostConfig', 'host_config',
+                    'stateDir', 'state_dir'):
+            with self.assertRaisesRegex(ops.OpsError, 'untrusted_renew_input'):
+                self.renew(**{**base, key: 'forged'})
+        with self.assertRaisesRegex(ops.OpsError, 'runtime_identity_required'):
+            self.renew(_runtime_id=None, **base)
+        with self.assertRaisesRegex(ops.OpsError, 'explicit_repo_id_required'):
+            self.renew(**{**base, 'repo': 'repo-test'})
+        with self.assertRaisesRegex(ops.OpsError, 'project_not_found'):
+            self.renew(**{**base, 'repo': 'id:missing'})
+        for bad in (0, 6, 'x', True):
+            with self.assertRaisesRegex(ops.OpsError, 'authorization_max_starts_invalid'):
+                self.renew(maxStarts=bad, **base)
+        for bad in (0, 13, 1.5, 'x'):
+            with self.assertRaisesRegex(ops.OpsError, 'authorization_duration_invalid'):
+                self.renew(durationHours=bad, **base)
+        # Every refusal above must leave the original authorization untouched.
+        self.assertEqual(self.store.authorization()['authId'], self.auth['authId'])
+
+    def test_renew_authorization_never_revives_revoked_or_older_rows(self):
+        self.store.revoke_authorization(self.auth['authId'], actor='operator',
+                                        reason='operator revoke', at=self.at)
+        with self.assertRaisesRegex(ops.OpsError, 'authorization_not_renewable'):
+            self.renew(repo='id:repo-test', confirmed=True)
+        # A newer authorization for another repo makes the older same-repo
+        # row unreachable: it is history, not a renewal candidate.
+        self.store.authorize(repo='id:repo-other', runtime_id='runtime-test',
+                             deadline_at=NOW + HOUR,
+                             provider_identity=self.identity, at=self.at)
+        with self.assertRaisesRegex(ops.OpsError, 'project_not_found'):
+            self.renew(repo='id:repo-test', confirmed=True)
+        renewed = self.store.latest_authorization()
+        self.assertEqual(renewed['repo'], 'id:repo-other')
+
+    def test_renew_authorization_rejects_ambiguous_state_dirs(self):
+        other = OpsCase()
+        other.setUp()
+        self.addCleanup(other.doCleanups)
+        roots = [self.root, other.root]
+        with self.assertRaisesRegex(ops.OpsError, 'authorization_renewal_ambiguous'):
+            self.renew(roots=roots, repo='id:repo-test', confirmed=True)
+        self.assertEqual(self.store.authorization()['authId'], self.auth['authId'])
+
+    def test_renew_authorization_rolls_back_when_host_file_write_fails(self):
+        self.store.revoke_authorization(self.auth['authId'], actor='operator',
+                                        reason='test reset', at=self.at)
+        self.auth = self.store.authorize(
+            repo='id:repo-test', runtime_id='runtime-test',
+            deadline_at=NOW + 6 * HOUR, provider_identity=self.identity,
+            max_starts=1, launch_mode='single', write_scope='worktree',
+            at=self.at)
+        self.scheduler_reserve('attempt-x', 124)
+        self.assertEqual(self.store.authorization()['startsUsed'], 1)
+
+        auth_file = self.root / 'plan-authorization.json'
+        auth_file.write_text(json.dumps({
+            'repo': 'id:repo-test', 'query': 'is:open',
+            'providerIdentity': self.identity, 'expiresAt': NOW + 3 * HOUR}))
+        host = self.root / 'auto-evolve-host.json'
+        host.write_text(json.dumps({
+            'schemaVersion': 1, 'stateDir': str(self.root),
+            'authorizationFile': str(auth_file)}))
+        before = auth_file.read_text()
+        events_before = len(self.store.events())
+
+        with patch.object(live_config, 'write_document_atomic',
+                          side_effect=OSError('disk full')):
+            with self.assertRaisesRegex(ops.OpsError, 'host_config_write_failed'):
+                center.execute(
+                    [self.root],
+                    {'action': 'renew-authorization', 'repo': 'id:repo-test',
+                     'confirmed': True},
+                    now=lambda: self.at, runtime_id='runtime-new',
+                    host_config_path=str(host))
+
+        # The revoke/insert rolled back together with the failed host write.
+        latest = self.store.latest_authorization()
+        self.assertEqual(latest['authId'], self.auth['authId'])
+        self.assertEqual(latest['status'], 'active')
+        self.assertEqual(latest['startsUsed'], 1)
+        self.assertEqual(auth_file.read_text(), before)
+        self.assertEqual(len(self.store.events()), events_before)

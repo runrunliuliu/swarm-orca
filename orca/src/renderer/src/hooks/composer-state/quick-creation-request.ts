@@ -48,6 +48,7 @@ export type QuickCreationRequestInput = {
   quickPrompt: string
   launchDraftPrompt?: string | null
   promptDelivery: 'draft' | 'auto-submit' | 'submit-after-ready'
+  mentoredLaunch?: WorktreeCreationRequest['mentoredLaunch']
   quickTelemetry: AgentStartedTelemetry | null
   suppressTerminalFocusOnCompletion: boolean
 }
@@ -110,6 +111,7 @@ export function buildQuickCreationRequest(
     quickPrompt: input.quickPrompt,
     ...(input.launchDraftPrompt ? { launchDraftPrompt: input.launchDraftPrompt } : {}),
     promptDelivery: input.promptDelivery,
+    ...(input.mentoredLaunch ? { mentoredLaunch: input.mentoredLaunch } : {}),
     quickTelemetry: input.quickTelemetry,
     ...(input.suppressTerminalFocusOnCompletion ? { suppressTerminalFocusOnCompletion: true } : {})
   }

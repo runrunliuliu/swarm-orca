@@ -29,6 +29,7 @@ import {
 } from './indentation'
 import { FolderPathStatusIndicator } from './FolderPathStatusIndicator'
 import { RepoScanUnavailableIndicator } from './RepoScanUnavailableIndicator'
+import { RepoHeaderAutoEvolveBlockedBadge } from '../../../auto-evolve-center/AutoEvolveBlockedRowBadges'
 import {
   ProjectGroupCreateWorkspaceButton,
   ProjectGroupHeaderMenu
@@ -342,6 +343,9 @@ export function renderWorktreeSectionHeaderRow(args: {
               <RepoForkIndicator upstream={row.repo?.upstream} />
               <FolderPathStatusIndicator status={projectGroupPathStatus} />
               {isRepoHeader ? <RepoScanUnavailableIndicator repo={row.repo!} /> : null}
+              {isRepoHeader && row.repo ? (
+                <RepoHeaderAutoEvolveBlockedBadge repoId={row.repo.id} />
+              ) : null}
             </div>
           </div>
         </div>

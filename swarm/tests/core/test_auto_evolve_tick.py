@@ -1,4 +1,5 @@
 """One live round with native-shaped RPCs and real private stores."""
+import copy
 import hashlib
 import io
 import json
@@ -6,13 +7,14 @@ import stat
 import subprocess
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import auto_evolve_center as center
 import auto_evolve_cli as cli
 import auto_evolve_tick as tick
 from auto_evolve_fixture import LifecycleCase
-from auto_evolve_plan_fixture import NOW, issue
+from auto_evolve_plan_fixture import NOW, issue, quota
 from core.test_auto_evolve_plan import FakeTransport
 from core.test_auto_evolve_scheduler import queue
 
@@ -123,6 +125,139 @@ class TickTests(LifecycleCase):
         view = center.execute([self.state], {'action': 'snapshot'}, now=lambda: self.at)
         self.assertEqual(view['items'][0]['occupancy'], entry['occupancy'])
         self.assertEqual(view['runs'][0]['startsUsed'], 1)
+
+    def _dispatch_recommend_params(self):
+        return [params for method, params in self.fake.calls
+                if method == 'agent.quota.recommend'
+                and params.get('clientMutationId')]
+
+    def test_task_tier_label_reaches_recommend_and_ledger(self):
+        self.authorize(starts=1)
+        labeled = dict(issue(1, labels=['agent-ready', 'task-tier:heavy']),
+                       type='issue')
+        self.fake.issues[0] = labeled
+        self.fake.pr_states[1] = labeled
+        self.fake.quota['taskTier'] = 'heavy'
+        self.run_tick('--execute')
+        entry = self.check_state('Running')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'heavy')
+        self.assertEqual(entry['ledger']['taskTier']['tier'], 'heavy')
+        self.assertEqual(entry['ledger']['taskTier']['source'], 'label')
+
+    def test_task_tier_scope_verdict_reclassifies_this_dispatch_only(self):
+        self.authorize(starts=1)
+        labeled = dict(issue(1, labels=['agent-ready', 'task-tier:light']),
+                       type='issue')
+        self.fake.issues[0] = labeled
+        self.fake.pr_states[1] = labeled
+        self.fake.quota['taskTier'] = 'heavy'
+        self.config['taskTierVerdicts'] = {'1': {'tier': 'heavy', 'reason': 'ssh+wsl',
+                                                 'scopeChanged': True}}
+        self.run_tick('--execute')
+        entry = self.check_state('Running')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'heavy')
+        self.assertEqual(entry['ledger']['taskTier']['source'], 'reclassify')
+        # The issue's own label is untouched: re-judgment is per-dispatch.
+        self.assertIn('task-tier:light', self.fake.issues[0]['labels'])
+
+    def test_task_tier_stale_verdict_digest_falls_back_to_default(self):
+        self.authorize(starts=1)
+        self.config['taskTierVerdicts'] = {'1': {'tier': 'heavy', 'reason': 'old',
+                                                 'inputDigest': 'bogus'}}
+        self.run_tick('--execute')
+        entry = self.check_state('Running')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'standard')
+        self.assertEqual(entry['ledger']['taskTier']['source'], 'default')
+        self.assertIn('stale_verdict', entry['ledger']['taskTier']['reason'])
+
+    def test_task_tier_heavy_plan_and_dispatch_agree_on_candidate(self):
+        # Regression for the plan/prepare split: the snapshot's quota decision
+        # must already be ranked under the dispatch tier, or prepare's tiered
+        # re-recommend picks a different candidate and dies on
+        # recommendation_changed.
+        self.authorize(starts=1)
+        labeled = dict(issue(1, labels=['agent-ready', 'task-tier:heavy']),
+                       type='issue')
+        self.fake.issues[0] = labeled
+        self.fake.pr_states[1] = labeled
+        standard = copy.deepcopy(self.fake.quota)
+        standard['taskTier'] = 'standard'
+        heavy = copy.deepcopy(self.fake.quota)
+        heavy['taskTier'] = 'heavy'
+        heavy['rankedCandidates'] = [
+            dict(heavy['rankedCandidates'][0]),
+            {'candidateId': 'b2', 'agent': 'pi', 'profile': 'default',
+             'modelId': 'model-heavy', 'poolId': 'pool', 'eligible': True,
+             'skipReasons': [], 'summary': 'heavy-fit'},
+        ]
+        heavy['selectedCandidateId'] = 'b2'
+        seen = []
+
+        def router(params):
+            seen.append(params.get('taskTier'))
+            return heavy if params.get('taskTier') == 'heavy' else standard
+
+        self.fake.quota_router = router
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.assertEqual(report['plan']['recommended']['candidateId'], 'b2')
+        self.assertEqual(report['plan']['recommended']['agent'], 'pi')
+        entry = self.check_state('Running')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'heavy')
+        self.assertEqual(entry['ledger']['recommendation']['candidateId'], 'b2')
+        self.assertEqual(entry['ledger']['taskTier']['tier'], 'heavy')
+        # Untiered collect read, then tiered collect + tiered prepare reads.
+        self.assertEqual(seen, [None, 'heavy', 'heavy'])
+
+    def test_task_tier_policy_exclusion_uses_next_issue_tier(self):
+        # A prior unreleased claim excludes the heavy issue; collection must
+        # rank quota under the next eligible issue's standard tier.
+        self.authorize(starts=1)
+        heavy_issue = dict(issue(1, labels=['agent-ready', 'task-tier:heavy']),
+                           type='issue')
+        standard_issue = dict(issue(2, labels=['agent-ready']), type='issue')
+        self.fake.issues[0] = heavy_issue
+        self.fake.pr_states[1] = heavy_issue
+        self.fake.issues[1] = standard_issue
+        self.fake.pr_states[2] = standard_issue
+        standard = copy.deepcopy(self.fake.quota)
+        standard['taskTier'] = 'standard'
+        heavy = copy.deepcopy(self.fake.quota)
+        heavy['taskTier'] = 'heavy'
+        heavy['rankedCandidates'] = [
+            dict(heavy['rankedCandidates'][0]),
+            {'candidateId': 'b2', 'agent': 'pi', 'profile': 'default',
+             'modelId': 'model-heavy', 'poolId': 'pool', 'eligible': True,
+             'skipReasons': [], 'summary': 'heavy-fit'},
+        ]
+        heavy['selectedCandidateId'] = 'b2'
+        seen = []
+
+        def router(params):
+            seen.append(params.get('taskTier'))
+            return heavy if params.get('taskTier') == 'heavy' else standard
+
+        self.fake.quota_router = router
+        repo = self.auth['repo']
+        identity = self.auth['providerIdentity']
+        task_key = tick.scheduler.task_key_for(repo, identity, 1)
+        request = dict(repo=repo, providerIdentity=identity, runtimeId='rt',
+                       issue=1, poolId='pool', attemptId='attempt-prev')
+        self.store.reserve(attempt_id='attempt-prev', request=request, issue=1,
+                           task_key=task_key, pool_id='pool')
+        self.store.abort_reservation('attempt-prev', reason='never_started',
+                                     proof='launch_not_sent:test')
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.assertEqual(report['plan']['recommended']['issue'], 2)
+        self.assertEqual(report['plan']['recommended']['candidateId'], 'a')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'standard')
+        self.assertEqual(seen, [None, 'standard'])
 
     def brief_path(self):
         (params, _), = self.creates
@@ -360,7 +495,9 @@ class TickTests(LifecycleCase):
         original, failed = self.transport, []
 
         def fail(metadata, runtime, method, params, timeout):
-            if method == 'worktree.list' and not failed:
+            # The launched attempt has a persisted worktree id, so observe()
+            # reconciles through worktree.show before any listing (#410).
+            if method == 'worktree.show' and not failed:
                 failed.append(True)
                 raise tick.RpcError('runtime_timeout: reconcile; do not resubmit')
             return original(metadata, runtime, method, params, timeout)
@@ -370,6 +507,81 @@ class TickTests(LifecycleCase):
         self.assertIn('error', report['reconciliation'][0])
         self.check_state('Running')
         self.assertEqual(len(self.creates), 1)
+
+    # ------------------------------------------------- observe() worktree reads (#410)
+
+    def bound_tree(self, wid='repo-test::/test', **overrides):
+        tree = {'id': wid, 'repoId': 'repo-test', 'createdWithAgent': 'pi',
+                'path': '/test', 'linkedIssue': 1,
+                'linkedWorkItem': {'provider': 'github', 'type': 'issue', 'number': 1,
+                                   'repoId': 'repo-test', 'title': 'Issue 1',
+                                   'url': 'https://github.com/example/project/issues/1'},
+                'linkedTaskSourceContext': {
+                    'kind': 'task-source', 'provider': 'github', 'hostId': 'local',
+                    'projectId': 'project', 'repoId': 'repo-test',
+                    'providerIdentity': self.auth['providerIdentity']}}
+        tree.update(overrides)
+        return tree
+
+    def observe_round(self):
+        args = SimpleNamespace(state_dir=str(self.state), metadata='fake',
+                               runtime_id='rt', status_timeout=30,
+                               worktree_limit=200)
+        return tick.Round(args, self.transport, lambda: self.at,
+                          lambda: self.at / 1000, self.advance)
+
+    def observe_request(self):
+        return {'runtimeId': 'rt', 'repo': self.auth['repo'], 'issue': 1,
+                'agent': 'pi', 'providerIdentity': self.auth['providerIdentity'],
+                'attemptId': 'attempt-observe', 'poolId': 'pool'}
+
+    def test_observe_known_id_never_lists_worktrees(self):
+        # 201 archived rows bound to the same issue must not matter: a persisted
+        # worktree id reconciles through worktree.show alone (#410).
+        self.tree = self.bound_tree()
+        self.fake.worktrees['worktrees'] = [
+            self.bound_tree('repo-test::/old-%d' % i, isArchived=True)
+            for i in range(201)]
+        observation = self.observe_round().observe(
+            self.observe_request(), {'id': 'repo-test::/test'})
+        self.assertEqual(observation['workspace']['id'], 'repo-test::/test')
+        self.assertEqual(self.calls, ['worktree.show', 'terminal.list',
+                                      'terminal.show', 'terminal.agentStatus'])
+
+    def test_observe_unknown_id_lists_active_worktrees_only(self):
+        active = self.bound_tree()
+        archived_same_issue = self.bound_tree('repo-test::/archived', isArchived=True)
+        flood = [{'id': 'repo-test::/old-%d' % i, 'repoId': 'repo-test',
+                  'isArchived': True} for i in range(201)]
+        self.fake.worktrees['worktrees'] = [archived_same_issue] + flood + [active]
+        self.tree = active
+        observation = self.observe_round().observe(self.observe_request(), {})
+        self.assertEqual(observation['workspace']['id'], 'repo-test::/test')
+        self.assertEqual(self.calls[0], 'worktree.list')
+        listings = [params for method, params in self.fake.calls
+                    if method == 'worktree.list']
+        self.assertEqual(listings, [{'repo': self.auth['repo'], 'limit': 200,
+                                     'includeArchived': False}])
+        # An old host ignores includeArchived: an archived row bound to the same
+        # issue is history, never the live match.
+        self.fake.worktrees['worktrees'] = [archived_same_issue]
+        self.calls.clear()
+        self.fake.calls.clear()
+        with self.assertRaisesRegex(tick.RpcError, 'worktree_not_unique'):
+            self.observe_round().observe(self.observe_request(), {})
+
+    def test_prepare_dedup_ignores_archived_binding(self):
+        self.authorize(starts=1)
+        self.fake.worktrees['worktrees'] = [
+            self.bound_tree('repo-test::/archived', isArchived=True)]
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.check_state('Running')
+        listings = [params for method, params in self.fake.calls
+                    if method == 'worktree.list']
+        self.assertTrue(listings)
+        self.assertTrue(all(params.get('includeArchived') is False
+                            and params.get('limit') == 200 for params in listings))
 
     def test_missing_delivery_is_not_success(self):
         self.authorize()

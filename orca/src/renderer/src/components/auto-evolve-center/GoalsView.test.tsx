@@ -19,9 +19,12 @@ function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCe
     status: 'ready',
     snapshot: null,
     error: null,
+    stale: false,
+    fetchedAt: null,
+    attention: null,
     now: NOW,
     pending: new Set<string>(),
-    refresh: vi.fn(async () => {}),
+    refresh: vi.fn(async () => true),
     pause: vi.fn(async () => true),
     decide: vi.fn(async () => ({ outcomes: {}, applied: [], reported: false })),
     review: vi.fn(async () => true),
@@ -29,6 +32,7 @@ function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCe
     saveGoals: vi.fn(async () => true),
     resumePool: vi.fn(async () => true),
     rebindRuntime: vi.fn(async () => true),
+    renewAuthorization: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => null),
     ...overrides
   }

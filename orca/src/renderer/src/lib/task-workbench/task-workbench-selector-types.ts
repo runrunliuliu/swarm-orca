@@ -203,6 +203,8 @@ export type JoinAgentInput = {
   sessionBoundary?: boolean
   /** From `UsageSelectorResult.agentTokens`; omitted stays unavailable. */
   tokens?: AgentTokenView
+  /** The row is the read-only Mentor pane of a Mentored pair (issue #389). */
+  mentor?: boolean
 }
 
 /** `DashboardWorkspace` + lifecycle + the activity signal the default-workspace

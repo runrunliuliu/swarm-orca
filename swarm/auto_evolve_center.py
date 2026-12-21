@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import json
-import os
 import sqlite3
 import sys
 from contextlib import closing
@@ -11,6 +10,7 @@ from pathlib import Path
 
 import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
+import auto_evolve_live_config as live_config
 import auto_evolve_ops as ops
 import auto_evolve_scheduler as scheduler
 from auto_evolve_ops import require
@@ -20,6 +20,9 @@ MAX_TICK_EVENTS_LIMIT = 200
 DEFAULT_TICK_LOG_LINES = 200
 MAX_TICK_LOG_LINES = 500
 MAX_TICK_LOG_BYTES = 256 * 1024
+HOUR_MS = 3_600_000
+RENEW_DEFAULT_DURATION_HOURS = 12
+RENEW_MAX_DURATION_HOURS = int(scheduler.AUTHORIZATION_MAX_MS // HOUR_MS)
 
 _PATH_KEYS = frozenset({
     'snapshotPath', 'stateDir', 'archiveDir', 'workDir', 'issueBrief', 'store', 'path',
@@ -301,6 +304,19 @@ def _project_label(repo, identity):
     return repo[:12] + '…' if len(repo) > 13 else repo
 
 
+def _expired_authorization(root, at):
+    """Read-only fallback to the latest expired authorization for display."""
+    database = root / scheduler.STORE_RELATIVE
+    if not database.is_file() or database.is_symlink():
+        return None
+    try:
+        store = scheduler.SchedulerStore(root, read_only=True, clock=lambda: at)
+        row = store.latest_authorization()
+    except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+        return None
+    return row if isinstance(row, dict) and row.get('status') == 'expired' else None
+
+
 def _item_display(entry):
     """Read-only display fields for the overview: who ran it, on which pool,
     for how long, and how it ended. Missing facts stay empty, never guessed."""
@@ -384,6 +400,7 @@ def _item(root, entry, status, revision, at):
         'id': _digest(str(root), entry['taskKey'], attempt.get('attemptId'),
                       len(attempt.get('transitions', [])), event, head, revision),
         'repo': entry['repo'] or '', 'issue': entry['issue'] or 0,
+        'taskKey': entry.get('taskKey') or '',
         'title': entry['title'] or '', 'state': entry['state'],
         **_item_display(entry),
         **({'occupancy': entry['occupancy']} if entry.get('occupancy') else {}),
@@ -445,7 +462,7 @@ def _snapshot(roots, history, at):
     stops = []
     for root, source in sources:
         status = source['scheduler']['status'] or {}
-        auth = status.get('authorization')
+        auth = status.get('authorization') or _expired_authorization(root, at)
         repo = (auth or {}).get('repo', '')
         project = _project_label(repo, (auth or {}).get('providerIdentity'))
         pool_admissions = _latest_pool_admissions(root)
@@ -549,6 +566,79 @@ def _repo_roots(roots, at):
     return mapping
 
 
+def _renewal_target(roots, repo, at):
+    """(root, latest authorization, store) for a repo that may be renewed.
+
+    Only each store's single latest authorization row is a candidate: an
+    older row for the same repo must never be revived after a newer one was
+    revoked, and two state dirs claiming the same repo is ambiguous.
+    """
+    matches = []
+    for root in roots:
+        store = ops._store(root, at=at)
+        if store is None:
+            continue
+        try:
+            latest = store.latest_authorization()
+        except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+            latest = None
+        if not latest or latest.get('repo') != repo:
+            continue
+        matches.append((root, latest, store))
+    require(matches, 'project_not_found', repo)
+    require(len(matches) == 1, 'authorization_renewal_ambiguous', repo)
+    root, latest, store = matches[0]
+    renewable = latest.get('status') == 'expired' or (
+        latest.get('status') == 'active'
+        and latest.get('deadlineAt', 0) > at
+        and latest.get('maxStarts', 0) > 0
+        and latest.get('startsUsed', 0) >= latest.get('maxStarts', 0)
+    )
+    require(renewable, 'authorization_not_renewable', repo)
+    return root, latest, store
+
+
+def _host_authorization_document(host_config_path, root, repo):
+    """Validated (path, document) for the host authorizationFile, or None."""
+    if not host_config_path:
+        return None
+    config_path = Path(host_config_path)
+    require(config_path.is_absolute(), 'host_config_path_invalid')
+    if not config_path.exists():
+        return None
+    require(not config_path.is_symlink(), 'host_config_symlink_refused')
+    try:
+        host = json.loads(config_path.read_text())
+    except (OSError, ValueError) as error:
+        raise ops.OpsError('host_config_invalid') from error
+    require(isinstance(host, dict) and host.get('schemaVersion') == 1,
+            'host_config_invalid')
+    file_value = host.get('authorizationFile')
+    if file_value is None:
+        return None
+    require(isinstance(file_value, str) and file_value.strip(),
+            'authorization_file_invalid')
+    state = host.get('stateDir')
+    require(isinstance(state, str) and state.strip() and Path(state).is_absolute(),
+            'host_state_dir_invalid')
+    # A host file belongs to exactly one state dir; renewing another project
+    # must not rewrite this project's tick authorization.
+    if Path(state).resolve() != root:
+        return None
+    path = Path(file_value)
+    require(path.is_absolute(), 'authorization_file_not_absolute')
+    require(not path.is_symlink(), 'authorization_file_symlink_refused')
+    require(path.is_file(), 'authorization_file_not_found')
+    try:
+        document = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise ops.OpsError('authorization_file_invalid') from error
+    require(isinstance(document, dict), 'authorization_file_invalid')
+    require(document.get('repo') == repo, 'authorization_file_repo_mismatch',
+            document.get('repo'))
+    return path, document
+
+
 def _ready(item):
     return all(item[key] for key in ('baselineOk', 'authorizationOk', 'budgetOk'))
 
@@ -559,7 +649,7 @@ def _matching(policies, key, grant, at):
 
 
 def _apply(roots, request, history, now, *, runtime_id=None,
-           expected_provider_identity=None):
+           expected_provider_identity=None, host_config_path=None):
     at = now()
     view, targets, grants = _snapshot(roots, history, at)
     action = request['action']
@@ -656,6 +746,72 @@ def _apply(roots, request, history, now, *, runtime_id=None,
             expected_repo=repo,
             expected_provider_identity=expected_provider_identity,
             at=at,
+        )
+        return None
+    if action == 'renew-authorization':
+        # Controlled renewal (#402): explicit confirmation, trusted runtimeId
+        # only, and the previous authorization's exact permission boundary.
+        # Validate everything before revoking so a refused renewal never
+        # destroys the still-active exhausted authorization.
+        require(request.get('confirmed') is True, 'confirmation_required')
+        require(
+            not any(
+                key in request
+                for key in (
+                    'runtimeId', 'runtime_id', 'authorizationFile',
+                    'authorization_file', 'hostConfig', 'host_config',
+                    'stateDir', 'state_dir',
+                )
+            ),
+            'untrusted_renew_input',
+        )
+        require(isinstance(runtime_id, str) and runtime_id.strip(),
+                'runtime_identity_required')
+        repo = request.get('repo')
+        require(isinstance(repo, str) and repo.strip(), 'renew_repo_required')
+        require(repo.startswith('id:') and len(repo) > 3,
+                'explicit_repo_id_required', repo)
+        if 'maxStarts' in request:
+            max_starts = request['maxStarts']
+            require(type(max_starts) is int and 1 <= max_starts <= scheduler.MAX_STARTS,
+                    'authorization_max_starts_invalid', max_starts)
+        else:
+            max_starts = None
+        duration_hours = request.get('durationHours', RENEW_DEFAULT_DURATION_HOURS)
+        require(type(duration_hours) is int
+                and 1 <= duration_hours <= RENEW_MAX_DURATION_HOURS,
+                'authorization_duration_invalid', duration_hours)
+        root, previous, store = _renewal_target(roots, repo, at)
+        deadline_at = at + duration_hours * HOUR_MS
+        host_document = _host_authorization_document(host_config_path, root, repo)
+
+        def publish_host_expiry(_value):
+            # Runs inside the store transaction before COMMIT: a failed host
+            # write rolls the revoke/insert back, leaving the prior grant intact.
+            if host_document is None:
+                return
+            path, document = host_document
+            document['expiresAt'] = deadline_at
+            try:
+                live_config.write_document_atomic(path, document)
+            except live_config.LiveConfigError as error:
+                raise ops.OpsError(error.code, error.detail) from error
+            except OSError as error:
+                raise ops.OpsError('host_config_write_failed', str(error)) from error
+
+        store.renew_authorization(
+            previous_auth_id=previous['authId'],
+            repo=previous['repo'],
+            provider_identity=previous['providerIdentity'],
+            runtime_id=runtime_id.strip(),
+            deadline_at=deadline_at,
+            max_starts=max_starts if max_starts is not None else previous['maxStarts'],
+            launch_mode=previous['launchMode'],
+            write_scope=previous['writeScope'],
+            budget=previous['budget'],
+            scope=previous['scope'],
+            at=at,
+            before_commit=publish_host_expiry,
         )
         return None
     items = {item['id']: item for item in view['items']}
@@ -813,7 +969,7 @@ def _goals_index(roots):
 
 
 def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None,
-            runtime_id=None, expected_provider_identity=None):
+            runtime_id=None, expected_provider_identity=None, host_config_path=None):
     roots = list(dict.fromkeys(ops.state_root(path) for path in state_dirs))
     require(roots and all(root.is_dir() for root in roots), 'state_dir_missing')
     action = request['action']
@@ -846,6 +1002,7 @@ def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None
                 roots, request, history, now,
                 runtime_id=runtime_id,
                 expected_provider_identity=expected_provider_identity,
+                host_config_path=host_config_path,
             )
             if event:
                 db.execute('INSERT INTO history VALUES (?)', (json.dumps(event),))
@@ -869,6 +1026,7 @@ if __name__ == '__main__':
     parser.add_argument('--tick-log', default=None)
     parser.add_argument('--runtime-id', default=None)
     parser.add_argument('--expected-provider-identity', default=None)
+    parser.add_argument('--host-config', default=None)
     args = parser.parse_args()
     try:
         expected_identity = (
@@ -881,6 +1039,7 @@ if __name__ == '__main__':
             tick_log_path=args.tick_log,
             runtime_id=args.runtime_id,
             expected_provider_identity=expected_identity,
+            host_config_path=args.host_config,
         )))
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
         sys.exit(str(exc))

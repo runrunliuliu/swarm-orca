@@ -411,6 +411,7 @@ def reserve(root, ref, task, attempt, *, at=None, archive_dir=None):
                 'baseline': task.get('baseline'),
                 'recommendation': attempt.get('recommendation'),
                 'explicitCandidate': attempt.get('explicitCandidate'),
+                'taskTier': attempt.get('taskTier'),
                 'archiveDir': normalized_archive,
                 'quotaOpening': normalize_snapshot(attempt.get('quotaOpening')),
             })
@@ -900,7 +901,7 @@ def _fold(task_dir, events, attempt_id):
     record = {
         'attemptId': attempt_id, 'state': None, 'origin': None, 'runtimeId': None,
         'authorization': None, 'baseline': None, 'recommendation': None,
-        'explicitCandidate': None, 'archiveDir': None,
+        'explicitCandidate': None, 'taskTier': None, 'archiveDir': None,
         'delivery': None, 'identity': None, 'worktree': None, 'timeline': {},
         'occupancy': None,
         'failure': None, 'transitions': [],
@@ -918,6 +919,7 @@ def _fold(task_dir, events, attempt_id):
                           baseline=event.get('baseline'),
                           recommendation=event.get('recommendation'),
                           explicitCandidate=event.get('explicitCandidate'),
+                          taskTier=event.get('taskTier'),
                           archiveDir=event.get('archiveDir'),
                           quota={**record['quota'], 'opening': event.get('quotaOpening')})
             record['timeline']['createdAt'] = event.get('at')

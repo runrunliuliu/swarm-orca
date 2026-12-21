@@ -519,17 +519,9 @@ class SchedulerStore:
             return True
         return False
 
-    def authorize(self, *, repo, provider_identity, runtime_id, deadline_at,
-                  max_starts=DEFAULT_MAX_STARTS, version=None, source='operator',
-                  launch_mode='single', write_scope='worktree', budget=None, scope=None,
-                  at=None):
-        """Record one explicit night authorization; never renews an old one.
-
-        This pilot is single-agent only. ``launch_mode`` must be ``single``; a
-        swarm or unknown mode is refused rather than recorded as a different
-        execution shape. ``runtime_id`` binds the night to the original runtime
-        so a later tick cannot silently run on another one.
-        """
+    def _prepare_authorization(self, *, repo, provider_identity, runtime_id, deadline_at,
+                               max_starts, version, source, launch_mode, write_scope,
+                               budget, scope, at):
         repo = _text(repo, 'authorization_repo_required')
         require(repo.startswith('id:') and len(repo) > 3, 'explicit_repo_id_required', repo)
         identity = _provider_identity(provider_identity)
@@ -544,33 +536,90 @@ class SchedulerStore:
         require(launch_mode == 'single', 'authorization_single_only', launch_mode)
         require(write_scope == 'worktree', 'authorization_write_scope_invalid', write_scope)
         normalized_scope = _normalize_scope(scope)
-        auth_id = uuid.uuid4().hex
         value = {
-            'authId': auth_id, 'version': version, 'source': source, 'repo': repo,
+            'authId': uuid.uuid4().hex, 'version': version, 'source': source, 'repo': repo,
             'providerIdentity': identity, 'runtimeId': runtime_id,
             'launchMode': launch_mode, 'writeScope': write_scope, 'budget': budget,
             'grantedAt': at, 'deadlineAt': deadline_at, 'maxStarts': max_starts,
             'startsUsed': 0, 'scope': normalized_scope,
         }
+        return at, value
+
+    def _insert_authorization(self, connection, value, at):
+        connection.execute(
+            '''INSERT INTO authorizations(
+                   auth_id, version, source, repo, provider_identity, runtime_id,
+                   launch_mode, write_scope, budget, granted_at, deadline_at,
+                   max_starts, starts_used, status, scope, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?, ?, ?)''',
+            (value['authId'], value['version'], value['source'], value['repo'],
+             _json(value['providerIdentity']), value['runtimeId'],
+             value['launchMode'], value['writeScope'],
+             None if value['budget'] is None else _json(value['budget']),
+             at, value['deadlineAt'], value['maxStarts'], _json(value['scope']), at, at))
+        connection.execute(
+            '''UPDATE stops SET active = 0, cleared_at = ?, cleared_by = 'authorize',
+                   clear_reason = 'new explicit authorization', clear_evidence = ?
+               WHERE scope = 'global' AND code = 'authorization_expired' AND active = 1''',
+            (at, _json({'authId': value['authId']})))
+        self._event(connection, 'authorized', at=at, **value)
+
+    def authorize(self, *, repo, provider_identity, runtime_id, deadline_at,
+                  max_starts=DEFAULT_MAX_STARTS, version=None, source='operator',
+                  launch_mode='single', write_scope='worktree', budget=None, scope=None,
+                  at=None):
+        """Record one explicit night authorization; never renews an old one.
+
+        This pilot is single-agent only. ``launch_mode`` must be ``single``; a
+        swarm or unknown mode is refused rather than recorded as a different
+        execution shape. ``runtime_id`` binds the night to the original runtime
+        so a later tick cannot silently run on another one.
+        """
+        at, value = self._prepare_authorization(
+            repo=repo, provider_identity=provider_identity, runtime_id=runtime_id,
+            deadline_at=deadline_at, max_starts=max_starts, version=version,
+            source=source, launch_mode=launch_mode, write_scope=write_scope,
+            budget=budget, scope=scope, at=at)
         with self._transaction(write=True) as connection:
             self._expire_due(connection, at)
             if self._active_authorization(connection) is not None:
-                raise SchedulerError('authorization_active', auth_id)
-            connection.execute(
-                '''INSERT INTO authorizations(
-                       auth_id, version, source, repo, provider_identity, runtime_id,
-                       launch_mode, write_scope, budget, granted_at, deadline_at,
-                       max_starts, starts_used, status, scope, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?, ?, ?)''',
-                (auth_id, version, source, repo, _json(identity), runtime_id,
-                 launch_mode, write_scope, None if budget is None else _json(budget), at,
-                 deadline_at, max_starts, _json(normalized_scope), at, at))
-            connection.execute(
-                '''UPDATE stops SET active = 0, cleared_at = ?, cleared_by = 'authorize',
-                       clear_reason = 'new explicit authorization', clear_evidence = ?
-                   WHERE scope = 'global' AND code = 'authorization_expired' AND active = 1''',
-                (at, _json({'authId': auth_id})))
-            self._event(connection, 'authorized', at=at, **value)
+                raise SchedulerError('authorization_active', value['authId'])
+            self._insert_authorization(connection, value, at)
+        return value
+
+    def renew_authorization(self, *, previous_auth_id, repo, provider_identity, runtime_id,
+                            deadline_at, max_starts, launch_mode, write_scope, budget,
+                            scope, at=None, before_commit=None):
+        """Replace a renewable authorization in one transaction.
+
+        ``previous_auth_id`` must still be the active row, or none may be
+        active (the previous row expired). An optional ``before_commit``
+        callback runs inside the transaction; if it raises, the revoke and
+        insert roll back together so a failed side effect leaves the prior
+        authorization intact.
+        """
+        at, value = self._prepare_authorization(
+            repo=repo, provider_identity=provider_identity, runtime_id=runtime_id,
+            deadline_at=deadline_at, max_starts=max_starts, version=None,
+            source='operator', launch_mode=launch_mode, write_scope=write_scope,
+            budget=budget, scope=scope, at=at)
+        with self._transaction(write=True) as connection:
+            self._expire_due(connection, at)
+            row = self._active_authorization(connection)
+            if row is not None:
+                require(row['auth_id'] == previous_auth_id,
+                        'authorization_changed', row['auth_id'])
+                connection.execute(
+                    'UPDATE authorizations SET status = ?, updated_at = ? WHERE auth_id = ?',
+                    ('revoked', at, row['auth_id']))
+                self._event(
+                    connection, 'authorization_revoked', at=at,
+                    authId=row['auth_id'], repo=row['repo'],
+                    runtimeId=row['runtime_id'], actor='operator',
+                    reason='authorization renewal confirmed')
+            self._insert_authorization(connection, value, at)
+            if before_commit is not None:
+                before_commit(value)
         return value
 
     def authorization(self):
@@ -578,6 +627,25 @@ class SchedulerStore:
         with self._transaction(write=True) as connection:
             self._expire_due(connection, at)
             row = self._active_authorization(connection)
+            return _authorization_row(row) if row is not None else None
+
+    def latest_authorization(self, *, repo=None):
+        """Latest authorization row for ``repo`` (or the store), any status.
+
+        Read-only stores never expire rows; writable stores expire the active
+        authorization first so a past-deadline row reports ``expired``.
+        """
+        at = self.clock()
+        with self._transaction(write=not self.read_only) as connection:
+            if not self.read_only:
+                self._expire_due(connection, at)
+            sql = 'SELECT * FROM authorizations'
+            params = []
+            if repo is not None:
+                sql += ' WHERE repo = ?'
+                params.append(repo)
+            sql += ' ORDER BY granted_at DESC, rowid DESC LIMIT 1'
+            row = connection.execute(sql, params).fetchone()
             return _authorization_row(row) if row is not None else None
 
     def revoke_authorization(self, auth_id=None, *, actor, reason, at=None):
@@ -1614,12 +1682,9 @@ class SchedulerStore:
 
         # Keep claimed issues in the dependency graph, but never let one
         # permanently hide the next eligible item in the queue.
-        latest = {row['issue']: row for row in self.attempts() if row['repo'] == auth['repo']}
-        excluded = set(snapshot_auth.get('excludeIssues', []))
-        excluded.update(number for number, row in latest.items()
-                        if row['claim'] != 'released' or
-                        not (row['allowAutoRetry'] or retry_authorized))
-        policy = {**snapshot_auth, 'excludeIssues': sorted(excluded)}
+        policy = authorization_policy(
+            snapshot_auth, self.attempts(), repo=auth['repo'],
+            retry_authorized=retry_authorized)
         # AE-14: goals annotate the plan for display and stamp the launch
         # request; they never widen admission or change the recommendation.
         goals_doc, goals_error = goals_module.load_for_plan(self.state_dir,
@@ -1761,6 +1826,17 @@ class SchedulerStore:
                                     for row in attempts),
                 },
             }
+
+
+def authorization_policy(snapshot_auth, attempt_rows, *, repo,
+                        retry_authorized=False):
+    """Combine authorization exclusions with attempt-derived issue exclusions."""
+    latest = {row['issue']: row for row in attempt_rows if row['repo'] == repo}
+    excluded = set(snapshot_auth.get('excludeIssues', []))
+    excluded.update(number for number, row in latest.items()
+                    if row['claim'] != 'released' or
+                    not (row['allowAutoRetry'] or retry_authorized))
+    return {**snapshot_auth, 'excludeIssues': sorted(excluded)}
 
 
 # ---------------------------------------------------------------- row shapes

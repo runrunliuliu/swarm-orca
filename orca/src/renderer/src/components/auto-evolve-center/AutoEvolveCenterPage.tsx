@@ -1,9 +1,13 @@
+import { ArrowLeft } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
+import type { AutoEvolveReturnLocation } from '@/store/slices/ui/ui-slice-contract-core'
 import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterStream, AutoEvolveCenterView } from './auto-evolve-center-tabs'
 import { partitionCenterItems } from './auto-evolve-center-model'
 import { DecisionStream, type RequestedDecisionTarget } from './DecisionStream'
+import { centerAttention } from './auto-evolve-attention-model'
 import { DeliveryStream, NotificationStream, ReviewStream } from './ItemStreams'
 import { CenterRail } from './CenterRail'
 import { CenterOverview } from './CenterOverview'
@@ -58,16 +62,19 @@ export function AutoEvolveCenterPage({
   onViewChange,
   goalsFocusRepoId,
   requestedDecision = null,
-  onDismissRequestedDecision
+  onDismissRequestedDecision,
+  returnLocation = null,
+  onReturnToOrigin
 }: {
   model: AutoEvolveCenterModel
   view: AutoEvolveCenterView
   onViewChange: (view: AutoEvolveCenterView) => void
   /** AE-14: repo id the sidebar Target icon asked to preselect in Goals. */
   goalsFocusRepoId?: string
-  /** #394: one-shot deep link resolved inside the decisions stream. */
   requestedDecision?: RequestedDecisionTarget | null
   onDismissRequestedDecision?: () => void
+  returnLocation?: AutoEvolveReturnLocation | null
+  onReturnToOrigin?: () => void
 }): React.JSX.Element {
   const { status, snapshot, error } = model
 
@@ -99,6 +106,8 @@ export function AutoEvolveCenterPage({
       goalsFocusRepoId={goalsFocusRepoId}
       requestedDecision={requestedDecision}
       onDismissRequestedDecision={onDismissRequestedDecision}
+      returnLocation={returnLocation}
+      onReturnToOrigin={onReturnToOrigin}
     />
   )
 }
@@ -109,8 +118,10 @@ function CenterBody({
   view,
   onViewChange,
   goalsFocusRepoId,
-  requestedDecision = null,
-  onDismissRequestedDecision
+  requestedDecision,
+  onDismissRequestedDecision,
+  returnLocation,
+  onReturnToOrigin
 }: {
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
@@ -119,12 +130,18 @@ function CenterBody({
   goalsFocusRepoId?: string
   requestedDecision?: RequestedDecisionTarget | null
   onDismissRequestedDecision?: () => void
+  returnLocation?: AutoEvolveReturnLocation | null
+  onReturnToOrigin?: () => void
 }): React.JSX.Element {
   const streams = partitionCenterItems(snapshot)
   const discoveryModel = useAutoEvolveLiveConfig(view === 'discovery')
+  // Stream badges read the shared attention summary (#392): the decisions
+  // count covers every listed group including expired ones (they keep their
+  // badge in the stream), reviews stay a separate count.
+  const attention = model.attention ?? centerAttention(snapshot, model.now)
   const counts: Record<AutoEvolveCenterStream, number> = {
-    decisions: streams.decisionGroups.length,
-    reviews: streams.reviews.length,
+    decisions: attention.decisions.length,
+    reviews: attention.reviewCount,
     notifications: streams.notifications.length
   }
   return (
@@ -132,9 +149,31 @@ function CenterBody({
       className="ae-scope flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden"
       data-testid="auto-evolve-center"
     >
+      {returnLocation && onReturnToOrigin ? (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            data-testid="auto-evolve-return-origin"
+            onClick={onReturnToOrigin}
+          >
+            <ArrowLeft className="size-3.5" />
+            {returnLocation.label
+              ? translate('auto.components.auto-evolve-center.nav.returnNamed', 'Back to {{label}}', {
+                  label: returnLocation.label
+                })
+              : translate(
+                  'auto.components.auto-evolve-center.nav.returnTerminal',
+                  'Back to previous view'
+                )}
+          </Button>
+        </div>
+      ) : null}
       <AutoEvolveRunStrip
         model={model}
-        onOpenDecisions={() => onViewChange(streams.reviews.length > 0 ? 'reviews' : 'decisions')}
+        onOpenDecisions={() => onViewChange(attention.reviewCount > 0 ? 'reviews' : 'decisions')}
+        suppressRenewalBanners={view === 'overview'}
       />
       <nav
         className="ae-hairline-b flex items-center gap-1"

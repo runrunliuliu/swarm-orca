@@ -6,21 +6,24 @@ import { cn } from '@/lib/utils'
 import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-center-types'
 import type { DecisionGroup } from './auto-evolve-center-model'
 import { evaluateRequestedDecision, partitionCenterItems } from './auto-evolve-center-model'
+import { centerAttention } from './auto-evolve-attention-model'
 import { DecisionGroupCard, decisionTypeLabel } from './DecisionGroupCard'
 import { DecisionDetailSheet, type DecisionDrawerTarget } from './DecisionDetailSheet'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
-const TYPE_FILTERS = ['all', 'product', 'technical', 'permission', 'resource', 'delivery'] as const
-type TypeFilter = (typeof TYPE_FILTERS)[number]
-
-/** One-shot deep link into the decisions stream (#394): `key` is the decision
- *  group key, `signature` the optional content fingerprint for drift checks. */
 export type RequestedDecisionTarget = {
   key: string
   signature?: string
   question?: string
+  openEvidence?: boolean
+  refreshing: boolean
+  /** Set when the navigation-triggered snapshot re-read failed; never evaluate stale data. */
+  refreshFailed?: boolean
   nonce: number
 }
+
+const TYPE_FILTERS = ['all', 'product', 'technical', 'permission', 'resource', 'delivery'] as const
+type TypeFilter = (typeof TYPE_FILTERS)[number]
 
 function typeFilterLabel(filter: TypeFilter): string {
   if (filter === 'all') {
@@ -46,6 +49,7 @@ export function DecisionStream({
   const [drawer, setDrawer] = useState<DecisionDrawerTarget | null>(null)
   const [consumedRequestNonce, setConsumedRequestNonce] = useState<number | null>(null)
   const handledRequestNonceRef = useRef<number | null>(null)
+  const matchedRequestNonceRef = useRef<number | null>(null)
   if (requestedDecision && requestedDecision.nonce !== consumedRequestNonce) {
     setConsumedRequestNonce(requestedDecision.nonce)
     if (typeFilter !== 'all') {
@@ -53,10 +57,26 @@ export function DecisionStream({
     }
   }
   const groups = useMemo(() => partitionCenterItems(snapshot).decisionGroups, [snapshot])
+  // The shared attention summary owns the order (#392): actionable high-impact
+  // first, then deadline, blocked-task count, stable key — expired last.
+  const attention = useMemo(
+    () => model.attention ?? centerAttention(snapshot, now),
+    [model.attention, snapshot, now]
+  )
+  const ordered = useMemo(() => {
+    const rank = new Map(attention.decisions.map((entry, index) => [entry.key, index]))
+    return [...groups].sort(
+      (a, b) =>
+        (rank.get(a.key) ?? Number.MAX_SAFE_INTEGER) -
+        (rank.get(b.key) ?? Number.MAX_SAFE_INTEGER)
+    )
+  }, [groups, attention])
   const filtered = useMemo(
     () =>
-      typeFilter === 'all' ? groups : groups.filter((group) => group.decision.type === typeFilter),
-    [groups, typeFilter]
+      typeFilter === 'all'
+        ? ordered
+        : ordered.filter((group) => group.decision.type === typeFilter),
+    [ordered, typeFilter]
   )
   const presentTypes = useMemo(() => new Set(groups.map((group) => group.decision.type)), [groups])
 
@@ -71,14 +91,26 @@ export function DecisionStream({
   }
 
   const requestEvaluation = useMemo(() => {
-    if (!requestedDecision) {
+    if (!requestedDecision || requestedDecision.refreshing || requestedDecision.refreshFailed) {
       return null
     }
     return evaluateRequestedDecision(groups, requestedDecision, now)
   }, [groups, now, requestedDecision])
 
+  const handledMatchedRequest =
+    !!requestedDecision &&
+    requestEvaluation?.status === 'missing' &&
+    matchedRequestNonceRef.current === requestedDecision.nonce
+
   useEffect(() => {
-    if (!requestedDecision || !requestEvaluation) {
+    if (!requestedDecision || requestedDecision.refreshing || requestedDecision.refreshFailed) {
+      return
+    }
+    if (!requestEvaluation) {
+      return
+    }
+    if (handledMatchedRequest) {
+      onDismissRequestedDecision?.()
       return
     }
     if (handledRequestNonceRef.current === requestedDecision.nonce) {
@@ -86,16 +118,24 @@ export function DecisionStream({
     }
     handledRequestNonceRef.current = requestedDecision.nonce
     if (requestEvaluation.status === 'matched') {
-      // Precise locate: open the workbench drawer on the exact group with the
-      // member set frozen; the card behind it is ringed via `highlighted`.
-      const group = requestEvaluation.group
-      setDrawer({ group, ids: group.items.map((item) => item.id), initialChoice: null })
+      matchedRequestNonceRef.current = requestedDecision.nonce
+      if (requestedDecision.openEvidence) {
+        openDrawer(requestEvaluation.group, null)
+        // One-shot deep link: clear the request once consumed so closing and
+        // later handling the decision do not reopen it or show a stale notice.
+        onDismissRequestedDecision?.()
+      } else {
+        setDrawer(null)
+      }
+    } else {
+      setDrawer(null)
     }
-  }, [requestEvaluation, requestedDecision])
+  }, [requestEvaluation, requestedDecision, handledMatchedRequest, onDismissRequestedDecision])
 
   const requestedLabel = requestedDecision?.question || requestedDecision?.key || ''
-  const noticeMessage =
-    requestEvaluation?.status === 'missing'
+  const noticeMessage = handledMatchedRequest
+    ? null
+    : requestEvaluation?.status === 'missing'
       ? translate(
           'auto.components.auto-evolve-center.nav.decisionMissing',
           'The requested decision ({{label}}) has already been handled or is no longer pending. No other decision was selected.',
@@ -117,7 +157,44 @@ export function DecisionStream({
 
   return (
     <div className="flex min-h-0 flex-col gap-2.5" data-testid="decision-stream">
-      {noticeMessage && requestEvaluation ? (
+      {requestedDecision?.refreshing ? (
+        <p
+          role="status"
+          data-testid="decision-navigation-refreshing"
+          className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+        >
+          {translate(
+            'auto.components.auto-evolve-center.nav.refreshingDecision',
+            'Re-reading latest decision snapshot…'
+          )}
+        </p>
+      ) : requestedDecision?.refreshFailed ? (
+        <div
+          role="alert"
+          data-testid="decision-navigation-notice"
+          data-notice-status="refresh-failed"
+          className="flex items-start gap-2 rounded-md border border-status-warning-border bg-status-warning-background px-3 py-2 text-xs text-foreground"
+        >
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-warning" aria-hidden />
+          <span className="min-w-0 flex-1 break-words">
+            {translate(
+              'auto.components.auto-evolve-center.nav.refreshFailed',
+              'Could not re-read the latest decision snapshot. No decision was selected; try again from the sidebar.'
+            )}
+          </span>
+          {onDismissRequestedDecision ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={onDismissRequestedDecision}
+              aria-label={translate('auto.components.auto-evolve-center.popover.close', 'Close')}
+            >
+              <X className="size-3.5" />
+            </Button>
+          ) : null}
+        </div>
+      ) : noticeMessage && requestEvaluation ? (
         <div
           role="alert"
           data-testid="decision-navigation-notice"
@@ -180,7 +257,10 @@ export function DecisionStream({
             key={group.key}
             group={group}
             now={now}
-            highlighted={requestEvaluation?.status === 'matched' && requestEvaluation.group.key === group.key}
+            highlighted={
+              requestEvaluation?.status === 'matched' && requestEvaluation.group.key === group.key
+            }
+            stale={model.stale}
             pending={model.pending.has(
               `decide:${group.items
                 .map((i) => i.id)

@@ -2,6 +2,7 @@ import type { TaskPageComposerActionsModel } from '@/components/use-task-page-co
 import { useEffect, useState } from 'react'
 import { translate } from '@/i18n/i18n'
 import { Button } from '@/components/ui/button'
+import type { AutoEvolveReturnLocation } from '@/store/slices/ui/ui-slice-contract-core'
 import { TaskListView } from './TaskListView'
 import { TaskPageListChrome } from './ListChrome'
 import { TaskPageContent } from './Content'
@@ -11,8 +12,9 @@ import type {
   AutoEvolveCenterTab,
   AutoEvolveCenterView
 } from '../auto-evolve-center/auto-evolve-center-tabs'
-import { useAutoEvolveCenter } from '../auto-evolve-center/use-auto-evolve-center'
 import type { RequestedDecisionTarget } from '../auto-evolve-center/DecisionStream'
+import { returnToAutoEvolveOrigin } from '../auto-evolve-center/auto-evolve-navigation'
+import { useAutoEvolveCenter } from '../auto-evolve-center/use-auto-evolve-center'
 
 /** The padded column the list card lives in. The rendered harness imports this
  *  constant so a fixture cannot drift from the page. */
@@ -45,12 +47,12 @@ export function TaskPageFrame({
   // is the sanctioned alternative to an effect for prop-change requests.
   const [goalsFocusRepoId, setGoalsFocusRepoId] = useState<string | undefined>()
   const [consumedGoalsPageData, setConsumedGoalsPageData] = useState<unknown>(null)
+  const [consumedNavigationPageData, setConsumedNavigationPageData] = useState<unknown>(null)
+  const [requestedDecision, setRequestedDecision] = useState<RequestedDecisionTarget | null>(null)
+  const [returnLocation, setReturnLocation] = useState<AutoEvolveReturnLocation | null>(null)
+  const [navigationRefreshNonce, setNavigationRefreshNonce] = useState(0)
   const goalsRepoRequest = model.pageData?.autoEvolveGoalsRepoId
-  // #394: a decision deep link resolves inside the decisions stream against
-  // the live snapshot; the nonce makes each request one-shot.
-  const [decisionRequest, setDecisionRequest] = useState<RequestedDecisionTarget | null>(null)
-  const [consumedDecisionPageData, setConsumedDecisionPageData] = useState<unknown>(null)
-  const decisionRequestData = model.pageData?.autoEvolveDecision
+  const autoEvolveNavigation = model.pageData?.autoEvolveNavigation
   const onAutoEvolveTabChange = (tab: AutoEvolveCenterTab, view?: AutoEvolveCenterView): void => {
     setAutoEvolveTab(tab)
     setEvolveView(view ?? 'overview')
@@ -66,15 +68,50 @@ export function TaskPageFrame({
     setGoalsFocusRepoId(goalsRepoRequest)
   }
   if (
-    decisionRequestData?.key &&
+    autoEvolveNavigation &&
     autoEvolve.available &&
-    model.pageData !== consumedDecisionPageData
+    model.pageData !== consumedNavigationPageData
   ) {
-    setConsumedDecisionPageData(model.pageData)
+    const nextNonce = navigationRefreshNonce + 1
+    setConsumedNavigationPageData(model.pageData)
     setAutoEvolveTab('evolve')
-    setEvolveView('decisions')
-    setDecisionRequest((prev) => ({ ...decisionRequestData, nonce: (prev?.nonce ?? 0) + 1 }))
+    setEvolveView(autoEvolveNavigation.view)
+    setReturnLocation(autoEvolveNavigation.returnLocation ?? null)
+    setNavigationRefreshNonce(nextNonce)
+    setRequestedDecision(
+      autoEvolveNavigation.decisionKey
+        ? {
+            key: autoEvolveNavigation.decisionKey,
+            signature: autoEvolveNavigation.decisionSignature,
+            question: autoEvolveNavigation.decisionQuestion,
+            openEvidence: autoEvolveNavigation.openEvidence,
+            refreshing: true,
+            nonce: nextNonce
+          }
+        : null
+    )
   }
+  const refreshAutoEvolve = autoEvolve.refresh
+  useEffect(() => {
+    if (navigationRefreshNonce === 0) {
+      return
+    }
+    let cancelled = false
+    const finish = (ok: boolean): void => {
+      if (cancelled) {
+        return
+      }
+      setRequestedDecision((current) =>
+        current && current.nonce === navigationRefreshNonce
+          ? { ...current, refreshing: false, refreshFailed: !ok }
+          : current
+      )
+    }
+    void refreshAutoEvolve().then(finish, () => finish(false))
+    return () => {
+      cancelled = true
+    }
+  }, [refreshAutoEvolve, navigationRefreshNonce])
   useEffect(() => {
     if (!autoEvolve.available && autoEvolveTab !== 'tasks') {
       setAutoEvolveTab('tasks')
@@ -115,8 +152,12 @@ export function TaskPageFrame({
             view={evolveView}
             onViewChange={setEvolveView}
             goalsFocusRepoId={goalsFocusRepoId}
-            requestedDecision={decisionRequest}
-            onDismissRequestedDecision={() => setDecisionRequest(null)}
+            requestedDecision={requestedDecision}
+            onDismissRequestedDecision={() => setRequestedDecision(null)}
+            returnLocation={returnLocation}
+            onReturnToOrigin={
+              returnLocation ? () => returnToAutoEvolveOrigin(returnLocation) : undefined
+            }
           />
         ) : (
           <>
