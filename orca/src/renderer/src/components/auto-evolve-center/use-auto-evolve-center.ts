@@ -10,7 +10,7 @@ import type {
   AutoEvolveTickLog
 } from '../../../../shared/auto-evolve-center-types'
 import { refreshAutoEvolveGoalsIndex } from './auto-evolve-goals-index'
-import { useAutoEvolveCenterFeedMessage } from './auto-evolve-center-feed'
+import { refreshAutoEvolveCenterFeed, useAutoEvolveCenterFeedMessage } from './auto-evolve-center-feed'
 import {
   centerAttention,
   type CenterAttention
@@ -34,7 +34,7 @@ export type AutoEvolveCenterModel = {
   attention: CenterAttention | null
   now: number
   pending: ReadonlySet<string>
-  refresh: () => Promise<void>
+  refresh: () => Promise<boolean>
   pause: () => Promise<boolean>
   decide: (ids: string[], choice: string, scope: AutoEvolveDecisionScope) => Promise<boolean>
   review: (id: string, verdict: 'accepted' | 'rejected') => Promise<boolean>
@@ -105,12 +105,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     return () => window.clearInterval(tick)
   }, [configured])
 
-  const refresh = useCallback(async () => {
-    const api = centerApi()
-    if (api?.refreshFeed) {
-      await api.refreshFeed()
-    }
-  }, [])
+  const refresh = refreshAutoEvolveCenterFeed
 
   const runAction = useCallback(
     async (key: string, request: AutoEvolveCenterRequest): Promise<boolean> => {

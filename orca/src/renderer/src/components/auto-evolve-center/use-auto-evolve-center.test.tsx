@@ -350,4 +350,20 @@ describe('useAutoEvolveCenter', () => {
     expect(ok).toBe(false)
     expect(mocks.toastError).toHaveBeenCalled()
   })
+
+  it('requires a fresh successful push from the same runtime for navigation', async () => {
+    const { result } = renderHook(() => useAutoEvolveCenter())
+    act(() => emitOk())
+    expect(await result.current.refresh()).toBe(false)
+    for (const [message, expected] of [
+      [feedMessage({ status: 'error', stale: true }), false],
+      [feedMessage(), true],
+      [feedMessage({ configVersion: 'cfg-2' }), false]
+    ] as const) {
+      mocks.refreshFeed.mockImplementationOnce(async () => emit(message))
+      await act(async () => {
+        expect(await result.current.refresh()).toBe(expected)
+      })
+    }
+  })
 })

@@ -21,6 +21,7 @@ export type CenterAttentionDecisionState = 'actionable' | 'pending' | 'expired'
 
 export type CenterAttentionDecision = {
   key: string
+  group: DecisionGroup
   question: string
   type: string
   /** Raw backend impact text; the level is a display mapping, never inferred. */
@@ -91,11 +92,11 @@ const IMPACT_RANK: Record<CenterAttentionImpact, number> = {
 }
 
 /** Stable blocked-task identity: the ledger taskKey when present, else the
- *  per-snapshot item id qualified by repo. `item.id` alone embeds the state
+ *  linked issue or per-snapshot item id qualified by repo. `item.id` alone embeds the state
  *  dir and revision, so it is not a cross-snapshot identity. */
 export function blockedTaskKey(item: AutoEvolveItem): string {
-  const stable = item.taskKey || item.delivery?.taskKey || item.id
-  return `${item.repo}|${stable}`
+  const stable = item.taskKey || item.delivery?.taskKey || (item.issue > 0 ? `issue:${item.issue}` : item.id)
+  return `${item.repo.replace(/^id:/, '')}|${stable}`
 }
 
 function attentionState(
@@ -141,6 +142,7 @@ export function centerAttention(
     }
     const impactLevel = decisionImpactLevel(group.decision.impact)
     return {
+      group,
       key: group.key,
       question: group.decision.question,
       type: group.decision.type,
