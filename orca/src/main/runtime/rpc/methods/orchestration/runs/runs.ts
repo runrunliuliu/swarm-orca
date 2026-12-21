@@ -15,6 +15,7 @@ import {
   RunCurrentParams,
   RunListParams,
   RunShowParams,
+  RunUnbindParams,
   RunUseParams
 } from '../../../../../../shared/rpc-contract/orchestration-runs-params'
 
@@ -146,6 +147,59 @@ export const ORCHESTRATION_RUN_METHODS = [
         coordinatorPolicy:
           run && strictCoordinatorPolicy(runtime.getOrchestrationDb(), run.id) ? 'strict-v1' : null
       }
+    }
+  }),
+  /**
+   * Issue #389: the Mentored pair's lightweight Run is bound to the Worker as
+   * its coordinator, so it keeps answering `runCurrent` after the Mentor is
+   * released. This narrow verb unbinds exactly that Run — and only when the
+   * caller is its current coordinator, the Run carries no Task/Dispatch work
+   * and no strict policy pins it. Anything else is refused untouched, so a
+   * stray call can never strip a live orchestration Run of its binding.
+   */
+  defineMethod({
+    name: 'orchestration.runUnbind',
+    params: RunUnbindParams,
+    handler: (params, { orchestrationCompatibilityEvidence, orchestrationCaller, runtime }) => {
+      const caller = resolveOrchestrationCaller(runtime, {
+        callerTerminalHandle: params.from,
+        callerEvidence: orchestrationCompatibilityEvidence,
+        callerSession: orchestrationCaller,
+        requireStablePane: true
+      })
+      const db = runtime.getOrchestrationDb()
+      const run = db.getRun(params.run)
+      if (!run || run.legacy === 1) {
+        throw new OrchestrationError('run_not_found', `Run ${params.run} was not found.`)
+      }
+      const current = db.getCurrentRunForCoordinator(caller)
+      if (current?.id !== run.id) {
+        throw new OrchestrationError(
+          'consumer_fenced',
+          `Run ${params.run} is not the caller's current Run; refusing to unbind it.`,
+          { effectsApplied: false }
+        )
+      }
+      if (db.runHasOrchestrationWork(run.id)) {
+        throw new OrchestrationError(
+          'invalid_argument',
+          `Run ${params.run} still has Task or Dispatch work; unbind is only for a lightweight Run.`,
+          { effectsApplied: false }
+        )
+      }
+      if (strictCoordinatorPolicy(db, run.id) || strictRunRetirement(db, run.id)) {
+        throw new OrchestrationError(
+          'strict_coordinator_required',
+          `Run ${params.run} is strict-managed; its Coordinator binding cannot be released this way.`,
+          { effectsApplied: false }
+        )
+      }
+      const unbound = db.unbindRun(run.id)
+      if (!unbound) {
+        throw new OrchestrationError('run_not_found', `Run ${params.run} was not found.`)
+      }
+      runtime.cancelMessageWaiters(`run:${run.id}`)
+      return { run: exposeRun(unbound) }
     }
   }),
   defineMethod({

@@ -33,6 +33,7 @@ import {
   DEFAULT_SWARM_MAX_WORKERS,
   launchModeBlocksCreate,
   parseSwarmMaxWorkers,
+  type MentoredLaunchLayout,
   type NewWorkspaceLaunchMode
 } from '@/lib/swarm-launch-prompt'
 import { resolveSwarmLaunchAuthorizationTerms } from '../../../shared/swarm-launch-terms'
@@ -243,6 +244,13 @@ function QuickTabBody({
     modalData.initialLaunchMode ?? 'single'
   )
   const [maxWorkers, setMaxWorkers] = useState<string>(String(DEFAULT_SWARM_MAX_WORKERS))
+  // Why local state like launchMode: the pair belongs to this one workspace, and a
+  // remembered Mentor would silently change every later create.
+  const [mentorAgent, setMentorAgent] = useState<TuiAgent | null>(null)
+  const [mentorLayout, setMentorLayout] = useState<MentoredLaunchLayout>('split')
+  const [mentorModelOverride, setMentorModelOverride] = useState<QuickComposerModelOverride | null>(
+    null
+  )
   const parsedMaxWorkers = parseSwarmMaxWorkers(maxWorkers)
   const launchModeForCreate: NewWorkspaceLaunchMode = isFolderWorkspaceTarget
     ? 'single'
@@ -260,7 +268,12 @@ function QuickTabBody({
         // review means the confirm panel owns the action, and blockers/busy states stay disabled.
         peerGatePrimaryDisabled(peerLaunch)
       : composerCreateDisabled ||
-        launchModeBlocksCreate(launchModeForCreate, maxWorkers, quickAgent !== null)
+        launchModeBlocksCreate(
+          launchModeForCreate,
+          maxWorkers,
+          quickAgent !== null,
+          mentorAgent !== null
+        )
   // Why the same resolver the launch uses: the confirm surface must show what will be sent, not
   // a re-rendering of the settings, so it cannot drift from the brief.
   const launchTermsSummary = resolveSwarmLaunchAuthorizationTerms(settings)
@@ -275,9 +288,23 @@ function QuickTabBody({
       void peerLaunch.beginConfirm()
       return
     }
+    const effectiveMentorModel =
+      mentorModelOverride?.agent === mentorAgent ? mentorModelOverride.model : null
     await submitQuick(
       quickAgent,
-      { mode: launchModeForCreate, maxWorkers: parsedMaxWorkers },
+      {
+        mode: launchModeForCreate,
+        maxWorkers: parsedMaxWorkers,
+        ...(launchModeForCreate === 'mentored' && mentorAgent !== null
+          ? {
+              mentored: {
+                mentorAgent,
+                layout: mentorLayout,
+                mentorModel: effectiveMentorModel
+              }
+            }
+          : {})
+      },
       recommendedModelOverride
     )
   }, [
@@ -285,6 +312,9 @@ function QuickTabBody({
     parsedMaxWorkers,
     peerLaunch,
     quickAgent,
+    mentorAgent,
+    mentorLayout,
+    mentorModelOverride,
     recommendedModelOverride,
     submitQuick
   ])
@@ -416,6 +446,20 @@ function QuickTabBody({
         onMaxWorkersChange={setMaxWorkers}
         launchTermsSummary={launchTermsSummary}
         peerLaunch={peerLaunch}
+        mentorAgent={mentorAgent}
+        onMentorAgentChange={(agent) => {
+          setMentorAgent(agent)
+          setMentorModelOverride(null)
+        }}
+        onRecommendedMentorAgentSelect={(agent, profile) => {
+          setMentorAgent(agent)
+          const trimmed = profile.trim()
+          setMentorModelOverride(
+            trimmed.length > 0 && trimmed !== 'default' ? { agent, model: trimmed } : null
+          )
+        }}
+        mentorLayout={mentorLayout}
+        onMentorLayoutChange={setMentorLayout}
         createDisabled={createDisabled}
         onOpenAgentSettings={() => setAgentSettingsOpen(true)}
         onCreate={() => void handleCreate()}

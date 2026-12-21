@@ -22,16 +22,21 @@ function makeModel(
     status: 'ready',
     snapshot,
     error: null,
+    stale: false,
+    fetchedAt: null,
+    attention: null,
     now: NOW,
     pending: new Set<string>(),
-    refresh: vi.fn(async () => {}),
+    refresh: vi.fn(async () => true),
     pause: vi.fn(async () => true),
-    decide: vi.fn(async () => true),
+    decide: vi.fn(async () => ({ outcomes: {}, applied: [], reported: false })),
     review: vi.fn(async () => true),
     revoke: vi.fn(async () => true),
     saveGoals: vi.fn(async () => true),
     resumePool: vi.fn(async () => true),
     rebindRuntime: vi.fn(async () => true),
+    renewAuthorization: vi.fn(async () => true),
+    takeover: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => tickLog)
   }
 }
@@ -151,10 +156,15 @@ describe('TickActivityView', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Details' })[0])
     expect(screen.getByText(/"planStatus": "blocked"/)).toBeInTheDocument()
 
-    // Filter to Paused & failed only
-    fireEvent.click(screen.getByRole('button', { name: 'Paused & failed' }))
+    // Filter to blocked grades only (paused warns, launched is progress)
+    fireEvent.click(screen.getByRole('button', { name: /Blocked/ }))
     expect(screen.getByTestId('tick-event-paused')).toBeInTheDocument()
     expect(screen.queryByTestId('tick-event-launched')).not.toBeInTheDocument()
+
+    // Normal waits and progress are separate filters
+    fireEvent.click(screen.getByRole('button', { name: /Launched & settled/ }))
+    expect(screen.getByTestId('tick-event-launched')).toBeInTheDocument()
+    expect(screen.queryByTestId('tick-event-paused')).not.toBeInTheDocument()
 
     // Tick log tail loads and formats JSON line on click
     await waitFor(() => {
@@ -265,10 +275,210 @@ describe('TickActivityView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm rebind' }))
 
     await waitFor(() => {
-      expect(model.rebindRuntime).toHaveBeenCalledWith(
-        'id:repo-1',
-        'Client upgraded and restarted'
-      )
+      expect(model.rebindRuntime).toHaveBeenCalledWith('id:repo-1', 'Client upgraded and restarted')
     })
+  })
+
+  it('shows the health banner with KPIs and grades no_launch by reason', () => {
+    const snapshot: AutoEvolveCenterSnapshot = {
+      runs: [
+        {
+          repo: 'id:repo-1',
+          project: 'example/project',
+          startsUsed: 1,
+          maxStarts: 5,
+          deadlineAt: NOW + 11 * 3_600_000,
+          paused: false
+        }
+      ],
+      items: [],
+      policies: [],
+      health: {
+        generatedAt: NOW,
+        projects: [
+          {
+            repo: 'id:repo-1',
+            project: 'example/project',
+            schedulerPresent: true,
+            lastTickAt: NOW - 60_000,
+            lastTickAction: 'no_launch',
+            heldSlots: 1,
+            activeClaims: 1,
+            maxActive: 1,
+            runtimeAligned: true,
+            pools: { 'pool-a': { admitted: true, observedAt: NOW - 5_000 } },
+            running: [],
+            reconcileErrors: [],
+            stops: 0,
+            worktrees: { active: 2, total: 2, truncated: false, snapshotAt: NOW }
+          }
+        ],
+        launch: { configured: true, allowedAgents: ['devin', 'codex'], startupAgent: 'devin' }
+      },
+      ticks: [
+        {
+          id: 't1',
+          repo: 'id:repo-1',
+          project: 'example/project',
+          at: NOW - 60_000,
+          mode: 'execute',
+          action: 'no_launch',
+          kind: 'tick',
+          reason: 'concurrency_full',
+          detail: {}
+        },
+        {
+          id: 't2',
+          repo: 'id:repo-1',
+          project: 'example/project',
+          at: NOW - 120_000,
+          mode: 'execute',
+          action: 'no_launch',
+          kind: 'tick',
+          reason: 'agent_not_authorized',
+          detail: {}
+        }
+      ]
+    }
+    const model = makeModel(snapshot, {
+      configured: false,
+      available: false,
+      truncated: false,
+      entries: []
+    })
+    render(<TickActivityView model={model} snapshot={snapshot} />)
+
+    expect(screen.getByTestId('auto-evolve-health-banner')).toBeInTheDocument()
+    // concurrency_full is a normal wait; agent_not_authorized is abnormal → wait verdict
+    expect(screen.getByText('Normal wait')).toBeInTheDocument()
+    // slots KPI and pools KPI both read "1 / 1"
+    expect(screen.getAllByText('1 / 1').length).toBeGreaterThan(0)
+  })
+
+  it('surfaces reconcile errors and requires confirmation for takeover', async () => {
+    const snapshot: AutoEvolveCenterSnapshot = {
+      runs: [],
+      items: [],
+      policies: [],
+      health: {
+        generatedAt: NOW,
+        projects: [
+          {
+            repo: 'id:repo-1',
+            project: 'example/project',
+            schedulerPresent: true,
+            lastTickAt: NOW - 60_000,
+            heldSlots: 1,
+            activeClaims: 1,
+            maxActive: 1,
+            runtimeAligned: false,
+            running: [
+              {
+                attemptId: 'attempt-9',
+                repo: 'id:repo-1',
+                taskKey: 'task-9',
+                issue: 392,
+                state: 'Running',
+                claim: 'held',
+                lastReason: 'runtime_identity_mismatch'
+              }
+            ],
+            reconcileErrors: [
+              {
+                attemptId: 'attempt-9',
+                issue: 392,
+                taskKey: 'task-9',
+                error: 'runtime_identity_mismatch',
+                lastAt: NOW - 60_000,
+                rounds: 3
+              }
+            ],
+            stops: 0
+          }
+        ]
+      },
+      ticks: [
+        {
+          id: 't1',
+          repo: 'id:repo-1',
+          project: 'example/project',
+          at: NOW - 60_000,
+          mode: 'execute',
+          action: 'no_launch',
+          kind: 'tick',
+          reason: 'concurrency_full',
+          detail: {
+            reconciled: [{ attemptId: 'attempt-9', error: 'runtime_identity_mismatch' }]
+          }
+        }
+      ]
+    }
+    const model = makeModel(snapshot, {
+      configured: false,
+      available: false,
+      truncated: false,
+      entries: []
+    })
+    render(<TickActivityView model={model} snapshot={snapshot} />)
+
+    // Verdict escalates to action and the blocker card offers takeover
+    expect(screen.getByText('Needs manual action')).toBeInTheDocument()
+    const blocker = screen.getByTestId('tick-blocker-attempt-9')
+    expect(blocker).toHaveTextContent('runtime_identity_mismatch')
+    expect(screen.getByText(/reconcile error: attempt-9/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Take over & release slot' }))
+    expect(model.takeover).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm takeover' }))
+    await waitFor(() => {
+      expect(model.takeover).toHaveBeenCalledWith('id:repo-1', 'attempt-9', {
+        taskKey: 'task-9',
+        process: 'unknown',
+        reason: 'Cross-restart reconcile stuck; releasing the slot manually'
+      })
+    })
+  })
+
+  it('merges tick.log early exits into the graded timeline', async () => {
+    const snapshot: AutoEvolveCenterSnapshot = {
+      runs: [],
+      items: [],
+      policies: [],
+      ticks: []
+    }
+    const tickLog: AutoEvolveTickLog = {
+      configured: true,
+      available: true,
+      truncated: false,
+      updatedAt: NOW - 5_000,
+      error: null,
+      entries: [
+        {
+          lineNumber: 7,
+          raw: '{"rc":1,"error":"issue_query_failed"}',
+          parsed: { rc: 1, error: 'issue_query_failed', finishedAt: NOW - 5_000 }
+        },
+        {
+          lineNumber: 8,
+          raw: '{"rc":0,"result":{"action":"no_launch","reason":"concurrency_full"}}',
+          parsed: {
+            rc: 0,
+            result: { action: 'no_launch', reason: 'concurrency_full' },
+            finishedAt: NOW - 4_000
+          }
+        }
+      ]
+    }
+    const model = makeModel(snapshot, tickLog)
+    render(<TickActivityView model={model} snapshot={snapshot} />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tick-log-exit-7')).toBeInTheDocument()
+    })
+    // error text shows in both the merged timeline row and the log tail
+    expect(screen.getAllByText(/issue_query_failed/).length).toBeGreaterThan(0)
+    // rc=0 lines stay in the log tail only, not duplicated into the timeline
+    expect(screen.queryByTestId('tick-log-exit-8')).not.toBeInTheDocument()
   })
 })

@@ -193,6 +193,18 @@ export default function NewWorkspaceComposerCard(
       taskSourceLabel={
         launchTaskSource && launchTaskSource.kind !== 'branch' ? launchTaskSource.label : null
       }
+      {...(props.onMentorAgentChange
+        ? {
+            mentorAgent: props.mentorAgent ?? null,
+            onMentorAgentChange: props.onMentorAgentChange,
+            mentorAgents: visibleQuickAgents,
+            ...(props.onRecommendedMentorAgentSelect
+              ? { onRecommendedMentorSelect: props.onRecommendedMentorAgentSelect }
+              : {}),
+            mentorLayout: props.mentorLayout ?? 'split',
+            onMentorLayoutChange: props.onMentorLayoutChange
+          }
+        : {})}
     />
   ) : null
 

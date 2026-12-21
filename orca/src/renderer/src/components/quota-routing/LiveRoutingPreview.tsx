@@ -34,6 +34,7 @@ const BREAKDOWN_KEYS = [
   'costTierScore',
   'headroomScore',
   'taskAffinityScore',
+  'resetFitBonus',
   'resetUrgencyBonus',
   'inFlightPenalty',
   'softBudgetOverrunPenalty',
@@ -57,6 +58,10 @@ function breakdownLabels(): Record<(typeof BREAKDOWN_KEYS)[number], string> {
     taskAffinityScore: translate(
       'auto.components.quota-routing.LiveRoutingPreview.breakdownAffinity',
       'Affinity'
+    ),
+    resetFitBonus: translate(
+      'auto.components.quota-routing.LiveRoutingPreview.breakdownResetFit',
+      'Reset fit'
     ),
     resetUrgencyBonus: translate(
       'auto.components.quota-routing.LiveRoutingPreview.breakdownUrgency',

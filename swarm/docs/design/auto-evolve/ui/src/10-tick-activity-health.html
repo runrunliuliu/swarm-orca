@@ -1,0 +1,882 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<link rel="stylesheet" href="./base.css" />
+<style>
+  .ae-header {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 22px 9px;
+    background: rgba(255, 255, 255, 0.015);
+  }
+  .ae-title {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .ae-reason {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .ae-stats {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .ae-stats span b { color: var(--fg); font-weight: 650; margin-left: 4px; }
+  .ae-stats .ok b { color: var(--accent); }
+  .ae-stats .warn b { color: var(--attention); }
+  .ae-stats .info b { color: var(--info); }
+
+  .subtabs {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 22px;
+    border-bottom: 1px solid var(--line);
+  }
+  .subtab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px 9px;
+    font-size: 12.5px;
+    color: var(--muted);
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+  }
+  .subtab.active {
+    color: var(--fg);
+    font-weight: 600;
+    border-bottom-color: var(--accent);
+  }
+
+  .body-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 312px;
+    gap: 14px;
+    padding: 12px 22px 26px;
+    overflow: hidden;
+  }
+
+  .left-col {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  /* 1. Health Verdict Banner */
+  .health-banner {
+    flex: none;
+    border-radius: var(--radius);
+    background: linear-gradient(95deg, rgba(245, 158, 11, 0.11), rgba(255, 255, 255, 0.022) 60%);
+    box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.34);
+    padding: 11px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .health-top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .verdict-title {
+    font-size: 13.5px;
+    font-weight: 650;
+    color: var(--fg);
+  }
+  .verdict-sub {
+    font-size: 12px;
+    color: var(--fg-soft);
+  }
+  .health-top .actions {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: none;
+  }
+  .sync-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted);
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.04);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+
+  .kpi-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .kpi {
+    padding: 7px 10px;
+    border-radius: 6px;
+    background: rgba(10, 10, 11, 0.45);
+    box-shadow: inset 0 0 0 1px var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .kpi.alert {
+    background: rgba(248, 113, 113, 0.07);
+    box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.28);
+  }
+  .kpi .k-label {
+    font-size: 10.5px;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .kpi .k-val {
+    font-size: 13.5px;
+    font-weight: 650;
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kpi .k-val.green { color: var(--accent); }
+  .kpi .k-val.amber { color: var(--attention); }
+  .kpi .k-val.red { color: var(--danger); }
+  .kpi .k-sub {
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* 2. Actionable Blockers */
+  .panel {
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    flex: none;
+  }
+  .panel.grow {
+    flex: 1;
+    min-height: 0;
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .panel-head .sub {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+
+  .blocker-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(248, 113, 113, 0.045);
+  }
+  .blocker-row.warn {
+    background: rgba(245, 158, 11, 0.045);
+  }
+  .blocker-row:last-child { border-bottom: none; }
+  .blocker-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+  }
+  .blocker-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .blocker-desc {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .blocker-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+
+  /* 3. Graded Tick Timeline */
+  .filter-bar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .f-chip {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    color: var(--muted);
+    background: transparent;
+  }
+  .f-chip.active {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .f-chip.warn-chip {
+    color: var(--attention);
+  }
+
+  .tick-list {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .tick-row {
+    display: grid;
+    grid-template-columns: 78px minmax(0, 1fr) 128px 64px;
+    align-items: center;
+    gap: 10px;
+    padding: 6.5px 14px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
+  }
+  .tick-row:last-child { border-bottom: none; }
+  .tick-row.is-error {
+    background: rgba(248, 113, 113, 0.055);
+  }
+  .tick-row.is-warn {
+    background: rgba(245, 158, 11, 0.05);
+  }
+  .tick-row.is-ok {
+    background: rgba(52, 211, 153, 0.035);
+  }
+  .tick-row.is-wait {
+    opacity: 0.84;
+  }
+
+  .tick-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .tick-headline {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--fg);
+    min-width: 0;
+  }
+  .tick-headline b { font-weight: 600; white-space: nowrap; flex: none; }
+  .tick-headline .mono { flex: none; white-space: nowrap; }
+  .tick-headline .msg {
+    color: var(--fg-soft);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tick-sub {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .reconc-tag {
+    color: var(--danger);
+    font-weight: 550;
+  }
+  .reconc-tag.ok {
+    color: var(--info);
+  }
+  .tick-pool {
+    font-size: 11px;
+    color: var(--muted);
+    text-align: right;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tick-time {
+    font-size: 11px;
+    color: var(--muted);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 4. Compact Log Tail */
+  .log-lines {
+    display: flex;
+    flex-direction: column;
+    font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
+    font-size: 10.8px;
+  }
+  .log-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 14px;
+    border-bottom: 1px solid var(--line);
+    color: var(--fg-soft);
+  }
+  .log-line:last-child { border-bottom: none; }
+  .log-line.err { background: rgba(248, 113, 113, 0.05); color: #fca5a5; }
+  .log-line .ln { color: var(--muted-2); width: 32px; flex: none; text-align: right; }
+  .log-line .ts { color: var(--muted); flex: none; }
+  .log-line .summary {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Right Rail */
+  .rail {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    min-width: 0;
+  }
+  .rcard {
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    padding: 11px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .rcard-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .check-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+  }
+  .check-row .k {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+  }
+  .check-row .v {
+    color: var(--fg-soft);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+  .check-row .v.ok { color: var(--accent); }
+  .check-row .v.warn { color: var(--attention); }
+
+  .pool-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .pool-item {
+    padding: 6.5px 9px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.022);
+    box-shadow: inset 0 0 0 1px var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 2.5px;
+  }
+  .pool-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+  }
+  .pool-top .p-name { font-weight: 600; color: var(--fg-soft); }
+  .pool-top .p-status { margin-left: auto; font-size: 10.5px; font-weight: 550; }
+  .pool-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+  .mini-link {
+    font-size: 10.5px;
+    color: var(--info);
+    font-weight: 550;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .pill.green { background: var(--accent-bg); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-ring); }
+  .pill.amber { background: var(--attention-bg); color: var(--attention); box-shadow: inset 0 0 0 1px var(--attention-ring); }
+  .pill.red { background: var(--danger-bg); color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger-ring); }
+  .pill.blue { background: var(--info-bg); color: var(--info); box-shadow: inset 0 0 0 1px var(--info-ring); }
+  .pill.neutral { background: var(--surface-strong); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
+
+  .btn.xs { height: 22px; padding: 0 8px; font-size: 11px; border-radius: 5px; }
+  .agent-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .agent-tag {
+    font-size: 10.5px;
+    padding: 1.5px 6px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.045);
+    color: var(--fg-soft);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- Left Sidebar -->
+  <aside class="sidebar">
+    <div class="win-dots">
+      <span></span><span></span><span></span>
+      <div class="brand">ORCA</div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-item">
+        <span class="ico">☰</span>
+        <span>任务 (Tasks)</span>
+        <span class="badge muted">12</span>
+      </div>
+      <div class="nav-item nav-sub active">
+        <span class="dot amber" style="width:6px;height:6px;border-radius:50%"></span>
+        <span>Auto Evolve</span>
+        <span class="badge amber">1</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">◫</span>
+        <span>工作区 (Workspaces)</span>
+        <span class="badge muted">2</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">⚡</span>
+        <span>自动化 (Automations)</span>
+      </div>
+      <div class="nav-item">
+        <span class="ico">◎</span>
+        <span>配额路由 (Quota)</span>
+        <span class="badge green" style="white-space:nowrap">3 池</span>
+      </div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-label">项目仓库</div>
+      <div class="nav-item"><span class="ico">●</span><span>swarm-orca</span><span class="badge amber">1</span></div>
+      <div class="nav-item"><span class="ico">○</span><span>demo-service</span></div>
+    </div>
+
+    <div class="sidebar-footer">
+      <div class="quota-mini">
+        <span>codex_code_plan</span>
+        <span class="tnum" style="color:var(--accent)">已准入</span>
+      </div>
+      <div class="bar"><i style="width:83%"></i></div>
+      <div class="quota-mini" style="font-size:10.5px;color:var(--muted-2)">
+        <span>7d 剩余 83%</span>
+        <span>0/3 活跃</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Content -->
+  <main class="main">
+    <header class="topbar">
+      <div class="page-title">任务</div>
+      <nav class="tabs">
+        <div class="tab">全部任务</div>
+        <div class="tab active"><span class="dot amber"></span>Auto Evolve</div>
+      </nav>
+      <div class="topbar-right">
+        <div class="sync-pill"><span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>自动刷新 15s（状态 + 日志同步）</div>
+        <div class="btn sm">↻ 立即刷新</div>
+        <div class="btn sm primary">续期授权</div>
+      </div>
+    </header>
+
+    <section class="ae-header">
+      <div class="ae-title">
+        <span>Auto Evolve</span>
+        <span class="pill amber"><span class="dot amber" style="width:6px;height:6px;border-radius:50%"></span>调度在线 · 1 项阻塞需介入</span>
+      </div>
+      <span class="ae-reason">单并发 · worktree 隔离 · 已过滤归档工作区</span>
+      <div class="ae-stats">
+        <span class="ok">今日完成<b>3</b></span>
+        <span class="warn">异常阻塞<b>1</b></span>
+        <span class="info">待审查<b>1</b></span>
+        <span>槽位<b>1 / 1</b></span>
+      </div>
+    </section>
+
+    <nav class="subtabs">
+      <div class="subtab">概览</div>
+      <div class="subtab">目标与排序</div>
+      <div class="subtab">发现与建单</div>
+      <div class="subtab">决策 <span class="badge muted">0</span></div>
+      <div class="subtab active">调度活动 <span class="badge amber">1</span></div>
+    </nav>
+
+    <div class="body-grid">
+      <!-- Left Main Column -->
+      <div class="left-col">
+        <!-- 1. Health Verdict & Heartbeat -->
+        <section class="health-banner">
+          <div class="health-top">
+            <span class="pill amber">需人工介入</span>
+            <span class="verdict-title">调度心跳正常，但旧 runtime 在途任务占槽导致无法发新单</span>
+            <span class="verdict-sub">· 释放 #392 槽位后下轮自动启动 #393</span>
+            <div class="actions">
+              <div class="btn xs amber">处理阻塞 ↓</div>
+            </div>
+          </div>
+          <div class="kpi-row">
+            <div class="kpi">
+              <span class="k-label"><span>调度心跳</span><span style="color:var(--accent)">在线</span></span>
+              <span class="k-val green">2 分钟前</span>
+              <span class="k-sub">周期 5m · 下轮预计 ~3m 后</span>
+            </div>
+            <div class="kpi alert">
+              <span class="k-label"><span>执行槽位</span><span style="color:var(--danger)">对账受阻</span></span>
+              <span class="k-val red">1 / 1 占用</span>
+              <span class="k-sub">#392 跨重启未释放（已归档）</span>
+            </div>
+            <div class="kpi">
+              <span class="k-label"><span>当前授权</span><span>active</span></span>
+              <span class="k-val">剩 11h 12m</span>
+              <span class="k-sub">已启动 1 / 5 次 · 到期前 1h 预警</span>
+            </div>
+            <div class="kpi">
+              <span class="k-label"><span>配额池准入</span><span>5 池</span></span>
+              <span class="k-val green">3 可用 · 2 礼让</span>
+              <span class="k-sub">首选 codex:fast（#393）</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. Actionable Blockers (Separate from normal waits) -->
+        <section class="panel">
+          <div class="panel-head">
+            <span>待介入异常阻塞（1）</span>
+            <span class="sub">仅展示真正卡住发单或对账的问题 · 正常人工礼让不在此处告警</span>
+          </div>
+          <div class="blocker-row">
+            <span class="pill red">占槽阻塞</span>
+            <div class="blocker-body">
+              <div class="blocker-title">
+                <span class="mono">#392</span>
+                <span>跨重启对账失败（runtime_identity_mismatch）</span>
+                <span class="pill neutral">连续 2 轮</span>
+              </div>
+              <div class="blocker-desc">该尝试启动于旧 runtime，重启后不自动跨实例结算；检测到工作区已干净提交且归档完整，接管释放槽位后不影响后续审查交付。</div>
+            </div>
+            <div class="blocker-actions">
+              <div class="btn xs">查看归档</div>
+              <div class="btn xs danger">人工接管并释放槽位</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. Graded Tick Timeline -->
+        <section class="panel grow">
+          <div class="panel-head">
+            <span>分级调度活动（已合并对账错误与脚本早退）</span>
+            <div class="filter-bar">
+              <span class="f-chip active">全部 6</span>
+              <span class="f-chip warn-chip">异常阻塞 3</span>
+              <span class="f-chip">已启动/结算 2</span>
+              <span class="f-chip">正常等待 1</span>
+            </div>
+          </div>
+          <div class="tick-list">
+            <div class="tick-row is-error">
+              <span class="pill red">对账异常</span>
+              <div class="tick-main">
+                <div class="tick-headline">
+                  <b>concurrency_full</b>
+                  <span class="msg">无法启动 #393（1/1 槽位被旧 runtime 任务占用）</span>
+                </div>
+                <div class="tick-sub">
+                  <span class="reconc-tag">对账报错: #392 → runtime_identity_mismatch</span>
+                  <span>· 活跃工作区 2（未截断）</span>
+                </div>
+              </div>
+              <span class="tick-pool mono">codex:fast</span>
+              <span class="tick-time">11:56</span>
+            </div>
+
+            <div class="tick-row is-warn">
+              <span class="pill amber">异常阻塞</span>
+              <div class="tick-main">
+                <div class="tick-headline">
+                  <b>agent_not_authorized</b>
+                  <span class="msg">主机推荐 codebuddy，但不在 launch.json 的 allowedAgents 白名单内</span>
+                </div>
+                <div class="tick-sub">
+                  <span>建议：将 codebuddy 加入白名单，或等待 codex/devin 空闲</span>
+                </div>
+              </div>
+              <span class="tick-pool mono">codebuddy</span>
+              <span class="tick-time">11:42</span>
+            </div>
+
+            <div class="tick-row is-error">
+              <span class="pill red">脚本早退</span>
+              <div class="tick-main">
+                <div class="tick-headline">
+                  <b>tick exited (rc=1)</b>
+                  <span class="msg">issue_query_failed: GitHub API 连接 EOF（未进入调度决策）</span>
+                </div>
+                <div class="tick-sub">
+                  <span>来源: tick.log 合并解析 · 下轮将自动重试</span>
+                </div>
+              </div>
+              <span class="tick-pool mono">—</span>
+              <span class="tick-time">11:06</span>
+            </div>
+
+            <div class="tick-row is-ok">
+              <span class="pill blue">自动结算</span>
+              <div class="tick-main">
+                <div class="tick-headline">
+                  <span class="mono" style="color:var(--muted)">#391</span>
+                  <b>Running → ReadyForReview</b>
+                  <span class="msg">离线验证日志 SHA256 回读通过，已释放执行槽位</span>
+                </div>
+                <div class="tick-sub">
+                  <span class="reconc-tag ok">对账成功: 1 settled</span>
+                  <span>· 已进入待审查队列</span>
+                </div>
+              </div>
+              <span class="tick-pool mono">devin_free</span>
+              <span class="tick-time">10:58</span>
+            </div>
+
+            <div class="tick-row is-ok">
+              <span class="pill green">已启动</span>
+              <div class="tick-main">
+                <div class="tick-headline">
+                  <span class="mono" style="color:var(--muted)">#392</span>
+                  <b>launched · turn-observed</b>
+                  <span class="msg">独立 worktree 创建并完成启动身份核验</span>
+                </div>
+                <div class="tick-sub">
+                  <span>identity: verified · 耗时 1m 40s</span>
+                </div>
+              </div>
+              <span class="tick-pool mono">devin:swe-2</span>
+              <span class="tick-time">10:53</span>
+            </div>
+
+            <div class="tick-row is-wait">
+              <span class="pill neutral">正常等待</span>
+              <div class="tick-main">
+                <div class="tick-headline">
+                  <b>人工活跃避让</b>
+                  <span class="msg">codex / antigravity 检测到手动会话，自动礼让（无需介入）</span>
+                </div>
+                <div class="tick-sub">
+                  <span>冷却结束后自动恢复准入 · 无异常错误</span>
+                </div>
+              </div>
+              <span class="tick-pool mono">自动礼让</span>
+              <span class="tick-time">10:48</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. Compact Parsed Log Tail -->
+        <section class="panel">
+          <div class="panel-head">
+            <span>原始 Tick 日志摘要（默认折叠大段 JSON）</span>
+            <span class="sub">最近 200 行 · 更新于 11:57:48 · 点击单行展开完整 JSON</span>
+          </div>
+          <div class="log-lines">
+            <div class="log-line">
+              <span class="ln">#350</span>
+              <span class="ts">11:56:22 → 11:57:48</span>
+              <span class="summary">rc=0 · no_launch(concurrency_full) · reconc_err=runtime_identity_mismatch · wt=2/2</span>
+              <div class="btn xs ghost">JSON</div>
+            </div>
+            <div class="log-line err">
+              <span class="ln">#346</span>
+              <span class="ts">11:06:38 → 11:06:38</span>
+              <span class="summary">rc=1 · error=issue_query_failed: GitHub API EOF</span>
+              <div class="btn xs ghost">JSON</div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Rail: Diagnostics & Live Pools -->
+      <aside class="rail">
+        <div class="rcard">
+          <div class="rcard-head">
+            <span>运行环境体检</span>
+            <span class="pill green">4 / 4 正常</span>
+          </div>
+          <div class="check-row">
+            <span class="k"><span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>定时调度器</span>
+            <span class="v ok">launchd 在线 (5m)</span>
+          </div>
+          <div class="check-row">
+            <span class="k"><span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>Runtime 对齐</span>
+            <span class="v mono">rt_demo_01 (一致)</span>
+          </div>
+          <div class="check-row">
+            <span class="k"><span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>Worktree 范围</span>
+            <span class="v ok">2 活跃 · 未截断</span>
+          </div>
+          <div class="check-row">
+            <span class="k"><span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>连续异常熔断</span>
+            <span class="v">0 / 3 轮</span>
+          </div>
+          <div style="border-top:1px solid var(--line);padding-top:7px;display:flex;flex-direction:column;gap:5px">
+            <span style="font-size:11px;color:var(--muted)">Allowed Agents 白名单（launch.json）</span>
+            <div class="agent-tags mono">
+              <span class="agent-tag">antigravity</span>
+              <span class="agent-tag">devin</span>
+              <span class="agent-tag">codex</span>
+              <span class="agent-tag">codebuddy</span>
+              <span class="agent-tag">pi</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="rcard">
+          <div class="rcard-head">
+            <span>配额池实时准入</span>
+            <span style="font-size:11px;color:var(--muted);font-weight:400">按需自动恢复</span>
+          </div>
+          <div class="pool-list">
+            <div class="pool-item">
+              <div class="pool-top">
+                <span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>
+                <span class="p-name mono">codex_code_plan</span>
+                <span class="p-status" style="color:var(--accent)">已准入</span>
+              </div>
+              <div class="pool-sub">
+                <span>7d 剩 83% · 0/3 活跃</span>
+                <span>首选</span>
+              </div>
+            </div>
+
+            <div class="pool-item">
+              <div class="pool-top">
+                <span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>
+                <span class="p-name mono">devin_code_plan</span>
+                <span class="p-status" style="color:var(--accent)">已准入</span>
+              </div>
+              <div class="pool-sub">
+                <span>订阅剩 77% · 0/2 活跃</span>
+                <span>备选</span>
+              </div>
+            </div>
+
+            <div class="pool-item">
+              <div class="pool-top">
+                <span class="dot green" style="width:6px;height:6px;border-radius:50%"></span>
+                <span class="p-name mono">codebuddy_intl_free</span>
+                <span class="p-status" style="color:var(--accent)">已准入</span>
+              </div>
+              <div class="pool-sub">
+                <span>本地预算 0% · 0/2 活跃</span>
+                <span>免费池</span>
+              </div>
+            </div>
+
+            <div class="pool-item">
+              <div class="pool-top">
+                <span class="dot blue" style="width:6px;height:6px;border-radius:50%"></span>
+                <span class="p-name mono">antigravity_code_plan</span>
+                <span class="p-status" style="color:var(--info)">人工礼让</span>
+              </div>
+              <div class="pool-sub">
+                <span>检测到手动会话</span>
+                <span>自动解除</span>
+              </div>
+            </div>
+
+            <div class="pool-item">
+              <div class="pool-top">
+                <span class="dot amber" style="width:6px;height:6px;border-radius:50%"></span>
+                <span class="p-name mono">devin_free_models</span>
+                <span class="p-status" style="color:var(--attention)">接管暂停</span>
+              </div>
+              <div class="pool-sub">
+                <span>takeover_process_unknown</span>
+                <span class="mini-link">复检恢复</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div class="watermark" style="position:fixed;right:22px;bottom:8px;font-size:10.5px;color:var(--muted-2)">图 10 · Auto Evolve 调度活动健康监控升级提案（Tick Activity Redesign）</div>
+  </main>
+</div>
+</body>
+</html>

@@ -95,6 +95,7 @@ GitHub issue 草稿；默认 dry-run，不启动 Swarm、启用定时器或自�
 | Worker brief 交接字段（工作目录 / 归档 / 私有政策入口 / 可写白名单） | [orchestration 技能 §4](skills/swarm-orchestration/SKILL.md)：模板只承载字段与取值来源，派发时实例化；brief 必须显式写出 working 绝对路径（不可为 none）与 archive 目录（或显式 `none: <理由>`）、版本固定的 private-policy 入口、可写白名单与每个 fix item 的落点，`none: <理由>` 才算声明，空值或裸 `none` 不是。派发前 `brief_check.py` 只校验声明出来的值（exit 2 并指名原因），不推导 fix item 要碰哪些文件，也不构成派发授权。**已实现并过离线回归**（issue #107）；issue #103 语料的 ask 往返归零需要真实 Run 复跑，未做 live 验收 |
 | E2E 证据与录制 | [E2E 证据契约](docs/testing/e2e-evidence.md)：交什么证据、PTY lane 的“帧 → 片段”工具 [`e2e_recording.py`](e2e_recording.py)（`preflight` 三级发现 + `encode` 回读事实）、`notCaptured` 的拒绝条件与 GIF 判据 |
 | 项目知识入口（模板） | [知识入口](field-guide/index.md)：部署后替换为远端可读路径，并在每个 Task 的 references 中明确提供。原“固定 DAG 角色与操作”一行随该 MVP 退役，`policies.md` 与 `coordinator-prompt.md` 已删除 |
+| 强带弱双角色协作（Mentor Mode） | [mentor-mode](skills/mentor-mode/SKILL.md)：单写者 Worker + 只读 Mentor 在同一 worktree、同一轻量 `orchestration` Run 上经 4 个固定检查点（Plan Gate / Milestone / Stuck-Scope Drift / Pre-Delivery）与 2 轮止损协作；角色细则在 [mentor](skills/mentor-mode/references/mentor.md) / [worker](skills/mentor-mode/references/worker.md)。**协议与 skill 层**，复用现有邮箱通道，不新建执行路径；双 TUI 实机闭环未验收，任何 `go` 不授予 commit/合并/部署/重启 |
 
 固定 DAG 的 Trae 逐工作区信任登记随该 MVP 于 2026-11-19 退役（见 [退役记录](docs/supervisor.md)），
 不再有对应的 Worker 启动钩子。strict Operator 的精确工作区信任使用

@@ -81,6 +81,48 @@ export function partitionCenterItems(snapshot: AutoEvolveCenterSnapshot): Center
   }
 }
 
+/** Stable version fingerprint for a decision group so a deep link can detect
+ *  drift between the click and the re-read snapshot (#394). */
+export function decisionGroupSignature(group: DecisionGroup): string {
+  const ids = group.items.map((item) => item.id).sort().join(',')
+  const options = group.decision.options.join('\u0000')
+  return [
+    group.key,
+    ids,
+    String(group.validUntil),
+    group.decision.question,
+    options,
+    group.decision.recommended,
+    group.decision.consequence
+  ].join('|')
+}
+
+export type RequestedDecisionEvaluation =
+  | { status: 'missing' }
+  | { status: 'expired'; group: DecisionGroup }
+  | { status: 'changed'; group: DecisionGroup }
+  | { status: 'matched'; group: DecisionGroup }
+
+/** Evaluate a deep-linked decision request against freshly grouped items.
+ *  Never falls back to another group when the target is gone or stale. */
+export function evaluateRequestedDecision(
+  groups: readonly DecisionGroup[],
+  request: { key: string; signature?: string },
+  now: number
+): RequestedDecisionEvaluation {
+  const group = groups.find((candidate) => candidate.key === request.key)
+  if (!group) {
+    return { status: 'missing' }
+  }
+  if (group.validUntil <= now) {
+    return { status: 'expired', group }
+  }
+  if (request.signature && decisionGroupSignature(group) !== request.signature) {
+    return { status: 'changed', group }
+  }
+  return { status: 'matched', group }
+}
+
 /** A group is answerable only while unexpired and at least one member passes
  *  the pre-resume recheck; the backend re-verifies each item regardless. */
 export function decisionGroupActionable(group: DecisionGroup, now: number): boolean {
@@ -286,6 +328,20 @@ export function centerRunState(
   }
   const hasCapacity = live.some((run) => run.maxStarts === 0 || run.startsUsed < run.maxStarts)
   return { kind: hasCapacity ? 'running' : 'exhausted' }
+}
+
+/** Runs the backend will accept for `renew-authorization`: expired, or active
+ *  with every start already consumed. Revoked/paused-only states never appear
+ *  here because the snapshot only carries active-or-expired authorizations. */
+export function renewableCenterRuns(
+  runs: readonly AutoEvolveRun[],
+  now: number
+): AutoEvolveRun[] {
+  return runs.filter(
+    (run) =>
+      run.deadlineAt <= now ||
+      (run.maxStarts > 0 && run.startsUsed >= run.maxStarts)
+  )
 }
 
 /** One row per distinct (scope, target, code): several state dirs can report

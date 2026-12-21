@@ -10,14 +10,16 @@ import {
   formatCenterAge,
   formatCenterDuration,
   itemProject,
-  partitionCenterItems,
   recentCenterItems,
+  renewableCenterRuns,
   reportKpis
 } from './auto-evolve-center-model'
+import { centerAttention } from './auto-evolve-attention-model'
 import { itemStateLabel } from './auto-evolve-center-labels'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 import { CandidateSupplyBanner } from './CandidateSupplyBanner'
 import { RuntimeRebindBanner } from './RuntimeRebindConfirm'
+import { AuthorizationRenewBanner } from './AuthorizationRenewConfirm'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 function statePillClass(state: string): string {
@@ -141,22 +143,38 @@ export function CenterOverview({
   snapshot: AutoEvolveCenterSnapshot
   onOpenView: (view: AutoEvolveCenterView, goalsRepoId?: string) => void
 }): React.JSX.Element {
-  const { now, pending, rebindRuntime } = model
-  const streams = partitionCenterItems(snapshot)
-  const pendingCount = streams.decisionGroups.length + streams.reviews.length
-  // The strip takes the color of where its button actually lands: reviews win
-  // when both are pending, decisions-only falls back to amber.
-  const hasReviews = streams.reviews.length > 0
-  const firstPending = streams.reviews[0] ?? streams.decisionGroups[0]?.items[0]
+  const { now, pending, rebindRuntime, renewAuthorization } = model
+  // Pending strip reads the shared attention summary (#392): live decision
+  // groups plus reviews; expired groups are counted separately and never
+  // inflate "needs you". The first pending item follows the shared ordering.
+  const attention = model.attention ?? centerAttention(snapshot, now)
+  const pendingCount =
+    attention.confirmableCount + attention.pendingCount + attention.reviewCount
+  const hasReviews = attention.reviewCount > 0
+  const firstPending =
+    attention.reviews[0] ??
+    attention.decisions.find((entry) => entry.state !== 'expired')?.items[0]
   const recent = recentCenterItems(snapshot.items, 8)
   const kpis = reportKpis(snapshot)
   const reports = snapshot.report?.reports ?? []
   const rebindableStops = (snapshot.stops ?? []).filter(
     (stop) => stop.rebindable === true && Boolean(stop.repo)
   )
+  // renewableCenterRuns already filters to expired or start-exhausted runs, so
+  // an unrelated pool-level stop (run.paused=true) must not hide the entry.
+  const renewableRuns = renewableCenterRuns(snapshot.runs, now)
 
   return (
     <div className="flex flex-col gap-3" data-testid="auto-evolve-overview">
+      {renewableRuns.map((run) => (
+        <AuthorizationRenewBanner
+          key={run.repo}
+          run={run}
+          kind={run.deadlineAt <= now ? 'expired' : 'exhausted'}
+          pending={pending.has(`renew-authorization:${run.repo}`)}
+          onRenewAuthorization={renewAuthorization}
+        />
+      ))}
       {rebindableStops.map((stop, index) => (
         <RuntimeRebindBanner
           key={`${stop.repo}-${index}`}
@@ -190,7 +208,7 @@ export function CenterOverview({
           <Button
             size="xs"
             variant="default"
-            onClick={() => onOpenView(streams.reviews.length > 0 ? 'reviews' : 'decisions')}
+            onClick={() => onOpenView(hasReviews ? 'reviews' : 'decisions')}
           >
             {translate('auto.components.auto-evolve-center.overview.openPending', 'Open pending')}
           </Button>

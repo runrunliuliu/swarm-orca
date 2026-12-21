@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import json
-import os
 import sqlite3
 import sys
 from contextlib import closing
@@ -11,6 +10,7 @@ from pathlib import Path
 
 import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
+import auto_evolve_live_config as live_config
 import auto_evolve_ops as ops
 import auto_evolve_plan as planner
 import auto_evolve_scheduler as scheduler
@@ -21,6 +21,9 @@ MAX_TICK_EVENTS_LIMIT = 200
 DEFAULT_TICK_LOG_LINES = 200
 MAX_TICK_LOG_LINES = 500
 MAX_TICK_LOG_BYTES = 256 * 1024
+HOUR_MS = 3_600_000
+RENEW_DEFAULT_DURATION_HOURS = 12
+RENEW_MAX_DURATION_HOURS = int(scheduler.AUTHORIZATION_MAX_MS // HOUR_MS)
 
 _PATH_KEYS = frozenset({
     'snapshotPath', 'stateDir', 'archiveDir', 'workDir', 'issueBrief', 'store', 'path',
@@ -75,6 +78,177 @@ def _pool_admissions(document, snapshot_name):
                 'snapshotName': snapshot_name,
             }
     return result
+
+
+def _launch_agents(path):
+    """Read-only allowedAgents/startupAgent from the trusted launch file.
+
+    Only those two display fields ever leave this function; the rest of the
+    private launch config (paths, prompts) stays host-local.
+    """
+    empty = {'configured': False, 'allowedAgents': None, 'startupAgent': None,
+             'error': None}
+    if not path:
+        return empty
+    launch_path = Path(path)
+    if not launch_path.is_absolute():
+        return {**empty, 'error': 'launch_file_not_absolute'}
+    if launch_path.is_symlink() or not launch_path.is_file():
+        return {**empty, 'error': 'launch_file_unavailable'}
+    try:
+        document = json.loads(launch_path.read_text())
+    except (OSError, ValueError):
+        return {**empty, 'error': 'launch_file_invalid'}
+    if not isinstance(document, dict):
+        return {**empty, 'error': 'launch_file_invalid'}
+    allowed = document.get('allowedAgents')
+    agents = None
+    if isinstance(allowed, list):
+        agents = [item.strip() for item in allowed
+                  if isinstance(item, str) and item.strip() and item.strip() != '*']
+    startup = document.get('startupAgent')
+    return {'configured': True, 'allowedAgents': agents,
+            'startupAgent': startup.strip() if isinstance(startup, str) and startup.strip()
+            else None,
+            'error': None}
+
+
+def _reconcile_error_streaks(repo_events):
+    """attemptId -> contiguous recent reconcile-error streak, newest first.
+
+    Events arrive newest first. An attempt's streak only extends through the
+    leading run of ticks (from the newest) that report an error for it; the
+    first newer tick that reconciles the attempt without an error closes it, so
+    an old success never erases a current failure and an old failure never
+    reappears after resolution.
+    """
+    streaks = {}
+    closed = set()
+    for event in repo_events:
+        if event.get('kind') != 'tick':
+            continue
+        detail = event.get('detail') or {}
+        rows = detail.get('reconciled')
+        if not isinstance(rows, list):
+            continue
+        seen, ids = {}, set()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            attempt_id = row.get('attemptId')
+            if not (isinstance(attempt_id, str) and attempt_id):
+                continue
+            ids.add(attempt_id)
+            if row.get('error'):
+                seen[attempt_id] = str(row['error'])
+        for attempt_id in ids:
+            if attempt_id not in seen:
+                closed.add(attempt_id)
+        for attempt_id, error in seen.items():
+            if attempt_id in closed:
+                continue
+            streak = streaks.get(attempt_id)
+            if streak is None:
+                streaks[attempt_id] = {'error': error, 'rounds': 1,
+                                       'lastAt': event['at']}
+            else:
+                streak['rounds'] += 1
+    return streaks
+
+
+def _project_health(source, repo, project, ticks, pool_admissions, frozen,
+                    runtime_id, at):
+    """Read-only per-project scheduler vitals for the health banner (#414)."""
+    status = (source.get('scheduler') or {}).get('status') or {}
+    auth = status.get('authorization')
+    occupancy = status.get('occupancy') or {}
+    attempts = status.get('attempts') or []
+    active_stops = status.get('stops') or []
+    terminal = ops.lifecycle.TERMINAL_STATES
+    held = [row for row in attempts
+            if row.get('slot') == 'held' and row.get('state') not in terminal]
+    by_attempt = {row.get('attemptId'): row for row in attempts}
+
+    repo_events = [event for event in ticks if event.get('repo') == repo]
+    tick_events = [event for event in repo_events if event.get('kind') == 'tick']
+    last_tick = tick_events[0] if tick_events else None
+
+    held_ids = {row.get('attemptId') for row in held}
+    reconcile_errors = []
+    for attempt_id, streak in _reconcile_error_streaks(repo_events).items():
+        # Only attempts still holding a slot are actionable blockers; a settled
+        # attempt must never offer manual takeover.
+        if attempt_id not in held_ids:
+            continue
+        row = by_attempt.get(attempt_id) or {}
+        reconcile_errors.append({
+            'attemptId': attempt_id,
+            'issue': row.get('issue') if isinstance(row.get('issue'), int) else None,
+            'taskKey': row.get('taskKey') or '',
+            'error': streak['error'],
+            'lastAt': streak['lastAt'],
+            'rounds': streak['rounds'],
+        })
+
+    coverage = frozen.get('coverage') or {}
+    worktree_coverage = coverage.get('worktrees') or {}
+    frozen_auth = frozen.get('authorization') or {}
+    concurrency = frozen_auth.get('concurrency') or {}
+    frozen_worktrees = frozen.get('worktrees')
+    active_worktrees = None
+    if isinstance(frozen_worktrees, list):
+        active_worktrees = sum(
+            1 for item in frozen_worktrees
+            if isinstance(item, dict) and not item.get('isArchived'))
+    worktrees = {
+        'active': active_worktrees,
+        'total': worktree_coverage.get('totalCount')
+        if isinstance(worktree_coverage.get('totalCount'), int) else None,
+        'truncated': worktree_coverage.get('truncated')
+        if isinstance(worktree_coverage.get('truncated'), bool) else None,
+        'snapshotAt': frozen.get('at') if isinstance(frozen.get('at'), (int, float)) else None,
+    }
+
+    runtime_aligned = None
+    if runtime_id and auth:
+        runtime_aligned = auth.get('runtimeId') == runtime_id
+
+    return {
+        'repo': repo,
+        'project': project,
+        'schedulerPresent': bool((source.get('scheduler') or {}).get('present')),
+        'lastTickAt': last_tick['at'] if last_tick else None,
+        'lastTickAction': last_tick['action'] if last_tick else None,
+        'lastTickReason': last_tick['reason'] if last_tick else None,
+        'heldSlots': occupancy.get('heldSlots', 0),
+        'activeClaims': occupancy.get('activeClaims', 0),
+        'heldReservations': occupancy.get('heldReservations', 0),
+        'maxActive': concurrency.get('maxActive')
+        if isinstance(concurrency.get('maxActive'), int) else None,
+        'authorization': ({
+            'startsUsed': auth.get('startsUsed'),
+            'maxStarts': auth.get('maxStarts'),
+            'deadlineAt': auth.get('deadlineAt'),
+            'status': auth.get('status'),
+        } if auth else None),
+        'runtimeAligned': runtime_aligned,
+        'pools': pool_admissions,
+        'running': [{
+            'attemptId': row.get('attemptId') or '',
+            'repo': repo,
+            'taskKey': row.get('taskKey') or '',
+            'issue': row.get('issue') if isinstance(row.get('issue'), int) else None,
+            'state': row.get('state') or '',
+            'claim': row.get('claim') or '',
+            'lastReason': row.get('lastReason') or '',
+            'updatedAt': row.get('updatedAt')
+            if isinstance(row.get('updatedAt'), (int, float)) else None,
+            'everStarted': bool(row.get('everStarted')),
+        } for row in held],
+        'reconcileErrors': reconcile_errors,
+        'stops': len(active_stops),
+        'worktrees': worktrees,
+    }
 
 
 def _reconcile_summary(detail):
@@ -175,7 +349,7 @@ def _normalize_tick_event(root, repo, project, row):
     }
 
 
-def _read_tick_events(roots, sources, limit=DEFAULT_TICK_EVENTS_LIMIT):
+def _read_tick_events(roots, sources, repo_by_root=None, limit=DEFAULT_TICK_EVENTS_LIMIT):
     """Read recent scheduler events across all roots without opening a write txn."""
     cap = max(1, min(int(limit), MAX_TICK_EVENTS_LIMIT))
     events = []
@@ -185,8 +359,16 @@ def _read_tick_events(roots, sources, limit=DEFAULT_TICK_EVENTS_LIMIT):
             continue
         status = source['scheduler']['status'] or {}
         auth = status.get('authorization') or {}
-        repo = auth.get('repo') or ''
-        project = _project_label(repo, auth.get('providerIdentity'))
+        # repo_by_root carries the resolved authorization (live or the
+        # expired fallback) so tick labels match the snapshot rows.
+        mapped = (repo_by_root or {}).get(root)
+        if isinstance(mapped, dict):
+            repo = mapped.get('repo') or ''
+            identity = mapped.get('providerIdentity')
+        else:
+            repo = mapped or auth.get('repo') or ''
+            identity = auth.get('providerIdentity')
+        project = _project_label(repo, identity)
         try:
             uri = database.resolve().as_uri() + '?mode=ro'
             with closing(sqlite3.connect(uri, uri=True)) as db:
@@ -313,6 +495,19 @@ def _project_label(repo, identity):
     return repo[:12] + '…' if len(repo) > 13 else repo
 
 
+def _expired_authorization(root, at):
+    """Read-only fallback to the latest expired authorization for display."""
+    database = root / scheduler.STORE_RELATIVE
+    if not database.is_file() or database.is_symlink():
+        return None
+    try:
+        store = scheduler.SchedulerStore(root, read_only=True, clock=lambda: at)
+        row = store.latest_authorization()
+    except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+        return None
+    return row if isinstance(row, dict) and row.get('status') == 'expired' else None
+
+
 def _item_display(entry):
     """Read-only display fields for the overview: who ran it, on which pool,
     for how long, and how it ended. Missing facts stay empty, never guessed."""
@@ -396,6 +591,7 @@ def _item(root, entry, status, revision, at):
         'id': _digest(str(root), entry['taskKey'], attempt.get('attemptId'),
                       len(attempt.get('transitions', [])), event, head, revision),
         'repo': entry['repo'] or '', 'issue': entry['issue'] or 0,
+        'taskKey': entry.get('taskKey') or '',
         'title': entry['title'] or '', 'state': entry['state'],
         **_item_display(entry),
         **({'occupancy': entry['occupancy']} if entry.get('occupancy') else {}),
@@ -482,13 +678,19 @@ def _run_summary(auth, status, project, pool_admissions, document):
     return run
 
 
-def _snapshot(roots, history, at):
+def _snapshot(roots, history, at, *, runtime_id=None, launch=None):
     sources = [(root, ops.collect_status(root)) for root in roots]
-    runs, items, targets, grants = [], [], {}, {}
-    stops = []
+    auth_by_root = {}
     for root, source in sources:
         status = source['scheduler']['status'] or {}
-        auth = status.get('authorization')
+        auth_by_root[root] = (status.get('authorization')
+                              or _expired_authorization(root, at))
+    ticks = _read_tick_events(roots, sources, repo_by_root=auth_by_root)
+    runs, items, targets, grants = [], [], {}, {}
+    stops, health_projects = [], []
+    for root, source in sources:
+        status = source['scheduler']['status'] or {}
+        auth = auth_by_root[root]
         repo = (auth or {}).get('repo', '')
         project = _project_label(repo, (auth or {}).get('providerIdentity'))
         document, snapshot_name = _latest_snapshot(root)
@@ -526,6 +728,9 @@ def _snapshot(roots, history, at):
             runs.append(_run_summary(auth, status, project, pool_admissions, document))
             if auth['deadlineAt'] > at and not status['stops']:
                 grants[auth['authId']] = auth
+        health_projects.append(_project_health(
+            source, repo, project, ticks, pool_admissions, _snapshot_input(document),
+            runtime_id, at))
     # Pin the set shown in the scope preview, not just the clicked task.
     revision = _digest(sorted(grants), len(history))
     revoked = {event['revokes'] for event in history if 'revokes' in event}
@@ -564,9 +769,10 @@ def _snapshot(roots, history, at):
                       'project': _project_label(
                           repo or summary.get('repo') or '',
                           auth.get('providerIdentity'))})
-    ticks = _read_tick_events(roots, sources)
     return {'runs': runs, 'items': items, 'policies': policies, 'stops': stops,
             'goals': goals, 'ticks': ticks,
+            'health': {'generatedAt': at, 'projects': health_projects,
+                       'launch': launch},
             'report': {'generatedAt': at, 'reports': reports}}, targets, grants
 
 
@@ -590,6 +796,79 @@ def _repo_roots(roots, at):
     return mapping
 
 
+def _renewal_target(roots, repo, at):
+    """(root, latest authorization, store) for a repo that may be renewed.
+
+    Only each store's single latest authorization row is a candidate: an
+    older row for the same repo must never be revived after a newer one was
+    revoked, and two state dirs claiming the same repo is ambiguous.
+    """
+    matches = []
+    for root in roots:
+        store = ops._store(root, at=at)
+        if store is None:
+            continue
+        try:
+            latest = store.latest_authorization()
+        except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+            latest = None
+        if not latest or latest.get('repo') != repo:
+            continue
+        matches.append((root, latest, store))
+    require(matches, 'project_not_found', repo)
+    require(len(matches) == 1, 'authorization_renewal_ambiguous', repo)
+    root, latest, store = matches[0]
+    renewable = latest.get('status') == 'expired' or (
+        latest.get('status') == 'active'
+        and latest.get('deadlineAt', 0) > at
+        and latest.get('maxStarts', 0) > 0
+        and latest.get('startsUsed', 0) >= latest.get('maxStarts', 0)
+    )
+    require(renewable, 'authorization_not_renewable', repo)
+    return root, latest, store
+
+
+def _host_authorization_document(host_config_path, root, repo):
+    """Validated (path, document) for the host authorizationFile, or None."""
+    if not host_config_path:
+        return None
+    config_path = Path(host_config_path)
+    require(config_path.is_absolute(), 'host_config_path_invalid')
+    if not config_path.exists():
+        return None
+    require(not config_path.is_symlink(), 'host_config_symlink_refused')
+    try:
+        host = json.loads(config_path.read_text())
+    except (OSError, ValueError) as error:
+        raise ops.OpsError('host_config_invalid') from error
+    require(isinstance(host, dict) and host.get('schemaVersion') == 1,
+            'host_config_invalid')
+    file_value = host.get('authorizationFile')
+    if file_value is None:
+        return None
+    require(isinstance(file_value, str) and file_value.strip(),
+            'authorization_file_invalid')
+    state = host.get('stateDir')
+    require(isinstance(state, str) and state.strip() and Path(state).is_absolute(),
+            'host_state_dir_invalid')
+    # A host file belongs to exactly one state dir; renewing another project
+    # must not rewrite this project's tick authorization.
+    if Path(state).resolve() != root:
+        return None
+    path = Path(file_value)
+    require(path.is_absolute(), 'authorization_file_not_absolute')
+    require(not path.is_symlink(), 'authorization_file_symlink_refused')
+    require(path.is_file(), 'authorization_file_not_found')
+    try:
+        document = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise ops.OpsError('authorization_file_invalid') from error
+    require(isinstance(document, dict), 'authorization_file_invalid')
+    require(document.get('repo') == repo, 'authorization_file_repo_mismatch',
+            document.get('repo'))
+    return path, document
+
+
 def _ready(item):
     return all(item[key] for key in ('baselineOk', 'authorizationOk', 'budgetOk'))
 
@@ -600,9 +879,10 @@ def _matching(policies, key, grant, at):
 
 
 def _apply(roots, request, history, now, *, runtime_id=None,
-           expected_provider_identity=None):
+           expected_provider_identity=None, host_config_path=None, launch=None):
     at = now()
-    view, targets, grants = _snapshot(roots, history, at)
+    view, targets, grants = _snapshot(roots, history, at,
+                                    runtime_id=runtime_id, launch=launch)
     action = request['action']
     policies = view['policies']
     if action == 'revoke':
@@ -699,6 +979,116 @@ def _apply(roots, request, history, now, *, runtime_id=None,
             at=at,
         )
         return None
+    if action == 'renew-authorization':
+        # Controlled renewal (#402): explicit confirmation, trusted runtimeId
+        # only, and the previous authorization's exact permission boundary.
+        # Validate everything before revoking so a refused renewal never
+        # destroys the still-active exhausted authorization.
+        require(request.get('confirmed') is True, 'confirmation_required')
+        require(
+            not any(
+                key in request
+                for key in (
+                    'runtimeId', 'runtime_id', 'authorizationFile',
+                    'authorization_file', 'hostConfig', 'host_config',
+                    'stateDir', 'state_dir',
+                )
+            ),
+            'untrusted_renew_input',
+        )
+        require(isinstance(runtime_id, str) and runtime_id.strip(),
+                'runtime_identity_required')
+        repo = request.get('repo')
+        require(isinstance(repo, str) and repo.strip(), 'renew_repo_required')
+        require(repo.startswith('id:') and len(repo) > 3,
+                'explicit_repo_id_required', repo)
+        if 'maxStarts' in request:
+            max_starts = request['maxStarts']
+            require(type(max_starts) is int and 1 <= max_starts <= scheduler.MAX_STARTS,
+                    'authorization_max_starts_invalid', max_starts)
+        else:
+            max_starts = None
+        duration_hours = request.get('durationHours', RENEW_DEFAULT_DURATION_HOURS)
+        require(type(duration_hours) is int
+                and 1 <= duration_hours <= RENEW_MAX_DURATION_HOURS,
+                'authorization_duration_invalid', duration_hours)
+        root, previous, store = _renewal_target(roots, repo, at)
+        deadline_at = at + duration_hours * HOUR_MS
+        host_document = _host_authorization_document(host_config_path, root, repo)
+
+        def publish_host_expiry(_value):
+            # Runs inside the store transaction before COMMIT: a failed host
+            # write rolls the revoke/insert back, leaving the prior grant intact.
+            if host_document is None:
+                return
+            path, document = host_document
+            document['expiresAt'] = deadline_at
+            try:
+                live_config.write_document_atomic(path, document)
+            except live_config.LiveConfigError as error:
+                raise ops.OpsError(error.code, error.detail) from error
+            except OSError as error:
+                raise ops.OpsError('host_config_write_failed', str(error)) from error
+
+        store.renew_authorization(
+            previous_auth_id=previous['authId'],
+            repo=previous['repo'],
+            provider_identity=previous['providerIdentity'],
+            runtime_id=runtime_id.strip(),
+            deadline_at=deadline_at,
+            max_starts=max_starts if max_starts is not None else previous['maxStarts'],
+            launch_mode=previous['launchMode'],
+            write_scope=previous['writeScope'],
+            budget=previous['budget'],
+            scope=previous['scope'],
+            at=at,
+            before_commit=publish_host_expiry,
+        )
+        return None
+    if action == 'takeover':
+        # Manual takeover of a slot-holding attempt (#414): explicit
+        # confirmation, a reason, and a declared original-process state. The
+        # scheduler settles ManualTakeover first (releasing slot/reservation,
+        # pausing the pool unless the process is proven exited); the ledger
+        # records the same terminal state. Repeating is a duplicate.
+        require(request.get('confirmed') is True, 'confirmation_required')
+        require(
+            not any(
+                key in request
+                for key in (
+                    'runtimeId', 'runtime_id', 'stateDir', 'state_dir',
+                    'authorizationFile', 'authorization_file',
+                )
+            ),
+            'untrusted_takeover_input',
+        )
+        repo = request.get('repo')
+        attempt_id = request.get('attemptId')
+        process = request.get('process')
+        reason = request.get('reason')
+        task_key = request.get('taskKey')
+        require(isinstance(repo, str) and repo.strip(), 'takeover_repo_required')
+        require(isinstance(attempt_id, str) and attempt_id.strip(),
+                'takeover_attempt_required')
+        require(process in ('running', 'exited', 'unknown'),
+                'takeover_process_invalid', process)
+        require(isinstance(reason, str) and reason.strip(),
+                'takeover_reason_required')
+        if task_key is not None:
+            require(isinstance(task_key, str) and task_key.strip(),
+                    'takeover_task_key_invalid')
+        root = _repo_roots(roots, at).get(repo.strip())
+        require(root is not None, 'project_not_found', repo)
+        store = ops._store(root, required=True, at=at)
+        row = store.attempt(attempt_id.strip())
+        require(row is not None, 'attempt_not_found', attempt_id)
+        if task_key:
+            require(row.get('taskKey') == task_key.strip(), 'task_key_mismatch',
+                    task_key)
+        ops.takeover(root, attempt_id.strip(), process=process,
+                     reason=reason.strip(),
+                     task_key=task_key.strip() if task_key else None, at=at)
+        return None
     items = {item['id']: item for item in view['items']}
     if action == 'review':
         item = items.get(request['id'])
@@ -745,6 +1135,10 @@ def _apply(roots, request, history, now, *, runtime_id=None,
             policies, i['decision']['key'], targets[i['id']][2], at)]
 
     applied = []
+    # Per-item verdict for the decide receipt (#394): every submitted id maps
+    # to 'applied' or a stable skip reason, so a partially applied group can be
+    # shown item by item instead of guessed from the refreshed snapshot.
+    outcomes = {}
     for original in selected:
         # Re-read each task independently; a stale sibling never borrows a good check.
         at = now()
@@ -753,20 +1147,30 @@ def _apply(roots, request, history, now, *, runtime_id=None,
         entry = next((e for e in source['tasks']
                       if (e['scheduler'] or {}).get('attemptId') == attempt), None)
         if not entry:
+            outcomes[original['id']] = 'missing'
             continue
         item = _item(root, entry, source['scheduler']['status'] or {},
                      _digest(sorted(grants), len(history)), at)
-        if item['id'] != original['id'] or item['kind'] != 'decision' or not _ready(item):
+        if item['id'] != original['id']:
+            outcomes[original['id']] = 'changed'
+            continue
+        if item['kind'] != 'decision':
+            outcomes[original['id']] = 'handled'
+            continue
+        if not _ready(item):
+            outcomes[original['id']] = 'recheck_failed'
             continue
         matching = _matching(policies, item['decision']['key'], grant, at)
         denied = {p['choice'] for p in matching if p['scope'] == 'deny'}
         if event:
             if event['expiresAt'] <= at:
+                outcomes[original['id']] = 'expired'
                 continue
             actor = 'operator'
         else:
             choices = {p['choice'] for p in matching if p['scope'] != 'deny'}
             if len(choices) != 1 or choices & denied:
+                outcomes[original['id']] = 'policy_changed'
                 continue
             choice = choices.pop()
             actor = 'policy:' + next(p['id'] for p in matching if p['choice'] == choice)
@@ -775,11 +1179,14 @@ def _apply(roots, request, history, now, *, runtime_id=None,
         except ops.OpsError:
             # A sibling can change between the re-read and commit; leave it
             # pending, keep already-applied items, and still record history.
+            outcomes[original['id']] = 'apply_failed'
             continue
+        outcomes[original['id']] = 'applied'
         applied.append(item['id'])
     if event:
         require(applied, 'decision_not_ready')
         event['applied'] = applied
+        event['outcomes'] = outcomes
     return event
 
 
@@ -837,7 +1244,8 @@ def _goals_index(roots):
 
 
 def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None,
-            runtime_id=None, expected_provider_identity=None):
+            launch_file_path=None, runtime_id=None,
+            expected_provider_identity=None, host_config_path=None):
     roots = list(dict.fromkeys(ops.state_root(path) for path in state_dirs))
     require(roots and all(root.is_dir() for root in roots), 'state_dir_missing')
     action = request['action']
@@ -854,11 +1262,14 @@ def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None
         for root in roots:
             if ops._store(root) is not None:
                 ops.pause(root, scope='global', reason='decision_center', at=now())
+    launch = _launch_agents(launch_file_path)
     # The first configured state directory owns the shared, append-only history.
     path = roots[0] / 'decision-center.sqlite3'
     writing = action not in ('snapshot', 'pause')
     if not writing and not path.exists():
-        return _snapshot(roots, [], now())[0]
+        return _snapshot(roots, [], now(), runtime_id=runtime_id,
+                         launch=launch)[0]
+    event = None
     with closing(sqlite3.connect(path)) as db, db:
         if writing:
             db.execute('CREATE TABLE IF NOT EXISTS history (event TEXT NOT NULL)')
@@ -869,11 +1280,23 @@ def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None
                 roots, request, history, now,
                 runtime_id=runtime_id,
                 expected_provider_identity=expected_provider_identity,
+                host_config_path=host_config_path,
+                launch=launch,
             )
             if event:
                 db.execute('INSERT INTO history VALUES (?)', (json.dumps(event),))
                 history.append(event)
-        return _snapshot(roots, history, now())[0]
+        snapshot = _snapshot(roots, history, now(), runtime_id=runtime_id,
+                           launch=launch)[0]
+    if isinstance(event, dict) and isinstance(event.get('outcomes'), dict):
+        # Decide receipt (#394): the renderer shows the per-item verdict instead
+        # of guessing from the post-submit snapshot. deny/policy events carry
+        # no per-item apply and stay out of this field.
+        snapshot['decisionResult'] = {
+            'ids': event['ids'], 'choice': event['choice'], 'scope': event['scope'],
+            'applied': event.get('applied', []), 'outcomes': event['outcomes'],
+        }
+    return snapshot
 
 
 if __name__ == '__main__':
@@ -881,8 +1304,10 @@ if __name__ == '__main__':
     parser.add_argument('--state-dir', action='append', required=True)
     parser.add_argument('--request', required=True)
     parser.add_argument('--tick-log', default=None)
+    parser.add_argument('--launch-file', default=None)
     parser.add_argument('--runtime-id', default=None)
     parser.add_argument('--expected-provider-identity', default=None)
+    parser.add_argument('--host-config', default=None)
     args = parser.parse_args()
     try:
         expected_identity = (
@@ -893,8 +1318,10 @@ if __name__ == '__main__':
             args.state_dir,
             json.loads(args.request),
             tick_log_path=args.tick_log,
+            launch_file_path=args.launch_file,
             runtime_id=args.runtime_id,
             expected_provider_identity=expected_identity,
+            host_config_path=args.host_config,
         )))
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
         sys.exit(str(exc))

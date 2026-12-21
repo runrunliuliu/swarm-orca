@@ -13,16 +13,21 @@ function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCe
     status: 'ready',
     snapshot: null,
     error: null,
+    stale: false,
+    fetchedAt: null,
+    attention: null,
     now: Date.now(),
     pending: new Set<string>(),
-    refresh: vi.fn(async () => {}),
+    refresh: vi.fn(async () => true),
     pause: vi.fn(async () => true),
-    decide: vi.fn(async () => true),
+    decide: vi.fn(async () => ({ outcomes: {}, applied: [], reported: false })),
     review: vi.fn(async () => true),
     revoke: vi.fn(async () => true),
     saveGoals: vi.fn(async () => true),
     resumePool: vi.fn(async () => true),
     rebindRuntime: vi.fn(async () => true),
+    renewAuthorization: vi.fn(async () => true),
+    takeover: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => null),
     ...overrides
   }
@@ -56,9 +61,7 @@ describe('ReviewStream', () => {
     render(
       <ReviewStream
         model={model}
-        items={[
-          makeReviewItem({ baselineOk: false, authorizationOk: false, budgetOk: false })
-        ]}
+        items={[makeReviewItem({ baselineOk: false, authorizationOk: false, budgetOk: false })]}
       />
     )
     const accept = screen.getByRole('button', { name: 'Accept' })

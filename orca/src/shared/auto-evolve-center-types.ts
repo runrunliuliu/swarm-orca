@@ -41,6 +41,9 @@ export type AutoEvolveItem = {
   id: string
   repo: string
   issue: number
+  /** Stable per-(repo, provider identity, issue) task identity; '' when the
+   *  ledger entry did not carry one. Item `id` is per-snapshot, not stable. */
+  taskKey?: string
   title: string
   state: string
   occupancy?: { issueClaim: string; executionSlot: string; reservation: string }
@@ -164,6 +167,86 @@ export type AutoEvolveTickLog = {
   updatedAt?: number | null
   error?: string | null
   entries: AutoEvolveTickLogEntry[]
+}
+
+// ---------------------------------------------------------------------------
+// Scheduler health vitals (#414)
+// ---------------------------------------------------------------------------
+
+/** A non-terminal attempt still holding its execution slot. */
+export type AutoEvolveHeldAttempt = {
+  attemptId: string
+  repo: string
+  taskKey?: string
+  issue?: number | null
+  state: string
+  claim?: string
+  lastReason?: string
+  /** Epoch ms. */
+  updatedAt?: number | null
+  everStarted?: boolean
+}
+
+/** Contiguous recent reconciliation errors for one attempt. */
+export type AutoEvolveReconcileError = {
+  attemptId: string
+  issue?: number | null
+  taskKey?: string
+  error: string
+  /** Epoch ms of the newest tick that reported the error. */
+  lastAt?: number
+  /** Consecutive recent ticks reporting this error. */
+  rounds?: number
+}
+
+export type AutoEvolveHealthWorktrees = {
+  active?: number | null
+  total?: number | null
+  truncated?: boolean | null
+  /** Epoch ms of the frozen snapshot these counts came from. */
+  snapshotAt?: number | null
+}
+
+export type AutoEvolveHealthProject = {
+  repo: string
+  project?: string
+  schedulerPresent: boolean
+  /** Epoch ms of the newest scheduler tick event; null when none recorded. */
+  lastTickAt?: number | null
+  lastTickAction?: string | null
+  lastTickReason?: string | null
+  heldSlots: number
+  activeClaims: number
+  heldReservations?: number
+  maxActive?: number | null
+  authorization?: {
+    startsUsed?: number | null
+    maxStarts?: number | null
+    /** Epoch ms. */
+    deadlineAt?: number | null
+    status?: string | null
+  } | null
+  /** True/false vs the trusted runtime id; null when either side is unknown. */
+  runtimeAligned?: boolean | null
+  pools?: Record<string, { admitted: boolean; observedAt?: number | null }>
+  running?: AutoEvolveHeldAttempt[]
+  reconcileErrors?: AutoEvolveReconcileError[]
+  stops?: number
+  worktrees?: AutoEvolveHealthWorktrees | null
+}
+
+export type AutoEvolveHealthLaunch = {
+  configured: boolean
+  allowedAgents?: string[] | null
+  startupAgent?: string | null
+  error?: string | null
+}
+
+export type AutoEvolveCenterHealth = {
+  /** Epoch ms the health section was computed. */
+  generatedAt: number
+  projects: AutoEvolveHealthProject[]
+  launch?: AutoEvolveHealthLaunch | null
 }
 
 export type AutoEvolvePolicyScope = 'project' | 'all' | 'deny'
@@ -327,6 +410,17 @@ export type AutoEvolveGoalsIndexEntry = {
   deferredCount: number
 }
 
+/** Decide receipt (#394): present only on the snapshot returned by a `decide`
+ *  call, never on a plain snapshot. `outcomes` maps every submitted id to
+ *  'applied' or a stable skip reason so partial application is shown per item. */
+export type AutoEvolveDecisionResult = {
+  ids: string[]
+  choice: string
+  scope: AutoEvolveDecisionScope
+  applied: string[]
+  outcomes: Record<string, string>
+}
+
 export type AutoEvolveCenterSnapshot = {
   runs: AutoEvolveRun[]
   stops?: AutoEvolveStop[]
@@ -335,6 +429,8 @@ export type AutoEvolveCenterSnapshot = {
   report?: AutoEvolveCenterReport
   goals?: AutoEvolveGoalsProject[]
   ticks?: AutoEvolveTickEvent[]
+  health?: AutoEvolveCenterHealth
+  decisionResult?: AutoEvolveDecisionResult
 }
 
 export type AutoEvolveCenterRequest =
@@ -365,6 +461,22 @@ export type AutoEvolveCenterRequest =
       reason: string
       confirmed: true
     }
+  | {
+      action: 'renew-authorization'
+      repo: string
+      maxStarts?: number
+      durationHours?: number
+      confirmed: true
+    }
+  | {
+      action: 'takeover'
+      repo: string
+      attemptId: string
+      taskKey?: string
+      process: 'running' | 'exited' | 'unknown'
+      reason: string
+      confirmed: true
+    }
 
 export type AutoEvolveCenterResult =
   | { status: 'ok'; snapshot: AutoEvolveCenterSnapshot }
@@ -373,15 +485,39 @@ export type AutoEvolveCenterResult =
   | { status: 'unconfigured' }
 
 // ---------------------------------------------------------------------------
+// Resident snapshot feed (#392)
+// ---------------------------------------------------------------------------
+
+export type AutoEvolveCenterFeedStatus = 'loading' | 'ok' | 'unconfigured' | 'error'
+
+/** Main -> renderer push channel carrying AutoEvolveCenterFeedMessage. */
+export const AUTO_EVOLVE_CENTER_FEED_CHANNEL = 'autoEvolveCenter:feed'
+
+/** One broadcast of the app-resident snapshot subscription. `version` is
+ *  monotonic per feed so renderers can drop late or duplicate pushes;
+ *  `configVersion` fingerprints the resolved center config so a runtime
+ *  switch clears data read under the previous one. `stale` marks a snapshot
+ *  whose latest refresh failed — it must never back a confirm. */
+export type AutoEvolveCenterFeedMessage = {
+  version: number
+  /** '' while unconfigured or before the first config resolve. */
+  configVersion: string
+  status: AutoEvolveCenterFeedStatus
+  snapshot: AutoEvolveCenterSnapshot | null
+  /** Epoch ms of the last successful snapshot; null when none landed yet. */
+  fetchedAt: number | null
+  error: string | null
+  stale: boolean
+}
+
+// ---------------------------------------------------------------------------
 // Live discovery & issue-filing configuration (#341)
 // ---------------------------------------------------------------------------
 
 export type AutoEvolveLivePublishKind = 'failure' | 'efficiency'
 export type AutoEvolveLiveCostKind = 'development' | 'analysis' | 'review' | 'maintenance'
 
-export type AutoEvolveLiveNewCost =
-  | { value: number; unit: string; basis: 'estimate' }
-  | 'unknown'
+export type AutoEvolveLiveNewCost = { value: number; unit: string; basis: 'estimate' } | 'unknown'
 
 export type AutoEvolveLiveQualityChecks = {
   acceptanceCriteria: boolean
@@ -545,4 +681,3 @@ export type AutoEvolveLiveResult =
       readOnly?: boolean
     }
   | { status: 'unconfigured' }
-
