@@ -72,6 +72,8 @@ export class OrcaRuntimeWithRecordPtyWorktree extends OrcaRuntimeWithRefreshRepo
         launchToken: null,
         launchIncarnationId: null,
         launchAgent: null,
+        launchAgentObservedAtEpochMs: null,
+        observedAgentCliVersion: null,
         agentSessionOwners: (state.agentSessionOwners ?? []).map(cloneAgentSessionOwnerBinding),
         foregroundAgent: null,
         connected: state.connected ?? true,
@@ -124,6 +126,7 @@ export class OrcaRuntimeWithRecordPtyWorktree extends OrcaRuntimeWithRefreshRepo
       state.incarnationId !== pty.incarnationId
     ) {
       pty.agentSessionOwners = []
+      pty.observedAgentCliVersion = null
     }
     if (state.incarnationId !== undefined) {
       if (pty.incarnationId && state.incarnationId && pty.incarnationId !== state.incarnationId) {

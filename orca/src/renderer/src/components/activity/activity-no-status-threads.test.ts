@@ -143,6 +143,26 @@ describe('host-published agent panes without hook status', () => {
     expect(threads[0].noStatusEvidence).toBeUndefined()
   })
 
+  it('does not let a restoredUnconfirmed residual row hide a ready mirrored agent pane', () => {
+    const state = apply([surface()])
+    state.agentStatusByPaneKey = {
+      [PANE]: {
+        paneKey: PANE,
+        state: 'working',
+        prompt: 'Old session',
+        agentType: 'trae',
+        updatedAt: NOW - 1_000,
+        stateStartedAt: NOW - 1_000,
+        stateHistory: [],
+        restoredUnconfirmed: true
+      }
+    }
+    const threads = project(state)
+    expect(threads).toHaveLength(1)
+    expect(threads[0].noStatusEvidence).toBe(true)
+    expect(threadAgentState(threads[0])).toBe('unverifiable')
+  })
+
   it('preserves per-leaf identity in split tabs without labelling a shell sibling', () => {
     const second = surface({
       id: 'surface-2',
