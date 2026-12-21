@@ -1,11 +1,15 @@
 """AE-16 read-only collection: parsed session records and retrospective
 facts normalize into the shared trace contract without invented values."""
 
+import tempfile
 import unittest
+from pathlib import Path
 
 import auto_evolve_efficiency_collect as collect
 import auto_evolve_efficiency_detect as detect
 import auto_evolve_trace as trace
+from session_adapters import parse_agy
+from session_fixtures import WORKTREE, iso, write_jsonl
 
 
 def session(**overrides):
@@ -120,6 +124,28 @@ class SessionCollectionTests(unittest.TestCase):
         # Two identical reads, same digest, no write → verified duplicate.
         result = detect.detect('duplicate_read', document)
         self.assertEqual(result['status'], 'hit')
+
+    def test_agy_full_results_make_matching_reads_a_verified_duplicate(self):
+        compact = [{'type': 'USER_INPUT', 'step_index': 0, 'created_at': iso(1000)}]
+        full = compact.copy()
+        for index in (1, 3):
+            planner = {'type': 'PLANNER_RESPONSE', 'step_index': index, 'created_at': iso(1010 + index),
+                       'tool_calls': [{'name': 'read_file',
+                                       'args': {'Path': 'src/x.py', 'start_line': 1, 'end_line': 3}}]}
+            result = {'type': 'GENERIC', 'step_index': index + 1,
+                      'created_at': iso(1011 + index), 'status': 'DONE', 'exit_code': 0}
+            compact.extend((planner, dict(result, content=f'preview {index}')))
+            full.extend((planner, dict(result, content='same file contents')))
+        with tempfile.TemporaryDirectory() as directory:
+            logs = Path(directory) / 'brain' / 'conv-1' / '.system_generated' / 'logs'
+            path = write_jsonl(logs / 'transcript.jsonl', compact)
+            write_jsonl(logs / 'transcript_full.jsonl', full)
+            parsed = parse_agy(str(path), workspace=WORKTREE)
+        document = collect.collect_sessions([parsed], task_key='t' * 64)
+        reads = [step for step in document['attempts'][0]['steps'] if step['kind'] == 'tool']
+        self.assertEqual([read['contentDigest'] for read in reads],
+                         [call['output_digest'] for call in parsed['tool_calls']])
+        self.assertEqual(detect.detect('duplicate_read', document)['status'], 'hit')
 
     def test_shared_output_call_keeps_digests_unknown(self):
         calls = [dict(call, shared_output=True, output_digest=None,
