@@ -17,6 +17,8 @@ export type RequestedDecisionTarget = {
   question?: string
   openEvidence?: boolean
   refreshing: boolean
+  /** Set when the navigation-triggered snapshot re-read failed; never evaluate stale data. */
+  refreshFailed?: boolean
   nonce: number
 }
 
@@ -47,6 +49,7 @@ export function DecisionStream({
   const [drawer, setDrawer] = useState<DecisionDrawerTarget | null>(null)
   const [consumedRequestNonce, setConsumedRequestNonce] = useState<number | null>(null)
   const handledRequestNonceRef = useRef<number | null>(null)
+  const matchedRequestNonceRef = useRef<number | null>(null)
   if (requestedDecision && requestedDecision.nonce !== consumedRequestNonce) {
     setConsumedRequestNonce(requestedDecision.nonce)
     if (typeFilter !== 'all') {
@@ -72,28 +75,51 @@ export function DecisionStream({
   }
 
   const requestEvaluation = useMemo(() => {
-    if (!requestedDecision || requestedDecision.refreshing) {
+    if (!requestedDecision || requestedDecision.refreshing || requestedDecision.refreshFailed) {
       return null
     }
     return evaluateRequestedDecision(groups, requestedDecision, now)
   }, [groups, now, requestedDecision])
 
+  const handledMatchedRequest =
+    !!requestedDecision &&
+    requestEvaluation?.status === 'missing' &&
+    matchedRequestNonceRef.current === requestedDecision.nonce
+
   useEffect(() => {
-    if (!requestedDecision || requestedDecision.refreshing || !requestEvaluation) {
+    if (!requestedDecision || requestedDecision.refreshing || requestedDecision.refreshFailed) {
+      return
+    }
+    if (!requestEvaluation) {
+      return
+    }
+    if (handledMatchedRequest) {
+      onDismissRequestedDecision?.()
       return
     }
     if (handledRequestNonceRef.current === requestedDecision.nonce) {
       return
     }
     handledRequestNonceRef.current = requestedDecision.nonce
-    if (requestEvaluation.status === 'matched' && requestedDecision.openEvidence) {
-      openDrawer(requestEvaluation.group, null)
+    if (requestEvaluation.status === 'matched') {
+      matchedRequestNonceRef.current = requestedDecision.nonce
+      if (requestedDecision.openEvidence) {
+        openDrawer(requestEvaluation.group, null)
+        // One-shot deep link: clear the request once consumed so closing and
+        // later handling the decision do not reopen it or show a stale notice.
+        onDismissRequestedDecision?.()
+      } else {
+        setDrawer(null)
+      }
+    } else {
+      setDrawer(null)
     }
-  }, [requestEvaluation, requestedDecision])
+  }, [requestEvaluation, requestedDecision, handledMatchedRequest, onDismissRequestedDecision])
 
   const requestedLabel = requestedDecision?.question || requestedDecision?.key || ''
-  const noticeMessage =
-    requestEvaluation?.status === 'missing'
+  const noticeMessage = handledMatchedRequest
+    ? null
+    : requestEvaluation?.status === 'missing'
       ? translate(
           'auto.components.auto-evolve-center.nav.decisionMissing',
           'The requested decision ({{label}}) has already been handled or is no longer pending. No other decision was selected.',
@@ -126,6 +152,32 @@ export function DecisionStream({
             'Re-reading latest decision snapshot…'
           )}
         </p>
+      ) : requestedDecision?.refreshFailed ? (
+        <div
+          role="alert"
+          data-testid="decision-navigation-notice"
+          data-notice-status="refresh-failed"
+          className="flex items-start gap-2 rounded-md border border-status-warning-border bg-status-warning-background px-3 py-2 text-xs text-foreground"
+        >
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-warning" aria-hidden />
+          <span className="min-w-0 flex-1 break-words">
+            {translate(
+              'auto.components.auto-evolve-center.nav.refreshFailed',
+              'Could not re-read the latest decision snapshot. No decision was selected; try again from the sidebar.'
+            )}
+          </span>
+          {onDismissRequestedDecision ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={onDismissRequestedDecision}
+              aria-label={translate('auto.components.auto-evolve-center.popover.close', 'Close')}
+            >
+              <X className="size-3.5" />
+            </Button>
+          ) : null}
+        </div>
       ) : noticeMessage && requestEvaluation ? (
         <div
           role="alert"

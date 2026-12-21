@@ -15,7 +15,7 @@ function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCe
     error: null,
     now: Date.now(),
     pending: new Set<string>(),
-    refresh: vi.fn(async () => {}),
+    refresh: vi.fn(async () => true),
     pause: vi.fn(async () => true),
     decide: vi.fn(async () => true),
     review: vi.fn(async () => true),

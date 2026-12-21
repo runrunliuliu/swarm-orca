@@ -216,4 +216,19 @@ describe('useAutoEvolveCenter', () => {
     expect(ok).toBe(false)
     expect(mocks.toastError).toHaveBeenCalled()
   })
+
+  it('reports a failed forced snapshot refresh so navigation cannot treat stale data as fresh', async () => {
+    const { result } = renderHook(() => useAutoEvolveCenter())
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+    const callsBefore = mocks.request.mock.calls.length
+
+    mocks.request.mockRejectedValueOnce(new Error('offline'))
+    let ok = true
+    await act(async () => {
+      ok = await result.current.refresh({ force: true })
+    })
+    expect(ok).toBe(false)
+    expect(result.current.status).toBe('error')
+    expect(mocks.request.mock.calls.length).toBe(callsBefore + 1)
+  })
 })

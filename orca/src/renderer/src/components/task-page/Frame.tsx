@@ -97,16 +97,17 @@ export function TaskPageFrame({
       return
     }
     let cancelled = false
-    void refreshAutoEvolve().finally(() => {
+    const finish = (ok: boolean): void => {
       if (cancelled) {
         return
       }
       setRequestedDecision((current) =>
         current && current.nonce === navigationRefreshNonce
-          ? { ...current, refreshing: false }
+          ? { ...current, refreshing: false, refreshFailed: !ok }
           : current
       )
-    })
+    }
+    void refreshAutoEvolve({ force: true }).then(finish, () => finish(false))
     return () => {
       cancelled = true
     }

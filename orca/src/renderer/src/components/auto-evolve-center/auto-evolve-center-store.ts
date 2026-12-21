@@ -35,6 +35,7 @@ let state: AutoEvolveCenterStoreState = {
 
 let activeApi: CenterApi | undefined
 let inflightRefresh: Promise<AutoEvolveCenterSnapshot | null> | null = null
+let latestRefreshId = 0
 let pollTimer: number | null = null
 let clockTimer: number | null = null
 let visibilityListenerAttached = false
@@ -142,22 +143,25 @@ export function applyAutoEvolveCenterError(message: string): void {
   })
 }
 
-export async function refreshAutoEvolveCenterSnapshot(): Promise<AutoEvolveCenterSnapshot | null> {
-  if (inflightRefresh) {
+export async function refreshAutoEvolveCenterSnapshot(options?: {
+  force?: boolean
+}): Promise<AutoEvolveCenterSnapshot | null> {
+  if (inflightRefresh && !options?.force) {
     return inflightRefresh
   }
   const generation = requestGeneration
-  inflightRefresh = (async () => {
+  const refreshId = ++latestRefreshId
+  const promise = (async () => {
     try {
       const result = await callAutoEvolveCenter({ action: 'snapshot' })
-      if (generation !== requestGeneration) {
-        return state.snapshot
+      if (generation !== requestGeneration || refreshId !== latestRefreshId) {
+        return null
       }
-      applyAutoEvolveCenterResult(result)
-      return state.snapshot
+      const applied = applyAutoEvolveCenterResult(result)
+      return applied ? state.snapshot : null
     } catch (cause) {
-      if (generation !== requestGeneration) {
-        return state.snapshot
+      if (generation !== requestGeneration || refreshId !== latestRefreshId) {
+        return null
       }
       setState({
         ...state,
@@ -165,16 +169,21 @@ export async function refreshAutoEvolveCenterSnapshot(): Promise<AutoEvolveCente
         error: cause instanceof Error ? cause.message : String(cause),
         now: Date.now()
       })
-      return state.snapshot
+      return null
     }
-  })().finally(() => {
-    inflightRefresh = null
+  })()
+  const tracked: Promise<AutoEvolveCenterSnapshot | null> = promise.finally(() => {
+    if (inflightRefresh === tracked) {
+      inflightRefresh = null
+    }
   })
-  return inflightRefresh
+  inflightRefresh = tracked
+  return tracked
 }
 
 export function resetAutoEvolveCenterStore(): void {
   requestGeneration += 1
+  latestRefreshId += 1
   stopBackgroundLoops()
   inflightRefresh = null
   activeApi = getAutoEvolveCenterApi()

@@ -21,7 +21,7 @@ function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCe
     error: null,
     now: NOW,
     pending: new Set<string>(),
-    refresh: vi.fn(async () => {}),
+    refresh: vi.fn(async () => true),
     pause: vi.fn(async () => true),
     decide: vi.fn(async () => true),
     review: vi.fn(async () => true),
@@ -167,23 +167,27 @@ describe('DecisionStream drawer', () => {
       makeDecisionItem('i1', { decision: makeDecision({ key: 'k1', question: 'First question?' }) }),
       makeDecisionItem('i2', { decision: makeDecision({ key: 'k2', question: 'Second question?' }) })
     ])
+    const onDismiss = vi.fn()
 
-    // Fresh match with openEvidence opens k2 directly.
+    // Fresh match with openEvidence opens k2 directly and consumes the request.
     const { rerender } = render(
       <DecisionStream
         model={model}
         snapshot={snapshot}
+        onDismissRequestedDecision={onDismiss}
         requestedDecision={{ key: 'k2', question: 'Second question?', openEvidence: true, refreshing: false, nonce: 1 }}
       />
     )
     const sheet = await screen.findByTestId('decision-detail-sheet')
     expect(sheet).toHaveTextContent('Second question?')
+    expect(onDismiss).toHaveBeenCalledTimes(1)
 
     // Missing (already handled) target shows alert and does NOT open k1 or k2.
     rerender(
       <DecisionStream
         model={model}
         snapshot={snapshot}
+        onDismissRequestedDecision={onDismiss}
         requestedDecision={{ key: 'handled-key', question: 'Handled item', openEvidence: true, refreshing: false, nonce: 2 }}
       />
     )
@@ -196,6 +200,7 @@ describe('DecisionStream drawer', () => {
       <DecisionStream
         model={model}
         snapshot={snapshot}
+        onDismissRequestedDecision={onDismiss}
         requestedDecision={{
           key: 'k1',
           signature: 'outdated-signature',
@@ -208,5 +213,22 @@ describe('DecisionStream drawer', () => {
     )
     const changedNotice = screen.getByTestId('decision-navigation-notice')
     expect(changedNotice).toHaveAttribute('data-notice-status', 'changed')
+  })
+
+  it('refuses to evaluate a requested decision when the snapshot re-read failed', async () => {
+    const model = makeModel()
+    const snapshot = makeSnapshot([
+      makeDecisionItem('i1', { decision: makeDecision({ key: 'k1', question: 'First question?' }) })
+    ])
+    render(
+      <DecisionStream
+        model={model}
+        snapshot={snapshot}
+        requestedDecision={{ key: 'k1', question: 'First question?', openEvidence: true, refreshing: false, refreshFailed: true, nonce: 1 }}
+      />
+    )
+    const notice = screen.getByTestId('decision-navigation-notice')
+    expect(notice).toHaveAttribute('data-notice-status', 'refresh-failed')
+    expect(screen.queryByTestId('decision-detail-sheet')).toBeNull()
   })
 })

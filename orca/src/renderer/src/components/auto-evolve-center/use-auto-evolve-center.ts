@@ -28,7 +28,7 @@ export type AutoEvolveCenterModel = {
   error: string | null
   now: number
   pending: ReadonlySet<string>
-  refresh: () => Promise<void>
+  refresh: (options?: { force?: boolean }) => Promise<boolean>
   pause: () => Promise<boolean>
   decide: (ids: string[], choice: string, scope: AutoEvolveDecisionScope) => Promise<boolean>
   review: (id: string, verdict: 'accepted' | 'rejected') => Promise<boolean>
@@ -55,8 +55,8 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
   const pendingRef = useRef<Set<string>>(new Set())
 
-  const refresh = useCallback(async () => {
-    await refreshAutoEvolveCenterSnapshot()
+  const refresh = useCallback(async (options?: { force?: boolean }) => {
+    return (await refreshAutoEvolveCenterSnapshot(options)) !== null
   }, [])
 
   const configured = status !== 'unconfigured'
