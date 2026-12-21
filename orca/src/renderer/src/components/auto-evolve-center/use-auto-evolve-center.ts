@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { translate } from '@/i18n/i18n'
 import type {
+  AutoEvolveCenterFeedMessage,
   AutoEvolveCenterRequest,
   AutoEvolveCenterResult,
   AutoEvolveCenterSnapshot,
@@ -10,8 +11,11 @@ import type {
   AutoEvolveTickLog
 } from '../../../../shared/auto-evolve-center-types'
 import { refreshAutoEvolveGoalsIndex } from './auto-evolve-goals-index'
+import {
+  centerAttention,
+  type CenterAttention
+} from './auto-evolve-attention-model'
 
-const POLL_INTERVAL_MS = 15_000
 const CLOCK_TICK_MS = 5_000
 
 export type AutoEvolveCenterStatus = 'loading' | 'ready' | 'unconfigured' | 'error'
@@ -21,6 +25,13 @@ export type AutoEvolveCenterModel = {
   status: AutoEvolveCenterStatus
   snapshot: AutoEvolveCenterSnapshot | null
   error: string | null
+  /** True when a snapshot exists but the latest refresh failed: it is kept
+   *  for display with its last success time and must never back a confirm. */
+  stale: boolean
+  /** Epoch ms of the last successful snapshot; null before the first. */
+  fetchedAt: number | null
+  /** Shared attention summary (#392) — the same result every entry reads. */
+  attention: CenterAttention | null
   now: number
   pending: ReadonlySet<string>
   refresh: () => Promise<void>
@@ -52,48 +63,59 @@ async function callCenter(
   return api.request(request)
 }
 
-function applyResult(
-  result: AutoEvolveCenterResult | null,
-  setStatus: (status: AutoEvolveCenterStatus) => void,
-  setSnapshot: (snapshot: AutoEvolveCenterSnapshot | null) => void,
-  setError: (error: string | null) => void
-): boolean {
-  if (result === null) {
-    setStatus('unconfigured')
-    setSnapshot(null)
-    return false
-  }
-  if (result.status === 'unconfigured' || !('snapshot' in result)) {
-    setStatus('unconfigured')
-    setSnapshot(null)
-    return false
-  }
-  setStatus('ready')
-  setSnapshot(result.snapshot)
-  setError(null)
-  return true
+function feedStatus(status: AutoEvolveCenterFeedMessage['status']): AutoEvolveCenterStatus {
+  return status === 'ok' ? 'ready' : status
 }
 
 /**
- * Loads and mutates the Auto Evolve decision center through the local preload
- * bridge. Every mutation returns a fresh snapshot; a failed or stale request
- * still triggers a refresh so the UI never acts on data the backend rejected.
+ * Consumer of the app-resident snapshot feed (#392): the main process owns
+ * the polling loop and shares one in-flight read across every window, so
+ * this hook only subscribes, re-reads on visibility return, and folds
+ * operation results through the same channel. Late or foreign-config
+ * pushes are dropped by version; a runtime switch clears the old data.
  */
 export function useAutoEvolveCenter(): AutoEvolveCenterModel {
   const [status, setStatus] = useState<AutoEvolveCenterStatus>('loading')
   const [snapshot, setSnapshot] = useState<AutoEvolveCenterSnapshot | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [stale, setStale] = useState(false)
+  const [fetchedAt, setFetchedAt] = useState<number | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
   const pendingRef = useRef<Set<string>>(new Set())
+  const lastVersionRef = useRef(0)
+  const staleRef = useRef(false)
 
-  const refresh = useCallback(async () => {
-    try {
-      const result = await callCenter({ action: 'snapshot' })
-      applyResult(result, setStatus, setSnapshot, setError)
-    } catch (cause) {
-      setStatus('error')
-      setError(cause instanceof Error ? cause.message : String(cause))
+  useEffect(() => {
+    const api = centerApi()
+    if (!api?.subscribeFeed) {
+      setStatus('unconfigured')
+      return
+    }
+    const unsubscribe = api.subscribeFeed((message) => {
+      // Monotonic version + config fingerprint: anything not newer than the
+      // last applied push — including a read that outlived its config — is
+      // dropped here as a second line of defence behind the feed's own.
+      if (message.version <= lastVersionRef.current) {
+        return
+      }
+      lastVersionRef.current = message.version
+      setStatus(feedStatus(message.status))
+      setSnapshot(message.snapshot)
+      setError(message.error)
+      setStale(message.stale)
+      setFetchedAt(message.fetchedAt)
+      staleRef.current = message.stale
+    })
+    const onVisible = (): void => {
+      if (document.visibilityState === 'visible') {
+        void api.refreshFeed()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      unsubscribe()
+      document.removeEventListener('visibilitychange', onVisible)
     }
   }, [])
 
@@ -102,21 +124,16 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     if (!configured) {
       return
     }
-    void refresh()
-    const poll = window.setInterval(() => void refresh(), POLL_INTERVAL_MS)
     const tick = window.setInterval(() => setNow(Date.now()), CLOCK_TICK_MS)
-    const onVisible = (): void => {
-      if (document.visibilityState === 'visible') {
-        void refresh()
-      }
+    return () => window.clearInterval(tick)
+  }, [configured])
+
+  const refresh = useCallback(async () => {
+    const api = centerApi()
+    if (api?.refreshFeed) {
+      await api.refreshFeed()
     }
-    document.addEventListener('visibilitychange', onVisible)
-    return () => {
-      window.clearInterval(poll)
-      window.clearInterval(tick)
-      document.removeEventListener('visibilitychange', onVisible)
-    }
-  }, [configured, refresh])
+  }, [])
 
   const runAction = useCallback(
     async (key: string, request: AutoEvolveCenterRequest): Promise<boolean> => {
@@ -125,13 +142,24 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       if (pendingRef.current.has(key) || centerApi() === undefined) {
         return false
       }
+      // A stale snapshot is display-only: confirming against data whose last
+      // refresh failed is refused until a good read lands.
+      if (staleRef.current) {
+        toast.error(
+          translate(
+            'auto.components.auto-evolve-center.staleData',
+            'Center data is stale — wait for a successful refresh before confirming.'
+          )
+        )
+        return false
+      }
       // Update the ref synchronously: two clicks inside one frame must not both
       // pass the check before React flushes the state update.
       pendingRef.current.add(key)
       setPending(new Set(pendingRef.current))
       try {
         const result = await callCenter(request)
-        const ok = applyResult(result, setStatus, setSnapshot, setError)
+        const ok = result !== null && result.status === 'ok' && 'snapshot' in result
         if (!ok) {
           toast.error(
             translate(
@@ -143,7 +171,6 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
         return ok
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause)
-        setError(message)
         toast.error(message)
         // The request may have partially applied; re-read before offering retry.
         await refresh()
@@ -268,12 +295,20 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     return null
   }, [])
 
+  const attention = useMemo(
+    () => (snapshot ? centerAttention(snapshot, now) : null),
+    [snapshot, now]
+  )
+
   return useMemo(
     () => ({
       available: configured,
       status,
       snapshot,
       error,
+      stale,
+      fetchedAt,
+      attention,
       now,
       pending,
       refresh,
@@ -291,6 +326,9 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       status,
       snapshot,
       error,
+      stale,
+      fetchedAt,
+      attention,
       now,
       pending,
       refresh,

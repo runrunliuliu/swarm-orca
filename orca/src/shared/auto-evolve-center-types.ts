@@ -41,6 +41,9 @@ export type AutoEvolveItem = {
   id: string
   repo: string
   issue: number
+  /** Stable per-(repo, provider identity, issue) task identity; '' when the
+   *  ledger entry did not carry one. Item `id` is per-snapshot, not stable. */
+  taskKey?: string
   title: string
   state: string
   occupancy?: { issueClaim: string; executionSlot: string; reservation: string }
@@ -347,6 +350,32 @@ export type AutoEvolveCenterResult =
   | { status: 'ok'; goalsIndex: AutoEvolveGoalsIndexEntry[] }
   | { status: 'ok'; tickLog: AutoEvolveTickLog }
   | { status: 'unconfigured' }
+
+// ---------------------------------------------------------------------------
+// Resident snapshot feed (#392)
+// ---------------------------------------------------------------------------
+
+export type AutoEvolveCenterFeedStatus = 'loading' | 'ok' | 'unconfigured' | 'error'
+
+/** Main -> renderer push channel carrying AutoEvolveCenterFeedMessage. */
+export const AUTO_EVOLVE_CENTER_FEED_CHANNEL = 'autoEvolveCenter:feed'
+
+/** One broadcast of the app-resident snapshot subscription. `version` is
+ *  monotonic per feed so renderers can drop late or duplicate pushes;
+ *  `configVersion` fingerprints the resolved center config so a runtime
+ *  switch clears data read under the previous one. `stale` marks a snapshot
+ *  whose latest refresh failed — it must never back a confirm. */
+export type AutoEvolveCenterFeedMessage = {
+  version: number
+  /** '' while unconfigured or before the first config resolve. */
+  configVersion: string
+  status: AutoEvolveCenterFeedStatus
+  snapshot: AutoEvolveCenterSnapshot | null
+  /** Epoch ms of the last successful snapshot; null when none landed yet. */
+  fetchedAt: number | null
+  error: string | null
+  stale: boolean
+}
 
 // ---------------------------------------------------------------------------
 // Live discovery & issue-filing configuration (#341)

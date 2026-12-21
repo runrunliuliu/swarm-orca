@@ -33,11 +33,18 @@ export function AutoEvolveEntryBar({
   tab: AutoEvolveCenterTab
   onTabChange: (tab: AutoEvolveCenterTab, view?: AutoEvolveCenterView) => void
 }): React.JSX.Element | null {
-  const { status, snapshot } = model
+  const { status, snapshot, stale, fetchedAt } = model
   if (status === 'error' && !snapshot) {
     return (
-      <p role="alert" className="text-xs text-destructive">
+      <p role="alert" className="flex items-center gap-2 text-xs text-destructive">
         {translate('auto.components.auto-evolve-center.loadError', 'Failed to load.')}
+        <button
+          type="button"
+          className="text-foreground underline underline-offset-2"
+          onClick={() => void model.refresh()}
+        >
+          {translate('auto.components.auto-evolve-center.retry', 'Retry')}
+        </button>
       </p>
     )
   }
@@ -55,6 +62,15 @@ export function AutoEvolveEntryBar({
   }
   return (
     <div className="ae-scope flex flex-col gap-1.5" data-testid="auto-evolve-entry-bar">
+      {stale ? (
+        <p role="alert" className="text-xs text-muted-foreground">
+          {translate(
+            'auto.components.auto-evolve-center.stale',
+            'Last updated {{time}} — refresh pending, confirmations disabled.',
+            { time: fetchedAt ? new Date(fetchedAt).toLocaleTimeString() : '—' }
+          )}
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center gap-1">
         {TABS.map((id) => {
           const count = counts[id]
