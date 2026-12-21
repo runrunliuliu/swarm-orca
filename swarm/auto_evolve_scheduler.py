@@ -1339,6 +1339,11 @@ class SchedulerStore:
                                    reason='conflicting launch receipts',
                                    evidence={'attemptId': attempt_id}, at=at)
                 return _attempt_row(self._attempt_locked(connection, attempt_id))
+            if isinstance(worktree, dict) and isinstance(
+                    known.get('runtimeRecovery'), dict):
+                # A later receipt update must not erase the recorded recovery
+                # decision/evidence that rides beside the launch binding.
+                worktree = {**worktree, 'runtimeRecovery': known['runtimeRecovery']}
             started = bool(row['ever_started']) or normalized['status'] in (
                 'started', 'development_completed') or identity_status == 'verified' \
                 or isinstance(worktree, dict)

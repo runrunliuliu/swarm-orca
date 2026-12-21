@@ -1005,13 +1005,16 @@ class TickTests(LifecycleCase):
         self.run_tick('--execute')
         self.check_state('Running')
         # A tick on a runtime the authorization was never rebound to stays
-        # fail-closed: observation runs, adoption is refused, occupancy held.
+        # fail-closed: observation runs, adoption is refused, occupancy held,
+        # and launch evidence is not consumed before adoption is proven.
+        self.calls.clear()
         report = self.run_tick('--execute', runtime='rt2')
         facts = report['reconciliation'][0]
         self.assertEqual(facts['recovery']['verdict'], 'blocked')
         self.assertEqual(facts['recovery']['reason'],
                          'runtime_recovery_runtime_mismatch')
         self.assertEqual(facts['error'], 'runtime_identity_mismatch')
+        self.assertNotIn('agent.quota.launchOutcome', self.calls)
         self.check_state('Running')
         self.assertEqual(len(self.creates), 1)
         # After a real rebind a workspace that no longer matches the recorded
@@ -1019,10 +1022,12 @@ class TickTests(LifecycleCase):
         self.advance(1)
         self.rebind()
         self.tree = self.bound_tree(createdWithAgent='codex')
+        self.calls.clear()
         report = self.run_tick('--execute', runtime='rt2')
         facts = report['reconciliation'][0]
         self.assertEqual(facts['recovery']['verdict'], 'blocked')
         self.assertEqual(facts['recovery']['reason'], 'workspace_identity_mismatch')
+        self.assertNotIn('agent.quota.launchOutcome', self.calls)
         self.check_state('Running')
         self.assertEqual(len(self.creates), 1)
         # The health snapshot names the blocked attempt and the recovery

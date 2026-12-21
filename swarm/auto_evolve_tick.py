@@ -278,10 +278,12 @@ class Round:
         return response['result']
 
     def observe(self, request, known, *, probe_identity=False, runtime_adopted=False):
-        # ``runtime_adopted`` is only set after the recovery decision proved
-        # the attempt's recorded workspace/terminal binding belongs to this
-        # runtime's rebound authorization; the workspace/terminal/agent checks
-        # below still apply unchanged.
+        # ``runtime_adopted`` lets an orphaned attempt keep its workspace /
+        # terminal / agent checks once the scheduler row carries this runtime's
+        # adoption; those checks below still apply unchanged. Callers only
+        # pass it for orphaned attempts, and never enable ``probe_identity``
+        # before the adoption is recorded (the host consumes pending launch
+        # evidence on a terminal verdict).
         rpc.require(runtime_adopted or request['runtimeId'] == self.args.runtime_id,
                     'runtime_identity_mismatch')
         wid = known.get('id')
@@ -360,10 +362,14 @@ class Round:
             facts = {'runtimeId': request['runtimeId'], 'attemptId': aid}
             orphaned = request['runtimeId'] != self.args.runtime_id
             adopted = orphaned and self._runtime_adopted(row)
+            # An orphaned attempt that is not yet adopted gets the read-only
+            # binding observation first: probing launchOutcome would consume
+            # pending launch evidence on the host before the store has proven
+            # that this runtime may adopt the attempt.
+            probe = bool(row) and self.store is not None and not (orphaned and not adopted)
             try:
                 facts.update(self.observe(
-                    request, known, probe_identity=bool(row) and self.store is not None,
-                    runtime_adopted=orphaned))
+                    request, known, probe_identity=probe, runtime_adopted=orphaned))
             except (OSError, ValueError, KeyError, TypeError) as error:
                 facts.update(error=str(error) if isinstance(error, RpcError) else type(error).__name__,
                              workspace={'id': known.get('id')},
@@ -378,11 +384,25 @@ class Round:
                 adopted = facts['recovery'].get('verdict') == 'adopted'
                 if not adopted:
                     facts.setdefault('error', 'runtime_identity_mismatch')
+                elif row is not None and self.store is not None:
+                    # Adoption just rewrote the scheduler worktree receipt;
+                    # reload it so settle() merges into the adopted row
+                    # instead of overwriting runtimeRecovery with a stale copy.
+                    row = self.store.attempt(row['attemptId']) or row
+                    if 'identity' not in facts and not facts.get('error'):
+                        try:
+                            facts['identity'] = self.read(
+                                'agent.quota.launchOutcome',
+                                {'terminalHandle': facts['terminal']['handle']})
+                        except (OSError, ValueError, KeyError, TypeError) as error:
+                            facts.update(
+                                error=str(error) if isinstance(error, RpcError)
+                                else type(error).__name__)
             self.report['reconciliation'].append(facts)
             if not self.store:
                 facts['identityCheck'] = 'deferred'
             if (not self.store and not self.reconcile_only) \
-                    or (orphaned and not adopted):
+                    or (orphaned and (not adopted or facts.get('error'))):
                 continue
             if not row or not attempt or aid != attempt['attemptId']:
                 facts['unpaired'] = True
