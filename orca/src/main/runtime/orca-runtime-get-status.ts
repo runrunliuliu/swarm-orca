@@ -25,6 +25,7 @@ import {
 import { MOBILE_WEB_BUNDLE_CAPABILITY } from '../../shared/mobile-web-bundle/mobile-web-bundle-capability'
 import { loadBundledMobileWebBundle } from './bundled-mobile-web-bundle'
 import { runtimeTerminalDegradation } from './native-terminal-availability'
+import { collectRuntimeAgentStatusDegradations } from './runtime-agent-status-degradation'
 import { isWindowsProcessStartTimeAvailable } from '../windows/windows-process-table'
 import type { RuntimeWorktreeLifecycleEvent } from './orca-runtime-core'
 import { WORKTREE_CREATE_RESULT_TTL_MS } from './orca-runtime-core'
@@ -44,6 +45,7 @@ import { assertNoStrictContinuitySeal } from './orchestration/strict-continuity-
 
 type RuntimeStatusHost = {
   getAvailableAuthoritativeWindow(): unknown
+  getExistingTerminalHandlesForPtyId(ptyId: string): readonly string[]
   getRecordedTerminalSleepHandles(
     ptyIds: Iterable<string>,
     terminalHandlesByPtyId: Readonly<Record<string, readonly string[]>>
@@ -135,6 +137,14 @@ export class OrcaRuntimeWithGetStatus extends OrcaRuntimeWithGetRuntimeId {
     if (terminalDegradation) {
       degradations.push(terminalDegradation)
     }
+    degradations.push(
+      ...collectRuntimeAgentStatusDegradations({
+        ptys: this.ptysById.values(),
+        statusRows: this.getAgentStatusSnapshotFn?.() ?? [],
+        getTerminalHandlesForPtyId: (ptyId) =>
+          statusHost.getExistingTerminalHandlesForPtyId(ptyId)
+      })
+    )
     return {
       runtimeId: this.runtimeId,
       rendererGraphEpoch: this.rendererGraphEpoch,

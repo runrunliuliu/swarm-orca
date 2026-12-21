@@ -15,6 +15,7 @@ import {
   tailGainedNewerBlockedReason
 } from './terminal-wait-tail-state'
 import { extractOscTitleScanTail } from '../../shared/osc-title-scan-tail'
+import { evaluateTraeCliVersionSupport, extractTraeBannerVersion } from '../trae/trae-cli-version'
 
 export class OrcaRuntimeWithOnPtyData extends OrcaRuntimeWithPreparePtyExecutionContext {
   /** Arrival-order mode scan: the settled tracker plus any in-flight snapshot capture's. */
@@ -114,6 +115,17 @@ export class OrcaRuntimeWithOnPtyData extends OrcaRuntimeWithPreparePtyExecution
       pty.tailTruncated = pty.tailTruncated || nextTail.truncated || nextTranscript.truncated
       pty.tailLinesTotal += nextTail.newCompleteLines
       pty.preview = buildPreview(pty.tailBuffer, pty.tailPartialLine)
+      if (pty.launchAgent === 'trae' && pty.observedAgentCliVersion === null) {
+        const bannerVersion =
+          extractTraeBannerVersion(normalized.text) ?? extractTraeBannerVersion(pty.preview)
+        if (bannerVersion) {
+          pty.observedAgentCliVersion = bannerVersion
+          const support = evaluateTraeCliVersionSupport(bannerVersion)
+          if (support.supported === false) {
+            console.warn(`[orca] ${support.warning}`)
+          }
+        }
+      }
       this.scheduleWaitBlockedCheck(ptyId, normalized.text, at)
     }
 
