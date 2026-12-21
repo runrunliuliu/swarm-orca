@@ -342,6 +342,32 @@ export function createCodebuddyProvider(
   }
 }
 
+export function createTraeProvider(input: UsageOverviewInput['trae']): UsageProviderOverview {
+  const base = baseProvider('trae', providerLabel('trae'), input, {
+    hasScopedRecords: input.summary?.hasAnyTraeData,
+    hasAnyEver: input.scanState?.hasAnyTraeData ?? false,
+    activityLabel: 'events'
+  })
+  const summary = base.status === 'available' ? input.summary : null
+  return {
+    ...base,
+    sessions: summary?.sessions ?? null,
+    activityCount: summary?.events ?? null,
+    totalTokens: summary?.totalTokens ?? null,
+    newInputTokens: newInputTokens(summary),
+    outputTokens: summary?.outputTokens ?? null,
+    cacheTokens: summary?.cachedInputTokens ?? null,
+    reasoningTokens: summary?.reasoningOutputTokens ?? null,
+    // Trae rollout logs carry no price.
+    estimatedCostUsd: null,
+    hasPartialCost: false,
+    costSource: null,
+    topModel: summary?.topModel ?? null,
+    topProject: summary?.topProject ?? null,
+    activeDays: summary ? countActiveDays(input.daily.map((entry) => entry.day)) : null
+  }
+}
+
 /**
  * Display labels stay in the renderer because they are translated strings, while the
  * catalog's `label` is the main-process product name (`Claude Code`, `pi`, …). Existing
@@ -365,6 +391,8 @@ function providerLabel(id: UsageProviderId): string {
       return translate('auto.lib.agent.catalog.fc80296033', 'Devin')
     case 'codebuddy':
       return translate('auto.lib.agent.catalog.codebuddy_label', 'CodeBuddy')
+    case 'trae':
+      return translate('auto.lib.agent.catalog.060d152fb5', 'Trae')
   }
 }
 
@@ -383,7 +411,8 @@ export const OVERVIEW_PROVIDER_BUILDERS: {
   pi: createPiProvider,
   antigravity: createAntigravityProvider,
   devin: createDevinProvider,
-  codebuddy: createCodebuddyProvider
+  codebuddy: createCodebuddyProvider,
+  trae: createTraeProvider
 }
 
 /**
@@ -415,5 +444,7 @@ export function dailySamplesOf(
       return input.devin.daily
     case 'codebuddy':
       return input.codebuddy.daily
+    case 'trae':
+      return input.trae.daily
   }
 }

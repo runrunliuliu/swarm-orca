@@ -11,6 +11,7 @@ import { DevinUsagePane } from './DevinUsagePane'
 import { MuseUsagePane } from './MuseUsagePane'
 import { OpenCodeUsagePane } from './OpenCodeUsagePane'
 import { PiUsagePane } from './PiUsagePane'
+import { TraeUsagePane } from './TraeUsagePane'
 import { USAGE_PROVIDER_IDS, type UsageProviderId } from './usage-overview-types'
 
 /** Tabs that are not usage sources: the combined overview, and Grok's subscription page. */
@@ -34,7 +35,8 @@ export const USAGE_PROVIDER_PANES: Readonly<Record<UsageProviderId, () => React.
   pi: PiUsagePane,
   antigravity: AntigravityUsagePane,
   devin: DevinUsagePane,
-  codebuddy: CodebuddyUsagePane
+  codebuddy: CodebuddyUsagePane,
+  trae: TraeUsagePane
 }
 
 /**
@@ -61,6 +63,8 @@ export function usageProviderTabLabel(id: UsageProviderId, fallback?: string | n
       return translate('auto.lib.agent.catalog.fc80296033', fallback ?? 'Devin')
     case 'codebuddy':
       return translate('auto.lib.agent.catalog.codebuddy_label', fallback ?? 'CodeBuddy')
+    case 'trae':
+      return translate('auto.lib.agent.catalog.060d152fb5', fallback ?? 'Trae')
   }
 }
 

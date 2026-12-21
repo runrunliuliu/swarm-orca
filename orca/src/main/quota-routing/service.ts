@@ -79,7 +79,7 @@ const AUTO_LIVE_QUOTA_REFRESH_TIMEOUT_MS = 30_000
 const AUTO_LIVE_QUOTA_REFRESH_MIN_INTERVAL_MS = 60_000
 const AUTO_LIVE_QUOTA_REFRESH_FAILURE_BACKOFF_MS = 5 * 60_000
 
-type SoftBudgetUsageProvider = 'pi' | 'devin' | 'codebuddy'
+type SoftBudgetUsageProvider = 'pi' | 'devin' | 'codebuddy' | 'trae'
 
 function isAutoFreshSnapshot(snapshot: PoolRuntimeSnapshot | undefined): boolean {
   return snapshot?.source === 'live_quota' && !snapshot.isStale
@@ -112,6 +112,7 @@ export class AgentQuotaRoutingService {
   private readonly getPiUsageReader: PoolStateAggregatorDeps['getPiUsageReader']
   private readonly getDevinUsageReader: PoolStateAggregatorDeps['getDevinUsageReader']
   private readonly getCodebuddyUsageReader: PoolStateAggregatorDeps['getCodebuddyUsageReader']
+  private readonly getTraeUsageReader: PoolStateAggregatorDeps['getTraeUsageReader']
   private readonly userDataDir: string
   private readonly getActiveAgentTerminals: PoolStateAggregatorDeps['getActiveAgentTerminals']
   private readonly getModelResolverTerminals:
@@ -137,6 +138,7 @@ export class AgentQuotaRoutingService {
     this.getPiUsageReader = deps.getPiUsageReader
     this.getDevinUsageReader = deps.getDevinUsageReader
     this.getCodebuddyUsageReader = deps.getCodebuddyUsageReader
+    this.getTraeUsageReader = deps.getTraeUsageReader
     this.devinProbeIntervalMs = deps.devinQuotaProbeIntervalMs ?? DEVIN_QUOTA_PROBE_INTERVAL_MS
     this.antigravityCatalogResolver = deps.antigravityCatalog
     this.autoEvolve = new AutoEvolveLaunches(
@@ -710,6 +712,9 @@ export class AgentQuotaRoutingService {
       }
       if (provider === 'devin') {
         return this.getDevinUsageReader?.() ?? null
+      }
+      if (provider === 'trae') {
+        return this.getTraeUsageReader?.() ?? null
       }
       return this.getCodebuddyUsageReader?.() ?? null
     } catch {

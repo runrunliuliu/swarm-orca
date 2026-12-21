@@ -31,6 +31,7 @@ import type {
   CodebuddyUsageBreakdownKind,
   CodebuddyUsageSnapshot
 } from '../shared/codebuddy-usage-types'
+import type { TraeUsageBreakdownKind, TraeUsageSnapshot } from '../shared/trae-usage-types'
 import type { AiVaultApi } from './api/ai-vault-api'
 import type { AppApi, E2EApi, PlatformApi } from './api/app-api'
 import type { AutomationsApi } from './api/automation-api'
@@ -103,6 +104,7 @@ export type CodebuddyUsageApi = UsageProviderApi<
   CodebuddyUsageSnapshot,
   CodebuddyUsageBreakdownKind
 >
+export type TraeUsageApi = UsageProviderApi<TraeUsageSnapshot, TraeUsageBreakdownKind>
 
 export type UsageProviderCatalogApi = {
   get: () => Promise<UsageProviderCatalog>
@@ -179,6 +181,7 @@ export type PreloadApi = {
   antigravityUsage: AntigravityUsageApi
   devinUsage: DevinUsageApi
   codebuddyUsage: CodebuddyUsageApi
+  traeUsage: TraeUsageApi
   usageProviderCatalog: UsageProviderCatalogApi
   aiVault: AiVaultApi
   nativeChat: NativeChatApi

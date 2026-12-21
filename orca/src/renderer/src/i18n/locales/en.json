@@ -4637,6 +4637,17 @@
           "refreshAriaLabel": "Refresh Devin usage",
           "emptyMessage": "No local Devin usage found yet for this scope.",
           "noCostNote": "Devin transcripts record tokens but not cost, so no cost estimate is shown."
+        },
+        "TraeUsagePane": {
+          "recentSessionsDescription": "Most recent local Trae sessions in this scope.",
+          "scopeAll": "All local Trae usage",
+          "title": "Trae Usage Tracking",
+          "enableLabel": "Enable Trae usage analytics",
+          "disabledDescription": "Reads local Trae CLI session rollouts to show token, model, and session stats.",
+          "optionsLabel": "Trae usage options",
+          "refreshAriaLabel": "Refresh Trae usage",
+          "emptyMessage": "No local Trae usage found yet for this scope.",
+          "noCostNote": "Trae session rollouts record tokens but not cost, so no cost estimate is shown."
         }
       },
       "quota-routing": {

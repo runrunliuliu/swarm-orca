@@ -74,6 +74,19 @@
       }
     },
     {
+      "poolId": "trae_code_plan",
+      "label": "Trae Code Plan (Membership Soft-Budget Pool)",
+      "kind": "rate_limit_only",
+      "costTier": "subscription",
+      "maxConcurrency": 2,
+      "defaultCooldownSec": 120,
+      "softBudget": {
+        "window": "monthly",
+        "usageProvider": "trae",
+        "maxTokens": 200000000
+      }
+    },
+    {
       "poolId": "deepseek_official_api",
       "label": "DeepSeek Official API (Per-Token + Off-Peak Discount)",
       "kind": "credits",
@@ -217,6 +230,21 @@
         "light": 75,
         "standard": 80,
         "heavy": 80
+      },
+      "capabilities": ["code", "review"]
+    },
+    {
+      "candidateId": "trae:auto",
+      "agent": "trae",
+      "profile": "Auto",
+      "modelId": "Auto",
+      "poolId": "trae_code_plan",
+      "enabled": true,
+      "allowedTaskTiers": ["light", "standard", "heavy"],
+      "taskAffinity": {
+        "light": 75,
+        "standard": 85,
+        "heavy": 85
       },
       "capabilities": ["code", "review"]
     }

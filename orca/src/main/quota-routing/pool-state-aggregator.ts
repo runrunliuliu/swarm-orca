@@ -42,6 +42,7 @@ export type PoolStateAggregatorDeps = {
   getPiUsageReader?: () => PiUsageCacheReader | null
   getDevinUsageReader?: () => TokenUsageCacheReader | null
   getCodebuddyUsageReader?: () => TokenUsageCacheReader | null
+  getTraeUsageReader?: () => TokenUsageCacheReader | null
   getObservedWindow?: (poolId: string, now: number) => ObservedPoolWindowRecord | null
   getActiveAgentTerminals?: () => readonly ActiveAgentTerminal[]
   /** AE-05 manual-activity evidence. Absent means the host cannot prove
@@ -214,6 +215,7 @@ export class PoolStateAggregator {
     const piUsageReader = safeGetUsageReader(this.deps.getPiUsageReader)
     const devinUsageReader = safeGetUsageReader(this.deps.getDevinUsageReader)
     const codebuddyUsageReader = safeGetUsageReader(this.deps.getCodebuddyUsageReader)
+    const traeUsageReader = safeGetUsageReader(this.deps.getTraeUsageReader)
     const activeTerminals = this.deps.getActiveAgentTerminals?.() ?? []
     const activityEvidence = pools.some((pool) => pool.admission)
       ? this.deps.getPoolActivityEvidence?.()
@@ -320,7 +322,9 @@ export class PoolStateAggregator {
             ? readPiSoftBudgetUsage(pool.softBudget, piUsageReader, now)
             : pool.softBudget.usageProvider === 'devin'
               ? readTokenSoftBudgetUsage(pool.softBudget, devinUsageReader, now)
-              : readTokenSoftBudgetUsage(pool.softBudget, codebuddyUsageReader, now)
+              : pool.softBudget.usageProvider === 'trae'
+                ? readTokenSoftBudgetUsage(pool.softBudget, traeUsageReader, now)
+                : readTokenSoftBudgetUsage(pool.softBudget, codebuddyUsageReader, now)
         localBudgetUsedPercent = reading.usedPercent
         localBudgetCostSource = reading.costSource
         localBudgetFreshness = reading.scanFreshness ?? 'unverified'
