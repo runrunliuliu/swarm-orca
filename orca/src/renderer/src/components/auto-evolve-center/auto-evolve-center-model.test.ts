@@ -11,8 +11,10 @@ import {
   activePolicies,
   centerRunState,
   decisionGroupActionable,
+  decisionGroupSignature,
   deniedChoices,
   eligibleRuns,
+  evaluateRequestedDecision,
   formatCenterAge,
   formatCenterDuration,
   formatCenterRemaining,
@@ -146,6 +148,39 @@ describe('partitionCenterItems / groupDecisionItems', () => {
   it('skips decision-kind items without a decision payload', () => {
     const groups = groupDecisionItems([makeItem({ decision: undefined })])
     expect(groups).toHaveLength(0)
+  })
+})
+
+describe('evaluateRequestedDecision', () => {
+  const groups = groupDecisionItems([
+    makeItem({ id: 'a', decision: makeDecision({ key: 'k1' }) }),
+    makeItem({ id: 'b', decision: makeDecision({ key: 'k2', question: 'Other?' }) })
+  ])
+
+  it('matches a live unexpired group and never falls back to another', () => {
+    const evaluation = evaluateRequestedDecision(groups, { key: 'k1' }, NOW)
+    expect(evaluation.status).toBe('matched')
+    expect(evaluateRequestedDecision(groups, { key: 'gone' }, NOW).status).toBe('missing')
+  })
+
+  it('reports expired and signature drift instead of matching', () => {
+    const expired = groupDecisionItems([
+      makeItem({ decision: makeDecision({ key: 'k3', validUntil: NOW - 1 }) })
+    ])
+    expect(
+      evaluateRequestedDecision(expired, { key: 'k3' }, NOW).status
+    ).toBe('expired')
+    const group = groups[0]
+    const signature = decisionGroupSignature(group)
+    expect(evaluateRequestedDecision(groups, { key: 'k1', signature }, NOW).status).toBe(
+      'matched'
+    )
+    const drifted = groupDecisionItems([
+      makeItem({ id: 'a2', decision: makeDecision({ key: 'k1' }) })
+    ])[0]
+    expect(
+      evaluateRequestedDecision([drifted], { key: 'k1', signature }, NOW).status
+    ).toBe('changed')
   })
 })
 

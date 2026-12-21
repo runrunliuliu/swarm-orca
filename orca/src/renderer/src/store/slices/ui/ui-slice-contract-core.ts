@@ -67,6 +67,10 @@ export type TaskPageData = {
   /** AE-14: sidebar Target icon deep-link — open Auto Evolve → Goals with
    *  this repo preselected. One-shot request carried on taskPageData. */
   autoEvolveGoalsRepoId?: string
+  /** #394: deep-link into Auto Evolve → Decisions for one decision group.
+   *  `key` is the group key; `signature` optionally pins the content version
+   *  so drift between click and re-read is reported, not silently applied. */
+  autoEvolveDecision?: { key: string; signature?: string; question?: string }
 }
 
 export type NewWorkspaceDraft = {

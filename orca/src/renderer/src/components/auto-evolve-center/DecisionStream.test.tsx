@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   AutoEvolveCenterSnapshot,
@@ -23,7 +23,7 @@ function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCe
     pending: new Set<string>(),
     refresh: vi.fn(async () => {}),
     pause: vi.fn(async () => true),
-    decide: vi.fn(async () => true),
+    decide: vi.fn(async () => ({ outcomes: {}, applied: [], reported: false })),
     review: vi.fn(async () => true),
     revoke: vi.fn(async () => true),
     saveGoals: vi.fn(async () => true),
@@ -159,5 +159,135 @@ describe('DecisionStream drawer', () => {
     await screen.findByTestId('decision-detail-sheet')
     expect(screen.getByRole('button', { name: 'Confirm decision' })).toBeDisabled()
     expect(model.decide).not.toHaveBeenCalled()
+  })
+
+  it('never preselects the recommendation; confirm waits for an explicit pick', async () => {
+    const model = makeModel()
+    render(
+      <DecisionStream model={model} snapshot={makeSnapshot([makeDecisionItem('i1')])} />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Evidence & rollback' }))
+    await screen.findByTestId('decision-detail-sheet')
+    // 'safe' is recommended but only carries the marker badge — no radio checked.
+    expect(screen.getByRole('radio', { name: /safe/ })).toHaveAttribute(
+      'aria-checked',
+      'false'
+    )
+    expect(screen.getByRole('button', { name: 'Confirm decision' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('radio', { name: /fast/ }))
+    expect(screen.getByRole('button', { name: 'Confirm decision' })).toBeEnabled()
+  })
+
+  it('blocks a stale submit with a reason when the group was handled elsewhere', async () => {
+    const model = makeModel()
+    const { rerender } = render(
+      <DecisionStream model={model} snapshot={makeSnapshot([makeDecisionItem('i1')])} />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /fast/ }))
+    await screen.findByTestId('decision-detail-sheet')
+
+    // Another window answered: the item is no longer a pending decision.
+    rerender(
+      <DecisionStream
+        model={model}
+        snapshot={makeSnapshot([
+          makeDecisionItem('i1', { kind: 'notification', decision: undefined })
+        ])}
+      />
+    )
+    expect(screen.getByRole('button', { name: 'Confirm decision' })).toBeDisabled()
+    expect(screen.getByText(/no longer pending/i)).toBeInTheDocument()
+    expect(model.decide).not.toHaveBeenCalled()
+  })
+
+  it('shows the per-item receipt when a group submit partially applies', async () => {
+    const model = makeModel({
+      decide: vi.fn(async () => ({
+        outcomes: { i1: 'applied', i2: 'recheck_failed' },
+        applied: ['i1'],
+        reported: true
+      }))
+    })
+    render(
+      <DecisionStream
+        model={model}
+        snapshot={makeSnapshot([makeDecisionItem('i1'), makeDecisionItem('i2')])}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /fast/ }))
+    await screen.findByTestId('decision-detail-sheet')
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm decision' }))
+    await screen.findByTestId('decision-result')
+    expect(screen.getByText('Resumed')).toBeInTheDocument()
+    expect(screen.getByText('Pre-resume recheck failed')).toBeInTheDocument()
+  })
+})
+
+describe('DecisionStream deep link', () => {
+  it('opens the drawer on the exact group for a matched request', async () => {
+    const model = makeModel()
+    render(
+      <DecisionStream
+        model={model}
+        snapshot={makeSnapshot([
+          makeDecisionItem('i1'),
+          makeDecisionItem('i2', { decision: makeDecision({ key: 'k2', question: 'Other?' }) })
+        ])}
+        requestedDecision={{ key: 'k1', question: 'Pick a lane?', nonce: 1 }}
+      />
+    )
+    await screen.findByTestId('decision-detail-sheet')
+    expect(
+      within(screen.getByTestId('decision-detail-sheet')).getByText('Pick a lane?')
+    ).toBeInTheDocument()
+    const card = document.querySelector('[data-decision-key="k1"]')
+    expect(card?.className).toContain('ring-2')
+  })
+
+  it('reports missing, expired and drifted targets without selecting another', async () => {
+    const model = makeModel({ now: NOW + 120_000 })
+    const { rerender } = render(
+      <DecisionStream
+        model={model}
+        snapshot={makeSnapshot([makeDecisionItem('i1')])}
+        requestedDecision={{ key: 'gone', question: 'Handled?', nonce: 1 }}
+      />
+    )
+    expect(await screen.findByTestId('decision-navigation-notice')).toHaveAttribute(
+      'data-notice-status',
+      'missing'
+    )
+    expect(screen.queryByTestId('decision-detail-sheet')).toBeNull()
+
+    rerender(
+      <DecisionStream
+        model={model}
+        snapshot={makeSnapshot([
+          makeDecisionItem('i1', { decision: makeDecision({ validUntil: NOW + 60_000 }) })
+        ])}
+        requestedDecision={{ key: 'k1', question: 'Pick a lane?', nonce: 2 }}
+      />
+    )
+    expect(await screen.findByTestId('decision-navigation-notice')).toHaveAttribute(
+      'data-notice-status',
+      'expired'
+    )
+
+    rerender(
+      <DecisionStream
+        model={model}
+        snapshot={makeSnapshot([
+          makeDecisionItem('i3', {
+            decision: makeDecision({ validUntil: NOW + 200_000 })
+          })
+        ])}
+        requestedDecision={{ key: 'k1', signature: 'stale-signature', nonce: 3 }}
+      />
+    )
+    expect(await screen.findByTestId('decision-navigation-notice')).toHaveAttribute(
+      'data-notice-status',
+      'changed'
+    )
+    expect(screen.queryByTestId('decision-detail-sheet')).toBeNull()
   })
 })

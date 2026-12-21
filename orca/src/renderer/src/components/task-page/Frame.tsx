@@ -12,6 +12,7 @@ import type {
   AutoEvolveCenterView
 } from '../auto-evolve-center/auto-evolve-center-tabs'
 import { useAutoEvolveCenter } from '../auto-evolve-center/use-auto-evolve-center'
+import type { RequestedDecisionTarget } from '../auto-evolve-center/DecisionStream'
 
 /** The padded column the list card lives in. The rendered harness imports this
  *  constant so a fixture cannot drift from the page. */
@@ -45,6 +46,11 @@ export function TaskPageFrame({
   const [goalsFocusRepoId, setGoalsFocusRepoId] = useState<string | undefined>()
   const [consumedGoalsPageData, setConsumedGoalsPageData] = useState<unknown>(null)
   const goalsRepoRequest = model.pageData?.autoEvolveGoalsRepoId
+  // #394: a decision deep link resolves inside the decisions stream against
+  // the live snapshot; the nonce makes each request one-shot.
+  const [decisionRequest, setDecisionRequest] = useState<RequestedDecisionTarget | null>(null)
+  const [consumedDecisionPageData, setConsumedDecisionPageData] = useState<unknown>(null)
+  const decisionRequestData = model.pageData?.autoEvolveDecision
   const onAutoEvolveTabChange = (tab: AutoEvolveCenterTab, view?: AutoEvolveCenterView): void => {
     setAutoEvolveTab(tab)
     setEvolveView(view ?? 'overview')
@@ -58,6 +64,16 @@ export function TaskPageFrame({
     setAutoEvolveTab('evolve')
     setEvolveView('goals')
     setGoalsFocusRepoId(goalsRepoRequest)
+  }
+  if (
+    decisionRequestData?.key &&
+    autoEvolve.available &&
+    model.pageData !== consumedDecisionPageData
+  ) {
+    setConsumedDecisionPageData(model.pageData)
+    setAutoEvolveTab('evolve')
+    setEvolveView('decisions')
+    setDecisionRequest((prev) => ({ ...decisionRequestData, nonce: (prev?.nonce ?? 0) + 1 }))
   }
   useEffect(() => {
     if (!autoEvolve.available && autoEvolveTab !== 'tasks') {
@@ -99,6 +115,8 @@ export function TaskPageFrame({
             view={evolveView}
             onViewChange={setEvolveView}
             goalsFocusRepoId={goalsFocusRepoId}
+            requestedDecision={decisionRequest}
+            onDismissRequestedDecision={() => setDecisionRequest(null)}
           />
         ) : (
           <>

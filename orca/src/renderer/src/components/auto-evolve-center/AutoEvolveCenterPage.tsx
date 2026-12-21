@@ -3,7 +3,7 @@ import { cn } from '@/lib/utils'
 import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterStream, AutoEvolveCenterView } from './auto-evolve-center-tabs'
 import { partitionCenterItems } from './auto-evolve-center-model'
-import { DecisionStream } from './DecisionStream'
+import { DecisionStream, type RequestedDecisionTarget } from './DecisionStream'
 import { DeliveryStream, NotificationStream, ReviewStream } from './ItemStreams'
 import { CenterRail } from './CenterRail'
 import { CenterOverview } from './CenterOverview'
@@ -56,13 +56,18 @@ export function AutoEvolveCenterPage({
   model,
   view,
   onViewChange,
-  goalsFocusRepoId
+  goalsFocusRepoId,
+  requestedDecision = null,
+  onDismissRequestedDecision
 }: {
   model: AutoEvolveCenterModel
   view: AutoEvolveCenterView
   onViewChange: (view: AutoEvolveCenterView) => void
   /** AE-14: repo id the sidebar Target icon asked to preselect in Goals. */
   goalsFocusRepoId?: string
+  /** #394: one-shot deep link resolved inside the decisions stream. */
+  requestedDecision?: RequestedDecisionTarget | null
+  onDismissRequestedDecision?: () => void
 }): React.JSX.Element {
   const { status, snapshot, error } = model
 
@@ -92,6 +97,8 @@ export function AutoEvolveCenterPage({
       view={view}
       onViewChange={onViewChange}
       goalsFocusRepoId={goalsFocusRepoId}
+      requestedDecision={requestedDecision}
+      onDismissRequestedDecision={onDismissRequestedDecision}
     />
   )
 }
@@ -101,13 +108,17 @@ function CenterBody({
   snapshot,
   view,
   onViewChange,
-  goalsFocusRepoId
+  goalsFocusRepoId,
+  requestedDecision = null,
+  onDismissRequestedDecision
 }: {
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
   view: AutoEvolveCenterView
   onViewChange: (view: AutoEvolveCenterView) => void
   goalsFocusRepoId?: string
+  requestedDecision?: RequestedDecisionTarget | null
+  onDismissRequestedDecision?: () => void
 }): React.JSX.Element {
   const streams = partitionCenterItems(snapshot)
   const discoveryModel = useAutoEvolveLiveConfig(view === 'discovery')
@@ -175,7 +186,12 @@ function CenterBody({
           ) : view === 'goals' ? (
             <GoalsView model={model} snapshot={snapshot} focusRepoId={goalsFocusRepoId} />
           ) : view === 'decisions' ? (
-            <DecisionStream model={model} snapshot={snapshot} />
+            <DecisionStream
+              model={model}
+              snapshot={snapshot}
+              requestedDecision={requestedDecision}
+              onDismissRequestedDecision={onDismissRequestedDecision}
+            />
           ) : view === 'reviews' ? (
             <div className="flex flex-col gap-4">
               <ReviewStream model={model} items={streams.reviews} />

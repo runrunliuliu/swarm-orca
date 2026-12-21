@@ -31,6 +31,85 @@ export type DecisionDrawerTarget = {
   initialChoice: string | null
 }
 
+/** Why the frozen selection can no longer be submitted, in user-facing order:
+ *  gone (handled elsewhere or replaced), expired, drifted member set, or a
+ *  failed pre-resume recheck. `null` means the submit may proceed. */
+type DecisionBlockReason = 'handled' | 'expired' | 'changed' | 'not_ready'
+
+function blockReasonText(reason: DecisionBlockReason): string {
+  switch (reason) {
+    case 'handled':
+      return translate(
+        'auto.components.auto-evolve-center.drawer.blockHandled',
+        'This decision is no longer pending — it may have been handled in another window or replaced.'
+      )
+    case 'expired':
+      return translate(
+        'auto.components.auto-evolve-center.drawer.blockExpired',
+        'This decision has expired and can no longer be confirmed.'
+      )
+    case 'changed':
+      return translate(
+        'auto.components.auto-evolve-center.drawer.blockChanged',
+        'The affected tasks changed since this view opened. Close and review the latest state before confirming.'
+      )
+    case 'not_ready':
+      return translate(
+        'auto.components.auto-evolve-center.drawer.notReadyHint',
+        'Pre-resume recheck has not passed for any affected task.'
+      )
+  }
+}
+
+function outcomeLabel(verdict: string): string {
+  switch (verdict) {
+    case 'applied':
+      return translate('auto.components.auto-evolve-center.drawer.outcome.applied', 'Resumed')
+    case 'missing':
+      return translate(
+        'auto.components.auto-evolve-center.drawer.outcome.missing',
+        'No longer pending'
+      )
+    case 'changed':
+      return translate(
+        'auto.components.auto-evolve-center.drawer.outcome.changed',
+        'Changed since review'
+      )
+    case 'handled':
+      return translate(
+        'auto.components.auto-evolve-center.drawer.outcome.handled',
+        'Already handled elsewhere'
+      )
+    case 'recheck_failed':
+      return translate(
+        'auto.components.auto-evolve-center.drawer.outcome.recheckFailed',
+        'Pre-resume recheck failed'
+      )
+    case 'expired':
+      return translate(
+        'auto.components.auto-evolve-center.drawer.outcome.expired',
+        'Expired before apply'
+      )
+    case 'policy_changed':
+      return translate(
+        'auto.components.auto-evolve-center.drawer.outcome.policyChanged',
+        'Matching policy changed'
+      )
+    case 'apply_failed':
+      return translate(
+        'auto.components.auto-evolve-center.drawer.outcome.applyFailed',
+        'Backend refused the resume'
+      )
+    default:
+      return verdict
+  }
+}
+
+type DecisionSubmitResult = {
+  choice: string
+  rows: { id: string; label: string; verdict: string }[]
+}
+
 /**
  * Decision detail + explicit-policy confirmation drawer (design §8.1 fig.3).
  * `target.ids` is frozen at open time so a polling refresh can never silently
@@ -48,12 +127,18 @@ export function DecisionDetailSheet({
   onClose: () => void
 }): React.JSX.Element {
   const group = target?.group ?? null
-  const liveGroup = group
-    ? (partitionCenterItems(snapshot).decisionGroups.find((candidate) => candidate.key === group.key) ??
-      group)
+  const foundGroup = group
+    ? (partitionCenterItems(snapshot).decisionGroups.find(
+        (candidate) => candidate.key === group.key
+      ) ?? null)
     : null
+  // Display falls back to the frozen group so an already-handled decision still
+  // shows what the user was looking at; `foundGroup === null` is what blocks
+  // a stale submit, never the fallback.
+  const liveGroup = foundGroup ?? group
   const [choice, setChoice] = useState<string | null>(target?.initialChoice ?? null)
   const [scope, setScope] = useState<AutoEvolveDecisionScope>('once')
+  const [result, setResult] = useState<DecisionSubmitResult | null>(null)
   const { now, pending, decide } = model
 
   const runs = snapshot.runs
@@ -79,25 +164,34 @@ export function DecisionDetailSheet({
   const frozenItems = target.ids
     .map((id) => snapshot.items.find((item) => item.id === id))
     .filter((item): item is AutoEvolveCenterSnapshot['items'][number] => Boolean(item))
-  const frozenReady =
+  // Split presence from readiness: a member that vanished or changed kind is
+  // version drift ('changed'), while members still pending but failing the
+  // recheck are 'not_ready'.
+  const frozenPresent =
     frozenItems.length === target.ids.length &&
     frozenItems.every(
       (item) => item.kind === 'decision' && item.decision?.key === group.key
-    ) &&
-    frozenItems.some(itemReady)
-  const actionable = decisionGroupActionable(liveGroup, now) && frozenReady
+    )
+  const frozenSomeReady = frozenPresent && frozenItems.some(itemReady)
+  const blockReason: DecisionBlockReason | null = !foundGroup
+    ? 'handled'
+    : foundGroup.validUntil <= now
+      ? 'expired'
+      : !frozenPresent
+        ? 'changed'
+        : !decisionGroupActionable(foundGroup, now) || !frozenSomeReady
+          ? 'not_ready'
+          : null
+  // The recommendation is a marker only: nothing is preselected, so the user
+  // must pick an option explicitly before the confirm button enables.
   const effectiveChoice =
-    choice && decision.options.includes(choice)
-      ? choice
-      : (decision.recommended && decision.options.includes(decision.recommended)
-          ? decision.recommended
-          : decision.options[0]) || null
+    choice && decision.options.includes(choice) ? choice : null
   const scopeOk = availability[scope].available
   const busy = pending.has(`decide:${[...target.ids].sort().join(',')}`)
   const canConfirm =
+    result === null &&
     !busy &&
-    actionable &&
-    !expired &&
+    blockReason === null &&
     effectiveChoice !== null &&
     !denied.has(effectiveChoice) &&
     scopeOk
@@ -106,10 +200,33 @@ export function DecisionDetailSheet({
     if (!canConfirm || !effectiveChoice) {
       return
     }
-    const ok = await decide(target.ids, effectiveChoice, scope)
-    if (ok) {
-      onClose()
+    const labels = new Map(
+      frozenItems.map((item) => [
+        item.id,
+        `${item.repo}${item.issue ? `#${item.issue}` : ''} ${item.title}`.trim()
+      ])
+    )
+    const outcome = await decide(target.ids, effectiveChoice, scope)
+    if (!outcome) {
+      return
     }
+    const failed = outcome.reported
+      ? target.ids.filter((id) => outcome.outcomes[id] !== 'applied')
+      : []
+    if (!outcome.reported || failed.length === 0) {
+      onClose()
+      return
+    }
+    // Partial application: keep the drawer open on the per-item receipt; the
+    // refreshed snapshot already shows the failed members as still pending.
+    setResult({
+      choice: effectiveChoice,
+      rows: target.ids.map((id) => ({
+        id,
+        label: labels.get(id) ?? id,
+        verdict: outcome.outcomes[id] ?? 'unknown'
+      }))
+    })
   }
 
   return (
@@ -164,16 +281,53 @@ export function DecisionDetailSheet({
               )}
             </h4>
             <div className="flex flex-col gap-1.5 rounded-md bg-muted/30 px-3 py-2.5 text-xs">
-              {decision.evidence ? <p>{decision.evidence}</p> : null}
-              {decision.rollback ? (
-                <p className="text-muted-foreground">
-                  {translate(
-                    'auto.components.auto-evolve-center.drawer.rollback',
-                    'Rollback: {{value}}',
-                    { value: decision.rollback }
-                  )}
-                </p>
-              ) : null}
+              <dl className="flex flex-col gap-1.5">
+                <div className="flex gap-2">
+                  <dt className="w-16 flex-none text-muted-foreground">
+                    {translate(
+                      'auto.components.auto-evolve-center.drawer.evidenceLabel',
+                      'Evidence'
+                    )}
+                  </dt>
+                  <dd className="min-w-0">
+                    {decision.evidence ||
+                      translate(
+                        'auto.components.auto-evolve-center.drawer.notProvided',
+                        'Not provided'
+                      )}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-16 flex-none text-muted-foreground">
+                    {translate(
+                      'auto.components.auto-evolve-center.drawer.rollbackLabel',
+                      'Rollback'
+                    )}
+                  </dt>
+                  <dd className="min-w-0">
+                    {decision.rollback ||
+                      translate(
+                        'auto.components.auto-evolve-center.drawer.notProvided',
+                        'Not provided'
+                      )}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-16 flex-none text-muted-foreground">
+                    {translate(
+                      'auto.components.auto-evolve-center.drawer.consequenceLabel',
+                      'If unanswered'
+                    )}
+                  </dt>
+                  <dd className="min-w-0">
+                    {decision.consequence ||
+                      translate(
+                        'auto.components.auto-evolve-center.drawer.expiryDefault',
+                        'The request lapses at the deadline; blocked tasks stay blocked and nothing is approved automatically.'
+                      )}
+                  </dd>
+                </div>
+              </dl>
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {(frozenItems.length > 0 ? frozenItems : group.items).map((item) => (
                   <span
@@ -205,6 +359,44 @@ export function DecisionDetailSheet({
             </div>
           </section>
 
+          {result ? (
+            <section className="flex flex-col gap-2" data-testid="decision-result">
+              <h4 className="text-xs font-semibold text-foreground">
+                {translate(
+                  'auto.components.auto-evolve-center.drawer.resultTitle',
+                  'Submit result — {{applied}} of {{total}} resumed',
+                  {
+                    applied: result.rows.filter((row) => row.verdict === 'applied').length,
+                    total: result.rows.length
+                  }
+                )}
+              </h4>
+              <div className="flex flex-col gap-1.5 rounded-md bg-muted/30 px-3 py-2.5 text-xs">
+                <p className="text-muted-foreground">
+                  {translate(
+                    'auto.components.auto-evolve-center.drawer.resultNote',
+                    'Choice “{{choice}}” was submitted once. Items that failed stay pending with their reason and were re-read; nothing is retried automatically.',
+                    { choice: result.choice }
+                  )}
+                </p>
+                <ul className="flex flex-col gap-1">
+                  {result.rows.map((row) => (
+                    <li key={row.id} className="flex items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate text-foreground/90">
+                        {row.label}
+                      </span>
+                      <Badge
+                        variant={row.verdict === 'applied' ? 'secondary' : 'destructive'}
+                      >
+                        {outcomeLabel(row.verdict)}
+                      </Badge>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </section>
+          ) : (
+            <>
           <section className="flex flex-col gap-2">
             <h4 className="text-xs font-semibold text-foreground">
               {translate(
@@ -363,6 +555,8 @@ export function DecisionDetailSheet({
               'Boundary: confirming resumes the original stage only — it never triggers a second create and never approves migration, merge or deploy on its own. No response is not consent.'
             )}
           </p>
+            </>
+          )}
         </div>
 
         <footer className="flex items-center gap-2 border-t border-border/60 px-5 py-3">
@@ -370,12 +564,9 @@ export function DecisionDetailSheet({
             {translate('auto.components.auto-evolve-center.drawer.cancel', 'Cancel')}
           </Button>
           <div className="ml-auto flex items-center gap-2">
-            {!actionable && !expired ? (
+            {blockReason && !result ? (
               <span className="text-[11px] text-muted-foreground">
-                {translate(
-                  'auto.components.auto-evolve-center.drawer.notReadyHint',
-                  'Pre-resume recheck has not passed for any affected task.'
-                )}
+                {blockReasonText(blockReason)}
               </span>
             ) : null}
             <Button size="sm" disabled={!canConfirm} onClick={() => void confirm()}>

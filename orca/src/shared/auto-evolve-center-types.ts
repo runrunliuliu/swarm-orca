@@ -303,6 +303,17 @@ export type AutoEvolveGoalsIndexEntry = {
   deferredCount: number
 }
 
+/** Decide receipt (#394): present only on the snapshot returned by a `decide`
+ *  call, never on a plain snapshot. `outcomes` maps every submitted id to
+ *  'applied' or a stable skip reason so partial application is shown per item. */
+export type AutoEvolveDecisionResult = {
+  ids: string[]
+  choice: string
+  scope: AutoEvolveDecisionScope
+  applied: string[]
+  outcomes: Record<string, string>
+}
+
 export type AutoEvolveCenterSnapshot = {
   runs: AutoEvolveRun[]
   stops?: AutoEvolveStop[]
@@ -311,6 +322,7 @@ export type AutoEvolveCenterSnapshot = {
   report?: AutoEvolveCenterReport
   goals?: AutoEvolveGoalsProject[]
   ticks?: AutoEvolveTickEvent[]
+  decisionResult?: AutoEvolveDecisionResult
 }
 
 export type AutoEvolveCenterRequest =

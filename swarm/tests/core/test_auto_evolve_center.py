@@ -91,6 +91,26 @@ class CenterTests(OpsCase):
         self.assertEqual(sorted(item['state'] for item in view['items']),
                          ['NeedsDecision', 'Running'])
         self.assertEqual(len(view['policies']), 1)
+        # The decide receipt names each submitted id's verdict (#394).
+        result = view['decisionResult']
+        self.assertEqual(result['scope'], 'all')
+        self.assertEqual(result['choice'], 'a')
+        self.assertEqual(sorted(result['ids']), sorted(ids))
+        self.assertEqual(len(result['applied']), 1)
+        self.assertEqual(sorted(result['outcomes'].values()),
+                         ['applied', 'apply_failed'])
+        self.assertEqual(set(result['outcomes']), set(ids))
+
+    def test_decide_reports_applied_outcome_per_item(self):
+        self.paired()
+        self.pending()
+        item_id = self.call()['items'][0]['id']
+        view = self.confirm('once')
+        result = view['decisionResult']
+        self.assertEqual(result['outcomes'], {item_id: 'applied'})
+        self.assertEqual(result['applied'], [item_id])
+        # A later snapshot carries no receipt: it is a decide-only field.
+        self.assertNotIn('decisionResult', self.call())
 
     def test_project_policy_applies_only_until_revoked(self):
         self.paired()

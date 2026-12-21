@@ -232,6 +232,14 @@ const AutoEvolveCenterReportSchema = z.object({
   )
 })
 
+const AutoEvolveDecisionResultSchema = z.object({
+  ids: z.array(z.string()),
+  choice: z.string(),
+  scope: z.enum(['once', 'project', 'all', 'deny']),
+  applied: z.array(z.string()),
+  outcomes: z.record(z.string(), z.string())
+})
+
 const AutoEvolveCenterSnapshotSchema = z.object({
   runs: z.array(AutoEvolveRunSchema),
   stops: z.array(AutoEvolveStopSchema).optional(),
@@ -239,7 +247,8 @@ const AutoEvolveCenterSnapshotSchema = z.object({
   policies: z.array(AutoEvolvePolicySchema),
   report: AutoEvolveCenterReportSchema.optional(),
   goals: z.array(AutoEvolveGoalsProjectSchema).optional(),
-  ticks: z.array(AutoEvolveTickEventSchema).optional()
+  ticks: z.array(AutoEvolveTickEventSchema).optional(),
+  decisionResult: AutoEvolveDecisionResultSchema.optional()
 })
 
 function parseSnapshot(value: unknown): AutoEvolveCenterSnapshot | null {
