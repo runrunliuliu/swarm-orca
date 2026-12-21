@@ -129,9 +129,9 @@ export function decisionGroupActionable(group: DecisionGroup, now: number): bool
   return group.validUntil > now && group.readyCount > 0
 }
 
-/** Runs eligible to carry a persisted policy: unpaused and unexpired. */
+/** Runs eligible to carry a persisted policy. Older hosts fold all stops into paused. */
 export function eligibleRuns(runs: readonly AutoEvolveRun[], now: number): AutoEvolveRun[] {
-  return runs.filter((run) => !run.paused && run.deadlineAt > now)
+  return runs.filter((run) => !run.paused && !run.policyBlocked && run.deadlineAt > now)
 }
 
 export type ScopeAvailability = Record<
@@ -141,7 +141,7 @@ export type ScopeAvailability = Record<
 
 /** Which of the four scopes the backend could honor for this group right now.
  *  `project` needs a single repo *and* a live authorization for it; `all`/`deny`
- *  need at least one eligible run (the backend narrows to !paused, unexpired). */
+ *  need at least one unexpired run without active stops. */
 export function scopeAvailability(
   group: DecisionGroup,
   runs: readonly AutoEvolveRun[],
@@ -403,7 +403,7 @@ export function runSummary(
   pausedCount: number
   liveCount: number
 } {
-  const live = eligibleRuns(runs, now)
+  const live = runs.filter((run) => !run.paused && run.deadlineAt > now)
   return {
     used: runs.reduce((sum, run) => sum + run.startsUsed, 0),
     max: runs.reduce((sum, run) => sum + run.maxStarts, 0),

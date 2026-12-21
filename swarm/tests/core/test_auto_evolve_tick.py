@@ -642,6 +642,41 @@ class TickTests(LifecycleCase):
         self.assertEqual(self.store.active_stops(), [])
         self.check_state('Running')
 
+    def test_devin_1440_10080_pool_launches_via_tick_under_default_scope(self):
+        self.authorize()
+        self.config['startupAgent'] = 'devin'
+        self.identity = {'status': 'verified', 'poolId': 'devin_code_plan'}
+        self.fake.quota['rankedCandidates'] = [
+            {'candidateId': 'devin:default', 'agent': 'devin', 'profile': 'default',
+             'modelId': 'swe-1.5', 'poolId': 'devin_code_plan', 'eligible': True,
+             'skipReasons': []},
+        ]
+        self.fake.quota['selectedCandidateId'] = 'devin:default'
+        self.fake.quota['poolSnapshots'] = {
+            'devin_code_plan': {
+                'poolId': 'devin_code_plan',
+                'observedAt': self.at,
+                'source': 'live_quota',
+                'isStale': False,
+                'observationIsAttributed': True,
+                'activeInFlight': 0,
+                'admission': {'status': 'admitted'},
+                'admissionWindows': [
+                    {'windowMinutes': 1440, 'userReservePercent': 30, 'taskBufferPercent': 15},
+                    {'windowMinutes': 10080, 'userReservePercent': 30, 'taskBufferPercent': 5},
+                ],
+                'primaryWindow': {'usedPercent': 20, 'windowMinutes': 1440,
+                                  'resetsAt': self.at + 3_600_000, 'observedAt': self.at},
+                'secondaryWindow': {'usedPercent': 40, 'windowMinutes': 10080,
+                                    'resetsAt': self.at + 86_400_000, 'observedAt': self.at},
+            },
+        }
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.assertEqual(len(self.creates), 1)
+        self.assertEqual(self.store.active_stops(), [])
+        self.check_state('Running')
+
     # ------------------------------------------------------ completion settle
 
     def git(self, cwd, *args):

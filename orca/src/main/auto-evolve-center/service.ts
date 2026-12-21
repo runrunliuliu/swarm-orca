@@ -177,13 +177,34 @@ const AutoEvolveItemSchema = z.object({
     .optional()
 })
 
+const AutoEvolveCandidateSupplySchema = z.object({
+  planAt: z.number(),
+  authorized: z.number().int().nonnegative(),
+  launchable: z.number().int().nonnegative(),
+  waiting: z.number().int().nonnegative(),
+  excluded: z.number().int().nonnegative(),
+  reasons: z.array(
+    z.object({
+      code: z.string(),
+      count: z.number().int().positive(),
+      issues: z.array(z.object({ issue: z.number(), title: z.string(), url: z.string() }))
+    })
+  )
+})
+
 const AutoEvolveRunSchema = z.object({
   repo: z.string(),
   project: z.string().optional(),
   startsUsed: z.number(),
   maxStarts: z.number(),
   deadlineAt: z.number(),
-  paused: z.boolean()
+  paused: z.boolean(),
+  policyBlocked: z.boolean().optional(),
+  grantedAt: z.number().optional(),
+  availablePoolCount: z.number().int().nonnegative().optional(),
+  heldSlots: z.number().int().nonnegative().optional(),
+  candidateSupply: AutoEvolveCandidateSupplySchema.optional(),
+  planExpiresAt: z.number().optional()
 })
 
 const AutoEvolvePolicySchema = z.object({
@@ -227,6 +248,7 @@ const AutoEvolveTickEventSchema = z.object({
   poolId: z.string().optional(),
   attemptId: z.string().optional(),
   reconcileSummary: z.string().optional(),
+  candidateSupply: AutoEvolveCandidateSupplySchema.optional(),
   detail: z.record(z.string(), z.unknown()).optional()
 })
 

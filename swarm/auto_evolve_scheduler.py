@@ -135,20 +135,14 @@ def _integer(value, code, *, minimum=None, maximum=None):
     return value
 
 
-def _normalize_scope(value):
-    """The authorization's window/buffer policy; defaults are the pilot's."""
-    if value is None:
-        return {'requiredWindows': [minutes for minutes, _ in DEFAULT_REQUIRED_WINDOWS],
-                'reservePercent': DEFAULT_RESERVE_PERCENT,
-                'localBudgetBuffer': 0.0,
-                'buffers': {str(minutes): buffer
-                            for minutes, buffer in DEFAULT_REQUIRED_WINDOWS}}
+def _normalize_scope_entry(value, *, default_windows, default_reserve,
+                           default_buffers, default_local_buffer):
     require(isinstance(value, dict), 'authorization_scope_invalid')
-    windows = value.get('requiredWindows', [m for m, _ in DEFAULT_REQUIRED_WINDOWS])
+    windows = value.get('requiredWindows', default_windows)
     require(isinstance(windows, list) and windows, 'authorization_scope_invalid')
     normalized_windows = [_integer(item, 'authorization_scope_invalid', minimum=1)
                           for item in windows]
-    reserve = value.get('reservePercent', DEFAULT_RESERVE_PERCENT)
+    reserve = value.get('reservePercent', default_reserve)
     require(_number(reserve) and 0 <= reserve <= 100, 'authorization_scope_invalid', reserve)
     buffers = value.get('buffers', {})
     require(isinstance(buffers, dict), 'authorization_scope_invalid')
@@ -156,15 +150,50 @@ def _normalize_scope(value):
     for minutes in normalized_windows:
         buffer = buffers.get(str(minutes), buffers.get(minutes))
         if buffer is None:
-            buffer = dict(DEFAULT_REQUIRED_WINDOWS).get(minutes, 0)
+            buffer = default_buffers.get(str(minutes),
+                                         dict(DEFAULT_REQUIRED_WINDOWS).get(minutes, 0))
         require(_number(buffer) and 0 <= buffer <= 100, 'authorization_scope_invalid', buffer)
         normalized_buffers[str(minutes)] = float(buffer)
-    local_buffer = value.get('localBudgetBuffer', 0)
+    local_buffer = value.get('localBudgetBuffer', default_local_buffer)
     require(_number(local_buffer) and 0 <= local_buffer <= 100,
             'authorization_scope_invalid', local_buffer)
     return {'requiredWindows': normalized_windows, 'reservePercent': float(reserve),
             'localBudgetBuffer': float(local_buffer),
             'buffers': normalized_buffers}
+
+
+def _normalize_scope(value):
+    """The authorization's window/buffer policy; defaults are the pilot's."""
+    default_windows = [minutes for minutes, _ in DEFAULT_REQUIRED_WINDOWS]
+    default_buffers = {str(minutes): float(buffer)
+                       for minutes, buffer in DEFAULT_REQUIRED_WINDOWS}
+    if value is None:
+        return {'requiredWindows': default_windows,
+                'reservePercent': DEFAULT_RESERVE_PERCENT,
+                'localBudgetBuffer': 0.0,
+                'buffers': default_buffers}
+    normalized = _normalize_scope_entry(
+        value,
+        default_windows=default_windows,
+        default_reserve=DEFAULT_RESERVE_PERCENT,
+        default_buffers=default_buffers,
+        default_local_buffer=0.0,
+    )
+    pools = value.get('pools')
+    if pools is not None:
+        require(isinstance(pools, dict), 'authorization_scope_invalid')
+        normalized_pools = {}
+        for pool_id, entry in pools.items():
+            pool_key = _text(pool_id, 'authorization_scope_invalid')
+            normalized_pools[pool_key] = _normalize_scope_entry(
+                entry,
+                default_windows=normalized['requiredWindows'],
+                default_reserve=normalized['reservePercent'],
+                default_buffers=normalized['buffers'],
+                default_local_buffer=normalized['localBudgetBuffer'],
+            )
+        normalized['pools'] = normalized_pools
+    return normalized
 
 
 def _text(value, code):
@@ -348,7 +377,79 @@ def _plan_summary(plan):
             'reasons': plan.get('reasons')}
 
 
-def _local_budget_reasons(pool, scope):
+def _pool_scope(scope, pool, pool_id=None):
+    pools = scope.get('pools')
+    if not isinstance(pools, dict):
+        return None
+    target = pool_id or (pool.get('poolId') if isinstance(pool, dict) else None)
+    if isinstance(target, str) and target in pools and isinstance(pools[target], dict):
+        return pools[target]
+    return None
+
+
+def _resolve_window_rules(pool, scope, pool_id=None):
+    """Resolve `(windowMinutes, reservePercent, bufferPercent)` rules for one pool.
+
+    Precedence:
+    1. Explicit per-pool override in `scope['pools'][pool_id]`.
+    2. Pool-declared `admissionWindows` carried on the runtime snapshot (fail-closed
+       if present but empty or malformed).
+    3. Global `scope['requiredWindows']` fallback.
+    """
+    pool_scope = _pool_scope(scope, pool, pool_id=pool_id)
+    if pool_scope is not None:
+        reserve = pool_scope['reservePercent']
+        buffers = pool_scope['buffers']
+        return [(minutes, reserve, buffers[str(minutes)])
+                for minutes in pool_scope['requiredWindows']], None
+    raw_rules = pool.get('admissionWindows')
+    if raw_rules is not None:
+        if not isinstance(raw_rules, list) or not raw_rules:
+            return None, {'code': 'window_unknown', 'detail': 'admission_windows_invalid'}
+        rules = []
+        seen = set()
+        scope_reserve = scope['reservePercent']
+        scope_buffers = scope['buffers']
+        for entry in raw_rules:
+            if not isinstance(entry, dict):
+                return None, {'code': 'window_unknown', 'detail': 'admission_windows_invalid'}
+            minutes = entry.get('windowMinutes')
+            if type(minutes) is not int or minutes < 1 or minutes in seen:
+                return None, {'code': 'window_unknown', 'detail': 'admission_windows_invalid'}
+            seen.add(minutes)
+            rule_reserve = entry.get('userReservePercent')
+            if (not _number(rule_reserve) or not 0 <= rule_reserve <= 100):
+                return None, {'code': 'window_unknown',
+                              'detail': 'admission_windows_invalid'}
+            reserve = max(scope_reserve, float(rule_reserve))
+            rule_buffer = entry.get('taskBufferPercent')
+            if (not _number(rule_buffer) or not 0 <= rule_buffer <= 100):
+                return None, {'code': 'window_unknown',
+                              'detail': 'admission_windows_invalid'}
+            scope_buffer = scope_buffers.get(str(minutes))
+            if scope_buffer is not None:
+                buffer = max(float(scope_buffer), float(rule_buffer))
+            else:
+                buffer = float(rule_buffer)
+            rules.append((minutes, reserve, buffer))
+        return rules, None
+    reserve = scope['reservePercent']
+    buffers = scope['buffers']
+    return [(minutes, reserve, buffers[str(minutes)])
+            for minutes in scope['requiredWindows']], None
+
+
+def _reservation_buffers(pool, scope, pool_id=None):
+    scope = scope or _normalize_scope(None)
+    if isinstance(pool, dict) and pool.get('source') == 'live_quota':
+        rules, error = _resolve_window_rules(pool, scope, pool_id=pool_id)
+        if error is None and rules:
+            return {str(minutes): buffer for minutes, _, buffer in rules}
+    pool_scope = _pool_scope(scope, pool, pool_id=pool_id)
+    return (pool_scope or scope)['buffers']
+
+
+def _local_budget_reasons(pool, scope, *, pool_id=None):
     """Fail-closed check for `local_budget` pools: no subscription windows, only
     a fresh local usage scan behind `localBudgetUsedPercent`."""
     reasons = []
@@ -362,8 +463,9 @@ def _local_budget_reasons(pool, scope):
     if not _number(used) or not 0 <= used <= 100:
         reasons.append({'code': 'window_unknown', 'detail': 'local_budget_used_percent'})
     else:
+        effective_scope = _pool_scope(scope, pool, pool_id=pool_id) or scope
         remaining = 100 - used
-        required = scope['reservePercent'] + scope.get('localBudgetBuffer', 0)
+        required = effective_scope['reservePercent'] + effective_scope.get('localBudgetBuffer', 0)
         if remaining < required:
             reasons.append({'code': 'window_below_reserve',
                             'remainingPercent': remaining,
@@ -371,8 +473,8 @@ def _local_budget_reasons(pool, scope):
     return reasons
 
 
-def _window_reasons(pool, scope, at, max_age):
-    """The 5h/7d necessary-window check, independent of the plan's admission."""
+def _window_reasons(pool, scope, at, max_age, *, pool_id=None):
+    """Per-pool necessary-window check, independent of the plan's admission."""
     require(isinstance(pool, dict), 'pool_snapshot_invalid')
     scope = scope or _normalize_scope(None)
     reasons = []
@@ -397,7 +499,7 @@ def _window_reasons(pool, scope, at, max_age):
     elif admission.get('status') != 'admitted':
         reasons.append({'code': 'admission_unverified'})
     if pool.get('source') == 'local_budget':
-        return reasons + _local_budget_reasons(pool, scope)
+        return reasons + _local_budget_reasons(pool, scope, pool_id=pool_id)
     in_flight = pool.get('activeInFlight')
     attributed = pool.get('observationIsAttributed', True)
     # Older hosts omit observationIsAttributed on first-party live_quota pools;
@@ -409,12 +511,22 @@ def _window_reasons(pool, scope, at, max_age):
             or attributed is not True):
         reasons.append({'code': 'in_flight_unattributed', 'activeInFlight': in_flight})
     windows = _pool_windows(pool)
-    by_minutes = {row.get('windowMinutes'): row for row in windows
-                  if isinstance(row, dict)}
-    reserve = scope['reservePercent']
-    buffers = scope['buffers']
-    for minutes in scope['requiredWindows']:
-        row = by_minutes.get(minutes)
+    by_minutes = {}
+    duplicate_minutes = set()
+    for row in windows:
+        if not isinstance(row, dict):
+            continue
+        minutes = row.get('windowMinutes')
+        if minutes in by_minutes:
+            duplicate_minutes.add(minutes)
+        else:
+            by_minutes[minutes] = row
+    rules, rules_error = _resolve_window_rules(pool, scope, pool_id=pool_id)
+    if rules_error is not None:
+        reasons.append(rules_error)
+        return reasons
+    for minutes, reserve, buffer in rules:
+        row = None if minutes in duplicate_minutes else by_minutes.get(minutes)
         if row is None:
             reasons.append({'code': 'window_missing', 'windowMinutes': minutes})
             continue
@@ -426,7 +538,7 @@ def _window_reasons(pool, scope, at, max_age):
             reasons.append({'code': 'window_unknown', 'windowMinutes': minutes})
             continue
         remaining = 100 - used
-        required = reserve + buffers[str(minutes)]
+        required = reserve + buffer
         if remaining < required:
             reasons.append({'code': 'window_below_reserve', 'windowMinutes': minutes,
                             'remainingPercent': remaining,
@@ -1462,7 +1574,8 @@ class SchedulerStore:
                     pool_snapshot = _pool_snapshot(fresh, row['target'])
                     if pool_snapshot is None:
                         continue
-                    if _window_reasons(pool_snapshot, auth.get('scope'), at, max_age):
+                    if _window_reasons(pool_snapshot, auth.get('scope'), at, max_age,
+                                       pool_id=row['target']):
                         continue
                     evidence = {'poolId': row['target'],
                                 'observedAt': pool_snapshot.get('observedAt'),
@@ -1619,6 +1732,8 @@ class SchedulerStore:
                 for item in reconcile_rows[:10] if isinstance(item, dict)
             ],
         }
+        if result.get('candidateSupply') is not None:
+            detail['candidateSupply'] = result['candidateSupply']
         with self._transaction(write=True) as connection:
             self._event(connection, 'tick', attempt_id=result.get('attemptId'),
                         at=at, **detail)
@@ -1703,6 +1818,7 @@ class SchedulerStore:
             reasons = plan.get('reasons') or []
             return {'action': 'no_launch',
                     'reason': reasons[0]['code'] if reasons else 'no_candidate',
+                    **({'candidateSupply': planner.candidate_supply(plan)} if not reasons else {}),
                     'plan': _plan_summary(plan), 'settled': settled, 'at': at}
 
         pool_snapshot = _pool_snapshot(fresh, pool_id)
@@ -1713,7 +1829,8 @@ class SchedulerStore:
             return {'action': 'paused', 'reason': 'pool_snapshot_missing',
                     'stop': stop, 'plan': _plan_summary(plan), 'settled': settled,
                     'at': at}
-        window_reasons = _window_reasons(pool_snapshot, auth['scope'], at, max_age)
+        window_reasons = _window_reasons(pool_snapshot, auth['scope'], at, max_age,
+                                         pool_id=pool_id)
         if window_reasons:
             code = window_reasons[0]['code']
             stop = self.pause(scope='pool', target=pool_id, code=code,
@@ -1727,7 +1844,8 @@ class SchedulerStore:
         task_key = lifecycle.task_key(auth['repo'], auth['providerIdentity'], issue)
         attempt_id = attempt_id or uuid.uuid4().hex
         request = build_launch_request(auth, recommended, issue, attempt_id)
-        request['reservation'] = auth['scope']['buffers']
+        request['reservation'] = _reservation_buffers(pool_snapshot, auth['scope'],
+                                                      pool_id=pool_id)
         try:
             # A live adapter can bind quota and validate the handoff under the
             # writer lease. Refusals here consume neither claim nor start.
