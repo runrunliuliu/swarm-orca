@@ -396,6 +396,20 @@ Coordinator agent，`startupPrompt` 用 `scripts/launch_mode.py` 的 `plan_launc
    `reconciliation` 里输出同一份 `completion` 预演结论，不写账本、不改 scheduler、
    不释放占用；重复对账幂等，不重复写证据、不二次释放。
 
+   实时状态超过宿主新鲜度窗口（`isRunningAgent: true` 而 `status: null`）时，对账不直接
+   判结束：tick 读取 `terminal.agentTurnEvidence`（宿主最新 hook 行，不带新鲜度门），
+   仅当 `done` 行能绑定到**启动窗口内**记录的首回合基线（`turnBaseline`：同
+   `turnStartedAt`，有 provider session/executionId 时还须一致）才结算；实时
+   `working`/`permission` 状态永远优先于历史 `done` 行。绑定只在 `worktree.create`
+   窗口内发生一次，此后回合不得补绑。无法核验的尝试保留执行槽位与配额占用，原因记入
+   scheduler worktree 回执的 `turnEvidenceHold.reason`（`turn_unbound` 即旧 #353 形态：
+   能力出现前已启动、无启动基线；`turn_mismatch`/`newer_turn`/`session_mismatch`/
+   `process_mismatch`/`permission_wait`/`session_boundary`/`chain_incomplete` 等同理），
+   并在 tick `reconciliation[].turnEvidence` 与状态视图中可见。人工接管路径：先用
+   `terminal.agentStatus`/`terminal.agentTurnEvidence` 只读核实现状，再由操作员执行
+   `auto_evolve_cli.py takeover --attempt-id <id> --process <running|exited|unknown>
+   --reason <原因>`（或 `cancel`）显式交接，不自动释放占用。
+
 请求超时、EOF、断线、结果与身份不匹配、创建后启动报错，一律可能已有副作用：保留意图，
 用原 runtime 的 `worktree.list/show/createStatus` 与终端事实对账。已知 worktree id 直接
 `worktree.show` 核验绑定与 agent；id 未知才 `worktree.list`（`includeArchived:false`，截断只数

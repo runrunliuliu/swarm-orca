@@ -32,6 +32,10 @@ import auto_evolve_scheduler as scheduler
 
 CAPABILITIES = {'worktree.create-idempotency.v1', 'task-source-context.v1',
                 'worktree.linked-work-item-context.v1'}
+# Host capability for `terminal.agentTurnEvidence` (issue #433): the read-only
+# historical turn-end row used only when the freshness-gated live status cannot
+# answer. Older hosts never advertise it and the attempt simply keeps holding.
+TURN_EVIDENCE_CAPABILITY = 'terminal.agent-turn-evidence.v1'
 ACTIVE = {'Starting', 'Unconfirmed', 'Reconciling', 'Running', 'Validating'}
 
 # Bounds for the frozen issue brief materialized beside the task working
@@ -259,6 +263,7 @@ class Round:
                     'private_state_dir_required')
         self.execute = getattr(args, 'execute', False)
         self.reconcile_only = getattr(args, 'reconcile_only', False)
+        self._capabilities = None
         if self.execute:
             self.store = scheduler.open_store(self.root, clock=clock)
         elif self.reconcile_only and (self.root / scheduler.STORE_RELATIVE).is_file():
@@ -276,6 +281,18 @@ class Round:
         rpc.require(response.get('ok') is True and isinstance(response.get('result'), dict),
                     method + '_unavailable')
         return response['result']
+
+    def _status_capabilities(self):
+        """status.get capabilities, read once per round; [] when unreadable."""
+        if self._capabilities is None:
+            try:
+                result = self.read('status.get', {})
+            except (OSError, ValueError, KeyError, TypeError):
+                result = {}
+            advertised = result.get('capabilities')
+            self._capabilities = ([item for item in advertised if isinstance(item, str)]
+                                  if isinstance(advertised, list) else [])
+        return self._capabilities
 
     def observe(self, request, known, *, probe_identity=False, runtime_adopted=False):
         # ``runtime_adopted`` lets an orphaned attempt keep its workspace /
@@ -433,6 +450,7 @@ class Round:
                 and (attempt['worktree'] or {}).get('terminalHandle') == facts['terminal']['handle']):
             facts['identity'] = identity = previous
             facts['identitySource'] = 'ledger'
+        self._record_turn_hold(row, facts)
         if row['state'] == 'Running':
             if 'identity' not in facts or identity.get('status') == 'pending':
                 # A failed read or not-yet-landed evidence is an unknown
@@ -484,6 +502,32 @@ class Round:
             ledger.transition(self.root, ref, result['state'], reason=result['lastReason'],
                               evidence={'source': 'original attempt', 'identity': facts.get('identity')})
 
+    def _record_turn_hold(self, row, facts):
+        """Persist the latest turn-evidence hold reason on the worktree receipt.
+
+        A held attempt keeps its slot; the reason and the manual takeover path
+        must be visible in tick reports and the health view instead of a silent
+        stall (#433, legacy #353 attempts included). Written only when the
+        reason changes, so steady-state rounds add no events.
+        """
+        hold = facts.get('turnEvidence')
+        if not isinstance(hold, dict) or hold.get('ended') is True:
+            return
+        reason = hold.get('reason')
+        if not isinstance(reason, str) or not reason:
+            return
+        known = row.get('worktree') or {}
+        current = known.get('turnEvidenceHold')
+        detail = hold.get('detail')
+        record = {'reason': reason, 'at': self.clock()}
+        if isinstance(detail, str) and detail:
+            record['detail'] = detail
+        if isinstance(current, dict) and current.get('reason') == reason \
+                and current.get('detail') == record.get('detail'):
+            return
+        self.store.record_launch(row['attemptId'], {'status': 'unconfirmed',
+            'worktree': {**known, 'turnEvidenceHold': record}})
+
     def _runtime_adopted(self, row):
         """True when the scheduler row already carries this runtime's adoption."""
         recovery = ((row or {}).get('worktree') or {}).get('runtimeRecovery')
@@ -531,14 +575,95 @@ class Round:
                     'detail': getattr(error, 'detail', None)}
         return {**base, 'verdict': 'adopted', 'duplicate': result['duplicate']}
 
+    def _bind_launch_turn(self, result, *, agent):
+        """Bind the fresh launch's first hook turn while the terminal is provably new.
+
+        Runs inside the launch window, right after the create/delivery/identity
+        verification: the worktree and terminal were just made for this attempt,
+        so any usable hook row on them is the launch's first turn — a fast
+        finisher's `done` binds exactly like a still-running `working` row, and
+        no later turn can ever back-fill the baseline (#433). The baseline rides
+        on the worktree receipt the launch outcome persists. Best-effort: a
+        missing capability, absent row or refused read leaves no baseline, and
+        the attempt then only ever holds on unverifiable evidence.
+        """
+        capabilities = (self.snapshot or {}).get('capabilities')
+        if not isinstance(capabilities, list) \
+                or TURN_EVIDENCE_CAPABILITY not in capabilities:
+            return
+        handle = result.get('agentTerminalHandle')
+        tree = result.get('worktree')
+        worktree_id = tree.get('id') if isinstance(tree, dict) else None
+        if not (isinstance(handle, str) and handle
+                and isinstance(worktree_id, str) and worktree_id):
+            return
+        try:
+            evidence = rpc.read_agent_turn_evidence(self.args, handle, self.transport)
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        baseline = completion.first_turn_baseline(
+            evidence, agent=agent, worktree_id=worktree_id, handle=handle,
+            at=self.clock())
+        if baseline is not None and isinstance(tree, dict):
+            result['worktree'] = {**tree, 'turnBaseline': baseline}
+
+    def _turn_end_evidence(self, row, attempt, request, facts):
+        """Historical turn-end verdict when the live status cannot answer (#433).
+
+        Read-only and reconcile-only: the verdict rides on ``facts`` for the
+        report and the persisted hold record. The baseline itself is bound once
+        at launch (``_bind_launch_turn``); reconciliation never creates or
+        replaces it, so a later turn can never back-fill the binding.
+        """
+        if facts.get('error') or not isinstance(facts.get('agentStatus'), dict):
+            return None
+        if TURN_EVIDENCE_CAPABILITY not in self._status_capabilities():
+            facts['turnEvidence'] = {'ended': False, 'reason': 'capability_absent'}
+            return None
+        handle = (facts.get('terminal') or {}).get('handle')
+        if not handle:
+            return None
+        try:
+            row_evidence = rpc.read_agent_turn_evidence(self.args, handle, self.transport)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            facts['turnEvidence'] = {'ended': False, 'reason': 'evidence_unavailable',
+                                     'detail': getattr(error, 'code', None)
+                                     or type(error).__name__}
+            return None
+        known = (row or {}).get('worktree') or {}
+        baseline = known.get('turnBaseline')
+        verdict = completion.turn_end_evidence(
+            row_evidence, agent=request.get('agent'),
+            worktree_id=(facts.get('workspace') or {}).get('id'),
+            handle=handle,
+            baseline=baseline if isinstance(baseline, dict) else None,
+            at=self.clock())
+        facts['turnEvidence'] = {key: verdict[key] for key in
+                                 ('ended', 'reason', 'endedAt', 'turnStartedAt',
+                                  'interrupted') if key in verdict}
+        return verdict
+
     def _observe_completion(self, row, attempt, request, facts):
         """Read-only completion assessment; dry-run sees the same verdict."""
-        if not completion.turn_ended(facts.get('agentStatus')):
-            return
         state = (row['state'] if row is not None
                  else (attempt['state'] if attempt is not None else None))
         if state not in ('Running', 'Validating'):
             return
+        turn_end = None
+        if not completion.turn_ended(facts.get('agentStatus')):
+            # Fresh live activity (`working`/`permission`) always blocks
+            # settlement — a stale `done` row must never override it. Only the
+            # freshness-expired {isRunningAgent: true, status: null} shape may
+            # fall back to verified historical hook evidence (#433).
+            agent_status = facts.get('agentStatus')
+            stale = (isinstance(agent_status, dict)
+                     and agent_status.get('isRunningAgent') is True
+                     and agent_status.get('status') is None)
+            if not stale:
+                return
+            turn_end = self._turn_end_evidence(row, attempt, request, facts)
+            if not (turn_end and turn_end.get('ended')):
+                return
         settle_info = ((row or {}).get('request') or request).get('settle') or {}
         if not isinstance(settle_info, dict):
             settle_info = {}
@@ -554,6 +679,10 @@ class Round:
             facts['completion'] = completion.assess(
                 path, archive, base, at=self.clock(),
                 attempt_id=request['attemptId'], agent=request.get('agent'))
+            if turn_end:
+                facts['turnEnd'] = {key: turn_end[key] for key in
+                                    ('endedAt', 'turnStartedAt', 'interrupted')
+                                    if key in turn_end}
         except (OSError, ValueError, TypeError, KeyError) as error:
             facts['completion'] = {'verdict': 'unknown', 'reason': 'assessment_error',
                                    'detail': type(error).__name__}
@@ -800,6 +929,9 @@ class Round:
                             for k in ('agent', 'profile', 'modelId')), 'identity_mismatch')
             rpc.require(ledger.attempt_state(self.root, ledger.attempt_ref(params)) == 'Running',
                         'identity_record_failed')
+            result = response.get('result')
+            if isinstance(result, dict):
+                self._bind_launch_turn(result, agent=request.get('agent'))
             return {**response, 'delivery': delivery, 'identity': identity}
         except (ValueError, OSError, KeyError, TypeError) as error:
             reason = getattr(error, 'code', None) or (
@@ -810,6 +942,8 @@ class Round:
             if isinstance(error, (rpc.AgentNotStarted, rpc.LaunchReceiptMismatch)):
                 response = json.loads(path.with_suffix('.response.json').read_text())
             result = response.get('result') or {}
+            if isinstance(result, dict):
+                self._bind_launch_turn(result, agent=request.get('agent'))
             # A pending window expiry is absent evidence, not a contradiction:
             # the attempt stays Unconfirmed with its claim and the pool open, so
             # reconciliation can still verify it (issue #317).

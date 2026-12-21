@@ -40,6 +40,7 @@ python3 -B "$SKILL_DIR/scripts/rpc.py" \
 | `terminal.list` | `{"worktree":"id:<完整worktree.id>"}` | 新工作区的终端 |
 | `terminal.show` | `{"terminal":"<handle>"}` | 终端身份与事实 |
 | `terminal.agentStatus` | `{"terminal":"<handle>"}` | 只读送达断言：`isRunningAgent` 与 agent 自己上报的 `status` |
+| `terminal.agentTurnEvidence` | `{"terminal":"<handle>"}` | 只读历史回合证据：最新 hook 行（无 30 分钟新鲜度门），含 `state`/`turnStartedAt`/`providerSession`/`executionId`；能力 `terminal.agent-turn-evidence.v1`，旧端不支持时按无证据处理 |
 | `terminal.read` | `{"terminal":"<handle>","limit":1000}` | 启动证据；后续按原生 cursor 分页 |
 
 返回原生 envelope `{id,ok,result|error,_meta}`，不能只看进程退出码。
