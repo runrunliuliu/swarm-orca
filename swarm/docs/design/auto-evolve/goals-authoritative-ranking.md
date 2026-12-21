@@ -68,13 +68,21 @@ snapshot（issues + worktrees + PRs + quota + goals 文档）
   │    eligible issue × goals → goalJudgement 标注进 snapshot
   │    失败/未判 → 无标注（等价未命中）
   │
-  ├─ ③ 特征富化 + ranking judge（agent，一次调用）
-  │    幸存候选 × 组装特征 → 有序 issue 列表 + 逐条理由
-  │    校验：必须是 eligible 的排列；非法 → 回退规则基线
+  ├─ ③ 特征富化 + ranking judge（agent，一次调用，同在 collect）
+  │    collect 先跑一遍 build_plan 得 eligible → 组装特征行 →
+  │    rank judge 输出有序列表 → goalRanking 标注进 snapshot
+  │    校验：必须是 eligible 的排列；非法 → 不写标注（回退基线）
   │
-  └─ recommended = 排序后第一个（authoritative 开启时）
+  └─ build_plan（纯函数，不变）消费 goalJudgement/goalRanking 标注：
+       recommended = 排序后第一个（authoritative 开启时）
        否则维持规则基线 eligible[0]
 ```
+
+**关键约束**：两个 judge 都在 collect 阶段完成、结果标注进 snapshot；
+`build_plan` 保持纯函数（不读网络、不调模型），`--snapshot` 回放与
+审计天然成立。collect 需要 eligible 集合才能组装 ranking 输入——
+它对同一份 snapshot 先跑一遍 `build_plan`（纯函数、幂等）取得
+eligible，再调 rank judge；两遍 build_plan 输入相同，eligible 必然一致。
 
 ### 3.1 为什么是 agent 排序而不是规则分层
 
@@ -130,20 +138,20 @@ epic 归属/批次当前没有专门字段：judge 从 title/body 片段与 labe
 
 ### 3.4 排序输出校验与回退
 
-ranking judge 返回必须满足：
+校验在 collect 阶段对 judge 原始输出执行（确定性代码），通过后才把
+`goalRanking` 标注写进 snapshot；`build_plan` 只信任已校验的标注：
 
-- 是 eligible issue 号集合的**排列**（每个 eligible 恰好出现一次）；
-- 每项带 `issue`（号）与 `reason`（一句话排序理由，进 `via`/审计）。
-
-校验规则（确定性代码执行）：
-
+- judge 返回必须是 eligible issue 号集合的**排列**（每个 eligible 恰好
+  出现一次），每项带 `issue` 与 `reason`；
 - **缺项**：agent 漏掉的 eligible issue 按 baselineRank 追加到尾部；
-- **多项/幻觉 issue 号/非 JSON/超时**：整体判 invalid → 该轮排序回退
-  规则基线序，`plan.goals.rankingSource = 'baseline_fallback'` 并记原因；
-- **空 eligible**：不调用 ranking judge。
+- **多项/幻觉 issue 号/非 JSON/超时**：整体判 invalid → **不写
+  `goalRanking` 标注**，`build_plan` 走规则基线并在 `plan.goals`
+  记 `rankingSource: 'baseline_fallback'`；
+- **空 eligible / 未配 goals / authoritative 关闭**：不调用 rank judge。
 
 回退不是失败：launchable、agent admission、concurrency 语义全部不变，
-只是排序退回现状规则。
+只是排序退回现状规则。旧 snapshot 无 `goalRanking` 字段时同样回退
+基线，天然兼容。
 
 ### 3.5 配置缺失 / 损坏的回退
 
@@ -244,9 +252,10 @@ Rules:
 - **输入**（stdin JSON）：`{candidates: [特征行（§3.2）], goals: [...],
   goalsVersion, baselineOrder: [issue 号序]}`；
 - **输出**：`{"order": [{"issue": <号>, "reason": "<一句话>"}, ...]}`；
-- **时机**：`build_plan` 内、authoritative 开启且 eligible 非空时调用
-  一次；结果随 plan 落盘快照，`prepare()` 复核时使用同一份快照结果，
-  不重新调用；
+- **时机**：`collect_snapshot` 组装 snapshot 前调用——先跑一遍
+  `build_plan` 取 eligible、组装特征行（§3.2）、调 rank judge、
+  校验后把 `goalRanking: [{issue, reason}, ...]`（已是最终顺序）
+  标注进 snapshot；`build_plan` 只消费标注，不调用 judge；
 - **缓存**：按 `sha256(candidates 规范化 + goalsVersion)` 缓存排序结果；
   候选集与 goals 版本不变即复用（同一 snapshot 回放天然命中）。
 
@@ -327,11 +336,13 @@ Rules:
    `goalJudgement` 标注；`goal-judgements.json` 缓存；预算上限；
    `match.keywords` 移除、`match_goal` 改消费标注 + label；单测覆盖
    标注消费、缓存命中、失败回退、keywords 不再生效。
-2. **AE-G2 排序 judge + 权威选取**：rank 子命令 + 排序 prompt；特征富化
-   组装（§3.2）；`authoritative` 字段全链路（normalize/save/center/
-   Orca types/UI 开关）；`build_plan` authoritative 时消费排序结果；
-   §3.4 排列校验与 baseline_fallback；`not_selected`/`recommended`
-   字段适配；单测覆盖排序消费、缺项补尾、非法回退、开关两态。
+2. **AE-G2 排序 judge + 权威选取**：rank 子命令 + 排序 prompt；collect
+   先跑 build_plan 取 eligible、特征富化组装（§3.2）、校验后写
+   `goalRanking` 标注（§3.4）；`authoritative` 字段全链路
+   （normalize/save/center/Orca types/UI 开关）；`build_plan`
+   authoritative 时消费 `goalRanking` 选 recommended；
+   `not_selected`/`recommended` 字段适配；单测覆盖排序消费、缺项补尾、
+   无标注回退基线、开关两态。
 3. **AE-G3 链路贯通**：`collect_snapshot(goals=, goals_error=)` 透传
    `_with_dispatch_tier`；`load_for_plan` 单次读取；`request['goal']`
    与 `version_stats` 字段补齐（§6）。
