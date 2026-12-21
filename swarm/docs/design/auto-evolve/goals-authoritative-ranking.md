@@ -147,19 +147,30 @@ collect 按 standard 拉轻量候选 → tick 按 heavy 重查 → `prepare()` �
 | `recommended['reason']` | 硬编码 `highest_priority_fifo_with_admitted_agent` 需按 rankingSource 区分（goals/baseline），避免审计日志与实际逻辑矛盾 |
 | `read_comparison` 回放 | 确认 baselineRank 仍以纯规则基线为基准，UI 能区分"只读观察 vs 权威生效" |
 | Center UI 文案 | GoalsView/GoalsRailCards 的"只读对照"表述、GoalsRankingTable 的 promoted 文案需按 authoritative 状态更新 |
-| `detailUnavailable` issue | body 拿不到 → 关键词落空、label 仍可命中，落 UNMATCHED 层，保守可接受 |
+| `detailUnavailable` issue | `auto_evolve_plan.py` 粗筛阶段直接归入 `waiting`，不进 eligible、不参与 goals 排序 |
 | 多 project | goals 按 `stored_repo` 绑定，scheduler 已按 `authorization.repo` 解析，无需额外设计 |
 
 ## 6. 实施步骤（建议拆分）
 
 1. **AE-G1 抽取**：`rank_admitted` 纯函数 + `compare_items` 重构复用；
    `items` 保持基线序；补单测锁定现有对照输出不变。
-2. **AE-G2 开关与权威选取**：`normalize_*` 加 `authoritative`；`build_plan`
-   在 authoritative 时用 `ranked[0]` 选 recommended；`not_selected` reason
-   与 `recommended['reason']`/`recommended['goal']` 适配；单测覆盖分层顺序、
-   deferred 沉底、未命中垫底、缺配置回退。
-3. **AE-G3 链路贯通**：`_with_dispatch_tier`/`collect_snapshot` 透传 goals；
-   `load_for_plan` 单次读取；`request['goal']` 与 `version_stats` 字段补齐。
+2. **AE-G2 开关与权威选取**：`normalize_*` 加 `authoritative`；`save()` 接受
+   并透出该字段，`public_goals()`/`compare_items()` 返回结构带
+   `authoritative`，`auto_evolve_center.py` goals-save 动作透传，Orca 侧
+   `auto-evolve-center-types.ts` 共享类型与 GoalsView 保存 UI 开关补齐；
+   `build_plan` 在 authoritative 时用 `ranked[0]` 选 recommended；
+   `not_selected` reason 与 `recommended['reason']`/`recommended['goal']`
+   适配；单测覆盖分层顺序、deferred 沉底、未命中居于 active 与 deferred
+   之间、缺配置回退。
+3. **AE-G3 链路贯通**：`collect_snapshot(..., goals=None, goals_error=None)`
+   接收同一份 goals 文档并透传给 `_with_dispatch_tier`；tick/scheduler 侧
+   `load_for_plan` 改为单次读取，`(goals_doc, goals_error)` 同时供
+   preview、落盘快照与 scheduler 实际 launch 使用，tier 选型与推荐
+   issue 严格绑定同一版本；`request['goal']` 补 `authoritative`/
+   `rankClass`，`goals_error is not None` 时显式写
+   `{'version': None, 'fallback': goals_error, 'authoritative': False}`
+   阻断 `version_at` 回退误归因；`version_stats` versions[] 摘要带
+   `authoritative`。
 4. **AE-G4 UI 与文案**：Goals 视图区分观察/生效态，promoted 文案泛化。
 
 ## 7. 测试计划
@@ -170,13 +181,24 @@ collect 按 standard 拉轻量候选 → tick 按 heavy 重查 → `prepare()` �
   `not_selected` reason、`launchable` 不受影响；
 - `tests/core/test_auto_evolve_tick.py` / scheduler 相关：goals 透传与
   单次读取；
+- Orca 侧定向 vitest（`GoalsView.test.tsx`、GoalsRankingTable 相关用例，
+  `--maxWorkers=2`），覆盖 AE-G4 的观察/生效态区分；
 - 验证命令：`tests/run_blast.sh --range <rev>` 圈定受影响模块，
   不跑全量。
 
 ## 8. 待拍板决策
 
-1. `authoritative` 开关：**建议加**（per-version，默认 false）；
-2. 权威模式下配置损坏：维持 fail-open 回退 + error 透出（本方案默认），
-   还是升级为 blocking；
-3. body 关键词匹配：本期保留（本方案默认），还是收紧为仅 title；
-4. deferred 是否未来升级为硬排除：本期不做，待 version_stats 数据。
+交叉评审对四项的建议与本文默认一致，理由记录如下：
+
+1. `authoritative` 开关：**加**（per-version，默认 false）——保证
+   `version_stats` 观察期/生效期样本不混杂，支持零风险灰度与秒级回退；
+2. 权威模式下配置损坏：**维持 fail-open 回退基线 + `plan.goals.error`
+   显著透出**——与 `load_for_plan` 既有设计一致；只要 `request['goal']`
+   显式标记 fallback 避免污染统计，驾驶舱把 `status === 'invalid'`
+   高亮即可。若未来确需"deferred 必须硬拦截"，再与第 4 项一起升级；
+3. body 关键词匹配：**本期保留，UI/文档强提示优先用 label**——改动最小
+   且不破坏已有 goals 配置；待有真实 `authoritative: true` 样本后，若
+   正文误匹配率高，再加 `matchScope: 'title'` 收紧；
+4. deferred 升级为硬排除：**本期不做**——"沉底但空闲时仍可做"与
+   "绝不可做"是两种不同语义；后者属于准入层变更，应待 `version_stats`
+   数据验证后再决定是否单独引入 exclude 语义。
