@@ -624,3 +624,76 @@ class CenterTests(OpsCase):
         self.assertEqual(latest['startsUsed'], 1)
         self.assertEqual(auth_file.read_text(), before)
         self.assertEqual(len(self.store.events()), events_before)
+
+    def test_takeover_requires_confirmation_and_settles_both_stores(self):
+        self.paired()
+        with self.assertRaisesRegex(ops.OpsError, 'confirmation_required'):
+            self.call('takeover', repo='id:repo-test', attemptId='attempt-1',
+                      process='unknown', reason='stuck')
+        with self.assertRaisesRegex(ops.OpsError, 'takeover_process_invalid'):
+            self.call('takeover', repo='id:repo-test', attemptId='attempt-1',
+                      process='bogus', reason='stuck', confirmed=True)
+        with self.assertRaisesRegex(ops.OpsError, 'attempt_not_found'):
+            self.call('takeover', repo='id:repo-test', attemptId='missing',
+                      process='unknown', reason='stuck', confirmed=True)
+        with self.assertRaisesRegex(ops.OpsError, 'task_key_mismatch'):
+            self.call('takeover', repo='id:repo-test', attemptId='attempt-1',
+                      taskKey='wrong-task', process='unknown',
+                      reason='stuck', confirmed=True)
+
+        view = self.call('takeover', repo='id:repo-test', attemptId='attempt-1',
+                         process='unknown', reason='reconcile stuck',
+                         confirmed=True)
+        self.assertEqual(self.scheduler_state('attempt-1'), 'ManualTakeover')
+        # ManualTakeover is terminal: the slot is released and the held
+        # attempt disappears from the health section; the unknown process
+        # pauses the pool.
+        project = view['health']['projects'][0]
+        self.assertFalse(any(row['attemptId'] == 'attempt-1'
+                             for row in project['running']))
+        self.assertGreaterEqual(project['heldSlots'], 0)
+        self.assertTrue(any(stop['scope'] == 'pool' for stop in view['stops']))
+
+        # Repeating the takeover is a duplicate, never a second release.
+        again = self.call('takeover', repo='id:repo-test', attemptId='attempt-1',
+                          process='unknown', reason='reconcile stuck',
+                          confirmed=True)
+        self.assertEqual(again['health']['projects'][0]['running'], [])
+
+    def test_snapshot_health_reports_vitals_and_launch_agents(self):
+        self.paired()
+        self.store.record_tick_event({
+            'action': 'no_launch', 'reason': 'concurrency_full',
+            'at': self.at + 10}, mode='execute')
+        launch_file = self.root / 'launch.json'
+        launch_file.write_text(json.dumps({
+            'allowedAgents': ['devin', 'codex', '*'],
+            'startupAgent': 'devin', 'privatePath': '/secret/never-shown'}))
+
+        view = center.execute(
+            [self.root], {'action': 'snapshot'},
+            now=lambda: self.at, runtime_id='runtime-test',
+            launch_file_path=str(launch_file))
+        project = view['health']['projects'][0]
+        self.assertEqual(project['repo'], 'id:repo-test')
+        self.assertTrue(project['schedulerPresent'])
+        self.assertEqual(project['lastTickAction'], 'no_launch')
+        self.assertEqual(project['lastTickReason'], 'concurrency_full')
+        self.assertGreaterEqual(project['heldSlots'], 1)
+        self.assertEqual(project['runtimeAligned'], True)
+        self.assertEqual([row['attemptId'] for row in project['running']],
+                         ['attempt-1'])
+        self.assertEqual(project['reconcileErrors'], [])
+        self.assertIsNotNone(project['worktrees'])
+        launch = view['health']['launch']
+        self.assertTrue(launch['configured'])
+        self.assertEqual(launch['allowedAgents'], ['devin', 'codex'])
+        self.assertEqual(launch['startupAgent'], 'devin')
+        self.assertNotIn('privatePath', json.dumps(launch))
+
+        # A mismatched trusted runtime id flips the alignment flag.
+        mismatched = center.execute(
+            [self.root], {'action': 'snapshot'},
+            now=lambda: self.at, runtime_id='runtime-other')
+        self.assertEqual(mismatched['health']['projects'][0]['runtimeAligned'],
+                         False)

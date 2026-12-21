@@ -11,10 +11,7 @@ import type {
 } from '../../../../shared/auto-evolve-center-types'
 import { refreshAutoEvolveGoalsIndex } from './auto-evolve-goals-index'
 import { useAutoEvolveCenterFeedMessage } from './auto-evolve-center-feed'
-import {
-  centerAttention,
-  type CenterAttention
-} from './auto-evolve-attention-model'
+import { centerAttention, type CenterAttention } from './auto-evolve-attention-model'
 
 const CLOCK_TICK_MS = 5_000
 
@@ -49,6 +46,13 @@ export type AutoEvolveCenterModel = {
   renewAuthorization: (
     repo: string,
     options?: { maxStarts?: number; durationHours?: number }
+  ) => Promise<boolean>
+  /** Manual takeover of a slot-holding attempt (#414); backend re-verifies
+   *  lifecycle edges and releases the slot without re-dispatching. */
+  takeover: (
+    repo: string,
+    attemptId: string,
+    options: { taskKey?: string; process: 'running' | 'exited' | 'unknown'; reason: string }
   ) => Promise<boolean>
   /** Read-only tail of host-configured tick log (#365); never accepts a path from UI. */
   loadTickLog: (lines?: number) => Promise<AutoEvolveTickLog | null>
@@ -268,9 +272,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
         action: 'renew-authorization',
         repo,
         ...(options?.maxStarts === undefined ? {} : { maxStarts: options.maxStarts }),
-        ...(options?.durationHours === undefined
-          ? {}
-          : { durationHours: options.durationHours }),
+        ...(options?.durationHours === undefined ? {} : { durationHours: options.durationHours }),
         confirmed: true
       })
       if (ok) {
@@ -278,6 +280,34 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
           translate(
             'auto.components.auto-evolve-center.authorizationRenew.renewed',
             'Authorization renewed.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
+  const takeover = useCallback(
+    async (
+      repo: string,
+      attemptId: string,
+      options: { taskKey?: string; process: 'running' | 'exited' | 'unknown'; reason: string }
+    ) => {
+      const ok = await runAction(`takeover:${repo}:${attemptId}`, {
+        action: 'takeover',
+        repo,
+        attemptId,
+        ...(options.taskKey ? { taskKey: options.taskKey } : {}),
+        process: options.process,
+        reason: options.reason,
+        confirmed: true
+      })
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.activity.takenOver',
+            'Attempt handed to manual takeover; the slot is released.'
           )
         )
       }
@@ -321,6 +351,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       resumePool,
       rebindRuntime,
       renewAuthorization,
+      takeover,
       loadTickLog
     }),
     [
@@ -341,6 +372,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       resumePool,
       rebindRuntime,
       renewAuthorization,
+      takeover,
       loadTickLog
     ]
   )

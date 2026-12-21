@@ -33,6 +33,7 @@ function makeModel(snapshot: AutoEvolveCenterSnapshot): AutoEvolveCenterModel {
     resumePool: vi.fn(async () => true),
     rebindRuntime: vi.fn(async () => true),
     renewAuthorization: vi.fn(async () => true),
+    takeover: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => null)
   }
 }
@@ -88,13 +89,7 @@ describe('AutoEvolveEntryBar attention counts (#392)', () => {
       }),
       makeItem({ id: 'review-1', kind: 'review', state: 'ReadyForReview', decision: undefined })
     ])
-    render(
-      <AutoEvolveEntryBar
-        model={makeModel(snapshot)}
-        tab="tasks"
-        onTabChange={vi.fn()}
-      />
-    )
+    render(<AutoEvolveEntryBar model={makeModel(snapshot)} tab="tasks" onTabChange={vi.fn()} />)
     // 1 live decision group + 1 review = 2; the expired group is not counted.
     const evolveTab = screen.getByRole('button', { name: /Auto Evolve/ })
     expect(evolveTab).toHaveTextContent('2')
@@ -120,11 +115,7 @@ describe('AutoEvolveEntryBar attention counts (#392)', () => {
     ])
     const onTabChange2 = vi.fn()
     render(
-      <AutoEvolveEntryBar
-        model={makeModel(decisionsOnly)}
-        tab="tasks"
-        onTabChange={onTabChange2}
-      />
+      <AutoEvolveEntryBar model={makeModel(decisionsOnly)} tab="tasks" onTabChange={onTabChange2} />
     )
     fireEvent.click(screen.getByRole('button', { name: /Review 1 pending/ }))
     expect(onTabChange2).toHaveBeenCalledWith('evolve', 'decisions')

@@ -14,6 +14,7 @@ import {
 } from './auto-evolve-center-model'
 import { stopCodeLabel, stopScopeLabel } from './auto-evolve-center-labels'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
+import { TickActivityRail } from './TickActivityRail'
 import { scopeLabel } from './DecisionGroupCard'
 
 function runStatePillClass(kind: ReturnType<typeof centerRunState>['kind']): string {
@@ -73,11 +74,20 @@ export function CenterRail({
             {runState.kind === 'running'
               ? translate('auto.components.auto-evolve-center.runStrip.running', 'running')
               : runState.kind === 'exhausted'
-                ? translate('auto.components.auto-evolve-center.runStrip.exhausted', 'round limit reached')
+                ? translate(
+                    'auto.components.auto-evolve-center.runStrip.exhausted',
+                    'round limit reached'
+                  )
                 : runState.kind === 'expired'
-                  ? translate('auto.components.auto-evolve-center.runStrip.expired', 'authorization expired')
+                  ? translate(
+                      'auto.components.auto-evolve-center.runStrip.expired',
+                      'authorization expired'
+                    )
                   : runState.kind === 'none'
-                    ? translate('auto.components.auto-evolve-center.rail.noRuns', 'No active authorization reported.')
+                    ? translate(
+                        'auto.components.auto-evolve-center.rail.noRuns',
+                        'No active authorization reported.'
+                      )
                     : translate('auto.components.auto-evolve-center.runStrip.paused', 'paused')}
           </span>
         </div>
@@ -142,10 +152,7 @@ export function CenterRail({
               <span>{stopCodeLabel(stop.code)}</span>
               {stop.scope === 'pool' && stop.poolAdmitted ? (
                 <span className="ae-pill ae-pill--xs ae-pill--success">
-                  {translate(
-                    'auto.components.auto-evolve-center.stop.admitted',
-                    'admitted'
-                  )}
+                  {translate('auto.components.auto-evolve-center.stop.admitted', 'admitted')}
                 </span>
               ) : null}
             </span>
@@ -155,6 +162,8 @@ export function CenterRail({
           </div>
         ))}
       </section>
+
+      {view === 'activity' ? <TickActivityRail snapshot={snapshot} now={now} /> : null}
 
       {view === 'goals'
         ? (snapshot.goals ?? [])
@@ -186,10 +195,7 @@ export function CenterRail({
               const isExpired = expired.includes(policy)
               const busy = pending.has(`revoke:${policy.id}`)
               return (
-                <li
-                  key={policy.id}
-                  className="ae-inner flex flex-col gap-1 rounded-md px-2.5 py-2"
-                >
+                <li key={policy.id} className="ae-inner flex flex-col gap-1 rounded-md px-2.5 py-2">
                   <span className="text-[11.5px] font-medium leading-snug text-foreground/90">
                     {policy.question} · {policy.choice}
                   </span>
