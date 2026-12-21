@@ -122,8 +122,16 @@ def _frozen_snapshot(root):
 
 
 def _reconcile_error_streaks(repo_events):
-    """attemptId -> contiguous recent reconcile-error streak, newest first."""
+    """attemptId -> contiguous recent reconcile-error streak, newest first.
+
+    Events arrive newest first. An attempt's streak only extends through the
+    leading run of ticks (from the newest) that report an error for it; the
+    first newer tick that reconciles the attempt without an error closes it, so
+    an old success never erases a current failure and an old failure never
+    reappears after resolution.
+    """
     streaks = {}
+    closed = set()
     for event in repo_events:
         if event.get('kind') != 'tick':
             continue
@@ -131,23 +139,28 @@ def _reconcile_error_streaks(repo_events):
         rows = detail.get('reconciled')
         if not isinstance(rows, list):
             continue
-        seen = {}
+        seen, ids = {}, set()
         for row in rows:
-            if isinstance(row, dict) and row.get('error'):
-                attempt_id = row.get('attemptId')
-                if isinstance(attempt_id, str) and attempt_id:
-                    seen[attempt_id] = str(row['error'])
-        for attempt_id in list(streaks):
+            if not isinstance(row, dict):
+                continue
+            attempt_id = row.get('attemptId')
+            if not (isinstance(attempt_id, str) and attempt_id):
+                continue
+            ids.add(attempt_id)
+            if row.get('error'):
+                seen[attempt_id] = str(row['error'])
+        for attempt_id in ids:
             if attempt_id not in seen:
-                del streaks[attempt_id]
+                closed.add(attempt_id)
         for attempt_id, error in seen.items():
+            if attempt_id in closed:
+                continue
             streak = streaks.get(attempt_id)
             if streak is None:
                 streaks[attempt_id] = {'error': error, 'rounds': 1,
                                        'lastAt': event['at']}
             else:
                 streak['rounds'] += 1
-                streak['error'] = error
     return streaks
 
 
@@ -168,8 +181,13 @@ def _project_health(root, source, repo, project, ticks, pool_admissions,
     tick_events = [event for event in repo_events if event.get('kind') == 'tick']
     last_tick = tick_events[0] if tick_events else None
 
+    held_ids = {row.get('attemptId') for row in held}
     reconcile_errors = []
     for attempt_id, streak in _reconcile_error_streaks(repo_events).items():
+        # Only attempts still holding a slot are actionable blockers; a settled
+        # attempt must never offer manual takeover.
+        if attempt_id not in held_ids:
+            continue
         row = by_attempt.get(attempt_id) or {}
         reconcile_errors.append({
             'attemptId': attempt_id,

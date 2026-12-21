@@ -697,3 +697,40 @@ class CenterTests(OpsCase):
             now=lambda: self.at, runtime_id='runtime-other')
         self.assertEqual(mismatched['health']['projects'][0]['runtimeAligned'],
                          False)
+
+    def test_reconcile_streaks_stop_at_resolution_and_only_cover_held_slots(self):
+        self.paired()
+        self.store.record_tick_event({
+            'action': 'reconciled', 'reason': 'reconcile_only',
+            'at': self.at + 20}, mode='execute', reconciliation=[
+                {'attemptId': 'attempt-1', 'error': 'runtime_identity_mismatch'}])
+        self.store.record_tick_event({
+            'action': 'reconciled', 'reason': 'reconcile_only',
+            'at': self.at + 10}, mode='execute', reconciliation=[
+                {'attemptId': 'attempt-1', 'error': None}])
+        view = center.execute([self.root], {'action': 'snapshot'},
+                              now=lambda: self.at + 30)
+        # Newest tick still errors, older success does not erase it.
+        project = view['health']['projects'][0]
+        self.assertEqual([row['attemptId'] for row in project['reconcileErrors']],
+                         ['attempt-1'])
+
+        # Resolved attempt: a newer tick without error clears the blocker.
+        self.store.record_tick_event({
+            'action': 'reconciled', 'reason': 'reconcile_only',
+            'at': self.at + 40}, mode='execute', reconciliation=[
+                {'attemptId': 'attempt-1', 'error': None}])
+        view = center.execute([self.root], {'action': 'snapshot'},
+                              now=lambda: self.at + 50)
+        self.assertEqual(view['health']['projects'][0]['reconcileErrors'], [])
+
+        # Settled attempt is never reported as an actionable blocker.
+        ops.takeover(self.root, 'attempt-1', process='unknown',
+                     reason='stuck', at=self.at + 60)
+        self.store.record_tick_event({
+            'action': 'reconciled', 'reason': 'reconcile_only',
+            'at': self.at + 70}, mode='execute', reconciliation=[
+                {'attemptId': 'attempt-1', 'error': 'runtime_identity_mismatch'}])
+        view = center.execute([self.root], {'action': 'snapshot'},
+                              now=lambda: self.at + 80)
+        self.assertEqual(view['health']['projects'][0]['reconcileErrors'], [])

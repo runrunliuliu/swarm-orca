@@ -87,7 +87,8 @@ export function gradeTickEvent(event: AutoEvolveTickEvent): TickGrade {
     case 'resumed':
       return 'ok'
     case 'reconciled':
-      return 'info'
+      // A reconcile-only tick that reports failures is an error, not progress.
+      return tickReconcileErrors(event).length > 0 ? 'error' : 'info'
     case 'no_launch':
       if (tickReconcileErrors(event).length > 0) {
         return 'error'
@@ -378,6 +379,40 @@ export type HealthVerdict = {
   detail: string
 }
 
+const HEARTBEAT_SEVERITY: Record<HeartbeatStatus, number> = {
+  unknown: 0,
+  ok: 1,
+  warn: 2,
+  stale: 3
+}
+
+/** Per-project heartbeat, taking the worst present scheduler so one healthy
+ *  project never masks another project's stalled scheduler. */
+export function aggregateHeartbeat(
+  projects: readonly AutoEvolveHealthProject[],
+  ticks: readonly AutoEvolveTickEvent[],
+  now: number
+): { status: HeartbeatStatus; ageMs: number | null } {
+  let worst: { status: HeartbeatStatus; ageMs: number | null } = {
+    status: 'unknown',
+    ageMs: null
+  }
+  for (const project of projects) {
+    if (project.lastTickAt === null || project.lastTickAt === undefined) {
+      continue
+    }
+    const repoEvents = ticks.filter((event) => event.repo === project.repo)
+    // Each project's own cadence: a cross-project spacing must never make a
+    // stalled scheduler look healthy.
+    const projectInterval = estimateTickInterval(repoEvents) ?? DEFAULT_TICK_INTERVAL_MS
+    const next = heartbeatStatus(project.lastTickAt, now, projectInterval)
+    if (HEARTBEAT_SEVERITY[next.status] > HEARTBEAT_SEVERITY[worst.status]) {
+      worst = next
+    }
+  }
+  return worst
+}
+
 export function summarizeHealth(
   snapshot: AutoEvolveCenterSnapshot,
   now: number
@@ -398,12 +433,7 @@ export function summarizeHealth(
   const globalStops = stops.filter((stop) => stop.scope === 'global')
   const poolStops = stops.filter((stop) => stop.scope === 'pool')
 
-  const interval = estimateTickInterval(ticks)
-  const lastTickAt = projects.reduce<number | null>((latest, project) => {
-    const at = project.lastTickAt
-    return at && (!latest || at > latest) ? at : latest
-  }, null)
-  const heartbeat = heartbeatStatus(lastTickAt, now, interval)
+  const heartbeat = aggregateHeartbeat(projects, ticks, now)
   const schedulerPresent = projects.some((project) => project.schedulerPresent)
 
   const authAlerts = (snapshot.runs ?? []).filter((run) => {
@@ -564,12 +594,8 @@ export function healthKpis(snapshot: AutoEvolveCenterSnapshot, now: number): Hea
   const projects = health.projects ?? []
   const ticks = snapshot.ticks ?? []
 
-  const lastTickAt = projects.reduce<number | null>((latest, project) => {
-    const at = project.lastTickAt
-    return at && (!latest || at > latest) ? at : latest
-  }, null)
   const interval = estimateTickInterval(ticks)
-  const heartbeat = heartbeatStatus(lastTickAt, now, interval)
+  const heartbeat = aggregateHeartbeat(projects, ticks, now)
 
   const held = projects.reduce((sum, project) => sum + (project.heldSlots ?? 0), 0)
   const maxValues = projects
