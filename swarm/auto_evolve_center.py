@@ -131,7 +131,7 @@ def _reconcile_error_streaks(repo_events):
         rows = detail.get('reconciled')
         if not isinstance(rows, list):
             continue
-        seen, ids = {}, set()
+        seen, reasons, ids = {}, {}, set()
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -141,6 +141,9 @@ def _reconcile_error_streaks(repo_events):
             ids.add(attempt_id)
             if row.get('error'):
                 seen[attempt_id] = str(row['error'])
+                recovery = row.get('recovery')
+                if isinstance(recovery, dict) and recovery.get('reason'):
+                    reasons[attempt_id] = str(recovery['reason'])
         for attempt_id in ids:
             if attempt_id not in seen:
                 closed.add(attempt_id)
@@ -150,9 +153,13 @@ def _reconcile_error_streaks(repo_events):
             streak = streaks.get(attempt_id)
             if streak is None:
                 streaks[attempt_id] = {'error': error, 'rounds': 1,
-                                       'lastAt': event['at']}
+                                       'lastAt': event['at'],
+                                       'reason': reasons.get(attempt_id, '')}
             else:
                 streak['rounds'] += 1
+                # Events arrive newest first: the first reason seen is the
+                # latest one and older rounds must not overwrite it.
+                streak['reason'] = streak.get('reason') or reasons.get(attempt_id, '')
     return streaks
 
 
@@ -186,6 +193,7 @@ def _project_health(source, repo, project, ticks, pool_admissions, frozen,
             'issue': row.get('issue') if isinstance(row.get('issue'), int) else None,
             'taskKey': row.get('taskKey') or '',
             'error': streak['error'],
+            'reason': streak.get('reason') or '',
             'lastAt': streak['lastAt'],
             'rounds': streak['rounds'],
         })

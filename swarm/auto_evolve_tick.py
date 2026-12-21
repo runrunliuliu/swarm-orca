@@ -277,8 +277,15 @@ class Round:
                     method + '_unavailable')
         return response['result']
 
-    def observe(self, request, known, *, probe_identity=False):
-        rpc.require(request['runtimeId'] == self.args.runtime_id, 'runtime_identity_mismatch')
+    def observe(self, request, known, *, probe_identity=False, runtime_adopted=False):
+        # ``runtime_adopted`` lets an orphaned attempt keep its workspace /
+        # terminal / agent checks once the scheduler row carries this runtime's
+        # adoption; those checks below still apply unchanged. Callers only
+        # pass it for orphaned attempts, and never enable ``probe_identity``
+        # before the adoption is recorded (the host consumes pending launch
+        # evidence on a terminal verdict).
+        rpc.require(runtime_adopted or request['runtimeId'] == self.args.runtime_id,
+                    'runtime_identity_mismatch')
         wid = known.get('id')
         if not (isinstance(wid, str) and wid):
             # The persisted id is missing (e.g. the create timed out before it
@@ -353,19 +360,49 @@ class Round:
                 'id': association.get('worktreeId'),
                 'agentTerminalHandle': association.get('terminalHandle')}
             facts = {'runtimeId': request['runtimeId'], 'attemptId': aid}
+            orphaned = request['runtimeId'] != self.args.runtime_id
+            adopted = orphaned and self._runtime_adopted(row)
+            # An orphaned attempt that is not yet adopted gets the read-only
+            # binding observation first: probing launchOutcome would consume
+            # pending launch evidence on the host before the store has proven
+            # that this runtime may adopt the attempt.
+            probe = bool(row) and self.store is not None and not (orphaned and not adopted)
             try:
                 facts.update(self.observe(
-                    request, known, probe_identity=bool(row) and self.store is not None))
+                    request, known, probe_identity=probe, runtime_adopted=orphaned))
             except (OSError, ValueError, KeyError, TypeError) as error:
                 facts.update(error=str(error) if isinstance(error, RpcError) else type(error).__name__,
                              workspace={'id': known.get('id')},
                              terminal={'handle': known.get('agentTerminalHandle')})
             self._observe_completion(row, attempt, request, facts)
+            if orphaned and not adopted:
+                # The launch request still names the pre-restart runtime. The
+                # read-only observation above already proved (or disproved)
+                # the recorded workspace/terminal binding; the store then
+                # re-checks the authorization atomically before adopting.
+                facts['recovery'] = self._recover_runtime(row, attempt, request, facts)
+                adopted = facts['recovery'].get('verdict') == 'adopted'
+                if not adopted:
+                    facts.setdefault('error', 'runtime_identity_mismatch')
+                elif row is not None and self.store is not None:
+                    # Adoption just rewrote the scheduler worktree receipt;
+                    # reload it so settle() merges into the adopted row
+                    # instead of overwriting runtimeRecovery with a stale copy.
+                    row = self.store.attempt(row['attemptId']) or row
+                    if 'identity' not in facts and not facts.get('error'):
+                        try:
+                            facts['identity'] = self.read(
+                                'agent.quota.launchOutcome',
+                                {'terminalHandle': facts['terminal']['handle']})
+                        except (OSError, ValueError, KeyError, TypeError) as error:
+                            facts.update(
+                                error=str(error) if isinstance(error, RpcError)
+                                else type(error).__name__)
             self.report['reconciliation'].append(facts)
             if not self.store:
                 facts['identityCheck'] = 'deferred'
             if (not self.store and not self.reconcile_only) \
-                    or request['runtimeId'] != self.args.runtime_id:
+                    or (orphaned and (not adopted or facts.get('error'))):
                 continue
             if not row or not attempt or aid != attempt['attemptId']:
                 facts['unpaired'] = True
@@ -446,6 +483,53 @@ class Round:
                 'Running', 'Blocked'):
             ledger.transition(self.root, ref, result['state'], reason=result['lastReason'],
                               evidence={'source': 'original attempt', 'identity': facts.get('identity')})
+
+    def _runtime_adopted(self, row):
+        """True when the scheduler row already carries this runtime's adoption."""
+        recovery = ((row or {}).get('worktree') or {}).get('runtimeRecovery')
+        request = (row or {}).get('request') or {}
+        return (isinstance(recovery, dict)
+                and recovery.get('runtimeId') == self.args.runtime_id
+                and recovery.get('previousRuntimeId') == request.get('runtimeId'))
+
+    def _recover_runtime(self, row, attempt, request, facts):
+        """Recovery verdict for an attempt still bound to a previous runtime.
+
+        The read-only observation has already run; this step only decides and,
+        when a writable store exists, records the adoption. It never rewrites
+        the original request and never releases occupancy: a blocked verdict
+        keeps every held claim/slot/reservation for the manual takeover path.
+        """
+        base = {'runtimeId': self.args.runtime_id,
+                'previousRuntimeId': request['runtimeId']}
+        if row is None:
+            return {**base, 'verdict': 'blocked', 'reason': 'no_scheduler_binding'}
+        if attempt is None or attempt.get('attemptId') != request.get('attemptId'):
+            return {**base, 'verdict': 'blocked', 'reason': 'attempt_unpaired'}
+        if facts.get('error'):
+            return {**base, 'verdict': 'blocked', 'reason': str(facts['error'])}
+        if self.store is None:
+            return {**base, 'verdict': 'preview', 'reason': 'no_store'}
+        agent = facts.get('agentStatus') or {}
+        evidence = {
+            'workspace': facts.get('workspace'),
+            'terminal': facts.get('terminal'),
+            'agentStatus': {'status': agent.get('status'),
+                            'isRunningAgent': agent.get('isRunningAgent')},
+            'completion': (facts.get('completion') or {}).get('verdict'),
+        }
+        try:
+            result = self.store.record_runtime_recovery(
+                row['attemptId'], runtime_id=self.args.runtime_id,
+                previous_runtime_id=request['runtimeId'], evidence=evidence,
+                at=self.clock())
+        except (ValueError, OSError, sqlite3.Error) as error:
+            # A refused or unreadable store leaves the attempt held for the
+            # next round; the verdict is per-tick, never persisted.
+            reason = getattr(error, 'code', None) or type(error).__name__
+            return {**base, 'verdict': 'blocked', 'reason': reason,
+                    'detail': getattr(error, 'detail', None)}
+        return {**base, 'verdict': 'adopted', 'duplicate': result['duplicate']}
 
     def _observe_completion(self, row, attempt, request, facts):
         """Read-only completion assessment; dry-run sees the same verdict."""
@@ -750,7 +834,8 @@ class Round:
                 )
         elif self.store:
             result = self.store.tick(self.collect, facts=self.reconcile, prepare=self.prepare,
-                                     launch=self.launch, runtime_id=self.args.runtime_id)
+                                     launch=self.launch, runtime_id=self.args.runtime_id,
+                                     reconciliation=self.report['reconciliation'])
             status = self.store.status()
             self.report.update(result=result, stops=status['stops'], occupancy=status['occupancy'])
         else:

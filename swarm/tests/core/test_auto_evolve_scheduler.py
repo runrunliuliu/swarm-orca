@@ -852,6 +852,35 @@ class SchedulerTests(LifecycleCase):
                 at=self.at + 12 * 3_600_000)
         self.assertEqual([s['code'] for s in store.active_stops()], ['user_pause'])
 
+    def test_record_launch_keeps_runtime_recovery_on_receipt_update(self):
+        store = self.store()
+        launched = store.tick(
+            self.data, runtime_id='runtime-test',
+            launch=lambda request: {
+                'status': 'started',
+                'identity': {'status': 'verified', 'poolId': 'pool'},
+                'worktree': {'id': 'wt-1', 'agentTerminalHandle': 'term-1'},
+                'delivery': {'verdict': 'development_started'},
+            })
+        aid = launched['attemptId']
+        store.rebind_runtime(
+            runtime_id='runtime-next', actor='operator', reason='restart',
+            expected_repo=self.grant['repo'],
+            expected_provider_identity=self.grant['provider_identity'],
+            at=self.at + 100)
+        store.record_runtime_recovery(
+            aid, runtime_id='runtime-next', previous_runtime_id='runtime-test',
+            evidence={'workspace': 'wt-1'}, at=self.at + 200)
+        store.record_launch(
+            aid, {'status': 'unconfirmed', 'identity': {'status': 'unconfirmed'},
+                  'worktree': {'id': 'wt-1', 'agentTerminalHandle': 'term-1'}},
+            at=self.at + 300)
+        row = store.attempt(aid)
+        self.assertEqual(row['identityStatus'], 'unconfirmed')
+        self.assertEqual(row['worktree']['runtimeRecovery']['runtimeId'], 'runtime-next')
+        self.assertEqual(
+            row['worktree']['runtimeRecovery']['previousRuntimeId'], 'runtime-test')
+
     @staticmethod
     def _devin_pool(at=NOW, *, primary_used=20, secondary_used=40,
                     admission_windows=True, **overrides):
