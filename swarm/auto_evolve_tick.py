@@ -32,6 +32,10 @@ import auto_evolve_scheduler as scheduler
 
 CAPABILITIES = {'worktree.create-idempotency.v1', 'task-source-context.v1',
                 'worktree.linked-work-item-context.v1'}
+# Host capability for `terminal.agentTurnEvidence` (issue #433): the read-only
+# historical turn-end row used only when the freshness-gated live status cannot
+# answer. Older hosts never advertise it and the attempt simply keeps holding.
+TURN_EVIDENCE_CAPABILITY = 'terminal.agent-turn-evidence.v1'
 ACTIVE = {'Starting', 'Unconfirmed', 'Reconciling', 'Running', 'Validating'}
 
 # Bounds for the frozen issue brief materialized beside the task working
@@ -259,6 +263,7 @@ class Round:
                     'private_state_dir_required')
         self.execute = getattr(args, 'execute', False)
         self.reconcile_only = getattr(args, 'reconcile_only', False)
+        self._capabilities = None
         if self.execute:
             self.store = scheduler.open_store(self.root, clock=clock)
         elif self.reconcile_only and (self.root / scheduler.STORE_RELATIVE).is_file():
@@ -276,6 +281,18 @@ class Round:
         rpc.require(response.get('ok') is True and isinstance(response.get('result'), dict),
                     method + '_unavailable')
         return response['result']
+
+    def _status_capabilities(self):
+        """status.get capabilities, read once per round; [] when unreadable."""
+        if self._capabilities is None:
+            try:
+                result = self.read('status.get', {})
+            except (OSError, ValueError, KeyError, TypeError):
+                result = {}
+            advertised = result.get('capabilities')
+            self._capabilities = ([item for item in advertised if isinstance(item, str)]
+                                  if isinstance(advertised, list) else [])
+        return self._capabilities
 
     def observe(self, request, known, *, probe_identity=False, runtime_adopted=False):
         # ``runtime_adopted`` lets an orphaned attempt keep its workspace /
@@ -433,6 +450,7 @@ class Round:
                 and (attempt['worktree'] or {}).get('terminalHandle') == facts['terminal']['handle']):
             facts['identity'] = identity = previous
             facts['identitySource'] = 'ledger'
+        self._record_turn_baseline(row, facts)
         if row['state'] == 'Running':
             if 'identity' not in facts or identity.get('status') == 'pending':
                 # A failed read or not-yet-landed evidence is an unknown
@@ -484,6 +502,22 @@ class Round:
             ledger.transition(self.root, ref, result['state'], reason=result['lastReason'],
                               evidence={'source': 'original attempt', 'identity': facts.get('identity')})
 
+    def _record_turn_baseline(self, row, facts):
+        """Persist the first live-turn identity once; later rounds only read it.
+
+        The baseline pins which hook turn belongs to this attempt so a stale
+        `done` row can be proven to be that same turn (#433). It rides on the
+        scheduler worktree receipt, which adoption and restart already preserve.
+        """
+        baseline = facts.get('turnBaseline')
+        if not isinstance(baseline, dict):
+            return
+        known = row.get('worktree') or {}
+        if known.get('turnBaseline'):
+            return
+        self.store.record_launch(row['attemptId'], {'status': 'unconfirmed',
+            'worktree': {**known, 'turnBaseline': baseline}})
+
     def _runtime_adopted(self, row):
         """True when the scheduler row already carries this runtime's adoption."""
         recovery = ((row or {}).get('worktree') or {}).get('runtimeRecovery')
@@ -531,14 +565,56 @@ class Round:
                     'detail': getattr(error, 'detail', None)}
         return {**base, 'verdict': 'adopted', 'duplicate': result['duplicate']}
 
+    def _turn_end_evidence(self, row, attempt, request, facts):
+        """Historical turn-end verdict when the live status cannot answer (#433).
+
+        Read-only: the verdict rides on ``facts`` for the report, and a live-turn
+        ``baseline`` candidate is persisted later by ``settle`` — never here, so
+        dry-run previews write nothing.
+        """
+        if facts.get('error') or not isinstance(facts.get('agentStatus'), dict):
+            return None
+        if TURN_EVIDENCE_CAPABILITY not in self._status_capabilities():
+            facts['turnEvidence'] = {'ended': False, 'reason': 'capability_absent'}
+            return None
+        handle = (facts.get('terminal') or {}).get('handle')
+        if not handle:
+            return None
+        try:
+            row_evidence = rpc.read_agent_turn_evidence(self.args, handle, self.transport)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            facts['turnEvidence'] = {'ended': False, 'reason': 'evidence_unavailable',
+                                     'detail': getattr(error, 'code', None)
+                                     or type(error).__name__}
+            return None
+        known = (row or {}).get('worktree') or {}
+        verdict = completion.turn_end_evidence(
+            row_evidence, agent=request.get('agent'),
+            worktree_id=(facts.get('workspace') or {}).get('id'),
+            handle=handle,
+            baseline=known.get('turnBaseline')
+            if isinstance(known.get('turnBaseline'), dict) else None,
+            at=self.clock())
+        facts['turnEvidence'] = {key: verdict[key] for key in
+                                 ('ended', 'reason', 'endedAt', 'turnStartedAt',
+                                  'interrupted') if key in verdict}
+        if row is not None and verdict.get('baseline') and not known.get('turnBaseline'):
+            facts['turnBaseline'] = verdict['baseline']
+        return verdict
+
     def _observe_completion(self, row, attempt, request, facts):
         """Read-only completion assessment; dry-run sees the same verdict."""
-        if not completion.turn_ended(facts.get('agentStatus')):
-            return
         state = (row['state'] if row is not None
                  else (attempt['state'] if attempt is not None else None))
         if state not in ('Running', 'Validating'):
             return
+        turn_end = None
+        if not completion.turn_ended(facts.get('agentStatus')):
+            # The freshness-gated live status cannot prove the turn ended; the
+            # host's newest hook row may still carry verifiable evidence (#433).
+            turn_end = self._turn_end_evidence(row, attempt, request, facts)
+            if not (turn_end and turn_end.get('ended')):
+                return
         settle_info = ((row or {}).get('request') or request).get('settle') or {}
         if not isinstance(settle_info, dict):
             settle_info = {}
@@ -554,6 +630,10 @@ class Round:
             facts['completion'] = completion.assess(
                 path, archive, base, at=self.clock(),
                 attempt_id=request['attemptId'], agent=request.get('agent'))
+            if turn_end:
+                facts['turnEnd'] = {key: turn_end[key] for key in
+                                    ('endedAt', 'turnStartedAt', 'interrupted')
+                                    if key in turn_end}
         except (OSError, ValueError, TypeError, KeyError) as error:
             facts['completion'] = {'verdict': 'unknown', 'reason': 'assessment_error',
                                    'detail': type(error).__name__}

@@ -1199,6 +1199,7 @@ export const RPC_PARAMS_BY_METHOD = {
   'taskWorkbench.deliverArchiveRoot': TaskWorkbenchDeliverArchiveRootParams,
   'terminal.adoptOrphans': TerminalAdoptOrphans,
   'terminal.agentStatus': TerminalHandle,
+  'terminal.agentTurnEvidence': TerminalHandle,
   'terminal.clearBuffer': TerminalHandle,
   'terminal.close': TerminalHandle,
   'terminal.closeAll': TerminalCloseAll,

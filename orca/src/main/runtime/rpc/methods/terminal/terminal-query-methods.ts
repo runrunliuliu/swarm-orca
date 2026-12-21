@@ -109,6 +109,15 @@ export const TERMINAL_QUERY_METHODS = [
     })
   }),
   defineMethod({
+    // Historical turn-end evidence for callers whose live status went stale;
+    // unlike agentStatus this never filters by the freshness window.
+    name: 'terminal.agentTurnEvidence',
+    params: TerminalHandle,
+    handler: async (params, { runtime }) => ({
+      turnEvidence: runtime.getTerminalAgentTurnEvidence(params.terminal)
+    })
+  }),
+  defineMethod({
     name: 'terminal.rename',
     params: TerminalRename,
     handler: async (params, { runtime }) => ({

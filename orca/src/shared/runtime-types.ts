@@ -186,6 +186,7 @@ export type {
   RuntimeWorktreeTerminalCloseResult,
   RuntimeWorktreeTerminalSleepResult
 } from './runtime-terminal-contracts'
+export type { RuntimeTerminalAgentTurnEvidence } from './runtime-terminal-agent-turn-evidence-contract'
 export type {
   RuntimeGitCheckoutResult,
   RuntimeGitLocalBranches,

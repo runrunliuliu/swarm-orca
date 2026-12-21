@@ -32,6 +32,7 @@ READ_METHODS = frozenset({
     'github.listWorkItems', 'github.workItem', 'github.workItemDetails',
     'worktree.list', 'worktree.show', 'worktree.createStatus',
     'terminal.list', 'terminal.show', 'terminal.read', 'terminal.agentStatus',
+    'terminal.agentTurnEvidence',
 })
 
 # Bound on the read-only observation that follows a create carrying a startup prompt.
@@ -222,6 +223,24 @@ def read_agent_status(args, handle, transport=call):
     reported = status.get('handle')
     require(reported is None or reported == handle, 'agent_status_handle_mismatch')
     return {'isRunningAgent': status.get('isRunningAgent'), 'status': status.get('status')}
+
+
+def read_agent_turn_evidence(args, handle, transport=call):
+    """One read-only `terminal.agentTurnEvidence` row, or None when absent.
+
+    The host answers with its newest hook row for the terminal regardless of the
+    live-status freshness window; binding that row to the attempt is the caller's
+    job. A refused or malformed read proves nothing and returns no evidence.
+    """
+    response = transport(args.metadata, args.runtime_id, 'terminal.agentTurnEvidence',
+                         {'terminal': handle}, args.status_timeout)
+    require(isinstance(response, dict) and response.get('ok') is not False,
+            'agent_turn_evidence_refused')
+    result = response.get('result')
+    require(isinstance(result, dict), 'agent_turn_evidence_missing')
+    evidence = result.get('turnEvidence')
+    require(evidence is None or isinstance(evidence, dict), 'agent_turn_evidence_invalid')
+    return evidence
 
 
 def read_launch_output(args, handle, transport=call):

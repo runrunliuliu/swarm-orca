@@ -32,6 +32,8 @@ class TickTests(LifecycleCase):
         self.lost = False
         self.status = 'working'
         self.identity = {'status': 'verified', 'poolId': 'pool'}
+        self.turn_evidence = None
+        self.turn_evidence_capability = False
         self.state = self.root.resolve() / 'state'
         self.state.mkdir(mode=0o700)
         self.config = {'startupAgent': 'pi', 'startupPrompt': 'Implement and test',
@@ -47,7 +49,10 @@ class TickTests(LifecycleCase):
         self.calls.append(method)
         terminal = {'worktreeId': 'repo-test::/test', 'handle': 'term'}
         if method == 'status.get':
-            result = {'capabilities': list(tick.CAPABILITIES)}
+            capabilities = list(tick.CAPABILITIES)
+            if self.turn_evidence_capability:
+                capabilities.append(tick.TURN_EVIDENCE_CAPABILITY)
+            result = {'capabilities': capabilities}
         elif method == 'repo.show':
             result = {'repo': {'id': 'repo-test'}}
         elif method == 'worktree.create':
@@ -71,6 +76,8 @@ class TickTests(LifecycleCase):
             result = {'terminal': terminal}
         elif method == 'terminal.agentStatus':
             result = {'agentStatus': {'handle': 'term', 'isRunningAgent': True, 'status': self.status}}
+        elif method == 'terminal.agentTurnEvidence':
+            result = {'turnEvidence': self.turn_evidence}
         elif method == 'terminal.read':
             result = {}
         elif method == 'agent.quota.launchOutcome':
@@ -917,6 +924,204 @@ class TickTests(LifecycleCase):
         report = self.run_tick('--execute')
         self.assertNotIn('completion', report['reconciliation'][0])
         self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    # ------------------------------------------- stale-status turn evidence (#433)
+
+    def turn_row(self, agent, state='working', turn_started=1_000, **overrides):
+        row = {'handle': 'term', 'paneKey': 'tab:leaf', 'terminalHandle': 'term',
+               'worktreeId': 'repo-test::/test', 'agentType': agent,
+               'state': state, 'stateStartedAt': turn_started + 100,
+               'turnStartedAt': turn_started, 'receivedAt': turn_started + 200,
+               'connectionId': None,
+               'providerSession': {'key': 'session_id', 'id': 'sess-1'},
+               'executionId': 'exec-1'}
+        row.update(overrides)
+        return row
+
+    def launched_agent(self):
+        return self.creates[0][0]['startupAgent']
+
+    def capture_baseline(self, agent, turn_started=1_000):
+        """One live round that persists the attempt's turn identity."""
+        self.turn_evidence_capability = True
+        self.turn_evidence = self.turn_row(agent, turn_started=turn_started)
+        self.run_tick('--execute')
+        entry = self.entry()
+        baseline = (entry['scheduler'].get('worktree') or {}).get('turnBaseline')
+        self.assertIsNotNone(baseline)
+        self.assertEqual(baseline['turnStartedAt'], turn_started)
+        self.assertEqual(entry['schedulerState'], 'Running')
+        return baseline
+
+    def stale_done(self, agent, turn_started=1_000, **overrides):
+        # {isRunningAgent: true, status: null}: the live status aged out while
+        # the agent process is still up — the exact #433 shape.
+        self.status = None
+        self.turn_evidence = self.turn_row(
+            agent, state='done', turn_started=turn_started,
+            stateStartedAt=turn_started + 4_000, receivedAt=turn_started + 4_100,
+            **overrides)
+
+    def test_turn_evidence_settles_stale_done_and_dispatches_next(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.unblock_issue2()
+        params = self.launched(starts=2)
+        agent = self.launched_agent()
+        self.capture_baseline(agent)
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.stale_done(agent)
+        report = self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'held',
+                                              'executionSlot': 'released',
+                                              'reservation': 'settled'})
+        turn_end = report['reconciliation'][0].get('turnEnd')
+        self.assertEqual(turn_end['turnStartedAt'], 1_000)
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['ended'], True)
+        # This round still saw the held claim; the next one dispatches issue 2.
+        self.assertEqual(len(self.creates), 1)
+        again = self.run_tick('--execute')
+        self.assertEqual(again['result']['action'], 'launched')
+        self.assertEqual(len(self.creates), 2)
+        self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
+
+    def test_turn_evidence_done_without_baseline_holds(self):
+        # The #353 shape: the attempt was already Running before the evidence
+        # capability existed, so no live-turn baseline was ever recorded.
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        agent = self.launched_agent()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.stale_done(agent)
+        self.turn_evidence_capability = True
+        report = self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Running')
+        self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['reason'],
+                         'turn_unbound')
+        self.assertNotIn('completion', report['reconciliation'][0])
+
+    def test_turn_evidence_newer_turn_and_session_holds(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        agent = self.launched_agent()
+        self.capture_baseline(agent)
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        # A second turn's done is not this attempt's turn end.
+        self.stale_done(agent, turn_started=2_000)
+        report = self.run_tick('--execute')
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['reason'],
+                         'turn_mismatch')
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+        # Same turn clock but a different provider session: terminal reuse.
+        self.stale_done(agent, providerSession={'key': 'session_id', 'id': 'sess-2'})
+        report = self.run_tick('--execute')
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['reason'],
+                         'session_mismatch')
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+        self.assertEqual(self.entry()['occupancy']['executionSlot'], 'held')
+
+    def test_turn_evidence_permission_wait_and_capability_absent_hold(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        agent = self.launched_agent()
+        self.capture_baseline(agent)
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        # A turn parked on a human is not ended even with a done-looking tail.
+        self.status = None
+        self.turn_evidence = self.turn_row(agent, state='blocked')
+        report = self.run_tick('--execute')
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['reason'],
+                         'permission_wait')
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+        # An older host without the capability never even gets the read.
+        self.turn_evidence_capability = False
+        self.calls.clear()
+        self.stale_done(agent)
+        report = self.run_tick('--execute')
+        self.assertNotIn('terminal.agentTurnEvidence', self.calls)
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['reason'],
+                         'capability_absent')
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    def test_turn_evidence_failed_verification_fails(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        agent = self.launched_agent()
+        self.capture_baseline(agent)
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head, exit_code=1)
+        self.stale_done(agent)
+        self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('Failed', 'Failed'))
+        self.assertEqual(entry['occupancy']['executionSlot'], 'released')
+
+    def test_turn_evidence_dry_run_previews_without_writes(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        agent = self.launched_agent()
+        self.capture_baseline(agent)
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.stale_done(agent)
+        report = self.run_tick()
+        completion = report['reconciliation'][0]['completion']
+        self.assertEqual(completion['verdict'], 'ready')
+        self.assertNotIn('settled', completion)
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Running')
+        self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+
+    def test_turn_evidence_settles_after_runtime_rebind_adoption(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.unblock_issue2()
+        params = self.launched(starts=2)
+        agent = self.launched_agent()
+        self.capture_baseline(agent)
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.rebind()
+        self.status = None
+        self.turn_evidence = self.turn_row(
+            agent, state='done', turn_started=1_000,
+            stateStartedAt=5_000, receivedAt=5_100)
+        # The adopted round still observes read-only, adopts the orphan, and
+        # settles on the verified historical turn end in the same pass.
+        adopted = self.run_tick('--execute', runtime='rt2')
+        self.assertEqual(adopted['reconciliation'][0]['recovery']['verdict'],
+                         'adopted')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        # This round still saw the held claim; the next one dispatches issue 2.
+        self.assertEqual(len(self.creates), 1)
+        again = self.run_tick('--execute', runtime='rt2')
+        self.assertEqual(again['result']['action'], 'launched')
+        self.assertEqual(len(self.creates), 2)
+        self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
 
     # ------------------------------------------------- runtime rebind recovery
 
