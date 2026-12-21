@@ -22,6 +22,7 @@ import { getInstalledPiUsageStore } from '../pi-usage/store'
 import { getInstalledAntigravityUsageStore } from '../antigravity-usage/store'
 import { getInstalledDevinUsageStore } from '../devin-usage/store'
 import { getInstalledCodebuddyUsageStore } from '../codebuddy-usage/store'
+import { getInstalledTraeUsageStore } from '../trae-usage/store'
 import { quitTeardownStartGate } from '../quit-teardown-start-gate'
 import { setUnreadDockBadgeCount } from '../dock/unread-badge'
 import { destroySystemTray } from '../tray/system-tray'
@@ -223,7 +224,8 @@ function installWillQuitHandler(): void {
       getInstalledPiUsageStore()?.flush(),
       getInstalledAntigravityUsageStore()?.flush(),
       getInstalledDevinUsageStore()?.flush(),
-      getInstalledCodebuddyUsageStore()?.flush()
+      getInstalledCodebuddyUsageStore()?.flush(),
+      getInstalledTraeUsageStore()?.flush()
     ]).then(() => {})
     const browserClientHostShutdown = shutdownPairedRuntimeBrowserClientHosts()
     const skillUploadShutdown = state.runtime?.disposeSkillUploadSessions() ?? Promise.resolve()

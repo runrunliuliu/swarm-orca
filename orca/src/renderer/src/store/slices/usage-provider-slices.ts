@@ -40,6 +40,11 @@ import type {
   CodebuddyUsageScope,
   CodebuddyUsageSnapshot
 } from '../../../../shared/codebuddy-usage-types'
+import type {
+  TraeUsageRange,
+  TraeUsageScope,
+  TraeUsageSnapshot
+} from '../../../../shared/trae-usage-types'
 import type { UsageProviderId } from '../../components/stats/usage-overview-types'
 import type { AppState } from '../types'
 
@@ -307,6 +312,7 @@ type CodebuddyUsageTypes = UsageProviderTypes<
   CodebuddyUsageRange,
   CodebuddyUsageSnapshot
 >
+type TraeUsageTypes = UsageProviderTypes<TraeUsageScope, TraeUsageRange, TraeUsageSnapshot>
 
 export type ClaudeUsageSlice = ProviderUsageSlice<'claude', 'Claude', ClaudeUsageTypes>
 export type CodexUsageSlice = ProviderUsageSlice<'codex', 'Codex', CodexUsageTypes>
@@ -320,6 +326,7 @@ export type AntigravityUsageSlice = ProviderUsageSlice<
 >
 export type DevinUsageSlice = ProviderUsageSlice<'devin', 'Devin', DevinUsageTypes>
 export type CodebuddyUsageSlice = ProviderUsageSlice<'codebuddy', 'Codebuddy', CodebuddyUsageTypes>
+export type TraeUsageSlice = ProviderUsageSlice<'trae', 'Trae', TraeUsageTypes>
 
 /**
  * All eight usage slices hang off one state type so the store composition root (and the test
@@ -333,6 +340,7 @@ export type UsageProviderSlices = ClaudeUsageSlice &
   AntigravityUsageSlice &
   DevinUsageSlice &
   CodebuddyUsageSlice &
+  TraeUsageSlice &
   UsageProviderCatalogSlice
 
 export const createClaudeUsageSlice = createUsageProviderSlice<
@@ -423,6 +431,15 @@ export const createCodebuddyUsageSlice = createUsageProviderSlice<
   hasCachedData: (state) => state.hasAnyCodebuddyData
 })
 
+export const createTraeUsageSlice = createUsageProviderSlice<'trae', 'Trae', TraeUsageTypes>({
+  prefix: 'trae',
+  name: 'Trae',
+  initialScope: 'orca',
+  initialRange: '30d',
+  getApi: () => window.api.traeUsage,
+  hasCachedData: (state) => state.hasAnyTraeData
+})
+
 /**
  * The catalog is the renderer's only provider list (issue #211 P1): the main-process register
  * decides which sources exist and in what order, so the tabs, the overview rows and the picker
@@ -471,6 +488,8 @@ export const createUsageProviderCatalogSlice: StateCreator<
         return get().enableDevinUsage()
       case 'codebuddy':
         return get().enableCodebuddyUsage()
+      case 'trae':
+        return get().enableTraeUsage()
     }
   }
 })
@@ -488,6 +507,7 @@ export function createUsageProviderSlices(
     ...createAntigravityUsageSlice(...args),
     ...createDevinUsageSlice(...args),
     ...createCodebuddyUsageSlice(...args),
+    ...createTraeUsageSlice(...args),
     ...createUsageProviderCatalogSlice(...args)
   }
 }
@@ -529,23 +549,29 @@ export async function readUsageOverview(
 ) {
   const mode = (id: UsageProviderId) =>
     refresh === id ? 'force' : refresh === 'stale' || refresh === 'force' ? refresh : undefined
-  const [claude, codex, opencode, muse, pi, antigravity, devin, codebuddy] = await Promise.all([
-    readOverviewProvider<ClaudeUsageSnapshot>(window.api.claudeUsage, query, mode('claude')),
-    readOverviewProvider<CodexUsageSnapshot>(window.api.codexUsage, query, mode('codex')),
-    readOverviewProvider<OpenCodeUsageSnapshot>(window.api.openCodeUsage, query, mode('opencode')),
-    readOverviewProvider<MuseUsageSnapshot>(window.api.museUsage, query, mode('muse')),
-    readOverviewProvider<PiUsageSnapshot>(window.api.piUsage, query, mode('pi')),
-    readOverviewProvider<AntigravityUsageSnapshot>(
-      window.api.antigravityUsage,
-      query,
-      mode('antigravity')
-    ),
-    readOverviewProvider<DevinUsageSnapshot>(window.api.devinUsage, query, mode('devin')),
-    readOverviewProvider<CodebuddyUsageSnapshot>(
-      window.api.codebuddyUsage,
-      query,
-      mode('codebuddy')
-    )
-  ])
-  return { claude, codex, opencode, muse, pi, antigravity, devin, codebuddy }
+  const [claude, codex, opencode, muse, pi, antigravity, devin, codebuddy, trae] =
+    await Promise.all([
+      readOverviewProvider<ClaudeUsageSnapshot>(window.api.claudeUsage, query, mode('claude')),
+      readOverviewProvider<CodexUsageSnapshot>(window.api.codexUsage, query, mode('codex')),
+      readOverviewProvider<OpenCodeUsageSnapshot>(
+        window.api.openCodeUsage,
+        query,
+        mode('opencode')
+      ),
+      readOverviewProvider<MuseUsageSnapshot>(window.api.museUsage, query, mode('muse')),
+      readOverviewProvider<PiUsageSnapshot>(window.api.piUsage, query, mode('pi')),
+      readOverviewProvider<AntigravityUsageSnapshot>(
+        window.api.antigravityUsage,
+        query,
+        mode('antigravity')
+      ),
+      readOverviewProvider<DevinUsageSnapshot>(window.api.devinUsage, query, mode('devin')),
+      readOverviewProvider<CodebuddyUsageSnapshot>(
+        window.api.codebuddyUsage,
+        query,
+        mode('codebuddy')
+      ),
+      readOverviewProvider<TraeUsageSnapshot>(window.api.traeUsage, query, mode('trae'))
+    ])
+  return { claude, codex, opencode, muse, pi, antigravity, devin, codebuddy, trae }
 }

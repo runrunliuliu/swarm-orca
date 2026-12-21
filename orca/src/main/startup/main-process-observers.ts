@@ -23,6 +23,7 @@ import { initPiUsagePath, installPiUsageStore } from '../pi-usage/store'
 import { initAntigravityUsagePath, installAntigravityUsageStore } from '../antigravity-usage/store'
 import { initDevinUsagePath, installDevinUsageStore } from '../devin-usage/store'
 import { initCodebuddyUsagePath, installCodebuddyUsageStore } from '../codebuddy-usage/store'
+import { initTraeUsagePath, installTraeUsageStore } from '../trae-usage/store'
 import { installAgentQuotaRoutingService } from '../quota-routing/service'
 import { findAgentStatusRowForHandle } from '../quota-routing/auto-evolve-launches'
 import { readAutoEvolveLaunchIdentity } from '../quota-routing/auto-evolve-agent-specs'
@@ -171,6 +172,8 @@ export function initializeMainProcessObservers(): void {
   const devinUsage = installDevinUsageStore(store)
   initCodebuddyUsagePath(app.getPath('userData'))
   const codebuddyUsage = installCodebuddyUsageStore(store)
+  initTraeUsagePath(app.getPath('userData'))
+  const traeUsage = installTraeUsageStore(store)
   installAgentQuotaRoutingService(
     createHostQuotaRoutingService({
       userDataDir: app.getPath('userData'),
@@ -215,6 +218,19 @@ export function initializeMainProcessObservers(): void {
         getCachedDailyAggregates: () => codebuddyUsage.getCachedDailyAggregates(),
         refresh: (force) => codebuddyUsage.refresh(force)
       }),
+      getTraeUsageReader: () => ({
+        getScanState: () => {
+          const scan = traeUsage.getScanState()
+          return {
+            enabled: scan.enabled,
+            lastScanCompletedAt: scan.lastScanCompletedAt,
+            lastScanError: scan.lastScanError,
+            hasAnyData: scan.hasAnyTraeData
+          }
+        },
+        getCachedDailyAggregates: () => traeUsage.getCachedDailyAggregates(),
+        refresh: (force) => traeUsage.refresh(force)
+      }),
       // AE-02/AE-15 (issue #324): independent default evidence (re-read per
       // call) for every agent with a launch spec — agents without unique
       // verifiable evidence return null and stay launch_path_unverified.
@@ -256,7 +272,8 @@ export function initializeMainProcessObservers(): void {
         pi: piUsage,
         antigravity: antigravityUsage,
         devin: devinUsage,
-        codebuddy: codebuddyUsage
+        codebuddy: codebuddyUsage,
+        trae: traeUsage
       },
       // Two calls of the same hook server at the same moment: the identities say
       // *which* session a pane reports, the status snapshot says what the row

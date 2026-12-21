@@ -272,7 +272,53 @@ export function generateAgentQuotaRoutingConfig(
     }
   }
 
-  // 5. Pi (~/.pi/agent/models.json for custom proxies + auth.json/settings.json for official API)
+  // 5. Trae CLI (~/.trae/cli/models_cache.json) — membership subscription with no
+  // observable quota windows, so the pool is a token soft budget like Devin's.
+  const traeModelsRaw = readJsonFile(join(home, '.trae', 'cli', 'models_cache.json'))
+  const traeSlugs = new Set<string>()
+  if (isRecord(traeModelsRaw) && Array.isArray(traeModelsRaw.models)) {
+    for (const entry of traeModelsRaw.models) {
+      if (
+        isRecord(entry) &&
+        entry.supported_in_api === true &&
+        entry.visibility === 'list' &&
+        typeof entry.slug === 'string' &&
+        entry.slug.trim()
+      ) {
+        traeSlugs.add(entry.slug.trim())
+      }
+    }
+  }
+  if (traeSlugs.size > 0) {
+    pushPoolOnce(pools, {
+      poolId: 'trae_code_plan',
+      label: 'Trae Code Plan (Membership Soft-Budget Pool)',
+      kind: 'rate_limit_only',
+      costTier: 'subscription',
+      maxConcurrency: 2,
+      defaultCooldownSec: 120,
+      softBudget: {
+        window: 'monthly',
+        usageProvider: 'trae',
+        maxTokens: 200_000_000
+      }
+    })
+    for (const slug of [...traeSlugs].sort()) {
+      pushCandidateOnce(candidates, {
+        candidateId: `trae:${slugifyProfile(slug)}`,
+        agent: 'trae',
+        profile: slug,
+        modelId: slug,
+        poolId: 'trae_code_plan',
+        enabled: true,
+        allowedTaskTiers: ['light', 'standard', 'heavy'],
+        taskAffinity: { light: 75, standard: 85, heavy: 85 },
+        capabilities: ['code', 'review']
+      })
+    }
+  }
+
+  // 6. Pi (~/.pi/agent/models.json for custom proxies + auth.json/settings.json for official API)
   const piModelsRaw = readJsonFile(join(home, '.pi', 'agent', 'models.json'))
   if (isRecord(piModelsRaw) && isRecord(piModelsRaw.providers)) {
     for (const [providerKey, providerCfg] of Object.entries(piModelsRaw.providers)) {

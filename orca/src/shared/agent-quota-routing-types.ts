@@ -25,7 +25,7 @@ export type QuotaPoolRateLimitSource = {
   bucket?: string
 }
 
-export type SoftBudgetUsageProvider = 'pi' | 'devin' | 'codebuddy'
+export type SoftBudgetUsageProvider = 'pi' | 'devin' | 'codebuddy' | 'trae'
 
 export type QuotaPoolSoftBudgetConfig = {
   window: 'daily' | 'weekly' | 'monthly'

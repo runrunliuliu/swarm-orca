@@ -93,7 +93,8 @@ export const TASK_RECORD_USAGE_PROVIDERS = [
   'pi',
   'antigravity',
   'devin',
-  'codebuddy'
+  'codebuddy',
+  'trae'
 ] as const
 export type TaskRecordUsageProvider = (typeof TASK_RECORD_USAGE_PROVIDERS)[number]
 
