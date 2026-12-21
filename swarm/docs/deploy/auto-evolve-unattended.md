@@ -280,15 +280,15 @@ WantedBy=timers.target
 先读状态再动手：`python3 -B "$CODE_ROOT/auto_evolve_cli.py" status
 --state-dir "$STATE_DIR"`（JSON，含 scheduler `authorization`、`stops`、
 `occupancy` 与逐任务账本），`report` 出晨报，`facts` 取新鲜事实供 resume
-复核。所有变更类命令（pause/resume/revoke/rebind/takeover/cancel/decide）
+复核。所有变更类命令（pause/resume/revoke-authorization/rebind-runtime/takeover/cancel/decide）
 都是显式操作者动作。
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
 | tick 报 `runtime_identity_mismatch` / status 出现 reason `runtime differs from authorization` 的 global stop | Orca 重启后 `orca-runtime.json` 的 `runtimeId` 变了；授权仍绑定旧 runtime | 确认新 `runtimeId` 属于同一仓库/同一 providerIdentity 后执行 `auto_evolve_cli.py rebind-runtime --state-dir "$STATE_DIR" --runtime-id "<new>" --actor "<you>" --reason "<why>" --expected-repo "id:<repo-id>" --expected-provider-identity '{"provider":"github","host":"github.com","owner":"<owner>","repo":"<repository>"}'`。它只改 `runtime_id`，不延 `deadlineAt`、不重置 `startsUsed`，并在同一事务清掉该 runtime-mismatch stop；存在其他 global stop 时拒绝（`blocking_global_stop`） |
-| `authorization_expired` / `authorization_missing` | `deadlineAt` 已过或从未签发 | 先 `status` 确认；确需继续则走 §2 重新 `authorize`（旧授权过期后才允许新授权，`authorization_active` 拒绝重叠） |
+| `authorization_expired` / `authorization_missing` | `deadlineAt` 已过或从未签发 | 先 `status` 确认；确需继续则走 §2 重新 `authorize`（旧授权过期或经 `revoke-authorization` 撤销后才允许新授权，`authorization_active` 拒绝重叠） |
 | `start_limit_reached` / `startsUsed == maxStarts` | 本夜名额用完 | 名额不随暂停、重启恢复；要更多须新授权，不能改库 |
-| 新授权仍被 pool 级 stop 阻断 | `authorize()` 只清 `global`/`authorization_expired` 一类 stop；历史 pool stop（`pool_snapshot_stale`、`pool_held`、`config_mismatch`、`consecutive_failures` 等）跨授权存活 | `status` 里看 `stops`；瞬态 pool stop（快照过期/窗口/在途未归因等）在下一轮快照复核通过后由 tick 自清；硬 stop 用 `auto_evolve_cli.py resume --scope pool --target "<poolId>" --actor ... --reason ... --recovery-basis ... --facts <facts.json>`，facts 必须来自刚跑的 `facts` 命令 |
+| 新授权仍被历史 stop 阻断 | `authorize()` 只清 `global` 级的 `authorization_expired`；其他 stop 跨授权存活（pool 级如 `pool_snapshot_stale`、`pool_held`、`admission_unverified`、`pool_cooldown`；global 级如 `consecutive_failures`、`human_backlog`、`duplicate_start`；`config_mismatch` 可为 global 或 path） | `status` 里看 `stops` 的 `scope`/`target`/`code`；瞬态 pool stop（`pool_snapshot_*`、`pool_held`、`admission_unverified`、`pool_cooldown` 等）在下一轮快照复核通过后由 tick 自清；其余 stop 用 `auto_evolve_cli.py resume --scope <scope> --target "<target>" --actor ... --reason ... --recovery-basis ... --facts <facts.json>`（global stop 的 target 留空），facts 必须来自刚跑的 `facts` 命令 |
 | `held` / `active_claim_held` | 在途 attempt 未结算（Running/Unconfirmed/Reconciling） | 等对账：execute 轮或 `--reconcile-only` 轮会按原身份核对工作区/终端/投递并结算；不要手工删账本或换 `clientMutationId` |
 | `--reconcile-only` 报 `settle_context_missing` | 历史独立尝试缺 `archiveDir`/基线 | 保持 `Running` 等人工；补齐归档与基线事实后重跑对账 |
 | `state_dir_in_checkout` / `private_state_dir_required` | `$STATE_DIR` 在 git checkout 内、不是绝对路径或权限过宽 | 换到 checkout 外的 0700 目录；不要为了过检把状态目录挪进仓库 |
