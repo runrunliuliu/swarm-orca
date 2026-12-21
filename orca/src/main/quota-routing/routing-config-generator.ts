@@ -99,6 +99,13 @@ function isDevinFreeModel(model: string): boolean {
   return lower.startsWith('swe-2')
 }
 
+/** Flagship models burn quota faster and usually deserve a steeper pace
+ *  penalty, so a pool running ahead of schedule sheds them first (issue #434).
+ *  Pools that are not live window quota never compute the penalty. */
+function paceSensitivityForModel(model: string): number | undefined {
+  return /neon|astra/i.test(model) ? 2 : undefined
+}
+
 /** Devin family→variant map from `~/.config/devin/config.json`. The launch
  *  spec pins the variant UID (`--model <variant>`), so a candidate is only
  *  verifiable when its family has a configured preferred variant. */
@@ -178,6 +185,7 @@ export function generateAgentQuotaRoutingConfig(
     })
     const rawModel = typeof agySettings.model === 'string' ? agySettings.model.trim() : 'default'
     const profileSlug = slugifyProfile(rawModel) || 'default'
+    const paceSensitivity = paceSensitivityForModel(rawModel)
     pushCandidateOnce(candidates, {
       candidateId: `antigravity:${profileSlug}`,
       agent: 'antigravity',
@@ -186,6 +194,7 @@ export function generateAgentQuotaRoutingConfig(
       enabled: true,
       allowedTaskTiers: ['light', 'standard', 'heavy'],
       taskAffinity: { light: 80, standard: 85, heavy: 85 },
+      ...(paceSensitivity !== undefined ? { paceSensitivity } : {}),
       capabilities: ['code', 'review']
     })
   }
@@ -233,6 +242,7 @@ export function generateAgentQuotaRoutingConfig(
           maxTokens: 200_000_000
         }
       })
+      const paceSensitivity = paceSensitivityForModel(model)
       pushCandidateOnce(candidates, {
         candidateId: `devin:${slugifyProfile(model)}`,
         agent: 'devin',
@@ -240,7 +250,8 @@ export function generateAgentQuotaRoutingConfig(
         ...modelIdField,
         poolId: 'devin_code_plan',
         enabled: true,
-        ...devinModelDefaults(model)
+        ...devinModelDefaults(model),
+        ...(paceSensitivity !== undefined ? { paceSensitivity } : {})
       })
     }
   }

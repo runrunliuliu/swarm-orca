@@ -405,4 +405,50 @@ describe('routing-config', () => {
       }
     }
   })
+
+  it('validates optional candidate paceSensitivity in [0, 5] and passes it through (issue #434)', () => {
+    const basePool = {
+      poolId: 'codex_plan',
+      label: 'Codex Plan',
+      kind: 'window',
+      costTier: 'subscription',
+      maxConcurrency: 2,
+      defaultCooldownSec: 120
+    }
+    const candidate = (paceSensitivity: unknown) => ({
+      candidateId: 'codex:default',
+      agent: 'codex',
+      profile: 'default',
+      poolId: 'codex_plan',
+      enabled: true,
+      allowedTaskTiers: ['light', 'standard', 'heavy'],
+      taskAffinity: { heavy: 85 },
+      ...(paceSensitivity !== undefined ? { paceSensitivity } : {})
+    })
+    const config = (paceSensitivity: unknown) => ({
+      schemaVersion: 1,
+      pools: [basePool],
+      candidates: [candidate(paceSensitivity)]
+    })
+
+    const valid = validateAgentQuotaRoutingConfig(config(2))
+    expect(valid.ok).toBe(true)
+    if (valid.ok) {
+      expect(valid.config.candidates[0].paceSensitivity).toBe(2)
+    }
+
+    const absent = validateAgentQuotaRoutingConfig(config(undefined))
+    expect(absent.ok).toBe(true)
+    if (absent.ok) {
+      expect(absent.config.candidates[0]).not.toHaveProperty('paceSensitivity')
+    }
+
+    for (const bad of [-0.1, 5.1, '2', Number.NaN]) {
+      const result = validateAgentQuotaRoutingConfig(config(bad))
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(result.errors.some((error) => error.includes('paceSensitivity'))).toBe(true)
+      }
+    }
+  })
 })

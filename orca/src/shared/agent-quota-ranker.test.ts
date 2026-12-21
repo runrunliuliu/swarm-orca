@@ -3,8 +3,10 @@ import { rankCandidates } from './agent-quota-ranker'
 import type {
   AgentCandidateConfig,
   PoolRuntimeSnapshot,
+  QuotaActivityScheduleConfig,
   QuotaPoolConfig,
-  RoutingDecisionSnapshot
+  RoutingDecisionSnapshot,
+  RoutingMode
 } from './agent-quota-routing-types'
 
 const NOW = 1_800_000_000_000
@@ -1016,5 +1018,174 @@ describe('reset-fit upgrade (issue #260)', () => {
         ?.resetFitBonus
     ).toBe(0)
     expect(decision.selectedCandidateId).toBe('devin:a-plain')
+  })
+})
+
+describe('pace penalty (issue #434)', () => {
+  const SIX_DAYS = 6 * 24 * 3_600_000
+  function weekly(usedPercent: number, remainingMs = SIX_DAYS) {
+    return { observedAt: NOW, usedPercent, windowMinutes: 10080, resetsAt: NOW + remainingMs }
+  }
+
+  function paceFor(
+    snapshot: PoolRuntimeSnapshot,
+    options: {
+      sensitivity?: number
+      poolKind?: QuotaPoolConfig['kind']
+    } = {}
+  ): number {
+    const pools = [makePool({ poolId: 'p', kind: options.poolKind ?? 'window' })]
+    const candidates = [
+      makeCandidate({
+        candidateId: 'a:c',
+        agent: 'codex',
+        poolId: 'p',
+        ...(options.sensitivity !== undefined ? { paceSensitivity: options.sensitivity } : {})
+      })
+    ]
+    const decision = rankCandidates({
+      pools,
+      candidates,
+      poolSnapshots: { p: snapshot },
+      now: NOW
+    })
+    const breakdown = decision.rankedCandidates[0].breakdown
+    if (!breakdown) {
+      throw new Error('expected an eligible ranked candidate')
+    }
+    return breakdown.pacePenalty ?? 0
+  }
+
+  it('penalizes only windows burning ahead of elapsed time', () => {
+    // 1/7 of the window elapsed but 30% used: 15 * (6/7 - 0.7) ≈ 2.36.
+    expect(paceFor(makeSnapshot({ poolId: 'p', primaryWindow: weekly(30) }))).toBeCloseTo(2.36, 2)
+    // On pace (~14.3% used at 1/7 elapsed) and behind pace (5% used) score nothing.
+    expect(paceFor(makeSnapshot({ poolId: 'p', primaryWindow: weekly(100 / 7) }))).toBeLessThan(0.01)
+    expect(paceFor(makeSnapshot({ poolId: 'p', primaryWindow: weekly(5) }))).toBe(0)
+  })
+
+  it('takes the worst active window instead of summing them', () => {
+    const pace = paceFor(
+      makeSnapshot({
+        poolId: 'p',
+        primaryWindow: { observedAt: NOW, usedPercent: 30, windowMinutes: 1440, resetsAt: NOW + 20 * 3_600_000 },
+        secondaryWindow: weekly(50)
+      })
+    )
+    // 7d: 15 * (6/7 - 0.5) ≈ 5.36 beats the 1d window's 10 * (5/6 - 0.7).
+    expect(pace).toBeCloseTo(5.36, 2)
+  })
+
+  it('scales by candidate sensitivity and caps the deduction at 25', () => {
+    const snapshot = makeSnapshot({ poolId: 'p', primaryWindow: weekly(95) })
+    expect(paceFor(snapshot)).toBe(10)
+    expect(paceFor(snapshot, { sensitivity: 2 })).toBe(20)
+    expect(paceFor(snapshot, { sensitivity: 5 })).toBe(25)
+    expect(paceFor(snapshot, { sensitivity: 0 })).toBe(0)
+  })
+
+  it('subtracts the effective penalty from the total score', () => {
+    const snapshot = makeSnapshot({ poolId: 'p', primaryWindow: weekly(95) })
+    const breakdownFor = (paceSensitivity?: number) =>
+      rankCandidates({
+        pools: [makePool({ poolId: 'p' })],
+        candidates: [
+          makeCandidate({
+            candidateId: 'a:c',
+            agent: 'codex',
+            poolId: 'p',
+            ...(paceSensitivity !== undefined ? { paceSensitivity } : {})
+          })
+        ],
+        poolSnapshots: { p: snapshot },
+        now: NOW
+      }).rankedCandidates[0].breakdown
+
+    const plain = breakdownFor()
+    const sensitive = breakdownFor(2)
+    expect(plain?.pacePenalty).toBe(10)
+    expect(sensitive?.pacePenalty).toBe(20)
+    expect((plain?.totalScore ?? 0) - (sensitive?.totalScore ?? 0)).toBeCloseTo(10, 2)
+  })
+
+  it('uses wall clock in auto mode but the activity schedule in advisory mode', () => {
+    // Friday 22:00 Asia/Singapore; the 6h window ends at Saturday 02:00, so the
+    // remaining hours are mostly off-hours/weekend and shrink in effective time.
+    const now = Date.UTC(2027, 0, 1, 14, 0)
+    const schedule: QuotaActivityScheduleConfig = {
+      timeZone: 'Asia/Singapore',
+      weekdayActiveStart: '09:00',
+      weekdayActiveEnd: '23:00',
+      weekendWeight: 0.05,
+      offHoursWeight: 0.05
+    }
+    const snapshot = makeSnapshot({
+      poolId: 'p',
+      observedAt: now,
+      primaryWindow: {
+        observedAt: now,
+        usedPercent: 60,
+        windowMinutes: 360,
+        resetsAt: now + 4 * 3_600_000
+      }
+    })
+    const run = (mode: RoutingMode, activitySchedule?: QuotaActivityScheduleConfig): number =>
+      rankCandidates({
+        pools: [makePool({ poolId: 'p' })],
+        candidates: [makeCandidate({ candidateId: 'a:c', agent: 'codex', poolId: 'p' })],
+        poolSnapshots: { p: snapshot },
+        mode,
+        ...(activitySchedule ? { activitySchedule } : {}),
+        now
+      }).rankedCandidates[0].breakdown?.pacePenalty ?? 0
+
+    // Wall clock: 6 * (2/3 - 0.4) = 1.6.
+    expect(run('auto')).toBeCloseTo(1.6, 2)
+    expect(run('auto', schedule)).toBeCloseTo(1.6, 2)
+    // Effective remaining time (~36% of the window) is below 40% used, so no overrun.
+    expect(run('advisory', schedule)).toBe(0)
+  })
+
+  it('treats a reset further away than the window length as the window start', () => {
+    const pace = paceFor(
+      makeSnapshot({
+        poolId: 'p',
+        primaryWindow: {
+          observedAt: NOW,
+          usedPercent: 50,
+          windowMinutes: 1440,
+          resetsAt: NOW + 10 * 24 * 3_600_000
+        }
+      })
+    )
+    // Time-left ratio clamps to 1, so overrun equals the used ratio: 10 * 0.5.
+    expect(pace).toBe(5)
+  })
+
+  it('still scores stale and summary live-quota windows', () => {
+    expect(
+      paceFor(makeSnapshot({ poolId: 'p', isStale: true, primaryWindow: weekly(30) }))
+    ).toBeCloseTo(2.36, 2)
+    expect(
+      paceFor(
+        makeSnapshot({
+          poolId: 'p',
+          primaryWindow: { ...weekly(30), provenance: 'summary' }
+        })
+      )
+    ).toBeCloseTo(2.36, 2)
+  })
+
+  it('never penalizes pools that are not live window quota', () => {
+    expect(
+      paceFor(makeSnapshot({ poolId: 'p', primaryWindow: weekly(95) }), {
+        poolKind: 'rate_limit_only'
+      })
+    ).toBe(0)
+    expect(
+      paceFor(
+        makeSnapshot({ poolId: 'p', source: 'local_budget', primaryWindow: weekly(95) })
+      )
+    ).toBe(0)
   })
 })

@@ -487,6 +487,9 @@ describe('QuotaRoutingPage', () => {
     )
     expect(within(preview).getByText(/Score 74\.5/)).toBeInTheDocument()
     expect(within(preview).getByText('Headroom +28.4')).toBeInTheDocument()
+    // Older hosts omit the optional pacePenalty field; it must render as zero, not NaN.
+    expect(preview).not.toHaveTextContent('NaN')
+    expect(within(preview).queryByText(/^Pace/)).not.toBeInTheDocument()
 
     mocks.recommend.mockResolvedValueOnce(makeDecision({ taskTier: 'heavy' }))
     await userEvent.click(within(preview).getByRole('button', { name: 'Heavy' }))
@@ -497,6 +500,19 @@ describe('QuotaRoutingPage', () => {
     const table = screen.getByTestId('candidate-ranking')
     expect(within(table).getByText('codex:default')).toBeInTheDocument()
     expect(within(table).getByText('cooldown 9m')).toBeInTheDocument()
+  })
+
+  it('renders the pace penalty from the breakdown', async () => {
+    const decision = makeDecision()
+    decision.rankedCandidates[0].breakdown = {
+      ...decision.rankedCandidates[0].breakdown!,
+      pacePenalty: 3.25
+    }
+    stubQuotaRoutingApi(makeStatus(), decision)
+    render(<QuotaRoutingPage />)
+
+    const preview = await screen.findByTestId('live-routing-preview')
+    expect(await within(preview).findByText('Pace −3.3')).toBeInTheDocument()
   })
 
   it('lists each pool’s agents with tier support and their current routing status', async () => {
