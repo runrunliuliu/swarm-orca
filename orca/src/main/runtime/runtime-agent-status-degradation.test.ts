@@ -144,6 +144,22 @@ describe('collectRuntimeAgentStatusDegradations', () => {
       })
     ).toEqual([])
 
+    // A stale row stays live evidence while its structured host owns the provider child.
+    expect(
+      collectRuntimeAgentStatusDegradations({
+        ptys: [pty],
+        statusRows: [
+          makeHookRow({
+            structuredHost: 'owned',
+            receivedAt: NOW - AGENT_STATUS_STALE_AFTER_MS - 1_000,
+            evidenceObservedAt: NOW - AGENT_STATUS_STALE_AFTER_MS - 1_000
+          })
+        ],
+        getTerminalHandlesForPtyId: () => ['term_1'],
+        now: NOW
+      })
+    ).toEqual([])
+
     // Live hook row matched by terminalHandle also clears the degradation.
     expect(
       collectRuntimeAgentStatusDegradations({

@@ -24,6 +24,10 @@ function isLiveHookStatusRow(row: AgentStatusIpcPayload, now: number): boolean {
   if (row.restoredUnconfirmed === true || row.providerSessionOnly === true) {
     return false
   }
+  // 'owned' structured-host rows stay fresh past the window while the host runs the provider child.
+  if (row.structuredHost === 'owned') {
+    return true
+  }
   const observedAt = row.evidenceObservedAt ?? row.receivedAt
   return now - observedAt <= AGENT_STATUS_STALE_AFTER_MS
 }
