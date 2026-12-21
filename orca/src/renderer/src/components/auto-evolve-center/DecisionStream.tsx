@@ -1,12 +1,24 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, X } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-center-types'
+import { evaluateRequestedDecision } from './auto-evolve-attention-model'
 import type { DecisionGroup } from './auto-evolve-center-model'
 import { partitionCenterItems } from './auto-evolve-center-model'
 import { DecisionGroupCard, decisionTypeLabel } from './DecisionGroupCard'
 import { DecisionDetailSheet, type DecisionDrawerTarget } from './DecisionDetailSheet'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
+
+export type RequestedDecisionTarget = {
+  key: string
+  signature?: string
+  question?: string
+  openEvidence?: boolean
+  refreshing: boolean
+  nonce: number
+}
 
 const TYPE_FILTERS = ['all', 'product', 'technical', 'permission', 'resource', 'delivery'] as const
 type TypeFilter = (typeof TYPE_FILTERS)[number]
@@ -21,14 +33,26 @@ function typeFilterLabel(filter: TypeFilter): string {
 /** Decisions stream: aggregated cards plus the detail/policy drawer. */
 export function DecisionStream({
   model,
-  snapshot
+  snapshot,
+  requestedDecision = null,
+  onDismissRequestedDecision
 }: {
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
+  requestedDecision?: RequestedDecisionTarget | null
+  onDismissRequestedDecision?: () => void
 }): React.JSX.Element {
   const { now } = model
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all')
   const [drawer, setDrawer] = useState<DecisionDrawerTarget | null>(null)
+  const [consumedRequestNonce, setConsumedRequestNonce] = useState<number | null>(null)
+  const handledRequestNonceRef = useRef<number | null>(null)
+  if (requestedDecision && requestedDecision.nonce !== consumedRequestNonce) {
+    setConsumedRequestNonce(requestedDecision.nonce)
+    if (typeFilter !== 'all') {
+      setTypeFilter('all')
+    }
+  }
   const groups = useMemo(() => partitionCenterItems(snapshot).decisionGroups, [snapshot])
   const filtered = useMemo(
     () =>
@@ -47,8 +71,83 @@ export function DecisionStream({
     })
   }
 
+  const requestEvaluation = useMemo(() => {
+    if (!requestedDecision || requestedDecision.refreshing) {
+      return null
+    }
+    return evaluateRequestedDecision(groups, requestedDecision, now)
+  }, [groups, now, requestedDecision])
+
+  useEffect(() => {
+    if (!requestedDecision || requestedDecision.refreshing || !requestEvaluation) {
+      return
+    }
+    if (handledRequestNonceRef.current === requestedDecision.nonce) {
+      return
+    }
+    handledRequestNonceRef.current = requestedDecision.nonce
+    if (requestEvaluation.status === 'matched' && requestedDecision.openEvidence) {
+      openDrawer(requestEvaluation.group, null)
+    }
+  }, [requestEvaluation, requestedDecision])
+
+  const requestedLabel = requestedDecision?.question || requestedDecision?.key || ''
+  const noticeMessage =
+    requestEvaluation?.status === 'missing'
+      ? translate(
+          'auto.components.auto-evolve-center.nav.decisionMissing',
+          'The requested decision ({{label}}) has already been handled or is no longer pending. No other decision was selected.',
+          { label: requestedLabel }
+        )
+      : requestEvaluation?.status === 'expired'
+        ? translate(
+            'auto.components.auto-evolve-center.nav.decisionExpired',
+            'The requested decision ({{label}}) has expired and can no longer be approved.',
+            { label: requestedLabel }
+          )
+        : requestEvaluation?.status === 'changed'
+          ? translate(
+              'auto.components.auto-evolve-center.nav.decisionChanged',
+              'The requested decision ({{label}}) changed since you clicked it. Review the latest details before acting.',
+              { label: requestedLabel }
+            )
+          : null
+
   return (
     <div className="flex min-h-0 flex-col gap-2.5" data-testid="decision-stream">
+      {requestedDecision?.refreshing ? (
+        <p
+          role="status"
+          data-testid="decision-navigation-refreshing"
+          className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+        >
+          {translate(
+            'auto.components.auto-evolve-center.nav.refreshingDecision',
+            'Re-reading latest decision snapshot…'
+          )}
+        </p>
+      ) : noticeMessage && requestEvaluation ? (
+        <div
+          role="alert"
+          data-testid="decision-navigation-notice"
+          data-notice-status={requestEvaluation.status}
+          className="flex items-start gap-2 rounded-md border border-status-warning-border bg-status-warning-background px-3 py-2 text-xs text-foreground"
+        >
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-warning" aria-hidden />
+          <span className="min-w-0 flex-1 break-words">{noticeMessage}</span>
+          {onDismissRequestedDecision ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={onDismissRequestedDecision}
+              aria-label={translate('auto.components.auto-evolve-center.popover.close', 'Close')}
+            >
+              <X className="size-3.5" />
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 basis-64">
           {translate(
@@ -90,6 +189,7 @@ export function DecisionStream({
             key={group.key}
             group={group}
             now={now}
+            highlighted={requestedDecision?.key === group.key}
             pending={model.pending.has(
               `decide:${group.items
                 .map((i) => i.id)

@@ -160,4 +160,53 @@ describe('DecisionStream drawer', () => {
     expect(screen.getByRole('button', { name: 'Confirm decision' })).toBeDisabled()
     expect(model.decide).not.toHaveBeenCalled()
   })
+
+  it('opens the exact requested decision when fresh, and warns without selecting another when missing/expired/changed', async () => {
+    const model = makeModel()
+    const snapshot = makeSnapshot([
+      makeDecisionItem('i1', { decision: makeDecision({ key: 'k1', question: 'First question?' }) }),
+      makeDecisionItem('i2', { decision: makeDecision({ key: 'k2', question: 'Second question?' }) })
+    ])
+
+    // Fresh match with openEvidence opens k2 directly.
+    const { rerender } = render(
+      <DecisionStream
+        model={model}
+        snapshot={snapshot}
+        requestedDecision={{ key: 'k2', question: 'Second question?', openEvidence: true, refreshing: false, nonce: 1 }}
+      />
+    )
+    const sheet = await screen.findByTestId('decision-detail-sheet')
+    expect(sheet).toHaveTextContent('Second question?')
+
+    // Missing (already handled) target shows alert and does NOT open k1 or k2.
+    rerender(
+      <DecisionStream
+        model={model}
+        snapshot={snapshot}
+        requestedDecision={{ key: 'handled-key', question: 'Handled item', openEvidence: true, refreshing: false, nonce: 2 }}
+      />
+    )
+    const missingNotice = screen.getByTestId('decision-navigation-notice')
+    expect(missingNotice).toHaveAttribute('data-notice-status', 'missing')
+    expect(missingNotice).toHaveTextContent('Handled item')
+
+    // Version changed target shows alert instead of auto-opening.
+    rerender(
+      <DecisionStream
+        model={model}
+        snapshot={snapshot}
+        requestedDecision={{
+          key: 'k1',
+          signature: 'outdated-signature',
+          question: 'First question?',
+          openEvidence: true,
+          refreshing: false,
+          nonce: 3
+        }}
+      />
+    )
+    const changedNotice = screen.getByTestId('decision-navigation-notice')
+    expect(changedNotice).toHaveAttribute('data-notice-status', 'changed')
+  })
 })

@@ -1,0 +1,355 @@
+// @vitest-environment happy-dom
+
+import '@testing-library/jest-dom/vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type {
+  AutoEvolveCenterRequest,
+  AutoEvolveCenterResult,
+  AutoEvolveCenterSnapshot
+} from '../../../../shared/auto-evolve-center-types'
+import { resetAutoEvolveCenterStore } from './auto-evolve-center-store'
+import { SidebarAutoEvolveAttention } from './SidebarAutoEvolveAttention'
+import { CollapsedSidebarAutoEvolveBadge } from './CollapsedSidebarAutoEvolveBadge'
+import { returnToAutoEvolveOrigin } from './auto-evolve-navigation'
+
+const mocks = vi.hoisted(() => ({
+  request: vi.fn<(request: AutoEvolveCenterRequest) => Promise<AutoEvolveCenterResult>>(),
+  openTaskPage: vi.fn(),
+  closeTaskPage: vi.fn(),
+  setActiveView: vi.fn(),
+  setActiveWorktree: vi.fn(),
+  focusTerminalTabSurface: vi.fn(),
+  storeState: {
+    activeView: 'terminal' as const,
+    previousViewBeforeTasks: 'terminal' as const,
+    activeWorktreeId: 'wt-fix-list-focus',
+    activeTabType: 'terminal' as const,
+    activeTabId: 'tab-1',
+    activeTabIdByWorktree: { 'wt-fix-list-focus': 'tab-1' },
+    terminalLayoutsByTabId: { 'tab-1': { activeLeafId: 'leaf-right-split' } },
+    browserTabsByWorktree: {},
+    activeBrowserTabId: null,
+    worktreesByRepo: {
+      'repo-swarm': [
+        {
+          id: 'wt-fix-list-focus',
+          displayName: 'fix-list-focus',
+          branch: 'fix-list-focus'
+        }
+      ]
+    },
+    openTaskPage: (...args: unknown[]) => mocks.openTaskPage(...args),
+    closeTaskPage: (...args: unknown[]) => mocks.closeTaskPage(...args),
+    setActiveView: (...args: unknown[]) => mocks.setActiveView(...args),
+    setActiveWorktree: (...args: unknown[]) => mocks.setActiveWorktree(...args)
+  }
+}))
+
+vi.mock('@/store', () => ({
+  useAppStore: Object.assign(
+    (selector: (state: typeof mocks.storeState) => unknown) => selector(mocks.storeState),
+    { getState: () => mocks.storeState }
+  )
+}))
+
+vi.mock('@/lib/focus-terminal-tab-surface', () => ({
+  focusTerminalTabSurface: (...args: unknown[]) => mocks.focusTerminalTabSurface(...args)
+}))
+
+const NOW = Date.now()
+
+function makeAttentionSnapshot(): AutoEvolveCenterSnapshot {
+  const storageDecision = {
+    key: 'storage-split',
+    question: '任务状态是否迁入独立存储？Long English explanation for wrapping check.',
+    options: ['A', 'B'],
+    validUntil: NOW + 38 * 60_000,
+    type: 'technical',
+    impact: '高影响',
+    recommended: 'A',
+    comparison: {
+      A: { benefit: '独立保存任务状态，重启后可直接核对', cost: '验证兼容性', risk: '低' }
+    },
+    consequence: '重启后认领状态可能丢失，到期后 3 个任务继续等待。',
+    evidence: 'repro.log',
+    rollback: '保留旧记录',
+    reversibility: '可回滚'
+  }
+  const permissionDecision = {
+    key: 'shared-component-scope',
+    question: '允许修改共享组件吗？',
+    options: ['Allow', 'Deny'],
+    validUntil: NOW + 120 * 60_000,
+    type: 'permission',
+    impact: '权限',
+    recommended: '',
+    comparison: {},
+    consequence: '2 个任务需要修改共享按钮，等待期间不会扩大写入范围。',
+    evidence: 'diff.patch',
+    rollback: '',
+    reversibility: ''
+  }
+  return {
+    runs: [
+      {
+        repo: 'id:repo-swarm',
+        project: 'swarm-orca',
+        startsUsed: 1,
+        maxStarts: 5,
+        deadlineAt: NOW + 3_600_000,
+        paused: false
+      }
+    ],
+    items: [
+      {
+        id: 'd1',
+        repo: 'id:repo-swarm',
+        project: 'swarm-orca',
+        issue: 272,
+        title: 'Lifecycle',
+        state: 'blocked',
+        kind: 'decision',
+        reason: 'blocked',
+        head: 'abc',
+        baselineOk: true,
+        authorizationOk: true,
+        budgetOk: true,
+        decision: storageDecision
+      },
+      {
+        id: 'd2',
+        repo: 'id:repo-swarm',
+        project: 'swarm-orca',
+        issue: 274,
+        title: 'Persistent claim',
+        state: 'blocked',
+        kind: 'decision',
+        reason: 'blocked',
+        head: 'abc',
+        baselineOk: true,
+        authorizationOk: true,
+        budgetOk: true,
+        decision: storageDecision
+      },
+      {
+        id: 'd3',
+        repo: 'id:repo-swarm',
+        project: 'swarm-orca',
+        issue: 275,
+        title: 'Morning report',
+        state: 'blocked',
+        kind: 'decision',
+        reason: 'blocked',
+        head: 'abc',
+        baselineOk: true,
+        authorizationOk: true,
+        budgetOk: true,
+        decision: storageDecision
+      },
+      {
+        id: 'd4',
+        repo: 'id:repo-web',
+        project: 'orca-web',
+        issue: 401,
+        title: 'Shared button 1',
+        state: 'blocked',
+        kind: 'decision',
+        reason: 'blocked',
+        head: 'def',
+        baselineOk: true,
+        authorizationOk: true,
+        budgetOk: true,
+        decision: permissionDecision
+      },
+      {
+        id: 'd5',
+        repo: 'id:repo-web',
+        project: 'orca-web',
+        issue: 402,
+        title: 'Shared button 2',
+        state: 'blocked',
+        kind: 'decision',
+        reason: 'blocked',
+        head: 'def',
+        baselineOk: true,
+        authorizationOk: true,
+        budgetOk: true,
+        decision: permissionDecision
+      },
+      ...Array.from({ length: 6 }, (_, index) => ({
+        id: `r${index + 1}`,
+        repo: 'id:repo-swarm',
+        project: 'swarm-orca',
+        issue: 600 + index,
+        title: `Review ${index + 1}`,
+        state: 'pending_review',
+        kind: 'review' as const,
+        reason: 'review',
+        head: 'fff',
+        baselineOk: true,
+        authorizationOk: true,
+        budgetOk: true
+      }))
+    ],
+    policies: []
+  }
+}
+
+function setCenterApi(request: typeof mocks.request | undefined): void {
+  Object.defineProperty(window, 'api', {
+    value: { autoEvolveCenter: request === undefined ? undefined : { request } },
+    writable: true,
+    configurable: true
+  })
+}
+
+beforeEach(() => {
+  mocks.request.mockReset()
+  mocks.openTaskPage.mockReset()
+  mocks.closeTaskPage.mockReset()
+  mocks.setActiveView.mockReset()
+  mocks.setActiveWorktree.mockReset()
+  mocks.focusTerminalTabSurface.mockReset()
+  setCenterApi(mocks.request)
+  resetAutoEvolveCenterStore()
+})
+
+afterEach(() => {
+  cleanup()
+  resetAutoEvolveCenterStore()
+  setCenterApi(undefined)
+})
+
+describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
+  it('shows running status, 2 decisions, 5 blocked tasks, nearest 38m deadline, and 6 independent reviews', async () => {
+    mocks.request.mockResolvedValue({ status: 'ok', snapshot: makeAttentionSnapshot() })
+    render(<SidebarAutoEvolveAttention />)
+
+    const trigger = await screen.findByTestId('sidebar-auto-evolve-decisions-trigger')
+    expect(trigger).toHaveTextContent('2 decisions pending')
+    expect(trigger).toHaveTextContent('Blocking 5 tasks')
+    expect(trigger).toHaveTextContent('38m')
+
+    const reviewsLink = screen.getByTestId('sidebar-auto-evolve-reviews-link')
+    expect(reviewsLink).toHaveTextContent('6')
+
+    // Independent reviews entry navigates directly to reviews queue without switching worktree.
+    fireEvent.click(reviewsLink)
+    expect(mocks.openTaskPage).toHaveBeenCalledWith({
+      autoEvolveNavigation: expect.objectContaining({
+        view: 'reviews',
+        returnLocation: expect.objectContaining({
+          view: 'terminal',
+          worktreeId: 'wt-fix-list-focus',
+          terminalTabId: 'tab-1',
+          terminalLeafId: 'leaf-right-split',
+          label: 'fix-list-focus'
+        })
+      })
+    })
+    expect(mocks.setActiveWorktree).not.toHaveBeenCalled()
+  })
+
+  it('opens a strictly read-only popover, restores terminal split focus on close, and deep-links without switching worktree', async () => {
+    mocks.request.mockResolvedValue({ status: 'ok', snapshot: makeAttentionSnapshot() })
+    render(<SidebarAutoEvolveAttention />)
+
+    const trigger = await screen.findByTestId('sidebar-auto-evolve-decisions-trigger')
+    fireEvent.click(trigger)
+
+    const popover = await screen.findByTestId('auto-evolve-quick-decisions-popover')
+    expect(popover).toHaveTextContent('任务状态是否迁入独立存储？')
+    expect(popover).toHaveTextContent('高影响')
+    expect(popover).toHaveTextContent('swarm-orca')
+    expect(popover).toHaveTextContent('独立保存任务状态')
+    // Strictly read-only: no approve/confirm/scope-expansion/snooze controls.
+    expect(screen.queryByRole('button', { name: /confirm|approve|remind|snooze|稍后提醒/i })).toBeNull()
+
+    // Close via Close button restores the exact captured terminal split pane.
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() =>
+      expect(screen.queryByTestId('auto-evolve-quick-decisions-popover')).toBeNull()
+    )
+    expect(mocks.focusTerminalTabSurface).toHaveBeenCalledWith('tab-1', 'leaf-right-split')
+
+    // Re-open and close via Esc also restores focus.
+    mocks.focusTerminalTabSurface.mockClear()
+    fireEvent.click(trigger)
+    await screen.findByTestId('auto-evolve-quick-decisions-popover')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() =>
+      expect(screen.queryByTestId('auto-evolve-quick-decisions-popover')).toBeNull()
+    )
+    expect(mocks.focusTerminalTabSurface).toHaveBeenCalledWith('tab-1', 'leaf-right-split')
+
+    // Re-open and deep-link to cross-project decision without switching worktree.
+    mocks.focusTerminalTabSurface.mockClear()
+    fireEvent.click(trigger)
+    await screen.findByTestId('auto-evolve-quick-decisions-popover')
+    const evidenceButtons = screen.getAllByRole('button', { name: /Compare options & evidence/i })
+    fireEvent.click(evidenceButtons[1])
+
+    expect(mocks.openTaskPage).toHaveBeenCalledWith({
+      autoEvolveNavigation: expect.objectContaining({
+        view: 'decisions',
+        decisionKey: 'shared-component-scope',
+        openEvidence: true,
+        returnLocation: expect.objectContaining({
+          worktreeId: 'wt-fix-list-focus',
+          terminalTabId: 'tab-1',
+          terminalLeafId: 'leaf-right-split'
+        })
+      })
+    })
+    expect(mocks.setActiveWorktree).not.toHaveBeenCalled()
+    expect(mocks.focusTerminalTabSurface).not.toHaveBeenCalled()
+    // Only snapshot read occurred; no decide/review/pause mutation.
+    expect(mocks.request.mock.calls.every((call) => call[0].action === 'snapshot')).toBe(true)
+  })
+
+  it('collapses to a single compact row when there are zero pending decisions and zero reviews', async () => {
+    mocks.request.mockResolvedValue({
+      status: 'ok',
+      snapshot: {
+        runs: [
+          {
+            repo: 'id:repo-swarm',
+            startsUsed: 0,
+            maxStarts: 5,
+            deadlineAt: NOW + 3_600_000,
+            paused: false
+          }
+        ],
+        items: [],
+        policies: []
+      }
+    })
+    render(<SidebarAutoEvolveAttention />)
+
+    const compact = await screen.findByTestId('sidebar-auto-evolve-compact-row')
+    expect(compact).toHaveTextContent('Auto Evolve')
+    expect(compact).toHaveTextContent('Running')
+    expect(screen.queryByTestId('sidebar-auto-evolve-decisions-trigger')).toBeNull()
+    expect(screen.queryByTestId('sidebar-auto-evolve-reviews-link')).toBeNull()
+  })
+
+  it('renders an accessible collapsed-sidebar indicator and restores origin terminal on return', async () => {
+    mocks.request.mockResolvedValue({ status: 'ok', snapshot: makeAttentionSnapshot() })
+    render(<CollapsedSidebarAutoEvolveBadge />)
+
+    const badge = await screen.findByTestId('collapsed-sidebar-auto-evolve-badge')
+    expect(badge).toHaveAccessibleName(/2 decisions pending.*Blocking 5 tasks.*6 pending reviews/i)
+
+    returnToAutoEvolveOrigin({
+      view: 'terminal',
+      worktreeId: 'wt-fix-list-focus',
+      tabType: 'terminal',
+      terminalTabId: 'tab-1',
+      terminalLeafId: 'leaf-right-split',
+      label: 'fix-list-focus'
+    })
+    expect(mocks.closeTaskPage).toHaveBeenCalledTimes(1)
+    expect(mocks.focusTerminalTabSurface).toHaveBeenCalledWith('tab-1', 'leaf-right-split')
+  })
+})

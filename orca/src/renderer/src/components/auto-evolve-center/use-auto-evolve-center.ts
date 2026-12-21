@@ -1,20 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { translate } from '@/i18n/i18n'
 import type {
   AutoEvolveCenterRequest,
-  AutoEvolveCenterResult,
   AutoEvolveCenterSnapshot,
   AutoEvolveDecisionScope,
   AutoEvolveGoal,
   AutoEvolveTickLog
 } from '../../../../shared/auto-evolve-center-types'
 import { refreshAutoEvolveGoalsIndex } from './auto-evolve-goals-index'
+import {
+  applyAutoEvolveCenterError,
+  applyAutoEvolveCenterResult,
+  callAutoEvolveCenter,
+  getAutoEvolveCenterApi,
+  refreshAutoEvolveCenterSnapshot,
+  useAutoEvolveCenterSnapshot,
+  type AutoEvolveCenterStatus
+} from './auto-evolve-center-store'
 
-const POLL_INTERVAL_MS = 15_000
-const CLOCK_TICK_MS = 5_000
-
-export type AutoEvolveCenterStatus = 'loading' | 'ready' | 'unconfigured' | 'error'
+export type { AutoEvolveCenterStatus }
 
 export type AutoEvolveCenterModel = {
   available: boolean
@@ -38,91 +43,29 @@ export type AutoEvolveCenterModel = {
   loadTickLog: (lines?: number) => Promise<AutoEvolveTickLog | null>
 }
 
-function centerApi(): NonNullable<Window['api']>['autoEvolveCenter'] | undefined {
-  return window.api?.autoEvolveCenter
-}
-
-async function callCenter(
-  request: AutoEvolveCenterRequest
-): Promise<AutoEvolveCenterResult | null> {
-  const api = centerApi()
-  if (!api) {
-    return null
-  }
-  return api.request(request)
-}
-
-function applyResult(
-  result: AutoEvolveCenterResult | null,
-  setStatus: (status: AutoEvolveCenterStatus) => void,
-  setSnapshot: (snapshot: AutoEvolveCenterSnapshot | null) => void,
-  setError: (error: string | null) => void
-): boolean {
-  if (result === null) {
-    setStatus('unconfigured')
-    setSnapshot(null)
-    return false
-  }
-  if (result.status === 'unconfigured' || !('snapshot' in result)) {
-    setStatus('unconfigured')
-    setSnapshot(null)
-    return false
-  }
-  setStatus('ready')
-  setSnapshot(result.snapshot)
-  setError(null)
-  return true
-}
-
 /**
  * Loads and mutates the Auto Evolve decision center through the local preload
- * bridge. Every mutation returns a fresh snapshot; a failed or stale request
- * still triggers a refresh so the UI never acts on data the backend rejected.
+ * bridge, backed by the shared snapshot store so sidebar signals and the center
+ * stay in sync without duplicating polls. Every mutation returns a fresh
+ * snapshot; a failed or stale request still triggers a refresh so the UI never
+ * acts on data the backend rejected.
  */
 export function useAutoEvolveCenter(): AutoEvolveCenterModel {
-  const [status, setStatus] = useState<AutoEvolveCenterStatus>('loading')
-  const [snapshot, setSnapshot] = useState<AutoEvolveCenterSnapshot | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [now, setNow] = useState(() => Date.now())
+  const { status, snapshot, error, now } = useAutoEvolveCenterSnapshot()
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
   const pendingRef = useRef<Set<string>>(new Set())
 
   const refresh = useCallback(async () => {
-    try {
-      const result = await callCenter({ action: 'snapshot' })
-      applyResult(result, setStatus, setSnapshot, setError)
-    } catch (cause) {
-      setStatus('error')
-      setError(cause instanceof Error ? cause.message : String(cause))
-    }
+    await refreshAutoEvolveCenterSnapshot()
   }, [])
 
   const configured = status !== 'unconfigured'
-  useEffect(() => {
-    if (!configured) {
-      return
-    }
-    void refresh()
-    const poll = window.setInterval(() => void refresh(), POLL_INTERVAL_MS)
-    const tick = window.setInterval(() => setNow(Date.now()), CLOCK_TICK_MS)
-    const onVisible = (): void => {
-      if (document.visibilityState === 'visible') {
-        void refresh()
-      }
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    return () => {
-      window.clearInterval(poll)
-      window.clearInterval(tick)
-      document.removeEventListener('visibilitychange', onVisible)
-    }
-  }, [configured, refresh])
 
   const runAction = useCallback(
     async (key: string, request: AutoEvolveCenterRequest): Promise<boolean> => {
       // Duplicate clicks and overlapping actions on the same target are dropped
       // here; the backend additionally re-verifies every item before mutating.
-      if (pendingRef.current.has(key) || centerApi() === undefined) {
+      if (pendingRef.current.has(key) || getAutoEvolveCenterApi() === undefined) {
         return false
       }
       // Update the ref synchronously: two clicks inside one frame must not both
@@ -130,8 +73,8 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       pendingRef.current.add(key)
       setPending(new Set(pendingRef.current))
       try {
-        const result = await callCenter(request)
-        const ok = applyResult(result, setStatus, setSnapshot, setError)
+        const result = await callAutoEvolveCenter(request)
+        const ok = applyAutoEvolveCenterResult(result)
         if (!ok) {
           toast.error(
             translate(
@@ -143,7 +86,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
         return ok
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause)
-        setError(message)
+        applyAutoEvolveCenterError(message)
         toast.error(message)
         // The request may have partially applied; re-read before offering retry.
         await refresh()
@@ -259,7 +202,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
   )
 
   const loadTickLog = useCallback(async (lines?: number): Promise<AutoEvolveTickLog | null> => {
-    const result = await callCenter(
+    const result = await callAutoEvolveCenter(
       lines === undefined ? { action: 'tick-log' } : { action: 'tick-log', lines }
     )
     if (result && result.status === 'ok' && 'tickLog' in result) {

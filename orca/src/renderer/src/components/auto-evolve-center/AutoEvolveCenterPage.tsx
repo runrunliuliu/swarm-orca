@@ -1,9 +1,12 @@
+import { ArrowLeft } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
+import type { AutoEvolveReturnLocation } from '@/store/slices/ui/ui-slice-contract-core'
 import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterStream, AutoEvolveCenterView } from './auto-evolve-center-tabs'
 import { partitionCenterItems } from './auto-evolve-center-model'
-import { DecisionStream } from './DecisionStream'
+import { DecisionStream, type RequestedDecisionTarget } from './DecisionStream'
 import { DeliveryStream, NotificationStream, ReviewStream } from './ItemStreams'
 import { CenterRail } from './CenterRail'
 import { CenterOverview } from './CenterOverview'
@@ -56,13 +59,21 @@ export function AutoEvolveCenterPage({
   model,
   view,
   onViewChange,
-  goalsFocusRepoId
+  goalsFocusRepoId,
+  requestedDecision = null,
+  onDismissRequestedDecision,
+  returnLocation = null,
+  onReturnToOrigin
 }: {
   model: AutoEvolveCenterModel
   view: AutoEvolveCenterView
   onViewChange: (view: AutoEvolveCenterView) => void
   /** AE-14: repo id the sidebar Target icon asked to preselect in Goals. */
   goalsFocusRepoId?: string
+  requestedDecision?: RequestedDecisionTarget | null
+  onDismissRequestedDecision?: () => void
+  returnLocation?: AutoEvolveReturnLocation | null
+  onReturnToOrigin?: () => void
 }): React.JSX.Element {
   const { status, snapshot, error } = model
 
@@ -92,6 +103,10 @@ export function AutoEvolveCenterPage({
       view={view}
       onViewChange={onViewChange}
       goalsFocusRepoId={goalsFocusRepoId}
+      requestedDecision={requestedDecision}
+      onDismissRequestedDecision={onDismissRequestedDecision}
+      returnLocation={returnLocation}
+      onReturnToOrigin={onReturnToOrigin}
     />
   )
 }
@@ -101,13 +116,21 @@ function CenterBody({
   snapshot,
   view,
   onViewChange,
-  goalsFocusRepoId
+  goalsFocusRepoId,
+  requestedDecision,
+  onDismissRequestedDecision,
+  returnLocation,
+  onReturnToOrigin
 }: {
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
   view: AutoEvolveCenterView
   onViewChange: (view: AutoEvolveCenterView) => void
   goalsFocusRepoId?: string
+  requestedDecision?: RequestedDecisionTarget | null
+  onDismissRequestedDecision?: () => void
+  returnLocation?: AutoEvolveReturnLocation | null
+  onReturnToOrigin?: () => void
 }): React.JSX.Element {
   const streams = partitionCenterItems(snapshot)
   const discoveryModel = useAutoEvolveLiveConfig(view === 'discovery')
@@ -121,6 +144,27 @@ function CenterBody({
       className="ae-scope flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden"
       data-testid="auto-evolve-center"
     >
+      {returnLocation && onReturnToOrigin ? (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            data-testid="auto-evolve-return-origin"
+            onClick={onReturnToOrigin}
+          >
+            <ArrowLeft className="size-3.5" />
+            {returnLocation.label
+              ? translate('auto.components.auto-evolve-center.nav.returnNamed', 'Back to {{label}}', {
+                  label: returnLocation.label
+                })
+              : translate(
+                  'auto.components.auto-evolve-center.nav.returnTerminal',
+                  'Back to previous view'
+                )}
+          </Button>
+        </div>
+      ) : null}
       <AutoEvolveRunStrip
         model={model}
         onOpenDecisions={() => onViewChange(streams.reviews.length > 0 ? 'reviews' : 'decisions')}
@@ -175,7 +219,12 @@ function CenterBody({
           ) : view === 'goals' ? (
             <GoalsView model={model} snapshot={snapshot} focusRepoId={goalsFocusRepoId} />
           ) : view === 'decisions' ? (
-            <DecisionStream model={model} snapshot={snapshot} />
+            <DecisionStream
+              model={model}
+              snapshot={snapshot}
+              requestedDecision={requestedDecision}
+              onDismissRequestedDecision={onDismissRequestedDecision}
+            />
           ) : view === 'reviews' ? (
             <div className="flex flex-col gap-4">
               <ReviewStream model={model} items={streams.reviews} />
