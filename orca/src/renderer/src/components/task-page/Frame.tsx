@@ -43,21 +43,24 @@ export function TaskPageFrame({
   // decides whether the request was already consumed. Render-phase adjustment
   // is the sanctioned alternative to an effect for prop-change requests.
   const [goalsFocusRepoId, setGoalsFocusRepoId] = useState<string | undefined>()
-  const [consumedGoalsPageData, setConsumedGoalsPageData] = useState<unknown>(null)
+  const [consumedPageData, setConsumedPageData] = useState<unknown>(null)
   const goalsRepoRequest = model.pageData?.autoEvolveGoalsRepoId
+  const viewRequest = model.pageData?.autoEvolveView
   const onAutoEvolveTabChange = (tab: AutoEvolveCenterTab, view?: AutoEvolveCenterView): void => {
     setAutoEvolveTab(tab)
     setEvolveView(view ?? 'overview')
   }
   if (
-    goalsRepoRequest &&
+    (goalsRepoRequest || viewRequest) &&
     autoEvolve.available &&
-    model.pageData !== consumedGoalsPageData
+    model.pageData !== consumedPageData
   ) {
-    setConsumedGoalsPageData(model.pageData)
+    setConsumedPageData(model.pageData)
     setAutoEvolveTab('evolve')
-    setEvolveView('goals')
-    setGoalsFocusRepoId(goalsRepoRequest)
+    setEvolveView(goalsRepoRequest ? 'goals' : (viewRequest ?? 'overview'))
+    if (goalsRepoRequest) {
+      setGoalsFocusRepoId(goalsRepoRequest)
+    }
   }
   useEffect(() => {
     if (!autoEvolve.available && autoEvolveTab !== 'tasks') {

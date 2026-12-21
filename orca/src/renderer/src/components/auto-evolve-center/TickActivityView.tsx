@@ -16,6 +16,7 @@ import {
   RuntimeRebindConfirmForm,
   runtimeRestartedHintText
 } from './RuntimeRebindConfirm'
+import { AutonomousDecisionRecordsSection } from './AutonomousDecisionRecordsSection'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 const LOG_POLL_INTERVAL_MS = 15_000
@@ -239,19 +240,32 @@ function PoolStopCard({
  */
 export function TickActivityView({
   model,
-  snapshot
+  snapshot,
+  onOpenPlan
 }: {
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
+  onOpenPlan?: (repo: string) => void
 }): React.JSX.Element {
   const { pending, refresh, resumePool, rebindRuntime, loadTickLog } = model
   const [filter, setFilter] = useState<ActivityFilter>('all')
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(new Set())
+  const [focusedTickId, setFocusedTickId] = useState<string | null>(null)
   const [expandedLogLines, setExpandedLogLines] = useState<ReadonlySet<number>>(new Set())
   const [tickLog, setTickLog] = useState<AutoEvolveTickLog | null>(null)
   const [logError, setLogError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
+
+  const handleJumpToTick = useCallback((tickEventId: string) => {
+    setFilter('all')
+    setFocusedTickId(tickEventId)
+    setExpandedIds((prev) => {
+      const next = new Set(prev)
+      next.add(tickEventId)
+      return next
+    })
+  }, [])
 
   const refreshLog = useCallback(async () => {
     try {
@@ -416,6 +430,13 @@ export function TickActivityView({
         </section>
       ) : null}
 
+      <AutonomousDecisionRecordsSection
+        records={snapshot.decisionRecords}
+        now={model.now}
+        onJumpToTick={handleJumpToTick}
+        onOpenPlan={onOpenPlan}
+      />
+
       <section className="ae-card flex flex-col overflow-hidden">
         <div className="ae-hairline-b flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
           <h3 className="text-xs font-semibold text-foreground">
@@ -461,9 +482,10 @@ export function TickActivityView({
                   key={event.id}
                   className={cn(
                     'flex flex-col gap-1.5 px-4 py-2.5',
-                    highlighted && 'ae-row--decision'
+                    (highlighted || focusedTickId === event.id) && 'ae-row--decision'
                   )}
                   data-testid={`tick-event-${event.action}`}
+                  data-tick-id={event.id}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5 text-xs">

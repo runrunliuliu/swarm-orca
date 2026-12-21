@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { Plug, Files, GitBranch, ListChecks, Workflow, AlertTriangle } from 'lucide-react'
+import { Plug, Files, GitBranch, ListChecks, Workflow, AlertTriangle, Activity } from 'lucide-react'
 import { useAppStore } from '@/store'
 import { useRepoById } from '@/store/selectors'
 import { isFolderRepo } from '../../../../shared/repo-kind'
@@ -129,6 +129,15 @@ export function useRightSidebarActivityItems({
         ),
         shortcut: '',
         ...(incidentBadge === null ? {} : { badge: incidentBadge })
+      },
+      {
+        id: 'auto-evolve',
+        icon: Activity,
+        title: translate(
+          'auto.components.right.sidebar.use.right.sidebar.activity.items.autoEvolve',
+          'Auto Evolve'
+        ),
+        shortcut: ''
       },
       // Why: plugin panels append after the built-in tabs so core navigation
       // keeps stable positions regardless of which plugins are installed.

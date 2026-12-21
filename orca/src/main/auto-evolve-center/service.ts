@@ -210,6 +210,40 @@ const AutoEvolveTickEventSchema = z.object({
   detail: z.record(z.string(), z.unknown()).optional()
 })
 
+const AutoEvolveDecisionRecordSchema = z.object({
+  id: z.string(),
+  source: z.enum(['plan', 'scheduler']),
+  at: z.number(),
+  repo: z.string(),
+  project: z.string().optional(),
+  issue: z.number().nullable().optional(),
+  title: z.string().optional(),
+  attemptId: z.string().optional(),
+  action: z.enum([
+    'plan_recommended',
+    'skipped',
+    'waiting',
+    'launched',
+    'paused',
+    'resumed',
+    'no_launch',
+    'failed',
+    'reconciled',
+    'unknown'
+  ]),
+  reasonCode: z.string(),
+  summary: z.string().optional(),
+  evidenceRef: z.object({
+    kind: z.enum(['plan', 'tick']),
+    id: z.string(),
+    at: z.number(),
+    snapshotName: z.string().optional(),
+    planDigest: z.string().optional(),
+    planStatus: z.string().optional(),
+    tickEventId: z.string().optional()
+  })
+})
+
 const AutoEvolveTickLogSchema = z.object({
   configured: z.boolean(),
   available: z.boolean(),
@@ -239,7 +273,8 @@ const AutoEvolveCenterSnapshotSchema = z.object({
   policies: z.array(AutoEvolvePolicySchema),
   report: AutoEvolveCenterReportSchema.optional(),
   goals: z.array(AutoEvolveGoalsProjectSchema).optional(),
-  ticks: z.array(AutoEvolveTickEventSchema).optional()
+  ticks: z.array(AutoEvolveTickEventSchema).optional(),
+  decisionRecords: z.array(AutoEvolveDecisionRecordSchema).optional()
 })
 
 function parseSnapshot(value: unknown): AutoEvolveCenterSnapshot | null {

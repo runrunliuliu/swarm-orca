@@ -46,7 +46,8 @@ export const STATIC_RIGHT_SIDEBAR_TABS = [
   'ports',
   // M7-A: declared here so the RPC schema and the persisted union cannot drift (the parity guard in
   // ui-state-schema-parity-checks.ts fails the moment one gains a member the other does not).
-  'incidents'
+  'incidents',
+  'auto-evolve'
 ] as const
 
 // Plugin panels are open-ended `plugin:<publisher>.<id>/<panel>` keys, so the

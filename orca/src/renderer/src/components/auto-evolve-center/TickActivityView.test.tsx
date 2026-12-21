@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   AutoEvolveCenterSnapshot,
@@ -218,5 +218,110 @@ describe('TickActivityView', () => {
         'Client upgraded and restarted'
       )
     })
+  })
+
+  it('renders autonomous decision records distinguishing plan recommendation from launch, filters by project/time, and jumps to tick evidence', () => {
+    const snapshot: AutoEvolveCenterSnapshot = {
+      runs: [],
+      items: [],
+      policies: [],
+      ticks: [
+        {
+          id: 'tick-101',
+          repo: 'id:repo-1',
+          project: 'acme/alpha',
+          at: NOW - 10_000,
+          mode: 'execute',
+          action: 'launched',
+          kind: 'tick',
+          reason: 'launched',
+          issue: 101,
+          detail: { action: 'launched', issue: 101 }
+        }
+      ],
+      decisionRecords: [
+        {
+          id: 'rec-plan-101',
+          source: 'plan',
+          at: NOW - 20_000,
+          repo: 'id:repo-1',
+          project: 'acme/alpha',
+          issue: 101,
+          title: 'Add metrics',
+          action: 'plan_recommended',
+          reasonCode: 'highest_priority_fifo_with_admitted_agent',
+          summary: 'Plan recommended #101 (codex / pool-a)',
+          evidenceRef: {
+            kind: 'plan',
+            id: 'digest-1',
+            at: NOW - 20_000,
+            snapshotName: 'snapshot-1.json',
+            planStatus: 'ready'
+          }
+        },
+        {
+          id: 'rec-launch-101',
+          source: 'scheduler',
+          at: NOW - 10_000,
+          repo: 'id:repo-1',
+          project: 'acme/alpha',
+          issue: 101,
+          action: 'launched',
+          reasonCode: 'launched',
+          summary: 'pool pool-a',
+          evidenceRef: {
+            kind: 'tick',
+            id: 'tick-101',
+            at: NOW - 10_000,
+            tickEventId: 'tick-101'
+          }
+        },
+        {
+          id: 'rec-legacy',
+          source: 'plan',
+          at: NOW - 3 * 24 * 60 * 60_000,
+          repo: 'id:repo-2',
+          project: 'acme/beta',
+          issue: null,
+          action: 'unknown',
+          reasonCode: 'summary_only_unknown',
+          summary: 'Summary counts only',
+          evidenceRef: {
+            kind: 'plan',
+            id: 'snapshot-old.json',
+            at: NOW - 3 * 24 * 60 * 60_000,
+            snapshotName: 'snapshot-old.json'
+          }
+        }
+      ]
+    }
+    const onOpenPlan = vi.fn()
+    render(<TickActivityView model={makeModel(snapshot)} snapshot={snapshot} onOpenPlan={onOpenPlan} />)
+
+    expect(screen.getByTestId('decision-record-plan_recommended')).toBeInTheDocument()
+    expect(screen.getByTestId('decision-record-launched')).toBeInTheDocument()
+    expect(screen.getByText('Unknown (summary only)')).toBeInTheDocument()
+
+    // Jump to tick expands the linked tick JSON detail.
+    fireEvent.click(screen.getByRole('button', { name: 'View tick' }))
+    expect(screen.getByText(/"issue": 101/)).toBeInTheDocument()
+
+    // View plan callback fires.
+    fireEvent.click(screen.getAllByRole('button', { name: 'View plan' })[0])
+    expect(onOpenPlan).toHaveBeenCalledWith('id:repo-1')
+
+    // Filter by 1h excludes the 3-day-old legacy record.
+    fireEvent.click(screen.getByRole('button', { name: '1h' }))
+    expect(screen.queryByTestId('decision-record-unknown')).not.toBeInTheDocument()
+
+    // Filter by project.
+    fireEvent.click(
+      within(screen.getByTestId('auto-evolve-decision-records')).getByRole('button', {
+        name: 'All'
+      })
+    )
+    fireEvent.change(screen.getByLabelText('Filter by project'), { target: { value: 'acme/beta' } })
+    expect(screen.getByTestId('decision-record-unknown')).toBeInTheDocument()
+    expect(screen.queryByTestId('decision-record-plan_recommended')).not.toBeInTheDocument()
   })
 })

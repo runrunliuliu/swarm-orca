@@ -1,4 +1,6 @@
 import type {
+  AutoEvolveAttentionState,
+  AutoEvolveAttentionTarget,
   AutoEvolveCenterRequest,
   AutoEvolveCenterResult,
   AutoEvolveLiveRequest,
@@ -6,8 +8,15 @@ import type {
 } from '../../shared/auto-evolve-center-types'
 
 export type AutoEvolveCenterApi = {
-  /** Single entry point; the main process whitelists the five center actions. */
+  /** Single entry point; the main process whitelists the center actions. */
   request: (request: AutoEvolveCenterRequest) => Promise<AutoEvolveCenterResult>
   /** Host-private live discovery & issue-filing configuration (#341). */
   live: (request: AutoEvolveLiveRequest) => Promise<AutoEvolveLiveResult>
+  /** Main-process deduplicated cross-window attention state (#395). */
+  getAttentionState?: () => Promise<AutoEvolveAttentionState>
+  /** Local reminder snooze only — never alters request deadline or authorization. */
+  snoozeAttention?: (key: string, delayMs: number) => Promise<AutoEvolveAttentionState>
+  dismissAttention?: (key: string) => Promise<AutoEvolveAttentionState>
+  onAttentionUpdated?: (listener: (state: AutoEvolveAttentionState) => void) => () => void
+  onNavigate?: (listener: (target: AutoEvolveAttentionTarget) => void) => () => void
 }

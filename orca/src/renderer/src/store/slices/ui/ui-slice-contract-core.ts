@@ -67,6 +67,8 @@ export type TaskPageData = {
   /** AE-14: sidebar Target icon deep-link — open Auto Evolve → Goals with
    *  this repo preselected. One-shot request carried on taskPageData. */
   autoEvolveGoalsRepoId?: string
+  /** Deep-link directly to an Auto Evolve Center subview (e.g. from attention overlay or sidebar). */
+  autoEvolveView?: 'overview' | 'goals' | 'decisions' | 'reviews' | 'notifications' | 'activity' | 'discovery'
 }
 
 export type NewWorkspaceDraft = {
