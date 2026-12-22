@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Check } from 'lucide-react'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip'
 import { formatUsageTokens } from './usage-overview-model'
 import { usageProviderColorClass } from './usage-provider-colors'
@@ -40,6 +41,15 @@ export function UsageDailyTrendChart({
       maxIssues = Math.max(maxIssues, count)
     }
   }
+  const issueCoords = issueCounts.map((count, index) => ({
+    x: ((index + 0.5) / Math.max(days.length, 1)) * 100,
+    y: 97 - (maxIssues > 0 ? ((count ?? 0) / maxIssues) * 90 : 0)
+  }))
+  const issuePoints = issueCoords.map((point) => `${point.x},${point.y}`).join(' ')
+  const issueArea =
+    issueCoords.length > 1
+      ? `${issuePoints} ${issueCoords.at(-1)?.x},100 ${issueCoords[0]?.x},100`
+      : ''
   const showIssues = issuesView.status === 'ok' && issuesOn
   const hasAnyIssues = issueCounts.some((count) => (count ?? 0) > 0)
   const hasAnyTokens = days.some((day) => day.totalTokens > 0)
@@ -229,18 +239,19 @@ export function UsageDailyTrendChart({
                   preserveAspectRatio="none"
                   aria-hidden
                 >
+                  <polygon
+                    className="fill-primary/10"
+                    points={issueArea}
+                    vectorEffect="non-scaling-stroke"
+                  />
                   <polyline
                     fill="none"
                     className="stroke-primary"
-                    strokeWidth="1.5"
+                    strokeWidth="2"
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
                     vectorEffect="non-scaling-stroke"
-                    points={issueCounts
-                      .map((count, index) => {
-                        const x = ((index + 0.5) / days.length) * 100
-                        const y = 97 - (maxIssues > 0 ? ((count ?? 0) / maxIssues) * 90 : 0)
-                        return `${x},${y}`
-                      })
-                      .join(' ')}
+                    points={issuePoints}
                   />
                 </svg>
               ) : null}
@@ -248,15 +259,17 @@ export function UsageDailyTrendChart({
             {showIssues ? (
               <div
                 className={cn(
-                  'flex w-7 shrink-0 flex-col justify-between text-right',
+                  'flex w-8 shrink-0 flex-col justify-between border-l border-border/50 pl-1.5 text-right',
                   showTotals ? 'pb-4 pt-5' : 'py-1'
                 )}
                 aria-hidden
               >
-                <span className="text-[10px] leading-none text-muted-foreground">
+                <span className="text-[10px] leading-none tabular-nums text-muted-foreground">
                   {maxIssues.toLocaleString(getIntlLocale())}
                 </span>
-                <span className="text-[10px] leading-none text-muted-foreground">0</span>
+                <span className="text-[10px] leading-none tabular-nums text-muted-foreground">
+                  0
+                </span>
               </div>
             ) : null}
           </div>
@@ -297,9 +310,13 @@ export function UsageDailyTrendChart({
                   type="button"
                   aria-pressed={issuesOn}
                   onClick={() => setIssuesOn((value) => !value)}
-                  className="inline-flex items-center gap-2 rounded-sm px-1 py-0.5 hover:bg-accent/50"
+                  className="inline-flex items-center gap-1.5 rounded-sm px-1 py-0.5 hover:bg-accent/50"
                 >
-                  <span className="h-0.5 w-3 rounded-full bg-primary" aria-hidden />
+                  <span
+                    className={cn('h-0.5 w-3 rounded-full bg-primary', !issuesOn && 'opacity-40')}
+                    aria-hidden
+                  />
+                  {issuesOn ? <Check className="size-3" aria-hidden /> : null}
                   {translate(
                     'auto.components.stats.UsageDailyTrendChart.7c259c8ead',
                     'Completed issues'
