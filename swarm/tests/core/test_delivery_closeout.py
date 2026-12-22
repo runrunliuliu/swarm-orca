@@ -1,0 +1,228 @@
+"""Offline tests for the delivery closeout entry point (issue #233, SWM §5.2 pilot).
+
+The segment under test is worktree-delivery's "verification record -> evidence
+archive -> SHA256 read-back" tail. What is pinned here is the failure honesty:
+a missing or tampered log, a HEAD that moved past the verified one, a failed
+run, a repeated execution and an unverified archive index must all refuse
+rather than report success. The archive itself is `delivery_archive.create`;
+these tests cover the orchestration and its guards, not the archive format
+(that is `test_delivery_archive`).
+"""
+
+import io
+import json
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import delivery_closeout as closeout
+
+WORKTREE = "00000000-0000-4000-8000-000000000000::/workspace/example"
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        self._git("init", "-q")
+        self._git("-c", "user.email=t@t", "-c", "user.name=t",
+                  "commit", "-q", "--allow-empty", "-m", "base")
+        self.head = self._git("rev-parse", "HEAD").strip()
+        self.root = self.base / "archive-root"
+        self.root.mkdir(mode=0o700)
+        self.log = self.base / "tests.log"
+        self.log.write_text("selection: 1/1 modules\n")
+        self.report = self.base / "report.md"
+        self.report.write_text("# delivery report\n\nverified\n")
+        self.verification = self.base / "verification.json"
+
+    def _git(self, *args):
+        return subprocess.run(["git", "-C", str(self.repo), *args],
+                              capture_output=True, text=True, check=True).stdout
+
+    def record_args(self, **overrides):
+        args = ["record", "--repo", str(self.repo), "--command", "tests/run_offline.sh",
+                "--cwd", str(self.repo), "--started-at", "1000", "--finished-at", "2000",
+                "--exit-code", "0", "--log", str(self.log), "--scope", "targeted",
+                "--out", str(self.verification)]
+        for key, value in overrides.items():
+            flag = "--" + key.replace("_", "-")
+            index = args.index(flag)
+            args[index + 1] = str(value)
+        return args
+
+    def closeout_args(self, **overrides):
+        args = ["closeout", "--root", str(self.root), "--issue", "233",
+                "--title", "feat(swm): pilot closeout", "--worktree", WORKTREE,
+                "--repo", str(self.repo), "--report", str(self.report),
+                "--verification", str(self.verification)]
+        for key, value in overrides.items():
+            flag = "--" + key.replace("_", "-")
+            index = args.index(flag)
+            args[index + 1] = str(value)
+        return args
+
+    def run_cli(self, argv):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = closeout.main(argv)
+        return code, json.loads(out.getvalue())
+
+    def record(self, **overrides):
+        code, result = self.run_cli(self.record_args(**overrides))
+        self.assertEqual(code, 0, result)
+        return result
+
+    def write_verification(self, records):
+        self.verification.write_text(json.dumps(records))
+
+
+class RecordTests(Fixture):
+    def test_record_writes_a_validated_record_with_the_log_digest(self):
+        result = self.record()
+        self.assertEqual(result["status"], "recorded")
+        record = result["data"]["record"]
+        self.assertEqual(record["headSha"], self.head)
+        self.assertEqual(record["passed"], True)
+        self.assertEqual(record["log"]["sha256"], closeout.digest(self.log.read_bytes()))
+        stored = json.loads(self.verification.read_text())
+        self.assertEqual(stored, [record])
+
+    def test_record_appends_and_accepts_iso_timestamps(self):
+        self.record()
+        code, result = self.run_cli(self.record_args(
+            started_at="2026-01-01T00:00:00Z", finished_at="2026-01-01T00:00:01Z"))
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["data"]["records"], 2)
+        self.assertEqual(json.loads(self.verification.read_text())[1]["finishedAt"],
+                         1767225601000)
+
+    def test_record_dry_run_writes_nothing(self):
+        code, result = self.run_cli(self.record_args() + ["--dry-run"])
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "planned")
+        self.assertFalse(self.verification.exists())
+
+    def test_record_missing_log_blocks(self):
+        code, result = self.run_cli(self.record_args(log=self.base / "absent.log"))
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["errors"][0]["code"], "verification_log_missing")
+
+    def test_record_failed_run_is_still_a_valid_record(self):
+        result = self.record(exit_code="1")
+        self.assertEqual(result["data"]["record"]["passed"], False)
+        self.assertEqual(result["data"]["record"]["exitCode"], 1)
+
+
+class CloseoutTests(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.record()
+
+    def test_closeout_archives_and_reads_back(self):
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "archived")
+        archive = result["data"]["archive"]
+        directory = Path(archive["path"])
+        self.assertEqual(directory.parent, self.root)
+        self.assertEqual((directory / "report.md").read_text(), self.report.read_text())
+        stored = json.loads((directory / "verification.json").read_text())
+        self.assertEqual(stored[0]["headSha"], self.head)
+        self.assertEqual(result["data"]["readback"]["lookup_state"], "archived")
+        self.assertTrue(result["data"]["readback"]["manifest_sha256_verified"])
+        index = (self.root / "index.jsonl").read_text().splitlines()
+        self.assertEqual(len(index), 1)
+        self.assertTrue(archive["comment"].startswith("archived: "))
+        self.assertIn(str(directory), archive["comment"])
+
+    def test_closeout_dry_run_creates_nothing(self):
+        code, result = self.run_cli(self.closeout_args() + ["--dry-run"])
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "planned")
+        plan = result["data"]["plan"]
+        self.assertEqual({row["path"] for row in plan["files"]},
+                         {"report.md", "verification.json"})
+        self.assertFalse((self.root / "index.jsonl").exists())
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_closeout_repeat_run_reports_already_archived(self):
+        self.assertEqual(self.run_cli(self.closeout_args())[0], 0)
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "already_archived")
+        self.assertEqual(len((self.root / "index.jsonl").read_text().splitlines()), 1)
+        self.assertEqual(len(list(self.root.iterdir())), 2)  # index + one archive dir
+
+    def test_closeout_stale_head_blocks(self):
+        self._git("-c", "user.email=t@t", "-c", "user.name=t",
+                  "commit", "-q", "--allow-empty", "-m", "next")
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["errors"][0]["code"], "verification_stale")
+        self.assertFalse((self.root / "index.jsonl").exists())
+
+    def test_closeout_failed_verification_blocks(self):
+        self.record(exit_code="1")
+        # The failed record is newest for HEAD, so it is the one judged.
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 1)
+        self.assertEqual(result["errors"][0]["code"], "verification_failed")
+
+    def test_closeout_tampered_log_blocks(self):
+        self.log.write_text("tampered\n")
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "blocked")
+        self.assertIn("verification_log", result["errors"][0]["code"])
+
+    def test_closeout_missing_log_blocks(self):
+        self.log.unlink()
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 1)
+        self.assertEqual(result["errors"][0]["code"], "verification_log_missing")
+
+    def test_closeout_unverified_index_blocks(self):
+        self.assertEqual(self.run_cli(self.closeout_args())[0], 0)
+        archived = next(self.root.glob("issue-233-*"))
+        for child in archived.iterdir():
+            child.unlink()
+        archived.rmdir()
+        # Same issue + deleted directory must surface as unverified, not a second archive.
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 1)
+        self.assertEqual(result["errors"][0]["code"], "archive_unverified")
+
+    def test_closeout_extra_files_and_missing_source_gap(self):
+        extra = self.base / "extra.txt"
+        extra.write_text("evidence\n")
+        code, result = self.run_cli(self.closeout_args() + [
+            "--file", f"{extra}::evidence/extra.txt",
+            "--file", f"{self.base / 'gone.txt'}::evidence/gone.txt"])
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["data"]["archive"]["gap_count"], 1)
+        directory = Path(result["data"]["archive"]["path"])
+        self.assertEqual((directory / "evidence/extra.txt").read_text(), "evidence\n")
+
+    def test_closeout_rejects_verification_target_override(self):
+        code, result = self.run_cli(self.closeout_args() + [
+            "--file", f"{self.report}::verification.json"])
+        self.assertEqual(code, 2)
+        self.assertEqual(result["status"], "error")
+
+    def test_output_envelope_shape(self):
+        code, result = self.run_cli(self.closeout_args() + ["--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertEqual(set(result), {"ok", "status", "summary", "data", "errors",
+                                      "next_actions"})
+
+
+if __name__ == "__main__":
+    unittest.main()
