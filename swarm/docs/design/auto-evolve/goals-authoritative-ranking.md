@@ -123,8 +123,11 @@ epic 归属/批次当前没有专门字段：judge 从 title/body 片段与 labe
 - `true`：③ 的 agent 排序结果用于 `recommended` 选取；② 的相关性标注
   同时生效（`plan.goals.ranking` 展示 agent 排序 vs 基线）。
 
-注意：②相关性标注与 authoritative 无关——只要配了 goals，collect 就判；
-`authoritative` 只决定排序结果是否驱动 launch。
+注意：②③两个 judge 的调用与 `authoritative` 无关——只要配了 goals，
+collect 就判、就排序，结果全部标注进 snapshot 供对照展示；
+`authoritative` 只决定排序结果是否驱动 launch。**观察态也跑 rank**：
+这是"先看对照表验证排序质量、再发一版 true 切权威"灰度闭环的前提，
+否则对照表里根本没有 agent 排序可看。
 
 理由：
 
@@ -147,7 +150,9 @@ epic 归属/批次当前没有专门字段：judge 从 title/body 片段与 labe
 - **多项/幻觉 issue 号/非 JSON/超时**：整体判 invalid → **不写
   `goalRanking` 标注**，`build_plan` 走规则基线并在 `plan.goals`
   记 `rankingSource: 'baseline_fallback'`；
-- **空 eligible / 未配 goals / authoritative 关闭**：不调用 rank judge。
+- **空 eligible / 未配 goals**：不调用 rank judge；
+- **authoritative 关闭（观察态）**：照常调用并写入 `goalRanking` 标注，
+  `build_plan` 只用于 `plan.goals.ranking` 对照展示，不影响 recommended。
 
 回退不是失败：launchable、agent admission、concurrency 语义全部不变，
 只是排序退回现状规则。旧 snapshot 无 `goalRanking` 字段时同样回退
@@ -311,6 +316,13 @@ Rules:
   prompt 按列表形式携带全部 goals，judge 单选/排序均兼容多 goal；
 - active goals >10 时 collect 跳过 relevance judge、snapshot 报错提示
   operator 收敛配置；
+- **整轮时间预算**：judge 串行调用总耗时设上限（如 3 分钟，config 可配），
+  而非只限单 issue 超时——20 次 × 60s 串行可达 20 分钟，远超 snapshot
+  默认有效期（约 5 分钟），judge 跑完 snapshot 可能已 `snapshot_expired`
+  触发全局暂停。预算耗尽后剩余 issue 按未判处理；
+- **judge 后时间核验**：collect 在 judge 全部完成后重新获取当前时间并
+  核验 quota snapshot 新鲜度（或重新读取 quota 决策），确保落盘 snapshot
+  的 `at`/`decidedAt` 反映 judge 后的真实时刻，不让过期判定进入计划；
 - judge 不可用/超时/输出非法 → relevance 按未判（未命中）、rank 按
   baseline_fallback，均不拖垮 tick；**未判就是未命中/未排序**，
   宁可回退基线，不可被错误命中劫持。
@@ -323,30 +335,42 @@ Rules:
 | `request['goal']` 落账 | 补 `authoritative`/`rankingSource`/`rankReason`；`goals_error` 时显式写 `{'version': None, 'fallback': code, 'authoritative': False}` 阻断 `version_at` 误归因 |
 | `version_stats` | versions[] 摘要带 `authoritative`，区分观察期与生效期样本 |
 | `recommended['reason']` | 按 `rankingSource`（`agent`/`baseline`/`baseline_fallback`）区分，避免审计日志与实际逻辑矛盾 |
-| `plan.goals.ranking` | goalRank 改为 agent 排序名次（authoritative 时），baselineRank 保持规则基线，headChange 语义不变 |
+| `plan.goals.ranking` | goalRank 改为 agent 排序名次（观察态也展示），baselineRank 保持规则基线，headChange 语义不变 |
 | `read_comparison` 回放 | baselineRank 仍以纯规则基线为基准；UI 区分"只读观察 vs 权威生效" |
 | Center UI 文案 | GoalsView/GoalsRailCards 的"只读对照"表述、GoalsRankingTable 的 promoted 文案按 authoritative 状态更新；agent reason 透出 |
 | `detailUnavailable` issue | 粗筛阶段直接归入 `waiting`，不进 eligible，不参与 judge 与排序 |
 | 多 project | goals 按 `stored_repo` 绑定，scheduler 已按 `authorization.repo` 解析 |
 
-## 7. 实施步骤（建议拆分）
+## 7. 实施步骤（issue 拆分）
+
+拆分原则：每个子单独立合入后系统都能安全运行；`authoritative` 的"排序
+逻辑"与"启用入口"分开，避免中间版本出现调度异常窗口。依赖链
+G1 → G2 → G3 → G4。
 
 1. **AE-G1 相关性 judge**：`auto_evolve_goal_judge.py` relevance 子命令 +
    live config `goals.judge` 模板；`collect_snapshot` 判定与
-   `goalJudgement` 标注；`goal-judgements.json` 缓存；预算上限；
-   `match.keywords` 移除、`match_goal` 改消费标注 + label；单测覆盖
-   标注消费、缓存命中、失败回退、keywords 不再生效。
-2. **AE-G2 排序 judge + 权威选取**：rank 子命令 + 排序 prompt；collect
-   先跑 build_plan 取 eligible、特征富化组装（§3.2）、校验后写
-   `goalRanking` 标注（§3.4）；`authoritative` 字段全链路
-   （normalize/save/center/Orca types/UI 开关）；`build_plan`
-   authoritative 时消费 `goalRanking` 选 recommended；
-   `not_selected`/`recommended` 字段适配；单测覆盖排序消费、缺项补尾、
-   无标注回退基线、开关两态。
-3. **AE-G3 链路贯通**：`collect_snapshot(goals=, goals_error=)` 透传
-   `_with_dispatch_tier`；`load_for_plan` 单次读取；`request['goal']`
-   与 `version_stats` 字段补齐（§6）。
-4. **AE-G4 UI 与文案**：Goals 视图区分观察/生效态，排序理由透出。
+   `goalJudgement` 标注；`goal-judgements.json` 缓存（内容×version×repo
+   隔离、失败不缓存）；预算上限（单 issue 超时 + 整轮时间预算 +
+   judge 后时间核验）；`match.keywords` 移除、`match_goal` 改消费标注
+   + label；goals 单次读取。**未配置 judge 时行为等价现状**是第一条
+   验收标准（零模型调用、保留 label、推荐/launchable/准入/agent-pool
+   全走基线、离线 fake adapter 测试）。
+2. **AE-G2 排序 judge（观察态可用，不开放启用）**：rank 子命令 + 排序
+   prompt；collect 先跑 build_plan 取 eligible、特征富化组装（§3.2）、
+   校验后写 `goalRanking` 标注（§3.4，观察态也写、仅展示）；snapshot
+   归一化与 `inputDigest` 覆盖新字段、旧快照可回放；`build_plan` 纯函数
+   消费标注（authoritative 关闭时只进对照展示）。单测覆盖排序消费、
+   缺项补尾、无标注/非法回退、两态。
+3. **AE-G3 authoritative 启用 + 链路贯通**：`authoritative` 字段全链路
+   （normalize/save/center goals-save/Orca types）；`build_plan`
+   authoritative 时消费 `goalRanking` 选 recommended；`collect_snapshot
+   (goals=, goals_error=)` 透传 `_with_dispatch_tier`；`load_for_plan`
+   单次读取；`request['goal']` 补 `authoritative`/`rankingSource`/
+   `rankReason` 并修 `version_at` 误归因；`version_stats` 摘要带
+   `authoritative`；必测基线第一名 standard / 排序第一名 heavy 的
+   quota 闭环与 explicitCandidate。
+4. **AE-G4 UI 与文案**：Goals 视图区分未配置/观察/生效/回退/损坏五态，
+   排序理由与降级原因透出，judgement 版本归属展示。
 
 ## 8. 测试计划
 
@@ -377,6 +401,13 @@ Rules:
 5. 排序方式：**agent 排序**（§3.1），规则基线保留为对照与兜底；
 6. judge 调用时机：**collect 同步判**（快照自包含），`build_plan` 保持
    纯函数；
-7. 模型档位：**fast 档**，profile 由 live config `goals.judge` 模板配置；
-8. epic 顺序：**本期靠 judge 从 title/body/labels 语义判断**，无结构化
-   epic 字段；如需 sub-issues/task list 解析属独立增强。
+7. 观察态是否跑 rank：**跑**——对照表需要 agent 排序才能验证质量，
+   `authoritative` 只门控是否驱动 launch；
+8. judge 总耗时：**整轮预算 + judge 后时间核验**（§5.5），防
+   `snapshot_expired` 全局暂停；
+9. 模型档位：**fast 档**，profile 由 live config `goals.judge` 模板配置；
+10. epic 顺序：**本期靠 judge 从 title/body/labels 语义判断**，无结构化
+    epic 字段；如需 sub-issues/task list 解析属独立增强；
+11. issue 拆分：**1 Epic + 4 子单**（§7），依赖用逐行 `depends on: #N`
+    真实编号；前置单关闭后的 `dependency_unverified` 风险由 Epic 正文
+    约定依赖状态维护方式。
