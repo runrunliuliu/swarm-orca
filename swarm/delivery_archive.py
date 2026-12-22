@@ -291,7 +291,7 @@ def parse_comment(text):
 
 
 def create(root, *, issue=None, title, worktree=None, report, files=(), name=None,
-           trial=None, members=None):
+           trial=None, members=None, exact_name=False):
     """Create `<archive root>/<name>/`, register it, and return its receipt.
 
     `report` is the delivery report text written as `report.md`. `files` is
@@ -299,7 +299,9 @@ def create(root, *, issue=None, title, worktree=None, report, files=(), name=Non
     re-hashed and sealed in `manifest.json`; a missing source becomes a recorded gap, never a
     silently shorter archive. The archive is created before anything is written into it, so a
     failure leaves a private, readable directory for the caller to inspect — this module never
-    deletes or overwrites one.
+    deletes or overwrites one. `exact_name` refuses with `archive_destination_exists` when the
+    resolved name is taken instead of appending a stamp — for callers that pre-computed paths
+    inside the directory and cannot survive a rename.
     """
     root = root_directory(root)
     # Exactly one key: an issue-backed delivery and a trial are different archives, and a name
@@ -322,6 +324,7 @@ def create(root, *, issue=None, title, worktree=None, report, files=(), name=Non
 
     destination = root / base
     if destination.exists() or destination.is_symlink():
+        require(not exact_name, "archive_destination_exists")
         base = f"{base}-{_stamp()}"
         destination = root / base
     require(not destination.exists() and not destination.is_symlink(), "archive_destination_exists")

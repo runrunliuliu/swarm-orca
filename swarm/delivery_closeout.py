@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -173,6 +174,34 @@ def _archived_verification(directory):
     return [item for item in items if isinstance(item, dict)]
 
 
+def _archived_entry_valid(entry, head):
+    """An earlier archive counts as this delivery's only if every record in it verifies.
+
+    `passed`/`headSha` alone are not enough: a record whose `log.path` escapes the archive
+    directory, or whose sealed log bytes no longer hash to the recorded digest, is a corrupt
+    archive — it must not satisfy the repeat check and get reported as `already_archived`.
+    """
+    records = _archived_verification(entry["path"])
+    if not records:
+        return False
+    base = Path(entry["path"])
+    matched = False
+    for record in records:
+        try:
+            normalized = evidence.validate_verification(record)
+        except LifecycleError:
+            return False
+        log = normalized.get("log")
+        if not isinstance(log, dict):
+            return False
+        log_path = Path(log["path"])
+        if not log_path.is_absolute() or not log_path.is_relative_to(base):
+            return False
+        if normalized["headSha"] == head and normalized["passed"] is True:
+            matched = True
+    return matched
+
+
 def _already_archived(root, issue, worktree, head):
     """A repeat run finds its own earlier archive — same issue, same worktree, same HEAD.
 
@@ -183,11 +212,10 @@ def _already_archived(root, issue, worktree, head):
     if found["state"] == delivery_archive.UNVERIFIED:
         _blocked("archive_unverified", found["unverified"] or found["archived"])
     for entry in found["archived"]:
-        for record in _archived_verification(entry["path"]):
-            if record.get("headSha") == head and record.get("passed") is True:
-                return {"name": entry["name"], "path": entry["path"],
-                        "created_at": entry["created_at"],
-                        "manifest_sha256": entry["manifest_sha256"]}
+        if _archived_entry_valid(entry, head):
+            return {"name": entry["name"], "path": entry["path"],
+                    "created_at": entry["created_at"],
+                    "manifest_sha256": entry["manifest_sha256"]}
     return None
 
 
@@ -219,7 +247,9 @@ def _log_plan(records):
     """
     unique = {}
     for record in records:
-        log = record["log"]
+        log = record.get("log")
+        if not isinstance(log, dict) or not log.get("sha256"):
+            _blocked("verification_log_missing", record.get("headSha"))
         unique.setdefault(log["sha256"], {"sha256": log["sha256"],
                                           "sources": set()})["sources"].add(
             str(Path(log["path"]).resolve()))
@@ -407,20 +437,32 @@ def closeout(args):
                           "and read it back"]))
 
     with tempfile.TemporaryDirectory(prefix="delivery-closeout-") as staging:
-        stage = Path(staging).resolve() / VERIFICATION_TARGET
-        stage.write_bytes(verification_bytes)
-        files = [{"source": str(stage), "target": VERIFICATION_TARGET}]
-        files += [{"source": item["source"], "target": item["target"]}
-                  for item in log_plan]
+        stage = Path(staging).resolve()
+        stage_verification = stage / VERIFICATION_TARGET
+        stage_verification.write_bytes(verification_bytes)
+        files = [{"source": str(stage_verification), "target": VERIFICATION_TARGET}]
+        # Pin each cited log to a hashed snapshot before create copies it: a source that
+        # changes after _check_log_sources must not reach the archive with stale evidence.
+        for item in log_plan:
+            snapshot = stage / "snapshots" / Path(item["target"]).name
+            snapshot.parent.mkdir(parents=True, exist_ok=True)
+            raw = Path(item["source"]).read_bytes()
+            if digest(raw) != item["sha256"]:
+                _blocked("verification_log_changed", item["source"])
+            snapshot.write_bytes(raw)
+            files.append({"source": str(snapshot), "target": item["target"]})
         files += [{"source": source, "target": target}
                   for source, target in extra_pairs]
         try:
             result = delivery_archive.create(
                 str(root), issue=args.issue, title=args.title, name=name,
-                worktree=worktree,
+                worktree=worktree, exact_name=True,
                 report=report_path.read_text(encoding="utf-8"), files=files)
         except ValueError as error:
-            _blocked("archive_failed", str(error))
+            message = str(error)
+            if re.fullmatch(r"[a-z][a-z0-9_]*", message):
+                _blocked(message)
+            _blocked("archive_failed", message)
 
     if result["path"] != str(destination):
         _blocked("archive_path_mismatch",

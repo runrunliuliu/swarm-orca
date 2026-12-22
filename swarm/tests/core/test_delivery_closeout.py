@@ -19,6 +19,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 import auto_evolve_evidence as evidence
+import delivery_archive
 import delivery_closeout as closeout
 
 WORKTREE = "00000000-0000-4000-8000-000000000000::/workspace/example"
@@ -82,6 +83,24 @@ class Fixture(unittest.TestCase):
 
     def write_verification(self, records):
         self.verification.write_text(json.dumps(records))
+
+    def seed_archive(self, name, log_path, log_sha256):
+        """Register a self-consistent archive for this issue/worktree whose record evidence
+        is deliberately wrong, the way a mid-flight source change would leave it."""
+        sealed_src = self.base / f"{name}-sealed.log"
+        sealed_src.write_text("sealed but mismatched\n")
+        record = {"command": "tests/run_offline.sh", "cwd": str(self.repo),
+                  "startedAt": 1000, "finishedAt": 2000, "exitCode": 0,
+                  "passed": True, "headSha": self.head,
+                  "log": {"path": log_path, "sha256": log_sha256},
+                  "scope": "targeted"}
+        staged = self.base / f"{name}-verification.json"
+        staged.write_text(json.dumps([record]))
+        delivery_archive.create(
+            str(self.root), issue=233, title="feat(swm): pilot closeout", name=name,
+            worktree=WORKTREE, report="# seeded\n",
+            files=[{"source": str(staged), "target": "verification.json"},
+                   {"source": str(sealed_src), "target": "logs/tests.log"}])
 
 
 class RecordTests(Fixture):
@@ -199,6 +218,39 @@ class CloseoutTests(Fixture):
         self.assertEqual(len(paths), 2)
         for record in stored:
             evidence.validate_verification(record)
+
+    def test_closeout_record_without_log_blocks(self):
+        records = json.loads(self.verification.read_text())
+        del records[0]["log"]
+        self.write_verification(records)
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["errors"][0]["code"], "verification_log_missing")
+        self.assertFalse((self.root / "index.jsonl").exists())
+
+    def test_closeout_corrupt_prior_archive_is_not_already_archived(self):
+        # Same issue + worktree + HEAD, but the sealed log cannot hash to the recorded
+        # digest: the repeat check must not wave this through as already_archived.
+        self.seed_archive("issue-233-corrupt-seed",
+                          str(self.root / "issue-233-corrupt-seed" / "logs" / "tests.log"),
+                          "0" * 64)
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "archived")
+        self.assertNotIn("corrupt-seed", result["data"]["archive"]["path"])
+        self.assertEqual(len((self.root / "index.jsonl").read_text().splitlines()), 2)
+
+    def test_closeout_prior_archive_with_external_log_path_is_not_already_archived(self):
+        # A record whose log.path points outside the archive verifies as a file but is not
+        # evidence this archive sealed — the repeat check must reject it.
+        self.seed_archive("issue-233-external-seed", str(self.log),
+                          closeout.digest(self.log.read_bytes()))
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "archived")
+        self.assertNotIn("external-seed", result["data"]["archive"]["path"])
+        self.assertEqual(len((self.root / "index.jsonl").read_text().splitlines()), 2)
 
     def test_closeout_dry_run_creates_nothing(self):
         code, result = self.run_cli(self.closeout_args() + ["--dry-run"])
