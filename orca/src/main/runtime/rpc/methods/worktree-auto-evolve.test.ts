@@ -74,7 +74,7 @@ describe('admitAutoEvolve per-agent launch args (issue #324)', () => {
   })
 
   it.each([
-    ['codex', '--profile prof --model mod'],
+    ['codex', '--dangerously-bypass-approvals-and-sandbox --profile prof --model mod'],
     ['devin', '--permission-mode bypass --respect-workspace-trust false --model mod'],
     ['pi', '--model prof'],
     ['codebuddy', '--dangerously-skip-permissions --model custom-local:mod'],
@@ -108,8 +108,18 @@ describe('admitAutoEvolve per-agent launch args (issue #324)', () => {
   })
 
   it.each([
-    ['codex', 'default', 'gpt-5.2-codex', '--model gpt-5.2-codex'],
-    ['codex', 'fast', 'example-fast', '--profile fast --model example-fast'],
+    [
+      'codex',
+      'default',
+      'gpt-5.2-codex',
+      '--dangerously-bypass-approvals-and-sandbox --model gpt-5.2-codex'
+    ],
+    [
+      'codex',
+      'fast',
+      'example-fast',
+      '--dangerously-bypass-approvals-and-sandbox --profile fast --model example-fast'
+    ],
     [
       'devin',
       'swe-2-flash',
