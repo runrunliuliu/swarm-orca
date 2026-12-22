@@ -211,6 +211,19 @@ model = "ignored"`
     expect(byId.get('antigravity:gemini-4-neon-medium')?.poolId).toBe('antigravity_code_plan')
     expect(byId.get('antigravity:gemini-4-neon-medium')?.paceSensitivity).toBe(2)
     expect(byId.get('devin:swe-2-flash')?.poolId).toBe('devin_free_models')
+    const devinFreePool = config.pools.find((p) => p.poolId === 'devin_free_models')
+    const devinPaidPool = config.pools.find((p) => p.poolId === 'devin_code_plan')
+    expect(devinFreePool?.softBudget).toEqual({
+      window: 'monthly',
+      usageProvider: 'devin',
+      modelFilter: 'swe-2',
+      maxTokens: 3_000_000_000
+    })
+    expect(devinPaidPool?.softBudget).toEqual({
+      window: 'monthly',
+      usageProvider: 'devin',
+      maxTokens: 3_000_000_000
+    })
     expect(byId.get('devin:gemini-4-neon')?.poolId).toBe('devin_code_plan')
     expect(byId.get('devin:gemini-4-neon')?.paceSensitivity).toBe(2)
     expect(byId.get('devin:deepseek-v4.1-flash')?.poolId).toBe('devin_code_plan')

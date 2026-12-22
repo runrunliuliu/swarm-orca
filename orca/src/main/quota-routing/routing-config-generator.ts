@@ -148,6 +148,8 @@ function isIntlPrefixedModel(model: string): boolean {
   return model.trim().toLowerCase().startsWith('intl:')
 }
 
+const DEFAULT_MONTHLY_SOFT_BUDGET_TOKENS = 3_000_000_000
+
 const CODEBUDDY_INTL_FREE_POOL: QuotaPoolConfig = {
   poolId: 'codebuddy_intl_free',
   label: 'CodeBuddy Intl Free (Shared Rate-Limit Pool)',
@@ -249,7 +251,13 @@ export function generateAgentQuotaRoutingConfig(
         kind: 'rate_limit_only',
         costTier: 'free',
         maxConcurrency: 2,
-        defaultCooldownSec: 120
+        defaultCooldownSec: 120,
+        softBudget: {
+          window: 'monthly',
+          usageProvider: 'devin',
+          modelFilter: 'swe-2',
+          maxTokens: DEFAULT_MONTHLY_SOFT_BUDGET_TOKENS
+        }
       })
       pushCandidateOnce(candidates, {
         candidateId: `devin:${slugifyProfile(model)}`,
@@ -273,7 +281,7 @@ export function generateAgentQuotaRoutingConfig(
         softBudget: {
           window: 'monthly',
           usageProvider: 'devin',
-          maxTokens: 200_000_000
+          maxTokens: DEFAULT_MONTHLY_SOFT_BUDGET_TOKENS
         }
       })
       const paceSensitivity = paceSensitivityForModel(model)
@@ -346,7 +354,7 @@ export function generateAgentQuotaRoutingConfig(
       softBudget: {
         window: 'monthly',
         usageProvider: 'trae',
-        maxTokens: 200_000_000
+        maxTokens: DEFAULT_MONTHLY_SOFT_BUDGET_TOKENS
       }
     })
     for (const slug of traeRouted) {
