@@ -179,6 +179,51 @@ describe('UsageDailyTrendChart', () => {
     expect(screen.getAllByRole('button', { pressed: false })).toHaveLength(2)
   })
 
+  it('overlays a right-axis completed-issues line that toggles off but stays in day details', () => {
+    const days = [day('2026-01-01', { codex: 60_000 }), day('2026-01-02', { codex: 200_000 })]
+    const providers = [provider('codex', 'Codex')]
+    const completedIssues = {
+      status: 'ok' as const,
+      countByDay: new Map([
+        ['2026-01-01', 2],
+        ['2026-01-02', 4]
+      ])
+    }
+    const { container } = render(
+      <UsageDailyTrendChart days={days} providers={providers} completedIssues={completedIssues} />
+    )
+
+    // Right axis shows the window max and zero; the line is an SVG overlay.
+    expect(container.querySelector('polyline')).not.toBeNull()
+    expect(screen.getByText('4')).toBeInTheDocument()
+    const toggle = screen.getByRole('button', { name: 'Completed issues' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+
+    // Hover detail carries both numbers for the same day.
+    fireEvent.click(screen.getByRole('button', { name: /Jan 1 · 60\.0k tokens · 2 issues/ }))
+    expect(screen.getByTestId('pinned-day')).toHaveTextContent('2 issues')
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    expect(container.querySelector('polyline')).toBeNull()
+    // The pinned detail keeps both numbers even with the line off.
+    expect(screen.getByTestId('pinned-day')).toHaveTextContent('2 issues')
+  })
+
+  it('says completed-issue data is unavailable instead of drawing a fake zero line', () => {
+    const { container } = render(
+      <UsageDailyTrendChart
+        days={[day('2026-01-01', { codex: 60_000 }), day('2026-01-02', { codex: 200_000 })]}
+        providers={[provider('codex', 'Codex')]}
+        completedIssues={{ status: 'unavailable' }}
+      />
+    )
+
+    expect(screen.getByText('Completed-issue data unavailable')).toBeInTheDocument()
+    expect(container.querySelector('polyline')).toBeNull()
+    expect(screen.getByRole('button', { name: /Jan 1 · 60\.0k tokens$/ })).toBeInTheDocument()
+  })
+
   it('says which window held no usage instead of claiming the whole range is empty', () => {
     render(
       <UsageDailyTrendChart

@@ -14,6 +14,7 @@ import { registerWorktreeHandlers } from '../ipc/worktrees'
 import { registerWorkspaceCleanupHandlers } from '../ipc/workspace-cleanup'
 import { registerTaskRecordHandlers } from '../ipc/task-records'
 import { registerTaskWorkbenchRetrospectiveHandlers } from '../ipc/task-workbench-retrospective'
+import { registerTaskWorkbenchCompletedIssuesHandlers } from '../ipc/task-workbench-completed-issues'
 import {
   registerPtyHandlers,
   type CodexHomePtySpawnedLifecycleArgs,
@@ -83,6 +84,7 @@ export function attachMainWindowServices(
   registerWorkspaceCleanupHandlers(store)
   registerTaskRecordHandlers(store)
   registerTaskWorkbenchRetrospectiveHandlers()
+  registerTaskWorkbenchCompletedIssuesHandlers()
   registerPtyHandlers(
     mainWindow,
     runtime,

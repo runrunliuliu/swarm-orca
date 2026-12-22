@@ -3,6 +3,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/
 import { formatUsageTokens } from './usage-overview-model'
 import { usageProviderColorClass } from './usage-provider-colors'
 import { formatOverviewDayLabel } from './usage-overview-sections'
+import { completedIssueCountOf, type CompletedIssuesView } from './usage-completed-issues'
 import type { UsageOverviewDailyPoint, UsageProviderOverview } from './usage-overview-types'
 import { cn } from '@/lib/utils'
 import { getIntlLocale, translate } from '@/i18n/i18n'
@@ -10,6 +11,8 @@ import { getIntlLocale, translate } from '@/i18n/i18n'
 type Props = {
   days: UsageOverviewDailyPoint[]
   providers: UsageProviderOverview[]
+  /** Daily completed-issue counts; absent or loading renders no axis. */
+  completedIssues?: CompletedIssuesView
 }
 
 // Per-bar totals only fit narrow windows; wider ones carry the number in the tooltip.
@@ -17,14 +20,30 @@ const TOTAL_LABEL_MAX_DAYS = 12
 // Roughly eight date ticks regardless of window: 7d up to all (42/90d).
 const X_AXIS_TICK_COUNT = 8
 
-export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Element {
+export function UsageDailyTrendChart({
+  days,
+  providers,
+  completedIssues
+}: Props): React.JSX.Element {
   const [pin, setPin] = useState<{ window: string; day: string } | null>(null)
+  const [issuesOn, setIssuesOn] = useState(true)
   // Catalog order decides stack and legend order; a provider with no tokens in
   // the window gets no segment and no legend entry.
   const activeProviders = providers.filter((provider) =>
     days.some((day) => day.tokensByProvider[provider.id] > 0)
   )
+  const issuesView: CompletedIssuesView = completedIssues ?? { status: 'loading' }
+  const issueCounts = days.map((day) => completedIssueCountOf(issuesView, day.day))
+  let maxIssues = 0
+  for (const count of issueCounts) {
+    if (count !== null) {
+      maxIssues = Math.max(maxIssues, count)
+    }
+  }
+  const showIssues = issuesView.status === 'ok' && issuesOn
+  const hasAnyIssues = issueCounts.some((count) => (count ?? 0) > 0)
   const hasAnyTokens = days.some((day) => day.totalTokens > 0)
+  const hasAnyData = hasAnyTokens || hasAnyIssues
   const showTotals = days.length <= TOTAL_LABEL_MAX_DAYS
 
   let maxTotal = 1
@@ -62,8 +81,13 @@ export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Elem
   const selectedDay = pin?.window === windowKey ? pin.day : null
   const selected =
     selectedDay === null ? null : (days.find((day) => day.day === selectedDay) ?? null)
-  const dayLabel = (day: UsageOverviewDailyPoint): string =>
-    translate(
+  const issueLabel = (count: number): string =>
+    translate('auto.components.stats.UsageDailyTrendChart.8e1b8e25ac', '{{total}} issues', {
+      total: count.toLocaleString(getIntlLocale())
+    })
+  const dayLabel = (day: UsageOverviewDailyPoint): string => {
+    const issueCount = completedIssueCountOf(issuesView, day.day)
+    const base = translate(
       'auto.components.stats.UsageDailyTrendChart.27d3b49a4b',
       '{{date}} · {{tokens}} tokens',
       {
@@ -71,6 +95,8 @@ export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Elem
         tokens: formatUsageTokens(day.totalTokens)
       }
     )
+    return issueCount === null ? base : `${base} · ${issueLabel(issueCount)}`
+  }
 
   return (
     <section className="rounded-lg border border-border/60 bg-card/40 p-4">
@@ -86,7 +112,7 @@ export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Elem
         </p>
       </div>
 
-      {!hasAnyTokens ? (
+      {!hasAnyData ? (
         <p className="text-xs text-muted-foreground">
           {translate(
             'auto.components.stats.UsageDailyTrendChart.b2167a338f',
@@ -96,94 +122,144 @@ export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Elem
         </p>
       ) : (
         <>
-          <TooltipProvider delayDuration={120}>
-            {/* The summary label carries the window and its total, because the
-                per-day numbers are hover- or pin-only. */}
-            <div
-              className={`flex h-44 items-end ${barGapClass}`}
-              role="group"
-              aria-label={translate(
-                'auto.components.stats.UsageDailyTrendChart.307358a3ee',
-                'Daily token usage by provider: {{value0}} to {{value1}}, {{value2}} tokens',
-                {
-                  value0: firstDayLabel,
-                  value1: lastDayLabel,
-                  value2: formatUsageTokens(windowTotal)
-                }
-              )}
-            >
-              {days.map((day) => {
-                const dayTotal = day.totalTokens
-                const segments = activeProviders.flatMap((provider) => {
-                  const value = day.tokensByProvider[provider.id]
-                  return value > 0 ? [{ provider, value }] : []
-                })
-                return (
-                  <Tooltip key={day.day}>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        aria-pressed={day.day === selectedDay}
-                        aria-label={dayLabel(day)}
-                        onClick={() =>
-                          setPin(
-                            day.day === selectedDay ? null : { window: windowKey, day: day.day }
-                          )
-                        }
-                        className={cn(
-                          'flex h-full min-w-0 flex-1 cursor-pointer flex-col rounded-sm p-0',
-                          day.day === selectedDay ? 'bg-accent' : 'hover:bg-accent/50'
-                        )}
-                      >
-                        {showTotals ? (
-                          <span className="truncate text-center text-[10px] text-muted-foreground">
-                            {dayTotal > 0 ? formatUsageTokens(dayTotal) : ''}
-                          </span>
-                        ) : null}
-                        <div className="flex min-h-0 flex-1 flex-col justify-end">
-                          {dayTotal > 0 ? (
-                            <div
-                              className="flex w-full flex-col overflow-hidden rounded-t-sm"
-                              style={{ height: `${(dayTotal / maxTotal) * 100}%` }}
-                            >
-                              {/* Reversed so the first catalog provider forms the base. */}
-                              {segments.toReversed().map(({ provider, value }) => (
+          <div className="flex items-stretch gap-2">
+            <div className="relative min-w-0 flex-1">
+              <TooltipProvider delayDuration={120}>
+                {/* The summary label carries the window and its total, because the
+                    per-day numbers are hover- or pin-only. */}
+                <div
+                  className={`flex h-44 items-end ${barGapClass}`}
+                  role="group"
+                  aria-label={translate(
+                    'auto.components.stats.UsageDailyTrendChart.307358a3ee',
+                    'Daily token usage by provider: {{value0}} to {{value1}}, {{value2}} tokens',
+                    {
+                      value0: firstDayLabel,
+                      value1: lastDayLabel,
+                      value2: formatUsageTokens(windowTotal)
+                    }
+                  )}
+                >
+                  {days.map((day) => {
+                    const dayTotal = day.totalTokens
+                    const segments = activeProviders.flatMap((provider) => {
+                      const value = day.tokensByProvider[provider.id]
+                      return value > 0 ? [{ provider, value }] : []
+                    })
+                    const issueCount = completedIssueCountOf(issuesView, day.day)
+                    return (
+                      <Tooltip key={day.day}>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            aria-pressed={day.day === selectedDay}
+                            aria-label={dayLabel(day)}
+                            onClick={() =>
+                              setPin(
+                                day.day === selectedDay ? null : { window: windowKey, day: day.day }
+                              )
+                            }
+                            className={cn(
+                              'flex h-full min-w-0 flex-1 cursor-pointer flex-col rounded-sm p-0',
+                              day.day === selectedDay ? 'bg-accent' : 'hover:bg-accent/50'
+                            )}
+                          >
+                            {showTotals ? (
+                              <span className="truncate text-center text-[10px] text-muted-foreground">
+                                {dayTotal > 0 ? formatUsageTokens(dayTotal) : ''}
+                              </span>
+                            ) : null}
+                            <div className="flex min-h-0 flex-1 flex-col justify-end">
+                              {dayTotal > 0 ? (
                                 <div
-                                  key={provider.id}
-                                  className={usageProviderColorClass(provider.id)}
-                                  style={{ height: `${(value / dayTotal) * 100}%` }}
-                                />
-                              ))}
+                                  className="flex w-full flex-col overflow-hidden rounded-t-sm"
+                                  style={{ height: `${(dayTotal / maxTotal) * 100}%` }}
+                                >
+                                  {/* Reversed so the first catalog provider forms the base. */}
+                                  {segments.toReversed().map(({ provider, value }) => (
+                                    <div
+                                      key={provider.id}
+                                      className={usageProviderColorClass(provider.id)}
+                                      style={{ height: `${(value / dayTotal) * 100}%` }}
+                                    />
+                                  ))}
+                                </div>
+                              ) : null}
                             </div>
-                          ) : null}
-                        </div>
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="top" sideOffset={8}>
-                      <div className="text-xs">
-                        <div>{formatOverviewDayLabel(day.day)}</div>
-                        <div>
-                          {formatUsageTokens(dayTotal)}{' '}
-                          {translate(
-                            'auto.components.stats.usage.overview.sections.6762f6a682',
-                            'tokens'
-                          )}
-                        </div>
-                        {segments.map(({ provider, value }) => (
-                          <div key={provider.id} className="flex items-center gap-1.5">
-                            <span
-                              className={`size-2 shrink-0 rounded-full ${usageProviderColorClass(provider.id)}`}
-                            />
-                            {provider.label}: {value.toLocaleString(getIntlLocale())}
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent side="top" sideOffset={8}>
+                          <div className="text-xs">
+                            <div>{formatOverviewDayLabel(day.day)}</div>
+                            <div>
+                              {formatUsageTokens(dayTotal)}{' '}
+                              {translate(
+                                'auto.components.stats.usage.overview.sections.6762f6a682',
+                                'tokens'
+                              )}
+                            </div>
+                            {issueCount !== null ? (
+                              <div>
+                                {translate(
+                                  'auto.components.stats.UsageDailyTrendChart.7c259c8ead',
+                                  'Completed issues'
+                                )}
+                                : {issueCount.toLocaleString(getIntlLocale())}
+                              </div>
+                            ) : null}
+                            {segments.map(({ provider, value }) => (
+                              <div key={provider.id} className="flex items-center gap-1.5">
+                                <span
+                                  className={`size-2 shrink-0 rounded-full ${usageProviderColorClass(provider.id)}`}
+                                />
+                                {provider.label}: {value.toLocaleString(getIntlLocale())}
+                              </div>
+                            ))}
                           </div>
-                        ))}
-                      </div>
-                    </TooltipContent>
-                  </Tooltip>
-                )
-              })}
+                        </TooltipContent>
+                      </Tooltip>
+                    )
+                  })}
+                </div>
+              </TooltipProvider>
+              {showIssues && days.length > 1 ? (
+                <svg
+                  className="pointer-events-none absolute inset-0 h-full w-full"
+                  viewBox="0 0 100 100"
+                  preserveAspectRatio="none"
+                  aria-hidden
+                >
+                  <polyline
+                    fill="none"
+                    className="stroke-primary"
+                    strokeWidth="1.5"
+                    vectorEffect="non-scaling-stroke"
+                    points={issueCounts
+                      .map((count, index) => {
+                        const x = ((index + 0.5) / days.length) * 100
+                        const y = 97 - (maxIssues > 0 ? ((count ?? 0) / maxIssues) * 90 : 0)
+                        return `${x},${y}`
+                      })
+                      .join(' ')}
+                  />
+                </svg>
+              ) : null}
             </div>
-          </TooltipProvider>
+            {showIssues ? (
+              <div
+                className={cn(
+                  'flex w-7 shrink-0 flex-col justify-between text-right',
+                  showTotals ? 'pb-4 pt-5' : 'py-1'
+                )}
+                aria-hidden
+              >
+                <span className="text-[10px] leading-none text-muted-foreground">
+                  {maxIssues.toLocaleString(getIntlLocale())}
+                </span>
+                <span className="text-[10px] leading-none text-muted-foreground">0</span>
+              </div>
+            ) : null}
+          </div>
 
           {selected ? (
             <p className="mt-2 text-xs font-medium text-foreground" data-testid="pinned-day">
@@ -208,14 +284,35 @@ export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Elem
             ))}
           </div>
 
-          {activeProviders.length > 0 ? (
-            <div className="mt-3 flex flex-wrap gap-4 text-xs text-muted-foreground">
+          {activeProviders.length > 0 || issuesView.status !== 'loading' ? (
+            <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
               {activeProviders.map((provider) => (
                 <span key={provider.id} className="inline-flex items-center gap-2">
                   <span className={`size-2 rounded-full ${usageProviderColorClass(provider.id)}`} />
                   {provider.label}
                 </span>
               ))}
+              {issuesView.status === 'ok' ? (
+                <button
+                  type="button"
+                  aria-pressed={issuesOn}
+                  onClick={() => setIssuesOn((value) => !value)}
+                  className="inline-flex items-center gap-2 rounded-sm px-1 py-0.5 hover:bg-accent/50"
+                >
+                  <span className="h-0.5 w-3 rounded-full bg-primary" aria-hidden />
+                  {translate(
+                    'auto.components.stats.UsageDailyTrendChart.7c259c8ead',
+                    'Completed issues'
+                  )}
+                </button>
+              ) : issuesView.status === 'unavailable' ? (
+                <span>
+                  {translate(
+                    'auto.components.stats.UsageDailyTrendChart.2b87d0e9d7',
+                    'Completed-issue data unavailable'
+                  )}
+                </span>
+              ) : null}
             </div>
           ) : null}
         </>

@@ -13,6 +13,8 @@ import {
   TokenMixBar,
   providerStatusLabel
 } from './usage-overview-sections'
+import type { TaskWorkbenchCompletedIssuesAnswer } from '../../../../shared/task-workbench-completed-issues-types'
+import { completedIssuesView } from './usage-completed-issues'
 import type {
   OverviewSelection,
   UsageProviderId
@@ -23,6 +25,19 @@ import { getIntlLocale, translate } from '@/i18n/i18n'
 type Props = {
   selection: OverviewSelection
   onSelectionChange: (selection: OverviewSelection) => void
+}
+
+const ISSUES_UNAVAILABLE: TaskWorkbenchCompletedIssuesAnswer = {
+  state: 'unavailable',
+  reason: 'invoke_failed'
+}
+
+function readCompletedIssues(): Promise<TaskWorkbenchCompletedIssuesAnswer> {
+  try {
+    return window.api.taskWorkbench.completedIssues().catch(() => ISSUES_UNAVAILABLE)
+  } catch {
+    return Promise.resolve(ISSUES_UNAVAILABLE)
+  }
 }
 
 export function UsageOverviewPane({
@@ -38,6 +53,7 @@ export function UsageOverviewPane({
     selection: OverviewSelection
     input: Awaited<ReturnType<typeof readUsageOverview>>
   } | null>(null)
+  const [issuesAnswer, setIssuesAnswer] = useState<TaskWorkbenchCompletedIssuesAnswer | null>(null)
   const [choosing, setChoosing] = useState(false)
   const [selected, setSelected] = useState<UsageProviderId | null>(null)
   const [enabling, setEnabling] = useState(false)
@@ -63,10 +79,14 @@ export function UsageOverviewPane({
       }
     }
     async function load() {
-      const input = await readUsageOverview(selection, mode)
+      const [input, issues] = await Promise.all([
+        readUsageOverview(selection, mode),
+        readCompletedIssues()
+      ])
       if (!mounted || id !== generation.current) {
         return
       }
+      setIssuesAnswer(issues)
       publish(input)
       if (
         !mode &&
@@ -343,7 +363,11 @@ export function UsageOverviewPane({
                 icon={<DatabaseZap className="size-4" />}
               />
             </div>
-            <UsageDailyTrendChart days={recentDays} providers={providers} />
+            <UsageDailyTrendChart
+              days={recentDays}
+              providers={providers}
+              completedIssues={completedIssuesView(issuesAnswer)}
+            />
             <div className="grid gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
               <DailyIntensityGrid
                 days={recentDays}
