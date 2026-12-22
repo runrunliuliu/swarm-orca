@@ -97,6 +97,14 @@
   `mismatch` 带 expected/observed pool，`pending` 表示 model/status 证据未就绪（可重试，
   不消费待核验记录、不暂停池），其余为未知；不伪造观测到的 agent/model。
 - 人工干预 `count`/`durationSeconds` 未记录时为 `null`；显式 `--none` 才是 0。
+- `record_snapshot` 调用点与幂等性：
+  - **Opening**：`skills/auto-evolve/scripts/rpc.py` 的 `_send_create` 在 `ledger.reserve` 成功后，
+    若 `admission.snapshot` 为有效字典则写入 `phase='opening'`；`auto_evolve_scheduler.SchedulerStore._round`
+    在开单完成后若该 attempt 尚无 `opening` 快照则补记（`if_absent=True`）。
+  - **Closing / Blocked**：`SchedulerStore._round` 在配额窗口/归因校验拒绝、池暂停阻断候选、
+    预留中止或已入账尝试结算到终态/`ReadyForReview`/`Blocked` 且存在有效 `poolSnapshot` 时写入
+    `phase='closing'`；`auto_evolve_tick.Round.prepare` 在二次配额窗口校验拒绝时同步写入
+    `phase='closing'`。无有效快照时不伪造；同一 `(attemptId, phase)` 写入相同规范化快照时幂等去重。
 
 ## 6. 证据 schema（AE-09）
 

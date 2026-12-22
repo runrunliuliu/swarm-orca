@@ -430,6 +430,25 @@ class TickTests(LifecycleCase):
         self.assertEqual(self.store.active_stops(), [])
         self.check_state('Running')
 
+    def test_execute_launch_records_single_opening_snapshot_for_detector(self):
+        import auto_evolve_detector as detector
+        import auto_evolve_trace_collect as collect
+
+        self.authorize()
+        self.fake.quota['poolSnapshots']['pool']['observationIsAttributed'] = True
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        traces = collect.collect_traces(self.state)
+        self.assertEqual(len(traces), 1)
+        snap_steps = [
+            step for attempt in traces[0]['attempts']
+            for step in attempt['steps'] if step['kind'] == 'snapshot'
+        ]
+        self.assertEqual(len(snap_steps), 1)
+        self.assertEqual(snap_steps[0]['detail']['phase'], 'opening')
+        verdict = detector.detect('quota_admission', traces[0], at=self.at)
+        self.assertEqual(verdict['status'], 'miss')
+
     # ------------------------------------------------------ completion settle
 
     def git(self, cwd, *args):

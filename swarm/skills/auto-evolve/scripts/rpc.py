@@ -519,6 +519,8 @@ def _send_create(args, params, transport, admission):
             return {'mode': 'preview', 'sent': False, 'reason': 'active_claim_held',
                     'detail': {'code': error.code, 'holder': error.detail}}
         raise
+    if admission and isinstance(admission.get('snapshot'), dict):
+        ledger.record_snapshot(root, ref, 'opening', admission['snapshot'])
     path = intent_path(root, args.runtime_id, params)
     intent = {'state': 'intent_outcome_unknown', 'runtimeId': args.runtime_id,
               'method': args.method, 'params': params}

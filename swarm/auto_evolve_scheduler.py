@@ -1433,6 +1433,119 @@ class SchedulerStore:
                 termination=item.get('termination'), at=item.get('at', at)))
         return settled
 
+    def _record_ledger_snapshot(self, *, auth, recommended, attempt_id, phase,
+                                pool_snapshot, at, if_absent=False):
+        """Record a normalized pool snapshot in the per-task ledger.
+
+        Never fabricates a snapshot when ``pool_snapshot`` is not a dict, and
+        never acquires ``claim.json`` or appends state transitions.
+        """
+        if not isinstance(pool_snapshot, dict) or not isinstance(recommended, dict):
+            return None
+        issue = recommended.get('issue')
+        if type(issue) is not int or issue < 1:
+            return None
+        task_key = lifecycle.task_key(auth['repo'], auth['providerIdentity'], issue)
+        ref = {'taskKey': task_key, 'attemptId': attempt_id}
+        task = {
+            'schemaVersion': lifecycle.SCHEMA_VERSION,
+            'taskKey': task_key,
+            'repo': auth['repo'],
+            'issue': issue,
+            'issueUrl': recommended.get('url'),
+            'title': recommended.get('title'),
+            'projectId': None,
+            'hostId': 'local',
+            'providerIdentity': dict(auth['providerIdentity']),
+            'authorization': {
+                'version': auth.get('version'),
+                'source': auth.get('source', 'operator'),
+                'launchMode': auth.get('launchMode', 'single'),
+                'writeScope': auth.get('writeScope', 'worktree'),
+                'budget': auth.get('budget'),
+                'deadline': auth.get('deadlineAt'),
+            },
+            'baseline': None,
+            'createdAt': at,
+        }
+        recommendation = (
+            {key: recommended[key] for key in planner.CANDIDATE_FIELDS
+             if key in recommended}
+            if recommended.get('poolId') else None
+        )
+        lifecycle.ensure_task_attempt(
+            self.state_dir, ref, task, {
+                'origin': 'auto_refill',
+                'runtimeId': auth['runtimeId'],
+                'recommendation': recommendation,
+                'explicitCandidate': recommended.get('selection') == 'explicit',
+            }, at=at)
+        return lifecycle.record_snapshot(
+            self.state_dir, ref, phase, pool_snapshot, at=at, if_absent=if_absent)
+
+    def _record_plan_blocked_snapshot(self, fresh, plan, auth, *, stop=None, at):
+        """Record a closing snapshot when quota/pool admission blocks an eligible task."""
+        recommended = plan.get('recommended')
+        target_item = recommended if isinstance(recommended, dict) else next(
+            (item for item in plan.get('items') or []
+             if isinstance(item, dict) and item.get('state') == 'eligible'),
+            None)
+        if target_item is None:
+            return None
+        pool_id = None
+        if isinstance(recommended, dict) and recommended.get('poolId'):
+            pool_id = recommended['poolId']
+        elif isinstance(stop, dict) and stop.get('scope') == 'pool' and stop.get('target'):
+            pool_id = stop['target']
+        else:
+            agents = plan.get('agents') or []
+            selected_id = (plan.get('quota') or {}).get('selectedCandidateId')
+            selected = next(
+                (agent for agent in agents
+                 if isinstance(agent, dict) and agent.get('candidateId') == selected_id
+                 and any((r or {}).get('code') in POOL_STOP_CODES
+                         for r in agent.get('reasons') or [])),
+                None)
+            if selected is None:
+                selected = next(
+                    (agent for agent in agents
+                     if isinstance(agent, dict)
+                     and any((r or {}).get('code') in POOL_STOP_CODES
+                             for r in agent.get('reasons') or [])),
+                    None)
+            if selected is not None:
+                pool_id = selected.get('poolId')
+        if not pool_id:
+            return None
+        pool_snapshot = _pool_snapshot(fresh, pool_id)
+        if not isinstance(pool_snapshot, dict):
+            return None
+        return self._record_ledger_snapshot(
+            auth=auth, recommended=target_item,
+            attempt_id='quota-blocked:%s:%s' % (auth['authId'], pool_id),
+            phase='closing', pool_snapshot=pool_snapshot, at=at)
+
+    def _record_settled_snapshots(self, fresh, settled, *, at):
+        """Record closing snapshots for attempts settled to terminal/review/blocked states."""
+        closing_states = lifecycle.TERMINAL_STATES | {'ReadyForReview', 'Blocked'}
+        for item in settled:
+            if not isinstance(item, dict) or not item.get('attemptId'):
+                continue
+            if item.get('state') not in closing_states:
+                continue
+            row = self.attempt(item['attemptId'])
+            if row is None or not row.get('poolId'):
+                continue
+            closing_snapshot = _pool_snapshot(fresh, row['poolId'])
+            if not isinstance(closing_snapshot, dict):
+                continue
+            task_dir = self.state_dir / 'ledger' / 'tasks' / row['taskKey']
+            if task_dir.is_dir():
+                lifecycle.record_snapshot(
+                    self.state_dir,
+                    {'taskKey': row['taskKey'], 'attemptId': row['attemptId']},
+                    'closing', closing_snapshot, at=at)
+
     def _blocking_stop_for(self, pool_id, repo=None):
         with self._transaction() as connection:
             return self._blocking_stop(connection, pool_id=pool_id, repo=repo)
@@ -1608,6 +1721,7 @@ class SchedulerStore:
             return {'action': 'paused', 'reason': 'authorization_expired',
                     'stop': stop, 'settled': settled, 'at': at}
         self._recover_transient_stops(fresh, auth, at=at, max_age=max_age)
+        self._record_settled_snapshots(fresh, settled, at=at)
         if auth['startsUsed'] >= auth['maxStarts']:
             return {'action': 'no_launch', 'reason': 'start_limit_reached',
                     'settled': settled, 'at': at}
@@ -1631,10 +1745,13 @@ class SchedulerStore:
         pool_id = recommended.get('poolId') if isinstance(recommended, dict) else None
         stop = self._blocking_stop_for(pool_id, repo=auth['repo'])
         if stop is not None:
+            if stop.get('scope') == 'pool':
+                self._record_plan_blocked_snapshot(fresh, plan, auth, stop=stop, at=at)
             return {'action': 'paused', 'reason': stop['code'], 'stop': stop,
                     'plan': _plan_summary(plan), 'settled': settled, 'at': at}
         if (plan.get('status') != 'ready' or plan.get('launchable', 0) <= 0
                 or not isinstance(recommended, dict)):
+            self._record_plan_blocked_snapshot(fresh, plan, auth, at=at)
             reasons = plan.get('reasons') or []
             return {'action': 'no_launch',
                     'reason': reasons[0]['code'] if reasons else 'no_candidate',
@@ -1654,6 +1771,10 @@ class SchedulerStore:
             stop = self.pause(scope='pool', target=pool_id, code=code,
                               reason='necessary window/buffer check failed',
                               evidence={'reasons': window_reasons}, at=at)
+            self._record_ledger_snapshot(
+                auth=auth, recommended=recommended,
+                attempt_id='quota-blocked:%s:%s' % (auth['authId'], pool_id),
+                phase='closing', pool_snapshot=pool_snapshot, at=at)
             return {'action': 'paused', 'reason': code, 'stop': stop,
                     'reasons': window_reasons, 'plan': _plan_summary(plan),
                     'settled': settled, 'at': at}
@@ -1688,6 +1809,9 @@ class SchedulerStore:
             aborted = self.abort_reservation(
                 attempt_id, reason='start_refused_' + error.code,
                 proof='launch_not_sent:' + error.code, at=at)
+            self._record_ledger_snapshot(
+                auth=auth, recommended=recommended, attempt_id=attempt_id,
+                phase='closing', pool_snapshot=pool_snapshot, at=at)
             return {'action': 'no_launch', 'reason': error.code,
                     'detail': error.detail, 'attemptId': attempt_id,
                     'aborted': aborted, 'settled': settled, 'at': at}
@@ -1703,6 +1827,9 @@ class SchedulerStore:
             normalized = normalize_launch_outcome(None)
         self.record_launch(attempt_id, normalized, at=at)
         final = self._apply_outcome(attempt_id, normalized, at=at)
+        self._record_ledger_snapshot(
+            auth=auth, recommended=recommended, attempt_id=attempt_id,
+            phase='opening', pool_snapshot=pool_snapshot, at=at, if_absent=True)
         return {'action': 'launched', 'reason': final['state'],
                 'attemptId': attempt_id, 'state': final['state'],
                 'refunded': final.get('refunded', False),
