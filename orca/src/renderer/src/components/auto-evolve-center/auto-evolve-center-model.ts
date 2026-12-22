@@ -81,12 +81,32 @@ export function partitionCenterItems(snapshot: AutoEvolveCenterSnapshot): Center
   }
 }
 
+/** Permission decisions need terminal intervention and carry per-attempt context. */
+export function isPermissionDecision(decision: Pick<AutoEvolveDecision, 'type'>): boolean {
+  return decision.type === 'permission'
+}
+
+/** `keep_waiting` on a permission card is informational only: backend `decide()`
+ *  resumes on any valid choice, so it must stay out of the radiogroup and never submit. */
+export function isDecisionOptionSubmittable(
+  decision: Pick<AutoEvolveDecision, 'type'>,
+  option: string
+): boolean {
+  return !(isPermissionDecision(decision) && option === 'keep_waiting')
+}
+
+/** Permission decision keys embed per-attempt context, so persisted policies would
+ *  never match future cards; scope is locked to `once`. */
+export function isDecisionScopeLockedToOnce(decision: Pick<AutoEvolveDecision, 'type'>): boolean {
+  return isPermissionDecision(decision)
+}
+
 /** Stable version fingerprint for a decision group so a deep link can detect
  *  drift between the click and the re-read snapshot (#394). */
 export function decisionGroupSignature(group: DecisionGroup): string {
   const ids = group.items.map((item) => item.id).sort().join(',')
   const options = group.decision.options.join('\u0000')
-  return [
+  const parts = [
     group.key,
     ids,
     String(group.validUntil),
@@ -94,7 +114,14 @@ export function decisionGroupSignature(group: DecisionGroup): string {
     options,
     group.decision.recommended,
     group.decision.consequence
-  ].join('|')
+  ]
+  if (group.decision.context) {
+    parts.push(
+      group.decision.context.worktreeId ?? '',
+      group.decision.context.terminalHandle ?? ''
+    )
+  }
+  return parts.join('|')
 }
 
 export type RequestedDecisionEvaluation =
@@ -147,6 +174,14 @@ export function scopeAvailability(
   runs: readonly AutoEvolveRun[],
   now: number
 ): ScopeAvailability {
+  if (isDecisionScopeLockedToOnce(group.decision)) {
+    return {
+      once: { available: true, projects: [] },
+      project: { available: false, projects: [] },
+      all: { available: false, projects: [] },
+      deny: { available: false, projects: [] }
+    }
+  }
   const eligible = eligibleRuns(runs, now)
   const eligibleRepos = [...new Set(eligible.map((run) => run.repo))].sort()
   const projectRepo = group.repos.length === 1 ? group.repos[0] : null

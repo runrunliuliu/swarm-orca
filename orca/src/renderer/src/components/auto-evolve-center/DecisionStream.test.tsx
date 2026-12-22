@@ -3,6 +3,7 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useAppStore } from '@/store'
 import type {
   AutoEvolveCenterSnapshot,
   AutoEvolveDecision,
@@ -10,6 +11,24 @@ import type {
 } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import { DecisionStream } from './DecisionStream'
+
+const navigationMocks = vi.hoisted(() => ({
+  activateAndRevealWorktree: vi.fn(),
+  activateTabAndFocusPane: vi.fn(),
+  revealTaskWorkbenchDeliverTab: vi.fn()
+}))
+
+vi.mock('@/lib/worktree-activation', () => ({
+  activateAndRevealWorktree: navigationMocks.activateAndRevealWorktree
+}))
+
+vi.mock('@/lib/activate-tab-and-focus-pane', () => ({
+  activateTabAndFocusPane: navigationMocks.activateTabAndFocusPane
+}))
+
+vi.mock('@/lib/task-workbench/task-workbench-deliver-launch', () => ({
+  revealTaskWorkbenchDeliverTab: navigationMocks.revealTaskWorkbenchDeliverTab
+}))
 
 const NOW = Date.now()
 
@@ -85,7 +104,19 @@ function makeSnapshot(items: AutoEvolveItem[]): AutoEvolveCenterSnapshot {
   }
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  navigationMocks.activateAndRevealWorktree.mockReset()
+  navigationMocks.activateTabAndFocusPane.mockReset()
+  navigationMocks.revealTaskWorkbenchDeliverTab.mockReset()
+  useAppStore.setState({
+    worktreesByRepo: {},
+    tabsByWorktree: {},
+    terminalLayoutsByTabId: {},
+    ptyIdsByTabId: {},
+    agentStatusByPaneKey: {}
+  })
+})
 
 describe('DecisionStream drawer', () => {
   it('submits the item ids frozen when the drawer opened, not a refreshed group', async () => {
@@ -359,5 +390,218 @@ describe('DecisionStream drawer', () => {
     await screen.findByTestId('decision-detail-sheet')
     expect(screen.getByRole('button', { name: 'Confirm decision' })).toBeDisabled()
     expect(model.decide).not.toHaveBeenCalled()
+  })
+})
+
+describe('DecisionDetailSheet permission decision', () => {
+  function makePermissionItem(
+    overrides: Partial<AutoEvolveItem> = {},
+    decisionOverrides: Partial<AutoEvolveDecision> = {}
+  ): AutoEvolveItem {
+    return makeDecisionItem('perm-1', {
+      issue: 419,
+      issueUrl: 'https://github.com/example/swarm-orca/issues/419',
+      title: 'Surface permission blocking in Auto Evolve center',
+      agent: 'codex',
+      modelId: 'gpt-6.2-sol',
+      poolId: 'codex_code_plan',
+      decision: makeDecision({
+        key: 'perm:419:term_419',
+        type: 'permission',
+        question: 'Agent is waiting for permission approval in terminal',
+        options: ['continue', 'keep_waiting'],
+        recommended: 'continue',
+        evidence: 'terminal.agentStatus -> status=permission',
+        reversibility: 'reversible',
+        comparison: {
+          continue: {
+            benefit: 'Resumes tick reconciliation',
+            cost: 'None',
+            risk: 'Re-surfaces if still blocked'
+          },
+          keep_waiting: {
+            benefit: 'Keeps task paused',
+            cost: 'Counts toward backlog',
+            risk: 'Expires at deadline'
+          }
+        },
+        context: {
+          worktreeId: 'repo-a::/tmp/wt-419',
+          terminalHandle: 'term_419',
+          agentStatus: { status: 'permission', isRunningAgent: true }
+        },
+        ...decisionOverrides
+      }),
+      ...overrides
+    })
+  }
+
+  function seedWorktreeAndTerminal(args: {
+    worktreeId: string
+    tabId?: string
+    leafId?: string
+    ptyId?: string
+    agentStatusTerminalHandle?: string
+  }): void {
+    const tabId = args.tabId ?? 'tab-419'
+    const leafId = args.leafId ?? 'leaf-419'
+    const worktree = {
+      id: args.worktreeId,
+      repoId: 'repo-a',
+      path: '/tmp/wt-419',
+      head: 'abc123',
+      branch: 'issue-419',
+      isBare: false,
+      isMainWorktree: false,
+      displayName: 'issue-419-be8a3066',
+      comment: '',
+      linkedIssue: 419,
+      linkedLinearIssue: null,
+      linkedPR: null,
+      isArchived: false,
+      isUnread: false,
+      isPinned: false,
+      sortOrder: 0,
+      lastActivityAt: NOW
+    }
+    const tab = {
+      id: tabId,
+      ptyId: args.ptyId ?? null,
+      worktreeId: args.worktreeId,
+      title: 'codex',
+      customTitle: null,
+      color: null,
+      sortOrder: 0,
+      createdAt: NOW
+    }
+    useAppStore.setState({
+      worktreesByRepo: { 'repo-a': [worktree] },
+      tabsByWorktree: { [args.worktreeId]: [tab] },
+      terminalLayoutsByTabId: args.ptyId
+        ? {
+            [tabId]: {
+              root: { type: 'leaf', leafId },
+              activeLeafId: leafId,
+              expandedLeafId: null,
+              ptyIdsByLeafId: { [leafId]: args.ptyId }
+            }
+          }
+        : {},
+      ptyIdsByTabId: args.ptyId ? { [tabId]: [args.ptyId] } : {},
+      agentStatusByPaneKey: args.agentStatusTerminalHandle
+        ? {
+            [`${tabId}:${leafId}`]: {
+              state: 'blocked',
+              stateHistory: [],
+              prompt: '',
+              stateStartedAt: NOW,
+              paneKey: `${tabId}:${leafId}`,
+              agentType: 'codex',
+              tabId,
+              worktreeId: args.worktreeId,
+              terminalHandle: args.agentStatusTerminalHandle,
+              updatedAt: NOW
+            }
+          }
+        : {}
+    })
+  }
+
+  it('renders context section (badges, issue link, terminal handle), locks scope to once, keeps keep_waiting non-submittable, and submits continue with once', async () => {
+    seedWorktreeAndTerminal({
+      worktreeId: 'repo-a::/tmp/wt-419',
+      ptyId: 'term_419'
+    })
+    const model = makeModel()
+    render(<DecisionStream model={model} snapshot={makeSnapshot([makePermissionItem()])} />)
+
+    // keep_waiting is not a clickable button on the group card either.
+    expect(screen.queryByRole('button', { name: /keep_waiting/ })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Evidence & rollback' }))
+    const sheet = await screen.findByTestId('decision-detail-sheet')
+
+    // Context section: agent/model/pool badges, issue link, workspace, terminal handle.
+    const ctx = within(sheet).getByTestId('permission-decision-context')
+    const badges = within(ctx).getByTestId('permission-context-badges')
+    expect(within(badges).getByText('codex')).toBeInTheDocument()
+    expect(within(badges).getByText('gpt-6.2-sol')).toBeInTheDocument()
+    expect(within(badges).getByText('codex_code_plan')).toBeInTheDocument()
+    const issueLink = within(ctx).getByRole('link', { name: '#419' })
+    expect(issueLink).toHaveAttribute('href', 'https://github.com/example/swarm-orca/issues/419')
+    expect(within(ctx).getByText('issue-419-be8a3066')).toBeInTheDocument()
+    expect(within(ctx).getByTestId('permission-terminal-handle')).toHaveTextContent('term_419')
+
+    // Common fields remain intact.
+    expect(
+      within(sheet).getByText('Agent is waiting for permission approval in terminal')
+    ).toBeInTheDocument()
+    expect(
+      within(sheet).getByText('terminal.agentStatus -> status=permission')
+    ).toBeInTheDocument()
+    expect(within(sheet).getByText(/Resumes tick reconciliation/)).toBeInTheDocument()
+
+    // Scope picker is hidden: project / all / deny are not offered.
+    expect(within(sheet).queryByText('3. Decision scope')).toBeNull()
+    expect(within(sheet).queryByText(/Allow for this project/i)).toBeNull()
+    expect(within(sheet).queryByText(/Allow for all authorized projects/i)).toBeNull()
+    expect(within(sheet).queryByText(/Never allow this option/i)).toBeNull()
+
+    // Only `continue` enters the radiogroup; `keep_waiting` is rendered outside as non-submittable.
+    const radiogroup = within(sheet).getByRole('radiogroup')
+    const radios = within(radiogroup).getAllByRole('radio')
+    expect(radios).toHaveLength(1)
+    expect(radios[0]).toHaveTextContent(/continue/)
+    expect(within(radiogroup).queryByText(/keep_waiting/)).toBeNull()
+
+    const keepWaitingNote = within(sheet).getByTestId('decision-option-note')
+    expect(keepWaitingNote).toHaveAttribute('data-option', 'keep_waiting')
+    expect(keepWaitingNote).toHaveTextContent(/Not submittable/)
+    expect(keepWaitingNote).toHaveTextContent(/Counts toward backlog/)
+
+    // Confirm stays disabled until `continue` is picked, then submits ('continue', 'once').
+    const confirmBtn = within(sheet).getByRole('button', { name: 'Confirm and continue' })
+    expect(confirmBtn).toBeDisabled()
+    fireEvent.click(radios[0])
+    expect(confirmBtn).toBeEnabled()
+    fireEvent.click(confirmBtn)
+    await waitFor(() => expect(model.decide).toHaveBeenCalledTimes(1))
+    expect(model.decide).toHaveBeenCalledWith(['perm-1'], 'continue', 'once')
+  })
+
+  it('activates worktree and focuses the matching terminal pane by terminalHandle without calling revealTaskWorkbenchDeliverTab', async () => {
+    seedWorktreeAndTerminal({
+      worktreeId: 'repo-a::/tmp/wt-419',
+      tabId: 'tab-split',
+      leafId: 'leaf-right',
+      ptyId: 'remote:env-1@@term_419'
+    })
+    navigationMocks.activateAndRevealWorktree.mockReturnValue({ primaryTabId: 'tab-split' })
+
+    const model = makeModel()
+    render(<DecisionStream model={model} snapshot={makeSnapshot([makePermissionItem()])} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Evidence & rollback' }))
+    const sheet = await screen.findByTestId('decision-detail-sheet')
+    const openBtn = within(sheet).getByTestId('permission-open-terminal')
+    expect(openBtn).toBeEnabled()
+
+    fireEvent.click(openBtn)
+    expect(navigationMocks.activateAndRevealWorktree).toHaveBeenCalledWith('repo-a::/tmp/wt-419')
+    expect(navigationMocks.activateTabAndFocusPane).toHaveBeenCalledWith(
+      'tab-split',
+      'leaf-right',
+      { flashFocusedPane: true }
+    )
+    expect(navigationMocks.revealTaskWorkbenchDeliverTab).not.toHaveBeenCalled()
+  })
+
+  it('disables the open-terminal CTA when the worktree is not present on this host', async () => {
+    const model = makeModel()
+    render(<DecisionStream model={model} snapshot={makeSnapshot([makePermissionItem()])} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Evidence & rollback' }))
+    const sheet = await screen.findByTestId('decision-detail-sheet')
+    expect(within(sheet).getByTestId('permission-open-terminal')).toBeDisabled()
   })
 })

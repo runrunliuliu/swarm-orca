@@ -122,6 +122,12 @@ const AutoEvolveComparisonSchema = z.object({
   risk: z.string()
 })
 
+const AutoEvolveDecisionContextSchema = z.object({
+  worktreeId: z.string().optional(),
+  terminalHandle: z.string().optional(),
+  agentStatus: z.record(z.string(), z.unknown()).optional()
+})
+
 const AutoEvolveDecisionSchema = z.object({
   key: z.string(),
   question: z.string(),
@@ -134,7 +140,8 @@ const AutoEvolveDecisionSchema = z.object({
   consequence: z.string(),
   evidence: z.string(),
   rollback: z.string(),
-  reversibility: z.string()
+  reversibility: z.string(),
+  context: AutoEvolveDecisionContextSchema.optional()
 })
 
 const AutoEvolveItemSchema = z.object({

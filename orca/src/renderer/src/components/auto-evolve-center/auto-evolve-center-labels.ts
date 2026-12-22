@@ -100,6 +100,25 @@ export function stopCodeLabel(code: string): string {
   return STOP_CODE_LABELS[code] ?? code.replace(/_/g, ' ')
 }
 
+/** Human-readable option label; permission options carry explicit terminal-action copy. */
+export function decisionOptionLabel(decisionType: string, option: string): string {
+  if (decisionType === 'permission') {
+    if (option === 'continue') {
+      return translate(
+        'auto.components.auto-evolve-center.permission.optionContinue',
+        'continue · I handled it in the terminal, continue'
+      )
+    }
+    if (option === 'keep_waiting') {
+      return translate(
+        'auto.components.auto-evolve-center.permission.optionKeepWaiting',
+        'keep_waiting · Keep waiting for now'
+      )
+    }
+  }
+  return option
+}
+
 /** Human label for a task state; unknown states pass through unchanged. */
 export function itemStateLabel(state: string): string {
   switch (state) {

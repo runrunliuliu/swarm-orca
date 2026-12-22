@@ -476,4 +476,62 @@ describe('executeAutoEvolveCenterRequest', () => {
       snapshot: { runs: [], items: [], policies: [] }
     })
   })
+
+  it('preserves optional decision.context fields on snapshot parsing', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-ctx-'))
+    cleanup.push(dir)
+    const script = path.join(dir, 'center.py')
+    const snapshot = {
+      runs: [],
+      items: [
+        {
+          id: 'item-perm-1',
+          repo: 'repo-a',
+          issue: 419,
+          title: 'Fix permission surfacing',
+          state: 'NeedsDecision',
+          kind: 'decision',
+          reason: 'permission',
+          head: 'abc123',
+          agent: 'codex',
+          modelId: 'gpt-6.2-sol',
+          poolId: 'codex_code_plan',
+          issueUrl: 'https://github.com/example/repo/issues/419',
+          baselineOk: true,
+          authorizationOk: true,
+          budgetOk: true,
+          decision: {
+            key: 'perm:419:term_1',
+            question: 'Agent waiting for permission approval',
+            options: ['continue', 'keep_waiting'],
+            validUntil: 9_999_999_999_999,
+            type: 'permission',
+            impact: 'blocks attempt',
+            recommended: 'continue',
+            comparison: {},
+            consequence: '',
+            evidence: 'terminal.agentStatus=permission',
+            rollback: '',
+            reversibility: 'reversible',
+            context: {
+              worktreeId: 'repo-1::/tmp/wt-419',
+              terminalHandle: 'term_1',
+              agentStatus: { status: 'permission', isRunningAgent: true }
+            }
+          }
+        }
+      ],
+      policies: []
+    }
+    await writeFile(script, `print(${JSON.stringify(JSON.stringify(snapshot))})\n`)
+
+    const result = await executeAutoEvolveCenterRequest(
+      { action: 'snapshot' },
+      {
+        ORCA_AUTO_EVOLVE_CENTER: script,
+        ORCA_AUTO_EVOLVE_STATE_DIRS: dir
+      }
+    )
+    expect(result).toEqual({ status: 'ok', snapshot })
+  })
 })
