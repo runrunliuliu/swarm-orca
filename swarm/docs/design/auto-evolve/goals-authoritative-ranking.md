@@ -408,6 +408,6 @@ G1 → G2 → G3 → G4。
 9. 模型档位：**fast 档**，profile 由 live config `goals.judge` 模板配置；
 10. epic 顺序：**本期靠 judge 从 title/body/labels 语义判断**，无结构化
     epic 字段；如需 sub-issues/task list 解析属独立增强；
-11. issue 拆分：**1 Epic + 4 子单**（§7），依赖用逐行 `depends on: #N`
-    真实编号；前置单关闭后的 `dependency_unverified` 风险由 Epic 正文
-    约定依赖状态维护方式。
+11. issue 拆分：**Epic #437 + 子单 #438(G1)→#439(G2)→#440(G3)→#441(G4)**，
+    依赖用逐行 `depends on: #N` 真实编号；前置单关闭后的
+    `dependency_unverified` 风险由 Epic 正文约定依赖状态维护方式。
