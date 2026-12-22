@@ -644,7 +644,7 @@ def _item(root, entry, status, revision, at):
         elif len(set(options)) >= 2 and detail.get('question'):
             card = detail.get('card') or {}
             item['kind'] = 'decision'
-            item['decision'] = {
+            decision = {
                 **{name: card.get(name, '') for name in (
                     'type', 'impact', 'recommended', 'consequence', 'evidence',
                     'rollback', 'reversibility')},
@@ -652,6 +652,9 @@ def _item(root, entry, status, revision, at):
                 'key': _digest(detail['question'], options, card),
                 'question': detail['question'], 'options': options, 'validUntil': deadline,
             }
+            if isinstance(card.get('context'), dict):
+                decision['context'] = card['context']
+            item['decision'] = decision
     return item
 
 
