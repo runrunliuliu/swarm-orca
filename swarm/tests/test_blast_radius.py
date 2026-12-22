@@ -97,16 +97,21 @@ class PathPolicyTests(unittest.TestCase):
         self.assertEqual(unmapped, [SKILL])
 
     def test_auto_evolve_documents_and_dynamic_scripts_share_a_radius(self):
-        paths = ["swarm/skills/auto-evolve/" + suffix for suffix in
-                 ("SKILL.md", "references/rpc.md", "scripts/rpc.py", "scripts/rpc_transport.py",
-                  "scripts/launch_delivery.py")]
-        with patch.object(self.blast, "changed_paths", return_value=paths):
+        shared = ["swarm/skills/auto-evolve/" + suffix for suffix in
+                  ("SKILL.md", "references/rpc.md", "scripts/rpc_transport.py",
+                   "scripts/launch_delivery.py")]
+        # rpc.py and task_tier.py are path-loaded by core.test_task_tier, so their file rows
+        # carry one extra module on top of the shared radius (longest-prefix wins).
+        loaded = ["swarm/skills/auto-evolve/scripts/rpc.py",
+                  "swarm/skills/auto-evolve/scripts/task_tier.py"]
+        base = {"core.test_auto_evolve": "path", "core.test_auto_evolve_plan": "path",
+                "core.test_launch_delivery": "path", GUARD_MODULE: "path"}
+        expected = {path: dict(base) for path in shared}
+        expected.update({path: dict(base, **{"core.test_task_tier": "path"})
+                         for path in loaded})
+        with patch.object(self.blast, "changed_paths", return_value=shared + loaded):
             selection, skipped, removed, unmapped = self.blast.select("HEAD")
-        self.assertEqual(selection, {path: {"core.test_auto_evolve": "path",
-                                            "core.test_auto_evolve_plan": "path",
-                                            "core.test_launch_delivery": "path",
-                                            GUARD_MODULE: "path"}
-                                      for path in paths})
+        self.assertEqual(selection, expected)
         self.assertEqual((skipped, removed, unmapped), ([], [], []))
 
     def test_a_launch_command_fixture_diff_selects_the_module_that_runs_it(self):

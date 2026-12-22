@@ -15,16 +15,20 @@ Two subcommands, one write boundary each:
     validated by `auto_evolve_evidence.validate_verification` before it is
     written. `--dry-run` prints the would-be file and writes nothing.
   * `closeout` — validate every supplied verification record, require a passing
-    record for the worktree's *current* HEAD, then create the evidence archive
-    through `delivery_archive.create` (which seals the manifest and reads the
-    copies back) and confirm the index lookup still reports `archived`.
-    `--dry-run` runs every read-only check and reports the planned targets
+    record for the worktree's *current* HEAD bound to the same worktree
+    selector, archive the records **with the logs they reference** (a missing
+    or changed log blocks; it is never a recorded gap), rewrite each archived
+    record's `log.path` to the sealed copy inside the archive, create the
+    archive through `delivery_archive.create`, then re-validate every archived
+    record and log digest and confirm the index lookup still reports
+    `archived`. `--dry-run` runs every read-only check and reports the plan
     without creating anything.
 
 Exit codes: 0 completed (including `already_archived` and a passing dry-run),
 1 a business check blocked the step (missing/tampered log, stale HEAD, failed
 verification, unverified or conflicting archive state), 2 a contract or
-parameter error. `--json` is accepted for contract symmetry; the output is
+parameter error — including argparse usage errors, which still emit the fixed
+envelope on stderr. `--json` is accepted for contract symmetry; the output is
 always the fixed envelope `{ok, status, summary, data, errors, next_actions}`.
 """
 
@@ -35,7 +39,7 @@ import json
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import auto_evolve_evidence as evidence
@@ -45,6 +49,8 @@ from coordinator_io import canonical, digest, replace_json
 
 HEAD_SHA_LENGTH = 40
 VERIFICATION_TARGET = "verification.json"
+LOGS_PREFIX = "logs/"
+NAME_STAMP_ATTEMPTS = 5
 
 
 class Blocked(Exception):
@@ -66,8 +72,8 @@ def _envelope(ok, status, summary, data=None, errors=None, next_actions=None):
             "next_actions": next_actions or []}
 
 
-def _emit(result):
-    sys.stdout.write(canonical(result).decode() + "\n")
+def _emit(result, stream=None):
+    (stream or sys.stdout).write(canonical(result).decode() + "\n")
     return 0 if result["ok"] else (1 if result["status"] == "blocked" else 2)
 
 
@@ -167,9 +173,13 @@ def _archived_verification(directory):
     return [item for item in items if isinstance(item, dict)]
 
 
-def _already_archived(root, issue, head):
-    """A repeat run finds its own earlier archive instead of opening a second one."""
-    found = delivery_archive.lookup(str(root), issue=issue)
+def _already_archived(root, issue, worktree, head):
+    """A repeat run finds its own earlier archive — same issue, same worktree, same HEAD.
+
+    Another delivery's archive for the same issue (different worktree selector or a
+    different verified head) is not this run's archive and must not satisfy the check.
+    """
+    found = delivery_archive.lookup(str(root), issue=issue, worktree=worktree)
     if found["state"] == delivery_archive.UNVERIFIED:
         _blocked("archive_unverified", found["unverified"] or found["archived"])
     for entry in found["archived"]:
@@ -181,10 +191,90 @@ def _already_archived(root, issue, head):
     return None
 
 
-def _plan_targets(report_path, records, extra_pairs):
-    """`(target, bytes)` rows plus gap rows, mirroring what `delivery_archive.create` seals."""
+def _archive_name(root, issue, title):
+    """The directory name `create` will use, predicted so archived paths can point inside it.
+
+    `delivery_archive.create` appends a UTC stamp when the base name is taken; predicting
+    the same stamp keeps `log.path` honest. A name that is still taken after a few future
+    stamps is a conflict, not something to silently re-stamp past.
+    """
+    base = delivery_archive.name_for(issue, title)
+    if not (Path(root) / base).exists() and not (Path(root) / base).is_symlink():
+        return base
+    now = datetime.now(timezone.utc)
+    for offset in range(NAME_STAMP_ATTEMPTS):
+        candidate = f"{base}-{(now + timedelta(seconds=offset)).strftime('%Y%m%dT%H%M%SZ')}"
+        if not (Path(root) / candidate).exists() and not (Path(root) / candidate).is_symlink():
+            return candidate
+    _blocked("archive_name_conflict", base)
+
+
+def _log_plan(records):
+    """Unique verification logs as `(sha256, source path, archive target)` rows.
+
+    The log a record cites is a required archive artifact: a missing source or a digest
+    that no longer matches the record blocks the whole closeout — it is never downgraded
+    to a manifest gap. Targets are content-addressed enough to stay stable (`logs/<name>`,
+    digest-prefixed only when two different logs share a basename).
+    """
+    unique = {}
+    for record in records:
+        log = record["log"]
+        unique.setdefault(log["sha256"], {"sha256": log["sha256"],
+                                          "sources": set()})["sources"].add(
+            str(Path(log["path"]).resolve()))
+    basenames = {}
+    for sha, item in unique.items():
+        for source in item["sources"]:
+            basenames.setdefault(Path(source).name, set()).add(sha)
+    plan = []
+    for sha, item in sorted(unique.items()):
+        sources = sorted(item["sources"])
+        source = sources[0]
+        basename = Path(source).name
+        if len(basenames[basename]) == 1:
+            target = f"{LOGS_PREFIX}{basename}"
+        else:
+            target = f"{LOGS_PREFIX}{sha[:16]}-{basename}"
+        plan.append({"sha256": sha, "source": source, "target": target,
+                     "sources": sources})
+    return plan
+
+
+def _check_log_sources(plan):
+    """Every cited log must still exist and still hash to the recorded digest."""
+    for item in plan:
+        target = Path(item["source"])
+        if not target.is_file():
+            _blocked("verification_log_missing", item["source"])
+        if target.stat().st_size > evidence.LOG_DIGEST_LIMIT:
+            _blocked("verification_log_too_large", item["source"])
+        if digest(target.read_bytes()) != item["sha256"]:
+            _blocked("verification_log_changed", item["source"])
+
+
+def _rewrite_records(records, destination, plan):
+    """Point each archived record's `log.path` at the sealed copy inside the archive."""
+    targets = {item["sha256"]: str(Path(destination) / item["target"]) for item in plan}
+    rewritten = []
+    for record in records:
+        updated = dict(record)
+        updated["log"] = {"path": targets[record["log"]["sha256"]],
+                          "sha256": record["log"]["sha256"]}
+        rewritten.append(updated)
+    return rewritten
+
+
+def _verification_bytes(records):
+    return canonical(records)
+
+
+def _plan_files(report_path, verification_bytes, log_plan, extra_pairs):
+    """`(target, bytes)` rows plus gap rows for `--file` extras only."""
     targets = [(delivery_archive.REPORT, Path(report_path).read_bytes()),
-               (VERIFICATION_TARGET, canonical(records))]
+               (VERIFICATION_TARGET, verification_bytes)]
+    targets += [(item["target"], Path(item["source"]).read_bytes())
+                for item in log_plan]
     gaps = []
     for source, target in extra_pairs:
         candidate = Path(source)
@@ -199,16 +289,16 @@ def _plan_targets(report_path, records, extra_pairs):
     return targets, gaps
 
 
-def _dry_run_plan(root, issue, title, report_path, records, extra_pairs):
-    base = delivery_archive.name_for(issue, title)
-    collided = (Path(root) / base).exists() or (Path(root) / base).is_symlink()
-    targets, gaps = _plan_targets(report_path, records, extra_pairs)
-    return {"name": base + ("-<utc-stamp>" if collided else ""),
-            "collision": collided,
+def _dry_run_plan(root, name, report_path, records, log_plan, extra_pairs):
+    destination = Path(root) / name
+    rewritten = _rewrite_records(records, destination, log_plan)
+    targets, gaps = _plan_files(report_path, _verification_bytes(rewritten),
+                                log_plan, extra_pairs)
+    return {"name": name, "path": str(destination),
             "files": [{"path": target, "sha256": digest(raw), "bytes": len(raw)}
                       for target, raw in targets],
             "gaps": gaps,
-            "comment": f"archived: {Path(root) / base} at <created_at>"}
+            "comment": f"archived: {destination} at <created_at>"}
 
 
 def record(args):
@@ -251,25 +341,46 @@ def record(args):
                            {"record": normalized, "records": len(updated)}))
 
 
-def closeout(args):
-    root = delivery_archive.root_directory(args.root)
-    records = _verification_files(args.verification)
-    report_path = Path(args.report)
-    if not report_path.is_file():
-        raise ValueError("report_file_unreadable")
-    extra_pairs = []
+def _extra_pairs(args):
+    pairs = []
     for item in args.file:
         if "::" not in item:
             raise ValueError("archive_file_pair_invalid")
         source, target = item.split("::", 1)
-        extra_pairs.append((source, delivery_archive.relative_target(target)))
-    if any(target == VERIFICATION_TARGET for _, target in extra_pairs):
+        pairs.append((source, delivery_archive.relative_target(target)))
+    if any(target == VERIFICATION_TARGET or target == "logs"
+           or target.startswith(LOGS_PREFIX) for _, target in pairs):
         raise ValueError("archive_target_reserved")
+    return pairs
+
+
+def _revalidate_archived(destination):
+    """Re-check every archived record and the log it cites, inside the sealed directory."""
+    try:
+        records = json.loads((Path(destination) / VERIFICATION_TARGET).read_text(
+            encoding="utf-8"))
+        items = records if isinstance(records, list) else [records]
+        for record in items:
+            evidence.validate_verification(record)
+    except (OSError, json.JSONDecodeError, LifecycleError, ValueError) as error:
+        _blocked("archive_readback_unverified",
+                 {"path": str(destination), "detail": str(error)})
+    return len(items)
+
+
+def closeout(args):
+    root = delivery_archive.root_directory(args.root)
+    worktree = delivery_archive.stored_worktree(args.worktree)
+    records = _verification_files(args.verification)
+    report_path = Path(args.report)
+    if not report_path.is_file():
+        raise ValueError("report_file_unreadable")
+    extra_pairs = _extra_pairs(args)
 
     head = _head_sha(args.repo)
     latest = _passed_for_head(records, head)
 
-    prior = _already_archived(root, args.issue, head)
+    prior = _already_archived(root, args.issue, worktree, head)
     if prior is not None:
         return _emit(_envelope(
             True, "already_archived",
@@ -277,13 +388,19 @@ def closeout(args):
             {"archive": prior, "verification": latest},
             next_actions=["reuse the existing comment value; do not create a second archive"]))
 
+    name = _archive_name(root, args.issue, args.title)
+    destination = Path(root) / name
+    log_plan = _log_plan(records)
+    _check_log_sources(log_plan)
+    rewritten = _rewrite_records(records, destination, log_plan)
+    verification_bytes = _verification_bytes(rewritten)
+
     if args.dry_run:
-        plan = _dry_run_plan(root, args.issue, args.title, report_path,
-                             records, extra_pairs)
+        plan = _dry_run_plan(root, name, report_path, records, log_plan, extra_pairs)
         return _emit(_envelope(
             True, "planned",
             f"would archive {len(plan['files'])} files for issue {args.issue} "
-            f"at {Path(root) / plan['name']}",
+            f"at {plan['path']}",
             {"plan": plan, "verification": latest},
             next_actions=["re-run without --dry-run to create the archive",
                           "write the returned comment value to the worktree comment "
@@ -291,24 +408,31 @@ def closeout(args):
 
     with tempfile.TemporaryDirectory(prefix="delivery-closeout-") as staging:
         stage = Path(staging).resolve() / VERIFICATION_TARGET
-        stage.write_bytes(canonical(records))
+        stage.write_bytes(verification_bytes)
         files = [{"source": str(stage), "target": VERIFICATION_TARGET}]
+        files += [{"source": item["source"], "target": item["target"]}
+                  for item in log_plan]
         files += [{"source": source, "target": target}
                   for source, target in extra_pairs]
         try:
             result = delivery_archive.create(
-                str(root), issue=args.issue, title=args.title,
-                worktree=args.worktree,
+                str(root), issue=args.issue, title=args.title, name=name,
+                worktree=worktree,
                 report=report_path.read_text(encoding="utf-8"), files=files)
         except ValueError as error:
             _blocked("archive_failed", str(error))
 
-    confirmed = delivery_archive.lookup(str(root), issue=args.issue)
+    if result["path"] != str(destination):
+        _blocked("archive_path_mismatch",
+                 {"expected": str(destination), "actual": result["path"]})
+    confirmed = delivery_archive.lookup(str(root), issue=args.issue,
+                                         worktree=worktree)
     entry = next((row for row in confirmed["archived"]
                   if row["path"] == result["path"]), None)
     if confirmed["state"] != delivery_archive.ARCHIVED or entry is None:
         _blocked("archive_readback_unverified",
                  {"path": result["path"], "state": confirmed["state"]})
+    validated = _revalidate_archived(destination)
     return _emit(_envelope(
         True, "archived",
         f"archived {result['file_count']} files for issue {args.issue} at {result['path']}",
@@ -318,21 +442,34 @@ def closeout(args):
                      "gap_count": result["gap_count"],
                      "comment": result["comment"]},
          "readback": {"lookup_state": confirmed["state"],
-                      "manifest_sha256_verified": True},
+                      "manifest_sha256_verified": True,
+                      "records_revalidated": validated},
          "verification": latest},
         next_actions=["write the comment value to the worktree comment and read it back",
                       "declare `archived: none (<reason>)` instead when a later delivery "
                       "produces no evidence"]))
 
 
+class _Parser(argparse.ArgumentParser):
+    """Usage errors keep the fixed envelope on stderr instead of argparse's text."""
+
+    def error(self, message):
+        detail = {"code": "usage_error", "detail": message}
+        _emit(_envelope(False, "error", f"usage_error: {message}", errors=[detail]),
+              stream=sys.stderr)
+        raise SystemExit(2)
+
+
 def build_parser():
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         description="Record a delivery verification, archive its evidence, prove the read-back.")
     parser.add_argument("--json", action="store_true",
                         help="accepted for contract symmetry; output is always the fixed JSON envelope")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
 
     rec = sub.add_parser("record", help="write a verification.json record for one finished run")
+    rec.add_argument("--json", action="store_true",
+                     help="accepted for contract symmetry; output is always JSON")
     rec.add_argument("--repo", help="worktree path; HEAD supplies --head-sha when omitted")
     rec.add_argument("--head-sha", help="explicit 40-hex HEAD (alternative to --repo)")
     rec.add_argument("--command", required=True)
@@ -352,6 +489,8 @@ def build_parser():
 
     arc = sub.add_parser("closeout",
                          help="validate verifications for HEAD, archive evidence, read back")
+    arc.add_argument("--json", action="store_true",
+                     help="accepted for contract symmetry; output is always JSON")
     arc.add_argument("--root", required=True, help="archive root (deployment input)")
     arc.add_argument("--issue", required=True, type=int)
     arc.add_argument("--title", required=True, help="issue title; the directory name derives from it")

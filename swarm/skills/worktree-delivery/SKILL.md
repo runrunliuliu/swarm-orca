@@ -152,7 +152,8 @@ workspace proves nothing about it — a delivery can report success and never cr
 
 The verify → archive → read-back sequence is one entry point:
 [`delivery_closeout.py`](../../delivery_closeout.py): `record` writes the verification record,
-`closeout` validates it against the worktree's current HEAD, archives and re-reads it
+`closeout` validates it against the worktree's current HEAD, archives it with the logs its
+records cite (`log.path` rewritten to the sealed copies) and re-reads it
 (`--dry-run` plans first), and returns the comment value — writing it with `orca worktree set
 --comment` and reading it back stays a delivery step; `none` declarations and lookup stay on
 `delivery_archive.py`.

@@ -11,12 +11,14 @@ these tests cover the orchestration and its guards, not the archive format
 
 import io
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+import auto_evolve_evidence as evidence
 import delivery_closeout as closeout
 
 WORKTREE = "00000000-0000-4000-8000-000000000000::/workspace/example"
@@ -135,12 +137,68 @@ class CloseoutTests(Fixture):
         self.assertEqual((directory / "report.md").read_text(), self.report.read_text())
         stored = json.loads((directory / "verification.json").read_text())
         self.assertEqual(stored[0]["headSha"], self.head)
+        self.assertTrue(str(Path(stored[0]["log"]["path"])).startswith(str(directory)))
+        self.assertTrue((directory / "logs/tests.log").is_file())
         self.assertEqual(result["data"]["readback"]["lookup_state"], "archived")
         self.assertTrue(result["data"]["readback"]["manifest_sha256_verified"])
+        self.assertEqual(result["data"]["readback"]["records_revalidated"], 1)
         index = (self.root / "index.jsonl").read_text().splitlines()
         self.assertEqual(len(index), 1)
         self.assertTrue(archive["comment"].startswith("archived: "))
         self.assertIn(str(directory), archive["comment"])
+
+    def test_closeout_archived_records_verify_after_source_logs_removed(self):
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 0, result)
+        directory = Path(result["data"]["archive"]["path"])
+        self.log.unlink()
+        self.verification.unlink()
+        stored = json.loads((directory / "verification.json").read_text())
+        self.assertEqual(len(stored), 1)
+        for record in stored:
+            log_path = Path(record["log"]["path"])
+            self.assertTrue(log_path.is_absolute())
+            self.assertEqual(log_path.parent, directory / "logs")
+            evidence.validate_verification(record)
+
+    def test_closeout_other_worktree_is_a_new_archive(self):
+        first = self.run_cli(self.closeout_args())[1]
+        other = WORKTREE.replace("/workspace/example", "/workspace/other")
+        code, result = self.run_cli(self.closeout_args(worktree=other))
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "archived")
+        self.assertNotEqual(result["data"]["archive"]["path"],
+                            first["data"]["archive"]["path"])
+        self.assertEqual(len((self.root / "index.jsonl").read_text().splitlines()), 2)
+
+    def test_closeout_new_head_for_same_worktree_is_a_new_archive(self):
+        self.assertEqual(self.run_cli(self.closeout_args())[0], 0)
+        self._git("-c", "user.email=t@t", "-c", "user.name=t",
+                  "commit", "-q", "--allow-empty", "-m", "next")
+        self.record()
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "archived")
+        self.assertEqual(len((self.root / "index.jsonl").read_text().splitlines()), 2)
+
+    def test_closeout_same_basename_logs_get_digest_targets(self):
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        other_log = elsewhere / "tests.log"
+        other_log.write_text("a different log\n")
+        self.record(log=other_log)
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 0, result)
+        directory = Path(result["data"]["archive"]["path"])
+        logs = sorted((directory / "logs").iterdir())
+        self.assertEqual(len(logs), 2)
+        self.assertTrue(all(path.name.endswith("tests.log") for path in logs))
+        self.assertTrue(all(len(path.name.split("-")[0]) == 16 for path in logs))
+        stored = json.loads((directory / "verification.json").read_text())
+        paths = {record["log"]["path"] for record in stored}
+        self.assertEqual(len(paths), 2)
+        for record in stored:
+            evidence.validate_verification(record)
 
     def test_closeout_dry_run_creates_nothing(self):
         code, result = self.run_cli(self.closeout_args() + ["--dry-run"])
@@ -148,7 +206,7 @@ class CloseoutTests(Fixture):
         self.assertEqual(result["status"], "planned")
         plan = result["data"]["plan"]
         self.assertEqual({row["path"] for row in plan["files"]},
-                         {"report.md", "verification.json"})
+                         {"report.md", "verification.json", "logs/tests.log"})
         self.assertFalse((self.root / "index.jsonl").exists())
         self.assertEqual(list(self.root.iterdir()), [])
 
@@ -192,9 +250,7 @@ class CloseoutTests(Fixture):
     def test_closeout_unverified_index_blocks(self):
         self.assertEqual(self.run_cli(self.closeout_args())[0], 0)
         archived = next(self.root.glob("issue-233-*"))
-        for child in archived.iterdir():
-            child.unlink()
-        archived.rmdir()
+        shutil.rmtree(archived)
         # Same issue + deleted directory must surface as unverified, not a second archive.
         code, result = self.run_cli(self.closeout_args())
         self.assertEqual(code, 1)
@@ -222,6 +278,24 @@ class CloseoutTests(Fixture):
         self.assertEqual(code, 0)
         self.assertEqual(set(result), {"ok", "status", "summary", "data", "errors",
                                       "next_actions"})
+
+    def test_usage_error_is_the_json_envelope_on_stderr(self):
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+            closeout.main(["closeout"])
+        self.assertEqual(ctx.exception.code, 2)
+        payload = json.loads(err.getvalue())
+        self.assertEqual(payload["status"], "error")
+        self.assertEqual(payload["errors"][0]["code"], "usage_error")
+        self.assertEqual(set(payload), {"ok", "status", "summary", "data",
+                                        "errors", "next_actions"})
+
+    def test_help_exits_zero(self):
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as ctx:
+            closeout.main(["--help"])
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertIn("closeout", out.getvalue())
 
 
 if __name__ == "__main__":
