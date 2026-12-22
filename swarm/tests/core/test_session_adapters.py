@@ -125,7 +125,7 @@ class TokenSemanticsTests(unittest.TestCase):
 
 
 class AgyAdapterTests(unittest.TestCase):
-    """Antigravity: step stream, no per-tool verdict, truncation repaired line by line."""
+    """Antigravity step stream with line-aligned full output and no call IDs."""
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -159,7 +159,7 @@ class AgyAdapterTests(unittest.TestCase):
         self.assertEqual(session["tool_calls_by_kind"], {"read": 1})
         self.assertEqual(session["usage"]["counter_semantics"], "unverified")
         self.assertEqual(session["usage"]["total_tokens"], 130)
-        # GENERIC records are the tool output channel and none of them states a verdict
+        # DONE supplies an outcome but the fixture carries no numeric exit code.
         self.assertEqual(session["exit_code_coverage"], {"results": 1, "with_verdict": 0})
         self.assertEqual(session["gaps"], [])
 
@@ -187,9 +187,7 @@ class AgyAdapterTests(unittest.TestCase):
         session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
         self.assertEqual([gap["kind"] for gap in session["gaps"]], ["unknown_record_type"])
 
-    def test_agy_calls_carry_the_search_pattern_and_no_paired_result(self):
-        # The thin adapter sees no exit verdict, so `result_line`/`result_at` stay None - "not read",
-        # which the blind-rule entry states separately; it is not the same claim as "no time spent".
+    def test_agy_calls_carry_the_search_pattern(self):
         write_jsonl(self.transcript, self.compact(
             {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
              "created_at": iso(1010), "tool_calls": [
@@ -197,7 +195,81 @@ class AgyAdapterTests(unittest.TestCase):
         call = adapters.parse_agy(str(self.transcript))["tool_calls"][0]
         self.assertEqual(call["search_terms"], ["foo"])
         self.assertIsNone(call["test_scope"])
-        self.assertIsNone(call["result_line"])
+
+    def test_single_calls_use_full_content_for_digest_and_result_facts(self):
+        records = self.compact()[:1]
+        full = records.copy()
+        contents = ("完整 output", "完整 output", "changed output")
+        for offset, content in enumerate(contents):
+            _, planner, result = self.compact()
+            planner = dict(planner, step_index=2 * offset + 1)
+            result = dict(result, step_index=2 * offset + 2, exit_code=0, content=content)
+            full.extend((planner, result))
+            records.extend((planner, dict(result, content="preview", truncated_fields=["content"])))
+        write_jsonl(self.transcript, records)
+        write_jsonl(self.logs / "transcript_full.jsonl", full)
+        session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
+        calls = session["tool_calls"]
+        self.assertEqual([call["output_digest"] for call in calls],
+                         [hashlib.sha256(content.encode()).hexdigest() for content in contents])
+        call = calls[0]
+        self.assertEqual(call["recorded_output_bytes"], len(contents[0].encode()))
+        self.assertIs(call["output_truncated"], False)
+        self.assertEqual(call["exit_code"], 0)
+        self.assertIs(call["ok"], True)
+        self.assertEqual(call["outcome"], "ok")
+        self.assertEqual(call["result_line"], 3)
+        self.assertEqual(call["result_at"], iso(1011))
+        self.assertEqual(session["exit_code_coverage"], {"results": 3, "with_verdict": 3})
+
+    def test_paired_results_without_complete_successful_full_output_have_no_digest(self):
+        cases = (
+            ("compact only", None, "ok", False),
+            ("short full file", {}, "ok", False),
+            ("misaligned result", {"step_index": 20}, "ok", False),
+            ("explicitly truncated", {"truncated_fields": ["content"]}, "ok", True),
+            ("truncation marker", {"content": "… truncated output"}, "ok", True),
+            ("empty", {"content": ""}, "ok", False),
+            ("failed exit", {"exit_code": 1}, "failed", False),
+            ("failed status", {"status": "ERROR", "exit_code": 0}, "failed", False),
+            ("in flight", {"status": "RUNNING"}, "running", False),
+        )
+        full_path = self.logs / "transcript_full.jsonl"
+        for label, full_result, outcome, truncated in cases:
+            with self.subTest(label=label):
+                records = self.compact()
+                write_jsonl(self.transcript, records)
+                if full_result is not None:
+                    full = records[:2]
+                    if full_result:
+                        full.append(dict(records[2], **full_result))
+                    write_jsonl(full_path, full)
+                call = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)["tool_calls"][0]
+                self.assertEqual(call["outcome"], outcome)
+                self.assertIs(call["output_truncated"], truncated)
+                self.assertIsNone(call["output_digest"])
+
+    def test_only_one_call_and_one_immediately_following_result_can_pair(self):
+        for length, result_types in ((2, ["GENERIC", "GENERIC"]), (2, ["GENERIC"]),
+                                     (1, ["GENERIC", "GENERIC"]), (1, []),
+                                     (1, ["SYSTEM_MESSAGE", "GENERIC"]),
+                                     (1, ["GENERIC", None])):
+            with self.subTest(length=length, result_types=result_types):
+                user, planner, result = self.compact()
+                planner["tool_calls"] *= length
+                records = [user, planner] + [
+                    None if kind is None else dict(result, type=kind, step_index=index, exit_code=0)
+                    for index, kind in enumerate(result_types, 2)]
+                write_jsonl(self.transcript, records)
+                write_jsonl(self.logs / "transcript_full.jsonl", records)
+                session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
+                self.assertEqual(session["exit_code_coverage"],
+                                 {"results": result_types.count("GENERIC"), "with_verdict": 0})
+                self.assertEqual(len(session["tool_calls"]), length)
+                for call in session["tool_calls"]:
+                    self.assertIsNone(call["output_digest"])
+                    self.assertIsNone(call["result_line"])
+                    self.assertIsNone(call["exit_code"])
 
     def test_request_wrapper_is_stripped_before_intent_is_decided(self):
         # intent is the orchestrator's job (it needs the issue), so the parser only keeps clean text

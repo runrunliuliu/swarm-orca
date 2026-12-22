@@ -49,6 +49,11 @@ Devin 的 `ATIF-v1.*` JSON 也通过 `session_adapters` 进入逐调用 Trace。
   次仍计）；必需节奏、正常等待、心跳经 `detail.polling` 排除；计为可避免
   开销还需响应截止证明（`detail.deadlineProof` 或策略 `proof`），否则
   `pending_verification`。
+- **Antigravity 配对**：`agy` 缺少调用 ID。只有一条 `PLANNER_RESPONSE`
+  含一个工具调用且紧随恰好一条 `GENERIC` 时才配对，记录结果时间、状态与已有退出码。
+  内容摘要取自与 compact 同行对齐的 `transcript_full.jsonl` 正文。仅有 compact、
+  全文行缺失或截断、输出为空、调用失败或仍在执行时，摘要留空。并行调用和结果数量
+  不匹配的批次保留未配对状态。读取摘要可用于上述 `duplicate_read` 判定。
 - **准入独立**：效率准入要求 ≥2 个不同 taskKey、`kind='efficiency'`、
   非 observationGap 且 `reproducibleOnBaseline is True`；重试与重复上报
   只算一次；`None`（未核实）不通过；failure 证据与效率证据的独立任务数
