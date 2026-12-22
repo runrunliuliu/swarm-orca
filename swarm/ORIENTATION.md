@@ -45,7 +45,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | 按点名模块跑离线单测 | `tests/run_offline.sh --modules <area.test_mod>` | `tests/run_offline.sh` |
 | 签发 / 查询 start-grant 凭据 | `python3 -B coordinator_launch.py start-grant-mint ... --json` / `start-grant-state ... --json` | `coordinator_launch.py` |
 | 运行原生启动前置检查 | `python3 -B native_preflight.py --contract <path>` | `native_preflight.py` |
-| worktree 内有界搜索（带耗时） | `python3 -B fast_search.py <pattern> [path]` | `fast_search.py` |
+| worktree 内有界搜索（带耗时） | `python3 -B fast_search.py <pattern> --path <dir>` | `fast_search.py` |
 | 解释 search_guard 拦截原因 | `python3 -B search_guard.py --explain --command '<cmd>'` | `search_guard.py` |
 | 创建 / 反查交付证据归档 | `python3 -B delivery_archive.py create / lookup / none --root <archive_root> ...` | `delivery_archive.py` |
 | 提取事后复盘事实 / 校验报告对 | `python3 -B session_retrospective.py --worktree <dir>` / `issue_retrospective_report.py --facts <f> --report <r> --markdown <m>` | `issue_retrospective_report.py` |
