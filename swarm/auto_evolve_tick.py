@@ -76,6 +76,21 @@ def bound(tree, request):
             and context.get('providerIdentity') == request['providerIdentity'])
 
 
+def blocked_recovery(row, attempt):
+    """Bounded recheck scope for reconcile-blocked attempts (issue #445).
+
+    Only an attempt that still holds its execution slot, was blocked by the
+    reconcile timeout itself and still pairs with its ledger attempt is
+    re-observed. Every other Blocked reason and every unpaired row keeps the
+    manual-takeover semantics: no release, no re-dispatch, no second launch.
+    """
+    return (isinstance(row, dict) and row.get('state') == 'Blocked'
+            and row.get('lastReason') == 'reconcile_blocked'
+            and row.get('slot') == 'held'
+            and isinstance(attempt, dict)
+            and attempt.get('attemptId') == row.get('attemptId'))
+
+
 def launch_agents(config):
     """Return the normalized (allowedAgents, startupAgent) pair, or refuse.
 
@@ -360,7 +375,7 @@ class Round:
             for entry in state['tasks'])
         for entry in state['tasks']:
             row, attempt = entry['scheduler'], entry['ledger']
-            if entry['state'] not in ACTIVE:
+            if entry['state'] not in ACTIVE and not blocked_recovery(row, attempt):
                 continue
             self.held = True
             if row:
@@ -433,7 +448,7 @@ class Round:
                 if attempt['state'] == 'Starting':
                     ledger.mark_unconfirmed(self.root, ref, 'launch_outcome_unknown')
                 ledger.transition(self.root, ref, 'Reconciling', reason='reconcile_started')
-            elif attempt and attempt['state'] in ('Running', 'Validating'):
+            elif attempt and attempt['state'] in ('Running', 'Validating', 'Reconciling'):
                 self._settle_completion(None, attempt, facts, task_key=entry['taskKey'])
         return {}
 
@@ -489,10 +504,17 @@ class Round:
         facts['actions'] = result['actions']
         if not paired:
             return
-        if ledger.attempt_state(self.root, ref) == 'Starting':
+        lstate = ledger.attempt_state(self.root, ref)
+        if lstate == 'Starting':
             ledger.mark_unconfirmed(self.root, ref, 'launch_outcome_unknown')
-        if ledger.attempt_state(self.root, ref) == 'Unconfirmed':
-            ledger.transition(self.root, ref, 'Reconciling', reason='reconcile_started')
+            lstate = ledger.attempt_state(self.root, ref)
+        if lstate == 'Unconfirmed' or (lstate == 'Blocked' and result['state'] in (
+                'Reconciling', 'Running', 'Validating')):
+            # A reconcile-blocked ledger attempt resumes on the same edge the
+            # scheduler just took; a re-blocked result leaves it Blocked.
+            ledger.transition(self.root, ref, 'Reconciling',
+                              reason='reconcile_started' if lstate == 'Unconfirmed'
+                              else 'reconcile_resumed')
         if 'identity' in facts and not facts.get('identitySource'):
             ledger.record_identity(self.root, ref, {'result': facts['identity']})
         if 'delivery' in facts:
@@ -501,6 +523,8 @@ class Round:
                 'Running', 'Blocked'):
             ledger.transition(self.root, ref, result['state'], reason=result['lastReason'],
                               evidence={'source': 'original attempt', 'identity': facts.get('identity')})
+        if result['state'] in ('Running', 'Validating'):
+            self._settle_completion(row, attempt, facts)
 
     def _record_turn_hold(self, row, facts):
         """Persist the latest turn-evidence hold reason on the worktree receipt.
@@ -647,7 +671,11 @@ class Round:
         """Read-only completion assessment; dry-run sees the same verdict."""
         state = (row['state'] if row is not None
                  else (attempt['state'] if attempt is not None else None))
-        if state not in ('Running', 'Validating'):
+        # Every live state is eligible: a turn that ended while its identity
+        # was still unverified (Starting/Unconfirmed/Reconciling, or a
+        # reconcile_blocked recovery candidate) must still reach the normal
+        # settlement path once the identity verifies (#445).
+        if state not in ACTIVE and state != 'Blocked':
             return
         turn_end = None
         if not completion.turn_ended(facts.get('agentStatus')):
@@ -683,9 +711,32 @@ class Round:
                 facts['turnEnd'] = {key: turn_end[key] for key in
                                     ('endedAt', 'turnStartedAt', 'interrupted')
                                     if key in turn_end}
+            self._record_development(facts, path=path, base=base, request=request)
         except (OSError, ValueError, TypeError, KeyError) as error:
             facts['completion'] = {'verdict': 'unknown', 'reason': 'assessment_error',
                                    'detail': type(error).__name__}
+
+    def _record_development(self, facts, *, path, base, request):
+        """Feed a decisive completion verdict to the scheduler as development
+        completion, so an attempt whose turn ended before its identity
+        verified can still reach Validating/Failed through the normal
+        evidence-gated settlement (#445). Identity verification stays the
+        scheduler's own gate; this only reports what was observed."""
+        packed = facts.get('completion')
+        if not isinstance(packed, dict) or packed.get('verdict') not in ('ready', 'failed'):
+            return
+        head = (packed.get('change') or {}).get('headSha')
+        if not isinstance(head, str):
+            head = packed.get('headSha')
+        if not isinstance(head, str) and path and base:
+            try:
+                head = completion.observe_change(
+                    path, base, at=self.clock(), attempt_id=request['attemptId'],
+                    agent=request.get('agent')).get('headSha')
+            except (OSError, ValueError, TypeError, KeyError):
+                head = None
+        if isinstance(head, str) and ledger.SHA.fullmatch(head):
+            facts['development'] = {'completed': True, 'changeSha': head}
 
     def _review_gate(self, ref):
         report = evidence.status(self.root, ref['taskKey'])
@@ -739,13 +790,24 @@ class Round:
             # A transient or unreadable ledger leaves the attempt for the next
             # round; it is never evidence for a failure verdict.
             return
+        if lstate == 'Blocked':
+            # The scheduler row is authoritative and already past Blocked
+            # (e.g. a partial write left the ledger mirror behind); resume the
+            # ledger on its own edge before the evidence gates run.
+            try:
+                ledger.transition(self.root, ref, 'Reconciling',
+                                  reason='reconcile_resumed',
+                                  evidence={'source': 'original attempt'}, at=at)
+                lstate = 'Reconciling'
+            except (ledger.LifecycleError, OSError, ValueError):
+                return
         change = packed.get('change') or {}
         head = change.get('headSha')
         fail_reason = None
 
         if packed['verdict'] == 'ready' and lstate != 'ReadyForReview':
             try:
-                if lstate == 'Running':
+                if lstate in ('Running', 'Reconciling'):
                     evidence.record_change(self.root, ref, change, at=at)
                 if ledger.attempt_state(self.root, ref) == 'Validating':
                     self._record_verifications(ref, packed.get('verifications') or [], at)
@@ -766,6 +828,16 @@ class Round:
             lfinal = ledger.attempt_state(self.root, ref)
         except (OSError, ValueError):
             return
+        if fail_reason and lfinal == 'Reconciling':
+            # Failed has no direct Reconciling edge; mirror the resume through
+            # Running, the same hop a live attempt would have taken.
+            try:
+                ledger.transition(self.root, ref, 'Running',
+                                  reason='reconcile_resumed',
+                                  evidence={'source': 'original attempt'}, at=at)
+                lfinal = ledger.attempt_state(self.root, ref)
+            except (ledger.LifecycleError, OSError, ValueError):
+                pass
         if fail_reason and lfinal in ('Running', 'Validating'):
             try:
                 ledger.transition(self.root, ref, 'Failed', reason=fail_reason,

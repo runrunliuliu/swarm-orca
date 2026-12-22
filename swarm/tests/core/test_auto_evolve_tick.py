@@ -1428,6 +1428,231 @@ class TickTests(LifecycleCase):
         self.assertFalse([e for e in self.store.events()
                           if e['kind'] == 'runtime_recovery'])
 
+    # ------------------------------------------- reconcile_blocked recovery (#445)
+
+    def authorize_wide(self, starts=2):
+        self.store = tick.scheduler.open_store(self.state, clock=lambda: self.at)
+        self.store.authorize(repo=self.auth['repo'], runtime_id='rt', max_starts=starts,
+                             deadline_at=NOW + 3_600_000,
+                             provider_identity=self.auth['providerIdentity'])
+
+    def refresh_quota(self):
+        self.fake.quota['decidedAt'] = self.at
+        for pool in self.fake.quota['poolSnapshots'].values():
+            pool['observedAt'] = self.at
+            for key in ('primaryWindow', 'secondaryWindow'):
+                window = pool.get(key)
+                if isinstance(window, dict):
+                    window['observedAt'] = self.at
+
+    def drive_to_blocked(self, *, starts=1, runtime='rt'):
+        """Pending identity past the reconcile threshold: Blocked, still held."""
+        self.authorize_wide(starts=starts)
+        self.identity = {'status': 'pending'}
+        launched = self.run_tick('--execute', runtime=runtime)
+        self.assertEqual(launched['result']['state'], 'Unconfirmed')
+        self.run_tick('--execute', runtime=runtime)
+        self.check_state('Reconciling')
+        self.at += 16 * 60 * 1000
+        self.refresh_quota()
+        self.run_tick('--execute', runtime=runtime)
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Blocked')
+        self.assertEqual(entry['scheduler']['lastReason'], 'reconcile_blocked')
+        return launched['result']['attemptId']
+
+    def test_blocked_reconcile_recovers_running_attempt_without_relaunch(self):
+        aid = self.drive_to_blocked(starts=1)
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        self.calls.clear()
+        report = self.run_tick('--execute')
+        entry = self.check_state('Running')
+        self.assertEqual(len(self.creates), 1)
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['attemptId'], aid)
+        self.assertNotIn('error', facts)
+        # Still executing: the slot stays held and no second launch is sent.
+        again = self.run_tick('--execute')
+        self.assertIn(again['result']['reason'],
+                      ('active_claim_held', 'concurrency_full', 'start_limit_reached'))
+        self.check_state('Running')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_blocked_reconcile_settles_finished_attempt_and_dispatches_next(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.authorize_wide(starts=2)
+        self.identity = {'status': 'pending'}
+        self.run_tick('--execute')
+        params = self.creates[0][0]
+        # The turn ends and the archive lands while identity is still pending.
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.run_tick('--execute')
+        self.check_state('Reconciling')
+        self.at += 16 * 60 * 1000
+        self.refresh_quota()
+        self.run_tick('--execute')
+        self.check_state('Blocked')
+        self.status = 'idle'
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        self.unblock_issue2()
+        report = self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'held',
+                                              'executionSlot': 'released',
+                                              'reservation': 'settled'})
+        completion = report['reconciliation'][0]['completion']
+        self.assertEqual(completion['verdict'], 'ready')
+        self.assertEqual(completion['settled'], 'ReadyForReview')
+        # The next normal tick dispatches the following issue.
+        again = self.run_tick('--execute')
+        self.assertEqual(again['result']['action'], 'launched')
+        self.assertEqual(len(self.creates), 2)
+        self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
+
+    def test_blocked_reconcile_failed_verification_releases_slot(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.authorize_wide(starts=2)
+        self.identity = {'status': 'pending'}
+        self.run_tick('--execute')
+        params = self.creates[0][0]
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head, exit_code=1)
+        self.run_tick('--execute')
+        self.at += 16 * 60 * 1000
+        self.refresh_quota()
+        self.run_tick('--execute')
+        self.check_state('Blocked')
+        self.status = 'idle'
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        self.unblock_issue2()
+        report = self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']), ('Failed', 'Failed'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'released',
+                                              'executionSlot': 'released',
+                                              'reservation': 'released'})
+        self.assertEqual(entry['scheduler']['lastReason'], 'verification_failed')
+        completion = report['reconciliation'][0]['completion']
+        # 'ready' is the evidence verdict; the failing exit code settles Failed.
+        self.assertEqual(completion['verdict'], 'ready')
+        self.assertEqual(completion['settled'], 'Failed')
+        again = self.run_tick('--execute')
+        self.assertEqual(again['result']['action'], 'launched')
+        self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
+
+    def test_blocked_reconcile_missing_archive_fails_without_head_sha(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.authorize_wide(starts=1)
+        self.identity = {'status': 'pending'}
+        self.run_tick('--execute')
+        self.write_change(wt)
+        self.run_tick('--execute')
+        self.at += 16 * 60 * 1000
+        self.refresh_quota()
+        self.run_tick('--execute')
+        self.check_state('Blocked')
+        self.status = 'idle'
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        report = self.run_tick('--execute')
+        entry = self.entry()
+        # archive_missing carries no headSha in the verdict; the observed
+        # worktree head still lets the scheduler reach Validating -> Failed.
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']), ('Failed', 'Failed'))
+        self.assertEqual(entry['scheduler']['lastReason'], 'archive_missing')
+        self.assertEqual(report['reconciliation'][0]['completion']['verdict'], 'failed')
+
+    def test_blocked_reconcile_stays_held_while_pending(self):
+        self.drive_to_blocked(starts=1)
+        self.calls.clear()
+        self.run_tick('--execute')
+        self.check_state('Blocked')
+        # The attempt is re-observed every round but never released.
+        self.assertIn('agent.quota.launchOutcome', self.calls)
+        self.assertEqual(len(self.creates), 1)
+
+    def test_blocked_reconcile_identity_mismatch_stays_blocked(self):
+        self.drive_to_blocked(starts=1)
+        self.identity = {'status': 'mismatch', 'expectedPoolId': 'pool',
+                         'observedPoolId': 'other'}
+        self.run_tick('--execute')
+        self.check_state('Blocked')
+        self.assertIn('config_mismatch',
+                      [stop['code'] for stop in self.store.active_stops()])
+        self.assertEqual(len(self.creates), 1)
+
+    def test_blocked_other_reasons_are_not_reobserved(self):
+        self.authorize_wide(starts=1)
+        self.identity = {'status': 'pending'}
+        self.run_tick('--execute')
+        self.run_tick('--execute')
+        self.check_state('Reconciling')
+        self.store.settle(self.entry()['scheduler']['attemptId'], 'Blocked',
+                          reason='decision_expired')
+        self.calls.clear()
+        report = self.run_tick('--execute')
+        self.assertEqual(report['reconciliation'], [])
+        self.assertNotIn('agent.quota.launchOutcome', self.calls)
+        self.assertEqual(self.entry()['schedulerState'], 'Blocked')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_blocked_reconcile_dry_run_previews_without_writes(self):
+        self.drive_to_blocked(starts=1)
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        self.calls.clear()
+        report = self.run_tick()
+        self.assertEqual(report['mode'], 'dry-run')
+        facts = report['reconciliation'][0]
+        self.assertNotIn('agent.quota.launchOutcome', self.calls)
+        self.check_state('Blocked')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_blocked_reconcile_runtime_rebind_adopts_and_resumes(self):
+        self.drive_to_blocked(starts=1)
+        self.rebind()
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.check_state('Running')
+        recovery = report['reconciliation'][0]['recovery']
+        self.assertEqual((recovery['verdict'], recovery['runtimeId'],
+                          recovery['previousRuntimeId']), ('adopted', 'rt2', 'rt'))
+        self.assertEqual(entry['scheduler']['worktree']['runtimeRecovery']['runtimeId'], 'rt2')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_reconcile_only_recovers_blocked_attempt(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.authorize_wide(starts=1)
+        self.identity = {'status': 'pending'}
+        self.run_tick('--execute')
+        params = self.creates[0][0]
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.run_tick('--execute')
+        self.at += 16 * 60 * 1000
+        self.refresh_quota()
+        self.run_tick('--execute')
+        self.check_state('Blocked')
+        self.status = 'idle'
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        report = self.run_reconcile_only()
+        self.assertEqual(report['mode'], 'reconcile-only')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(report['reconciliation'][0]['completion']['settled'],
+                         'ReadyForReview')
+        self.assertEqual(len(self.creates), 1)
+
     # ------------------------------------------------------ reconcile-only & standalone
 
     def run_reconcile_only(self, *extra_flags):
