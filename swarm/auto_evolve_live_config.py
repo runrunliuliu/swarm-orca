@@ -17,8 +17,8 @@ Canonical live contract:
 - `live.efficiency.policy` matches `normalize_policy`; `newCosts` entries are
   `{value, unit, basis:'estimate'}` or `'unknown'`; `qualityRisk` carries
   `verificationPlan` (string[]) and `checks`.
-- `live.sources` covers all six discovery agents (pi, codex, codex-ark, trae,
-  agy, devin), `discoverSessions`, `sessionScope` and `allowedRepos`.
+- `live.sources` covers all seven discovery agents (pi, codex, codex-ark, trae,
+  agy, devin, codebuddy), `discoverSessions`, `sessionScope` and `allowedRepos`.
 
 Invariants:
 - Unknown top-level keys, other host sections, unknown keys inside `live` and
@@ -59,7 +59,7 @@ KINDS = ('failure', 'efficiency')
 COST_KINDS = ('development', 'analysis', 'review', 'maintenance')
 REASONING_EFFORTS = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 PRIMARY_METRICS = ('time', 'tokens', 'amount')
-SESSION_AGENTS = ('pi', 'codex', 'codex-ark', 'trae', 'agy', 'devin')
+SESSION_AGENTS = ('pi', 'codex', 'codex-ark', 'trae', 'agy', 'devin', 'codebuddy')
 SESSION_SCOPES = ('repository', 'ledger')
 
 
@@ -90,6 +90,7 @@ DEFAULT_SESSION_ROOTS = {
     'trae': ['~/.trae/cli/sessions'],
     'agy': ['~/.gemini/antigravity-cli/brain'],
     'devin': _devin_session_roots(),
+    'codebuddy': ['~/.codebuddy/projects'],
 }
 REPO_PATTERN = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
 MAX_TEXT_CHARS = 4000
