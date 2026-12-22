@@ -475,6 +475,10 @@ python3 -B "$CODE_ROOT/auto_evolve_record.py" record-review --state-dir "$STATE_
 
 `submit-for-review` 只在当前 head 的最新验证通过时进入 `ReadyForReview`；缺失/失败/旧 head
 分别拒绝为 `verification_missing` / `verification_failed` / `verification_stale`。
+`tests/run_blast.sh --dry-run` 是选区预览，不作为 verification 证据；docs-only 变更
+（`changedPaths` 全在 `swarm/docs/**`、`docs/**` 或顶层 `*.md`）记 `scope: "not-applicable"`，
+`run_blast.sh` 空选择（exit 2）也只在 docs-only 变更上被接受；含任一代码路径仍为
+`verification_failed`。
 `Accepted` 不隐含 `merged`；合并用 `record-merge --commit <sha>` 或 `--not-merged` 单独记录。
 另有 `record-intervention`、`fail`、`cancel`、`takeover`、`release-claim`。拒绝时退出 1，
 stderr 为 `{ok:false,error:{code,message}}`。

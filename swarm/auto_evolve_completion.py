@@ -5,8 +5,10 @@ reads the private archive directory and the worktree's real git state, then
 drives the AE-09 gates in :mod:`auto_evolve_evidence`. Only a
 ``verification.json`` whose records pass ``validate_verification`` (schema,
 ``passed == (exitCode == 0)``, log read-back SHA256) can reach
-``ReadyForReview``; anything missing, stale or contradictory settles ``Failed``
-and releases the execution slot and quota reservation.
+``ReadyForReview``; a change whose paths are all documentation may instead
+rely on a ``not-applicable`` record or an empty ``run_blast.sh`` selection.
+Anything missing, stale or contradictory settles ``Failed`` and releases the
+execution slot and quota reservation.
 
 The archive contract the receiving agent must satisfy is stated in the launch
 prompt: ``<archiveDir>/<name>/verification.json`` holds a JSON array (or a

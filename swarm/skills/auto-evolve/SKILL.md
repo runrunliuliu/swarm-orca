@@ -388,9 +388,13 @@ Coordinator agent，`startupPrompt` 用 `scripts/launch_mode.py` 的 `plan_launc
    （epoch ms）、`exitCode`、`passed`（必须等于 `exitCode==0`）、`headSha`（worktree 的
    `git rev-parse HEAD`）、可选 `log: {path, sha256}` 与 `scope`；日志文件须留在归档目录内，
    `sha256` 为日志字节的小写十六进制摘要。tick 对日志做只读哈希回读（不加全局 `sync`），
-   核对 `headSha` 与当前 HEAD 一致；验证缺失、哈希不匹配、`exitCode != 0`、head 过期或
+   核对 `headSha` 与当前 HEAD 一致；验证缺失、哈希不匹配、适用测试 `exitCode != 0`、head 过期或
    归档损坏一律拒绝进入 `ReadyForReview`，按原因记 `Failed` 并释放槽位与预留
-   （`allowAutoRetry` 保持 false，不自动重试）。观测本身失败（git 不可用、工作区缺失、
+   （`allowAutoRetry` 保持 false，不自动重试）。`tests/run_blast.sh --dry-run` 只是选区预览，
+   不作为 verification 证据提交；docs-only 变更（`changedPaths` 全在 `swarm/docs/**`、`docs/**`
+   或顶层 `*.md`）没有可运行测试时，记一条 `scope: "not-applicable"` 的记录即可，空选择探测
+   （`run_blast.sh` exit 2）也只在这类变更上视为不适用；含任一代码路径仍按失败处理。
+   观测本身失败（git 不可用、工作区缺失、
    缺 settle 上下文或历史独立尝试缺 `archiveDir` 时返回 `settle_context_missing`）保持 `Running`
    等待下轮或人工，不误判失败。`--dry-run` 只在
    `reconciliation` 里输出同一份 `completion` 预演结论，不写账本、不改 scheduler、
