@@ -34,6 +34,7 @@ class TickTests(LifecycleCase):
         self.identity = {'status': 'verified', 'poolId': 'pool'}
         self.turn_evidence = None
         self.turn_evidence_capability = False
+        self.repo_path = None
         self.state = self.root.resolve() / 'state'
         self.state.mkdir(mode=0o700)
         self.config = {'startupAgent': 'pi', 'startupPrompt': 'Implement and test',
@@ -54,7 +55,7 @@ class TickTests(LifecycleCase):
                 capabilities.append(tick.TURN_EVIDENCE_CAPABILITY)
             result = {'capabilities': capabilities}
         elif method == 'repo.show':
-            result = {'repo': {'id': 'repo-test'}}
+            result = {'repo': {'id': 'repo-test', 'path': self.repo_path}}
         elif method == 'worktree.create':
             self.creates.append((params, timeout))
             self.tree = dict(id=terminal['worktreeId'], repoId='repo-test',
@@ -155,6 +156,7 @@ class TickTests(LifecycleCase):
         self.assertEqual((params['clientMutationId'], timeout), (result['attemptId'], 600))
         self.assertNotIn('autoEvolveCandidate', params)
         self.assertEqual(params['launchSource'], 'auto_evolve')
+        self.assertEqual(entry['ledger']['baseline'], {'sha': 'a' * 40, 'source': 'pinned_base'})
         self.assertEqual(self.calls[-2:], ['terminal.agentStatus', 'agent.quota.launchOutcome'])
         self.assertEqual(self.run_tick('--execute')['result']['reason'], 'start_limit_reached')
         for command in ('status', 'report'):
@@ -164,6 +166,63 @@ class TickTests(LifecycleCase):
         view = center.execute([self.state], {'action': 'snapshot'}, now=lambda: self.at)
         self.assertEqual(view['items'][0]['occupancy'], entry['occupancy'])
         self.assertEqual(view['runs'][0]['startsUsed'], 1)
+
+    def remote_baseline_fixture(self, branch):
+        remote, old = self.make_repo()
+        self.git(remote, 'update-ref', f'refs/heads/{branch}', old)
+        checkout = self.root / 'checkout'
+        self.git(self.root, 'clone', '-q', str(remote), str(checkout))
+        self.repo_path = str(checkout)
+        self.config = self.launch_config(drop=('baseBranch',))
+        return remote, checkout, old
+
+    def test_remote_baseline_pins_fresh_sha_across_launch_and_settlement(self):
+        remote, checkout, old = self.remote_baseline_fixture('main')
+        self.git(remote, 'commit', '--allow-empty', '-qm', 'advance remote')
+        latest = self.head(remote)
+        self.git(remote, 'update-ref', 'refs/heads/main', latest)
+        self.assertEqual(self.git(checkout, 'rev-parse', 'origin/main').stdout.decode().strip(), old)
+
+        self.authorize(starts=1)
+        result = self.run_tick('--execute')['result']
+
+        self.assertEqual(result['state'], 'Running')
+        (params, _), = self.creates
+        self.assertEqual(params['baseBranch'], latest)
+        self.assertIn(f'\nBase {latest}\n', params['startupPrompt'])
+        attempt = self.store.attempt(result['attemptId'])
+        self.assertEqual(attempt['request']['settle']['baseBranch'], latest)
+        self.assertEqual(self.check_state('Running')['ledger']['baseline'], {
+            'sha': latest, 'source': 'remote_ref', 'ref': 'origin/main', 'resolvedAt': NOW,
+        })
+        self.assertFalse(self.git(checkout, 'for-each-ref', 'refs/auto-evolve').stdout)
+
+    def test_remote_baseline_failure_never_uses_stale_ref_or_consumes_start(self):
+        remote, checkout, old = self.remote_baseline_fixture('auto-evolve-base')
+        self.config['baseRef'] = 'origin/auto-evolve-base'
+        self.authorize(starts=1)
+        git = tick.baseline_git
+
+        def unresolved(path, code, *args):
+            if code == 'base_resolution_failed':
+                return 'invalid SHA'
+            return git(path, code, *args)
+
+        with patch.object(tick, 'baseline_git', side_effect=unresolved):
+            unresolvable = self.run_tick('--execute')['result']
+        self.assertEqual((unresolvable['action'], unresolvable['reason']),
+                         ('no_launch', 'base_resolution_failed'))
+
+        self.git(remote, 'update-ref', '-d', 'refs/heads/auto-evolve-base')
+        unfetchable = self.run_tick('--execute')['result']
+        self.assertEqual((unfetchable['action'], unfetchable['reason']),
+                         ('no_launch', 'base_fetch_failed'))
+        self.assertEqual(self.git(checkout, 'rev-parse', self.config['baseRef']).stdout.decode().strip(),
+                         old)
+        self.assertFalse(self.git(checkout, 'for-each-ref', 'refs/auto-evolve').stdout)
+        self.assertFalse(self.creates)
+        self.assertFalse(self.store.attempts())
+        self.assertEqual(self.store.authorization()['startsUsed'], 0)
 
     def _dispatch_recommend_params(self):
         return [params for method, params in self.fake.calls
