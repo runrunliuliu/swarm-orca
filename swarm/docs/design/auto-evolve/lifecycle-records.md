@@ -203,7 +203,8 @@ python3 -B auto_evolve_tick.py --state-dir "$STATE_DIR" \
 
 | 字段 | 内容 |
 | --- | --- |
-| `baseBranch`、`projectId` | 已确认的完整 40 位 SHA 和项目 ID，仓库有 `projectHostSetupId` 时一并给出 |
+| `baseRef` 或 `baseBranch` | 跟踪 `<remote>/<branch>`（都省略时用 `origin/main`），或用已确认的 40 位 SHA 固定基线。跟踪模式在每次开单前 fetch，失败即拒绝，成功后把 SHA、来源、ref 及解析时间记入账本 `baseline` |
+| `projectId` | 项目 ID，仓库有 `projectHostSetupId` 时一并给出 |
 | `startupAgent` 或 `allowedAgents` | 获准的 Agent：单 Agent 用非空 `startupAgent`；Quota Routing 跨 Agent 切换用非空字符串列表 `allowedAgents`（元素去重，禁止空串与 `*`）。两者同配时 `startupAgent` 必须包含在 `allowedAgents` 中；皆缺失、为空或类型非法一律拒绝，不回退默认 Agent |
 | `startupPrompt` | 交接正文，含政策入口、任务范围、测试、停止与回报要求 |
 | `workDir`、`archiveDir` | 已批准且互异的绝对根目录，入口追加同一任务专属子目录名 |

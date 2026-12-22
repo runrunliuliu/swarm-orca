@@ -528,10 +528,11 @@ def invoke(args, params, transport=call):
     return _send_create(args, params, transport, admission)
 
 
-def _send_create(args, params, transport, admission):
+def _send_create(args, params, transport, admission, *, baseline=None):
     """Commit a validated create after invoke or the single-tick admission check."""
     require(args.execute and args.method == 'worktree.create', 'execute_required')
     validate(args.method, params)
+    require(baseline is None or baseline['sha'] == params['baseBranch'], 'baseline_sha_mismatch')
     require(args.state_dir and Path(args.state_dir).is_absolute(), 'absolute_state_dir_required')
     archive_dir = _validate_archive_dir(getattr(args, 'archive_dir', None))
     root = Path(args.state_dir).resolve()
@@ -556,7 +557,7 @@ def _send_create(args, params, transport, admission):
     prepare_state_directory(root)
     ref = ledger.attempt_ref(params)
     task = ledger.task_record(params, authorization=lifecycle_authorization(args),
-                              baseline={'sha': params['baseBranch'], 'source': 'pinned_base'})
+                              baseline=baseline)
     try:
         ledger.reserve(root, ref, task, {
             'origin': 'auto_refill' if refill else 'manual',

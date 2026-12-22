@@ -3,7 +3,9 @@
 import argparse
 import json
 import os
+import re
 import sqlite3
+import subprocess
 import sys
 import time
 import uuid
@@ -46,6 +48,7 @@ ISSUE_BRIEF_NAME = 'issue-brief.md'
 ISSUE_BRIEF_BODY_LIMIT = 32_000
 ISSUE_BRIEF_COMMENT_LIMIT = 20
 ISSUE_BRIEF_COMMENT_BODY_LIMIT = 8_000
+BASE_GIT_TIMEOUT = 30
 
 
 def blocking_stops(stops, request):
@@ -115,6 +118,58 @@ def launch_agents(config):
     if allowed is not None and startup is not None:
         rpc.require(startup in allowed, 'startup_agent_not_allowed')
     return allowed, startup
+
+
+def baseline_git(path, code, *args):
+    try:
+        return subprocess.run(
+            ['git', *args], cwd=path,
+            env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'},
+            capture_output=True, text=True, errors='replace', check=True,
+            timeout=BASE_GIT_TIMEOUT).stdout.strip()
+    except subprocess.CalledProcessError as error:
+        # Git stderr may include remote URLs containing credentials.
+        raise scheduler.SchedulerError(code, f'git exit {error.returncode}') from error
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise scheduler.SchedulerError(code, type(error).__name__) from error
+
+
+def resolve_baseline(config, repo, clock):
+    if 'baseBranch' in config:
+        scheduler.require('baseRef' not in config, 'base_config_conflict')
+        return {'sha': config['baseBranch'], 'source': 'pinned_base'}
+
+    ref = config.get('baseRef', 'origin/main')
+    scheduler.require(isinstance(ref, str), 'base_ref_invalid')
+    remote, sep, branch = ref.partition('/')
+    scheduler.require(sep and branch and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', remote)
+                      and '\x00' not in branch, 'base_ref_invalid')
+    path = repo.get('path')
+    scheduler.require(isinstance(path, str) and Path(path).is_absolute()
+                      and (Path(path) / '.git').exists(), 'base_repo_path_invalid')
+    source = f'refs/heads/{branch}'
+    baseline_git(path, 'base_ref_invalid', 'check-ref-format', source)
+    baseline_git(path, 'base_remote_unavailable', 'remote', 'get-url', remote)
+
+    # Resolve only what this fetch returned, even if another process fetches or
+    # changes the tracking ref at the same time.
+    fetched = f'refs/auto-evolve/baselines/{uuid.uuid4().hex}'
+    try:
+        baseline_git(path, 'base_fetch_failed', 'fetch', '--no-tags', '--no-prune',
+                     '--no-recurse-submodules', '--no-write-fetch-head', '--refmap=',
+                     '--', remote, f'{source}:{fetched}')
+        sha = baseline_git(path, 'base_resolution_failed', 'rev-parse', '--verify',
+                           f'{fetched}^{{commit}}')
+        scheduler.require(re.fullmatch(r'[0-9a-f]{40}', sha), 'base_resolution_failed')
+        resolved_at = clock()
+    except scheduler.SchedulerError as error:
+        try:
+            baseline_git(path, 'base_ref_cleanup_failed', 'update-ref', '-d', fetched)
+        except scheduler.SchedulerError as cleanup:
+            raise scheduler.SchedulerError(error.code, f'{error.detail}, {cleanup}') from error
+        raise
+    baseline_git(path, 'base_ref_cleanup_failed', 'update-ref', '-d', fetched)
+    return {'sha': sha, 'source': 'remote_ref', 'ref': ref, 'resolvedAt': resolved_at}
 
 
 def create_params(request, auth, config):
@@ -955,15 +1010,6 @@ class Round:
         scheduler.require(CAPABILITIES <= set(self.snapshot['capabilities']), 'capability_missing')
         config = json.loads(Path(self.args.launch_file).read_text())
         try:
-            self.params = create_params(request, auth, config)
-            # Persisted on the scheduler request so a later reconcile round can
-            # find this attempt's private archive and base without the launch
-            # file, which is only required for a new launch.
-            request['settle'] = {
-                'archiveDir': str(Path(config['archiveDir']) / self.params['name']),
-                'baseBranch': config['baseBranch']}
-            path = rpc.intent_path(self.root, request['runtimeId'], self.params)
-            rpc.require(not path.exists(), 'intent_exists')
             repo = self.read('repo.show', {'repo': request['repo']})['repo']
             rpc.require(repo['id'] == request['repo'][3:] and not repo.get('connectionId')
                         and repo.get('projectHostSetupId') == config.get('projectHostSetupId'),
@@ -984,6 +1030,14 @@ class Round:
                                 t.get('linkedIssue') == request['issue'] or
                                 (t.get('linkedWorkItem') or {}).get('number') == request['issue'])
                                 for t in listing['worktrees']), 'already_bound')
+            self.baseline = resolve_baseline(config, repo, self.clock)
+            self.params = create_params(request, auth, {**config, 'baseBranch': self.baseline['sha']})
+            # Persist what was actually used so reconciliation never resolves a moving ref.
+            request['settle'] = {
+                'archiveDir': str(Path(config['archiveDir']) / self.params['name']),
+                'baseBranch': self.baseline['sha']}
+            path = rpc.intent_path(self.root, request['runtimeId'], self.params)
+            rpc.require(not path.exists(), 'intent_exists')
             tier = task_tier_decision(frozen, config)
             self.admission = rpc.refill_candidate(self.args, self.params, self.transport,
                                                   request.get('autoEvolveCandidate'),
@@ -1046,7 +1100,8 @@ class Round:
             return self.transport(metadata, runtime, method, payload, timeout)
 
         try:
-            response = rpc._send_create(args, params, guarded, self.admission)
+            response = rpc._send_create(args, params, guarded, self.admission,
+                                        baseline=self.baseline)
             rpc.require(response.get('ok') is True, response.get('reason', 'workspace_create_failed'))
             delivery = rpc.confirm_delivery(args, params, response, self.transport,
                                             self.monotonic, self.sleep)
