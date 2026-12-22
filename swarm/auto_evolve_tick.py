@@ -532,7 +532,98 @@ class Round:
                 ledger.transition(self.root, ref, 'Reconciling', reason='reconcile_started')
             elif attempt and attempt['state'] in ('Running', 'Validating'):
                 self._settle_completion(None, attempt, facts, task_key=entry['taskKey'])
+            self._escalate_permission(entry, row, attempt, request, facts)
         return {}
+
+    def _escalate_permission(self, entry, row, attempt, request, facts):
+        if (facts.get('error') or self.store is None
+                or request.get('runtimeId') != self.args.runtime_id):
+            return
+        agent_status = facts.get('agentStatus')
+        if not (isinstance(agent_status, dict)
+                and agent_status.get('isRunningAgent') is True
+                and agent_status.get('status') == 'permission'):
+            return
+        aid = request['attemptId']
+        if not (attempt and attempt.get('attemptId') == aid
+                and attempt.get('state') == 'Running'):
+            return
+        ref = {'taskKey': entry['taskKey'], 'attemptId': aid}
+        if ledger.attempt_state(self.root, ref) != 'Running':
+            return
+        if row is not None and (self.store.attempt(aid) or {}).get('state') != 'Running':
+            return
+        worktree_id = (facts.get('workspace') or {}).get('id') or ''
+        terminal_handle = (facts.get('terminal') or {}).get('handle') or ''
+        agent = (request.get('agent')
+                 or (attempt.get('recommendation') or {}).get('agent')
+                 or 'agent')
+        issue = request.get('issue') if request.get('issue') is not None else entry.get('issue')
+        # Only an active, unexpired authorization bounds the decision. A
+        # NeedsDecision card is outside ACTIVE (tick stops reconciling it) and
+        # center drops a decision whose validUntil has already passed, so
+        # escalating with no live authorization would strand the attempt
+        # instead of escalating it. Without one, keep reconciling as before.
+        auth = self.store.authorization() or {}
+        valid_until = auth.get('deadlineAt')
+        if type(valid_until) is not int or valid_until <= self.clock():
+            return
+        question = (
+            f"Agent {agent} on issue #{issue} is waiting for a permission decision "
+            f"in terminal {terminal_handle}. Approve or deny the prompt in the terminal, "
+            "then confirm here to resume."
+        )
+        card = {
+            'type': 'permission',
+            'recommended': 'continue',
+            'impact': (
+                'This attempt is paused on an interactive agent permission prompt '
+                'and continues holding its execution slot until resolved.'
+            ),
+            'consequence': (
+                'Confirming continue returns the attempt to Running so the next tick '
+                'resumes reconciliation; leaving it unresolved keeps the slot held.'
+            ),
+            'evidence': (
+                f'terminal.agentStatus reported status=permission (isRunningAgent=true) '
+                f'on terminal {terminal_handle} in worktree {worktree_id}.'
+            ),
+            'rollback': (
+                'Use takeover or cancel on this attempt if you want to stop the agent '
+                'instead of continuing.'
+            ),
+            'reversibility': 'reversible',
+            'comparison': {
+                'continue': {
+                    'benefit': 'Resumes tick reconciliation and completion settlement after handling the prompt in the terminal.',
+                    'cost': 'Requires checking and responding to the permission prompt in the workspace terminal first.',
+                    'risk': 'If the prompt is still waiting in the terminal, the next tick will re-raise this decision card.',
+                },
+                'keep_waiting': {
+                    'benefit': 'Leaves the attempt paused in NeedsDecision while you inspect the terminal before continuing.',
+                    'cost': 'Keeps the execution slot occupied and counts toward human backlog until resolved.',
+                    'risk': 'If the authorization expires before resolution, deciding later transitions the attempt to Blocked.',
+                },
+            },
+            'context': {
+                'worktreeId': worktree_id,
+                'terminalHandle': terminal_handle,
+            },
+        }
+        try:
+            result = ops.request_decision(
+                self.root, aid, question=question,
+                options=['continue', 'keep_waiting'],
+                valid_until=valid_until, task_key=entry['taskKey'],
+                at=self.clock(), card=card)
+        except ops.OpsError as error:
+            facts['decisionRequest'] = {'code': error.code}
+            return
+        facts['decisionRequest'] = {
+            'ok': True,
+            'state': 'NeedsDecision',
+            'duplicate': bool((result.get('ledger') or {}).get('duplicate')),
+        }
 
     def settle(self, row, attempt, facts):
         aid = row['attemptId']

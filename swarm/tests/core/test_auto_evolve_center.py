@@ -852,3 +852,37 @@ class CenterTests(OpsCase):
         self.assertEqual(item['state'], '')
         self.assertEqual(item['reason'], '')
         self.assertEqual(item['kind'], 'notification')
+
+    def test_decision_card_context_is_passed_through_when_present(self):
+        self.paired()
+        card = {
+            'type': 'permission',
+            'recommended': 'continue',
+            'impact': 'Paused on permission prompt.',
+            'consequence': 'Confirming returns to Running.',
+            'evidence': 'terminal.agentStatus reported permission.',
+            'rollback': 'Use takeover or cancel.',
+            'reversibility': 'reversible',
+            'comparison': {
+                'continue': {'benefit': 'Resumes', 'cost': 'Approve first', 'risk': 'May re-prompt'},
+                'keep_waiting': {'benefit': 'Stays paused', 'cost': 'Holds slot', 'risk': 'May expire'},
+            },
+            'context': {'worktreeId': 'repo-test::/wt', 'terminalHandle': 'term-42'},
+        }
+        ops.request_decision(
+            self.root, 'attempt-1',
+            question='Approve permission in terminal term-42?',
+            options=['continue', 'keep_waiting'],
+            valid_until=NOW + 1000, at=self.at, card=card)
+        item = self.call()['items'][0]
+        self.assertEqual(item['kind'], 'decision')
+        self.assertEqual(item['decision']['type'], 'permission')
+        self.assertEqual(item['decision']['context'],
+                         {'worktreeId': 'repo-test::/wt', 'terminalHandle': 'term-42'})
+
+    def test_decision_card_without_context_omits_context_field(self):
+        self.paired()
+        self.pending()
+        item = self.call()['items'][0]
+        self.assertEqual(item['kind'], 'decision')
+        self.assertNotIn('context', item['decision'])
