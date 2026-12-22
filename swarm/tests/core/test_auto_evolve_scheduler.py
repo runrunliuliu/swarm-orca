@@ -852,6 +852,82 @@ class SchedulerTests(LifecycleCase):
                 at=self.at + 12 * 3_600_000)
         self.assertEqual([s['code'] for s in store.active_stops()], ['user_pause'])
 
+    def _ledger_snapshots(self, root, issue_number):
+        import auto_evolve_lifecycle as lifecycle
+        key = lifecycle.task_key(self.grant['repo'], self.grant['provider_identity'], issue_number)
+        task_dir = root / 'ledger' / 'tasks' / key
+        if not task_dir.is_dir():
+            return []
+        return [e for e in lifecycle._events(task_dir) if e['kind'] == 'snapshot']
+
+    def test_launch_and_quota_blocked_paths_record_ledger_snapshots_idempotently(self):
+        # 1. Launch path records opening snapshot in the ledger.
+        self.data['quotaDecision']['poolSnapshots']['pool']['observationIsAttributed'] = True
+        launched = self.tick()
+        self.assertEqual(launched['action'], 'launched')
+        opening_events = self._ledger_snapshots(self.root, 1)
+        self.assertEqual(len(opening_events), 1)
+        self.assertEqual(opening_events[0]['phase'], 'opening')
+        snap = opening_events[0]['snapshot']
+        self.assertIs(snap['isStale'], False)
+        self.assertEqual(snap['observedAt'], self.at)
+        self.assertIs(snap['observationIsAttributed'], True)
+        self.assertEqual(snap['activeInFlight'], 0)
+        self.assertEqual(len(snap['windows']), 2)
+
+        # Settling the launched attempt with a fresh snapshot records a closing snapshot.
+        self.at += 10_000
+        self.data = queue(1, 2, at=self.at)
+        self.data['quotaDecision']['poolSnapshots']['pool']['observationIsAttributed'] = True
+        self.tick(facts={'settlements': [{
+            'attemptId': launched['attemptId'], 'to': 'Failed', 'reason': 'boom'}]})
+        all_events = self._ledger_snapshots(self.root, 1)
+        self.assertEqual([e['phase'] for e in all_events], ['opening', 'closing'])
+
+        # 2. Quota-blocked path (window_below_reserve) records closing snapshot without
+        #    acquiring claim.json, and replaying the same blocked tick is idempotent.
+        blocked_root = self.root / 'blocked-reserve'
+        blocked_data = queue(1, 2, at=self.at)
+        pool = blocked_data['quotaDecision']['poolSnapshots']['pool']
+        pool['observationIsAttributed'] = True
+        pool['primaryWindow'] = window(75, 300, self.at + 3_600_000, self.at)
+        store = scheduler.open_store(blocked_root, clock=lambda: self.at)
+        store.authorize(**self.grant)
+        first = store.tick(lambda: blocked_data, runtime_id='runtime-test', launch=self.launch)
+        second = store.tick(lambda: blocked_data, runtime_id='runtime-test', launch=self.launch)
+        self.assertEqual((first['action'], first['reason']), ('paused', 'window_below_reserve'))
+        self.assertEqual((second['action'], second['reason']), ('paused', 'window_below_reserve'))
+        blocked_events = self._ledger_snapshots(blocked_root, 1)
+        self.assertEqual(len(blocked_events), 1)
+        self.assertEqual(blocked_events[0]['phase'], 'closing')
+        import auto_evolve_lifecycle as lifecycle
+        key = lifecycle.task_key(self.grant['repo'], self.grant['provider_identity'], 1)
+        self.assertFalse((blocked_root / 'ledger' / 'tasks' / key / 'claim.json').exists())
+
+        # 3. Plan-level stale snapshot also records closing snapshot and stays idempotent.
+        stale_root = self.root / 'blocked-stale'
+        stale_data = queue(1, 2, at=self.at)
+        stale_data['quotaDecision']['poolSnapshots']['pool']['isStale'] = True
+        stale_store = scheduler.open_store(stale_root, clock=lambda: self.at)
+        stale_store.authorize(**self.grant)
+        stale_first = stale_store.tick(lambda: stale_data, runtime_id='runtime-test', launch=self.launch)
+        stale_second = stale_store.tick(lambda: stale_data, runtime_id='runtime-test', launch=self.launch)
+        self.assertEqual(stale_first['action'], 'no_launch')
+        self.assertEqual(stale_second['action'], 'no_launch')
+        stale_events = self._ledger_snapshots(stale_root, 1)
+        self.assertEqual(len(stale_events), 1)
+        self.assertEqual(stale_events[0]['phase'], 'closing')
+        self.assertIs(stale_events[0]['snapshot']['isStale'], True)
+
+        # 4. Missing poolSnapshot never fabricates a snapshot event.
+        missing_root = self.root / 'missing-snapshot'
+        missing_data = queue(1, 2, at=self.at)
+        missing_data['quotaDecision']['poolSnapshots'].pop('pool')
+        missing_store = scheduler.open_store(missing_root, clock=lambda: self.at)
+        missing_store.authorize(**self.grant)
+        missing_store.tick(lambda: missing_data, runtime_id='runtime-test', launch=self.launch)
+        self.assertEqual(self._ledger_snapshots(missing_root, 1), [])
+
     def test_record_launch_keeps_runtime_recovery_on_receipt_update(self):
         store = self.store()
         launched = store.tick(

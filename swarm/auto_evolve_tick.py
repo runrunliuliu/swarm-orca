@@ -878,6 +878,10 @@ class Round:
         if reasons:
             code = reasons[0]['code']
             self.store.pause(scope='pool', target=request['poolId'], code=code, reason=code)
+            self.store._record_ledger_snapshot(
+                auth=auth, recommended=recommended,
+                attempt_id='quota-blocked:%s:%s' % (auth['authId'], request['poolId']),
+                phase='closing', pool_snapshot=self.admission['snapshot'], at=at)
             raise scheduler.SchedulerError(code)
         self.auth = auth
         # Last gate before reserve: the brief must exist before the prompt that
