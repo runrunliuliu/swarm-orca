@@ -1807,7 +1807,7 @@ TaskWorkspaceBinding {
 | 记录内演进 | 每条记录带 `schemaVersion`，在 load 归一化里逐条升级（同 `folderWorkspaces` 的写法），不做一次性全量重写 | `normalizeLoadedProfileState` |
 | 降级到旧 build | 旧 build 不认识 `taskRecords`：`normalizeLoadedProfileState` 用 `{...parsed}` 保留未知 top-level key，`buildStateToSave` 从 `getDurableState()` 再写出 → 数据保留；代价是它的分域写会退化为全量写 | 读代码推断，**需用例验证**（§12） |
 | 导出/备份/回滚 | 复用 `orca profile state` 的 export / recovery；需确认导出快照包含未知 domain | 待验证 |
-| 契约面 | 任务记录**不进 RPC**（一期只在桌面端出现），因此不触发 catalog / wire 兼容门禁；若 M4 开放给配对客户端，再按 `docs/reference/remote-wire-compatibility.md` 走 additive 字段 |  |
+| 契约面 | **写侧不进 RPC**；读侧后来按 `docs/reference/remote-wire-compatibility.md` 的 additive 路径加了 `taskRecords.get`（能力 `taskRecords.v1`），未触发 catalog 门禁破坏 | 读侧契约见 §8.12（issue #31 / #67） |
 
 ### 8.7 生命周期规则（必须明确，否则记录只增不减）
 
@@ -1924,6 +1924,27 @@ TaskWorkspaceBinding {
 | session 列表 key 不含 provider，可重复 | key 改为 `provider|key:id` |
 | 结算未做会话级去重（歧义） | 按第 4 条偏离写入边界；不伪造去重 |
 
+### 8.12 远端读侧落地（issue #31 / #67，2026-11-24/25；issue #59 核验）
+
+§8.6 的"不进 RPC"覆盖的是**写侧与一期范围**；paired 客户端的读侧随后按
+`docs/reference/remote-wire-compatibility.md` 的 additive 路径落地，issue #59 报的
+"桌面端读本机 ledger、远端记录为 0"由此收口：
+
+| 项 | 落点 | 规则 |
+| --- | --- | --- |
+| 方法 | `orca/src/shared/task-records-remote.ts` + `orca/src/main/runtime/rpc/methods/task-records.ts` | `taskRecords.get`：按 `{repoId, itemType, number, provider?}` 查**应答方自己 profile** 的 `externalIndex`；只读，不触发扫描 / 归档快照 / 回填；能力位 `taskRecords.v1`（`shared/protocol-version.ts`），旧端 `method_not_found` 与未声明能力都归为 `unsupported` |
+| scope 答案 | 同上 `repoKnown` | runtime 不认识该 `repoId` → `{record: null, repoKnown: false}`；客户端保留己有内容并标"该主机不可问"，不当成"从未运行" |
+| repoId 身份 | `renderer/src/hooks/use-task-record-repo-candidates.ts` + `task-record-repo-catalog-cache.ts` | `repoId` 是主机本地登记 id，不能拿页面本机 id 直查远端；先按证据（工作区 `runtimeOwnerEnvironmentId` / binding 的 `hostId`）选环境，再经 `repo.list` 按 git remote identity 解析该环境自己的 `repoId`；无证据时退回"探测所有声明能力的环境"（#67） |
+| 合并 | `renderer/src/lib/task-workbench/task-workbench-record-sources.ts` + `hooks/use-task-record-sources.ts` | 本机 profile 恒读；远端记录按 binding 的 `hostId` 定权威身份字段、事实行（sessions / runs / gaps）并集合并；两边真实冲突进 `conflicts` 上报不静默取舍；远端记录里 `local` 的 host 拼写按应答环境重新限定 |
+| 降级呈现 | `task-workbench-record-source-view.ts` + `components/task-workbench/task-workbench-record-source-notice.tsx`（`RecordSourceNotice`） | `unsupported / forbidden / repo-unknown / repo-unmatched / repo-ambiguous / unreachable` 各有一句话；任一源未答时 `historyPending` 阻止"无历史"；不可达绝不回落成 0 |
+
+验收对照（issue #59）：远端 runtime 上已归档且 `runs` 非空的绑定，经 `taskRecords.get`
+读回后由 `mergeTaskRecordHistory` 产出同样的 agent 行；两侧不一致由
+`recordSource.conflicts` / `unavailable` 给出可解释文案；断网 / 不可达落在
+`unavailable` 而不是 0。机制由 `task-records.test.ts`（RPC 方法）、
+`use-task-records-remote.test.ts`、`use-task-record-sources.test.tsx` 与
+`task-workbench-record-sources` 系列单测钉住；真实 paired 真机演练不在本切片。
+
 ---
 
 ## 9. 分期与验收
@@ -1982,7 +2003,7 @@ setup 钩子"或"需要新装/重建依赖"。
 | i18n | 所有新 UI 文案（含 tooltip、空态、可访问名） |
 | 样式 | `pnpm run check:code-quality:changed`（禁止重写 `components/ui/`、禁止 raw 色值、禁止 computed className） |
 | 性能 | 列表构建必须走 dashboard 已有的 cached pass；禁止在渲染期逐行调用 usage 扫描 |
-| 持久化（M2） | 新增 `taskRecords` domain：不改 `PROFILE_STATE_DATABASE_SCHEMA_VERSION`、不改 DDL；写入必经 main Store + revision CAS；老 build 保留未知 domain（待用例验证）；不进 RPC 不触发 catalog 门禁 |
+| 持久化（M2） | 新增 `taskRecords` domain：不改 `PROFILE_STATE_DATABASE_SCHEMA_VERSION`、不改 DDL；写入必经 main Store + revision CAS；老 build 保留未知 domain（待用例验证）；写侧不进 RPC，读侧 additive 方法不触发 catalog 门禁（§8.12） |
 | 不可达残留（待清理） | `FolderWorkspace.taskDraft` 字段与其持久化/规范化、`app:getTaskDraftDirectory` IPC、`task-draft-archive-sweep`、侧栏草稿徽标与菜单、计数排除、渲染 harness 的 `d5_sidebar_draft_row` 仍在代码里，但 renderer 已无 `taskDraft: true` 生产者；删除属独立一刀，要动持久化与 RPC 校验 |
 | CLI 契约（保留） | `orca github create-issue`（转发现有 `github.createIssue` RPC）与 `orca linear create` 已实现并保留，作为任何 agent 会话可用的建单动词；**不改 RPC catalog** |
 
