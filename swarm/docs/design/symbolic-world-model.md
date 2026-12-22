@@ -260,6 +260,35 @@ flowchart LR
 | **M3：Map 扩展与 Knowledge 生命周期化** | 1. 在 `ORIENTATION.md` 增补「动作→命令路由表」与「高频故障→最小排查表」（均受 `--check` 约束）；<br>2. 落地 [field-guide/index.md](../../field-guide/index.md) 条目元数据模板与路径存在性/过期检查脚本 | `--check` 覆盖新增分区；`publish_control_plane.py` 产物链接检查零告警；再次用 M0 考题复测验证净收益 |
 | **M4：跨 Issue 只读聚合挖掘（远期）** | 新增只读聚合工具，汇总多份 `report.json` 的 `swm_action` 提案频次与累计 `measured_waste`，按 ROI 排序输出候选压缩清单供人排期（仍不自动应用） | 能在多份历史归档报告上稳定输出按浪费成本排序的候选压缩单，零写副作用 |
 
+### 8.1 M2 首个试点记录（issue #233，worktree-delivery §5 归档段）
+
+按用户指定切口（非 M1 排序产物）完成的首个程序化压缩试点，事实记录如下；按 §7.2 口径，
+离线测试通过只声明契约正确，不声明提效。
+
+- **范围与提交**：Base `99e7436`，分支 `runrunliuliu/issue-233-bf4f8ce0b45b`，代码侧 3 个
+  提交至 `bda5f7d6`（本记录为其后追加的文档提交）。下沉段为 worktree-delivery §5 的
+  「验证记录 → 证据归档 → SHA256 读回」：
+  新增 `swarm/delivery_closeout.py`（`record`/`closeout`，§5.2 六契约），
+  `SKILL.md` 对应手工步骤替换为脚本入口（有效行数 299→298）。
+- **复审抓到的真实缺陷**（两轮 review，均已修复）：归档 `verification.json` 的 `log.path`
+  仍指向档外源日志、缺日志证据也可能返回 `archived`、幂等只看 `passed`/`headSha`
+  不校验归档内记录与摘要、`create` 名称竞争会静默改名、日志复制存在检查后竞态。
+  由此补出一条 §5.2 判据表未明写的隐含判据：**归档自证**——归档产物必须能脱离源文件
+  独立重新验证（`log.path` 指向档内副本 + 逐条 `validate_verification` 读回）。
+- **blast 登记的连带修复**：`core.test_task_tier` 经 importlib 路径加载
+  `skills/auto-evolve/scripts/{task_tier,rpc}.py`，AST 不可达导致
+  `test_offline_baseline` 一直 unexplained——登记 `PATH_MAP` 精确行 + `DOC_ONLY_TESTS`
+  后转绿。这是"程序化压缩暴露既有登记遗漏"的实例。
+- **实测（最终 HEAD）**：`run_offline.sh --modules` 6 模块 158 tests、
+  `run_blast.sh --range Base` 12 模块 292 tests，均 TARGETED OK；
+  `generate_orientation.py --check` 一致。配对对照（n=1，`paired-ab/` 归档证据）：
+  手工臂 5 次调用 + ~20 行手写 JSON、踩 2 个真实参数/格式坑；脚本臂 4 次调用零手写，
+  墙钟持平（0.23s vs 0.35s）。**机制差异已证（手写面与静默失败面消除），
+  回合/token/通过率收益未测——M2 验收标准中的对照实测一项仍不满足，待后续真实
+  交付的配对样本。**
+- **证据归档**：`/Users/liu/.local/share/auto-evolve/archive/issue-233-bf4f8ce0b45b/`
+  （归档由 `closeout` 自身产出，独立回验 5/5 记录、7/7 manifest 文件 SHA256 一致）。
+
 ---
 
 ## 9. 明确不做（Non-Goals）与待拍板决策
