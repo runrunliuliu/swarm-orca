@@ -1,7 +1,9 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { findAgentStatusRowForHandle } from './auto-evolve-launches'
+import type { AgentStatusIpcPayload } from '../../shared/agent-status-ipc-payload'
 import { AUTO_CONFIG, autoLimits } from './auto-admission-fixture'
 import { AgentHookServer } from '../agent-hooks/server'
 import { TerminalRunFactsRegister } from '../runtime/terminal-run-facts'
@@ -79,6 +81,94 @@ it('rebinds hydrated done rows to the surviving PTY by paneKey after restart', a
     expect((await recommend()).poolSnapshots.codex_pool.admission).toMatchObject(unverified)
   } finally {
     server.stop()
+    rmSync(userDataDir, { recursive: true, force: true })
+  }
+})
+
+it('uses the same local Pi session evidence for pending launch and idle pool attribution', async () => {
+  const modelId = 'provider/flash'
+  const candidate = { ...AUTO_CONFIG.candidates[0], agent: 'pi', modelId, profile: modelId }
+  const userDataDir = mkdtempSync(join(tmpdir(), 'quota-pi-'))
+  const NOW = Date.now()
+  const rows: AgentStatusIpcPayload[] = []
+  const config = {
+    ...AUTO_CONFIG,
+    pools: [...AUTO_CONFIG.pools, { ...AUTO_CONFIG.pools[0], poolId: 'other' }],
+    candidates: [
+      candidate,
+      {
+        ...candidate,
+        candidateId: 'pi:other',
+        poolId: 'other',
+        profile: 'other/flash',
+        modelId: 'other/flash'
+      }
+    ]
+  }
+  writeFileSync(join(userDataDir, 'agent-quota-routing.json'), JSON.stringify(config))
+  const service = createHostQuotaRoutingService({
+    userDataDir,
+    hooks: { getStatusSnapshot: () => rows },
+    getRateLimitState: () => autoLimits(NOW),
+    probeDevinQuotaWindows: async () => null,
+    getRuntime: () => ({
+      getLivePtyIdForPaneKey: () => 'pty',
+      getLastOutputAt: () => null,
+      terminalRunFacts: { readLastDrivingInputAt: () => null }
+    }),
+    findAgentStatusRow: (handle) => findAgentStatusRowForHandle(rows, handle, 'pane')
+  })
+  const sessions = join(userDataDir, 'sessions')
+  mkdirSync(sessions)
+  const transcriptPath = join(sessions, 'pi.jsonl')
+  const terminalHandle = 'term-pi'
+  rows.push({
+    agentType: 'pi',
+    terminalHandle,
+    paneKey: 'pane',
+    connectionId: null,
+    worktreeId: `repo::${userDataDir}`,
+    providerSession: { key: 'session_id', id: 'session', transcriptPath },
+    state: 'done',
+    receivedAt: NOW,
+    stateStartedAt: NOW,
+    prompt: ''
+  })
+  service.autoEvolve.noteAutoEvolveLaunch({ ...candidate, terminalHandle })
+  const outcome = async () => {
+    await service.prepareAutoEvolveLaunchOutcome(terminalHandle)
+    return service.autoEvolve.recordLaunchOutcome({ terminalHandle })
+  }
+  const report = (id: string, models: string[]) =>
+    writeFileSync(
+      transcriptPath,
+      [
+        { type: 'session', id, cwd: userDataDir },
+        ...models.map((model) => ({
+          type: 'message',
+          message: { role: 'assistant', provider: 'provider', model }
+        }))
+      ]
+        .map((row) => JSON.stringify(row))
+        .concat('')
+        .join('\n')
+    )
+  vi.stubEnv('ORCA_PI_SOURCE_AGENT_DIR', userDataDir)
+  try {
+    report('wrong', ['flash'])
+    expect(await outcome()).toEqual({ status: 'pending' })
+    report('session', ['other', 'flash'])
+    expect(await outcome()).toEqual({ status: 'pending' })
+    expect(
+      (await service.recommend({ mode: 'auto' }, NOW)).poolSnapshots[candidate.poolId]?.admission
+    ).toMatchObject({ status: 'held', reason: 'activity_unverified' })
+    report('session', ['flash'])
+    expect(await outcome()).toEqual({ status: 'verified', poolId: candidate.poolId })
+    const decision = await service.recommend({ mode: 'auto' }, NOW)
+    expect(decision.poolSnapshots[candidate.poolId]?.admission?.status).toBe('admitted')
+  } finally {
+    vi.unstubAllEnvs()
+    service.stopDevinQuotaProbing()
     rmSync(userDataDir, { recursive: true, force: true })
   }
 })

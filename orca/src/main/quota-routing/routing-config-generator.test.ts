@@ -2,12 +2,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { AUTO_CONFIG } from './auto-admission-fixture'
 import { rankCandidates } from '../../shared/agent-quota-ranker'
 import type { TaskTier } from '../../shared/agent-quota-routing-types'
 import {
   generateAgentQuotaRoutingConfig,
   mergeCodexRoutingConfig,
-  mergeTraeRoutingConfig
+  mergeTraeRoutingConfig,
+  preservePoolAdmission
 } from './routing-config-generator'
 
 describe('routing-config-generator', () => {
@@ -20,6 +22,22 @@ describe('routing-config-generator', () => {
         rmSync(dir, { recursive: true, force: true })
       }
     }
+  })
+
+  it('preserves pool admission on rediscovery and refuses to orphan a protected pool', () => {
+    const home = mkdtempSync(join(tmpdir(), 'orca-routing-gen-'))
+    tempDirs.push(home)
+    mkdirSync(join(home, '.codex'))
+    writeFileSync(join(home, '.codex', 'fast.config.toml'), 'model = "new-model"')
+    const generated = generateAgentQuotaRoutingConfig({ homeDir: home })
+    const previous = structuredClone(generated)
+    const pool = previous.pools.find((row) => row.poolId === 'codex_code_plan')!
+    pool.admission = AUTO_CONFIG.pools[0].admission
+    const refreshed = preservePoolAdmission(previous, generated)
+    expect(refreshed.pools.find((row) => row.poolId === pool.poolId)?.admission).toEqual(
+      pool.admission
+    )
+    expect(() => preservePoolAdmission(AUTO_CONFIG, generated)).toThrow('codex_pool')
   })
 
   it('resolves standalone profiles over legacy entries and inherits only root settings', () => {

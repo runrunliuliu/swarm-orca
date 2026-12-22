@@ -1,5 +1,6 @@
 import type { AgentStatusIpcPayload } from '../../shared/agent-status-ipc-payload'
 import type { AgentCandidateConfig } from '../../shared/agent-quota-routing-types'
+import { piSessionForRow } from './pi-session-model'
 import type { PoolActivityObservation, PtyActivityTimestamps } from './pool-admission'
 import {
   resolvePoolIdForTerminal,
@@ -35,6 +36,7 @@ export type PoolActivityEvidenceDeps = {
 
 function toTerminal(row: AgentStatusIpcPayload): ActiveAgentTerminal {
   return {
+    ...piSessionForRow(row),
     agent: row.agentType ?? '',
     profile: row.model ?? null,
     providerSessionId: row.providerSession?.id ?? null,

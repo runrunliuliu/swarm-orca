@@ -171,20 +171,10 @@ export class AgentQuotaRoutingService {
     return this.cachedConfig?.candidates ?? []
   }
 
-  /** Post-launch model evidence for agents whose hook rows omit `model`
-   *  (issue #324): Devin joins sessions.db through the bounded resolver;
-   *  CodeBuddy reads the session transcript's `providerData.model`. Anything
-   *  else stays null — the outcome then reports pending/unverified. */
+  /** Use observed session evidence only. Missing evidence keeps the launch pending. */
   private resolveLaunchedModel(agent: string, row: AgentStatusRowMatch): string | null {
-    if (agent === 'devin' && this.modelResolver) {
-      return this.modelResolver.resolveTerminalModel({
-        agent: 'devin',
-        profile: null,
-        providerSessionId: row.providerSessionId,
-        connectionId: row.connectionId,
-        paneKey: row.paneKey,
-        terminalHandle: row.terminalHandle
-      })
+    if ((agent === 'devin' || agent === 'pi') && this.modelResolver) {
+      return this.modelResolver.resolveTerminalModel({ ...row, agent, profile: null })
     }
     if (agent === 'codebuddy' && row.providerSessionId) {
       return readCodebuddySessionModel(row.providerSessionId)
@@ -208,7 +198,7 @@ export class AgentQuotaRoutingService {
       await this.antigravityCatalogResolver?.prepare()
       return
     }
-    if (pending.agent !== 'devin' || !this.modelResolver) {
+    if ((pending.agent !== 'devin' && pending.agent !== 'pi') || !this.modelResolver) {
       return
     }
     const row = this.findAgentStatusRow?.(terminalHandle) ?? null
@@ -216,16 +206,7 @@ export class AgentQuotaRoutingService {
       return
     }
     await this.modelResolver.prepare(
-      [
-        {
-          agent: 'devin',
-          profile: null,
-          providerSessionId: row.providerSessionId,
-          connectionId: row.connectionId,
-          paneKey: row.paneKey,
-          terminalHandle: row.terminalHandle
-        }
-      ],
+      [{ ...row, agent: pending.agent, profile: null }],
       this.cachedConfig?.candidates ?? []
     )
   }

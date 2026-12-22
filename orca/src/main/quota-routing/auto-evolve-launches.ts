@@ -11,6 +11,7 @@ import {
   evaluateLaunchPathGate,
   type DefaultLaunchIdentity
 } from './default-launch-path'
+import { piSessionForRow, type PiSession, type QuotaStatusRow } from './pi-session-model'
 import { resolvePoolIdForTerminal } from './pool-terminal-attribution'
 import type { AntigravityModelCatalog } from './antigravity-model-catalog'
 
@@ -34,17 +35,12 @@ export type AutoEvolveLaunchOutcome =
   | { status: 'pending' | 'unverified' }
   | { status: 'unknown_launch' }
 
-export type AgentStatusRowLike = {
+export type AgentStatusRowLike = QuotaStatusRow & {
   terminalHandle?: string | null
   paneKey?: string | null
-  restoredUnconfirmed?: boolean
-  connectionId?: string | null
-  agentType?: string | null
-  model?: string | null
   /** Provider-owned session id for post-launch model joins (e.g. Devin's
    *  sessions.db, CodeBuddy's session JSONL). Hook rows carry it as
    *  `providerSession.id`; `providerSessionId` is the flattened test seam. */
-  providerSession?: { id?: string | null } | null
   providerSessionId?: string | null
 }
 
@@ -53,6 +49,7 @@ export type AgentStatusRowLike = {
  *  bound to a different handle, remote rows, restored-unconfirmed rows, and
  *  ambiguous multi-row matches. */
 export type AgentStatusRowMatch = {
+  piSession?: PiSession
   agent?: string | null
   model?: string | null
   providerSessionId?: string | null
@@ -81,6 +78,7 @@ export function findAgentStatusRowForHandle(
     rows.length === 1 && !rows[0].restoredUnconfirmed && !rows[0].connectionId ? rows[0] : null
   return row
     ? {
+        ...piSessionForRow(row),
         agent: row.agentType ?? null,
         model: row.model ?? null,
         providerSessionId: row.providerSession?.id ?? row.providerSessionId ?? null,

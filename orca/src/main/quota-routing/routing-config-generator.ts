@@ -10,6 +10,7 @@ import type {
 import { codexRoutingCandidates } from './codex-routing-profiles'
 import { validateAgentQuotaRoutingConfig } from './routing-config'
 
+export { preservePoolAdmission } from './pool-admission-refresh'
 export { mergeCodexRoutingConfig } from './codex-routing-profiles'
 
 export type GenerateRoutingConfigOptions = {

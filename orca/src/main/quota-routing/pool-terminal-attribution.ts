@@ -1,6 +1,8 @@
 import type { AgentCandidateConfig } from '../../shared/agent-quota-routing-types'
+import type { PiSession } from './pi-session-model'
 
 export type ActiveAgentTerminal = {
+  piSession?: PiSession
   agent: string
   profile?: string | null
   /** Provider-owned session id (e.g. Devin's hook `session_id`) used to join

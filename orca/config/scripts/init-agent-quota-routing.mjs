@@ -3,6 +3,7 @@
  * Generates `<userData>/agent-quota-routing.json` by inspecting local agent model configs
  * (Codex, Antigravity, Devin, CodeBuddy, Trae, Pi). Reads only model IDs and provider keys.
  *
+ * --force refreshes discovery while retaining per-pool admission and budget policy.
  * Usage:
  *   node config/scripts/init-agent-quota-routing.mjs [--dry-run] [--force | --merge-codex | --merge-trae] [--out <path>]
  */
@@ -65,7 +66,9 @@ const config = mergeCodex
   ? mod.exports.mergeCodexRoutingConfig(JSON.parse(readFileSync(outPath, 'utf8')), generated)
   : mergeTrae
     ? mod.exports.mergeTraeRoutingConfig(JSON.parse(readFileSync(outPath, 'utf8')), generated)
-    : generated
+    : force && existsSync(outPath)
+      ? mod.exports.preservePoolAdmission(JSON.parse(readFileSync(outPath, 'utf8')), generated)
+      : generated
 const jsonText = `${JSON.stringify(config, null, 2)}\n`
 
 if (dryRun) {

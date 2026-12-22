@@ -40,7 +40,16 @@ export function getPiAgentStatusExtensionSource(kind: PiAgentKind = 'pi'): strin
           '}',
           '',
           'function updateRuntimeOmpSessionMetadata(ctx: unknown): void {',
-          '  if (!isOmpRuntime()) return',
+          '  if (!isOmpRuntime()) {',
+          ...(kind === 'pi'
+            ? [
+                '    if ((ctx as { sessionManager?: unknown } | null)?.sessionManager) updateSessionMetadata(ctx)',
+                '    trackModelSession(sessionMetadata.session_id)',
+                '    updateModelMetadata(ctx)'
+              ]
+            : []),
+          '    return',
+          '  }',
           '  const sessionManager = (ctx as { sessionManager?: { getSessionId?: () => unknown; getSessionFile?: () => unknown } } | null)?.sessionManager',
           '  const sessionId = sessionManager?.getSessionId?.()',
           '  const sessionFile = sessionManager?.getSessionFile?.()',
@@ -50,19 +59,20 @@ export function getPiAgentStatusExtensionSource(kind: PiAgentKind = 'pi'): strin
           '}',
           '',
           'function getPostSessionMetadata(ompRuntime: boolean): Record<string, unknown> {',
-          '  return ompRuntime ? { ...runtimeOmpSessionMetadata, ...modelMetadata } : sessionMetadata',
+          '  return ompRuntime ? { ...runtimeOmpSessionMetadata, ...modelMetadata } : { ...sessionMetadata, ...modelMetadata }',
           '}',
           '',
-          'function getPersistedSessionMetadata(): Record<string, unknown> {',
-          '  const sessionFile = sessionMetadata.session_file',
-          "  if (typeof sessionFile !== 'string' || !sessionFile) return {}",
+          'function getPersistedSessionMetadata(metadata: Record<string, unknown>): Record<string, unknown> {',
+          '  const model = metadata.model ? { model: metadata.model } : {}',
+          '  const sessionFile = metadata.session_file',
+          "  if (typeof sessionFile !== 'string' || !sessionFile) return model",
           '  try {',
           "    const fs = require('fs')",
           '    // Why: Pi publishes its planned path before creating the transcript;',
           '    // recheck on every post so the first completed turn becomes resumable.',
-          '    return fs.existsSync(sessionFile) ? sessionMetadata : {}',
+          '    return fs.existsSync(sessionFile) ? metadata : model',
           '  } catch {',
-          '    return {}',
+          '    return model',
           '  }',
           '}',
           ''
@@ -90,7 +100,7 @@ export function getPiAgentStatusExtensionSource(kind: PiAgentKind = 'pi'): strin
         ]
   // Why: OMP emits no model_select of its own, so the active model is re-read from
   // the event context on every post; the pane's status then always carries it.
-  // Reported only under the OMP runtime — Pi has no chat surface consuming it yet.
+  // Pi quota attribution needs the same provider-qualified selector.
   const modelMetadataSourceLines = [
     'let modelMetadata: Record<string, unknown> = {}',
     'let ompModelSwitchSupported = false',
@@ -123,7 +133,7 @@ export function getPiAgentStatusExtensionSource(kind: PiAgentKind = 'pi'): strin
   // Why: Pi resumes from an existing transcript; OMP resumes directly by session id (#8962).
   const payloadLine =
     kind !== 'omp'
-      ? '    payload: { hook_event_name: hookEventName, ...(ompRuntime ? metadata : getPersistedSessionMetadata()), ...extra },'
+      ? '    payload: { hook_event_name: hookEventName, ...(ompRuntime ? metadata : getPersistedSessionMetadata(metadata)), ...extra },'
       : '    payload: { hook_event_name: hookEventName, ...metadata, ...extra },'
 
   // Why: keep this string self-contained — it runs inside the pi process,
@@ -212,7 +222,7 @@ export function getPiAgentStatusExtensionSource(kind: PiAgentKind = 'pi'): strin
     '    revision: ++postRevision,',
     '    attempts: 0,',
     '    delivered: false,',
-    "    hookEventName: ompRuntime && hookEventName === 'model_select' && previousCompletion ? 'agent_end' : hookEventName,",
+    "    hookEventName: hookEventName === 'model_select' && previousCompletion ? 'agent_end' : hookEventName,",
     // Why: every coalesced snapshot must retain an open modal, not just its start event.
     kind === 'pi'
       ? '    extra: { ...extra, ...(!ompRuntime && piUiPromptDepth > 0 ? { ui_prompt_active: true } : {}) },'
