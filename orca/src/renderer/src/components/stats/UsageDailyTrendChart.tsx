@@ -1,8 +1,10 @@
+import { useState } from 'react'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip'
 import { formatUsageTokens } from './usage-overview-model'
 import { usageProviderColorClass } from './usage-provider-colors'
 import { formatOverviewDayLabel } from './usage-overview-sections'
 import type { UsageOverviewDailyPoint, UsageProviderOverview } from './usage-overview-types'
+import { cn } from '@/lib/utils'
 import { getIntlLocale, translate } from '@/i18n/i18n'
 
 type Props = {
@@ -16,6 +18,7 @@ const TOTAL_LABEL_MAX_DAYS = 12
 const X_AXIS_TICK_COUNT = 8
 
 export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Element {
+  const [pin, setPin] = useState<{ window: string; day: string } | null>(null)
   // Catalog order decides stack and legend order; a provider with no tokens in
   // the window gets no segment and no legend entry.
   const activeProviders = providers.filter((provider) =>
@@ -36,9 +39,9 @@ export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Elem
   for (let index = 0; index < days.length; index += labelEvery) {
     tickIndexes.push(index)
   }
-  // The last day is ticked only when it does not crowd its neighbour: at the 30d
-  // default the final interval is a single day, and two labels three percent
-  // apart overlap once they are no longer truncated.
+  // The last day is ticked only when it does not crowd its neighbour: on the
+  // default window the final interval is a single day, and two labels three
+  // percent apart overlap once they are no longer truncated.
   const lastIndex = days.length - 1
   const lastRegularTick = tickIndexes.at(-1) ?? 0
   const appendedLastTick =
@@ -52,6 +55,22 @@ export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Elem
   const windowTotal = days.reduce((sum, day) => sum + day.totalTokens, 0)
   const firstDayLabel = formatOverviewDayLabel(days[0]?.day ?? '')
   const lastDayLabel = formatOverviewDayLabel(days.at(-1)?.day ?? '')
+
+  // A pin belongs to the window it was made in: a range switch moves the first
+  // day, the stored key stops matching, and the highlight clears itself.
+  const windowKey = `${days[0]?.day ?? ''}/${days.length}`
+  const selectedDay = pin?.window === windowKey ? pin.day : null
+  const selected =
+    selectedDay === null ? null : (days.find((day) => day.day === selectedDay) ?? null)
+  const dayLabel = (day: UsageOverviewDailyPoint): string =>
+    translate(
+      'auto.components.stats.UsageDailyTrendChart.27d3b49a4b',
+      '{{date}} · {{tokens}} tokens',
+      {
+        date: formatOverviewDayLabel(day.day),
+        tokens: formatUsageTokens(day.totalTokens)
+      }
+    )
 
   return (
     <section className="rounded-lg border border-border/60 bg-card/40 p-4">
@@ -78,11 +97,11 @@ export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Elem
       ) : (
         <>
           <TooltipProvider delayDuration={120}>
-            {/* Chart-as-image: the summary label carries the window and its total,
-                because the per-day numbers below are hover-only. */}
+            {/* The summary label carries the window and its total, because the
+                per-day numbers are hover- or pin-only. */}
             <div
               className={`flex h-44 items-end ${barGapClass}`}
-              role="img"
+              role="group"
               aria-label={translate(
                 'auto.components.stats.UsageDailyTrendChart.307358a3ee',
                 'Daily token usage by provider: {{value0}} to {{value1}}, {{value2}} tokens',
@@ -102,7 +121,20 @@ export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Elem
                 return (
                   <Tooltip key={day.day}>
                     <TooltipTrigger asChild>
-                      <div className="flex h-full min-w-0 flex-1 cursor-default flex-col">
+                      <button
+                        type="button"
+                        aria-pressed={day.day === selectedDay}
+                        aria-label={dayLabel(day)}
+                        onClick={() =>
+                          setPin(
+                            day.day === selectedDay ? null : { window: windowKey, day: day.day }
+                          )
+                        }
+                        className={cn(
+                          'flex h-full min-w-0 flex-1 cursor-pointer flex-col rounded-sm p-0',
+                          day.day === selectedDay ? 'bg-accent' : 'hover:bg-accent/50'
+                        )}
+                      >
                         {showTotals ? (
                           <span className="truncate text-center text-[10px] text-muted-foreground">
                             {dayTotal > 0 ? formatUsageTokens(dayTotal) : ''}
@@ -125,7 +157,7 @@ export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Elem
                             </div>
                           ) : null}
                         </div>
-                      </div>
+                      </button>
                     </TooltipTrigger>
                     <TooltipContent side="top" sideOffset={8}>
                       <div className="text-xs">
@@ -152,6 +184,12 @@ export function UsageDailyTrendChart({ days, providers }: Props): React.JSX.Elem
               })}
             </div>
           </TooltipProvider>
+
+          {selected ? (
+            <p className="mt-2 text-xs font-medium text-foreground" data-testid="pinned-day">
+              {dayLabel(selected)}
+            </p>
+          ) : null}
 
           {/* Why: a tick sits over its own bar, not inside a bar-width cell — at
               30/90 days a flex-1 cell is narrower than "MM-DD" and truncates

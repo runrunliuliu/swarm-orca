@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import '@testing-library/jest-dom/vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { UsageDailyTrendChart } from './UsageDailyTrendChart'
 import type {
@@ -115,8 +115,8 @@ describe('UsageDailyTrendChart', () => {
       <UsageDailyTrendChart days={days} providers={[provider('codex', 'Codex')]} />
     )
 
-    // Hover is the only path to the per-day numbers, so the chart states span + total.
-    expect(screen.getByRole('img', { name: /4\.1k tokens/ })).toBeInTheDocument()
+    // Hover/pin is the only path to the per-day numbers, so the chart states span + total.
+    expect(screen.getByRole('group', { name: /4\.1k tokens/ })).toBeInTheDocument()
     const rendered = ticks(container)
     // One per ~12 days, each a full MM-DD: never one per bar (90), never none.
     expect(rendered).toHaveLength(8)
@@ -137,6 +137,46 @@ describe('UsageDailyTrendChart', () => {
     const rendered = ticks(container)
     expect(rendered).toHaveLength(8)
     expect(smallestTickGap(rendered)).toBeGreaterThan(8)
+  })
+
+  it('pins a clicked day with its date and tokens until clicked again', () => {
+    render(
+      <UsageDailyTrendChart
+        days={[day('2026-01-01', { codex: 60_000 }), day('2026-01-02', { codex: 200_000 })]}
+        providers={[provider('codex', 'Codex')]}
+      />
+    )
+
+    const first = screen.getByRole('button', { name: /Jan 1 · 60\.0k tokens/ })
+    expect(first).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(first)
+    expect(first).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('pinned-day')).toHaveTextContent('Jan 1 · 60.0k tokens')
+
+    fireEvent.click(first)
+    expect(first).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByTestId('pinned-day')).toBeNull()
+  })
+
+  it('drops the pin when the day window changes', () => {
+    const providers = [provider('codex', 'Codex')]
+    const { rerender } = render(
+      <UsageDailyTrendChart
+        days={[day('2026-01-01', { codex: 60_000 }), day('2026-01-02', { codex: 200_000 })]}
+        providers={providers}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Jan 1/ }))
+    expect(screen.getByTestId('pinned-day')).toBeInTheDocument()
+
+    rerender(
+      <UsageDailyTrendChart
+        days={[day('2026-02-01', { codex: 10_000 }), day('2026-02-02', { codex: 20_000 })]}
+        providers={providers}
+      />
+    )
+    expect(screen.queryByTestId('pinned-day')).toBeNull()
+    expect(screen.getAllByRole('button', { pressed: false })).toHaveLength(2)
   })
 
   it('says which window held no usage instead of claiming the whole range is empty', () => {

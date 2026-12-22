@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { CalendarDays, Coins, DatabaseZap, Sparkles } from 'lucide-react'
+import { CalendarDays, Check, Coins, DatabaseZap, Sparkles } from 'lucide-react'
 import { useAppStore } from '../../store'
 import { readUsageOverview } from '../../store/slices/usage-provider-slices'
 import { Button } from '../ui/button'
@@ -250,30 +250,38 @@ export function UsageOverviewPane({
           <div className="space-y-2">{entryControls}</div>
         )}
         <div className="flex flex-wrap gap-2">
-          {(['orca', 'all'] as const).map((scope) => (
-            <Button
-              size="xs"
-              variant={scope === selection.scope ? 'secondary' : 'outline'}
-              key={scope}
-              aria-pressed={scope === selection.scope}
-              onClick={() => onSelectionChange({ ...selection, scope })}
-            >
-              {scopeLabels[scope]}
-            </Button>
-          ))}
+          {(['orca', 'all'] as const).map((scope) => {
+            const active = scope === selection.scope
+            return (
+              <Button
+                size="xs"
+                variant={active ? 'default' : 'outline'}
+                key={scope}
+                aria-pressed={active}
+                onClick={() => onSelectionChange({ ...selection, scope })}
+              >
+                {active ? <Check className="size-3" aria-hidden /> : null}
+                {scopeLabels[scope]}
+              </Button>
+            )
+          })}
         </div>
         <div className="flex flex-wrap gap-2">
-          {(['7d', '30d', '90d', 'all'] as const).map((range) => (
-            <Button
-              size="xs"
-              variant={range === selection.range ? 'secondary' : 'outline'}
-              key={range}
-              aria-pressed={range === selection.range}
-              onClick={() => onSelectionChange({ ...selection, range })}
-            >
-              {rangeLabels[range]}
-            </Button>
-          ))}
+          {(['7d', '30d', '90d', 'all'] as const).map((range) => {
+            const active = range === selection.range
+            return (
+              <Button
+                size="xs"
+                variant={active ? 'default' : 'outline'}
+                key={range}
+                aria-pressed={active}
+                onClick={() => onSelectionChange({ ...selection, range })}
+              >
+                {active ? <Check className="size-3" aria-hidden /> : null}
+                {rangeLabels[range]}
+              </Button>
+            )
+          })}
         </div>
         <p className="text-xs text-muted-foreground">
           {!overview
