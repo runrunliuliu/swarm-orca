@@ -111,7 +111,7 @@
 | 证据 | 必填 | 规则 |
 | --- | --- | --- |
 | change | `worktree`（绝对）、`baseSha`/`headSha`（40 hex）、`changedPaths`、`producedAt`、`producer.attemptId` | producer 必须等于当前 attempt；`worktreeCheck` 默认 `not_checked` |
-| verification | `command`、`cwd`（绝对）、`startedAt`/`finishedAt`、`exitCode`、`passed`、`headSha` | `passed == (exitCode == 0)`；可选日志路径 + SHA256，记录时读回校验 |
+| verification | `command`、`cwd`（绝对）、`startedAt`/`finishedAt`、`exitCode`、`passed`、`headSha` | `passed == (exitCode == 0)`；可选 `scope`（`targeted`/`full`/`unknown`/`not-applicable`）、日志路径 + SHA256，记录时读回校验 |
 | review | `verdict`、`reviewer`、`reviewedHeadSha`、`at` | head 必须等于当前 change head |
 | merge | `merged`；为 true 时 `commit` | 只有显式记录才有 true/false，否则未知 |
 
@@ -119,6 +119,10 @@
 
 - `Validating → ReadyForReview`：存在 change，且**当前 head 的最新 verification 为 passed**。
   缺失 → `verification_missing`；失败 → `verification_failed`；旧 head → `verification_stale`。
+  docs-only change（`changedPaths` 全部落在显式 allowlist：`swarm/docs/**`、`docs/**`、顶层 `*.md`）
+  另接受 `scope: "not-applicable"`，或 `tests/run_blast.sh` 空选择探测（exit 2）——空选择本身不是
+  通过，只在没有可运行测试的 docs-only 变更上视为不适用；含任一非 allowlist 路径仍按失败处理。
+  `tests/run_blast.sh --dry-run` 只是选区预览，不作为 verification 证据提交。
 - `ReadyForReview → Accepted`：review `accepted`、head 匹配、该 head 的 verification 仍 passed。
 - `record-merge` 仅允许在 `Accepted` 之后调用；`Rejected` 不能记录合并。
 - `Accepted` 只表示审查接受；`merged` 独立记录，缺省为 `null`。

@@ -1017,16 +1017,37 @@ def _fold(task_dir, events, attempt_id):
     return record
 
 
+def verification_satisfied(docs_only, run):
+    """A passed run, or a docs-only change's not-applicable/empty-selection run."""
+    if not isinstance(run, dict):
+        return False
+    if run.get('scope') == 'not-applicable':
+        # Not-applicable is a claim about the change, not a test result: it
+        # only holds when every changed path is documentation.
+        return docs_only
+    if run.get('passed'):
+        return True
+    if not docs_only:
+        return False
+    # An empty run_blast selection exits 2 before any module starts; only a
+    # change with no code paths may treat that as "nothing applicable to run".
+    command = run.get('command') or ''
+    return (run.get('exitCode') == 2 and 'run_blast.sh' in command
+            and '--range' in command)
+
+
 def _completion(record):
     change = record['evidence']['change']
     change_sha = (change or {}).get('summary', {}).get('headSha')
+    docs_only = bool((change or {}).get('summary', {}).get('docsOnly'))
     verifications = record['evidence']['verification']
     for_change = [entry for entry in verifications
                   if entry.get('summary', {}).get('headSha') == change_sha]
     if change_sha is None:
         verification = 'missing'
     elif for_change:
-        verification = 'passed' if for_change[-1]['summary'].get('passed') else 'failed'
+        verification = ('passed' if verification_satisfied(docs_only, for_change[-1]['summary'])
+                        else 'failed')
     else:
         verification = 'stale' if verifications else 'missing'
     review = record['evidence']['review']

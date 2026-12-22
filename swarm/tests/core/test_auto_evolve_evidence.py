@@ -80,6 +80,63 @@ class VerificationGateTests(EvidenceCase):
                                     lambda: evidence.record_verification(self.root, ref, value))
 
 
+DOCS_CHANGE = [{'path': 'swarm/docs/design/task-workbench/README.md'}]
+EMPTY_SELECTION = 'tests/run_blast.sh --range bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --dry-run'
+
+
+class DocsOnlyGateTests(EvidenceCase):
+    def docs_validated(self, paths=None):
+        ref = self.running()
+        evidence.record_change(self.root, ref, change(changedPaths=paths or DOCS_CHANGE))
+        return ref
+
+    def test_docs_only_change_accepts_empty_selection_probe(self):
+        ref = self.docs_validated()
+        evidence.record_verification(
+            self.root, ref, verification(command=EMPTY_SELECTION, exit_code=2))
+        evidence.submit_for_review(self.root, ref)
+        self.assertEqual(self.attempt(ref)['state'], 'ReadyForReview')
+        self.assertEqual(self.attempt(ref)['completion']['verification'], 'passed')
+
+    def test_docs_only_change_accepts_explicit_not_applicable(self):
+        ref = self.docs_validated()
+        evidence.record_verification(self.root, ref, verification(
+            command='docs-only change, no runnable tests', exit_code=0,
+            scope='not-applicable'))
+        evidence.submit_for_review(self.root, ref)
+        self.assertEqual(self.attempt(ref)['state'], 'ReadyForReview')
+
+    def test_docs_only_change_still_refuses_a_real_failure(self):
+        ref = self.docs_validated()
+        evidence.record_verification(self.root, ref, verification(exit_code=1))
+        self.assert_refused('verification_failed',
+                            lambda: evidence.submit_for_review(self.root, ref))
+        self.assertEqual(self.attempt(ref)['state'], 'Validating')
+
+    def test_code_change_with_empty_selection_probe_stays_failed(self):
+        ref = self.validated()
+        evidence.record_verification(
+            self.root, ref, verification(command=EMPTY_SELECTION, exit_code=2))
+        self.assert_refused('verification_failed',
+                            lambda: evidence.submit_for_review(self.root, ref))
+        self.assertEqual(self.attempt(ref)['state'], 'Validating')
+
+    def test_code_change_cannot_claim_not_applicable(self):
+        ref = self.validated()
+        evidence.record_verification(self.root, ref, verification(
+            command='no applicable tests', exit_code=0, scope='not-applicable'))
+        self.assert_refused('verification_failed',
+                            lambda: evidence.submit_for_review(self.root, ref))
+
+    def test_only_allowlisted_paths_count_as_docs_only(self):
+        ref = self.docs_validated([
+            {'path': 'swarm/docs/a.md'}, {'path': 'swarm/skills/auto-evolve/SKILL.md'}])
+        evidence.record_verification(
+            self.root, ref, verification(command=EMPTY_SELECTION, exit_code=2))
+        self.assert_refused('verification_failed',
+                            lambda: evidence.submit_for_review(self.root, ref))
+
+
 class ReviewGateTests(EvidenceCase):
     def test_accepted_review_is_not_a_merge(self):
         ref = self.ready()
