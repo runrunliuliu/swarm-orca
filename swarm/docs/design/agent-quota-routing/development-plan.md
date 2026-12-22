@@ -85,10 +85,10 @@ export type QuotaPoolConfig = {
     runtime?: 'host' | 'wsl'
     bucket?: string
   }
-  /** 可选：仅用于具备可信按 turn 归因的本地软预算（首批支持 pi） */
+  /** 可选：本地软预算。`maxTokens` 是 admission 判定的策略上限（分母），建议按套餐量级或明确策略设定；本地 usage 统计仅用于事后校准上限是否合理，不作为配置生成输入。 */
   softBudget?: {
     window: 'daily' | 'weekly' | 'monthly'
-    usageProvider: 'pi'
+    usageProvider: 'pi' | 'devin' | 'codebuddy' | 'trae'
     modelFilter?: string
     maxTokens?: number
     maxCostUsd?: number

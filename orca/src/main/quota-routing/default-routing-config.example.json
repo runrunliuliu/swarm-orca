@@ -18,6 +18,12 @@
       "rateLimitSource": {
         "provider": "codex",
         "runtime": "host"
+      },
+      "admission": {
+        "windows": [
+          { "windowMinutes": 300, "userReservePercent": 30, "taskBufferPercent": 15 },
+          { "windowMinutes": 10080, "userReservePercent": 30, "taskBufferPercent": 8 }
+        ]
       }
     },
     {
@@ -29,6 +35,12 @@
       "defaultCooldownSec": 120,
       "rateLimitSource": {
         "provider": "antigravity"
+      },
+      "admission": {
+        "windows": [
+          { "windowMinutes": 300, "userReservePercent": 30, "taskBufferPercent": 15 },
+          { "windowMinutes": 10080, "userReservePercent": 30, "taskBufferPercent": 8 }
+        ]
       }
     },
     {
@@ -37,7 +49,19 @@
       "kind": "rate_limit_only",
       "costTier": "free",
       "maxConcurrency": 2,
-      "defaultCooldownSec": 120
+      "defaultCooldownSec": 120,
+      "softBudget": {
+        "window": "monthly",
+        "usageProvider": "devin",
+        "modelFilter": "swe-2-flash",
+        "maxTokens": 3000000000
+      },
+      "admission": {
+        "softBudget": {
+          "maxUsedPercent": 90,
+          "inFlightTaskPercent": 5
+        }
+      }
     },
     {
       "poolId": "devin_code_plan",
@@ -49,7 +73,13 @@
       "softBudget": {
         "window": "monthly",
         "usageProvider": "devin",
-        "maxTokens": 200000000
+        "maxTokens": 3000000000
+      },
+      "admission": {
+        "windows": [
+          { "windowMinutes": 1440, "userReservePercent": 30, "taskBufferPercent": 15 },
+          { "windowMinutes": 10080, "userReservePercent": 30, "taskBufferPercent": 8 }
+        ]
       }
     },
     {
@@ -58,7 +88,18 @@
       "kind": "rate_limit_only",
       "costTier": "free",
       "maxConcurrency": 2,
-      "defaultCooldownSec": 120
+      "defaultCooldownSec": 120,
+      "softBudget": {
+        "window": "monthly",
+        "usageProvider": "codebuddy",
+        "maxTokens": 30000000
+      },
+      "admission": {
+        "softBudget": {
+          "maxUsedPercent": 90,
+          "inFlightTaskPercent": 5
+        }
+      }
     },
     {
       "poolId": "codebuddy_cn_credits",
@@ -71,6 +112,12 @@
         "window": "monthly",
         "usageProvider": "codebuddy",
         "maxTokens": 30000000
+      },
+      "admission": {
+        "softBudget": {
+          "maxUsedPercent": 90,
+          "inFlightTaskPercent": 5
+        }
       }
     },
     {
@@ -83,7 +130,13 @@
       "softBudget": {
         "window": "monthly",
         "usageProvider": "trae",
-        "maxTokens": 200000000
+        "maxTokens": 3000000000
+      },
+      "admission": {
+        "softBudget": {
+          "maxUsedPercent": 90,
+          "inFlightTaskPercent": 5
+        }
       }
     },
     {

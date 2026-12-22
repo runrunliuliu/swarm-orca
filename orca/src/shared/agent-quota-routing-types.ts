@@ -39,6 +39,11 @@ export type QuotaPoolSoftBudgetConfig = {
    * substring meaning; a `/` inside it is literal, never a provider split.
    */
   providerFilter?: string
+  /**
+   * Policy ceiling in tokens used as the admission denominator. Set from the
+   * plan allowance or an explicit policy budget — never from local usage stats
+   * (local usage is for post-hoc calibration only, not generator input).
+   */
   maxTokens?: number
   maxCostUsd?: number
 }
