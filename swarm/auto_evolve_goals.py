@@ -7,9 +7,13 @@ candidates for display and never changes ``recommended``, ``launchable`` or any
 admission decision. A missing or unparsable config falls back to the rule
 baseline instead of failing the plan.
 
-Matching is deliberately simple and inspectable: a goal hits an issue when any
-configured label matches (case-folded) or any keyword appears in the title or
-body. Deferred entries use the same match shape plus a mandatory ``reason``;
+Matching is intentionally deterministic only where the facts are: a goal hits
+an issue when any configured label matches (case-folded) or when the issue's
+snapshot ``goalJudgement`` annotation names that goal (the agent relevance
+judge's verdict, see ``auto_evolve_goal_judge``). ``match.keywords`` is kept
+in the normalized shape only for backward compatibility with old
+``goals.json`` documents and is marked deprecated; keywords never decide a
+hit. Deferred entries use the same match shape plus a mandatory ``reason``;
 a hit demotes the candidate to the bottom of the goal ranking and records why.
 """
 
@@ -94,10 +98,14 @@ def _priority_rank(priority):
 
 def normalize_match(value):
     require(isinstance(value, dict), 'goal_match_invalid')
-    require(set(value) <= {'labels', 'keywords'}, 'goal_match_invalid', sorted(value))
+    require(set(value) <= {'labels', 'keywords', 'deprecated'},
+            'goal_match_invalid', sorted(value))
     return {
         'labels': _string_list(value.get('labels'), 'goal_match_invalid'),
+        # Kept for old goals.json documents; the decision path below never
+        # reads keywords again. ``deprecated`` is the normalized marker.
         'keywords': _string_list(value.get('keywords'), 'goal_match_invalid'),
+        'deprecated': ['keywords'],
     }
 
 
@@ -114,8 +122,6 @@ def normalize_goal(value):
         'deferred': value.get('deferred') is True,
         'reason': _optional_text(value.get('reason'), 'goal_reason_invalid'),
     }
-    require(goal['match']['labels'] or goal['match']['keywords'],
-            'goal_match_empty', goal['id'])
     if goal['deferred']:
         require(goal['reason'] is not None, 'goal_deferred_reason_required', goal['id'])
     elif goal['reason'] is not None:
@@ -296,17 +302,22 @@ def version_at(history, at_ms):
 
 
 def match_goal(issue, goal):
-    """How one goal hits one issue; ``via`` names the matched terms."""
+    """How one goal hits one issue: exact label OR snapshot judgement.
+
+    ``via`` names the matched terms for audit. The deprecated
+    ``match.keywords`` field is intentionally ignored: issue text is never a
+    deterministic relevance signal, only an agent annotation is.
+    """
     labels = {label.casefold() for label in issue.get('labels') or []}
-    haystack = ('%s\n%s' % (issue.get('title') or '',
-                            issue.get('body') or '')).casefold()
     via = []
     for label in goal['match']['labels']:
         if label.casefold() in labels:
             via.append('label:%s' % label)
-    for keyword in goal['match']['keywords']:
-        if keyword.casefold() in haystack:
-            via.append('keyword:%s' % keyword)
+    judgement = issue.get('goalJudgement')
+    if isinstance(judgement, dict) and judgement.get('goalId') == goal['id']:
+        reason = judgement.get('reason')
+        via.append('agent:%s' % (reason if isinstance(reason, str) and reason.strip()
+                                 else 'judgement'))
     return {'goalId': goal['id'], 'matched': bool(via), 'via': via}
 
 

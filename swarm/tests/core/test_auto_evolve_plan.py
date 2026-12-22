@@ -659,6 +659,227 @@ class LiveEntryTests(unittest.TestCase):
         self.assertEqual(plan['at'], NOW + 5000)
         self.assertEqual(plan['recommended']['issue'], 1)
 
+    def goals_doc(self, version=7, goals=None):
+        import auto_evolve_goals as goals_module
+        return goals_module.normalize_document({
+            'version': version, 'at': NOW, 'updatedBy': 'test',
+            'goals': goals if goals is not None else [
+                {'id': 'g-speed', 'title': 'Speed', 'priority': 'P0', 'match': {}},
+            ],
+        })
+
+    def issue_items(self, *numbers, overrides=None):
+        overrides = overrides or {}
+        return [dict(issue(number, **overrides.get(number, {})), type='issue')
+                for number in numbers]
+
+    def test_goals_judge_unconfigured_makes_zero_model_calls(self):
+        transport = FakeTransport(issues=self.issue_items(
+            1, 2, overrides={2: {'labels': ['agent-ready', 'priority']}}))
+        goals = self.goals_doc(goals=[
+            {'id': 'g-priority', 'title': 'Priority', 'priority': 'P0',
+             'match': {'labels': ['priority']}}])
+        snapshot = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_001.0,
+            goals=goals, state_dir=self.root)
+        self.assertNotIn('goalJudge', snapshot)
+        self.assertTrue(all('goalJudgement' not in row for row in snapshot['issues']))
+        self.assertEqual([path.name for path in self.root.iterdir()], ['auth.json'])
+        plan = planner.build_plan(snapshot, goals=goals)
+        # Label matching still works and the rule baseline still decides launch.
+        self.assertEqual([row['issue'] for row in plan['goals']['ranking']], [2, 1])
+        self.assertEqual(plan['recommended']['issue'], 1)
+        self.assertEqual(plan['recommended']['goal'], {'version': 7, 'matched': False})
+
+    def test_configured_judge_annotates_snapshot_and_skips_excluded_waiting(self):
+        transport = FakeTransport(
+            issues=self.issue_items(
+                1, 2, 3, 4,
+                overrides={2: {'labels': ['agent-ready', 'backend']},
+                           3: {'labels': ['agent-ready', 'blocked']},
+                           4: {'assignees': ['alice']}}),
+            details={4: {'body': 'Acceptance:\n- done', 'assignees': ['alice'],
+                         'timelineItems': []}})
+        goals = self.goals_doc()
+        calls = []
+
+        def judge(payload):
+            calls.append(payload)
+            number = payload['issue']['number']
+            if number == 2:
+                return {'goalId': 'g-speed', 'reason': 'materially speeds ticks'}
+            return {'goalId': None, 'reason': 'no material goal'}
+
+        snapshot = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_001.0,
+            goals=goals, state_dir=self.root, judge_config=judge)
+        self.assertEqual([payload['issue']['number'] for payload in calls], [1, 2])
+        self.assertEqual(calls[0]['goalsVersion'], 7)
+        self.assertEqual(snapshot['issues'][0]['goalJudgement'], {
+            'goalId': None, 'reason': 'no material goal',
+            'judgedAt': NOW + 1000, 'goalsVersion': 7})
+        self.assertEqual(snapshot['issues'][1]['goalJudgement']['goalId'], 'g-speed')
+        for row in snapshot['issues'][2:]:
+            self.assertNotIn('goalJudgement', row)
+            self.assertNotIn('goalJudgeError', row)
+        summary = snapshot['goalJudge']
+        self.assertEqual((summary['eligible'], summary['calls'], summary['judged'],
+                          summary['failed']), (2, 2, 2, 0))
+        plan = planner.build_plan(snapshot, goals=goals)
+        self.assertEqual([row['issue'] for row in plan['goals']['ranking'][:2]], [2, 1])
+        self.assertEqual(plan['goals']['ranking'][0]['primaryGoal']['id'], 'g-speed')
+        self.assertEqual(plan['goals']['ranking'][0]['matchedGoals'][0]['via'],
+                         ['agent:materially speeds ticks'])
+        # G1 annotates only: the rule baseline still picks issue 1.
+        self.assertEqual(plan['recommended']['issue'], 1)
+        self.assertTrue((self.root / 'goal-judgements.json').is_file())
+
+        # A second collect with unchanged content/version/repo reuses the cache
+        # and makes zero judge calls.
+        def must_not_run(payload):
+            raise AssertionError('cache miss on unchanged issue/goals/repo')
+
+        cached = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_050.0,
+            goals=goals, state_dir=self.root, judge_config=must_not_run)
+        self.assertEqual(cached['issues'][1]['goalJudgement']['goalId'], 'g-speed')
+        self.assertEqual(cached['issues'][1]['goalJudgement']['judgedAt'], NOW + 1000)
+        self.assertEqual(cached['goalJudge']['cached'], 2)
+        self.assertEqual(cached['goalJudge']['calls'], 0)
+
+        # A goals version upgrade invalidates both entries.
+        calls.clear()
+        upgraded = self.goals_doc(version=8)
+        refreshed = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_051.0,
+            goals=upgraded, state_dir=self.root, judge_config=judge)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(refreshed['issues'][1]['goalJudgement']['goalsVersion'], 8)
+
+    def test_cache_isolated_by_repo_and_failures_are_not_cached(self):
+        transport = FakeTransport(issues=self.issue_items(1))
+        goals = self.goals_doc()
+        results = [
+            {'goalId': None, 'reason': 'UNKNOWN: timeout'},
+            {'goalId': None, 'reason': 'no material goal'},
+        ]
+        calls = []
+
+        def judge(payload):
+            calls.append(payload['issue']['number'])
+            return results[min(len(calls) - 1, len(results) - 1)]
+
+        failed = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_001.0,
+            goals=goals, state_dir=self.root, judge_config=judge)
+        self.assertNotIn('goalJudgement', failed['issues'][0])
+        self.assertIn('timeout', failed['issues'][0]['goalJudgeError'])
+        self.assertEqual(failed['goalJudge']['failed'], 1)
+        self.assertFalse((self.root / 'goal-judgements.json').exists())
+
+        # Retry after a failure calls the judge again and caches the valid null.
+        null_cached = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_002.0,
+            goals=goals, state_dir=self.root, judge_config=judge)
+        self.assertEqual(calls, [1, 1])
+        self.assertEqual(null_cached['issues'][0]['goalJudgement']['goalId'], None)
+        self.assertTrue((self.root / 'goal-judgements.json').is_file())
+        reused = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_003.0,
+            goals=goals, state_dir=self.root,
+            judge_config=lambda payload: (_ for _ in ()).throw(
+                AssertionError('valid null cache entry must be reused')))
+        self.assertEqual(reused['issues'][0]['goalJudgement']['reason'],
+                         'no material goal')
+
+        # Same content+version but another repo must not reuse the entry.
+        other = self.goals_doc()
+        other_args = self.live_args()
+        Path(other_args.authorization_file).write_text(
+            json.dumps(authorization(repo='id:repo-other')))
+        repo_calls = []
+        self.entry.collect_snapshot(
+            other_args, transport, clock=lambda: 1_700_000_004.0,
+            goals=other, state_dir=self.root,
+            judge_config=lambda payload: repo_calls.append(
+                payload['issue']['number']) or {'goalId': None,
+                                                'reason': 'other repo'})
+        self.assertEqual(repo_calls, [1])
+
+    def test_judge_max_issues_and_round_budget_skip_remaining(self):
+        transport = FakeTransport(issues=self.issue_items(1, 2, 3))
+        goals = self.goals_doc()
+        script = (
+            'import json,sys; '
+            'p=json.load(sys.stdin); '
+            'print(json.dumps({"goalId": None, "reason": "checked %s" % '
+            'p["issue"]["number"]}))'
+        )
+        args = self.live_args(
+            judge_command=[sys.executable, '-c', script],
+            judge_max_issues=1, judge_timeout_seconds=5,
+            judge_budget_seconds=60)
+        capped = self.entry.collect_snapshot(
+            args, transport, clock=lambda: 1_700_000_001.0, goals=goals,
+            state_dir=self.root)
+        self.assertEqual(capped['goalJudge']['calls'], 1)
+        self.assertEqual(capped['goalJudge']['skipped'], 2)
+        self.assertEqual(capped['issues'][0]['goalJudgement']['reason'], 'checked 1')
+        self.assertEqual(capped['issues'][1]['goalJudgeSkipped'], 'max_issues')
+
+        # Budget: clock advances past the 1s round budget after the first call.
+        times = iter([1_700_000_000.0, 1_700_000_000.0, 1_700_000_001.0,
+                      1_700_000_001.0])
+        budget_args = self.live_args(
+            judge_command=[sys.executable, '-c', script],
+            judge_max_issues=20, judge_timeout_seconds=5,
+            judge_budget_seconds=1)
+        budget_root = self.root / 'budget'
+        budget_root.mkdir()
+        budgeted = self.entry.collect_snapshot(
+            budget_args, transport, clock=lambda: next(times), goals=goals,
+            state_dir=budget_root)
+        self.assertEqual(budgeted['goalJudge']['calls'], 1)
+        self.assertTrue(budgeted['goalJudge']['budgetExhausted'])
+        self.assertEqual(budgeted['issues'][1]['goalJudgeSkipped'], 'budget_exhausted')
+
+    def test_slow_judge_refreshes_time_and_stale_quota(self):
+        first_quota = quota(decidedAt=NOW - 1000)
+        fresh_quota = quota(decisionId='decision-2', decidedAt=NOW + 599_000)
+        for pool in fresh_quota['poolSnapshots'].values():
+            pool['observedAt'] = NOW + 599_000
+        issue_row = dict(issue(1), type='issue')
+
+        class QuotaSequenceTransport(FakeTransport):
+            def __init__(self):
+                super().__init__(issues=[issue_row])
+                self.decisions = [first_quota, fresh_quota]
+                self.quota_reads = 0
+
+            def __call__(self, metadata, runtime_id, method, params, timeout):
+                if method == 'agent.quota.recommend':
+                    self.calls.append((method, params))
+                    decision = self.decisions[min(self.quota_reads,
+                                                  len(self.decisions) - 1)]
+                    self.quota_reads += 1
+                    return {'ok': True, 'result': decision}
+                return super().__call__(metadata, runtime_id, method, params, timeout)
+
+        transport = QuotaSequenceTransport()
+        times = iter([1_700_000_000.0, 1_700_000_000.0, 1_700_000_600.0,
+                      1_700_000_600.0, 1_700_000_600.0])
+        snapshot = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: next(times),
+            goals=self.goals_doc(), state_dir=self.root,
+            judge_config=lambda payload: {'goalId': None, 'reason': 'checked'})
+        self.assertEqual(transport.methods().count('agent.quota.recommend'), 2)
+        self.assertEqual(snapshot['quotaDecision']['decisionId'], 'decision-2')
+        self.assertEqual(snapshot['at'], NOW + 600_000)
+        plan = planner.build_plan(snapshot, goals=self.goals_doc())
+        self.assertNotIn('snapshot_expired',
+                         [reason['code'] for reason in plan['reasons']])
+        self.assertEqual(plan['status'], 'ready')
+
     def test_live_refusal_is_json_and_creates_nothing(self):
         err = io.StringIO()
         with redirect_stderr(err):

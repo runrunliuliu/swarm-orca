@@ -106,6 +106,30 @@ class TickTests(LifecycleCase):
         self.assertTrue(saved['plan']['items'][1]['reasons'])
         self.assertFalse(self.creates)
 
+    def test_goals_judge_annotates_snapshot_and_goals_store_is_read_once(self):
+        tick.goals_module.save(
+            self.state,
+            [{'id': 'g1', 'title': 'Speed', 'priority': 'P0', 'match': {}}],
+            at=self.at, repo=self.auth['repo'])
+        judge_calls = []
+
+        def judge(payload):
+            judge_calls.append(payload['issue']['number'])
+            return {'goalId': 'g1', 'reason': 'serves speed'}
+
+        with patch.object(tick, 'goal_judge_config', return_value=judge), \
+                patch.object(tick.goals_module, 'load_for_plan',
+                             wraps=tick.goals_module.load_for_plan) as loader:
+            report = self.run_tick()
+        self.assertEqual(loader.call_count, 1)
+        self.assertEqual(judge_calls, [1])
+        saved = json.loads(Path(report['snapshotPath']).read_text())
+        self.assertEqual(saved['snapshot']['issues'][0]['goalJudgement']['goalId'], 'g1')
+        self.assertEqual(
+            saved['plan']['goals']['ranking'][0]['matchedGoals'][0]['via'],
+            ['agent:serves speed'])
+        self.assertFalse(self.creates)
+
     def test_default_launch_and_readers(self):
         self.authorize(starts=1)
         result = self.run_tick('--execute')['result']
