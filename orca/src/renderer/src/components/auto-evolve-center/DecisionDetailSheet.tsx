@@ -14,14 +14,19 @@ import {
   deniedChoices,
   formatCenterRemaining,
   formatCenterTimestamp,
+  isDecisionOptionSubmittable,
+  isDecisionScopeLockedToOnce,
+  isPermissionDecision,
   itemReady,
   partitionCenterItems,
   policyPreview,
   scopeAvailability
 } from './auto-evolve-center-model'
+import { decisionOptionLabel } from './auto-evolve-center-labels'
 import { decisionTypeLabel } from './DecisionGroupCard'
 import { ItemChecks } from './ItemStreams'
 import { DecisionScopePicker } from './DecisionScopePicker'
+import { PermissionDecisionContextCard } from './PermissionDecisionContextCard'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 export type DecisionDrawerTarget = {
@@ -105,6 +110,30 @@ function outcomeLabel(verdict: string): string {
   }
 }
 
+function formatOptionComparison(
+  comparison: { benefit: string; cost: string; risk: string } | undefined
+): string {
+  if (!comparison) {
+    return ''
+  }
+  return [
+    comparison.benefit &&
+      translate('auto.components.auto-evolve-center.card.benefit', 'Benefit: {{value}}', {
+        value: comparison.benefit
+      }),
+    comparison.cost &&
+      translate('auto.components.auto-evolve-center.card.cost', 'Cost: {{value}}', {
+        value: comparison.cost
+      }),
+    comparison.risk &&
+      translate('auto.components.auto-evolve-center.card.risk', 'Risk: {{value}}', {
+        value: comparison.risk
+      })
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
 type DecisionSubmitResult = {
   choice: string
   rows: { id: string; label: string; verdict: string }[]
@@ -160,6 +189,15 @@ export function DecisionDetailSheet({
   }
 
   const decision = liveGroup.decision
+  const isPermission = isPermissionDecision(decision)
+  const scopeLocked = isDecisionScopeLockedToOnce(decision)
+  const effectiveScope: AutoEvolveDecisionScope = scopeLocked ? 'once' : scope
+  const submittableOptions = decision.options.filter((option) =>
+    isDecisionOptionSubmittable(decision, option)
+  )
+  const nonSubmittableOptions = decision.options.filter(
+    (option) => !isDecisionOptionSubmittable(decision, option)
+  )
   const expired = liveGroup.validUntil <= now
   const frozenItems = target.ids
     .map((id) => snapshot.items.find((item) => item.id === id))
@@ -185,8 +223,8 @@ export function DecisionDetailSheet({
   // The recommendation is a marker only: nothing is preselected, so the user
   // must pick an option explicitly before the confirm button enables.
   const effectiveChoice =
-    choice && decision.options.includes(choice) ? choice : null
-  const scopeOk = availability[scope].available
+    choice && submittableOptions.includes(choice) ? choice : null
+  const scopeOk = availability[effectiveScope].available
   const busy = pending.has(`decide:${[...target.ids].sort().join(',')}`)
   const canConfirm =
     result === null &&
@@ -209,7 +247,7 @@ export function DecisionDetailSheet({
         `${item.repo}${item.issue ? `#${item.issue}` : ''} ${item.title}`.trim()
       ])
     )
-    const outcome = await decide(target.ids, effectiveChoice, scope)
+    const outcome = await decide(target.ids, effectiveChoice, effectiveScope)
     if (!outcome) {
       return
     }
@@ -276,6 +314,14 @@ export function DecisionDetailSheet({
         </SheetHeader>
 
         <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
+          {isPermission ? (
+            <PermissionDecisionContextCard
+              decision={decision}
+              primaryItem={frozenItems[0] ?? group.items[0] ?? null}
+              onOpenTerminal={onClose}
+            />
+          ) : null}
+
           <section className="flex flex-col gap-2">
             <h4 className="text-xs font-semibold text-foreground">
               {translate(
@@ -408,8 +454,8 @@ export function DecisionDetailSheet({
               )}
             </h4>
             <div className="flex flex-col gap-1.5" role="radiogroup">
-              {decision.options.map((option) => {
-                const comparison = decision.comparison?.[option]
+              {submittableOptions.map((option) => {
+                const comparisonText = formatOptionComparison(decision.comparison?.[option])
                 const selected = effectiveChoice === option
                 return (
                   <button
@@ -433,7 +479,7 @@ export function DecisionDetailSheet({
                         )}
                         aria-hidden
                       />
-                      {option}
+                      {decisionOptionLabel(decision.type, option)}
                       {option === decision.recommended ? (
                         <Badge variant="secondary">
                           {translate('auto.components.auto-evolve-center.card.recommended', 'Rec.')}
@@ -448,45 +494,58 @@ export function DecisionDetailSheet({
                         </Badge>
                       ) : null}
                     </span>
-                    {comparison ? (
+                    {comparisonText ? (
                       <span className="pl-5 text-[11px] leading-snug text-muted-foreground">
-                        {[
-                          comparison.benefit &&
-                            translate(
-                              'auto.components.auto-evolve-center.card.benefit',
-                              'Benefit: {{value}}',
-                              { value: comparison.benefit }
-                            ),
-                          comparison.cost &&
-                            translate(
-                              'auto.components.auto-evolve-center.card.cost',
-                              'Cost: {{value}}',
-                              { value: comparison.cost }
-                            ),
-                          comparison.risk &&
-                            translate(
-                              'auto.components.auto-evolve-center.card.risk',
-                              'Risk: {{value}}',
-                              { value: comparison.risk }
-                            )
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
+                        {comparisonText}
                       </span>
                     ) : null}
                   </button>
                 )
               })}
             </div>
+            {nonSubmittableOptions.map((option) => {
+              const comparisonText = formatOptionComparison(decision.comparison?.[option])
+              return (
+                <div
+                  key={option}
+                  data-testid="decision-option-note"
+                  data-option={option}
+                  className="flex flex-col gap-1 rounded-md border border-dashed border-border/80 bg-muted/20 px-3 py-2 text-left"
+                >
+                  <span className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                    {decisionOptionLabel(decision.type, option)}
+                    <Badge variant="outline">
+                      {translate(
+                        'auto.components.auto-evolve-center.permission.notSubmittable',
+                        'Not submittable'
+                      )}
+                    </Badge>
+                  </span>
+                  {comparisonText ? (
+                    <span className="text-[11px] leading-snug text-muted-foreground">
+                      {comparisonText}
+                    </span>
+                  ) : null}
+                  <span className="text-[11px] text-muted-foreground">
+                    {translate(
+                      'auto.components.auto-evolve-center.permission.keepWaitingHint',
+                      'Informational only — close this drawer to handle later; the decision stays pending.'
+                    )}
+                  </span>
+                </div>
+              )
+            })}
           </section>
 
-          <DecisionScopePicker
-            availability={availability}
-            scope={scope}
-            onScopeChange={setScope}
-          />
+          {scopeLocked ? null : (
+            <DecisionScopePicker
+              availability={availability}
+              scope={effectiveScope}
+              onScopeChange={setScope}
+            />
+          )}
 
-          {scope !== 'once' ? (
+          {!scopeLocked && effectiveScope !== 'once' ? (
             <section className="flex flex-col gap-2">
               <h4 className="text-xs font-semibold text-foreground">
                 {scope === 'deny'
@@ -575,15 +634,20 @@ export function DecisionDetailSheet({
             <Button size="sm" disabled={!canConfirm} onClick={() => void confirm()}>
               {busy
                 ? translate('auto.components.auto-evolve-center.drawer.confirming', 'Confirming…')
-                : scope === 'once'
+                : isPermission
                   ? translate(
-                      'auto.components.auto-evolve-center.drawer.confirmOnce',
-                      'Confirm decision'
+                      'auto.components.auto-evolve-center.permission.confirmContinue',
+                      'Confirm and continue'
                     )
-                  : translate(
-                      'auto.components.auto-evolve-center.drawer.confirmPolicy',
-                      'Confirm and save policy'
-                    )}
+                  : effectiveScope === 'once'
+                    ? translate(
+                        'auto.components.auto-evolve-center.drawer.confirmOnce',
+                        'Confirm decision'
+                      )
+                    : translate(
+                        'auto.components.auto-evolve-center.drawer.confirmPolicy',
+                        'Confirm and save policy'
+                      )}
             </Button>
           </div>
         </footer>

@@ -7,8 +7,10 @@ import type { DecisionGroup } from './auto-evolve-center-model'
 import {
   decisionGroupActionable,
   formatCenterRemaining,
+  isDecisionOptionSubmittable,
   itemProject
 } from './auto-evolve-center-model'
+import { decisionOptionLabel } from './auto-evolve-center-labels'
 
 export function decisionTypeLabel(type: string): string {
   switch (type) {
@@ -117,6 +119,50 @@ export function DecisionGroupCard({
           {decision.options.map((option) => {
             const comparison = decision.comparison?.[option]
             const isRecommended = option === recommended
+            const submittable = isDecisionOptionSubmittable(decision, option)
+            const comparisonText = comparison
+              ? [
+                  comparison.benefit &&
+                    translate(
+                      'auto.components.auto-evolve-center.card.benefit',
+                      'Benefit: {{value}}',
+                      { value: comparison.benefit }
+                    ),
+                  comparison.cost &&
+                    translate('auto.components.auto-evolve-center.card.cost', 'Cost: {{value}}', {
+                      value: comparison.cost
+                    }),
+                  comparison.risk &&
+                    translate('auto.components.auto-evolve-center.card.risk', 'Risk: {{value}}', {
+                      value: comparison.risk
+                    })
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : ''
+            if (!submittable) {
+              return (
+                <div
+                  key={option}
+                  className="flex flex-col gap-1 rounded-md border border-dashed border-border/80 bg-muted/20 px-3 py-2 text-left"
+                >
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    {decisionOptionLabel(decision.type, option)}
+                    <Badge variant="outline">
+                      {translate(
+                        'auto.components.auto-evolve-center.permission.notSubmittable',
+                        'Not submittable'
+                      )}
+                    </Badge>
+                  </span>
+                  {comparisonText ? (
+                    <span className="text-[11px] leading-snug text-muted-foreground">
+                      {comparisonText}
+                    </span>
+                  ) : null}
+                </div>
+              )
+            }
             return (
               <button
                 key={option}
@@ -126,37 +172,16 @@ export function DecisionGroupCard({
                 className="flex flex-col gap-1 rounded-md bg-muted/40 px-3 py-2 text-left shadow-[inset_0_0_0_1px_var(--border)] transition-colors hover:bg-muted/70 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                  {option}
+                  {decisionOptionLabel(decision.type, option)}
                   {isRecommended ? (
                     <Badge variant="secondary">
                       {translate('auto.components.auto-evolve-center.card.recommended', 'Rec.')}
                     </Badge>
                   ) : null}
                 </span>
-                {comparison ? (
+                {comparisonText ? (
                   <span className="text-[11px] leading-snug text-muted-foreground">
-                    {[
-                      comparison.benefit &&
-                        translate(
-                          'auto.components.auto-evolve-center.card.benefit',
-                          'Benefit: {{value}}',
-                          { value: comparison.benefit }
-                        ),
-                      comparison.cost &&
-                        translate(
-                          'auto.components.auto-evolve-center.card.cost',
-                          'Cost: {{value}}',
-                          { value: comparison.cost }
-                        ),
-                      comparison.risk &&
-                        translate(
-                          'auto.components.auto-evolve-center.card.risk',
-                          'Risk: {{value}}',
-                          { value: comparison.risk }
-                        )
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
+                    {comparisonText}
                   </span>
                 ) : null}
               </button>

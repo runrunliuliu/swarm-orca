@@ -10,6 +10,12 @@ export type AutoEvolveDecisionOptionComparison = {
   risk: string
 }
 
+export type AutoEvolveDecisionContext = {
+  worktreeId?: string
+  terminalHandle?: string
+  agentStatus?: Record<string, unknown>
+}
+
 export type AutoEvolveDecision = {
   key: string
   question: string
@@ -25,6 +31,8 @@ export type AutoEvolveDecision = {
   evidence: string
   rollback: string
   reversibility: string
+  /** Optional decision-type-specific context (e.g. permission worktree/terminal coordinates). */
+  context?: AutoEvolveDecisionContext
 }
 
 export type AutoEvolveItemKind = 'decision' | 'review' | 'delivery' | 'notification'
