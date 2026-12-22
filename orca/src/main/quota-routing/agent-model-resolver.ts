@@ -7,6 +7,7 @@ import {
 } from '../../shared/devin-model-list-probe'
 import { readDevinSessionIndex, type DevinSessionIndex } from '../devin-usage/devin-session-index'
 import { resolveDevinUsageRoots } from '../devin-usage/devin-usage-paths'
+import { piSessionForRow, PiSessionModels } from './pi-session-model'
 import type { ActiveAgentTerminal, PoolModelResolver } from './pool-terminal-attribution'
 
 // Why: Devin lifecycle hooks carry no `model` field, so quota-routing
@@ -75,6 +76,7 @@ export function collectActiveAgentTerminals(
       continue
     }
     active.push({
+      ...piSessionForRow(row),
       agent: row.agentType,
       profile: row.model ?? null,
       providerSessionId: row.providerSession?.id ?? null,
@@ -110,6 +112,7 @@ export function collectModelResolverTerminals(
       continue
     }
     terminals.push({
+      ...piSessionForRow(row),
       agent: row.agentType,
       profile: row.model ?? null,
       providerSessionId: row.providerSession?.id ?? null,
@@ -280,7 +283,7 @@ export class DevinAgentModelResolver implements AgentModelResolver {
     }
   }
 
-  private async awaitBounded(refresh: Promise<void> | null): Promise<void> {
+  protected async awaitBounded(refresh: Promise<void> | null): Promise<void> {
     if (refresh === null) {
       return
     }
@@ -298,5 +301,25 @@ export class DevinAgentModelResolver implements AgentModelResolver {
         clearTimeout(timer)
       }
     }
+  }
+}
+
+export class HostAgentModelResolver extends DevinAgentModelResolver {
+  private readonly piModels = new PiSessionModels()
+
+  override async prepare(
+    terminals: readonly ActiveAgentTerminal[],
+    candidates: readonly AgentCandidateConfig[]
+  ): Promise<void> {
+    await Promise.all([
+      super.prepare(terminals, candidates),
+      this.awaitBounded(this.piModels.prepare(terminals))
+    ])
+  }
+
+  override resolveTerminalModel(terminal: ActiveAgentTerminal): string | null {
+    return terminal.agent === 'pi' && terminal.piSession
+      ? this.piModels.resolve(terminal.piSession)
+      : super.resolveTerminalModel(terminal)
   }
 }

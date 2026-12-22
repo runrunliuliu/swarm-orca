@@ -17,6 +17,7 @@ import { readCodebuddySessionModel } from '../codebuddy-usage/codebuddy-session-
 import { readAntigravitySessionModel } from '../antigravity-usage/antigravity-session-model'
 import type { AntigravityModelCatalog } from './antigravity-model-catalog'
 import { ObservedWindowCache, type ObservedWindowUpdate } from './observed-window-cache'
+import type { PiUsageCacheReader, TokenUsageCacheReader } from './pi-soft-budget'
 import { PoolStateAggregator, type PoolStateAggregatorDeps } from './pool-state-aggregator'
 import {
   AGENT_QUOTA_ROUTING_CONFIG_FILENAME,
@@ -78,8 +79,14 @@ const AUTO_LIVE_QUOTA_REFRESH_TIMEOUT_MS = 30_000
 const AUTO_LIVE_QUOTA_REFRESH_MIN_INTERVAL_MS = 60_000
 const AUTO_LIVE_QUOTA_REFRESH_FAILURE_BACKOFF_MS = 5 * 60_000
 
+type SoftBudgetUsageProvider = 'pi' | 'devin' | 'codebuddy' | 'trae'
+
 function isAutoFreshSnapshot(snapshot: PoolRuntimeSnapshot | undefined): boolean {
   return snapshot?.source === 'live_quota' && !snapshot.isStale
+}
+
+function isFreshSoftBudgetSnapshot(snapshot: PoolRuntimeSnapshot | undefined): boolean {
+  return snapshot?.source === 'local_budget' && snapshot.localBudgetFreshness === 'fresh'
 }
 
 export class AgentQuotaRoutingService {
@@ -99,6 +106,13 @@ export class AgentQuotaRoutingService {
   private lastProviderRefreshFailedAt = 0
   private lastDevinAutoRefreshAt = 0
   private lastDevinAutoRefreshFailedAt = 0
+  private softBudgetRefreshInFlight: Promise<void> | null = null
+  private readonly lastSoftBudgetRefreshAt = new Map<SoftBudgetUsageProvider, number>()
+  private readonly lastSoftBudgetRefreshFailedAt = new Map<SoftBudgetUsageProvider, number>()
+  private readonly getPiUsageReader: PoolStateAggregatorDeps['getPiUsageReader']
+  private readonly getDevinUsageReader: PoolStateAggregatorDeps['getDevinUsageReader']
+  private readonly getCodebuddyUsageReader: PoolStateAggregatorDeps['getCodebuddyUsageReader']
+  private readonly getTraeUsageReader: PoolStateAggregatorDeps['getTraeUsageReader']
   private readonly userDataDir: string
   private readonly getActiveAgentTerminals: PoolStateAggregatorDeps['getActiveAgentTerminals']
   private readonly getModelResolverTerminals:
@@ -121,6 +135,10 @@ export class AgentQuotaRoutingService {
     this.findAgentStatusRow = deps.findAgentStatusRow
     this.probeDevinQuotaWindows = deps.probeDevinQuotaWindows
     this.refreshRateLimits = deps.refreshRateLimits
+    this.getPiUsageReader = deps.getPiUsageReader
+    this.getDevinUsageReader = deps.getDevinUsageReader
+    this.getCodebuddyUsageReader = deps.getCodebuddyUsageReader
+    this.getTraeUsageReader = deps.getTraeUsageReader
     this.devinProbeIntervalMs = deps.devinQuotaProbeIntervalMs ?? DEVIN_QUOTA_PROBE_INTERVAL_MS
     this.antigravityCatalogResolver = deps.antigravityCatalog
     this.autoEvolve = new AutoEvolveLaunches(
@@ -153,20 +171,10 @@ export class AgentQuotaRoutingService {
     return this.cachedConfig?.candidates ?? []
   }
 
-  /** Post-launch model evidence for agents whose hook rows omit `model`
-   *  (issue #324): Devin joins sessions.db through the bounded resolver;
-   *  CodeBuddy reads the session transcript's `providerData.model`. Anything
-   *  else stays null — the outcome then reports pending/unverified. */
+  /** Use observed session evidence only. Missing evidence keeps the launch pending. */
   private resolveLaunchedModel(agent: string, row: AgentStatusRowMatch): string | null {
-    if (agent === 'devin' && this.modelResolver) {
-      return this.modelResolver.resolveTerminalModel({
-        agent: 'devin',
-        profile: null,
-        providerSessionId: row.providerSessionId,
-        connectionId: row.connectionId,
-        paneKey: row.paneKey,
-        terminalHandle: row.terminalHandle
-      })
+    if ((agent === 'devin' || agent === 'pi') && this.modelResolver) {
+      return this.modelResolver.resolveTerminalModel({ ...row, agent, profile: null })
     }
     if (agent === 'codebuddy' && row.providerSessionId) {
       return readCodebuddySessionModel(row.providerSessionId)
@@ -190,7 +198,7 @@ export class AgentQuotaRoutingService {
       await this.antigravityCatalogResolver?.prepare()
       return
     }
-    if (pending.agent !== 'devin' || !this.modelResolver) {
+    if ((pending.agent !== 'devin' && pending.agent !== 'pi') || !this.modelResolver) {
       return
     }
     const row = this.findAgentStatusRow?.(terminalHandle) ?? null
@@ -198,16 +206,7 @@ export class AgentQuotaRoutingService {
       return
     }
     await this.modelResolver.prepare(
-      [
-        {
-          agent: 'devin',
-          profile: null,
-          providerSessionId: row.providerSessionId,
-          connectionId: row.connectionId,
-          paneKey: row.paneKey,
-          terminalHandle: row.terminalHandle
-        }
-      ],
+      [{ ...row, agent: pending.agent, profile: null }],
       this.cachedConfig?.candidates ?? []
     )
   }
@@ -285,15 +284,21 @@ export class AgentQuotaRoutingService {
 
   async recommend(
     options: QuotaRoutingRecommendOptions = {},
-    now = Date.now()
+    now?: number
   ): Promise<RoutingDecisionSnapshot> {
-    this.kickDevinQuotaProbe(now)
+    const startNow = now ?? Date.now()
+    this.kickDevinQuotaProbe(startNow)
     await this.prepareActiveTerminals()
     await this.prepareAntigravityCatalog()
     if ((options.mode ?? 'advisory') === 'auto') {
-      await this.refreshStaleLiveQuotaPools(now)
+      await Promise.all([
+        this.refreshStaleLiveQuotaPools(startNow),
+        this.refreshStaleSoftBudgetPools(startNow)
+      ])
     }
-    return this.rankPrepared(options, now)
+    // An implicit clock must not rank against the pre-refresh instant: the
+    // awaited refreshes can land observations newer than startNow (#406).
+    return this.rankPrepared(options, now ?? Date.now())
   }
 
   private rankPrepared(
@@ -343,8 +348,8 @@ export class AgentQuotaRoutingService {
     return decision
   }
 
-  async takeAutoEvolveRecommendation(clientMutationId: string | undefined, now = Date.now()) {
-    const entry = this.autoEvolve.take(clientMutationId, now)
+  async takeAutoEvolveRecommendation(clientMutationId: string | undefined, now?: number) {
+    const entry = this.autoEvolve.take(clientMutationId, now ?? Date.now())
     if (!entry) {
       return null
     }
@@ -352,7 +357,11 @@ export class AgentQuotaRoutingService {
     await this.prepareAntigravityCatalog()
     // No await between the final quota check and reservation: concurrent creates share headroom.
     this.reloadConfig()
-    const decision = this.rankPrepared({ mode: 'auto', autoEvolveCandidate: entry.explicit }, now)
+    const decisionNow = now ?? Date.now()
+    const decision = this.rankPrepared(
+      { mode: 'auto', autoEvolveCandidate: entry.explicit },
+      decisionNow
+    )
     const current = decision.rankedCandidates.find((row) => row.candidateId === entry.candidateId)
     if (
       !current?.eligible ||
@@ -363,7 +372,7 @@ export class AgentQuotaRoutingService {
     ) {
       return null
     }
-    this.reserveLaunch(entry.poolId, now)
+    this.reserveLaunch(entry.poolId, decisionNow)
     return entry
   }
 
@@ -672,6 +681,124 @@ export class AgentQuotaRoutingService {
     }
     if (runDevin && !staleDevinPoolIds.every((id) => isAutoFreshSnapshot(after[id]))) {
       this.lastDevinAutoRefreshFailedAt = now
+    }
+  }
+
+  private getSoftBudgetReader(
+    provider: SoftBudgetUsageProvider
+  ): PiUsageCacheReader | TokenUsageCacheReader | null {
+    try {
+      if (provider === 'pi') {
+        return this.getPiUsageReader?.() ?? null
+      }
+      if (provider === 'devin') {
+        return this.getDevinUsageReader?.() ?? null
+      }
+      if (provider === 'trae') {
+        return this.getTraeUsageReader?.() ?? null
+      }
+      return this.getCodebuddyUsageReader?.() ?? null
+    } catch {
+      return null
+    }
+  }
+
+  /** Issue #377: after midnight, cached local usage scans still carry
+   *  yesterday's completion day until something triggers a scan. Refresh
+   *  stale enabled soft-budget usage readers once before auto admission so a
+   *  healthy 0-record day resolves as 0% used instead of holding overnight. */
+  private async refreshStaleSoftBudgetPools(now: number): Promise<void> {
+    const config = this.cachedConfig
+    if (!config) {
+      return
+    }
+    const enabledPoolIds = new Set(
+      config.candidates.filter((candidate) => candidate.enabled).map((c) => c.poolId)
+    )
+    const collectAutoSnapshots = () =>
+      this.aggregator.collectSnapshots(config.pools, config.candidates, now, {
+        liveQuotaMaxAgeMs: AUTO_LIVE_QUOTA_MAX_SNAPSHOT_AGE_MS
+      })
+    const snapshots = collectAutoSnapshots()
+    const stalePoolsByProvider = new Map<SoftBudgetUsageProvider, string[]>()
+    for (const pool of config.pools) {
+      if (!enabledPoolIds.has(pool.poolId) || !pool.softBudget) {
+        continue
+      }
+      const snapshot = snapshots[pool.poolId]
+      if (snapshot?.source === 'live_quota' || isFreshSoftBudgetSnapshot(snapshot)) {
+        continue
+      }
+      const provider = pool.softBudget.usageProvider
+      const reader = this.getSoftBudgetReader(provider)
+      if (!reader?.refresh) {
+        continue
+      }
+      let enabled = false
+      try {
+        enabled = Boolean(reader.getScanState()?.enabled)
+      } catch {
+        enabled = false
+      }
+      if (!enabled) {
+        continue
+      }
+      const list = stalePoolsByProvider.get(provider) ?? []
+      list.push(pool.poolId)
+      stalePoolsByProvider.set(provider, list)
+    }
+    if (stalePoolsByProvider.size === 0) {
+      return
+    }
+    if (this.softBudgetRefreshInFlight !== null) {
+      await this.awaitLiveQuotaRefresh(this.softBudgetRefreshInFlight)
+      return
+    }
+    const providersToRun: SoftBudgetUsageProvider[] = []
+    for (const provider of stalePoolsByProvider.keys()) {
+      const lastAt = this.lastSoftBudgetRefreshAt.get(provider) ?? 0
+      const lastFailedAt = this.lastSoftBudgetRefreshFailedAt.get(provider) ?? 0
+      if (
+        now - lastAt >= AUTO_LIVE_QUOTA_REFRESH_MIN_INTERVAL_MS &&
+        now - lastFailedAt >= AUTO_LIVE_QUOTA_REFRESH_FAILURE_BACKOFF_MS
+      ) {
+        providersToRun.push(provider)
+        this.lastSoftBudgetRefreshAt.set(provider, now)
+      }
+    }
+    if (providersToRun.length === 0) {
+      return
+    }
+    const run = Promise.all(
+      providersToRun.map((provider) => {
+        const reader = this.getSoftBudgetReader(provider)
+        const refresh = reader?.refresh?.bind(reader)
+        return refresh
+          ? Promise.resolve()
+              .then(() => refresh(true))
+              .catch(() => undefined)
+          : Promise.resolve()
+      })
+    ).then(() => undefined)
+    this.softBudgetRefreshInFlight = run
+    void run.finally(() => {
+      if (this.softBudgetRefreshInFlight === run) {
+        this.softBudgetRefreshInFlight = null
+      }
+    })
+    const completed = await this.awaitLiveQuotaRefresh(run)
+    if (!completed) {
+      for (const provider of providersToRun) {
+        this.lastSoftBudgetRefreshFailedAt.set(provider, now)
+      }
+      return
+    }
+    const after = collectAutoSnapshots()
+    for (const provider of providersToRun) {
+      const poolIds = stalePoolsByProvider.get(provider) ?? []
+      if (!poolIds.every((id) => isFreshSoftBudgetSnapshot(after[id]))) {
+        this.lastSoftBudgetRefreshFailedAt.set(provider, now)
+      }
     }
   }
 

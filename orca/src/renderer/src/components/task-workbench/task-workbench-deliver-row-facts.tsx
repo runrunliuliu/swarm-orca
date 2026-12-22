@@ -41,6 +41,10 @@ const DELIVER_STATE_COPY: Record<
     fallback: 'Delivering'
   },
   'one-writer': { key: 'auto.components.TaskWorkbenchDeliver.stateDeliverable', fallback: 'Ready' },
+  'mentor-reviewing': {
+    key: 'auto.components.TaskWorkbenchDeliver.stateMentorReviewing',
+    fallback: 'Mentor reviewing'
+  },
   'zero-evidence': {
     key: 'auto.components.TaskWorkbenchDeliver.stateDeliverable',
     fallback: 'Ready'

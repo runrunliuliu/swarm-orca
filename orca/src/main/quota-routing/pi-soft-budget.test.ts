@@ -247,3 +247,103 @@ describe('pi-soft-budget providerFilter (issue #290)', () => {
     ).toMatchObject({ usedPercent: 0, costSource: 'unknown' })
   })
 })
+
+describe('pi-soft-budget cross-midnight zero-usage and reader failures (issue #377)', () => {
+  const AFTER_MIDNIGHT = new Date(2026, 11, 20, 0, 1, 0).getTime()
+
+  it('returns 0% with fresh scan when daily window has no records after midnight (yesterday rows or empty array)', () => {
+    const yesterdayOnlyPi = makeReader([makeRow({ day: '2026-12-19', costUsd: 3.5 })], {
+      lastScanCompletedAt: AFTER_MIDNIGHT
+    })
+    expect(
+      readPiSoftBudgetUsage(
+        { window: 'daily', usageProvider: 'pi', maxCostUsd: 5 },
+        yesterdayOnlyPi,
+        AFTER_MIDNIGHT
+      )
+    ).toMatchObject({ usedPercent: 0, scanFreshness: 'fresh' })
+
+    const emptyPi = makeReader([], {
+      lastScanCompletedAt: AFTER_MIDNIGHT,
+      hasAnyPiData: false
+    })
+    expect(
+      readPiSoftBudgetUsage(
+        { window: 'daily', usageProvider: 'pi', maxCostUsd: 5 },
+        emptyPi,
+        AFTER_MIDNIGHT
+      )
+    ).toMatchObject({ usedPercent: 0, scanFreshness: 'fresh' })
+
+    const emptyTokenReader = {
+      getScanState: () => ({
+        enabled: true,
+        lastScanCompletedAt: AFTER_MIDNIGHT,
+        lastScanError: null,
+        hasAnyData: false
+      }),
+      getCachedDailyAggregates: () => []
+    }
+    expect(
+      readTokenSoftBudgetUsage(
+        { window: 'daily', usageProvider: 'devin', maxTokens: 1_000_000 },
+        emptyTokenReader,
+        AFTER_MIDNIGHT
+      )
+    ).toMatchObject({ usedPercent: 0, costSource: null, scanFreshness: 'fresh' })
+
+    const yesterdayOnlyTokenReader = {
+      getScanState: () => ({
+        enabled: true,
+        lastScanCompletedAt: AFTER_MIDNIGHT,
+        lastScanError: null,
+        hasAnyData: true
+      }),
+      getCachedDailyAggregates: () => [
+        { day: '2026-12-19', model: 'swe-2-flash', eventCount: 4, totalTokens: 400_000 }
+      ]
+    }
+    expect(
+      readTokenSoftBudgetUsage(
+        { window: 'daily', usageProvider: 'codebuddy', maxTokens: 1_000_000 },
+        yesterdayOnlyTokenReader,
+        AFTER_MIDNIGHT
+      )
+    ).toMatchObject({ usedPercent: 0, costSource: null, scanFreshness: 'fresh' })
+  })
+
+  it('fails closed with null usedPercent when the usage reader throws', () => {
+    const throwingPiReader: PiUsageCacheReader = {
+      getScanState: () => {
+        throw new Error('corrupt usage cache')
+      },
+      getCachedDailyAggregates: () => []
+    }
+    expect(
+      readPiSoftBudgetUsage(
+        { window: 'daily', usageProvider: 'pi', maxCostUsd: 5 },
+        throwingPiReader,
+        AFTER_MIDNIGHT
+      )
+    ).toEqual({ usedPercent: null, costSource: null, scanFreshness: 'unverified' })
+
+    const throwingTokenReader = {
+      getScanState: () => ({
+        enabled: true,
+        lastScanCompletedAt: AFTER_MIDNIGHT,
+        lastScanError: null,
+        hasAnyData: false
+      }),
+      getCachedDailyAggregates: () => {
+        throw new Error('sqlite busy')
+      }
+    }
+    expect(
+      readTokenSoftBudgetUsage(
+        { window: 'daily', usageProvider: 'devin', maxTokens: 1_000_000 },
+        throwingTokenReader,
+        AFTER_MIDNIGHT
+      )
+    ).toEqual({ usedPercent: null, costSource: null, scanFreshness: 'unverified' })
+  })
+})

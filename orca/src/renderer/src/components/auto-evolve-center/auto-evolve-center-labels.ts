@@ -1,5 +1,45 @@
 import { translate } from '@/i18n/i18n'
-import type { AutoEvolveStop } from '../../../../shared/auto-evolve-center-types'
+import type {
+  AutoEvolveCandidateReason,
+  AutoEvolveStop
+} from '../../../../shared/auto-evolve-center-types'
+
+export function candidateReasonLabel({ code, count }: AutoEvolveCandidateReason): string {
+  switch (code) {
+    case 'acceptance_missing':
+      return translate(
+        'auto.components.auto-evolve-center.candidates.acceptanceMissing',
+        'Missing acceptance criteria ({{count}})',
+        { count }
+      )
+    case 'dependency_unverified':
+      return translate(
+        'auto.components.auto-evolve-center.candidates.dependencyUnverified',
+        'Unverified dependencies ({{count}})',
+        { count }
+      )
+    case 'dependency_open':
+      return translate(
+        'auto.components.auto-evolve-center.candidates.dependencyOpen',
+        'Open dependencies ({{count}})',
+        { count }
+      )
+    case 'existing_pull_request':
+      return translate(
+        'auto.components.auto-evolve-center.candidates.existingPullRequest',
+        'Existing pull request ({{count}})',
+        { count }
+      )
+    case 'existing_pull_request_linked_worktree':
+      return translate(
+        'auto.components.auto-evolve-center.candidates.linkedPullRequest',
+        'Worktree linked to a pull request ({{count}})',
+        { count }
+      )
+    default:
+      return `${stopCodeLabel(code)} (${count})`
+  }
+}
 
 /** Where a guardrail stop applies; pool stops name their poolId as the target. */
 export function stopScopeLabel(stop: AutoEvolveStop): string {

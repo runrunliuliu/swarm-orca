@@ -245,6 +245,93 @@ describe('projectTaskWorkbenchDeliver — one writer', () => {
   })
 })
 
+describe('projectTaskWorkbenchDeliver — Mentored pair busy/idle combinations (issue #389)', () => {
+  // The reviewer rules, table-driven: `mentor` marks the read-only Mentor row,
+  // everything else is a writer. Worker Working keeps the one-writer block in
+  // every Mentor state; an idle Mentor never blocks but announces the
+  // auto-release; a working Mentor gets its own wait-or-release reason.
+  const worker = (bucket: 'working' | 'idle'): AgentRowView => agentRow('worker', LIVE, bucket)
+  const mentor = (bucket: 'working' | 'idle'): AgentRowView => ({
+    ...agentRow('mentor', LIVE, bucket),
+    mentor: true
+  })
+
+  const combos: {
+    name: string
+    rows: AgentRowView[]
+    state: string
+    enabled: boolean
+    autoReleaseNotice: boolean
+  }[] = [
+    {
+      name: 'Worker Working + Mentor Working → one-writer block',
+      rows: [worker('working'), mentor('working')],
+      state: 'one-writer',
+      enabled: false,
+      autoReleaseNotice: false
+    },
+    {
+      name: 'Worker Working + Mentor Idle → one-writer block',
+      rows: [worker('working'), mentor('idle')],
+      state: 'one-writer',
+      enabled: false,
+      autoReleaseNotice: false
+    },
+    {
+      name: 'Worker Idle + Mentor Working → mentor-reviewing block',
+      rows: [worker('idle'), mentor('working')],
+      state: 'mentor-reviewing',
+      enabled: false,
+      autoReleaseNotice: false
+    },
+    {
+      name: 'Worker Idle + Mentor Idle → deliver allowed with auto-release notice',
+      rows: [worker('idle'), mentor('idle')],
+      state: 'evidence-not-read',
+      enabled: true,
+      autoReleaseNotice: true
+    },
+    {
+      name: 'Worker Idle, no Mentor → deliver allowed, no notice',
+      rows: [worker('idle')],
+      state: 'evidence-not-read',
+      enabled: true,
+      autoReleaseNotice: false
+    }
+  ]
+
+  for (const combo of combos) {
+    it(combo.name, () => {
+      const projection = projectTaskWorkbenchDeliver(
+        makeView({ agents: combo.rows, delivery: undefined })
+      )
+      expect(projection.state).toBe(combo.state)
+      expect(projection.action.kind).toBe('deliver')
+      if (projection.action.kind === 'deliver') {
+        expect(projection.action.enabled).toBe(combo.enabled)
+      }
+      const notices = projection.attention.map((notice) => notice.key)
+      expect(
+        notices.includes('auto.components.TaskWorkbenchDeliver.mentorAutoRelease')
+      ).toBe(combo.autoReleaseNotice)
+    })
+  }
+
+  it('a working Mentor row never counts as the one writer', () => {
+    const projection = projectTaskWorkbenchDeliver(
+      makeView({ agents: [mentor('working')], delivery: undefined })
+    )
+    expect(projection.state).toBe('mentor-reviewing')
+    expect(projection.action).toMatchObject({
+      kind: 'deliver',
+      enabled: false,
+      disabledReason: {
+        key: 'auto.components.TaskWorkbenchDeliver.disabledMentorReviewing'
+      }
+    })
+  })
+})
+
 describe('projectTaskWorkbenchDeliver — an existing DELIVER session', () => {
   it('deliver-session: the marker row becomes open-terminal and outranks one-writer', () => {
     const view = makeView({

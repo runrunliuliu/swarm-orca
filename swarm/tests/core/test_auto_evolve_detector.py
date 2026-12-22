@@ -84,6 +84,77 @@ class QuotaAdmissionTests(DetectorCase):
             'quota_admission', bare)['status'], 'insufficient_evidence')
 
 
+class SchedulerLedgerQuotaAdmissionTests(DetectorCase):
+    """End-to-end: scheduler -> ledger -> trace_collect -> quota_admission.v1."""
+
+    def _run_scheduler_and_detect(self, name, mutate=None):
+        import auto_evolve_scheduler as scheduler
+        import auto_evolve_trace_collect as collect
+        from auto_evolve_fixture import window
+        from auto_evolve_plan_fixture import NOW, issue, snapshot
+
+        state_dir = self.dir / name
+        data = snapshot(at=NOW, issues=[issue(1)])
+        data['quotaDecision']['decidedAt'] = NOW
+        pool = data['quotaDecision']['poolSnapshots']['pool']
+        pool.update(
+            observedAt=NOW,
+            observationIsAttributed=True,
+            primaryWindow=window(20, 300, NOW + 3_600_000, NOW),
+            secondaryWindow=window(40, 10080, NOW + 86_400_000, NOW),
+        )
+        if mutate is not None:
+            mutate(pool, NOW, window)
+        store = scheduler.open_store(state_dir, clock=lambda: NOW)
+        store.authorize(
+            repo='id:repo-test',
+            runtime_id='runtime-test',
+            deadline_at=NOW + 12 * 3_600_000,
+            provider_identity=data['authorization']['providerIdentity'],
+        )
+        tick_result = store.tick(
+            lambda: data,
+            runtime_id='runtime-test',
+            launch=lambda req: {
+                'status': 'started',
+                'identity': {'status': 'verified', 'poolId': 'pool'},
+                'delivery': {'verdict': 'development_started'},
+            },
+        )
+        traces = collect.collect_traces(state_dir)
+        self.assertEqual(len(traces), 1)
+        result = detector.detect('quota_admission', traces[0], at=NOW)
+        return tick_result, result
+
+    def test_healthy_snapshot_classified_as_miss(self):
+        tick_result, detection = self._run_scheduler_and_detect('healthy')
+        self.assertEqual(tick_result['action'], 'launched')
+        self.assertEqual(detection['status'], 'miss')
+
+    def test_stale_unattributed_or_in_flight_triggers_stale_activity_evidence(self):
+        cases = (
+            ('stale', lambda pool, now, w: pool.update(isStale=True)),
+            ('unattributed', lambda pool, now, w: pool.update(observationIsAttributed=False)),
+            ('in-flight', lambda pool, now, w: pool.update(activeInFlight=1)),
+        )
+        for name, mutate in cases:
+            with self.subTest(case=name):
+                _, detection = self._run_scheduler_and_detect(name, mutate)
+                self.assertEqual((detection['status'], detection['mechanism']),
+                                 ('hit', 'stale_activity_evidence'))
+
+    def test_real_shortage_below_reserve_plus_buffer_classified_as_quota_below_reserve(self):
+        def mutate(pool, now, w):
+            # 5h window: remaining 25% < 30% reserve + 15% buffer
+            pool['primaryWindow'] = w(75, 300, now + 3_600_000, now)
+
+        tick_result, detection = self._run_scheduler_and_detect('shortage', mutate)
+        self.assertEqual((tick_result['action'], tick_result['reason']),
+                         ('paused', 'window_below_reserve'))
+        self.assertEqual((detection['status'], detection['mechanism']),
+                         ('hit', 'quota_below_reserve'))
+
+
 class HypothesisTests(DetectorCase):
     def sample(self, **overrides):
         row = {'traceId': 't1', 'taskKey': 'k1', 'outcome': 'confirmed_failure',

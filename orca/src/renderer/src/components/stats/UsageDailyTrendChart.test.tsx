@@ -20,7 +20,8 @@ const ZERO_TOKENS: Record<UsageProviderId, number> = {
   pi: 0,
   antigravity: 0,
   devin: 0,
-  codebuddy: 0
+  codebuddy: 0,
+  trae: 0
 }
 
 function provider(id: UsageProviderId, label: string): UsageProviderOverview {

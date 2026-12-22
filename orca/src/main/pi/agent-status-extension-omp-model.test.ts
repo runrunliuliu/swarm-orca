@@ -140,18 +140,20 @@ describe('OMP model reporting', () => {
     ])
   })
 
-  it('never reports a model from a plain Pi runtime', async () => {
+  it('reports Pi model changes without advertising the OMP switch command', async () => {
     const harness = createAgentStatusExtensionHarness({ kind: 'pi' })
 
     await harness.callHook('agent_start', undefined, { model: DEEPSEEK })
     await settled(harness.fetchMock, 1)
     await harness.callHook('model_select', { model: MINIMAX, source: 'set' }, { model: MINIMAX })
-    await harness.callHook('tool_execution_end', { toolName: 'bash' }, { model: MINIMAX })
     await settled(harness.fetchMock, 2)
+    await harness.callHook('tool_execution_end', { toolName: 'bash' }, { model: MINIMAX })
+    await settled(harness.fetchMock, 3)
 
     expect(postedPayloads(harness.fetchMock)).toEqual([
-      { hook_event_name: 'agent_start' },
-      { hook_event_name: 'tool_execution_end', tool_name: 'bash' }
+      { hook_event_name: 'agent_start', model: 'deepseek/deepseek-v4-pro' },
+      { hook_event_name: 'model_select', model: 'minimax-cn/MiniMax-M3' },
+      { hook_event_name: 'tool_execution_end', tool_name: 'bash', model: 'minimax-cn/MiniMax-M3' }
     ])
   })
 

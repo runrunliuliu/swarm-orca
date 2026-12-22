@@ -29,8 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 # Re-exported so callers (tests, docs, `python3 session_retrospective.py`) have one entry point.
-from session_adapters import (AGENTS, CONTRACTS, TURN_SEMANTICS, parse_agy, parse_codex_rollout,
-                              parse_pi)
+from session_adapters import (AGENTS, CONTRACTS, TURN_SEMANTICS, parse_agy, parse_codebuddy,
+                              parse_codex_rollout, parse_pi)
 from session_records import (_as_dict, _bytes, _exit_code, _iso, _read_lines, _seconds,
                              _sorted_counts, OUTPUT_MARKERS, file_sha256, prefix_sha256)
 from session_taxonomy import FULL_SCOPE, TARGETED_SCOPE, classify_tool
@@ -38,8 +38,9 @@ from session_taxonomy import FULL_SCOPE, TARGETED_SCOPE, classify_tool
 # Kept importable from this module: older callers and the tests reach for these names here.
 __all__ = ["AGENTS", "CONTRACTS", "anomaly_pointers", "build_facts", "classify_tool", "discover",
            "dispatch_identity", "file_sha256", "final_diff_names", "git_coverage",
-           "intent_matches", "issue_refs", "main", "orientation_index", "parse_codex_rollout",
-           "parse_pi", "pi_slug", "prefix_sha256", "resolve_intent", "session_windows"]
+           "intent_matches", "issue_refs", "main", "orientation_index", "parse_codebuddy",
+           "parse_codex_rollout", "parse_pi", "pi_slug", "prefix_sha256", "resolve_intent",
+           "session_windows"]
 
 
 SCHEMA_VERSION = 1
@@ -134,7 +135,18 @@ def default_roots():
         "trae": os.path.join(home, ".trae", "cli", "sessions"),
         # Antigravity's root is the CLI home, not a sessions directory: brain/<conv>/ holds the rest.
         "agy": os.path.join(home, ".gemini", "antigravity-cli"),
+        "codebuddy": (_codebuddy_projects_root(home)),
     }
+
+
+def _codebuddy_projects_root(home):
+    override = os.environ.get("CODEBUDDY_PROJECTS_DIR", "").strip()
+    if override:
+        return override
+    home_override = os.environ.get("CODEBUDDY_HOME", "").strip()
+    if home_override:
+        return os.path.join(home_override, "projects")
+    return os.path.join(home, ".codebuddy", "projects")
 
 
 def pi_slug(worktree):
@@ -175,6 +187,9 @@ def discover(roots, worktree, agents=AGENTS):
             paths = [path for path, _workspace in entries]
         elif agent == "pi":
             paths, problem = _pi_candidates(root, worktree)
+            entries = None
+        elif agent == "codebuddy":
+            paths, problem = _codebuddy_candidates(root, worktree)
             entries = None
         else:
             paths, problem = _rollout_candidates(root, worktree)
@@ -256,6 +271,71 @@ def _pi_header_cwd(path):
     except (OSError, ValueError):
         return None
     return record.get("cwd")
+
+
+def _codebuddy_header_cwd(path):
+    """The first `cwd` recorded in a CodeBuddy transcript, or None when it cannot be read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                return None
+            for line in source:
+                try:
+                    record = _as_dict(json.loads(line))
+                except ValueError:
+                    continue
+                cwd = record.get("cwd")
+                if isinstance(cwd, str) and cwd.strip():
+                    return cwd
+    except OSError:
+        return None
+    return None
+
+
+def _codebuddy_candidates(root, worktree):
+    """`<root>/<bucket>/<session-id>.jsonl` whose own record `cwd` lies in `worktree`.
+
+    The bucket name encodes a cwd, but attribution reads each transcript's recorded `cwd` instead
+    of decoding it. Symlinks (bucket or file) and nested subagent directories are skipped, and
+    each candidate's real path must stay inside the root.
+    """
+    root_real = os.path.realpath(root)
+    paths = []
+    problems = []
+    try:
+        buckets = sorted(os.scandir(root), key=lambda entry: entry.name)
+    except OSError as error:
+        return [], _problem(root, error)
+    for bucket in buckets:
+        try:
+            if not bucket.is_dir(follow_symlinks=False):
+                continue
+        except OSError as error:
+            problems.append(_problem(bucket.path, error))
+            continue
+        try:
+            entries = sorted(os.scandir(bucket.path), key=lambda entry: entry.name)
+        except OSError as error:
+            problems.append(_problem(bucket.path, error))
+            continue
+        for entry in entries:
+            try:
+                if not entry.is_file(follow_symlinks=False) or not entry.name.endswith(".jsonl"):
+                    continue
+            except OSError as error:
+                problems.append(_problem(entry.path, error))
+                continue
+            path = entry.path
+            if not _inside(os.path.realpath(path), root_real):
+                continue
+            cwd = _codebuddy_header_cwd(path)
+            if isinstance(cwd, str) and _inside(cwd, worktree):
+                paths.append(path)
+    return paths, (problems[0] if problems else None)
 
 
 def _problem(path, error):
@@ -1233,6 +1313,8 @@ def build_facts(worktree, issue=None, roots=None, agents=AGENTS, thresholds=None
                 session = parse_pi(path, issue=issue)
             elif agent == "agy":
                 session = parse_agy(path, workspace=meta.get("workspace"), issue=issue)
+            elif agent == "codebuddy":
+                session = parse_codebuddy(path, issue=issue)
             else:
                 session = parse_codex_rollout(path, agent, issue=issue)
         except (OSError, ValueError) as error:

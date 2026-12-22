@@ -59,7 +59,11 @@ export const CliWorkspaceProvenanceRequest = z.object({
 
 export const WorktreeListParams = z.object({
   repo: OptionalString,
-  limit: OptionalFiniteNumber
+  limit: OptionalFiniteNumber,
+  // Why: archived rows are kept on disk forever, so an unfiltered listing can
+  // hit the page cap on dead workspaces alone (#410). Filtering happens before
+  // the cap, so `false` reports only live workspaces; absent/true is unchanged.
+  includeArchived: OptionalBoolean
 })
 
 export const WorktreeDetectedListParams = z.object({

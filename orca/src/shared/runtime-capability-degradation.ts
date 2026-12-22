@@ -2,6 +2,10 @@ export const TERMINAL_UNAVAILABLE_ERROR_CODE = 'terminal_unavailable' as const
 
 export const TERMINAL_PTY_DEGRADATION_CAPABILITY = 'terminal.pty.v1' as const
 
+export const AGENT_STATUS_HOOK_MISSING_ERROR_CODE = 'agent_status_hook_missing' as const
+
+export const AGENT_STATUS_HOOK_DEGRADATION_CAPABILITY = 'agent.status.hooks.v1' as const
+
 export type RuntimeBrowserUnavailableReason =
   | 'unconfigured'
   | 'driver_missing'
@@ -30,15 +34,26 @@ export type RuntimeTerminalUnavailableReason =
   | 'spawn_helper_missing'
   | 'unknown'
 
+export type RuntimeAgentStatusHookDegradationReason = 'hook_missing' | 'unsupported_trae_version'
+
 export type RuntimeDegradation = {
   /**
    * Open vocabulary. New codes ship without a protocol bump, so clients must render
    * `message` and must not switch exhaustively on this or the `reason` field.
    */
-  code: 'browser_unavailable' | typeof TERMINAL_UNAVAILABLE_ERROR_CODE
-  capability: 'browser.headless.v1' | typeof TERMINAL_PTY_DEGRADATION_CAPABILITY
+  code:
+    | 'browser_unavailable'
+    | typeof TERMINAL_UNAVAILABLE_ERROR_CODE
+    | typeof AGENT_STATUS_HOOK_MISSING_ERROR_CODE
+  capability:
+    | 'browser.headless.v1'
+    | typeof TERMINAL_PTY_DEGRADATION_CAPABILITY
+    | typeof AGENT_STATUS_HOOK_DEGRADATION_CAPABILITY
   message: string
-  reason?: RuntimeBrowserUnavailableReason | RuntimeTerminalUnavailableReason
+  reason?:
+    | RuntimeBrowserUnavailableReason
+    | RuntimeTerminalUnavailableReason
+    | RuntimeAgentStatusHookDegradationReason
   /** Underlying error text when the host has one. Diagnostic only; never load-bearing. */
   detail?: string
 }
@@ -69,5 +84,23 @@ export function terminalUnavailableMessage(
   detail?: string
 ): string {
   const base = TERMINAL_UNAVAILABLE_MESSAGES[reason]
+  return detail ? `${base} (${detail})` : base
+}
+
+const AGENT_STATUS_HOOK_DEGRADATION_MESSAGES: Record<
+  RuntimeAgentStatusHookDegradationReason,
+  string
+> = {
+  hook_missing:
+    'One or more ready agent panes reported no live hook status within the observation window.',
+  unsupported_trae_version:
+    'Trae CLI version is outside the supported Orca hook window and may fail to report agent status.'
+}
+
+export function agentStatusHookDegradationMessage(
+  reason: RuntimeAgentStatusHookDegradationReason,
+  detail?: string
+): string {
+  const base = AGENT_STATUS_HOOK_DEGRADATION_MESSAGES[reason]
   return detail ? `${base} (${detail})` : base
 }

@@ -85,6 +85,33 @@ export function selectFreshExplicitAgentStatus(args: {
     : null
 }
 
+/**
+ * The terminal's newest hook row with NO freshness gate. `terminal.agentStatus`
+ * filters stale rows because a stale `working` must not look live; turn-end
+ * evidence needs the opposite — the newest row is the newest truth even when it
+ * is old, and the caller binds it to attempt identity before trusting it.
+ * `providerSessionOnly` resume-identity rows carry no status and never qualify.
+ */
+export function selectLatestAgentStatusRowForTerminal(args: {
+  handle: string
+  paneKey: string | null
+  hookRows: readonly AgentStatusIpcPayload[]
+}): AgentStatusIpcPayload | null {
+  let best: AgentStatusIpcPayload | null = null
+  for (const row of args.hookRows) {
+    if (row.providerSessionOnly === true) {
+      continue
+    }
+    if (row.terminalHandle !== args.handle && (!args.paneKey || row.paneKey !== args.paneKey)) {
+      continue
+    }
+    if (!best || row.receivedAt > best.receivedAt) {
+      best = row
+    }
+  }
+  return best
+}
+
 /** The pane's live row for the mobile projection: its own key first, then the terminal it is
  *  bound to, which is the only join left once a pane key has moved. */
 export function selectFreshAgentRowForMobileTab(args: {

@@ -577,6 +577,10 @@ describe('run outcome', () => {
     codebuddy: {
       getScanState: () => ({ enabled: false }),
       getSnapshot: () => ({ projectBreakdown: [] })
+    },
+    trae: {
+      getScanState: () => ({ enabled: false }),
+      getSnapshot: () => ({ projectBreakdown: [] })
     }
   }
 

@@ -1,13 +1,84 @@
 """Parsers turn bytes into the normalised session shape; nothing here judges the result."""
 
+import hashlib
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
 import session_retrospective as retrospective
-from session_fixtures import WORKTREE, iso, pi_session, rollout, rollout_calls, write_jsonl
+from session_fixtures import (WORKTREE, codebuddy_session, iso, pi_session, rollout,
+                              rollout_calls, write_jsonl)
 import session_adapters as adapters
+
+
+class DevinAdapterTests(unittest.TestCase):
+    def parse(self, steps, **fields):
+        doc = {"session_id": "example", "schema_version": "ATIF-v1.7", "steps": steps}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "example.json"
+            path.write_text(json.dumps({**doc, **fields}))
+            return adapters.parse_devin(path)
+
+    def test_pairs_by_id_and_extracts_only_user_messages(self):
+        session = self.parse([
+            {"source": "system", "message": "issue #81", "timestamp": iso(0)},
+            {"source": "user", "message": {"content": [{"text": "Fix issue #82"}]}},
+            {"source": "agent", "message": "issue #83", "timestamp": iso(2),
+             "tool_calls": [
+                 {"tool_call_id": "read", "function_name": "read_file",
+                  "arguments": '{"path": "lib.py", "offset": 4, "limit": 2}'},
+                 {"tool_call_id": "poll", "function_name": "wait",
+                  "arguments": {"cell_id": "cell-1"}}]},
+            {"timestamp": iso(5),
+             "observation": {"results": [
+                 {"source_call_id": "poll", "content": "waiting", "outcome": "running"},
+                 {"source_call_id": "read", "content": "内容", "exit_code": 0}]}},
+        ], final_metrics={"total_prompt_tokens": 7, "total_completion_tokens": 3})
+        read, poll = session["tool_calls"]
+        self.assertEqual(session["user_text"], "Fix issue #82")
+        self.assertEqual((session["first_at"], session["last_at"]), (iso(0), iso(5)))
+        self.assertEqual((session["usage"]["total_tokens"], session["gaps"]), (10, []))
+        self.assertEqual((read["kind"], read["read_target"]), (
+            "read", {"path": "lib.py", "start": 4, "end": 5, "source": "arguments"}))
+        self.assertEqual(read["output_digest"], hashlib.sha256("内容".encode()).hexdigest())
+        self.assertEqual((read["recorded_output_bytes"], read["exit_code"], read["outcome"]),
+                         (6, 0, "ok"))
+        self.assertEqual((read["result_line"], read["result_at"], read["tool_wall_ms"]),
+                         (4, None, None))
+        self.assertEqual((poll["poll_object"], poll["outcome"]), ("cell-1", "running"))
+
+    def test_withholds_content_digest_when_result_cannot_prove_identity(self):
+        call = {"tool_call_id": "read", "function_name": "read_file"}
+        result = {"source_call_id": "read", "content": "partial"}
+        cases = [
+            ("empty", [call], [{**result, "content": ""}], 0, False, "unknown", False),
+            ("truncation marker", [call], [{**result, "content": "Truncated output"}],
+             16, True, "unknown", False),
+            ("truncation flag", [call], [{**result, "output_truncated": True}],
+             7, True, "unknown", False),
+            ("failed", [call], [{**result, "exit_code": 1}], 7, False, "failed", False),
+            ("unpaired", [call], [{**result, "source_call_id": "other"}],
+             None, None, "unknown", True),
+            ("duplicate results", [call], [result, result], None, None, "unknown", True),
+            ("shared ID", [call, call], [result], None, None, "unknown", True),
+            ("shared output", [call], [{**result, "shared_output": True}],
+             None, None, "unknown", True),
+        ]
+        for label, calls, results, size, truncated, outcome, gap in cases:
+            with self.subTest(label=label):
+                session = self.parse([{"tool_calls": calls, "observation": {"results": results}}])
+                self.assertEqual(session["gaps"], [{"kind": "tool_results_unverified"}] if gap else [])
+                for parsed in session["tool_calls"]:
+                    self.assertEqual((parsed["output_digest"], parsed["recorded_output_bytes"],
+                                      parsed["output_truncated"], parsed["outcome"]),
+                                     (None, size, truncated, outcome))
+
+    def test_rejects_incompatible_version_or_session_identity(self):
+        for fields in ({"schema_version": "ATIF-v2.0"}, {"schema_version": "ATIF-v1.invalid"},
+                       {"session_id": "another"}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "devin_contract"):
+                self.parse([], **fields)
 
 
 class TokenSemanticsTests(unittest.TestCase):
@@ -55,7 +126,7 @@ class TokenSemanticsTests(unittest.TestCase):
 
 
 class AgyAdapterTests(unittest.TestCase):
-    """Antigravity: step stream, no per-tool verdict, truncation repaired line by line."""
+    """Antigravity step stream with line-aligned full output and no call IDs."""
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -89,7 +160,7 @@ class AgyAdapterTests(unittest.TestCase):
         self.assertEqual(session["tool_calls_by_kind"], {"read": 1})
         self.assertEqual(session["usage"]["counter_semantics"], "unverified")
         self.assertEqual(session["usage"]["total_tokens"], 130)
-        # GENERIC records are the tool output channel and none of them states a verdict
+        # DONE supplies an outcome but the fixture carries no numeric exit code.
         self.assertEqual(session["exit_code_coverage"], {"results": 1, "with_verdict": 0})
         self.assertEqual(session["gaps"], [])
 
@@ -117,9 +188,7 @@ class AgyAdapterTests(unittest.TestCase):
         session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
         self.assertEqual([gap["kind"] for gap in session["gaps"]], ["unknown_record_type"])
 
-    def test_agy_calls_carry_the_search_pattern_and_no_paired_result(self):
-        # The thin adapter sees no exit verdict, so `result_line`/`result_at` stay None - "not read",
-        # which the blind-rule entry states separately; it is not the same claim as "no time spent".
+    def test_agy_calls_carry_the_search_pattern(self):
         write_jsonl(self.transcript, self.compact(
             {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
              "created_at": iso(1010), "tool_calls": [
@@ -127,7 +196,81 @@ class AgyAdapterTests(unittest.TestCase):
         call = adapters.parse_agy(str(self.transcript))["tool_calls"][0]
         self.assertEqual(call["search_terms"], ["foo"])
         self.assertIsNone(call["test_scope"])
-        self.assertIsNone(call["result_line"])
+
+    def test_single_calls_use_full_content_for_digest_and_result_facts(self):
+        records = self.compact()[:1]
+        full = records.copy()
+        contents = ("完整 output", "完整 output", "changed output")
+        for offset, content in enumerate(contents):
+            _, planner, result = self.compact()
+            planner = dict(planner, step_index=2 * offset + 1)
+            result = dict(result, step_index=2 * offset + 2, exit_code=0, content=content)
+            full.extend((planner, result))
+            records.extend((planner, dict(result, content="preview", truncated_fields=["content"])))
+        write_jsonl(self.transcript, records)
+        write_jsonl(self.logs / "transcript_full.jsonl", full)
+        session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
+        calls = session["tool_calls"]
+        self.assertEqual([call["output_digest"] for call in calls],
+                         [hashlib.sha256(content.encode()).hexdigest() for content in contents])
+        call = calls[0]
+        self.assertEqual(call["recorded_output_bytes"], len(contents[0].encode()))
+        self.assertIs(call["output_truncated"], False)
+        self.assertEqual(call["exit_code"], 0)
+        self.assertIs(call["ok"], True)
+        self.assertEqual(call["outcome"], "ok")
+        self.assertEqual(call["result_line"], 3)
+        self.assertEqual(call["result_at"], iso(1011))
+        self.assertEqual(session["exit_code_coverage"], {"results": 3, "with_verdict": 3})
+
+    def test_paired_results_without_complete_successful_full_output_have_no_digest(self):
+        cases = (
+            ("compact only", None, "ok", False),
+            ("short full file", {}, "ok", False),
+            ("misaligned result", {"step_index": 20}, "ok", False),
+            ("explicitly truncated", {"truncated_fields": ["content"]}, "ok", True),
+            ("truncation marker", {"content": "… truncated output"}, "ok", True),
+            ("empty", {"content": ""}, "ok", False),
+            ("failed exit", {"exit_code": 1}, "failed", False),
+            ("failed status", {"status": "ERROR", "exit_code": 0}, "failed", False),
+            ("in flight", {"status": "RUNNING"}, "running", False),
+        )
+        full_path = self.logs / "transcript_full.jsonl"
+        for label, full_result, outcome, truncated in cases:
+            with self.subTest(label=label):
+                records = self.compact()
+                write_jsonl(self.transcript, records)
+                if full_result is not None:
+                    full = records[:2]
+                    if full_result:
+                        full.append(dict(records[2], **full_result))
+                    write_jsonl(full_path, full)
+                call = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)["tool_calls"][0]
+                self.assertEqual(call["outcome"], outcome)
+                self.assertIs(call["output_truncated"], truncated)
+                self.assertIsNone(call["output_digest"])
+
+    def test_only_one_call_and_one_immediately_following_result_can_pair(self):
+        for length, result_types in ((2, ["GENERIC", "GENERIC"]), (2, ["GENERIC"]),
+                                     (1, ["GENERIC", "GENERIC"]), (1, []),
+                                     (1, ["SYSTEM_MESSAGE", "GENERIC"]),
+                                     (1, ["GENERIC", None])):
+            with self.subTest(length=length, result_types=result_types):
+                user, planner, result = self.compact()
+                planner["tool_calls"] *= length
+                records = [user, planner] + [
+                    None if kind is None else dict(result, type=kind, step_index=index, exit_code=0)
+                    for index, kind in enumerate(result_types, 2)]
+                write_jsonl(self.transcript, records)
+                write_jsonl(self.logs / "transcript_full.jsonl", records)
+                session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
+                self.assertEqual(session["exit_code_coverage"],
+                                 {"results": result_types.count("GENERIC"), "with_verdict": 0})
+                self.assertEqual(len(session["tool_calls"]), length)
+                for call in session["tool_calls"]:
+                    self.assertIsNone(call["output_digest"])
+                    self.assertIsNone(call["result_line"])
+                    self.assertIsNone(call["exit_code"])
 
     def test_request_wrapper_is_stripped_before_intent_is_decided(self):
         # intent is the orchestrator's job (it needs the issue), so the parser only keeps clean text
@@ -135,6 +278,197 @@ class AgyAdapterTests(unittest.TestCase):
         session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
         self.assertIn("#89", session["user_text"])
         self.assertNotIn("<USER_REQUEST>", session["user_text"])
+
+
+class CodeBuddyAdapterTests(unittest.TestCase):
+    """CodeBuddy: flat JSONL, callId pairing, verified usage only when semantics are known."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def write(self, records, name="cb-1.jsonl"):
+        return write_jsonl(self.root / "projects" / "encoded-bucket" / name, records)
+
+    def test_contract_and_session_identity(self):
+        self.assertIn("codebuddy", adapters.AGENTS)
+        self.assertEqual(adapters.CONTRACTS["codebuddy"], "codebuddy-jsonl-v1")
+        self.assertEqual(adapters.TURN_SEMANTICS["codebuddy"], "per_user_message")
+        path = self.write(codebuddy_session(
+            user_text="please fix issue #89", assistant_text="done"))
+        session = adapters.parse_codebuddy(str(path))
+        self.assertEqual(session["agent"], "codebuddy")
+        self.assertEqual(session["contract"], "codebuddy-jsonl-v1")
+        self.assertEqual(session["session_id"], "cb-1")
+        self.assertEqual(session["cwd"], WORKTREE)
+        self.assertEqual(session["workspace_roots"], [WORKTREE])
+        self.assertEqual(session["first_at"], iso(1_760_000_000))
+        self.assertEqual(session["user_text"], "please fix issue #89")
+        self.assertEqual(len(session["turns"]), 1)
+        self.assertEqual(session["gaps"], [])
+
+    def test_call_result_pairing_output_facts_and_duration(self):
+        tools = [
+            {"call_id": "r1", "name": "Read", "arguments":
+             {"file_path": "swarm/x.py", "offset": 10, "limit": 5},
+             "output": "alpha\nbeta", "status": "completed", "duration_ms": 320},
+            {"call_id": "b1", "name": "Bash", "arguments": {"command": "grep -rn foo ."},
+             "output": "Process exited with code 1", "status": "completed",
+             "duration_ms": 80},
+            {"call_id": "t1", "name": "Bash", "arguments": {"command": "cat big"},
+             "output": "Warning: truncated output (original token count: 9000)\npartial",
+             "status": "completed", "duration_ms": 40},
+            {"call_id": "e1", "name": "Bash", "arguments": {"command": "true"},
+             "output": "", "status": "completed", "duration_ms": 5},
+            {"call_id": "f1", "name": "Bash", "arguments": {"command": "cat missing"},
+             "output": "boom", "status": "incomplete", "duration_ms": 7},
+        ]
+        records = codebuddy_session(tools=tools, user_text="fix issue #89")
+        records.append({
+            "id": "orphan-id", "type": "function_call_result", "sessionId": "cb-1",
+            "cwd": WORKTREE, "timestamp": 1_760_000_099_000, "callId": "no-such-call",
+            "name": "Bash", "status": "completed",
+            "output": {"type": "text", "text": "stray output"},
+        })
+        session = adapters.parse_codebuddy(str(self.write(records)))
+        calls = {call["call_id"]: call for call in session["tool_calls"]}
+        self.assertEqual(len(session["tool_calls"]), 5)
+
+        read = calls["r1"]
+        self.assertEqual(read["kind"], "read")
+        self.assertEqual(read["read_target"], {"path": "swarm/x.py", "start": 10, "end": 14,
+                                               "source": "arguments"})
+        self.assertEqual(read["timestamp"], iso(1_760_000_001))
+        self.assertEqual(read["tool_wall_ms"], 320)
+        self.assertEqual(read["result_at"], iso(1_760_000_001.5))
+        self.assertEqual(read["output_digest"],
+                         hashlib.sha256(b"alpha\nbeta").hexdigest())
+        self.assertEqual(read["recorded_output_bytes"], len(b"alpha\nbeta"))
+        self.assertFalse(read["output_truncated"])
+        self.assertEqual(read["outcome"], "ok")
+        self.assertIs(read["ok"], True)
+
+        failed = calls["b1"]
+        self.assertEqual(failed["kind"], "search")
+        self.assertEqual(failed["search_terms"], ["foo"])
+        self.assertEqual(failed["exit_code"], 1)
+        self.assertIs(failed["ok"], False)
+        self.assertEqual(failed["outcome"], "failed")
+        self.assertIsNone(failed["output_digest"])
+        self.assertEqual(failed["recorded_output_bytes"],
+                         len("Process exited with code 1".encode()))
+        self.assertEqual(failed["tool_wall_ms"], 80)
+
+        truncated = calls["t1"]
+        self.assertTrue(truncated["output_truncated"])
+        self.assertIsNone(truncated["output_digest"])
+        self.assertEqual(truncated["outcome"], "ok")
+
+        empty = calls["e1"]
+        self.assertIsNone(empty["output_digest"])
+        self.assertEqual(empty["recorded_output_bytes"], 0)
+        self.assertEqual(empty["outcome"], "ok")
+
+        incomplete = calls["f1"]
+        self.assertIs(incomplete["ok"], False)
+        self.assertEqual(incomplete["outcome"], "failed")
+        self.assertIsNone(incomplete["output_digest"])
+        self.assertEqual(session["exit_code_coverage"]["results"], 6)
+        self.assertEqual(session["exit_code_coverage"]["with_verdict"], 1)
+
+    def test_exact_call_id_pairing_ignores_order_and_missing_id(self):
+        records = codebuddy_session(
+            tools=[], start_ms=1_760_000_000_000)
+        records[1:1] = [
+            {"type": "function_call", "sessionId": "cb-1", "cwd": WORKTREE,
+             "timestamp": 1_760_000_001_000, "callId": "c1", "name": "Read",
+             "arguments": json.dumps({"file_path": "a.py"})},
+            {"type": "function_call", "sessionId": "cb-1", "cwd": WORKTREE,
+             "timestamp": 1_760_000_001_100, "callId": "c2", "name": "Read",
+             "arguments": json.dumps({"file_path": "b.py"})},
+            {"type": "function_call_result", "sessionId": "cb-1", "cwd": WORKTREE,
+             "timestamp": 1_760_000_002_000, "callId": "c2", "name": "Read",
+             "status": "completed", "output": {"type": "text", "text": "B"}},
+            {"type": "function_call_result", "sessionId": "cb-1", "cwd": WORKTREE,
+             "timestamp": 1_760_000_002_100, "callId": "c1", "name": "Read",
+             "status": "completed", "output": {"type": "text", "text": "A"}},
+            {"type": "function_call_result", "sessionId": "cb-1", "cwd": WORKTREE,
+             "timestamp": 1_760_000_002_200, "name": "Read",
+             "status": "completed", "output": {"type": "text", "text": "orphan"}},
+        ]
+        session = adapters.parse_codebuddy(str(self.write(records)))
+        calls = {call["call_id"]: call for call in session["tool_calls"]}
+        self.assertEqual(calls["c1"]["output_digest"], hashlib.sha256(b"A").hexdigest())
+        self.assertEqual(calls["c2"]["output_digest"], hashlib.sha256(b"B").hexdigest())
+        self.assertEqual(session["exit_code_coverage"]["results"], 3)
+
+    def test_read_target_edit_paths_poll_object_and_turn_duration(self):
+        tools = [
+            {"call_id": "c1", "name": "Read",
+             "arguments": {"file_path": "swarm/x.py", "offset": 1, "limit": 20}},
+            {"call_id": "c2", "name": "Edit",
+             "arguments": {"file_path": "swarm/x.py", "old_string": "a", "new_string": "b"}},
+            {"call_id": "c3", "name": "wait", "arguments": {"cell_id": "cell-9"}},
+        ]
+        session = adapters.parse_codebuddy(str(self.write(codebuddy_session(
+            tools=tools, turn_duration_ms=4200, token_delta=999))))
+        calls = {call["call_id"]: call for call in session["tool_calls"]}
+        self.assertEqual(calls["c1"]["read_target"],
+                         {"path": "swarm/x.py", "start": 1, "end": 20, "source": "arguments"})
+        self.assertEqual(calls["c2"]["kind"], "edit")
+        self.assertEqual(calls["c2"]["edit_paths"], ["swarm/x.py"])
+        self.assertEqual(calls["c3"]["poll_object"], "cell-9")
+        self.assertEqual(session["first_edit_call"], 2)
+        self.assertEqual(session["turns"][0]["duration_s"], 4.2)
+        # tokenDelta has no verified semantics: the usage stays unknown, never guessed as zero.
+        self.assertFalse(session["usage"]["known"])
+        self.assertEqual(session["usage"]["counter_semantics"], "unverified")
+        self.assertIsNone(session["usage"]["total_tokens"])
+
+    def test_usage_uses_verified_provider_counts_and_snapshots(self):
+        path = self.write(codebuddy_session(usage={
+            "input_tokens": 100, "output_tokens": 20, "total_tokens": 125,
+            "cache_read_input_tokens": 5}), name="message-usage.jsonl")
+        usage = adapters.parse_codebuddy(str(path))["usage"]
+        self.assertTrue(usage["known"])
+        self.assertEqual(usage["counter_semantics"], "cumulative_thread_snapshot")
+        self.assertEqual((usage["total_tokens"], usage["input"], usage["output"],
+                          usage["cached_input"]), (125, 100, 20, 5))
+
+        raw = codebuddy_session(extra=[{
+            "id": "raw-1", "type": "reasoning", "sessionId": "cb-1", "cwd": WORKTREE,
+            "timestamp": 1_760_000_099_000,
+            "providerData": {"rawUsage": {
+                "prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 125,
+                "prompt_tokens_details": {"cached_tokens": 5},
+                "completion_tokens_details": {"reasoning_tokens": 3}}}}])
+        usage = adapters.parse_codebuddy(str(self.write(raw, "raw-usage.jsonl")))["usage"]
+        self.assertTrue(usage["known"])
+        self.assertEqual(usage["counter_semantics"], "per_request_sum")
+        self.assertEqual((usage["total_tokens"], usage["input"], usage["output"],
+                          usage["cached_input"], usage["reasoning"]),
+                         (125, 100, 20, 5, 3))
+
+        credit = codebuddy_session(extra=[{
+            "id": "credit-1", "type": "credit-usage", "cwd": WORKTREE,
+            "timestamp": 1_760_000_099_000,
+            "providerData": {"billingUsage": {
+                "prompt_tokens": 80, "completion_tokens": 10,
+                "cache_read_input_tokens": 20}}}])
+        usage = adapters.parse_codebuddy(str(self.write(credit, "credit.jsonl")))["usage"]
+        self.assertTrue(usage["known"])
+        self.assertEqual((usage["total_tokens"], usage["input"], usage["output"],
+                          usage["cached_input"]), (90, 80, 10, 20))
+
+    def test_unknown_record_type_and_missing_usage_are_reported_not_zero(self):
+        records = codebuddy_session(extra=[{
+            "type": "mystery", "cwd": WORKTREE, "timestamp": 1_760_000_099_000}])
+        session = adapters.parse_codebuddy(str(self.write(records, "unknown.jsonl")))
+        self.assertEqual([(gap["kind"], gap.get("record_type")) for gap in session["gaps"]],
+                         [("unknown_record_type", "mystery")])
+        self.assertFalse(session["usage"]["known"])
+        self.assertIsNone(session["usage"]["total_tokens"])
 
 
 class AdapterTests(unittest.TestCase):

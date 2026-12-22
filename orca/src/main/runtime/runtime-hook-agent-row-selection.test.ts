@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   selectFreshAgentRowForMobileTab,
-  selectFreshExplicitAgentStatus
+  selectFreshExplicitAgentStatus,
+  selectLatestAgentStatusRowForTerminal
 } from './runtime-hook-agent-row-selection'
+import { projectAgentTurnEvidence } from './runtime-terminal-agent-turn-evidence'
 import { AGENT_STATUS_STALE_AFTER_MS } from '../../shared/agent-status-types'
 import type { AgentStatusIpcPayload } from '../../shared/agent-status-types'
 
@@ -86,6 +88,74 @@ describe('selectFreshExplicitAgentStatus', () => {
       ]
     })
     expect(selected?.status).toBe('permission')
+  })
+})
+
+describe('selectLatestAgentStatusRowForTerminal', () => {
+  const args = { handle: HANDLE, paneKey: PANE_KEY }
+
+  it('returns the newest row even when it is older than the freshness window', () => {
+    const stale = row({
+      state: 'done',
+      receivedAt: Date.now() - AGENT_STATUS_STALE_AFTER_MS - 1,
+      stateStartedAt: Date.now() - AGENT_STATUS_STALE_AFTER_MS - 2
+    })
+    expect(selectLatestAgentStatusRowForTerminal({ ...args, hookRows: [stale] })).toBe(stale)
+  })
+
+  it('picks the newest receipt across handle and pane matches', () => {
+    const older = row({ receivedAt: 100 })
+    const newer = row({ paneKey: OTHER_PANE_KEY, receivedAt: 200 })
+    expect(selectLatestAgentStatusRowForTerminal({ ...args, hookRows: [older, newer] })).toBe(newer)
+  })
+
+  it('skips resume-identity rows and rows bound to neither handle nor pane', () => {
+    expect(
+      selectLatestAgentStatusRowForTerminal({
+        ...args,
+        hookRows: [row({ providerSessionOnly: true })]
+      })
+    ).toBeNull()
+    expect(
+      selectLatestAgentStatusRowForTerminal({
+        handle: 'term_other',
+        paneKey: OTHER_PANE_KEY,
+        hookRows: [row()]
+      })
+    ).toBeNull()
+  })
+})
+
+describe('projectAgentTurnEvidence', () => {
+  it('keeps the binding fields and drops secrets and bulky facets', () => {
+    const evidence = projectAgentTurnEvidence(
+      row({
+        state: 'done',
+        turnStartedAt: 1_000,
+        providerSession: PROVIDER_SESSION,
+        executionId: 'exec-1',
+        launchToken: 'secret',
+        launchTokenHash: 'hash',
+        toolInput: 'rm -rf /',
+        interactivePrompt: '{"q":1}',
+        subagents: []
+      }),
+      HANDLE
+    )
+    expect(evidence).toMatchObject({
+      handle: HANDLE,
+      paneKey: PANE_KEY,
+      state: 'done',
+      turnStartedAt: 1_000,
+      providerSession: PROVIDER_SESSION,
+      executionId: 'exec-1',
+      connectionId: null
+    })
+    expect(evidence).not.toHaveProperty('launchToken')
+    expect(evidence).not.toHaveProperty('launchTokenHash')
+    expect(evidence).not.toHaveProperty('toolInput')
+    expect(evidence).not.toHaveProperty('interactivePrompt')
+    expect(evidence).not.toHaveProperty('subagents')
   })
 })
 

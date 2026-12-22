@@ -42,6 +42,7 @@ export type TaskWorkbenchDeliverStateKind =
   | 'archived'
   | 'completed'
   | 'one-writer'
+  | 'mentor-reviewing'
   | 'deliver-session'
   | 'evidence-not-read'
   | 'zero-evidence'
@@ -94,6 +95,23 @@ export type TaskWorkbenchDeliverProjection = {
 const DISABLED_WORKING: TaskWorkbenchDeliverNotice = {
   key: 'auto.components.TaskWorkbenchDeliver.disabledWorking',
   fallback: 'A working agent already owns this workspace; delivery waits for one writer.'
+}
+
+/** Issue #389: the read-only Mentor is still reviewing. Delivery is not blocked
+ *  by the one-writer rule — the Worker is idle — but handing off mid-review
+ *  would cut the Mentor's evidence chain, so the entry waits for the reviewer
+ *  or for the user to release it first. */
+const DISABLED_MENTOR_REVIEWING: TaskWorkbenchDeliverNotice = {
+  key: 'auto.components.TaskWorkbenchDeliver.disabledMentorReviewing',
+  fallback:
+    'The read-only Mentor is still reviewing this workspace; wait for it to finish or release it before delivering.'
+}
+
+/** Issue #389: an idle Mentor never blocks delivery — the deliver launch
+ *  releases it first — but the row says so instead of surprising the user. */
+const MENTOR_AUTO_RELEASE: TaskWorkbenchDeliverNotice = {
+  key: 'auto.components.TaskWorkbenchDeliver.mentorAutoRelease',
+  fallback: 'The read-only Mentor will be released automatically when delivery starts.'
 }
 
 const NONE: TaskWorkbenchDeliverAction = { kind: 'none' }
@@ -225,25 +243,40 @@ export function projectTaskWorkbenchDeliver(
       action: { kind: 'open-terminal', paneKey: session.base.paneKey }
     }
   }
-  if (rows.some((row) => row.base.bucket === 'working')) {
+  // Issue #389: the one-writer rule speaks only for writers. A working
+  // read-only Mentor is a reviewer, not a second writer, so it gets its own
+  // state and reason; an idle Mentor contributes nothing at all beyond the
+  // auto-release notice below.
+  if (rows.some((row) => row.base.bucket === 'working' && row.mentor !== true)) {
     return {
       state: 'one-writer',
       ...target,
       action: { kind: 'deliver', enabled: false, disabledReason: DISABLED_WORKING }
     }
   }
+  if (rows.some((row) => row.base.bucket === 'working' && row.mentor === true)) {
+    return {
+      state: 'mentor-reviewing',
+      ...target,
+      action: { kind: 'deliver', enabled: false, disabledReason: DISABLED_MENTOR_REVIEWING }
+    }
+  }
+  const idleMentor = rows.some((row) => row.mentor === true)
+  // The auto-release notice rides the enabled outcomes only: a disabled entry
+  // already says why it waits, and stacking a second sentence would blur it.
+  const deliverAttention = idleMentor ? [MENTOR_AUTO_RELEASE] : attention
 
   const delivery = view.delivery
   if (delivery === undefined) {
-    return { state: 'evidence-not-read', ...target, action: DELIVER_ENABLED }
+    return { state: 'evidence-not-read', ...target, attention: deliverAttention, action: DELIVER_ENABLED }
   }
   // Zero commits and no PR is the only shape that reads as "read, and there is
   // nothing yet"; a PR with zero commits, or any commit, is `has-evidence`. An
   // absent commit source is not zero, so it never produces `zero-evidence`.
   if (delivery.commits?.count === 0 && delivery.pullRequest === undefined) {
-    return { state: 'zero-evidence', ...target, action: DELIVER_ENABLED }
+    return { state: 'zero-evidence', ...target, attention: deliverAttention, action: DELIVER_ENABLED }
   }
-  return { state: 'has-evidence', ...target, action: DELIVER_ENABLED }
+  return { state: 'has-evidence', ...target, attention: deliverAttention, action: DELIVER_ENABLED }
 }
 
 /** §7.12 D4: delivered means the workspace was marked completed **and** its PR

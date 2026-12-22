@@ -309,8 +309,11 @@ def _ensure_task_document(directory, task):
     path = directory / 'task.json'
     if path.exists():
         existing = _read(path)
-        for field in ('repo', 'issue', 'projectId', 'hostId'):
+        for field in ('repo', 'issue', 'hostId'):
             require(existing.get(field) == task.get(field), 'task_identity_conflict', field)
+        if existing.get('projectId') is not None and task.get('projectId') is not None:
+            require(existing.get('projectId') == task.get('projectId'),
+                    'task_identity_conflict', 'projectId')
         require(existing.get('providerIdentity') == task.get('providerIdentity'),
                 'task_identity_conflict', 'providerIdentity')
         return
@@ -411,6 +414,7 @@ def reserve(root, ref, task, attempt, *, at=None, archive_dir=None):
                 'baseline': task.get('baseline'),
                 'recommendation': attempt.get('recommendation'),
                 'explicitCandidate': attempt.get('explicitCandidate'),
+                'taskTier': attempt.get('taskTier'),
                 'archiveDir': normalized_archive,
                 'quotaOpening': normalize_snapshot(attempt.get('quotaOpening')),
             })
@@ -735,14 +739,55 @@ def normalize_snapshot(snapshot):
     }
 
 
-def record_snapshot(root, ref, phase, snapshot, *, at=None):
+def ensure_task_attempt(root, ref, task, attempt, *, at=None):
+    """Ensure task.json and an attempt-opened event exist without taking a claim.
+
+    Used by the scheduler when persisting a pool snapshot for a quota-blocked
+    round or a non-RPC launch adapter. Never creates ``claim.json`` and never
+    appends state transitions, so ledger occupancy and retry gates stay
+    untouched.
+    """
+    at = _at(at)
+    task_dir = _ensure_task(root, task)
+    with _lock(task_dir):
+        _ensure_task_document(task_dir, task)
+        events = _events(task_dir)
+        known = any(event.get('attemptId') == ref['attemptId']
+                    and event.get('kind') == 'attempt-opened' for event in events)
+        if not known:
+            _append_event(task_dir, 'attempt-opened', {
+                'attemptId': ref['attemptId'], 'at': at,
+                'origin': attempt.get('origin', 'auto_refill'),
+                'runtimeId': attempt.get('runtimeId'),
+                'authorization': task.get('authorization'),
+                'baseline': task.get('baseline'),
+                'recommendation': attempt.get('recommendation'),
+                'explicitCandidate': attempt.get('explicitCandidate'),
+                'archiveDir': None,
+                'quotaOpening': None,
+            })
+        return {'taskKey': ref['taskKey'], 'attemptId': ref['attemptId'],
+                'created': not known}
+
+
+def record_snapshot(root, ref, phase, snapshot, *, at=None, if_absent=False):
     require(phase in ('opening', 'closing'), 'invalid_snapshot_phase')
     task_dir = _existing_task_dir(root, ref['taskKey'])
+    normalized = normalize_snapshot(snapshot)
     with _lock(task_dir):
-        _append_event(task_dir, 'snapshot', {
+        events = _events(task_dir)
+        for event in reversed(events):
+            if (event.get('attemptId') == ref['attemptId']
+                    and event.get('kind') == 'snapshot'
+                    and event.get('phase') == phase):
+                if if_absent or event.get('snapshot') == normalized:
+                    return {'recorded': False, 'duplicate': True, 'event': event}
+                break
+        event = _append_event(task_dir, 'snapshot', {
             'attemptId': ref['attemptId'], 'at': _at(at), 'phase': phase,
-            'snapshot': normalize_snapshot(snapshot),
+            'snapshot': normalized,
         })
+        return {'recorded': True, 'duplicate': False, 'event': event}
 
 
 def compare_windows(opening, closing):
@@ -900,7 +945,7 @@ def _fold(task_dir, events, attempt_id):
     record = {
         'attemptId': attempt_id, 'state': None, 'origin': None, 'runtimeId': None,
         'authorization': None, 'baseline': None, 'recommendation': None,
-        'explicitCandidate': None, 'archiveDir': None,
+        'explicitCandidate': None, 'taskTier': None, 'archiveDir': None,
         'delivery': None, 'identity': None, 'worktree': None, 'timeline': {},
         'occupancy': None,
         'failure': None, 'transitions': [],
@@ -918,6 +963,7 @@ def _fold(task_dir, events, attempt_id):
                           baseline=event.get('baseline'),
                           recommendation=event.get('recommendation'),
                           explicitCandidate=event.get('explicitCandidate'),
+                          taskTier=event.get('taskTier'),
                           archiveDir=event.get('archiveDir'),
                           quota={**record['quota'], 'opening': event.get('quotaOpening')})
             record['timeline']['createdAt'] = event.get('at')

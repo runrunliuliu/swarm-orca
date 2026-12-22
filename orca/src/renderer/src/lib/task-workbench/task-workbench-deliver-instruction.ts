@@ -50,6 +50,9 @@ export type TaskWorkbenchDeliverInput = {
     taskKey: string
     attemptId: string
     reviewedHead: string
+    /** Present only when the operator explicitly confirmed delivering a
+     *  workspace whose live HEAD moved after the accepted review (issue #381). */
+    liveHead?: string
   }
   source: TaskWorkbenchDeliverSource
 }
@@ -136,6 +139,13 @@ export function buildTaskWorkbenchDeliverInstruction(
         'For an unmerged PR replace --commit and its value with --not-merged. If no PR exists, the reviewed head does not match, configuration is unavailable or recording fails, report the missing receipt under Unfinished.'
       ]
     : []
+  const reviewedHeadNormalized = deliveryReceipt?.reviewedHead.trim().toLowerCase() ?? ''
+  const liveHeadRaw = deliveryReceipt?.liveHead?.trim() ?? ''
+  const liveHeadNormalized = liveHeadRaw.toLowerCase()
+  const hasHeadDrift =
+    deliveryReceipt !== undefined &&
+    liveHeadNormalized !== '' &&
+    liveHeadNormalized !== reviewedHeadNormalized
   const lines = [
     "Run the worktree-delivery flow for this workspace. Treat this as the operator's delivery request.",
     '',
@@ -143,13 +153,21 @@ export function buildTaskWorkbenchDeliverInstruction(
     `Target branch: ${targetBranch}`,
     `Integration mode: ${INTEGRATION_MODE_COPY[integrationMode]}`,
     ...(normalizedArchiveRoot ? [`Evidence archive root: ${normalizedArchiveRoot}`] : []),
+    ...(hasHeadDrift
+      ? [
+          `Reviewed HEAD: ${deliveryReceipt.reviewedHead}`,
+          `Current HEAD: ${liveHeadRaw} (moved after review; operator confirmed delivering from current HEAD)`
+        ]
+      : []),
     // Why an explicit substitution rule: `<self>` is this instruction's own
     // placeholder, not a CLI alias (`selectors.ts` knows only active/current),
     // so an agent that types the angle brackets literal gets a lookup failure.
     'Wherever a step says `<self>`, use the workspace id printed above, prefixed with `id:` (`id:<repoId>::<path>`); never the angle brackets.',
     '',
     '1. Read swarm/skills/worktree-delivery/SKILL.md in full before acting.',
-    '2. Verify the change in this workspace: run the relevant tests and inspect the actual diff. Get independent review of the change before integrating it.',
+    hasHeadDrift
+      ? `2. Verify the change in this workspace: run the relevant tests and inspect the actual diff. Because HEAD moved after the accepted review (${deliveryReceipt.reviewedHead.slice(0, 8)} -> ${liveHeadRaw.slice(0, 8)}), explicitly review and verify all incremental changes in \`${deliveryReceipt.reviewedHead}..HEAD\` before integrating or merging. Get independent review of the change before integrating it.`
+      : '2. Verify the change in this workspace: run the relevant tests and inspect the actual diff. Get independent review of the change before integrating it.',
     '3. Integrate only through a pull request against the target branch. This is unconditional in every integration mode: never push the target branch directly. Never write the primary checkout.',
     '4. The integration mode only decides how the change is shaped on the source branch; pr leaves the branch for review, and local-merge or squash deliver that history shape through the pull request. If the requested mode cannot be honoured inside this rule, stop and report that instead of improvising, writing the primary checkout, or pushing the target branch directly.',
     '',

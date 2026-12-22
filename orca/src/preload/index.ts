@@ -76,6 +76,7 @@ import { piUsageApi, usageProviderCatalogApi } from './api/pi-usage-bridge'
 import { antigravityUsageApi } from './api/antigravity-usage-bridge'
 import { devinUsageApi } from './api/devin-usage-bridge'
 import { codebuddyUsageApi } from './api/codebuddy-usage-bridge'
+import { traeUsageApi } from './api/trae-usage-bridge'
 import { aiVaultApi } from './api/ai-vault-bridge'
 import { nativeChatApi } from './api/native-chat-bridge'
 import { runtimeApi } from './api/runtime-bridge'
@@ -183,6 +184,7 @@ const api = {
   antigravityUsage: antigravityUsageApi,
   devinUsage: devinUsageApi,
   codebuddyUsage: codebuddyUsageApi,
+  traeUsage: traeUsageApi,
   usageProviderCatalog: usageProviderCatalogApi,
   aiVault: aiVaultApi,
   nativeChat: nativeChatApi,

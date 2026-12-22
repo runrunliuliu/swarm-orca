@@ -98,11 +98,15 @@ export {
   UNPUBLISHED_WORKTREE_PUBLICATION_EPOCH
 } from './runtime-session-contracts'
 export {
+  AGENT_STATUS_HOOK_DEGRADATION_CAPABILITY,
+  AGENT_STATUS_HOOK_MISSING_ERROR_CODE,
+  agentStatusHookDegradationMessage,
   TERMINAL_PTY_DEGRADATION_CAPABILITY,
   TERMINAL_UNAVAILABLE_ERROR_CODE,
   terminalUnavailableMessage
 } from './runtime-capability-degradation'
 export type {
+  RuntimeAgentStatusHookDegradationReason,
   RuntimeBrowserUnavailableReason,
   RuntimeDegradation,
   RuntimeTerminalUnavailableReason
@@ -182,6 +186,7 @@ export type {
   RuntimeWorktreeTerminalCloseResult,
   RuntimeWorktreeTerminalSleepResult
 } from './runtime-terminal-contracts'
+export type { RuntimeTerminalAgentTurnEvidence } from './runtime-terminal-agent-turn-evidence-contract'
 export type {
   RuntimeGitCheckoutResult,
   RuntimeGitLocalBranches,

@@ -10,11 +10,11 @@ python3 -B auto_evolve_live.py run --execute
 python3 -B auto_evolve_live.py summary
 ```
 
-默认按本机 Orca 注册的同仓库工作树与账本绑定的并集发现会话，包含主工作区、手动创建与已归档的工作树。复用 `session_retrospective` 的 Pi、Codex、Codex Ark、Trae 和 Antigravity 解析器。Devin 通过只读 `sessions.db` 关联工作目录，读取 ATIF 1.x 的时间、工具调用和用量，未验证的工具结果不参与提单。
+默认按本机 Orca 注册的同仓库工作树与账本绑定的并集发现会话，包含主工作区、手动创建与已归档的工作树。复用 `session_retrospective` 的 Pi、Codex、Codex Ark、Trae、Antigravity 和 CodeBuddy 解析器。Devin 通过只读 `sessions.db` 关联工作目录，从 `ATIF-v1.*` 用户步骤提取议题意图，并按调用 ID 配对工具结果。CodeBuddy 读取 `~/.codebuddy/projects/<bucket>/<session-id>.jsonl`，按记录自身的 `cwd` 归属工作区（不靠编码目录名猜测），`function_call` 与 `function_call_result` 按 `callId` 精确配对。Devin 和 CodeBuddy 与其他 Agent 共用下述账本绑定判定。
 
 `agentSessions` 按 Agent 统计。只有账本绑定唯一且议题意图匹配的会话进入任务分析（`sessionsLedgerBound`），仍需通过基线、审核与发布门禁。其余会话逐个分析（`sessionsObservedOnly`），不推断归属、不缓存分析行、不进入发布候选。`--report` 的 `inputs` 列出发现量、分组和缺失文件数。注册表不可用时报告错误，保留账本覆盖。
 
-在宿主文件的 `live.sources.sessionRoots` 按 Agent 配置会话目录。键为 `pi`、`codex`、`codex-ark`、`trae`、`agy`、`devin`。每项可填一个绝对路径或非空的绝对路径列表，多账号可用列表。同一文件按真实路径去重。前四项指向会话目录，`agy` 指向含 `history.jsonl` 和 `brain/` 的目录，`devin` 指向含 `sessions.db` 的 CLI 数据目录。
+在宿主文件的 `live.sources.sessionRoots` 按 Agent 配置会话目录。键为 `pi`、`codex`、`codex-ark`、`trae`、`agy`、`devin`、`codebuddy`。每项可填一个绝对路径或非空的绝对路径列表，多账号可用列表。同一文件按真实路径去重。前四项指向会话目录，`agy` 指向含 `history.jsonl` 和 `brain/` 的目录，`devin` 指向含 `sessions.db` 的 CLI 数据目录，`codebuddy` 指向 `~/.codebuddy/projects` 形式的项目根目录（默认 `~/.codebuddy/projects`）。
 
 宿主模式按 Agent 依次采用 `--config` 的 `sources.sessionRoots`、宿主的 `live.sources.sessionRoots`、环境变量或默认路径。已配置的目录缺失时不会改扫其他账号。仅在本机私有文件里维护实际路径。
 

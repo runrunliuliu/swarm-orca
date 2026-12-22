@@ -42,6 +42,7 @@ export type PoolStateAggregatorDeps = {
   getPiUsageReader?: () => PiUsageCacheReader | null
   getDevinUsageReader?: () => TokenUsageCacheReader | null
   getCodebuddyUsageReader?: () => TokenUsageCacheReader | null
+  getTraeUsageReader?: () => TokenUsageCacheReader | null
   getObservedWindow?: (poolId: string, now: number) => ObservedPoolWindowRecord | null
   getActiveAgentTerminals?: () => readonly ActiveAgentTerminal[]
   /** AE-05 manual-activity evidence. Absent means the host cannot prove
@@ -89,6 +90,17 @@ function getProviderRateLimits(
       return state.opencodeGo
     case 'zcode':
       return state.zcode
+  }
+}
+
+function safeGetUsageReader<T>(getter: (() => T | null) | undefined): T | null {
+  if (!getter) {
+    return null
+  }
+  try {
+    return getter() ?? null
+  } catch {
+    return null
   }
 }
 
@@ -200,9 +212,10 @@ export class PoolStateAggregator {
     options?: { liveQuotaMaxAgeMs?: number }
   ): Record<string, PoolRuntimeSnapshot> {
     const rateLimitState = this.deps.getRateLimitState?.() ?? null
-    const piUsageReader = this.deps.getPiUsageReader?.() ?? null
-    const devinUsageReader = this.deps.getDevinUsageReader?.() ?? null
-    const codebuddyUsageReader = this.deps.getCodebuddyUsageReader?.() ?? null
+    const piUsageReader = safeGetUsageReader(this.deps.getPiUsageReader)
+    const devinUsageReader = safeGetUsageReader(this.deps.getDevinUsageReader)
+    const codebuddyUsageReader = safeGetUsageReader(this.deps.getCodebuddyUsageReader)
+    const traeUsageReader = safeGetUsageReader(this.deps.getTraeUsageReader)
     const activeTerminals = this.deps.getActiveAgentTerminals?.() ?? []
     const activityEvidence = pools.some((pool) => pool.admission)
       ? this.deps.getPoolActivityEvidence?.()
@@ -309,7 +322,9 @@ export class PoolStateAggregator {
             ? readPiSoftBudgetUsage(pool.softBudget, piUsageReader, now)
             : pool.softBudget.usageProvider === 'devin'
               ? readTokenSoftBudgetUsage(pool.softBudget, devinUsageReader, now)
-              : readTokenSoftBudgetUsage(pool.softBudget, codebuddyUsageReader, now)
+              : pool.softBudget.usageProvider === 'trae'
+                ? readTokenSoftBudgetUsage(pool.softBudget, traeUsageReader, now)
+                : readTokenSoftBudgetUsage(pool.softBudget, codebuddyUsageReader, now)
         localBudgetUsedPercent = reading.usedPercent
         localBudgetCostSource = reading.costSource
         localBudgetFreshness = reading.scanFreshness ?? 'unverified'
@@ -350,6 +365,16 @@ export class PoolStateAggregator {
       }
       if (pool.admission) {
         snapshot.admission = evaluatePoolAdmission(pool, snapshot, activityState, now)
+        if (pool.admission.windows?.length) {
+          snapshot.admissionWindows = pool.admission.windows.map((rule) => ({
+            windowMinutes: rule.windowMinutes,
+            userReservePercent: rule.userReservePercent,
+            taskBufferPercent: rule.taskBufferPercent,
+            ...(rule.inFlightTaskPercent !== undefined
+              ? { inFlightTaskPercent: rule.inFlightTaskPercent }
+              : {})
+          }))
+        }
       }
       snapshots[pool.poolId] = snapshot
     }

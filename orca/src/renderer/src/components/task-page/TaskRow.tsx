@@ -85,22 +85,24 @@ export function TaskRow({
       className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2.5 text-xs text-muted-foreground hover:bg-accent @4xl:grid-cols-[minmax(0,1fr)_30rem_8rem]"
     >
       <div className="col-start-1 row-start-1 flex min-w-0 flex-col">
-        <button
-          type="button"
-          className="flex min-w-0 items-center gap-2 text-left text-[13px] font-medium text-foreground"
-          onClick={tracker?.open ?? open}
-          title={title}
-        >
-          <AgentStateDot state={row.dot} size="sm" title={null} />
-          <span className="truncate">{title}</span>
-          {branchBadge && (
-            <span className="shrink-0 rounded bg-muted px-1 font-mono text-[10px] leading-4 text-muted-foreground">
-              {row.branch}
-            </span>
-          )}
-          {!row.linked && <Diamond className="size-3 shrink-0 text-muted-foreground" />}
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            className="flex min-w-0 items-center gap-2 text-left text-[13px] font-medium text-foreground"
+            onClick={tracker?.open ?? open}
+            title={title}
+          >
+            <AgentStateDot state={row.dot} size="sm" title={null} />
+            <span className="truncate">{title}</span>
+            {branchBadge && (
+              <span className="shrink-0 rounded bg-muted px-1 font-mono text-[10px] leading-4 text-muted-foreground">
+                {row.branch}
+              </span>
+            )}
+            {!row.linked && <Diamond className="size-3 shrink-0 text-muted-foreground" />}
+          </button>
           {badge?.(row)}
-        </button>
+        </div>
         {secondary && (
           <p className="truncate pl-5 text-[11px] text-muted-foreground/80" title={secondary}>
             {secondary}

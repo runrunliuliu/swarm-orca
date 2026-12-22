@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type {
-  AgentCandidateConfig,
-  AgentQuotaRoutingConfig,
-  QuotaCostTier,
-  QuotaPoolConfig,
-  QuotaPoolKind,
-  TaskTier
+import {
+  AGENT_QUOTA_RESET_FIT_MAX_POINTS,
+  type AgentCandidateConfig,
+  type AgentQuotaRoutingConfig,
+  type QuotaCostTier,
+  type QuotaPoolConfig,
+  type QuotaPoolKind,
+  type TaskTier
 } from '../../shared/agent-quota-routing-types'
 import {
   isRecord,
@@ -229,6 +230,46 @@ export function validateAgentQuotaRoutingConfig(raw: unknown): RoutingConfigVali
       }
     }
 
+    const resetFitBonus: Partial<Record<TaskTier, number>> = {}
+    if (entry.resetFitBonus !== undefined) {
+      if (!isRecord(entry.resetFitBonus)) {
+        errors.push(`${prefix}.resetFitBonus must be an object`)
+      } else {
+        for (const [tier, score] of Object.entries(entry.resetFitBonus)) {
+          if (!isTaskTier(tier)) {
+            errors.push(`${prefix}.resetFitBonus contains invalid tier "${tier}"`)
+            continue
+          }
+          if (
+            typeof score !== 'number' ||
+            !Number.isFinite(score) ||
+            score < 0 ||
+            score > AGENT_QUOTA_RESET_FIT_MAX_POINTS
+          ) {
+            errors.push(
+              `${prefix}.resetFitBonus.${tier} must be a number in [0, ${AGENT_QUOTA_RESET_FIT_MAX_POINTS}]`
+            )
+            continue
+          }
+          resetFitBonus[tier] = score
+        }
+      }
+    }
+
+    let paceSensitivity: number | undefined
+    if (entry.paceSensitivity !== undefined) {
+      if (
+        typeof entry.paceSensitivity !== 'number' ||
+        !Number.isFinite(entry.paceSensitivity) ||
+        entry.paceSensitivity < 0 ||
+        entry.paceSensitivity > 5
+      ) {
+        errors.push(`${prefix}.paceSensitivity must be a number in [0, 5]`)
+      } else {
+        paceSensitivity = entry.paceSensitivity
+      }
+    }
+
     let capabilities: string[] | undefined
     if (entry.capabilities !== undefined) {
       if (!Array.isArray(entry.capabilities)) {
@@ -264,6 +305,8 @@ export function validateAgentQuotaRoutingConfig(raw: unknown): RoutingConfigVali
         enabled: entry.enabled,
         allowedTaskTiers,
         taskAffinity,
+        ...(Object.keys(resetFitBonus).length > 0 ? { resetFitBonus } : {}),
+        ...(paceSensitivity !== undefined ? { paceSensitivity } : {}),
         ...(capabilities ? { capabilities } : {})
       })
     }

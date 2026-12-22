@@ -34,9 +34,15 @@ export class OrcaRuntimeWithListManagedWorktrees extends OrcaRuntimeWithRestoreS
   listManagedWorktrees(
     repoSelector?: string,
     limit = DEFAULT_WORKTREE_LIST_LIMIT,
-    sourceDefaultsSupported = true
+    sourceDefaultsSupported = true,
+    includeArchived = true
   ): Promise<RuntimeWorktreeListResult> {
-    return this.managedWorktreeQueries.list(repoSelector, limit, sourceDefaultsSupported)
+    return this.managedWorktreeQueries.list(
+      repoSelector,
+      limit,
+      sourceDefaultsSupported,
+      includeArchived
+    )
   }
 
   listRetiredWorktreeNames(repoSelector: string) {

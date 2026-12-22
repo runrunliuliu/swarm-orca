@@ -288,7 +288,7 @@ class DefaultsAndPersistence(unittest.TestCase):
         self.assertFalse(live['authorization']['paused'])
         self.assertEqual(live['sources']['sessionRoots'], {
             'codex': ['~/codex-a', '~/codex-b'], 'claude': ['~/claude-a'],
-            'pi': [], 'codex-ark': [], 'trae': [], 'agy': [], 'devin': [],
+            'pi': [], 'codex-ark': [], 'trae': [], 'agy': [], 'devin': [], 'codebuddy': [],
         })
         self.assertEqual(live['sources']['allowedRepos'],
                          ['example/project', 'example/other'])
@@ -332,7 +332,7 @@ class DefaultsAndPersistence(unittest.TestCase):
         self.assertEqual(live['sources']['sessionRoots'], {
             'pi': ['~/pi-a'], 'codex': ['~/codex-a', '~/codex-b'],
             'codex-ark': ['~/ark'], 'trae': ['~/trae'], 'agy': ['~/agy'],
-            'devin': ['~/devin'], 'custom': ['~/custom'],
+            'devin': ['~/devin'], 'codebuddy': [], 'custom': ['~/custom'],
         })
         self.assertNotIn('publish', live)
 

@@ -24,6 +24,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 import launch_delivery
+import task_tier
 from rpc_transport import RpcError, call
 
 READ_METHODS = frozenset({
@@ -31,6 +32,7 @@ READ_METHODS = frozenset({
     'github.listWorkItems', 'github.workItem', 'github.workItemDetails',
     'worktree.list', 'worktree.show', 'worktree.createStatus',
     'terminal.list', 'terminal.show', 'terminal.read', 'terminal.agentStatus',
+    'terminal.agentTurnEvidence',
 })
 
 # Bound on the read-only observation that follows a create carrying a startup prompt.
@@ -223,6 +225,24 @@ def read_agent_status(args, handle, transport=call):
     return {'isRunningAgent': status.get('isRunningAgent'), 'status': status.get('status')}
 
 
+def read_agent_turn_evidence(args, handle, transport=call):
+    """One read-only `terminal.agentTurnEvidence` row, or None when absent.
+
+    The host answers with its newest hook row for the terminal regardless of the
+    live-status freshness window; binding that row to the attempt is the caller's
+    job. A refused or malformed read proves nothing and returns no evidence.
+    """
+    response = transport(args.metadata, args.runtime_id, 'terminal.agentTurnEvidence',
+                         {'terminal': handle}, args.status_timeout)
+    require(isinstance(response, dict) and response.get('ok') is not False,
+            'agent_turn_evidence_refused')
+    result = response.get('result')
+    require(isinstance(result, dict), 'agent_turn_evidence_missing')
+    evidence = result.get('turnEvidence')
+    require(evidence is None or isinstance(evidence, dict), 'agent_turn_evidence_invalid')
+    return evidence
+
+
 def read_launch_output(args, handle, transport=call):
     """The pane's tail, read only to classify shell-compatibility noise.
 
@@ -339,8 +359,13 @@ def _pool_snapshot_of(decision, pool_id):
     return snapshot
 
 
-def refill_candidate(args, params, transport, candidate=None):
+def refill_candidate(args, params, transport, candidate=None, task_tier_decision=None):
     """Bind this mutation to the host's verified selection, never change the agent.
+
+    ``task_tier_decision`` (issue #260) is the resolved dispatch tier from
+    ``task_tier.resolve_tier``: its ``tier`` travels as the recommend call's
+    ``taskTier`` so the host ranking sees the real task weight, and the whole
+    decision — tier plus where it came from — is recorded on the admission.
 
     With ``candidate`` (AE-15 explicit Profile/Model) the same mutation id goes
     out together with ``autoEvolveCandidate``; the host must echo the identical
@@ -354,6 +379,12 @@ def refill_candidate(args, params, transport, candidate=None):
     """
     recommend_params = {'mode': 'auto',
                         'clientMutationId': params['clientMutationId']}
+    tier = None
+    if task_tier_decision is not None:
+        tier = task_tier_decision.get('tier')
+        require(isinstance(tier, str) and tier in task_tier.TIERS,
+                'invalid_task_tier')
+        recommend_params['taskTier'] = tier
     if candidate is not None:
         recommend_params['autoEvolveCandidate'] = candidate
     response = transport(args.metadata, args.runtime_id, 'agent.quota.recommend',
@@ -387,9 +418,15 @@ def refill_candidate(args, params, transport, candidate=None):
         return None
     selected = {key: row[key] for key in CANDIDATE_FIELDS}
     require(candidate is None or selected == candidate, 'explicit_candidate_mismatch')
-    return {'candidate': selected, 'explicit': candidate is not None,
-            'snapshot': _pool_snapshot_of(decision, selected['poolId']),
-            'decisionId': decision.get('decisionId'), 'decidedAt': decision.get('decidedAt')}
+    result = {'candidate': selected, 'explicit': candidate is not None,
+              'snapshot': _pool_snapshot_of(decision, selected['poolId']),
+              'decisionId': decision.get('decisionId'), 'decidedAt': decision.get('decidedAt')}
+    if tier is not None:
+        # The host echoes the tier it ranked under; a mismatch means the
+        # request was not honored and must not be recorded as if it were.
+        require(decision.get('taskTier') == tier, 'task_tier_not_honored')
+        result['taskTier'] = dict(task_tier_decision)
+    return result
 
 
 def lifecycle_module():
@@ -457,6 +494,19 @@ def invoke(args, params, transport=call):
     # as an unattended refill, so it is not tied to --auto-refill; it is still
     # only meaningful on the mutating create and always runs the verification chain.
     require(candidate is None or args.method == 'worktree.create', 'candidate_requires_create')
+    cli_tier = getattr(args, 'task_tier', None)
+    require(cli_tier is None or args.method == 'worktree.create',
+            'task_tier_requires_create')
+    tier_decision = None
+    if cli_tier is not None:
+        require(cli_tier in task_tier.TIERS, 'invalid_task_tier')
+        source = getattr(args, 'task_tier_source', None) or 'manual'
+        require(source in task_tier.SOURCES, 'invalid_task_tier_source')
+        tier_decision = {'tier': cli_tier, 'source': source, 'reason': None,
+                         'labelTiers': [], 'invalidTierLabels': [], 'conflict': False}
+        # A bare create runs no recommendation, so a tier would be silently
+        # dropped; only the admission paths may carry one.
+        require(refill or candidate is not None, 'task_tier_requires_admission')
     if args.method in READ_METHODS:
         require(not args.execute, '--execute is only for worktree.create')
         return transport(args.metadata, args.runtime_id, args.method, params, args.timeout)
@@ -471,7 +521,8 @@ def invoke(args, params, transport=call):
     lifecycle_module()
     admission = None
     if refill or candidate is not None:
-        admission = refill_candidate(args, params, transport, candidate=candidate)
+        admission = refill_candidate(args, params, transport, candidate=candidate,
+                                     task_tier_decision=tier_decision)
         if not admission:
             return {'mode': 'preview', 'sent': False, 'reason': 'no_verified_default_path'}
     return _send_create(args, params, transport, admission)
@@ -512,6 +563,7 @@ def _send_create(args, params, transport, admission):
             'runtimeId': args.runtime_id,
             'recommendation': admission['candidate'] if admission else None,
             'explicitCandidate': bool(admission and admission.get('explicit')),
+            'taskTier': admission.get('taskTier') if admission else None,
             'quotaOpening': admission['snapshot'] if admission else None},
             archive_dir=archive_dir)
     except ledger.LifecycleError as error:
@@ -519,11 +571,15 @@ def _send_create(args, params, transport, admission):
             return {'mode': 'preview', 'sent': False, 'reason': 'active_claim_held',
                     'detail': {'code': error.code, 'holder': error.detail}}
         raise
+    if admission and isinstance(admission.get('snapshot'), dict):
+        ledger.record_snapshot(root, ref, 'opening', admission['snapshot'])
     path = intent_path(root, args.runtime_id, params)
     intent = {'state': 'intent_outcome_unknown', 'runtimeId': args.runtime_id,
               'method': args.method, 'params': params}
     if admission:
         intent['recommendation'] = admission['candidate']
+        if admission.get('taskTier'):
+            intent['taskTier'] = admission['taskTier']
     # The intent is the durable "about to send" marker, so it is written before the
     # Starting event and the send; a duplicate re-entry still fails on this file.
     record_exclusive(path, intent)
@@ -670,6 +726,11 @@ def main():
                         help='Launch form decided before this create; omit when unknown')
     parser.add_argument('--archive-dir',
                         help='Absolute private archive directory recorded on the attempt; omit when unknown')
+    parser.add_argument('--task-tier', choices=task_tier.TIERS,
+                        help='Resolved dispatch tier (issue #260); forwarded as '
+                             'agent.quota.recommend taskTier on the admission read')
+    parser.add_argument('--task-tier-source', choices=task_tier.SOURCES,
+                        help='Where the tier came from; defaults to manual')
     args = parser.parse_args()
     params = None
     try:

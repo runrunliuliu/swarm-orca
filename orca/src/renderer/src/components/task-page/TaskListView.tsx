@@ -18,6 +18,7 @@ import type { TaskPageComposerActionsModel } from '../use-task-page-composer-act
 import { taskTrackers } from './task-trackers'
 import { TaskGroups } from './TaskGroups'
 import { PaginationBar } from './PaginationBar'
+import { TaskRowAutoEvolveBlockedBadge } from '../auto-evolve-center/AutoEvolveBlockedRowBadges'
 
 export function TaskListView({
   model,
@@ -132,6 +133,7 @@ export function TaskListView({
         rows={visible}
         now={now}
         openWorkspace={openAttachedWorkspace}
+        badge={(row) => <TaskRowAutoEvolveBlockedBadge row={row} />}
         cost={({ workspaces }) => {
           if (!workspaces.length || workspaces.some((w) => shared.has(w.id))) {
             return null

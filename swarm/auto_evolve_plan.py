@@ -40,9 +40,15 @@ DEPENDENCY = re.compile(
 PR_REFERENCE = re.compile(
     r'(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|ref(?:erence)?s?|part\s+of)'
     r'\s*:?\s*#(\d+)', re.IGNORECASE)
-ACCEPTANCE = re.compile(
-    r'(?im)^\s*(?:#{1,6}\s*)?(?:acceptance(?:\s+criteria)?|done\s+when|'
-    r'实施范围与验收标准|验收(?:标准|条件)?)\s*:?')
+ACCEPTANCE_HEADING = re.compile(
+    r'(?im)^\s{0,3}#{1,6}\s+[^\n]*'
+    r'(?:\bacceptance\b|\bdone\s+when\b|\bverification\b|验收|'
+    r'验证(?=\s|命令|标准|方式|步骤|要求|[：:]|$))[^\n]*$')
+ACCEPTANCE_LINE = re.compile(
+    r'(?im)^\s*(?:acceptance(?:\s+criteria)?|done\s+when|verification)\s*'
+    r'(?::[^\n]*)?$|'
+    r'^\s*(?:实施范围与验收标准|验收标准|验收条件|验收要求|'
+    r'建议的验收|共用验收要求|验收)\s*(?::[^\n]*)?$')
 
 
 class PlanError(ValueError):
@@ -147,8 +153,12 @@ def has_acceptance(value):
     explicit = value.get('acceptance')
     if explicit is True or (isinstance(explicit, (list, str)) and explicit):
         return True
+    title = value.get('title')
+    if isinstance(title, str) and title.lstrip().casefold().startswith('[epic]'):
+        return False
     body = value.get('body')
-    return isinstance(body, str) and bool(ACCEPTANCE.search(body))
+    return isinstance(body, str) and bool(
+        ACCEPTANCE_HEADING.search(body) or ACCEPTANCE_LINE.search(body))
 
 
 def explicit_candidate(value):
@@ -403,6 +413,12 @@ def _normalize_quota(value):
     # so its digest stays identical to the pre-AE-15 baseline.
     if value.get('autoEvolveCandidate') is not None:
         normalized['autoEvolveCandidate'] = value.get('autoEvolveCandidate')
+    # Issue #260: the tier the host ranked under. Kept raw like the explicit
+    # candidate echo so a replayed or tiered decision stays inspectable; the
+    # key is omitted when the host did not report one.
+    if value.get('taskTier') is not None:
+        normalized['taskTier'] = _optional_text(value.get('taskTier'),
+                                              'quota_task_tier_invalid')
     return normalized
 
 
@@ -604,6 +620,39 @@ def _evaluate_issue(issue, authorization, indexes):
         waiting.append(_reason('detail_unavailable'))
     waiting.extend(_dependency_reasons(issue, issues_by_number, dependency_states))
     return excluded, waiting
+
+
+def candidate_supply(plan):
+    """Summarize issue-level admission reasons from a built or stored plan."""
+    if not isinstance(plan, dict):
+        return None
+    counts, items, at = plan.get('counts'), plan.get('items'), plan.get('at')
+    keys = ('authorized', 'launchable', 'waiting', 'excluded')
+    if (type(at) is not int or at < 0 or not isinstance(counts, dict)
+            or not isinstance(items, list)
+            or any(type(counts.get(key)) is not int or counts[key] < 0 for key in keys)):
+        return None
+
+    groups = {}
+    for item in items:
+        if not isinstance(item, dict) or item.get('state') not in ('excluded', 'waiting'):
+            continue
+        reasons = item.get('reasons')
+        if not isinstance(reasons, list):
+            continue
+        codes = {reason['code'] for reason in reasons if isinstance(reason, dict)
+                 and isinstance(reason.get('code'), str) and reason['code']}
+        for code in codes:
+            group = groups.setdefault(code, {'code': code, 'count': 0, 'issues': []})
+            group['count'] += 1
+            if (len(group['issues']) < 3 and type(item.get('issue')) is int
+                    and isinstance(item.get('title'), str) and isinstance(item.get('url'), str)):
+                group['issues'].append({key: item[key] for key in ('issue', 'title', 'url')})
+    return {
+        'planAt': at,
+        **{key: counts[key] for key in keys},
+        'reasons': sorted(groups.values(), key=lambda group: (-group['count'], group['code'])),
+    }
 
 
 def build_plan(value, goals=None, goals_error=None):

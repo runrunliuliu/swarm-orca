@@ -83,6 +83,29 @@ class PlanFilterTests(unittest.TestCase):
         self.assertIn('acceptance_missing',
                       [reason['code'] for reason in item(plan, 1)['reasons']])
 
+    def test_markdown_acceptance_headings_with_modifiers(self):
+        for heading in ('## 建议的验收', '## 共用验收要求',
+                        '### 验证命令', '## 验证标准', '## Verification'):
+            with self.subTest(heading=heading):
+                plan = planner.build_plan(snapshot(
+                    issues=[issue(1, body='%s\n- done' % heading)]))
+                self.assertEqual(item(plan, 1)['state'], 'eligible')
+
+    def test_acceptance_mentions_outside_headings_do_not_count(self):
+        for body in ('', '验收由人工确认后合并。',
+                     '## 备注\n这段正文讨论验收流程。'):
+            with self.subTest(body=body):
+                plan = planner.build_plan(snapshot(issues=[issue(1, body=body)]))
+                self.assertEqual(item(plan, 1)['state'], 'excluded')
+                self.assertIn('acceptance_missing',
+                              [reason['code'] for reason in item(plan, 1)['reasons']])
+        plan = planner.build_plan(snapshot(issues=[issue(
+            1, title='[Epic] aggregate work',
+            body='## 各批验收\n- 第一批完成后再评审')]))
+        self.assertEqual(item(plan, 1)['state'], 'excluded')
+        self.assertIn('acceptance_missing',
+                      [reason['code'] for reason in item(plan, 1)['reasons']])
+
     def test_chinese_dependency_and_acceptance_heading(self):
         body = '实施范围与验收标准\n- 完成\n\n依赖 #2'
         plan = planner.build_plan(snapshot(issues=[issue(1, body=body), issue(2)]))
@@ -428,6 +451,9 @@ class FakeTransport:
                                       'hostScope': {'hostIds': ['local'],
                                                     'omittedHostIds': []}}
         self.quota = quota_decision or quota()
+        # Optional ``callable(params) -> decision`` for tests that need the
+        # recommend answer to vary with the request (e.g. taskTier, #260).
+        self.quota_router = None
         self.pr_states = pr_states or {}
         self.pr_items = pr_items or []
         self.refuse_details = set(refuse_details)
@@ -452,7 +478,8 @@ class FakeTransport:
                 return {'ok': False, 'error': {'code': 'not_found'}}
             return {'ok': True, 'result': state}
         if method == 'agent.quota.recommend':
-            return {'ok': True, 'result': self.quota}
+            decision = self.quota_router(params) if self.quota_router else self.quota
+            return {'ok': True, 'result': decision}
         raise AssertionError('unexpected method %s' % method)
 
     def methods(self):
@@ -490,7 +517,7 @@ class LiveEntryTests(unittest.TestCase):
         args = SimpleNamespace(
             metadata='/private/runtime.json', runtime_id='runtime-test',
             authorization_file=str(auth), timeout=1, limit=20, page=1,
-            details_limit=10, worktree_limit=100, pr_limit=20)
+            details_limit=10, worktree_limit=200, pr_limit=20)
         for key, value in overrides.items():
             setattr(args, key, value)
         return args
@@ -508,6 +535,17 @@ class LiveEntryTests(unittest.TestCase):
         self.assertTrue(all(method in self.entry.READ_METHODS
                             for method in transport.methods()))
         self.assertEqual([path.name for path in self.root.iterdir()], ['auth.json'])
+
+    def test_worktree_list_reads_active_worktrees_only(self):
+        # #410: archived rows are filtered before the host's page cap, so the
+        # plan asks for unarchived worktrees at the server-default limit.
+        transport = FakeTransport()
+        self.entry.preview(self.live_args(), transport,
+                           clock=lambda: 1_700_000_001.0)
+        listings = [params for method, params in transport.calls
+                    if method == 'worktree.list']
+        self.assertEqual(listings, [{'repo': 'id:repo-test', 'limit': 200,
+                                     'includeArchived': False}])
 
     def test_expired_authorization_rejected_before_any_rpc(self):
         transport = FakeTransport()

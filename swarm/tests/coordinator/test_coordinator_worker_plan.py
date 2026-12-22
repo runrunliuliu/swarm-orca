@@ -312,10 +312,11 @@ class WorkerPlanTests(unittest.TestCase):
                 self.assertEqual(plan["resolved_profile"]["config"], file_ref(profiles))
                 self.assertEqual(request, before)
 
-    def test_bundled_default_profiles_pair_pi_with_codebuddy(self):
+    def test_bundled_default_profiles_cover_pi_codebuddy_and_trae(self):
         catalog = json.loads(PROFILES.read_text())
         self.assertEqual(list(catalog["profiles"]),
-                         ["deepseek/deepseek-flash", "deepseek-v4.1-flash"])
+                         ["deepseek/deepseek-flash", "deepseek-v4.1-flash",
+                          "DeepSeek-V4.1-Flash"])
         request = self.request()
         plan = build_plan(request)
         argv = plan["argv"]
@@ -324,6 +325,11 @@ class WorkerPlanTests(unittest.TestCase):
         self.assertNotIn("--effort", argv)
         self.assertNotIn("--backend-variant", argv)
         self.assertEqual(plan["resolved_profile"]["config"], file_ref(PROFILES))
+        trae = build_plan(self.request(model="DeepSeek-V4.1-Flash"))["argv"]
+        self.assertEqual(trae[trae.index("--agent") + 1], "trae")
+        self.assertEqual(trae[trae.index("--model") + 1], "DeepSeek-V4.1-Flash")
+        self.assertEqual(trae[trae.index("--backend-variant") + 1], "max")
+        self.assertNotIn("--effort", trae)
         with self.assertRaisesRegex(ValueError, "worker_model_not_in_fixed_profiles"):
             build_plan(dict(request, model="gpt-5.6-sol"))
 
@@ -512,10 +518,10 @@ class WorkerPlanTests(unittest.TestCase):
         self.assertEqual(first["selection_mode"], "seeded")
         self.assertEqual(first["seed"], "run_demo:task_1")
         self.assertEqual(first["eligible_models"],
-                         ["deepseek-v4.1-flash", "deepseek/deepseek-flash"])
+                         ["DeepSeek-V4.1-Flash", "deepseek-v4.1-flash", "deepseek/deepseek-flash"])
         self.assertFalse(first["effectsApplied"])
         self.assertFalse(first["runtime_verified"])
-        # Same seed is deterministic; excluding the picked model selects the other bundled agent.
+        # Same seed is deterministic; excluding the picked model selects among the rest.
         self.assertEqual(pick(bundled_sha, seed="run_demo:task_1")["model"], first["model"])
         other = pick(bundled_sha, exclude=[first["model"]])
         self.assertNotEqual(other["model"], first["model"])
@@ -524,9 +530,10 @@ class WorkerPlanTests(unittest.TestCase):
         for chosen in (first, other):
             plan = build_plan(self.request(model=chosen["model"]))
             self.assertEqual(plan["resolved_profile"], chosen["resolved_profile"])
-        # Across varied seeds, both bundled profiles are reachable.
+        # Across varied seeds, every bundled profile is reachable.
         seen = {pick(bundled_sha, seed=f"run_demo:task_{i}")["model"] for i in range(20)}
-        self.assertEqual(seen, {"deepseek/deepseek-flash", "deepseek-v4.1-flash"})
+        self.assertEqual(seen, {"DeepSeek-V4.1-Flash", "deepseek-v4.1-flash",
+                                "deepseek/deepseek-flash"})
 
     def test_worker_pick_unseeded_random_and_fail_closed_boundaries(self):
         bundled_sha = file_ref(PROFILES)["sha256"]
@@ -570,7 +577,8 @@ class WorkerPlanTests(unittest.TestCase):
             (["worker-pick", "--profiles-sha256", bundled_sha, "--seed", "   "],
              "invalid_worker_pick_seed"),
             (["worker-pick", "--profiles-sha256", bundled_sha,
-              "--exclude", "deepseek/deepseek-flash", "--exclude", "deepseek-v4.1-flash"],
+              "--exclude", "DeepSeek-V4.1-Flash", "--exclude", "deepseek/deepseek-flash",
+              "--exclude", "deepseek-v4.1-flash"],
              "no_eligible_worker_profiles"),
         ):
             stdout = io.StringIO()

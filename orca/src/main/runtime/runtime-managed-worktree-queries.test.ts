@@ -385,3 +385,54 @@ describe('RuntimeManagedWorktreeQueries.listDetected overtaken scan', () => {
     expect(result).toMatchObject({ authoritative: false, source: 'metadata-fallback' })
   })
 })
+
+describe('RuntimeManagedWorktreeQueries.list includeArchived', () => {
+  // #410: archived rows are kept on disk forever; an unfiltered listing can hit
+  // the page cap on dead workspaces alone. The filter must run before the cap
+  // so totalCount/truncated describe only the rows the caller asked for.
+  const repo = folderRepo({ id: 'repo-1', kind: 'git', path: '/workspace/app' })
+
+  function row(id: string, isArchived: boolean) {
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: list() reads only id/repoId/path/hostId/isArchived off resolved rows.
+    return {
+      id,
+      repoId: repo.id,
+      path: `/worktrees/${id}`,
+      hostId: 'local',
+      isArchived
+    } as never
+  }
+
+  function archivedStore(): RuntimeStore {
+    return {
+      getRepos: () => [repo],
+      getRepo: () => repo,
+      getAllWorktreeMeta: () => ({}),
+      getWorktreeMeta: () => metadata({ createdAt: 1 }),
+      setWorktreeMeta: vi.fn(),
+      getAllWorktreeLineage: () => ({}),
+      getSettings: () => settings
+    } as unknown as RuntimeStore
+  }
+
+  it('caps and counts only unarchived rows when includeArchived is false', async () => {
+    const rows = [
+      ...Array.from({ length: 201 }, (_, index) => row(`repo-1::/w/old-${index}`, true)),
+      row('repo-1::/w/live', false)
+    ]
+    const instance = queries(archivedStore(), { listResolved: async () => rows })
+
+    const filtered = await instance.list(repo.id, 200, true, false)
+    expect(filtered.worktrees.map((worktree) => worktree.id)).toEqual(['repo-1::/w/live'])
+    expect(filtered.totalCount).toBe(1)
+    expect(filtered.truncated).toBe(false)
+
+    // Absent or true keeps the legacy all-rows behavior, cap included.
+    for (const includeArchived of [undefined, true]) {
+      const listing = await instance.list(repo.id, 200, true, includeArchived)
+      expect(listing.totalCount).toBe(202)
+      expect(listing.truncated).toBe(true)
+      expect(listing.worktrees).toHaveLength(200)
+    }
+  })
+})

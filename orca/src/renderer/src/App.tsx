@@ -31,6 +31,7 @@ import { useOnboardingAndFeatureTips } from './app-shell/use-onboarding-and-feat
 import { usePersistedUIWriter } from './app-shell/use-persisted-ui-writer'
 import { useRuntimeGraphSync } from './app-shell/use-runtime-graph-sync'
 import { useWindowVisibilityEffects } from './app-shell/use-window-visibility-effects'
+import { useAutoEvolveCenterFeedResident } from './components/auto-evolve-center/auto-evolve-center-feed'
 
 function App(): React.JSX.Element {
   const layout = useAppChromeLayout()
@@ -50,6 +51,9 @@ function App(): React.JSX.Element {
   useDocumentAppearance()
   useWindowVisibilityEffects()
   useGlobalKeybindings({ layout, floatingWorkspace })
+  // #392: the Auto Evolve snapshot subscription is app-resident — live before
+  // Tasks is ever opened, shared by every consumer, released only at teardown.
+  useAutoEvolveCenterFeedResident()
 
   // Why: the same vars are set inline on .app-layout below, but portaled surfaces
   // (sheets, dialogs) mount outside it and would otherwise fall back to 0px and

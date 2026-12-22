@@ -6,12 +6,13 @@ import type {
   AutoEvolveLiveResult
 } from '../../shared/auto-evolve-center-types'
 import { resolveAutoEvolveCenterConfig } from './service'
+import { AUTO_EVOLVE_HOST_CONFIG_FILENAME } from './config'
 
 // The live config script sits next to the center script in the same deployed
 // swarm directory; an explicit absolute override is allowed for tests/local
 // diagnostics but never derived from renderer input.
 const LIVE_SCRIPT_ENV = 'ORCA_AUTO_EVOLVE_LIVE_CONFIG'
-export const AUTO_EVOLVE_HOST_CONFIG_FILENAME = 'auto-evolve-host.json'
+export { AUTO_EVOLVE_HOST_CONFIG_FILENAME }
 const LIVE_TIMEOUT_MS = 60_000
 const MAX_LIVE_REQUEST_BYTES = 128 * 1024
 const MAX_TEXT_CHARS = 4000

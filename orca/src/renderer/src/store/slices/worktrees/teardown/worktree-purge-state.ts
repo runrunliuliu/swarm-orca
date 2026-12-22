@@ -9,6 +9,7 @@ import { removeDeleteStatesForWorktreeIds } from './worktree-delete-state'
 import { removeWorktreeVisitEntriesForTargets } from '@/lib/worktree-visit-recency'
 import { forgetAmbiguousOwnerWarnings } from '../listing/worktree-owner-settings'
 import { forgetWorktreeSleepIntent } from '@/lib/worktree-sleep-intent'
+import { dropMentoredPairsForWorktrees } from '@/lib/mentor-pair-state'
 import {
   markStructuredAgentSessionLaunchCancelledSilently,
   shouldRetainStructuredAgentSessionLaunchTab,
@@ -70,6 +71,9 @@ export function buildWorktreePurgeState(
   // Why: every authoritative and explicit purge converges here, so a deleted path can't inherit stale UI state.
   forgetHugeRepoWarningDismissalsForWorktrees(worktreeIdSet)
   forgetAmbiguousOwnerWarnings(worktreeIdSet)
+  // Issue #389: a purged worktree's Mentored pair record must not keep the bar
+  // or the deliver gate pointed at a workspace that no longer exists.
+  dropMentoredPairsForWorktrees([...worktreeIdSet])
 
   const doomed = collectWorktreePurgeDoomedIds(s, worktreeIdSet)
   const {

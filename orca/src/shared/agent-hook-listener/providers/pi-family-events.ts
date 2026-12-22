@@ -28,7 +28,7 @@ export function normalizePiCompatibleEvent(
     }
   }
 
-  // Why: the OMP extension stamps `provider/id` on every post; Pi posts carry none.
+  // Why: older Pi extensions may omit the provider-qualified model.
   const model = readString(hookPayload, 'model')
   const modelSwitchCommand =
     hookPayload.model_switch_command === 'orca-model' ? 'orca-model' : undefined
