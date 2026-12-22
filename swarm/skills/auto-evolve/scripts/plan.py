@@ -8,6 +8,7 @@ no network. Neither mode creates a worktree, starts an agent, or writes a file;
 """
 import argparse
 import json
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -21,8 +22,12 @@ CODE_ROOT = Path(__file__).resolve().parents[3]
 if str(CODE_ROOT) not in sys.path:
     sys.path.insert(0, str(CODE_ROOT))
 
+import auto_evolve_goal_judge as goal_judge
 import auto_evolve_goals as goals_module
+import auto_evolve_live_config as live_config
 import auto_evolve_plan as planner
+
+_UNSET = object()
 
 READ_METHODS = frozenset({
     'status.get', 'github.listWorkItems', 'github.workItem',
@@ -122,8 +127,321 @@ def _merge_pull_request(index, pr):
                                       | set(pr.get('linkedIssues') or []))
 
 
-def collect_snapshot(args, transport=call, clock=time.time, policy_resolver=None):
-    """Read the authorized issue/PR/worktree/quota facts; never mutate."""
+def _host_goal_judge(path):
+    """Normalized live.goals.judge from an explicit host config, or None."""
+    try:
+        document = json.loads(Path(path).read_text())
+    except (OSError, ValueError, TypeError):
+        return None
+    try:
+        live = live_config.normalize_live(
+            document.get('live') if isinstance(document, dict) else None)
+    except live_config.LiveConfigError:
+        return None
+    judge = (live.get('goals') or {}).get('judge')
+    return dict(judge) if isinstance(judge, dict) else None
+
+
+def _resolve_judge_config(args, judge_config):
+    """Explicit injection wins; else args attributes; else host config."""
+    if judge_config is not None:
+        return judge_config if callable(judge_config) else dict(judge_config)
+    if args is not None:
+        for name in ('judge_config', 'goal_judge', 'goals_judge', 'judge'):
+            value = getattr(args, name, None)
+            if callable(value):
+                return value
+            if isinstance(value, dict):
+                return dict(value)
+        for name in ('judge_command', 'goal_judge_command'):
+            value = getattr(args, name, None)
+            if isinstance(value, (list, tuple)) and value:
+                return {
+                    'command': list(value),
+                    'timeoutSeconds': getattr(args, 'judge_timeout_seconds', 60),
+                    'maxIssues': getattr(args, 'judge_max_issues', 20),
+                    'totalBudgetSeconds': getattr(args, 'judge_budget_seconds', 180),
+                }
+        host_path = getattr(args, 'host_config', None)
+        if host_path:
+            return _host_goal_judge(host_path)
+    return None
+
+
+def _judge_number(config, names, default):
+    if isinstance(config, dict):
+        for name in names:
+            value = config.get(name)
+            if value is not None:
+                return value
+    return default
+
+
+def _max_snapshot_age(authorization):
+    value = (authorization or {}).get('maxSnapshotAgeMs', 5 * 60_000)
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) \
+        and value > 0 else 5 * 60_000
+
+
+def _judge_goals(goals):
+    rows = []
+    for goal in goals or []:
+        rows.append({key: goal.get(key) for key in
+                     ('id', 'title', 'priority', 'deferred', 'reason')
+                     if key in goal})
+    return rows
+
+
+def _judge_issue(issue):
+    body = issue.get('body') if isinstance(issue.get('body'), str) else ''
+    return {
+        'number': issue.get('number'),
+        'title': issue.get('title') or '',
+        'labels': list(issue.get('labels') or []),
+        'body': body[:4000],
+    }
+
+
+def _checked_judge_result(raw, allowed):
+    if not isinstance(raw, dict):
+        return goal_judge.unknown('invalid_output')
+    if goal_judge.is_unknown(raw):
+        return goal_judge.unknown(raw.get('reason'))
+    try:
+        return goal_judge.validate_answer(raw, allowed)
+    except ValueError as error:
+        return goal_judge.unknown(str(error))
+
+
+def _invoke_judge(config, payload, timeout, allowed):
+    if callable(config):
+        try:
+            raw = config(payload)
+        except TimeoutError:
+            return goal_judge.unknown('timeout')
+        except Exception as error:  # a judge crash never breaks collect
+            return goal_judge.unknown('judge_failed_%s' % type(error).__name__)
+        return _checked_judge_result(raw, allowed)
+    command = list(config.get('command') or [])
+    if not command or any(not isinstance(item, str) or not item for item in command):
+        return goal_judge.unknown('judge_command_invalid')
+    # The stored template mirrors live.reviewer.command; only the trusted
+    # adapter itself needs the explicit --live gate when actually executed.
+    if (any(Path(item).name == 'auto_evolve_goal_judge.py' for item in command)
+            and '--live' not in command):
+        command.append('--live')
+    try:
+        completed = subprocess.run(
+            command, input=json.dumps(payload, ensure_ascii=False),
+            text=True, capture_output=True, timeout=max(0.01, float(timeout)))
+    except subprocess.TimeoutExpired:
+        return goal_judge.unknown('timeout')
+    except OSError:
+        return goal_judge.unknown('agent_unavailable')
+    if completed.returncode != 0:
+        return goal_judge.unknown('exit_failed')
+    try:
+        raw = json.loads(completed.stdout)
+    except (ValueError, TypeError, RecursionError):
+        return goal_judge.unknown('invalid_output')
+    return _checked_judge_result(raw, allowed)
+
+
+def _cached_judgement(entry, version, repo, allowed):
+    if not isinstance(entry, dict):
+        return None
+    if entry.get('goalsVersion') != version or entry.get('repo') != repo:
+        return None
+    goal_id = entry.get('goalId')
+    reason = entry.get('reason')
+    if goal_id is not None and (not isinstance(goal_id, str) or goal_id not in allowed):
+        return None
+    if not isinstance(reason, str) or not reason.strip():
+        return None
+    if goal_judge.is_unknown({'reason': reason}):
+        return None
+    judged_at = entry.get('judgedAt')
+    return ({'goalId': goal_id, 'reason': reason},
+            judged_at if type(judged_at) is int and judged_at >= 0 else None)
+
+
+def _run_goal_judge(snapshot, *, args, transport, clock, goals, goals_error,
+                    state_dir, judge_config, quota, recommend_params,
+                    authorization=None):
+    if judge_config is None:
+        return
+    version = goals.get('version') if isinstance(goals, dict) else None
+    summary = {
+        'status': 'ok', 'goalsVersion': version, 'eligible': 0, 'calls': 0,
+        'judged': 0, 'cached': 0, 'failed': 0, 'skipped': 0,
+        'budgetExhausted': False, 'errors': [], 'skippedItems': [],
+    }
+
+    def finish(status, reason=None):
+        if reason is not None:
+            summary['status'] = status
+            summary['reason'] = reason
+        else:
+            summary['status'] = status
+        snapshot['goalJudge'] = summary
+
+    if goals_error is not None:
+        return finish('skipped', goals_error)
+    if not isinstance(goals, dict) or not goals.get('goals'):
+        return finish('skipped', 'goals_unconfigured')
+    if type(version) is not int or version < 0:
+        return finish('skipped', 'goals_version_invalid')
+    active_goals = sum(1 for goal in goals['goals'] if not goal.get('deferred'))
+    if active_goals > 10:
+        return finish('skipped', 'too_many_active_goals')
+
+    try:
+        provisional = planner.build_plan(
+            {**snapshot, 'authorization': authorization or snapshot['authorization']})
+    except (planner.PlanError, ValueError, TypeError, KeyError):
+        return finish('skipped', 'snapshot_invalid')
+    eligible_numbers = [item['issue'] for item in provisional.get('items') or []
+                        if item.get('state') == 'eligible']
+    by_number = {}
+    for issue in snapshot.get('issues') or []:
+        number = issue.get('number')
+        if number in eligible_numbers and number not in by_number:
+            by_number[number] = issue
+    ordered = [by_number[number] for number in eligible_numbers if number in by_number]
+    summary['eligible'] = len(ordered)
+    if not ordered:
+        return finish('ok')
+
+    allowed = {goal.get('id') for goal in goals['goals'] if isinstance(goal, dict)}
+    payload_goals = _judge_goals(goals['goals'])
+    repo = snapshot.get('authorization', {}).get('repo')
+    root = Path(state_dir or getattr(args, 'state_dir', '')) if (
+        state_dir or getattr(args, 'state_dir', None)) else None
+    if root is not None and not root.is_dir():
+        root = None
+    entries = goal_judge.load_cache(root) if root is not None else {}
+    per_issue_timeout = _judge_number(
+        judge_config, ('timeoutSeconds', 'perIssueTimeoutSeconds'), 60)
+    if not isinstance(per_issue_timeout, (int, float)) or isinstance(
+            per_issue_timeout, bool) or per_issue_timeout <= 0:
+        per_issue_timeout = 60
+    max_issues = _judge_number(
+        judge_config, ('maxIssues', 'maxIssuesPerCollect', 'maxIssuesPerRound',
+                       'maxPerRound'), 20)
+    if type(max_issues) is not int or max_issues <= 0:
+        max_issues = 20
+    budget = _judge_number(
+        judge_config, ('totalBudgetSeconds', 'budgetSeconds', 'roundBudgetSeconds',
+                       'totalBudget', 'timeBudgetSeconds'), 180)
+    if not isinstance(budget, (int, float)) or isinstance(budget, bool) or budget <= 0:
+        budget = 180
+
+    start_s = clock()
+    last_s = start_s
+    calls = 0
+    attempted = False
+    budget_exhausted = False
+    new_entries = False
+    valid = 0
+    for issue in ordered:
+        key = goal_judge.content_key(issue)
+        cached = _cached_judgement(entries.get(key), version, repo, allowed)
+        if cached is not None:
+            result, judged_at = cached
+            if judged_at is None:
+                judged_at = int(clock() * 1000)
+            issue['goalJudgement'] = {
+                'goalId': result['goalId'], 'reason': result['reason'],
+                'judgedAt': judged_at, 'goalsVersion': version,
+            }
+            summary['cached'] += 1
+            valid += 1
+            continue
+        if budget_exhausted:
+            summary['skipped'] += 1
+            summary['skippedItems'].append({'issue': issue.get('number'),
+                                            'reason': 'budget_exhausted'})
+            issue['goalJudgeSkipped'] = 'budget_exhausted'
+            continue
+        if calls >= max_issues:
+            summary['skipped'] += 1
+            summary['skippedItems'].append({'issue': issue.get('number'),
+                                            'reason': 'max_issues'})
+            issue['goalJudgeSkipped'] = 'max_issues'
+            continue
+        elapsed = max(0.0, last_s - start_s)
+        if elapsed >= budget:
+            budget_exhausted = True
+            summary['budgetExhausted'] = True
+            summary['skipped'] += 1
+            summary['skippedItems'].append({'issue': issue.get('number'),
+                                            'reason': 'budget_exhausted'})
+            issue['goalJudgeSkipped'] = 'budget_exhausted'
+            continue
+        timeout = min(float(per_issue_timeout), float(budget) - elapsed)
+        payload = {'issue': _judge_issue(issue), 'goals': payload_goals,
+                   'goalsVersion': version}
+        attempted = True
+        result = _invoke_judge(judge_config, payload, timeout, allowed)
+        calls += 1
+        summary['calls'] += 1
+        after_s = clock()
+        judged_at = int(after_s * 1000)
+        last_s = after_s
+        if goal_judge.is_unknown(result):
+            summary['failed'] += 1
+            summary['errors'].append({'issue': issue.get('number'),
+                                      'reason': result['reason']})
+            issue['goalJudgeError'] = result['reason']
+        else:
+            issue['goalJudgement'] = {
+                'goalId': result['goalId'], 'reason': result['reason'],
+                'judgedAt': judged_at, 'goalsVersion': version,
+            }
+            valid += 1
+            if root is not None:
+                entries[key] = {
+                    'goalId': result['goalId'], 'reason': result['reason'],
+                    'goalsVersion': version, 'repo': repo, 'judgedAt': judged_at,
+                }
+                new_entries = True
+        if last_s - start_s >= budget:
+            budget_exhausted = True
+            summary['budgetExhausted'] = True
+    summary['judged'] = valid
+
+    if new_entries and root is not None:
+        try:
+            goal_judge.save_cache(root, entries)
+        except OSError as error:
+            summary['cacheWriteError'] = type(error).__name__
+
+    if attempted:
+        at_after = int(clock() * 1000)
+        snapshot['at'] = at_after
+        decided_at = quota.get('decidedAt') if isinstance(quota, dict) else None
+        max_age = _max_snapshot_age(snapshot.get('authorization'))
+        if type(decided_at) is int and (
+                decided_at > at_after or at_after - decided_at > max_age):
+            try:
+                fresh = _read(transport, args, 'agent.quota.recommend', recommend_params)
+            except RpcError:
+                fresh = None
+            if isinstance(fresh, dict):
+                snapshot['quotaDecision'] = fresh
+                at_after = int(clock() * 1000)
+                snapshot['at'] = at_after
+    finish('ok')
+
+
+def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
+                     goals_error=_UNSET, state_dir=None, judge_config=None,
+                     judge=None, policy_resolver=None):
+    """Read the authorized issue/PR/worktree/quota facts.
+
+    Never mutates Orca state. When a relevance judge is configured it may
+    write the private ``goal-judgements.json`` cache in ``state_dir``.
+    """
     # Authorization is checked against the real clock before the first RPC.
     # The plan timestamp is taken again after the quota read, because the host's
     # `decidedAt` is necessarily later than the pre-flight clock.
@@ -150,6 +468,15 @@ def collect_snapshot(args, transport=call, clock=time.time, policy_resolver=None
             raise RpcError('authorization_expired')
     plan_authorization = (policy_resolver(authorization)
                           if policy_resolver is not None else authorization)
+
+    cache_root = state_dir if state_dir is not None else getattr(args, 'state_dir', None)
+    if goals is _UNSET:
+        goals = None
+        goals_error = None
+        if cache_root is not None:
+            goals, goals_error = goals_module.load_for_plan(cache_root, repo=repo)
+    elif goals_error is _UNSET:
+        goals_error = None
 
     status = _read(transport, args, 'status.get', {})
     listing = _read(transport, args, 'github.listWorkItems',
@@ -236,6 +563,14 @@ def collect_snapshot(args, transport=call, clock=time.time, policy_resolver=None
         'quotaDecision': quota,
         'coverage': coverage,
     }
+    resolved_judge = judge if judge is not None else _resolve_judge_config(
+        args, judge_config)
+    if resolved_judge is not None:
+        _run_goal_judge(
+            snapshot, args=args, transport=transport, clock=clock, goals=goals,
+            goals_error=goals_error, state_dir=cache_root,
+            judge_config=resolved_judge, quota=quota,
+            recommend_params=recommend_params, authorization=plan_authorization)
     return _with_dispatch_tier(args, transport, clock, snapshot,
                                authorization=plan_authorization)
 
@@ -318,7 +653,9 @@ def _goals_document(path):
 def preview(args, transport=call, clock=time.time):
     goals_file = getattr(args, 'goals_file', None)
     goals = _goals_document(goals_file) if goals_file else None
-    snapshot = collect_snapshot(args, transport, clock)
+    snapshot = collect_snapshot(
+        args, transport, clock, goals=goals,
+        state_dir=getattr(args, 'state_dir', None))
     return planner.build_plan(snapshot, goals=goals)
 
 
@@ -331,6 +668,8 @@ def main(argv=None):
     parser.add_argument('--runtime-id', help='Runtime identity verified for this invocation')
     parser.add_argument('--authorization-file', help='Private JSON with repo/query and limits')
     parser.add_argument('--goals-file', help='AE-14 goals document JSON for the read-only comparison')
+    parser.add_argument('--state-dir', help='Private state dir for the goal-judgement cache')
+    parser.add_argument('--host-config', help='Host auto-evolve-host.json carrying live.goals.judge')
     parser.add_argument('--at', type=int, help='Fixed replay/preview timestamp (ms)')
     parser.add_argument('--timeout', type=float, default=60)
     parser.add_argument('--limit', type=int, default=50)
@@ -362,8 +701,11 @@ def main(argv=None):
             if args.limit <= 0 or args.details_limit <= 0 or args.worktree_limit <= 0 \
                     or args.pr_limit <= 0:
                 raise RpcError('invalid_read_limit')
-            snapshot = collect_snapshot(args)
-            result = planner.build_plan(snapshot)
+            live_goals = _goals_document(args.goals_file) \
+                if getattr(args, 'goals_file', None) else None
+            snapshot = collect_snapshot(
+                args, goals=live_goals, state_dir=getattr(args, 'state_dir', None))
+            result = planner.build_plan(snapshot, goals=live_goals)
             if args.emit_snapshot:
                 result = {'snapshot': snapshot, 'plan': result}
         print(json.dumps(result, ensure_ascii=False, indent=2))

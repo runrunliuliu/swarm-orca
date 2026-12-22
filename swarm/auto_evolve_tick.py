@@ -27,6 +27,7 @@ import auto_evolve_completion as completion
 import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
 import auto_evolve_lifecycle as ledger
+import auto_evolve_live_config as live_config
 import auto_evolve_ops as ops
 import auto_evolve_scheduler as scheduler
 
@@ -265,9 +266,35 @@ def materialize_issue_brief(work_dir, name, text):
     return path
 
 
+def goal_judge_config(args):
+    """live.goals.judge from an explicit host config (or the host env path).
+
+    Absent configuration returns None so collect_snapshot makes zero model
+    calls and stays on the pre-judge baseline.
+    """
+    path = getattr(args, 'host_config', None)
+    if not path:
+        root = os.environ.get('ORCA_USER_DATA_PATH')
+        if isinstance(root, str) and Path(root).is_absolute():
+            candidate = Path(root) / 'auto-evolve-host.json'
+            if candidate.is_file():
+                path = str(candidate)
+    if not path:
+        return None
+    try:
+        document = json.loads(Path(path).read_text())
+        live = live_config.normalize_live(
+            document.get('live') if isinstance(document, dict) else None)
+    except (OSError, ValueError, TypeError, live_config.LiveConfigError):
+        return None
+    judge = (live.get('goals') or {}).get('judge')
+    return dict(judge) if isinstance(judge, dict) else None
+
+
 class Round:
     def __init__(self, args, transport, clock, monotonic, sleep):
         self.args, self.transport, self.clock = args, transport, clock
+        self.goal_judge = goal_judge_config(args)
         self.monotonic, self.sleep = monotonic, sleep
         self.root = ops.state_root(args.state_dir)
         rpc.require(not any((p / '.git').exists() for p in (self.root, *self.root.parents)),
@@ -884,6 +911,14 @@ class Round:
             packed['settledError'] = error.code
 
     def collect(self):
+        # AE-G1: load the goals store once per round and bind the same
+        # document to the relevance judge, the saved snapshot and the plan.
+        try:
+            auth_document = json.loads(Path(self.args.authorization_file).read_text())
+        except (OSError, ValueError, TypeError):
+            auth_document = None
+        repo = auth_document.get('repo') if isinstance(auth_document, dict) else None
+        goals_doc, goals_error = goals_module.load_for_plan(self.root, repo=repo)
         resolver = None
         if self.store is not None:
             def resolver(authorization):
@@ -892,11 +927,15 @@ class Round:
                     repo=authorization.get('repo'), retry_authorized=False)
         self.snapshot = plan.collect_snapshot(
             self.args, self.transport, lambda: self.clock() / 1000,
-            policy_resolver=resolver)
+            goals=goals_doc, goals_error=goals_error, state_dir=self.root,
+            judge_config=self.goal_judge, policy_resolver=resolver)
         authorization = self.snapshot.get('authorization') or {}
         policy = resolver(authorization) if resolver is not None else authorization
-        goals_doc, goals_error = goals_module.load_for_plan(
-            self.root, repo=authorization.get('repo'))
+        if authorization.get('repo') != repo and goals_doc is not None:
+            # The authorization file may have been mutated concurrently; never
+            # apply a store tagged for a different repo than the snapshot.
+            if goals_module.stored_repo(self.root) != authorization.get('repo'):
+                goals_doc, goals_error = None, 'goals_repo_mismatch'
         preview = plan.planner.build_plan({**self.snapshot, 'authorization': policy},
                                           goals=goals_doc, goals_error=goals_error)
         path = self.root / ('snapshot-%s.json' % uuid.uuid4().hex)
@@ -1075,6 +1114,7 @@ def run(argv=None, *, transport=call, clock=ledger.now_ms, monotonic=time.monoto
     parser.add_argument('--authorization-file',
                         help='Plan authorization JSON (required unless --reconcile-only)')
     parser.add_argument('--launch-file', help='Private single-agent handoff JSON for execution')
+    parser.add_argument('--host-config', help='Orca auto-evolve-host.json (live.goals.judge)')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--dry-run', dest='mode', action='store_const', const='dry-run')
     mode.add_argument('--execute', dest='mode', action='store_const', const='execute')

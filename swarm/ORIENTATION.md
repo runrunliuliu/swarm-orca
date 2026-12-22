@@ -41,11 +41,11 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | 符号 | 位置 | 锚点 |
 | --- | --- | --- |
 | `Evidence` | `provider_capability.py:48-54` | `def Evidence` / `class Evidence` |
-| `Round` | `auto_evolve_tick.py:268-1068` | `def Round` / `class Round` |
+| `Round` | `auto_evolve_tick.py:294-1107` | `def Round` / `class Round` |
 | `SchedulerStore` | `auto_evolve_scheduler.py:549-2146` | `def SchedulerStore` / `class SchedulerStore` |
 | `_baseline_check` | `native_preflight.py:436-482` | `def _baseline_check` / `class _baseline_check` |
 | `anomaly_pointers` | `session_retrospective.py:555-659` | `def anomaly_pointers` / `class anomaly_pointers` |
-| `build_plan` | `auto_evolve_plan.py:637-848` | `def build_plan` / `class build_plan` |
+| `build_plan` | `auto_evolve_plan.py:658-869` | `def build_plan` / `class build_plan` |
 | `build_plan` | `coordinator_launch.py:88-210` | `def build_plan` / `class build_plan` |
 | `build_plan` | `coordinator_worker_plan.py:94-200` | `def build_plan` / `class build_plan` |
 | `build_trae_plan` | `trae_coordinator.py:114-236` | `def build_trae_plan` / `class build_trae_plan` |

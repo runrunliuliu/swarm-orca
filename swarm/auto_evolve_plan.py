@@ -222,6 +222,22 @@ def _normalize_authorization(value):
     return normalized
 
 
+def _normalize_goal_judgement(value):
+    require(isinstance(value, dict), 'issue_goal_judgement_invalid')
+    goal_id = value.get('goalId')
+    require(goal_id is None or (isinstance(goal_id, str) and bool(goal_id.strip())),
+            'issue_goal_judgement_invalid', goal_id)
+    reason = _text(value.get('reason'), 'issue_goal_judgement_invalid')
+    result = {'goalId': goal_id, 'reason': reason}
+    if value.get('judgedAt') is not None:
+        result['judgedAt'] = _integer(value.get('judgedAt'),
+                                      'issue_goal_judgement_invalid', minimum=0)
+    if value.get('goalsVersion') is not None:
+        result['goalsVersion'] = _integer(value.get('goalsVersion'),
+                                          'issue_goal_judgement_invalid', minimum=0)
+    return result
+
+
 def _normalize_issue(value, index):
     require(isinstance(value, dict), 'issue_object_required')
     number = _integer(value.get('number'), 'issue_number_required', minimum=1)
@@ -233,7 +249,7 @@ def _normalize_issue(value, index):
     explicit = value.get('dependencies')
     dependencies = (_integer_list(explicit, 'issue_dependencies_invalid')
                     if explicit is not None else parse_dependencies(body))
-    return {
+    issue = {
         'index': index,
         'number': number,
         'title': title,
@@ -247,6 +263,11 @@ def _normalize_issue(value, index):
         'detailUnavailable': bool(value.get('detailUnavailable', False)),
         'acceptance': has_acceptance(value),
     }
+    # AE-G1: the snapshot annotation is optional so pre-judge snapshots keep
+    # their previous normalized shape and inputDigest.
+    if value.get('goalJudgement') is not None:
+        issue['goalJudgement'] = _normalize_goal_judgement(value['goalJudgement'])
+    return issue
 
 
 def _normalize_pull_request(value):

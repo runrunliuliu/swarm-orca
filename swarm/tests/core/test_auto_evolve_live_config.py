@@ -140,6 +140,7 @@ class DefaultsAndPersistence(unittest.TestCase):
         command = live['reviewer']['command']
         self.assertEqual(command, live_config.reviewer_command(live['reviewer']))
         self.assertIn('auto_evolve_reviewer_adapter.py', command[2])
+        self.assertIsNone(live['goals']['judge'])
         self.assertNotIn('publish', live)
         new_costs = live['efficiency']['newCosts']
         self.assertEqual(new_costs['development'],
@@ -167,6 +168,59 @@ class DefaultsAndPersistence(unittest.TestCase):
         live_config.execute(str(self.path), {'action': 'snapshot'}, at=NOW + 5 * DAY,
                             state_dirs=[str(self.state)])
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_goals_judge_is_optional_and_generated_command_is_trusted(self):
+        saved = enable_live(self.path, goals={'judge': {
+            'agent': 'codex', 'model': 'gpt-5', 'reasoningEffort': 'low',
+            'timeoutSeconds': 45, 'maxIssues': 5, 'totalBudgetSeconds': 90,
+            'command': ['rm', '-rf', '/'],
+        }})
+        judge = saved['snapshot']['config']['goals']['judge']
+        self.assertEqual(judge['agent'], 'codex')
+        self.assertEqual(judge['model'], 'gpt-5')
+        self.assertEqual(judge['reasoningEffort'], 'low')
+        self.assertEqual(judge['timeoutSeconds'], 45)
+        self.assertEqual(judge['maxIssues'], 5)
+        self.assertEqual(judge['totalBudgetSeconds'], 90)
+        self.assertEqual(judge['command'], live_config.goal_judge_command(judge))
+        self.assertIn('auto_evolve_goal_judge.py', judge['command'][2])
+        self.assertIn('relevance', judge['command'])
+        self.assertNotIn('rm', judge['command'])
+        validation = live_config.validate_live(
+            json.loads(self.path.read_text(encoding='utf-8')), NOW,
+            state_dirs=[str(self.state)])
+        checks = {check['id']: check['status'] for check in validation['checks']}
+        self.assertEqual(checks['goals_judge'], 'ok')
+        # Reset clears the optional judge back to None without touching unknown keys.
+        reset = live_config.execute(str(self.path), {'action': 'reset'}, at=NOW + DAY)
+        self.assertIsNone(reset['snapshot']['config']['goals']['judge'])
+
+    def test_goals_judge_blocks_agents_the_adapter_does_not_support(self):
+        enable_live(self.path, goals={'judge': {'agent': 'pi'}})
+        validation = live_config.validate_live(
+            json.loads(self.path.read_text(encoding='utf-8')), NOW,
+            state_dirs=[str(self.state)])
+        checks = {check['id']: check['status'] for check in validation['checks']}
+        self.assertEqual(checks['goals_judge'], 'blocked')
+        self.assertIn('goals_judge',
+                      [blocker['id'] for blocker in validation['blockers']])
+
+    def test_goals_judge_rejects_bad_metadata_and_trusts_default_fast_tier(self):
+        saved = enable_live(self.path, goals={'judge': {'agent': 'agy'}})
+        judge = saved['snapshot']['config']['goals']['judge']
+        self.assertEqual(judge['agent'], 'agy')
+        self.assertEqual(judge['reasoningEffort'], 'low')
+        self.assertEqual(judge['timeoutSeconds'], 60)
+        self.assertEqual(judge['maxIssues'], 20)
+        self.assertEqual(judge['totalBudgetSeconds'], 180)
+        for bad in ({'reasoningEffort': 'impossible'},
+                    {'timeoutSeconds': 0},
+                    {'maxIssues': 0},
+                    {'totalBudgetSeconds': 0}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(live_config.LiveConfigError):
+                    live_config.execute(str(self.path), {
+                        'action': 'save', 'live': {'goals': {'judge': bad}}}, at=NOW)
 
     def test_saving_unrelated_fields_never_extends_expiry_and_command_is_trusted(self):
         enable_live(self.path)
