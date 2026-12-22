@@ -335,6 +335,81 @@ class GoalsPlanTests(unittest.TestCase):
         self.assertEqual(ranking_row(plan, 2)['primaryGoal']['id'], 'g-mid')
         self.assertEqual(ranking_row(plan, 1)['primaryGoal']['id'], 'g-low')
 
+    def test_agent_ranking_annotation_drives_goal_rank_in_observe_mode(self):
+        snap = snapshot(issues=[issue(1), issue(2), issue(3)])
+        snap['goalRanking'] = [
+            {'issue': 3, 'reason': 'unblocks the batch'},
+            {'issue': 1, 'reason': 'baseline'},
+            {'issue': 2, 'reason': 'baseline'}]
+        snap['goalRank'] = {'status': 'ok', 'source': 'agent',
+                            'goalsVersion': 7, 'reason': None,
+                            'calls': 1, 'cached': 0}
+        document = goals_doc(goal('g-all', priority='P0', labels=['agent-ready']))
+        plan = planner.build_plan(snap, goals=document)
+        section = plan['goals']
+        self.assertEqual(section['rankingSource'], 'agent')
+        self.assertEqual([row['issue'] for row in section['ranking']], [3, 1, 2])
+        self.assertEqual(ranking_row(plan, 3)['goalRank'], 1)
+        self.assertEqual(ranking_row(plan, 3)['baselineRank'], 3)
+        self.assertEqual(ranking_row(plan, 3)['headChange'], 'promoted')
+        self.assertEqual(ranking_row(plan, 3)['rankReason'], 'unblocks the batch')
+        # The rule baseline still decides the launch in observe mode.
+        self.assertEqual(plan['recommended']['issue'], 1)
+
+    def test_agent_ranking_missing_tail_and_stale_version_fall_back(self):
+        document = goals_doc(goal('g-all', labels=['agent-ready']))
+        # An annotation that names only part of the eligible set appends the
+        # rest in baseline order at replay time.
+        partial = snapshot(issues=[issue(1), issue(2), issue(3)])
+        partial['goalRanking'] = [{'issue': 3, 'reason': 'agent pick'}]
+        partial['goalRank'] = {'status': 'ok', 'source': 'agent',
+                               'goalsVersion': 7}
+        plan = planner.build_plan(partial, goals=document)
+        self.assertEqual(plan['goals']['rankingSource'], 'agent')
+        self.assertEqual([row['issue'] for row in plan['goals']['ranking']],
+                         [3, 1, 2])
+        self.assertIsNone(ranking_row(plan, 1)['rankReason'])
+        # A goalsVersion mismatch makes the stored order stale: it is ignored
+        # and the failed/stale attempt reports baseline_fallback.
+        stale = snapshot(issues=[issue(1), issue(2), issue(3)])
+        stale['goalRanking'] = [{'issue': 3, 'reason': 'old version'}]
+        stale['goalRank'] = {'status': 'ok', 'source': 'agent',
+                             'goalsVersion': 6}
+        plan = planner.build_plan(stale, goals=document)
+        self.assertEqual(plan['goals']['rankingSource'], 'baseline_fallback')
+        # No goal hits at all here, so the deterministic order is baseline.
+        self.assertEqual([row['issue'] for row in plan['goals']['ranking']],
+                         [1, 2, 3])
+
+    def test_baseline_fallback_marker_without_annotation_keeps_class_order(self):
+        snap = snapshot(issues=[issue(1), issue(2, labels=['agent-ready', 'p0']),
+                                issue(3, labels=['agent-ready', 'backend'])])
+        snap['goalRank'] = {'status': 'failed', 'source': 'baseline_fallback',
+                            'goalsVersion': 7, 'reason': 'UNKNOWN: timeout',
+                            'calls': 1, 'cached': 0}
+        document = goals_doc(goal('g-backend', priority='P0',
+                                  labels=['backend']))
+        plan = planner.build_plan(snap, goals=document)
+        section = plan['goals']
+        self.assertEqual(section['rankingSource'], 'baseline_fallback')
+        # The deterministic class ordering still applies; only the source
+        # label records that the agent order was unavailable.
+        self.assertEqual([row['issue'] for row in section['ranking']], [3, 2, 1])
+        self.assertIsNone(ranking_row(plan, 3)['rankReason'])
+
+    def test_snapshot_without_rank_fields_reports_baseline(self):
+        snap = snapshot(issues=[issue(1), issue(2, labels=['agent-ready', 'backend'])])
+        plan = planner.build_plan(snap, goals=goals_doc(
+            goal('g-backend', priority='P0', labels=['backend'])))
+        self.assertEqual(plan['goals']['rankingSource'], 'baseline')
+        self.assertEqual(ranking_row(plan, 2)['goalRank'], 1)
+        # Malformed annotations are refused at normalization, not ignored.
+        with self.assertRaises(planner.PlanError):
+            planner.build_plan(snapshot(
+                issues=[issue(1)],
+                goalRanking=[{'issue': 1, 'reason': 'x'},
+                             {'issue': 1, 'reason': 'dup'}]))
+
     def test_snapshot_cli_replays_goals_file(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

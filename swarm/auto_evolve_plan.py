@@ -238,6 +238,56 @@ def _normalize_goal_judgement(value):
     return result
 
 
+def _normalize_goal_ranking(value):
+    """The AE-G2 agent ordering annotation: ``[{issue, reason}, ...]``.
+
+    Entries must be unique positive issue numbers; collect writes the list
+    only after the eligible-set permutation check, so a duplicate here is a
+    corrupt snapshot, not a recoverable input.
+    """
+    require(isinstance(value, list), 'snapshot_goal_ranking_invalid')
+    result = []
+    seen = set()
+    for item in value:
+        require(isinstance(item, dict), 'snapshot_goal_ranking_invalid')
+        require(set(item) <= {'issue', 'reason'}, 'snapshot_goal_ranking_invalid')
+        number = _integer(item.get('issue'), 'snapshot_goal_ranking_invalid',
+                          minimum=1)
+        require(number not in seen, 'snapshot_goal_ranking_invalid', number)
+        seen.add(number)
+        result.append({'issue': number,
+                       'reason': _text(item.get('reason'),
+                                       'snapshot_goal_ranking_invalid')})
+    return result
+
+
+def _normalize_goal_rank(value):
+    """The rank-stage summary marker; ``source`` is agent or baseline_fallback."""
+    require(isinstance(value, dict), 'snapshot_goal_rank_invalid')
+    require(set(value) <= {'status', 'source', 'goalsVersion', 'reason',
+                           'calls', 'cached', 'cacheWriteError'},
+            'snapshot_goal_rank_invalid')
+    status = _text(value.get('status'), 'snapshot_goal_rank_invalid')
+    source = value.get('source')
+    require(source is None or source in ('agent', 'baseline_fallback'),
+            'snapshot_goal_rank_invalid', source)
+    result = {'status': status, 'source': source}
+    if value.get('cacheWriteError') is not None:
+        result['cacheWriteError'] = _text(value.get('cacheWriteError'),
+                                          'snapshot_goal_rank_invalid')
+    if value.get('goalsVersion') is not None:
+        result['goalsVersion'] = _integer(value.get('goalsVersion'),
+                                          'snapshot_goal_rank_invalid',
+                                          minimum=0)
+    if value.get('reason') is not None:
+        result['reason'] = _text(value.get('reason'), 'snapshot_goal_rank_invalid')
+    for key in ('calls', 'cached'):
+        if value.get(key) is not None:
+            result[key] = _integer(value.get(key), 'snapshot_goal_rank_invalid',
+                                   minimum=0)
+    return result
+
+
 def _normalize_issue(value, index):
     require(isinstance(value, dict), 'issue_object_required')
     number = _integer(value.get('number'), 'issue_number_required', minimum=1)
@@ -433,7 +483,7 @@ def normalize_snapshot(value):
     require(isinstance(pull_requests, list), 'snapshot_pull_requests_invalid')
     worktrees = value.get('worktrees', [])
     require(isinstance(worktrees, list), 'snapshot_worktrees_invalid')
-    return {
+    snapshot = {
         'schemaVersion': SCHEMA_VERSION,
         'at': at,
         'authorization': _normalize_authorization(value.get('authorization')),
@@ -444,6 +494,13 @@ def normalize_snapshot(value):
         'quotaDecision': _normalize_quota(value.get('quotaDecision')),
         'coverage': _normalize_coverage(value.get('coverage')),
     }
+    # AE-G2: optional rank annotations; absent on pre-judge snapshots, which
+    # keep their previous normalized shape and inputDigest.
+    if value.get('goalRanking') is not None:
+        snapshot['goalRanking'] = _normalize_goal_ranking(value['goalRanking'])
+    if value.get('goalRank') is not None:
+        snapshot['goalRank'] = _normalize_goal_rank(value['goalRank'])
+    return snapshot
 
 
 def _reason(code, detail=None):
@@ -857,7 +914,9 @@ def build_plan(value, goals=None, goals_error=None):
     # display, and falls back to the rule baseline on missing/bad config.
     import auto_evolve_goals as goals_module
     goals_section = goals_module.compare_items(
-        items, issues_by_number, goals, error=goals_error)
+        items, issues_by_number, goals, error=goals_error,
+        ranking=snapshot.get('goalRanking'),
+        ranking_meta=snapshot.get('goalRank'))
     output['goals'] = goals_section
     if goals_section['status'] == 'active' and recommended is not None:
         association = goals_module.recommended_goal(
