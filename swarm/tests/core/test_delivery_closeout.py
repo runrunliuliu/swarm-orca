@@ -22,7 +22,7 @@ import auto_evolve_evidence as evidence
 import delivery_archive
 import delivery_closeout as closeout
 
-WORKTREE = "00000000-0000-4000-8000-000000000000::/workspace/example"
+REPO_ID = "00000000-0000-4000-8000-000000000000"
 
 
 class Fixture(unittest.TestCase):
@@ -32,6 +32,7 @@ class Fixture(unittest.TestCase):
         self.base = Path(self.tmp.name).resolve()
         self.repo = self.base / "repo"
         self.repo.mkdir()
+        self.worktree = f"{REPO_ID}::{self.repo}"
         self._git("init", "-q")
         self._git("-c", "user.email=t@t", "-c", "user.name=t",
                   "commit", "-q", "--allow-empty", "-m", "base")
@@ -61,7 +62,7 @@ class Fixture(unittest.TestCase):
 
     def closeout_args(self, **overrides):
         args = ["closeout", "--root", str(self.root), "--issue", "233",
-                "--title", "feat(swm): pilot closeout", "--worktree", WORKTREE,
+                "--title", "feat(swm): pilot closeout", "--worktree", self.worktree,
                 "--repo", str(self.repo), "--report", str(self.report),
                 "--verification", str(self.verification)]
         for key, value in overrides.items():
@@ -98,7 +99,7 @@ class Fixture(unittest.TestCase):
         staged.write_text(json.dumps([record]))
         delivery_archive.create(
             str(self.root), issue=233, title="feat(swm): pilot closeout", name=name,
-            worktree=WORKTREE, report="# seeded\n",
+            worktree=self.worktree, report="# seeded\n",
             files=[{"source": str(staged), "target": "verification.json"},
                    {"source": str(sealed_src), "target": "logs/tests.log"}])
 
@@ -134,6 +135,13 @@ class RecordTests(Fixture):
         self.assertEqual(code, 1)
         self.assertEqual(result["status"], "blocked")
         self.assertEqual(result["errors"][0]["code"], "verification_log_missing")
+
+    def test_record_contract_error_is_exit_2_not_a_business_block(self):
+        code, result = self.run_cli(self.record_args(cwd="."))
+        self.assertEqual(code, 2)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["errors"][0]["code"], "verification_cwd_absolute_required")
+        self.assertFalse(self.verification.exists())
 
     def test_record_failed_run_is_still_a_valid_record(self):
         result = self.record(exit_code="1")
@@ -182,8 +190,19 @@ class CloseoutTests(Fixture):
 
     def test_closeout_other_worktree_is_a_new_archive(self):
         first = self.run_cli(self.closeout_args())[1]
-        other = WORKTREE.replace("/workspace/example", "/workspace/other")
-        code, result = self.run_cli(self.closeout_args(worktree=other))
+        other_repo = self.base / "other"
+        other_repo.mkdir()
+        subprocess.run(["git", "-C", str(other_repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(other_repo), "-c", "user.email=t@t",
+                        "-c", "user.name=t", "commit", "-q", "--allow-empty",
+                        "-m", "base"], check=True)
+        other = f"{REPO_ID}::{other_repo}"
+        other_verification = self.base / "other-verification.json"
+        code, _ = self.run_cli(self.record_args(
+            repo=other_repo, cwd=other_repo, out=other_verification))
+        self.assertEqual(code, 0)
+        code, result = self.run_cli(self.closeout_args(
+            worktree=other, repo=other_repo, verification=other_verification))
         self.assertEqual(code, 0, result)
         self.assertEqual(result["status"], "archived")
         self.assertNotEqual(result["data"]["archive"]["path"],
@@ -252,6 +271,17 @@ class CloseoutTests(Fixture):
         self.assertNotIn("external-seed", result["data"]["archive"]["path"])
         self.assertEqual(len((self.root / "index.jsonl").read_text().splitlines()), 2)
 
+    def test_closeout_edited_archive_verification_is_not_already_archived(self):
+        self.assertEqual(self.run_cli(self.closeout_args())[0], 0)
+        archived = next(self.root.glob("issue-233-*"))
+        records = json.loads((archived / "verification.json").read_text())
+        records[0]["command"] = "edited-after-sealing"
+        (archived / "verification.json").write_text(json.dumps(records))
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "archived")
+        self.assertNotEqual(Path(result["data"]["archive"]["path"]), archived)
+
     def test_closeout_dry_run_creates_nothing(self):
         code, result = self.run_cli(self.closeout_args() + ["--dry-run"])
         self.assertEqual(code, 0, result)
@@ -285,6 +315,21 @@ class CloseoutTests(Fixture):
         code, result = self.run_cli(self.closeout_args())
         self.assertEqual(code, 1)
         self.assertEqual(result["errors"][0]["code"], "verification_failed")
+
+    def test_closeout_older_passing_record_cannot_hide_a_newer_failure(self):
+        self.record(exit_code="1", started_at="3000", finished_at="4000")
+        # An older passing record appended afterwards is not the newest run.
+        self.record(started_at="1000", finished_at="2000")
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 1)
+        self.assertEqual(result["errors"][0]["code"], "verification_failed")
+
+    def test_closeout_selector_for_another_checkout_blocks(self):
+        other = f"{REPO_ID}::{self.base / 'elsewhere'}"
+        code, result = self.run_cli(self.closeout_args(worktree=other))
+        self.assertEqual(code, 1)
+        self.assertEqual(result["errors"][0]["code"], "worktree_repo_mismatch")
+        self.assertFalse((self.root / "index.jsonl").exists())
 
     def test_closeout_tampered_log_blocks(self):
         self.log.write_text("tampered\n")

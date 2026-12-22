@@ -286,8 +286,8 @@ flowchart LR
   墙钟持平（0.23s vs 0.35s）。**机制差异已证（手写面与静默失败面消除），
   回合/token/通过率收益未测——M2 验收标准中的对照实测一项仍不满足，待后续真实
   交付的配对样本。**
-- **证据归档**：`/Users/liu/.local/share/auto-evolve/archive/issue-233-bf4f8ce0b45b/`
-  （归档由 `closeout` 自身产出，独立回验 5/5 记录、7/7 manifest 文件 SHA256 一致）。
+- **证据归档**：按部署输入的归档根目录登记（本试点由 `closeout` 自身产出，独立回验
+  5/5 记录、7/7 manifest 文件 SHA256 一致）；归档路径不写入本公开仓库。
 
 ---
 

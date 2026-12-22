@@ -35,11 +35,14 @@ always the fixed envelope `{ok, status, summary, data, errors, next_actions}`.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
+import os
 import re
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -120,6 +123,34 @@ def _log_digest(log_path):
     return digest(target.read_bytes())
 
 
+@contextmanager
+def _append_lock(out):
+    """Serialize read-append-write on one verification file across processes.
+
+    Without it two concurrent `record` runs read the same list and the second `replace_json`
+    drops the first record — possibly the failing one.
+    """
+    lock_path = out.parent / ("." + out.name + ".lock")
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _read_existing_records(out):
+    if not out.exists():
+        return []
+    existing = _read_json_file(out, "verification_out_unreadable")
+    if not isinstance(existing, list):
+        raise ValueError("verification_out_not_a_list")
+    return existing
+
+
 def _read_json_file(file_path, code):
     target = Path(file_path)
     if not target.is_file():
@@ -137,15 +168,27 @@ def _verification_files(paths):
         value = _read_json_file(file_path, "verification_file_unreadable")
         items = value if isinstance(value, list) else [value]
         for item in items:
-            records.append(evidence.validate_verification(item))
+            try:
+                records.append(evidence.validate_verification(item))
+            except LifecycleError as error:
+                # A record whose cited log is gone or changed is a business block, not a
+                # parameter error: the caller must re-run the tests, not fix their flags.
+                _blocked(error.code, error.detail)
     if not records:
         _blocked("verification_missing", "no verification records supplied")
     return records
 
 
 def _latest_for_head(records, head):
+    """The newest record for `head` by `finishedAt`, not by file order.
+
+    Appending an older passing record after a newer failure must not hide the failure; equal
+    timestamps keep the later-supplied record.
+    """
     matching = [record for record in records if record["headSha"] == head]
-    return matching[-1] if matching else None
+    if not matching:
+        return None
+    return max(enumerate(matching), key=lambda pair: (pair[1]["finishedAt"], pair[0]))[1]
 
 
 def _passed_for_head(records, head):
@@ -175,16 +218,39 @@ def _archived_verification(directory):
 
 
 def _archived_entry_valid(entry, head):
-    """An earlier archive counts as this delivery's only if every record in it verifies.
+    """An earlier archive counts as this delivery's only if the whole archive still verifies.
 
-    `passed`/`headSha` alone are not enough: a record whose `log.path` escapes the archive
-    directory, or whose sealed log bytes no longer hash to the recorded digest, is a corrupt
-    archive — it must not satisfy the repeat check and get reported as `already_archived`.
+    `passed`/`headSha` alone are not enough: the manifest must still hash to the digest the
+    index registered (a record edited inside the archive leaves manifest.json unchanged), a
+    record whose `log.path` escapes the archive directory — lexically or through a symlink —
+    or whose sealed log bytes no longer hash to the recorded digest is a corrupt archive.
+    None of those may satisfy the repeat check and be reported as `already_archived`.
     """
+    base = Path(entry["path"])
+    manifest_path = base / delivery_archive.MANIFEST
+    try:
+        if not manifest_path.is_file():
+            return False
+        raw = manifest_path.read_bytes()
+        if digest(raw) != entry["manifest_sha256"]:
+            return False
+        manifest = json.loads(raw.decode("utf-8"))
+        for row in manifest.get("files", []):
+            # manifest rows include report.md and manifest.json itself, which `relative_target`
+            # reserves; the row only needs to name a plain path inside this directory.
+            name = row["path"]
+            if (not isinstance(name, str) or not name or name.startswith("/")
+                    or any(part in (".", "..", "") for part in name.split("/"))):
+                return False
+            target = base / name
+            if not target.is_file() or digest(target.read_bytes()) != row["sha256"]:
+                return False
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
     records = _archived_verification(entry["path"])
     if not records:
         return False
-    base = Path(entry["path"])
+    resolved_base = base.resolve()
     matched = False
     for record in records:
         try:
@@ -196,6 +262,11 @@ def _archived_entry_valid(entry, head):
             return False
         log_path = Path(log["path"])
         if not log_path.is_absolute() or not log_path.is_relative_to(base):
+            return False
+        try:
+            if not log_path.resolve().is_relative_to(resolved_base):
+                return False
+        except OSError:
             return False
         if normalized["headSha"] == head and normalized["passed"] is True:
             matched = True
@@ -349,23 +420,20 @@ def record(args):
              "scope": args.scope}
     normalized = evidence.validate_verification(value)
     out = Path(args.out)
-    if out.exists():
-        existing = _read_json_file(out, "verification_out_unreadable")
-        if not isinstance(existing, list):
-            raise ValueError("verification_out_not_a_list")
-    else:
-        if not out.parent.is_dir():
-            raise ValueError("verification_out_parent_missing")
-        existing = []
-    updated = existing + [normalized]
-    plan = {"out": str(out), "records": len(updated),
-            "appended": normalized, "content": canonical(updated).decode()}
+    if not out.parent.is_dir():
+        raise ValueError("verification_out_parent_missing")
     if args.dry_run:
+        existing = _read_existing_records(out)
+        updated = existing + [normalized]
+        plan = {"out": str(out), "records": len(updated),
+                "appended": normalized, "content": canonical(updated).decode()}
         return _emit(_envelope(True, "planned",
                                f"would append 1 record to {out} ({len(updated)} total)",
                                {"plan": plan},
                                next_actions=[f"re-run without --dry-run to write {out}"]))
-    replace_json(out, updated)
+    with _append_lock(out):
+        updated = _read_existing_records(out) + [normalized]
+        replace_json(out, updated)
     return _emit(_envelope(True, "recorded",
                            f"recorded verification for {head[:12]} in {out}",
                            {"record": normalized, "records": len(updated)}))
@@ -398,9 +466,26 @@ def _revalidate_archived(destination):
     return len(items)
 
 
+def _check_worktree_selector(worktree, repo):
+    """The selector's path half must be the checkout whose HEAD is verified.
+
+    Otherwise evidence from one checkout could be registered under another worktree's
+    selector, and the archive would point at the wrong workspace.
+    """
+    recorded = Path(worktree.split("::", 1)[1])
+    try:
+        same = recorded.resolve() == Path(repo).resolve()
+    except OSError:
+        same = False
+    if not same:
+        _blocked("worktree_repo_mismatch",
+                 {"worktree": worktree, "repo": str(repo)})
+
+
 def closeout(args):
     root = delivery_archive.root_directory(args.root)
     worktree = delivery_archive.stored_worktree(args.worktree)
+    _check_worktree_selector(worktree, args.repo)
     records = _verification_files(args.verification)
     report_path = Path(args.report)
     if not report_path.is_file():
@@ -560,7 +645,7 @@ def main(argv=None):
                                f"{blocked.code}: {blocked.detail or ''}".rstrip(": "),
                                errors=[detail]))
     except LifecycleError as error:
-        return _emit(_envelope(False, "blocked", str(error),
+        return _emit(_envelope(False, "error", str(error),
                                errors=[{"code": error.code, "detail": error.detail}]))
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         return _emit(_envelope(False, "error", str(error),
