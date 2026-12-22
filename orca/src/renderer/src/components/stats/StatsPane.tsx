@@ -90,7 +90,7 @@ export function StatsPane(): React.JSX.Element {
   const recordFeatureInteraction = useAppStore((s) => s.recordFeatureInteraction)
   const [overviewSelection, setOverviewSelection] = useState<OverviewSelection>({
     scope: 'orca',
-    range: '30d'
+    range: '7d'
   })
   const usageProviderCatalog = useAppStore((s) => s.usageProviderCatalog)
   const usageProviderCatalogError = useAppStore((s) => s.usageProviderCatalogError)

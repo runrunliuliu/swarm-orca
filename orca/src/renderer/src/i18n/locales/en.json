@@ -4343,6 +4343,10 @@
           "catalogUnavailable": "Provider list unavailable — usage sources are unknown right now, not empty."
         },
         "UsageDailyTrendChart": {
+          "27d3b49a4b": "{{date}} · {{tokens}} tokens",
+          "8e1b8e25ac": "{{total}} issues",
+          "7c259c8ead": "Completed issues",
+          "2b87d0e9d7": "Completed-issue data unavailable",
           "a1f4c9e2b7": "Daily token trend",
           "d3e8b1f6a2": "Tokens per day, stacked by provider. Hover a day for the breakdown.",
           "307358a3ee": "Daily token usage by provider: {{value0}} to {{value1}}, {{value2}} tokens",

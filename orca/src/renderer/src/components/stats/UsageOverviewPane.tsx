@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { CalendarDays, Coins, DatabaseZap, Sparkles } from 'lucide-react'
+import { CalendarDays, Check, Coins, DatabaseZap, Sparkles } from 'lucide-react'
 import { useAppStore } from '../../store'
 import { readUsageOverview } from '../../store/slices/usage-provider-slices'
 import { Button } from '../ui/button'
@@ -13,6 +13,8 @@ import {
   TokenMixBar,
   providerStatusLabel
 } from './usage-overview-sections'
+import type { TaskWorkbenchCompletedIssuesAnswer } from '../../../../shared/task-workbench-completed-issues-types'
+import { completedIssuesView } from './usage-completed-issues'
 import type {
   OverviewSelection,
   UsageProviderId
@@ -23,6 +25,19 @@ import { getIntlLocale, translate } from '@/i18n/i18n'
 type Props = {
   selection: OverviewSelection
   onSelectionChange: (selection: OverviewSelection) => void
+}
+
+const ISSUES_UNAVAILABLE: TaskWorkbenchCompletedIssuesAnswer = {
+  state: 'unavailable',
+  reason: 'invoke_failed'
+}
+
+function readCompletedIssues(): Promise<TaskWorkbenchCompletedIssuesAnswer> {
+  try {
+    return window.api.taskWorkbench.completedIssues().catch(() => ISSUES_UNAVAILABLE)
+  } catch {
+    return Promise.resolve(ISSUES_UNAVAILABLE)
+  }
 }
 
 export function UsageOverviewPane({
@@ -38,6 +53,7 @@ export function UsageOverviewPane({
     selection: OverviewSelection
     input: Awaited<ReturnType<typeof readUsageOverview>>
   } | null>(null)
+  const [issuesAnswer, setIssuesAnswer] = useState<TaskWorkbenchCompletedIssuesAnswer | null>(null)
   const [choosing, setChoosing] = useState(false)
   const [selected, setSelected] = useState<UsageProviderId | null>(null)
   const [enabling, setEnabling] = useState(false)
@@ -63,10 +79,14 @@ export function UsageOverviewPane({
       }
     }
     async function load() {
-      const input = await readUsageOverview(selection, mode)
+      const [input, issues] = await Promise.all([
+        readUsageOverview(selection, mode),
+        readCompletedIssues()
+      ])
       if (!mounted || id !== generation.current) {
         return
       }
+      setIssuesAnswer(issues)
       publish(input)
       if (
         !mode &&
@@ -250,30 +270,38 @@ export function UsageOverviewPane({
           <div className="space-y-2">{entryControls}</div>
         )}
         <div className="flex flex-wrap gap-2">
-          {(['orca', 'all'] as const).map((scope) => (
-            <Button
-              size="xs"
-              variant={scope === selection.scope ? 'secondary' : 'outline'}
-              key={scope}
-              aria-pressed={scope === selection.scope}
-              onClick={() => onSelectionChange({ ...selection, scope })}
-            >
-              {scopeLabels[scope]}
-            </Button>
-          ))}
+          {(['orca', 'all'] as const).map((scope) => {
+            const active = scope === selection.scope
+            return (
+              <Button
+                size="xs"
+                variant={active ? 'default' : 'outline'}
+                key={scope}
+                aria-pressed={active}
+                onClick={() => onSelectionChange({ ...selection, scope })}
+              >
+                {active ? <Check className="size-3" aria-hidden /> : null}
+                {scopeLabels[scope]}
+              </Button>
+            )
+          })}
         </div>
         <div className="flex flex-wrap gap-2">
-          {(['7d', '30d', '90d', 'all'] as const).map((range) => (
-            <Button
-              size="xs"
-              variant={range === selection.range ? 'secondary' : 'outline'}
-              key={range}
-              aria-pressed={range === selection.range}
-              onClick={() => onSelectionChange({ ...selection, range })}
-            >
-              {rangeLabels[range]}
-            </Button>
-          ))}
+          {(['7d', '30d', '90d', 'all'] as const).map((range) => {
+            const active = range === selection.range
+            return (
+              <Button
+                size="xs"
+                variant={active ? 'default' : 'outline'}
+                key={range}
+                aria-pressed={active}
+                onClick={() => onSelectionChange({ ...selection, range })}
+              >
+                {active ? <Check className="size-3" aria-hidden /> : null}
+                {rangeLabels[range]}
+              </Button>
+            )
+          })}
         </div>
         <p className="text-xs text-muted-foreground">
           {!overview
@@ -335,7 +363,11 @@ export function UsageOverviewPane({
                 icon={<DatabaseZap className="size-4" />}
               />
             </div>
-            <UsageDailyTrendChart days={recentDays} providers={providers} />
+            <UsageDailyTrendChart
+              days={recentDays}
+              providers={providers}
+              completedIssues={completedIssuesView(issuesAnswer)}
+            />
             <div className="grid gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
               <DailyIntensityGrid
                 days={recentDays}
