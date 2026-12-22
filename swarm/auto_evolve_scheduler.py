@@ -135,20 +135,14 @@ def _integer(value, code, *, minimum=None, maximum=None):
     return value
 
 
-def _normalize_scope(value):
-    """The authorization's window/buffer policy; defaults are the pilot's."""
-    if value is None:
-        return {'requiredWindows': [minutes for minutes, _ in DEFAULT_REQUIRED_WINDOWS],
-                'reservePercent': DEFAULT_RESERVE_PERCENT,
-                'localBudgetBuffer': 0.0,
-                'buffers': {str(minutes): buffer
-                            for minutes, buffer in DEFAULT_REQUIRED_WINDOWS}}
+def _normalize_scope_entry(value, *, default_windows, default_reserve,
+                           default_buffers, default_local_buffer):
     require(isinstance(value, dict), 'authorization_scope_invalid')
-    windows = value.get('requiredWindows', [m for m, _ in DEFAULT_REQUIRED_WINDOWS])
+    windows = value.get('requiredWindows', default_windows)
     require(isinstance(windows, list) and windows, 'authorization_scope_invalid')
     normalized_windows = [_integer(item, 'authorization_scope_invalid', minimum=1)
                           for item in windows]
-    reserve = value.get('reservePercent', DEFAULT_RESERVE_PERCENT)
+    reserve = value.get('reservePercent', default_reserve)
     require(_number(reserve) and 0 <= reserve <= 100, 'authorization_scope_invalid', reserve)
     buffers = value.get('buffers', {})
     require(isinstance(buffers, dict), 'authorization_scope_invalid')
@@ -156,15 +150,50 @@ def _normalize_scope(value):
     for minutes in normalized_windows:
         buffer = buffers.get(str(minutes), buffers.get(minutes))
         if buffer is None:
-            buffer = dict(DEFAULT_REQUIRED_WINDOWS).get(minutes, 0)
+            buffer = default_buffers.get(str(minutes),
+                                         dict(DEFAULT_REQUIRED_WINDOWS).get(minutes, 0))
         require(_number(buffer) and 0 <= buffer <= 100, 'authorization_scope_invalid', buffer)
         normalized_buffers[str(minutes)] = float(buffer)
-    local_buffer = value.get('localBudgetBuffer', 0)
+    local_buffer = value.get('localBudgetBuffer', default_local_buffer)
     require(_number(local_buffer) and 0 <= local_buffer <= 100,
             'authorization_scope_invalid', local_buffer)
     return {'requiredWindows': normalized_windows, 'reservePercent': float(reserve),
             'localBudgetBuffer': float(local_buffer),
             'buffers': normalized_buffers}
+
+
+def _normalize_scope(value):
+    """The authorization's window/buffer policy; defaults are the pilot's."""
+    default_windows = [minutes for minutes, _ in DEFAULT_REQUIRED_WINDOWS]
+    default_buffers = {str(minutes): float(buffer)
+                       for minutes, buffer in DEFAULT_REQUIRED_WINDOWS}
+    if value is None:
+        return {'requiredWindows': default_windows,
+                'reservePercent': DEFAULT_RESERVE_PERCENT,
+                'localBudgetBuffer': 0.0,
+                'buffers': default_buffers}
+    normalized = _normalize_scope_entry(
+        value,
+        default_windows=default_windows,
+        default_reserve=DEFAULT_RESERVE_PERCENT,
+        default_buffers=default_buffers,
+        default_local_buffer=0.0,
+    )
+    pools = value.get('pools')
+    if pools is not None:
+        require(isinstance(pools, dict), 'authorization_scope_invalid')
+        normalized_pools = {}
+        for pool_id, entry in pools.items():
+            pool_key = _text(pool_id, 'authorization_scope_invalid')
+            normalized_pools[pool_key] = _normalize_scope_entry(
+                entry,
+                default_windows=normalized['requiredWindows'],
+                default_reserve=normalized['reservePercent'],
+                default_buffers=normalized['buffers'],
+                default_local_buffer=normalized['localBudgetBuffer'],
+            )
+        normalized['pools'] = normalized_pools
+    return normalized
 
 
 def _text(value, code):
@@ -348,7 +377,79 @@ def _plan_summary(plan):
             'reasons': plan.get('reasons')}
 
 
-def _local_budget_reasons(pool, scope):
+def _pool_scope(scope, pool, pool_id=None):
+    pools = scope.get('pools')
+    if not isinstance(pools, dict):
+        return None
+    target = pool_id or (pool.get('poolId') if isinstance(pool, dict) else None)
+    if isinstance(target, str) and target in pools and isinstance(pools[target], dict):
+        return pools[target]
+    return None
+
+
+def _resolve_window_rules(pool, scope, pool_id=None):
+    """Resolve `(windowMinutes, reservePercent, bufferPercent)` rules for one pool.
+
+    Precedence:
+    1. Explicit per-pool override in `scope['pools'][pool_id]`.
+    2. Pool-declared `admissionWindows` carried on the runtime snapshot (fail-closed
+       if present but empty or malformed).
+    3. Global `scope['requiredWindows']` fallback.
+    """
+    pool_scope = _pool_scope(scope, pool, pool_id=pool_id)
+    if pool_scope is not None:
+        reserve = pool_scope['reservePercent']
+        buffers = pool_scope['buffers']
+        return [(minutes, reserve, buffers[str(minutes)])
+                for minutes in pool_scope['requiredWindows']], None
+    raw_rules = pool.get('admissionWindows')
+    if raw_rules is not None:
+        if not isinstance(raw_rules, list) or not raw_rules:
+            return None, {'code': 'window_unknown', 'detail': 'admission_windows_invalid'}
+        rules = []
+        seen = set()
+        scope_reserve = scope['reservePercent']
+        scope_buffers = scope['buffers']
+        for entry in raw_rules:
+            if not isinstance(entry, dict):
+                return None, {'code': 'window_unknown', 'detail': 'admission_windows_invalid'}
+            minutes = entry.get('windowMinutes')
+            if type(minutes) is not int or minutes < 1 or minutes in seen:
+                return None, {'code': 'window_unknown', 'detail': 'admission_windows_invalid'}
+            seen.add(minutes)
+            rule_reserve = entry.get('userReservePercent')
+            if (not _number(rule_reserve) or not 0 <= rule_reserve <= 100):
+                return None, {'code': 'window_unknown',
+                              'detail': 'admission_windows_invalid'}
+            reserve = max(scope_reserve, float(rule_reserve))
+            rule_buffer = entry.get('taskBufferPercent')
+            if (not _number(rule_buffer) or not 0 <= rule_buffer <= 100):
+                return None, {'code': 'window_unknown',
+                              'detail': 'admission_windows_invalid'}
+            scope_buffer = scope_buffers.get(str(minutes))
+            if scope_buffer is not None:
+                buffer = max(float(scope_buffer), float(rule_buffer))
+            else:
+                buffer = float(rule_buffer)
+            rules.append((minutes, reserve, buffer))
+        return rules, None
+    reserve = scope['reservePercent']
+    buffers = scope['buffers']
+    return [(minutes, reserve, buffers[str(minutes)])
+            for minutes in scope['requiredWindows']], None
+
+
+def _reservation_buffers(pool, scope, pool_id=None):
+    scope = scope or _normalize_scope(None)
+    if isinstance(pool, dict) and pool.get('source') == 'live_quota':
+        rules, error = _resolve_window_rules(pool, scope, pool_id=pool_id)
+        if error is None and rules:
+            return {str(minutes): buffer for minutes, _, buffer in rules}
+    pool_scope = _pool_scope(scope, pool, pool_id=pool_id)
+    return (pool_scope or scope)['buffers']
+
+
+def _local_budget_reasons(pool, scope, *, pool_id=None):
     """Fail-closed check for `local_budget` pools: no subscription windows, only
     a fresh local usage scan behind `localBudgetUsedPercent`."""
     reasons = []
@@ -362,8 +463,9 @@ def _local_budget_reasons(pool, scope):
     if not _number(used) or not 0 <= used <= 100:
         reasons.append({'code': 'window_unknown', 'detail': 'local_budget_used_percent'})
     else:
+        effective_scope = _pool_scope(scope, pool, pool_id=pool_id) or scope
         remaining = 100 - used
-        required = scope['reservePercent'] + scope.get('localBudgetBuffer', 0)
+        required = effective_scope['reservePercent'] + effective_scope.get('localBudgetBuffer', 0)
         if remaining < required:
             reasons.append({'code': 'window_below_reserve',
                             'remainingPercent': remaining,
@@ -371,8 +473,8 @@ def _local_budget_reasons(pool, scope):
     return reasons
 
 
-def _window_reasons(pool, scope, at, max_age):
-    """The 5h/7d necessary-window check, independent of the plan's admission."""
+def _window_reasons(pool, scope, at, max_age, *, pool_id=None):
+    """Per-pool necessary-window check, independent of the plan's admission."""
     require(isinstance(pool, dict), 'pool_snapshot_invalid')
     scope = scope or _normalize_scope(None)
     reasons = []
@@ -397,7 +499,7 @@ def _window_reasons(pool, scope, at, max_age):
     elif admission.get('status') != 'admitted':
         reasons.append({'code': 'admission_unverified'})
     if pool.get('source') == 'local_budget':
-        return reasons + _local_budget_reasons(pool, scope)
+        return reasons + _local_budget_reasons(pool, scope, pool_id=pool_id)
     in_flight = pool.get('activeInFlight')
     attributed = pool.get('observationIsAttributed', True)
     # Older hosts omit observationIsAttributed on first-party live_quota pools;
@@ -409,12 +511,22 @@ def _window_reasons(pool, scope, at, max_age):
             or attributed is not True):
         reasons.append({'code': 'in_flight_unattributed', 'activeInFlight': in_flight})
     windows = _pool_windows(pool)
-    by_minutes = {row.get('windowMinutes'): row for row in windows
-                  if isinstance(row, dict)}
-    reserve = scope['reservePercent']
-    buffers = scope['buffers']
-    for minutes in scope['requiredWindows']:
-        row = by_minutes.get(minutes)
+    by_minutes = {}
+    duplicate_minutes = set()
+    for row in windows:
+        if not isinstance(row, dict):
+            continue
+        minutes = row.get('windowMinutes')
+        if minutes in by_minutes:
+            duplicate_minutes.add(minutes)
+        else:
+            by_minutes[minutes] = row
+    rules, rules_error = _resolve_window_rules(pool, scope, pool_id=pool_id)
+    if rules_error is not None:
+        reasons.append(rules_error)
+        return reasons
+    for minutes, reserve, buffer in rules:
+        row = None if minutes in duplicate_minutes else by_minutes.get(minutes)
         if row is None:
             reasons.append({'code': 'window_missing', 'windowMinutes': minutes})
             continue
@@ -426,7 +538,7 @@ def _window_reasons(pool, scope, at, max_age):
             reasons.append({'code': 'window_unknown', 'windowMinutes': minutes})
             continue
         remaining = 100 - used
-        required = reserve + buffers[str(minutes)]
+        required = reserve + buffer
         if remaining < required:
             reasons.append({'code': 'window_below_reserve', 'windowMinutes': minutes,
                             'remainingPercent': remaining,
@@ -519,17 +631,9 @@ class SchedulerStore:
             return True
         return False
 
-    def authorize(self, *, repo, provider_identity, runtime_id, deadline_at,
-                  max_starts=DEFAULT_MAX_STARTS, version=None, source='operator',
-                  launch_mode='single', write_scope='worktree', budget=None, scope=None,
-                  at=None):
-        """Record one explicit night authorization; never renews an old one.
-
-        This pilot is single-agent only. ``launch_mode`` must be ``single``; a
-        swarm or unknown mode is refused rather than recorded as a different
-        execution shape. ``runtime_id`` binds the night to the original runtime
-        so a later tick cannot silently run on another one.
-        """
+    def _prepare_authorization(self, *, repo, provider_identity, runtime_id, deadline_at,
+                               max_starts, version, source, launch_mode, write_scope,
+                               budget, scope, at):
         repo = _text(repo, 'authorization_repo_required')
         require(repo.startswith('id:') and len(repo) > 3, 'explicit_repo_id_required', repo)
         identity = _provider_identity(provider_identity)
@@ -544,33 +648,90 @@ class SchedulerStore:
         require(launch_mode == 'single', 'authorization_single_only', launch_mode)
         require(write_scope == 'worktree', 'authorization_write_scope_invalid', write_scope)
         normalized_scope = _normalize_scope(scope)
-        auth_id = uuid.uuid4().hex
         value = {
-            'authId': auth_id, 'version': version, 'source': source, 'repo': repo,
+            'authId': uuid.uuid4().hex, 'version': version, 'source': source, 'repo': repo,
             'providerIdentity': identity, 'runtimeId': runtime_id,
             'launchMode': launch_mode, 'writeScope': write_scope, 'budget': budget,
             'grantedAt': at, 'deadlineAt': deadline_at, 'maxStarts': max_starts,
             'startsUsed': 0, 'scope': normalized_scope,
         }
+        return at, value
+
+    def _insert_authorization(self, connection, value, at):
+        connection.execute(
+            '''INSERT INTO authorizations(
+                   auth_id, version, source, repo, provider_identity, runtime_id,
+                   launch_mode, write_scope, budget, granted_at, deadline_at,
+                   max_starts, starts_used, status, scope, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?, ?, ?)''',
+            (value['authId'], value['version'], value['source'], value['repo'],
+             _json(value['providerIdentity']), value['runtimeId'],
+             value['launchMode'], value['writeScope'],
+             None if value['budget'] is None else _json(value['budget']),
+             at, value['deadlineAt'], value['maxStarts'], _json(value['scope']), at, at))
+        connection.execute(
+            '''UPDATE stops SET active = 0, cleared_at = ?, cleared_by = 'authorize',
+                   clear_reason = 'new explicit authorization', clear_evidence = ?
+               WHERE scope = 'global' AND code = 'authorization_expired' AND active = 1''',
+            (at, _json({'authId': value['authId']})))
+        self._event(connection, 'authorized', at=at, **value)
+
+    def authorize(self, *, repo, provider_identity, runtime_id, deadline_at,
+                  max_starts=DEFAULT_MAX_STARTS, version=None, source='operator',
+                  launch_mode='single', write_scope='worktree', budget=None, scope=None,
+                  at=None):
+        """Record one explicit night authorization; never renews an old one.
+
+        This pilot is single-agent only. ``launch_mode`` must be ``single``; a
+        swarm or unknown mode is refused rather than recorded as a different
+        execution shape. ``runtime_id`` binds the night to the original runtime
+        so a later tick cannot silently run on another one.
+        """
+        at, value = self._prepare_authorization(
+            repo=repo, provider_identity=provider_identity, runtime_id=runtime_id,
+            deadline_at=deadline_at, max_starts=max_starts, version=version,
+            source=source, launch_mode=launch_mode, write_scope=write_scope,
+            budget=budget, scope=scope, at=at)
         with self._transaction(write=True) as connection:
             self._expire_due(connection, at)
             if self._active_authorization(connection) is not None:
-                raise SchedulerError('authorization_active', auth_id)
-            connection.execute(
-                '''INSERT INTO authorizations(
-                       auth_id, version, source, repo, provider_identity, runtime_id,
-                       launch_mode, write_scope, budget, granted_at, deadline_at,
-                       max_starts, starts_used, status, scope, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?, ?, ?)''',
-                (auth_id, version, source, repo, _json(identity), runtime_id,
-                 launch_mode, write_scope, None if budget is None else _json(budget), at,
-                 deadline_at, max_starts, _json(normalized_scope), at, at))
-            connection.execute(
-                '''UPDATE stops SET active = 0, cleared_at = ?, cleared_by = 'authorize',
-                       clear_reason = 'new explicit authorization', clear_evidence = ?
-                   WHERE scope = 'global' AND code = 'authorization_expired' AND active = 1''',
-                (at, _json({'authId': auth_id})))
-            self._event(connection, 'authorized', at=at, **value)
+                raise SchedulerError('authorization_active', value['authId'])
+            self._insert_authorization(connection, value, at)
+        return value
+
+    def renew_authorization(self, *, previous_auth_id, repo, provider_identity, runtime_id,
+                            deadline_at, max_starts, launch_mode, write_scope, budget,
+                            scope, at=None, before_commit=None):
+        """Replace a renewable authorization in one transaction.
+
+        ``previous_auth_id`` must still be the active row, or none may be
+        active (the previous row expired). An optional ``before_commit``
+        callback runs inside the transaction; if it raises, the revoke and
+        insert roll back together so a failed side effect leaves the prior
+        authorization intact.
+        """
+        at, value = self._prepare_authorization(
+            repo=repo, provider_identity=provider_identity, runtime_id=runtime_id,
+            deadline_at=deadline_at, max_starts=max_starts, version=None,
+            source='operator', launch_mode=launch_mode, write_scope=write_scope,
+            budget=budget, scope=scope, at=at)
+        with self._transaction(write=True) as connection:
+            self._expire_due(connection, at)
+            row = self._active_authorization(connection)
+            if row is not None:
+                require(row['auth_id'] == previous_auth_id,
+                        'authorization_changed', row['auth_id'])
+                connection.execute(
+                    'UPDATE authorizations SET status = ?, updated_at = ? WHERE auth_id = ?',
+                    ('revoked', at, row['auth_id']))
+                self._event(
+                    connection, 'authorization_revoked', at=at,
+                    authId=row['auth_id'], repo=row['repo'],
+                    runtimeId=row['runtime_id'], actor='operator',
+                    reason='authorization renewal confirmed')
+            self._insert_authorization(connection, value, at)
+            if before_commit is not None:
+                before_commit(value)
         return value
 
     def authorization(self):
@@ -578,6 +739,25 @@ class SchedulerStore:
         with self._transaction(write=True) as connection:
             self._expire_due(connection, at)
             row = self._active_authorization(connection)
+            return _authorization_row(row) if row is not None else None
+
+    def latest_authorization(self, *, repo=None):
+        """Latest authorization row for ``repo`` (or the store), any status.
+
+        Read-only stores never expire rows; writable stores expire the active
+        authorization first so a past-deadline row reports ``expired``.
+        """
+        at = self.clock()
+        with self._transaction(write=not self.read_only) as connection:
+            if not self.read_only:
+                self._expire_due(connection, at)
+            sql = 'SELECT * FROM authorizations'
+            params = []
+            if repo is not None:
+                sql += ' WHERE repo = ?'
+                params.append(repo)
+            sql += ' ORDER BY granted_at DESC, rowid DESC LIMIT 1'
+            row = connection.execute(sql, params).fetchone()
             return _authorization_row(row) if row is not None else None
 
     def revoke_authorization(self, auth_id=None, *, actor, reason, at=None):
@@ -705,6 +885,66 @@ class SchedulerStore:
                 'reboundAt': at,
                 'stopCleared': stop_cleared,
             }
+
+    def record_runtime_recovery(self, attempt_id, *, runtime_id,
+                                previous_runtime_id, evidence=None, at=None):
+        """Adopt one in-flight attempt after an authorization runtime rebind.
+
+        Fail-closed inside one transaction: the attempt must be non-terminal,
+        belong to the *active* authorization that now runs on ``runtime_id``
+        (same ``auth_id``, repo and provider identity), and its persisted
+        request must still name ``previous_runtime_id``. The original
+        ``request`` JSON is never rewritten; the recovery decision and its
+        evidence ride on the ``worktree`` receipt as ``runtimeRecovery`` and
+        an ``runtime_recovery`` event, so a later tick or restart can re-derive
+        the adoption without trusting caller claims. Occupancy is untouched:
+        adoption only lets the current runtime keep observing the recorded
+        workspace/terminal — settlement still goes through the normal gates.
+        """
+        runtime_id = _text(runtime_id, 'runtime_identity_required')
+        previous_runtime_id = _text(previous_runtime_id, 'runtime_identity_required')
+        require(previous_runtime_id != runtime_id, 'runtime_recovery_not_needed')
+        evidence = evidence if isinstance(evidence, dict) else {}
+        at = _at(at, self.clock)
+        with self._transaction(write=True) as connection:
+            self._expire_due(connection, at)
+            row = self._attempt_locked(connection, attempt_id)
+            require(row['state'] not in lifecycle.TERMINAL_STATES,
+                    'attempt_terminal', row['state'])
+            auth = self._active_authorization(connection)
+            require(auth is not None, 'authorization_missing')
+            require(auth['runtime_id'] == runtime_id,
+                    'runtime_recovery_runtime_mismatch',
+                    {'authorized': auth['runtime_id'], 'observed': runtime_id})
+            require(row['auth_id'] == auth['auth_id'], 'authorization_changed')
+            require(auth['repo'] == row['repo'], 'repo_not_authorized', row['repo'])
+            request = _load(row['request']) or {}
+            require(request.get('runtimeId') == previous_runtime_id,
+                    'runtime_recovery_previous_mismatch',
+                    {'expected': previous_runtime_id,
+                     'actual': request.get('runtimeId')})
+            require(request.get('providerIdentity') == _load(auth['provider_identity']),
+                    'provider_identity_mismatch')
+            known = _load(row['worktree']) or {}
+            require(known.get('id') and known.get('agentTerminalHandle'),
+                    'launch_binding_missing')
+            recovery = known.get('runtimeRecovery') or {}
+            duplicate = (recovery.get('runtimeId') == runtime_id
+                         and recovery.get('previousRuntimeId') == previous_runtime_id)
+            if not duplicate:
+                connection.execute(
+                    'UPDATE attempts SET worktree = ?, updated_at = ? '
+                    'WHERE attempt_id = ?',
+                    (_json({**known, 'runtimeRecovery': {
+                        'runtimeId': runtime_id,
+                        'previousRuntimeId': previous_runtime_id,
+                        'at': at, 'evidence': evidence}}), at, attempt_id))
+            self._event(connection, 'runtime_recovery', attempt_id=attempt_id, at=at,
+                        runtimeId=runtime_id, previousRuntimeId=previous_runtime_id,
+                        state=row['state'], duplicate=duplicate, evidence=evidence)
+            return {'attemptId': attempt_id, 'adopted': True, 'duplicate': duplicate,
+                    'state': row['state'], 'runtimeId': runtime_id,
+                    'previousRuntimeId': previous_runtime_id}
 
     # ------------------------------------------------------------- stops
 
@@ -1099,6 +1339,11 @@ class SchedulerStore:
                                    reason='conflicting launch receipts',
                                    evidence={'attemptId': attempt_id}, at=at)
                 return _attempt_row(self._attempt_locked(connection, attempt_id))
+            if isinstance(worktree, dict) and isinstance(
+                    known.get('runtimeRecovery'), dict):
+                # A later receipt update must not erase the recorded recovery
+                # decision/evidence that rides beside the launch binding.
+                worktree = {**worktree, 'runtimeRecovery': known['runtimeRecovery']}
             started = bool(row['ever_started']) or normalized['status'] in (
                 'started', 'development_completed') or identity_status == 'verified' \
                 or isinstance(worktree, dict)
@@ -1394,7 +1639,8 @@ class SchedulerStore:
                     pool_snapshot = _pool_snapshot(fresh, row['target'])
                     if pool_snapshot is None:
                         continue
-                    if _window_reasons(pool_snapshot, auth.get('scope'), at, max_age):
+                    if _window_reasons(pool_snapshot, auth.get('scope'), at, max_age,
+                                       pool_id=row['target']):
                         continue
                     evidence = {'poolId': row['target'],
                                 'observedAt': pool_snapshot.get('observedAt'),
@@ -1600,7 +1846,7 @@ class SchedulerStore:
                            evidence={'delivery': outcome.get('delivery')}, at=at)
 
     def tick(self, snapshot, *, launch, runtime_id, facts=None, attempt_id=None,
-             retry_authorized=False, prepare=None):
+             retry_authorized=False, prepare=None, reconciliation=None):
         # The writer lease spans fact collection and delivery. A second trigger
         # must not settle an in-progress call as never-started. Process exit
         # releases the lease, while SQLite retains all uncertain reservations.
@@ -1612,7 +1858,8 @@ class SchedulerStore:
             except BlockingIOError:
                 return {'action': 'no_launch', 'reason': 'writer_busy'}
             result = self._round(snapshot, launch, runtime_id, facts, attempt_id, retry_authorized, prepare)
-            self.record_tick_event(result, mode='execute')
+            self.record_tick_event(result, mode='execute',
+                                   reconciliation=reconciliation)
             return result
         finally:
             os.close(fd)
@@ -1654,6 +1901,13 @@ class SchedulerStore:
                     'attemptId': item.get('attemptId'),
                     'error': item.get('error'),
                     'actions': item.get('actions'),
+                    'recovery': ({
+                        key: recovery[key]
+                        for key in ('verdict', 'reason', 'runtimeId',
+                                    'previousRuntimeId', 'duplicate')
+                        if key in recovery
+                    } if isinstance(recovery := item.get('recovery'), dict)
+                       else None),
                     'completion': (
                         {'verdict': (item.get('completion') or {}).get('verdict'),
                          'reason': (item.get('completion') or {}).get('reason'),
@@ -1664,6 +1918,8 @@ class SchedulerStore:
                 for item in reconcile_rows[:10] if isinstance(item, dict)
             ],
         }
+        if result.get('candidateSupply') is not None:
+            detail['candidateSupply'] = result['candidateSupply']
         with self._transaction(write=True) as connection:
             self._event(connection, 'tick', attempt_id=result.get('attemptId'),
                         at=at, **detail)
@@ -1728,12 +1984,9 @@ class SchedulerStore:
 
         # Keep claimed issues in the dependency graph, but never let one
         # permanently hide the next eligible item in the queue.
-        latest = {row['issue']: row for row in self.attempts() if row['repo'] == auth['repo']}
-        excluded = set(snapshot_auth.get('excludeIssues', []))
-        excluded.update(number for number, row in latest.items()
-                        if row['claim'] != 'released' or
-                        not (row['allowAutoRetry'] or retry_authorized))
-        policy = {**snapshot_auth, 'excludeIssues': sorted(excluded)}
+        policy = authorization_policy(
+            snapshot_auth, self.attempts(), repo=auth['repo'],
+            retry_authorized=retry_authorized)
         # AE-14: goals annotate the plan for display and stamp the launch
         # request; they never widen admission or change the recommendation.
         goals_doc, goals_error = goals_module.load_for_plan(self.state_dir,
@@ -1755,6 +2008,7 @@ class SchedulerStore:
             reasons = plan.get('reasons') or []
             return {'action': 'no_launch',
                     'reason': reasons[0]['code'] if reasons else 'no_candidate',
+                    **({'candidateSupply': planner.candidate_supply(plan)} if not reasons else {}),
                     'plan': _plan_summary(plan), 'settled': settled, 'at': at}
 
         pool_snapshot = _pool_snapshot(fresh, pool_id)
@@ -1765,7 +2019,8 @@ class SchedulerStore:
             return {'action': 'paused', 'reason': 'pool_snapshot_missing',
                     'stop': stop, 'plan': _plan_summary(plan), 'settled': settled,
                     'at': at}
-        window_reasons = _window_reasons(pool_snapshot, auth['scope'], at, max_age)
+        window_reasons = _window_reasons(pool_snapshot, auth['scope'], at, max_age,
+                                         pool_id=pool_id)
         if window_reasons:
             code = window_reasons[0]['code']
             stop = self.pause(scope='pool', target=pool_id, code=code,
@@ -1783,7 +2038,8 @@ class SchedulerStore:
         task_key = lifecycle.task_key(auth['repo'], auth['providerIdentity'], issue)
         attempt_id = attempt_id or uuid.uuid4().hex
         request = build_launch_request(auth, recommended, issue, attempt_id)
-        request['reservation'] = auth['scope']['buffers']
+        request['reservation'] = _reservation_buffers(pool_snapshot, auth['scope'],
+                                                      pool_id=pool_id)
         try:
             # A live adapter can bind quota and validate the handoff under the
             # writer lease. Refusals here consume neither claim nor start.
@@ -1888,6 +2144,17 @@ class SchedulerStore:
                                     for row in attempts),
                 },
             }
+
+
+def authorization_policy(snapshot_auth, attempt_rows, *, repo,
+                        retry_authorized=False):
+    """Combine authorization exclusions with attempt-derived issue exclusions."""
+    latest = {row['issue']: row for row in attempt_rows if row['repo'] == repo}
+    excluded = set(snapshot_auth.get('excludeIssues', []))
+    excluded.update(number for number, row in latest.items()
+                    if row['claim'] != 'released' or
+                    not (row['allowAutoRetry'] or retry_authorized))
+    return {**snapshot_auth, 'excludeIssues': sorted(excluded)}
 
 
 # ---------------------------------------------------------------- row shapes

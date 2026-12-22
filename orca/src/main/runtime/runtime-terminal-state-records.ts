@@ -65,6 +65,10 @@ export type RuntimePtyWorktreeRecord = RuntimeTerminalTailState & {
   launchToken: string | null
   launchIncarnationId: PtyIncarnationId | null
   launchAgent: TuiAgent | null
+  /** Epoch ms when `launchAgent` was first bound to this PTY; gates bounded missing-hook degradation. */
+  launchAgentObservedAtEpochMs: number | null
+  /** CLI version observed from the agent's banner (e.g. Trae `TRAE CLI (v0.219.0)`), if any. */
+  observedAgentCliVersion: string | null
   agentSessionOwners: AgentSessionOwnerBinding[]
   foregroundAgent: TuiAgent | null
   connected: boolean

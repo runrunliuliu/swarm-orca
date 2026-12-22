@@ -11,8 +11,10 @@ import {
   activePolicies,
   centerRunState,
   decisionGroupActionable,
+  decisionGroupSignature,
   deniedChoices,
   eligibleRuns,
+  evaluateRequestedDecision,
   formatCenterAge,
   formatCenterDuration,
   formatCenterRemaining,
@@ -149,6 +151,39 @@ describe('partitionCenterItems / groupDecisionItems', () => {
   })
 })
 
+describe('evaluateRequestedDecision', () => {
+  const groups = groupDecisionItems([
+    makeItem({ id: 'a', decision: makeDecision({ key: 'k1' }) }),
+    makeItem({ id: 'b', decision: makeDecision({ key: 'k2', question: 'Other?' }) })
+  ])
+
+  it('matches a live unexpired group and never falls back to another', () => {
+    const evaluation = evaluateRequestedDecision(groups, { key: 'k1' }, NOW)
+    expect(evaluation.status).toBe('matched')
+    expect(evaluateRequestedDecision(groups, { key: 'gone' }, NOW).status).toBe('missing')
+  })
+
+  it('reports expired and signature drift instead of matching', () => {
+    const expired = groupDecisionItems([
+      makeItem({ decision: makeDecision({ key: 'k3', validUntil: NOW - 1 }) })
+    ])
+    expect(
+      evaluateRequestedDecision(expired, { key: 'k3' }, NOW).status
+    ).toBe('expired')
+    const group = groups[0]
+    const signature = decisionGroupSignature(group)
+    expect(evaluateRequestedDecision(groups, { key: 'k1', signature }, NOW).status).toBe(
+      'matched'
+    )
+    const drifted = groupDecisionItems([
+      makeItem({ id: 'a2', decision: makeDecision({ key: 'k1' }) })
+    ])[0]
+    expect(
+      evaluateRequestedDecision([drifted], { key: 'k1', signature }, NOW).status
+    ).toBe('changed')
+  })
+})
+
 describe('fail-closed readiness', () => {
   it('itemReady requires all three recheck flags', () => {
     expect(itemReady(makeItem())).toBe(true)
@@ -177,11 +212,12 @@ describe('scopeAvailability / policyPreview', () => {
     makeItem({ id: 'i2', repo: 'repo-b', decision: makeDecision() })
   ])[0]
 
-  it('excludes paused and expired runs from eligibility', () => {
+  it('excludes paused, expired and policy-blocked runs from eligibility', () => {
     const runs = [
       makeRun({ repo: 'repo-a' }),
       makeRun({ repo: 'repo-b', paused: true }),
-      makeRun({ repo: 'repo-c', deadlineAt: NOW - 1 })
+      makeRun({ repo: 'repo-c', deadlineAt: NOW - 1 }),
+      makeRun({ repo: 'repo-d', paused: false, policyBlocked: true })
     ]
     expect(eligibleRuns(runs, NOW).map((r) => r.repo)).toEqual(['repo-a'])
   })
@@ -429,3 +465,4 @@ describe('formatCenterAge / formatCenterDuration', () => {
     expect(formatCenterDuration(3_840_000)).toBe('1h 4m')
   })
 })
+

@@ -34,7 +34,9 @@ const BREAKDOWN_KEYS = [
   'costTierScore',
   'headroomScore',
   'taskAffinityScore',
+  'resetFitBonus',
   'resetUrgencyBonus',
+  'pacePenalty',
   'inFlightPenalty',
   'softBudgetOverrunPenalty',
   'healthPenalty',
@@ -58,9 +60,17 @@ function breakdownLabels(): Record<(typeof BREAKDOWN_KEYS)[number], string> {
       'auto.components.quota-routing.LiveRoutingPreview.breakdownAffinity',
       'Affinity'
     ),
+    resetFitBonus: translate(
+      'auto.components.quota-routing.LiveRoutingPreview.breakdownResetFit',
+      'Reset fit'
+    ),
     resetUrgencyBonus: translate(
       'auto.components.quota-routing.LiveRoutingPreview.breakdownUrgency',
       'Urgency'
+    ),
+    pacePenalty: translate(
+      'auto.components.quota-routing.LiveRoutingPreview.breakdownPace',
+      'Pace'
     ),
     inFlightPenalty: translate(
       'auto.components.quota-routing.LiveRoutingPreview.breakdownInFlight',
@@ -87,10 +97,12 @@ export function formatScore(value: number): string {
 
 function breakdownParts(breakdown: CandidateScoreBreakdown): { label: string; value: number }[] {
   const labels = breakdownLabels()
-  const keys = BREAKDOWN_KEYS.filter((key) => key === 'taskAffinityScore' || breakdown[key] !== 0)
+  const keys = BREAKDOWN_KEYS.filter(
+    (key) => key === 'taskAffinityScore' || (breakdown[key] ?? 0) !== 0
+  )
   return keys.map((key) => ({
     label: labels[key],
-    value: key.endsWith('Penalty') ? -breakdown[key] : breakdown[key]
+    value: key.endsWith('Penalty') ? -(breakdown[key] ?? 0) : (breakdown[key] ?? 0)
   }))
 }
 

@@ -32,7 +32,8 @@ export const WORKTREE_CATALOG_METHODS = [
       context.runtime.listManagedWorktrees(
         params.repo,
         params.limit,
-        supportsWorktreeVisibilitySourceDefaults(context)
+        supportsWorktreeVisibilitySourceDefaults(context),
+        params.includeArchived
       )
   }),
   defineMethod({

@@ -3,7 +3,7 @@ import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import { AutoEvolveRunStrip } from './AutoEvolveRunStrip'
-import { partitionCenterItems } from './auto-evolve-center-model'
+import { centerAttention } from './auto-evolve-attention-model'
 import './auto-evolve-center.css'
 
 const TABS: readonly AutoEvolveCenterTab[] = ['tasks', 'evolve']
@@ -33,28 +33,47 @@ export function AutoEvolveEntryBar({
   tab: AutoEvolveCenterTab
   onTabChange: (tab: AutoEvolveCenterTab, view?: AutoEvolveCenterView) => void
 }): React.JSX.Element | null {
-  const { status, snapshot } = model
+  const { status, snapshot, stale, fetchedAt } = model
   if (status === 'error' && !snapshot) {
     return (
-      <p role="alert" className="text-xs text-destructive">
+      <p role="alert" className="flex items-center gap-2 text-xs text-destructive">
         {translate('auto.components.auto-evolve-center.loadError', 'Failed to load.')}
+        <button
+          type="button"
+          className="text-foreground underline underline-offset-2"
+          onClick={() => void model.refresh()}
+        >
+          {translate('auto.components.auto-evolve-center.retry', 'Retry')}
+        </button>
       </p>
     )
   }
   if (!model.available || status === 'loading' || !snapshot) {
     return null
   }
-  const streams = partitionCenterItems(snapshot)
-  const pending = streams.decisionGroups.length + streams.reviews.length
+  // Every count comes from the shared attention summary (#392): live
+  // (non-expired) decision groups plus reviews; expired groups keep their
+  // own count and never inflate the badge.
+  const attention = model.attention ?? centerAttention(snapshot, model.now)
+  const pending = attention.confirmableCount + attention.pendingCount + attention.reviewCount
   // Badge follows the same target rule as the overview strip: reviews keep the
   // blue, a decisions-only backlog reads amber.
-  const pendingTone = streams.reviews.length > 0 ? 'ae-pill--info' : 'ae-pill--warning'
+  const pendingTone = attention.reviewCount > 0 ? 'ae-pill--info' : 'ae-pill--warning'
   const counts: Record<AutoEvolveCenterTab, number | null> = {
     tasks: null,
     evolve: pending
   }
   return (
     <div className="ae-scope flex flex-col gap-1.5" data-testid="auto-evolve-entry-bar">
+      {stale ? (
+        <p role="alert" className="text-xs text-muted-foreground">
+          {translate(
+            'auto.components.auto-evolve-center.stale',
+            'Last updated {{time}} — refresh pending, confirmations disabled.',
+            { time: fetchedAt ? new Date(fetchedAt).toLocaleTimeString() : '—' }
+          )}
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center gap-1">
         {TABS.map((id) => {
           const count = counts[id]
@@ -88,7 +107,7 @@ export function AutoEvolveEntryBar({
           model={model}
           compact
           onOpenDecisions={() =>
-            onTabChange('evolve', streams.reviews.length > 0 ? 'reviews' : 'decisions')
+            onTabChange('evolve', attention.reviewCount > 0 ? 'reviews' : 'decisions')
           }
         />
       ) : null}

@@ -34,6 +34,18 @@ export const RunUseParams = z.object({
   takeoverLegacy: OptionalBoolean
 })
 
+/**
+ * Release the caller's binding to one specific Run without touching the Run
+ * row (issue #389): the Mentored pair's lightweight Run must stop answering
+ * `runCurrent` for the Worker once the Mentor is gone, but its mailbox history
+ * stays inspectable. Distinct from `runUse` (which binds) and from the retired
+ * `runStop` (which drove the coordinator loop).
+ */
+export const RunUnbindParams = z.object({
+  run: requiredString('Missing --run'),
+  from: requiredString('Missing coordinator terminal')
+})
+
 export const RunCurrentParams = z.object({ from: requiredString('Missing coordinator terminal') })
 
 export const RunListParams = z.object({

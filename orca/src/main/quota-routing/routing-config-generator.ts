@@ -67,16 +67,29 @@ function slugifyProfile(raw: string): string {
 
 function devinModelDefaults(
   model: string
-): Pick<AgentCandidateConfig, 'allowedTaskTiers' | 'taskAffinity' | 'capabilities'> {
+): Pick<
+  AgentCandidateConfig,
+  'allowedTaskTiers' | 'taskAffinity' | 'resetFitBonus' | 'capabilities'
+> {
   const lower = model.toLowerCase()
   // Preserve existing admission; "mini" inside "gemini" is not a light-model preference.
   const lightOnly = lower.includes('flash') || lower.includes('mini') || lower.includes('lite')
   const preferLight = /(?:^|[^a-z0-9])(?:flash|mini|lite)(?:$|[^a-z0-9])/.test(lower)
+  // Issue #260: while the Devin quota windows near reset, the model that fits
+  // the task tier best earns a bounded bonus. Light-preferring models (e.g.
+  // DeepSeek V4.1 Flash) score on light; full-tier models (e.g. Gemini 4
+  // Neon) score on heavy.
+  const resetFitBonus = preferLight
+    ? { light: 8, standard: 4 }
+    : lightOnly
+      ? { light: 6, standard: 3 }
+      : { standard: 4, heavy: 8 }
   return {
     allowedTaskTiers: lightOnly ? ['light', 'standard'] : ['light', 'standard', 'heavy'],
     taskAffinity: preferLight
       ? { light: 82, standard: 78 }
       : { light: 75, standard: 85, ...(lightOnly ? {} : { heavy: 88 }) },
+    resetFitBonus,
     capabilities: lightOnly ? ['code'] : ['code', 'review']
   }
 }
@@ -84,6 +97,13 @@ function devinModelDefaults(
 function isDevinFreeModel(model: string): boolean {
   const lower = model.toLowerCase()
   return lower.startsWith('swe-2')
+}
+
+/** Flagship models burn quota faster and usually deserve a steeper pace
+ *  penalty, so a pool running ahead of schedule sheds them first (issue #434).
+ *  Pools that are not live window quota never compute the penalty. */
+function paceSensitivityForModel(model: string): number | undefined {
+  return /neon|astra/i.test(model) ? 2 : undefined
 }
 
 /** Devin family→variant map from `~/.config/devin/config.json`. The launch
@@ -165,6 +185,7 @@ export function generateAgentQuotaRoutingConfig(
     })
     const rawModel = typeof agySettings.model === 'string' ? agySettings.model.trim() : 'default'
     const profileSlug = slugifyProfile(rawModel) || 'default'
+    const paceSensitivity = paceSensitivityForModel(rawModel)
     pushCandidateOnce(candidates, {
       candidateId: `antigravity:${profileSlug}`,
       agent: 'antigravity',
@@ -173,6 +194,7 @@ export function generateAgentQuotaRoutingConfig(
       enabled: true,
       allowedTaskTiers: ['light', 'standard', 'heavy'],
       taskAffinity: { light: 80, standard: 85, heavy: 85 },
+      ...(paceSensitivity !== undefined ? { paceSensitivity } : {}),
       capabilities: ['code', 'review']
     })
   }
@@ -220,6 +242,7 @@ export function generateAgentQuotaRoutingConfig(
           maxTokens: 200_000_000
         }
       })
+      const paceSensitivity = paceSensitivityForModel(model)
       pushCandidateOnce(candidates, {
         candidateId: `devin:${slugifyProfile(model)}`,
         agent: 'devin',
@@ -227,7 +250,8 @@ export function generateAgentQuotaRoutingConfig(
         ...modelIdField,
         poolId: 'devin_code_plan',
         enabled: true,
-        ...devinModelDefaults(model)
+        ...devinModelDefaults(model),
+        ...(paceSensitivity !== undefined ? { paceSensitivity } : {})
       })
     }
   }
@@ -259,7 +283,57 @@ export function generateAgentQuotaRoutingConfig(
     }
   }
 
-  // 5. Pi (~/.pi/agent/models.json for custom proxies + auth.json/settings.json for official API)
+  // 5. Trae CLI (~/.trae/cli/models_cache.json) — membership subscription with no
+  // observable quota windows, so the pool is a token soft budget like Devin's.
+  // Only DeepSeek-V4.1-Flash is emitted for now; widen TRAE_ROUTED_SLUGS once
+  // the other catalog slugs are confirmed to launch through `traecli --model`.
+  const TRAE_ROUTED_SLUGS = ['DeepSeek-V4.1-Flash'] as const
+  const traeModelsRaw = readJsonFile(join(home, '.trae', 'cli', 'models_cache.json'))
+  const traeSlugs = new Set<string>()
+  if (isRecord(traeModelsRaw) && Array.isArray(traeModelsRaw.models)) {
+    for (const entry of traeModelsRaw.models) {
+      if (
+        isRecord(entry) &&
+        entry.supported_in_api === true &&
+        entry.visibility === 'list' &&
+        typeof entry.slug === 'string' &&
+        entry.slug.trim()
+      ) {
+        traeSlugs.add(entry.slug.trim())
+      }
+    }
+  }
+  const traeRouted = TRAE_ROUTED_SLUGS.filter((slug) => traeSlugs.has(slug))
+  if (traeRouted.length > 0) {
+    pushPoolOnce(pools, {
+      poolId: 'trae_code_plan',
+      label: 'Trae Code Plan (Membership Soft-Budget Pool)',
+      kind: 'rate_limit_only',
+      costTier: 'subscription',
+      maxConcurrency: 2,
+      defaultCooldownSec: 120,
+      softBudget: {
+        window: 'monthly',
+        usageProvider: 'trae',
+        maxTokens: 200_000_000
+      }
+    })
+    for (const slug of traeRouted) {
+      pushCandidateOnce(candidates, {
+        candidateId: `trae:${slugifyProfile(slug)}`,
+        agent: 'trae',
+        profile: slug,
+        modelId: slug,
+        poolId: 'trae_code_plan',
+        enabled: true,
+        allowedTaskTiers: ['light', 'standard', 'heavy'],
+        taskAffinity: { light: 75, standard: 85, heavy: 85 },
+        capabilities: ['code', 'review']
+      })
+    }
+  }
+
+  // 6. Pi (~/.pi/agent/models.json for custom proxies + auth.json/settings.json for official API)
   const piModelsRaw = readJsonFile(join(home, '.pi', 'agent', 'models.json'))
   if (isRecord(piModelsRaw) && isRecord(piModelsRaw.providers)) {
     for (const [providerKey, providerCfg] of Object.entries(piModelsRaw.providers)) {
@@ -372,4 +446,57 @@ function validateGeneratedConfig(
     throw new Error(`Generated routing config failed validation: ${validated.errors.join('; ')}`)
   }
   return validated.config
+}
+
+/**
+ * Merge only the Trae slice into an existing config: refresh trae candidates'
+ * `profile`/`modelId` from a fresh generation, add the `trae_code_plan` pool
+ * when candidates reference it, and leave every other pool, candidate and
+ * hand-tuned field (admission, softBudget, taskAffinity, activitySchedule)
+ * untouched. Same contract as `mergeCodexRoutingConfig`, scoped to `agent:
+ * 'trae'`.
+ */
+export function mergeTraeRoutingConfig(
+  existing: unknown,
+  generated: AgentQuotaRoutingConfig
+): AgentQuotaRoutingConfig {
+  const parsed = validateAgentQuotaRoutingConfig(existing)
+  if (!parsed.ok) {
+    throw new Error(`Invalid existing routing config: ${parsed.errors.join('; ')}`)
+  }
+  const previous = parsed.config
+  const trae = generated.candidates.filter((row) => row.agent === 'trae')
+  const oldById = new Map(
+    previous.candidates.filter((row) => row.agent === 'trae').map((row) => [row.candidateId, row])
+  )
+  const refreshed = trae.map((row) => {
+    const old = oldById.get(row.candidateId)
+    if (!old) {
+      return row
+    }
+    const updated = { ...old, profile: row.profile }
+    if (row.modelId) {
+      updated.modelId = row.modelId
+    } else {
+      delete updated.modelId
+    }
+    return updated
+  })
+  const pools = [...previous.pools]
+  for (const pool of generated.pools) {
+    if (
+      refreshed.some((row) => row.poolId === pool.poolId) &&
+      !pools.some((item) => item.poolId === pool.poolId)
+    ) {
+      pools.push(pool)
+    }
+  }
+  const candidates = previous.candidates.filter((row) => row.agent !== 'trae')
+  const first = previous.candidates.findIndex((row) => row.agent === 'trae')
+  candidates.splice(first === -1 ? candidates.length : first, 0, ...refreshed)
+  const result = validateAgentQuotaRoutingConfig({ ...previous, pools, candidates })
+  if (!result.ok) {
+    throw new Error(`Invalid merged routing config: ${result.errors.join('; ')}`)
+  }
+  return result.config
 }

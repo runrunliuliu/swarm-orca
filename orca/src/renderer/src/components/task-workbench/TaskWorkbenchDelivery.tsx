@@ -247,6 +247,19 @@ export function TaskWorkbenchDelivery({
         toast.error(translate(MODEL_UNAVAILABLE_NOTICE.key, MODEL_UNAVAILABLE_NOTICE.fallback))
         return
       }
+      if (result.reason === 'mentor-release-failed') {
+        // Issue #389: the auto-release is part of delivery; a failed one means
+        // the Mentor may still be live, so nothing was launched and the panel
+        // stays open for a retry.
+        setSubmitting(false)
+        toast.error(
+          translate(
+            'auto.components.TaskWorkbenchDeliver.mentorReleaseFailed',
+            'The read-only Mentor could not be released; delivery was not started.'
+          )
+        )
+        return
+      }
       if (result.reason === 'agent-unavailable' || result.reason === 'no-agent') {
         // The panel stays open in both cases (issue #250): a stale pick
         // re-reads the candidates so the reader can choose again, and the

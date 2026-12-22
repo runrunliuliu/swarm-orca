@@ -10,6 +10,7 @@ type UsageProviderApiKey =
   | 'antigravityUsage'
   | 'devinUsage'
   | 'codebuddyUsage'
+  | 'traeUsage'
 type UsageProviderApi = PreloadApi[UsageProviderApiKey]
 type UsageRangeArgs = { scope: string; range: string }
 

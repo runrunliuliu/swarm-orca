@@ -1,11 +1,10 @@
+import path from 'node:path'
 import { z } from 'zod'
 import { runProcess } from '../../shared/child-process/run-process'
-import {
-  AutoEvolveGoalsIndexEntrySchema,
-  AutoEvolveGoalsProjectSchema
-} from './goals-schemas'
+import { AutoEvolveGoalsIndexEntrySchema, AutoEvolveGoalsProjectSchema } from './goals-schemas'
 import {
   AUTO_EVOLVE_CENTER_CONFIG_FILENAME,
+  AUTO_EVOLVE_HOST_CONFIG_FILENAME,
   resolveAutoEvolveCenterConfig,
   type AutoEvolveCenterConfig
 } from './config'
@@ -86,6 +85,26 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
       reason: z.string().min(1).max(MAX_TEXT_CHARS),
       confirmed: z.literal(true)
     })
+    .strict(),
+  z
+    .object({
+      action: z.literal('renew-authorization'),
+      repo: z.string().min(1).max(MAX_TEXT_CHARS),
+      maxStarts: z.number().int().min(1).max(5).optional(),
+      durationHours: z.number().int().min(1).max(12).optional(),
+      confirmed: z.literal(true)
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('takeover'),
+      repo: z.string().min(1).max(MAX_TEXT_CHARS),
+      attemptId: z.string().min(1).max(MAX_TEXT_CHARS),
+      taskKey: z.string().min(1).max(MAX_TEXT_CHARS).optional(),
+      process: z.enum(['running', 'exited', 'unknown']),
+      reason: z.string().min(1).max(MAX_TEXT_CHARS),
+      confirmed: z.literal(true)
+    })
     .strict()
 ])
 
@@ -122,6 +141,7 @@ const AutoEvolveItemSchema = z.object({
   id: z.string(),
   repo: z.string(),
   issue: z.number(),
+  taskKey: z.string().optional(),
   title: z.string(),
   state: z.string(),
   occupancy: z
@@ -157,13 +177,34 @@ const AutoEvolveItemSchema = z.object({
     .optional()
 })
 
+const AutoEvolveCandidateSupplySchema = z.object({
+  planAt: z.number(),
+  authorized: z.number().int().nonnegative(),
+  launchable: z.number().int().nonnegative(),
+  waiting: z.number().int().nonnegative(),
+  excluded: z.number().int().nonnegative(),
+  reasons: z.array(
+    z.object({
+      code: z.string(),
+      count: z.number().int().positive(),
+      issues: z.array(z.object({ issue: z.number(), title: z.string(), url: z.string() }))
+    })
+  )
+})
+
 const AutoEvolveRunSchema = z.object({
   repo: z.string(),
   project: z.string().optional(),
   startsUsed: z.number(),
   maxStarts: z.number(),
   deadlineAt: z.number(),
-  paused: z.boolean()
+  paused: z.boolean(),
+  policyBlocked: z.boolean().optional(),
+  grantedAt: z.number().optional(),
+  availablePoolCount: z.number().int().nonnegative().optional(),
+  heldSlots: z.number().int().nonnegative().optional(),
+  candidateSupply: AutoEvolveCandidateSupplySchema.optional(),
+  planExpiresAt: z.number().optional()
 })
 
 const AutoEvolvePolicySchema = z.object({
@@ -207,6 +248,7 @@ const AutoEvolveTickEventSchema = z.object({
   poolId: z.string().optional(),
   attemptId: z.string().optional(),
   reconcileSummary: z.string().optional(),
+  candidateSupply: AutoEvolveCandidateSupplySchema.optional(),
   detail: z.record(z.string(), z.unknown()).optional()
 })
 
@@ -227,9 +269,95 @@ const AutoEvolveTickLogSchema = z.object({
 
 const AutoEvolveCenterReportSchema = z.object({
   generatedAt: z.number(),
-  reports: z.array(
-    z.object({ repo: z.string(), project: z.string(), markdown: z.string() })
-  )
+  reports: z.array(z.object({ repo: z.string(), project: z.string(), markdown: z.string() }))
+})
+
+const AutoEvolveHealthProjectSchema = z.object({
+  repo: z.string(),
+  project: z.string().optional(),
+  schedulerPresent: z.boolean(),
+  lastTickAt: z.number().nullable().optional(),
+  lastTickAction: z.string().nullable().optional(),
+  lastTickReason: z.string().nullable().optional(),
+  heldSlots: z.number(),
+  activeClaims: z.number(),
+  heldReservations: z.number().optional(),
+  maxActive: z.number().nullable().optional(),
+  authorization: z
+    .object({
+      startsUsed: z.number().nullable().optional(),
+      maxStarts: z.number().nullable().optional(),
+      deadlineAt: z.number().nullable().optional(),
+      status: z.string().nullable().optional()
+    })
+    .nullable()
+    .optional(),
+  runtimeAligned: z.boolean().nullable().optional(),
+  pools: z
+    .record(
+      z.string(),
+      z.object({ admitted: z.boolean(), observedAt: z.number().nullable().optional() })
+    )
+    .optional(),
+  running: z
+    .array(
+      z.object({
+        attemptId: z.string(),
+        repo: z.string(),
+        taskKey: z.string().optional(),
+        issue: z.number().nullable().optional(),
+        state: z.string(),
+        claim: z.string().optional(),
+        lastReason: z.string().optional(),
+        updatedAt: z.number().nullable().optional(),
+        everStarted: z.boolean().optional()
+      })
+    )
+    .optional(),
+  reconcileErrors: z
+    .array(
+      z.object({
+        attemptId: z.string(),
+        issue: z.number().nullable().optional(),
+        taskKey: z.string().optional(),
+        error: z.string(),
+        lastAt: z.number().optional(),
+        rounds: z.number().optional()
+      })
+    )
+    .optional(),
+  stops: z.number().optional(),
+  worktrees: z
+    .object({
+      active: z.number().nullable().optional(),
+      total: z.number().nullable().optional(),
+      truncated: z.boolean().nullable().optional(),
+      snapshotAt: z.number().nullable().optional()
+    })
+    .nullable()
+    .optional()
+})
+
+const AutoEvolveCenterHealthSchema = z.object({
+  generatedAt: z.number(),
+  projects: z.array(AutoEvolveHealthProjectSchema),
+  launch: z
+    .object({
+      configured: z.boolean(),
+      allowedAgents: z.array(z.string()).nullable().optional(),
+      startupAgent: z.string().nullable().optional(),
+      error: z.string().nullable().optional()
+    })
+    .nullable()
+    .optional()
+})
+
+const AutoEvolveDecisionResultSchema = z.object({
+  ids: z.array(z.string()),
+  choice: z.string(),
+  scope: z.enum(['once', 'project', 'all', 'deny']),
+  applied: z.array(z.string()),
+  outcomes: z.record(z.string(), z.string())
 })
 
 const AutoEvolveCenterSnapshotSchema = z.object({
@@ -239,7 +367,9 @@ const AutoEvolveCenterSnapshotSchema = z.object({
   policies: z.array(AutoEvolvePolicySchema),
   report: AutoEvolveCenterReportSchema.optional(),
   goals: z.array(AutoEvolveGoalsProjectSchema).optional(),
-  ticks: z.array(AutoEvolveTickEventSchema).optional()
+  ticks: z.array(AutoEvolveTickEventSchema).optional(),
+  health: AutoEvolveCenterHealthSchema.optional(),
+  decisionResult: AutoEvolveDecisionResultSchema.optional()
 })
 
 function parseSnapshot(value: unknown): AutoEvolveCenterSnapshot | null {
@@ -257,25 +387,42 @@ type TrustedRebindArgs = {
   }
 }
 
-async function resolveTrustedRebindArgs(
-  repoSelector: string,
+type TrustedCenterArgs = {
+  runtimeId: string
+  expectedProviderIdentity?: TrustedRebindArgs['expectedProviderIdentity']
+}
+
+function requireRuntimeContext(
   runtimeContext?: AutoEvolveCenterRuntimeContext
-): Promise<TrustedRebindArgs> {
+): AutoEvolveCenterRuntimeContext {
   if (!runtimeContext) {
     throw new Error('auto_evolve_center: runtime context unavailable')
   }
+  return runtimeContext
+}
+
+function resolveTrustedRuntimeId(runtimeContext: AutoEvolveCenterRuntimeContext): string {
   const runtimeId = runtimeContext.getRuntimeId()?.trim()
   if (!runtimeId) {
     throw new Error('auto_evolve_center: runtime identity unavailable')
   }
+  return runtimeId
+}
+
+async function resolveTrustedRebindArgs(
+  repoSelector: string,
+  runtimeContext?: AutoEvolveCenterRuntimeContext
+): Promise<TrustedRebindArgs> {
+  const context = requireRuntimeContext(runtimeContext)
+  const runtimeId = resolveTrustedRuntimeId(context)
   if (!repoSelector.startsWith('id:') || repoSelector.length <= 3) {
     throw new Error('auto_evolve_center: explicit repo id required')
   }
-  const repo = await runtimeContext.showRepo(repoSelector)
+  const repo = await context.showRepo(repoSelector)
   if (!repo || repo.id !== repoSelector.slice(3) || repo.connectionId) {
     throw new Error('auto_evolve_center: repo identity mismatch')
   }
-  const slug = await runtimeContext.getRepoSlug(repoSelector)
+  const slug = await context.getRepoSlug(repoSelector)
   const owner = slug?.owner?.trim()
   const name = slug?.repo?.trim()
   const host = (slug?.host || 'github.com').trim()
@@ -296,7 +443,8 @@ async function resolveTrustedRebindArgs(
 async function invokeCenter(
   config: AutoEvolveCenterConfig,
   request: AutoEvolveCenterRequest,
-  rebindArgs?: TrustedRebindArgs
+  trustedArgs?: TrustedCenterArgs,
+  hostConfigPath?: string
 ): Promise<AutoEvolveCenterResult> {
   const requestJson = JSON.stringify(request)
   if (Buffer.byteLength(requestJson, 'utf8') > MAX_REQUEST_BYTES) {
@@ -309,13 +457,20 @@ async function invokeCenter(
   if (config.tickLogPath) {
     args.push('--tick-log', config.tickLogPath)
   }
-  if (rebindArgs) {
-    args.push(
-      '--runtime-id',
-      rebindArgs.runtimeId,
-      '--expected-provider-identity',
-      JSON.stringify(rebindArgs.expectedProviderIdentity)
-    )
+  if (config.launchFile) {
+    args.push('--launch-file', config.launchFile)
+  }
+  if (hostConfigPath) {
+    args.push('--host-config', hostConfigPath)
+  }
+  if (trustedArgs) {
+    args.push('--runtime-id', trustedArgs.runtimeId)
+    if (trustedArgs.expectedProviderIdentity) {
+      args.push(
+        '--expected-provider-identity',
+        JSON.stringify(trustedArgs.expectedProviderIdentity)
+      )
+    }
   }
   args.push('--request', requestJson)
   const result = await runProcess({
@@ -374,11 +529,28 @@ export function executeAutoEvolveCenterRequest(
     if (!config) {
       return { status: 'unconfigured' } as const
     }
-    const rebindArgs =
+    const trustedArgs: TrustedCenterArgs | undefined =
       request.action === 'rebind-runtime'
         ? await resolveTrustedRebindArgs(request.repo, runtimeContext)
+        : request.action === 'renew-authorization'
+          ? { runtimeId: resolveTrustedRuntimeId(requireRuntimeContext(runtimeContext)) }
+          : request.action === 'snapshot' && runtimeContext
+            ? (() => {
+                // Best-effort runtime id for the health section's alignment
+                // check; a missing runtime identity must not break snapshots.
+                try {
+                  const runtimeId = runtimeContext.getRuntimeId()?.trim()
+                  return runtimeId ? { runtimeId } : undefined
+                } catch {
+                  return undefined
+                }
+              })()
+            : undefined
+    const hostConfigPath =
+      request.action === 'renew-authorization' && userDataDir
+        ? path.join(userDataDir, AUTO_EVOLVE_HOST_CONFIG_FILENAME)
         : undefined
-    return invokeCenter(config, request, rebindArgs)
+    return invokeCenter(config, request, trustedArgs, hostConfigPath)
   })
   queue = run.then(
     () => undefined,

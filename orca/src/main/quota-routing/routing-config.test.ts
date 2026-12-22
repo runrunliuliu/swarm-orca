@@ -365,4 +365,90 @@ describe('routing-config', () => {
       expect(bothRules.errors.some((error) => error.includes('not both'))).toBe(true)
     }
   })
+
+  it('validates optional candidate resetFitBonus bounds and tiers (issue #260)', () => {
+    const basePool = {
+      poolId: 'devin_plan',
+      label: 'Devin Plan',
+      kind: 'window',
+      costTier: 'subscription',
+      maxConcurrency: 2,
+      defaultCooldownSec: 120
+    }
+    const candidate = (resetFitBonus: unknown) => ({
+      candidateId: 'devin:default',
+      agent: 'devin',
+      profile: 'default',
+      poolId: 'devin_plan',
+      enabled: true,
+      allowedTaskTiers: ['light', 'standard', 'heavy'],
+      taskAffinity: { heavy: 85 },
+      ...(resetFitBonus !== undefined ? { resetFitBonus } : {})
+    })
+    const config = (bonus: unknown) => ({
+      schemaVersion: 1,
+      pools: [basePool],
+      candidates: [candidate(bonus)]
+    })
+
+    const valid = validateAgentQuotaRoutingConfig(config({ heavy: 8, light: 4 }))
+    expect(valid.ok).toBe(true)
+    if (valid.ok) {
+      expect(valid.config.candidates[0].resetFitBonus).toEqual({ heavy: 8, light: 4 })
+    }
+
+    for (const bad of [{ heavy: 11 }, { extreme: 5 }, 'heavy', { heavy: -1 }]) {
+      const result = validateAgentQuotaRoutingConfig(config(bad))
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(result.errors.some((error) => error.includes('resetFitBonus'))).toBe(true)
+      }
+    }
+  })
+
+  it('validates optional candidate paceSensitivity in [0, 5] and passes it through (issue #434)', () => {
+    const basePool = {
+      poolId: 'codex_plan',
+      label: 'Codex Plan',
+      kind: 'window',
+      costTier: 'subscription',
+      maxConcurrency: 2,
+      defaultCooldownSec: 120
+    }
+    const candidate = (paceSensitivity: unknown) => ({
+      candidateId: 'codex:default',
+      agent: 'codex',
+      profile: 'default',
+      poolId: 'codex_plan',
+      enabled: true,
+      allowedTaskTiers: ['light', 'standard', 'heavy'],
+      taskAffinity: { heavy: 85 },
+      ...(paceSensitivity !== undefined ? { paceSensitivity } : {})
+    })
+    const config = (paceSensitivity: unknown) => ({
+      schemaVersion: 1,
+      pools: [basePool],
+      candidates: [candidate(paceSensitivity)]
+    })
+
+    const valid = validateAgentQuotaRoutingConfig(config(2))
+    expect(valid.ok).toBe(true)
+    if (valid.ok) {
+      expect(valid.config.candidates[0].paceSensitivity).toBe(2)
+    }
+
+    const absent = validateAgentQuotaRoutingConfig(config(undefined))
+    expect(absent.ok).toBe(true)
+    if (absent.ok) {
+      expect(absent.config.candidates[0]).not.toHaveProperty('paceSensitivity')
+    }
+
+    for (const bad of [-0.1, 5.1, '2', Number.NaN]) {
+      const result = validateAgentQuotaRoutingConfig(config(bad))
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(result.errors.some((error) => error.includes('paceSensitivity'))).toBe(true)
+      }
+    }
+  })
 })

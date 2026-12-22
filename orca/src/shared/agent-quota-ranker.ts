@@ -178,7 +178,17 @@ export function rankCandidates(input: RankCandidatesInput): RoutingDecisionSnaps
       poolDecisions.set(pool.poolId, decision)
     }
     const { priority, urgencyWindow } = decision
-    const breakdown = decision.breakdown(candidate.taskAffinity[taskTier] ?? 50)
+    // Issue #260: while the pool's near-reset upgrade window is open, a
+    // candidate's configured per-tier fit adds a bounded bonus on top of the
+    // ordinary affinity term. Capability gates above are unchanged.
+    const resetFitPoints = decision.resetFitActive
+      ? (candidate.resetFitBonus?.[taskTier] ?? 0)
+      : 0
+    const breakdown = decision.breakdown(
+      candidate.taskAffinity[taskTier] ?? 50,
+      resetFitPoints,
+      candidate.paceSensitivity ?? 1
+    )
     return {
       candidateId: candidate.candidateId,
       agent: candidate.agent,

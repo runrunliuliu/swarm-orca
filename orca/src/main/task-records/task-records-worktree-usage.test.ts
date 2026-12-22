@@ -48,6 +48,7 @@ function stores(overrides: {
   antigravity?: { enabled: boolean; rows: ReturnType<typeof codexRow>[] }
   devin?: { enabled: boolean; rows: ReturnType<typeof codexRow>[] }
   codebuddy?: { enabled: boolean; rows: ReturnType<typeof codexRow>[] }
+  trae?: { enabled: boolean; rows: ReturnType<typeof codexRow>[] }
 }): TaskRecordsUsageStoreSet {
   return {
     claude: store(overrides.claude?.rows ?? [], overrides.claude?.enabled ?? true),
@@ -57,7 +58,8 @@ function stores(overrides: {
     pi: store(overrides.pi?.rows ?? [], overrides.pi?.enabled ?? true),
     antigravity: store(overrides.antigravity?.rows ?? [], overrides.antigravity?.enabled ?? true),
     devin: store(overrides.devin?.rows ?? [], overrides.devin?.enabled ?? true),
-    codebuddy: store(overrides.codebuddy?.rows ?? [], overrides.codebuddy?.enabled ?? true)
+    codebuddy: store(overrides.codebuddy?.rows ?? [], overrides.codebuddy?.enabled ?? true),
+    trae: store(overrides.trae?.rows ?? [], overrides.trae?.enabled ?? true)
   }
 }
 

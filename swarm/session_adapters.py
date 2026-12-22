@@ -1,4 +1,4 @@
-"""One parser per transcript store: `pi` v3, the codex-ark envelope (`codex-ark` + `trae`).
+"""Normalize native transcripts from Pi, Codex rollouts, Antigravity and Devin.
 
 A parser's only job is to turn bytes into the normalised session shape; it never judges. Anything a
 parser cannot see is reported as a gap or a capability limit, never as a zero.
@@ -10,7 +10,9 @@ import hashlib
 import json
 import os
 import re
+from collections import Counter, defaultdict
 from datetime import datetime
+from pathlib import Path
 
 from session_records import (_as_dict, _bytes, _content_parts, _content_texts, _exit_code, _iso,
                             _json_arg, _read_lines, _seconds, _sorted_counts, file_sha256,
@@ -183,7 +185,7 @@ def _unwrap_exec_part(text):
 def _output_facts(texts, output, *, failed=False, envelope=False):
     """Content facts of one paired result → ``{digest, bytes, truncated, wall_ms}``.
 
-    Only computed for a call whose result record was paired by id. ``digest``
+    Only computed for a call with an attributable result record. ``digest``
     stays ``None`` — unknown, never a guess — when the output is empty, the
     call or an inner envelope reports failure, the source says it truncated
     the output, or nothing attributable remains. ``bytes`` (UTF-8 length of
@@ -727,8 +729,7 @@ def _finish(session, issue=None):
         call.setdefault("edit_paths", None)
         call.setdefault("result_line", None)
         call.setdefault("result_at", None)
-        # A marker list states "nothing was printed" for an adapter with no output text (agy), which
-        # `blind_rules` is what distinguishes from "nothing matched".
+        # `blind_rules` distinguishes unavailable output diagnostics from no marker matches.
         call.setdefault("output_markers", [])
         call.setdefault("output_digest", None)
         call.setdefault("shared_output", False)
@@ -758,11 +759,119 @@ def _finish(session, issue=None):
     return session
 
 
+def parse_devin(path):
+    """ATIF-v1 JSON from the Devin CLI. Step times are observations, not tool intervals."""
+    file = Path(path)
+    raw = file.read_bytes()
+    doc = _as_dict(json.loads(raw))
+    version = doc.get("schema_version")
+    steps = doc.get("steps")
+    if (not isinstance(version, str) or not re.fullmatch(r"ATIF-v1(?:\.[0-9]+)+", version)
+            or doc.get("session_id") != file.stem or not isinstance(steps, list)):
+        raise ValueError("devin_contract")
+
+    calls, times, user_text = [], [], []
+    results = defaultdict(list)
+    for line, step in enumerate(_devin_objects(steps), 1):
+        timestamp = _iso(step.get("timestamp"))
+        if timestamp is not None:
+            times.append(timestamp)
+        if step.get("source") == "user":
+            message = step.get("message")
+            user_text.extend(_content_texts(message.get("content")
+                                           if isinstance(message, dict) else message))
+        for call in _devin_objects(step.get("tool_calls")):
+            name = call.get("function_name")
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("devin_contract")
+            args = _json_arg(call.get("arguments"))
+            calls.append(annotate_call({
+                "line": line, "index": len(calls) + 1, "timestamp": timestamp,
+                "name": name, "kind": classify_tool(name, args),
+                "call_id": _devin_id(call.get("tool_call_id")),
+                "command": _command_key(args.get("command") or args.get("cmd")),
+                "exit_code": None, "ok": None,
+            }, args))
+        observation = step.get("observation")
+        if observation is not None and not isinstance(observation, dict):
+            raise ValueError("devin_contract")
+        observation = observation or {}
+        for result in _devin_objects(observation.get("results")):
+            results[_devin_id(result.get("source_call_id"))].append((line, result))
+
+    call_counts = Counter(call["call_id"] for call in calls)
+    paired = verdicts = 0
+    for call in calls:
+        call_id = call["call_id"]
+        matches = results.get(call_id, ())
+        if not call_id or call_counts[call_id] != 1 or len(matches) != 1:
+            call["shared_output"] = bool(call_id and matches and call_counts[call_id] > 1)
+            continue
+        line, result = matches[0]
+        call["shared_output"] = result.get("shared_output") is True
+        if line < call["line"] or call["shared_output"]:
+            continue
+        _devin_result(call, line, result)
+        paired += 1
+        verdicts += call["exit_code"] is not None
+
+    metrics = _as_dict(doc.get("final_metrics"))
+    prompt, output = metrics.get("total_prompt_tokens"), metrics.get("total_completion_tokens")
+    known = all(type(n) is int and n >= 0 for n in (prompt, output))
+    result_count = sum(len(group) for group in results.values())
+    gaps = ([{"kind": "tool_results_unverified"}]
+            if paired != len(calls) or paired != result_count else [])
+    return _finish({
+        "agent": "devin", "session_id": doc["session_id"], "contract": version,
+        "path": str(file), "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+        "first_at": times[0] if times else None, "last_at": times[-1] if times else None,
+        "tool_calls": calls, "tool_calls_by_kind": _sorted_counts(
+            Counter(call["kind"] for call in calls)),
+        "user_text": " ".join(user_text), "gaps": gaps,
+        "exit_code_coverage": {"results": paired, "with_verdict": verdicts},
+        "usage": {"known": known, "counter_semantics": "session_total",
+                  "total_tokens": prompt + output if known else None,
+                  "input": prompt, "output": output},
+    })
+
+
+def _devin_objects(value):
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise ValueError("devin_contract")
+    return value
+
+
+def _devin_id(value):
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _devin_result(call, line, result):
+    texts = _content_texts(result.get("content"))
+    code = result.get("exit_code")
+    if type(code) is not int:
+        code = (_exit_code("\n".join(texts)) if call["name"].strip().lower() in SHELL_TOOLS
+                else None)
+    recorded = result.get("outcome")
+    ok = result.get("ok")
+    if recorded == "failed" or result.get("is_error") is True:
+        ok = False
+    elif not isinstance(ok, bool):
+        ok = True if recorded == "ok" or code == 0 else None
+    # The observation's step identifies the result record but does not time its completion.
+    call.update(exit_code=code, ok=False if code not in (None, 0) else ok, result_line=line)
+    outcome = _call_outcome(call, [recorded])
+    facts = _output_facts(texts, None, failed=outcome == "failed")
+    truncated = True if result.get("output_truncated") is True else facts["truncated"]
+    call.update(output_digest=None if truncated else facts["digest"],
+                recorded_output_bytes=facts["bytes"], output_truncated=truncated,
+                outcome=outcome)
+
+
 # --- agy (Antigravity) -------------------------------------------------------------------
-# Thin adapter on purpose: the step schema is readable, but the store gives no `cwd` inside the
-# transcript, no per-tool verdict, and only a handful of conversations exist to check it against. So
-# this maps what it can and reports the rest (unbound workspace, blind failure rules) instead of
-# inferring a worktree or inventing an exit code.
+# The transcript gives no cwd or call IDs. Bind the workspace externally and pair only a planner
+# with one call immediately followed by exactly one GENERIC step.
 def parse_agy(path, workspace=None, issue=None):
     raw = _read_lines(path)
     session = {"agent": "agy", "contract": CONTRACTS["agy"], "path": path, "bytes": _bytes(path),
@@ -770,10 +879,14 @@ def parse_agy(path, workspace=None, issue=None):
     records = []
     for index, line in enumerate(raw, 1):
         try:
-            records.append((index, json.loads(line)))
+            record = json.loads(line)
         except ValueError:
+            record = None
+        if not isinstance(record, dict):
             session["gaps"].append({"kind": "malformed_line", "line": index})
-    if not records:
+            record = None
+        records.append((index, record))
+    if not any(record is not None for _, record in records):
         session["gaps"].append({"kind": "empty_transcript"})
         return _finish(session)
     full = _agy_full_records(path, records, session)
@@ -784,7 +897,7 @@ def parse_agy(path, workspace=None, issue=None):
         "thread_source": "user",
         "cwd": workspace,
         "workspace_roots": [workspace] if workspace else [],
-        "first_at": _iso(next((r.get("created_at") for _, r in records if r.get("created_at")), None)),
+        "first_at": _iso(next((r["created_at"] for _, r in records if r and r.get("created_at")), None)),
     })
     if not workspace:
         session["gaps"].append({"kind": "workspace_unbound",
@@ -793,11 +906,15 @@ def parse_agy(path, workspace=None, issue=None):
     user_text = []
     usage = {"input": 0, "cached_input": 0, "output": 0}
     usage_seen = False
-    results = 0
+    results = verdicts = 0
     first_edit = None
     current = None
     last_at = None
-    for index, record in records:
+    pending_call = None
+    for position, (index, record) in enumerate(records):
+        previous_call, pending_call = pending_call, None
+        if record is None:
+            continue
         kind = record.get("type")
         if kind not in KNOWN_AGY_RECORDS:
             session["gaps"].append({"kind": "unknown_record_type", "record_type": kind,
@@ -823,31 +940,39 @@ def parse_agy(path, workspace=None, issue=None):
                 if record.get(source) is not None:
                     usage_seen = True
                     usage[key] += record[source]
-            for call in full_record.get("tool_calls") or []:
+            tool_calls = full_record.get("tool_calls") or []
+            for call in tool_calls:
                 if not isinstance(call, dict):
                     continue
-                canonical = classify_tool(call.get("name"), _agy_args(call.get("args")))
+                args = _agy_args(call.get("args"))
+                canonical = classify_tool(call.get("name"), args)
                 tools[canonical] = tools.get(canonical, 0) + 1
                 calls.append(annotate_call({
                     "line": index, "index": len(calls) + 1, "kind": canonical,
                     "name": call.get("name"), "call_id": None,
-                    "command": _command_key(_agy_args(call.get("args")).get("command")
-                                            or _agy_args(call.get("args")).get("CommandLine")),
+                    "command": _command_key(args.get("command") or args.get("CommandLine")),
                     "timestamp": _iso(record.get("created_at")),
-                    "exit_code": None, "ok": None}, _agy_args(call.get("args"))))
+                    "exit_code": None, "ok": None}, args))
+                if (len(tool_calls) == 1
+                        and "tool_calls" not in (full_record.get("truncated_fields") or ())):
+                    pending_call = calls[-1]
                 if canonical == "edit" and first_edit is None:
                     first_edit = len(calls)
         elif kind == "GENERIC":
             results += 1
+            # A malformed following line could be another result in this batch.
+            following = records[position + 1][1] if position + 1 < len(records) else {}
+            if (previous_call is not None and following is not None
+                    and following.get("type") != "GENERIC"):
+                _agy_pair_result(previous_call, index, record, full.get(index))
+                verdicts += previous_call["exit_code"] is not None
     for turn in turns:
         turn["duration_s"] = _seconds(turn["ended_at"], turn["started_at"])
     session.update({
         "turns": turns, "tool_calls": calls, "tool_calls_by_kind": _sorted_counts(tools),
         "first_edit_call": first_edit,
         "calls_before_first_edit": (first_edit - 1) if first_edit else None,
-        # GENERIC records are where Antigravity puts tool output; none of them states a verdict, so
-        # failure rules are blind here and `_blind_rules` is what says so.
-        "exit_code_coverage": {"results": results, "with_verdict": 0},
+        "exit_code_coverage": {"results": results, "with_verdict": verdicts},
         "usage": {"known": usage_seen, "counter_semantics": "unverified",
                   "total_tokens": (usage["input"] + usage["output"] + usage["cached_input"])
                   if usage_seen else None,
@@ -861,30 +986,60 @@ def parse_agy(path, workspace=None, issue=None):
     return _finish(session)
 
 
-def _agy_full_records(path, records, session):
-    """Antigravity writes a compact transcript and a full one; a truncated field is restored by line.
+def _agy_pair_result(call, index, compact, full):
+    result = {**compact, **full} if full is not None else compact
+    code = result.get("exit_code")
+    code = code if type(code) is int else None
+    status = result.get("status")
+    failed = (status in ("ERROR", "FAILED", "ABORTED", "CANCELLED", "CANCELED")
+              or code not in (None, 0))
+    running = status in ("PENDING", "RUNNING")
+    ok = None
+    if failed:
+        ok = False
+    elif not running and (status == "DONE" or code == 0):
+        ok = True
+    content = result.get("content")
+    full_content = full is not None and isinstance(full.get("content"), str)
+    source = full if full_content else compact
+    truncated = "content" in (source.get("truncated_fields") or ())
+    facts = _output_facts(None, content, failed=failed or running or truncated or not full_content)
+    call.update({
+        "exit_code": code,
+        "ok": ok,
+        "outcome": _call_outcome({"ok": ok}, ("running",) if running else ()),
+        "result_line": index,
+        "result_at": _iso(result.get("created_at")),
+        "output_digest": facts["digest"],
+        "recorded_output_bytes": facts["bytes"],
+        "output_truncated": True if truncated else facts["truncated"],
+    })
 
-    Reading the full file only when the compact one says a field was cut keeps the cost at one file
-    for the common case.
-    """
-    truncated = [(index, _as_dict(record).get("truncated_fields")) for index, record in records
-                 if _as_dict(record).get("truncated_fields")]
-    if not truncated:
+
+def _agy_full_records(path, records, session):
+    """Read aligned full rows for tool output and fields explicitly cut from the compact file."""
+    truncated = [index for index, record in records if record and record.get("truncated_fields")]
+    needed = [(index, record) for index, record in records
+              if record and (record.get("truncated_fields") or record.get("type") == "GENERIC")]
+    if not needed:
         return {}
     full_path = os.path.join(os.path.dirname(path), "transcript_full.jsonl")
     try:
         full_lines = _read_lines(full_path)
-    except OSError:
-        session["gaps"].append({"kind": "truncated_without_full_file",
-                                "lines": [index for index, _ in truncated]})
+    except (OSError, ValueError):
+        if truncated:
+            session["gaps"].append({"kind": "truncated_without_full_file", "lines": truncated})
         return {}
     restored = {}
-    for index, _fields in truncated:
+    for index, compact in needed:
         if index - 1 < len(full_lines):
             try:
-                restored[index] = json.loads(full_lines[index - 1])
+                record = _as_dict(json.loads(full_lines[index - 1]))
             except ValueError:
                 continue
+            if (record.get("type") == compact.get("type")
+                    and record.get("step_index") == compact.get("step_index")):
+                restored[index] = record
     return restored
 
 

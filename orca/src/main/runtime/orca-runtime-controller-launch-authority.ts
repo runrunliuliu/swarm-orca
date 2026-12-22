@@ -99,6 +99,8 @@ export class OrcaRuntimeWithControllerLaunchAuthority extends OrcaRuntimeWithVer
         pty.launchIncarnationId =
           !args.controllerLaunch && args.launchToken ? pty.incarnationId : null
         pty.launchAgent = args.controllerLaunch ? null : (args.launchAgent ?? null)
+        pty.launchAgentObservedAtEpochMs = pty.launchAgent ? Date.now() : null
+        pty.observedAgentCliVersion = null
       }
       recordPtySurface(pty, args.tabId, args.paneKey, spawnSurfaceClaimSequence(this.graphSequence))
     }

@@ -1,7 +1,12 @@
 // @ts-nocheck -- mechanically split from OrcaRuntimeService; behavior is covered by AST equivalence and characterization tests.
-import { selectFreshExplicitAgentStatus } from './runtime-hook-agent-row-selection'
+import {
+  selectFreshExplicitAgentStatus,
+  selectLatestAgentStatusRowForTerminal
+} from './runtime-hook-agent-row-selection'
+import { projectAgentTurnEvidence } from './runtime-terminal-agent-turn-evidence'
 import { OrcaRuntimeWithControllerKnowsPtyIsLive } from './orca-runtime-controller-knows-pty-is-live'
 import type { RuntimeTerminalAgentStatus } from '../../shared/runtime-types'
+import type { RuntimeTerminalAgentTurnEvidence } from '../../shared/runtime-terminal-agent-turn-evidence-contract'
 import type { RuntimeTerminalAgentStatusSnapshot } from './runtime-terminal-agent-status-query'
 import type { RuntimePtyWorktreeRecord } from './runtime-terminal-state-records'
 import { hasCompatibleAgentTitleIdentity } from '../../shared/agent-title-owner'
@@ -39,6 +44,20 @@ export class OrcaRuntimeWithSerializeAgentPromptSubmission extends OrcaRuntimeWi
 
   getTerminalAgentStatus(handle: string): Promise<RuntimeTerminalAgentStatus> {
     return this.terminalAgentStatus.getStatus(handle)
+  }
+
+  /**
+   * Read-only turn-end evidence: the terminal's newest hook row with no freshness
+   * gate. The caller binds it to its own attempt identity; this only reports what
+   * the hook server last observed for the handle or its pane.
+   */
+  getTerminalAgentTurnEvidence(handle: string): RuntimeTerminalAgentTurnEvidence | null {
+    const row = selectLatestAgentStatusRowForTerminal({
+      handle,
+      paneKey: this.getPaneKeyForTerminalHandle(handle),
+      hookRows: this.getAgentStatusSnapshotFn?.() ?? []
+    })
+    return row ? projectAgentTurnEvidence(row, handle) : null
   }
 
   protected getTerminalAgentStatusPtyId(handle: string): string {

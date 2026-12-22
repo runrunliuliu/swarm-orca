@@ -13,6 +13,12 @@
       "effort": null,
       "backend_variant": null,
       "blocked_reason": null
+    },
+    "DeepSeek-V4.1-Flash": {
+      "agent": "trae",
+      "effort": null,
+      "backend_variant": "max",
+      "blocked_reason": null
     }
   }
 }

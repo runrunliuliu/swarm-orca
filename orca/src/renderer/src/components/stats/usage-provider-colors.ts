@@ -18,7 +18,8 @@ const PROVIDER_COLOR_CLASSES = {
   pi: 'bg-usage-pi',
   antigravity: 'bg-usage-antigravity',
   devin: 'bg-usage-devin',
-  codebuddy: 'bg-usage-codebuddy'
+  codebuddy: 'bg-usage-codebuddy',
+  trae: 'bg-usage-trae'
 } satisfies Record<UsageProviderId, string>
 
 /** The color a provider's segments, share bar and legend chip all resolve through. */

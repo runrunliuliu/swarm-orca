@@ -1,6 +1,7 @@
 import type { TuiAgent } from '../../../../shared/tui-agent'
 import { readTaskWorkbenchDeliverArchiveRoot } from '@/runtime/runtime-deliver-archive-root-client'
 import { validateTaskWorkbenchDeliverModel } from './task-workbench-deliver-model-read'
+import { getMentoredPair } from '@/lib/mentor-pair-state'
 import type {
   TaskWorkbenchDeliverIntegrationMode,
   TaskWorkbenchDeliverInput,
@@ -38,7 +39,12 @@ export type TaskWorkbenchDeliverSubmitResult =
   | { ok: true }
   | {
       ok: false
-      reason: 'no-agent' | 'already-delivering' | 'agent-unavailable' | 'model-unavailable'
+      reason:
+        | 'no-agent'
+        | 'already-delivering'
+        | 'agent-unavailable'
+        | 'model-unavailable'
+        | 'mentor-release-failed'
     }
 
 export async function submitTaskWorkbenchDeliver(args: {
@@ -61,6 +67,23 @@ export async function submitTaskWorkbenchDeliver(args: {
     )
     if (!valid) {
       return { ok: false, reason: 'model-unavailable' }
+    }
+  }
+  // Issue #389: an idle read-only Mentor never blocks delivery — the pair's
+  // shared release runs first (mailbox notice, surface close, Run unbind) so
+  // no reviewer state survives into the delivery agent's workspace. A pair
+  // still `launching` cannot be released safely (its Mentor pane may appear
+  // after the record is gone), and a failed release must not let delivery
+  // proceed as if the Mentor were already gone.
+  const pair = getMentoredPair(args.worktreeId)
+  if (pair && pair.status !== 'released' && pair.status !== 'degraded') {
+    if (pair.status === 'launching') {
+      return { ok: false, reason: 'mentor-release-failed' }
+    }
+    const { releaseMentoredMentor } = await import('@/lib/mentor-pair-lifecycle')
+    const released = await releaseMentoredMentor(args.worktreeId, 'deliver')
+    if (!released.ok) {
+      return { ok: false, reason: 'mentor-release-failed' }
     }
   }
   // Issue #328: the executing host's read-only archiveRoot answer, injected
