@@ -29,7 +29,8 @@ const VALID_BUDGET_WINDOWS: ReadonlySet<string> = new Set<QuotaPoolSoftBudgetCon
 const VALID_SOFT_BUDGET_PROVIDERS: ReadonlySet<string> = new Set<SoftBudgetUsageProvider>([
   'pi',
   'devin',
-  'codebuddy'
+  'codebuddy',
+  'trae'
 ])
 const UTC_TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
 
@@ -113,7 +114,9 @@ export function validateSoftBudget(
     errors.push(`${prefix}.softBudget.window must be "daily", "weekly", or "monthly"`)
   }
   if (!isSoftBudgetUsageProvider(raw.usageProvider)) {
-    errors.push(`${prefix}.softBudget.usageProvider must be "pi", "devin", or "codebuddy"`)
+    errors.push(
+      `${prefix}.softBudget.usageProvider must be "pi", "devin", "codebuddy", or "trae"`
+    )
   }
   if (raw.modelFilter !== undefined && !isNonEmptyString(raw.modelFilter)) {
     errors.push(`${prefix}.softBudget.modelFilter must be a non-empty string`)

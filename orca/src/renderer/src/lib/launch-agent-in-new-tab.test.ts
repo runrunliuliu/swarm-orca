@@ -126,11 +126,13 @@ vi.mock('@/lib/telemetry', () => ({
 }))
 
 const mockCreateWebRuntimeSessionTerminal = vi.fn()
+const mockCreateWebRuntimeAgentSessionTerminal = vi.fn()
 const mockCreateWebRuntimeAgentSessionTerminalWithLaunchDraft = vi.fn()
 const mockIsWebRuntimeSessionActive = vi.fn(() => false)
 
 vi.mock('@/runtime/web-runtime-session', () => ({
   createWebRuntimeSessionTerminal: mockCreateWebRuntimeSessionTerminal,
+  createWebRuntimeAgentSessionTerminal: mockCreateWebRuntimeAgentSessionTerminal,
   createWebRuntimeAgentSessionTerminalWithLaunchDraft:
     mockCreateWebRuntimeAgentSessionTerminalWithLaunchDraft,
   isWebRuntimeSessionActive: mockIsWebRuntimeSessionActive,
@@ -142,6 +144,10 @@ describe('launchAgentInNewTab', () => {
     vi.clearAllMocks()
     mockIsWebRuntimeSessionActive.mockReturnValue(false)
     mockCreateWebRuntimeSessionTerminal.mockResolvedValue({ status: 'created' })
+    mockCreateWebRuntimeAgentSessionTerminal.mockResolvedValue({
+      outcome: { status: 'created' },
+      promptDelivered: true
+    })
     mockCreateWebRuntimeAgentSessionTerminalWithLaunchDraft.mockResolvedValue({ status: 'created' })
     store.activeRepoId = 'repo-1'
     store.activeWorktreeId = 'wt-1'
@@ -213,6 +219,69 @@ describe('launchAgentInNewTab', () => {
     expect(delivery).toMatch(/--effort\W+high/)
     expect(delivery.match(/--model/g)).toHaveLength(1)
     expect(regular).toMatch(/--model\W+deepseek-v4\.1-flash/)
+  })
+
+  it('keeps trae --yolo with an explicit delivery model and forwards launchPreferences on paired hosts', async () => {
+    const { launchAgentInNewTab } = await import('./launch-agent-in-new-tab')
+    store.settings.agentDefaultArgs.trae = '--yolo'
+    store.settings.nativeChatSessionOptions = { trae: { model: 'gpt-5.6-sol' } }
+
+    launchAgentInNewTab({
+      agent: 'trae',
+      worktreeId: 'wt-1',
+      model: 'DeepSeek-V4.1-Flash',
+      prompt: 'deliver now',
+      promptDelivery: 'submit-after-ready',
+      quickCommandLabel: 'DELIVER'
+    })
+    launchAgentInNewTab({
+      agent: 'trae',
+      worktreeId: 'wt-1',
+      prompt: 'deliver now',
+      promptDelivery: 'submit-after-ready',
+      quickCommandLabel: 'DELIVER'
+    })
+
+    const [withModel, withDefault] = mockQueueTabStartupCommand.mock.calls.map(
+      ([, plan]) => plan.command
+    )
+    expect(withModel).toMatch(/--yolo/)
+    expect(withModel).toMatch(/--model\W+DeepSeek-V4\.1-Flash/)
+    expect(withDefault).toMatch(/--yolo/)
+    expect(withDefault).not.toContain('--model')
+
+    mockIsWebRuntimeSessionActive.mockReturnValue(true)
+    store.settings.activeRuntimeEnvironmentId = 'web-runtime'
+
+    launchAgentInNewTab({
+      agent: 'trae',
+      worktreeId: 'wt-1',
+      model: 'DeepSeek-V4.1-Flash',
+      prompt: 'deliver now',
+      promptDelivery: 'submit-after-ready',
+      quickCommandLabel: 'DELIVER'
+    })
+    launchAgentInNewTab({
+      agent: 'trae',
+      worktreeId: 'wt-1',
+      prompt: 'deliver now',
+      promptDelivery: 'submit-after-ready',
+      quickCommandLabel: 'DELIVER'
+    })
+
+    const [hostWithModel, hostWithDefault] = mockCreateWebRuntimeAgentSessionTerminal.mock.calls.map(
+      ([call]) => call
+    )
+    expect(hostWithModel).toMatchObject({
+      agent: 'trae',
+      viewMode: 'terminal',
+      quickCommandLabel: 'DELIVER',
+      launchPreferences: { model: 'DeepSeek-V4.1-Flash' }
+    })
+    expect(hostWithModel.command).toMatch(/--yolo/)
+    expect(hostWithModel.command).toMatch(/--model\W+DeepSeek-V4\.1-Flash/)
+    expect(hostWithDefault.launchPreferences).toBeUndefined()
+    expect(hostWithDefault.command).not.toContain('--model')
   })
 
   it('writes explicit spawned-from provenance to locally launched agent tabs', async () => {

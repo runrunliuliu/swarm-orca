@@ -26,6 +26,7 @@ const ORCHESTRATION_MUTATION_METHODS = new Set([
   'orchestration.startGrantRevoke',
   'orchestration.runRetireStrict',
   'orchestration.runUse',
+  'orchestration.runUnbind',
   'orchestration.send',
   'orchestration.reply',
   'orchestration.taskCreate',

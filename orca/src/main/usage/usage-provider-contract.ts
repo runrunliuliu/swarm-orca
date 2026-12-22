@@ -16,6 +16,7 @@ export type UsageProviderId =
   | 'pi'
   | 'antigravity'
   | 'codebuddy'
+  | 'trae'
   | `plugin:${string}`
 
 /** Scan input. Distinct from `UsageWorktreeRef` in usage-worktree-metadata, which lacks `repoId`. */

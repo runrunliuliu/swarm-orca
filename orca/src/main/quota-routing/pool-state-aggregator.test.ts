@@ -539,4 +539,104 @@ describe('pool-state-aggregator devin model resolution', () => {
     const snapshots = aggregator.collectSnapshots([DEVIN_FREE_POOL], swe2Only, NOW)
     expect(snapshots.devin_free.activeInFlight).toBe(0)
   })
+
+  it('publishes configured admissionWindows on PoolRuntimeSnapshot when admission.windows is set', () => {
+    const devinWithAdmission: QuotaPoolConfig = {
+      ...DEVIN_PLAN_POOL,
+      kind: 'window',
+      admission: {
+        windows: [
+          { windowMinutes: 1_440, userReservePercent: 30, taskBufferPercent: 15 },
+          { windowMinutes: 10_080, userReservePercent: 30, taskBufferPercent: 5 }
+        ]
+      }
+    }
+    const aggregator = new PoolStateAggregator({
+      getObservedWindow: () => ({
+        observedAt: NOW,
+        primaryWindow: { usedPercent: 10, windowMinutes: 1_440, resetsAt: NOW + 3_600_000 },
+        secondaryWindow: { usedPercent: 20, windowMinutes: 10_080, resetsAt: NOW + 86_400_000 },
+        primarySource: 'local|pty-1|sess-1',
+        secondarySource: 'local|pty-1|sess-1'
+      }),
+      getPoolActivityEvidence: () => ({
+        byPool: new Map(),
+        poolsWithUnattributedRows: new Set()
+      })
+    })
+    const snapshots = aggregator.collectSnapshots([devinWithAdmission, DEVIN_FREE_POOL], [], NOW)
+    expect(snapshots.devin_plan.admission).toEqual({ status: 'admitted' })
+    expect(snapshots.devin_plan.admissionWindows).toEqual([
+      { windowMinutes: 1_440, userReservePercent: 30, taskBufferPercent: 15 },
+      { windowMinutes: 10_080, userReservePercent: 30, taskBufferPercent: 5 }
+    ])
+    expect(snapshots.devin_free.admissionWindows).toBeUndefined()
+  })
+})
+
+describe('pool-state-aggregator daily softBudget across midnight (issue #377)', () => {
+  const AFTER_MIDNIGHT = new Date(2026, 11, 20, 0, 1, 0).getTime()
+  const QUIET_EVIDENCE = () => ({
+    byPool: new Map(),
+    poolsWithUnattributedRows: new Set<string>()
+  })
+  const DAILY_DEVIN_POOL: QuotaPoolConfig = {
+    poolId: 'devin_free_models',
+    label: 'Devin Free',
+    kind: 'rate_limit_only',
+    costTier: 'free',
+    maxConcurrency: 2,
+    defaultCooldownSec: 60,
+    softBudget: { window: 'daily', usageProvider: 'devin', maxTokens: 1_000_000 },
+    admission: { softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 } }
+  }
+
+  it('admits a daily softBudget pool at 0% local_budget when today has 0 records from a healthy reader', () => {
+    const aggregator = new PoolStateAggregator({
+      getPoolActivityEvidence: QUIET_EVIDENCE,
+      getDevinUsageReader: () => ({
+        getScanState: () => ({
+          enabled: true,
+          lastScanCompletedAt: AFTER_MIDNIGHT,
+          lastScanError: null,
+          hasAnyData: false
+        }),
+        getCachedDailyAggregates: () => []
+      })
+    })
+    const snapshot = aggregator.collectSnapshots([DAILY_DEVIN_POOL], [], AFTER_MIDNIGHT)
+      .devin_free_models
+    expect(snapshot.source).toBe('local_budget')
+    expect(snapshot.localBudgetUsedPercent).toBe(0)
+    expect(snapshot.localBudgetFreshness).toBe('fresh')
+    expect(snapshot.admission).toEqual({ status: 'admitted' })
+  })
+
+  it('fails closed with quota_unobserved when the usage reader throws or is unavailable', () => {
+    const throwing = new PoolStateAggregator({
+      getPoolActivityEvidence: QUIET_EVIDENCE,
+      getDevinUsageReader: () => {
+        throw new Error('reader unavailable')
+      }
+    }).collectSnapshots([DAILY_DEVIN_POOL], [], AFTER_MIDNIGHT).devin_free_models
+    expect(throwing.source).toBe('unknown')
+    expect(throwing.localBudgetUsedPercent).toBeNull()
+    expect(throwing.admission).toMatchObject({ status: 'held', reason: 'quota_unobserved' })
+
+    const errored = new PoolStateAggregator({
+      getPoolActivityEvidence: QUIET_EVIDENCE,
+      getDevinUsageReader: () => ({
+        getScanState: () => ({
+          enabled: true,
+          lastScanCompletedAt: AFTER_MIDNIGHT,
+          lastScanError: 'EACCES',
+          hasAnyData: false
+        }),
+        getCachedDailyAggregates: () => []
+      })
+    }).collectSnapshots([DAILY_DEVIN_POOL], [], AFTER_MIDNIGHT).devin_free_models
+    expect(errored.source).toBe('unknown')
+    expect(errored.localBudgetUsedPercent).toBeNull()
+    expect(errored.admission).toMatchObject({ status: 'held', reason: 'quota_unobserved' })
+  })
 })

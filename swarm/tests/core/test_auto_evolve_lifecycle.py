@@ -209,6 +209,26 @@ class SnapshotTests(LifecycleCase):
         self.assertEqual(opening['windows'][0]['endAt'], 1_000_000)
         self.assertIs(opening['isStale'], False)
 
+    def test_record_snapshot_is_idempotent_for_duplicate_and_if_absent(self):
+        ref = self.reserve()
+        first_snap = snapshot(window(used=20, minutes=300, resets=1_000_000, observed=1000))
+        first = lifecycle.record_snapshot(self.root, ref, 'opening', first_snap, at=1000)
+        dup = lifecycle.record_snapshot(self.root, ref, 'opening', first_snap, at=1001)
+        self.assertTrue(first['recorded'])
+        self.assertFalse(first['duplicate'])
+        self.assertFalse(dup['recorded'])
+        self.assertTrue(dup['duplicate'])
+        different_snap = snapshot(window(used=35, minutes=300, resets=1_000_000, observed=2000))
+        skipped = lifecycle.record_snapshot(
+            self.root, ref, 'opening', different_snap, at=2000, if_absent=True)
+        self.assertFalse(skipped['recorded'])
+        self.assertTrue(skipped['duplicate'])
+        updated = lifecycle.record_snapshot(self.root, ref, 'opening', different_snap, at=2000)
+        self.assertTrue(updated['recorded'])
+        task_dir = self.root / 'ledger' / 'tasks' / ref['taskKey']
+        snap_events = [e for e in lifecycle._events(task_dir) if e['kind'] == 'snapshot']
+        self.assertEqual(len(snap_events), 2)
+
     def test_boolean_values_are_not_numbers(self):
         normalized = lifecycle.normalize_snapshot(snapshot(
             window(used=True, minutes=True, resets=True)))

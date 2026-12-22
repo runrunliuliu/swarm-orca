@@ -142,6 +142,11 @@ export const TERMINAL_QUICK_COMMANDS_RUNTIME_CAPABILITY = 'terminal.quick-comman
 // status.worktreeCreateIdempotency carries the optional host retention policy.
 export const WORKTREE_CREATE_IDEMPOTENCY_RUNTIME_CAPABILITY =
   'worktree.create-idempotency.v1' as const
+// Why: `terminal.agentTurnEvidence` is additive, but a caller that treats its
+// absence as "no evidence" must learn that during negotiation — an older host
+// answers method_not_found, which is indistinguishable from a refused read.
+export const TERMINAL_AGENT_TURN_EVIDENCE_RUNTIME_CAPABILITY =
+  'terminal.agent-turn-evidence.v1' as const
 // Why: only a host advertising this pins the base to a full SHA, reads HEAD/cone back, and returns
 // `sparseCheckoutReceipt`. An older host strips `sparseCheckout.mode` and answers with a legacy
 // sparse success, which a caller must not read as a task workspace.
@@ -415,6 +420,7 @@ export const RUNTIME_CAPABILITIES = [
   TERMINAL_PAIRED_PARKING_RUNTIME_CAPABILITY,
   TERMINAL_QUICK_COMMANDS_RUNTIME_CAPABILITY,
   WORKTREE_CREATE_IDEMPOTENCY_RUNTIME_CAPABILITY,
+  TERMINAL_AGENT_TURN_EVIDENCE_RUNTIME_CAPABILITY,
   WORKTREE_SPARSE_TASK_WORKSPACE_RUNTIME_CAPABILITY,
   WORKTREE_ARCHIVE_FAILURE_BLOCKING_RUNTIME_CAPABILITY,
   TERMINAL_CREATE_IDEMPOTENCY_RUNTIME_CAPABILITY,

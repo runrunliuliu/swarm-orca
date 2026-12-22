@@ -67,6 +67,7 @@ const MINIMAL_PARAMS: Readonly<Record<string, Record<string, unknown>>> = {
   'orchestration.runRetireStrict': { run: 'run_missing', generation: 1, decision: 'reconciled' },
   'orchestration.runUse': { id: 'run_missing' },
   'orchestration.runCurrent': {},
+  'orchestration.runUnbind': { run: 'run_missing' },
   'orchestration.check': {},
   'orchestration.send': { subject: 's', to: 'term_worker' },
   'orchestration.reply': { id: 'msg_missing', body: 'b' },
@@ -120,12 +121,10 @@ describe('orchestration session callers at the dispatch entry', () => {
       })
       .sort()
 
-    // The population includes the read-only strict caller check.
-    // 56 methods / 40 party-naming pairs: this snapshot already registered one more of each than the
-    // numbers pinned here before the start-grant work (45 / 29), plus the four grant verbs, plus the
-    // seven Native Board methods (all of which name their caller in `from`).
-    expect(registry.size).toBe(56)
-    expect(partyNaming).toHaveLength(40)
+    // The population includes the read-only strict caller check and the later federation/peer/worker
+    // verbs; the party-naming count is the 31 caller entries, 4 target pairs and 6 neither entries.
+    expect(registry.size).toBe(70)
+    expect(partyNaming).toHaveLength(41)
     expect(partyNaming).toEqual(
       [
         ...Object.entries(ORCHESTRATION_CALLER_PARAM).map(

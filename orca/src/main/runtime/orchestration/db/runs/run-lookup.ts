@@ -175,6 +175,34 @@ export function runsBoundToCoordinator(
   return (rows as RunRow[]).filter((run) => runBoundToCoordinator(run, caller))
 }
 
+/** The unbind half of a coordinator change, applied to one Run row: an
+ *  unpromoted auto_pane Run retires instead, everything else clears the
+ *  coordinator columns, bumps consumer_generation, routes unread direct mail
+ *  into the Run mailbox and fences unacknowledged deliveries. The Run row
+ *  itself is kept — history is never deleted by an unbind. */
+function unbindRunRecord(this: OrchestrationDb, run: RunRow): void {
+  // Why first: an unpromoted auto_pane Run superseded by this binding retires instead of
+  // merely unbinding — same unbind effects plus retired_at, in one consumer_generation bump.
+  if (this.retireUnpromotedAutoPaneRun(run.id)) {
+    return
+  }
+  const address = mailboxAddressOf(runCoordinatorKey(run))
+  if (address !== null) {
+    this.routeAllUnreadDirectMessagesToRunMailbox(run.id, address)
+  }
+  this.db
+    .prepare(
+      `UPDATE runs
+       SET coordinator_handle = NULL, coordinator_pane_key = NULL, coordinator_orca_session_id = NULL,
+           coordinator_orca_session_id_generation = NULL,
+           consumer_generation = consumer_generation + 1,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    )
+    .run(run.id)
+  this.fenceUnacknowledgedMailboxDeliveries(`run:${run.id}`)
+}
+
 export function unbindOtherRunsForCoordinator(
   this: OrchestrationDb,
   caller: OrchestrationCoordinatorKey,
@@ -184,27 +212,24 @@ export function unbindOtherRunsForCoordinator(
     if (run.id === exceptRunId) {
       continue
     }
-    // Why first: an unpromoted auto_pane Run superseded by this binding retires instead of
-    // merely unbinding — same unbind effects plus retired_at, in one consumer_generation bump.
-    if (this.retireUnpromotedAutoPaneRun(run.id)) {
-      continue
-    }
-    const address = mailboxAddressOf(runCoordinatorKey(run))
-    if (address !== null) {
-      this.routeAllUnreadDirectMessagesToRunMailbox(run.id, address)
-    }
-    this.db
-      .prepare(
-        `UPDATE runs
-         SET coordinator_handle = NULL, coordinator_pane_key = NULL, coordinator_orca_session_id = NULL,
-             coordinator_orca_session_id_generation = NULL,
-             consumer_generation = consumer_generation + 1,
-             updated_at = datetime('now')
-         WHERE id = ?`
-      )
-      .run(run.id)
-    this.fenceUnacknowledgedMailboxDeliveries(`run:${run.id}`)
+    unbindRunRecord.call(this, run)
   }
+}
+
+/** Unbind one Run by id regardless of which coordinator key it carries — the
+ *  narrow closeout a caller-verified release needs (issue #389). Refuses
+ *  missing, legacy and already-retired Runs; the row and its history stay. */
+export function unbindRun(this: OrchestrationDb, runId: string): RunRow | undefined {
+  const run = this.getRunRaw(runId)
+  if (!run || run.legacy === 1 || run.retired_at !== null) {
+    return undefined
+  }
+  unbindRunRecord.call(this, run)
+  // Why: a terminal-release unbind ends the handle's mailbox ownership of this Run. Leaving the
+  // row would keep rewriting direct mail for the still-live released Worker into `run:<id>`, which
+  // it can no longer read (its binding is gone). Rebinding another Run still remembers the handle.
+  this.db.prepare('DELETE FROM run_coordinator_handles WHERE run_id = ?').run(runId)
+  return this.getRun(runId)
 }
 
 export function requireRun(this: OrchestrationDb, runId: string): void {
@@ -224,6 +249,7 @@ export type RunLookupMethods = {
   runsBoundToCoordinator: typeof runsBoundToCoordinator
   getRunRaw: typeof getRunRaw
   unbindOtherRunsForCoordinator: typeof unbindOtherRunsForCoordinator
+  unbindRun: typeof unbindRun
   requireRun: typeof requireRun
 }
 
@@ -239,6 +265,7 @@ export function attachRunLookup(ctor: { prototype: object }): void {
     runsBoundToCoordinator,
     getRunRaw,
     unbindOtherRunsForCoordinator,
+    unbindRun,
     requireRun
   })
 }

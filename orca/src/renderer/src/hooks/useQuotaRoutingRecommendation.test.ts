@@ -32,6 +32,7 @@ const SAMPLE_DECISION: RoutingDecisionSnapshot = {
         costTierScore: 20,
         headroomScore: 28,
         resetUrgencyBonus: 5,
+        resetFitBonus: 0,
         taskAffinityScore: 22.5,
         inFlightPenalty: 0,
         softBudgetOverrunPenalty: 0,

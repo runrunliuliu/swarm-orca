@@ -76,6 +76,7 @@
   --color-usage-antigravity: var(--usage-antigravity);
   --color-usage-devin: var(--usage-devin);
   --color-usage-codebuddy: var(--usage-codebuddy);
+  --color-usage-trae: var(--usage-trae);
   --color-usage-input: var(--usage-input);
   --color-usage-output: var(--usage-output);
   --color-usage-cache: var(--usage-cache);
@@ -227,6 +228,7 @@
   --usage-antigravity: var(--color-lime-500);
   --usage-devin: var(--color-orange-500);
   --usage-codebuddy: var(--color-cyan-500);
+  --usage-trae: var(--color-rose-500);
   --usage-input: var(--color-sky-500);
   --usage-output: var(--color-emerald-500);
   --usage-cache: var(--color-amber-500);
@@ -356,6 +358,7 @@
   --usage-antigravity: var(--color-lime-500);
   --usage-devin: var(--color-orange-500);
   --usage-codebuddy: var(--color-cyan-500);
+  --usage-trae: var(--color-rose-500);
   --usage-input: var(--color-sky-500);
   --usage-output: var(--color-emerald-500);
   --usage-cache: var(--color-amber-500);

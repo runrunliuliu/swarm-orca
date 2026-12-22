@@ -9,9 +9,10 @@ import { resolvePiCostSource } from '../pi-usage/store'
 export type PiUsageCacheReader = {
   getScanState: () => Pick<
     PiUsageScanState,
-    'enabled' | 'lastScanCompletedAt' | 'lastScanError' | 'hasAnyPiData'
-  >
+    'enabled' | 'lastScanCompletedAt' | 'lastScanError'
+  > & { hasAnyPiData?: boolean }
   getCachedDailyAggregates: () => readonly PiUsageDailyAggregate[]
+  refresh?: (force?: boolean) => Promise<unknown>
 }
 
 /** How much the usage scan behind a local-budget reading can be trusted right
@@ -72,11 +73,21 @@ export function readPiSoftBudgetUsage(
   if (!reader) {
     return { usedPercent: null, costSource: null, scanFreshness: 'unverified' }
   }
-  const scanState = reader.getScanState()
-  const scanFreshness = classifyLocalBudgetScanFreshness(scanState, now)
-  if (!scanState.enabled || scanState.lastScanCompletedAt === null || !scanState.hasAnyPiData) {
-    return { usedPercent: null, costSource: null, scanFreshness }
+  let scanState: ReturnType<PiUsageCacheReader['getScanState']>
+  let rows: readonly PiUsageDailyAggregate[]
+  try {
+    scanState = reader.getScanState()
+    if (!scanState || !scanState.enabled || scanState.lastScanCompletedAt === null) {
+      return { usedPercent: null, costSource: null, scanFreshness: 'unverified' }
+    }
+    rows = reader.getCachedDailyAggregates()
+    if (!Array.isArray(rows)) {
+      return { usedPercent: null, costSource: null, scanFreshness: 'unverified' }
+    }
+  } catch {
+    return { usedPercent: null, costSource: null, scanFreshness: 'unverified' }
   }
+  const scanFreshness = classifyLocalBudgetScanFreshness(scanState, now)
 
   const todayKey = formatCalendarDay(new Date(now))
   const cutoffDay = computeCutoffDayKey(budget.window, now)
@@ -102,7 +113,7 @@ export function readPiSoftBudgetUsage(
     unpricedTurns: 0
   }
 
-  for (const row of reader.getCachedDailyAggregates()) {
+  for (const row of rows) {
     if (row.day < cutoffDay || row.day > todayKey) {
       continue
     }
@@ -187,9 +198,10 @@ export type TokenUsageCacheReader = {
     enabled: boolean
     lastScanCompletedAt: number | null
     lastScanError: string | null
-    hasAnyData: boolean
+    hasAnyData?: boolean
   }
   getCachedDailyAggregates: () => readonly TokenUsageDailyRow[]
+  refresh?: (force?: boolean) => Promise<unknown>
 }
 
 export function readTokenSoftBudgetUsage(
@@ -200,11 +212,21 @@ export function readTokenSoftBudgetUsage(
   if (!reader || budget.maxTokens === undefined || budget.maxTokens <= 0) {
     return { usedPercent: null, costSource: null, scanFreshness: 'unverified' }
   }
-  const scanState = reader.getScanState()
-  const scanFreshness = classifyLocalBudgetScanFreshness(scanState, now)
-  if (!scanState.enabled || scanState.lastScanCompletedAt === null || !scanState.hasAnyData) {
-    return { usedPercent: null, costSource: null, scanFreshness }
+  let scanState: ReturnType<TokenUsageCacheReader['getScanState']>
+  let rows: readonly TokenUsageDailyRow[]
+  try {
+    scanState = reader.getScanState()
+    if (!scanState || !scanState.enabled || scanState.lastScanCompletedAt === null) {
+      return { usedPercent: null, costSource: null, scanFreshness: 'unverified' }
+    }
+    rows = reader.getCachedDailyAggregates()
+    if (!Array.isArray(rows)) {
+      return { usedPercent: null, costSource: null, scanFreshness: 'unverified' }
+    }
+  } catch {
+    return { usedPercent: null, costSource: null, scanFreshness: 'unverified' }
   }
+  const scanFreshness = classifyLocalBudgetScanFreshness(scanState, now)
 
   const todayKey = formatCalendarDay(new Date(now))
   const cutoffDay = computeCutoffDayKey(budget.window, now)
@@ -214,7 +236,7 @@ export function readTokenSoftBudgetUsage(
 
   let turns = 0
   let totalTokens = 0
-  for (const row of reader.getCachedDailyAggregates()) {
+  for (const row of rows) {
     if (row.day < cutoffDay || row.day > todayKey) {
       continue
     }

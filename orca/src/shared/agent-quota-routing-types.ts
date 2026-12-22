@@ -3,6 +3,10 @@ export type QuotaCostTier = 'free' | 'subscription' | 'credits'
 export type TaskTier = 'light' | 'standard' | 'heavy'
 export type RoutingMode = 'advisory' | 'auto'
 
+/** Upper bound for one candidate's reset-fit bonus (issue #260): the
+ *  near-reset upgrade can never outweigh the ordinary affinity term. */
+export const AGENT_QUOTA_RESET_FIT_MAX_POINTS = 10
+
 export type QuotaRateLimitProvider =
   | 'codex'
   | 'antigravity'
@@ -21,7 +25,7 @@ export type QuotaPoolRateLimitSource = {
   bucket?: string
 }
 
-export type SoftBudgetUsageProvider = 'pi' | 'devin' | 'codebuddy'
+export type SoftBudgetUsageProvider = 'pi' | 'devin' | 'codebuddy' | 'trae'
 
 export type QuotaPoolSoftBudgetConfig = {
   window: 'daily' | 'weekly' | 'monthly'
@@ -127,6 +131,16 @@ export type AgentCandidateConfig = {
   allowedTaskTiers: TaskTier[]
   /** Affinity score (0-100) within allowed tiers. */
   taskAffinity: Partial<Record<TaskTier, number>>
+  /** Issue #260: bounded extra points for how well this model fits each task
+   *  tier, granted only while the candidate's pool shows the near-reset
+   *  upgrade window (fresh daily+weekly quota, enough headroom, at least one
+   *  window close to reset). Advisory mode only; each value is capped at
+   *  AGENT_QUOTA_RESET_FIT_MAX_POINTS. */
+  resetFitBonus?: Partial<Record<TaskTier, number>>
+  /** Scales the pool's pace overrun penalty for this candidate (issue #434).
+   *  Validated to [0, 5]; absent means 1. Higher values shed more points when
+   *  the pool burns quota ahead of time, keeping flagship models out of it. */
+  paceSensitivity?: number
   capabilities?: string[]
 }
 
@@ -196,6 +210,9 @@ export type PoolRuntimeSnapshot = {
   activeInFlight: number
   /** Auto-evolve admission verdict; absent when the pool configures no gate. */
   admission?: PoolAdmissionVerdict
+  /** Configured window admission rules for this pool when `admission.windows` is set,
+   *  so downstream schedulers validate the pool's declared periods instead of assuming 5h/7d. */
+  admissionWindows?: QuotaPoolAdmissionWindow[]
   /** Unix ms timestamp when cooldown ends, or null if not cooled down. */
   cooldownUntil: number | null
   cooldownReason: string | null
@@ -243,10 +260,17 @@ export type CandidateScoreBreakdown = {
   headroomScore: number
   resetUrgencyBonus: number
   taskAffinityScore: number
+  /** Issue #260 near-reset task-fit bonus actually applied (0 when the
+   *  upgrade window is closed or the candidate configures none). */
+  resetFitBonus: number
   inFlightPenalty: number
   softBudgetOverrunPenalty: number
   healthPenalty: number
   uncertaintyPenalty: number
+  /** Issue #434: points actually deducted for burning quota ahead of time,
+   *  `min(25, poolPacePenalty * candidatePaceSensitivity)`. Optional for wire
+   *  compatibility — an older host omits it and consumers must render 0. */
+  pacePenalty?: number
   totalScore: number
   /** Quantized integer score for transitive deterministic sorting. */
   quantizedScore: number

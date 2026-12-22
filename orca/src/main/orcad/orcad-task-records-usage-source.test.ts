@@ -150,7 +150,8 @@ function storesWithTokens(tokens: number, enabled = true): TaskRecordsUsageStore
     pi: other,
     antigravity: other,
     devin: other,
-    codebuddy: other
+    codebuddy: other,
+    trae: other
   }
 }
 
@@ -391,7 +392,8 @@ describe('orcad task-records usage source: the settlement this root can state', 
         },
         antigravity: off,
         devin: off,
-        codebuddy: off
+        codebuddy: off,
+        trae: off
       },
       sessionIdentities: () => [],
       providerForPaneKey: () => undefined,

@@ -4,7 +4,11 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { rankCandidates } from '../../shared/agent-quota-ranker'
 import type { TaskTier } from '../../shared/agent-quota-routing-types'
-import { generateAgentQuotaRoutingConfig, mergeCodexRoutingConfig } from './routing-config-generator'
+import {
+  generateAgentQuotaRoutingConfig,
+  mergeCodexRoutingConfig,
+  mergeTraeRoutingConfig
+} from './routing-config-generator'
 
 describe('routing-config-generator', () => {
   const tempDirs: string[] = []
@@ -65,6 +69,54 @@ model = "ignored"`
     expect(merged.candidates).toEqual([{ ...fast, modelId: 'new' }, other])
     expect(mergeCodexRoutingConfig(merged, generated)).toEqual(merged)
     expect(() => mergeCodexRoutingConfig(existing, { ...generated, candidates: [] })).toThrow()
+  })
+
+  it('routes only the verified Trae slug and merges without resetting tuning', () => {
+    const home = mkdtempSync(join(tmpdir(), 'orca-routing-gen-'))
+    tempDirs.push(home)
+    const cacheFile = join(home, '.trae', 'cli', 'models_cache.json')
+    mkdirSync(join(home, '.trae', 'cli'), { recursive: true })
+    writeFileSync(
+      cacheFile,
+      JSON.stringify({
+        models: ['Auto', 'GLM-5.4', 'DeepSeek-V4.1-Flash'].map((slug) => ({
+          slug,
+          supported_in_api: true,
+          visibility: 'list'
+        }))
+      })
+    )
+
+    const existing = generateAgentQuotaRoutingConfig({ homeDir: home })
+    const pool = existing.pools.find((row) => row.poolId === 'trae_code_plan')
+    expect(pool?.softBudget?.usageProvider).toBe('trae')
+    const traeCandidates = existing.candidates.filter((row) => row.agent === 'trae')
+    expect(traeCandidates.map((row) => row.candidateId)).toEqual(['trae:deepseek-v4.1-flash'])
+    const flash = traeCandidates[0]
+    // Hand-tuned state that a merge must preserve.
+    if (pool?.softBudget) {
+      pool.softBudget.maxTokens = 42
+    }
+    flash.enabled = false
+    flash.taskAffinity = { light: 1, standard: 2, heavy: 3 }
+    const other = { ...flash, agent: 'pi', candidateId: 'pi:custom' }
+    existing.candidates.push(other)
+
+    const generated = generateAgentQuotaRoutingConfig({ homeDir: home })
+    const merged = mergeTraeRoutingConfig(existing, generated)
+
+    const mergedTrae = merged.candidates.filter((row) => row.agent === 'trae')
+    expect(mergedTrae).toHaveLength(1)
+    expect(mergedTrae[0]).toMatchObject({
+      candidateId: 'trae:deepseek-v4.1-flash',
+      enabled: false,
+      taskAffinity: { light: 1, standard: 2, heavy: 3 }
+    })
+    expect(merged.candidates.find((row) => row.candidateId === 'pi:custom')).toEqual(other)
+    const mergedPool = merged.pools.find((row) => row.poolId === 'trae_code_plan')
+    expect(mergedPool?.softBudget?.maxTokens).toBe(42)
+    // A second merge is a no-op.
+    expect(mergeTraeRoutingConfig(merged, generated)).toEqual(merged)
   })
 
   it('discovers models across codex, antigravity, devin, codebuddy, and pi while keeping devin isolated from proxy pools', () => {
@@ -136,9 +188,12 @@ model = "ignored"`
     expect(byId.get('codex:deep')?.profile).toBe('deep')
     expect(byId.get('codex:deep')?.modelId).toBe('gpt-6.2-sol')
     expect(byId.get('antigravity:gemini-4-neon-medium')?.poolId).toBe('antigravity_code_plan')
+    expect(byId.get('antigravity:gemini-4-neon-medium')?.paceSensitivity).toBe(2)
     expect(byId.get('devin:swe-2-flash')?.poolId).toBe('devin_free_models')
     expect(byId.get('devin:gemini-4-neon')?.poolId).toBe('devin_code_plan')
+    expect(byId.get('devin:gemini-4-neon')?.paceSensitivity).toBe(2)
     expect(byId.get('devin:deepseek-v4.1-flash')?.poolId).toBe('devin_code_plan')
+    expect(byId.get('devin:deepseek-v4.1-flash')?.paceSensitivity).toBeUndefined()
     const candidates = config.candidates.filter((c) => c.poolId === 'devin_code_plan')
     const select = (taskTier: TaskTier) =>
       rankCandidates({ pools: config.pools, candidates, poolSnapshots: {}, taskTier, now: 1_800_000_000_000 })

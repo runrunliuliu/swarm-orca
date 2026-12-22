@@ -1,39 +1,20 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type RefObject
-} from 'react'
+import { useCallback, useMemo, useState, type CSSProperties, type RefObject } from 'react'
 import { toast } from 'sonner'
-import type { DashboardCard } from '../../../../shared/dashboard-snapshot'
 import type { Repo } from '../../../../shared/repo-types'
 import type { Worktree } from '../../../../shared/worktree/types'
-import { getAgentRowConversationName } from '../../../../shared/agent-row-conversation-name'
-import { resolveDashboardCardContext } from '@/components/dashboard/dashboard-card-context'
-import { dashboardRowBucketProjection } from '@/components/dashboard/dashboard-row-bucket'
-import type { DashboardAgentRow } from '@/components/dashboard/useDashboardData'
 import type { TaskWorkbenchDeliverConfirmValue } from '@/components/task-workbench/task-workbench-deliver-confirm'
 import { useTaskWorkbenchDeliverAgentField } from '@/hooks/use-task-workbench-deliver-agent-field'
 import { submitTaskWorkbenchDeliver } from '@/lib/task-workbench/task-workbench-deliver-submit'
 import { deliverConfirmPlacement } from './worktree-context-menu-deliver-placement'
 import {
-  projectTaskWorkbenchDeliver,
-  type TaskWorkbenchDeliverProjection
-} from '@/components/task-workbench/task-workbench-deliver-state'
-import type {
-  AgentRowView,
-  TaskWorkbenchView
-} from '@/components/task-workbench/task-workbench-view'
+  projectWorktreeContextMenuDeliver,
+  useWorktreeContextMenuDeliverProjection
+} from './worktree-context-menu-deliver-projection'
 import { translate } from '@/i18n/i18n'
 import {
   resolveWorktreeBranchLabel,
   resolveWorktreeDisplayName
 } from '@/lib/worktree-default-display-name'
-import { useAppStore } from '@/store'
-import { useWorktreeAgentRows } from './useWorktreeAgentRows'
 
 /**
  * The sidebar workspace row's delivery entry (README §7.11.3 rules 1, 4, 7,
@@ -53,103 +34,15 @@ import { useWorktreeAgentRows } from './useWorktreeAgentRows'
  * cards already run.
  */
 
-export type WorktreeContextMenuDeliverInput = {
-  /** `head` rides along so a submit-time caller can compare the live HEAD
-   *  against a reviewed head (issue #332); the projection itself never reads it. */
-  worktree: Pick<Worktree, 'id' | 'isArchived' | 'head'>
-  /** The workspace's live agent rows — the same per-worktree pipeline the
-   *  sidebar cards render (`useWorktreeAgentRows`), never a second derivation. */
-  agentRows: readonly DashboardAgentRow[]
-  /** The effective status and review the dashboard card context resolves for
-   *  this worktree. Both are optional because a folder row has neither; passing
-   *  them is what lets a delivered row stop offering a second delivery. */
-  workspaceStatusId?: string
-  review?: { number: number; state: 'draft' | 'open' | 'merged' | 'closed' }
-}
-
-/** The value the menu model holds while the menu is closed: nothing to render.
- *  One module constant, so a closed (common) row allocates nothing and the menu
- *  item simply is not there instead of rendering a disabled ghost. */
-export const NO_SIDEBAR_DELIVER_PROJECTION: TaskWorkbenchDeliverProjection = {
-  state: 'no-workspace',
-  action: { kind: 'none' },
-  facts: {},
-  attention: []
-}
-
-/**
- * Only a name the tab itself owns can be the frozen `DELIVER` marker, so the
- * shared resolver runs with generated titles off: `customTitle` wins, then
- * `quickCommandLabel` (the field the launcher writes), then the tab's own title.
- * The sidebar model reads no `tabAutoGenerateTitle` setting, and a generated
- * title could never be the marker — so passing `false` keeps one resolver
- * instead of forking the precedence into this file.
- */
-function tabOwnedConversationName(row: DashboardAgentRow): string | undefined {
-  return getAgentRowConversationName(row.tab, row.agentType, false) ?? undefined
-}
-
-/**
- * One row, in the shape the projection reads.
- *
- * Why the assertion: `AgentRowView.base` is the published `DashboardCard` the
- * dashboard snapshot builds (thirty-odd fields, several store slices each).
- * `projectTaskWorkbenchDeliver` reads four of them — `worktreeId`, `paneKey`,
- * `bucket` and `conversationName` — so this is the minimum honest card for this
- * one decision, not a second snapshot producer. `tokens` is never read here
- * either; `unattributed` is the existing word for "no per-row figure", and the
- * sidebar reads no usage join at all.
- */
-function toAgentRowView(
-  worktreeId: string,
-  archived: boolean,
-  row: DashboardAgentRow
-): AgentRowView {
-  const base = {
-    worktreeId,
-    paneKey: row.paneKey,
-    // Why the shared projection: `working` here must mean what the card and the
-    // board mean, including the decay and display-state rules behind `bucket`.
-    bucket: dashboardRowBucketProjection(row).bucket,
-    conversationName: tabOwnedConversationName(row)
-  }
-  return {
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: base carries exactly the four DashboardCard fields the projection reads (worktreeId, paneKey, bucket, conversationName) and nothing consumer-local reads any other field of this stand-in card; `AgentRowView.base` is the published snapshot type whose remaining fields require store slices this sidebar row does not have.
-    base: base as unknown as DashboardCard,
-    tokens: { kind: 'unavailable', reason: 'unattributed' },
-    ...(archived ? { archivedWorkspace: true } : {})
-  }
-}
-
-/**
- * The projection for the clicked row.
- *
- * A row of an archived workspace still reaches the projection (so it can answer
- * `archived` rather than `no-workspace`); its agent rows are marked
- * `archivedWorkspace` for the same reason the workbench marks them — history
- * whatever their live bucket still says (§7.10).
- */
-export function projectWorktreeContextMenuDeliver({
-  worktree,
-  agentRows,
-  workspaceStatusId,
-  review
-}: WorktreeContextMenuDeliverInput): TaskWorkbenchDeliverProjection {
-  const archived = worktree.isArchived === true
-  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: an explicit workspace id makes the projection read only `workspaces` (id lookup), `agents` and `delivery`; the remaining TaskWorkbenchView fields (identity, title, spend, defaultWorkspace) belong to the workbench page and are never touched on this path, so inventing values for them here would pretend the sidebar has a workbench view.
-  const view = {
-    workspaces: [
-      {
-        worktreeId: worktree.id,
-        archived,
-        ...(workspaceStatusId !== undefined ? { workspaceStatusId } : {}),
-        ...(review !== undefined ? { review } : {})
-      }
-    ],
-    agents: agentRows.map((row) => toAgentRowView(worktree.id, archived, row))
-  } as unknown as TaskWorkbenchView
-  return projectTaskWorkbenchDeliver(view, worktree.id)
-}
+// The projection half lives in `worktree-context-menu-deliver-projection.ts`
+// (issue #389 split it out for the file's line budget); re-exported here so
+// `AutoEvolveDeliverEntry` keeps one import site.
+export {
+  NO_SIDEBAR_DELIVER_PROJECTION,
+  projectWorktreeContextMenuDeliver,
+  useWorktreeContextMenuDeliverProjection
+} from './worktree-context-menu-deliver-projection'
+export type { WorktreeContextMenuDeliverInput } from './worktree-context-menu-deliver-projection'
 
 /**
  * The delivery launcher, loaded only when a reader actually opens or submits.
@@ -200,62 +93,11 @@ export function useWorktreeContextMenuDeliver(
   const { agentField, refresh: refreshAgentField, retry: retryAgentField, close: closeAgentField } =
     useTaskWorkbenchDeliverAgentField()
   const active = menuOpen || confirmOpen
-  const agentRows = useWorktreeAgentRows(worktree.id, active)
-  // The same dashboard context the cards read, gated on `active` so a closed row
-  // subscribes to nothing. Passing the effective status and review is what lets
-  // the projection answer `completed` here, not only on the task page.
-  const workspaceStatuses = useAppStore((state) => (active ? state.workspaceStatuses : undefined))
-  const hostedReviewCache = useAppStore((state) => (active ? state.hostedReviewCache : undefined))
-  const prCache = useAppStore((state) => (active ? state.prCache : undefined))
-  const settings = useAppStore((state) => (active ? state.settings : undefined))
-  const workspaceFacts = useMemo(() => {
-    if (!active) {
-      return undefined
-    }
-    const context = resolveDashboardCardContext(
-      {
-        ...(workspaceStatuses !== undefined ? { workspaceStatuses } : {}),
-        ...(hostedReviewCache !== undefined ? { hostedReviewCache } : {}),
-        ...(prCache !== undefined ? { prCache } : {}),
-        ...(settings !== undefined ? { settings } : {})
-      },
-      repo ?? null,
-      worktree
-    )
-    return { workspaceStatusId: context.workspaceStatus.id, review: context.review }
-  }, [active, hostedReviewCache, prCache, repo, settings, workspaceStatuses, worktree])
-  const projection = useMemo(
-    () =>
-      active
-        ? projectWorktreeContextMenuDeliver({
-            worktree,
-            agentRows,
-            workspaceStatusId: workspaceFacts?.workspaceStatusId,
-            review: workspaceFacts?.review
-          })
-        : NO_SIDEBAR_DELIVER_PROJECTION,
-    [active, agentRows, workspaceFacts, worktree]
-  )
-  // Why a ref and not the memo above: submit re-projects from the latest inputs
-  // after the launcher's dynamic import settles (K1). The memo is a render-time
-  // value; the ref lets the submit read whatever the row list and the dashboard
-  // context say by then — a new Working owner, a marker session, an archived
-  // workspace, or a completed status/review — instead of the state the
-  // confirmation was opened in.
-  const latestProjectionInput = useRef<WorktreeContextMenuDeliverInput>({
+  const { projection, latestProjectionInput } = useWorktreeContextMenuDeliverProjection(
     worktree,
-    agentRows,
-    workspaceStatusId: workspaceFacts?.workspaceStatusId,
-    review: workspaceFacts?.review
-  })
-  useEffect(() => {
-    latestProjectionInput.current = {
-      worktree,
-      agentRows,
-      workspaceStatusId: workspaceFacts?.workspaceStatusId,
-      review: workspaceFacts?.review
-    }
-  }, [agentRows, worktree, workspaceFacts])
+    repo,
+    active
+  )
   const heading = useMemo(
     () =>
       [repo?.displayName ?? '', resolveWorktreeDisplayName(worktree)]
@@ -402,6 +244,18 @@ export function useWorktreeContextMenuDeliver(
             )
             return
           }
+          if (result.reason === 'mentor-release-failed') {
+            // Issue #389: the auto-release is part of delivery; a failed one
+            // means the Mentor may still be live, so nothing was launched.
+            setSubmitting(false)
+            toast.error(
+              translate(
+                'auto.components.TaskWorkbenchDeliver.mentorReleaseFailed',
+                'The read-only Mentor could not be released; delivery was not started.'
+              )
+            )
+            return
+          }
           if (result.reason === 'no-agent') {
             // The panel stays open with its guard still on and the existing
             // terminal copy says why — no new key, no second sentence.
@@ -420,7 +274,7 @@ export function useWorktreeContextMenuDeliver(
         }
       )
     },
-    [handleDeliverCancel, refreshAgentField, submitting, worktree.id]
+    [handleDeliverCancel, latestProjectionInput, refreshAgentField, submitting, worktree.id]
   )
 
   return {
