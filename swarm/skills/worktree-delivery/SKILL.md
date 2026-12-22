@@ -146,52 +146,53 @@ worktree visibility dialog. Do not simulate an archive by editing metadata or ru
 ### Two different archives: the workspace row and the evidence directory
 
 `worktree archive` is metadata only: it sets `isArchived` and records no path, no time and no file.
-The **evidence archive directory** `<archive root>/<name>/` is the other thing, and archiving the
-workspace proves nothing about it — a delivery can archive the workspace, report success and never
-create the directory at all (issue #109). Which case applies is a decision this delivery states:
+The **evidence archive directory** `<archive root>/<name>/` is the other thing; archiving the
+workspace proves nothing about it — a delivery can report success and never create the directory
+(issue #109). Which case applies is a decision this delivery states:
+
+The verify → archive → read-back sequence is one entry point:
+[`delivery_closeout.py`](../../delivery_closeout.py): `record` writes the verification record,
+`closeout` validates it against the worktree's current HEAD, archives it with the logs its
+records cite (`log.path` rewritten to the sealed copies) and re-reads it
+(`--dry-run` plans first), and returns the comment value — writing it with `orca worktree set
+--comment` and reading it back stays a delivery step; `none` declarations and lookup stay on
+`delivery_archive.py`.
 
 - **The archive root is deployment input**, never guessed from a parent directory, a sibling
   checkout or a same-named directory. The task supplies it; this repository states only the rule.
-- **The name is mechanical**, produced by [`delivery_archive.py`](../../delivery_archive.py)
-  (`issue-<number>-<title slug>`; a Peer trial uses `trial-<id>-<slug>`; a UTC stamp is
-  appended on collision) — do not invent a name per
+- **The name is mechanical**, produced by `delivery_archive.py` (`issue-<number>-<title slug>`;
+  a Peer trial uses `trial-<id>-<slug>`; a UTC stamp on collision) — do not invent a name per
   session. Seven naming styles in one root is what makes the directory unfindable.
 - **It is registered in two places from one decision**: `create` appends the index line and
-  returns the comment value, which the caller writes with `orca worktree set --comment`.
-  `<archive root>/index.jsonl` is append-only (one JSON line per decision); the workspace comment
-  `archived: <absolute dir> at <timestamp>` is the pointer. The index outlives a removed workspace,
-  the comment does not; the index is the registration, the comment is the pointer. Read the comment
-  back after writing it — a forgotten write is the silent gap this section exists to close.
+  returns the comment value `archived: <absolute dir> at <timestamp>`; `<archive root>/index.jsonl`
+  is append-only (one JSON line per decision) — the index is the registration and outlives a
+  removed workspace, the comment is the pointer. The caller writes it with `orca worktree set
+  --comment` and reads it back: a forgotten write is the silent gap this section exists to close.
   - **Coexistence with a `delivered:` completion line**: when delivery also records a
     `delivered: PR #<n> ...` status line in the workspace comment (for example, Task Workbench
     Deliver Step 7), put the `archived: ...` declaration on its **own separate line** (`\n` after
-    `delivered: ...`), never appended on the same line after `;` — `delivery_archive.parse_comment`
-    matches `^archived: ...$` per line (`re.MULTILINE`), so same-line text makes the pointer
-    unparsable.
-- **Two-phase handoff and missing archive root**:
-  - If an earlier Coordinator Run already wrote a report and evidence into a Run subdirectory
-    without registering in `<archive root>/index.jsonl`, delivery still runs
-    `delivery_archive.py create` against `<archive root>` (passing the final delivery report and
-    evidence files) so the root index and comment pointer are recorded.
-  - If the delivery launch supplies **no** `<archive root>`, do not guess one from disk and do not
-    present `worktree archive` (`isArchived`) as an evidence archive. Preserve any existing
-    `archived: ...` line in the workspace comment on its own line rather than overwriting it, and
-    report the missing `<archive root>` / `delivery_archive.py` registration gap under `Unfinished`.
+    `delivered: ...`), never after `;` on the same line — `delivery_archive.parse_comment` matches
+    `^archived: ...$` per line (`re.MULTILINE`), so same-line text makes the pointer unparsable.
+- **Two-phase handoff and missing archive root**: an earlier Coordinator Run that already wrote a
+  report and evidence into a Run subdirectory without registering in `<archive root>/index.jsonl`
+  is still registered at delivery — run `delivery_archive.py create` (or `delivery_closeout.py
+  closeout`) against `<archive root>` with the final report and evidence files. If the launch
+  supplies **no** `<archive root>`, do not guess one from disk, do not present `worktree archive`
+  (`isArchived`) as an evidence archive, preserve any existing `archived: ...` comment line, and
+  report the gap under `Unfinished`.
 - **No evidence archive is a value, not a default.** When the task genuinely produces none, record
   it: `python3 <swarm>/delivery_archive.py none --root <archive root> --issue <n> --worktree
-  <repoId>::<path> --reason "<why>"` appends `kind: "none"` and returns
-  `archived: none (<why>)` for the comment. An empty field or a silent omission is not a
-  declaration.
+  <repoId>::<path> --reason "<why>"` appends `kind: "none"` and returns `archived: none (<why>)`
+  for the comment. An empty field or a silent omission is not a declaration.
 - **Reverse lookup is by index, never by directory name**:
   `python3 <swarm>/delivery_archive.py lookup --root <archive root> --issue <n>` (or
-  `--worktree <repoId>::<path>`, or `--trial <trial id>`; exactly one of the three) returns one of
-  four states. `archived` — the directory, its
-  manifest and the manifest digest verify. `none` — declared absent, with its reason. `unverified`
-  — registered, but the directory/manifest no longer matches, or the index tail is a crash
-  fragment. `unknown` — nothing was ever declared. `unverified` is not `none`, and `unknown` is
-  not "no archive": it is "no step was responsible", the failure this section exists to prevent.
-- The index is append-only. If a registered directory later disappears, put
-  `archived: unverified (<reason>)` in the comment; do not rewrite or delete index lines.
+  `--worktree <repoId>::<path>`, or `--trial <trial id>`; exactly one) returns `archived`
+  (directory, manifest and digest verify), `none` (declared absent, with its reason),
+  `unverified` (registered but no longer matching, or a crash-fragment index tail) or `unknown`
+  (nothing was ever declared). `unverified` is not `none`, and `unknown` is not "no archive": it
+  is "no step was responsible", the failure this section exists to prevent; the index is
+  append-only, so a disappeared directory becomes `archived: unverified (<reason>)` in the
+  comment — never a rewritten or deleted index line.
 
 A Task Workbench delivery instruction that was launched with `archiveAfter` owns a different order:
 send the delivery report first, then archive once as the last step, and if that archive fails report
