@@ -794,6 +794,30 @@ class LiveEntryTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(refreshed['issues'][1]['goalJudgement']['goalsVersion'], 8)
 
+    def test_judge_eligibility_uses_resolved_authorization(self):
+        # The tick resolves authorization through scheduler.authorization_policy,
+        # which can exclude issues held by active attempts; the judge must see
+        # the same exclusion or it spends calls on issues the plan rejects.
+        transport = FakeTransport(issues=self.issue_items(1, 2))
+        goals = self.goals_doc()
+        calls = []
+
+        def judge(payload):
+            calls.append(payload['issue']['number'])
+            return {'goalId': 'g-speed', 'reason': 'serves speed'}
+
+        def resolver(authorization):
+            return {**authorization, 'excludeIssues': [1]}
+
+        snapshot = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_001.0,
+            goals=goals, state_dir=self.root, judge_config=judge,
+            policy_resolver=resolver)
+        self.assertEqual(calls, [2])
+        self.assertNotIn('goalJudgement', snapshot['issues'][0])
+        self.assertEqual(snapshot['issues'][1]['goalJudgement']['goalId'], 'g-speed')
+        self.assertEqual(snapshot['goalJudge']['eligible'], 1)
+
     def test_cache_isolated_by_repo_and_failures_are_not_cached(self):
         transport = FakeTransport(issues=self.issue_items(1))
         goals = self.goals_doc()

@@ -266,7 +266,8 @@ def _cached_judgement(entry, version, repo, allowed):
 
 
 def _run_goal_judge(snapshot, *, args, transport, clock, goals, goals_error,
-                    state_dir, judge_config, quota, recommend_params):
+                    state_dir, judge_config, quota, recommend_params,
+                    authorization=None):
     if judge_config is None:
         return
     version = goals.get('version') if isinstance(goals, dict) else None
@@ -295,7 +296,8 @@ def _run_goal_judge(snapshot, *, args, transport, clock, goals, goals_error,
         return finish('skipped', 'too_many_active_goals')
 
     try:
-        provisional = planner.build_plan(snapshot)
+        provisional = planner.build_plan(
+            {**snapshot, 'authorization': authorization or snapshot['authorization']})
     except (planner.PlanError, ValueError, TypeError, KeyError):
         return finish('skipped', 'snapshot_invalid')
     eligible_numbers = [item['issue'] for item in provisional.get('items') or []
@@ -568,7 +570,7 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
             snapshot, args=args, transport=transport, clock=clock, goals=goals,
             goals_error=goals_error, state_dir=cache_root,
             judge_config=resolved_judge, quota=quota,
-            recommend_params=recommend_params)
+            recommend_params=recommend_params, authorization=plan_authorization)
     return _with_dispatch_tier(args, transport, clock, snapshot,
                                authorization=plan_authorization)
 
