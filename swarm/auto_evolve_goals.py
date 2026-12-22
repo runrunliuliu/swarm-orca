@@ -349,7 +349,35 @@ def _goal_summary(goal, match):
             'via': match['via'] if match else []}
 
 
-def compare_items(items, snapshot_issues, document, *, error=None):
+def _agent_ranking(ranking, ranking_meta, goals_version, eligible_numbers):
+    """The validated agent order restricted to the admitted set, or None.
+
+    ``ranking`` is the normalized ``goalRanking`` snapshot annotation and
+    ``ranking_meta`` the ``goalRank`` summary marker. An annotation stamped
+    for a different goals version is stale and never displayed as current.
+    Returns ``(positions, reasons)`` or None when no usable agent order
+    exists; eligible issues missing from the annotation are appended by the
+    caller in baseline order.
+    """
+    if not ranking:
+        return None
+    if isinstance(ranking_meta, dict):
+        annotated = ranking_meta.get('goalsVersion')
+        if (annotated is not None and goals_version is not None
+                and annotated != goals_version):
+            return None
+    positions = {}
+    reasons = {}
+    for entry in ranking:
+        number = entry.get('issue')
+        if number in eligible_numbers and number not in positions:
+            positions[number] = len(positions)
+            reasons[number] = entry.get('reason')
+    return (positions, reasons) if positions else None
+
+
+def compare_items(items, snapshot_issues, document, *, error=None,
+                  ranking=None, ranking_meta=None):
     """The goals comparison section for one built plan's item list.
 
     ``items`` are the plan rows (state/priority/reasons); ``snapshot_issues``
@@ -358,7 +386,11 @@ def compare_items(items, snapshot_issues, document, *, error=None):
     ``state == 'eligible'`` rows are re-ordered; every other row is listed as
     not admitted with its baseline reason codes. ``document`` is the
     normalized current goals document or None; ``error`` is the stable code
-    when the stored config failed to parse.
+    when the stored config failed to parse. ``ranking``/``ranking_meta`` are
+    the AE-G2 snapshot annotations: a usable agent order becomes the
+    comparison order (``rankingSource: 'agent'``), a failed attempt reports
+    ``'baseline_fallback'``, and anything else keeps the deterministic
+    baseline ordering (``'baseline'``).
     """
     if error is not None:
         status = 'invalid'
@@ -369,7 +401,7 @@ def compare_items(items, snapshot_issues, document, *, error=None):
     else:
         status = 'active'
     section = {'status': status, 'version': None, 'at': None, 'updatedBy': None,
-               'error': error, 'goals': [],
+               'error': error, 'goals': [], 'rankingSource': None,
                'counts': {'goals': 0, 'deferred': 0, 'admitted': 0,
                           'matchedAdmitted': 0, 'deferredHits': 0,
                           'headChanged': 0, 'notAdmitted': 0},
@@ -416,8 +448,27 @@ def compare_items(items, snapshot_issues, document, *, error=None):
         else:
             others.append(item)
 
-    goal_order = sorted(eligible,
-                        key=lambda row: (*row['rankClass'], row['index']))
+    agent = _agent_ranking(ranking, ranking_meta, version,
+                           {row['item']['issue'] for row in eligible})
+    agent_reasons = {}
+    if agent is not None:
+        section['rankingSource'] = 'agent'
+        positions, agent_reasons = agent
+        ranked = sorted((row for row in eligible
+                         if row['item']['issue'] in positions),
+                        key=lambda row: positions[row['item']['issue']])
+        # Eligible issues the annotation does not name keep baseline order
+        # at the tail, mirroring collect's completion rule.
+        goal_order = ranked + [row for row in eligible
+                               if row['item']['issue'] not in positions]
+    else:
+        section['rankingSource'] = ('baseline_fallback'
+                                    if isinstance(ranking_meta, dict)
+                                    and ranking_meta.get('source')
+                                    in ('agent', 'baseline_fallback')
+                                    else 'baseline')
+        goal_order = sorted(eligible,
+                            key=lambda row: (*row['rankClass'], row['index']))
     ranking = []
     for goal_rank, row in enumerate(goal_order, start=1):
         item = row['item']
@@ -451,6 +502,7 @@ def compare_items(items, snapshot_issues, document, *, error=None):
             'deferred': bool(deferred_hits and not active_hits),
             'deferredReason': (_goal_by_id(goals, deferred_hits[0]['goalId'])['reason']
                                if deferred_hits and not active_hits else None),
+            'rankReason': agent_reasons.get(item['issue']),
             'reasons': [],
         })
     for item in others:
@@ -461,6 +513,7 @@ def compare_items(items, snapshot_issues, document, *, error=None):
             'baselineRank': None, 'goalRank': None, 'headChange': None,
             'goalVersion': document['version'], 'matchedGoals': [],
             'primaryGoal': None, 'deferred': False, 'deferredReason': None,
+            'rankReason': None,
             'reasons': [reason.get('code')
                         for reason in item.get('reasons') or []],
         })
@@ -496,8 +549,10 @@ def attach_comparison(plan, snapshot, document, *, error=None):
     import auto_evolve_plan as planner
     normalized = planner.normalize_snapshot(snapshot)
     issues = {issue['number']: issue for issue in normalized['issues']}
-    plan['goals'] = compare_items(plan.get('items') or [], issues, document,
-                                  error=error)
+    plan['goals'] = compare_items(
+        plan.get('items') or [], issues, document, error=error,
+        ranking=normalized.get('goalRanking'),
+        ranking_meta=normalized.get('goalRank'))
     if plan['goals']['status'] == 'active' and plan.get('recommended'):
         association = recommended_goal(plan['goals']['ranking'],
                                        plan['recommended']['issue'])

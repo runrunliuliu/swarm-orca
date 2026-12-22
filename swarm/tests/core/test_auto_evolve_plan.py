@@ -742,6 +742,12 @@ class LiveEntryTests(unittest.TestCase):
         calls = []
 
         def judge(payload):
+            if 'candidates' in payload:
+                # AE-G2 rank call: reverse the baseline order so the agent
+                # ranking visibly differs from the rule baseline.
+                return {'order': [{'issue': row['issue'],
+                                   'reason': 'ranked %d' % row['issue']}
+                                  for row in reversed(payload['candidates'])]}
             calls.append(payload)
             number = payload['issue']['number']
             if number == 2:
@@ -763,8 +769,16 @@ class LiveEntryTests(unittest.TestCase):
         summary = snapshot['goalJudge']
         self.assertEqual((summary['eligible'], summary['calls'], summary['judged'],
                           summary['failed']), (2, 2, 2, 0))
+        # AE-G2: the rank call annotated the snapshot; the comparison shows
+        # the agent order while the rule baseline still picks the launch.
+        self.assertEqual(snapshot['goalRanking'], [
+            {'issue': 2, 'reason': 'ranked 2'},
+            {'issue': 1, 'reason': 'ranked 1'}])
+        self.assertEqual(snapshot['goalRank']['source'], 'agent')
         plan = planner.build_plan(snapshot, goals=goals)
+        self.assertEqual(plan['goals']['rankingSource'], 'agent')
         self.assertEqual([row['issue'] for row in plan['goals']['ranking'][:2]], [2, 1])
+        self.assertEqual(plan['goals']['ranking'][0]['rankReason'], 'ranked 2')
         self.assertEqual(plan['goals']['ranking'][0]['primaryGoal']['id'], 'g-speed')
         self.assertEqual(plan['goals']['ranking'][0]['matchedGoals'][0]['via'],
                          ['agent:materially speeds ticks'])
@@ -890,9 +904,9 @@ class LiveEntryTests(unittest.TestCase):
         self.assertEqual(capped['issues'][1]['goalJudgeSkipped'], 'max_issues')
 
         # Budget: checked_at, snapshot at, judge start, then after the first
-        # judge call the clock is past the 1s round budget.
-        times = iter([1_700_000_000.0, 1_700_000_000.0, 1_700_000_000.0,
-                      1_700_000_001.0, 1_700_000_001.0])
+        # judge call the clock is past the 1s round budget. The rank stage
+        # adds its own post-judge clock reads afterwards.
+        times = iter([1_700_000_000.0] * 3 + [1_700_000_001.0] * 6)
         budget_args = self.live_args(
             judge_command=[sys.executable, '-c', script],
             judge_max_issues=20, judge_timeout_seconds=5,
@@ -929,8 +943,7 @@ class LiveEntryTests(unittest.TestCase):
                 return super().__call__(metadata, runtime_id, method, params, timeout)
 
         transport = QuotaSequenceTransport()
-        times = iter([1_700_000_000.0, 1_700_000_000.0, 1_700_000_000.0,
-                      1_700_000_600.0, 1_700_000_600.0, 1_700_000_600.0])
+        times = iter([1_700_000_000.0] * 3 + [1_700_000_600.0] * 6)
         snapshot = self.entry.collect_snapshot(
             self.live_args(), transport, clock=lambda: next(times),
             goals=self.goals_doc(), state_dir=self.root,
@@ -942,6 +955,166 @@ class LiveEntryTests(unittest.TestCase):
         self.assertNotIn('snapshot_expired',
                          [reason['code'] for reason in plan['reasons']])
         self.assertEqual(plan['status'], 'ready')
+
+    def rank_aware_judge(self, order=None, calls=None):
+        """A judge double answering both relevance and rank payloads."""
+        def judge(payload):
+            if 'candidates' in payload:
+                if calls is not None:
+                    calls.append(payload)
+                if order is not None:
+                    return order(payload)
+                return {'order': [{'issue': row['issue'],
+                                   'reason': 'baseline %d' % row['baselineRank']}
+                                  for row in payload['candidates']]}
+            return {'goalId': None, 'reason': 'no material goal'}
+        return judge
+
+    def test_rank_judge_partial_order_appends_baseline_tail(self):
+        transport = FakeTransport(issues=self.issue_items(1, 2, 3))
+        goals = self.goals_doc()
+        rank_calls = []
+
+        def judge(payload):
+            if 'candidates' in payload:
+                rank_calls.append(payload)
+                return {'order': [{'issue': 3, 'reason': 'serves the goal'}]}
+            return {'goalId': None, 'reason': 'no material goal'}
+
+        snapshot = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_001.0,
+            goals=goals, state_dir=self.root, judge_config=judge)
+        self.assertEqual(len(rank_calls), 1)
+        payload = rank_calls[0]
+        self.assertEqual(payload['goalsVersion'], 7)
+        self.assertEqual(payload['baselineOrder'], [1, 2, 3])
+        rows = {row['issue']: row for row in payload['candidates']}
+        self.assertEqual([row['baselineRank'] for row in
+                          (rows[1], rows[2], rows[3])], [1, 2, 3])
+        self.assertEqual(set(rows[1]), {'issue', 'title', 'url', 'labels',
+                                        'priority', 'priorityRank',
+                                        'dependencies', 'goalJudgement',
+                                        'labelGoalIds', 'baselineRank',
+                                        'body'})
+        # Missing candidates are appended in baseline order.
+        self.assertEqual(snapshot['goalRanking'], [
+            {'issue': 3, 'reason': 'serves the goal'},
+            {'issue': 1, 'reason': 'baseline_fallback'},
+            {'issue': 2, 'reason': 'baseline_fallback'}])
+        self.assertEqual(snapshot['goalRank']['source'], 'agent')
+        plan = planner.build_plan(snapshot, goals=goals)
+        self.assertEqual(plan['goals']['rankingSource'], 'agent')
+        self.assertEqual([row['issue'] for row in
+                          plan['goals']['ranking'][:3]], [3, 1, 2])
+        self.assertEqual(plan['goals']['ranking'][0]['rankReason'],
+                         'serves the goal')
+        # Observation mode: the rule baseline still decides the launch.
+        self.assertEqual(plan['recommended']['issue'], 1)
+        self.assertTrue((self.root / 'goal-rankings.json').is_file())
+
+        # An unchanged candidate set + goals version reuses the rank cache.
+        def must_not_run(payload):
+            raise AssertionError('rank cache miss on unchanged inputs')
+
+        cached = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_050.0,
+            goals=goals, state_dir=self.root, judge_config=must_not_run)
+        self.assertEqual(cached['goalRanking'], snapshot['goalRanking'])
+        self.assertEqual(cached['goalRank']['cached'], 1)
+        self.assertEqual(cached['goalRank']['calls'], 0)
+
+    def test_rank_judge_invalid_output_writes_no_annotation(self):
+        transport = FakeTransport(issues=self.issue_items(1, 2))
+        goals = self.goals_doc()
+
+        def judge(payload):
+            if 'candidates' in payload:
+                return {'order': [{'issue': 99, 'reason': 'hallucinated'},
+                                  {'issue': 1, 'reason': 'dup'},
+                                  {'issue': 1, 'reason': 'dup again'}]}
+            return {'goalId': None, 'reason': 'no material goal'}
+
+        snapshot = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_001.0,
+            goals=goals, state_dir=self.root, judge_config=judge)
+        self.assertNotIn('goalRanking', snapshot)
+        self.assertEqual(snapshot['goalRank']['status'], 'failed')
+        self.assertEqual(snapshot['goalRank']['source'], 'baseline_fallback')
+        self.assertFalse((self.root / 'goal-rankings.json').exists())
+        plan = planner.build_plan(snapshot, goals=goals)
+        self.assertEqual(plan['goals']['rankingSource'], 'baseline_fallback')
+        self.assertEqual(plan['recommended']['issue'], 1)
+
+    def test_rank_stage_shares_the_round_budget(self):
+        transport = FakeTransport(issues=self.issue_items(1, 2))
+        goals = self.goals_doc()
+        log = self.root / 'judge-calls.log'
+        script = (
+            'import json,sys; p=json.loads(sys.stdin.read()); '
+            'open(%r, "a").write("rank\\n" if "candidates" in p else "relevance\\n"); '
+            'print(json.dumps({"order": [{"issue": r["issue"], "reason": "x"} '
+            'for r in p["candidates"]]}) if "candidates" in p else '
+            'json.dumps({"goalId": None, "reason": "no material goal"}))' % str(log))
+        # checked_at, snapshot at, judge start are all 0; the relevance call
+        # finishes past the 1s round budget, so rank has no budget left.
+        times = iter([1_700_000_000.0] * 3 + [1_700_000_002.0] * 8)
+        snapshot = self.entry.collect_snapshot(
+            self.live_args(judge_command=[sys.executable, '-c', script],
+                           judge_max_issues=20, judge_timeout_seconds=5,
+                           judge_budget_seconds=1),
+            transport, clock=lambda: next(times), goals=goals,
+            state_dir=self.root)
+        self.assertEqual(log.read_text().splitlines(), ['relevance'])
+        self.assertNotIn('goalRanking', snapshot)
+        self.assertEqual(snapshot['goalRank']['status'], 'skipped')
+        self.assertEqual(snapshot['goalRank']['reason'], 'budget_exhausted')
+        self.assertEqual(snapshot['goalRank']['source'], 'baseline_fallback')
+        self.assertEqual(snapshot['goalRank']['calls'], 0)
+
+    def test_rank_subprocess_invalid_utf8_degrades_to_fallback(self):
+        transport = FakeTransport(issues=self.issue_items(1, 2))
+        goals = self.goals_doc()
+        script = (
+            'import json,sys; p=json.loads(sys.stdin.read()); '
+            'sys.stdout.buffer.write(bytes([255])) if "candidates" in p '
+            'else print(json.dumps({"goalId": None, "reason": "no"}))')
+        snapshot = self.entry.collect_snapshot(
+            self.live_args(judge_command=[sys.executable, '-c', script]),
+            transport, clock=lambda: 1_700_000_001.0, goals=goals,
+            state_dir=self.root)
+        self.assertNotIn('goalRanking', snapshot)
+        self.assertEqual(snapshot['goalRank']['status'], 'failed')
+        self.assertEqual(snapshot['goalRank']['source'], 'baseline_fallback')
+        self.assertIn('invalid_output', snapshot['goalRank']['reason'])
+        plan = planner.build_plan(snapshot, goals=goals)
+        self.assertEqual(plan['goals']['rankingSource'], 'baseline_fallback')
+
+    def test_rank_judge_skipped_without_goals_and_replay_keeps_agent_order(self):
+        transport = FakeTransport(issues=self.issue_items(1, 2))
+        goals = self.goals_doc()
+        rank_calls = []
+        judge = self.rank_aware_judge(calls=rank_calls)
+        snapshot = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_001.0,
+            goals=goals, state_dir=self.root, judge_config=judge)
+        # Reverse the stored annotation: replay must reproduce the agent
+        # order, not the baseline, through normalize + inputDigest.
+        snapshot['goalRanking'] = list(reversed(snapshot['goalRanking']))
+        plan = planner.build_plan(snapshot, goals=goals)
+        self.assertEqual(plan['goals']['rankingSource'], 'agent')
+        self.assertEqual(plan['goals']['ranking'][0]['issue'],
+                         snapshot['goalRanking'][0]['issue'])
+
+        # No goals document: the rank stage records a skip, never a call.
+        rank_calls.clear()
+        bare = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_002.0,
+            goals=None, state_dir=self.root, judge_config=judge)
+        self.assertEqual(rank_calls, [])
+        self.assertEqual(bare['goalRank']['status'], 'skipped')
+        self.assertEqual(bare['goalRank']['reason'], 'goals_unconfigured')
+        self.assertIsNone(bare['goalRank']['source'])
+        self.assertNotIn('goalRanking', bare)
 
     def test_live_refusal_is_json_and_creates_nothing(self):
         err = io.StringIO()

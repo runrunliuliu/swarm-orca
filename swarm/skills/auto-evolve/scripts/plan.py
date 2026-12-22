@@ -417,21 +417,272 @@ def _run_goal_judge(snapshot, *, args, transport, clock, goals, goals_error,
             summary['cacheWriteError'] = type(error).__name__
 
     if attempted:
-        at_after = int(clock() * 1000)
-        snapshot['at'] = at_after
-        decided_at = quota.get('decidedAt') if isinstance(quota, dict) else None
-        max_age = _max_snapshot_age(snapshot.get('authorization'))
-        if type(decided_at) is int and (
-                decided_at > at_after or at_after - decided_at > max_age):
-            try:
-                fresh = _read(transport, args, 'agent.quota.recommend', recommend_params)
-            except RpcError:
-                fresh = None
-            if isinstance(fresh, dict):
-                snapshot['quotaDecision'] = fresh
-                at_after = int(clock() * 1000)
-                snapshot['at'] = at_after
+        _refresh_after_judge(snapshot, transport, args, clock, recommend_params)
     finish('ok')
+    # The rank stage shares this round's budget, so it needs the stage start.
+    return start_s
+
+
+def _refresh_after_judge(snapshot, transport, args, clock, recommend_params):
+    """Re-stamp ``at`` after judge calls; re-read quota when it went stale."""
+    at_after = int(clock() * 1000)
+    snapshot['at'] = at_after
+    quota = snapshot.get('quotaDecision')
+    decided_at = quota.get('decidedAt') if isinstance(quota, dict) else None
+    max_age = _max_snapshot_age(snapshot.get('authorization'))
+    if type(decided_at) is int and (
+            decided_at > at_after or at_after - decided_at > max_age):
+        try:
+            fresh = _read(transport, args, 'agent.quota.recommend', recommend_params)
+        except RpcError:
+            fresh = None
+        if isinstance(fresh, dict):
+            snapshot['quotaDecision'] = fresh
+            snapshot['at'] = int(clock() * 1000)
+
+
+def _dependency_state(number, issues_by_number, dependency_states):
+    state = dependency_states.get(number)
+    if state is None:
+        target = issues_by_number.get(number)
+        state = target.get('state') if isinstance(target, dict) else None
+    return state if isinstance(state, str) and state.strip() else 'unknown'
+
+
+def _rank_feature_rows(snapshot, plan, goals, version):
+    """§3.2 feature rows for the eligible items, in rule-baseline order."""
+    issues_by_number = {}
+    for issue in snapshot.get('issues') or []:
+        number = issue.get('number')
+        if number is not None and number not in issues_by_number:
+            issues_by_number[number] = issue
+    raw_states = snapshot.get('dependencyStates') or {}
+    dependency_states = {}
+    for key, state in raw_states.items():
+        try:
+            dependency_states[int(key)] = state
+        except (TypeError, ValueError):
+            continue
+    goals_list = goals.get('goals') or []
+    eligible = [item for item in plan.get('items') or []
+                if item.get('state') == 'eligible']
+    candidates = []
+    baseline_order = []
+    for baseline_rank, item in enumerate(eligible, start=1):
+        number = item.get('issue')
+        baseline_order.append(number)
+        issue = issues_by_number.get(number) or {}
+        dependencies = []
+        for dep in item.get('dependencies') or issue.get('dependencies') or []:
+            dependencies.append({'issue': dep, 'state': _dependency_state(
+                dep, issues_by_number, dependency_states)})
+        judgement = issue.get('goalJudgement')
+        goal_judgement = None
+        if isinstance(judgement, dict):
+            goal_judgement = {key: judgement.get(key)
+                              for key in ('goalId', 'reason')}
+        label_hits = []
+        for match in goals_module.match_goals(issue, goals_list, version):
+            if any(str(via).startswith('label:') for via in match.get('via') or []):
+                label_hits.append(match['goalId'])
+        body = issue.get('body') if isinstance(issue.get('body'), str) else ''
+        candidates.append({
+            'issue': number,
+            'title': issue.get('title') or item.get('title') or '',
+            'url': issue.get('url') or item.get('url') or '',
+            'labels': list(issue.get('labels') or []),
+            'priority': item.get('priority'),
+            'priorityRank': item.get('priorityRank'),
+            'dependencies': dependencies,
+            'goalJudgement': goal_judgement,
+            'labelGoalIds': label_hits,
+            'baselineRank': baseline_rank,
+            'body': body[:goal_judge.RANK_BODY_LIMIT],
+        })
+    return candidates, baseline_order
+
+
+def _rank_command(command):
+    """The stored relevance template retargeted at the ``rank`` subcommand."""
+    argv = list(command)
+    adapter = next((index for index, item in enumerate(argv)
+                    if Path(item).name == 'auto_evolve_goal_judge.py'), None)
+    if adapter is None:
+        return argv
+    subcommand = next((index for index in range(adapter + 1, len(argv))
+                       if argv[index] == 'relevance'), None)
+    if subcommand is None:
+        argv.insert(adapter + 1, 'rank')
+    else:
+        argv[subcommand] = 'rank'
+    return argv
+
+
+def _checked_rank_result(raw, allowed):
+    if not isinstance(raw, dict):
+        return goal_judge.rank_unknown('invalid_output')
+    if goal_judge.is_unknown(raw):
+        return goal_judge.rank_unknown(raw.get('reason'))
+    try:
+        return goal_judge.validate_rank_answer(raw, allowed)
+    except ValueError as error:
+        return goal_judge.rank_unknown(str(error))
+
+
+def _invoke_rank(config, payload, timeout, allowed):
+    if callable(config):
+        try:
+            raw = config(payload)
+        except TimeoutError:
+            return goal_judge.rank_unknown('timeout')
+        except Exception as error:  # a judge crash never breaks collect
+            return goal_judge.rank_unknown('judge_failed_%s' % type(error).__name__)
+        return _checked_rank_result(raw, allowed)
+    command = _rank_command(list(config.get('command') or []))
+    if not command or any(not isinstance(item, str) or not item for item in command):
+        return goal_judge.rank_unknown('judge_command_invalid')
+    if (any(Path(item).name == 'auto_evolve_goal_judge.py' for item in command)
+            and '--live' not in command):
+        command.append('--live')
+    try:
+        completed = subprocess.run(
+            command, input=json.dumps(payload, ensure_ascii=False),
+            text=True, capture_output=True, timeout=max(0.01, float(timeout)))
+    except subprocess.TimeoutExpired:
+        return goal_judge.rank_unknown('timeout')
+    except UnicodeError:
+        return goal_judge.rank_unknown('invalid_output')
+    except OSError:
+        return goal_judge.rank_unknown('agent_unavailable')
+    if completed.returncode != 0:
+        return goal_judge.rank_unknown('exit_failed')
+    try:
+        raw = json.loads(completed.stdout)
+    except (ValueError, TypeError, RecursionError):
+        return goal_judge.rank_unknown('invalid_output')
+    return _checked_rank_result(raw, allowed)
+
+
+def _cached_rank_order(entry, version, repo, candidate_set):
+    """A stored rank order re-checked against this round's candidates."""
+    if not isinstance(entry, dict):
+        return None
+    if entry.get('goalsVersion') != version or entry.get('repo') != repo:
+        return None
+    order = entry.get('order')
+    if not isinstance(order, list):
+        return None
+    seen = set()
+    checked = []
+    for item in order:
+        if not isinstance(item, dict) or set(item) != {'issue', 'reason'}:
+            return None
+        number = item.get('issue')
+        reason = item.get('reason')
+        if type(number) is not int or number not in candidate_set \
+                or number in seen \
+                or not isinstance(reason, str) or not reason.strip():
+            return None
+        seen.add(number)
+        checked.append({'issue': number, 'reason': reason})
+    return checked
+
+
+def _run_goal_rank(snapshot, *, args, transport, clock, goals, goals_error,
+                   state_dir, judge_config, recommend_params, authorization=None,
+                   round_start=None):
+    """AE-G2: one rank call over the eligible set; annotate ``goalRanking``.
+
+    Runs in observe mode too — the annotation only feeds the read-only
+    comparison; ``authoritative`` consumption lands with AE-G3. Any judge
+    failure leaves no ``goalRanking`` and marks ``goalRank.source`` as
+    ``baseline_fallback`` so the plan can say the ordering fell back.
+    """
+    if judge_config is None:
+        return
+    version = goals.get('version') if isinstance(goals, dict) else None
+    summary = {'status': 'ok', 'source': None, 'goalsVersion': version,
+               'reason': None, 'calls': 0, 'cached': 0}
+
+    def finish(status, reason=None, source=None):
+        summary.update(status=status, reason=reason, source=source)
+        snapshot['goalRank'] = dict(summary)
+
+    if goals_error is not None:
+        return finish('skipped', goals_error)
+    if not isinstance(goals, dict) or not goals.get('goals'):
+        return finish('skipped', 'goals_unconfigured')
+    if type(version) is not int or version < 0:
+        return finish('skipped', 'goals_version_invalid')
+    if sum(1 for goal in goals['goals'] if not goal.get('deferred')) > 10:
+        return finish('skipped', 'too_many_active_goals')
+
+    try:
+        provisional = planner.build_plan(
+            {**snapshot, 'authorization': authorization or snapshot['authorization']})
+    except (planner.PlanError, ValueError, TypeError, KeyError):
+        return finish('skipped', 'snapshot_invalid')
+    candidates, baseline_order = _rank_feature_rows(snapshot, provisional,
+                                                  goals, version)
+    if not candidates:
+        return finish('skipped', 'no_eligible')
+    candidate_set = {row['issue'] for row in candidates}
+    candidate_numbers = [row['issue'] for row in candidates]
+
+    root = Path(state_dir or getattr(args, 'state_dir', '')) if (
+        state_dir or getattr(args, 'state_dir', None)) else None
+    if root is not None and not root.is_dir():
+        root = None
+    entries = (goal_judge.load_cache(root, goal_judge.RANK_CACHE_NAME)
+               if root is not None else {})
+    repo = snapshot.get('authorization', {}).get('repo')
+    key = goal_judge.rank_key(candidates, version)
+    cached = _cached_rank_order(entries.get(key), version, repo, candidate_set)
+    if cached is not None:
+        snapshot['goalRanking'] = goal_judge.complete_rank_order(
+            cached, candidate_numbers, baseline_order)
+        summary['cached'] = 1
+        return finish('ok', source='agent')
+
+    per_call = _judge_number(
+        judge_config, ('timeoutSeconds', 'perIssueTimeoutSeconds'), 60)
+    if not isinstance(per_call, (int, float)) or isinstance(per_call, bool) \
+            or per_call <= 0:
+        per_call = 60
+    budget = _judge_number(
+        judge_config, ('totalBudgetSeconds', 'budgetSeconds',
+                       'roundBudgetSeconds', 'totalBudget',
+                       'timeBudgetSeconds'), 180)
+    if not isinstance(budget, (int, float)) or isinstance(budget, bool) \
+            or budget <= 0:
+        budget = 180
+    remaining = float(budget)
+    if round_start is not None:
+        remaining = max(0.0, remaining - max(0.0, clock() - round_start))
+        if remaining <= 0:
+            return finish('skipped', 'budget_exhausted',
+                          source='baseline_fallback')
+    timeout = min(float(per_call), remaining)
+    payload = {'candidates': candidates, 'goals': _judge_goals(goals['goals']),
+               'goalsVersion': version, 'baselineOrder': baseline_order}
+    summary['calls'] = 1
+    result = _invoke_rank(judge_config, payload, timeout, candidate_set)
+    if goal_judge.is_unknown(result):
+        _refresh_after_judge(snapshot, transport, args, clock, recommend_params)
+        return finish('failed', result.get('reason'), source='baseline_fallback')
+    order = goal_judge.complete_rank_order(result['order'], candidate_numbers,
+                                           baseline_order)
+    snapshot['goalRanking'] = order
+    judged_at = int(clock() * 1000)
+    if root is not None:
+        entries[key] = {'order': order, 'goalsVersion': version, 'repo': repo,
+                        'rankedAt': judged_at}
+        try:
+            goal_judge.save_cache(root, entries, goal_judge.RANK_CACHE_NAME)
+        except OSError as error:
+            summary['cacheWriteError'] = type(error).__name__
+    _refresh_after_judge(snapshot, transport, args, clock, recommend_params)
+    finish('ok', source='agent')
 
 
 def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
@@ -566,11 +817,17 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
     resolved_judge = judge if judge is not None else _resolve_judge_config(
         args, judge_config)
     if resolved_judge is not None:
-        _run_goal_judge(
+        round_start = _run_goal_judge(
             snapshot, args=args, transport=transport, clock=clock, goals=goals,
             goals_error=goals_error, state_dir=cache_root,
             judge_config=resolved_judge, quota=quota,
             recommend_params=recommend_params, authorization=plan_authorization)
+        _run_goal_rank(
+            snapshot, args=args, transport=transport, clock=clock, goals=goals,
+            goals_error=goals_error, state_dir=cache_root,
+            judge_config=resolved_judge,
+            recommend_params=recommend_params, authorization=plan_authorization,
+            round_start=round_start)
     return _with_dispatch_tier(args, transport, clock, snapshot,
                                authorization=plan_authorization)
 
