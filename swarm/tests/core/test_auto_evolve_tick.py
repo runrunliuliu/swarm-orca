@@ -1653,6 +1653,62 @@ class TickTests(LifecycleCase):
                          'ReadyForReview')
         self.assertEqual(len(self.creates), 1)
 
+    def test_reconcile_only_standalone_unverified_never_settles_on_turn_end(self):
+        # Review finding (#445): a standalone rpc.py attempt has no scheduler
+        # row, so nothing ever verifies its launch identity. A finished turn
+        # must not settle it past the identity gate just because evidence is
+        # present.
+        wt, base = self.make_repo()
+        adir = self.root / 'archive' / 'issue-1-standalone-pending'
+        ref = self.make_standalone_running(wt, base, archive_dir=adir, state='Reconciling')
+        head = self.write_change(wt)
+        self.write_verification(adir, wt, head)
+        self.status = 'idle'
+        self.identity = {'status': 'pending'}
+
+        report = self.run_reconcile_only()
+        self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'Reconciling')
+        self.assertNotIn('completion', report['reconciliation'][0])
+
+    def test_partial_settlement_recovers_ledger_from_unconfirmed(self):
+        # Review finding (#445): the scheduler can commit Validating before the
+        # ledger mirror advances from Unconfirmed. The next round must finish
+        # the settlement along the ledger's legal edges instead of stranding
+        # the slot.
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.authorize_wide(starts=1)
+        self.identity = {'status': 'pending'}
+        self.run_tick('--execute')
+        params = self.creates[0][0]
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.status = 'idle'
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        aid = self.entry()['scheduler']['attemptId']
+        ref = {'taskKey': self.entry()['taskKey'], 'attemptId': aid}
+        original = tick.ledger.transition
+
+        def crash_on_reconcile(root, target, to, **kwargs):
+            if to == 'Reconciling':
+                raise OSError('simulated crash between store writes')
+            return original(root, target, to, **kwargs)
+
+        with patch.object(tick.ledger, 'transition', side_effect=crash_on_reconcile):
+            with self.assertRaises(OSError):
+                self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('Validating', 'Unconfirmed'))
+
+        report = self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(report['reconciliation'][0]['completion']['settled'],
+                         'ReadyForReview')
+
     # ------------------------------------------------------ reconcile-only & standalone
 
     def run_reconcile_only(self, *extra_flags):
@@ -1661,7 +1717,8 @@ class TickTests(LifecycleCase):
                         transport=self.transport, clock=lambda: self.at,
                         monotonic=lambda: self.at / 1000, sleep=self.advance)
 
-    def make_standalone_running(self, wt, base, *, archive_dir=None, attempt_id='standalone-1'):
+    def make_standalone_running(self, wt, base, *, archive_dir=None, attempt_id='standalone-1',
+                                state='Running'):
         params = {
             'repo': self.auth['repo'], 'name': 'issue-1-standalone',
             'baseBranch': base, 'linkedIssue': 1,
@@ -1692,6 +1749,11 @@ class TickTests(LifecycleCase):
         tick.ledger.starting(self.state, ref)
         tick.ledger.record_worktree(self.state, ref, {
             'ok': True, 'result': {'worktree': self.tree, 'agentTerminalHandle': 'term'}})
+        if state == 'Reconciling':
+            tick.ledger.mark_unconfirmed(self.state, ref, 'launch_outcome_unknown')
+            tick.ledger.transition(self.state, ref, 'Reconciling', reason='reconcile_started')
+            self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'Reconciling')
+            return ref
         tick.ledger.record_delivery(self.state, ref, {
             'verdict': 'development_started', 'evidence': {'reason': 'turn-observed'}})
         self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'Running')

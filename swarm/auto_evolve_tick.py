@@ -448,7 +448,7 @@ class Round:
                 if attempt['state'] == 'Starting':
                     ledger.mark_unconfirmed(self.root, ref, 'launch_outcome_unknown')
                 ledger.transition(self.root, ref, 'Reconciling', reason='reconcile_started')
-            elif attempt and attempt['state'] in ('Running', 'Validating', 'Reconciling'):
+            elif attempt and attempt['state'] in ('Running', 'Validating'):
                 self._settle_completion(None, attempt, facts, task_key=entry['taskKey'])
         return {}
 
@@ -671,11 +671,16 @@ class Round:
         """Read-only completion assessment; dry-run sees the same verdict."""
         state = (row['state'] if row is not None
                  else (attempt['state'] if attempt is not None else None))
-        # Every live state is eligible: a turn that ended while its identity
-        # was still unverified (Starting/Unconfirmed/Reconciling, or a
-        # reconcile_blocked recovery candidate) must still reach the normal
-        # settlement path once the identity verifies (#445).
-        if state not in ACTIVE and state != 'Blocked':
+        # Paired scheduler rows: every live state is eligible, plus a
+        # reconcile_blocked recovery candidate, because a turn that ended
+        # while its identity was still unverified must still reach the normal
+        # evidence-gated settlement once the identity verifies (#445). A
+        # standalone rpc.py attempt has no scheduler row and therefore no
+        # identity gate, so only its already-confirmed states may settle.
+        if row is not None:
+            if state not in ACTIVE and state != 'Blocked':
+                return
+        elif state not in ('Running', 'Validating'):
             return
         turn_end = None
         if not completion.turn_ended(facts.get('agentStatus')):
@@ -790,15 +795,23 @@ class Round:
             # A transient or unreadable ledger leaves the attempt for the next
             # round; it is never evidence for a failure verdict.
             return
-        if lstate == 'Blocked':
-            # The scheduler row is authoritative and already past Blocked
-            # (e.g. a partial write left the ledger mirror behind); resume the
-            # ledger on its own edge before the evidence gates run.
+        if lstate in ('Starting', 'Unconfirmed', 'Blocked'):
+            # The scheduler row is authoritative and already past these states
+            # (e.g. a partial write left the ledger mirror behind); walk the
+            # ledger along its own legal edges before the evidence gates run.
             try:
-                ledger.transition(self.root, ref, 'Reconciling',
-                                  reason='reconcile_resumed',
-                                  evidence={'source': 'original attempt'}, at=at)
-                lstate = 'Reconciling'
+                if lstate == 'Starting':
+                    ledger.mark_unconfirmed(self.root, ref, 'launch_outcome_unknown', at=at)
+                    lstate = ledger.attempt_state(self.root, ref)
+                if lstate == 'Unconfirmed':
+                    ledger.transition(self.root, ref, 'Reconciling',
+                                      reason='reconcile_started', at=at)
+                    lstate = ledger.attempt_state(self.root, ref)
+                if lstate == 'Blocked':
+                    ledger.transition(self.root, ref, 'Reconciling',
+                                      reason='reconcile_resumed',
+                                      evidence={'source': 'original attempt'}, at=at)
+                    lstate = 'Reconciling'
             except (ledger.LifecycleError, OSError, ValueError):
                 return
         change = packed.get('change') or {}
