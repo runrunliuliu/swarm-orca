@@ -36,6 +36,35 @@ python3 -B <swarm>/coordinator_launch.py start-grant-mint --record-file <path> -
 python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --json
 ```
 
+## 动作 → 入口命令路由（11 项：`--check` 核验目标脚本与子命令存在）
+
+| 动作 | 入口命令（相对本目录） | 目标脚本 |
+| --- | --- | --- |
+| 核验地图与 field-guide 指针（只读） | `python3 -B generate_orientation.py --check` | `generate_orientation.py` |
+| 按 diff 跑最小影响面离线测试 | `tests/run_blast.sh --range <base_sha>` | `tests/run_blast.sh` |
+| 按点名模块跑离线单测 | `tests/run_offline.sh --modules <area.test_mod>` | `tests/run_offline.sh` |
+| 签发 / 查询 start-grant 凭据 | `python3 -B coordinator_launch.py start-grant-mint ... --json` / `start-grant-state ... --json` | `coordinator_launch.py` |
+| 运行原生启动前置检查 | `python3 -B native_preflight.py --contract <path>` | `native_preflight.py` |
+| worktree 内有界搜索（带耗时） | `python3 -B fast_search.py <pattern> --path <dir>` | `fast_search.py` |
+| 解释 search_guard 拦截原因 | `python3 -B search_guard.py --explain --command '<cmd>'` | `search_guard.py` |
+| 创建 / 反查交付证据归档 | `python3 -B delivery_archive.py create / lookup / none --root <archive_root> ...` | `delivery_archive.py` |
+| 提取事后复盘事实 / 校验报告对 | `python3 -B session_retrospective.py --worktree <dir>` / `issue_retrospective_report.py --facts <f> --report <r> --markdown <m>` | `issue_retrospective_report.py` |
+| 新主机只读体检（不加 --apply） | `bash deploy/install.sh --source-root <workspace>` | `deploy/install.sh` |
+| 反事实评测尺证据锚点预检 | `python3 -B evals/score_counterfactual.py --preflight --repo-dir ..` | `evals/score_counterfactual.py` |
+
+## 高频故障 → 最小排查命令（8 项：仅收录已确认特征，`--check` 核验锚点存在）
+
+| 故障特征（confirmed） | 最小只读排查命令 | 规范锚点 |
+| --- | --- | --- |
+| 单测报错 `worker_profiles_pin_source_mismatch`（继承宿主环境变量） | `printenv SWARM_WORKER_PROFILES RSI_CHECKER_TEST_ROOT`（改用 `tests/run_blast.sh` / `tests/run_offline.sh`） | `coordinator_worker_profiles.py`、`field-guide/index.md` |
+| 触发 `search_guard` 拒绝（越过 worktree 递归搜索） | `python3 -B search_guard.py --explain --command '<cmd>'`（改用 `git grep` 或 `fast_search.py`） | `search_guard.py`、`docs/design/search-discipline.md` |
+| 未引号 glob 管道空输出且 `exit 0`（如 `grep --include=*.py` 接 `head`） | `git grep -n '<pattern>' -- '*.py'`（空输出+0 不等于无匹配，先核验命令实际执行） | `AGENTS.md`、`docs/design/search-discipline.md` |
+| 归档 SHA256 读回校验 / 禁止全局 `sync`（NFS4 卡 `iterate_supers`） | `python3 -B delivery_archive.py lookup --root <archive_root> --issue <n>`（读回重算 SHA256；落盘仅单文件+父目录 `fsync`） | `delivery_archive.py`、`skills/worktree-delivery/SKILL.md` |
+| 索引漂移 `ORIENTATION.md is stale`（`--check` 返回 `exit 2`） | `python3 -B generate_orientation.py --check`（确认漂移后用 `--write` 重生，不手改） | `generate_orientation.py`、`docs/measurement/orientation-pointer.md` |
+| 发布检查报 `source-layout-link`（文档相对链接指向源码根） | `python3 -B deploy/publish_control_plane.py --help`（相对链接必须落于产物 `code/` 布局） | `deploy/publish_control_plane.py`、`AGENTS.md` |
+| 安装体检 `install.sh` 返回退出码 `3`（有待应用变更） | `bash deploy/install.sh --source-root <workspace>`（报告待应用变更，未经授权不加 `--apply`） | `deploy/install.sh`、`AGENTS.md` |
+| Worker pane 静默或 `stop_unverified`（无法证明进程死亡） | `orca orchestration worker-show --dispatch <id>`（记 `unknown` 不判失败，不自动重派） | `docs/design/issue-sedimentation.md`、`field-guide/index.md` |
+
 ## 符号索引（29 个：现行规范与角色技能点名的顶层定义与方法）
 
 | 符号 | 位置 | 锚点 |

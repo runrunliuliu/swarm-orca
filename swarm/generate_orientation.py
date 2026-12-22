@@ -53,11 +53,90 @@ BARE_VERBS = frozenset({"mint", "hand", "state"})
 #: One-screen guard. Past this the table stops being a lookup and becomes the dump it replaced;
 #: the fix is to tighten the sources or the filter, not to raise the number.
 MAX_ROWS = 40
+MAX_ACTION_ROUTES = 15
+MAX_FAILURE_ROUTES = 12
 
 #: Fenced blocks are examples and pasted code, and their backticks pair with the prose around them
 #: (a pasted TypeScript block once turned a paragraph into one giant "span"). Only prose names the
 #: symbols the protocol points at.
 FENCED_BLOCK = re.compile(r"^```.*?^```", re.S | re.M)
+
+#: Relative path to the project knowledge template checked alongside the map.
+FIELD_GUIDE_PATH = "field-guide/index.md"
+REQUIRED_KG_FIELDS = ("前提 / 基线", "事实 / 动作", "证据指针", "沉降 / 淘汰条件")
+ARCHIVED_STUB_MARKERS = ("（已归档）", "(已归档)", "[archived]", "归档到部署方的私有归档")
+KG_HEADING = re.compile(r"^###\s+\[(KG-[^\]]+)\]")
+BACKTICK_SPAN = re.compile(r"`([^`]+)`")
+PATH_EXTENSIONS = (".py", ".md", ".sh", ".json", ".toml", ".ts", ".txt", ".yaml", ".yml")
+
+#: Registered high-frequency actions: (action, command, script_rel, required_subcommand_or_flag).
+#: `--check` verifies that `script_rel` exists and exposes `required_subcommand_or_flag`.
+ACTION_ROUTES = (
+    ("核验地图与 field-guide 指针（只读）",
+     "`python3 -B generate_orientation.py --check`",
+     "generate_orientation.py", "--check"),
+    ("按 diff 跑最小影响面离线测试",
+     "`tests/run_blast.sh --range <base_sha>`",
+     "tests/run_blast.sh", "--range"),
+    ("按点名模块跑离线单测",
+     "`tests/run_offline.sh --modules <area.test_mod>`",
+     "tests/run_offline.sh", "--modules"),
+    ("签发 / 查询 start-grant 凭据",
+     "`python3 -B coordinator_launch.py start-grant-mint ... --json` / `start-grant-state ... --json`",
+     "coordinator_launch.py", "start-grant-mint"),
+    ("运行原生启动前置检查",
+     "`python3 -B native_preflight.py --contract <path>`",
+     "native_preflight.py", "--contract"),
+    ("worktree 内有界搜索（带耗时）",
+     "`python3 -B fast_search.py <pattern> --path <dir>`",
+     "fast_search.py", "--path"),
+    ("解释 search_guard 拦截原因",
+     "`python3 -B search_guard.py --explain --command '<cmd>'`",
+     "search_guard.py", "--explain"),
+    ("创建 / 反查交付证据归档",
+     "`python3 -B delivery_archive.py create / lookup / none --root <archive_root> ...`",
+     "delivery_archive.py", "lookup"),
+    ("提取事后复盘事实 / 校验报告对",
+     "`python3 -B session_retrospective.py --worktree <dir>` / `issue_retrospective_report.py --facts <f> --report <r> --markdown <m>`",
+     "issue_retrospective_report.py", "--report"),
+    ("新主机只读体检（不加 --apply）",
+     "`bash deploy/install.sh --source-root <workspace>`",
+     "deploy/install.sh", "--source-root"),
+    ("反事实评测尺证据锚点预检",
+     "`python3 -B evals/score_counterfactual.py --preflight --repo-dir ..`",
+     "evals/score_counterfactual.py", "--preflight"),
+)
+
+#: Confirmed high-frequency failure signatures: (symptom, single_read_only_command, anchor_paths).
+#: Only confirmed signatures belong here; `--check` verifies every anchor exists and is not an
+#: archived stub. Column 1 must not be a bare backticked identifier so symbol-table parsers
+#: (`session_retrospective.py` INDEX_ROW) never mistake a failure row for a code symbol.
+FAILURE_ROUTES = (
+    ("单测报错 `worker_profiles_pin_source_mismatch`（继承宿主环境变量）",
+     "`printenv SWARM_WORKER_PROFILES RSI_CHECKER_TEST_ROOT`（改用 `tests/run_blast.sh` / `tests/run_offline.sh`）",
+     ("coordinator_worker_profiles.py", "field-guide/index.md")),
+    ("触发 `search_guard` 拒绝（越过 worktree 递归搜索）",
+     "`python3 -B search_guard.py --explain --command '<cmd>'`（改用 `git grep` 或 `fast_search.py`）",
+     ("search_guard.py", "docs/design/search-discipline.md")),
+    ("未引号 glob 管道空输出且 `exit 0`（如 `grep --include=*.py` 接 `head`）",
+     "`git grep -n '<pattern>' -- '*.py'`（空输出+0 不等于无匹配，先核验命令实际执行）",
+     ("AGENTS.md", "docs/design/search-discipline.md")),
+    ("归档 SHA256 读回校验 / 禁止全局 `sync`（NFS4 卡 `iterate_supers`）",
+     "`python3 -B delivery_archive.py lookup --root <archive_root> --issue <n>`（读回重算 SHA256；落盘仅单文件+父目录 `fsync`）",
+     ("delivery_archive.py", "skills/worktree-delivery/SKILL.md")),
+    ("索引漂移 `ORIENTATION.md is stale`（`--check` 返回 `exit 2`）",
+     "`python3 -B generate_orientation.py --check`（确认漂移后用 `--write` 重生，不手改）",
+     ("generate_orientation.py", "docs/measurement/orientation-pointer.md")),
+    ("发布检查报 `source-layout-link`（文档相对链接指向源码根）",
+     "`python3 -B deploy/publish_control_plane.py --help`（相对链接必须落于产物 `code/` 布局）",
+     ("deploy/publish_control_plane.py", "AGENTS.md")),
+    ("安装体检 `install.sh` 返回退出码 `3`（有待应用变更）",
+     "`bash deploy/install.sh --source-root <workspace>`（报告待应用变更，未经授权不加 `--apply`）",
+     ("deploy/install.sh", "AGENTS.md")),
+    ("Worker pane 静默或 `stop_unverified`（无法证明进程死亡）",
+     "`orca orchestration worker-show --dispatch <id>`（记 `unknown` 不判失败，不自动重派）",
+     ("docs/design/issue-sedimentation.md", "field-guide/index.md")),
+)
 
 #: Layout rows: (what the reader is looking for, where it is, the relative paths that must exist).
 #: The same declaration renders the table and is verified by `--check`, so a row cannot claim a
@@ -108,6 +187,128 @@ def missing_sources(root: Path = ROOT) -> list[str]:
 def missing_paths(root: Path = ROOT) -> list[str]:
     """Paths the layout table claims, relative to this directory, that do not exist."""
     return [path for _, _, paths in LAYOUT for path in paths if not (root / path).exists()]
+
+
+def is_archived_stub(path: Path) -> bool:
+    """True when a markdown file is an archived stub that should no longer be cited as live."""
+    if not path.is_file() or path.suffix != ".md":
+        return False
+    head = "\n".join(path.read_text(encoding="utf-8").splitlines()[:6]).lower()
+    return any(marker.lower() in head for marker in ARCHIVED_STUB_MARKERS)
+
+
+def _script_has_token(path: Path, token: str) -> bool:
+    """Verify a CLI script exposes the declared subcommand or flag without executing it."""
+    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".py":
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            return False
+        return any(
+            isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value == token
+            for node in ast.walk(tree)
+        )
+    return token in text
+
+
+def invalid_action_routes(root: Path = ROOT) -> list[str]:
+    """Action routes whose target script is missing or no longer defines the declared subcommand."""
+    problems: list[str] = []
+    for _, _, script, token in ACTION_ROUTES:
+        target = root / script
+        if not target.is_file():
+            problems.append(f"missing script {script}")
+            continue
+        if token and not _script_has_token(target, token):
+            problems.append(f"{script} does not define subcommand/flag {token!r}")
+    return problems
+
+
+def invalid_failure_routes(root: Path = ROOT) -> list[str]:
+    """Failure routes whose anchor file is missing or points to an archived stub."""
+    problems: list[str] = []
+    for _, _, anchors in FAILURE_ROUTES:
+        for anchor in anchors:
+            target = root / anchor
+            if not target.exists():
+                problems.append(f"missing anchor {anchor}")
+            elif is_archived_stub(target):
+                problems.append(f"archived stub anchor {anchor}")
+    return problems
+
+
+def _extract_evidence_paths(line: str) -> list[str]:
+    """Extract repo-relative path tokens from backticks on an evidence-pointer line."""
+    paths: list[str] = []
+    for raw in BACKTICK_SPAN.findall(line):
+        token = raw.strip().split("#", 1)[0]
+        token = re.sub(r":\d+(?:-\d+)?$", "", token)
+        if not token or any(ch.isspace() for ch in token):
+            continue
+        if token.startswith(("/", "-", "<", "$", "http://", "https://")):
+            continue
+        if "/" in token or token.endswith(PATH_EXTENSIONS):
+            paths.append(token)
+    return paths
+
+
+def check_field_guide(root: Path = ROOT, rel_path: str = FIELD_GUIDE_PATH) -> list[str]:
+    """Read-only health check for field-guide lifecycle metadata and evidence-pointer validity.
+
+    Reports missing required §5.3 fields, dangling repo-relative evidence paths, and evidence
+    pointers targeting archived stubs so operators perform subtraction cleanup rather than letting
+    stale notes accumulate.
+    """
+    guide = root / rel_path
+    if not guide.is_file():
+        return [f"missing field guide: {rel_path}"]
+    text = FENCED_BLOCK.sub("", guide.read_text(encoding="utf-8"))
+    entries: list[tuple[str, list[str]]] = []
+    current_id: str | None = None
+    current_lines: list[str] = []
+    for line in text.splitlines():
+        match = KG_HEADING.match(line.strip())
+        if match:
+            if current_id is not None:
+                entries.append((current_id, current_lines))
+            current_id = match.group(1)
+            current_lines = []
+        elif line.startswith("## ") and current_id is not None:
+            entries.append((current_id, current_lines))
+            current_id = None
+            current_lines = []
+        elif current_id is not None:
+            current_lines.append(line)
+    if current_id is not None:
+        entries.append((current_id, current_lines))
+
+    if not entries:
+        return [f"{rel_path}: no structured [KG-*] lifecycle entries found"]
+
+    problems: list[str] = []
+    for entry_id, body in entries:
+        joined = "\n".join(body)
+        for field in REQUIRED_KG_FIELDS:
+            if f"**{field}**" not in joined:
+                problems.append(f"{entry_id}: missing required field '{field}'")
+        evidence_lines = [ln for ln in body if "**证据指针**" in ln]
+        ev_paths = [p for ln in evidence_lines for p in _extract_evidence_paths(ln)]
+        if not ev_paths:
+            problems.append(f"{entry_id}: 证据指针 declares no verifiable relative path")
+            continue
+        for ev_path in ev_paths:
+            target = root / ev_path
+            if not target.exists():
+                problems.append(
+                    f"{entry_id}: dangling evidence pointer '{ev_path}' (run subtraction cleanup)"
+                )
+            elif is_archived_stub(target):
+                problems.append(
+                    f"{entry_id}: evidence pointer '{ev_path}' points to archived stub "
+                    "(run subtraction cleanup)"
+                )
+    return problems
 
 
 def _record(index: dict[str, list[tuple[str, int, int]]], file: str, node) -> None:
@@ -211,6 +412,25 @@ def render(index: dict[str, list[tuple[str, int, int]]], names: list[str]) -> st
     lines += [
         "```",
         "",
+        f"## 动作 → 入口命令路由（{len(ACTION_ROUTES)} 项：`--check` 核验目标脚本与子命令存在）",
+        "",
+        "| 动作 | 入口命令（相对本目录） | 目标脚本 |",
+        "| --- | --- | --- |",
+    ]
+    for action, command, script, _ in ACTION_ROUTES:
+        lines.append(f"| {action} | {command} | `{script}` |")
+    lines += [
+        "",
+        f"## 高频故障 → 最小排查命令（{len(FAILURE_ROUTES)} 项：仅收录已确认特征，`--check` 核验锚点存在）",
+        "",
+        "| 故障特征（confirmed） | 最小只读排查命令 | 规范锚点 |",
+        "| --- | --- | --- |",
+    ]
+    for symptom, command, anchors in FAILURE_ROUTES:
+        anchor_cell = "、".join(f"`{anchor}`" for anchor in anchors)
+        lines.append(f"| {symptom} | {command} | {anchor_cell} |")
+    lines += [
+        "",
         f"## 符号索引（{len(names)} 个：现行规范与角色技能点名的顶层定义与方法）",
         "",
         "| 符号 | 位置 | 锚点 |",
@@ -242,7 +462,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true",
                         help="compare the file on disk with the generated index; exit 2 on drift, "
-                             "a missing layout path, a missing source document or an oversized index")
+                             "a missing layout path, a missing source document, an invalid route "
+                             "or anchor, a field-guide pointer error, or an oversized index")
     parser.add_argument("--write", action="store_true", help="write the generated index")
     parser.add_argument("--path", default=str(TARGET), help="file to check or write")
     args = parser.parse_args(argv)
@@ -256,10 +477,30 @@ def main(argv: list[str] | None = None) -> int:
         if absent:
             print("source documents match nothing: " + ", ".join(absent), file=sys.stderr)
             return 2
+        bad_actions = invalid_action_routes()
+        if bad_actions:
+            print("ACTION_ROUTES has invalid entries: " + "; ".join(bad_actions), file=sys.stderr)
+            return 2
+        bad_failures = invalid_failure_routes()
+        if bad_failures:
+            print("FAILURE_ROUTES has invalid anchors: " + "; ".join(bad_failures), file=sys.stderr)
+            return 2
+        fg_issues = check_field_guide()
+        if fg_issues:
+            print("field-guide health check failed: " + "; ".join(fg_issues), file=sys.stderr)
+            return 2
     generated, rows = build()
     if rows > MAX_ROWS:
         print(f"symbol index has {rows} rows, over the {MAX_ROWS}-row one-screen cap; "
               "tighten SOURCES_OF_TRUTH or the filter instead of raising the cap", file=sys.stderr)
+        return 2
+    if len(ACTION_ROUTES) > MAX_ACTION_ROUTES:
+        print(f"ACTION_ROUTES has {len(ACTION_ROUTES)} rows, over the {MAX_ACTION_ROUTES}-row cap",
+              file=sys.stderr)
+        return 2
+    if len(FAILURE_ROUTES) > MAX_FAILURE_ROUTES:
+        print(f"FAILURE_ROUTES has {len(FAILURE_ROUTES)} rows, over the {MAX_FAILURE_ROUTES}-row cap",
+              file=sys.stderr)
         return 2
     if args.check:
         current = path.read_text() if path.exists() else ""

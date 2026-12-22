@@ -109,6 +109,9 @@ class OrientationTests(unittest.TestCase):
         cases = (
             ("missing_paths", ["docs/entry-paths.md"]),
             ("missing_sources", ["docs/gone.md"]),
+            ("invalid_action_routes", ["missing script nope.py"]),
+            ("invalid_failure_routes", ["missing anchor docs/gone.md"]),
+            ("check_field_guide", ["KG-001: dangling evidence pointer 'docs/gone.md'"]),
         )
         for helper, value in cases:
             with self.subTest(guard=helper), redirect_stderr(io.StringIO()), \
@@ -116,6 +119,92 @@ class OrientationTests(unittest.TestCase):
                 self.assertEqual(generator.main(["--check"]), 2)
         with redirect_stderr(io.StringIO()), mock.patch.object(generator, "MAX_ROWS", 1):
             self.assertEqual(generator.main(["--check"]), 2)
+
+    def test_action_and_failure_routes_are_rendered_and_valid(self):
+        from generate_orientation import (
+            ACTION_ROUTES, FAILURE_ROUTES, MAX_ACTION_ROUTES, MAX_FAILURE_ROUTES,
+            invalid_action_routes, invalid_failure_routes,
+        )
+        text = TARGET.read_text(encoding="utf-8")
+        self.assertIn("## 动作 → 入口命令路由", text)
+        self.assertIn("## 高频故障 → 最小排查命令", text)
+        self.assertEqual(invalid_action_routes(), [])
+        self.assertEqual(invalid_failure_routes(), [])
+        self.assertLessEqual(len(ACTION_ROUTES), MAX_ACTION_ROUTES)
+        self.assertLessEqual(len(FAILURE_ROUTES), MAX_FAILURE_ROUTES)
+        for action, _, script, _ in ACTION_ROUTES:
+            self.assertIn(action, text)
+            self.assertIn(f"`{script}`", text)
+        for symptom, _, anchors in FAILURE_ROUTES:
+            self.assertIn(symptom, text)
+            for anchor in anchors:
+                self.assertIn(f"`{anchor}`", text)
+
+    def test_action_route_checks_detect_missing_script_and_missing_subcommand(self):
+        from unittest import mock
+        import generate_orientation as generator
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            script = tmp_root / "tool.py"
+            script.write_text("import argparse\np = argparse.ArgumentParser()\np.add_argument('--ok')\n",
+                              encoding="utf-8")
+            routes = (
+                ("good", "`tool.py --ok`", "tool.py", "--ok"),
+                ("bad flag", "`tool.py --gone`", "tool.py", "--gone"),
+                ("missing", "`nope.py --x`", "nope.py", "--x"),
+            )
+            with mock.patch.object(generator, "ACTION_ROUTES", routes):
+                issues = generator.invalid_action_routes(tmp_root)
+        self.assertEqual(len(issues), 2)
+        self.assertTrue(any("--gone" in issue for issue in issues))
+        self.assertTrue(any("nope.py" in issue for issue in issues))
+
+    def test_failure_route_checks_detect_missing_anchor_and_archived_stub(self):
+        from unittest import mock
+        import generate_orientation as generator
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            (tmp_root / "live.md").write_text("# Live doc\n", encoding="utf-8")
+            (tmp_root / "archived.md").write_text("# （已归档）旧协议\n\n已归档。\n", encoding="utf-8")
+            routes = (
+                ("ok", "`cmd`", ("live.md",)),
+                ("missing", "`cmd`", ("gone.md",)),
+                ("stub", "`cmd`", ("archived.md",)),
+            )
+            with mock.patch.object(generator, "FAILURE_ROUTES", routes):
+                issues = generator.invalid_failure_routes(tmp_root)
+        self.assertEqual(len(issues), 2)
+        self.assertTrue(any("missing anchor gone.md" in issue for issue in issues))
+        self.assertTrue(any("archived stub anchor archived.md" in issue for issue in issues))
+
+    def test_field_guide_health_check_validates_lifecycle_and_pointers(self):
+        from generate_orientation import check_field_guide
+        self.assertEqual(check_field_guide(), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            (tmp_root / "field-guide").mkdir()
+            (tmp_root / "live.py").write_text("# ok\n", encoding="utf-8")
+            (tmp_root / "old-stub.md").write_text("# （已归档）旧协议\n\n已归档到部署方的私有归档。\n",
+                                                  encoding="utf-8")
+            guide = tmp_root / "field-guide" / "index.md"
+            guide.write_text(
+                "# Field guide\n\n"
+                "### [KG-001] 正常条目\n"
+                "- **前提 / 基线**：基线 A\n"
+                "- **事实 / 动作**：动作 A\n"
+                "- **证据指针**：`live.py`\n"
+                "- **沉降 / 淘汰条件**：下沉后删去\n\n"
+                "### [KG-002] 悬空与归档指针且缺淘汰条件\n"
+                "- **前提 / 基线**：基线 B\n"
+                "- **事实 / 动作**：动作 B\n"
+                "- **证据指针**：`missing.py`、`old-stub.md`\n",
+                encoding="utf-8",
+            )
+            issues = check_field_guide(tmp_root)
+        self.assertTrue(any("KG-002" in issue and "沉降 / 淘汰条件" in issue for issue in issues), issues)
+        self.assertTrue(any("dangling evidence pointer 'missing.py'" in issue for issue in issues), issues)
+        self.assertTrue(any("old-stub.md" in issue and "archived stub" in issue for issue in issues), issues)
+        self.assertFalse(any("KG-001" in issue for issue in issues), issues)
 
     def test_prose_words_in_backticks_are_not_indexed(self):
         # Why: `--check` and `run-create` are how the docs name CLI flags and verbs; indexing
