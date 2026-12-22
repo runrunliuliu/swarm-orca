@@ -265,7 +265,7 @@ def _cached_judgement(entry, version, repo, allowed):
 
 
 def _run_goal_judge(snapshot, *, args, transport, clock, goals, goals_error,
-                    state_dir, judge_config, quota, recommend_params, checked_at):
+                    state_dir, judge_config, quota, recommend_params):
     if judge_config is None:
         return
     version = goals.get('version') if isinstance(goals, dict) else None
@@ -333,7 +333,7 @@ def _run_goal_judge(snapshot, *, args, transport, clock, goals, goals_error,
     if not isinstance(budget, (int, float)) or isinstance(budget, bool) or budget <= 0:
         budget = 180
 
-    start_s = checked_at / 1000.0
+    start_s = clock()
     last_s = start_s
     calls = 0
     attempted = False
@@ -564,7 +564,7 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
             snapshot, args=args, transport=transport, clock=clock, goals=goals,
             goals_error=goals_error, state_dir=cache_root,
             judge_config=resolved_judge, quota=quota,
-            recommend_params=recommend_params, checked_at=checked_at)
+            recommend_params=recommend_params)
     return snapshot
 
 

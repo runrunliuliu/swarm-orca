@@ -827,9 +827,10 @@ class LiveEntryTests(unittest.TestCase):
         self.assertEqual(capped['issues'][0]['goalJudgement']['reason'], 'checked 1')
         self.assertEqual(capped['issues'][1]['goalJudgeSkipped'], 'max_issues')
 
-        # Budget: clock advances past the 1s round budget after the first call.
-        times = iter([1_700_000_000.0, 1_700_000_000.0, 1_700_000_001.0,
-                      1_700_000_001.0])
+        # Budget: checked_at, snapshot at, judge start, then after the first
+        # judge call the clock is past the 1s round budget.
+        times = iter([1_700_000_000.0, 1_700_000_000.0, 1_700_000_000.0,
+                      1_700_000_001.0, 1_700_000_001.0])
         budget_args = self.live_args(
             judge_command=[sys.executable, '-c', script],
             judge_max_issues=20, judge_timeout_seconds=5,
@@ -866,8 +867,8 @@ class LiveEntryTests(unittest.TestCase):
                 return super().__call__(metadata, runtime_id, method, params, timeout)
 
         transport = QuotaSequenceTransport()
-        times = iter([1_700_000_000.0, 1_700_000_000.0, 1_700_000_600.0,
-                      1_700_000_600.0, 1_700_000_600.0])
+        times = iter([1_700_000_000.0, 1_700_000_000.0, 1_700_000_000.0,
+                      1_700_000_600.0, 1_700_000_600.0, 1_700_000_600.0])
         snapshot = self.entry.collect_snapshot(
             self.live_args(), transport, clock=lambda: next(times),
             goals=self.goals_doc(), state_dir=self.root,

@@ -195,6 +195,16 @@ class DefaultsAndPersistence(unittest.TestCase):
         reset = live_config.execute(str(self.path), {'action': 'reset'}, at=NOW + DAY)
         self.assertIsNone(reset['snapshot']['config']['goals']['judge'])
 
+    def test_goals_judge_blocks_agents_the_adapter_does_not_support(self):
+        enable_live(self.path, goals={'judge': {'agent': 'pi'}})
+        validation = live_config.validate_live(
+            json.loads(self.path.read_text(encoding='utf-8')), NOW,
+            state_dirs=[str(self.state)])
+        checks = {check['id']: check['status'] for check in validation['checks']}
+        self.assertEqual(checks['goals_judge'], 'blocked')
+        self.assertIn('goals_judge',
+                      [blocker['id'] for blocker in validation['blockers']])
+
     def test_goals_judge_rejects_bad_metadata_and_trusts_default_fast_tier(self):
         saved = enable_live(self.path, goals={'judge': {'agent': 'agy'}})
         judge = saved['snapshot']['config']['goals']['judge']

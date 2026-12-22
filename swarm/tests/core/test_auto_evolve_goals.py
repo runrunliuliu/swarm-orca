@@ -243,6 +243,35 @@ class GoalsPlanTests(unittest.TestCase):
         plan = planner.build_plan(snap, goals=pure)
         self.assertEqual(ranking_row(plan, 2)['primaryGoal']['id'], 'g-agent')
 
+    def test_annotation_for_a_different_goals_version_is_ignored(self):
+        snap = snapshot(issues=[
+            issue(1),
+            issue(2, goalJudgement={'goalId': 'g-real', 'reason': 'old verdict',
+                                    'judgedAt': NOW, 'goalsVersion': 6}),
+        ])
+        plan = planner.build_plan(snap, goals=goals_doc(
+            goal('g-real', title='Real', labels=[])))
+        self.assertEqual(ranking_row(plan, 2)['matchedGoals'], [])
+        self.assertEqual(plan['goals']['counts']['matchedAdmitted'], 0)
+        # A matching version (or a legacy annotation without goalsVersion)
+        # still matches.
+        current = snapshot(issues=[
+            issue(1),
+            issue(2, goalJudgement={'goalId': 'g-real', 'reason': 'current',
+                                    'judgedAt': NOW, 'goalsVersion': 7}),
+        ])
+        plan = planner.build_plan(current, goals=goals_doc(
+            goal('g-real', title='Real', labels=[])))
+        self.assertEqual(ranking_row(plan, 2)['primaryGoal']['id'], 'g-real')
+        legacy = snapshot(issues=[
+            issue(1),
+            issue(2, goalJudgement={'goalId': 'g-real', 'reason': 'legacy',
+                                    'judgedAt': NOW}),
+        ])
+        plan = planner.build_plan(legacy, goals=goals_doc(
+            goal('g-real', title='Real', labels=[])))
+        self.assertEqual(ranking_row(plan, 2)['primaryGoal']['id'], 'g-real')
+
     def test_agent_annotation_for_unknown_goal_id_is_ignored(self):
         snap = snapshot(issues=[
             issue(1),

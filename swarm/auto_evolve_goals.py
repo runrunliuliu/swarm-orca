@@ -301,12 +301,15 @@ def version_at(history, at_ms):
 # ------------------------------------------------------------------ matching
 
 
-def match_goal(issue, goal):
+def match_goal(issue, goal, goals_version=None):
     """How one goal hits one issue: exact label OR snapshot judgement.
 
     ``via`` names the matched terms for audit. The deprecated
     ``match.keywords`` field is intentionally ignored: issue text is never a
-    deterministic relevance signal, only an agent annotation is.
+    deterministic relevance signal, only an agent annotation is. When a
+    target ``goals_version`` is supplied, a judgement stamped with a
+    different version is ignored so replayed/older snapshots cannot match a
+    same-named goal after the goals document was upgraded.
     """
     labels = {label.casefold() for label in issue.get('labels') or []}
     via = []
@@ -315,14 +318,18 @@ def match_goal(issue, goal):
             via.append('label:%s' % label)
     judgement = issue.get('goalJudgement')
     if isinstance(judgement, dict) and judgement.get('goalId') == goal['id']:
-        reason = judgement.get('reason')
-        via.append('agent:%s' % (reason if isinstance(reason, str) and reason.strip()
-                                 else 'judgement'))
+        annotated_version = judgement.get('goalsVersion')
+        stale = (goals_version is not None and annotated_version is not None
+                 and annotated_version != goals_version)
+        if not stale:
+            reason = judgement.get('reason')
+            via.append('agent:%s' % (reason if isinstance(reason, str) and reason.strip()
+                                     else 'judgement'))
     return {'goalId': goal['id'], 'matched': bool(via), 'via': via}
 
 
-def match_goals(issue, goals):
-    return [match_goal(issue, goal) for goal in goals]
+def match_goals(issue, goals, goals_version=None):
+    return [match_goal(issue, goal, goals_version) for goal in goals]
 
 
 # ---------------------------------------------------------------- comparison
@@ -377,8 +384,9 @@ def compare_items(items, snapshot_issues, document, *, error=None):
 
     goals = document['goals']
     matches_by_issue = {}
+    version = document['version']
     for number, issue in (snapshot_issues or {}).items():
-        hits = [m for m in match_goals(issue, goals) if m['matched']]
+        hits = [m for m in match_goals(issue, goals, version) if m['matched']]
         if hits:
             matches_by_issue[number] = hits
 

@@ -1446,8 +1446,7 @@ def validate_live(host_doc, now, *, state_dirs=None, github_probe=None):
 
     judge = (live.get('goals') or {}).get('judge')
     if judge is not None:
-        if judge['agent'] not in ('claude', 'codex', 'devin', 'trae', 'pi',
-                                  'codex-ark', 'agy', 'antigravity', 'codebuddy'):
+        if judge['agent'] not in ('codex', 'agy', 'antigravity'):
             add('goals_judge', 'blocked', 'Goals judge agent unavailable',
                 'Agent %s is not supported by the trusted goal judge adapter.' % judge['agent'])
         elif not GOAL_JUDGE_ADAPTER.is_file():
