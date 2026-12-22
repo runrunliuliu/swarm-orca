@@ -1,7 +1,7 @@
 import type { Page } from '@stablyai/playwright-test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { captureEvidence, evidenceCaptureEnabled } from './evidence-capture'
 
@@ -10,7 +10,7 @@ let directory = ''
 
 beforeEach(() => {
   originalCwd = process.cwd()
-  directory = mkdtempSync(join(tmpdir(), 'evidence-capture-test-'))
+  directory = realpathSync(mkdtempSync(join(tmpdir(), 'evidence-capture-test-')))
   process.chdir(directory)
 })
 
@@ -22,11 +22,15 @@ afterEach(() => {
 
 function fakePage(): { page: Page; screenshot: ReturnType<typeof vi.fn> } {
   const screenshot = vi.fn(async ({ path }: { path: string }) => {
-    mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, 'screenshot')
   })
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: captureEvidence only uses these Page members in this pure unit fixture.
-  const page = { screenshot, context: () => { throw new Error('No CDP in unit fixture') } } as unknown as Page
+  const page = {
+    screenshot,
+    context: () => {
+      throw new Error('No CDP in unit fixture')
+    }
+  } as unknown as Page
   return { page, screenshot }
 }
 
@@ -43,9 +47,11 @@ describe('captureEvidence', () => {
   it('captures an enabled screenshot through the shared output convention', async () => {
     vi.stubEnv('ORCA_CAPTURE_EVIDENCE', '1')
     const { page, screenshot } = fakePage()
-    const result = await captureEvidence({ page, name: '01-scenario-enabled.png' })
+    const result = await captureEvidence({ page, name: 'attempt/01-scenario-enabled.png' })
 
-    expect(result.screenshotPath).toBe(join(directory, 'pr-evidence', '01-scenario-enabled.png'))
+    expect(result.screenshotPath).toBe(
+      join(directory, 'pr-evidence', 'attempt', '01-scenario-enabled.png')
+    )
     expect(result.skipped).toBeUndefined()
     expect(screenshot).toHaveBeenCalledOnce()
   })
@@ -68,7 +74,12 @@ describe('captureEvidence', () => {
       throw new Error('EPERM: operation not permitted')
     })
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: captureEvidence only uses these Page members in this pure unit fixture.
-    const page = { screenshot, context: () => { throw new Error('No CDP in unit fixture') } } as unknown as Page
+    const page = {
+      screenshot,
+      context: () => {
+        throw new Error('No CDP in unit fixture')
+      }
+    } as unknown as Page
     const result = await captureEvidence({ page, name: '03-failed.png' })
 
     expect(result.screenshotPath).toBeUndefined()

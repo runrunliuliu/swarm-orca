@@ -88,21 +88,34 @@ export const PR_E2E_SOURCE_ROUTES = [
       file === 'tests/e2e/helpers/task-workbench-paired-page.ts'
   },
   {
+    id: 'agent-acceptance.scripted-workers',
+    specs: ['tests/e2e/agent-acceptance.spec.ts'],
+    matches: (file) =>
+      isProductSource(file) &&
+      (file.startsWith('src/main/runtime/rpc/methods/orchestration/worker/') ||
+        file.startsWith('src/main/runtime/rpc/methods/orchestration/messaging/') ||
+        file.startsWith('tests/e2e/fixtures/agent-acceptance/') ||
+        file === 'tests/e2e/helpers/agent-acceptance-report.ts')
+  },
+  {
     // Why its own route: the authority is the helper, and its consumers are not kit scenarios.
     // `evidence-capture.ts` is the one call a spec makes for lane-B screenshots and optional
     // recording. The guard derives its consumers from the files and fails in both directions, so
     // this list is the answer to "who must re-run when the helper changes" and a new consumer
     // cannot land without re-pricing the lane.
     //
-    // Why all four are named: the two lineage fixtures were the only importers when the route was
-    // written, and keeping that two-entry list made the guard red as soon as the next consumer
-    // landed — `worktree-create-issue-agent-receipt.spec.ts` (an unguarded default-lane spec) and
-    // `swarm-launch-terms-form.spec.ts` (issue #99's lane-B recorder). A helper edit that skipped
-    // them would have been exactly the case the route exists to prevent: one shared capture path
-    // changing under a spec nobody re-ran.
     id: 'worktree.lineage-evidence-capture',
     specs: [
+      'tests/e2e/agent-acceptance.spec.ts',
+      'tests/e2e/agent-picker-recommended-row.spec.ts',
+      'tests/e2e/auto-evolve-verifiable-launch.spec.ts',
+      'tests/e2e/issue-161-mirrored-working-status-settle.spec.ts',
+      'tests/e2e/peer-compose-task-launch-ui.spec.ts',
+      'tests/e2e/peer-composer-runs-board-ui.spec.ts',
+      'tests/e2e/quota-routing-page-redesign.spec.ts',
+      'tests/e2e/runs-overview-container-layout.spec.ts',
       'tests/e2e/swarm-launch-terms-form.spec.ts',
+      'tests/e2e/task-workbench-retrospective-ipc.spec.ts',
       'tests/e2e/worktree-create-issue-agent-receipt.spec.ts',
       'tests/e2e/worktree-lineage.spec.ts',
       'tests/e2e/worktree-lineage-agent-expansion.spec.ts'
@@ -407,6 +420,15 @@ export const PR_E2E_SOURCE_ROUTES = [
  * reader knows what "registered" means here.
  */
 export const OPT_IN_E2E_LANES = [
+  {
+    id: 'agent-acceptance.scripted-workers',
+    spec: 'tests/e2e/agent-acceptance.spec.ts',
+    optIn: 'ORCA_CAPTURE_EVIDENCE=1',
+    envVar: 'ORCA_CAPTURE_EVIDENCE',
+    cadence: 'Manual when a source route selects the scenario or Worker acceptance is requested.',
+    owner: 'Operator requesting Agent acceptance',
+    command: 'node config/scripts/agent-acceptance.mjs run S1 (repeat for S3)'
+  },
   {
     id: 'recording.sim-remote',
     spec: 'tests/e2e/sim-remote-recording.spec.ts',

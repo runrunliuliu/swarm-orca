@@ -461,12 +461,14 @@ def _latest_verification_summary(attempt, head_sha):
 
 def _review_evidence(attempt, verdict, reviewed_head):
     change = attempt['evidence']['change']
-    change_sha = (change or {}).get('summary', {}).get('headSha')
+    summary = (change or {}).get('summary') or {}
+    change_sha = summary.get('headSha')
     latest = _latest_verification_summary(attempt, change_sha) \
         if change_sha else None
     return {'verdict': verdict, 'reviewedHeadSha': reviewed_head,
             'changeSha': change_sha,
-            'verificationPassed': bool(latest and latest.get('passed'))}
+            'verificationPassed': lifecycle.verification_satisfied(
+                bool(summary.get('docsOnly')), latest)}
 
 
 def record_review(state_dir, attempt_id, *, verdict, reviewer, reviewed_head,

@@ -1,14 +1,10 @@
 import { agentCustomModelLaunchId } from '../../shared/agent-custom-models-config'
 import { YOLO_TUI_AGENT_ARGS } from '../../shared/tui-agent-permissions'
 
-// `startupAgentArgs` REPLACES the configured default args for the launch — it
-// does not merge — so an unattended auto-evolve launch would silently drop the
-// bypass flags its default launch carries (issue #307: `devin --model …` ran
-// with no `--permission-mode bypass --respect-workspace-trust false` and sat on
-// approval prompts). Each spec'd agent restates the flags its yolo default
-// ships. Codex and pi are absent on purpose: codex's pinned contract predates
-// this and its profiles carry the posture, and pi has no yolo args to keep.
+// `startupAgentArgs` replaces the configured defaults, so unattended launches
+// restate each agent's YOLO flags explicitly. Pi has no YOLO args.
 const AUTO_EVOLVE_UNATTENDED_ARGS: Partial<Record<string, string>> = {
+  codex: YOLO_TUI_AGENT_ARGS.codex,
   devin: YOLO_TUI_AGENT_ARGS.devin,
   codebuddy: YOLO_TUI_AGENT_ARGS.codebuddy,
   antigravity: YOLO_TUI_AGENT_ARGS.antigravity

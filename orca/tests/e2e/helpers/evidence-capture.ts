@@ -1,6 +1,6 @@
 import type { ElectronApplication, Locator, Page } from '@stablyai/playwright-test'
 import { mkdir, rm } from 'node:fs/promises'
-import { basename, extname, relative, resolve } from 'node:path'
+import { basename, dirname, extname, relative, resolve } from 'node:path'
 import {
   startRecording,
   type Recording,
@@ -29,7 +29,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? `${error.name}: ${error.message}` : String(error)
 }
 
-function capturePath(name: string): { outputDir: string; screenshotPath: string; recordingDir: string } {
+function capturePath(name: string): { screenshotPath: string; recordingDir: string } {
   const outputDir = resolve(process.cwd(), 'pr-evidence')
   const screenshotPath = resolve(outputDir, name)
   const relativePath = relative(outputDir, screenshotPath)
@@ -38,7 +38,7 @@ function capturePath(name: string): { outputDir: string; screenshotPath: string;
   }
   const extension = extname(name)
   const stem = basename(name, extension)
-  return { outputDir, screenshotPath, recordingDir: resolve(outputDir, `${stem}-recording`) }
+  return { screenshotPath, recordingDir: resolve(outputDir, `${stem}-recording`) }
 }
 
 export async function captureEvidence(args: {
@@ -46,6 +46,7 @@ export async function captureEvidence(args: {
   name: string
   locator?: Locator
   record?: boolean
+  animations?: 'disabled'
 }): Promise<EvidenceCaptureResult> {
   if (!evidenceCaptureEnabled()) {
     return {}
@@ -55,7 +56,7 @@ export async function captureEvidence(args: {
   let paths: ReturnType<typeof capturePath>
   try {
     paths = capturePath(args.name)
-    await mkdir(paths.outputDir, { recursive: true })
+    await mkdir(dirname(paths.screenshotPath), { recursive: true })
   } catch (error) {
     return { skipped: `evidence capture skipped: ${errorMessage(error)}` }
   }
@@ -75,9 +76,11 @@ export async function captureEvidence(args: {
 
   let screenshotPath: string | undefined
   try {
-    await (args.locator
-      ? args.locator.screenshot({ path: paths.screenshotPath })
-      : args.page.screenshot({ path: paths.screenshotPath }))
+    const options = {
+      path: paths.screenshotPath,
+      ...(args.animations ? { animations: args.animations } : {})
+    }
+    await (args.locator ? args.locator.screenshot(options) : args.page.screenshot(options))
     screenshotPath = paths.screenshotPath
   } catch (error) {
     skipped.push(`screenshot was not written (${errorMessage(error)})`)

@@ -30,7 +30,7 @@ afterEach(() => {
 describe('autoEvolveLaunchAgentArgs', () => {
   it('builds per-agent explicit launch args', () => {
     expect(autoEvolveLaunchAgentArgs('codex', { profile: 'p', modelId: 'm' })).toBe(
-      '--profile p --model m'
+      '--dangerously-bypass-approvals-and-sandbox --profile p --model m'
     )
     expect(autoEvolveLaunchAgentArgs('devin', { profile: 'fam', modelId: 'var' })).toBe(
       '--permission-mode bypass --respect-workspace-trust false --model var'
@@ -51,10 +51,10 @@ describe('autoEvolveLaunchAgentArgs', () => {
     // its own config can differ from the bare default, and model-only
     // post-launch evidence could not detect the missing profile.
     expect(autoEvolveLaunchAgentArgs('codex', { profile: 'default', modelId: 'm' })).toBe(
-      '--model m'
+      '--dangerously-bypass-approvals-and-sandbox --model m'
     )
     expect(autoEvolveLaunchAgentArgs('codex', { profile: 'm', modelId: 'm' })).toBe(
-      '--profile m --model m'
+      '--dangerously-bypass-approvals-and-sandbox --profile m --model m'
     )
     expect(autoEvolveLaunchAgentArgs('pi', { profile: 'default', modelId: 'prov/m' })).toBe(
       '--model prov/m'
@@ -63,6 +63,7 @@ describe('autoEvolveLaunchAgentArgs', () => {
 
   it('returns null for agents without a launch spec', () => {
     expect(autoEvolveLaunchAgentArgs('claude', { profile: 'p', modelId: 'm' })).toBeNull()
+    expect(autoEvolveLaunchAgentArgs('codex-ark', { profile: 'p', modelId: 'm' })).toBeNull()
     expect(autoEvolveLaunchAgentArgs('not-an-agent', { profile: 'p', modelId: 'm' })).toBeNull()
     expect(hasAutoEvolveLaunchSpec('claude')).toBe(false)
     expect(hasAutoEvolveLaunchSpec('antigravity')).toBe(true)

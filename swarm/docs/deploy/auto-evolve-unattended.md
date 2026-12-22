@@ -71,7 +71,7 @@ repo / issue ID、凭据或私有策略；私有配置文件一律落在**仓库
   "startupPrompt": "<交接正文：政策入口、任务范围、允许写入范围、测试与验收、预算与截止期、停止条件、回报责任人>",
   "projectId": "<verified-project-id>",
   "projectHostSetupId": "<verified-project-host-setup-id>",
-  "baseBranch": "<confirmed-40-character-commit-sha>",
+  "baseRef": "origin/main",
   "workDir": "<abs-private-work-root>",
   "archiveDir": "<abs-private-archive-root>",
   "facts": {}
@@ -83,9 +83,16 @@ repo / issue ID、凭据或私有策略；私有配置文件一律落在**仓库
 | `startupAgent` | 单 Agent 形态的获准 Agent；或改用 `allowedAgents`（非空字符串数组，元素去重、禁空串与 `*`）做 Quota Routing 白名单。两者同配时 `startupAgent` 必须在 `allowedAgents` 内；皆缺失即 `agent_authorization_required` |
 | `startupPrompt` | 每次启动拼接的交接前缀；tick 会在其后追加 issue URL、Base SHA、工作目录/归档目录、冻结简报路径、deadline 与 verification.json 契约，操作者只写任务本体与政策入口 |
 | `projectId` | `linkedTaskSourceContext.projectId`；仓库有 `projectHostSetupId` 时一并给出（可选键） |
-| `baseBranch` | **固定 40 位小写 hex commit SHA**（`pinned_base_sha_required`）；不用 `main` 等移动引用 |
+| `baseRef` | 已注册 Git 远端的分支，格式 `<remote>/<branch>`。两个基线字段都省略时跟踪 `origin/main` |
+| `baseBranch` | 用 **固定 40 位小写 hex commit SHA** 锁定基线（`pinned_base_sha_required`）。与 `baseRef` 二选一，同时配置报 `base_config_conflict` |
 | `workDir` / `archiveDir` | 两个已批准的**互异绝对路径**（`distinct_absolute_directories_required`）；tick 在其下追加 `issue-<n>-<attemptId 前 12 位>` 任务子目录 |
 | `facts` | 可选，按 issue 号字符串索引的启动形态事实，供 `launch_mode` 判定；无人值守只允许 single，swarm/blocked 候选不会启动 |
+
+跟踪分支时，每次准备创建 worktree 都在已校验的本地仓库中 fetch 指定远端分支，
+随后将同一个完整 commit SHA 写入创建请求、启动提示和账本。账本 `baseline` 记录
+`source: remote_ref`、`ref` 和 `resolvedAt`（epoch 毫秒）。将旧配置中的 `baseBranch`
+替换为 `baseRef`，或移除 `baseBranch` 以跟踪默认分支。
+远端不可用、fetch 失败或 SHA 解析失败时，本轮拒绝启动，不消耗启动名额，也不使用本地旧引用。
 
 `verification.json` 契约由 tick 自动写进 prompt，无需在 `startupPrompt` 里重复：
 归档目录下的 JSON 数组（或单条 / `{"verifications": [...]}`），每条含
@@ -294,6 +301,7 @@ WantedBy=timers.target
 | `--reconcile-only` 报 `settle_context_missing` | 历史独立尝试缺 `archiveDir`/基线 | 保持 `Running` 等人工；补齐归档与基线事实后重跑对账 |
 | `state_dir_in_checkout` / `private_state_dir_required` | `$STATE_DIR` 在 git checkout 内、不是绝对路径或权限过宽 | 换到 checkout 外的 0700 目录；不要为了过检把状态目录挪进仓库 |
 | dry-run 正常、execute 报 `launch_file_required` / `agent_authorization_required` / `startup_prompt_required` | `launch.json` 缺失或字段不全 | 对照 §1.2 补齐；Agent 授权缺失是刻意 fail-closed，不回退默认 Agent |
+| `base_remote_unavailable` / `base_fetch_failed` / `base_resolution_failed` | 跟踪分支的远端配置、拉取或 commit 解析失败 | 核验目标仓库的远端、分支与无人值守 Git 凭据；修复后由下一轮重新 fetch |
 
 边界提醒：本文模板不构成授权本身。每次签发 `authorize`、安装或修改
 launchd/cron/systemd 单元、执行 `rebind-runtime`/`resume`/`revoke` 都需要
