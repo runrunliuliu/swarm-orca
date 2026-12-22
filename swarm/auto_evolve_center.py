@@ -600,12 +600,12 @@ def _item(root, entry, status, revision, at):
                       len(attempt.get('transitions', [])), event, head, revision),
         'repo': entry['repo'] or '', 'issue': entry['issue'] or 0,
         'taskKey': entry.get('taskKey') or '',
-        'title': entry['title'] or '', 'state': entry['state'],
+        'title': entry['title'] or '', 'state': entry['state'] or '',
         **_item_display(entry),
         **({'occupancy': entry['occupancy']} if entry.get('occupancy') else {}),
         'kind': 'notification', 'head': head,
         'reason': 'state_mismatch' if entry['stateMismatch'] else
-                  row.get('lastReason') or event.get('reason') or entry['state'],
+                  row.get('lastReason') or event.get('reason') or entry['state'] or '',
         'baselineOk': bool(baseline and captured.get('baselineSha') == baseline
                            and captured.get('changeHeadSha') == (head or None)
                            and captured.get('worktreeHead') == (attempt.get('worktree') or {}).get('head')),

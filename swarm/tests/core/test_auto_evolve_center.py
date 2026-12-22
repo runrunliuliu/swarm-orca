@@ -828,3 +828,27 @@ class CenterTests(OpsCase):
         view = center.execute([self.root], {'action': 'snapshot'},
                               now=lambda: self.at + 80)
         self.assertEqual(view['health']['projects'][0]['reconcileErrors'], [])
+
+    def test_item_without_attempts_emits_string_state_and_reason(self):
+        # A ledger task recorded without any scheduler row or ledger attempt has
+        # entry['state'] == None; the snapshot wire contract requires strings.
+        entry = {
+            'taskKey': 'task-no-attempt',
+            'issue': 59,
+            'repo': 'id:repo-test',
+            'title': 'Task without attempts',
+            'issueUrl': 'https://github.com/org/repo/issues/59',
+            'providerIdentity': None,
+            'state': None,
+            'schedulerState': None,
+            'ledgerState': None,
+            'stateMismatch': False,
+            'scheduler': None,
+            'ledger': None,
+            'occupancy': None,
+            'attemptCount': {'scheduler': 0, 'ledger': 0},
+        }
+        item = center._item(self.root, entry, {}, 'rev-1', self.at)
+        self.assertEqual(item['state'], '')
+        self.assertEqual(item['reason'], '')
+        self.assertEqual(item['kind'], 'notification')
