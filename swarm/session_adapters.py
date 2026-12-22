@@ -35,8 +35,13 @@ KNOWN_EVENT_MESSAGES = frozenset({"item_completed", "token_count", "thread_setti
                                   "task_started", "task_complete", "turn_aborted"})
 # Antigravity writes a step stream, not an event stream: a user request, then planner steps.
 KNOWN_AGY_RECORDS = frozenset({"USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "SYSTEM_MESSAGE"})
+# CodeBuddy writes one JSON object per record with top-level `cwd`/`sessionId`/`timestamp`.
+KNOWN_CODEBUDDY_RECORDS = frozenset({"message", "function_call", "function_call_result", "reasoning",
+                                     "credit-usage", "turn-metrics", "session-meta",
+                                     "file-history-snapshot", "summary", "ai-title",
+                                     "model-usage", "ptc-execution"})
 
-AGENTS = ("trae", "pi", "codex", "codex-ark", "agy")
+AGENTS = ("trae", "pi", "codex", "codex-ark", "agy", "codebuddy")
 CONTRACTS = {
     "trae": "trae-jsonl-rollout-v1",
     "pi": "pi-transcript-v3",
@@ -45,6 +50,7 @@ CONTRACTS = {
     "codex": "codex-jsonl-v1",
     "codex-ark": "codex-jsonl-v1",
     "agy": "antigravity-transcript-v1",
+    "codebuddy": "codebuddy-jsonl-v1",
 }
 
 # What one entry of `turns` means per adapter. Same task, same work: `pi` opens a turn per user
@@ -59,6 +65,8 @@ TURN_SEMANTICS = {
     "codex-ark": "per_task_started",
     # USER_INPUT opens the turn; the planner steps that follow extend it rather than adding turns.
     "agy": "per_user_request",
+    # A `role == "user"` message opens the turn; assistant messages and turn-metrics extend it.
+    "codebuddy": "per_user_message",
 }
 
 # Locally reproduced: zsh:1: no matches found and (eval):1: no matches found.
@@ -1062,3 +1070,366 @@ def _agy_request_text(content):
     if "</USER_REQUEST>" in text:
         text = text.split("</USER_REQUEST>", 1)[0]
     return [text.strip()]
+
+
+# --- codebuddy -----------------------------------------------------------------------------
+# CodeBuddy is a flat JSONL stream: a top-level `cwd`/`sessionId`/`timestamp` on every record,
+# `message` records with `role` and `content`, and separate `function_call` /
+# `function_call_result` records paired by `callId`. That pairing is exact, so a result is never
+# attributed to a neighboring call; output facts reuse `_output_facts` and `durationMs` is the
+# tool's own reported wall time. Usage is only marked known when a verified counter was present;
+# `turn-metrics.tokenDelta` has no verified semantics and stays unknown rather than summed.
+CODEBUDDY_OK_STATUSES = frozenset({"completed", "complete", "success", "succeeded", "ok"})
+CODEBUDDY_FAILED_STATUSES = frozenset({
+    "incomplete", "failed", "failure", "error", "errored", "cancelled", "canceled", "aborted",
+    "timeout",
+})
+CODEBUDDY_RUNNING_STATUSES = frozenset({"running", "in_progress", "pending", "queued"})
+
+
+def _codebuddy_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value != value or value < 0:
+        return None
+    if isinstance(value, int):
+        return value
+    return int(value) if value.is_integer() else value
+
+
+def _codebuddy_first_number(block, keys):
+    for key in keys:
+        value = _codebuddy_number(block.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def _codebuddy_nested_number(block, path):
+    current = block
+    for key in path:
+        current = _as_dict(current).get(key)
+    return _codebuddy_number(current)
+
+
+def _codebuddy_duration_ms(record):
+    for key in ("durationMs", "duration_ms"):
+        value = _codebuddy_number(record.get(key))
+        if value is not None:
+            return int(value)
+    return None
+
+
+def _codebuddy_output(raw_output):
+    """(texts, output_text) from a `function_call_result.output` value."""
+    if isinstance(raw_output, str):
+        return [raw_output], raw_output
+    if isinstance(raw_output, list):
+        texts = _content_texts(raw_output)
+        if not texts:
+            texts = [part for part in raw_output if isinstance(part, str)]
+        return texts, " ".join(texts)
+    block = _as_dict(raw_output)
+    if isinstance(block.get("text"), str):
+        return [block["text"]], block["text"]
+    if "content" in block:
+        texts = _content_texts(block.get("content"))
+        return texts, " ".join(texts)
+    return [], None
+
+
+def _codebuddy_snapshot(block):
+    """One token-usage snapshot with OpenAI-style names; absent fields stay None."""
+    block = _as_dict(block)
+    if not block:
+        return None
+    input_tokens = _codebuddy_first_number(
+        block, ("input_tokens", "input", "prompt_tokens", "promptTokens"))
+    output_tokens = _codebuddy_first_number(
+        block, ("output_tokens", "output", "completion_tokens", "completionTokens"))
+    cached = _codebuddy_first_number(
+        block, ("cache_read_input_tokens", "cache_read_tokens", "cacheRead", "cached_input"))
+    reasoning = _codebuddy_first_number(block, ("reasoning_tokens", "reasoning"))
+    total = _codebuddy_first_number(block, ("total_tokens", "totalTokens", "total"))
+    if total is None and input_tokens is not None and output_tokens is not None:
+        total = input_tokens + output_tokens
+    if all(value is None for value in (input_tokens, cached, output_tokens, reasoning, total)):
+        return None
+    return {"input": input_tokens, "cached_input": cached, "output": output_tokens,
+            "reasoning": reasoning, "total": total}
+
+
+def _codebuddy_raw_usage(record):
+    """Provider `rawUsage` for one model request, using Orca's verified accounting rules."""
+    raw = _as_dict(_as_dict(record.get("providerData")).get("rawUsage"))
+    if not raw:
+        return None
+    input_tokens = _codebuddy_first_number(
+        raw, ("prompt_tokens", "inputTokens", "input_tokens"))
+    output_tokens = _codebuddy_first_number(
+        raw, ("completion_tokens", "outputTokens", "output_tokens"))
+    cached = _codebuddy_nested_number(raw, ("prompt_tokens_details", "cached_tokens"))
+    for key in ("prompt_cache_hit_tokens", "cached_tokens", "cache_read_input_tokens"):
+        if cached is None:
+            cached = _codebuddy_number(raw.get(key))
+    if cached is not None and input_tokens is not None:
+        cached = min(cached, input_tokens)
+    reasoning = _codebuddy_nested_number(
+        raw, ("completion_tokens_details", "reasoning_tokens"))
+    if reasoning is None:
+        reasoning = _codebuddy_number(raw.get("completion_thinking_tokens"))
+    if reasoning is not None and output_tokens is not None:
+        reasoning = min(reasoning, output_tokens)
+    total = _codebuddy_number(raw.get("total_tokens"))
+    if total is None:
+        total = _codebuddy_number(raw.get("totalTokens"))
+    if total is None and input_tokens is not None and output_tokens is not None:
+        total = input_tokens + output_tokens
+    if all(value is None for value in (input_tokens, cached, output_tokens, reasoning, total)):
+        return None
+    return {"input": input_tokens, "cached_input": cached, "output": output_tokens,
+            "reasoning": reasoning, "total": total}
+
+
+def _codebuddy_sum_or_unknown(events, field):
+    values = [event.get(field) for event in events]
+    if not values or any(value is None for value in values):
+        return None
+    return sum(values)
+
+
+def _codebuddy_usage(raw_events, message_snapshot, billing_snapshot, turn_metrics_seen):
+    if raw_events:
+        return {
+            "known": True,
+            "counter_semantics": "per_request_sum",
+            "total_tokens": _codebuddy_sum_or_unknown(raw_events, "total"),
+            "input": _codebuddy_sum_or_unknown(raw_events, "input"),
+            "cached_input": _codebuddy_sum_or_unknown(raw_events, "cached_input"),
+            "output": _codebuddy_sum_or_unknown(raw_events, "output"),
+            "reasoning": _codebuddy_sum_or_unknown(raw_events, "reasoning"),
+            "cost_known": None,
+        }
+    snapshot = message_snapshot or billing_snapshot
+    if snapshot is not None:
+        return {
+            "known": any(value is not None for value in snapshot.values()),
+            "counter_semantics": "cumulative_thread_snapshot",
+            "total_tokens": snapshot.get("total"),
+            "input": snapshot.get("input"),
+            "cached_input": snapshot.get("cached_input"),
+            "output": snapshot.get("output"),
+            "reasoning": snapshot.get("reasoning"),
+            "cost_known": None,
+        }
+    if turn_metrics_seen:
+        return {
+            "known": False,
+            "counter_semantics": "unverified",
+            "total_tokens": None,
+            "input": None,
+            "cached_input": None,
+            "output": None,
+            "reasoning": None,
+            "cost_known": None,
+        }
+    return {
+        "known": False,
+        "counter_semantics": "absent",
+        "total_tokens": None,
+        "input": None,
+        "cached_input": None,
+        "output": None,
+        "reasoning": None,
+        "cost_known": None,
+    }
+
+
+def parse_codebuddy(path, issue=None):
+    """CodeBuddy JSONL: flat records with top-level cwd/sessionId, calls paired by callId."""
+    raw = _read_lines(path)
+    session = {"agent": "codebuddy", "contract": CONTRACTS["codebuddy"], "path": path,
+               "bytes": _bytes(path), "sha256": file_sha256(path), "gaps": []}
+    records = []
+    for index, line in enumerate(raw, 1):
+        try:
+            records.append((index, json.loads(line)))
+        except ValueError:
+            session["gaps"].append({"kind": "malformed_line", "line": index})
+    if not records:
+        session["gaps"].append({"kind": "empty_transcript"})
+        return _finish(session)
+    session.update({
+        "session_id": None,
+        "parent_thread_id": None,
+        "thread_source": "user",
+        "cwd": None,
+        "workspace_roots": [],
+        "first_at": None,
+    })
+    turns, calls, tools = [], [], {}
+    user_text = []
+    first_edit = None
+    current_turn = None
+    last_at = None
+    results = verdicts = 0
+    unknown_records = {}
+    raw_usage_events = []
+    raw_usage_seen = set()
+    message_usage = None
+    billing_usage = None
+    turn_metrics_seen = False
+    for record_position, (index, record) in enumerate(records):
+        if not isinstance(record, dict):
+            session["gaps"].append({"kind": "malformed_record", "line": index})
+            continue
+        stamp = _iso(record.get("timestamp"))
+        if session["first_at"] is None and stamp is not None:
+            session["first_at"] = stamp
+        if stamp is not None:
+            last_at = stamp
+        if session["session_id"] is None and record.get("sessionId"):
+            session["session_id"] = record.get("sessionId")
+        if (session["cwd"] is None and isinstance(record.get("cwd"), str)
+                and record["cwd"].strip()):
+            session["cwd"] = record["cwd"]
+        raw_usage = _codebuddy_raw_usage(record)
+        if raw_usage is not None:
+            provider = _as_dict(record.get("providerData"))
+            identity = tuple(provider.get(key) for key in
+                             ("conversationRequestId", "stepSeq", "messageId"))
+            if all(part is None for part in identity):
+                identity = None
+            if identity is None or identity not in raw_usage_seen:
+                if identity is not None:
+                    raw_usage_seen.add(identity)
+                raw_usage_events.append(raw_usage)
+        kind = record.get("type")
+        if kind not in KNOWN_CODEBUDDY_RECORDS:
+            key = kind or "<missing>"
+            unknown_records[key] = unknown_records.get(key, 0) + 1
+            continue
+        if kind == "message":
+            raw_message = record.get("message")
+            message_record = _as_dict(raw_message)
+            role = record.get("role") or message_record.get("role")
+            content = record.get("content")
+            if content is None and isinstance(raw_message, str):
+                content = raw_message
+            if content is None and "content" in message_record:
+                content = message_record.get("content")
+            texts = _content_texts(content)
+            if role == "user":
+                current_turn = {"index": len(turns) + 1, "started_at": stamp,
+                                "ended_at": None, "duration_s": None, "ttft_s": None,
+                                "line": index}
+                turns.append(current_turn)
+                user_text.extend(texts)
+            elif role == "assistant":
+                if current_turn is not None:
+                    current_turn["ended_at"] = stamp
+                usage_block = _as_dict(message_record.get("usage"))
+                if not usage_block:
+                    usage_block = _as_dict(record.get("usage"))
+                if usage_block:
+                    snapshot = _codebuddy_snapshot(usage_block)
+                    if snapshot is not None:
+                        message_usage = snapshot
+        elif kind == "function_call":
+            argument = _json_arg(record.get("arguments"))
+            canonical = classify_tool(record.get("name"), argument)
+            tools[canonical] = tools.get(canonical, 0) + 1
+            call = {
+                "line": index, "index": len(calls) + 1, "kind": canonical,
+                "name": record.get("name"), "call_id": record.get("callId"),
+                "command": _command_key(argument.get("command") or argument.get("cmd")),
+                "timestamp": stamp, "exit_code": None, "ok": None,
+            }
+            call_duration = _codebuddy_duration_ms(record)
+            if call_duration is not None:
+                call["tool_wall_ms"] = call_duration
+            calls.append(annotate_call(call, argument))
+            if canonical == "edit" and first_edit is None:
+                first_edit = len(calls)
+        elif kind == "function_call_result":
+            results += 1
+            texts, output = _codebuddy_output(record.get("output"))
+            code = _exit_code(output)
+            if code is not None:
+                verdicts += 1
+            call_id = record.get("callId")
+            target = None
+            if call_id:
+                for entry in reversed(calls):
+                    if entry.get("call_id") == call_id and entry.get("result_line") is None:
+                        target = entry
+                        break
+            if target is not None:
+                if code is not None:
+                    target["exit_code"] = code
+                    target["ok"] = code == 0
+                status = record.get("status")
+                status_key = status.strip().lower() if isinstance(status, str) else ""
+                if status_key in CODEBUDDY_FAILED_STATUSES:
+                    target["ok"] = False
+                elif status_key in CODEBUDDY_OK_STATUSES and target.get("ok") is None:
+                    target["ok"] = True
+                facts = _output_facts(texts, output, failed=_call_failed(target))
+                target["result_line"] = index
+                target["result_at"] = stamp
+                target["output_markers"] = output_markers(texts, index, target.get("ok"))
+                target["output_digest"] = facts["digest"]
+                target["recorded_output_bytes"] = facts["bytes"]
+                target["output_truncated"] = facts["truncated"]
+                duration = _codebuddy_duration_ms(record)
+                wall = duration if duration is not None else facts["wall_ms"]
+                if wall is None:
+                    wall = target.get("tool_wall_ms")
+                target["tool_wall_ms"] = wall
+                target["inner_tool_wall_ms"] = facts["inner_wall_ms"]
+                statuses = list(facts["statuses"])
+                if status_key in CODEBUDDY_RUNNING_STATUSES:
+                    statuses.append("running")
+                target["outcome"] = _call_outcome(target, statuses)
+                if _dispatch_check(target.get("command")):
+                    _keep_dispatch_text(session, index, output)
+                if rejection := _glob_rejection(
+                        texts, index, target, record.get("timestamp"),
+                        records[record_position + 1]
+                        if record_position + 1 < len(records) else None):
+                    target.setdefault("zsh_glob_rejection", rejection)
+        elif kind == "turn-metrics":
+            turn_metrics_seen = True
+            duration = _codebuddy_duration_ms(record)
+            if duration is not None and turns:
+                target_turn = current_turn if current_turn is not None else turns[-1]
+                target_turn["duration_s"] = round(duration / 1000.0, 3)
+                if target_turn.get("ended_at") is None:
+                    target_turn["ended_at"] = stamp
+        elif kind == "credit-usage":
+            billing = _as_dict(_as_dict(record.get("providerData")).get("billingUsage"))
+            if billing:
+                snapshot = _codebuddy_snapshot(billing)
+                if snapshot is not None:
+                    billing_usage = snapshot
+    if session["cwd"]:
+        session["workspace_roots"] = [session["cwd"]]
+    else:
+        session["gaps"].append({"kind": "missing_workspace_binding"})
+    for turn in turns:
+        if turn["duration_s"] is None:
+            turn["duration_s"] = _seconds(turn["ended_at"], turn["started_at"])
+    for record_type, count in sorted(unknown_records.items()):
+        session["gaps"].append({"kind": "unknown_record_type", "record_type": record_type,
+                                "count": count})
+    session.update({
+        "turns": turns, "tool_calls": calls, "tool_calls_by_kind": _sorted_counts(tools),
+        "first_edit_call": first_edit,
+        "calls_before_first_edit": (first_edit - 1) if first_edit else None,
+        "exit_code_coverage": {"results": results, "with_verdict": verdicts},
+        "usage": _codebuddy_usage(raw_usage_events, message_usage, billing_usage,
+                                  turn_metrics_seen),
+        "user_text": " ".join(user_text),
+        "last_at": last_at,
+    })
+    return _finish(session, issue=issue)

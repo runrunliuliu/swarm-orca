@@ -98,6 +98,8 @@ def _parse(agent, file, meta, issue):
         return retrospective.parse_pi(file, issue=issue)
     if agent == 'agy':
         return retrospective.parse_agy(file, workspace=meta['workspace'], issue=issue)
+    if agent == 'codebuddy':
+        return retrospective.parse_codebuddy(file, issue=issue)
     return retrospective.parse_codex_rollout(file, agent, issue=issue)
 
 

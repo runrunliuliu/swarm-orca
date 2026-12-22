@@ -124,6 +124,54 @@ class LiveRunnerCase(unittest.TestCase):
         self.assertIn('authorization_missing', report['degradedReasons'])
         self.assertFalse((self.state / 'live').exists())
 
+    def test_codebuddy_discovery_binds_ledger_session_and_hits_duplicate_read(self):
+        request = fixture.params(issue=89)
+        task = live.lifecycle.task_record(request)
+        ref = live.lifecycle.attempt_ref(request)
+        live.lifecycle.reserve(self.state, ref, task, {})
+        live.lifecycle.record_worktree(self.state, ref, {'result': {'worktree': {
+            'id': 'repo-test::' + sessions.WORKTREE, 'path': sessions.WORKTREE}}})
+        cbroot = self.root / 'codebuddy'
+        host = {'schemaVersion': 1, 'stateDir': str(self.state), 'repo': task['repo'],
+                'projectId': 'github:example/project',
+                'providerIdentity': task['providerIdentity'],
+                'authorizationFile': str(self.root / 'launch.json'),
+                'live': {'sources': {'sessionRoots': {'codebuddy': [str(cbroot)]}}}}
+        (self.root / 'auto-evolve-host.json').write_text(json.dumps(host))
+        reads = [
+            {'call_id': 'r1', 'name': 'Read',
+             'arguments': {'file_path': 'swarm/x.py', 'offset': 1, 'limit': 20},
+             'output': 'same body', 'status': 'completed', 'duration_ms': 25},
+            {'call_id': 'r2', 'name': 'Read',
+             'arguments': {'file_path': 'swarm/x.py', 'offset': 1, 'limit': 20},
+             'output': 'same body', 'status': 'completed', 'duration_ms': 30},
+        ]
+        sessions.write_jsonl(cbroot / 'encoded-bucket' / 'cb-bound.jsonl',
+                             sessions.codebuddy_session(session_id='cb-bound',
+                                                        user_text='fix issue #89',
+                                                        tools=reads))
+        sessions.write_jsonl(cbroot / 'encoded-bucket' / 'cb-mismatch.jsonl',
+                             sessions.codebuddy_session(session_id='cb-mismatch',
+                                                        user_text='fix issue #7'))
+        unbound_path = '/scratch/unregistered-worktree'
+        sessions.write_jsonl(cbroot / 'other-bucket' / 'cb-unbound.jsonl',
+                             sessions.codebuddy_session(session_id='cb-unbound',
+                                                        cwd=unbound_path,
+                                                        user_text='fix issue #89'))
+        with patch.dict(os.environ, ORCA_USER_DATA_PATH=str(self.root)), \
+                patch.object(live.live_sessions, 'default_roots',
+                             return_value={'codebuddy': str(cbroot),
+                                           'devin': str(self.root / 'devin-empty')}), \
+                patch.object(live.live_sessions, '_worktrees',
+                             return_value=({sessions.WORKTREE, unbound_path}, False)):
+            report = live.run_once(live.build_parser().parse_args(['run']))
+        self.assertEqual(report['summary']['agentSessions'], {'codebuddy': 3})
+        self.assertEqual(report['summary']['sessionsLedgerBound'], 1)
+        self.assertEqual(report['summary']['sessionsObservedOnly'], 2)
+        self.assertFalse(report['inputErrors'])
+        read_status = report['detectionCounts']['statuses']['duplicate_read']
+        self.assertEqual(read_status.get('hit'), 1)
+
     def test_devin_needs_a_unique_binding_and_matching_user_intent(self):
         request = fixture.params(issue=89)
         task = live.lifecycle.task_record(request)

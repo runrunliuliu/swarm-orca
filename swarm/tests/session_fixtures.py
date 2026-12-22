@@ -170,3 +170,68 @@ def dispatched_worker(*, task="task_1", dispatch="ctx_1", inbox="no messages",
                                                 else worker_preamble(task=task,
                                                                      dispatch=dispatch)}]}})
     return records
+
+
+CODEBUDDY_BASE_MS = 1_760_000_000_000
+
+
+def codebuddy_session(*, session_id="cb-1", cwd=WORKTREE, user_text="issue #89",
+                      tools=(), assistant_text="done", usage=None,
+                      turn_duration_ms=None, token_delta=None, extra=(),
+                      start_ms=CODEBUDDY_BASE_MS):
+    """Synthetic CodeBuddy JSONL: user message, paired call/result records, turn metrics.
+
+    `tools` entries are dicts with `call_id`, `name`, `arguments`, `output`, `status`,
+    `duration_ms`, and optionally `with_result=False` for an unpaired call.
+    """
+    records = [{
+        "id": "u-1", "type": "message", "role": "user", "sessionId": session_id, "cwd": cwd,
+        "timestamp": start_ms,
+        "content": [{"type": "input_text", "text": user_text}],
+    }]
+    cursor = start_ms + 1000
+    for position, tool in enumerate(tools):
+        call_id = tool.get("call_id", f"c{position}")
+        name = tool.get("name", "Bash")
+        arguments = tool.get("arguments", {"command": "git status --porcelain"})
+        records.append({
+            "id": f"call-{position}-id", "type": "function_call", "sessionId": session_id,
+            "cwd": cwd, "timestamp": cursor, "callId": call_id, "name": name,
+            "arguments": arguments if isinstance(arguments, str) else json.dumps(arguments),
+        })
+        result_ms = cursor + 500
+        if tool.get("with_result", True):
+            output = tool.get("output", "ok")
+            if isinstance(output, str):
+                output_payload = {"type": "text", "text": output}
+            else:
+                output_payload = output
+            result = {
+                "id": f"result-{position}-id", "type": "function_call_result",
+                "sessionId": session_id, "cwd": cwd, "timestamp": result_ms,
+                "callId": call_id, "name": name,
+                "status": tool.get("status", "completed"), "output": output_payload,
+            }
+            if "duration_ms" in tool:
+                result["durationMs"] = tool["duration_ms"]
+            records.append(result)
+        cursor = result_ms + 1000
+    assistant = {
+        "id": "a-1", "type": "message", "role": "assistant", "sessionId": session_id, "cwd": cwd,
+        "timestamp": cursor,
+        "content": [{"type": "output_text", "text": assistant_text}],
+    }
+    if usage is not None:
+        assistant["message"] = {"usage": usage}
+    records.append(assistant)
+    cursor += 500
+    if turn_duration_ms is not None or token_delta is not None:
+        metrics = {"id": "tm-1", "type": "turn-metrics", "sessionId": session_id,
+                   "cwd": cwd, "timestamp": cursor}
+        if turn_duration_ms is not None:
+            metrics["durationMs"] = turn_duration_ms
+        if token_delta is not None:
+            metrics["tokenDelta"] = token_delta
+        records.append(metrics)
+    records.extend(extra)
+    return records

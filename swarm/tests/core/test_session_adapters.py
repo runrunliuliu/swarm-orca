@@ -7,7 +7,8 @@ import unittest
 from pathlib import Path
 
 import session_retrospective as retrospective
-from session_fixtures import WORKTREE, iso, pi_session, rollout, rollout_calls, write_jsonl
+from session_fixtures import (WORKTREE, codebuddy_session, iso, pi_session, rollout,
+                              rollout_calls, write_jsonl)
 import session_adapters as adapters
 
 
@@ -277,6 +278,197 @@ class AgyAdapterTests(unittest.TestCase):
         session = adapters.parse_agy(str(self.transcript), workspace=WORKTREE)
         self.assertIn("#89", session["user_text"])
         self.assertNotIn("<USER_REQUEST>", session["user_text"])
+
+
+class CodeBuddyAdapterTests(unittest.TestCase):
+    """CodeBuddy: flat JSONL, callId pairing, verified usage only when semantics are known."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def write(self, records, name="cb-1.jsonl"):
+        return write_jsonl(self.root / "projects" / "encoded-bucket" / name, records)
+
+    def test_contract_and_session_identity(self):
+        self.assertIn("codebuddy", adapters.AGENTS)
+        self.assertEqual(adapters.CONTRACTS["codebuddy"], "codebuddy-jsonl-v1")
+        self.assertEqual(adapters.TURN_SEMANTICS["codebuddy"], "per_user_message")
+        path = self.write(codebuddy_session(
+            user_text="please fix issue #89", assistant_text="done"))
+        session = adapters.parse_codebuddy(str(path))
+        self.assertEqual(session["agent"], "codebuddy")
+        self.assertEqual(session["contract"], "codebuddy-jsonl-v1")
+        self.assertEqual(session["session_id"], "cb-1")
+        self.assertEqual(session["cwd"], WORKTREE)
+        self.assertEqual(session["workspace_roots"], [WORKTREE])
+        self.assertEqual(session["first_at"], iso(1_760_000_000))
+        self.assertEqual(session["user_text"], "please fix issue #89")
+        self.assertEqual(len(session["turns"]), 1)
+        self.assertEqual(session["gaps"], [])
+
+    def test_call_result_pairing_output_facts_and_duration(self):
+        tools = [
+            {"call_id": "r1", "name": "Read", "arguments":
+             {"file_path": "swarm/x.py", "offset": 10, "limit": 5},
+             "output": "alpha\nbeta", "status": "completed", "duration_ms": 320},
+            {"call_id": "b1", "name": "Bash", "arguments": {"command": "grep -rn foo ."},
+             "output": "Process exited with code 1", "status": "completed",
+             "duration_ms": 80},
+            {"call_id": "t1", "name": "Bash", "arguments": {"command": "cat big"},
+             "output": "Warning: truncated output (original token count: 9000)\npartial",
+             "status": "completed", "duration_ms": 40},
+            {"call_id": "e1", "name": "Bash", "arguments": {"command": "true"},
+             "output": "", "status": "completed", "duration_ms": 5},
+            {"call_id": "f1", "name": "Bash", "arguments": {"command": "cat missing"},
+             "output": "boom", "status": "incomplete", "duration_ms": 7},
+        ]
+        records = codebuddy_session(tools=tools, user_text="fix issue #89")
+        records.append({
+            "id": "orphan-id", "type": "function_call_result", "sessionId": "cb-1",
+            "cwd": WORKTREE, "timestamp": 1_760_000_099_000, "callId": "no-such-call",
+            "name": "Bash", "status": "completed",
+            "output": {"type": "text", "text": "stray output"},
+        })
+        session = adapters.parse_codebuddy(str(self.write(records)))
+        calls = {call["call_id"]: call for call in session["tool_calls"]}
+        self.assertEqual(len(session["tool_calls"]), 5)
+
+        read = calls["r1"]
+        self.assertEqual(read["kind"], "read")
+        self.assertEqual(read["read_target"], {"path": "swarm/x.py", "start": 10, "end": 14,
+                                               "source": "arguments"})
+        self.assertEqual(read["timestamp"], iso(1_760_000_001))
+        self.assertEqual(read["tool_wall_ms"], 320)
+        self.assertEqual(read["result_at"], iso(1_760_000_001.5))
+        self.assertEqual(read["output_digest"],
+                         hashlib.sha256(b"alpha\nbeta").hexdigest())
+        self.assertEqual(read["recorded_output_bytes"], len(b"alpha\nbeta"))
+        self.assertFalse(read["output_truncated"])
+        self.assertEqual(read["outcome"], "ok")
+        self.assertIs(read["ok"], True)
+
+        failed = calls["b1"]
+        self.assertEqual(failed["kind"], "search")
+        self.assertEqual(failed["search_terms"], ["foo"])
+        self.assertEqual(failed["exit_code"], 1)
+        self.assertIs(failed["ok"], False)
+        self.assertEqual(failed["outcome"], "failed")
+        self.assertIsNone(failed["output_digest"])
+        self.assertEqual(failed["recorded_output_bytes"],
+                         len("Process exited with code 1".encode()))
+        self.assertEqual(failed["tool_wall_ms"], 80)
+
+        truncated = calls["t1"]
+        self.assertTrue(truncated["output_truncated"])
+        self.assertIsNone(truncated["output_digest"])
+        self.assertEqual(truncated["outcome"], "ok")
+
+        empty = calls["e1"]
+        self.assertIsNone(empty["output_digest"])
+        self.assertEqual(empty["recorded_output_bytes"], 0)
+        self.assertEqual(empty["outcome"], "ok")
+
+        incomplete = calls["f1"]
+        self.assertIs(incomplete["ok"], False)
+        self.assertEqual(incomplete["outcome"], "failed")
+        self.assertIsNone(incomplete["output_digest"])
+        self.assertEqual(session["exit_code_coverage"]["results"], 6)
+        self.assertEqual(session["exit_code_coverage"]["with_verdict"], 1)
+
+    def test_exact_call_id_pairing_ignores_order_and_missing_id(self):
+        records = codebuddy_session(
+            tools=[], start_ms=1_760_000_000_000)
+        records[1:1] = [
+            {"type": "function_call", "sessionId": "cb-1", "cwd": WORKTREE,
+             "timestamp": 1_760_000_001_000, "callId": "c1", "name": "Read",
+             "arguments": json.dumps({"file_path": "a.py"})},
+            {"type": "function_call", "sessionId": "cb-1", "cwd": WORKTREE,
+             "timestamp": 1_760_000_001_100, "callId": "c2", "name": "Read",
+             "arguments": json.dumps({"file_path": "b.py"})},
+            {"type": "function_call_result", "sessionId": "cb-1", "cwd": WORKTREE,
+             "timestamp": 1_760_000_002_000, "callId": "c2", "name": "Read",
+             "status": "completed", "output": {"type": "text", "text": "B"}},
+            {"type": "function_call_result", "sessionId": "cb-1", "cwd": WORKTREE,
+             "timestamp": 1_760_000_002_100, "callId": "c1", "name": "Read",
+             "status": "completed", "output": {"type": "text", "text": "A"}},
+            {"type": "function_call_result", "sessionId": "cb-1", "cwd": WORKTREE,
+             "timestamp": 1_760_000_002_200, "name": "Read",
+             "status": "completed", "output": {"type": "text", "text": "orphan"}},
+        ]
+        session = adapters.parse_codebuddy(str(self.write(records)))
+        calls = {call["call_id"]: call for call in session["tool_calls"]}
+        self.assertEqual(calls["c1"]["output_digest"], hashlib.sha256(b"A").hexdigest())
+        self.assertEqual(calls["c2"]["output_digest"], hashlib.sha256(b"B").hexdigest())
+        self.assertEqual(session["exit_code_coverage"]["results"], 3)
+
+    def test_read_target_edit_paths_poll_object_and_turn_duration(self):
+        tools = [
+            {"call_id": "c1", "name": "Read",
+             "arguments": {"file_path": "swarm/x.py", "offset": 1, "limit": 20}},
+            {"call_id": "c2", "name": "Edit",
+             "arguments": {"file_path": "swarm/x.py", "old_string": "a", "new_string": "b"}},
+            {"call_id": "c3", "name": "wait", "arguments": {"cell_id": "cell-9"}},
+        ]
+        session = adapters.parse_codebuddy(str(self.write(codebuddy_session(
+            tools=tools, turn_duration_ms=4200, token_delta=999))))
+        calls = {call["call_id"]: call for call in session["tool_calls"]}
+        self.assertEqual(calls["c1"]["read_target"],
+                         {"path": "swarm/x.py", "start": 1, "end": 20, "source": "arguments"})
+        self.assertEqual(calls["c2"]["kind"], "edit")
+        self.assertEqual(calls["c2"]["edit_paths"], ["swarm/x.py"])
+        self.assertEqual(calls["c3"]["poll_object"], "cell-9")
+        self.assertEqual(session["first_edit_call"], 2)
+        self.assertEqual(session["turns"][0]["duration_s"], 4.2)
+        # tokenDelta has no verified semantics: the usage stays unknown, never guessed as zero.
+        self.assertFalse(session["usage"]["known"])
+        self.assertEqual(session["usage"]["counter_semantics"], "unverified")
+        self.assertIsNone(session["usage"]["total_tokens"])
+
+    def test_usage_uses_verified_provider_counts_and_snapshots(self):
+        path = self.write(codebuddy_session(usage={
+            "input_tokens": 100, "output_tokens": 20, "total_tokens": 125,
+            "cache_read_input_tokens": 5}), name="message-usage.jsonl")
+        usage = adapters.parse_codebuddy(str(path))["usage"]
+        self.assertTrue(usage["known"])
+        self.assertEqual(usage["counter_semantics"], "cumulative_thread_snapshot")
+        self.assertEqual((usage["total_tokens"], usage["input"], usage["output"],
+                          usage["cached_input"]), (125, 100, 20, 5))
+
+        raw = codebuddy_session(extra=[{
+            "id": "raw-1", "type": "reasoning", "sessionId": "cb-1", "cwd": WORKTREE,
+            "timestamp": 1_760_000_099_000,
+            "providerData": {"rawUsage": {
+                "prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 125,
+                "prompt_tokens_details": {"cached_tokens": 5},
+                "completion_tokens_details": {"reasoning_tokens": 3}}}}])
+        usage = adapters.parse_codebuddy(str(self.write(raw, "raw-usage.jsonl")))["usage"]
+        self.assertTrue(usage["known"])
+        self.assertEqual(usage["counter_semantics"], "per_request_sum")
+        self.assertEqual((usage["total_tokens"], usage["input"], usage["output"],
+                          usage["cached_input"], usage["reasoning"]),
+                         (125, 100, 20, 5, 3))
+
+        credit = codebuddy_session(extra=[{
+            "id": "credit-1", "type": "credit-usage", "cwd": WORKTREE,
+            "timestamp": 1_760_000_099_000,
+            "providerData": {"billingUsage": {
+                "prompt_tokens": 80, "completion_tokens": 10,
+                "cache_read_input_tokens": 20}}}])
+        usage = adapters.parse_codebuddy(str(self.write(credit, "credit.jsonl")))["usage"]
+        self.assertTrue(usage["known"])
+        self.assertEqual((usage["total_tokens"], usage["input"], usage["output"],
+                          usage["cached_input"]), (90, 80, 10, 20))
+
+    def test_unknown_record_type_and_missing_usage_are_reported_not_zero(self):
+        records = codebuddy_session(extra=[{
+            "type": "mystery", "cwd": WORKTREE, "timestamp": 1_760_000_099_000}])
+        session = adapters.parse_codebuddy(str(self.write(records, "unknown.jsonl")))
+        self.assertEqual([(gap["kind"], gap.get("record_type")) for gap in session["gaps"]],
+                         [("unknown_record_type", "mystery")])
+        self.assertFalse(session["usage"]["known"])
+        self.assertIsNone(session["usage"]["total_tokens"])
 
 
 class AdapterTests(unittest.TestCase):
