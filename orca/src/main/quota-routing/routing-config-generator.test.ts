@@ -150,7 +150,7 @@ model = "ignored"`
     mkdirSync(join(home, '.codebuddy'), { recursive: true })
     writeFileSync(
       join(home, '.codebuddy', 'models.json'),
-      JSON.stringify({ models: ['deepseek-v4.1-flash'] })
+      JSON.stringify({ models: ['intl:deepseek-v4.1-flash', 'deepseek-v4.1-flash'] })
     )
 
     mkdirSync(join(home, '.pi', 'agent'), { recursive: true })
@@ -158,7 +158,10 @@ model = "ignored"`
       join(home, '.pi', 'agent', 'models.json'),
       JSON.stringify({
         providers: {
-          customproxy: { apiKey: 'secret-never-copied', models: [{ id: 'deepseek-v4.1-flash' }] }
+          customproxy: {
+            apiKey: 'secret-never-copied',
+            models: [{ id: 'intl:glm-5.3' }, { id: 'deepseek-v4.1-flash' }]
+          }
         }
       })
     )
@@ -207,8 +210,10 @@ model = "ignored"`
     expect(select('standard')).toBe('devin:deepseek-v4.1-flash')
     expect(select('light')).toBe('devin:gemini-4-neon')
     expect(select('heavy')).toBeNull()
-    expect(byId.get('codebuddy:deepseek-v4.1-flash')?.poolId).toBe('codebuddy_intl_free')
-    expect(byId.get('pi:proxy-deepseek-v4.1-flash')?.poolId).toBe('codebuddy_intl_free')
+    expect(byId.get('codebuddy:intl-deepseek-v4.1-flash')?.poolId).toBe('codebuddy_intl_free')
+    expect(byId.get('codebuddy:deepseek-v4.1-flash')?.poolId).toBe('codebuddy_cn')
+    expect(byId.get('pi:proxy-intl-glm-5.3')?.poolId).toBe('codebuddy_intl_free')
+    expect(byId.get('pi:proxy-deepseek-v4.1-flash')?.poolId).toBe('codebuddy_cn')
     expect(byId.get('pi:official-deepseek-flash')?.poolId).toBe('deepseek_official_api')
   })
 })

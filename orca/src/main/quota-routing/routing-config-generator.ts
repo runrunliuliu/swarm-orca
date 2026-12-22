@@ -141,6 +141,39 @@ function pushCandidateOnce(
   }
 }
 
+/** Proxy-style model ids prefix the international edition with `intl:`
+ *  (e.g. RapidProxy's WorkBuddy group); bare ids are the CN edition. */
+function isIntlPrefixedModel(model: string): boolean {
+  return model.trim().toLowerCase().startsWith('intl:')
+}
+
+const CODEBUDDY_INTL_FREE_POOL: QuotaPoolConfig = {
+  poolId: 'codebuddy_intl_free',
+  label: 'CodeBuddy Intl Free (Shared Rate-Limit Pool)',
+  kind: 'rate_limit_only',
+  costTier: 'free',
+  maxConcurrency: 2,
+  defaultCooldownSec: 120
+}
+
+const CODEBUDDY_CN_POOL: QuotaPoolConfig = {
+  poolId: 'codebuddy_cn',
+  label: 'CodeBuddy CN (Credits Pool)',
+  kind: 'rate_limit_only',
+  costTier: 'credits',
+  maxConcurrency: 2,
+  defaultCooldownSec: 120
+}
+
+const PI_CUSTOM_PROXY_POOL: QuotaPoolConfig = {
+  poolId: 'pi_custom_proxy',
+  label: 'Pi Custom Proxy Pool',
+  kind: 'rate_limit_only',
+  costTier: 'free',
+  maxConcurrency: 2,
+  defaultCooldownSec: 120
+}
+
 /**
  * Generates an `AgentQuotaRoutingConfig` from local agent model/settings files.
  * Reads only model identifiers and provider keys — never reads or copies secrets or URLs.
@@ -256,31 +289,28 @@ export function generateAgentQuotaRoutingConfig(
     }
   }
 
-  // 4. CodeBuddy (~/.codebuddy/models.json)
+  // 4. CodeBuddy (~/.codebuddy/models.json) — `intl:`-prefixed ids are the
+  // international edition's free pool; bare ids are the CN edition's credits.
   const cbModelsRaw = readJsonFile(join(home, '.codebuddy', 'models.json'))
   const cbModels = isRecord(cbModelsRaw) ? extractModelIds(cbModelsRaw.models) : []
-  if (cbModels.length > 0) {
-    pushPoolOnce(pools, {
-      poolId: 'codebuddy_intl_free',
-      label: 'CodeBuddy Intl Free (Shared Rate-Limit Pool)',
-      kind: 'rate_limit_only',
-      costTier: 'free',
-      maxConcurrency: 2,
-      defaultCooldownSec: 120
+  if (cbModels.some(isIntlPrefixedModel)) {
+    pushPoolOnce(pools, CODEBUDDY_INTL_FREE_POOL)
+  }
+  if (cbModels.some((model) => !isIntlPrefixedModel(model))) {
+    pushPoolOnce(pools, CODEBUDDY_CN_POOL)
+  }
+  for (const model of cbModels) {
+    pushCandidateOnce(candidates, {
+      candidateId: `codebuddy:${slugifyProfile(model)}`,
+      agent: 'codebuddy',
+      profile: model,
+      modelId: model,
+      poolId: isIntlPrefixedModel(model) ? CODEBUDDY_INTL_FREE_POOL.poolId : CODEBUDDY_CN_POOL.poolId,
+      enabled: true,
+      allowedTaskTiers: ['light', 'standard'],
+      taskAffinity: { light: 85, standard: 75 },
+      capabilities: ['code']
     })
-    for (const model of cbModels) {
-      pushCandidateOnce(candidates, {
-        candidateId: `codebuddy:${slugifyProfile(model)}`,
-        agent: 'codebuddy',
-        profile: model,
-        modelId: model,
-        poolId: 'codebuddy_intl_free',
-        enabled: true,
-        allowedTaskTiers: ['light', 'standard'],
-        taskAffinity: { light: 85, standard: 75 },
-        capabilities: ['code']
-      })
-    }
   }
 
   // 5. Trae CLI (~/.trae/cli/models_cache.json) — membership subscription with no
@@ -344,26 +374,25 @@ export function generateAgentQuotaRoutingConfig(
       if (models.length === 0) {
         continue
       }
-      // Custom proxy models share the free rate-limit pool when CodeBuddy intl is present.
-      const poolId = pools.some((p) => p.poolId === 'codebuddy_intl_free')
-        ? 'codebuddy_intl_free'
-        : 'pi_custom_proxy'
-      pushPoolOnce(pools, {
-        poolId,
-        label: 'Pi Custom Proxy Pool',
-        kind: 'rate_limit_only',
-        costTier: 'free',
-        maxConcurrency: 2,
-        defaultCooldownSec: 120
-      })
       for (const model of models) {
+        // Same edition split as CodeBuddy: `intl:` ids ride the intl free
+        // pool, bare ids follow the CN pool when present, else the legacy
+        // intl/custom-proxy fallback.
+        const pool = isIntlPrefixedModel(model)
+          ? CODEBUDDY_INTL_FREE_POOL
+          : pools.some((p) => p.poolId === CODEBUDDY_CN_POOL.poolId)
+            ? CODEBUDDY_CN_POOL
+            : pools.some((p) => p.poolId === CODEBUDDY_INTL_FREE_POOL.poolId)
+              ? CODEBUDDY_INTL_FREE_POOL
+              : PI_CUSTOM_PROXY_POOL
+        pushPoolOnce(pools, pool)
         const selector = `${providerKey}/${model}`
         pushCandidateOnce(candidates, {
           candidateId: `pi:proxy-${slugifyProfile(model)}`,
           agent: 'pi',
           profile: selector,
           modelId: selector,
-          poolId,
+          poolId: pool.poolId,
           enabled: true,
           allowedTaskTiers: ['light', 'standard'],
           taskAffinity: { light: 80, standard: 72 },
