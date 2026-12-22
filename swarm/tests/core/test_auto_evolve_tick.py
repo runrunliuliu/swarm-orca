@@ -1943,6 +1943,20 @@ class TickTests(LifecycleCase):
         self.assertEqual(report['reconciliation'][0]['decisionRequest']['state'], 'NeedsDecision')
         self.check_state('NeedsDecision')
 
+    def test_permission_escalation_skips_without_an_unexpired_authorization(self):
+        self.authorize(starts=1)
+        self.run_tick('--execute')
+        self.check_state('Running')
+        self.status = 'permission'
+        # Past the authorization deadline: escalating would record a decision
+        # whose validUntil is already past. Center drops it as expired and tick
+        # no longer reconciles NeedsDecision, so the attempt would be stranded.
+        self.advance(61)
+        report = self.run_reconcile_only()
+        self.assertEqual(report['reconciliation'][0]['agentStatus']['status'], 'permission')
+        self.assertNotIn('decisionRequest', report['reconciliation'][0])
+        self.check_state('Running')
+
     def test_permission_escalation_skips_non_permission_and_non_running_agent(self):
         self.authorize(starts=1)
         self.run_tick('--execute')

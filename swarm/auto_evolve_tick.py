@@ -504,10 +504,15 @@ class Round:
                  or (attempt.get('recommendation') or {}).get('agent')
                  or 'agent')
         issue = request.get('issue') if request.get('issue') is not None else entry.get('issue')
-        auth = self.store.authorization() or self.store.latest_authorization() or {}
+        # Only an active, unexpired authorization bounds the decision. A
+        # NeedsDecision card is outside ACTIVE (tick stops reconciling it) and
+        # center drops a decision whose validUntil has already passed, so
+        # escalating with no live authorization would strand the attempt
+        # instead of escalating it. Without one, keep reconciling as before.
+        auth = self.store.authorization() or {}
         valid_until = auth.get('deadlineAt')
-        if type(valid_until) is not int or valid_until <= 0:
-            valid_until = None
+        if type(valid_until) is not int or valid_until <= self.clock():
+            return
         question = (
             f"Agent {agent} on issue #{issue} is waiting for a permission decision "
             f"in terminal {terminal_handle}. Approve or deny the prompt in the terminal, "
