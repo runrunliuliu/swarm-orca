@@ -419,6 +419,8 @@ def _run_goal_judge(snapshot, *, args, transport, clock, goals, goals_error,
     if attempted:
         _refresh_after_judge(snapshot, transport, args, clock, recommend_params)
     finish('ok')
+    # The rank stage shares this round's budget, so it needs the stage start.
+    return start_s
 
 
 def _refresh_after_judge(snapshot, transport, args, clock, recommend_params):
@@ -548,6 +550,8 @@ def _invoke_rank(config, payload, timeout, allowed):
             text=True, capture_output=True, timeout=max(0.01, float(timeout)))
     except subprocess.TimeoutExpired:
         return goal_judge.rank_unknown('timeout')
+    except UnicodeError:
+        return goal_judge.rank_unknown('invalid_output')
     except OSError:
         return goal_judge.rank_unknown('agent_unavailable')
     if completed.returncode != 0:
@@ -585,7 +589,8 @@ def _cached_rank_order(entry, version, repo, candidate_set):
 
 
 def _run_goal_rank(snapshot, *, args, transport, clock, goals, goals_error,
-                   state_dir, judge_config, recommend_params, authorization=None):
+                   state_dir, judge_config, recommend_params, authorization=None,
+                   round_start=None):
     """AE-G2: one rank call over the eligible set; annotate ``goalRanking``.
 
     Runs in observe mode too — the annotation only feeds the read-only
@@ -651,7 +656,13 @@ def _run_goal_rank(snapshot, *, args, transport, clock, goals, goals_error,
     if not isinstance(budget, (int, float)) or isinstance(budget, bool) \
             or budget <= 0:
         budget = 180
-    timeout = min(float(per_call), float(budget))
+    remaining = float(budget)
+    if round_start is not None:
+        remaining = max(0.0, remaining - max(0.0, clock() - round_start))
+        if remaining <= 0:
+            return finish('skipped', 'budget_exhausted',
+                          source='baseline_fallback')
+    timeout = min(float(per_call), remaining)
     payload = {'candidates': candidates, 'goals': _judge_goals(goals['goals']),
                'goalsVersion': version, 'baselineOrder': baseline_order}
     summary['calls'] = 1
@@ -806,7 +817,7 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
     resolved_judge = judge if judge is not None else _resolve_judge_config(
         args, judge_config)
     if resolved_judge is not None:
-        _run_goal_judge(
+        round_start = _run_goal_judge(
             snapshot, args=args, transport=transport, clock=clock, goals=goals,
             goals_error=goals_error, state_dir=cache_root,
             judge_config=resolved_judge, quota=quota,
@@ -815,7 +826,8 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
             snapshot, args=args, transport=transport, clock=clock, goals=goals,
             goals_error=goals_error, state_dir=cache_root,
             judge_config=resolved_judge,
-            recommend_params=recommend_params, authorization=plan_authorization)
+            recommend_params=recommend_params, authorization=plan_authorization,
+            round_start=round_start)
     return _with_dispatch_tier(args, transport, clock, snapshot,
                                authorization=plan_authorization)
 

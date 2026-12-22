@@ -1045,6 +1045,50 @@ class LiveEntryTests(unittest.TestCase):
         self.assertEqual(plan['goals']['rankingSource'], 'baseline_fallback')
         self.assertEqual(plan['recommended']['issue'], 1)
 
+    def test_rank_stage_shares_the_round_budget(self):
+        transport = FakeTransport(issues=self.issue_items(1, 2))
+        goals = self.goals_doc()
+        log = self.root / 'judge-calls.log'
+        script = (
+            'import json,sys; p=json.loads(sys.stdin.read()); '
+            'open(%r, "a").write("rank\\n" if "candidates" in p else "relevance\\n"); '
+            'print(json.dumps({"order": [{"issue": r["issue"], "reason": "x"} '
+            'for r in p["candidates"]]}) if "candidates" in p else '
+            'json.dumps({"goalId": None, "reason": "no material goal"}))' % str(log))
+        # checked_at, snapshot at, judge start are all 0; the relevance call
+        # finishes past the 1s round budget, so rank has no budget left.
+        times = iter([1_700_000_000.0] * 3 + [1_700_000_002.0] * 8)
+        snapshot = self.entry.collect_snapshot(
+            self.live_args(judge_command=[sys.executable, '-c', script],
+                           judge_max_issues=20, judge_timeout_seconds=5,
+                           judge_budget_seconds=1),
+            transport, clock=lambda: next(times), goals=goals,
+            state_dir=self.root)
+        self.assertEqual(log.read_text().splitlines(), ['relevance'])
+        self.assertNotIn('goalRanking', snapshot)
+        self.assertEqual(snapshot['goalRank']['status'], 'skipped')
+        self.assertEqual(snapshot['goalRank']['reason'], 'budget_exhausted')
+        self.assertEqual(snapshot['goalRank']['source'], 'baseline_fallback')
+        self.assertEqual(snapshot['goalRank']['calls'], 0)
+
+    def test_rank_subprocess_invalid_utf8_degrades_to_fallback(self):
+        transport = FakeTransport(issues=self.issue_items(1, 2))
+        goals = self.goals_doc()
+        script = (
+            'import json,sys; p=json.loads(sys.stdin.read()); '
+            'sys.stdout.buffer.write(bytes([255])) if "candidates" in p '
+            'else print(json.dumps({"goalId": None, "reason": "no"}))')
+        snapshot = self.entry.collect_snapshot(
+            self.live_args(judge_command=[sys.executable, '-c', script]),
+            transport, clock=lambda: 1_700_000_001.0, goals=goals,
+            state_dir=self.root)
+        self.assertNotIn('goalRanking', snapshot)
+        self.assertEqual(snapshot['goalRank']['status'], 'failed')
+        self.assertEqual(snapshot['goalRank']['source'], 'baseline_fallback')
+        self.assertIn('invalid_output', snapshot['goalRank']['reason'])
+        plan = planner.build_plan(snapshot, goals=goals)
+        self.assertEqual(plan['goals']['rankingSource'], 'baseline_fallback')
+
     def test_rank_judge_skipped_without_goals_and_replay_keeps_agent_order(self):
         transport = FakeTransport(issues=self.issue_items(1, 2))
         goals = self.goals_doc()
