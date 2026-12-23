@@ -1,11 +1,12 @@
 """Controlled refill rounds with a real temporary ledger and no live launch."""
 
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import auto_evolve_scheduler as scheduler
-from auto_evolve_fixture import LifecycleCase, window
+from auto_evolve_fixture import LifecycleCase, delivered_attempt, window
 from auto_evolve_plan_fixture import NOW, issue, snapshot
 
 
@@ -1270,6 +1271,92 @@ class SchedulerTests(LifecycleCase):
         restarted = scheduler.open_store(root, clock=lambda: self.at)
         self.assertEqual(restarted.dependency_states(self.grant['repo'], now=self.at),
                          {'439': 'closed', '440': 'open'})
+
+
+class DependencyBackfillTests(LifecycleCase):
+    """#473: cold-start seeding of dependency-states.json from local ledger
+    terminal evidence — Accepted attempts with a proven merge record."""
+
+    def setUp(self):
+        super().setUp()
+        self.at = NOW
+        self.repo = 'id:repo-test'
+
+    def store(self):
+        return scheduler.open_store(self.root, clock=lambda: self.at)
+
+    def test_cold_start_seeds_only_proven_merges_once(self):
+        delivered_attempt(self.root, issue=439, attempt='a-439', at=self.at)
+        # Accepted but explicitly unmerged, Accepted with no merge record,
+        # and a merged delivery for another repo are all not evidence.
+        delivered_attempt(self.root, issue=438, attempt='a-438',
+                          merged=False, at=self.at)
+        delivered_attempt(self.root, issue=437, attempt='a-437',
+                          merged=None, at=self.at)
+        delivered_attempt(self.root, issue=436, attempt='a-436',
+                          repo='id:other-repo', at=self.at)
+        cache = self.root / 'dependency-states.json'
+        self.assertFalse(cache.exists())
+
+        states = self.store().dependency_states(self.repo, now=self.at)
+        self.assertEqual(states, {'439': 'merged'})
+        document = json.loads(cache.read_text())
+        entry = document['repos'][self.repo]['439']
+        self.assertEqual((entry['state'], entry['source'], entry['observedAt']),
+                         ('merged', 'ledger_merge', self.at))
+        self.assertEqual(document['backfill'][self.repo], self.at)
+
+        # Idempotent: the second read neither rewrites the file nor rescans —
+        # evidence recorded after the marker is not picked up.
+        before = cache.read_bytes()
+        self.assertEqual(self.store().dependency_states(self.repo, now=self.at), states)
+        self.assertEqual(cache.read_bytes(), before)
+        delivered_attempt(self.root, issue=435, attempt='a-435', at=self.at)
+        self.assertEqual(self.store().dependency_states(self.repo, now=self.at), states)
+
+    def test_backfill_never_rolls_back_a_fresher_cache_entry(self):
+        # The ledger merge predates the cached live observation, so the
+        # fresher 'open' survives the cold-start merge.
+        delivered_attempt(self.root, issue=439, attempt='a-439',
+                          at=self.at - 1000)
+        store = self.store()
+        store.record_dependency_states(self.repo, [
+            {'issue': 439, 'state': 'open', 'source': 'snapshot_issue',
+             'observedAt': self.at}], at=self.at)
+        self.assertEqual(store.dependency_states(self.repo, now=self.at),
+                         {'439': 'open'})
+        # A newer ledger merge does supersede an older cached entry.
+        store2_root = self.root / 'newer'
+        delivered_attempt(store2_root, issue=440, attempt='a-440', at=self.at)
+        store2 = scheduler.open_store(store2_root, clock=lambda: self.at)
+        store2.record_dependency_states(self.repo, [
+            {'issue': 440, 'state': 'closed', 'source': 'snapshot_issue',
+             'observedAt': self.at - 2000}], at=self.at)
+        self.assertEqual(store2.dependency_states(self.repo, now=self.at),
+                         {'440': 'merged'})
+
+    def test_ledger_backfill_unblocks_downstream_issue_in_tick(self):
+        root = self.root / 'dep-seed'
+        delivered_attempt(root, issue=439, attempt='a-439', at=self.at)
+        store = scheduler.open_store(root, clock=lambda: self.at)
+        data = queue(440, at=self.at)
+        data['issues'] = [issue(440, body='Depends on: #439\n\nAcceptance:\n- done')]
+        store.authorize(repo='id:repo-test',
+                        provider_identity=data['authorization']['providerIdentity'],
+                        runtime_id='runtime-test',
+                        deadline_at=NOW + 12 * 3_600_000)
+
+        calls = []
+
+        def launch(request):
+            calls.append(request)
+            return {'status': 'started',
+                    'identity': {'status': 'verified', 'poolId': request['poolId']},
+                    'delivery': {'verdict': 'development_started'}}
+
+        result = store.tick(lambda: data, runtime_id='runtime-test', launch=launch)
+        self.assertEqual(result['action'], 'launched')
+        self.assertEqual(calls[0]['issue'], 440)
 
 
 class PoolConcurrencyTests(LifecycleCase):

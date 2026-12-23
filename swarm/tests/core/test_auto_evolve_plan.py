@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import auto_evolve_plan as planner
+from auto_evolve_fixture import delivered_attempt
 from auto_evolve_plan_fixture import NOW, authorization, issue, quota, snapshot
 
 SCRIPTS = Path(__file__).resolve().parents[2] / 'skills' / 'auto-evolve' / 'scripts'
@@ -1197,6 +1198,63 @@ class LiveEntryTests(unittest.TestCase):
         # #444: #436 is live 'open' in listWorkItems, overriding stale cached 'closed'.
         self.assertEqual(item(plan, 444)['state'], 'waiting')
         self.assertIn('dependency_open', [r['code'] for r in item(plan, 444)['reasons']])
+
+    def test_dependency_states_cold_start_backfill_from_ledger(self):
+        # #473: no dependency-states.json yet, but the local ledger holds an
+        # Accepted attempt with proven merge evidence for #439. The plan
+        # read seeds the cache from it without any extra GitHub RPC.
+        delivered_attempt(self.root, issue=439, attempt='a-439', at=NOW)
+        self.assertFalse((self.root / 'dependency-states.json').exists())
+        transport = FakeTransport(
+            issues=[
+                {'type': 'issue', 'number': 440, 'title': 'Issue 440',
+                 'url': 'https://github.com/example/project/issues/440',
+                 'state': 'open', 'labels': ['agent-ready'], 'assignees': []},
+            ],
+            details={
+                440: {'body': 'Depends on: #439\n\nAcceptance:\n- done',
+                      'assignees': [], 'timelineItems': []},
+            },
+        )
+        args = self.live_args(state_dir=str(self.root))
+        snap = self.entry.collect_snapshot(args, transport,
+                                           clock=lambda: 1_700_000_001.0,
+                                           state_dir=self.root)
+        self.assertEqual(snap['dependencyStates'], {'439': 'merged'})
+        document = json.loads((self.root / 'dependency-states.json').read_text())
+        self.assertEqual(document['repos']['id:repo-test']['439']['source'],
+                         'ledger_merge')
+        self.assertNotIn('github.workItem', transport.methods())
+        self.assertEqual(transport.methods().count('github.listWorkItems'), 1)
+
+        plan = planner.build_plan(snap)
+        self.assertEqual(item(plan, 440)['state'], 'eligible')
+        # A second collect does not rescan: evidence added after the marker
+        # stays out of the cache.
+        delivered_attempt(self.root, issue=438, attempt='a-438', at=NOW)
+        snap2 = self.entry.collect_snapshot(args, transport,
+                                            clock=lambda: 1_700_000_002.0,
+                                            state_dir=self.root)
+        self.assertNotIn('438', snap2['dependencyStates'])
+
+    def test_dependency_states_preview_backfill_writes_nothing(self):
+        # The read-only preview path merges the same local evidence in
+        # memory: the answer includes the seeded state, no file is written.
+        delivered_attempt(self.root, issue=439, attempt='a-439', at=NOW)
+        transport = FakeTransport(
+            issues=[issue(440, type='issue',
+                          body='Depends on: #439\n\nAcceptance:\n- done')],
+            details={440: {'body': 'Depends on: #439\n\nAcceptance:\n- done',
+                           'assignees': [], 'timelineItems': []}},
+        )
+        args = self.live_args(state_dir=str(self.root))
+        snap = self.entry.collect_snapshot(args, transport,
+                                           clock=lambda: 1_700_000_001.0,
+                                           state_dir=self.root, write_cache=False)
+        self.assertEqual(snap['dependencyStates'], {'439': 'merged'})
+        self.assertFalse((self.root / 'dependency-states.json').exists())
+        plan = planner.build_plan(snap)
+        self.assertEqual(item(plan, 440)['state'], 'eligible')
 
     def test_live_refusal_is_json_and_creates_nothing(self):
         err = io.StringIO()

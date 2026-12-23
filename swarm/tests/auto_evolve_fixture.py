@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import auto_evolve_evidence as evidence
 import auto_evolve_lifecycle as lifecycle
 
 
@@ -109,3 +110,37 @@ class LifecycleCase(unittest.TestCase):
         lifecycle.transition(self.root, ref, 'Cancelled', reason='exited',
                              termination='exited', evidence={'proof': 'exit receipt'},
                              allow_auto_retry=allow_auto_retry)
+
+
+def delivered_attempt(root, issue=123, attempt='attempt-1', *, repo=None,
+                      merged=True, at=None):
+    """One ledger task driven to ``Accepted`` with merge evidence recorded.
+
+    ``merged`` is the recorded merge verdict; ``None`` leaves the attempt
+    ``Accepted`` with no merge record at all. Neither an unmerged nor a
+    missing record proves the issue closed.
+    """
+    request = params(attempt, issue)
+    if repo is not None:
+        request = {**request, 'repo': repo}
+    ref = lifecycle.attempt_ref(request)
+    lifecycle.reserve(root, ref, lifecycle.task_record(request), {
+        'origin': 'auto_refill', 'runtimeId': 'runtime-test',
+        'recommendation': {'candidateId': 'pi:default', 'agent': 'pi',
+                           'profile': 'default', 'modelId': 'model', 'poolId': 'pool'},
+        'quotaOpening': snapshot(window()), 'retryAuthorized': False})
+    lifecycle.starting(root, ref)
+    lifecycle.record_delivery(root, ref, {'verdict': 'development_started',
+                                          'evidence': {'reason': 'turn-observed'}})
+    lifecycle.record_identity(root, ref, {'ok': True, 'result': {
+        'status': 'verified', 'poolId': 'pool'}})
+    evidence.record_change(root, ref, change(attempt=attempt), at=at)
+    evidence.record_verification(root, ref, verification(), at=at)
+    evidence.submit_for_review(root, ref, at=at)
+    evidence.record_review(root, ref, {
+        'verdict': 'accepted', 'reviewer': 'reviewer',
+        'reviewedHeadSha': 'c' * 40, 'at': at or 0}, at=at)
+    if merged is not None:
+        evidence.record_merge(root, ref, {
+            'merged': merged, **({'commit': 'd' * 40} if merged else {})}, at=at)
+    return ref

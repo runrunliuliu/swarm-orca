@@ -803,7 +803,10 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
     raw_auth_states = authorization.get('dependencyStates')
     cached_states = {}
     if cache_root is not None:
-        cached_states = scheduler.read_dependency_states(cache_root, repo, now=at)
+        # write_cache=False (preview/dry-run) still sees the cold-start
+        # backfill, merged in memory only — the cache file is never written.
+        cached_states = scheduler.seeded_dependency_states(
+            cache_root, repo, now=at, persist=write_cache)
         for item in issue_records:
             if (type(item.get('number')) is int
                     and isinstance(item.get('state'), str)

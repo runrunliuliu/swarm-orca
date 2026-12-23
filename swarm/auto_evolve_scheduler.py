@@ -55,6 +55,7 @@ TRUSTED_DEPENDENCY_SOURCES = frozenset({
     'snapshot_issue',
     'snapshot_timeline_pr',
     'prepare_issue',
+    'ledger_merge',
 })
 DEPENDENCY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
@@ -2282,9 +2283,15 @@ class SchedulerStore:
             self.state_dir, repo, observations, at=_at(at, self.clock))
 
     def dependency_states(self, repo, *, now=None, max_age_ms=DEPENDENCY_CACHE_TTL_MS):
-        """Read unexpired, trusted dependency states for ``repo``."""
-        return read_dependency_states(
-            self.state_dir, repo, now=_at(now, self.clock), max_age_ms=max_age_ms)
+        """Read unexpired, trusted dependency states for ``repo``.
+
+        The first read for a repo seeds the cache from local terminal
+        delivery evidence (see :func:`backfill_dependency_states`); every
+        later read is a pure cache lookup.
+        """
+        return seeded_dependency_states(
+            self.state_dir, repo,
+            now=_at(now, self.clock), max_age_ms=max_age_ms)
 
     def _record_facts_dependency_states(self, facts, *, repo, at):
         raw = facts.get('issueStates')
@@ -2429,14 +2436,8 @@ def save_dependency_states_cache(state_dir, document):
     _fsync_dir(root)
 
 
-def record_dependency_states(state_dir, repo, observations, *, at=None):
-    """Append/merge provable dependency-state observations for ``repo``."""
-    if not state_dir or not (isinstance(repo, str) and repo.strip()):
-        return {}
-    document = load_dependency_states_cache(state_dir)
-    repos = document.setdefault('repos', {})
-    existing_repo = repos.get(repo)
-    entries = dict(existing_repo) if isinstance(existing_repo, dict) else {}
+def _merge_dependency_observations(entries, observations, at=None):
+    """Merge validated observations into ``entries`` in place; returns changed."""
     changed = False
     for item in observations or ():
         if not isinstance(item, dict):
@@ -2470,20 +2471,25 @@ def record_dependency_states(state_dir, repo, observations, *, at=None):
         if entries.get(key) != record:
             entries[key] = record
             changed = True
-    if changed:
+    return changed
+
+
+def record_dependency_states(state_dir, repo, observations, *, at=None):
+    """Append/merge provable dependency-state observations for ``repo``."""
+    if not state_dir or not (isinstance(repo, str) and repo.strip()):
+        return {}
+    document = load_dependency_states_cache(state_dir)
+    repos = document.setdefault('repos', {})
+    existing_repo = repos.get(repo)
+    entries = dict(existing_repo) if isinstance(existing_repo, dict) else {}
+    if _merge_dependency_observations(entries, observations, at=at):
         repos[repo] = entries
         save_dependency_states_cache(state_dir, document)
     return entries
 
 
-def read_dependency_states(state_dir, repo, *, now, max_age_ms=DEPENDENCY_CACHE_TTL_MS):
-    """Return unexpired, trusted ``{issue_str: state}`` observations for ``repo``."""
-    if not (isinstance(repo, str) and repo.strip()) or type(now) is not int or now < 0:
-        return {}
-    document = load_dependency_states_cache(state_dir)
-    entries = document.get('repos', {}).get(repo)
-    if not isinstance(entries, dict):
-        return {}
+def _read_dependency_entries(entries, now, *, max_age_ms):
+    """Filter raw cache entries to unexpired, trusted ``{issue: state}``."""
     result = {}
     for key, entry in entries.items():
         if not isinstance(entry, dict):
@@ -2510,6 +2516,153 @@ def read_dependency_states(state_dir, repo, *, now, max_age_ms=DEPENDENCY_CACHE_
             continue
         result[str(number)] = lowered
     return result
+
+
+def read_dependency_states(state_dir, repo, *, now, max_age_ms=DEPENDENCY_CACHE_TTL_MS):
+    """Return unexpired, trusted ``{issue_str: state}`` observations for ``repo``."""
+    if not (isinstance(repo, str) and repo.strip()) or type(now) is not int or now < 0:
+        return {}
+    document = load_dependency_states_cache(state_dir)
+    entries = document.get('repos', {}).get(repo)
+    if not isinstance(entries, dict):
+        return {}
+    return _read_dependency_entries(entries, now, max_age_ms=max_age_ms)
+
+
+def dependency_terminal_observations(state_dir, repo):
+    """Provable terminal issue states from this state dir's local ledger.
+
+    Only an ``Accepted`` attempt whose merge evidence records ``merged``
+    counts: review acceptance alone is not proof the issue closed, and an
+    explicitly unmerged record is not either. The observation time is the
+    merge event's own timestamp, so the usual cache TTL still applies, and
+    a corrupt or unrelated task directory never blocks the scan — missing
+    evidence simply stays unverified.
+    """
+    observations = []
+    if not (isinstance(repo, str) and repo.strip()):
+        return observations
+    root = Path(state_dir)
+    tasks_root = root / 'ledger' / 'tasks'
+    if tasks_root.is_symlink() or not tasks_root.is_dir():
+        return observations
+    try:
+        task_dirs = sorted(tasks_root.iterdir())
+    except OSError:
+        return observations
+    for task_dir in task_dirs:
+        if (not task_dir.is_dir() or task_dir.is_symlink()
+                or not lifecycle.TASK_KEY.fullmatch(task_dir.name)):
+            continue
+        task_file = task_dir / 'task.json'
+        if task_file.is_symlink() or not task_file.is_file():
+            continue
+        try:
+            task = json.loads(task_file.read_bytes())
+        except (OSError, ValueError, TypeError, RecursionError):
+            continue
+        if not isinstance(task, dict) or task.get('repo') != repo:
+            continue
+        issue = task.get('issue')
+        if type(issue) is not int or issue < 1:
+            continue
+        try:
+            attempts = lifecycle.read_attempts(root, task_dir.name)
+        except (lifecycle.LifecycleError, OSError, ValueError, RecursionError):
+            continue
+        latest = None
+        for attempt in attempts:
+            if attempt.get('state') != 'Accepted':
+                continue
+            merge = (attempt.get('evidence') or {}).get('merge') or {}
+            summary = merge.get('summary')
+            observed_at = merge.get('at')
+            if (not isinstance(summary, dict) or summary.get('merged') is not True
+                    or type(observed_at) is not int or observed_at < 0):
+                continue
+            if latest is None or observed_at > latest['observedAt']:
+                latest = {'issue': issue, 'state': 'merged',
+                          'source': 'ledger_merge', 'observedAt': observed_at,
+                          'detail': attempt.get('attemptId')}
+        if latest is not None:
+            observations.append(latest)
+    return observations
+
+
+def backfill_dependency_states(state_dir, repo, *, now=None):
+    """Seed the dependency-state cache once per repo from local evidence.
+
+    Cold start: the first read for a repo scans ``<state-dir>/ledger`` for
+    ``Accepted`` attempts with proven merge records and merges them through
+    the same trusted-source rules as live observations, then records a
+    ``backfill`` marker so later reads do not rescan. Existing entries are
+    never rolled back — an observation only lands when its own
+    ``observedAt`` is not older than what the cache already holds, so a
+    live ``open`` always wins over stale local history. When the scan finds
+    no provable evidence and no cache file exists yet, nothing is written:
+    read-only callers keep a clean state dir, and evidence that lands later
+    can still seed the cache on the next read.
+    """
+    if not state_dir or not (isinstance(repo, str) and repo.strip()):
+        return {}
+    root = Path(state_dir)
+    if root.is_symlink() or not root.is_dir():
+        return {}
+    moment = _at(now, lifecycle.now_ms)
+    path = dependency_states_path(root)
+    existed = not path.is_symlink() and path.is_file()
+    document = load_dependency_states_cache(root)
+    backfill = document.get('backfill')
+    if not isinstance(backfill, dict):
+        backfill = {}
+        document['backfill'] = backfill
+    if repo in backfill:
+        entries = document.get('repos', {}).get(repo)
+        return dict(entries) if isinstance(entries, dict) else {}
+    observations = dependency_terminal_observations(root, repo)
+    repos = document.setdefault('repos', {})
+    existing_repo = repos.get(repo)
+    entries = dict(existing_repo) if isinstance(existing_repo, dict) else {}
+    changed = _merge_dependency_observations(entries, observations, at=moment)
+    if changed:
+        repos[repo] = entries
+    if not changed and not existed:
+        return entries
+    backfill[repo] = moment
+    save_dependency_states_cache(root, document)
+    return entries
+
+
+def seeded_dependency_states(state_dir, repo, *, now,
+                             max_age_ms=DEPENDENCY_CACHE_TTL_MS, persist=True):
+    """Read dependency states after the one-time local-evidence cold start.
+
+    ``persist=True`` (tick/execute paths) writes the seeded cache and its
+    per-repo marker. ``persist=False`` (read-only previews) merges the same
+    local evidence in memory without touching ``dependency-states.json``:
+    the answer is identical, only the cache file stays untouched.
+    """
+    if persist:
+        backfill_dependency_states(state_dir, repo, now=now)
+        return read_dependency_states(state_dir, repo, now=now,
+                                      max_age_ms=max_age_ms)
+    if not (isinstance(repo, str) and repo.strip()) or type(now) is not int or now < 0:
+        return {}
+    root = Path(state_dir)
+    if root.is_symlink() or not root.is_dir():
+        return {}
+    document = load_dependency_states_cache(root)
+    backfill = document.get('backfill')
+    if isinstance(backfill, dict) and repo in backfill:
+        entries = document.get('repos', {}).get(repo)
+        if isinstance(entries, dict):
+            return _read_dependency_entries(entries, now, max_age_ms=max_age_ms)
+        return {}
+    entries = document.get('repos', {}).get(repo)
+    merged = dict(entries) if isinstance(entries, dict) else {}
+    _merge_dependency_observations(
+        merged, dependency_terminal_observations(root, repo))
+    return _read_dependency_entries(merged, now, max_age_ms=max_age_ms)
 
 
 def merge_dependency_states(auth_states, cached_states):
