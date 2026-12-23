@@ -22,7 +22,7 @@ import {
   devinModelDefaults,
   paceSensitivityForModel
 } from './routing-config-pool-defaults'
-import { readTraeRoutedSlugs } from './trae-routing-profiles'
+import { readTraeRoutedSlugs, traeRoutingEffort } from './trae-routing-profiles'
 
 export { preservePoolAdmission } from './pool-admission-refresh'
 export { mergeCodexRoutingConfig } from './codex-routing-profiles'
@@ -225,6 +225,7 @@ export function generateAgentQuotaRoutingConfig(
   if (traeRouted.length > 0) {
     pushPoolOnce(pools, defaultTraeCodePlanPool())
     for (const slug of traeRouted) {
+      const reasoningEffort = traeRoutingEffort(slug)
       pushCandidateOnce(candidates, {
         candidateId: `trae:${slugifyProfile(slug)}`,
         agent: 'trae',
@@ -234,7 +235,8 @@ export function generateAgentQuotaRoutingConfig(
         enabled: true,
         allowedTaskTiers: ['light', 'standard', 'heavy'],
         taskAffinity: { light: 75, standard: 85, heavy: 85 },
-        capabilities: ['code', 'review']
+        capabilities: ['code', 'review'],
+        ...(reasoningEffort ? { reasoningEffort } : {})
       })
     }
   }

@@ -128,7 +128,7 @@ model = "ignored"`
     expect(() => mergeCodexRoutingConfig(existing, { ...generated, candidates: [] })).toThrow()
   })
 
-  it('routes only the verified Trae slug and merges without resetting tuning', () => {
+  it('routes only the verified Trae slugs and merges without resetting tuning', () => {
     const home = mkdtempSync(join(tmpdir(), 'orca-routing-gen-'))
     tempDirs.push(home)
     const cacheFile = join(home, '.trae', 'cli', 'models_cache.json')
@@ -136,7 +136,7 @@ model = "ignored"`
     writeFileSync(
       cacheFile,
       JSON.stringify({
-        models: ['Auto', 'GLM-5.4', 'DeepSeek-V4.1-Flash'].map((slug) => ({
+        models: ['Auto', 'GLM-5.4', 'DeepSeek-V4.1-Flash', 'Seed-2.2-Turbo'].map((slug) => ({
           slug,
           supported_in_api: true,
           visibility: 'list'
@@ -155,7 +155,19 @@ model = "ignored"`
       admission: { softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 } }
     })
     const traeCandidates = existing.candidates.filter((row) => row.agent === 'trae')
-    expect(traeCandidates.map((row) => row.candidateId)).toEqual(['trae:deepseek-v4.1-flash'])
+    expect(traeCandidates.map((row) => row.candidateId)).toEqual([
+      'trae:deepseek-v4.1-flash',
+      'trae:seed-2.2-turbo'
+    ])
+    expect(traeCandidates[0]).toMatchObject({
+      candidateId: 'trae:deepseek-v4.1-flash'
+    })
+    expect(traeCandidates[0]).not.toHaveProperty('reasoningEffort')
+    expect(traeCandidates[1]).toMatchObject({
+      candidateId: 'trae:seed-2.2-turbo',
+      modelId: 'Seed-2.2-Turbo',
+      reasoningEffort: 'high'
+    })
     const flash = traeCandidates[0]
     // Hand-tuned state that a merge must preserve.
     if (pool?.softBudget) {
@@ -170,11 +182,15 @@ model = "ignored"`
     const merged = mergeTraeRoutingConfig(existing, generated)
 
     const mergedTrae = merged.candidates.filter((row) => row.agent === 'trae')
-    expect(mergedTrae).toHaveLength(1)
+    expect(mergedTrae).toHaveLength(2)
     expect(mergedTrae[0]).toMatchObject({
       candidateId: 'trae:deepseek-v4.1-flash',
       enabled: false,
       taskAffinity: { light: 1, standard: 2, heavy: 3 }
+    })
+    expect(mergedTrae[1]).toMatchObject({
+      candidateId: 'trae:seed-2.2-turbo',
+      reasoningEffort: 'high'
     })
     expect(merged.candidates.find((row) => row.candidateId === 'pi:custom')).toEqual(other)
     const mergedPool = merged.pools.find((row) => row.poolId === 'trae_code_plan')

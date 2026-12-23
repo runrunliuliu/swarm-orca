@@ -302,6 +302,22 @@
         "heavy": 85
       },
       "capabilities": ["code", "review"]
+    },
+    {
+      "candidateId": "trae:seed-2.2-turbo",
+      "agent": "trae",
+      "profile": "Seed-2.2-Turbo",
+      "modelId": "Seed-2.2-Turbo",
+      "reasoningEffort": "high",
+      "poolId": "trae_code_plan",
+      "enabled": true,
+      "allowedTaskTiers": ["light", "standard", "heavy"],
+      "taskAffinity": {
+        "light": 75,
+        "standard": 85,
+        "heavy": 85
+      },
+      "capabilities": ["code", "review"]
     }
   ]
 }

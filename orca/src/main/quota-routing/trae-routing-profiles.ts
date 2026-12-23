@@ -3,10 +3,19 @@ import { join } from 'node:path'
 import type { AgentQuotaRoutingConfig } from '../../shared/agent-quota-routing-types'
 import { validateAgentQuotaRoutingConfig } from './routing-config'
 
-const TRAE_ROUTED_SLUGS = ['DeepSeek-V4.1-Flash'] as const
+const TRAE_ROUTED_SLUGS = ['DeepSeek-V4.1-Flash', 'Seed-2.2-Turbo'] as const
+
+// Seed's verified default reasoning level is high; DeepSeek keeps the CLI default.
+const TRAE_SLUG_REASONING_EFFORT: Record<string, string> = {
+  'Seed-2.2-Turbo': 'high'
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function traeRoutingEffort(slug: string): string | undefined {
+  return TRAE_SLUG_REASONING_EFFORT[slug]
 }
 
 export function readTraeRoutedSlugs(home: string): string[] {
