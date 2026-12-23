@@ -222,6 +222,138 @@ class LiveRunnerCase(unittest.TestCase):
                         for attempt in row['trace']['attempts']}
         self.assertEqual(observed_ids, {'wrong-intent', 'unbound'})
 
+    def _devin_host(self, task):
+        return {'repo': task['repo'], 'selector': 'id:repo-test',
+                'identity': task['providerIdentity']}
+
+    def _devin_sources(self, task):
+        return [{'trace': {'task': task}, 'meta': {'repo': task['repo']}}]
+
+    def _devin_doc(self, sid, workspace, issue=89):
+        steps = [{'source': 'user', 'message': f'Fix issue #{issue}',
+                  'timestamp': sessions.iso(0)}]
+        steps.append({'source': 'agent', 'timestamp': sessions.iso(1),
+                      'tool_calls': [{'tool_call_id': 'call-1', 'function_name': 'shell',
+                                      'arguments': {'command': 'cat lib.py'}}],
+                      'observation': {'results': [{'source_call_id': 'call-1',
+                                                   'content': 'same output'}]}})
+        return {'session_id': sid, 'schema_version': 'ATIF-v1.7',
+                'working_directory': workspace, 'steps': steps}
+
+    def test_devin_matches_agent_logs_exports_by_session_id(self):
+        request = fixture.params(issue=89)
+        task = live.lifecycle.task_record(request)
+        ref = live.lifecycle.attempt_ref(request)
+        workspace = sessions.WORKTREE
+        live.lifecycle.reserve(self.state, ref, task, {})
+        live.lifecycle.record_worktree(self.state, ref, {'result': {'worktree': {
+            'id': 'repo-test::' + workspace, 'path': workspace}}})
+        with sqlite3.connect(self.root / 'sessions.db') as db:
+            db.execute('CREATE TABLE sessions(id, working_directory)')
+            db.executemany('INSERT INTO sessions VALUES (?, ?)',
+                           [('exported', workspace), ('absent', workspace)])
+        db.close()
+        # Current CLI agent_logs exports are named by export, not by session id.
+        logs = self.root / 'agent_logs'
+        logs.mkdir()
+        (logs / 'devin-exported-20261223.json').write_text(json.dumps(
+            self._devin_doc('exported', workspace)))
+        for roots in ({'devin': [str(self.root)]},
+                      {'devin': [str(self.root / 'agent_logs')]}):
+            with self.subTest(roots=roots), \
+                    patch.object(live.live_sessions, '_worktrees',
+                                 return_value=(set(), False)):
+                errors = []
+                traces, report = live.live_sessions.discover(
+                    self.state, self._devin_sources(task), self._devin_host(task),
+                    errors, roots=roots)
+            self.assertEqual(errors, [])
+            self.assertEqual(report['devinMissingTranscript'], 1)
+            self.assertEqual(report['ledgerBound'], {'devin': 1})
+            tools = [step for row in traces for attempt in row['trace']['attempts']
+                     for step in attempt['steps'] if step['kind'] == 'tool']
+            self.assertEqual(len(tools), 1)
+            self.assertEqual(tools[0]['tool'], 'shell')
+
+    def test_devin_falls_back_to_transcript_working_directory(self):
+        request = fixture.params(issue=89)
+        task = live.lifecycle.task_record(request)
+        ref = live.lifecycle.attempt_ref(request)
+        workspace = sessions.WORKTREE
+        live.lifecycle.reserve(self.state, ref, task, {})
+        live.lifecycle.record_worktree(self.state, ref, {'result': {'worktree': {
+            'id': 'repo-test::' + workspace, 'path': workspace}}})
+        # Some installs index sessions without a working_directory column.
+        with sqlite3.connect(self.root / 'sessions.db') as db:
+            db.execute('CREATE TABLE sessions(id)')
+            db.executemany('INSERT INTO sessions VALUES (?)',
+                           [('bound',), ('unattributed',)])
+        db.close()
+        transcripts = self.root / 'transcripts'
+        transcripts.mkdir()
+        (transcripts / 'bound.json').write_text(json.dumps(
+            self._devin_doc('bound', workspace)))
+        doc = self._devin_doc('unattributed', workspace)
+        del doc['working_directory']
+        (transcripts / 'unattributed.json').write_text(json.dumps(doc))
+        errors = []
+        with patch.object(live.live_sessions, '_worktrees',
+                          return_value=(set(), False)):
+            traces, report = live.live_sessions.discover(
+                self.state, self._devin_sources(task), self._devin_host(task),
+                errors, roots={'devin': [str(self.root)]})
+        self.assertEqual(errors, [])
+        # The unattributed session is skipped, not counted as a missing transcript.
+        self.assertEqual(report['devinMissingTranscript'], 0)
+        self.assertEqual(report['discovered'], {'devin': 1})
+        self.assertEqual(report['ledgerBound'], {'devin': 1})
+        self.assertEqual(len(traces), 1)
+
+    def test_devin_recovers_pruned_transcripts_from_sessions_db(self):
+        request = fixture.params(issue=89)
+        task = live.lifecycle.task_record(request)
+        ref = live.lifecycle.attempt_ref(request)
+        workspace = sessions.WORKTREE
+        live.lifecycle.reserve(self.state, ref, task, {})
+        live.lifecycle.record_worktree(self.state, ref, {'result': {'worktree': {
+            'id': 'repo-test::' + workspace, 'path': workspace}}})
+        with sqlite3.connect(self.root / 'sessions.db') as db:
+            db.execute('CREATE TABLE sessions(id, working_directory, main_chain_id)')
+            db.execute('CREATE TABLE message_nodes('
+                       'node_id, session_id, parent_node_id, created_at, chat_message)')
+            db.execute('INSERT INTO sessions VALUES (?, ?, ?)',
+                       ('pruned', workspace, 2))
+            db.execute('INSERT INTO sessions VALUES (?, ?, ?)',
+                       ('empty', workspace, None))
+            nodes = [
+                (0, 'pruned', None, 1700000000, json.dumps(
+                    {'role': 'user', 'content': 'Fix issue #89'})),
+                (1, 'pruned', 0, 1700000001, json.dumps(
+                    {'role': 'assistant', 'content': '', 'tool_calls': repr([
+                        {'id': 'call-1', 'name': 'exec',
+                         'arguments': {'command': 'cat lib.py'}}])})),
+                (2, 'pruned', 1, 1700000002, json.dumps(
+                    {'role': 'tool', 'tool_call_id': 'call-1',
+                     'content': 'same output\nExit code: 0'})),
+            ]
+            db.executemany('INSERT INTO message_nodes VALUES (?, ?, ?, ?, ?)', nodes)
+        errors = []
+        with patch.object(live.live_sessions, '_worktrees',
+                          return_value=(set(), False)):
+            traces, report = live.live_sessions.discover(
+                self.state, self._devin_sources(task), self._devin_host(task),
+                errors, roots={'devin': [str(self.root)]})
+        self.assertEqual(errors, [])
+        # 'pruned' has no transcript but message_nodes rows: recovered, not missing.
+        # 'empty' has neither: still counted missing.
+        self.assertEqual(report['devinRecoveredFromDb'], 1)
+        self.assertEqual(report['devinMissingTranscript'], 1)
+        self.assertEqual(report['ledgerBound'], {'devin': 1})
+        tools = [step for row in traces for attempt in row['trace']['attempts']
+                 for step in attempt['steps'] if step['kind'] == 'tool']
+        self.assertEqual(len(tools), 1)
+        self.assertEqual(tools[0]['tool'], 'exec')
+
     def test_default_and_missing_policy_are_read_only(self):
         self.assertEqual(self.run_batch()['draftWorthy'], 1)
         del self.config['efficiency']['policy']
