@@ -364,7 +364,10 @@ const TUI_AGENT_CONFIG_SOURCE: Record<TuiAgent, TuiAgentConfigSource> = {
   devin: {
     detectCmd: 'devin',
     // Why: `devin -- <prompt>` auto-submits immediately (docs.devin.ai/cli), so start the REPL with no argv prompt.
-    promptInjectionMode: 'stdin-after-start'
+    promptInjectionMode: 'stdin-after-start',
+    // Why: Devin enables bracketed paste before its composer mounts and a cold start can
+    // stay quiet past the default window; its placeholder sentence is the real ready mark.
+    draftPasteReadySignal: 'devin-composer-prompt'
   }
 }
 

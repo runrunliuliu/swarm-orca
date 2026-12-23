@@ -321,6 +321,53 @@ describe('createDraftPasteReadyScanner', () => {
       ).toEqual({ ready: true, armQuietTimer: false })
     })
   })
+  describe('devin-composer-prompt', () => {
+    const DEVIN_PLACEHOLDER =
+      '\x1b[38;2;124;124;124mAsk Devin to build features, fix bugs, or work on your code\x1b[0m'
+    const DEVIN_STARTUP =
+      '\x1b]0;devin: scratch\x07\x1b]30;devin: scratch\x07\x1b[?u\x1b[c\x1b[?2004h\x1b[?1004h\x1b[6n\x1b[?2026h\r\n Devin CLI\r\n'
+
+    it('does not fire on the handshake or the banner, and never arms a quiet window', () => {
+      const scanner = createDraftPasteReadyScanner('devin-composer-prompt')
+      // Why: a cold start can hold silence past the quiet window before the composer
+      // mounts (#465), so DECSET 2004 alone must not read as ready.
+      expect(scanner.observe(DECSET_BRACKETED_PASTE)).toEqual({
+        ready: false,
+        armQuietTimer: false
+      })
+      expect(scanner.observe(DEVIN_STARTUP)).toEqual({ ready: false, armQuietTimer: false })
+    })
+
+    it('is ready when the composer placeholder paints after bracketed paste', () => {
+      const scanner = createDraftPasteReadyScanner('devin-composer-prompt')
+      scanner.observe(DEVIN_STARTUP)
+      expect(scanner.observe(`❭ ${DEVIN_PLACEHOLDER}`)).toEqual({
+        ready: true,
+        armQuietTimer: false
+      })
+    })
+
+    it('resolves from a single replayed buffer holding handshake, banner and composer', () => {
+      const scanner = createDraftPasteReadyScanner('devin-composer-prompt')
+      expect(scanner.observe(`${DEVIN_STARTUP}❭ ${DEVIN_PLACEHOLDER}`)).toEqual({
+        ready: true,
+        armQuietTimer: false
+      })
+    })
+
+    it('detects the placeholder split across a chunk boundary', () => {
+      const scanner = createDraftPasteReadyScanner('devin-composer-prompt')
+      scanner.observe(DEVIN_STARTUP)
+      expect(scanner.observe('❭ \x1b[38;2;124;124;124mAsk Devin to build feat')).toEqual({
+        ready: false,
+        armQuietTimer: false
+      })
+      expect(scanner.observe('ures, fix bugs, or work on your code\x1b[0m')).toEqual({
+        ready: true,
+        armQuietTimer: false
+      })
+    })
+  })
   describe('Windows ConPTY, which never forwards DECSET 2004', () => {
     // Why: measured on a remote Windows host (terminal-agent-paste-bracketing.test.ts) — the
     // agent's `\x1b[?2004h` is consumed by conhost and never reaches the client stream. Every
