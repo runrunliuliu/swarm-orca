@@ -105,6 +105,18 @@ ACTION_ROUTES = (
     ("反事实评测尺证据锚点预检",
      "`python3 -B evals/score_counterfactual.py --preflight --repo-dir ..`",
      "evals/score_counterfactual.py", "--preflight"),
+    ("Auto Evolve tick 只读快照与计划预演",
+     "`python3 -B auto_evolve_tick.py --state-dir <dir> --metadata <file> "
+     "--runtime-id <id> --authorization-file <file> --dry-run`",
+     "auto_evolve_tick.py", "--dry-run"),
+    ("Auto Evolve 状态查询与晨报（只读）",
+     "`python3 -B auto_evolve_cli.py status --state-dir <dir>` / "
+     "`auto_evolve_cli.py report --state-dir <dir>`",
+     "auto_evolve_cli.py", "status"),
+    ("Auto Evolve live 只读发现与运行摘要",
+     "`python3 -B auto_evolve_live.py run --dry-run ...` / "
+     "`auto_evolve_live.py summary --host-config <path>`",
+     "auto_evolve_live.py", "summary"),
 )
 
 #: Confirmed high-frequency failure signatures: (symptom, single_read_only_command, anchor_paths).
@@ -136,6 +148,21 @@ FAILURE_ROUTES = (
     ("Worker pane 静默或 `stop_unverified`（无法证明进程死亡）",
      "`orca orchestration worker-show --dispatch <id>`（记 `unknown` 不判失败，不自动重派）",
      ("docs/design/issue-sedimentation.md", "field-guide/index.md")),
+    ("验收判 `failed: archive_missing`（归档目录不存在或缺 `verification.json`）",
+     "`ls <archive_dir>/verification.json` 并核对 JSON 可解析"
+     "（归档根反查 `python3 -B delivery_archive.py lookup --root <archive_root> --issue <n>`）",
+     ("auto_evolve_completion.py", "delivery_archive.py")),
+    ("计划排除原因 `dependency_unverified`（依赖 issue 无可信状态观测）",
+     "`cat <state_dir>/dependency-states.json`（`observedAt` 超 TTL 或 `source` 不受信即按 unverified）",
+     ("auto_evolve_scheduler.py", "auto_evolve_plan.py")),
+    ("judge 返回 `UNKNOWN: agent_unavailable`（`live.goals.judge` 的 agent CLI 不在 `PATH`）",
+     "`command -v <agent>`（host config `goals.judge.agent`，`codex`/`agy` 须在 PATH；"
+     "judge 由 `auto_evolve_goal_judge.py` 以只读沙箱子进程调用）",
+     ("auto_evolve_goal_judge.py", "auto_evolve_live_config.py")),
+    ("调度停 `reconcile_blocked` / `runtime_identity_mismatch`（重启后 runtimeId 对账未通过）",
+     "`python3 -B auto_evolve_cli.py status --state-dir <dir>` 看 stops/occupancy 与 runtimeId；"
+     "对账入口 `auto_evolve_tick.py --reconcile-only`，换绑 `rebind-runtime` 属写操作须单独授权",
+     ("auto_evolve_scheduler.py", "auto_evolve_tick.py")),
 )
 
 #: Layout rows: (what the reader is looking for, where it is, the relative paths that must exist).
