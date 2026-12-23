@@ -702,14 +702,139 @@ def current_baseline(repo, meta, config):
     return value if isinstance(value, str) and SHA40.fullmatch(value) else None
 
 
-def _with_reproduction(candidate, row, config):
+# Repo-relative path prefixes whose change can plausibly fix or mask each
+# verified mechanism. The ancestor check diffs only this controlled set: a
+# mechanism missing from the table can never be promoted across baselines and
+# stays fail-closed (None -> baseline_reproduction_unverified).
+_DELIVERY_PATHS = (
+    'swarm/skills/auto-evolve/',
+    'swarm/auto_evolve_lifecycle.py',
+    'swarm/auto_evolve_scheduler.py',
+)
+_QUOTA_PATHS = (
+    'swarm/skills/auto-evolve/',
+    'swarm/auto_evolve_capacity.py',
+    'swarm/auto_evolve_center.py',
+    'swarm/auto_evolve_lifecycle.py',
+    'swarm/auto_evolve_plan.py',
+    'swarm/auto_evolve_scheduler.py',
+)
+_SESSION_PATHS = (
+    'swarm/skills/',
+    'swarm/session_retrospective.py',
+    'swarm/session_taxonomy.py',
+    'swarm/auto_evolve_efficiency_collect.py',
+    'swarm/auto_evolve_trace_collect.py',
+)
+MECHANISM_PATHS = {
+    'launch_command_ineffective': _DELIVERY_PATHS,
+    'task_delivery_unconfirmed': _DELIVERY_PATHS,
+    'status_reporting_gap': _DELIVERY_PATHS,
+    'delivery_evidence_missing': _DELIVERY_PATHS,
+    'quota_below_reserve': _QUOTA_PATHS,
+    'stale_activity_evidence': _QUOTA_PATHS,
+    'quota_evidence_missing': _QUOTA_PATHS,
+    'repeated_identical_read': _SESSION_PATHS,
+    'no_progress_polling': _SESSION_PATHS,
+}
+
+
+def _git_run(repo_path, args, timeout=10):
+    """(returncode, stdout); (None, None) when git itself cannot run."""
+    try:
+        completed = subprocess.run(
+            ['git', '-C', str(repo_path)] + list(args),
+            capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+    return completed.returncode, completed.stdout
+
+
+def _has_commit(repo_path, sha):
+    code, _ = _git_run(repo_path, ['rev-parse', '--verify', '--quiet',
+                                   '%s^{commit}' % sha])
+    return code == 0
+
+
+def _baseline_repo_paths(repo, meta, config):
+    """Checkouts that may hold the baseline commits, most trusted first."""
+    paths = []
+    entry = (config.get('baselines') or {}).get(repo) or {}
+    repo_path = entry.get('repoPath')
+    if isinstance(repo_path, str) and repo_path:
+        paths.append(repo_path)
+    meta_path = (meta or {}).get('repoPath')
+    if isinstance(meta_path, str) and meta_path:
+        paths.append(meta_path)
+    host = config.get('host')
+    if host and host['repo'] == repo and host.get('branch'):
+        checkout = Path(__file__).resolve().parent
+        try:
+            remote = subprocess.check_output(
+                ['git', '-C', str(checkout), 'remote', 'get-url', 'origin'],
+                text=True, stderr=subprocess.DEVNULL, timeout=10).strip()
+        except (OSError, subprocess.SubprocessError):
+            remote = None
+        if remote and remote.removesuffix('.git') in (
+                'https://github.com/' + repo, 'git@github.com:' + repo):
+            paths.append(str(checkout))
+    return paths
+
+
+def _ancestor_reproduction(repo_path, observed, current, paths):
+    """True/False when the commits are present, else None (try next repo)."""
+    if not (_has_commit(repo_path, observed)
+            and _has_commit(repo_path, current)):
+        return None
+    code, _ = _git_run(repo_path, ['merge-base', '--is-ancestor',
+                                   observed, current])
+    if code != 0:
+        return None
+    code, out = _git_run(repo_path, ['diff', '--name-only',
+                                     '%s..%s' % (observed, current), '--']
+                         + list(paths))
+    if code != 0:
+        return None
+    changed = [line for line in (out or '').splitlines() if line.strip()]
+    return False if changed else True
+
+
+def _reproduction_verdict(candidate, observed, current, meta, config, cache):
+    """True/False/None for reproducibleOnBaseline; None stays fail-closed."""
+    if not observed or not current:
+        return None
+    if observed == current:
+        return True
+    if not (isinstance(observed, str) and isinstance(current, str)
+            and SHA40.fullmatch(observed) and SHA40.fullmatch(current)):
+        return None
+    paths = MECHANISM_PATHS.get(candidate.get('mechanism'))
+    if not paths:
+        return None
+    repo = candidate.get('repo') or meta.get('repo')
+    key = (repo, observed, current, candidate.get('mechanism'))
+    if cache is not None and key in cache:
+        return cache[key]
+    verdict = None
+    for repo_path in _baseline_repo_paths(repo, meta, config):
+        verdict = _ancestor_reproduction(repo_path, observed, current, paths)
+        if verdict is not None:
+            break
+    if cache is not None:
+        cache[key] = verdict
+    return verdict
+
+
+def _with_reproduction(candidate, row, config, cache=None):
     candidate = dict(candidate)
-    repo = candidate.get('repo') or (row.get('meta') or {}).get('repo')
+    meta = row.get('meta') or {}
+    repo = candidate.get('repo') or meta.get('repo')
     observed = candidate.get('observedBaselineSha')
-    current = current_baseline(repo, row.get('meta') or {}, config)
+    current = current_baseline(repo, meta, config)
     candidate['repo'] = repo
     candidate['baselineSha'] = current or observed
-    candidate['reproducibleOnBaseline'] = observed == current if observed and current else None
+    candidate['reproducibleOnBaseline'] = _reproduction_verdict(
+        candidate, observed, current, meta, config, cache)
     return candidate
 
 
@@ -1231,11 +1356,12 @@ def _run_once(args, stack):
     candidates = []
     skipped_repos = 0
     allowed = set(config.get('allowedRepos') or [])
+    repro_cache = {}
     for row in rows:
         if row['meta'].get('observationOnly'):
             continue
         for candidate in row.get('candidates') or []:
-            candidate = _with_reproduction(candidate, row, config)
+            candidate = _with_reproduction(candidate, row, config, repro_cache)
             repo = candidate.get('repo')
             if ((allowed and repo not in allowed)
                     or (config.get('githubRepo') and repo != config['githubRepo'])):
