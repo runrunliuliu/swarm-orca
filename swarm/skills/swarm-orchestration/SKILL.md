@@ -292,10 +292,15 @@ orca orchestration check --wait --types "worker_done,escalation,question" \
   --timeout-ms 300000 --json 2> >(grep -v _keepalive >&2)
 ```
 
-`sleep N` with `N >= 60`, repeated polling of `inbox`/`worker-list` to "see if something happened",
-and re-reading a file in a loop are not waiting strategies; they are the absence of one. They
-cannot be interrupted, they wake the model to do nothing, and after a long sleep the model has to
-re-derive what it was waiting for, which is where wrong actions come from.
+`sleep` used as a wait — a single long sleep or any sleep inside a `while`/`until`/`for`
+loop — is not a waiting strategy; it is the absence of one, and repeated polling of
+`inbox`/`worker-list` or re-reading a file in a loop is the same thing. They cannot be
+interrupted, they wake the model to do nothing, and after a long sleep the model has to
+re-derive what it was waiting for, which is where wrong actions come from. The deterministic
+decision table and CLI for this verdict is `swarm/sleep_guard.py` (fail-open, like
+`search_guard.py`; the runtime hook that feeds it `bash` calls lives outside this repo), and
+its threshold is the stricter `>= 30 s` runtime choice recorded in
+[pane-handoff-wait](../../docs/design/pane-handoff-wait.md) §P6.
 
 Two of these are CLI semantics (`--help`, `orca skills get orchestration`, and the check handler
 source); the 300 s window is a **repository policy**, not a CLI limit — the CLI accepts larger
@@ -357,9 +362,9 @@ The strict-bootstrap stage waiter (`strict-bootstrap-wait-stage`), its stage slo
 read-only attempt reader** were removed with the protocol they served: the current design issues
 **one** start grant instead of a chain of evidence markers, so there is no stage file to wait for and
 no archived attempt to read. Start a new Run with `start-grant-mint` → `run-create --grant`.
-A `sleep` micro-loop (`for`/`while` plus `sleep`, whatever the single duration) is a forbidden
-waiting form too: the `N >= 60` rule only ever covered one call, and a loop of 8 s sleeps still
-reads "slow" as "dead".
+A `sleep` micro-loop (`for`/`while` plus `sleep`, whatever the single duration) is the same
+forbidden form: `sleep_guard.py` refuses it at any duration, because a loop of 8 s sleeps
+still reads "slow" as "dead".
 
 ### Handoff delivery: the mailbox by default, steering is not the fast path
 
