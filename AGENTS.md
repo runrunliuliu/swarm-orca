@@ -258,6 +258,8 @@ routing index, not a mode enumeration and not a grant of authority.
 
 ## Symbol lookup: the index answers "where", searching is the fallback
 
+For the Electron app and CLI, start with [orca/ORIENTATION.md](orca/ORIENTATION.md).
+
 `swarm/ORIENTATION.md` is generated (`generate_orientation.py`; `--check` fails when it disagrees
 with the code) and holds one row per protocol-named symbol: path plus line range. Look a name up
 there first, read the range it gives, and search only when the table has no entry. Still open the
