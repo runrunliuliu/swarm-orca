@@ -171,7 +171,8 @@ def test_scope(command):
 #: Argument names that name the thing a wait/poll call observes (a cell, a task, a query).
 #: Recorded facts only: whichever key the source used, the value is kept verbatim so the
 #: efficiency collector can key polling series on a real object instead of a brand name.
-OBJECT_ARGUMENT_KEYS = ("cell_id", "target", "object_id", "query_id")
+OBJECT_ARGUMENT_KEYS = ("cell_id", "session_id", "target", "object_id", "query_id",
+                        "run_id", "job_id")
 #: Truthy argument flags that record a *requested* escalation/permission need. This is a
 #: parameter the agent passed, not proof a human approved anything — the efficiency
 #: observer labels it `permission_request`, never `human_approval`.
@@ -187,8 +188,10 @@ def poll_object(arguments):
     block = arguments if isinstance(arguments, dict) else {}
     for key in OBJECT_ARGUMENT_KEYS:
         value = block.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (str, int)) and str(value).strip():
+            return str(value).strip()
     return None
 
 

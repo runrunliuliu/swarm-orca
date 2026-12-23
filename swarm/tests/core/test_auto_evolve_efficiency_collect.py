@@ -1,6 +1,7 @@
 """AE-16 read-only collection: parsed session records and retrospective
 facts normalize into the shared trace contract without invented values."""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,8 +9,75 @@ from pathlib import Path
 import auto_evolve_efficiency_collect as collect
 import auto_evolve_efficiency_detect as detect
 import auto_evolve_trace as trace
+import session_adapters as adapters
 from session_adapters import parse_agy
 from session_fixtures import WORKTREE, iso, write_jsonl
+
+
+def pi_transcript(tool_calls, *, extra_records=()):
+    """Real-shape pi v3 transcript: header, user, assistant toolCalls, results."""
+    records = [
+        {"type": "session", "version": 3, "id": "pi-1",
+         "timestamp": iso(1000), "cwd": WORKTREE},
+        {"type": "message", "id": "u1", "parentId": None,
+         "timestamp": iso(1001),
+         "message": {"role": "user",
+                     "content": [{"type": "text", "text": "do the task"}]}},
+    ]
+    for position, (name, arguments, result_text, is_error) in enumerate(tool_calls):
+        call_id = "pc%d" % position
+        records.append({
+            "type": "message", "id": "a%d" % position,
+            "parentId": "u1" if position == 0 else "a%d" % (position - 1),
+            "timestamp": iso(1010 + position * 2),
+            "message": {"role": "assistant",
+                        "content": [{"type": "toolCall", "id": call_id,
+                                     "name": name, "arguments": arguments}]},
+        })
+        records.append({
+            "type": "message", "id": "t%d" % position,
+            "parentId": "a%d" % position,
+            "timestamp": iso(1011 + position * 2),
+            "message": {"role": "toolResult", "toolCallId": call_id,
+                        "toolName": name, "isError": bool(is_error),
+                        "content": [{"type": "text", "text": result_text}]},
+        })
+    records.extend(extra_records)
+    return records
+
+
+def codex_transcript(tool_records):
+    records = [
+        {"timestamp": iso(1000), "ordinal": 0, "type": "session_meta",
+         "payload": {"session_id": "cx-1", "id": "cx-1", "cwd": WORKTREE,
+                     "runtime_workspace_roots": [WORKTREE],
+                     "originator": "codex", "thread_source": "user",
+                     "source": "cli"}},
+        {"timestamp": iso(1001), "ordinal": 1, "type": "event_msg",
+         "payload": {"type": "task_started", "turn_id": "T",
+                     "started_at": 1001}},
+    ]
+    records.extend(tool_records)
+    records.append({"timestamp": iso(1200), "ordinal": 900, "type": "event_msg",
+                    "payload": {"type": "task_complete", "turn_id": "T",
+                                "duration_ms": 200000, "completed_at": 1200}})
+    return records
+
+
+def codex_call(call_id, name, arguments, output_text, at):
+    return [
+        {"timestamp": iso(at), "ordinal": at, "type": "response_item",
+         "payload": {"type": "function_call", "name": name,
+                     "call_id": call_id, "arguments": json.dumps(arguments)}},
+        {"timestamp": iso(at + 1), "ordinal": at + 1, "type": "response_item",
+         "payload": {"type": "function_call_output", "call_id": call_id,
+                     "output": [{"type": "input_text", "text": output_text}]}},
+    ]
+
+
+def running_stdin_output(wall):
+    return ("Script running with cell ID 9\nWall time %s seconds\n"
+            "Output:\n" % wall)
 
 
 def session(**overrides):
@@ -193,6 +261,167 @@ class SessionCollectionTests(unittest.TestCase):
         opened = document['attempts'][0]['steps'][0]
         self.assertIn('at', opened['missing'])
         self.assertEqual(opened['clockSource'], 'unknown')
+
+
+class RealShapeDuplicateReadTests(unittest.TestCase):
+    """Session transcripts with real-shape metadata gaps/writes resolve to the
+    three duplicate-read outcomes instead of staying permanently pending."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def collect_pi(self, records):
+        path = write_jsonl(self.root / "pi" / "s.jsonl", records)
+        session = adapters.parse_pi(str(path))
+        return collect.collect_sessions([session], task_key='t' * 64)
+
+    def test_identical_reads_hit_despite_benign_metadata_gap(self):
+        args = {"file_path": "src/x.py", "offset": 1, "limit": 20}
+        records = pi_transcript(
+            [("Read", args, "same body", False),
+             ("Read", args, "same body", False)],
+            # Real transcripts carry records outside the adapter contract;
+            # that gap names metadata, not an omitted tool call.
+            extra_records=[{"type": "label", "label": "phase-2"}])
+        document = self.collect_pi(records)
+        self.assertIn("unknown_record_type",
+                      document["attempts"][0]["steps"][0]["detail"]["gaps"])
+        result = detect.detect('duplicate_read', document)
+        self.assertEqual(result['status'], 'hit')
+
+    def test_write_between_reads_is_miss(self):
+        args = {"file_path": "src/x.py", "offset": 1, "limit": 20}
+        records = pi_transcript([
+            ("Read", args, "same body", False),
+            ("Edit", {"file_path": "src/x.py", "old_string": "a",
+                      "new_string": "b"}, "ok", False),
+            ("Read", args, "same body", False),
+        ])
+        document = self.collect_pi(records)
+        self.assertEqual(detect.detect('duplicate_read', document)['status'],
+                         'miss')
+
+    def test_unreadable_transcript_keeps_write_state_unknown(self):
+        args = {"file_path": "src/x.py", "offset": 1, "limit": 20}
+        records = pi_transcript([
+            ("Read", args, "same body", False),
+            ("Read", args, "same body", False),
+        ])
+        path = write_jsonl(self.root / "pi" / "broken.jsonl", records)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write("{not json\n")
+        session = adapters.parse_pi(str(path))
+        document = collect.collect_sessions([session], task_key='t' * 64)
+        self.assertEqual(detect.detect('duplicate_read', document)['status'],
+                         'pending_verification')
+
+    def test_missing_content_digest_stays_pending(self):
+        args = {"file_path": "src/x.py", "offset": 1, "limit": 20}
+        document = self.collect_pi(pi_transcript([
+            ("Read", args, "", False),
+            ("Read", args, "", False),
+        ]))
+        result = detect.detect('duplicate_read', document)
+        self.assertEqual(result['status'], 'pending_verification')
+        self.assertEqual(result['counts']['pendingGroups'], 1)
+
+
+class RealShapePollTests(unittest.TestCase):
+    """Polling extraction over native transcript shapes: write_stdin with
+    empty running output, orchestration checks interleaved with other work,
+    and fail-closed negatives."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def collect_codex(self, records):
+        path = write_jsonl(self.root / "cx" / "rollout-1.jsonl",
+                           codex_transcript(records))
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        return collect.collect_sessions([session], task_key='t' * 64)
+
+    def test_write_stdin_empty_running_outputs_form_series(self):
+        records = []
+        for index, wall in enumerate(("0.5", "0.9", "1.4")):
+            records += codex_call(
+                "w%d" % index, "write_stdin",
+                {"session_id": 9, "chars": "", "yield_time_ms": 1000},
+                running_stdin_output(wall), 1030 + index * 10)
+        document = self.collect_codex(records)
+        observed = detect.detect('no_progress_poll', document)
+        self.assertEqual(observed['status'], 'observed')
+        self.assertEqual(observed['counts']['series'], 1)
+        self.assertEqual(observed['counts']['maxRun'], 3)
+        pending = detect.detect('no_progress_poll', document,
+                                policy={'k': 3})
+        self.assertEqual(pending['status'], 'pending_verification')
+        hit = detect.detect('no_progress_poll', document,
+                            policy={'k': 3, 'proof': True})
+        self.assertEqual(hit['status'], 'hit')
+        self.assertEqual(hit['candidates'][0]['object'], '9')
+
+    def test_write_stdin_changed_progress_breaks_series(self):
+        records = codex_call(
+            "w0", "write_stdin",
+            {"session_id": 9, "chars": "", "yield_time_ms": 1000},
+            running_stdin_output("0.5"), 1030)
+        records += codex_call(
+            "w1", "write_stdin",
+            {"session_id": 9, "chars": "", "yield_time_ms": 1000},
+            running_stdin_output("0.9"), 1040)
+        records += codex_call(
+            "w2", "write_stdin",
+            {"session_id": 9, "chars": "", "yield_time_ms": 1000},
+            "Script running with cell ID 9\nWall time 1.4 seconds\n"
+            "Output:\npartial progress\n", 1050)
+        document = self.collect_codex(records)
+        result = detect.detect('no_progress_poll', document,
+                               policy={'k': 3, 'proof': True})
+        self.assertEqual(result['status'], 'miss')
+
+    def test_orchestration_checks_form_series_across_interleaved_read(self):
+        command = "orca orchestration check --wait --timeout-ms 1000 --json"
+        records = codex_call("p0", "exec_command", {"cmd": command},
+                             '{"messages": []}', 1020)
+        records += codex_call("r0", "exec_command", {"cmd": "cat notes.txt"},
+                              "notes body", 1030)
+        records += codex_call("p1", "exec_command", {"cmd": command},
+                              '{"messages": []}', 1040)
+        records += codex_call("p2", "exec_command", {"cmd": command},
+                              '{"messages": []}', 1050)
+        document = self.collect_codex(records)
+        result = detect.detect('no_progress_poll', document,
+                               policy={'k': 3, 'proof': True})
+        self.assertEqual(result['status'], 'hit')
+        self.assertEqual(result['counts']['series'], 1)
+        self.assertEqual(result['candidates'][0]['queries'], 3)
+
+    def test_non_polling_and_unpaired_queries_report_no_series(self):
+        repeated = []
+        for index in range(3):
+            repeated += codex_call("l%d" % index, "exec_command",
+                                   {"cmd": "ls -la"}, "total 0",
+                                   1030 + index * 10)
+        document = self.collect_codex(repeated)
+        result = detect.detect('no_progress_poll', document,
+                               policy={'k': 3, 'proof': True})
+        self.assertEqual(result['counts']['series'], 0)
+        self.assertNotEqual(result['status'], 'hit')
+        # A status query whose result was never recorded stays unknown.
+        unpaired = [{"timestamp": iso(1030), "ordinal": 10,
+                     "type": "response_item",
+                     "payload": {"type": "function_call", "name": "wait",
+                                 "call_id": "w0",
+                                 "arguments": json.dumps({"cell_id": "cell-9"})}}]
+        document = self.collect_codex(unpaired)
+        result = detect.detect('no_progress_poll', document,
+                               policy={'k': 3, 'proof': True})
+        self.assertEqual(result['counts']['series'], 0)
+        self.assertNotEqual(result['status'], 'hit')
 
 
 class FactsCollectionTests(unittest.TestCase):

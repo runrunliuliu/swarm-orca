@@ -170,20 +170,19 @@ def _detect_duplicate_read(document):
         for (path, selector), reads in sorted(groups.items()):
             if len(reads) < 2:
                 continue
-            digests = {step.get('contentDigest') for step in reads}
             excluded = []
             verified = []
-            for index, step in enumerate(reads):
+            for step in reads:
                 if _is_forced_recheck(step):
                     excluded.append({'seq': step.get('seq'),
                                      'reason': 'forced_recheck'})
                     continue
-                # A write anywhere between this read and the previous kept
-                # read invalidates the pair (content may have changed).
-                prev_kept = [s for s in reads[:index]
-                             if not _is_forced_recheck(s)]
-                if prev_kept:
-                    last = prev_kept[-1]
+                # A write anywhere between this read and the previous
+                # *verified* read invalidates the pair (content may have
+                # changed). A read excluded for that reason is not a kept
+                # baseline for the next read either.
+                if verified:
+                    last = verified[-1]
                     between = [seq for seq in write_seqs
                                if last.get('seq') < seq < step.get('seq')]
                     if between:
@@ -194,31 +193,40 @@ def _detect_duplicate_read(document):
                 verified.append(step)
             if len(verified) < 2:
                 continue
-            digest_set = {step.get('contentDigest') for step in verified}
-            gaps = []
-            if len(digest_set) != 1 or None in digest_set:
-                gaps.append('content_digest_missing_or_divergent')
-            writes_covered = all(
-                (step.get('writes') or {}).get('covered') is True
-                for step in verified)
-            if not writes_covered:
-                gaps.append('write_coverage_incomplete')
-            entry = {
-                'path': path, 'range': selector,
-                'reads': len(verified),
-                'firstSeq': verified[0].get('seq'),
-                'lastSeq': verified[-1].get('seq'),
-                'contentDigest': next(iter(digest_set))
-                if len(digest_set) == 1 else None,
-                'excluded': excluded,
-                'evidence': [_evidence(attempt, step)
-                             for step in verified],
-            }
-            if gaps:
-                entry['gaps'] = gaps
-                pending.append(entry)
-            else:
-                all_candidates.append(entry)
+            # Group by observed content digest: divergent reads are not a
+            # duplicate pair (content changed), while unknown digests stay
+            # pending. None collects every read whose content is unverified.
+            by_digest = {}
+            for step in verified:
+                by_digest.setdefault(step.get('contentDigest'), []).append(step)
+            for digest, group in sorted(
+                    by_digest.items(), key=lambda item: (item[0] is None,
+                                                         str(item[0]))):
+                if len(group) < 2:
+                    continue
+                gaps = []
+                if digest is None:
+                    gaps.append('content_digest_missing_or_divergent')
+                writes_covered = all(
+                    (step.get('writes') or {}).get('covered') is True
+                    for step in group)
+                if not writes_covered:
+                    gaps.append('write_coverage_incomplete')
+                entry = {
+                    'path': path, 'range': selector,
+                    'reads': len(group),
+                    'firstSeq': group[0].get('seq'),
+                    'lastSeq': group[-1].get('seq'),
+                    'contentDigest': digest,
+                    'excluded': excluded,
+                    'evidence': [_evidence(attempt, step)
+                                 for step in group],
+                }
+                if gaps:
+                    entry['gaps'] = gaps
+                    pending.append(entry)
+                else:
+                    all_candidates.append(entry)
     counts = {'readSteps': total_reads,
               'verifiedGroups': len(all_candidates),
               'pendingGroups': len(pending)}
@@ -284,15 +292,21 @@ def _detect_no_progress_poll(document, policy):
         for step in steps:
             detail = step.get('detail') or {}
             polling = detail.get('polling') or {}
+            is_query = step.get('kind') == 'tool' and bool(detail.get('query'))
+            breaks = bool(polling.get('breaksSeries'))
+            if not is_query and not breaks:
+                # Non-query steps (turns, reads, transitions) do not
+                # themselves constitute a different poll: the series is over
+                # the sequence of status queries, not adjacent trace rows.
+                continue
             key = (step.get('kind'), step.get('tool'), step.get('object'))
             continues = bool(run) and key == (
                 run[-1].get('kind'), run[-1].get('tool'),
                 run[-1].get('object')) \
                 and step.get('progressDigest') == run[0].get('progressDigest')
-            if (step.get('kind') == 'tool' and detail.get('query')
-                    and step.get('object') and step.get('tool')
+            if (is_query and step.get('tool')
                     and step.get('progressDigest') is not None
-                    and not polling.get('breaksSeries')):
+                    and not breaks):
                 if run and not continues:
                     # Object/tool/status/progress all must match to continue
                     # the series; any change flushes and starts a new run.

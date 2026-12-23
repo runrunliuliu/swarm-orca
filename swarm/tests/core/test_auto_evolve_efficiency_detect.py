@@ -248,6 +248,83 @@ def observer_doc(tool_steps):
     return normalized
 
 
+def _read_step(digest='a' * 64, *, covered=True, path='src/x.py'):
+    return {
+        'tool': 'Read', 'object': path,
+        'readScope': {'kind': 'file', 'path': path, 'selector': '10-40'},
+        'contentDigest': digest,
+        'writes': {'covered': covered, 'records': None},
+        'detail': {'canonicalKind': 'read'},
+    }
+
+
+def _edit_step(path='src/x.py'):
+    return {'tool': 'Edit', 'object': path,
+            'detail': {'canonicalKind': 'edit'}}
+
+
+def _poll_step(progress='a' * 64, *, obj='cell-9', proof=True):
+    detail = {'canonicalKind': 'exec_other', 'query': True}
+    if proof:
+        detail['deadlineProof'] = True
+    fields = {'tool': 'wait', 'progressDigest': progress, 'detail': detail}
+    if obj is not None:
+        fields['object'] = obj
+    return fields
+
+
+class RealShapeBoundaryTests(unittest.TestCase):
+    """Return shapes collected from native traces: the three duplicate-read
+    outcomes and no-progress polling over interleaved steps."""
+
+    def test_duplicate_read_without_write_hits(self):
+        document = observer_doc([_read_step(), _read_step()])
+        result = detect.detect('duplicate_read', document)
+        self.assertEqual(result['status'], 'hit')
+
+    def test_write_between_reads_never_hits_even_before_a_later_read(self):
+        # R, write, R, R: every read after the write is a legitimate re-read,
+        # not a pair with the pre-write read.
+        document = observer_doc(
+            [_read_step(), _edit_step(), _read_step(), _read_step()])
+        result = detect.detect('duplicate_read', document)
+        self.assertEqual(result['status'], 'miss')
+
+    def test_unknown_write_state_stays_pending(self):
+        document = observer_doc([
+            _read_step(covered=False), _read_step(covered=False)])
+        result = detect.detect('duplicate_read', document)
+        self.assertEqual(result['status'], 'pending_verification')
+
+    def test_divergent_content_is_not_a_duplicate_group(self):
+        document = observer_doc([_read_step('a' * 64), _read_step('b' * 64)])
+        result = detect.detect('duplicate_read', document)
+        self.assertEqual(result['status'], 'miss')
+
+    def test_interleaved_non_query_steps_do_not_break_poll_series(self):
+        document = observer_doc([
+            _poll_step(), _read_step(), _poll_step(), _poll_step()])
+        result = detect.detect('no_progress_poll', document, policy={'k': 3})
+        self.assertEqual(result['status'], 'hit')
+        self.assertEqual(result['counts']['series'], 1)
+        self.assertEqual(result['candidates'][0]['queries'], 3)
+
+    def test_poll_changed_progress_still_flushes(self):
+        document = observer_doc([
+            _poll_step('a' * 64), _poll_step('a' * 64),
+            _poll_step('b' * 64), _poll_step('b' * 64)])
+        result = detect.detect('no_progress_poll', document, policy={'k': 3})
+        self.assertEqual(result['status'], 'miss')
+        self.assertEqual(result['counts']['maxRun'], 2)
+
+    def test_query_without_object_still_groups_by_tool_and_progress(self):
+        document = observer_doc([
+            _poll_step(obj=None), _poll_step(obj=None), _poll_step(obj=None)])
+        result = detect.detect('no_progress_poll', document, policy={'k': 3})
+        self.assertEqual(result['status'], 'hit')
+        self.assertEqual(result['counts']['series'], 1)
+
+
 class ObserverDetectorTests(unittest.TestCase):
     """P1-1/P1-2/P1-3: pure observers report facts, never candidates."""
 

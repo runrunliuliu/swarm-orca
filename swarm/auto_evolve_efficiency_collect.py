@@ -85,19 +85,34 @@ def _progress_digest(call):
 
     An exit code alone is not progress evidence — two polls that print different
     status but share a verdict are not "unchanged". Without an attributable
-    output digest the honest answer is unknown (None), never a guess."""
+    paired result the honest answer is unknown (None), never a guess. A paired
+    result whose recorded content is known-empty (a running wait that printed
+    nothing yet) *is* attributable: repeated identical empty outcomes are
+    unchanged progress, while unpaired/shared/failed/truncated results remain
+    unknown."""
     output_digest = call.get('output_digest')
-    if output_digest is None:
-        return None
-    return _digest_of({'output': output_digest,
-                       'exitCode': call.get('exit_code'),
-                       'ok': call.get('ok')})
+    if output_digest is not None:
+        return _digest_of({'output': output_digest,
+                           'exitCode': call.get('exit_code'),
+                           'ok': call.get('ok')})
+    recorded_bytes = call.get('recorded_output_bytes')
+    if (isinstance(recorded_bytes, int) and not isinstance(recorded_bytes, bool)
+            and call.get('result_line') is not None
+            and call.get('output_truncated') is not True
+            and not call.get('shared_output')
+            and call.get('outcome') in ('ok', 'running')):
+        return _digest_of({'output': None, 'outputBytes': recorded_bytes,
+                           'exitCode': call.get('exit_code'),
+                           'ok': call.get('ok'),
+                           'outcome': call.get('outcome')})
+    return None
 
 
 #: Tools whose name alone says "observe someone else's progress". An `exec_other`
 #: call only counts as a query when the name or the command says status/check/wait —
 #: a repeated identical search or ordinary command with the same output is not polling.
-POLL_TOOL_NAMES = frozenset({'wait', 'poll', 'check', 'status', 'await', 'watch'})
+POLL_TOOL_NAMES = frozenset({'wait', 'poll', 'check', 'status', 'await', 'watch',
+                             'write_stdin'})
 STATUS_QUERY = re.compile(r'\b(?:check|checks|status|poll|wait|watch)\b', re.I)
 
 
@@ -240,13 +255,33 @@ def _usage_step(session, seq):
     return step
 
 
+#: Transcript gaps that can hide a tool call: an unparseable line/record, a
+#: transcript whose format version is unknown, a broken parent chain (the
+#: record's parent is absent from the file) or truncated rows without a full
+#: copy. Turn/metadata/unknown-record-type gaps (open_turn, turn_aborted,
+#: missing_workspace_binding, unknown_record_type, ...) leave the recorded tool
+#: call stream complete and must not turn every duplicate read into pending.
+TOOL_STREAM_GAPS = frozenset({
+    'malformed_line', 'malformed_record', 'empty_transcript',
+    'unsupported_version', 'broken_parent_link',
+    'truncated_without_full_file',
+})
+
+
+def _writes_covered(gaps):
+    """Whether the parsed call stream can prove no write was omitted."""
+    return not any(isinstance(gap, dict)
+                   and gap.get('kind') in TOOL_STREAM_GAPS
+                   for gap in gaps)
+
+
 def session_to_attempt(session, index=1, *, attempt_id=None):
     """One parsed session record → one trace attempt (pre-normalization)."""
     require(isinstance(session, dict), 'session_record_invalid')
     gaps = session.get('gaps') or []
-    # A transcript with recorded gaps cannot prove the write stream was
-    # complete, so read-repeat candidates built from it stay unverified.
-    writes_covered = not gaps
+    # Only gaps that can hide a tool call make the write stream unprovable;
+    # unrelated metadata/turn gaps keep the observed read/write sequence valid.
+    writes_covered = _writes_covered(gaps)
     steps = []
     opened_at = iso_to_ms(session.get('first_at'))
     if opened_at is None:
