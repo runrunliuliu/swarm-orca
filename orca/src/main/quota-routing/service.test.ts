@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  collectActiveAgentTerminals,
   collectModelResolverTerminals,
   type AgentModelResolver
 } from './agent-model-resolver'
@@ -18,6 +19,7 @@ import { findAgentStatusRowForHandle, type AgentStatusRowMatch } from './auto-ev
 import { readCodexDefaultLaunchIdentity } from './codex-routing-profiles'
 import { readAutoEvolveLaunchIdentity } from './auto-evolve-agent-specs'
 import type { AntigravityModelCatalog } from './antigravity-model-catalog'
+import { MANUAL_IDLE_COOLDOWN_MS, MANUAL_INPUT_PENDING_MS } from './pool-admission'
 
 const CONFIG = {
   schemaVersion: 1,
@@ -2049,6 +2051,149 @@ describe('AgentQuotaRoutingService auto soft-budget midnight refresh (issue #377
     expect(snapshot?.localBudgetFreshness).toBe('fresh')
     expect(snapshot?.admission).toEqual({ status: 'admitted' })
     expect(decision.selectedCandidateId).toBe('devin:free-flash')
+  })
+
+  it('uses verified Devin launches for constrained ranking, quota projection and final admission', async () => {
+    userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
+    const file = join(userDataDir, 'agent-quota-routing.json')
+    writeFileSync(file, JSON.stringify(SOFT_DAILY_CONFIG))
+    const now = AFTER_MIDNIGHT
+    const poolId = 'devin_free_models'
+    const candidateId = 'devin:free-flash'
+    const model = 'swe-2-flash'
+    const row = (terminalHandle: string): AgentStatusIpcPayload => ({
+      terminalHandle,
+      paneKey: `pane-${terminalHandle}`,
+      connectionId: null,
+      agentType: 'devin',
+      state: 'working',
+      model,
+      prompt: '',
+      receivedAt: now,
+      stateStartedAt: now
+    })
+    const terminals: AgentStatusIpcPayload[] = []
+    let tokens = 200_000
+    let inputAt: number | null = null
+    const service: AgentQuotaRoutingService = new AgentQuotaRoutingService({
+      userDataDir,
+      getRateLimitState: () => autoLimits(now),
+      getActiveAgentTerminals: () => collectActiveAgentTerminals(terminals),
+      findAgentStatusRow: (handle) => findAgentStatusRowForHandle(terminals, handle, null),
+      readDefaultLaunchIdentity: (agent) =>
+        agent === 'devin'
+          ? { profile: model, modelId: model }
+          : { profile: 'default', modelId: 'gpt-5.2-codex' },
+      getPoolActivityEvidence: () =>
+        collectPoolActivityEvidence({
+          getStatusRows: () => terminals,
+          getCandidates: () => service.getCandidates(),
+          isAutoEvolveRow: (status) =>
+            service.autoEvolve.isAutoEvolveLaunchHandle(status.terminalHandle),
+          getLivePtyIdForPaneKey: (paneKey) => paneKey,
+          getLastDrivingInputAt: () => inputAt,
+          getLastOutputAt: () => null
+        }),
+      getDevinUsageReader: () => ({
+        getScanState: () => ({
+          enabled: true,
+          lastScanCompletedAt: now,
+          lastScanError: null,
+          hasAnyData: true
+        }),
+        getCachedDailyAggregates: () => [
+          { day: '2026-12-20', model, eventCount: 1, totalTokens: tokens }
+        ]
+      })
+    })
+    const first = { clientMutationId: 'first', terminalHandle: 'term-1' }
+    const second = { clientMutationId: 'second', terminalHandle: 'term-2' }
+    const options = { mode: 'auto' as const }
+    const constrained = { ...options, autoEvolvePoolConstraint: { poolId, launches: [first] } }
+
+    await service.recommend({ ...options, clientMutationId: first.clientMutationId }, now)
+    const bound = await service.takeAutoEvolveRecommendation(first.clientMutationId, now)
+    if (!bound) {
+      throw new Error('Expected the first launch to be admitted')
+    }
+    terminals.push(row(first.terminalHandle))
+    service.autoEvolve.noteAutoEvolveLaunch({ ...bound, terminalHandle: first.terminalHandle })
+    expect((await service.recommend(constrained, now)).selectedCandidateId).toBeNull()
+    expect(service.autoEvolve.recordLaunchOutcome(first)).toMatchObject({ status: 'verified' })
+
+    writeFileSync(
+      file,
+      JSON.stringify({
+        ...SOFT_DAILY_CONFIG,
+        pools: [...SOFT_DAILY_CONFIG.pools, ...AUTO_CONFIG.pools],
+        candidates: [...SOFT_DAILY_CONFIG.candidates, ...AUTO_CONFIG.candidates]
+      })
+    )
+    service.reloadConfig()
+    const qualified = await service.recommend(constrained, now)
+    expect(qualified.selectedCandidateId).toBe(candidateId)
+    expect(
+      qualified.rankedCandidates.find((candidate) => candidate.poolId === 'codex_pool')?.skipReasons
+    ).toContain('auto_evolve_pool_excluded')
+    expect(qualified.poolSnapshots[poolId]).toMatchObject({
+      activeInFlight: 1,
+      autoEvolveInFlight: [first],
+      localBudgetProjectedUsedPercent: 25
+    })
+    expect(
+      (await service.recommend({ ...constrained, taskTier: 'heavy' }, now)).selectedCandidateId
+    ).toBeNull()
+
+    // A changed budget after binding cannot pass the create-side check.
+    await service.recommend({ ...constrained, clientMutationId: 'too-expensive' }, now)
+    tokens = 860_000
+    expect(await service.takeAutoEvolveRecommendation('too-expensive', now)).toBeNull()
+    expect(
+      (await service.recommend(constrained, now)).poolSnapshots[poolId]?.admission
+    ).toMatchObject({ status: 'held', reason: 'soft_budget_exhausted' })
+    tokens = 200_000
+
+    // Equal counts with a different terminal must never provide a proof.
+    terminals[0] = row('external')
+    const external = (await service.recommend(constrained, now)).poolSnapshots[poolId]
+    expect(external?.autoEvolveInFlight).toBeUndefined()
+    terminals[0] = row(first.terminalHandle)
+    inputAt = now
+    expect(
+      (await service.recommend(constrained, now)).poolSnapshots[poolId]?.admission
+    ).toMatchObject({ status: 'held', reason: 'manual_activity' })
+    const cooldown = now + MANUAL_INPUT_PENDING_MS + 1
+    expect(
+      (await service.recommend(constrained, cooldown)).poolSnapshots[poolId]?.admission
+    ).toMatchObject({ status: 'held', reason: 'manual_cooldown' })
+
+    const quiet = cooldown + MANUAL_IDLE_COOLDOWN_MS
+    const competing = ['second', 'third']
+    for (const clientMutationId of competing) {
+      expect(
+        (await service.recommend({ ...constrained, clientMutationId }, quiet)).selectedCandidateId
+      ).toBe(candidateId)
+    }
+    const next = await service.takeAutoEvolveRecommendation(second.clientMutationId, quiet)
+    if (!next) {
+      throw new Error('Expected the second launch to be admitted')
+    }
+    expect(await service.takeAutoEvolveRecommendation('third', quiet)).toBeNull()
+    terminals.push(row(second.terminalHandle))
+    service.autoEvolve.noteAutoEvolveLaunch({ ...next, terminalHandle: second.terminalHandle })
+    expect(service.autoEvolve.recordLaunchOutcome(second)).toMatchObject({ status: 'verified' })
+    const full = await service.recommend(
+      {
+        ...options,
+        autoEvolvePoolConstraint: { poolId, launches: [first, second] }
+      },
+      quiet
+    )
+    expect(full.poolSnapshots[poolId]?.activeInFlight).toBe(2)
+    expect(
+      full.rankedCandidates.find((candidate) => candidate.candidateId === candidateId)?.skipReasons
+    ).toContain('pool_concurrency_full')
+    expect(full.selectedCandidateId).toBeNull()
   })
 
   it('stays fail-closed with quota_unobserved and backs off when midnight soft-budget refresh fails', async () => {

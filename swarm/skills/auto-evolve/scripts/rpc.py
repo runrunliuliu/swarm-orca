@@ -359,7 +359,8 @@ def _pool_snapshot_of(decision, pool_id):
     return snapshot
 
 
-def refill_candidate(args, params, transport, candidate=None, task_tier_decision=None):
+def refill_candidate(args, params, transport, candidate=None, task_tier_decision=None,
+                     pool_constraint=None):
     """Bind this mutation to the host's verified selection, never change the agent.
 
     ``task_tier_decision`` (issue #260) is the resolved dispatch tier from
@@ -387,6 +388,8 @@ def refill_candidate(args, params, transport, candidate=None, task_tier_decision
         recommend_params['taskTier'] = tier
     if candidate is not None:
         recommend_params['autoEvolveCandidate'] = candidate
+    if pool_constraint is not None:
+        recommend_params['autoEvolvePoolConstraint'] = pool_constraint
     response = transport(args.metadata, args.runtime_id, 'agent.quota.recommend',
                          recommend_params, args.status_timeout)
     require(response.get('ok') is True, 'quota_recommendation_refused')

@@ -320,11 +320,27 @@ export class AgentQuotaRoutingService {
       })
     }
 
-    const snapshots = this.aggregator.collectSnapshots(config.pools, config.candidates, now, {
-      liveQuotaMaxAgeMs:
-        (options.mode ?? 'advisory') === 'auto' ? AUTO_LIVE_QUOTA_MAX_SNAPSHOT_AGE_MS : undefined
-    })
     const mode = options.mode ?? 'advisory'
+    const constraint = mode === 'auto' ? options.autoEvolvePoolConstraint : undefined
+    const snapshots = this.aggregator.collectSnapshots(config.pools, config.candidates, now, {
+      liveQuotaMaxAgeMs: mode === 'auto' ? AUTO_LIVE_QUOTA_MAX_SNAPSHOT_AGE_MS : undefined,
+      poolConstraint: constraint,
+      verifyAutoLaunch: (poolId, binding) => this.autoEvolve.matchesVerifiedLaunch(poolId, binding)
+    })
+    const launchGates = new Map(
+      mode === 'auto'
+        ? this.autoEvolve.launchGateSkipReasons(options.autoEvolveCandidate)
+        : undefined
+    )
+    if (constraint) {
+      for (const candidate of config.candidates) {
+        if (candidate.poolId !== constraint.poolId) {
+          launchGates.set(candidate.candidateId, 'auto_evolve_pool_excluded')
+        } else if (!snapshots[constraint.poolId]?.autoEvolveInFlight) {
+          launchGates.set(candidate.candidateId, 'auto_evolve_in_flight_unverified')
+        }
+      }
+    }
     const decision = rankCandidates({
       pools: config.pools,
       candidates: config.candidates,
@@ -334,13 +350,7 @@ export class AgentQuotaRoutingService {
       mode,
       allowUnknownInAuto: options.allowUnknownInAuto,
       activitySchedule: config.activitySchedule,
-      ...(mode === 'auto'
-        ? {
-            launchGateSkipReasons: this.autoEvolve.launchGateSkipReasons(
-              options.autoEvolveCandidate
-            )
-          }
-        : {}),
+      ...(mode === 'auto' ? { launchGateSkipReasons: launchGates } : {}),
       now,
       decisionId: `dec_${randomUUID()}`
     })
@@ -359,12 +369,19 @@ export class AgentQuotaRoutingService {
     this.reloadConfig()
     const decisionNow = now ?? Date.now()
     const decision = this.rankPrepared(
-      { mode: 'auto', autoEvolveCandidate: entry.explicit },
+      {
+        mode: 'auto',
+        autoEvolveCandidate: entry.explicit,
+        autoEvolvePoolConstraint: entry.poolConstraint,
+        taskTier: entry.taskTier,
+        requiredCapabilities: entry.requiredCapabilities
+      },
       decisionNow
     )
     const current = decision.rankedCandidates.find((row) => row.candidateId === entry.candidateId)
     if (
       !current?.eligible ||
+      (entry.poolConstraint && decision.selectedCandidateId !== entry.candidateId) ||
       current.agent !== entry.agent ||
       current.profile !== entry.profile ||
       current.modelId !== entry.modelId ||
@@ -372,7 +389,7 @@ export class AgentQuotaRoutingService {
     ) {
       return null
     }
-    this.reserveLaunch(entry.poolId, decisionNow)
+    this.aggregator.reserveLaunch(entry.poolId, decisionNow, entry.clientMutationId)
     return entry
   }
 

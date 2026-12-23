@@ -325,6 +325,14 @@ const AutoEvolveHealthProjectSchema = z.object({
   activeClaims: z.number(),
   heldReservations: z.number().optional(),
   maxActive: z.number().nullable().optional(),
+  concurrency: z
+    .object({
+      poolId: z.string().nullable(),
+      currentActive: z.number(),
+      maxActive: z.number(),
+      reason: z.string().nullable()
+    })
+    .optional(),
   authorization: z
     .object({
       startsUsed: z.number().nullable().optional(),

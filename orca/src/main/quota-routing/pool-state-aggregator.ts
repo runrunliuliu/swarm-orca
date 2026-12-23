@@ -1,5 +1,6 @@
 import type {
   AgentCandidateConfig,
+  AutoEvolvePoolConstraint,
   PoolObservationSource,
   PoolRuntimeSnapshot,
   PoolWindowObservation,
@@ -25,6 +26,7 @@ import {
   initialPoolActivityState,
   type PoolActivityState
 } from './pool-admission'
+import { verifyAutoEvolveInFlight, type VerifyAutoEvolveLaunch } from './auto-evolve-in-flight'
 import type { PoolActivityEvidence } from './pool-activity-evidence'
 import {
   countPoolTerminals,
@@ -60,6 +62,7 @@ type CooldownEntry = {
 
 type ReservationEntry = {
   expiresAt: number
+  clientMutationId?: string
 }
 
 function getProviderRateLimits(
@@ -173,9 +176,9 @@ export class PoolStateAggregator {
     }
   }
 
-  reserveLaunch(poolId: string, now = Date.now()): void {
+  reserveLaunch(poolId: string, now = Date.now(), clientMutationId?: string): void {
     const list = this.pruneReservations(poolId, now)
-    list.push({ expiresAt: now + this.reservationTtlMs })
+    list.push({ expiresAt: now + this.reservationTtlMs, clientMutationId })
     this.reservations.set(poolId, list)
   }
 
@@ -209,7 +212,11 @@ export class PoolStateAggregator {
     pools: readonly QuotaPoolConfig[],
     candidates: readonly AgentCandidateConfig[],
     now = Date.now(),
-    options?: { liveQuotaMaxAgeMs?: number }
+    options?: {
+      liveQuotaMaxAgeMs?: number
+      poolConstraint?: AutoEvolvePoolConstraint
+      verifyAutoLaunch?: VerifyAutoEvolveLaunch
+    }
   ): Record<string, PoolRuntimeSnapshot> {
     const rateLimitState = this.deps.getRateLimitState?.() ?? null
     const piUsageReader = safeGetUsageReader(this.deps.getPiUsageReader)
@@ -230,8 +237,23 @@ export class PoolStateAggregator {
 
     for (const pool of pools) {
       const cooldown = this.getActiveCooldown(pool.poolId, now)
-      const activeReservations = this.pruneReservations(pool.poolId, now).length
-      const activeInFlight = (terminalCountsByPool.get(pool.poolId) ?? 0) + activeReservations
+      const reservations = this.pruneReservations(pool.poolId, now)
+      const constraint = options?.poolConstraint
+      const autoEvolveInFlight =
+        constraint?.poolId === pool.poolId
+          ? verifyAutoEvolveInFlight(
+              constraint,
+              activityEvidence,
+              activeTerminals,
+              reservations.map((entry) => entry.clientMutationId),
+              candidates,
+              options?.verifyAutoLaunch,
+              this.deps.agentModelResolver
+            )
+          : undefined
+      const activeInFlight =
+        autoEvolveInFlight?.length ??
+        (terminalCountsByPool.get(pool.poolId) ?? 0) + reservations.length
       const recentErrorCount = this.errorCounts.get(pool.poolId) ?? 0
 
       let source: PoolObservationSource = 'cooldown_only'
@@ -359,6 +381,15 @@ export class PoolStateAggregator {
         ...(localBudgetFreshness !== undefined ? { localBudgetFreshness } : {}),
         ...(localBudgetCostSource !== null ? { localBudgetCostSource } : {}),
         activeInFlight,
+        maxConcurrency: pool.maxConcurrency,
+        ...(autoEvolveInFlight ? { autoEvolveInFlight } : {}),
+        ...(autoEvolveInFlight && pool.admission?.softBudget && localBudgetUsedPercent !== null
+          ? {
+              localBudgetProjectedUsedPercent:
+                localBudgetUsedPercent +
+                activeInFlight * pool.admission.softBudget.inFlightTaskPercent
+            }
+          : {}),
         cooldownUntil: cooldown?.until ?? null,
         cooldownReason: cooldown?.reason ?? null,
         recentErrorCount

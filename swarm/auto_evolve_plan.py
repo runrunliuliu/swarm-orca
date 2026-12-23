@@ -21,6 +21,7 @@ import re
 import sys
 from pathlib import Path
 
+import auto_evolve_capacity as occupancy
 import auto_evolve_issue_publish as publish
 import auto_evolve_lifecycle as lifecycle
 
@@ -171,10 +172,16 @@ def explicit_candidate(value):
             for key in CANDIDATE_FIELDS}
 
 
+def concurrency_limits(value):
+    concurrency = value.get('concurrency', {})
+    require(isinstance(concurrency, dict), 'authorization_concurrency_invalid')
+    return {key: _integer(concurrency[key], 'authorization_concurrency_invalid', minimum=0)
+            for key in ('maxActive', 'currentActive') if key in concurrency}
+
+
 def _normalize_authorization(value):
     require(isinstance(value, dict), 'authorization_object_required')
-    concurrency = value.get('concurrency') or {}
-    require(isinstance(concurrency, dict), 'authorization_concurrency_invalid')
+    concurrency = concurrency_limits(value)
     priority_labels = value.get('priorityLabels') or {}
     require(isinstance(priority_labels, dict), 'authorization_priority_labels_invalid')
     normalized_priority = {}
@@ -206,14 +213,15 @@ def _normalize_authorization(value):
         'maxLaunchable': _integer(value.get('maxLaunchable', 1),
                                   'authorization_max_launchable_invalid', minimum=0),
         'concurrency': {
-            'maxActive': _integer(concurrency.get('maxActive', 1),
-                                  'authorization_concurrency_invalid', minimum=0),
-            'currentActive': _integer(concurrency.get('currentActive', 0),
-                                      'authorization_concurrency_invalid', minimum=0),
+            'maxActive': concurrency.get('maxActive', 1),
+            'currentActive': concurrency.get('currentActive', 0),
         },
         'writeScope': _text(value.get('writeScope', 'worktree'),
                             'authorization_write_scope_invalid'),
     }
+    if 'schedulerCapacity' in value:
+        normalized['schedulerCapacity'] = value['schedulerCapacity']
+        normalized['parallelConstraint'] = value.get('parallelConstraint')
     # AE-15: the key exists only on the explicit path so the default path keeps
     # the pre-AE-15 normalized shape (and its inputDigest) unchanged.
     explicit = explicit_candidate(value.get('explicitCandidate'))
@@ -448,6 +456,12 @@ def _normalize_quota(value):
         normalized = lifecycle.normalize_snapshot(snapshot)
         require(isinstance(normalized, dict), 'quota_pool_snapshot_invalid', pool_id)
         normalized['poolId'] = normalized.get('poolId') or pool_id
+        for key in ('autoEvolveInFlight', 'maxConcurrency'):
+            if key in snapshot:
+                normalized[key] = snapshot[key]
+        # The original snapshot distinguishes an omitted attribution flag from null.
+        if 'autoEvolveInFlight' in snapshot and 'observationIsAttributed' not in snapshot:
+            normalized.pop('observationIsAttributed', None)
         pools[pool_id] = normalized
     normalized = {
         'decisionId': _optional_text(value.get('decisionId'), 'quota_decision_id_invalid'),
@@ -743,12 +757,12 @@ def build_plan(value, goals=None, goals_error=None):
     if coverage['pullRequests']['truncated'] or not coverage['pullRequests']['queried']:
         blocking.append(_reason('pull_request_scope_incomplete'))
 
-    concurrency = authorization['concurrency']
+    scheduler_capacity = authorization.get('schedulerCapacity')
+    concurrency = scheduler_capacity or authorization['concurrency']
     capacity = concurrency['maxActive'] - concurrency['currentActive']
-    if capacity <= 0:
-        waiting.append(_reason('concurrency_full',
-                               {'maxActive': concurrency['maxActive'],
-                                'currentActive': concurrency['currentActive']}))
+    capacity_reason = concurrency.get('reason') or ('concurrency_full' if capacity <= 0 else None)
+    if capacity_reason:
+        waiting.append(_reason(capacity_reason, scheduler_capacity or concurrency))
     if authorization['maxLaunchable'] == 0:
         waiting.append(_reason('launch_limit_zero'))
 
@@ -806,6 +820,28 @@ def build_plan(value, goals=None, goals_error=None):
         elif echo != explicit or (selected_agent is not None and any(
                 selected_agent[key] != explicit[key] for key in CANDIDATE_FIELDS)):
             waiting.append(_reason('explicit_candidate_mismatch'))
+    constraint = authorization.get('parallelConstraint')
+    if scheduler_capacity and not scheduler_capacity.get('poolId') and selected_agent is not None:
+        pool_id = selected_agent['poolId']
+        limit = concurrency.get('poolLimits', {}).get(pool_id, concurrency['maxActive'])
+        host_limit = quota['poolSnapshots'][pool_id].get('maxConcurrency')
+        if type(host_limit) is int and host_limit > 0:
+            limit = min(limit, host_limit)
+        concurrency = {**concurrency, 'poolId': pool_id, 'maxActive': limit}
+        capacity = limit - concurrency['currentActive']
+    if constraint and not capacity_reason:
+        pool_id = constraint['poolId']
+        pool = quota['poolSnapshots'].get(pool_id, {})
+        host_limit = pool.get('maxConcurrency')
+        if type(host_limit) is int and host_limit > 0:
+            concurrency = {**concurrency, 'maxActive': min(concurrency['maxActive'], host_limit)}
+            capacity = concurrency['maxActive'] - concurrency['currentActive']
+            if capacity <= 0:
+                waiting.append(_reason('concurrency_full', concurrency))
+        if (not occupancy.in_flight_verified(pool, constraint)
+                or (selected_agent is not None and selected_agent['poolId'] != pool_id)):
+            capacity_reason = 'in_flight_unattributed'
+            waiting.append(_reason(capacity_reason, pool_id))
     if selected_agent is None and not blocking:
         waiting.append(_reason('no_admitted_agent'))
 
@@ -926,7 +962,11 @@ def build_plan(value, goals=None, goals_error=None):
         'concurrency': {
             'maxActive': concurrency['maxActive'],
             'currentActive': concurrency['currentActive'],
-            'available': max(0, capacity),
+            'available': max(0, capacity) if not capacity_reason else 0,
+            **({'poolId': concurrency.get('poolId') or (
+                selected_agent['poolId'] if selected_agent else None),
+                'reason': next((reason['code'] for reason in blocking + waiting), None)}
+               if scheduler_capacity is not None else {}),
         },
         'scope': {
             'authorization': {

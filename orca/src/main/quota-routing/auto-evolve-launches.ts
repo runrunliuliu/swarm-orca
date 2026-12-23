@@ -1,6 +1,7 @@
 import type {
   AgentCandidateConfig,
   AutoEvolveCandidate,
+  AutoEvolveLaunchBinding,
   AgentQuotaRoutingConfig,
   CandidateSkipReason,
   RoutingDecisionSnapshot,
@@ -20,6 +21,9 @@ import type { AntigravityModelCatalog } from './antigravity-model-catalog'
 export type AutoEvolveRecommendation = {
   explicit?: AutoEvolveCandidate
   clientMutationId: string
+  poolConstraint?: QuotaRoutingRecommendOptions['autoEvolvePoolConstraint']
+  taskTier?: QuotaRoutingRecommendOptions['taskTier']
+  requiredCapabilities?: QuotaRoutingRecommendOptions['requiredCapabilities']
   agent: string
   profile: string
   modelId: string | null
@@ -94,6 +98,7 @@ const AUTO_RECOMMENDATION_TTL_MS = 5 * 60_000
 const AUTO_RECOMMENDATION_LIMIT = 256
 
 type PendingAutoLaunch = {
+  clientMutationId?: string
   explicit?: AutoEvolveCandidate
   agent: string
   profile: string
@@ -101,6 +106,11 @@ type PendingAutoLaunch = {
   candidateId: string
   poolId: string
   at: number
+}
+
+type VerifiedAutoLaunch = PendingAutoLaunch & {
+  providerSessionId?: string | null
+  paneKey?: string | null
 }
 
 export function matchesSelection(
@@ -122,6 +132,7 @@ export class AutoEvolveLaunches {
    *  a restart re-verifies from scratch rather than trusting stale bans. */
   private readonly disabledLaunchCandidateIds = new Set<string>()
   private readonly pendingAutoLaunches = new Map<string, PendingAutoLaunch>()
+  private readonly verifiedAutoLaunches = new Map<string, VerifiedAutoLaunch>()
   private readonly autoRecommendations = new Map<string, AutoEvolveRecommendation>()
   private readonly readDefaultLaunchIdentity:
     | ((
@@ -184,6 +195,9 @@ export class AutoEvolveLaunches {
       this.autoRecommendations.set(options.clientMutationId, {
         ...(explicit ? { explicit: { ...explicit } } : {}),
         clientMutationId: options.clientMutationId,
+        poolConstraint: options.autoEvolvePoolConstraint,
+        taskTier: options.taskTier,
+        requiredCapabilities: options.requiredCapabilities,
         agent: candidate.agent,
         profile: candidate.profile,
         modelId: candidate.modelId ?? null,
@@ -382,6 +396,7 @@ export class AutoEvolveLaunches {
    *  the worktree.create handler after a successful create. */
   noteAutoEvolveLaunch(record: {
     explicit?: AutoEvolveCandidate
+    clientMutationId?: string
     agent: string
     terminalHandle: string
     candidateId: string
@@ -391,7 +406,9 @@ export class AutoEvolveLaunches {
     now?: number
   }): void {
     const now = record.now ?? Date.now()
+    this.verifiedAutoLaunches.delete(record.terminalHandle)
     this.pendingAutoLaunches.set(record.terminalHandle, {
+      clientMutationId: record.clientMutationId,
       explicit: record.explicit,
       agent: record.agent,
       profile: record.profile,
@@ -408,11 +425,35 @@ export class AutoEvolveLaunches {
       }
       this.autoEvolveTerminalHandles.delete(oldest)
       this.pendingAutoLaunches.delete(oldest)
+      this.verifiedAutoLaunches.delete(oldest)
     }
   }
 
   isAutoEvolveLaunchHandle(terminalHandle: string | null | undefined): boolean {
     return typeof terminalHandle === 'string' && this.autoEvolveTerminalHandles.has(terminalHandle)
+  }
+
+  matchesVerifiedLaunch(poolId: string, binding: AutoEvolveLaunchBinding): boolean {
+    const launch = this.verifiedAutoLaunches.get(binding.terminalHandle)
+    if (
+      !launch ||
+      launch.poolId !== poolId ||
+      launch.clientMutationId !== binding.clientMutationId
+    ) {
+      return false
+    }
+    const row = this.findAgentStatusRow?.(binding.terminalHandle)
+    const current = this.uniquePath(launch.agent, launch.modelId ?? undefined)
+    return (
+      row?.agent === launch.agent &&
+      (!launch.paneKey || row.paneKey === launch.paneKey) &&
+      (!launch.providerSessionId || row.providerSessionId === launch.providerSessionId) &&
+      (row.model ?? this.resolveLaunchedModel?.(launch.agent, row)) === launch.modelId &&
+      current?.candidateId === launch.candidateId &&
+      current.poolId === poolId &&
+      current.profile === launch.profile &&
+      !this.disabledLaunchCandidateIds.has(launch.candidateId)
+    )
   }
 
   /** Read-only peek at a pending launch for bounded async preparation
@@ -469,6 +510,14 @@ export class AutoEvolveLaunches {
       }
     })
     if (verdict.status === 'verified') {
+      const remember = () => {
+        this.pendingAutoLaunches.delete(params.terminalHandle)
+        this.verifiedAutoLaunches.set(params.terminalHandle, {
+          ...pending,
+          paneKey: row?.paneKey,
+          providerSessionId: row?.providerSessionId
+        })
+      }
       if (pending.explicit) {
         const path = this.uniquePath(pending.agent, pending.explicit.modelId)
         if (!path) {
@@ -497,7 +546,7 @@ export class AutoEvolveLaunches {
         ) {
           return unverified()
         }
-        this.pendingAutoLaunches.delete(params.terminalHandle)
+        remember()
         return {
           status: 'verified',
           agent: path.agent,
@@ -507,7 +556,7 @@ export class AutoEvolveLaunches {
           poolId: verdict.poolId
         }
       }
-      this.pendingAutoLaunches.delete(params.terminalHandle)
+      remember()
       return { status: 'verified', poolId: verdict.poolId }
     }
     if (verdict.status === 'unverified') {

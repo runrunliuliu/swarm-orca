@@ -452,9 +452,8 @@ class Round:
         status = state['scheduler']['status'] or {}
         self.report['stops'] = status.get('stops', [])
         self.report['occupancy'] = status.get('occupancy')
-        self.held = bool(state['diagnostics']) or any(
-            (entry['occupancy'] or {}).get('executionSlot') == 'held'
-            for entry in state['tasks'])
+        self.observed_occupants = ops.occupied_task_keys(state)
+        self.held = bool(state['diagnostics'] or self.observed_occupants)
         for entry in state['tasks']:
             row, attempt = entry['scheduler'], entry['ledger']
             if entry['state'] not in ACTIVE and not blocked_recovery(row, attempt):
@@ -1065,18 +1064,33 @@ class Round:
             auth_document = None
         repo = auth_document.get('repo') if isinstance(auth_document, dict) else None
         goals_doc, goals_error = goals_module.load_for_plan(self.root, repo=repo)
-        resolver = None
-        if self.store is not None:
-            def resolver(authorization):
-                return scheduler.authorization_policy(
-                    authorization, self.store.attempts(),
-                    repo=authorization.get('repo'), retry_authorized=False)
+        state = ops.collect_status(self.root)
+        occupied = {entry['scheduler']['attemptId'] for entry in state['tasks']
+                    if entry['scheduler'] and (entry['scheduler']['slot'] == 'held'
+                                               or entry['scheduler']['reservation'] == 'held')}
+        # Leave a tick boundary after reconciliation releases an occupant.
+        blocked = (bool(self.observed_occupants - ops.occupied_task_keys(state))
+                   or ops.unattributed_occupancy(state)) or any(
+            item.get('error') and item['attemptId'] in occupied
+            for item in self.report['reconciliation'])
+        planning_store = self.store
+        if planning_store is None and state['scheduler']['present']:
+            planning_store = scheduler.SchedulerStore(self.root, clock=self.clock, read_only=True)
+
+        def resolver(authorization):
+            if planning_store is not None:
+                return planning_store.planning_policy(
+                    authorization, blocked=blocked, runtime_id=self.args.runtime_id)
+            if blocked:
+                return {**authorization, 'schedulerCapacity':
+                        scheduler.occupancy.capacity({}, [], blocked=True)}
+            return authorization
         self.snapshot = plan.collect_snapshot(
             self.args, self.transport, lambda: self.clock() / 1000,
             goals=goals_doc, goals_error=goals_error, state_dir=self.root,
-            judge_config=self.goal_judge, policy_resolver=resolver)
-        authorization = self.snapshot.get('authorization') or {}
-        policy = resolver(authorization) if resolver is not None else authorization
+            judge_config=self.goal_judge, policy_resolver=resolver, write_cache=self.execute)
+        self.snapshot['schedulerOccupancyBlocked'] = blocked
+        authorization = self.snapshot['authorization']
         if authorization.get('repo') != repo and goals_doc is not None:
             # The authorization file may have been mutated concurrently; never
             # apply a store tagged for a different repo than the snapshot.
@@ -1086,7 +1100,7 @@ class Round:
                 # scheduler's launch plan binds the same corrected document.
                 self.snapshot['goalsDocument'] = None
                 self.snapshot['goalsError'] = 'goals_repo_mismatch'
-        preview = plan.planner.build_plan({**self.snapshot, 'authorization': policy},
+        preview = plan.planner.build_plan(self.snapshot,
                                           goals=goals_doc, goals_error=goals_error)
         path = self.root / ('snapshot-%s.json' % uuid.uuid4().hex)
         rpc.record_exclusive(path, {'snapshot': self.snapshot, 'plan': preview,
@@ -1095,7 +1109,8 @@ class Round:
         return self.snapshot
 
     def prepare(self, request, auth, recommended):
-        scheduler.require(not self.held, 'active_claim_held')
+        scheduler.require(not self.snapshot['schedulerOccupancyBlocked'], 'active_claim_held')
+        constraint = self.snapshot['authorization'].get('parallelConstraint')
         stops = blocking_stops(self.store.active_stops(), request)
         if stops:
             raise scheduler.SchedulerError(stops[0]['code'])
@@ -1136,7 +1151,8 @@ class Round:
             tier = task_tier_decision(frozen, config)
             self.admission = rpc.refill_candidate(self.args, self.params, self.transport,
                                                   request.get('autoEvolveCandidate'),
-                                                  task_tier_decision=tier)
+                                                  task_tier_decision=tier,
+                                                  pool_constraint=constraint)
             self.tier = tier
             rpc.require(self.admission and self.admission['candidate'] == {
                 k: recommended[k] for k in rpc.CANDIDATE_FIELDS}, 'recommendation_changed')
@@ -1147,7 +1163,7 @@ class Round:
         decided = self.admission['decidedAt']
         scheduler.require(type(decided) is int and 0 <= at - decided <= age, 'snapshot_expired')
         reasons = scheduler._window_reasons(self.admission['snapshot'], auth['scope'], at, age,
-                                            pool_id=request['poolId'])
+                                            pool_id=request['poolId'], constraint=constraint)
         if reasons:
             code = reasons[0]['code']
             self.store.pause(scope='pool', target=request['poolId'], code=code, reason=code)
@@ -1172,6 +1188,7 @@ class Round:
             raise scheduler.SchedulerError('issue_brief_write_failed',
                                            type(error).__name__) from error
         self.report['issueBrief'] = str(self.issue_brief_path)
+        return self.admission['snapshot']
 
     def launch(self, request):
         args = Namespace(**{**vars(self.args), 'method': 'worktree.create', 'timeout': 600,

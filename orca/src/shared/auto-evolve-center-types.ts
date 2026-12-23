@@ -311,6 +311,12 @@ export type AutoEvolveHealthProject = {
   activeClaims: number
   heldReservations?: number
   maxActive?: number | null
+  concurrency?: {
+    poolId: string | null
+    currentActive: number
+    maxActive: number
+    reason: string | null
+  }
   authorization?: {
     startsUsed?: number | null
     maxStarts?: number | null

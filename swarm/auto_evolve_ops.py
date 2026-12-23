@@ -890,6 +890,25 @@ def collect_status(state_dir):
             'tasks': entries, 'diagnostics': diagnostics}
 
 
+def occupied_task_keys(status):
+    return {entry['taskKey'] for entry in status['tasks']
+            if any((entry['occupancy'] or {}).get(key) == 'held'
+                   for key in ('executionSlot', 'reservation'))}
+
+
+def unattributed_occupancy(status):
+    if status['diagnostics']:
+        return True
+    occupied = occupied_task_keys(status)
+    for entry in status['tasks']:
+        scheduler_attempt, ledger_attempt = entry['scheduler'], entry['ledger']
+        if entry['taskKey'] in occupied and (
+                not scheduler_attempt or not ledger_attempt
+                or scheduler_attempt['attemptId'] != ledger_attempt['attemptId']):
+            return True
+    return False
+
+
 # ------------------------------------------------------------- morning report
 
 

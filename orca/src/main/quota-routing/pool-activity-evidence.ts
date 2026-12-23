@@ -53,6 +53,7 @@ export type PoolActivityEvidence = {
   /** Per-pool observations; a pool absent here had no attributed agent
    *  terminal and is quiet by observation, not by missing evidence. */
   byPool: ReadonlyMap<string, PoolActivityObservation>
+  livePtysByTerminalByPool?: ReadonlyMap<string, ReadonlyMap<string, string | null>>
   /** Pools an unattributed agent row could plausibly touch: every pool some
    *  candidate of the same agent routes to. Only those pools lose evidence —
    *  an unattributed `codex` row says nothing about a `devin` pool. */
@@ -83,6 +84,7 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
     { nonAutoAgentActive: boolean; ptyActivity: PtyActivityTimestamps[]; allObservable: boolean }
   >()
   const unattributedAgents = new Set<string>()
+  const livePtysByTerminalByPool = new Map<string, Map<string, string | null>>()
   for (const row of deps.getStatusRows()) {
     if (!row.agentType) {
       continue
@@ -130,6 +132,15 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
       entry.allObservable = false
       continue
     }
+    if (row.terminalHandle && localPaneRow) {
+      const terminals = livePtysByTerminalByPool.get(poolId) ?? new Map<string, string | null>()
+      const existing = terminals.get(row.terminalHandle)
+      terminals.set(
+        row.terminalHandle,
+        existing === undefined || existing === livePtyId ? livePtyId : null
+      )
+      livePtysByTerminalByPool.set(poolId, terminals)
+    }
     const inputAt = deps.getLastDrivingInputAt?.(livePtyId)
     const outputAt = deps.getLastOutputAt?.(livePtyId)
     if (inputAt === undefined || outputAt === undefined) {
@@ -156,5 +167,5 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
       ptyActivity: entry?.ptyActivity ?? []
     })
   }
-  return { byPool, poolsWithUnattributedRows }
+  return { byPool, poolsWithUnattributedRows, livePtysByTerminalByPool }
 }
