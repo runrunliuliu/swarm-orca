@@ -1230,6 +1230,7 @@ export const RPC_PARAMS_BY_METHOD = {
   'terminal.show': TerminalHandle,
   'terminal.sleep': TerminalCloseAll,
   'terminal.split': TerminalSplit,
+  'terminal.startupFollowup': TerminalHandle,
   'terminal.stop': TerminalCloseAll,
   'terminal.stopExact': TerminalStopExact,
   'terminal.subscribe': TerminalSubscribe,

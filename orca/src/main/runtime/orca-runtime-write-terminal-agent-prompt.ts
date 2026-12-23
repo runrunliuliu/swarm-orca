@@ -69,6 +69,7 @@ export class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntimeWithReso
       if (!this.ptyController?.write(ptyId, initialWrite, options.inputKind)) {
         throw new Error('terminal_not_writable')
       }
+      options.onPromptWriteCommitted?.()
     } catch (error) {
       renderGate?.dispose()
       throw error

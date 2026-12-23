@@ -32,7 +32,7 @@ READ_METHODS = frozenset({
     'github.listWorkItems', 'github.workItem', 'github.workItemDetails',
     'worktree.list', 'worktree.show', 'worktree.createStatus',
     'terminal.list', 'terminal.show', 'terminal.read', 'terminal.agentStatus',
-    'terminal.agentTurnEvidence',
+    'terminal.agentTurnEvidence', 'terminal.startupFollowup',
 })
 
 # Bound on the read-only observation that follows a create carrying a startup prompt.
@@ -243,6 +243,26 @@ def read_agent_turn_evidence(args, handle, transport=call):
     return evidence
 
 
+def read_startup_followup(args, handle, transport=call):
+    """One read-only `terminal.startupFollowup` row, or None when absent.
+
+    The host's delivery-phase record for a worktree-create startup prompt
+    (issue #476): which stage ran — readiness wait, write — and its outcome,
+    correlated by deliveryId. It names stages and enums only; the prompt and
+    screen content never leave the host. A refused or malformed read proves
+    nothing and returns no record.
+    """
+    response = transport(args.metadata, args.runtime_id, 'terminal.startupFollowup',
+                         {'terminal': handle}, args.status_timeout)
+    require(isinstance(response, dict) and response.get('ok') is not False,
+            'startup_followup_read_refused')
+    result = response.get('result')
+    require(isinstance(result, dict), 'startup_followup_missing')
+    record = result.get('startupFollowup')
+    require(record is None or isinstance(record, dict), 'startup_followup_invalid')
+    return record
+
+
 def read_launch_output(args, handle, transport=call):
     """The pane's tail, read only to classify shell-compatibility noise.
 
@@ -312,6 +332,15 @@ def confirm_delivery(args, params, response, transport=call, clock=time.monotoni
         return receipt
     receipt['evidence']['launchOutputClass'] = launch_delivery.classify_launch_output(
         read_launch_output(args, handle, transport))
+    # The host's own delivery-phase record names the stage that failed
+    # (readiness wait vs write vs accepted-but-unobserved) instead of leaving
+    # `no-turn-observed` undifferentiated. Absent on older hosts: skip, never fail.
+    try:
+        followup = read_startup_followup(args, handle, transport)
+    except (OSError, ValueError, KeyError, TypeError):
+        followup = None
+    if followup is not None:
+        receipt['evidence']['startupFollowup'] = followup
     raise LaunchUnconfirmed(
         'launch_unconfirmed: ' + launch_delivery.describe(receipt), details=receipt)
 
