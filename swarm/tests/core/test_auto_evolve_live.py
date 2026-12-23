@@ -309,6 +309,51 @@ class LiveRunnerCase(unittest.TestCase):
         self.assertEqual(report['ledgerBound'], {'devin': 1})
         self.assertEqual(len(traces), 1)
 
+    def test_devin_recovers_pruned_transcripts_from_sessions_db(self):
+        request = fixture.params(issue=89)
+        task = live.lifecycle.task_record(request)
+        ref = live.lifecycle.attempt_ref(request)
+        workspace = sessions.WORKTREE
+        live.lifecycle.reserve(self.state, ref, task, {})
+        live.lifecycle.record_worktree(self.state, ref, {'result': {'worktree': {
+            'id': 'repo-test::' + workspace, 'path': workspace}}})
+        with sqlite3.connect(self.root / 'sessions.db') as db:
+            db.execute('CREATE TABLE sessions(id, working_directory, main_chain_id)')
+            db.execute('CREATE TABLE message_nodes('
+                       'node_id, session_id, parent_node_id, created_at, chat_message)')
+            db.execute('INSERT INTO sessions VALUES (?, ?, ?)',
+                       ('pruned', workspace, 2))
+            db.execute('INSERT INTO sessions VALUES (?, ?, ?)',
+                       ('empty', workspace, None))
+            nodes = [
+                (0, 'pruned', None, 1700000000, json.dumps(
+                    {'role': 'user', 'content': 'Fix issue #89'})),
+                (1, 'pruned', 0, 1700000001, json.dumps(
+                    {'role': 'assistant', 'content': '', 'tool_calls': repr([
+                        {'id': 'call-1', 'name': 'exec',
+                         'arguments': {'command': 'cat lib.py'}}])})),
+                (2, 'pruned', 1, 1700000002, json.dumps(
+                    {'role': 'tool', 'tool_call_id': 'call-1',
+                     'content': 'same output\nExit code: 0'})),
+            ]
+            db.executemany('INSERT INTO message_nodes VALUES (?, ?, ?, ?, ?)', nodes)
+        errors = []
+        with patch.object(live.live_sessions, '_worktrees',
+                          return_value=(set(), False)):
+            traces, report = live.live_sessions.discover(
+                self.state, self._devin_sources(task), self._devin_host(task),
+                errors, roots={'devin': [str(self.root)]})
+        self.assertEqual(errors, [])
+        # 'pruned' has no transcript but message_nodes rows: recovered, not missing.
+        # 'empty' has neither: still counted missing.
+        self.assertEqual(report['devinRecoveredFromDb'], 1)
+        self.assertEqual(report['devinMissingTranscript'], 1)
+        self.assertEqual(report['ledgerBound'], {'devin': 1})
+        tools = [step for row in traces for attempt in row['trace']['attempts']
+                 for step in attempt['steps'] if step['kind'] == 'tool']
+        self.assertEqual(len(tools), 1)
+        self.assertEqual(tools[0]['tool'], 'exec')
+
     def test_default_and_missing_policy_are_read_only(self):
         self.assertEqual(self.run_batch()['draftWorthy'], 1)
         del self.config['efficiency']['policy']

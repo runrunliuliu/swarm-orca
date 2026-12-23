@@ -12,7 +12,7 @@ from pathlib import Path
 import auto_evolve_efficiency_collect as collect
 import auto_evolve_lifecycle as lifecycle
 import session_retrospective as retrospective
-from session_adapters import parse_devin
+from session_adapters import parse_devin, parse_devin_db
 
 
 def _bound(path, worktree_id, host):
@@ -156,6 +156,15 @@ def _devin_files(paths, report, root):
                   if 'working_directory' in columns
                   else 'SELECT id, NULL AS working_directory FROM sessions ORDER BY id')
         rows = conn.execute(select).fetchall()
+        # Devin CLI prunes transcripts/ to a fixed cap of newest files, so a
+        # session without a transcript file may still be recoverable from
+        # message_nodes; only count it missing when the DB has no rows either.
+        recovered = set()
+        try:
+            recovered = {row[0] for row in conn.execute(
+                'SELECT DISTINCT session_id FROM message_nodes')}
+        except sqlite3.Error:
+            pass
     sessions = [(sid, cwd) for sid, cwd in rows
                 if isinstance(sid, str) and sid and Path(sid).name == sid]
     transcripts = _devin_transcript_index(
@@ -174,6 +183,11 @@ def _devin_files(paths, report, root):
             continue
         if file:
             yield path, ('devin', file, {})
+        elif sid in recovered:
+            # The '#' suffix keeps per-session DB fallbacks distinct under the
+            # discovery dedup key, which realpaths the file field.
+            yield path, ('devin-db', f'{db}#{sid}', {'session_id': sid})
+            report['devinRecoveredFromDb'] += 1
         else:
             report['devinMissingTranscript'] += 1
 
@@ -181,6 +195,8 @@ def _devin_files(paths, report, root):
 def _parse(agent, file, meta, issue):
     if agent == 'devin':
         return parse_devin(file)
+    if agent == 'devin-db':
+        return parse_devin_db(file, session_id=meta.get('session_id'))
     if agent == 'pi':
         return retrospective.parse_pi(file, issue=issue)
     if agent == 'agy':
@@ -211,7 +227,8 @@ def discover(ledger, sources, host, errors, *, roots, ledger_only=False):
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             errors.append({'source': 'orca', 'error': 'worktree_list_unavailable'})
     report = {'kind': 'nativeSessions', 'worktrees': len(paths), 'matchedWorktrees': 0,
-              'devinMissingTranscript': 0, 'discovered': Counter(), 'agents': Counter(),
+              'devinMissingTranscript': 0, 'devinRecoveredFromDb': 0,
+              'discovered': Counter(), 'agents': Counter(),
               'observationOnly': Counter(), 'ledgerBound': Counter()}
     extra = defaultdict(list)
     for root in roots['devin']:

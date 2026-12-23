@@ -6,11 +6,14 @@ parser cannot see is reported as a gap or a capability limit, never as a zero.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
 import re
+import sqlite3
 from collections import Counter, defaultdict
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -878,6 +881,149 @@ def _devin_result(call, line, result):
     call.update(output_digest=None if truncated else facts["digest"],
                 recorded_output_bytes=facts["bytes"], output_truncated=truncated,
                 outcome=outcome)
+
+
+# --- devin sessions.db fallback ---------------------------------------------------------
+# Devin CLI prunes transcripts/ to a fixed cap of newest files (eviction by file
+# mtime, chisel_agent::session_export::prune_transcripts), so sessions older than
+# the cap only survive as sessions.db rows. message_nodes.chat_message carries the
+# same roles the ATIF export renders; assistant tool_calls are stored as a
+# Python-repr string and tool_call_state keeps the ACP ToolCall/update JSON pair.
+DEVIN_DB_CONTRACT = "devin-sessions-db-v1"
+
+
+def _devin_db_calls(value):
+    """Assistant ``tool_calls`` arrive as a Python-repr string, occasionally JSON."""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        try:
+            value = ast.literal_eval(value)
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return ()
+    if not isinstance(value, list):
+        return ()
+    return [item for item in value if isinstance(item, dict)]
+
+
+def parse_devin_db(path, session_id):
+    """Reconstruct a Devin session from sessions.db after its transcript was pruned.
+
+    ``path`` may carry the session id after ``#`` so per-session DB fallbacks stay
+    distinct under the discovery dedup key; ``session_id`` is authoritative.
+    message_nodes is a forest of branches; ``sessions.main_chain_id`` names the
+    active tip and its ancestor chain is the conversation the transcript renders.
+    tool_call_state ids live in a different namespace than the message-level
+    ``tool_call_id`` values, so results pair through the role=tool mirror only.
+    """
+    db_file = str(path).partition("#")[0]
+    calls, times, user_text = [], [], []
+    results = defaultdict(list)
+    digest = hashlib.sha256()
+    source_bytes = 0
+    try:
+        with closing(sqlite3.connect(Path(db_file).as_uri() + "?mode=ro",
+                                     uri=True)) as conn:
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+            node_cols = {row[1] for row in conn.execute(
+                'PRAGMA table_info(message_nodes)')}
+            if not {'node_id', 'chat_message', 'session_id'} <= node_cols:
+                raise ValueError("devin_contract")
+            session_cols = ({row[1] for row in conn.execute(
+                'PRAGMA table_info(sessions)')} if 'sessions' in tables else set())
+            tip = (conn.execute("SELECT main_chain_id FROM sessions WHERE id = ?",
+                                (session_id,)).fetchone()
+                   if 'main_chain_id' in session_cols else None)
+            parent = 'parent_node_id' if 'parent_node_id' in node_cols else 'NULL'
+            created = 'created_at' if 'created_at' in node_cols else 'NULL'
+            nodes = {node_id: (parent_id, created_at, blob)
+                     for node_id, parent_id, created_at, blob in conn.execute(
+                         f'SELECT node_id, {parent}, {created}, chat_message'
+                         ' FROM message_nodes WHERE session_id = ?', (session_id,))}
+    except sqlite3.Error:
+        raise ValueError("devin_contract") from None
+    if not nodes:
+        raise ValueError("devin_contract")
+    chain, cursor = [], tip[0] if tip else None
+    while isinstance(cursor, int) and cursor in nodes:
+        chain.append(cursor)
+        cursor = nodes[cursor][0]
+    if not chain:
+        chain = sorted(nodes)
+    for line, node_id in enumerate(sorted(chain), 1):
+        parent, created_at, blob = nodes[node_id]
+        if isinstance(blob, str):
+            raw = blob.encode()
+        else:
+            raw = bytes(blob)
+        digest.update(raw)
+        source_bytes += len(raw)
+        timestamp = _iso(created_at)
+        if timestamp is not None:
+            times.append(timestamp)
+        try:
+            doc = _as_dict(json.loads(blob))
+        except (TypeError, ValueError):
+            continue
+        role = doc.get("role")
+        if role == "user":
+            content = doc.get("content")
+            user_text.extend(_content_texts(content if isinstance(content, dict) else content))
+        elif role == "assistant":
+            for item in _devin_db_calls(doc.get("tool_calls")):
+                args = _json_arg(item.get("arguments"))
+                name = item.get("name")
+                calls.append(annotate_call({
+                    "line": line, "index": len(calls) + 1, "timestamp": timestamp,
+                    "name": name if isinstance(name, str) else "",
+                    "kind": classify_tool(name, args) if isinstance(name, str) else "unknown",
+                    "call_id": _devin_id(item.get("id") or item.get("tool_call_id")),
+                    "command": _command_key(args.get("command") or args.get("cmd")),
+                    "exit_code": None, "ok": None,
+                }, args))
+        elif role == "tool":
+            call_id = _devin_id(doc.get("tool_call_id"))
+            if call_id:
+                content = doc.get("content")
+                text = content if isinstance(content, str) else "\n".join(
+                    _content_texts(content))
+                results[call_id].append((line, {
+                    "content": content, "exit_code": _exit_code(text),
+                    "outcome": None, "ok": None}))
+    call_counts = Counter(call["call_id"] for call in calls)
+    paired = verdicts = 0
+    for call in calls:
+        call_id = call["call_id"]
+        matches = results.get(call_id, ())
+        if not call_id or call_counts[call_id] != 1 or len(matches) != 1:
+            call["shared_output"] = bool(call_id and matches and call_counts[call_id] > 1)
+            continue
+        line, result = matches[0]
+        call["shared_output"] = result.get("shared_output") is True
+        if line < call["line"] or call["shared_output"]:
+            continue
+        _devin_result(call, line, result)
+        paired += 1
+        verdicts += call["exit_code"] is not None
+
+    result_count = sum(len(group) for group in results.values())
+    gaps = ([{"kind": "tool_results_unverified"}]
+            if paired != len(calls) or paired != result_count else [])
+    return _finish({
+        "agent": "devin", "session_id": session_id, "contract": DEVIN_DB_CONTRACT,
+        "path": db_file, "bytes": source_bytes, "sha256": digest.hexdigest(),
+        "first_at": times[0] if times else None, "last_at": times[-1] if times else None,
+        "tool_calls": calls, "tool_calls_by_kind": _sorted_counts(
+            Counter(call["kind"] for call in calls)),
+        "user_text": " ".join(user_text), "gaps": gaps,
+        "exit_code_coverage": {"results": paired, "with_verdict": verdicts},
+        "usage": {"known": False, "counter_semantics": "session_total",
+                  "total_tokens": None, "input": None, "output": None},
+    })
 
 
 # --- agy (Antigravity) -------------------------------------------------------------------

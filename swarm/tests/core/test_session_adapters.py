@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -89,6 +90,67 @@ class DevinAdapterTests(unittest.TestCase):
                 "session_id": "example", "schema_version": "ATIF-v1.7", "steps": []}))
             session = adapters.parse_devin(path)
         self.assertEqual(session["session_id"], "example")
+
+
+class DevinDbAdapterTests(unittest.TestCase):
+    """sessions.db fallback for transcripts pruned by the CLI's fixed retention cap."""
+
+    def db(self, tmp, nodes, tip=3):
+        path = Path(tmp) / "sessions.db"
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE sessions(id, working_directory, main_chain_id)")
+            db.execute("CREATE TABLE message_nodes("
+                       "node_id, session_id, parent_node_id, created_at, chat_message)")
+            db.execute("INSERT INTO sessions VALUES ('example', '/w', ?)", (tip,))
+            db.executemany("INSERT INTO message_nodes VALUES (?, 'example', ?, ?, ?)",
+                           [(n[0], n[1], n[2], n[3]) for n in nodes])
+        return path
+
+    def node(self, node_id, parent, role, content, tool_calls=None, tool_call_id=None):
+        doc = {"role": role, "content": content}
+        if tool_calls is not None:
+            doc["tool_calls"] = repr(tool_calls)  # the DB stores a Python-repr string
+        if tool_call_id is not None:
+            doc["tool_call_id"] = tool_call_id
+        return (node_id, parent, 1700000000 + node_id, json.dumps(doc))
+
+    def test_reconstructs_calls_results_and_user_text_from_main_chain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Nodes 4-5 are an abandoned branch; only the main chain (tip 6) counts.
+            path = self.db(tmp, [
+                self.node(0, None, "user", "Fix issue #89"),
+                self.node(1, 0, "assistant", "", tool_calls=[
+                    {"id": "call-1", "name": "exec",
+                     "arguments": {"command": "ls"}}]),
+                self.node(2, 1, "tool", "file.txt\nExit code: 0",
+                          tool_call_id="call-1"),
+                self.node(3, 2, "assistant", "", tool_calls=[
+                    {"id": "call-2", "name": "read",
+                     "arguments": {"path": "lib.py"}}]),
+                self.node(4, 2, "assistant", "", tool_calls=[
+                    {"id": "call-3", "name": "exec",
+                     "arguments": {"command": "rm -rf /"}}]),
+                self.node(5, 4, "tool", "deleted", tool_call_id="call-3"),
+                self.node(6, 3, "tool", "file contents", tool_call_id="call-2"),
+            ], tip=6)
+            session = adapters.parse_devin_db(f"{path}#example", session_id="example")
+        self.assertEqual((session["agent"], session["session_id"],
+                          session["contract"]),
+                         ("devin", "example", "devin-sessions-db-v1"))
+        self.assertEqual(session["user_text"], "Fix issue #89")
+        self.assertEqual([call["name"] for call in session["tool_calls"]],
+                         ["exec", "read"])
+        self.assertEqual(session["tool_calls"][0]["exit_code"], 0)
+        self.assertEqual(session["tool_calls"][0]["outcome"], "ok")
+        self.assertEqual(session["gaps"], [])
+
+    def test_missing_session_or_nodes_is_a_contract_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.db(tmp, [], tip=None)
+            with self.assertRaisesRegex(ValueError, "devin_contract"):
+                adapters.parse_devin_db(path, session_id="example")
+            with self.assertRaisesRegex(ValueError, "devin_contract"):
+                adapters.parse_devin_db(path, session_id="absent")
 
 
 class TokenSemanticsTests(unittest.TestCase):
