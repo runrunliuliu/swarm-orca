@@ -90,6 +90,18 @@
 .ae-pill--wrap {
   white-space: normal;
 }
+.ae-pill--multiline {
+  display: block;
+  height: auto;
+  min-height: 16px;
+  max-width: 100%;
+  padding: 2px 5px;
+  border-radius: var(--radius-sm);
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
 .ae-pill--success {
   color: var(--status-success);
   background: var(--status-success-background);
