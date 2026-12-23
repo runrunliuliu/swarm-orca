@@ -35,6 +35,8 @@ class TickTests(LifecycleCase):
         self.identity = {'status': 'verified', 'poolId': 'pool'}
         self.turn_evidence = None
         self.turn_evidence_capability = False
+        self.parallel_terminals = None
+        self.pool_constraint_capability = False
         self.repo_path = None
         self.state = self.root.resolve() / 'state'
         self.state.mkdir(mode=0o700)
@@ -42,16 +44,29 @@ class TickTests(LifecycleCase):
                        'projectId': 'project', 'baseBranch': 'a' * 40,
                        'workDir': str(self.root / 'work'), 'archiveDir': str(self.root / 'archive')}
 
-    def authorize(self, starts=2):
+    def authorize(self, starts=2, scope=None):
         self.store = tick.scheduler.open_store(self.state, clock=lambda: self.at)
         self.store.authorize(repo=self.auth['repo'], runtime_id='rt', max_starts=starts,
-                             deadline_at=NOW + 60000, provider_identity=self.auth['providerIdentity'])
+                             deadline_at=NOW + 60000, provider_identity=self.auth['providerIdentity'],
+                             scope=scope)
 
     def transport(self, metadata, runtime, method, params, timeout):
         self.calls.append(method)
         terminal = {'worktreeId': 'repo-test::/test', 'handle': 'term'}
+        if self.parallel_terminals is not None:
+            if method == 'worktree.create':
+                number = params['linkedIssue']
+                terminal = {'worktreeId': f'repo-test::/test-{number}', 'handle': f'term-{number}'}
+                self.parallel_terminals[terminal['worktreeId']] = terminal
+            elif 'worktree' in params:
+                terminal = self.parallel_terminals[params['worktree'].removeprefix('id:')]
+            elif 'terminal' in params:
+                terminal = next(item for item in self.parallel_terminals.values()
+                                if item['handle'] == params['terminal'])
         if method == 'status.get':
             capabilities = list(tick.CAPABILITIES)
+            if self.pool_constraint_capability:
+                capabilities.append(tick.plan.POOL_CONSTRAINT_CAPABILITY)
             if self.turn_evidence_capability:
                 capabilities.append(tick.TURN_EVIDENCE_CAPABILITY)
             result = {'capabilities': capabilities}
@@ -64,20 +79,26 @@ class TickTests(LifecycleCase):
                              path=str(self.wt_path) if getattr(self, 'wt_path', None) else None,
                              linkedWorkItem=params['linkedWorkItem'],
                              linkedTaskSourceContext=params['linkedTaskSourceContext'])
-            self.fake.worktrees['worktrees'] = [self.tree]
+            if self.parallel_terminals is not None:
+                self.fake.worktrees['worktrees'].append(self.tree)
+            else:
+                self.fake.worktrees['worktrees'] = [self.tree]
             if self.lost:
                 raise tick.RpcError('runtime_timeout: reconcile; do not resubmit')
-            result = {'agentTerminalHandle': 'term', 'worktree': self.tree,
+            result = {'agentTerminalHandle': terminal['handle'], 'worktree': self.tree,
                       'launchReceipt': params.get('autoEvolveCandidate')}
         elif method == 'worktree.show':
-            result = {'worktree': self.tree}
+            tree = (next(tree for tree in self.fake.worktrees['worktrees']
+                         if tree['id'] == terminal['worktreeId'])
+                    if self.parallel_terminals is not None else self.tree)
+            result = {'worktree': tree}
         elif method == 'terminal.list':
             result = {'terminals': [terminal], 'truncated': False,
                       'hostScope': self.fake.worktrees['hostScope']}
         elif method == 'terminal.show':
             result = {'terminal': terminal}
         elif method == 'terminal.agentStatus':
-            result = {'agentStatus': {'handle': 'term',
+            result = {'agentStatus': {'handle': terminal['handle'],
                                       'isRunningAgent': self.is_running_agent,
                                       'status': self.status}}
         elif method == 'terminal.agentTurnEvidence':
@@ -126,6 +147,61 @@ class TickTests(LifecycleCase):
         self.assertEqual(saved['snapshot']['quotaDecision'], self.fake.quota)
         self.assertTrue(saved['plan']['items'][1]['reasons'])
         self.assertFalse(self.creates)
+
+    def test_parallel_preview_and_prepare_bind_same_pool_and_tier(self):
+        self.auth.pop('concurrency')
+        self.authorize(3, scope={'poolConcurrency': {'pool': 2}})
+        self.parallel_terminals = {}
+        self.unblock_issue2()
+        self.fake.issues.append(issue(3, type='issue'))
+        self.fake.pr_states[3] = issue(3, type='issue')
+        first = self.run_tick('--execute')['result']
+        self.assertEqual(first['state'], 'Running')
+        binding = {'poolId': 'pool', 'launches': [
+            {'clientMutationId': first['attemptId'], 'terminalHandle': 'term-1'}]}
+
+        wrong_tier = False
+
+        def route(params):
+            decision = copy.deepcopy(self.fake.quota)
+            constraint = params.get('autoEvolvePoolConstraint')
+            decision['selectedCandidateId'] = 'a' if constraint == binding else 'b'
+            decision['taskTier'] = ('heavy' if wrong_tier and 'clientMutationId' in params
+                                    else params.get('taskTier', 'standard'))
+            pool = decision['poolSnapshots']['pool']
+            pool.update(activeInFlight=1, maxConcurrency=2)
+            if constraint == binding:
+                pool['autoEvolveInFlight'] = binding['launches']
+            return decision
+
+        self.fake.quota_router = route
+        before = self.store.path.read_bytes()
+        old = self.run_tick()
+        self.assertEqual(old['plan']['reasons'][0]['code'], 'in_flight_unattributed')
+        self.assertEqual(self.store.path.read_bytes(), before)
+        self.assertEqual(self.run_tick('--execute')['result']['reason'], 'in_flight_unattributed')
+
+        self.pool_constraint_capability = True
+        preview = self.run_tick()['plan']
+        self.assertEqual((preview['launchable'], preview['recommended']['issue']), (1, 2))
+        wrong_tier = True
+        self.assertEqual(self.run_tick('--execute')['result']['reason'], 'task_tier_not_honored')
+        self.assertEqual(self.store.authorization()['startsUsed'], 1)
+        self.assertEqual(len(self.creates), 1)
+        wrong_tier = False
+        second = self.run_tick('--execute')['result']
+        self.assertEqual(second['plan']['recommended'], preview['recommended'])
+        requests = [params for method, params in self.fake.calls
+                    if method == 'agent.quota.recommend'
+                    and params.get('clientMutationId') == second['attemptId']]
+        self.assertEqual(requests[0]['autoEvolvePoolConstraint'], binding)
+        self.assertEqual(requests[0]['taskTier'], 'standard')
+        self.assertEqual([row['state'] for row in self.store.attempts()], ['Running', 'Running'])
+        self.assertEqual(self.run_tick('--execute')['result']['reason'], 'concurrency_full')
+        report = self.run_reconcile_only()
+        self.assertCountEqual([row['attemptId'] for row in report['reconciliation']],
+                              [first['attemptId'], second['attemptId']])
+        self.assertEqual(len(self.creates), 2)
 
     def test_goals_judge_annotates_snapshot_and_goals_store_is_read_once(self):
         tick.goals_module.save(

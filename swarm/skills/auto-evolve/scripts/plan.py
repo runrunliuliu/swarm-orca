@@ -29,6 +29,18 @@ import auto_evolve_plan as planner
 import auto_evolve_scheduler as scheduler
 
 _UNSET = object()
+POOL_CONSTRAINT_CAPABILITY = 'agent.quota.auto-evolve-pool-constraint.v1'
+
+
+def quota_params(authorization, capabilities):
+    params = {'mode': 'auto'}
+    explicit = planner.explicit_candidate(authorization.get('explicitCandidate'))
+    if explicit is not None:
+        params['autoEvolveCandidate'] = explicit
+    constraint = authorization.get('parallelConstraint')
+    if constraint and POOL_CONSTRAINT_CAPABILITY in capabilities:
+        params['autoEvolvePoolConstraint'] = constraint
+    return params
 
 READ_METHODS = frozenset({
     'status.get', 'github.listWorkItems', 'github.workItem',
@@ -268,7 +280,7 @@ def _cached_judgement(entry, version, repo, allowed):
 
 def _run_goal_judge(snapshot, *, args, transport, clock, goals, goals_error,
                     state_dir, judge_config, quota, recommend_params,
-                    authorization=None):
+                    authorization=None, write_cache=True):
     if judge_config is None:
         return
     version = goals.get('version') if isinstance(goals, dict) else None
@@ -411,7 +423,7 @@ def _run_goal_judge(snapshot, *, args, transport, clock, goals, goals_error,
             summary['budgetExhausted'] = True
     summary['judged'] = valid
 
-    if new_entries and root is not None:
+    if new_entries and root is not None and write_cache:
         try:
             goal_judge.save_cache(root, entries)
         except OSError as error:
@@ -591,7 +603,7 @@ def _cached_rank_order(entry, version, repo, candidate_set):
 
 def _run_goal_rank(snapshot, *, args, transport, clock, goals, goals_error,
                    state_dir, judge_config, recommend_params, authorization=None,
-                   round_start=None):
+                   round_start=None, write_cache=True):
     """AE-G2: one rank call over the eligible set; annotate ``goalRanking``.
 
     Runs in observe mode too — the annotation only feeds the read-only
@@ -675,7 +687,7 @@ def _run_goal_rank(snapshot, *, args, transport, clock, goals, goals_error,
                                            baseline_order)
     snapshot['goalRanking'] = order
     judged_at = int(clock() * 1000)
-    if root is not None:
+    if root is not None and write_cache:
         entries[key] = {'order': order, 'goalsVersion': version, 'repo': repo,
                         'rankedAt': judged_at}
         try:
@@ -688,7 +700,7 @@ def _run_goal_rank(snapshot, *, args, transport, clock, goals, goals_error,
 
 def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
                      goals_error=_UNSET, state_dir=None, judge_config=None,
-                     judge=None, policy_resolver=None):
+                     judge=None, policy_resolver=None, write_cache=True):
     """Read the authorized issue/PR/worktree/quota facts.
 
     Never mutates Orca state. When a relevance judge is configured it may
@@ -718,6 +730,8 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
             raise RpcError('authorization_expires_at_invalid')
         if checked_at >= expires_at:
             raise RpcError('authorization_expired')
+    authorization = {key: value for key, value in authorization.items()
+                     if key not in ('schedulerCapacity', 'parallelConstraint')}
     plan_authorization = (policy_resolver(authorization)
                           if policy_resolver is not None else authorization)
 
@@ -778,11 +792,7 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
     ordered_prs = [pr for _, pr in sorted(pull_request_index.items())]
     pr_records = [_pr_record(pr, repo, transport, args) if index < args.pr_limit else pr
                   for index, pr in enumerate(ordered_prs)]
-    recommend_params = {'mode': 'auto'}
-    explicit = planner.explicit_candidate(authorization.get('explicitCandidate'))
-    if explicit is not None:
-        # Preview has no mutation id and cannot bind a later create.
-        recommend_params['autoEvolveCandidate'] = explicit
+    recommend_params = quota_params(plan_authorization, status.get('capabilities') or [])
     quota = _read(transport, args, 'agent.quota.recommend', recommend_params)
     at = int(clock() * 1000)
 
@@ -835,16 +845,20 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
             snapshot, args=args, transport=transport, clock=clock, goals=goals,
             goals_error=goals_error, state_dir=cache_root,
             judge_config=resolved_judge, quota=quota,
-            recommend_params=recommend_params, authorization=plan_authorization)
+            recommend_params=recommend_params, authorization=plan_authorization,
+            write_cache=write_cache)
         _run_goal_rank(
             snapshot, args=args, transport=transport, clock=clock, goals=goals,
             goals_error=goals_error, state_dir=cache_root,
             judge_config=resolved_judge,
             recommend_params=recommend_params, authorization=plan_authorization,
-            round_start=round_start)
+            round_start=round_start, write_cache=write_cache)
     result = _with_dispatch_tier(args, transport, clock, snapshot,
                                authorization=plan_authorization,
                                goals=goals, goals_error=goals_error)
+    if policy_resolver is not None:
+        # Retain the policy used by the preview for reproducible replay.
+        result['authorization'] = plan_authorization
     # AE-G3: the goals document this round actually used travels inside the
     # frozen snapshot, so the scheduler's launch plan binds the same version
     # without a second goals.json read.
@@ -913,11 +927,9 @@ def _with_dispatch_tier(args, transport, clock, snapshot, authorization=None,
         _launch_config(args), target))
     if decision['tier'] == task_tier.DEFAULT_TIER:
         return snapshot
-    recommend_params = {'mode': 'auto', 'taskTier': decision['tier']}
-    explicit = planner.explicit_candidate(
-        snapshot['authorization'].get('explicitCandidate'))
-    if explicit is not None:
-        recommend_params['autoEvolveCandidate'] = explicit
+    recommend_params = quota_params(authorization or snapshot['authorization'],
+                                    snapshot['capabilities'])
+    recommend_params['taskTier'] = decision['tier']
     quota = _read(transport, args, 'agent.quota.recommend', recommend_params)
     return {**snapshot, 'quotaDecision': quota, 'at': int(clock() * 1000)}
 
@@ -932,13 +944,34 @@ def _goals_document(path):
             getattr(error, 'code', None) or type(error).__name__)) from error
 
 
-def preview(args, transport=call, clock=time.time):
+def _preview_snapshot(args, transport=call, clock=time.time):
     goals_file = getattr(args, 'goals_file', None)
     goals = _goals_document(goals_file) if goals_file else None
-    snapshot = collect_snapshot(
-        args, transport, clock, goals=goals,
-        state_dir=getattr(args, 'state_dir', None))
-    return planner.build_plan(snapshot, goals=goals)
+    root = getattr(args, 'state_dir', None)
+    resolver = None
+    if root is not None:
+        import auto_evolve_ops as ops
+
+        root = Path(root).resolve()
+        state = ops.collect_status(root)
+        blocked = ops.unattributed_occupancy(state)
+        if state['scheduler']['present']:
+            store = scheduler.SchedulerStore(root, clock=lambda: int(clock() * 1000),
+                                             read_only=True)
+            def resolver(authorization):
+                return store.planning_policy(authorization, blocked=blocked, runtime_id=args.runtime_id)
+        elif blocked:
+            def resolver(authorization):
+                return {**authorization, 'schedulerCapacity':
+                        scheduler.occupancy.capacity({}, [], blocked=True)}
+    return collect_snapshot(args, transport, clock, goals=goals, state_dir=root,
+                            policy_resolver=resolver, write_cache=False)
+
+
+def preview(args, transport=call, clock=time.time):
+    snapshot = _preview_snapshot(args, transport, clock)
+    return planner.build_plan(snapshot, goals=snapshot['goalsDocument'],
+                              goals_error=snapshot['goalsError'])
 
 
 def main(argv=None):
@@ -992,11 +1025,9 @@ def main(argv=None):
             if args.limit <= 0 or args.details_limit <= 0 or args.worktree_limit <= 0 \
                     or args.pr_limit <= 0:
                 raise RpcError('invalid_read_limit')
-            live_goals = _goals_document(args.goals_file) \
-                if getattr(args, 'goals_file', None) else None
-            snapshot = collect_snapshot(
-                args, goals=live_goals, state_dir=getattr(args, 'state_dir', None))
-            result = planner.build_plan(snapshot, goals=live_goals)
+            snapshot = _preview_snapshot(args)
+            result = planner.build_plan(snapshot, goals=snapshot['goalsDocument'],
+                                        goals_error=snapshot['goalsError'])
             if args.emit_snapshot:
                 result = {'snapshot': snapshot, 'plan': result}
         print(json.dumps(result, ensure_ascii=False, indent=2))

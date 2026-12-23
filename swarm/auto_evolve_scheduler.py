@@ -6,7 +6,7 @@ ledger cannot provide. It keeps one SQLite database under
 transaction before any external call:
 
 * which task may claim an issue (one active claim per task),
-* which attempt holds the single execution slot and quota reservation,
+* which attempt holds an execution slot and quota reservation,
 * how many starts this night's authorization has consumed.
 
 Occupancy is written and committed *before* the injected launch adapter runs.
@@ -37,11 +37,13 @@ import sqlite3
 import uuid
 from pathlib import Path
 
+import auto_evolve_capacity as occupancy
 import auto_evolve_goals as goals_module
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_plan as planner
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+_HELD = "slot = 'held' OR reservation = 'held'"
 
 STORE_RELATIVE = Path('scheduler') / 'state.sqlite3'
 
@@ -204,6 +206,15 @@ def _normalize_scope(value):
                 default_local_buffer=normalized['localBudgetBuffer'],
             )
         normalized['pools'] = normalized_pools
+    if 'poolConcurrency' in value:
+        concurrency = value['poolConcurrency']
+        require(isinstance(concurrency, dict), 'authorization_scope_invalid')
+        for pool_id, limit in concurrency.items():
+            require(isinstance(pool_id, str) and 0 < len(pool_id) <= 256
+                    and pool_id.isprintable() and not any(c.isspace() for c in pool_id),
+                    'authorization_scope_invalid', pool_id)
+            _integer(limit, 'authorization_scope_invalid', minimum=1)
+        normalized['poolConcurrency'] = dict(concurrency)
     return normalized
 
 
@@ -385,7 +396,7 @@ def _pool_snapshot(snapshot, pool_id):
 def _plan_summary(plan):
     return {'status': plan.get('status'), 'launchable': plan.get('launchable'),
             'recommended': plan.get('recommended'),
-            'reasons': plan.get('reasons')}
+            'reasons': plan.get('reasons'), 'concurrency': plan.get('concurrency')}
 
 
 def _pool_scope(scope, pool, pool_id=None):
@@ -460,22 +471,23 @@ def _reservation_buffers(pool, scope, pool_id=None):
     return (pool_scope or scope)['buffers']
 
 
-def _local_budget_reasons(pool, scope, *, pool_id=None):
+def _local_budget_reasons(pool, scope, *, pool_id=None, constraint=None):
     """Fail-closed check for `local_budget` pools: no subscription windows, only
     a fresh local usage scan behind `localBudgetUsedPercent`."""
     reasons = []
     in_flight = pool.get('activeInFlight')
-    attributed = pool.get('observationIsAttributed', True)
-    if not _number(in_flight) or in_flight != 0 or attributed is not True:
+    if not occupancy.in_flight_verified(pool, constraint):
         reasons.append({'code': 'in_flight_unattributed', 'activeInFlight': in_flight})
     if pool.get('localBudgetFreshness') != 'fresh':
         reasons.append({'code': 'window_unknown', 'detail': 'local_budget_freshness'})
     used = pool.get('localBudgetUsedPercent')
-    if not _number(used) or not 0 <= used <= 100:
+    projected = pool.get('localBudgetProjectedUsedPercent') if constraint else used
+    if (not _number(used) or not 0 <= used <= 100
+            or not _number(projected) or not used <= projected):
         reasons.append({'code': 'window_unknown', 'detail': 'local_budget_used_percent'})
     else:
         effective_scope = _pool_scope(scope, pool, pool_id=pool_id) or scope
-        remaining = 100 - used
+        remaining = 100 - projected
         required = effective_scope['reservePercent'] + effective_scope.get('localBudgetBuffer', 0)
         if remaining < required:
             reasons.append({'code': 'window_below_reserve',
@@ -484,7 +496,7 @@ def _local_budget_reasons(pool, scope, *, pool_id=None):
     return reasons
 
 
-def _window_reasons(pool, scope, at, max_age, *, pool_id=None):
+def _window_reasons(pool, scope, at, max_age, *, pool_id=None, constraint=None):
     """Per-pool necessary-window check, independent of the plan's admission."""
     require(isinstance(pool, dict), 'pool_snapshot_invalid')
     scope = scope or _normalize_scope(None)
@@ -502,6 +514,10 @@ def _window_reasons(pool, scope, at, max_age, *, pool_id=None):
     cooldown = pool.get('cooldownUntil')
     if _number(cooldown) and cooldown > at:
         reasons.append({'code': 'pool_cooldown', 'cooldownUntil': cooldown})
+    host_limit = pool.get('maxConcurrency')
+    if constraint and (type(host_limit) is not int
+                       or host_limit <= len(constraint['launches'])):
+        reasons.append({'code': 'in_flight_unattributed', 'detail': 'host_capacity'})
     admission = pool.get('admission')
     if not isinstance(admission, dict):
         reasons.append({'code': 'admission_unverified'})
@@ -510,16 +526,15 @@ def _window_reasons(pool, scope, at, max_age, *, pool_id=None):
     elif admission.get('status') != 'admitted':
         reasons.append({'code': 'admission_unverified'})
     if pool.get('source') == 'local_budget':
-        return reasons + _local_budget_reasons(pool, scope, pool_id=pool_id)
+        return reasons + _local_budget_reasons(pool, scope, pool_id=pool_id,
+                                               constraint=constraint)
     in_flight = pool.get('activeInFlight')
-    attributed = pool.get('observationIsAttributed', True)
     # Older hosts omit observationIsAttributed on first-party live_quota pools;
     # only an absent key is inferred as True, while any explicit non-bool value
     # is refused. Non-live sources are never accepted as attributed against
     # in-flight activity; admission failures are already reported above.
-    if (not _number(in_flight) or in_flight != 0
-            or pool.get('source') != 'live_quota'
-            or attributed is not True):
+    if (pool.get('source') != 'live_quota'
+            or not occupancy.in_flight_verified(pool, constraint)):
         reasons.append({'code': 'in_flight_unattributed', 'activeInFlight': in_flight})
     windows = _pool_windows(pool)
     by_minutes = {}
@@ -550,6 +565,8 @@ def _window_reasons(pool, scope, at, max_age, *, pool_id=None):
             continue
         remaining = 100 - used
         required = reserve + buffer
+        if constraint:
+            required += len(constraint['launches']) * buffer
         if remaining < required:
             reasons.append({'code': 'window_below_reserve', 'windowMinutes': minutes,
                             'remainingPercent': remaining,
@@ -588,19 +605,39 @@ class SchedulerStore:
 
     def _initialize(self):
         existed = self.path.exists()
-        connection = self._connect()
-        try:
-            connection.executescript(_SCHEMA)
+        with self._transaction(write=True) as connection:
+            # Execute the DDL in the same transaction as the backfill and index swap.
+            for statement in _SCHEMA.split(';'):
+                if statement.strip():
+                    connection.execute(statement)
             row = connection.execute(
                 'SELECT value FROM meta WHERE key = ?', ('schemaVersion',)).fetchone()
             if row is None:
-                connection.execute('INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)',
+                connection.execute('INSERT INTO meta(key, value) VALUES (?, ?)',
                                    ('schemaVersion', str(SCHEMA_VERSION)))
+            elif row['value'] == '1':
+                connection.execute('ALTER TABLE attempts ADD COLUMN slot_number INTEGER')
+                # A v1 store could represent only one occupied attempt. A split
+                # slot/reservation is contradictory and fails the unique backfill.
+                connection.execute(
+                    f'UPDATE attempts SET slot_number = 1 WHERE {_HELD}')
+                connection.execute('DROP INDEX one_held_slot')
+                connection.execute('DROP INDEX one_held_reservation')
+                connection.execute("UPDATE meta SET value = ? WHERE key = 'schemaVersion'",
+                                   (str(SCHEMA_VERSION),))
             else:
-                require(int(row['value']) == SCHEMA_VERSION,
+                require(row['value'] == str(SCHEMA_VERSION),
                         'scheduler_schema_unsupported', row['value'])
-        finally:
-            connection.close()
+            connection.execute(
+                f'CREATE UNIQUE INDEX IF NOT EXISTS occupied_slot_number '
+                f'ON attempts(slot_number) WHERE {_HELD}')
+            for action in ('INSERT', 'UPDATE'):
+                connection.execute(
+                    f"""CREATE TRIGGER IF NOT EXISTS occupied_slot_required_{action.lower()}
+                    BEFORE {action} ON attempts
+                    WHEN (NEW.slot = 'held' OR NEW.reservation = 'held')
+                        AND (typeof(NEW.slot_number) != 'integer' OR NEW.slot_number < 1)
+                    BEGIN SELECT RAISE(ABORT, 'occupied slot number required'); END""")
         if not existed:
             _fsync_dir(self.directory)
             _fsync_dir(self.directory.parent)
@@ -1072,12 +1109,92 @@ class SchedulerStore:
             'ORDER BY rowid DESC LIMIT 1' % placeholders,
             (task_key, *sorted(lifecycle.TERMINAL_STATES))).fetchone()
 
-    def reserve(self, *, attempt_id, request, issue, task_key, pool_id,
-                origin='auto_refill', retry_authorized=False, at=None):
-        """Atomically claim the issue, the single slot and the reservation.
+    def _held_locked(self, connection):
+        return [_attempt_row(row) for row in connection.execute(
+            f'SELECT * FROM attempts WHERE {_HELD} ORDER BY attempt_id')]
 
-        The transaction commits before the caller may launch. A second task
-        cannot take the slot, a second attempt cannot take the claim, and the
+    def _parallel_constraint(self, connection, held, pool_id):
+        if not held or not pool_id:
+            return None
+        launches = []
+        handles = set()
+        for row in held:
+            if (row['poolId'] != pool_id or row['state'] != 'Running'
+                    or row['identityStatus'] != 'verified'):
+                return None
+            event = connection.execute(
+                "SELECT detail FROM events WHERE attempt_id = ? AND kind = 'launch-receipt' "
+                "ORDER BY seq LIMIT 1", (row['attemptId'],)).fetchone()
+            receipt = (_load(event['detail']).get('outcome') or {}) if event else {}
+            original = receipt.get('worktree')
+            current = row['worktree']
+            if not isinstance(original, dict) or not isinstance(current, dict):
+                return None
+            handle = original.get('agentTerminalHandle')
+            if (not original.get('id') or original['id'] != current.get('id')
+                    or not isinstance(handle, str) or not handle or handle in handles
+                    or handle != current.get('agentTerminalHandle')):
+                return None
+            handles.add(handle)
+            launches.append({'clientMutationId': row['attemptId'], 'terminalHandle': handle})
+        return {'poolId': pool_id, 'launches': launches}
+
+    def planning_policy(self, snapshot_auth, *, blocked=False, retry_authorized=False,
+                        runtime_id=None):
+        with self._transaction() as connection:
+            auth = self._active_authorization(connection)
+            attempts = [_attempt_row(row) for row in connection.execute(
+                'SELECT * FROM attempts ORDER BY rowid')]
+            held = sorted(occupancy.held_attempts(attempts), key=lambda row: row['attemptId'])
+            scope = _load(auth['scope']) if auth is not None else {}
+            limits = planner.concurrency_limits(snapshot_auth)
+            capacity = occupancy.capacity(scope, held, limits, blocked=blocked)
+            if auth is None:
+                capacity['reason'] = 'authorization_missing'
+            elif runtime_id is not None and auth['runtime_id'] != runtime_id:
+                capacity['reason'] = 'runtime_identity_mismatch'
+            elif (auth['repo'] != snapshot_auth.get('repo')
+                  or _load(auth['provider_identity']) != snapshot_auth.get('providerIdentity')):
+                capacity['reason'] = 'authorization_identity_mismatch'
+            elif not auth['granted_at'] <= self.clock() < auth['deadline_at']:
+                capacity['reason'] = 'authorization_expired'
+            elif auth['starts_used'] >= auth['max_starts']:
+                capacity['reason'] = 'start_limit_reached'
+            capacity['poolLimits'] = {
+                pool_id: occupancy.capacity(scope, [], limits, pool_id=pool_id)['maxActive']
+                for pool_id in (scope or {}).get('poolConcurrency', {})
+            }
+            constraint = None
+            if held and not capacity['reason']:
+                constraint = self._parallel_constraint(connection, held, capacity['poolId'])
+                if constraint is None:
+                    capacity['reason'] = 'in_flight_unattributed'
+            policy = authorization_policy(snapshot_auth, attempts, repo=snapshot_auth.get('repo'),
+                                          retry_authorized=retry_authorized)
+            return {**policy, 'schedulerCapacity': capacity, 'parallelConstraint': constraint}
+
+    def _check_capacity(self, connection, auth, pool_id, limits, at, *,
+                        pool_snapshot=None, max_age=None):
+        held = self._held_locked(connection)
+        scope = _load(auth['scope'])
+        capacity = occupancy.capacity(scope, held, limits, pool_id=pool_id)
+        require(not capacity['reason'], capacity['reason'], capacity)
+        constraint = self._parallel_constraint(connection, held, pool_id)
+        require(not held or (constraint is not None and pool_snapshot is not None),
+                'in_flight_unattributed', capacity)
+        if pool_snapshot is not None:
+            reasons = _window_reasons(pool_snapshot, scope, at, max_age,
+                                     pool_id=pool_id, constraint=constraint)
+            require(not reasons, reasons[0]['code'] if reasons else None, reasons)
+        return held
+
+    def reserve(self, *, attempt_id, request, issue, task_key, pool_id,
+                origin='auto_refill', retry_authorized=False, at=None,
+                limits=None, pool_snapshot=None, max_age=DEFAULT_MAX_SNAPSHOT_AGE_MS):
+        """Atomically claim the issue, a global slot and the reservation.
+
+        The transaction commits before the caller may launch. Contending tasks
+        share the effective capacity, a second attempt cannot take the claim, and the
         start counter increments in the same commit. ``retry_authorized`` only
         overrides a previous terminal attempt's missing ``allowAutoRetry``; it
         never bypasses an active claim.
@@ -1123,11 +1240,11 @@ class SchedulerStore:
             stop = self._blocking_stop(connection, pool_id=pool_id, repo=repo)
             if stop is not None:
                 raise SchedulerError('scheduler_paused', stop)
-            held = connection.execute(
-                "SELECT attempt_id FROM attempts WHERE slot = 'held' "
-                "OR reservation = 'held' LIMIT 1").fetchone()
-            if held is not None:
-                raise SchedulerError('concurrency_full', held['attempt_id'])
+            held = self._check_capacity(connection, auth, pool_id, limits, at,
+                                        pool_snapshot=pool_snapshot, max_age=max_age)
+            used_slots = {row['slotNumber'] for row in held}
+            slot_number = next(number for number in range(1, len(held) + 2)
+                               if number not in used_slots)
             claim = connection.execute(
                 "SELECT attempt_id FROM attempts WHERE task_key = ? "
                 "AND claim IN ('held', 'manual') LIMIT 1", (task_key,)).fetchone()
@@ -1141,10 +1258,10 @@ class SchedulerStore:
                 '''INSERT INTO attempts(
                        attempt_id, auth_id, task_key, issue, repo, origin, state,
                        claim, slot, reservation, allow_auto_retry, counted, refunded,
-                       ever_started, pool_id, request, created_at, updated_at)
+                       ever_started, slot_number, pool_id, request, created_at, updated_at)
                    VALUES (?, ?, ?, ?, ?, ?, 'Reserved', 'held', 'held', 'held',
-                           NULL, 1, 0, 0, ?, ?, ?, ?)''',
-                (attempt_id, auth['auth_id'], task_key, issue, repo, origin, pool_id,
+                           NULL, 1, 0, 0, ?, ?, ?, ?, ?)''',
+                (attempt_id, auth['auth_id'], task_key, issue, repo, origin, slot_number, pool_id,
                  _json(request), at, at))
             connection.execute(
                 'UPDATE authorizations SET starts_used = starts_used + 1, '
@@ -1631,8 +1748,8 @@ class SchedulerStore:
 
         Pool stops written from plan/window admission reasons and the global
         snapshot-freshness stops record one observation, not a verified fault.
-        A pool stop clears only when its own snapshot passes the same
-        ``_window_reasons`` check the launch path applies; a global freshness
+        A pool stop clears only when occupancy and its own snapshot pass the
+        same checks the launch path applies. A global freshness
         stop clears only when ``quotaDecision.decidedAt`` is fresh again. The
         clearing row keeps ``cleared_by='auto_recovery'`` and the snapshot
         evidence. Anything that cannot be proven healthy stays active.
@@ -1645,6 +1762,9 @@ class SchedulerStore:
                           and 0 <= at - decided <= max_age)
         cleared = []
         with self._transaction(write=True) as connection:
+            current = self._active_authorization(connection)
+            if current is None or current['auth_id'] != auth['authId']:
+                return cleared
             rows = connection.execute(
                 'SELECT * FROM stops WHERE active = 1 AND ('
                 "(scope = 'pool' AND code IN (%s)) OR "
@@ -1652,6 +1772,7 @@ class SchedulerStore:
                     ','.join('?' for _ in pool_codes),
                     ','.join('?' for _ in global_codes)),
                 (*pool_codes, *global_codes)).fetchall()
+            held = self._held_locked(connection)
             for row in rows:
                 if row['scope'] == 'global':
                     if not global_healthy:
@@ -1661,8 +1782,13 @@ class SchedulerStore:
                     pool_snapshot = _pool_snapshot(fresh, row['target'])
                     if pool_snapshot is None:
                         continue
-                    if _window_reasons(pool_snapshot, auth.get('scope'), at, max_age,
-                                       pool_id=row['target']):
+                    capacity = occupancy.capacity(
+                        auth.get('scope'), held, planner.concurrency_limits(fresh['authorization']),
+                        pool_id=row['target'], blocked=fresh.get('schedulerOccupancyBlocked') is True)
+                    constraint = self._parallel_constraint(connection, held, row['target'])
+                    if (capacity['reason'] or (held and constraint is None)) or _window_reasons(
+                            pool_snapshot, auth.get('scope'), at, max_age,
+                            pool_id=row['target'], constraint=constraint):
                         continue
                     evidence = {'poolId': row['target'],
                                 'observedAt': pool_snapshot.get('observedAt'),
@@ -2011,9 +2137,9 @@ class SchedulerStore:
 
         # Keep claimed issues in the dependency graph, but never let one
         # permanently hide the next eligible item in the queue.
-        policy = authorization_policy(
-            snapshot_auth, self.attempts(), repo=auth['repo'],
-            retry_authorized=retry_authorized)
+        policy = self.planning_policy(snapshot_auth,
+                                      blocked=fresh.get('schedulerOccupancyBlocked') is True,
+                                      retry_authorized=retry_authorized)
         # AE-14/AE-G3: goals annotate the plan and stamp the launch request;
         # they never widen admission. The collect round already read
         # goals.json once and froze that document into the snapshot, so the
@@ -2041,7 +2167,8 @@ class SchedulerStore:
                                   goals=goals_doc, goals_error=goals_error)
         self._evaluate_plan_stops(plan, at=at)
         recommended = plan.get('recommended')
-        pool_id = recommended.get('poolId') if isinstance(recommended, dict) else None
+        pool_id = (recommended['poolId'] if isinstance(recommended, dict)
+                   else plan['concurrency'].get('poolId'))
         stop = self._blocking_stop_for(pool_id, repo=auth['repo'])
         if stop is not None:
             if stop.get('scope') == 'pool':
@@ -2065,8 +2192,9 @@ class SchedulerStore:
             return {'action': 'paused', 'reason': 'pool_snapshot_missing',
                     'stop': stop, 'plan': _plan_summary(plan), 'settled': settled,
                     'at': at}
+        constraint = policy['parallelConstraint']
         window_reasons = _window_reasons(pool_snapshot, auth['scope'], at, max_age,
-                                         pool_id=pool_id)
+                                         pool_id=pool_id, constraint=constraint)
         if window_reasons:
             code = window_reasons[0]['code']
             stop = self.pause(scope='pool', target=pool_id, code=code,
@@ -2089,16 +2217,23 @@ class SchedulerStore:
         try:
             # A live adapter can bind quota and validate the handoff under the
             # writer lease. Refusals here consume neither claim nor start.
+            limits = planner.concurrency_limits(snapshot_auth)
             if prepare is not None:
-                if any(row['slot'] == 'held' or row['reservation'] == 'held'
-                       for row in self.attempts()):
-                    raise SchedulerError('concurrency_full')
-                prepare(request, auth, recommended)
+                with self._transaction() as connection:
+                    current = self._active_authorization(connection)
+                    require(current is not None and current['auth_id'] == auth['authId'],
+                            'authorization_changed')
+                    self._check_capacity(connection, current, pool_id, limits, at,
+                                         pool_snapshot=pool_snapshot, max_age=max_age)
+                prepared_pool = prepare(request, auth, recommended)
+                if prepared_pool is not None:
+                    pool_snapshot = prepared_pool
                 at = self.clock()
                 require(at - snapshot_at <= max_age, 'snapshot_expired')
             self.reserve(attempt_id=attempt_id, request=request, issue=issue,
                          task_key=task_key, pool_id=pool_id,
-                         retry_authorized=retry_authorized, at=at)
+                         retry_authorized=retry_authorized, at=at,
+                         limits=limits, pool_snapshot=pool_snapshot, max_age=max_age)
         except SchedulerError as error:
             return {'action': 'no_launch', 'reason': error.code,
                     'detail': error.detail, 'plan': _plan_summary(plan),
@@ -2209,18 +2344,17 @@ class SchedulerStore:
 
     def status(self):
         with self._transaction() as connection:
-            if self.read_only:
-                version = connection.execute(
-                    "SELECT value FROM meta WHERE key = 'schemaVersion'").fetchone()
-                require(version and int(version['value']) == SCHEMA_VERSION,
-                        'scheduler_schema_unsupported')
+            version = connection.execute(
+                "SELECT value FROM meta WHERE key = 'schemaVersion'").fetchone()
+            require(version and version['value'] in ('1', str(SCHEMA_VERSION)),
+                    'scheduler_schema_unsupported')
             auth = self._active_authorization(connection)
             attempts = [_attempt_row(row) for row in connection.execute(
                 'SELECT * FROM attempts ORDER BY rowid').fetchall()]
             stops = [_stop_row(row) for row in connection.execute(
                 'SELECT * FROM stops WHERE active = 1 ORDER BY stop_id').fetchall()]
             return {
-                'schemaVersion': SCHEMA_VERSION,
+                'schemaVersion': int(version['value']),
                 'store': str(self.path),
                 'authorization': _authorization_row(auth) if auth is not None else None,
                 'attempts': attempts,
@@ -2231,6 +2365,9 @@ class SchedulerStore:
                     'heldReservations': sum(row['reservation'] == 'held'
                                             for row in attempts),
                 },
+                'concurrency': occupancy.capacity(
+                    _load(auth['scope']) if auth is not None else None,
+                    occupancy.held_attempts(attempts)),
                 'counts': {
                     'attempts': len(attempts),
                     'terminal': sum(row['state'] in lifecycle.TERMINAL_STATES
@@ -2487,6 +2624,7 @@ def _attempt_row(row):
         'taskKey': row['task_key'], 'issue': row['issue'], 'repo': row['repo'],
         'origin': row['origin'], 'state': row['state'], 'claim': row['claim'],
         'slot': row['slot'], 'reservation': row['reservation'],
+        'slotNumber': row['slot_number'] if 'slot_number' in row.keys() else None,
         'allowAutoRetry': (None if row['allow_auto_retry'] is None
                            else bool(row['allow_auto_retry'])),
         'counted': bool(row['counted']), 'refunded': bool(row['refunded']),
@@ -2548,6 +2686,7 @@ CREATE TABLE IF NOT EXISTS attempts (
     last_reason TEXT,
     pool_id TEXT,
     worktree TEXT,
+    slot_number INTEGER,
     request TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
@@ -2555,10 +2694,6 @@ CREATE TABLE IF NOT EXISTS attempts (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_claim_per_task
     ON attempts(task_key) WHERE claim IN ('held', 'manual');
-CREATE UNIQUE INDEX IF NOT EXISTS one_held_slot
-    ON attempts(slot) WHERE slot = 'held';
-CREATE UNIQUE INDEX IF NOT EXISTS one_held_reservation
-    ON attempts(reservation) WHERE reservation = 'held';
 
 CREATE TABLE IF NOT EXISTS stops (
     stop_id INTEGER PRIMARY KEY AUTOINCREMENT,

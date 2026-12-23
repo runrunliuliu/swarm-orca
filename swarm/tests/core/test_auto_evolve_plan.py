@@ -1091,6 +1091,31 @@ class LiveEntryTests(unittest.TestCase):
         plan = planner.build_plan(snapshot, goals=goals)
         self.assertEqual(plan['goals']['rankingSource'], 'baseline_fallback')
 
+    def test_pool_constraint_preserves_authoritative_issue_order_and_explicit_selection(self):
+        data = snapshot(issues=[issue(1), issue(2)])
+        goals = {**self.goals_doc(), 'authoritative': True}
+        data['goalRanking'] = [{'issue': 2, 'reason': 'goal first'},
+                               {'issue': 1, 'reason': 'baseline tail'}]
+        data['goalRank'] = {'source': 'agent', 'status': 'ok', 'goalsVersion': goals['version']}
+        binding = {'clientMutationId': 'in-progress', 'terminalHandle': 'term-1'}
+        data['authorization'].update(
+            schedulerCapacity={'poolId': 'pool', 'currentActive': 1,
+                               'maxActive': 2, 'reason': None},
+            parallelConstraint={'poolId': 'pool', 'launches': [binding]})
+        routing = data['quotaDecision']
+        routing['poolSnapshots']['pool'].update(
+            activeInFlight=1, maxConcurrency=2, autoEvolveInFlight=[binding])
+        planned = planner.build_plan(data, goals=goals)
+        self.assertEqual((planned['recommended']['issue'], planned['launchable']), (2, 1))
+        # An explicit cross-pool candidate stays explicit even when the host's
+        # constrained recommendation can only choose the in-pool candidate.
+        selection = {key: routing['rankedCandidates'][1][key] for key in planner.CANDIDATE_FIELDS}
+        data['authorization']['explicitCandidate'] = selection
+        routing['autoEvolveCandidate'] = selection
+        refused = planner.build_plan(data, goals=goals)
+        self.assertIsNone(refused['recommended'])
+        self.assertIn('explicit_candidate_mismatch', [r['code'] for r in refused['reasons']])
+
     def test_rank_judge_skipped_without_goals_and_replay_keeps_agent_order(self):
         transport = FakeTransport(issues=self.issue_items(1, 2))
         goals = self.goals_doc()

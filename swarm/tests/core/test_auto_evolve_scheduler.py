@@ -1270,3 +1270,244 @@ class SchedulerTests(LifecycleCase):
         restarted = scheduler.open_store(root, clock=lambda: self.at)
         self.assertEqual(restarted.dependency_states(self.grant['repo'], now=self.at),
                          {'439': 'closed', '440': 'open'})
+
+
+class PoolConcurrencyTests(LifecycleCase):
+    def setUp(self):
+        super().setUp()
+        self.data = queue(1, 2, 3, 4)
+        self.data['authorization'].pop('concurrency')
+        self.data['authorization']['maxLaunchable'] = 5
+        self.grant = {
+            'repo': self.data['authorization']['repo'],
+            'provider_identity': self.data['authorization']['providerIdentity'],
+            'runtime_id': 'runtime-test',
+            'deadline_at': NOW + 60_000,
+        }
+
+    def open(self, name, scope=None, **limits):
+        store = scheduler.open_store(self.root / name, clock=lambda: NOW)
+        store.authorize(**self.grant, scope=scope, **limits)
+        return store
+
+    @staticmethod
+    def launch(request):
+        aid = request['attemptId']
+        return {'status': 'started',
+                'worktree': {'id': 'worktree-' + aid, 'agentTerminalHandle': 'term-' + aid},
+                'identity': {'status': 'verified', 'poolId': request['poolId']}}
+
+    def tick(self, store, attempt_id=None, prepare=None):
+        return store.tick(self.data, launch=self.launch, runtime_id='runtime-test',
+                          attempt_id=attempt_id, prepare=prepare)
+
+    def pool(self, *attempt_ids):
+        pool = self.data['quotaDecision']['poolSnapshots']['pool']
+        pool.update(activeInFlight=len(attempt_ids), maxConcurrency=2, autoEvolveInFlight=[
+            {'clientMutationId': aid, 'terminalHandle': 'term-' + aid}
+            for aid in sorted(attempt_ids)])
+        return pool
+
+    def reserve(self, store, number, attempt_id, snapshot=None, pool='pool'):
+        auth = store.authorization()
+        recommendation = {'poolId': pool}
+        return store.reserve(
+            attempt_id=attempt_id, issue=number, pool_id=pool,
+            request=scheduler.build_launch_request(auth, recommendation, number, attempt_id),
+            task_key=scheduler.task_key_for(auth['repo'], auth['providerIdentity'], number),
+            pool_snapshot=snapshot)
+
+    def settle_ready(self, store, aid, *, already_validated=False):
+        if not already_validated:
+            store.settle(aid, 'Validating', evidence={
+                'developmentCompleted': True, 'changeSha': 'c' * 40})
+        return store.settle(aid, 'ReadyForReview', evidence={
+            'verificationPassed': True, 'changeSha': 'c' * 40, 'verificationSha': 'c' * 40})
+
+    def test_grant_is_opt_in_and_validates_limits_and_pool_ids(self):
+        for invalid in (None, [], {'pool': True}, {'pool': 0}, {'pool': -1},
+                        {'pool': 1.5}, {'pool': '2'}, {' ': 2}, {'pool name': 2}):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(
+                    scheduler.SchedulerError, 'authorization_scope_invalid'):
+                self.open('invalid', {'poolConcurrency': invalid})
+        for i, scope in enumerate((None, {'poolConcurrency': {}},
+                                   {'poolConcurrency': {'pool2': 2}})):
+            with self.subTest(scope=scope):
+                store = self.open(f'default-{i}', scope)
+                self.pool()
+                self.assertEqual(self.tick(store, 'a')['state'], 'Running')
+                self.pool('a')
+                self.assertEqual(self.tick(store)['reason'], 'concurrency_full')
+                self.assertEqual(store.authorization()['startsUsed'], 1)
+
+    def test_two_rounds_same_pool_and_no_cross_pool_or_third_start(self):
+        store = self.open('two', {'poolConcurrency': {'pool': 2}}, max_starts=3)
+        self.assertEqual(self.tick(store, 'a')['state'], 'Running')
+        self.assertEqual(len(store.attempts()), 1)
+        self.pool('a')
+        limits = self.data['authorization']['concurrency'] = {'maxActive': 1}
+        self.assertEqual(self.tick(store)['reason'], 'concurrency_full')
+        limits['maxActive'] = 2
+        self.data['quotaDecision']['selectedCandidateId'] = 'b'
+        self.assertEqual(self.tick(store)['reason'], 'in_flight_unattributed')
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'concurrency_full'):
+            self.reserve(store, 2, 'cross', pool='pool2')
+        self.data['quotaDecision']['selectedCandidateId'] = 'a'
+        self.assertEqual(self.tick(store, 'b')['state'], 'Running')
+        self.assertEqual([row['slotNumber'] for row in store.attempts()], [1, 2])
+        self.assertEqual([row['issue'] for row in store.attempts()], [1, 2])
+        self.assertEqual(self.tick(store)['reason'], 'concurrency_full')
+        self.assertEqual(store.authorization()['startsUsed'], 2)
+
+        self.settle_ready(store, 'a')
+        self.assertTrue(self.settle_ready(store, 'a', already_validated=True)['duplicate'])
+        self.assertEqual(store.status()['concurrency']['currentActive'], 1)
+        self.pool('b')
+        self.assertEqual(self.tick(store, 'c')['state'], 'Running')
+        self.assertEqual([row['slotNumber'] for row in store.attempts()], [1, 2, 1])
+        self.assertEqual(self.tick(store)['reason'], 'start_limit_reached')
+        self.assertEqual(store.attempt('b')['state'], 'Running')
+
+    def test_unlisted_pool_holds_global_capacity_and_recovery_is_per_attempt(self):
+        store = self.open('cross-and-recovery', {'poolConcurrency': {'pool': 2}})
+        quota = self.data['quotaDecision']
+        quota['poolSnapshots']['pool2'] = {**self.pool(), 'poolId': 'pool2'}
+        quota['selectedCandidateId'] = 'b'
+        self.assertEqual(self.tick(store, 'different-pool')['state'], 'Running')
+        quota['selectedCandidateId'] = 'a'
+        self.assertEqual(self.tick(store)['reason'], 'concurrency_full')
+        self.settle_ready(store, 'different-pool')
+
+        self.tick(store, 'a')
+        self.pool('a')
+        self.assertEqual(self.tick(store, 'b')['state'], 'Running')
+        pending = {'runtimeId': 'runtime-test', 'attemptId': 'a',
+                   'workspace': {'id': 'worktree-a'}, 'terminal': {'handle': 'term-a'}}
+        store.settle('a', 'Unconfirmed', reason='identity_pending')
+        self.assertEqual(store.reconcile('a', {**pending, 'unresolved': True})['state'], 'Blocked')
+        self.settle_ready(store, 'b')
+        resumed = store.reconcile('a', {
+            **pending, 'process': {'state': 'running'},
+            'identity': {'status': 'verified', 'poolId': 'pool'},
+        })
+        self.assertEqual(resumed['state'], 'Running')
+        self.assertEqual(store.attempt('a')['worktree']['agentTerminalHandle'], 'term-a')
+        self.assertEqual(store.attempt('b')['worktree']['agentTerminalHandle'], 'term-b')
+        self.assertEqual(store.attempt('b')['state'], 'ReadyForReview')
+        self.assertEqual(store.status()['concurrency']['currentActive'], 1)
+
+    def test_reservation_only_still_holds_slot_after_shrink(self):
+        store = self.open('shrink', {'poolConcurrency': {'pool': 2}})
+        self.tick(store, 'a')
+        self.pool('a')
+        self.tick(store, 'b')
+        old = store.authorization()
+        store.renew_authorization(
+            previous_auth_id=old['authId'], **self.grant, max_starts=2, launch_mode='single',
+            write_scope='worktree', budget=None, scope={'poolConcurrency': {'pool': 1}})
+        self.settle_ready(store, 'a')
+        with sqlite3.connect(store.path) as connection:
+            connection.execute("UPDATE attempts SET slot = 'released' WHERE attempt_id = 'b'")
+        self.assertEqual(store.status()['occupancy']['heldSlots'], 0)
+        self.assertEqual(self.tick(store)['reason'], 'concurrency_full')
+        self.assertEqual(store.authorization()['startsUsed'], 0)
+        self.settle_ready(store, 'b')
+        self.pool()
+        self.assertEqual(self.tick(store, 'c')['state'], 'Running')
+
+    def test_reserve_rechecks_latest_proof_and_contending_last_slot_atomically(self):
+        store = self.open('race', {'poolConcurrency': {'pool': 2}})
+        self.tick(store, 'a')
+        pool = self.pool('a')
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'claim_held'):
+            self.reserve(store, 1, 'duplicate', pool)
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'in_flight_unattributed'):
+            self.reserve(store, 2, 'unverified', {**pool, 'autoEvolveInFlight': []})
+        barrier = Barrier(2)
+
+        def reserve(number):
+            barrier.wait(timeout=5)
+            try:
+                return self.reserve(store, number, f'contender-{number}', pool)['slotNumber']
+            except scheduler.SchedulerError as error:
+                return error.code
+
+        with ThreadPoolExecutor(2) as workers:
+            self.assertCountEqual(list(workers.map(reserve, (2, 3))), [2, 'concurrency_full'])
+        self.assertEqual(store.authorization()['startsUsed'], 2)
+
+    def test_reserve_refuses_a_budget_drop_since_planning_without_spending_a_start(self):
+        store = self.open('prepare-drift', {'poolConcurrency': {'pool': 2}})
+        self.tick(store, 'a')
+        pool = self.pool('a')
+
+        def prepare(_request, _authorization, _recommended):
+            return {**pool, 'primaryWindow': window(65, 300, NOW + 3_600_000, NOW)}
+
+        result = self.tick(store, 'b', prepare=prepare)
+        self.assertEqual(result['reason'], 'window_below_reserve')
+        self.assertIsNone(store.attempt('b'))
+        self.assertEqual(store.authorization()['startsUsed'], 1)
+
+    def test_budget_projection_and_auto_resume_use_the_same_attribution(self):
+        store = self.open('budget', {'poolConcurrency': {'pool': 2}})
+        self.tick(store, 'a')
+        pool = self.pool('a')
+        pool.update(source='local_budget', localBudgetFreshness='fresh',
+                    localBudgetUsedPercent=65, localBudgetProjectedUsedPercent=75)
+        self.assertEqual(self.tick(store)['reason'], 'window_below_reserve')
+        pool.update(localBudgetUsedPercent=30, localBudgetProjectedUsedPercent=40)
+        proof = pool.pop('autoEvolveInFlight')
+        self.assertEqual(self.tick(store)['reason'], 'window_below_reserve')
+        self.assertTrue(store.active_stops())
+        pool['autoEvolveInFlight'] = proof
+        self.assertEqual(self.tick(store, 'b')['state'], 'Running')
+        self.assertFalse(store.active_stops())
+
+    def test_v1_backfill_is_idempotent_and_conflicting_occupancy_rolls_back(self):
+        source = self.open('source')
+        self.tick(source, 'a')
+
+        for conflict in (False, True):
+            with self.subTest(conflict=conflict):
+                root = self.root / f'legacy-{conflict}'
+                path = root / scheduler.STORE_RELATIVE
+                path.parent.mkdir(parents=True)
+                with sqlite3.connect(path) as connection:
+                    connection.executescript(scheduler._SCHEMA.replace('    slot_number INTEGER,\n', '')
+                        + """
+                        INSERT INTO meta VALUES ('schemaVersion', '1');
+                        CREATE UNIQUE INDEX one_held_slot ON attempts(slot) WHERE slot = 'held';
+                        CREATE UNIQUE INDEX one_held_reservation ON attempts(reservation)
+                            WHERE reservation = 'held';
+                        """)
+                    connection.execute('ATTACH DATABASE ? AS original', (str(source.path),))
+                    for table in ('authorizations', 'events'):
+                        connection.execute(f'INSERT INTO {table} SELECT * FROM original.{table}')
+                    columns = ','.join(row[1] for row in connection.execute(
+                        'PRAGMA table_info(attempts)'))
+                    connection.execute(
+                        f"INSERT INTO attempts SELECT {columns} FROM original.attempts")
+                    if conflict:
+                        connection.execute("UPDATE attempts SET reservation = 'released'")
+                        fields = dict(zip(columns.split(','), connection.execute(
+                            'SELECT * FROM attempts').fetchone()))
+                        fields.update(attempt_id='b', task_key='different', issue=2,
+                                      slot='released', reservation='held')
+                        placeholders = ','.join('?' for _ in fields)
+                        connection.execute(f'INSERT INTO attempts VALUES ({placeholders})',
+                                           tuple(fields.values()))
+                read_only = scheduler.SchedulerStore(root, read_only=True)
+                self.assertEqual(read_only.status()['schemaVersion'], 1)
+                if conflict:
+                    before = path.read_bytes()
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        scheduler.open_store(root)
+                    self.assertEqual(path.read_bytes(), before)
+                else:
+                    for _ in range(2):
+                        migrated = scheduler.open_store(root, clock=lambda: NOW)
+                        self.assertEqual(migrated.status()['schemaVersion'], 2)
+                        self.assertEqual(migrated.attempt('a'), source.attempt('a'))
+                        self.assertEqual(migrated.authorization(), source.authorization())
+                        self.assertEqual(migrated.events(), source.events())

@@ -14,6 +14,7 @@ export const AGENT_QUOTA_METHODS = [
     handler: (params) => {
       const options = {
         autoEvolveCandidate: params.autoEvolveCandidate,
+        autoEvolvePoolConstraint: params.autoEvolvePoolConstraint,
         taskTier: params.taskTier,
         requiredCapabilities: params.requiredCapabilities,
         mode: params.mode,

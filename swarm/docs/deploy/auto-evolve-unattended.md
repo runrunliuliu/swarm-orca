@@ -52,7 +52,7 @@ repo / issue ID、凭据或私有策略；私有配置文件一律落在**仓库
 | `providerIdentity` | `provider`/`host`/`owner`/`repo` 四键非空字符串；用于 task key 与身份核对 |
 | `excludeIssues` | 整数 issue 号列表，命中即排除 |
 | `expiresAt` | epoch 毫秒；首个 RPC 前按真实时钟检查，过期即 `authorization_expired`；可省略 |
-| `maxLaunchable` | 本轮计划最多判定可启动的数量，默认 1；无人值守补单保持 1（执行槽位本来就只有一个） |
+| `maxLaunchable` | 本轮计划最多判定可启动的数量，默认 1；无人值守每轮最多启动 1 单 |
 | `writeScope` | 必须为 `"worktree"`；其他值在执行准入处被拒 |
 | `requireAcceptance` | 默认 `true`；issue 缺验收条件时不进入可启动候选 |
 
@@ -140,6 +140,17 @@ PY
 是窗口分钟数列表，`buffers` 按分钟数键给各窗口缓冲点数，
 `localBudgetBuffer` 可选。`runtime_id` 必须取签发当时 `orca-runtime.json`
 里的实时 `runtimeId`——它把这一夜的授权绑定到原 runtime。
+
+`scope.poolConcurrency` 可选，按 Orca 的池 ID 授权同池并发，例如
+`{"poolConcurrency":{"devin_free_models":2}}`。缺省、空映射和未列出的池均为全局单并发。
+计划文件显式设置的 `concurrency.maxActive` 和宿主配置的 `maxConcurrency` 都是额外上限，
+取最严值。一个在途尝试只占一个名额，执行槽与预留均释放后才归还。缩容保留在途尝试，
+等待其自然退出。每轮仍至多启动一个 issue，已有占用时只会查询同池候选。
+
+宿主必须能把在途活动关联到原始启动的 mutation ID、活终端和池。最新快照仍检查预算投影、
+人工活动和冷却。旧宿主、重启后归属尚无法证实、外部活动或身份冲突时停止补单，
+各尝试仍按既有对账规则独立恢复和结算。状态中的池、占用数、有效上限和上次阻塞原因
+可在 Activity 的运行环境检查中查看。
 
 签发后先**预演**再接定时任务：
 

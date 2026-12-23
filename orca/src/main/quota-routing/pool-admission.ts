@@ -115,12 +115,9 @@ function matchWindowByPeriod(
 /** Admission for one pool snapshot. Every configured window must pass;
  *  missing, stale or unattributed quota data holds the whole pool.
  *
- *  `activeInFlight` counts live agent terminals PLUS short-lived launch
- *  reservations — an upper bound on in-flight tasks, not a deduplicated
- *  measurement of unreflected consumption (a reservation and its terminal
- *  overlap for up to the reservation TTL). The per-task percent is therefore
- *  an estimate applied to a conservative count; it is deliberately not
- *  presented as exact consumption. */
+ *  In-flight costs are projected per active launch. Ordinary snapshots count
+ *  terminals plus reservations conservatively. A constrained auto-evolve
+ *  snapshot joins overlapping observations by verified launch identity. */
 export function evaluatePoolAdmission(
   pool: QuotaPoolConfig,
   snapshot: PoolRuntimeSnapshot,

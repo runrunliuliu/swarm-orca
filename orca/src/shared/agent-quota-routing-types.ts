@@ -213,6 +213,9 @@ export type PoolRuntimeSnapshot = {
   localBudgetCostSource?: LocalBudgetCostSource | null
   /** Active terminals in this pool plus short-lived launch reservations. */
   activeInFlight: number
+  maxConcurrency?: number
+  autoEvolveInFlight?: AutoEvolveLaunchBinding[]
+  localBudgetProjectedUsedPercent?: number
   /** Auto-evolve admission verdict; absent when the pool configures no gate. */
   admission?: PoolAdmissionVerdict
   /** Configured window admission rules for this pool when `admission.windows` is set,
@@ -252,6 +255,8 @@ export type CandidateSkipReason =
   | 'capability_mismatch'
   | 'pool_cooldown'
   | 'pool_concurrency_full'
+  | 'auto_evolve_pool_excluded'
+  | 'auto_evolve_in_flight_unverified'
   | 'pool_exhausted'
   | 'unknown_disallowed_in_auto'
   | 'pool_admission_held'
@@ -308,6 +313,16 @@ export type AutoEvolveCandidate = Required<
   Pick<AgentCandidateConfig, 'candidateId' | 'agent' | 'profile' | 'modelId' | 'poolId'>
 >
 
+export type AutoEvolveLaunchBinding = {
+  clientMutationId: string
+  terminalHandle: string
+}
+
+export type AutoEvolvePoolConstraint = {
+  poolId: string
+  launches: AutoEvolveLaunchBinding[]
+}
+
 export type RoutingDecisionSnapshot = {
   autoEvolveCandidate?: AutoEvolveCandidate
   schemaVersion: 1
@@ -322,6 +337,7 @@ export type RoutingDecisionSnapshot = {
 }
 
 export type QuotaRoutingRecommendOptions = {
+  autoEvolvePoolConstraint?: AutoEvolvePoolConstraint
   autoEvolveCandidate?: AutoEvolveCandidate
   taskTier?: TaskTier
   requiredCapabilities?: string[]

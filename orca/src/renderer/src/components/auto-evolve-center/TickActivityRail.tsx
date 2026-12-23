@@ -66,6 +66,7 @@ function projectChecks(
         )
       : '—'
   const errors = project.reconcileErrors?.length ?? 0
+  const concurrency = project.concurrency
   return [
     {
       label: translate(
@@ -88,6 +89,23 @@ function projectChecks(
       warn: worktrees?.truncated === true,
       value: worktreeValue
     },
+    ...(concurrency
+      ? [
+          {
+            label:
+              concurrency.poolId ??
+              translate(
+                'auto.components.auto-evolve-center.rail.executionSlots',
+                'Execution slots'
+              ),
+            ok: concurrency.reason === null,
+            warn: concurrency.reason !== null,
+            value: `${concurrency.currentActive} / ${concurrency.maxActive}${
+              concurrency.reason ? ` · ${concurrency.reason.replaceAll('_', ' ')}` : ''
+            }`
+          }
+        ]
+      : []),
     {
       label: translate(
         'auto.components.auto-evolve-center.rail.checkReconcile',

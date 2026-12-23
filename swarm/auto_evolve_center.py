@@ -8,6 +8,7 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
+import auto_evolve_capacity as capacity_policy
 import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
 import auto_evolve_live_config as live_config
@@ -175,8 +176,8 @@ def _project_health(source, repo, project, ticks, pool_admissions, frozen,
     attempts = status.get('attempts') or []
     active_stops = status.get('stops') or []
     terminal = ops.lifecycle.TERMINAL_STATES
-    held = [row for row in attempts
-            if row.get('slot') == 'held' and row.get('state') not in terminal]
+    held = [row for row in capacity_policy.held_attempts(attempts)
+            if row.get('state') not in terminal]
     by_attempt = {row.get('attemptId'): row for row in attempts}
 
     repo_events = [event for event in ticks if event.get('repo') == repo]
@@ -204,7 +205,26 @@ def _project_health(source, repo, project, ticks, pool_admissions, frozen,
     coverage = frozen.get('coverage') or {}
     worktree_coverage = coverage.get('worktrees') or {}
     frozen_auth = frozen.get('authorization') or {}
-    concurrency = frozen_auth.get('concurrency') or {}
+    limits = frozen_auth.get('concurrency') or {}
+    concurrency = None
+    if status:
+        planned_pool = (frozen_auth.get('schedulerCapacity') or {}).get('poolId')
+        quota = frozen.get('quotaDecision') or {}
+        if not planned_pool:
+            selected = quota.get('selectedCandidateId')
+            planned_pool = next((row['poolId'] for row in quota.get('rankedCandidates', [])
+                                 if row.get('candidateId') == selected), None)
+        concurrency = capacity_policy.capacity(
+            (auth or {}).get('scope'), held, limits,
+            blocked=ops.unattributed_occupancy(source), pool_id=planned_pool if not held else None)
+        pool = (quota.get('poolSnapshots') or {}).get(concurrency['poolId']) or {}
+        host_limit = pool.get('maxConcurrency')
+        if type(host_limit) is int and host_limit > 0:
+            concurrency['maxActive'] = min(concurrency['maxActive'], host_limit)
+        if concurrency['currentActive'] >= concurrency['maxActive'] and not concurrency['reason']:
+            concurrency['reason'] = 'concurrency_full'
+        if last_tick and last_tick['action'] in ('paused', 'no_launch'):
+            concurrency['reason'] = last_tick['reason'] or concurrency['reason']
     frozen_worktrees = frozen.get('worktrees')
     active_worktrees = None
     if isinstance(frozen_worktrees, list):
@@ -234,8 +254,8 @@ def _project_health(source, repo, project, ticks, pool_admissions, frozen,
         'heldSlots': occupancy.get('heldSlots', 0),
         'activeClaims': occupancy.get('activeClaims', 0),
         'heldReservations': occupancy.get('heldReservations', 0),
-        'maxActive': concurrency.get('maxActive')
-        if isinstance(concurrency.get('maxActive'), int) else None,
+        'maxActive': (concurrency or limits).get('maxActive'),
+        **({'concurrency': concurrency} if concurrency is not None else {}),
         'authorization': ({
             'startsUsed': auth.get('startsUsed'),
             'maxStarts': auth.get('maxStarts'),
