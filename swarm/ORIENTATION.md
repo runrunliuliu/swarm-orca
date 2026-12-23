@@ -36,7 +36,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-mint --record-file <path> -
 python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --json
 ```
 
-## 动作 → 入口命令路由（11 项：`--check` 核验目标脚本与子命令存在）
+## 动作 → 入口命令路由（14 项：`--check` 核验目标脚本与子命令存在）
 
 | 动作 | 入口命令（相对本目录） | 目标脚本 |
 | --- | --- | --- |
@@ -51,8 +51,11 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | 提取事后复盘事实 / 校验报告对 | `python3 -B session_retrospective.py --worktree <dir>` / `issue_retrospective_report.py --facts <f> --report <r> --markdown <m>` | `issue_retrospective_report.py` |
 | 新主机只读体检（不加 --apply） | `bash deploy/install.sh --source-root <workspace>` | `deploy/install.sh` |
 | 反事实评测尺证据锚点预检 | `python3 -B evals/score_counterfactual.py --preflight --repo-dir ..` | `evals/score_counterfactual.py` |
+| Auto Evolve tick 只读快照与计划预演 | `python3 -B auto_evolve_tick.py --state-dir <dir> --metadata <file> --runtime-id <id> --authorization-file <file> --dry-run` | `auto_evolve_tick.py` |
+| Auto Evolve 状态查询与晨报（只读） | `python3 -B auto_evolve_cli.py status --state-dir <dir>` / `auto_evolve_cli.py report --state-dir <dir>` | `auto_evolve_cli.py` |
+| Auto Evolve live 只读发现与运行摘要 | `python3 -B auto_evolve_live.py run --dry-run ...` / `auto_evolve_live.py summary --host-config <path>` | `auto_evolve_live.py` |
 
-## 高频故障 → 最小排查命令（8 项：仅收录已确认特征，`--check` 核验锚点存在）
+## 高频故障 → 最小排查命令（12 项：仅收录已确认特征，`--check` 核验锚点存在）
 
 | 故障特征（confirmed） | 最小只读排查命令 | 规范锚点 |
 | --- | --- | --- |
@@ -64,13 +67,17 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | 发布检查报 `source-layout-link`（文档相对链接指向源码根） | `python3 -B deploy/publish_control_plane.py --help`（相对链接必须落于产物 `code/` 布局） | `deploy/publish_control_plane.py`、`AGENTS.md` |
 | 安装体检 `install.sh` 返回退出码 `3`（有待应用变更） | `bash deploy/install.sh --source-root <workspace>`（报告待应用变更，未经授权不加 `--apply`） | `deploy/install.sh`、`AGENTS.md` |
 | Worker pane 静默或 `stop_unverified`（无法证明进程死亡） | `orca orchestration worker-show --dispatch <id>`（记 `unknown` 不判失败，不自动重派） | `docs/design/issue-sedimentation.md`、`field-guide/index.md` |
+| 验收判 `failed: archive_missing`（归档目录不存在或缺 `verification.json`） | `ls <archive_dir>/verification.json` 并核对 JSON 可解析（归档根反查 `python3 -B delivery_archive.py lookup --root <archive_root> --issue <n>`） | `auto_evolve_completion.py`、`delivery_archive.py` |
+| 计划排除原因 `dependency_unverified`（依赖 issue 无可信状态观测） | `cat <state_dir>/dependency-states.json`（`observedAt` 超 TTL 或 `source` 不受信即按 unverified） | `auto_evolve_scheduler.py`、`auto_evolve_plan.py` |
+| judge 返回 `UNKNOWN: agent_unavailable`（`live.goals.judge` 的 agent CLI 不在 `PATH`） | `command -v <agent>`（host config `goals.judge.agent`，`codex`/`agy` 须在 PATH；judge 由 `auto_evolve_goal_judge.py` 以只读沙箱子进程调用） | `auto_evolve_goal_judge.py`、`auto_evolve_live_config.py` |
+| 调度停 `reconcile_blocked` / `runtime_identity_mismatch`（重启后 runtimeId 对账未通过） | `python3 -B auto_evolve_cli.py status --state-dir <dir>` 看 stops/occupancy 与 runtimeId；对账入口 `auto_evolve_tick.py --reconcile-only`，换绑 `rebind-runtime` 属写操作须单独授权 | `auto_evolve_scheduler.py`、`auto_evolve_tick.py` |
 
 ## 符号索引（29 个：现行规范与角色技能点名的顶层定义与方法）
 
 | 符号 | 位置 | 锚点 |
 | --- | --- | --- |
 | `Evidence` | `provider_capability.py:48-54` | `def Evidence` / `class Evidence` |
-| `Round` | `auto_evolve_tick.py:349-1351` | `def Round` / `class Round` |
+| `Round` | `auto_evolve_tick.py:349-1360` | `def Round` / `class Round` |
 | `SchedulerStore` | `auto_evolve_scheduler.py:578-2406` | `def SchedulerStore` / `class SchedulerStore` |
 | `_baseline_check` | `native_preflight.py:436-482` | `def _baseline_check` / `class _baseline_check` |
 | `anomaly_pointers` | `session_retrospective.py:555-659` | `def anomaly_pointers` / `class anomaly_pointers` |

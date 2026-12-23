@@ -140,6 +140,25 @@ class OrientationTests(unittest.TestCase):
             for anchor in anchors:
                 self.assertIn(f"`{anchor}`", text)
 
+    def test_auto_evolve_routes_are_registered_and_valid(self):
+        # The Auto Evolve entry points are the high-frequency read-only surfaces; pinning
+        # them here keeps a rename from silently dropping the route the index exists for.
+        from generate_orientation import ACTION_ROUTES, FAILURE_ROUTES
+        actions = {(script, token) for _, _, script, token in ACTION_ROUTES}
+        for expected in (("auto_evolve_tick.py", "--dry-run"),
+                         ("auto_evolve_cli.py", "status"),
+                         ("auto_evolve_live.py", "summary")):
+            self.assertIn(expected, actions)
+        symptoms = " ".join(symptom for symptom, _, _ in FAILURE_ROUTES)
+        for signature in ("archive_missing", "dependency_unverified",
+                          "agent_unavailable", "reconcile_blocked",
+                          "runtime_identity_mismatch"):
+            self.assertIn(signature, symptoms)
+        anchors = {anchor for _, _, paths in FAILURE_ROUTES for anchor in paths}
+        for expected in ("auto_evolve_completion.py", "auto_evolve_scheduler.py",
+                         "auto_evolve_goal_judge.py", "auto_evolve_tick.py"):
+            self.assertIn(expected, anchors)
+
     def test_action_route_checks_detect_missing_script_and_missing_subcommand(self):
         from unittest import mock
         import generate_orientation as generator
