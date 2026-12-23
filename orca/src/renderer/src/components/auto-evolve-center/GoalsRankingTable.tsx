@@ -2,6 +2,9 @@ import { translate } from '@/i18n/i18n'
 import type { AutoEvolveGoalRankRow, AutoEvolveGoalsProject } from '../../../../shared/auto-evolve-center-types'
 import { goalPriorityPillClass, goalVersionLabel } from './auto-evolve-goals-model'
 
+const RANKING_COLUMNS =
+  'grid-cols-[64px_minmax(0,1fr)_minmax(min(220px,35%),1.15fr)_minmax(0,1.2fr)]'
+
 function RankShift({ row }: { row: AutoEvolveGoalRankRow }): React.JSX.Element {
   if (!row.admitted) {
     return <span className="ae-pill ae-pill--danger ae-pill--xs">未准入</span>
@@ -62,8 +65,10 @@ function RankGoalTag({ row }: { row: AutoEvolveGoalRankRow }): React.JSX.Element
     )
   }
   return (
-    <span className="flex flex-col gap-0.5">
-      <span className={`ae-pill ae-pill--xs w-fit ${goalPriorityPillClass(primary.priority)}`}>
+    <span className="flex min-w-0 flex-col gap-0.5">
+      <span
+        className={`ae-pill ae-pill--xs ae-pill--multiline w-fit ${goalPriorityPillClass(primary.priority)}`}
+      >
         {primary.priority} · {primary.title}
       </span>
       <span className="text-[10.5px] text-muted-foreground">
@@ -114,7 +119,9 @@ export function GoalsRankingTable({
   const ranking = project.comparison?.ranking ?? []
   return (
     <div className="flex flex-col">
-      <div className="grid grid-cols-[64px_minmax(0,1fr)_170px_minmax(0,1.2fr)] items-center gap-3 border-b border-[var(--ae-line)] px-1 pb-1.5 text-[10.5px] font-medium uppercase tracking-wide text-muted-foreground">
+      <div
+        className={`grid ${RANKING_COLUMNS} items-center gap-3 border-b border-[var(--ae-line)] px-1 pb-1.5 text-[10.5px] font-medium uppercase tracking-wide text-muted-foreground`}
+      >
         <span>{translate('auto.components.auto-evolve-center.goals.colRank', 'Rank')}</span>
         <span>
           {translate('auto.components.auto-evolve-center.goals.colCandidate', 'Candidate')}
@@ -126,7 +133,7 @@ export function GoalsRankingTable({
         {ranking.map((row) => (
           <li
             key={row.issue}
-            className={`grid grid-cols-[64px_minmax(0,1fr)_170px_minmax(0,1.2fr)] items-start gap-3 px-1 py-2.5 ${
+            className={`grid ${RANKING_COLUMNS} items-start gap-3 px-1 py-2.5 ${
               row.admitted ? '' : 'opacity-70'
             }`}
           >
