@@ -1549,6 +1549,21 @@ class SchedulerStore:
             proof = process.get('proof')
             running = terminal.get('agentRunning') is True or termination == 'running'
             identity_verified = identity.get('status') == 'verified'
+            # A complete binding-scoped listing reported the recorded terminal
+            # gone or the host reported its process exited. Combined with
+            # deterministic completion evidence and no identity conflict, that
+            # is enough to reach the normal evidence-gated settlement even when
+            # the lost handle can no longer answer a live identity probe
+            # (cross-restart recovery). Explicit candidate launches keep
+            # requiring full identity verification.
+            identity_conflict = identity.get('status') == 'mismatch' or any(
+                key in identity and identity[key] != request.get(key)
+                for key in ('agent', 'profile', 'modelId', 'poolId'))
+            terminal_gone_settle = (
+                (terminal.get('gone') is True or terminal.get('exited') is True)
+                and completed and not identity_conflict
+                and row['identity_status'] != 'mismatch'
+                and not request.get('autoEvolveCandidate'))
             started = (row['ever_started'] or running or delivered or completed
                        or identity_verified or bool(known)
                        or workspace.get('agentStarted') is True)
@@ -1575,9 +1590,10 @@ class SchedulerStore:
             if state == 'Starting':
                 go('Unconfirmed', 'launch_outcome_unknown')
             if state == 'Unconfirmed' or (state == 'Blocked' and
-                                          (can_cancel or (verified and started))):
+                                          (can_cancel or terminal_gone_settle
+                                           or (verified and started))):
                 go('Reconciling', 'reconcile_started')
-            if state == 'Reconciling' and verified and completed:
+            if state == 'Reconciling' and (verified or terminal_gone_settle) and completed:
                 go('Validating', 'development_completed', evidence={
                     'changeSha': development.get('changeSha'), 'developmentCompleted': True})
             elif state == 'Reconciling' and can_cancel and not completed:

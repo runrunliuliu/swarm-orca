@@ -425,17 +425,37 @@ class Round:
         terminals = self.read('terminal.list', selector)
         rpc.require(complete(terminals), 'terminal_scope_incomplete')
         expected = known.get('agentTerminalHandle')
-        handles = [t['handle'] for t in terminals['terminals'] if t['worktreeId'] == wid
-                   and (not expected or t['handle'] == expected)]
+        entries = [t for t in terminals['terminals'] if isinstance(t, dict)]
+        if isinstance(expected, str) and expected:
+            matches = [t for t in entries if t.get('handle') == expected]
+            if matches and all(t.get('worktreeId') != wid for t in matches):
+                rpc.require(False, 'terminal_identity_mismatch')
+            if not matches:
+                # A complete binding-scoped listing no longer contains the
+                # recorded terminal: the original process handle is gone
+                # (e.g. after an Orca/runtime restart). Workspace binding was
+                # already verified above; report the absence explicitly so
+                # reconciliation can use deterministic completion evidence
+                # instead of treating a lost handle as an identity mismatch.
+                return {'workspace': {'id': wid, 'path': tree.get('path'),
+                                      'head': tree.get('head')},
+                        'terminal': {'handle': expected, 'gone': True}}
+        handles = [t['handle'] for t in entries if t.get('worktreeId') == wid
+                   and (not expected or t.get('handle') == expected)]
         rpc.require(len(handles) == 1 and handles[0], 'terminal_not_unique')
         handle = handles[0]
         terminal = self.read('terminal.show', {'terminal': handle})['terminal']
         rpc.require(terminal['handle'] == handle and terminal['worktreeId'] == wid,
                     'terminal_identity_mismatch')
         status = rpc.read_agent_status(self.args, handle, self.transport)
+        terminal_info = {'handle': handle}
+        if status.get('isRunningAgent') is False:
+            # The host reports no live agent process on the recorded terminal:
+            # confirmed exit, distinct from an unknown/missing status.
+            terminal_info['exited'] = True
         observation = {'workspace': {'id': wid, 'path': tree.get('path'),
                                      'head': tree.get('head')},
-                       'terminal': {'handle': handle},
+                       'terminal': terminal_info,
                        'agentStatus': status}
         if (status['isRunningAgent'] is True
                 and status['status'] in rpc.launch_delivery.TURN_STATES):
@@ -502,7 +522,8 @@ class Round:
                     # reload it so settle() merges into the adopted row
                     # instead of overwriting runtimeRecovery with a stale copy.
                     row = self.store.attempt(row['attemptId']) or row
-                    if 'identity' not in facts and not facts.get('error'):
+                    if ('identity' not in facts and not facts.get('error')
+                            and not self._terminal_gone(facts)):
                         try:
                             facts['identity'] = self.read(
                                 'agent.quota.launchOutcome',
@@ -639,6 +660,14 @@ class Round:
             facts['identitySource'] = 'ledger'
         self._record_turn_hold(row, facts)
         if row['state'] == 'Running':
+            if self._terminal_gone_settle(row, facts):
+                # The recorded terminal no longer exists on a complete
+                # binding-scoped listing. The workspace/terminal binding was
+                # verified and deterministic completion evidence is decisive,
+                # so settle through the normal evidence gates without asking
+                # the missing terminal for a live identity status.
+                self._settle_completion(row, attempt, facts)
+                return
             if 'identity' not in facts or identity.get('status') == 'pending':
                 # A failed read or not-yet-landed evidence is an unknown
                 # observation, not a negative verdict.
@@ -697,6 +726,27 @@ class Round:
                               evidence={'source': 'original attempt', 'identity': facts.get('identity')})
         if result['state'] in ('Running', 'Validating'):
             self._settle_completion(row, attempt, facts)
+
+    @staticmethod
+    def _terminal_gone(facts):
+        terminal = facts.get('terminal')
+        return isinstance(terminal, dict) and terminal.get('gone') is True
+
+    def _terminal_gone_settle(self, row, facts):
+        """Confirmed missing terminal or exited process plus decisive evidence."""
+        terminal = facts.get('terminal')
+        lost = isinstance(terminal, dict) and (
+            terminal.get('gone') is True or terminal.get('exited') is True)
+        if not lost:
+            return False
+        if row.get('identityStatus') == 'mismatch':
+            return False
+        request = row.get('request') or {}
+        if request.get('autoEvolveCandidate') and row.get('identityStatus') != 'verified':
+            return False
+        completion = facts.get('completion')
+        return isinstance(completion, dict) and completion.get('verdict') in (
+            'ready', 'failed')
 
     def _record_turn_hold(self, row, facts):
         """Persist the latest turn-evidence hold reason on the worktree receipt.
@@ -855,7 +905,8 @@ class Round:
         elif state not in ('Running', 'Validating'):
             return
         turn_end = None
-        if not completion.turn_ended(facts.get('agentStatus')):
+        terminal_gone = row is not None and self._terminal_gone(facts)
+        if not completion.turn_ended(facts.get('agentStatus')) and not terminal_gone:
             # Fresh live activity (`working`/`permission`) always blocks
             # settlement — a stale `done` row must never override it. Only the
             # freshness-expired {isRunningAgent: true, status: null} shape may
