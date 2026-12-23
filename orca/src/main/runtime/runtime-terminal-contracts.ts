@@ -243,5 +243,7 @@ export type RuntimeAgentPromptWriteOptions = Omit<RuntimeTerminalWriteOptions, '
   acceptQueued?: boolean
   observationTimeoutMs?: number
   requestId?: string
+  /** Called once the initial prompt write frame (paste, or paste+submit) was accepted by the PTY. */
+  onPromptWriteCommitted?: () => void
   onInputAccepted?: (send: RuntimeTerminalSend) => void
 }

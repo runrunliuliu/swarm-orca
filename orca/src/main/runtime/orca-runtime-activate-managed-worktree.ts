@@ -28,6 +28,7 @@ import {
   pasteWorktreeStartupDraftWhenReady,
   waitForWorktreeStartupDraft
 } from './runtime-worktree-startup-readiness'
+import { isExpectedAgentProcess } from '../../shared/agent-process-recognition'
 import { StartupFollowupDeliveryRecords } from './startup-followup-delivery'
 import { runStartupFollowupDelivery } from './startup-followup-delivery-runner'
 import type { StartupFollowupDeliveryRecord } from './startup-followup-delivery'
@@ -299,6 +300,29 @@ export class OrcaRuntimeWithActivateManagedWorktree extends OrcaRuntimeWithListM
     )
   }
 
+  protected async isStartupFollowupProcessActive(
+    handle: string,
+    expectedProcess: string
+  ): Promise<boolean> {
+    let ptyId = this.getLivePtyForHandle(handle)?.pty.ptyId ?? null
+    if (!ptyId) {
+      try {
+        ptyId = this.getLiveLeafForHandle(handle).leaf.ptyId ?? null
+      } catch {
+        return false
+      }
+    }
+    if (!ptyId || typeof this.ptyController?.getForegroundProcess !== 'function') {
+      return false
+    }
+    try {
+      const foreground = await this.ptyController.getForegroundProcess(ptyId)
+      return isExpectedAgentProcess(foreground, expectedProcess)
+    } catch {
+      return false
+    }
+  }
+
   private startupFollowupDeliveryHost() {
     return {
       waitForTerminal: (handle: string, options?: Parameters<OrcaRuntimeWithActivateManagedWorktree['waitForTerminal']>[1]) =>
@@ -308,6 +332,8 @@ export class OrcaRuntimeWithActivateManagedWorktree extends OrcaRuntimeWithListM
         prompt: string,
         options: Parameters<OrcaRuntimeWithActivateManagedWorktree['sendTerminalAgentPrompt']>[2]
       ) => this.sendTerminalAgentPrompt(handle, prompt, options),
+      isExpectedProcessActive: (handle: string, expectedProcess: string) =>
+        this.isStartupFollowupProcessActive(handle, expectedProcess),
       getTerminalPromptRequestBinding: (handle: string) =>
         this.getTerminalPromptRequestBinding(handle)
     }

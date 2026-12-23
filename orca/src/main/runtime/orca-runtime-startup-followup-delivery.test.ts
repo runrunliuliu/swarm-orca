@@ -4,6 +4,12 @@ import { AGENT_PROMPT_STALLED_ERROR } from './agent-prompt-submission-verificati
 import type { RuntimeTerminalSend, RuntimeTerminalWait } from '../../shared/runtime-types'
 
 class FollowupRuntime extends OrcaRuntimeService {
+  processActive = true
+
+  protected override async isStartupFollowupProcessActive(): Promise<boolean> {
+    return this.processActive
+  }
+
   deliver(handle: string, prompt: string): void {
     this.sendStartupFollowupWhenReady(handle, { expectedProcess: 'devin', prompt })
   }
@@ -141,6 +147,37 @@ describe('worktree startup follow-up prompt delivery', () => {
     expect(record.write).toBeNull()
   })
 
+  it('does not retry when the launched agent no longer owns the terminal after a timeout', async () => {
+    const runtime = new FollowupRuntime()
+    const waitForTerminal = vi.spyOn(runtime, 'waitForTerminal').mockImplementation(async () => {
+      runtime.processActive = false
+      throw new Error('timeout')
+    })
+    const sendTerminalAgentPrompt = vi.spyOn(runtime, 'sendTerminalAgentPrompt')
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    runtime.deliver('handle-1', 'do the task')
+    const record = await deliveryRecord(runtime)
+
+    expect(waitForTerminal).toHaveBeenCalledOnce()
+    expect(sendTerminalAgentPrompt).not.toHaveBeenCalled()
+    expect(record.outcome).toBe('terminal_handle_stale')
+  })
+
+  it('does not write when the launched agent no longer owns the terminal after readiness', async () => {
+    const runtime = new FollowupRuntime()
+    vi.spyOn(runtime, 'waitForTerminal').mockResolvedValue(waitResult('handle-1', true))
+    const sendTerminalAgentPrompt = vi.spyOn(runtime, 'sendTerminalAgentPrompt')
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    runtime.processActive = false
+
+    runtime.deliver('handle-1', 'do the task')
+    const record = await deliveryRecord(runtime)
+
+    expect(sendTerminalAgentPrompt).not.toHaveBeenCalled()
+    expect(record.outcome).toBe('terminal_handle_stale')
+  })
+
   it('does not retry a stale handle and reports terminal_handle_stale', async () => {
     const runtime = new FollowupRuntime()
     const waitForTerminal = vi
@@ -182,6 +219,24 @@ describe('worktree startup follow-up prompt delivery', () => {
       'do the task again',
       expect.objectContaining({ requestId: unknown.deliveryId })
     )
+  })
+
+  it('treats a failure after the paste frame as an unknown write, not a rejection', async () => {
+    const runtime = new FollowupRuntime()
+    vi.spyOn(runtime, 'waitForTerminal').mockResolvedValue(waitResult('handle-1', true))
+    vi.spyOn(runtime, 'sendTerminalAgentPrompt').mockImplementation(
+      async (_handle, _prompt, options) => {
+        options.onPromptWriteCommitted?.()
+        throw new Error('terminal_not_writable')
+      }
+    )
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    runtime.deliver('handle-1', 'do the task')
+    const record = await deliveryRecord(runtime)
+
+    expect(record.outcome).toBe('write_outcome_unknown')
+    expect(record.write?.result).toBe('unknown')
   })
 
   it('correlates the record to the write requestId and never stores the prompt', async () => {

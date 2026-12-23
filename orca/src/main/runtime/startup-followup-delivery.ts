@@ -122,7 +122,8 @@ export function startupFollowupOutcomeForWait(
 }
 
 export function classifyStartupFollowupWriteError(
-  error: unknown
+  error: unknown,
+  options: { promptWriteCommitted?: boolean } = {}
 ): { result: StartupFollowupWriteResult; outcome: StartupFollowupDeliveryOutcome } {
   if (isAgentPromptStalledError(error)) {
     // The stall verdict is raised after the write landed; resending would
@@ -134,16 +135,18 @@ export function classifyStartupFollowupWriteError(
     return { result: 'unknown', outcome: 'aborted' }
   }
   if (
-    message === 'terminal_not_writable' ||
-    message === 'terminal_handle_stale' ||
-    message === 'terminal_gone' ||
-    message === 'terminal_exited' ||
-    message === 'invalid_terminal_send'
+    options.promptWriteCommitted !== true &&
+    (message === 'terminal_not_writable' ||
+      message === 'terminal_handle_stale' ||
+      message === 'terminal_gone' ||
+      message === 'terminal_exited' ||
+      message === 'invalid_terminal_send')
   ) {
     return { result: 'rejected', outcome: 'write_rejected' }
   }
-  // Anything else may have partially written or left the outcome unknown;
-  // the honest verdict is unknown, never a silent resend.
+  // Once the initial paste frame is committed, any later failure (submit
+  // failure, generation replacement, permission change) may have left text in
+  // the composer; the honest verdict is unknown, never a silent resend.
   return { result: 'unknown', outcome: 'write_outcome_unknown' }
 }
 

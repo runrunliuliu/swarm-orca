@@ -36,6 +36,7 @@ export type StartupFollowupDeliveryHost = {
     prompt: string,
     options: RuntimeAgentPromptWriteOptions
   ): Promise<RuntimeTerminalSend>
+  isExpectedProcessActive(handle: string, expectedProcess: string): Promise<boolean>
   getTerminalPromptRequestBinding(handle: string): {
     ptyId: string
     processIncarnation: string
@@ -78,6 +79,13 @@ export async function runStartupFollowupDelivery(
   }
   const errorText = (error: unknown): string =>
     error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200)
+  const expectedProcessActive = async (): Promise<boolean> => {
+    try {
+      return await host.isExpectedProcessActive(handle, followup.expectedProcess)
+    } catch {
+      return false
+    }
+  }
   try {
     let ready = false
     for (let attempt = 1; attempt <= STARTUP_FOLLOWUP_MAX_WAIT_ATTEMPTS && !ready; attempt++) {
@@ -132,9 +140,21 @@ export async function runStartupFollowupDelivery(
         })
         records.update(record)
         // A readiness timeout wrote nothing, so one bounded second wait is
-        // safe: the composer may simply have painted after the first window
-        // (e.g. a background PTY whose renderer attached late).
+        // safe only while the launched agent still owns the PTY: a replacement
+        // foreground agent must never receive the original startup prompt.
         if (waitResult === 'timeout' && attempt < STARTUP_FOLLOWUP_MAX_WAIT_ATTEMPTS) {
+          if (!(await expectedProcessActive())) {
+            const outcome = finish('terminal_handle_stale', {
+              waitResult,
+              reason: 'expected_process_lost_before_retry',
+              waitElapsedMs: finishedAt - record.startedAt
+            })
+            console.warn(
+              `[worktree-create] startup follow-up owner changed before retry ` +
+                `delivery=${deliveryId} outcome=${outcome}`
+            )
+            return
+          }
           continue
         }
         const outcome = finish(startupFollowupOutcomeForWait(waitResult), {
@@ -161,7 +181,18 @@ export async function runStartupFollowupDelivery(
     } catch {
       // No live binding to record; the write below reports its own verdict.
     }
+    if (!(await expectedProcessActive())) {
+      const outcome = finish('terminal_handle_stale', {
+        reason: 'expected_process_lost_before_write'
+      })
+      console.warn(
+        `[worktree-create] startup follow-up owner changed before write ` +
+          `delivery=${deliveryId} outcome=${outcome}`
+      )
+      return
+    }
     const writeStartedAt = Date.now()
+    let promptWriteCommitted = false
     try {
       const sent = await host.sendTerminalAgentPrompt(handle, followup.prompt, {
         inputKind: 'launch',
@@ -170,7 +201,17 @@ export async function runStartupFollowupDelivery(
         // wait out a turn the agent has already been handed.
         acceptQueued: true,
         requestId: deliveryId,
-        observationTimeoutMs: 0
+        observationTimeoutMs: 0,
+        // Re-check ownership immediately before each writer phase so a
+        // replacement agent is not handed the original startup prompt.
+        beforeWrite: async () => {
+          if (!(await expectedProcessActive())) {
+            throw new Error('terminal_handle_stale')
+          }
+        },
+        onPromptWriteCommitted: () => {
+          promptWriteCommitted = true
+        }
       })
       record.write = {
         startedAt: writeStartedAt,
@@ -191,7 +232,9 @@ export async function runStartupFollowupDelivery(
           `delivery=${deliveryId} outcome=${outcome}`
       )
     } catch (error) {
-      const { result, outcome: writeOutcome } = classifyStartupFollowupWriteError(error)
+      const { result, outcome: writeOutcome } = classifyStartupFollowupWriteError(error, {
+        promptWriteCommitted
+      })
       record.write = {
         startedAt: writeStartedAt,
         finishedAt: Date.now(),
@@ -203,7 +246,8 @@ export async function runStartupFollowupDelivery(
         ptyId: record.ptyId,
         processIncarnation: record.processIncarnation,
         generation: record.generation,
-        writeResult: result
+        writeResult: result,
+        promptWriteCommitted
       })
       // A stall is raised after the write by the turn verifier; the text
       // landed, so resending would paste it twice into a live TUI.
@@ -215,8 +259,13 @@ export async function runStartupFollowupDelivery(
       }
     }
   } catch (error) {
-    const outcome = finish('delivery_error', { error: errorText(error) })
+    const outcome: StartupFollowupDeliveryOutcome = 'delivery_error'
+    const message = errorText(error)
+    records.finish(record, outcome)
+    span.setAttribute('outcome', outcome)
+    span.setAttribute('error', message)
     span.fail(error instanceof Error ? error : new Error(String(error)))
+    span.end()
     console.warn(
       `[worktree-create] startup follow-up delivery failed ` +
         `delivery=${deliveryId} outcome=${outcome}:`,
