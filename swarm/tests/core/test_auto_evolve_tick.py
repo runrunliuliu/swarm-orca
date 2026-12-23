@@ -108,6 +108,8 @@ class TickTests(LifecycleCase):
                                       'status': self.status}}
         elif method == 'terminal.agentTurnEvidence':
             result = {'turnEvidence': self.turn_evidence}
+        elif method == 'terminal.startupFollowup':
+            result = {'startupFollowup': getattr(self, 'startup_followup', None)}
         elif method == 'terminal.read':
             result = {}
         elif method == 'agent.quota.launchOutcome':
@@ -691,8 +693,9 @@ class TickTests(LifecycleCase):
         self.check_state('Unconfirmed')
         self.calls.clear()
         self.run_tick('--execute')
-        self.assertEqual(self.calls[:6], ['worktree.list', 'worktree.show', 'terminal.list',
+        self.assertEqual(self.calls[:7], ['worktree.list', 'worktree.show', 'terminal.list',
                                          'terminal.show', 'terminal.agentStatus',
+                                         'terminal.startupFollowup',
                                          'agent.quota.launchOutcome'])
         self.check_state('Reconciling')
         self.status = 'working'
@@ -791,7 +794,8 @@ class TickTests(LifecycleCase):
             self.observe_request(), {'id': 'repo-test::/test'})
         self.assertEqual(observation['workspace']['id'], 'repo-test::/test')
         self.assertEqual(self.calls, ['worktree.show', 'terminal.list',
-                                      'terminal.show', 'terminal.agentStatus'])
+                                      'terminal.show', 'terminal.agentStatus',
+                                      'terminal.startupFollowup'])
 
     def test_observe_unknown_id_lists_active_worktrees_only(self):
         active = self.bound_tree()

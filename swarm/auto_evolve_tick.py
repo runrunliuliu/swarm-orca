@@ -456,6 +456,13 @@ class Round:
         rpc.require(terminal['handle'] == handle and terminal['worktreeId'] == wid,
                     'terminal_identity_mismatch')
         status = rpc.read_agent_status(self.args, handle, self.transport)
+        # The host's startup-prompt delivery-phase record (issue #476) names
+        # which stage failed when no turn is observed; absent on older hosts.
+        try:
+            followup = self.read('terminal.startupFollowup',
+                                 {'terminal': handle}).get('startupFollowup')
+        except (OSError, ValueError, KeyError, TypeError):
+            followup = None
         terminal_info = {'handle': handle}
         if status.get('isRunningAgent') is False:
             # The host reports no live agent process on the recorded terminal:
@@ -465,6 +472,8 @@ class Round:
                                      'head': tree.get('head')},
                        'terminal': terminal_info,
                        'agentStatus': status}
+        if isinstance(followup, dict):
+            observation['startupFollowup'] = followup
         if (status['isRunningAgent'] is True
                 and status['status'] in rpc.launch_delivery.TURN_STATES):
             observation['delivery'] = {'verdict': ledger.DELIVERY_STARTED}

@@ -279,7 +279,8 @@ class LauncherWiringTests(unittest.TestCase):
         self.assertEqual(error.details['reason'], 'no-turn-observed')
         self.assertIn('no turn started', str(error))
         # Only the read-only status probes happened; no create/send on this path.
-        self.assertTrue(all(call.args[2] in ('terminal.agentStatus', 'terminal.read')
+        self.assertTrue(all(call.args[2] in ('terminal.agentStatus', 'terminal.read',
+                                             'terminal.startupFollowup')
                             for call in transport.call_args_list))
 
     def test_shell_noise_in_the_pane_is_reported_as_such(self):

@@ -481,6 +481,8 @@ class FakeTransport:
         if method == 'agent.quota.recommend':
             decision = self.quota_router(params) if self.quota_router else self.quota
             return {'ok': True, 'result': decision}
+        if method == 'terminal.startupFollowup':
+            return {'ok': True, 'result': {'startupFollowup': None}}
         raise AssertionError('unexpected method %s' % method)
 
     def methods(self):

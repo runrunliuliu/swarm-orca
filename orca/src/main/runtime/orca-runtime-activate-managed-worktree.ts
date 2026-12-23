@@ -28,15 +28,21 @@ import {
   pasteWorktreeStartupDraftWhenReady,
   waitForWorktreeStartupDraft
 } from './runtime-worktree-startup-readiness'
-import { isAgentPromptStalledError } from './agent-prompt-submission-verification'
+import { StartupFollowupDeliveryRecords } from './startup-followup-delivery'
+import { runStartupFollowupDelivery } from './startup-followup-delivery-runner'
+import type { StartupFollowupDeliveryRecord } from './startup-followup-delivery'
 import type { CreateWorktreeResult } from '../../shared/worktree/create-types'
 import { provisionWorktreeTerminals } from './runtime-worktree-terminal-provisioning'
 import { waitForTraeStartupComposer } from './runtime-trae-startup-composer'
 
-/** Same budget `agent.launch` gives a terminal agent to reach its composer. */
-const STARTUP_FOLLOWUP_READY_TIMEOUT_MS = 60_000
-
 export class OrcaRuntimeWithActivateManagedWorktree extends OrcaRuntimeWithListManagedWorktrees {
+  private readonly startupFollowupDeliveries = new StartupFollowupDeliveryRecords()
+
+  /** Latest startup follow-up delivery record for a handle, or null. Read-only. */
+  getStartupFollowupDelivery(handle: string): StartupFollowupDeliveryRecord | null {
+    return this.startupFollowupDeliveries.latestForHandle(handle)
+  }
+
   async activateManagedWorktree(
     worktreeSelector: string,
     opts: {
@@ -282,48 +288,28 @@ export class OrcaRuntimeWithActivateManagedWorktree extends OrcaRuntimeWithListM
   }
 
   protected sendStartupFollowupWhenReady(handle: string, followup: WorktreeStartupFollowup): void {
-    void this.deliverStartupFollowupPrompt(handle, followup.prompt)
+    // The delivery id doubles as the agent-prompt requestId, so the write
+    // receipt, the delivery record and the trace span all correlate on one value.
+    void runStartupFollowupDelivery(
+      this.startupFollowupDeliveryHost(),
+      this.startupFollowupDeliveries,
+      handle,
+      followup,
+      randomUUID()
+    )
   }
 
-  /**
-   * The same delivery `agent.launch` gives a `stdin-after-start` agent's launch text:
-   * wait for the TUI to go idle, then the runtime's one agent-prompt writer (bracketed
-   * paste, per-agent submit timing, lifecycle generation pinning). The previous
-   * foreground-process check fired ~1s after exec and wrote raw `prompt\r`; a slow
-   * TUI like Devin flushes stdin before its composer mounts, so the prompt was lost
-   * and the pane sat at an empty prompt.
-   */
-  private async deliverStartupFollowupPrompt(handle: string, prompt: string): Promise<void> {
-    try {
-      const wait = await this.waitForTerminal(handle, {
-        condition: 'tui-idle',
-        timeoutMs: STARTUP_FOLLOWUP_READY_TIMEOUT_MS
-      })
-      // An unsatisfied wait is a composer that never opened — a trust prompt, an
-      // update prompt, a dead process. Writing anyway would answer whatever is on
-      // screen with the prompt.
-      if (wait && !wait.satisfied) {
-        console.warn(
-          `[worktree-create] agent did not become ready for follow-up prompt (${wait.status})`
-        )
-        return
-      }
-      await this.sendTerminalAgentPrompt(handle, prompt, {
-        inputKind: 'launch',
-        // Paired: the queued path settles an unobserved turn start into an
-        // `input_accepted` receipt instead of raising it; the create reply must not
-        // wait out a turn the agent has already been handed.
-        acceptQueued: true,
-        requestId: randomUUID(),
-        observationTimeoutMs: 0
-      })
-    } catch (error) {
-      // A stall is raised after the write by the turn verifier; the text landed,
-      // so resending would paste it twice into a live TUI.
-      if (isAgentPromptStalledError(error)) {
-        return
-      }
-      console.warn('[worktree-create] failed to send startup follow-up prompt:', error)
+  private startupFollowupDeliveryHost() {
+    return {
+      waitForTerminal: (handle: string, options?: Parameters<OrcaRuntimeWithActivateManagedWorktree['waitForTerminal']>[1]) =>
+        this.waitForTerminal(handle, options),
+      sendTerminalAgentPrompt: (
+        handle: string,
+        prompt: string,
+        options: Parameters<OrcaRuntimeWithActivateManagedWorktree['sendTerminalAgentPrompt']>[2]
+      ) => this.sendTerminalAgentPrompt(handle, prompt, options),
+      getTerminalPromptRequestBinding: (handle: string) =>
+        this.getTerminalPromptRequestBinding(handle)
     }
   }
 

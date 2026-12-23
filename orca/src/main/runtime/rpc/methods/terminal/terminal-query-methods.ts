@@ -118,6 +118,16 @@ export const TERMINAL_QUERY_METHODS = [
     })
   }),
   defineMethod({
+    // Read-only delivery-phase record for a worktree-create startup follow-up
+    // prompt (issue #476): which stage ran, its outcome, and the correlated
+    // deliveryId/requestId — never the prompt or screen content.
+    name: 'terminal.startupFollowup',
+    params: TerminalHandle,
+    handler: async (params, { runtime }) => ({
+      startupFollowup: runtime.getStartupFollowupDelivery(params.terminal)
+    })
+  }),
+  defineMethod({
     name: 'terminal.rename',
     params: TerminalRename,
     handler: async (params, { runtime }) => ({
