@@ -154,7 +154,7 @@ function extractCandidates(
   }
 
   for (const [decisionKey, group] of decisionGroups) {
-    const version = [...group.ids].sort().join(',') + ':' + String(group.validUntil)
+    const version = `${[...group.ids].sort().join(',')}:${String(group.validUntil)}`
     const expiring = group.validUntil - now <= expiringWindowMs
     const count = group.ids.length
     candidates.push({
@@ -370,7 +370,7 @@ export class AutoEvolveAttentionCoordinator {
 
     // Prune resolved, expired, or version-changed snoozes and dismissals.
     let snoozesChanged = false
-    for (const [key, entry] of [...this.snoozes.entries()]) {
+    for (const [key, entry] of this.snoozes.entries()) {
       const candidate = candidateByKey.get(key)
       const expired = entry.deadlineAt !== null && entry.deadlineAt <= now
       if (!candidate || expired || candidate.version !== entry.version) {
@@ -378,13 +378,13 @@ export class AutoEvolveAttentionCoordinator {
         snoozesChanged = true
       }
     }
-    for (const [key, version] of [...this.dismissedVersions.entries()]) {
+    for (const [key, version] of this.dismissedVersions.entries()) {
       const candidate = candidateByKey.get(key)
       if (!candidate || candidate.version !== version) {
         this.dismissedVersions.delete(key)
       }
     }
-    for (const key of [...this.firstSeenByKey.keys()]) {
+    for (const key of this.firstSeenByKey.keys()) {
       if (!candidateByKey.has(key)) {
         this.firstSeenByKey.delete(key)
       }
@@ -543,6 +543,7 @@ export class AutoEvolveAttentionCoordinator {
     }
     try {
       const raw = fs.readFileSync(this.storagePath, 'utf8')
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: every consumed field is validated below before use; the file is coordinator-written, not user input.
       const parsed = JSON.parse(raw) as Partial<PersistedAttentionStore>
       if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.snoozes)) {
         return

@@ -180,7 +180,7 @@ describe('AutoEvolveAttentionCoordinator', () => {
     const coordinator1 = new AutoEvolveAttentionCoordinator({
       now: () => now,
       storagePath,
-      scheduleTimer: () => 0 as unknown as ReturnType<typeof setTimeout>,
+      scheduleTimer: () => setTimeout(() => {}, 0),
       clearScheduledTimer: vi.fn(),
       deliverSystemNotification: (payload) => {
         sent.push(payload)
@@ -204,7 +204,7 @@ describe('AutoEvolveAttentionCoordinator', () => {
     const coordinator2 = new AutoEvolveAttentionCoordinator({
       now: () => now,
       storagePath,
-      scheduleTimer: () => 0 as unknown as ReturnType<typeof setTimeout>,
+      scheduleTimer: () => setTimeout(() => {}, 0),
       clearScheduledTimer: vi.fn(),
       deliverSystemNotification: (payload) => {
         sent.push(payload)
