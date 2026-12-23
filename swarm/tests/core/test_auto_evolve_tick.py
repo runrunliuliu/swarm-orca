@@ -35,6 +35,9 @@ class TickTests(LifecycleCase):
         self.identity = {'status': 'verified', 'poolId': 'pool'}
         self.turn_evidence = None
         self.turn_evidence_capability = False
+        self.terminal_missing = False
+        self.extra_terminals = []
+        self.terminals_truncated = False
         self.parallel_terminals = None
         self.pool_constraint_capability = False
         self.repo_path = None
@@ -93,7 +96,9 @@ class TickTests(LifecycleCase):
                     if self.parallel_terminals is not None else self.tree)
             result = {'worktree': tree}
         elif method == 'terminal.list':
-            result = {'terminals': [terminal], 'truncated': False,
+            result = {'terminals': ([] if self.terminal_missing else [terminal])
+                      + list(self.extra_terminals),
+                      'truncated': self.terminals_truncated,
                       'hostScope': self.fake.worktrees['hostScope']}
         elif method == 'terminal.show':
             result = {'terminal': terminal}
@@ -1933,6 +1938,179 @@ class TickTests(LifecycleCase):
                          ('ReadyForReview', 'ReadyForReview'))
         self.assertEqual(report['reconciliation'][0]['completion']['settled'],
                          'ReadyForReview')
+
+    # ------------------------------------------- cross-restart gone terminal (#474)
+
+    def drive_repo_to_blocked(self, *, starts=2, write_change=True):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.authorize_wide(starts=starts)
+        self.identity = {'status': 'pending'}
+        self.run_tick('--execute')
+        params = self.creates[0][0]
+        head = self.write_change(wt) if write_change else None
+        self.run_tick('--execute')
+        self.check_state('Reconciling')
+        self.at += 16 * 60 * 1000
+        self.refresh_quota()
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'Blocked')
+        self.assertEqual(self.entry()['scheduler']['lastReason'], 'reconcile_blocked')
+        return wt, head, params
+
+    def test_cross_restart_gone_terminal_settles_ready_for_review(self):
+        wt, head, params = self.drive_repo_to_blocked()
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.unblock_issue2()
+        self.terminal_missing = True
+        self.calls.clear()
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'held',
+                                              'executionSlot': 'released',
+                                              'reservation': 'settled'})
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['recovery']['verdict'], 'adopted')
+        self.assertEqual(facts['terminal'], {'handle': 'term', 'gone': True})
+        self.assertEqual(facts['completion']['settled'], 'ReadyForReview')
+        self.assertEqual(facts['completion']['headSha'], head)
+        self.assertNotIn('agent.quota.launchOutcome', self.calls)
+        again = self.run_tick('--execute', runtime='rt2')
+        self.assertEqual(again['result']['action'], 'launched')
+        self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
+
+    def test_cross_restart_gone_terminal_without_evidence_settles_failed(self):
+        wt, head, params = self.drive_repo_to_blocked()
+        self.assertNotEqual(head, None)
+        self.unblock_issue2()
+        self.terminal_missing = True
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('Failed', 'Failed'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'released',
+                                              'executionSlot': 'released',
+                                              'reservation': 'released'})
+        self.assertEqual(entry['scheduler']['lastReason'], 'archive_missing')
+        self.assertEqual(report['reconciliation'][0]['completion']['settled'], 'Failed')
+        again = self.run_tick('--execute', runtime='rt2')
+        self.assertEqual(again['result']['action'], 'launched')
+        self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
+
+    def test_cross_restart_gone_terminal_settles_running_attempt(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.unblock_issue2()
+        params = self.launched(starts=2)
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.terminal_missing = True
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'held',
+                                              'executionSlot': 'released',
+                                              'reservation': 'settled'})
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['terminal'], {'handle': 'term', 'gone': True})
+        self.assertEqual(facts['completion']['settled'], 'ReadyForReview')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_cross_restart_exited_process_settles_ready_for_review(self):
+        wt, head, params = self.drive_repo_to_blocked()
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.status = 'idle'
+        self.is_running_agent = False
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(entry['occupancy']['executionSlot'], 'released')
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['completion']['settled'], 'ReadyForReview')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_cross_restart_terminal_still_running_stays_blocked(self):
+        wt, head, params = self.drive_repo_to_blocked()
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.status = 'working'
+        self.is_running_agent = True
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.check_state('Blocked')
+        self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+        facts = report['reconciliation'][0]
+        self.assertNotIn('completion', facts)
+        self.assertEqual(len(self.creates), 1)
+        self.assertNotIn('ManualTakeover', [e['detail'].get('toState') or ''
+                                            for e in self.store.events()])
+
+    def test_cross_restart_terminal_state_unprovable_stays_blocked(self):
+        wt, head, params = self.drive_repo_to_blocked()
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.terminal_missing = True
+        self.terminals_truncated = True
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.check_state('Blocked')
+        self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['error'], 'terminal_scope_incomplete')
+        self.assertEqual(facts['recovery']['verdict'], 'blocked')
+        self.assertEqual(facts['recovery']['reason'], 'terminal_scope_incomplete')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_cross_restart_gone_terminal_with_fresh_identity_mismatch_stays_blocked(self):
+        wt, head, params = self.drive_repo_to_blocked()
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.status = 'idle'
+        self.is_running_agent = False
+        self.identity = {'status': 'mismatch', 'expectedPoolId': 'pool',
+                         'observedPoolId': 'other'}
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.check_state('Blocked')
+        self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+        facts = report['reconciliation'][0]
+        self.assertNotIn('settled', facts.get('completion') or {})
+        self.assertEqual(len(self.creates), 1)
+
+    def test_cross_restart_other_terminal_in_workspace_stays_blocked(self):
+        wt, head, params = self.drive_repo_to_blocked()
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.terminal_missing = True
+        self.extra_terminals = [{'worktreeId': 'repo-test::/test', 'handle': 'term-new'}]
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.check_state('Blocked')
+        self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['error'], 'terminal_not_unique')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_cross_restart_gone_terminal_without_worktree_stays_blocked(self):
+        wt, head, params = self.drive_repo_to_blocked()
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.terminal_missing = True
+        self.tree = {**self.tree, 'path': str(self.root / 'missing-worktree')}
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.check_state('Blocked')
+        self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['terminal'], {'handle': 'term', 'gone': True})
+        self.assertEqual(facts['completion']['verdict'], 'unknown')
+        self.assertEqual(facts['completion']['reason'], 'worktree_unavailable')
+        self.assertEqual(len(self.creates), 1)
 
     # ------------------------------------------------------ reconcile-only & standalone
 

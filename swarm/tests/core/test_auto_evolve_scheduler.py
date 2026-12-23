@@ -541,6 +541,117 @@ class SchedulerTests(LifecycleCase):
             self.store().reconcile(attempt, facts)
         self.assertEqual(self.store().attempt(attempt)['slot'], 'held')
 
+    def terminal_gone_blocked_attempt(self, root=None, identity=None):
+        if root is None:
+            store = self.store()
+        else:
+            store = scheduler.open_store(root, clock=lambda: self.at)
+            store.authorize(**self.grant)
+        repo = self.grant['repo']
+        provider = self.grant['provider_identity']
+        key = scheduler.task_key_for(repo, provider, 1)
+        attempt = 'attempt-1'
+        request = dict(repo=repo, providerIdentity=provider, runtimeId='runtime-test',
+                       issue=1, poolId='pool', attemptId=attempt)
+        store.reserve(attempt_id=attempt, request=request, issue=1,
+                      task_key=key, pool_id='pool')
+        store.start(attempt)
+        store.settle(attempt, 'Unconfirmed', reason='lost_receipt')
+        store.settle(attempt, 'Reconciling')
+        outcome = {'status': 'unconfirmed',
+                   'worktree': {'id': 'repo-test::/fixture',
+                                'agentTerminalHandle': 'fixture'}}
+        if identity is not None:
+            outcome['identity'] = identity
+        store.record_launch(attempt, outcome)
+        store.settle(attempt, 'Blocked', reason='reconcile_blocked')
+        return store, attempt
+
+    def test_terminal_gone_completion_settles_blocked_attempt_without_identity(self):
+        store, attempt = self.terminal_gone_blocked_attempt()
+        outcome = store.reconcile(attempt, {
+            'runtimeId': 'runtime-test', 'attemptId': attempt,
+            'workspace': {'id': 'repo-test::/fixture'},
+            'terminal': {'handle': 'fixture', 'gone': True},
+            'development': {'completed': True, 'changeSha': 'c' * 40}})
+        self.assertEqual(outcome['state'], 'Validating')
+        self.assertEqual([(a['from'], a['to']) for a in outcome['actions']],
+                         [('Blocked', 'Reconciling'), ('Reconciling', 'Validating')])
+        self.assertEqual(store.attempt(attempt)['identityStatus'], None)
+        store.settle(attempt, 'Failed', reason='verification_failed')
+        row = store.attempt(attempt)
+        self.assertEqual((row['claim'], row['slot'], row['reservation']),
+                         ('released', 'released', 'released'))
+
+    def test_terminal_gone_without_completion_or_with_conflict_stays_blocked(self):
+        cases = (
+            ('no-completion', {}, {'identity': {}}),
+            ('identity-mismatch', {'completed': True, 'changeSha': 'c' * 40},
+             {'identity': {'status': 'mismatch'}}),
+            ('field-contradiction', {'completed': True, 'changeSha': 'c' * 40},
+             {'identity': {'status': 'pending', 'poolId': 'other'}}),
+            ('running-process', {'completed': True, 'changeSha': 'c' * 40},
+             {'process': {'state': 'running'}}),
+        )
+        for name, development, extra in cases:
+            with self.subTest(case=name):
+                store, attempt = self.terminal_gone_blocked_attempt(
+                    self.root / ('gone-' + name))
+                facts = {
+                    'runtimeId': 'runtime-test', 'attemptId': attempt,
+                    'workspace': {'id': 'repo-test::/fixture'},
+                    'terminal': {'handle': 'fixture', 'gone': True},
+                    **extra}
+                if development:
+                    facts['development'] = development
+                store.reconcile(attempt, facts)
+                row = store.attempt(attempt)
+                self.assertEqual(row['state'], 'Blocked')
+                self.assertEqual(row['slot'], 'held')
+
+    def test_recorded_identity_mismatch_survives_a_later_unknown_receipt(self):
+        store, attempt = self.terminal_gone_blocked_attempt(
+            self.root / 'sticky-mismatch', identity={'status': 'mismatch'})
+        store.record_launch(attempt, {
+            'status': 'unconfirmed', 'identity': {'status': 'unknown'},
+            'worktree': {'id': 'repo-test::/fixture',
+                         'agentTerminalHandle': 'fixture'}})
+        self.assertEqual(store.attempt(attempt)['identityStatus'], 'mismatch')
+        store.reconcile(attempt, {
+            'runtimeId': 'runtime-test', 'attemptId': attempt,
+            'workspace': {'id': 'repo-test::/fixture'},
+            'terminal': {'handle': 'fixture', 'gone': True},
+            'development': {'completed': True, 'changeSha': 'c' * 40}})
+        self.assertEqual(store.attempt(attempt)['state'], 'Blocked')
+
+    def test_terminal_gone_does_not_settle_explicit_candidate_without_verification(self):
+        selection = dict(candidateId='a', agent='codex', profile='fast',
+                         modelId='example-fast', poolId='pool')
+        quota = self.data['quotaDecision']
+        quota['rankedCandidates'][0].update(selection)
+        quota['autoEvolveCandidate'] = self.data['authorization']['explicitCandidate'] = selection
+
+        def launch(request):
+            self.calls.append(request)
+            return {'ok': True, 'result': {'launchReceipt': selection},
+                    'identity': {'status': 'pending'},
+                    'delivery': {'verdict': 'development_started'}}
+
+        attempt = self.tick(launch=launch)['attemptId']
+        self.store().record_launch(attempt, {
+            'status': 'unconfirmed',
+            'worktree': {'id': 'repo-test::/fixture',
+                         'agentTerminalHandle': 'fixture'}})
+        self.store().settle(attempt, 'Reconciling', reason='reconcile_started')
+        self.store().settle(attempt, 'Blocked', reason='reconcile_blocked')
+        self.store().reconcile(attempt, {
+            'runtimeId': 'runtime-test', 'attemptId': attempt,
+            'workspace': {'id': 'repo-test::/fixture'},
+            'terminal': {'handle': 'fixture', 'gone': True},
+            'development': {'completed': True, 'changeSha': 'c' * 40}})
+        self.assertEqual(self.store().attempt(attempt)['state'], 'Blocked')
+        self.assertEqual(self.store().attempt(attempt)['slot'], 'held')
+
     def test_explicit_recovery_needs_original_receipt_and_full_identity(self):
         selection = dict(candidateId='a', agent='codex', profile='fast',
                          modelId='example-fast', poolId='pool')
